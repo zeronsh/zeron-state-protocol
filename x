@@ -158,6 +158,10 @@ test)
 	# And quiet's, through which alone a test quiets what is said (tests/testlog): that it loses none of its failures.
 	(odin test tests/testlog -out:build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
 	pids="$pids $!:testlog"
+	# What a process a node's embedder starts is handed: alone, for it starts one, which shares every descriptor of the
+	# process it was forked from until it execs, the stores of the host's tests beside it among them.
+	(odin test host/inherit -out:build/host-inherit-test$EXE $STRICT >build/host-inherit.log 2>&1 || echo host-inherit >>build/failed; cat build/host-inherit.log) &
+	pids="$pids $!:host-inherit"
 	# And what shows only at the sizes a relay runs with, where CHECKPOINT_TAIL is larger than an extent.
 	(odin test zsp -out:build/zsp-sized-test$EXE $STRICT -define:ODIN_TEST_NAMES=$SIZED >build/zsp-sized.log 2>&1 || echo zsp-sized >>build/failed; cat build/zsp-sized.log) &
 	pids="$pids $!:zsp-sized"

@@ -1,16 +1,17 @@
 #+build darwin
-package host
+package inherit
 
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "../../host"
 
 // What of a node, with its store at `dir` and its sockets at those local ports, a process has open: from what lsof says of each
 // of its descriptors, on macOS.
 @(private)
 child_holds :: proc(pid: int, dir: string, tcp: []int, udp: int) -> []string {
 	held := make([dynamic]string, context.temp_allocator)
-	real, _ := dir_real(dir)
+	real, _ := host.dir_real(dir)
 	state, out, _, err := os.process_exec({command = {"lsof", "-n", "-P", "-p", fmt.tprint(pid), "-F", "fn"}}, context.temp_allocator)
 	if err != nil || !state.exited {
 		append(&held, fmt.tprintf("what could not be told (lsof: %v)", err))
