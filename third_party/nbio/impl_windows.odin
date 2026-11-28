@@ -928,6 +928,22 @@ _create_socket :: proc(
 }
 
 @(private="package")
+_dial_tcp_blocking :: proc(endpoint: Endpoint) -> (socket: TCP_Socket, err: net.Network_Error) {
+	c_family: i32 = win.AF_INET if family_from_endpoint(endpoint) == .IP4 else win.AF_INET6
+	sock := win.WSASocketW(c_family, win.SOCK_STREAM, win.IPPROTO_TCP, nil, 0, win.WSA_FLAG_NO_HANDLE_INHERIT)
+	if sock == win.INVALID_SOCKET {
+		return 0, net._create_socket_error()
+	}
+	sockaddr := endpoint_to_sockaddr(endpoint)
+	if win.connect(sock, &sockaddr, size_of(sockaddr)) < 0 {
+		err = net._dial_error()
+		win.closesocket(sock)
+		return 0, err
+	}
+	return TCP_Socket(sock), nil
+}
+
+@(private="package")
 _remove :: proc(target: ^Operation) {
 	debug("remove", target.type)
 

@@ -303,6 +303,21 @@ listen_tcp :: proc(endpoint: Endpoint, backlog := 1000, l: ^Event_Loop = nil, lo
 }
 
 /*
+ZSP: Connects to an endpoint, blocking until connected or refused, by a socket of no event loop's, which no process this
+one starts is handed: close-on-exec, or on Windows not inheritable, as it is made (where the system can; on macOS at
+once after). As core:net's dial_tcp, whose socket is handed to every process started, but on Linux. With TCP_NODELAY,
+as core:net's.
+*/
+dial_tcp_blocking :: proc(endpoint: Endpoint) -> (socket: TCP_Socket, err: net.Network_Error) {
+	if endpoint.port == 0 {
+		return 0, .Port_Required
+	}
+	socket = _dial_tcp_blocking(endpoint) or_return
+	set_socket_option(socket, .TCP_Nodelay, true) // not vital, as core:net's has it
+	return
+}
+
+/*
 Opens a file and associates it with the event loop.
 
 Inputs:

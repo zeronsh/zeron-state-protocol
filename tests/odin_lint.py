@@ -34,7 +34,7 @@ CreateProcess in another thread may come between. So this fails on:
   core:sys/linux/uring, whose flags do not add CLOEXEC (or POSIX_SOCK_CLOEXEC), in the call or in what the name given is assigned in the file; and posix.accept, linux.accept,
   posix.pipe, linux.pipe, posix.dup, linux.dup and dup2, which cannot, but in a file built for macOS alone, which has no
   other way;
-- in host/ and third_party/nbio/, what an embedder links: core:net's create_socket, listen_tcp, dial_tcp,
+- in host/, third_party/nbio/, zspd/, examples/ and bench/: core:net's create_socket, listen_tcp, dial_tcp,
   make_bound_udp_socket, make_unbound_udp_socket and accept_tcp in a file built for anything but Linux (core:net makes
   its sockets close-on-exec only there), and accept_tcp anywhere (not even there): third_party/nbio's are;
 - on Windows: ws2's `socket`, inheritable as it is made; WSASocketW without WSA_FLAG_NO_HANDLE_INHERIT; a
@@ -563,6 +563,9 @@ def trunc_uses(toks, os_names):
 CLOEXEC_CALLS = {"open", "openat", "socket", "eventfd", "pipe2"}
 # Those that cannot: not to be called, but where nothing else will do (macOS, which has no accept4, pipe2 or SOCK_CLOEXEC).
 NO_CLOEXEC_CALLS = {"accept", "pipe", "dup", "dup2"}
+# Where a socket is made by what this repository ships: the host an embedder links, its nbio, zspd and the examples and
+# benches built on them. Not tests, nor tests/upstream's repros.
+SOCKET_DIRS = ("host", "third_party/nbio", "zspd", "examples", "bench")
 NET_MAKERS = {"create_socket", "listen_tcp", "dial_tcp", "make_bound_udp_socket", "make_unbound_udp_socket", "accept_tcp"}
 
 
@@ -596,7 +599,7 @@ def inherit_uses(path, toks, stmts, named, oses):
     found = []
     rel = path.replace(os.sep, "/")
     test = rel.endswith("_test.odin") or "/tests/" in "/" + rel
-    linker = any(("/" + rel).find("/" + d + "/") >= 0 for d in ("host", "third_party/nbio"))
+    linker = any(("/" + rel).find("/" + d + "/") >= 0 for d in SOCKET_DIRS)
     os_names = set(n for n, p in named.items() if p == "core:os")
     sys_names = set(n for n, p in named.items() if p in ("core:sys/posix", "core:sys/linux"))
     net_names = set(n for n, p in named.items() if p == "core:net")
@@ -2070,7 +2073,26 @@ a :: proc() { _ = posix.accept(0, nil, nil) } // macOS has no accept4
 """,
     "i/net.odin": """package i
 import "core:net"
-n :: proc() { _, _ = net.listen_tcp({}) } // not what an embedder links
+n :: proc() { _, _ = net.listen_tcp({}) } // none of what this repository ships
+""",
+    "zspd/speak.odin": """package main
+import "core:net"
+s :: proc(e: net.Endpoint) {
+	_, _ = net.dial_tcp(e) // use inherit
+	_, _ = net.parse_endpoint("x")
+}
+""",
+    "examples/forward/main.odin": """package main
+import "core:net"
+m :: proc() { _, _ = net.listen_tcp({}) } // use inherit
+""",
+    "bench/b/main.odin": """package main
+import "core:net"
+m :: proc() { _, _ = net.make_bound_udp_socket({}, 0) } // use inherit
+""",
+    "zspd/speak_test.odin": """package main
+import "core:net"
+t :: proc() { _, _ = net.dial_tcp({}) }
 """,
     "i/inherit_test.odin": """package i
 import "core:os"

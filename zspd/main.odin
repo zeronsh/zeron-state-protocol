@@ -502,7 +502,7 @@ speak :: proc(dir: string, roster: []byte) -> (clock: u64, ok: bool, reached: bo
 	if !have_address || !have_token || !parsed {
 		return
 	}
-	socket, err := net.dial_tcp(endpoint)
+	socket, err := nbio.dial_tcp_blocking(endpoint) // which no process zspd starts is handed, as core:net's would be
 	if err != nil {
 		return
 	}

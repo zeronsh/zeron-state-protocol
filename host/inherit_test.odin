@@ -38,15 +38,19 @@ host_hands_a_child_nothing :: proc(t: ^testing.T) {
 	udp := a.udp.port
 	testing.expect(t, udp != 0)
 
-	// A connection it has accepted, the other end let go of first, so that what is left of it once the node is done is
-	// nothing that holds the port (a TIME_WAIT is the side that closed first's).
-	client, derr := net.dial_tcp(listening)
+	// A connection it has accepted, from one dialled as zspd's commands dial a node (nbio.dial_tcp_blocking), open as
+	// the child starts. This end is let go of first, so that what is left of the connection once the node is done is
+	// nothing that holds the node's port (a TIME_WAIT is the side that closed first's).
+	client, derr := nbio.dial_tcp_blocking(listening)
+	dialled := 0
 	if testing.expect(t, derr == nil, "could not connect to the node") {
 		for start := time.tick_now(); len(a.streams) == 0 && time.tick_since(start) < 10 * time.Second; {
 			nbio.tick(10 * time.Millisecond)
 		}
 		testing.expect(t, len(a.streams) == 1, "the node did not accept the connection")
-		net.close(client)
+		if at, e := net.bound_endpoint(client); e == nil {
+			dialled = at.port
+		}
 	}
 
 	// The child, alive until this test is done with it.
@@ -60,9 +64,18 @@ host_hands_a_child_nothing :: proc(t: ^testing.T) {
 		_, _ = os.process_wait(child)
 	}
 	when ODIN_OS == .Linux || ODIN_OS == .Darwin {
-		for what in child_holds(child.pid, dir, listening.port, udp) {
+		for what in child_holds(child.pid, dir, {listening.port, dialled}, udp) {
 			testing.expectf(t, false, "the child holds %s", what)
 		}
+	}
+
+	// Let go of here, it is let go of: the node hears its end, as it would not while the child had it too.
+	if derr == nil {
+		net.close(client)
+		for start := time.tick_now(); len(a.streams) > 0 && time.tick_since(start) < 10 * time.Second; {
+			nbio.tick(10 * time.Millisecond)
+		}
+		testing.expect(t, len(a.streams) == 0, "the connection dialled to the node is held by the child: the node never heard its end")
 	}
 
 	host_destroy(&a)
