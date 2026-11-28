@@ -384,7 +384,9 @@ fingerprint of the range: equal, and there is nothing to send; a count of zero, 
 local client may omit it and be sent everything. With *adopt* the watcher is already level, as when it splits one range into two.
 
 A row that comes into a watched range is sent whole. So is one that moves while any watch on it has yet to sync, for it may have
-slipped from a part not yet compared to one already passed. A row that was nowhere comes into every range at once. A row that leaves is sent the cell that moved it. Cells that arrived ahead of their
+slipped from a part not yet compared to one already passed. Whole is all of a row's cells, not all at once: a row is sent as far as there is
+room, and the rest after, so its cells may come in more than one Cells frame, and a watcher may hold a row's place before its values, as it may
+of a row written a cell at a time. What a watch was owed has all come once Synced says so. A row that was nowhere comes into every range at once. A row that leaves is sent the cell that moved it. Cells that arrived ahead of their
 row's first place become visible with it, and the row is then sent whole to everyone, its sender included.
 
 An owner that cannot keep up may drop what it owes a watch and instead reconcile it afresh; to a local client it says Synced with *restart*, resends

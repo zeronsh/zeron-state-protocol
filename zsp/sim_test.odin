@@ -3848,6 +3848,73 @@ a_row_that_just_fits_is_done :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// A window's last row, sent in part for want of room, its place now and its value after: what the watch was owed has
+// all come only once Synced says so, which comes after the value, as a reader that holds a row whole only then needs.
+// (SPEC §9: a row's cells may come apart.)
+@(test)
+a_last_row_sent_in_part_is_whole_by_synced :: proc(t: ^testing.T) {
+	state := seeded(132)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	for i in 0 ..< 2 {
+		sim_put_big(&s, x, 5, u64(i), 70_000) // each more than the room there is
+	}
+	list := List{1 << 32 | 5, 5}
+	ui := sim_client(&s, x)
+	defer session_close(ui)
+	sim_drain(ui)
+	// Frames said since `from`: whether Synced of watch 7 was said, and how many bytes of cells came before it.
+	said :: proc(out: []byte) -> (synced: bool, cells: int) {
+		r := Reader{buf = out}
+		for r.pos < len(r.buf) {
+			n := int(read_varint(&r))
+			frame := r.buf[r.pos:][:n]
+			r.pos += n
+			#partial switch Message(frame[0]) {
+			case .Cells:
+				if !synced {
+					cells += n
+				}
+			case .Synced:
+				f := Reader{buf = frame[1:]}
+				synced ||= read_varint(&f) == 7
+			}
+		}
+		return
+	}
+	turn :: proc(ui: ^Session, room: int) -> []byte {
+		// So much waits that only `room` is left; then what is made, all of it but that.
+		said := make([dynamic]byte, context.temp_allocator)
+		append(&said, ..ui.out[ui.sent:])
+		pad := max(0, OUT_HIGH - room - (len(ui.out) - ui.sent))
+		resize(&ui.out, len(ui.out) + pad)
+		from := len(ui.out)
+		pump(ui)
+		append(&said, ..ui.out[from:])
+		session_sent(ui, len(ui.out) - ui.sent)
+		return said[:]
+	}
+	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true})
+	one := turn(ui, OUT_HIGH) // the first row, and no room left
+	synced, cells := said(one)
+	testing.expect(t, !synced && cells > 70_000, "the first row did not go alone")
+	two := turn(ui, 16) // room for the last row's place, and not its value
+	synced, cells = said(two)
+	testing.expect(t, !synced, "the window was said to be level with its last row's value still to come")
+	testing.expect(t, cells > 0 && cells < 70_000, "the last row was not sent in part: the test does not test")
+	// Then the rest, in as many turns as it takes: the value, and only after it, Synced.
+	rest := make([dynamic]byte, context.temp_allocator)
+	for _ in 0 ..< 4 {
+		append(&rest, ..turn(ui, OUT_HIGH))
+	}
+	synced, cells = said(rest[:])
+	testing.expect(t, synced && cells > 70_000, "Synced did not come, or came before the last row's value")
+	free_all(context.temp_allocator)
+}
+
 // A Fill that goes on with a row it left off in the midst of, and so fills the room, begins no other: that would go out
 // in part, its first cell now and the rest after, where whoever is shown the row would see it without them.
 @(test)

@@ -222,6 +222,11 @@ def test_runner_says_what_fails():
     assert not os.environ.get("ZSP_FAIL"), "failing, as ZSP_FAIL asks"
 
 
+def whole(rows, n, slot=16):
+    """So many rows, each with its value: a row's cells may come apart, its place before its value (SPEC §9)."""
+    return len(rows) == n and all(slot in values for _, _, values in rows)
+
+
 def test_sync_through_relay():
     relay, (a, b) = space("a", "b")
     ca, cb = a.client(), b.client()
@@ -231,7 +236,7 @@ def test_sync_through_relay():
     cb.until(lambda: 1 in cb.windows)
     rows = [ca.put(1, "chat", i, [b"message %d" % i]) for i in range(120)]
     ca.until(lambda: ca.acked == ca.seq)
-    cb.until(lambda: len(cb.list(1, "chat")) == 120)
+    cb.until(lambda: whole(cb.list(1, "chat"), 120))
     assert [v[16] for _, _, v in cb.list(1, "chat")] == [b"message %d" % i for i in range(120)]
 
     # A page of the end, then the page before it, each knowing what lies beyond.
@@ -1262,7 +1267,7 @@ def test_relay_unbounded():
     for i in range(240):  # fifteen megabytes, five times what may be kept there
         sent[i] = bytes([i]) * 65536
         ca.put(1, "big", i, [sent[i]])
-    cb.until(lambda: len(cb.list(1, "big")) == 240, timeout=120)
+    cb.until(lambda: whole(cb.list(1, "big"), 240), timeout=120)
     got = {order: values[16] for order, _, values in cb.list(1, "big")}
     assert all(got[o] == sent[o] for o in sent), "nothing garbled"
     url = cloud.url.replace("ws", "http", 1) + "/" + zspd_space(a) + "?stats"
@@ -1294,7 +1299,7 @@ def test_relay_unbounded():
     eventually("it hears who belongs", lambda: os.path.exists(os.path.join(c.dir, zspd_space(a), "roster")))
     cc = c.client()
     cc.watch(1, 1, "big")
-    cc.until(lambda: len(cc.list(1, "big")) == 240, timeout=120)
+    cc.until(lambda: whole(cc.list(1, "big"), 240), timeout=120)
     assert all(values[16] == sent[order] for order, _, values in cc.list(1, "big")), "nothing garbled"
     stats = json.loads(urllib.request.urlopen(cloud.url.replace("ws", "http", 1) + "/" + zspd_space(a) + "?stats").read())
     # Nothing fetched twice: little more than the log, and its pages. And in stretches, not a block at a time (some 240
