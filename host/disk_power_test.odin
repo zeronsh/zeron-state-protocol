@@ -1,13 +1,13 @@
 package host
 
 import "core:crypto"
-import "core:log"
 import "core:math/rand"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "../tests/testlog"
 import "../zsp"
 
 // Power lost at any point of what a host asked of its files, with real files and the host's own File_Disk: the host's
@@ -248,17 +248,10 @@ Power_Counts :: struct {
 @(private = "file")
 power_runs :: proc(t: ^testing.T, first, runs: u64) -> Power_Counts {
 	kills, twice, syncs, rolled, live_reads, failures, closes := 0, 0, 0, 0, 0, 0, 0
-	// What the host says of a disk failing, as here it is made to, is meant: only what the test says is heard.
-	@(thread_local) heard: log.Logger
-	heard = context.logger
-	context.logger = {
-		lowest_level = context.logger.lowest_level,
-		procedure    = proc(_: rawptr, level: log.Level, text: string, options: log.Options, location := #caller_location) {
-			if strings.has_suffix(location.file_path, "_test.odin") {
-				heard.procedure(heard.data, level, text, options, location)
-			}
-		},
-	}
+	// What the host says of a disk failing, as here it is made to, is meant: only what the test says is passed on.
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
 	for seed in first ..< first + runs {
 		// Named by the test's generator, not the seed's: see a_power_run_is_its_seeds_alone.
 		base, _ := os.temp_directory(context.temp_allocator)
