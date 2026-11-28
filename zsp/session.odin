@@ -2252,15 +2252,13 @@ on_ack :: proc(s: ^Session, r: ^Reader) {
 			owed[c.row] = true
 		}
 	}
+	// Rows of which something is still to be sent: by a Row or a Cell task, or by a Fill that left off in the midst of one.
 	tasked := make(map[Id]bool, context.temp_allocator)
-	for t in s.tasks[s.task_head:] {
-		if t.kind == .Row || t.kind == .Cell {
-			tasked[t.row] = true
-		}
-	}
-	for t in s.first[s.first_head:] {
-		if t.kind == .Row || t.kind == .Cell {
-			tasked[t.row] = true
+	for list in ([][]Task{s.tasks[s.task_head:], s.first[s.first_head:]}) {
+		for t in list {
+			if t.kind == .Row || t.kind == .Cell || (t.kind == .Fill && t.at != {}) {
+				tasked[t.row] = true
+			}
 		}
 	}
 	for u in s.unacked[:done] {
