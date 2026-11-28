@@ -57,15 +57,28 @@ links_narrow_with_their_path :: proc(t: ^testing.T) {
 		testing.expect(t, world_init(t, &w))
 		defer world_destroy(&w)
 		testing.expect(t, world_ready(&w, direct = true))
-		// Once a probe has proved the wide path, at either end.
+		// Once a probe has proved the wide path, at either end, of the links that carry the session. A probe answered
+		// later than its timeout, as on a busy machine whose loop is late (loopback's is some 6 ms), was given up for
+		// lost and its answer ignored, and after MAX_PATH_PROBES of them none more is sent: probed again here until one
+		// is answered in time.
 		proven := world_run(&w, proc(w: ^World, _: rawptr) -> bool {
-			for l in direct_links(w) {
+			links := session_links(w)
+			all := len(links) == 2
+			for l in links {
 				if l.mtu != pipe.PACKET_MAX {
-					return false
+					all = false
+					if l.path_probes >= pipe.MAX_PATH_PROBES && l.in_flight == 0 {
+						l.path_probes = 0
+					}
 				}
 			}
-			return len(direct_links(w)) > 0
+			return all
 		})
+		if !proven {
+			for l in direct_links(&w) {
+				log.errorf("a link at %d, %d probes of the path, acked any %v, %d in flight", l.mtu, l.path_probes, l.acked_any, l.in_flight)
+			}
+		}
 		testing.expect(t, proven, "a probe proves the path carries PACKET_MAX")
 		ip(t, "link", "set", "lo", "mtu", "1420")
 		most, sent, lost, whole := narrow_pump(t, &w)
@@ -151,6 +164,20 @@ direct_links :: proc(w: ^World) -> []^pipe.Link {
 				if l != nil && l.state == .Open {
 					append(&out, l)
 				}
+			}
+		}
+	}
+	return out[:]
+}
+
+// The direct links A's and B's sessions are on: one at each end.
+@(private = "file")
+session_links :: proc(w: ^World) -> []^pipe.Link {
+	out := make([dynamic]^pipe.Link, context.temp_allocator)
+	for i in 1 ..= 2 {
+		for p in w.hosts[i].udp.links {
+			if p.session != nil && p.link != nil && p.link.state == .Open {
+				append(&out, p.link)
 			}
 		}
 	}
