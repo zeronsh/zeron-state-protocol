@@ -311,15 +311,21 @@ def test_permissions():
     cc = c.client()
     cc.watch(1, 1, "x")
     cc.until(lambda: len(cc.list(1, "x")) == 1)
-    # c is revoked, with everything running: the relay hears from a, and c from being refused.
+    # c is revoked, with everything running: the relay hears from a, and c from being refused. c is held up meanwhile,
+    # as a busy machine may hold it (a Windows runner's did: store-failures' run 46146093006).
+    held = Thread(target=pause, args=(c.p, 1.5))
+    held.start()
+    time.sleep(0.05)
     zspd("revoke", a.dir, zspd("key", c.dir))
     ca.put(1, "x", 2, [b"after"])
     cb = b.client()
     cb.watch(1, 1, "x")
     cb.until(lambda: len(cb.list(1, "x")) == 2)
-    cc.drain(0.5)
+    # And c's own client is told, once c's node has the roster that revokes it: b's having the row says nothing of when
+    # c does, which hears from the relay in its own time.
+    cc.until(lambda: cc.windows.get(1, {}).get("denied") and 1 not in cc.scopes)
+    held.join()
     assert len(cc.rows) == 1
-    assert cc.windows[1]["denied"] and 1 not in cc.scopes  # and c's own client is told
 
     # A scope granted while everything runs is open at once; its readers cannot write.
     two = int(zspd("scope", a.dir, "signed"))
