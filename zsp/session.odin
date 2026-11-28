@@ -1,6 +1,7 @@
 package zsp
 
 import "base:runtime"
+import "core:container/avl"
 import "core:slice"
 import "core:strings"
 
@@ -87,6 +88,10 @@ Session :: struct {
 	queued:    map[Id]Queued, // where a row's task was queued, believed only while that task is there and still to do
 	fills:     [2][dynamic]int, // where Fill tasks were queued, in `tasks` and in `first`, likewise
 	fills_head: [2]int, // those before, done
+	fill_index: [2]avl.Tree(Fill_Entry), // of those still to come, for whether one will send all of a range
+	fill_ready: bool, // the index is made
+	fill_stale: bool, // to be made again from `fills` before it is next looked at
+	fill_gen:   u64, // counts what the index let go of for a Fill queued, which a step undone would have to put back
 	hurrying:  bool, // within on_recon, of one of them
 	cells:     Cells_Frame,
 	cursor:    u64, // into the event ring
@@ -182,12 +187,12 @@ Task :: struct {
 	settled: bool,
 	restart: bool,
 	denied:  bool,
-	// Of a Fill, whose it is, and which rows it sends. Owed to the peer's watch `watch`, what is said of which is queued
-	// after it; or to nothing of the peer's, as one of this end's own watch is. Every row of the range, or, to a
-	// partial peer, those it watches when they are sent. What it has still to reach is from `lo` on: a row begun, and
-	// left off for want of room, lies before that, its cells from `at` on still to be sent.
+	// Of a Fill, whose it is: owed to the peer's watch `watch`, what is said of which is queued after it; or to nothing
+	// of the peer's, as one of this end's own watch is. It sends the rows the peer would keep, as they are when they are
+	// sent: every row of the range to a full replica, and to anyone else those it then watches (see fill_keeps). What it
+	// has still to reach is from `lo` on: a row begun, and left off for want of room, lies before that, its cells from
+	// `at` on still to be sent. None is queued where one still to come will send all of its range (see queue).
 	owed:    bool,
-	watched: bool,
 	at:      Key,
 	row:     Id,
 	watch:   u64,
@@ -349,6 +354,10 @@ session_close :: proc(s: ^Session) {
 	delete(s.queued)
 	delete(s.fills[0])
 	delete(s.fills[1])
+	if s.fill_ready {
+		avl.destroy(&s.fill_index[0], false)
+		avl.destroy(&s.fill_index[1], false)
+	}
 	delete(s.refused)
 	session_forget(s)
 	delete(s.owed)
@@ -1017,19 +1026,27 @@ HURRY_LIMIT :: 1024
 
 // Queues tasks after all others; or, of a watch hurried, in `first`, which is done before them, and before the rest of
 // one of them under way, which goes on after: in its own order, so that what a watch hurried is owed goes before what
-// is said once it has been.
+// is said once it has been. A Fill is not queued where one still to come will send all of its range, as it is when it
+// is sent (fill_covers): comparing a range over and over, or being asked for it over and over, while what was found to
+// be lacking is still on its way, would queue it over and over. That one goes before whatever is queued now, after it,
+// in its queue, so what is said of a watch after this is still said after those rows. (It may be owed to another
+// watch, or none: then the watch is only compared again, if it is, and found to lack nothing more than is queued.)
 @(private)
 queue :: proc(s: ^Session, first: bool, tasks: ..Task) {
 	list := &s.first if first else &s.tasks
-	for t, i in tasks {
+	for t in tasks {
 		#partial switch t.kind {
 		case .Row:
-			s.queued[t.row] = {first, len(list) + i}
+			s.queued[t.row] = {first, len(list)}
 		case .Fill:
-			append(&s.fills[int(first)], len(list) + i)
+			if fill_covers(s, t.lo, t.hi, first) {
+				continue
+			}
+			append(&s.fills[int(first)], len(list))
+			fill_index_put(s, first, len(list), t.lo, t.hi)
 		}
+		append(list, t)
 	}
-	append(list, ..tasks)
 }
 
 // Where a task was queued: believed only while the task there is still to be done, and is the one it was. So what a
@@ -1058,7 +1075,7 @@ recon_unfilled :: proc(s: ^Session, w: ^Watch) {
 	n := s.node
 	hi := w.hi
 	for which in 0 ..< 2 {
-		for at in s.fills[which][s.fills_head[which]:] {
+		for at in fills_pending(s, which == 1) {
 			t := queued_task(s, {which == 1, at})
 			if t != nil && t.kind == .Fill && t.owed && t.watch == w.id && key_less(t.lo, hi) && !key_less(t.hi, w.hi) {
 				hi = t.lo if key_less(w.lo, t.lo) else w.lo
@@ -1074,7 +1091,7 @@ recon_unfilled :: proc(s: ^Session, w: ^Watch) {
 // queued again, as being asked for it over and over, while it is still on its way, would have it queued over and over.
 // One begun has sent some of it as it was then, and is not counted on for the rest. Of what goes first, only what goes
 // first counts: what goes after it would come after what says a window is level. (What a Fill still to come will send
-// is a range: see fill_queued.)
+// is a range: see fill_covers.)
 @(private)
 row_queued :: proc(s: ^Session, row: Id, first: bool) -> bool {
 	if q, ok := s.queued[row]; ok && (q.first || !first) {
@@ -1093,27 +1110,135 @@ push_row :: proc(s: ^Session, row: Id, first: bool) {
 	}
 }
 
-// Whether a Fill still to come will send all of a range, as it is when it is sent: then no other is queued for it, as
-// comparing a range over and over, while what was found to be lacking is still on its way, would queue it over and
-// over. What a Fill still has to reach is what is left of its range, from `lo` (a row it has begun lies before that).
-// One that sends only what the peer then watches counts only for one that would send no more. Of what goes first, only
-// what goes first counts, as for a row.
+// Where Fills were queued, of those not yet done: they are done in order, so those done are those before the first not.
 @(private)
-fill_queued :: proc(s: ^Session, lo, hi: Key, first: bool, watched: bool) -> bool {
-	for which in ([]bool{true, false} if !first else []bool{true}) {
-		fills, head := &s.fills[int(which)], &s.fills_head[int(which)]
-		// Tasks are done in order: those of Fills done are those before the first not done.
-		for head^ < len(fills) && queued_task(s, {which, fills[head^]}) == nil {
-			head^ += 1
+fills_pending :: proc(s: ^Session, first: bool) -> []int {
+	fills, head := &s.fills[int(first)], &s.fills_head[int(first)]
+	for head^ < len(fills) {
+		if t := queued_task(s, {first, fills[head^]}); t != nil && t.kind == .Fill {
+			break
 		}
-		for at, n := head^, 0; at < len(fills) && n < 16; at, n = at + 1, n + 1 { // more is what it costs, not what it saves
-			t := queued_task(s, {which, fills[at]})
-			if t != nil && t.kind == .Fill && (watched || !t.watched) && !key_less(lo, t.lo) && !key_less(t.hi, hi) {
-				return true
+		head^ += 1
+	}
+	return fills[head^:]
+}
+
+// The Fills of a queue still to come, by where each begins, for whether one will send all of a range, however many there
+// are. None in the index lies within another but the one under way, which has gone on from where it began: one that
+// lies within one queued after it is let go of, since that is done after it, and one within one queued before it is not
+// queued at all (queue). So of those that begin at or before a key, the one that begins last ends last, and one look
+// finds whether any holds a range. What is done, or was taken back, is let go of as it is come upon. Kept beside
+// `fills`, and made again from them where a step undone takes back one that another was let go of for.
+@(private)
+Fill_Entry :: struct {
+	lo, hi: Key, // as queued
+	at:     int, // in its queue
+}
+
+@(private)
+fill_index :: proc(s: ^Session, first: bool) -> ^avl.Tree(Fill_Entry) {
+	if !s.fill_ready {
+		for &t in s.fill_index {
+			avl.init_cmp(&t, proc(a, b: Fill_Entry) -> slice.Ordering {
+				a, b := a, b
+				if c := key_cmp(&a.lo, &b.lo); c != 0 {
+					return .Less if c < 0 else .Greater
+				}
+				return slice.cmp(a.at, b.at)
+			})
+		}
+		s.fill_ready = true
+	}
+	if s.fill_stale {
+		s.fill_stale = false
+		for which in 0 ..< 2 {
+			avl.destroy(&s.fill_index[which], false)
+			for at in fills_pending(s, which == 1) {
+				if t := queued_task(s, {which == 1, at}); t != nil && t.kind == .Fill {
+					fill_index_put(s, which == 1, at, t.lo, t.hi)
+				}
+			}
+		}
+	}
+	return &s.fill_index[int(first)]
+}
+
+// An entry's Fill, if it is still to be done and is the one it was: as queued, or, under way, gone on from there.
+@(private)
+fill_entry_task :: proc(s: ^Session, first: bool, e: Fill_Entry, head: int) -> ^Task {
+	t := queued_task(s, {first, e.at})
+	if t == nil || t.kind != .Fill || t.hi != e.hi || (t.lo != e.lo && (e.at != head || key_less(t.lo, e.lo))) {
+		return nil
+	}
+	return t
+}
+
+// Goes over the index from `lo`: back from the last that begins at or before it, or on from the first that begins at or
+// after it. Through the tree's own ways: something is put where `lo` would be, at no place in a queue, and taken out
+// again as soon as the way from it is had. Should that not be had, nothing is gone over: then no Fill is found to send
+// a range, and one is queued that need not have been, but none is ever taken to send what it does not.
+@(private)
+fill_walk :: proc(tree: ^avl.Tree(Fill_Entry), lo: Key, after: bool) -> (it: avl.Iterator(Fill_Entry)) {
+	at, _, err := avl.find_or_insert(tree, Fill_Entry{lo = lo, at = -1 if after else max(int)})
+	if err != nil || at == nil {
+		return
+	}
+	it = avl.iterator_from_pos(tree, at, .Forward if after else .Backward)
+	_, _ = avl.iterator_next(&it)
+	avl.iterator_remove(&it)
+	return
+}
+
+// Whether a Fill still to come will send all of a range, as it is when it is sent. Of what goes first, only what goes
+// first counts, as for a row.
+@(private)
+fill_covers :: proc(s: ^Session, lo, hi: Key, first: bool) -> bool {
+	for which in ([]bool{true, false} if !first else []bool{true}) {
+		tree := fill_index(s, which)
+		head := s.first_head if which else s.task_head
+		list := s.first[:] if which else s.tasks[:]
+		if head < len(list) && list[head].kind == .Fill && !key_less(lo, list[head].lo) && !key_less(list[head].hi, hi) {
+			return true // the one under way, from as far as it has gone
+		}
+		it := fill_walk(tree, lo, after = false)
+		for node in avl.iterator_next(&it) {
+			e := node.value
+			if fill_entry_task(s, which, e, head) == nil {
+				avl.iterator_remove(&it)
+			} else if e.at != head {
+				if !key_less(e.hi, hi) {
+					return true
+				}
+				break // of those before it, none ends later
 			}
 		}
 	}
 	return false
+}
+
+// A Fill queued, as fill_covers found none to send all of it: of those that begin within it, those that end within it
+// are let go of, being done before it.
+@(private)
+fill_index_put :: proc(s: ^Session, first: bool, at: int, lo, hi: Key) {
+	tree := fill_index(s, first)
+	head := s.first_head if first else s.task_head
+	it := fill_walk(tree, lo, after = true)
+	for node in avl.iterator_next(&it) {
+		e := node.value
+		if fill_entry_task(s, first, e, head) == nil {
+			avl.iterator_remove(&it)
+		} else if e.at != head {
+			if key_less(hi, e.hi) {
+				break // nor any after it
+			}
+			avl.iterator_remove(&it)
+			s.fill_gen += 1
+		}
+	}
+	// One left of a Fill taken back from the same place, beginning at the same key, is this one now.
+	if node, inserted, _ := avl.find_or_insert(tree, Fill_Entry{lo, hi, at}); node != nil && !inserted {
+		node.value.hi = hi
+	}
 }
 
 // A task is done, of whichever queue it was.
@@ -1150,7 +1275,7 @@ on_unwatch :: proc(s: ^Session, id: u64) {
 	}
 	// What was queued for it is owed to it no longer: nor to what may come by its name.
 	for which in 0 ..< 2 {
-		for at in s.fills[which][s.fills_head[which]:] {
+		for at in fills_pending(s, which == 1) {
 			if t := queued_task(s, {which == 1, at}); t != nil && t.kind == .Fill && t.watch == id {
 				t.owed = false
 			}
@@ -1743,13 +1868,18 @@ recon_compare :: proc(s: ^Session, r: ^Reader, wants: ^Wants, scope: Scope, lo, 
 }
 
 // Sends a range the peer lacks, as it is when it is done, not now: so that what is queued for it is one task, however
-// many rows it has, and none if a Fill still to come will send it, however often it is asked for. To a partial peer,
-// only the rows it then watches. Owed to the peer's watch `watch`, if it is the one that answers it (see `Task`).
+// many rows it has, and none if a Fill still to come will send it, however often it is asked for (see queue). Owed to
+// the peer's watch `watch`, if it is the one that answers it (see `Task`).
 @(private)
 push_range :: proc(s: ^Session, lo, hi: Key, watch: u64, owed: bool) {
-	if !fill_queued(s, lo, hi, s.hurrying, !s.peer_full) {
-		queue(s, s.hurrying, {kind = .Fill, watch = watch, owed = owed, watched = !s.peer_full, lo = lo, hi = hi})
-	}
+	queue(s, s.hurrying, {kind = .Fill, watch = watch, owed = owed, lo = lo, hi = hi})
+}
+
+// Whether a Fill sends a row it reaches: what the peer would keep. A full replica keeps everything; anyone else, what it
+// watches, as it does when the row is sent: what it let go of meanwhile, it is not sent.
+@(private)
+fill_keeps :: proc(s: ^Session, key: Key) -> bool {
+	return s.peer_full || watched(s, key)
 }
 
 @(private)
@@ -3048,6 +3178,9 @@ pump :: proc(s: ^Session) {
 		}
 		clear(&s.fills[0])
 		s.fills_head[0] = 0
+		if s.fill_ready {
+			avl.destroy(&s.fill_index[0], false)
+		}
 	}
 	if s.first_head == len(s.first) && len(s.first) > 0 {
 		clear(&s.first)
@@ -3057,6 +3190,9 @@ pump :: proc(s: ^Session) {
 		}
 		clear(&s.fills[1])
 		s.fills_head[1] = 0
+		if s.fill_ready {
+			avl.destroy(&s.fill_index[1], false)
+		}
 	}
 	if tasks_idle(s) && len(s.queued) > 0 {
 		clear(&s.queued)
@@ -3227,7 +3363,7 @@ run_task :: proc(s: ^Session, t: ^Task) {
 				return
 			}
 			t.lo = key_next(leaf.key)
-			if !task.watched || watched(s, leaf.key) {
+			if fill_keeps(s, leaf.key) {
 				row := key_row(leaf.key)
 				if next, more := emit_run(s, row, {}, {row[0], row[1], 256 << 8, 0, 0}); more {
 					t.row, t.at = row, next
@@ -3327,6 +3463,8 @@ resync :: proc(s: ^Session) {
 				w.lo, w.hi = bounds[i][0], bounds[i][1]
 			}
 			append(&s.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, restart = true})
+			// Not through queue: what was queued before goes before what says the window begins again, and is no
+			// part of what it is shown after.
 			append(&s.tasks, Task{kind = .Fill, watch = w.id, owed = true, lo = w.lo, hi = w.hi})
 			settled := true
 			for &it in n.interests {

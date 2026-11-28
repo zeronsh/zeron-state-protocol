@@ -145,6 +145,8 @@ store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 @(private)
 Session_Mark :: struct {
 	out, tasks, task_head, refused, unacked, first, first_head, hurried: int,
+	fills, fills_head:                        [2]int,
+	fill_gen:                                 u64,
 	head, first_task:                         Task,
 	cells:                                    Cells_Frame,
 	seq_out, cursor, whole_to, seq_in, ack_at: u64,
@@ -163,6 +165,9 @@ session_mark :: proc(s: ^Session) -> (m: Session_Mark) {
 		first     = len(s.first),
 		first_head = s.first_head,
 		hurried   = len(s.hurried),
+		fills     = {len(s.fills[0]), len(s.fills[1])},
+		fills_head = s.fills_head,
+		fill_gen  = s.fill_gen,
 		refused   = len(s.refused),
 		unacked   = len(s.unacked),
 		cells     = s.cells,
@@ -200,6 +205,13 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 		s.first[s.first_head] = m.first_task
 	}
 	resize(&s.hurried, m.hurried)
+	// Where Fills were queued, as they were; and their index, which may have let go of one for a Fill taken back, made
+	// again. (One it holds of a Fill taken back is let go of when come upon: see fill_entry_task.)
+	for which in 0 ..< 2 {
+		resize(&s.fills[which], m.fills[which])
+	}
+	s.fills_head = m.fills_head
+	s.fill_stale ||= s.fill_gen != m.fill_gen
 	if s.task_head < len(s.tasks) {
 		s.tasks[s.task_head] = m.head
 	}
