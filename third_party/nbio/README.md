@@ -33,7 +33,7 @@ within a second with the release's `core:nbio`, and passes with this copy.
 
 ## What differs from the release
 
-Each has a test in `host/nbio_test.odin` that fails without it, where the platform it is on runs it.
+Each has a test in `host/nbio_test.odin` (or where it says) that fails without it, where the platform it is on runs it.
 
 All platforms:
 - `nbio.odin`, `Operation.system_error`: the system's own code for the failure an operation ended with, taken where it
@@ -42,6 +42,9 @@ All platforms:
   an operation is no larger.
 - `impl_posix.odin`, `impl_linux.odin`: what a removed operation took hold of, all the same, is let go of: a socket
   accepted or connected, or a file opened, which nobody would otherwise ever close.
+- `impl.odin`, `_release_thread_event_loop`: the platform's `_destroy` is called before the operations' pool is let go
+  of, not after, so that what it takes from the system of them may still be read (on Windows, what its port still
+  holds).
 
 kqueue (macOS, the BSDs), `impl_posix.odin`:
 - `add_pending` and `timeout_and_delete`: looked up, then assigned, rather than `map_entry` (#8642).
@@ -71,6 +74,19 @@ Windows, `impl_windows.odin`:
   wakes a little early, was none, and the loop spun until it was over; one of more than some 49 days wrapped round.
 - `check_timeouts`: the first timeout due is taken out of the tree before it is completed. The release walked the tree
   with an iterator holding the next node, which a callback removing that timeout freed under it.
+- `_Event_Loop.iocp`, `_Event_Loop.afd`, `_init`, `_destroy`, `__tick`: each event loop has a completion port, and a
+  handle on the socket driver for polls, of its own; `_destroy` closes the driver's handle, takes what its port still
+  holds, and closes it. The release had every loop of the process share one of each (`g`), and whichever loop waited
+  took what came. What a loop let go of had left under way (as a host, which removes what it has under way, closes its
+  sockets and lets go of its loop at once) came to another, which read the operation from the pool let go of with the
+  first loop, and died; and each completion of any loop woke every other, so that one asked to wait went round
+  instead. A full `odin test host` on a 20-thread Windows machine, its tests on as many threads, crashed in four or
+  five each run. No upstream issue yet. Tests: `host/loops_test.odin`.
+- `_create_socket`, `_open_sync`, `_associate_handle`, `_associate_socket`: what cannot be tied to the loop's port is
+  closed, and refused with an error (`Association_Error.No_Event_Loop`, new, where the thread has no loop). The release
+  asserted it always could be: with no loop on the thread it was tied to the shared port, or, with no loop left in the
+  process, to none, and the assertion failed; and a socket of a layered service provider that cannot skip the port on
+  success failed it too. Test: `host/loops_windows_test.odin`.
 
 ## Not here, but of the same release
 

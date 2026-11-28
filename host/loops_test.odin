@@ -1,0 +1,140 @@
+package host
+
+import "core:net"
+import "core:sync"
+import "core:testing"
+import "core:thread"
+import "core:time"
+import "../third_party/nbio"
+
+// Event loops of several threads at once, each its own: as an embedder has with a host on each of two threads, and as
+// the host's tests have, each on a thread of the test runner's. core:nbio (dev-2026-11) on Windows gave every loop of a
+// process one completion port, and whichever loop was waiting on it took what came, another's too, and handed it over.
+
+// A loop let go of with operations it removed still under way, as host_destroy lets go of its loop: what the system
+// then says of them is nothing of another loop's. On Windows it came, by the port every loop shared, to the loop that
+// next waited on it, which read the operation from memory let go of with the first loop, and died: `odin test host`,
+// with its tests on as many threads as the machine has, crashed in four or five of them every run.
+@(test)
+loop_let_go_of_leaves_nothing_to_another :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	waiting := nbio.timeout(time.Minute, proc(_: ^nbio.Operation) {}) // so that each tick waits on the system
+	defer nbio.remove(waiting)
+
+	Other :: struct {
+		began, heard: int,
+		failed:       bool,
+	}
+	for _ in 0 ..< 20 {
+		o: Other
+		// Each loop begun, given operations that wait, made to take them back, and let go of, all while this one does
+		// not wait: what the system says of them is left for whichever loop waits next.
+		other := thread.create_and_start_with_poly_data(&o, proc(o: ^Other) {
+			if nbio.acquire_thread_event_loop() != nil {
+				o.failed = true
+				return
+			}
+			received, rerr := nbio.create_udp_socket(.IP4)
+			polled, perr := nbio.create_udp_socket(.IP4)
+			if rerr != nil || perr != nil || net.bind(received, {net.IP4_Loopback, 0}) != nil || net.bind(polled, {net.IP4_Loopback, 0}) != nil {
+				o.failed = true
+				nbio.release_thread_event_loop()
+				return
+			}
+			buf: [16]byte
+			recv := nbio.recv_poly(received, {buf[:]}, o, proc(_: ^nbio.Operation, o: ^Other) {o.heard += 1})
+			poll := nbio.poll_poly(polled, .Receive, o, proc(_: ^nbio.Operation, o: ^Other) {o.heard += 1})
+			later := nbio.timeout_poly(time.Minute, o, proc(_: ^nbio.Operation, o: ^Other) {o.heard += 1})
+			o.began = 3
+			nbio.remove(recv)
+			nbio.remove(poll)
+			nbio.remove(later)
+			net.close(received)
+			net.close(polled)
+			nbio.release_thread_event_loop()
+		})
+		thread.join(other)
+		thread.destroy(other)
+		if !testing.expect(t, !o.failed && o.began == 3, "the other loop could not begin") {
+			return
+		}
+		// What the system said of the other loop's operations, were it this loop's to take.
+		for _ in 0 ..< 3 {
+			testing.expect(t, nbio.tick(5 * time.Millisecond) == nil)
+		}
+		testing.expectf(t, o.heard == 0, "%d removed operations of the other loop were heard of", o.heard)
+	}
+}
+
+// A loop asked to wait, waits, however busy another is meanwhile. On Windows each completion of any loop woke whichever
+// waited on the port they shared, this one too, which handed it over and went round again: asked for 50 ms at a time,
+// it went round hundreds of times in 300 ms (as loop_waits_out_a_wait_of_under_a_millisecond did beside other tests).
+@(test)
+loop_waits_for_nothing_of_another :: proc(t: ^testing.T) {
+	Busy :: struct {
+		stop, failed: bool,
+		went:         int,
+	}
+	b: Busy
+	other := thread.create_and_start_with_poly_data(&b, proc(b: ^Busy) {
+		if nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&b.failed, true)
+			return
+		}
+		defer nbio.release_thread_event_loop()
+		socket, err := nbio.create_udp_socket(.IP4)
+		sender, serr := net.make_unbound_udp_socket(.IP4)
+		if err != nil || serr != nil || net.bind(socket, {net.IP4_Loopback, 0}) != nil {
+			sync.atomic_store(&b.failed, true)
+			return
+		}
+		defer net.close(socket)
+		defer net.close(sender)
+		at, _ := net.bound_endpoint(socket)
+		for !sync.atomic_load(&b.stop) {
+			// A read the system has under way until a datagram comes for it, which it completes by the loop's port.
+			got := false
+			buf: [16]byte
+			nbio.recv_poly(socket, {buf[:]}, &got, proc(_: ^nbio.Operation, got: ^bool) {got^ = true})
+			net.send_udp(sender, {1}, at)
+			start := time.tick_now()
+			for !got && time.tick_since(start) < 5 * time.Second {
+				if nbio.tick(10 * time.Millisecond) != nil {
+					break
+				}
+			}
+			if !got {
+				sync.atomic_store(&b.failed, true)
+				return
+			}
+			sync.atomic_add(&b.went, 1)
+		}
+	})
+	defer {
+		sync.atomic_store(&b.stop, true)
+		thread.join(other)
+		thread.destroy(other)
+	}
+	for begun := time.tick_now(); sync.atomic_load(&b.went) == 0 && !sync.atomic_load(&b.failed) && time.tick_since(begun) < 5 * time.Second; {
+		time.sleep(time.Millisecond)
+	}
+
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	waiting := nbio.timeout(time.Minute, proc(_: ^nbio.Operation) {}) // so that each tick waits on the system
+	ticks := 0
+	start := time.tick_now()
+	for time.tick_since(start) < 300 * time.Millisecond {
+		testing.expect(t, nbio.tick(50 * time.Millisecond) == nil)
+		ticks += 1
+	}
+	nbio.remove(waiting)
+	went := sync.atomic_load(&b.went)
+	failed := sync.atomic_load(&b.failed)
+	testing.expectf(t, !failed && went > 10, "the other loop was not busy: %d reads, failed %v", went, failed)
+	// Waiting, 6 or 7 (a wait ends a little early at times, and the next makes it up); woken by the other, hundreds.
+	testing.expectf(t, ticks <= 12, "ticks of 50 ms went round %d times in 300 ms, while another loop read %d times", ticks, went)
+}

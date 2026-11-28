@@ -332,6 +332,8 @@ Association_Error :: enum {
 	Invalid_Handle,
 	// No network connection, or the network stack is not initialized.
 	Network_Unreachable,
+	// ZSP: this thread has no event loop to associate it with (on Windows, where a handle is tied to one loop's port).
+	No_Event_Loop,
 }
 
 /*
