@@ -2839,6 +2839,12 @@ run_tasks :: proc(s: ^Session) -> bool {
 			if !window_open(s, first = true) {
 				break
 			}
+			// What goes first may go past a shut window, and what has changed may not. What says a window is level
+			// waits for that, with all after it: a row moved, while the window was filled, from what was still to be
+			// filled into what was, is in neither, and is sent whole only as a change while the window is not level.
+			if s.first[s.first_head].kind == .Synced && s.cursor != s.node.events.next {
+				break
+			}
 			s.in_first = true
 			go = unit_step(s, run_task, &s.first[s.first_head])
 			s.in_first = false

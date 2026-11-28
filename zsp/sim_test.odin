@@ -2789,6 +2789,91 @@ review6_hurried_window_settles_after_its_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, held_when_settled, 21)
 }
 
+// What says a window hurried is level waits for what has changed in it to be said first, though what goes first may
+// go past a shut window and what has changed may not: else a row moved, while the window was being filled, from what was
+// still to be filled to what was filled already would be in neither, and once the window was level only its move would
+// be said of it, not what it holds.
+@(test)
+hurried_level_waits_for_what_changed :: proc(t: ^testing.T) {
+	state := seeded(98)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 1, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	owner, phone := s.nodes[0], s.nodes[1]
+	list := List{1 << 32 | 5, 5}
+	ROWS :: 100 // of 1000 bytes: what shuts the window, as small as it is (see below), and the rest less than what goes first may go past it
+	put :: proc(s: ^Sim, x: ^Sim_Node, order: u64, id: Id = {}) -> Id {
+		s.now += 3
+		x.node.now = sim_now(s, x)
+		place: [24]byte
+		put_u64(place[:], 1 << 32 | 5)
+		put_u64(place[8:], 5)
+		put_u64(place[16:], order)
+		if id != {} {
+			_ = node_write(&x.node, {{id, PLACE, .Place, node_stamp(&x.node), place[:]}}) // moved, and nothing else
+			free_all(context.temp_allocator)
+			return id
+		}
+		value: [1000]byte
+		row := node_id(&x.node, 1)
+		_ = node_write(&x.node, {{row, PLACE, .Place, node_stamp(&x.node), place[:]}, {row, DATA, .Value, node_stamp(&x.node), value[:]}})
+		free_all(context.temp_allocator)
+		return row
+	}
+	last: Id
+	for i in 0 ..< ROWS {
+		last = put(&s, owner, 10 * u64(i))
+	}
+	sim_link(&s, 1, 0)
+	sim_settle(&s)
+	pt, at := s.links[0].a, s.links[0].b
+	testing.expect(t, window_held(at) && at.window.size == WINDOW_MIN) // the way is quick: as small as it is
+	ui := sim_client(&s, phone)
+	defer session_close(ui)
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 1000, {data = true})
+	sim_drain(ui)
+	out := slice.clone(session_output(pt))
+	session_sent(pt, len(out))
+	testing.expect(t, session_input(at, out))
+	delete(out)
+	testing.expect_value(t, len(at.hurried), 1)
+
+	// The owner fills the window until it is shut, the phone saying nothing of what it took.
+	for window_open(at) {
+		out = slice.clone(session_output(at))
+		session_sent(at, len(out))
+		testing.expect(t, len(out) > 0 && session_input(pt, out))
+		delete(out)
+	}
+	testing.expect(t, at.first_head < len(at.first))
+	// The last row, still to be filled, moves to what was filled first.
+	put(&s, owner, 5, last)
+	testing.expect(t, at.cursor < owner.node.events.next)
+	out = slice.clone(session_output(at))
+	session_sent(at, len(out))
+	testing.expect(t, session_input(pt, out))
+	delete(out)
+	for task in at.first[at.first_head:] {
+		testing.expect(t, task.kind != .Fill) // all it was filled with went past the shut window
+	}
+	for w in at.watches {
+		testing.expectf(t, !w.level || at.cursor == owner.node.events.next, "level with %d of %d changes said", at.cursor, owner.node.events.next)
+	}
+
+	sim_settle(&s)
+	sim_drain(ui)
+	count :: proc(x: ^Sim_Node, row: Id) -> (n: int) {
+		cells := row_scan(&x.node.store, row)
+		for _ in tree_next(&cells) {
+			n += 1
+		}
+		return
+	}
+	testing.expect(t, count(owner, last) > 0)
+	testing.expectf(t, count(phone, last) == count(owner, last), "the row moved has %d of its %d cells", count(phone, last), count(owner, last))
+}
+
 // A watch replaced is not hurried for the one it was: what replaces it, however large, waits its turn.
 @(test)
 review6_replaced_watch_is_not_hurried :: proc(t: ^testing.T) {
