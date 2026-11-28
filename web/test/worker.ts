@@ -169,8 +169,10 @@ function request<T>(name: string, a: { signal?: AbortSignal } | (() => T | Promi
   });
 }
 
-// BroadcastChannel: what is said is heard a turn later by every other of the name.
+// BroadcastChannel: what is said is heard a turn later by every other of the name; or as `between` has it, which may hold
+// it back, or drop it, keeping no order between what different senders say, as a browser keeps none.
 const channels = new Map<string, Set<Channel>>();
+let between: ((from: Channel, to: Channel, data: unknown, hear: () => void) => void) | undefined;
 class Channel {
   readonly name: string;
   onmessage: ((e: { data: unknown }) => void) | null = null;
@@ -182,7 +184,9 @@ class Channel {
     for (const c of channels.get(this.name) ?? []) {
       if (c === this) continue;
       const copy = structuredClone(data);
-      setTimeout(() => c.onmessage?.({ data: copy }));
+      const hear = () => c.onmessage?.({ data: copy });
+      if (between) between(this, c, copy, hear);
+      else setTimeout(hear);
     }
   }
   close(): void {
@@ -1078,10 +1082,55 @@ for (const when of ["heard of", "not yet heard of"] as const) {
   }
 }
 
+// Runs f on a clock the test moves, for timers of a second and more, which are then due only as the test says.
+async function clocked(
+  f: (advance: (ms: number) => Promise<void>, turns: () => Promise<void>, later: (at: number, f: () => void) => void, clock: () => number) => Promise<void>,
+): Promise<void> {
+  const timers = new Map<object, { at: number; f: () => void }>();
+  let now = 0;
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const turns = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((done) => realSet(done, 0)); // what is said, heard
+  };
+  const advance = async (ms: number) => {
+    const until = now + ms;
+    for (;;) {
+      const due = [...timers].filter(([, t]) => t.at <= until).sort(([, x], [, y]) => x.at - y.at)[0];
+      if (!due) break;
+      timers.delete(due[0]);
+      now = due[1].at;
+      due[1].f();
+      await turns();
+    }
+    now = until;
+  };
+  globalThis.setTimeout = ((f: () => void, ms = 0, ...rest: unknown[]) => {
+    if (ms < 1000) return realSet(f, ms, ...rest);
+    const handle = {};
+    timers.set(handle, { at: now + ms, f });
+    return handle;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((h: unknown) => (timers.has(h as object) ? timers.delete(h as object) : realClear(h as ReturnType<typeof setTimeout>))) as typeof clearTimeout;
+  // Runs f at that time on the clock, however soon.
+  const later = (at: number, g: () => void) => void timers.set({}, { at: Math.max(at, now), f: g });
+  try {
+    await f(advance, turns, later, () => now);
+  } finally {
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+}
+
 // A worker holding the store that is stuck opening it, waiting on a file that never opens, does not say it is there, but
-// for once, as it is first asked: what waits on it is given up on. Many waiting on it ask whether it is there, as one does
-// at a time, for a worker that hears another ask need not ask too: what the holder says, every worker hears.
-{
+// for once, as it is first asked: what waits on it is given up on. Many waiting on it ask whether it is there one at a
+// time, for a worker that hears another ask, or the holder say it is there, within its silence need not ask itself: what
+// the holder says, every worker hears. So of eight waiting, a tenth of a second apart, the first asks, and the holder says
+// once that it is there; the first whose silence then passes with nothing heard asks again, unanswered; and every other,
+// having heard both, gives up with it, after as long again. Two in all, however many wait, so long as what one says is
+// heard before another's silence ends: a worker asks at most once a silence, and so twice at most, should none hear
+// another in time. On a clock the test moves, so that what is said is heard before any silence ends, as here it always is.
+await clocked(async (advance, turns) => {
   const stuck = pause("stuck", "tree"); // never let go of
   const a = await worker();
   await a.tell({ open: { name: "stuck" } });
@@ -1090,18 +1139,65 @@ for (const when of ["heard of", "not yet heard of"] as const) {
   let anyone = 0;
   const spy = new Channel("zsp:stuck");
   spy.onmessage = (e) => void ((e.data as { anyone?: true }).anyone && anyone++);
-  const waiting = [];
+  const waiting: Awaited<ReturnType<typeof worker>>[] = [];
   for (let i = 0; i < 8; i++) {
     const f = await worker();
     await f.tell({ open: { name: "stuck" } });
-    waiting.push(Promise.race([f.tell({ ask: 1, op: "identity", args: [] }), sleep(15000)]).then(() => answered(f.said, 1)));
-    await sleep(100);
+    void f.tell({ ask: 1, op: "identity", args: [] });
+    waiting.push(f);
+    await turns();
+    await advance(100);
   }
-  const said = await Promise.all(waiting);
+  await advance(4 * 3000);
   spy.close();
   console.log(`     eight waiting on a holder stuck opening the store: ${anyone} asked whether it is there`);
+  const said = waiting.map((f) => answered(f.said, 1));
   assert(said.every((x) => x?.name === "StoreLocked"), `asked of a holder stuck opening the store: ${JSON.stringify(said)}`);
-  assert(anyone <= 4, `${anyone} asked whether it is there, each for itself`);
+  assert.equal(anyone, 2, `${anyone} asked whether it is there, rather than one at a time`);
+});
+
+// And however late what each says is heard, as a busy browser may be later than a silence's stagger, or than a silence: each
+// worker asks whether the stuck holder is there twice at most, once a silence, and every one gives up on it, in time. What
+// each worker says comes to each other in order, as a browser's channel has it, and in none with another's.
+for (const seed of [1, 2, 3, 4, 5, 6]) {
+  await clocked(async (advance, turns, later, clock) => {
+    let r = seed * 2654435761;
+    const random = () => ((r = (r * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const store = `stuck-late-${seed}`;
+    const stuck = pause(store, "tree"); // never let go of
+    const a = await worker();
+    await a.tell({ open: { name: store } });
+    void a.tell({ ask: 1, op: "identity", args: [] });
+    await stuck.reached;
+    const [aCh] = channels.get("zsp:" + store)!;
+    const asked = new Map<Channel, number>(); // by each worker that asked
+    const last = new Map<Channel, Map<Channel, number>>(); // when what each said to each last comes
+    between = (from, to, data, hear) => {
+      if (to === aCh && (data as { anyone?: true }).anyone) asked.set(from, (asked.get(from) ?? 0) + 1);
+      const of = last.get(from) ?? (last.set(from, new Map()), last.get(from)!);
+      const at = Math.max(clock() + Math.floor(random() * 2000), of.get(to) ?? 0);
+      of.set(to, at);
+      later(at, hear);
+    };
+    const waiting: Awaited<ReturnType<typeof worker>>[] = [];
+    try {
+      for (let i = 0; i < 8; i++) {
+        const f = await worker();
+        await f.tell({ open: { name: store } });
+        void f.tell({ ask: 1, op: "identity", args: [] });
+        waiting.push(f);
+        await turns();
+        await advance(100);
+      }
+      await advance(10 * 3000);
+    } finally {
+      between = undefined;
+    }
+    const said = waiting.map((f) => answered(f.said, 1));
+    assert(said.every((x) => x?.name === "StoreLocked"), `${seed}: asked of a holder stuck opening the store: ${JSON.stringify(said)}`);
+    const most = Math.max(0, ...asked.values());
+    assert(most <= 2, `${seed}: a worker asked whether it is there ${most} times`);
+  });
 }
 
 // And one that holds the store again, its node having failed, says it is there when first asked, whatever it said as it held
