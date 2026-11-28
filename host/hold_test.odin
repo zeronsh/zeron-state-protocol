@@ -93,9 +93,10 @@ hold_one_node_to_a_store :: proc(t: ^testing.T) {
 	testing.expect(t, string(kept) == string(key), "the device's key was changed")
 
 	host_destroy(&a)
+	since := len(heard.said)
 	resumed := host_init(&b, {dir = dir, full = true})
 	context.logger = logger
-	testing.expect(t, resumed, "the store is not let go of when its node is done")
+	testing.expectf(t, resumed, "the store is not let go of when its node is done: %v", heard.said[since:])
 	if resumed {
 		host_destroy(&b)
 	}

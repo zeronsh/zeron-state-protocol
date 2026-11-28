@@ -81,6 +81,7 @@ udp_open :: proc(h: ^Host, port: int) -> bool {
 	err: net.Create_Socket_Error
 	u.socket, err = nbio.create_udp_socket(.IP4)
 	if err != nil {
+		report(.Error, "could not make a UDP socket")
 		return false
 	}
 	if berr := net.bind(u.socket, {net.IP4_Any, port}); berr != nil {

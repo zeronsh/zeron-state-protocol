@@ -300,7 +300,12 @@ host_init :: proc(h: ^Host, config: Config) -> (started: bool) {
 		dir_unlock(h.lock)
 		delete(h.dir)
 	}
-	h.secret = device_secret(h.dir, true) or_return
+	secret, kept := device_secret(h.dir, true)
+	if !kept {
+		report(.Error, "could not read or make the device's key in ", h.dir)
+		return false
+	}
+	h.secret = secret
 	h.device = zsp.x25519_public(h.secret)
 	h.shared = make([]byte, SHARED_BUFFER)
 	// The event loop's first failure is its last, for the thread: so whether it can be made is found out first. Where it
