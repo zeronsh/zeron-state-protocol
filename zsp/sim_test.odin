@@ -3544,6 +3544,252 @@ a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// A Fill that answers a partial peer's watch sends it only what it still watches when each row is sent: let go of the
+// watch, and the rest is not sent. (Review of #16 at 7803ee4, 2.)
+@(test)
+a_fill_sends_only_what_is_still_watched :: proc(t: ^testing.T) {
+	state := seeded(124)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 1, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	for i in 0 ..< 300 {
+		sim_put_big(&s, s.nodes[0], 5, u64(i), 2000)
+	}
+	sim_link(&s, 1, 0) // the partial replica dials
+	sim_settle(&s)
+	at := s.links[0].b // the full replica's end: its peer is partial
+	testing.expect(t, !at.peer_full)
+	at.peer_took = false // as with a peer that says nothing of what it took: nothing is held to a window
+	list := List{1 << 32 | 5, 5}
+	// Said to hold nothing of it: what answers is a Fill.
+	sim_watch(at, 7, list_lo(list), list_hi(list), 0, {data = true, known = true})
+	first := len(session_output(at))
+	session_sent(at, first)
+	testing.expect(t, !tasks_idle(at), "the Fill was done at once: the test does not test")
+	f: [dynamic]byte
+	defer delete(f)
+	frame := frame_begin(&f, .Unwatch)
+	write_varint(&f, 7)
+	frame_end(&f, frame)
+	testing.expect(t, session_input(at, f[:]))
+	testing.expect_value(t, len(at.watches), 0)
+	after := 0
+	for len(session_output(at)) > 0 {
+		after += len(session_output(at))
+		session_sent(at, len(session_output(at)))
+	}
+	testing.expectf(t, after < 1024, "%d bytes were sent after the watch was let go of (%d before)", after, first)
+	free_all(context.temp_allocator)
+}
+
+// A watch asked for over and over, said to hold nothing of what it watches, is answered by one Fill while that one is
+// still to come. (Review of #16 at 7803ee4, 2.)
+@(test)
+watched_again_is_filled_once :: proc(t: ^testing.T) {
+	state := seeded(125)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
+	defer sim_destroy(&s)
+	for i in 0 ..< 100 {
+		sim_put(&s, s.nodes[0], u64(i))
+	}
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	at := s.links[0].b // the relay's end: its peer is a full replica
+	list := List{1 << 32 | 5, 5}
+	fills :: proc(s: ^Session) -> (n: int) {
+		for x in s.tasks[s.task_head:] {
+			n += int(x.kind == .Fill)
+		}
+		for x in s.first[s.first_head:] {
+			n += int(x.kind == .Fill)
+		}
+		return
+	}
+	for _ in 0 ..< 50 {
+		sim_watch(at, 7, list_lo(list), list_hi(list), 0, {data = true, known = true})
+	}
+	testing.expect_value(t, fills(at), 1)
+	sim_settle(&s)
+	free_all(context.temp_allocator)
+}
+
+// Whether a Fill still to come will send all of a range is known however many are queued: more than one list holds
+// (LIST_MAX), and whatever a step undone took back. (Review of #16 at 7803ee4, 3.)
+@(test)
+fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
+	state := seeded(126)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
+	defer sim_destroy(&s)
+	GAPS :: LIST_MAX + 10
+	for i in 0 ..= GAPS {
+		sim_put(&s, s.nodes[0], u64(2 * i)) // with a key it does not list between each two
+	}
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	at := s.links[0].b // the relay's end: its peer is a full replica
+	list := List{1 << 32 | 5, 5}
+	tasks :: proc(s: ^Session) -> int {
+		return len(s.tasks) - s.task_head + len(s.first) - s.first_head
+	}
+	// Listing a key between each two it holds: a range it lacks at each.
+	recon := make([dynamic]byte, context.temp_allocator)
+	at_ := frame_begin(&recon, .Recon)
+	write_varint(&recon, 0)
+	write_key(&recon, scope_lo(1))
+	write_key(&recon, scope_hi(1))
+	append(&recon, u8(Part.List))
+	write_varint(&recon, GAPS)
+	prev: Key
+	for i in 0 ..< GAPS {
+		key := place_key(list, u64(2 * i + 1), {1 << 32, 1000 + u64(i)})
+		write_key_delta(&recon, prev, key)
+		write_u64(&recon, 0)
+		prev = key
+	}
+	frame_end(&recon, at_)
+	before := tasks(at)
+	testing.expect(t, session_input(at, recon[:]))
+	testing.expect_value(t, tasks(at) - before, GAPS + 1)
+	// And then that it holds nothing of the scope, over and over: one Fill, however many are before it.
+	whole := make([dynamic]byte, context.temp_allocator)
+	at_ = frame_begin(&whole, .Recon)
+	write_varint(&whole, 0)
+	write_key(&whole, scope_lo(1))
+	write_key(&whole, scope_hi(1))
+	append(&whole, u8(Part.Print))
+	write_varint(&whole, 0)
+	write_u64(&whole, 0)
+	write_u64(&whole, 0)
+	frame_end(&whole, at_)
+	before = tasks(at)
+	for _ in 0 ..< 50 {
+		testing.expect(t, session_input(at, whole[:]))
+	}
+	testing.expect_value(t, tasks(at) - before, 1)
+	clear(&at.tasks)
+	clear(&at.first)
+	at.task_head, at.first_head = 0, 0
+	free_all(context.temp_allocator)
+
+	// A step undone takes back a Fill for which one within it was let go of: that one is still to come, and found.
+	ranges :: proc(i: int) -> (lo, hi: Key) {
+		lo = Key{1 << 32 | 5, 5, u64(10 * i), 0, 0}
+		return lo, key_next(lo)
+	}
+	queue(at, false, {kind = .Synced, watch = 999}) // under way, and no Fill
+	small_lo, small_hi := ranges(1)
+	push_range(at, small_lo, small_hi, 0, false)
+	m := session_mark(at)
+	push_range(at, scope_lo(1), scope_hi(1), 0, false)
+	testing.expect_value(t, len(at.tasks), 3)
+	session_restore(at, &m)
+	push_range(at, small_lo, small_hi, 0, false)
+	testing.expect_value(t, len(at.tasks), 2)
+	// Fills taken back, and their places taken by Rows: what is queued after them is found.
+	m = session_mark(at)
+	for i in 2 ..< 18 {
+		lo, hi := ranges(i)
+		push_range(at, lo, hi, 0, false)
+	}
+	session_restore(at, &m)
+	for i in 0 ..< 16 {
+		queue(at, false, {kind = .Row, row = {1 << 32, 5000 + u64(i)}})
+	}
+	push_range(at, scope_lo(1), scope_hi(1), 0, false)
+	n := len(at.tasks)
+	push_range(at, scope_lo(1), scope_hi(1), 0, false)
+	testing.expect_value(t, len(at.tasks), n)
+	clear(&at.tasks)
+	at.task_head = 0
+	free_all(context.temp_allocator)
+}
+
+// Whether a Fill still to come will send all of a range is what going over every one would say, whatever is queued,
+// done, gone on with, or taken back by a step undone.
+@(test)
+fills_covered_as_all_would_say :: proc(t: ^testing.T) {
+	state := seeded(127)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
+	defer sim_destroy(&s)
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	at := s.links[0].b // the relay's end: its peer is a full replica
+	key :: proc(i: int) -> Key {
+		return {1 << 32 | 5, 5, u64(i), 0, 0}
+	}
+	range :: proc() -> (lo, hi: Key) {
+		a := rand.int_max(64)
+		return key(a), key(a + 1 + rand.int_max(min(64 - a, 1 + rand.int_max(64))))
+	}
+	every :: proc(s: ^Session, lo, hi: Key, first: bool) -> bool {
+		for which in ([]bool{true, false} if !first else []bool{true}) {
+			list, head := s.tasks[:], s.task_head
+			if which {
+				list, head = s.first[:], s.first_head
+			}
+			for x in list[head:] {
+				if x.kind == .Fill && !key_less(lo, x.lo) && !key_less(x.hi, hi) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	push :: proc(t: ^testing.T, s: ^Session) {
+		lo, hi := range()
+		first := rand.int_max(3) == 0
+		covered := every(s, lo, hi, first)
+		n := len(s.first if first else s.tasks)
+		s.hurrying = first
+		push_range(s, lo, hi, 0, false)
+		s.hurrying = false
+		testing.expect_value(t, len(s.first if first else s.tasks) == n, covered)
+	}
+	for _ in 0 ..< 20_000 {
+		switch rand.int_max(12) {
+		case 0 ..< 6:
+			push(t, at)
+		case 6:
+			queue(at, rand.int_max(2) == 0, {kind = .Row, row = {1 << 32, u64(rand.int_max(1000))}})
+		case 7, 8:
+			// The one under way goes on, or is done.
+			first := rand.int_max(2) == 0
+			list, head := &at.tasks, &at.task_head
+			if first {
+				list, head = &at.first, &at.first_head
+			}
+			if head^ < len(list) {
+				if x := &list[head^]; x.kind == .Fill && rand.int_max(2) == 0 && key_less(key_next(x.lo), x.hi) {
+					x.lo = key_next(x.lo)
+				} else {
+					head^ += 1
+				}
+			}
+		case 9:
+			m := session_mark(at)
+			for _ in 0 ..< rand.int_max(8) {
+				push(t, at)
+			}
+			session_restore(at, &m)
+		case:
+			lo, hi := range()
+			first := rand.int_max(3) == 0
+			testing.expect_value(t, fill_covers(at, lo, hi, first), every(at, lo, hi, first))
+		}
+		free_all(context.temp_allocator)
+	}
+	clear(&at.tasks)
+	clear(&at.first)
+	at.task_head, at.first_head = 0, 0
+}
+
 // A way between two sessions as a network is: so many bytes a round at most, arriving so many rounds after they went.
 @(private)
 Sim_Way :: struct {
