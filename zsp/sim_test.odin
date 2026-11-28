@@ -1408,7 +1408,8 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 }
 
 // What a full replica watches whole is level once every scope of it is: not once one of them is said to be level
-// twice, as a peer that compares it all afresh says it, while the other is still on its way.
+// twice, as a peer that compares it all afresh says it, while the other is still on its way. Else one becoming partial
+// would be partial from its next start, what it wrote in the other scope never compared.
 @(test)
 roots_are_level_each_once :: proc(t: ^testing.T) {
 	state := seeded(43)
@@ -1417,6 +1418,11 @@ roots_are_level_each_once :: proc(t: ^testing.T) {
 	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
 	defer sim_destroy(&s)
 	laptop := s.nodes[1]
+	for i in 0 ..< 5 {
+		sim_put(&s, laptop, u64(i))
+	}
+	sim_restart(&s, laptop, full = false)
+	testing.expect(t, laptop.node.becoming && !laptop.node.whole)
 	sim_link(&s, 1, 0)
 	la, lb := s.links[0].a, s.links[0].b
 	// Which root a frame says is level, if it says one is.
@@ -1478,7 +1484,7 @@ roots_are_level_each_once :: proc(t: ^testing.T) {
 	held = max(u64) - 1
 	lb.recompare = true
 	settle(t, &s, la, lb, &held)
-	testing.expect(t, la.settled && la.told)
+	testing.expect(t, la.settled && la.told && laptop.node.whole)
 }
 
 // A partial replica lets go of what it no longer watches: of a list nobody has watched for long enough, and, when it
