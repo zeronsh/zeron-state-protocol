@@ -22,6 +22,7 @@ Slow_Disk :: struct {
 	want_pages:  map[Page_No]struct{},
 	want_blocks: map[u64]struct{},
 	unguarded: int, // reads of what was not at hand, outside any step
+	dropped: int, // segments
 }
 
 SLOW_BLOCK :: 4096
@@ -58,6 +59,7 @@ slow_disk :: proc(d: ^Slow_Disk) -> Disk {
 		log_end = inner.log_end,
 		log_drop = proc(data: rawptr, segment: u64) {
 			d := (^Slow_Disk)(data)
+			d.dropped += 1
 			memory_disk(&d.m).log_drop(&d.m, segment)
 		},
 		log_truncate = proc(data: rawptr, off: u64) {
@@ -181,11 +183,16 @@ slow_settle :: proc(t: ^testing.T, d: ^Slow_Disk, s: ^Store) {
 }
 
 // A store whose reads may answer "not yet", under commits, crashes, evictions and fetches in any order, holds the
-// same as one that always answers, and nothing read while something was missing is ever believed.
+// same as one that always answers, and nothing read while something was missing is ever believed. And its segments
+// are evacuated as the store has it (see evacuate_test.odin): once settled, none but the last is half dead, or holds
+// nothing living, or is said to be wasted once dropped. Which are, depends on the seed: a segment whose cells mostly go
+// on living is rightly kept, however old.
 @(test)
 slow_store_matches_quick :: proc(t: ^testing.T) {
-	FIRST :: #config(ZSP_SLOW_FIRST, 0)
-	for seed in FIRST ..< FIRST + #config(ZSP_SLOW_SEEDS, 8) {
+	FIRST, SEEDS :: #config(ZSP_SLOW_FIRST, 0), #config(ZSP_SLOW_SEEDS, 8)
+	evacuated := 0
+	defer testing.expectf(t, SEEDS == 1 || evacuated > 0, "no segment was ever evacuated") // one seed, run alone, may not
+	for seed in FIRST ..< FIRST + SEEDS {
 		sweep_seed(t, "ZSP_SLOW_FIRST", "ZSP_SLOW_SEEDS", u64(seed))
 		state := seeded(u64(seed) + 700)
 		context.random_generator = rand.default_random_generator(&state)
@@ -255,11 +262,34 @@ slow_store_matches_quick :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, d.unguarded, 0)
 		testing.expectf(t, d.missed > 1000, "only %d reads missed", d.missed)
-		first := max(u64)
-		for seg in d.m.log {
-			first = min(first, seg)
+		// Settled: each segment worst wasted, while any is at least half dead, evacuated and dropped at a checkpoint.
+		for _ in 0 ..< 1000 {
+			slow_settle(t, &d, &s)
+			if len(s.evacuated) == 0 {
+				break
+			}
+			store_flush(&s)
+			testing.expect(t, store_checkpoint(&s))
 		}
-		testing.expectf(t, first > 2, "segments were not evacuated: the first is %d", first)
+		store_flush(&s)
+		d.all = true
+		last := store_tail(&s) / SEGMENT
+		living := make(map[u64]int, context.temp_allocator)
+		cells := tree_scan(&s, s.cells, KEY_MIN, KEY_MAX)
+		for leaf in tree_next(&cells) {
+			living[place_unpack(leaf.val).off / SEGMENT] += 1
+		}
+		waste := tree_scan(&s, s.waste, KEY_MIN, KEY_MAX)
+		for leaf in tree_next(&waste) {
+			seg, dead := leaf.key[4], leaf.val[0]
+			testing.expectf(t, seg in d.m.log, "seed %d: segment %d is dropped, and still said to be %d dead", seed, seg, dead)
+			testing.expectf(t, seg == last || dead < SEGMENT / 2, "seed %d: segment %d is %d dead of %d, and kept", seed, seg, dead, SEGMENT)
+		}
+		for seg in d.m.log {
+			testing.expectf(t, seg == last || living[seg] > 0, "seed %d: segment %d holds nothing living, and is kept", seed, seg)
+		}
+		d.all = false
+		evacuated += d.dropped
 		testing.expectf(t, !s.failed, "seed %d failed", seed)
 		store_close(&s)
 		store_close(&q)
