@@ -519,4 +519,36 @@ class Tearing extends MemoryVolume {
   rmSync(dir, { recursive: true, force: true });
 }
 
+// A store's directory made, and each above it made with it, is kept in the one it was made in as it is made: each synced,
+// deepest first, and so is the one they were made in. Windows flushes no directory, and NTFS keeps one with the first file
+// flushed in it.
+if (process.platform !== "win32") {
+  const base = mkdtempSync(join(tmpdir(), "zsp-store-"));
+  const dir = join(base, "a", "b", "c");
+  const open = fs.openSync, fsync = fs.fsyncSync;
+  const paths = new Map<number, string>();
+  const synced: string[] = [];
+  fs.openSync = ((path: fs.PathLike, ...rest: unknown[]) => {
+    const fd = (open as (...a: unknown[]) => number)(path, ...rest);
+    paths.set(fd, String(path));
+    return fd;
+  }) as typeof fs.openSync;
+  fs.fsyncSync = (fd: number) => (synced.push(paths.get(fd) ?? "?"), fsync(fd));
+  syncBuiltinESMExports();
+  let s: Store;
+  try {
+    s = await opened(new NodeVolume(dir));
+  } finally {
+    fs.openSync = open;
+    fs.fsyncSync = fsync;
+    syncBuiltinESMExports();
+  }
+  const real = fs.realpathSync.native(base);
+  const want = [join(real, "a", "b", "c"), join(real, "a", "b"), join(real, "a"), real];
+  const made = synced.filter((p) => want.includes(p));
+  assert.deepEqual(made.slice(0, 4), want, `the directories made were not each kept, deepest first: ${synced}`);
+  await s.close();
+  rmSync(base, { recursive: true, force: true });
+}
+
 console.log("ok");

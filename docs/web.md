@@ -121,6 +121,12 @@ whose node stopped, or could not start, breaks the pipes it carried, and gets in
 the device, as its clients dialling again do: so the device runs again once it can, and is tried no more often than they dial.
 A store is named by a path of the origin's file system, under `zsp/`, whose empty parts are none: `"notes"`, `"notes/"` and
 `"/notes"` are one store, with one lock; a name of no parts, or with `.`, `..` or a backslash, is a `RangeError`.
+What is durable is what a file's flush made so. In Node, a store's directory, and each above it made with it, is also synced
+into the one it was made in as it is made, on Linux, the BSDs and macOS; Windows flushes no directory, and NTFS keeps one made
+with the first file flushed in it, which comes before anything there is said to be durable. The origin private file system
+gives no way to sync a directory, and the File System standard promises nothing of when one made by `getDirectoryHandle` is
+kept, nor any file's name in it: only what `flush()` of a sync access handle writes is said to be written. A store there is as
+sure of its directory, and of its files being found, as its browser makes the origin's file system across a loss of power.
 
 **The store's lock is let go of only once none of its files is open, or being opened.** Each file is held by its handle until
 it is closed, and the next to have the lock would find it held. So a worker whose node fails, whether as it opens or after,
