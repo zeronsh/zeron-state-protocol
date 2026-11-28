@@ -6,8 +6,16 @@ package zsp
 // rather than after all that was handed over before it. The window is what keeps the way busy and no more: two and a
 // half times the most delivered in a while, per millisecond, times the least a round trip has ever taken on the
 // session, as BBR reckons it (which twice is, and which, of a peer that says what it took a little late, or in a
-// lump, leaves the way idle now and then). (Ever: a round trip taken later may have waited behind what the window let wait, and taken for the least,
-// would let more wait, and so on. A way that becomes slower is mostly a way taken afresh, by a session anew.)
+// lump, leaves the way idle now and then). (Ever: a round trip taken later may have waited behind what the window let
+// wait, and taken for the least, would let more wait, and so on.)
+//
+// But a way can become slower than any window makes it, as a peer that is busy says what it took later and later: then
+// the least it ever took is no round trip of the way now, and a window of what is delivered in it, a round trip that
+// is longer, shrinks to its least and stays there, whatever the way and the peer could take. What the window lets wait
+// makes a round trip at most WINDOW_GAIN halves of the least, as it holds no more than that many halves of what is
+// delivered in it: so once every round trip for as long as the most delivered is kept (WINDOW_RATE_KEPT) has been
+// longer than WINDOW_STALE times the least, none of that was the window's doing, and the least of them is the least
+// the way now takes. (And a shorter one, taken later, is the least again at once.)
 //
 // But never as less than WINDOW_RTT_LEAST. A peer says what it took once it has taken in a whole message, and a round
 // trip shorter than taking one in is no round trip of the way: on a way of a millisecond, a window of a few
@@ -30,6 +38,7 @@ WINDOW_SAMPLE :: 16 << 10 // a round trip is timed once for so many bytes
 WINDOW_GAIN :: 5 // halves: the window is so many halves of what is delivered in a round trip
 WINDOW_RTT_LEAST :: 20 // ms: the least round trip the window is reckoned for
 WINDOW_RATE_KEPT :: 2000 // ms: the most delivered is that of this long
+WINDOW_STALE :: 3 // times the least round trip, more than WINDOW_GAIN halves: longer than the window makes it
 
 Window :: struct {
 	size:       u64, // zero until first reckoned: WINDOW_START
@@ -41,6 +50,8 @@ Window :: struct {
 	rate:       u64, // most delivered lately, bytes per ms
 	rate_at:    u64,
 	rtt:        u64, // least round trip, ms
+	recent:     u64, // least round trip since recent_at, ms
+	recent_at:  u64,
 }
 
 @(private)
@@ -130,6 +141,16 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 		}
 		if w.rtt == 0 || rtt < w.rtt {
 			w.rtt = rtt
+		}
+		// Every round trip for so long longer than the window makes them: the way is slower now.
+		if w.recent == 0 || rtt < w.recent {
+			w.recent = rtt
+		}
+		if now - min(w.recent_at, now) > WINDOW_RATE_KEPT {
+			if w.recent_at != 0 && w.recent > WINDOW_STALE * max(w.rtt, WINDOW_RTT_LEAST) {
+				w.rtt = w.recent
+			}
+			w.recent, w.recent_at = rtt, now
 		}
 		w.size = clamp(WINDOW_GAIN * w.rate * max(w.rtt, WINDOW_RTT_LEAST) / 2, WINDOW_MIN, WINDOW_MAX)
 	}

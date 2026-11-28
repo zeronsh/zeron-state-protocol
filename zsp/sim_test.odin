@@ -3594,6 +3594,75 @@ held_to_a_window :: proc(t: ^testing.T) {
 	testing.expectf(t, whole >= 0 && f64(whole) <= 1.05 * f64(whole_unheld), "brought level in %d rounds, %d without a window", whole, whole_unheld)
 }
 
+// A peer that comes to say what it took later than it did, as one that is busy does, is sent as much as the way takes
+// still: the window grows to what is delivered while word of it comes, rather than shrink to its least and stay there,
+// held to the least round trip it ever saw. And one that is not late is not taken to be, however much the window
+// lets wait on the way: it stays what keeps the way busy, and no more.
+@(test)
+window_follows_a_peer_late_to_say :: proc(t: ^testing.T) {
+	late_to_say(t, late = true)
+}
+
+@(test)
+window_takes_no_wait_of_its_own_for_the_way :: proc(t: ^testing.T) {
+	late_to_say(t, late = false)
+}
+
+@(private)
+late_to_say :: proc(t: ^testing.T, late: bool) {
+	state := seeded(113)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	big, fresh := s.nodes[0], s.nodes[1]
+	list := List{1 << 32 | 5, 5}
+	ROWS :: 5000 // of 2000 bytes: 10 MB
+	for i in 0 ..< ROWS {
+		sim_put_big(&s, big, 5, u64(i), 2000)
+	}
+	sim_link(&s, 1, 0)
+	l := s.links[0] // fresh dials: l.a is its, l.b the big one's
+	up, down: Sim_Way
+	defer sim_way_destroy(&up)
+	defer sim_way_destroy(&down)
+	// Rounds of 10 ms; 16 KiB a round each way (1.6 MB/s), arriving a round later: a round trip of 20 ms, but what the
+	// fresh one says, from round LATE on, comes 8 rounds later still, as from a peer too busy to say sooner; and for
+	// longer than the most delivered is kept (WINDOW_RATE_KEPT).
+	LATE :: 40
+	whole := -1
+	most: u64
+	for round in 0 ..< 20_000 {
+		s.now += 10
+		big.node.now = sim_now(&s, big)
+		fresh.node.now = sim_now(&s, fresh)
+		sim_way_send(l.a, &up, round, 9 if late && round >= LATE else 1)
+		sim_way_send(l.b, &down, round, 1)
+		sim_way_deliver(&up, l.b, round, 16 << 10)
+		sim_way_deliver(&down, l.a, round, 16 << 10)
+		if round > LATE + 300 {
+			most = max(most, l.b.window.size)
+		}
+		if whole < 0 && store_range(&fresh.node.store, list_lo(list), list_hi(list)).count == ROWS {
+			whole = round
+			break
+		}
+		free_all(context.temp_allocator)
+	}
+	// 10 MB at 16 KiB a round is some 640 rounds; with word of it 100 ms late, a window of what is delivered in that is
+	// some 400 KB. Held to 64 KiB, some 1,700 rounds.
+	fmt.printfln("     10 MB brought level in %d rounds; the window at most %d KiB (rtt %d, rate %d)%s", whole, most >> 10, l.b.window.rtt, l.b.window.rate, " once word came late" if late else "")
+	testing.expectf(t, whole >= 0 && whole <= 800, "brought level in %d rounds", whole)
+	if late {
+		testing.expectf(t, most >= 256 << 10, "the window grew to no more than %d KiB", most >> 10)
+	} else {
+		// What keeps 1.6 MB/s busy over 20 ms is some 32 KB, and the window is its least, 64 KiB, or 2.5 times what is
+		// delivered in the least round trip there is (30 ms here: the round a Took waits to be sent in counts).
+		testing.expectf(t, l.b.window.rtt <= 30, "the window took a round trip of %d ms, of its own wait, for the way's", l.b.window.rtt)
+		testing.expectf(t, most <= 160 << 10, "the window grew to %d KiB, of its own wait", most >> 10)
+	}
+}
+
 // Both ends count the same bytes: a sender, once all is said, is said to have had all it made taken; and one whose
 // peer says nothing of what it took holds nothing back, and is sent no Took.
 @(test)
