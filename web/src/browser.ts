@@ -97,14 +97,14 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     quitting?.abort(); // what the device's clients deliver, as it closes, may never be: they give up on it, saying so
     options.onFailure?.(error);
   };
-  // A worker that threw is gone, and answers nothing: it is stopped, every pipe it carried is broken, so that its clients
-  // dial again, and what it was asked is settled here. One that had started may have been doing it, which is Uncertain;
+  // A worker that threw is gone, and answers nothing: it is stopped, as any is, told to go first, so that it closes the
+  // store's files itself rather than leave them held, for ever as Chromium has held them, for whoever has the store next;
+  // every pipe it carried is broken, so that its clients dial again, and what it was asked is settled here. One that had started may have been doing it, which is Uncertain;
   // what may be asked again is asked of a worker started anew, as one that had started is; one that never started did
   // nothing, and nothing more can be asked of it, nor dialled, but is said to fail.
   const threw = (w: Worker, error: Error, started: boolean) => {
     if (w !== worker) return;
-    worker = undefined;
-    w.terminate();
+    stop(w);
     const next = started && state === "running"; // started anew, as it would be once the tab is back
     const uncertain = new Uncertain(`${error.message}, as this was asked: it may or may not have been done`);
     for (const [id, a] of answers) {
