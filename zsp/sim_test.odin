@@ -3707,8 +3707,52 @@ fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// A client's window begun again, as when it fell behind, is sent what it is asked for after that, though a Fill queued
+// before would send it all: that goes before what says the window begins again, and the client lets go of what came
+// of it. (Neon's review of #16 at 5c8c38b, P16R2-1.)
+@(test)
+a_window_begun_again_is_filled_after :: proc(t: ^testing.T) {
+	state := seeded(128)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	for i in 0 ..< 100 {
+		sim_put(&s, x, u64(i))
+	}
+	list := List{1 << 32 | 5, 5}
+	ui := sim_client(&s, x)
+	defer session_close(ui)
+	mid := Key{list[0], list[1], 10, 0, 0}
+	sim_watch(ui, 7, list_lo(list), mid, 0, {data = true, live = true})
+	sim_drain(ui)
+	for &w in ui.watches {
+		testing.expect(t, w.id != 7 || w.level, "the window was never level")
+	}
+	queue(ui, false, {kind = .Fill, watch = 8, owed = true, lo = list_lo(list), hi = list_hi(list)}) // of another window
+	resync(ui) // it fell behind
+	restart := -1
+	for x, i in ui.tasks[ui.task_head:] {
+		if x.kind == .Synced && x.restart && x.watch == 7 {
+			restart = ui.task_head + i
+		}
+	}
+	testing.expect(t, restart >= 0, "nothing says the window begins again: the test does not test")
+	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true}) // and asks for more of it
+	after := false
+	for x, i in ui.tasks[ui.task_head:] {
+		at := ui.task_head + i
+		after ||= at > restart && x.kind == .Fill && !key_less(list_lo(list), x.lo) && !key_less(x.hi, list_hi(list))
+	}
+	testing.expect(t, after, "nothing after what says the window begins again sends what it asked for")
+	sim_drain(ui)
+	free_all(context.temp_allocator)
+}
+
 // Whether a Fill still to come will send all of a range is what going over every one would say, whatever is queued,
-// done, gone on with, or taken back by a step undone.
+// done, gone on with, or taken back by a step undone, and with nothing counted that goes before what says a window
+// begins again while that is still to be said.
 @(test)
 fills_covered_as_all_would_say :: proc(t: ^testing.T) {
 	state := seeded(127)
@@ -3727,13 +3771,20 @@ fills_covered_as_all_would_say :: proc(t: ^testing.T) {
 		return key(a), key(a + 1 + rand.int_max(min(64 - a, 1 + rand.int_max(64))))
 	}
 	every :: proc(s: ^Session, lo, hi: Key, first: bool) -> bool {
+		// Nothing before what says a window begins again counts while that is still to be said: in `first`, nothing.
+		barrier := -1
+		for x, i in s.tasks[s.task_head:] {
+			if x.kind == .Synced && x.restart {
+				barrier = s.task_head + i
+			}
+		}
 		for which in ([]bool{true, false} if !first else []bool{true}) {
 			list, head := s.tasks[:], s.task_head
 			if which {
 				list, head = s.first[:], s.first_head
 			}
-			for x in list[head:] {
-				if x.kind == .Fill && !key_less(lo, x.lo) && !key_less(x.hi, hi) {
+			for x, i in list[head:] {
+				if (barrier < 0 || (!which && head + i > barrier)) && x.kind == .Fill && !key_less(lo, x.lo) && !key_less(x.hi, hi) {
 					return true
 				}
 			}
@@ -3751,7 +3802,7 @@ fills_covered_as_all_would_say :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(s.first if first else s.tasks) == n, covered)
 	}
 	for _ in 0 ..< 20_000 {
-		switch rand.int_max(12) {
+		switch rand.int_max(13) {
 		case 0 ..< 6:
 			push(t, at)
 		case 6:
@@ -3773,9 +3824,18 @@ fills_covered_as_all_would_say :: proc(t: ^testing.T) {
 		case 9:
 			m := session_mark(at)
 			for _ in 0 ..< rand.int_max(8) {
-				push(t, at)
+				if rand.int_max(4) == 0 {
+					append(&at.tasks, Task{kind = .Synced, watch = 1, restart = true})
+					restart_begun(at, len(at.tasks) - 1)
+				} else {
+					push(t, at)
+				}
 			}
 			session_restore(at, &m)
+		case 10:
+			// What says a window begins again, as resync queues it.
+			append(&at.tasks, Task{kind = .Synced, watch = 1, restart = true})
+			restart_begun(at, len(at.tasks) - 1)
 		case:
 			lo, hi := range()
 			first := rand.int_max(3) == 0

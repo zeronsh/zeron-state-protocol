@@ -92,6 +92,7 @@ Session :: struct {
 	fill_ready: bool, // the index is made
 	fill_stale: bool, // to be made again from `fills` before it is next looked at
 	fill_gen:   u64, // counts what the index let go of for a Fill queued, which a step undone would have to put back
+	restart_at: int, // in `tasks`, the last Synced that says a window begins again: see restart_pending
 	hurrying:  bool, // within on_recon, of one of them
 	cells:     Cells_Frame,
 	cursor:    u64, // into the event ring
@@ -955,7 +956,8 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	same := false
 	if flags.data && !flags.adopt {
 		mine = store_range(&n.store, lo, hi)
-		same = flags.known && asked == {lo, hi} && mine == theirs
+		// Not while what says a window begins again is still to be said: what the client said it held, it lets go of then.
+		same = flags.known && asked == {lo, hi} && mine == theirs && restart_pending(s) < 0
 		if !same && flags.known && !(theirs.count == 0 && s.role == .Open) {
 			recon = recon_prepare(s, id, lo, hi, theirs, mine)
 		}
@@ -1090,11 +1092,12 @@ recon_unfilled :: proc(s: ^Session, w: ^Watch) {
 // Whether a Row task still to come will send this row whole, as it is when it is sent, whoever asked: then it is not
 // queued again, as being asked for it over and over, while it is still on its way, would have it queued over and over.
 // One begun has sent some of it as it was then, and is not counted on for the rest. Of what goes first, only what goes
-// first counts: what goes after it would come after what says a window is level. (What a Fill still to come will send
-// is a range: see fill_covers.)
+// first counts: what goes after it would come after what says a window is level; and none that goes before what says a
+// window begins again (restart_pending). (What a Fill still to come will send is a range: see fill_covers.)
 @(private)
 row_queued :: proc(s: ^Session, row: Id, first: bool) -> bool {
-	if q, ok := s.queued[row]; ok && (q.first || !first) {
+	barrier := restart_pending(s)
+	if q, ok := s.queued[row]; ok && (q.first || !first) && (barrier < 0 || (!q.first && q.at > barrier)) {
 		if t := queued_task(s, q); t != nil && t.kind == .Row && t.row == row && t.lo == {} {
 			return true
 		}
@@ -1107,6 +1110,31 @@ row_queued :: proc(s: ^Session, row: Id, first: bool) -> bool {
 push_row :: proc(s: ^Session, row: Id, first: bool) {
 	if !row_queued(s, row, first) {
 		queue(s, first, {kind = .Row, row = row})
+	}
+}
+
+// Where in `tasks` the last Synced that says a window begins again is, while it is still to be said; else -1. Until it
+// is, what goes before it, everything in `first` and what is before it in `tasks`, is no part of what that window is
+// shown after it, which begins with nothing: nothing queued since may count on that to send what it would. (Only resync
+// says a window begins again, all of a client's windows at once.)
+@(private)
+restart_pending :: proc(s: ^Session) -> int {
+	r := s.restart_at
+	return r if r >= s.task_head && r < len(s.tasks) && s.tasks[r].kind == .Synced && s.tasks[r].restart else -1
+}
+
+// A Synced that says a window begins again was put in `tasks` at `at`: the Fills of the index, all before it, count for
+// nothing queued after (restart_pending), and are let go of. By the time it is said, they are done.
+@(private)
+restart_begun :: proc(s: ^Session, at: int) {
+	s.restart_at = at
+	if s.fill_ready {
+		for &t in s.fill_index {
+			if avl.len(&t) > 0 {
+				avl.destroy(&t, false)
+				s.fill_gen += 1 // a step undone puts them back
+			}
+		}
 	}
 }
 
@@ -1151,9 +1179,13 @@ fill_index :: proc(s: ^Session, first: bool) -> ^avl.Tree(Fill_Entry) {
 	}
 	if s.fill_stale {
 		s.fill_stale = false
+		barrier := restart_pending(s)
 		for which in 0 ..< 2 {
 			avl.destroy(&s.fill_index[which], false)
 			for at in fills_pending(s, which == 1) {
+				if barrier >= 0 && (which == 1 || at <= barrier) {
+					continue // before what says a window begins again: see restart_pending
+				}
 				if t := queued_task(s, {which == 1, at}); t != nil && t.kind == .Fill {
 					fill_index_put(s, which == 1, at, t.lo, t.hi)
 				}
@@ -1193,18 +1225,23 @@ fill_walk :: proc(tree: ^avl.Tree(Fill_Entry), lo: Key, after: bool) -> (it: avl
 // first counts, as for a row.
 @(private)
 fill_covers :: proc(s: ^Session, lo, hi: Key, first: bool) -> bool {
+	// Nor any that goes before what says a window begins again, while that is still to be said: in `first`, all of them.
+	barrier := restart_pending(s)
 	for which in ([]bool{true, false} if !first else []bool{true}) {
+		if which && barrier >= 0 {
+			continue
+		}
 		tree := fill_index(s, which)
 		head := s.first_head if which else s.task_head
 		list := s.first[:] if which else s.tasks[:]
-		if head < len(list) && list[head].kind == .Fill && !key_less(lo, list[head].lo) && !key_less(list[head].hi, hi) {
+		if head > barrier && head < len(list) && list[head].kind == .Fill && !key_less(lo, list[head].lo) && !key_less(list[head].hi, hi) {
 			return true // the one under way, from as far as it has gone
 		}
 		it := fill_walk(tree, lo, after = false)
 		for node in avl.iterator_next(&it) {
 			e := node.value
-			if fill_entry_task(s, which, e, head) == nil {
-				avl.iterator_remove(&it)
+			if fill_entry_task(s, which, e, head) == nil || (!which && e.at <= barrier) {
+				avl.iterator_remove(&it) // done, taken back, or before what begins a window again, and done by then
 			} else if e.at != head {
 				if !key_less(e.hi, hi) {
 					return true
@@ -3463,6 +3500,7 @@ resync :: proc(s: ^Session) {
 				w.lo, w.hi = bounds[i][0], bounds[i][1]
 			}
 			append(&s.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, restart = true})
+			restart_begun(s, len(s.tasks) - 1)
 			// Not through queue: what was queued before goes before what says the window begins again, and is no
 			// part of what it is shown after.
 			append(&s.tasks, Task{kind = .Fill, watch = w.id, owed = true, lo = w.lo, hi = w.hi})
