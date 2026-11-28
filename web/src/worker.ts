@@ -12,6 +12,11 @@ import { loadModule } from "./wasm.ts";
 
 declare const self: DedicatedWorkerGlobalScope;
 const tab = self; // this worker's own scope, by which its tab is told things: had once, as a test runs many in one
+// What this worker throws, or lets be rejected, that nothing here catches, is said as it is, what and where: its tab hears
+// that it threw, and so is gone, but not why, which only this says.
+const why = (e: unknown) => (e instanceof Error ? (e.stack ?? `${e.name}: ${e.message}`) : String(e));
+tab.addEventListener?.("error", (e: ErrorEvent) => console.error("zsp: the worker threw:", why(e.error ?? e.message), `at ${e.filename}:${e.lineno}:${e.colno}`));
+tab.addEventListener?.("unhandledrejection", (e: PromiseRejectionEvent) => console.error("zsp: the worker left a rejection unhandled:", why(e.reason)));
 
 export interface Options {
   /** Which store: a directory of the origin's private file system, under zsp/. */

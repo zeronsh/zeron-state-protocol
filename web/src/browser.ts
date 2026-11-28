@@ -125,7 +125,11 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     const w = (worker = new Worker(options.worker ?? new URL("./worker.js", import.meta.url), { type: "module", name: "zsp" }));
     failed = false;
     unstarted = undefined;
-    w.onerror = (e) => threw(w, new Error(e.message || "the worker could not be started"), heard);
+    w.onerror = (e) => {
+      // Said as it is, what and where, whatever comes of it: a worker that throws is gone.
+      console.error("zsp: the device's worker threw:", e.message || "(nothing said)", `at ${e.filename}:${e.lineno}:${e.colno}`, heard ? "once started" : "as it started");
+      threw(w, new Error(e.message || "the worker could not be started"), heard);
+    };
     const giving = credential;
     let heard = false;
     w.onmessage = (e: MessageEvent<Report>) => {

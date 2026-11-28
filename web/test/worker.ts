@@ -1416,21 +1416,31 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   await f.tell({ ask: 1, op: "scope", args: [] });
   const before = answered(f.said, 1)?.value as number;
   const fCh = [...channels.get("zsp:late-word-gone")!].at(-1)!;
-  // What a says to f from now is held back; and that it let go, never said, as of one gone with its tab.
+  // What a says to f from now is held back; and that it let go, never said, as of one gone with its tab. And what b says to
+  // f comes only once b has opened its node, as it may: whatever comes on the channel and the store's lock keep no order.
   const late: (() => void)[] = [];
+  const spy = new Channel("zsp:late-word-gone");
+  const ofB: (() => void)[] = [];
+  let holdB = true;
   between = (from, to, data, hear) => {
+    if (holdB && to === fCh && from !== aCh && from !== spy) return void ofB.push(hear);
     if (from !== aCh) return void setTimeout(hear);
     if ("left" in (data as object)) return;
     if (to === fCh) late.push(hear);
     else setTimeout(hear);
   };
-  const spy = new Channel("zsp:late-word-gone");
   spy.postMessage({ anyone: true, probe: "before it went" }); // and so a says it is there, held back from f
   await until("a says it is there", () => late.length > 0);
   spy.close();
   await a.tell({ ask: 9, op: "close", args: [] });
   await leads(b, 2);
-  await f.tell({ ask: 2, op: "scope", args: [] }); // of b, as f comes to it
+  // f comes to b: b may have opened its node before f even heard it holds the store, and what f asked before it did, it
+  // asked of a, gone without a word, which may or may not have done it. Asked again, as this may be, it is answered by b.
+  const asked = f.tell({ ask: 5, op: "identity", args: [] }); // of a, gone
+  holdB = false;
+  for (const hear of ofB.splice(0)) setTimeout(hear);
+  await asked;
+  await f.tell({ ask: 2, op: "scope", args: [] }); // of b
   assert.equal(answered(f.said, 2)?.value, before + 1, JSON.stringify(answered(f.said, 2)));
   const asking = f.tell({ ask: 3, op: "scope", args: [] }); // said to b
   for (const hear of late.splice(0)) hear(); // and a's word comes now, late
