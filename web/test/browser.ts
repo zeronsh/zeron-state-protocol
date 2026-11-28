@@ -125,6 +125,10 @@ const zsp = {
     }
   },
   /** Stops this tab's worker as a crash would, telling it nothing; and so the device it carried is had no more. */
+  /** Has this page's worker say it threw, as one does that throws once it has started: what the device makes of it. */
+  async throwInWorker(): Promise<void> {
+    started[started.length - 1]?.dispatchEvent(new ErrorEvent("error", { message: "it threw" }));
+  },
   async killWorker(name: string): Promise<void> {
     started[started.length - 1]?.terminate();
     clients.delete(name);

@@ -390,6 +390,23 @@ const tests: Record<string, () => Promise<void>> = {
     await call(leader, "put", "ab", "notes", ["four"]);
     expectEqual((await call<string[]>(leader, "titles", "ab", "notes", 4)).join(), "one,two,three,four");
   },
+  // A tab's worker that throws once it has started is gone: it is told to go before it is stopped, as any is, and so closes
+  // every file of the store itself, rather than leave them held for whoever has the store next; and the device starts
+  // another, which has the store, and what was written there is delivered.
+  async tab_worker_threw() {
+    const p = await page();
+    await p.preamble(files({ who: "threw" }));
+    await call(p, "device", "tw");
+    await call(p, "create", "tw");
+    await call(p, "put", "tw", "notes", ["one"]);
+    await call(p, "throwInWorker");
+    const closedAll = (f?: { opened: number; closed: number }) => f !== undefined && f.opened > 0 && f.closed === f.opened;
+    await eventually(async () => closedAll((await filesSaid(p, "threw"))[0])).catch(() => {}); // and else said so here
+    const [had] = await filesSaid(p, "threw");
+    if (!closedAll(had)) throw new Error(`the worker that threw closed ${had?.closed} of the ${had?.opened} files it opened itself`);
+    expectEqual(await within(10000, call(p, "put", "tw", "notes", ["two"]).then(() => "written")), "written", "written after the worker threw");
+    expectEqual((await call<string[]>(p, "titles", "tw", "notes", 2)).join(), "one,two");
+  },
   // A tab's worker is stopped without a word, as a crash stops it, and the device opened again at once: the files are let go
   // of as the browser stops it, and its next worker opens them, though they are held a while after it has the lock. Held
   // for ever, as Chromium has been seen to hold them until it is restarted, the store is said to be locked, in time, and is
