@@ -2798,9 +2798,20 @@ review6_hurried_window_settles_after_its_rows :: proc(t: ^testing.T) {
 // What says a window hurried is level waits for what has changed in it to be said first, though what goes first may
 // go past a shut window and what has changed may not: else a row moved, while the window was being filled, from what was
 // still to be filled to what was filled already would be in neither, and once the window was level only its move would
-// be said of it, not what it holds.
+// be said of it, not what it holds. What has changed goes with it as far as what goes first may: what it all fits in is
+// not held back a round trip; and what it does not, waits, all of it.
 @(test)
 hurried_level_waits_for_what_changed :: proc(t: ^testing.T) {
+	hurried_level(t, more = false)
+}
+
+@(test)
+hurried_level_waits_for_more_than_goes_first :: proc(t: ^testing.T) {
+	hurried_level(t, more = true)
+}
+
+@(private)
+hurried_level :: proc(t: ^testing.T, more: bool) {
 	state := seeded(98)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim
@@ -2827,10 +2838,11 @@ hurried_level_waits_for_what_changed :: proc(t: ^testing.T) {
 		free_all(context.temp_allocator)
 		return row
 	}
-	last: Id
+	rows: [ROWS]Id
 	for i in 0 ..< ROWS {
-		last = put(&s, owner, 10 * u64(i))
+		rows[i] = put(&s, owner, 10 * u64(i))
 	}
+	last := rows[ROWS - 1]
 	sim_link(&s, 1, 0)
 	sim_settle(&s)
 	pt, at := s.links[0].a, s.links[0].b
@@ -2853,6 +2865,16 @@ hurried_level_waits_for_what_changed :: proc(t: ^testing.T) {
 		delete(out)
 	}
 	testing.expect(t, at.first_head < len(at.first))
+	if more {
+		// More changes than what goes first may take past the window: the move cannot go with them all.
+		value: [1000]byte
+		for row in rows[:90] {
+			s.now += 3
+			owner.node.now = sim_now(&s, owner)
+			_ = node_write(&owner.node, {{row, DATA, .Value, node_stamp(&owner.node), value[:]}})
+			free_all(context.temp_allocator)
+		}
+	}
 	// The last row, still to be filled, moves to what was filled first.
 	put(&s, owner, 5, last)
 	testing.expect(t, at.cursor < owner.node.events.next)
@@ -2865,6 +2887,9 @@ hurried_level_waits_for_what_changed :: proc(t: ^testing.T) {
 	}
 	for w in at.watches {
 		testing.expectf(t, !w.level || at.cursor == owner.node.events.next, "level with %d of %d changes said", at.cursor, owner.node.events.next)
+		// And it is not held back a round trip for that, if the move could go with it, as what goes first may; and if not,
+		// it waits.
+		testing.expect(t, w.level != more)
 	}
 
 	sim_settle(&s)

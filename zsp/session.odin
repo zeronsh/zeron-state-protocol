@@ -2840,10 +2840,17 @@ run_tasks :: proc(s: ^Session) -> bool {
 				break
 			}
 			// What goes first may go past a shut window, and what has changed may not. What says a window is level
-			// waits for that, with all after it: a row moved, while the window was filled, from what was still to be
-			// filled into what was, is in neither, and is sent whole only as a change while the window is not level.
+			// is said only once what has changed is: a row moved, while the window was filled, from what was still to
+			// be filled into what was, is in neither, and is sent whole only as a change while the window is not
+			// level. So what has changed goes with it, as far as what goes first may; and if not all of it can, it
+			// waits for room, with all after it.
 			if s.first[s.first_head].kind == .Synced && s.cursor != s.node.events.next {
-				break
+				if !flush_changes(s, OUT_HIGH, windowed = true, first = true) {
+					return false
+				}
+				if s.cursor != s.node.events.next {
+					break
+				}
 			}
 			s.in_first = true
 			go = unit_step(s, run_task, &s.first[s.first_head])
@@ -2970,7 +2977,7 @@ pump :: proc(s: ^Session) {
 
 // Sends what has changed since the session last heard. False if it stopped at something storage did not yet have.
 @(private)
-flush_changes :: proc(s: ^Session, high := max(int), windowed := false) -> bool {
+flush_changes :: proc(s: ^Session, high := max(int), windowed := false, first := false) -> bool {
 	n := s.node
 	// Whoever flushes, the counts are owed until pump has told them.
 	s.counts_due ||= s.cursor != n.events.next
@@ -2982,7 +2989,7 @@ flush_changes :: proc(s: ^Session, high := max(int), windowed := false) -> bool 
 	if s.cursor < n.events.first && !unit_step(s, proc(s: ^Session, _: ^Task) {resync(s)}) {
 		return false
 	}
-	for s.cursor < n.events.next && len(s.out) - s.sent < high && (!windowed || window_open(s)) {
+	for s.cursor < n.events.next && len(s.out) - s.sent < high && (!windowed || window_open(s, first)) {
 		if !unit_step(s, flush_one) {
 			return false
 		}
