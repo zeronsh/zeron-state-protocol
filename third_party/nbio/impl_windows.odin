@@ -53,6 +53,12 @@ afd_device_name := [?]u16{'\\','D','e','v','i','c','e','\\','A','f','d','\\','E'
 
 @(private="package")
 _Event_Loop :: struct {
+	// ZSP: the loop's own completion port, and its own handle on the socket driver for polls, which completes there.
+	// Upstream every loop of the process shared one of each (`g`), and whichever loop was waiting took what came: what
+	// a loop let go of had left under way came to another, which read it from memory let go of with the loop and died;
+	// and every completion of any loop woke every other, so that one asked to wait did not.
+	iocp:          win.HANDLE,
+	afd:           win.HANDLE,
 	timeouts:      avl.Tree(^Operation),
 	thread:        win.HANDLE,
 	completed:     queue.Queue(^Operation),
@@ -160,17 +166,96 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 	ensure(dup_ok == true)
 	defer if err != nil { win.CloseHandle(l.thread) }
 
-	err = g_ref()
+	// ZSP: a completion port and a handle on the socket driver of the loop's own (see _Event_Loop.iocp).
+	win.ensure_winsock_initialized()
+
+	// One thread, the loop's, waits on it.
+	l.iocp = win.CreateIoCompletionPort(win.INVALID_HANDLE_VALUE, nil, 0, 1)
+	if l.iocp == nil {
+		err = General_Error(win.GetLastError())
+		return
+	}
+	defer if err != nil { win.CloseHandle(l.iocp); l.iocp = nil }
+
+	// A handle on the socket driver, used to poll sockets for readiness.
+	iosb: win.IO_STATUS_BLOCK
+	status := win.NtCreateFile(
+		&l.afd,
+		win.SYNCHRONIZE,
+		&{
+			Length = size_of(win.OBJECT_ATTRIBUTES),
+			ObjectName = &{
+				Length        = u16(len(afd_device_name)*2),
+				MaximumLength = u16(len(afd_device_name)*2),
+				Buffer        = raw_data(afd_device_name[:]),
+			},
+		},
+		&iosb,
+		nil,
+		0,
+		win.FILE_SHARE_READ|win.FILE_SHARE_WRITE,
+		win.FILE_OPEN,
+		0,
+		nil,
+		0,
+	)
+	if syserr := win.System_Error(win.RtlNtStatusToDosError(status)); syserr != .SUCCESS {
+		l.afd = nil
+		err = General_Error(syserr)
+		return
+	}
+	if win.CreateIoCompletionPort(l.afd, l.iocp, 0, 0) != l.iocp {
+		err = General_Error(win.GetLastError())
+		win.CloseHandle(l.afd)
+		l.afd = nil
+	}
 	return
 }
 
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) {
+	// ZSP: called while what the loop's operations are made of is still had (see _release_thread_event_loop). Closing
+	// the socket driver's handle ends the polls under way on it; what completed and was never taken is taken now, and
+	// let be, and only then is the port closed. Nothing of this loop's is left for another, and the system writes into
+	// none of it once it is let go of. What came of a handle tied to this loop for an operation of another's is that
+	// other's, still, as in __tick.
+	if l.afd != nil {
+		win.CloseHandle(l.afd)
+	}
+	for {
+		events: [64]win.OVERLAPPED_ENTRY
+		removed: win.ULONG
+		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &removed, 0, false) || removed == 0 {
+			break
+		}
+		for event in events[:removed] {
+			if event.lpOverlapped == nil {
+				continue
+			}
+			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
+			if op.l != l {
+				route_completed(op)
+			}
+		}
+	}
+	win.CloseHandle(l.iocp)
+
 	avl.destroy(&l.timeouts)
 	queue.destroy(&l.completed)
 	mpsc_destroy(&l.completed_oob, l.allocator)
 	win.CloseHandle(l.thread)
-	g_unref()
+}
+
+// ZSP: a completion of a handle tied to this loop's port, for an operation another loop made on it, is handed to that
+// loop, as upstream handed one of the port every loop shared.
+route_completed :: proc(op: ^Operation) {
+	op_l := op.l
+	for !mpsc_enqueue(&op_l.completed_oob, op) {
+		warn("oob queue filled up, QUEUE_SIZE may need increasing")
+		_wake_up(op_l)
+		win.SwitchToThread()
+	}
+	_wake_up(op_l)
 }
 
 @(private="package")
@@ -225,7 +310,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	for {
 		events: [256]win.OVERLAPPED_ENTRY
 		entries_removed: win.ULONG
-		if !win.GetQueuedCompletionStatusEx(g.iocp, &events[0], len(events), &entries_removed, actual_timeout, true) {
+		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &entries_removed, actual_timeout, true) {
 			winerr := win.GetLastError()
 			switch winerr {
 			case win.WAIT_TIMEOUT, win.WAIT_IO_COMPLETION:
@@ -254,13 +339,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			if op.l == l {
 				handle_completed(op)
 			} else {
-				op_l := op.l
-				for !mpsc_enqueue(&op_l.completed_oob, op) {
-					warn("oob queue filled up, QUEUE_SIZE may need increasing")
-					_wake_up(op_l)
-					win.SwitchToThread()
-				}
-				_wake_up(op_l)
+				route_completed(op)
 			}
 		}
 
@@ -499,6 +578,10 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 		err = .Invalid_Argument
 		return
 	}
+	// ZSP: a file is opened for an event loop's port: with no loop on this thread, there is none to tie it to.
+	if l == nil {
+		return INVALID_HANDLE, .Invalid_Argument
+	}
 
 	dir := dir
 
@@ -616,10 +699,7 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 			case .FILE_NOT_FOUND, .BAD_NETPATH, .PATH_NOT_FOUND:
 				// File does not exists, create the file
 			case .SUCCESS:
-				association_err: Association_Error
-				handle, association_err = _associate_handle(uintptr(h), l)
-				// This shouldn't fail, we just created this file, with correct flags.
-				assert(association_err == nil)
+				handle, err = associate_opened(h, l)
 				return
 			case:
 				err = FS_Error(syserr)
@@ -654,10 +734,7 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 	syserr := win.System_Error(win.RtlNtStatusToDosError(status))
 	#partial switch syserr {
 	case .SUCCESS:
-		association_err: Association_Error
-		handle, association_err = _associate_handle(uintptr(h), l)
-		// This shouldn't fail, we just created this file, with correct flags.
-		assert(association_err == nil)
+		handle, err = associate_opened(h, l)
 		return
 	case:
 		err = FS_Error(syserr)
@@ -732,10 +809,15 @@ _create_socket :: proc(
 	socket = net.create_socket(family, protocol) or_return
 
 	association_err := _associate_socket(socket, l)
-	// Network unreachable would've happened on creation too.
-	// Not possible to associate or invalid handle can't happen because we controlled creation.
-	assert(association_err == nil)
-
+	// ZSP: a socket that cannot be tied to the loop's port is closed, and that it could not be made is said. Upstream
+	// asserted it could always be, as the socket was made here; but there is no port to tie it to where this thread
+	// has no event loop, and the system may refuse what a socket needs of it (a layered provider's socket may not skip
+	// the port on success). Neither is the program's to die of.
+	if association_err != nil {
+		net.close(socket)
+		socket = nil
+		err = .Network_Unreachable if association_err == .Network_Unreachable else .Unknown
+	}
 	return
 }
 
@@ -772,7 +854,7 @@ _remove :: proc(target: ^Operation) {
 	case .Poll:
 		// The poll may have completed already, with its completion queued but not yet
 		// handled, `NOT_FOUND` is expected rather than exceptional.
-		if !win.CancelIoEx(g.afd, &target._impl.over) {
+		if !win.CancelIoEx(target.l.afd, &target._impl.over) {
 			#partial switch win.System_Error(win.GetLastError()) {
 			case .NOT_FOUND:
 				// nop
@@ -810,8 +892,13 @@ _remove :: proc(target: ^Operation) {
 
 @(private="package")
 _associate_handle :: proc(handle: uintptr, l: ^Event_Loop) -> (Handle, Association_Error) {
-	handle_iocp := win.CreateIoCompletionPort(win.HANDLE(handle), g.iocp, 0, 0)
-	if handle_iocp != g.iocp {
+	// ZSP: to the loop's own port (see _Event_Loop.iocp); and with no loop on this thread, to none. Upstream tied it
+	// to the port every loop shared, whichever made it, or to a new one nobody waited on where no loop was left.
+	if l == nil {
+		return INVALID_HANDLE, .No_Event_Loop
+	}
+	handle_iocp := win.CreateIoCompletionPort(win.HANDLE(handle), l.iocp, 0, 0)
+	if handle_iocp != l.iocp {
 		return INVALID_HANDLE, .Not_Possible_To_Associate
 	}
 
@@ -820,15 +907,31 @@ _associate_handle :: proc(handle: uintptr, l: ^Event_Loop) -> (Handle, Associati
 	cmode |= win.FILE_SKIP_SET_EVENT_ON_HANDLE
 	ok := win.SetFileCompletionNotificationModes(win.HANDLE(handle), cmode)
 
-	// This is an assertion because I don't believe this can happen when we just successfully
-	// called `CreateIoCompletionPort`.
-	assert(ok == true, "unexpected SetFileCompletionNotificationModes error")
+	// ZSP: refused, said, rather than asserted. A handle that would post a completion for what is done at once would
+	// have it handled twice (by a socket of a layered service provider that is not the system's own, it is refused).
+	if !ok {
+		return INVALID_HANDLE, .Not_Possible_To_Associate
+	}
 
 	return Handle(handle), nil
 }
 
+// ZSP: a file just opened, tied to the loop; closed, and its open failed, where it cannot be.
+associate_opened :: proc(h: win.HANDLE, l: ^Event_Loop) -> (handle: Handle, err: FS_Error) {
+	association_err: Association_Error
+	handle, association_err = _associate_handle(uintptr(h), l)
+	if association_err != nil {
+		win.CloseHandle(h)
+		return INVALID_HANDLE, .Invalid_Argument if association_err == .No_Event_Loop else .Unsupported
+	}
+	return
+}
+
 @(private="package")
 _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Error {
+	if l == nil {
+		return .No_Event_Loop // ZSP: before the socket is made non-blocking, as nothing is done with it
+	}
 	if err := net.set_blocking(socket, false); err != nil {
 		switch err {
 		case .None:                unreachable()
@@ -869,77 +972,6 @@ Op_Result :: enum {
 	Pending,
 }
 
-/*
-IOCP is designed to be used from multiple threads.
-For best performance we need to adhere to that and have one single IOCP for the event loops to share.
-*/
-g: struct{
-	mu:   sync.Mutex,
-	refs: int,
-	iocp: win.HANDLE,
-	afd:  win.HANDLE,
-	err:  General_Error,
-}
-
-g_ref :: proc() -> General_Error {
-	sync.guard(&g.mu)
-
-	if g.refs == 0 {
-		win.ensure_winsock_initialized()
-
-		// NOTE: setting NumberOfConcurrentThreads to 0 which makes Windows use the amount of processors as a default.
-		// We may want to make this configurable somehow?
-		g.iocp = win.CreateIoCompletionPort(win.INVALID_HANDLE_VALUE, nil, 0, 0)
-		if g.iocp == nil {
-			g.err = General_Error(win.GetLastError())
-		}
-
-		if g.err != nil { return g.err }
-
-		// A handle on the socket driver, used to poll sockets for readiness.
-		iosb: win.IO_STATUS_BLOCK
-		status := win.NtCreateFile(
-			&g.afd,
-			win.SYNCHRONIZE,
-			&{
-				Length = size_of(win.OBJECT_ATTRIBUTES),
-				ObjectName = &{
-					Length        = u16(len(afd_device_name)*2),
-					MaximumLength = u16(len(afd_device_name)*2),
-					Buffer        = raw_data(afd_device_name[:]),
-				},
-			},
-			&iosb,
-			nil,
-			0,
-			win.FILE_SHARE_READ|win.FILE_SHARE_WRITE,
-			win.FILE_OPEN,
-			0,
-			nil,
-			0,
-		)
-		if syserr := win.System_Error(win.RtlNtStatusToDosError(status)); syserr != .SUCCESS {
-			g.err = General_Error(syserr)
-		} else if win.CreateIoCompletionPort(g.afd, g.iocp, 0, 0) != g.iocp {
-			g.err = General_Error(win.GetLastError())
-		}
-	}
-
-	sync.atomic_add(&g.refs, 1)
-
-	return sync.atomic_load(&g.err)
-}
-
-g_unref :: proc() {
-	sync.guard(&g.mu)
-
-	if sync.atomic_sub(&g.refs, 1) == 1 {
-		if g.afd != nil { win.CloseHandle(g.afd) }
-		win.CloseHandle(g.iocp)
-		g.err = nil
-	}
-}
-
 operation_handle :: proc(op: ^Operation) -> win.HANDLE {
 	switch op.type {
 	case .Accept:          return win.HANDLE(uintptr(op.accept.socket))
@@ -957,7 +989,7 @@ operation_handle :: proc(op: ^Operation) -> win.HANDLE {
 	case .Recv:            return win.HANDLE(uintptr(net.any_socket_to_socket(op.recv.socket)))
 	case .Send:            return win.HANDLE(uintptr(net.any_socket_to_socket(op.send.socket)))
 	case .Send_File:       return win.HANDLE(uintptr(net.any_socket_to_socket(op.sendfile.socket)))
-	case .Poll:            return g.afd
+	case .Poll:            return op.l.afd
 	case .Stat:            return win.HANDLE(uintptr(op.stat.handle))
 
 	case .Timeout, .Open, ._Splice, ._Link_Timeout, ._Remove, .None:
@@ -1709,7 +1741,7 @@ poll_exec :: proc(op: ^Operation) -> Op_Result {
 
 	// The OVERLAPPED doubles as the IO_STATUS_BLOCK, their first two fields line up.
 	status := win.NtDeviceIoControlFile(
-		g.afd,
+		op.l.afd,
 		nil,
 		nil,
 		&op._impl.over,

@@ -144,12 +144,9 @@ test)
 	rm -f build/failed
 	pids=
 	for p in zsp pipe find host zspd; do
-		# Host tests each run whole hosts, each with an event loop of its own. On Windows nbio (third_party/nbio) has
-		# those loops share one completion port, and hands what one finds of another's to it, which may have let that go
-		# meanwhile: so there they run one at a time, as zspd's one loop always does.
-		one=
-		[ $p = host ] && [ -n "$EXE" ] && one=-define:ODIN_TEST_THREADS=1
-		(odin test $p -out:build/$p-test$EXE $STRICT $SMALL $one -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
+		# Host tests each run whole hosts, each with an event loop of its own, side by side on every platform: on Windows
+		# too, where each loop has a completion port of its own (third_party/nbio/README.md, host/loops_test.odin).
+		(odin test $p -out:build/$p-test$EXE $STRICT $SMALL -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
 		pids="$pids $!:$p"
 	done
 	# And what a process forked from one holding a store does to it, in a binary of its own: its child shares every file

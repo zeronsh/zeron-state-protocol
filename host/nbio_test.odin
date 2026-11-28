@@ -755,7 +755,7 @@ loop_waits_out_a_wait_of_under_a_millisecond :: proc(t: ^testing.T) {
 }
 
 // Whatever a test began on its loop, finished before the loop is let go of, after what the test closes on its way out:
-// on Windows the loops of every thread share one completion port, and what one left under way comes to another's.
+// so that each test ends with nothing of its own under way, and says so if it does not.
 settle :: proc(t: ^testing.T) {
 	start := time.tick_now()
 	for nbio.num_waiting() > 0 && time.tick_since(start) < 5 * time.Second {

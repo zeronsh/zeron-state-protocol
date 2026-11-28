@@ -69,9 +69,11 @@ _release_thread_event_loop :: proc() {
 	if l.refs > 0 {
 		l.refs -= 1
 		if l.refs == 0 {
+			// ZSP: what the system has of the loop let go of before what its operations are made of: on Windows,
+			// what completed and was never taken is taken from its port, and that is read from those operations.
+			_destroy(l)
 			mpsc_destroy(&l.queue, l.allocator)
 			pool.destroy(&l.operation_pool)
-			_destroy(l)
 			l^ = {}
 		}
 	}
