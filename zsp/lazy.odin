@@ -148,6 +148,7 @@ Session_Mark :: struct {
 	fills, fills_head:                        [2]int,
 	restart_at:                               int,
 	fill_gen:                                 u64,
+	fill_stale:                               bool,
 	head, first_task:                         Task,
 	cells:                                    Cells_Frame,
 	seq_out, cursor, whole_to, seq_in, ack_at: u64,
@@ -170,6 +171,7 @@ session_mark :: proc(s: ^Session) -> (m: Session_Mark) {
 		fills_head = s.fills_head,
 		restart_at = s.restart_at,
 		fill_gen  = s.fill_gen,
+		fill_stale = s.fill_stale,
 		refused   = len(s.refused),
 		unacked   = len(s.unacked),
 		cells     = s.cells,
@@ -214,7 +216,9 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 	}
 	s.fills_head = m.fills_head
 	s.restart_at = m.restart_at // what says a window begins again, as it was: one taken back leaves the one before
-	s.fill_stale ||= s.fill_gen != m.fill_gen
+	// The index as it was: to be made again if it was to be then, or if it let go of what it held since. (Made again in
+	// the step, it was made behind what says a window begins again, which may now be taken back.)
+	s.fill_stale = m.fill_stale || s.fill_gen != m.fill_gen
 	if s.task_head < len(s.tasks) {
 		s.tasks[s.task_head] = m.head
 	}

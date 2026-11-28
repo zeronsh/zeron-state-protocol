@@ -1124,7 +1124,9 @@ restart_pending :: proc(s: ^Session) -> int {
 }
 
 // A Synced that says a window begins again was put in `tasks` at `at`: the Fills of the index, all before it, count for
-// nothing queued after (restart_pending), and are let go of. By the time it is said, they are done.
+// nothing queued after (restart_pending), and are let go of; by the time it is said, they are done. So, while it is
+// still to be said, the index holds only Fills queued after it (and in `first`, which fill_covers passes over): the
+// index made again (fill_index) passes over those before it too.
 @(private)
 restart_begun :: proc(s: ^Session, at: int) {
 	s.restart_at = at
@@ -1240,8 +1242,8 @@ fill_covers :: proc(s: ^Session, lo, hi: Key, first: bool) -> bool {
 		it := fill_walk(tree, lo, after = false)
 		for node in avl.iterator_next(&it) {
 			e := node.value
-			if fill_entry_task(s, which, e, head) == nil || (!which && e.at <= barrier) {
-				avl.iterator_remove(&it) // done, taken back, or before what begins a window again, and done by then
+			if fill_entry_task(s, which, e, head) == nil {
+				avl.iterator_remove(&it) // done, or taken back
 			} else if e.at != head {
 				if !key_less(e.hi, hi) {
 					return true
@@ -2241,21 +2243,22 @@ emit_row :: proc(s: ^Session, row: Id) {
 	typing_owed(s, row)
 }
 
-// Sends a row's cells from `from`, or its first, to before `last`, as many as there is room for; and if it left off
-// for want of room, where to go on from.
+// Sends a row's cells from `from`, or its first, to before `last`, as many as there is room for, one at least; and if
+// it left off for want of room with a cell still to send, that cell, to go on from.
 @(private)
 emit_run :: proc(s: ^Session, row: Id, from, last: Key) -> (next: Key, more: bool) {
 	first := Key{row[0], row[1], 0, 0, 0}
 	scan := tree_scan(s.node, s.node.cells, from if key_less(first, from) else first, last)
+	sent := false
 	for leaf in tree_next(&scan) {
+		if sent && len(s.out) - s.sent >= OUT_HIGH {
+			return leaf.key, true
+		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		c, at := cell_unkey(leaf)
 		c.body = log_bytes(&s.node.store, at.off, at.len)
 		emit_cell(s, &c)
-		if len(s.out) - s.sent >= OUT_HIGH {
-			next = key_next(leaf.key)
-			return next, next != last
-		}
+		sent = true
 	}
 	return
 }
@@ -3501,8 +3504,11 @@ resync :: proc(s: ^Session) {
 			}
 			append(&s.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, restart = true})
 			restart_begun(s, len(s.tasks) - 1)
-			// Not through queue: what was queued before goes before what says the window begins again, and is no
-			// part of what it is shown after.
+			// Not through queue, which would find what was queued before to send it: that goes before what says the
+			// window begins again, and is no part of what it is shown after. But it is one of the Fills still to come,
+			// after it, that what is asked for later may count on.
+			append(&s.fills[0], len(s.tasks))
+			fill_index_put(s, false, len(s.tasks), w.lo, w.hi)
 			append(&s.tasks, Task{kind = .Fill, watch = w.id, owed = true, lo = w.lo, hi = w.hi})
 			settled := true
 			for &it in n.interests {

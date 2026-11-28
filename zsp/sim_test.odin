@@ -3752,12 +3752,117 @@ a_window_begun_again_is_filled_after :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// While what says a window begins again is still to be said, a Row queued before it counts for nothing asked for after
+// it, in `first` or in `tasks`; nor is a window a client asks for taken to be level with what it says it holds, which it
+// lets go of then; but the Fill that says the window over, after it, counts. (Review of #16 at d6b8bed, 2, 3.)
+@(test)
+nothing_before_a_window_begun_again_counts :: proc(t: ^testing.T) {
+	state := seeded(129)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	for i in 0 ..< 20 {
+		sim_put(&s, x, u64(i))
+	}
+	list := List{1 << 32 | 5, 5}
+	ui := sim_client(&s, x)
+	defer session_close(ui)
+	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true})
+	sim_drain(ui)
+	row := Id{1 << 32, 77}
+	push_row(ui, row, false)
+	push_row(ui, row, true)
+	resync(ui)
+	testing.expect(t, restart_pending(ui) >= 0, "nothing says the window begins again: the test does not test")
+	tasks, first := len(ui.tasks), len(ui.first)
+	push_row(ui, row, false)
+	push_row(ui, row, true)
+	testing.expect_value(t, len(ui.tasks), tasks + 1)
+	testing.expect_value(t, len(ui.first), first + 1)
+	// Asked for again as it was, and said to hold what it held: compared, not taken to be level.
+	mine := store_range(&x.node.store, list_lo(list), list_hi(list))
+	f: [dynamic]byte
+	defer delete(f)
+	at := frame_begin(&f, .Watch)
+	write_varint(&f, 7)
+	flags := Watch_Flags{data = true, live = true, known = true}
+	write_u8(&f, u8(flags))
+	write_key(&f, list_lo(list))
+	write_key(&f, list_hi(list))
+	write_varint(&f, 0)
+	write_varint(&f, u64(mine.count))
+	write_pair(&f, mine.print)
+	frame_end(&f, at)
+	out := len(ui.out)
+	tasks = len(ui.tasks)
+	testing.expect(t, session_input(ui, f[:]))
+	testing.expect(t, len(ui.out) > out, "the window was taken to be level with what the client held before it began again")
+	// Asked for again as it was, holding nothing: the Fill after what says it begins again sends it.
+	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true})
+	fills := 0
+	for x in ui.tasks[tasks:] {
+		fills += int(x.kind == .Fill)
+	}
+	testing.expect_value(t, fills, 0)
+	sim_drain(ui)
+	free_all(context.temp_allocator)
+}
+
+// A row whose last cell fills the room there is is sent once: nothing is left of it, and nothing says there is.
+// (Review of #16 at d6b8bed, 4.)
+@(test)
+a_row_that_just_fits_is_done :: proc(t: ^testing.T) {
+	state := seeded(130)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
+	defer sim_destroy(&s)
+	sim_put(&s, s.nodes[0], 1) // a row of one cell
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	at := s.links[0].b // the relay's end
+	list := List{1 << 32 | 5, 5}
+	scan := tree_scan(&s.nodes[1].node, s.nodes[1].node.shelf, list_lo(list), list_hi(list))
+	leaf, ok := tree_next(&scan)
+	testing.expect(t, ok)
+	row := key_row(leaf.key)
+	// So much waiting that its one cell fills the room.
+	pad := OUT_HIGH - 1 - (len(at.out) - at.sent)
+	resize(&at.out, len(at.out) + pad)
+	_, more := emit_run(at, row, {}, {row[0], row[1], 256 << 8, 0, 0})
+	testing.expect(t, len(at.out) - at.sent >= OUT_HIGH, "the room was not filled: the test does not test")
+	testing.expect(t, !more, "a row with nothing left of it was said to have more")
+	// And a Fill of it is not left in the midst of it, to be counted as still sending it.
+	queue(at, false, {kind = .Fill, lo = leaf.key, hi = key_next(leaf.key)})
+	resize(&at.out, len(at.out) - pad)
+	pad = OUT_HIGH - 1 - (len(at.out) - at.sent)
+	resize(&at.out, len(at.out) + pad)
+	run_task(at, &at.tasks[len(at.tasks) - 1])
+	testing.expect_value(t, at.tasks[len(at.tasks) - 1].at, Key{})
+	clear(&at.tasks)
+	at.task_head = 0
+	clear(&at.out)
+	at.sent = 0
+	free_all(context.temp_allocator)
+}
+
 // Whether a Fill still to come will send all of a range is what going over every one would say, whatever is queued,
 // done, gone on with, or taken back by a step undone, and with nothing counted that goes before what says a window
 // begins again while that is still to be said.
 @(test)
 fills_covered_as_all_would_say :: proc(t: ^testing.T) {
-	state := seeded(127)
+	// So many worlds of so many steps each: ./x sim asks for more.
+	first, seeds := #config(ZSP_FIRST_SEED, 0), max(50, #config(ZSP_SEEDS, 6))
+	for seed in first ..< first + seeds {
+		fills_covered_world(t, u64(seed))
+	}
+}
+
+@(private)
+fills_covered_world :: proc(t: ^testing.T, seed: u64) {
+	state := seeded(seed)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim
 	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
@@ -3793,7 +3898,7 @@ fills_covered_as_all_would_say :: proc(t: ^testing.T) {
 		}
 		return false
 	}
-	push :: proc(t: ^testing.T, s: ^Session) {
+	push :: proc(t: ^testing.T, s: ^Session, seed: u64) {
 		lo, hi := range()
 		first := rand.int_max(3) == 0
 		covered := every(s, lo, hi, first)
@@ -3801,17 +3906,17 @@ fills_covered_as_all_would_say :: proc(t: ^testing.T) {
 		s.hurrying = first
 		push_range(s, lo, hi, 0, false)
 		s.hurrying = false
-		testing.expect_value(t, len(s.first if first else s.tasks) == n, covered)
+		testing.expectf(t, (len(s.first if first else s.tasks) == n) == covered, "seed %d: queued %v, where it was %v that one would send it", seed, len(s.first if first else s.tasks) != n, covered)
 	}
-	for _ in 0 ..< 20_000 {
+	for _ in 0 ..< 2000 {
 		switch rand.int_max(13) {
 		case 0 ..< 6:
-			push(t, at)
+			push(t, at, seed)
 		case 6:
 			queue(at, rand.int_max(2) == 0, {kind = .Row, row = {1 << 32, u64(rand.int_max(1000))}})
 		case 7, 8:
-			// The one under way goes on, or is done.
-			first := rand.int_max(2) == 0
+			// The one under way goes on, or is done: of `first` while there is any, as run_tasks does.
+			first := at.first_head < len(at.first)
 			list, head := &at.tasks, &at.task_head
 			if first {
 				list, head = &at.first, &at.first_head
@@ -3830,7 +3935,7 @@ fills_covered_as_all_would_say :: proc(t: ^testing.T) {
 					append(&at.tasks, Task{kind = .Synced, watch = 1, restart = true})
 					restart_begun(at, len(at.tasks) - 1)
 				} else {
-					push(t, at)
+					push(t, at, seed)
 				}
 			}
 			session_restore(at, &m)
@@ -3841,7 +3946,7 @@ fills_covered_as_all_would_say :: proc(t: ^testing.T) {
 		case:
 			lo, hi := range()
 			first := rand.int_max(3) == 0
-			testing.expect_value(t, fill_covers(at, lo, hi, first), every(at, lo, hi, first))
+			testing.expectf(t, fill_covers(at, lo, hi, first) == every(at, lo, hi, first), "seed %d: covered %v, %v going over every one", seed, fill_covers(at, lo, hi, first), every(at, lo, hi, first))
 		}
 		free_all(context.temp_allocator)
 	}
