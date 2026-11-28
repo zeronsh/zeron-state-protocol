@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything there is to do here: ./x [check|test|selftest|build|wasm|web|sim|bench [find|edits|mirror|web|partial|streams|stalls|aead]|nat|slow]
+# Everything there is to do here: ./x [check|test|selftest|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|stalls|aead]|nat|slow]
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
@@ -16,6 +16,7 @@ STRICT="-vet -strict-style -define:ODIN_NBIO_QUEUE_SIZE=256"
 SIZED=zsp.review_little_room_whatever_quiet,zsp.review_little_room_pack_before_extent,zsp.review_little_room_small_writes_no_checkpoint # run at full size too
 TESTING="-define:ZSP_CALL_ALIVE=1000" # what the end-to-end tests wait on, made short
 SMALL="-define:ZSP_SEGMENT=262144 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0" # so that tests roll and reclaim segments
+ROLL="-define:ZSP_SEGMENT=65536" # smaller still, and all else as it follows from that
 
 # The relay for speed, with WebAssembly's 128-bit vectors, which Workers have: what it does is mostly ChaCha20-Poly1305.
 wasm() {
@@ -125,6 +126,14 @@ test)
 	# And what shows only at the sizes a relay runs with, where CHECKPOINT_TAIL is larger than an extent.
 	(odin test zsp -out:build/zsp-sized-test$EXE $STRICT -define:ODIN_TEST_NAMES=$SIZED >build/zsp-sized.log 2>&1 || echo zsp-sized >>build/failed; cat build/zsp-sized.log) &
 	pids="$pids $!:zsp-sized"
+	# And the power-cut sims at segments a quarter the size, rolling four times as often: one size alone once hid a window
+	# in which a host lost what it had counted on. More sizes, and seeds, each night: ./x crash.
+	for p in host zsp; do
+		sim=host.power_cuts_lose_nothing_the_host_counted_on
+		[ $p = zsp ] && sim=zsp.power_cuts_lose_nothing_acknowledged
+		(odin test $p -out:build/$p-roll-test$EXE $STRICT $ROLL -define:ODIN_TEST_NAMES=$sim >build/$p-roll.log 2>&1 || echo $p-roll >>build/failed; cat build/$p-roll.log) &
+		pids="$pids $!:$p-roll"
+	done
 	(odin build zspd -out:build/zspd$EXE -debug $STRICT $TESTING || echo zspd >>build/failed) &
 	pids="$pids $!:zspd"
 	# And one whose segments are small, so that tests/kill_loop.py meets rolls and checkpoints many times a second.
@@ -244,6 +253,87 @@ selftest) # that ./x test says every kind of test that fails: with one made to f
 		exit 1
 	fi
 	echo "ok   ./x test says every failure put in it, and nothing else, a test's quieted through testlog among them"
+	;;
+crash) # every sim that kills, cuts power or fails a disk, over many seeds, at the sizes given: ./x crash <first> <seeds> [-define:...]
+	# Each sim runs its share of <seeds>, as much as one of its seeds costs, from <first> on; and tests/kill_loop.py once
+	# for each 500, on a zspd built at those sizes. Each seed that fails says the one command that runs it alone, built as
+	# this was: ./x crash ends by saying each, and puts them in build/reruns; and the whole of a run that failed but named
+	# no seed, as a check over all its seeds, or a build, may.
+	first=${2:?"./x crash <first> <seeds> [-define:...]"}
+	n=${3:?"./x crash <first> <seeds> [-define:...]"}
+	shift 3
+	sizes="$*"
+	deadline=${ZSP_SIM_DEADLINE:-300} # seconds a seed may take, past which it is said as one that hangs: most take one
+	rm -f build/failed build/reruns build/crash-*.log
+	run() { # in build/crash-<name>.log; the command, whole, in build/failed should it fail
+		name=$1
+		shift
+		"$@" >>build/crash-$name.log 2>&1 || { echo "$*" >>build/failed; return 1; }
+	}
+	defined() { # what the sizes define $1 as, or $2
+		v=$(echo " $sizes " | sed -n "s/.* -define:$1=\([0-9]*\) .*/\1/p")
+		echo "${v:-$2}"
+	}
+	sims=zsp.power_cuts_lose_nothing_acknowledged,zsp.store_survives_damage,zsp.store_survives_crashes,zsp.network_converges,zsp.network_converges_through_slow_relays,zsp.network_converges_through_remote_relays
+	# Two hold, over their seeds, that segments were evacuated and packs emptied and copied on, which they write too
+	# little to see but with small segments and, of packs, small thresholds: as ./x test has them.
+	if [ "$(defined ZSP_SEGMENT 16777216)" -le 262144 ]; then
+		sims=$sims,zsp.slow_store_matches_quick
+		if [ "$(defined ZSP_GC_HOT 64)" -le 4 ] && [ "$(defined ZSP_GC_DEAD 64)" -le 1 ]; then
+			sims=$sims,zsp.remote_store_matches_quick
+		else
+			echo "left out: zsp.remote_store_matches_quick, which holds that packs are copied on, as only ZSP_GC_HOT <= 4 and ZSP_GC_DEAD <= 1 let it see"
+		fi
+	else
+		echo "left out: zsp.slow_store_matches_quick and zsp.remote_store_matches_quick, which hold that segments are evacuated, as only ZSP_SEGMENT <= 262144 lets them see"
+	fi
+	(run zsp odin test zsp -o:speed -out:build/crash-zsp$EXE $STRICT $sizes -define:ODIN_TEST_FANCY=false -define:ZSP_SIM_DEADLINE=$deadline -define:ODIN_TEST_NAMES=$sims \
+		-define:ZSP_POWER_FIRST=$first -define:ZSP_POWER_SEEDS=$((n * 4)) -define:ZSP_REMOTE_FIRST=$first -define:ZSP_REMOTE_SEEDS=$n \
+		-define:ZSP_SLOW_FIRST=$first -define:ZSP_SLOW_SEEDS=$n -define:ZSP_DAMAGE_FIRST=$first -define:ZSP_DAMAGE_SEEDS=$((n * 8)) \
+		-define:ZSP_CRASHES_FIRST=$first -define:ZSP_CRASHES_SEEDS=$((n * 2)) -define:ZSP_FIRST_SEED=$first -define:ZSP_SEEDS=$n || true) &
+	pids="$!:crash-zsp"
+	(run host odin test host -o:speed -out:build/crash-host$EXE $STRICT $sizes -define:ODIN_TEST_FANCY=false -define:ZSP_SIM_DEADLINE=$deadline \
+		-define:ODIN_TEST_NAMES=host.power_cuts_lose_nothing_the_host_counted_on -define:ZSP_HOST_POWER_FIRST=$first -define:ZSP_HOST_POWER_SEEDS=$((n * 4)) || true) &
+	pids="$pids $!:crash-host"
+	# The kill loops one at a time, as each times what it sees; what one does follows from its seed only as its timing lets.
+	(
+		zspd="odin build zspd -out:build/zspd-crash$EXE -debug $STRICT $TESTING $sizes"
+		run kill $zspd || exit 0
+		i=0
+		while [ $i -lt $(((n + 499) / 500)) ]; do
+			seed=$((first + i))
+			echo "--- ZSP_SEED=$seed" >>build/crash-kill.log
+			ZSPD_SMALL=build/zspd-crash$EXE ZSP_SEED=$seed $PYTHON tests/kill_loop.py >>build/crash-kill.log 2>&1 ||
+				echo "kill loop ZSP_SEED=$seed failed; rerun alone: $zspd && ZSPD_SMALL=build/zspd-crash$EXE ZSP_SEED=$seed $PYTHON tests/kill_loop.py" >>build/crash-kill.log
+			i=$((i + 1))
+		done
+	) &
+	pids="$pids $!:crash-kill"
+	joined build/failed $pids
+	for name in zsp host kill; do
+		echo "--- build/crash-$name.log"
+		sed '/^\[INFO /d' build/crash-$name.log
+	done
+	# Each seed that failed once, though a test says its failures as they come and again at its end; then each run that
+	# failed and named none.
+	grep -h 'rerun alone: ' build/crash-zsp.log build/crash-host.log build/crash-kill.log | sed 's/.*rerun alone: //' | awk '!seen[$0]++' >build/reruns || true
+	for name in zsp host; do
+		whole=$(grep "^odin test $name " build/failed 2>/dev/null || true)
+		[ -n "$whole" ] || continue
+		tests=$(sed -n "s/^ - \($name\.[A-Za-z0-9_]*\).*/\1/p" build/crash-$name.log | sort -u)
+		[ -n "$tests" ] || echo "$whole" >>build/reruns # failed to build, or crashed whole
+		for test in $tests; do
+			grep -q "ODIN_TEST_NAMES=$test " build/reruns ||
+				echo "$whole" | sed "s/ODIN_TEST_NAMES=[^ ]*/ODIN_TEST_NAMES=$test/" >>build/reruns
+		done
+	done
+	grep -v '^odin test ' build/failed >>build/reruns 2>/dev/null || true
+	if [ -s build/reruns ]; then
+		echo "failed, each alone:"
+		cat build/reruns
+		exit 1
+	fi
+	echo "ok   every seed from $first, of $n, at ${sizes:-full size}"
 	;;
 build)
 	# Whole-program optimisation, in parallel where the linker speaks the compiler's own LLVM.

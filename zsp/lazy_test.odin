@@ -184,7 +184,9 @@ slow_settle :: proc(t: ^testing.T, d: ^Slow_Disk, s: ^Store) {
 // same as one that always answers, and nothing read while something was missing is ever believed.
 @(test)
 slow_store_matches_quick :: proc(t: ^testing.T) {
-	for seed in 0 ..< 8 {
+	FIRST :: #config(ZSP_SLOW_FIRST, 0)
+	for seed in FIRST ..< FIRST + #config(ZSP_SLOW_SEEDS, 8) {
+		sweep_seed(t, "ZSP_SLOW_FIRST", "ZSP_SLOW_SEEDS", u64(seed))
 		state := seeded(u64(seed) + 700)
 		context.random_generator = rand.default_random_generator(&state)
 		d: Slow_Disk

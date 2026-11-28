@@ -941,10 +941,12 @@ network_converges_seeds_3136_and_3951 :: proc(t: ^testing.T) {
 }
 
 @(private)
-sim_worlds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_SEED, 0), seeds := #config(ZSP_SEEDS, 6)) {
+sim_worlds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_SEED, 0), seeds := #config(ZSP_SEEDS, 6), loc := #caller_location) {
+	defined := first == #config(ZSP_FIRST_SEED, 0) && seeds == #config(ZSP_SEEDS, 6)
 	missed, writes, reads := 0, 0, 0
 	defer testing.expectf(t, lazy == .Quick || seeds < 6 || (missed > 100 && writes > 10 && reads > 10), "the relays missed %d reads, wrote %d times and read %d times", missed, writes, reads)
 	for seed in first ..< first + seeds {
+		sweep_seed(t, "ZSP_FIRST_SEED" if defined else "", "ZSP_SEEDS", u64(seed), loc)
 		state := seeded(u64(seed) + 100 + 200 * u64(lazy))
 		context.random_generator = rand.default_random_generator(&state)
 		s: Sim

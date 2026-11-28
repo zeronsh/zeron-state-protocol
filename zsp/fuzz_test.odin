@@ -129,7 +129,9 @@ parsers_survive_noise :: proc(t: ^testing.T) {
 // A disk that comes back damaged loses records, not the store.
 @(test)
 store_survives_damage :: proc(t: ^testing.T) {
-	for seed in 0 ..< FUZZ * 3 {
+	FIRST :: #config(ZSP_DAMAGE_FIRST, 0)
+	for seed in FIRST ..< FIRST + #config(ZSP_DAMAGE_SEEDS, FUZZ * 3) {
+		sweep_seed(t, "ZSP_DAMAGE_FIRST", "ZSP_DAMAGE_SEEDS", u64(seed))
 		state := seeded(u64(seed) + 9000)
 		context.random_generator = rand.default_random_generator(&state)
 		m: Memory_Disk

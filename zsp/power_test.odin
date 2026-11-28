@@ -10,6 +10,7 @@ import "core:testing"
 // one the store counted as synced, must be there after, and the store sound: through syncs and checkpoints the store
 // does not wait for (store_sync_start, store_checkpoint_start), answered in any order, and those it waits for.
 
+POWER_FIRST :: #config(ZSP_POWER_FIRST, 0)
 POWER_SEEDS :: #config(ZSP_POWER_SEEDS, 40)
 
 @(private = "file")
@@ -240,7 +241,8 @@ Power_Point :: enum {
 power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 	hit: [Power_Point]int
 	cuts := 0
-	for seed in 0 ..< u64(POWER_SEEDS) {
+	for seed in u64(POWER_FIRST) ..< u64(POWER_FIRST + POWER_SEEDS) {
+		sweep_seed(t, "ZSP_POWER_FIRST", "ZSP_POWER_SEEDS", seed)
 		state := seeded(seed + 7000)
 		context.random_generator = rand.default_random_generator(&state)
 		p: Power_Disk
@@ -347,9 +349,9 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 		store_close(&s)
 	}
 	for n, point in hit {
-		testing.expectf(t, n > 0, "power never went with %v: %v", point, hit)
+		testing.expectf(t, POWER_SEEDS == 1 || n > 0, "power never went with %v: %v", point, hit)
 	}
-	testing.expect(t, cuts > 0)
+	testing.expect(t, POWER_SEEDS == 1 || cuts > 0)
 }
 
 // What is changed while a checkpoint is under way is changed in copies, and so held in memory: never more than so much,

@@ -248,34 +248,38 @@ check_shelf :: proc(t: ^testing.T, s: ^Store) {
 
 @(test)
 store_survives_crashes :: proc(t: ^testing.T) {
-	state := seeded(3)
-	context.random_generator = rand.default_random_generator(&state)
-	m: Memory_Disk
-	defer memory_disk_destroy(&m)
-	s: Store
-	testing.expect(t, store_open(&s, memory_disk(&m)))
-	for round in 0 ..< 400 {
-		cells: [8]Cell
-		for &c in cells {
-			c = random_cell(400, 1_000_000)
+	FIRST :: #config(ZSP_CRASHES_FIRST, 0)
+	for seed in FIRST ..< FIRST + #config(ZSP_CRASHES_SEEDS, 1) {
+		sweep_seed(t, "ZSP_CRASHES_FIRST", "ZSP_CRASHES_SEEDS", u64(seed))
+		state := seeded(u64(seed) + 3)
+		context.random_generator = rand.default_random_generator(&state)
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		s: Store
+		testing.expect(t, store_open(&s, memory_disk(&m)))
+		for round in 0 ..< 400 {
+			cells: [8]Cell
+			for &c in cells {
+				c = random_cell(400, 1_000_000)
+			}
+			store_commit(&s, cells[:])
+			switch r := rand.int_max(30); {
+			case r < 3:
+				testing.expect(t, store_checkpoint(&s))
+			case r < 6:
+				store_flush(&s)
+				want := census(&s)
+				store_close(&s)
+				testing.expect(t, store_open(&s, memory_disk(&m)))
+				testing.expect_value(t, census(&s), want)
+			}
+			if round % 50 == 0 {
+				check_shelf(t, &s)
+			}
+			free_all(context.temp_allocator)
 		}
-		store_commit(&s, cells[:])
-		switch r := rand.int_max(30); {
-		case r < 3:
-			testing.expect(t, store_checkpoint(&s))
-		case r < 6:
-			store_flush(&s)
-			want := census(&s)
-			store_close(&s)
-			testing.expect(t, store_open(&s, memory_disk(&m)))
-			testing.expect_value(t, census(&s), want)
-		}
-		if round % 50 == 0 {
-			check_shelf(t, &s)
-		}
-		free_all(context.temp_allocator)
+		store_close(&s)
 	}
-	store_close(&s)
 }
 
 @(test)

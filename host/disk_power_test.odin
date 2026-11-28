@@ -222,7 +222,7 @@ power_cuts_lose_nothing_the_host_counted_on :: proc(t: ^testing.T) {
 @(test)
 a_power_run_is_its_seeds_alone :: proc(t: ^testing.T) {
 	RUNS :: 2
-	alone := power_runs(t, 0, RUNS)
+	alone := power_runs(t, 0, RUNS, false)
 	base, _ := os.temp_directory(context.temp_allocator)
 	made: [RUNS]string
 	for seed in 0 ..< u64(RUNS) {
@@ -235,7 +235,7 @@ a_power_run_is_its_seeds_alone :: proc(t: ^testing.T) {
 		os.remove_all(m)
 		delete(m)
 	}
-	beside := power_runs(t, 0, RUNS)
+	beside := power_runs(t, 0, RUNS, false)
 	testing.expectf(t, beside == alone, "seeds ran otherwise beside directories their generator would have named: %v, not %v", beside, alone)
 }
 
@@ -244,15 +244,17 @@ Power_Counts :: struct {
 	kills, rolled, twice, syncs, live_reads, failures, closes: int,
 }
 
-// Runs the seeds from first on, and says what they came to.
+// Runs the seeds from first on, and says what they came to. A seed that fails is said as the one command that reruns it
+// alone: by ZSP_HOST_POWER_FIRST where the seeds are those defined, by the test's name where they are its own.
 @(private = "file")
-power_runs :: proc(t: ^testing.T, first, runs: u64) -> Power_Counts {
+power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #caller_location) -> Power_Counts {
 	kills, twice, syncs, rolled, live_reads, failures, closes := 0, 0, 0, 0, 0, 0, 0
 	// What the host says of a disk failing, as here it is made to, is meant: only what the test says is passed on.
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
 	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
 	for seed in first ..< first + runs {
+		sweep_seed(t, defined ? "ZSP_HOST_POWER_FIRST" : "", defined ? "ZSP_HOST_POWER_SEEDS" : "", seed, loc)
 		// Named by the test's generator, not the seed's: see a_power_run_is_its_seeds_alone.
 		base, _ := os.temp_directory(context.temp_allocator)
 		root, err := os.make_directory_temp(base, "zsp-power-*", context.allocator)
