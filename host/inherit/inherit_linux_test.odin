@@ -1,17 +1,18 @@
 #+build linux
-package host
+package inherit
 
 import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "../../host"
 
 // What of a node, with its store at `dir` and its sockets at those local ports, a process has open: from what Linux says of each
 // of its descriptors.
 @(private)
 child_holds :: proc(pid: int, dir: string, tcp: []int, udp: int) -> []string {
 	held := make([dynamic]string, context.temp_allocator)
-	real, _ := dir_real(dir)
+	real, _ := host.dir_real(dir)
 	fds := fmt.tprintf("/proc/%d/fd", pid)
 	entries, err := os.read_all_directory_by_path(fds, context.temp_allocator)
 	if err != nil {

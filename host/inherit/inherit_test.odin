@@ -1,18 +1,24 @@
-package host
+package inherit
 
 import "core:crypto"
 import "core:net"
 import "core:os"
 import "core:testing"
 import "core:time"
-import "../third_party/nbio"
-import "../zsp"
+import "../../host"
+import "../../third_party/nbio"
+import "../../zsp"
 
 // A process the embedder starts while a node runs, as one that execs a helper, is handed none of the node's files, nor
 // its sockets, nor anything else of it: core:os starts it as most do, with every descriptor that may be inherited
 // inherited (on Windows, every inheritable handle). So once the node is done, though that process lives on, its store
 // and its spaces are another's to have at once, and its ports another's to bind; and on Linux and macOS the child is
 // seen to have none of them.
+//
+// In a test binary of its own, apart from the host's: core:os starts the child by fork and exec, and between the two
+// the child shares every descriptor of this process, close-on-exec or not, as every fork does. Beside the host's tests,
+// running in other threads, it would hold their stores' locks that moment, and one done with its store would find it
+// held still (as files_lock_waits_through_signals's fork once did: see host/files_posix_test.odin).
 @(test)
 host_hands_a_child_nothing :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -21,18 +27,18 @@ host_hands_a_child_nothing :: proc(t: ^testing.T) {
 	defer delete(dir)
 	defer os.remove_all(dir)
 
-	a: Host
+	a: host.Host
 	// A relay, which has no beacon: whose port, shared by every node of the machine, is nobody's to have alone.
-	if !testing.expect(t, host_init(&a, {dir = dir, relay = true, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}, udp_port = 0}), "the node does not start") {
+	if !testing.expect(t, host.host_init(&a, {dir = dir, relay = true, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}, udp_port = 0}), "the node does not start") {
 		return
 	}
 	destroyed := false
 	defer if !destroyed {
-		host_destroy(&a)
+		host.host_destroy(&a)
 	}
 	space: zsp.Key32
 	crypto.rand_bytes(space[:])
-	testing.expect(t, space_open(&a, space) != nil, "the space does not open")
+	testing.expect(t, host.space_open(&a, space) != nil, "the space does not open")
 	listening, lerr := net.bound_endpoint(a.listener)
 	testing.expect(t, lerr == nil)
 	udp := a.udp.port
@@ -78,14 +84,14 @@ host_hands_a_child_nothing :: proc(t: ^testing.T) {
 		testing.expect(t, len(a.streams) == 0, "the connection dialled to the node is held by the child: the node never heard its end")
 	}
 
-	host_destroy(&a)
+	host.host_destroy(&a)
 	destroyed = true
-	b: Host
-	resumed := host_init(&b, {dir = dir, relay = true, full = true})
+	b: host.Host
+	resumed := host.host_init(&b, {dir = dir, relay = true, full = true})
 	testing.expect(t, resumed, "the store is held by the child after its node was done")
 	if resumed {
-		testing.expect(t, space_open(&b, space) != nil, "the space is held by the child after its node was done")
-		host_destroy(&b)
+		testing.expect(t, host.space_open(&b, space) != nil, "the space is held by the child after its node was done")
+		host.host_destroy(&b)
 	}
 	// Bound as nothing else is, without any option that would let it share a port: had by nothing still.
 	// By core:net's sockets, which need no event loop, this thread's being let go of with the node's.
