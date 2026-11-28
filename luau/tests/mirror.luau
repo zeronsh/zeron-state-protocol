@@ -479,16 +479,19 @@ end
 local shared = (os.clock() - t0) / 20
 local other = m.open(cb, { scope = 1, name = "big", schema = Big })
 -- Which is all of it written at once, and is a while on its way: on a machine running much else, as CI's does, several
--- seconds, coming all the while. What is waited for is that it goes on coming until it is all there.
+-- seconds, coming all the while. What is waited for is that it goes on coming until it is all there: given up on once
+-- nothing more has come for 500 waits, and in any case after two waits for each piece there is to come, every item and
+-- every write yet to be acknowledged (the slowest seen, 7.3 s on a loaded Mac, was some 550 waits for 2041 pieces).
+local pieces = 2000 + #ca.pending
 local came = arriving(function()
 	return #other.state().items == 2000
 end, function()
 	return #other.state().items - #ca.pending -- what the other holds, and what this one has had acknowledged
 end, function()
 	task.wait(0.01)
-end, 500)
+end, 500, 2 * pieces)
 if not came then
-	print(`never: the other has all of it, nothing more having come for 500 waits ({#other.state().items} of 2000)`, debug.info(1, "l"))
+	print(`never: the other has all of it, nothing more having come for 500 waits or {2 * pieces} in all ({#other.state().items} of 2000)`, debug.info(1, "l"))
 	process.exit(1)
 end
 assert(other.state().items[1].label == "item 1")
