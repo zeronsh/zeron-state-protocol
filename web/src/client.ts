@@ -892,8 +892,15 @@ export class Client {
           return () => clearTimeout(t);
         }),
     };
-    (host.connect as { [madeOn]?: (client: Client) => void })[madeOn]?.(this);
-    this.#dial();
+    try {
+      (host.connect as { [madeOn]?: (client: Client) => void })[madeOn]?.(this);
+      this.#dial();
+    } catch (e) {
+      // No client comes of it: nor does it keep anything awake, or its share of the page's timer worker.
+      this.#closed = true;
+      this.#letGo();
+      throw e;
+    }
   }
 
   // ---------------------------------------------------------------- the pipe
@@ -1035,13 +1042,33 @@ export class Client {
     // Questions are answered as far as they got: so are those for rows editors typed in before they were here, and what
     // they typed is typed in them, to be sealed with the rest.
     const early = [...this.#early];
-    if (early.length > 0) after();
-    this.#closing = handled(early.length === 0 ? deliver() : Promise.all(early).then(deliver));
+    let closing: Promise<void>;
+    try {
+      if (early.length > 0) after();
+      closing = early.length === 0 ? deliver() : Promise.all(early).then(deliver);
+    } catch (e) {
+      this.#letGo(); // whatever its pipe threw
+      throw e;
+    }
+    this.#closing = handled(closing);
     this.#closing.then(forget, forget);
-    // Done, all it wrote delivered or never to be: nor does it keep its share of the page's timer worker.
-    const release = () => this.#letTimersGo?.();
-    this.#closing.then(release, release);
+    // Done once all it wrote is delivered, or never will be, however that ends: and then it keeps nothing awake, nor its
+    // share of the page's timer worker.
+    const letGo = () => this.#letGo();
+    this.#closing.then(letGo, letGo);
     return this.#closing;
+  }
+
+  // Nothing is left to be done later: a closed client keeps nothing awake, nor its share of the page's timer worker, which
+  // it lets go of whatever a cancelling throws.
+  #letGo(): void {
+    try {
+      for (const cancel of [...this.#timers]) cancel();
+    } finally {
+      const release = this.#letTimersGo;
+      this.#letTimersGo = undefined;
+      release?.();
+    }
   }
 
   // Gives up on all it holds, and anything sealed after: why it never will be delivered, Undelivered counting all of it.
