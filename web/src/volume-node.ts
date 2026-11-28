@@ -176,7 +176,7 @@ function holdDirectory(dir: string): [string, () => void] {
   while (!existsSync(judged) && dirname(judged) !== judged) judged = dirname(judged);
   const kind = shared(judged);
   if (kind) throw new Error(`${dir} is on a file system shared with other machines (${kind}), where its lock may not hold: keep the store on a disk of this machine's own`);
-  if (!there) mkdirSync(at, { recursive: true, mode: 0o700 });
+  if (!there) makeDirectory(at, judged);
   const path = join(at, LOCK);
   const inUse = () => new InUse(`this store is in use by another process: ${dir}`);
   const notFile = () => new Error(`${path} is not a file: a store's lock file is never a link, nor anything but a file`);
@@ -329,6 +329,25 @@ function madeAside(dir: string, bytes: Uint8Array): string {
 // Where a directory that is not there would be, as the system takes its path: a part at a time, each that is there
 // resolved as the system resolves it (realpath), links and `..` and all, from where the last led, and each that is not,
 // which is to be made and so is no link, as written, a `..` after it taking it away. Windows takes `..` only as written.
+// Makes a directory, and each above it not there yet, each kept in the one it was made in as it is made, before anything is
+// kept in it: deepest first, and last the one they were all made in, which was there already. Else a power cut may take a
+// new store's directory, and all in it, after what was in it was said to be durable. Once in a directory's life: one there
+// already is not synced again. Windows flushes no directory: there NTFS writes a directory made to its journal in order,
+// and the flush of the first file made in it, which comes before anything there is said to be durable, writes it out.
+function makeDirectory(at: string, was: string): void {
+  mkdirSync(at, { recursive: true, mode: 0o700 });
+  if (process.platform === "win32") return;
+  for (let d = at; ; d = dirname(d)) {
+    const fd = openSync(d, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    if (d === was || dirname(d) === d) return;
+  }
+}
+
 function resolved(dir: string): string {
   if (process.platform === "win32") return resolve(dir);
   const real = (path: string): string | undefined => {
