@@ -801,24 +801,21 @@ const tests: Record<string, () => Promise<void>> = {
     const follower = await page();
     await call(follower, "device", "ga");
     expectEqual(await call<string>(follower, "scopeOrError", "ga"), "2");
-    // The leader does what it is asked, and goes before its answer is had.
+    // The leader does what it is asked, and goes before its answer is had: its answer is kept in its worker, unsaid, and it
+    // goes only once it has it, whenever its worker comes to it, as a tab in the back may be late to.
     const worker = leader.workers[leader.workers.length - 1];
-    await leader.cdp(
-      "Runtime.evaluate",
-      {
-        expression: `(() => { const post = BroadcastChannel.prototype.postMessage;
-          BroadcastChannel.prototype.postMessage = function (m) { if (m && typeof m === "object" && "answer" in m) return; return post.call(this, m); };
-          return 1; })()`,
-      },
-      worker,
-    );
+    const inWorker = async <T>(expression: string) => (await leader.cdp("Runtime.evaluate", { expression, returnByValue: true }, worker)).result.value as T;
+    await inWorker(`(() => { const post = BroadcastChannel.prototype.postMessage;
+      BroadcastChannel.prototype.postMessage = function (m) { if (m && typeof m === "object" && "answer" in m) return void (self.unsaid = m); return post.call(this, m); };
+      return 1; })()`);
     await call(follower, "scopeLater", "ga");
-    await sleep(500); // done there, and not answered
+    await eventually(async () => (await inWorker<boolean>("self.unsaid !== undefined")) === true, "the leader has done it");
+    expectEqual(await inWorker<string>("JSON.stringify(self.unsaid.value)"), "3", `the leader did it, as it said: ${await inWorker<string>("JSON.stringify(self.unsaid)")}`);
     await gone(leader);
     await eventually(async () => (await call<string[]>(follower, "asked")).length > 0, "what was asked is answered");
     const answer = (await call<string[]>(follower, "asked"))[0];
     expectEqual(answer.startsWith("error"), true, `asked as the leader went, it was answered ${answer}: done again`);
-    expectEqual(await call<string>(follower, "scopeOrError", "ga"), "4", "what was done as the leader went was not done, or done twice");
+    expectEqual(await call<string>(follower, "scopeOrError", "ga"), "4", `what was done as the leader went, scope 3, was not kept, or was done twice; asked as it went, it was answered ${answer}`);
   },
 };
 
