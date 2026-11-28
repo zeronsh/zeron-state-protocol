@@ -208,6 +208,45 @@ when zsp.SEGMENT <= 1 << 20 {
 
 @(test)
 power_cuts_lose_nothing_the_host_counted_on :: proc(t: ^testing.T) {
+	SEEDS :: #config(ZSP_HOST_POWER_SEEDS, POWER_RUNS)
+	c := power_runs(t, #config(ZSP_HOST_POWER_FIRST, 0), SEEDS)
+	if t.error_count == 0 && SEEDS > 1 { // one seed, run again on its own, need not cover everything
+		testing.expectf(t, c.kills > 0 && c.rolled > 0 && c.twice > 0 && c.syncs > 0 && c.live_reads > 0 && c.failures > 0 && c.closes > 0, "killed %d times, %d with a segment gone on from not yet durable; fsyncs of a file let go of meanwhile %d, %d made; %d values read back live; %d stores failed; %d spaces closed and opened again", c.kills, c.rolled, c.twice, c.syncs, c.live_reads, c.failures, c.closes)
+	}
+}
+
+// A seed runs as it always has, whatever directories are there besides: as when this runs in another process at once,
+// as tests may, whose directories, had the seed's own generator named them, would have been named the same, so that one
+// or the other had to draw again, and go on otherwise from there. A seed's course is then its own: one that failed fails
+// again, and what a run covers it covers however many run beside it.
+@(test)
+a_power_run_is_its_seeds_alone :: proc(t: ^testing.T) {
+	RUNS :: 2
+	alone := power_runs(t, 0, RUNS)
+	base, _ := os.temp_directory(context.temp_allocator)
+	made: [RUNS]string
+	for seed in 0 ..< u64(RUNS) {
+		// What the seed's generator would name first, made already.
+		state := rand.create(seed + 9100)
+		context.random_generator = rand.default_random_generator(&state)
+		made[seed], _ = os.make_directory_temp(base, "zsp-power-*", context.allocator)
+	}
+	defer for m in made {
+		os.remove_all(m)
+		delete(m)
+	}
+	beside := power_runs(t, 0, RUNS)
+	testing.expectf(t, beside == alone, "seeds ran otherwise beside directories their generator would have named: %v, not %v", beside, alone)
+}
+
+@(private = "file")
+Power_Counts :: struct {
+	kills, rolled, twice, syncs, live_reads, failures, closes: int,
+}
+
+// Runs the seeds from first on, and says what they came to.
+@(private = "file")
+power_runs :: proc(t: ^testing.T, first, runs: u64) -> Power_Counts {
 	kills, twice, syncs, rolled, live_reads, failures, closes := 0, 0, 0, 0, 0, 0, 0
 	// What the host says of a disk failing, as here it is made to, is meant: only what the test says is heard.
 	@(thread_local) heard: log.Logger
@@ -220,14 +259,16 @@ power_cuts_lose_nothing_the_host_counted_on :: proc(t: ^testing.T) {
 			}
 		},
 	}
-	for seed in 0 ..< u64(#config(ZSP_HOST_POWER_SEEDS, POWER_RUNS)) {
-		state := rand.create(seed + 9100)
-		context.random_generator = rand.default_random_generator(&state)
+	for seed in first ..< first + runs {
+		// Named by the test's generator, not the seed's: see a_power_run_is_its_seeds_alone.
 		base, _ := os.temp_directory(context.temp_allocator)
 		root, err := os.make_directory_temp(base, "zsp-power-*", context.allocator)
 		testing.expect(t, err == nil)
 		defer delete(root)
 		defer os.remove_all(root)
+		state := rand.create(seed + 9100)
+		context.random_generator = rand.default_random_generator(&state)
+		_ = rand.uint64() // the draw naming it took when the seed's generator named it, so that each seed runs as it did
 		space: zsp.Key32
 		crypto.rand_bytes(space[:])
 		h := new(Host)
@@ -442,6 +483,8 @@ power_cuts_lose_nothing_the_host_counted_on :: proc(t: ^testing.T) {
 			power_hooks(h)
 			sp = space_open(h, space)
 			testing.expectf(t, sp != nil && !sp.node.failed, "seed %d: the space opens again after it was killed", seed)
+			// Where it found the log to end, as it replayed it: before anything it does next writes there too.
+			replayed := zsp.store_tail(&sp.node.store) if sp != nil else 0
 			if sp != nil {
 				delete(space_dir)
 				space_dir = strings.clone(sp.dir)
@@ -461,11 +504,10 @@ power_cuts_lose_nothing_the_host_counted_on :: proc(t: ^testing.T) {
 			}
 			// What the killed one wrote and had not made durable is the new one's to count on once it has: its commits
 			// stand, as far as it replayed them, at the same places in the log; those past where it found the log end
-			// were lost with it, and were never counted on.
-			tail := zsp.store_tail(&sp.node.store)
+			// were lost with it, and were never counted on, though what it writes since may reach past where they ended.
 			for _, &w in wrote {
 				#reverse for x, i in w {
-					if x.end > tail {
+					if x.end > replayed {
 						ordered_remove(&w, i)
 					}
 				}
@@ -499,10 +541,10 @@ power_cuts_lose_nothing_the_host_counted_on :: proc(t: ^testing.T) {
 		zsp.store_close(&s)
 		power_reset()
 		if t.error_count > 0 {
-			return
+			break
 		}
 	}
-	testing.expectf(t, kills > 0 && rolled > 0 && twice > 0 && syncs > 0 && live_reads > 0 && failures > 0 && closes > 0, "killed %d times, %d with a segment gone on from not yet durable; fsyncs of a file let go of meanwhile %d, %d made; %d values read back live; %d stores failed; %d spaces closed and opened again", kills, rolled, twice, syncs, live_reads, failures, closes)
+	return {kills, rolled, twice, syncs, live_reads, failures, closes}
 }
 
 // A file is closed only once nothing asked of it is left, however many fsyncs of it were asked, and whoever let go of it
