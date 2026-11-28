@@ -156,6 +156,7 @@ test)
 	step vectors-js node tests/vectors.mjs vectors/vectors.json
 	step vectors-luau lune run luau/tests/vectors.luau vectors/vectors.json
 	step luau-client lune run luau/tests/client.luau
+	step luau-arriving lune run luau/tests/arriving_test.luau
 	# Structured state held to a model, with its shortcuts and without: side by side, as each is a minute or so.
 	lune run luau/tests/mirror_model.luau 300 & quick=$!
 	lune run luau/tests/mirror_model.luau 300 plain & long=$!

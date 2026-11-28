@@ -7,6 +7,7 @@ local process = require("@lune/process")
 local task = require("@lune/task")
 
 local zsp = require("../zsp")
+local arriving = require("./arriving")
 local m = zsp.mirror
 
 local function random(n: number): string
@@ -477,9 +478,19 @@ for _ = 1, 20 do
 end
 local shared = (os.clock() - t0) / 20
 local other = m.open(cb, { scope = 1, name = "big", schema = Big })
-eventually("the other has all of it", function()
+-- Which is all of it written at once, and is a while on its way: on a machine running much else, as CI's does, several
+-- seconds, coming all the while. What is waited for is that it goes on coming until it is all there.
+local came = arriving(function()
 	return #other.state().items == 2000
-end)
+end, function()
+	return #other.state().items - #ca.pending -- what the other holds, and what this one has had acknowledged
+end, function()
+	task.wait(0.01)
+end, 500)
+if not came then
+	print(`never: the other has all of it, nothing more having come for 500 waits ({#other.state().items} of 2000)`, debug.info(1, "l"))
+	process.exit(1)
+end
 assert(other.state().items[1].label == "item 1")
 print(string.format("     2000 rows made in %.0f ms; one change among them, written and read again, %.1f ms by update, %.1f ms by set", made * 1000, one * 1000, shared * 1000))
 
