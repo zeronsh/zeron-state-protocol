@@ -146,7 +146,7 @@ test)
 	pids=
 	for p in zsp pipe find host zspd; do
 		# Host tests each run whole hosts, each with an event loop of its own, side by side on every platform: on Windows
-		# too, where each loop has a completion port of its own (third_party/nbio/README.md, host/loops_test.odin).
+		# too, where each loop has a completion port of its own (nbio/PATCHES.md, host/loops_test.odin).
 		(odin test $p -out:build/$p-test$EXE $STRICT $SMALL -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
 		pids="$pids $!:$p"
 	done

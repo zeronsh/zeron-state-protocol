@@ -3,7 +3,7 @@ package host
 @(require) import "core:fmt"
 @(require) import "core:strings"
 import "core:time"
-@(require) import "../third_party/nbio"
+@(require) import "../nbio"
 
 // What the loop does with its time, tick by tick, where built with -define:ZSP_TICKS=true: so that a tick that keeps it
 // from what the network brings, for as long as a socket's buffer takes to fill and drop what comes, says what kept it.

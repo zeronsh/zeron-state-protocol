@@ -9,13 +9,13 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "../tests/testlog"
-import "../third_party/nbio"
+import "../nbio"
 
 // What an event loop's waits for a time give: each ends when its time is up, not some milliseconds after, and a loop
 // with nothing due is woken by nothing. On Windows a wait was the completion port's, in whole milliseconds, which ends
 // on the system's clock interrupt, every 15.6 ms: a timeout of 5 ms fired some 15 ms after it was made, and so did each
 // of ZSP's own timers (an acknowledgement's delay, a probe). Each loop there now has a high-resolution timer for it
-// (third_party/nbio/README.md).
+// (nbio/PATCHES.md).
 
 // How late at the median timeouts may fire: within 4 ms, on a busy machine too. On Windows a loop now has a timer of its
 // own, which fires on the half millisecond; it was some 8 ms, half the clock's tick. On macOS its timers are critical

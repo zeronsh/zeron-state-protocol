@@ -4,7 +4,7 @@ import "core:os"
 import "core:sync"
 import "core:testing"
 import "core:time"
-import "../third_party/nbio"
+import "../nbio"
 
 _ :: nbio // Windows' part has them
 _ :: sync

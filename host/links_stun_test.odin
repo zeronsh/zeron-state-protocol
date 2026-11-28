@@ -5,7 +5,7 @@ import "core:os"
 import "core:testing"
 import "core:time"
 import "../pipe"
-import "../third_party/nbio"
+import "../nbio"
 
 // What came to a socket within a moment, fed to a host as its loop would; false if nothing came.
 @(private = "file")

@@ -2,7 +2,7 @@ package host
 
 import "core:net"
 import "core:testing"
-import "../third_party/nbio"
+import "../nbio"
 
 // nbio's listener, the host's, keeps its port to itself, as core:net's does: SO_REUSEADDR alone on Linux and macOS, so
 // that a port its last owner died holding is had again at once; SO_EXCLUSIVEADDRUSE alone on Windows, where SO_REUSEADDR

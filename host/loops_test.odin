@@ -7,7 +7,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "../tests/testlog"
-import "../third_party/nbio"
+import "../nbio"
 
 // Event loops of several threads at once, each its own: as an embedder has with a host on each of two threads, and as
 // the host's tests have, each on a thread of the test runner's. core:nbio (dev-2026-11) on Windows gave every loop of a

@@ -7,7 +7,7 @@ import "core:slice"
 import "core:sync"
 import "core:time"
 import "../pipe"
-import "../third_party/nbio"
+import "../nbio"
 import "../zsp"
 
 // Direct links between devices. Those who share a relay swap addresses through it, sealed to each
@@ -1179,7 +1179,7 @@ Batch :: struct {
 // stalled 5 ms of every 50 lost 5.3% of a paced 1 Gbit/s, 10 ms 13.1% (0.0% up to 2 ms; at 300 Mbit/s 0.0% up to 5 ms,
 // 10 ms 4.8%), where 2 MiB forced (SO_RCVBUFFORCE, granted 4 MiB) lost none at 10 ms. So it is forced where the host
 // may (CAP_NET_ADMIN), and asked within rmem_max where not. What was granted is said once, at debug. core:net's set_option gave it whatever the low bytes of a pointer said (see
-// third_party/nbio/socket_option.odin).
+// nbio/socket_option.odin).
 UDP_RECEIVE_BUFFER :: 2 << 20
 
 @(private)

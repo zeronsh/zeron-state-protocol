@@ -8,7 +8,7 @@ import "core:net"
 import "core:testing"
 import "core:time"
 import "../pipe"
-import "../third_party/nbio"
+import "../nbio"
 import "../zsp"
 
 // What a host sends is only ever where one peer could be, whoever asks it to send there. A beacon is answered where it

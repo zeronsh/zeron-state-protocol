@@ -7,10 +7,10 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
-import "../third_party/nbio"
+import "../nbio"
 
 // On Windows a wait for a time is a high-resolution timer's, where the system has one (Windows 10 1803 and later), and
-// otherwise the completion port's, in whole milliseconds (third_party/nbio/README.md). A loop on a thread that sets
+// otherwise the completion port's, in whole milliseconds (nbio/PATCHES.md). A loop on a thread that sets
 // nbio.timer_fallback before it is made has none, as on a system that has none.
 
 // How late timeouts of `d` fire on this thread's loop, made one at a time, at the median.
