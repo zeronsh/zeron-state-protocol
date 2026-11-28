@@ -10,7 +10,7 @@ itself is sound (`m[k] = v`, or `map_insert` with its pointer let go of), as is 
   result assigned to `_`; and neither may be named but to call it, as `alias :: map_insert` would hide it;
 - what of core uses them: `core:strings`'s `Intern` and `intern_*`; `core:os` in a file built for WASI (its environment
   is kept with `map_entry`); `core:net`'s `enumerate_interfaces` in a file built for macOS, OpenBSD or NetBSD;
-  `core:nbio` (third_party/nbio is the copy to use, until #8642, #8644, #8645 and #8647 are fixed in a release);
+  `core:nbio` (nbio/ is ours, with what it fixes of it: see nbio/PATCHES.md);
   `core:text/i18n` (it interns); `core:container/topological_sort` (it keeps `map_insert`'s pointer).
 
 #8646. On Windows, core:os opens a file with `.Trunc` but not `.Create` asking TRUNCATE_EXISTING with FILE_GENERIC_WRITE,
@@ -22,7 +22,7 @@ elements and the constants added, not those taken away (`-`, `&~`, `excl`) nor o
 
 core:net's set_option sets every integer option, and `bool` and `b8` ones, to the low bytes of a pointer (its type
 switch lists several types in one case, where the value stays an `any`). So `net.set_option` fails outright, wherever
-it is called: third_party/nbio's set_socket_option sets each option with the C type the system wants.
+it is called: nbio's set_socket_option sets each option with the C type the system wants.
 
 A descriptor or handle a process opens is handed to every process it starts, unless it is close-on-exec (on Windows, not
 inheritable): a store's lock file so handed is held until that process ends, and a listening socket keeps its port (see
@@ -43,16 +43,16 @@ a CreateProcess in another thread may come between. So this fails on:
   `&name`, of a pipe or a socketpair) and fcntl(.SETFD, FD_CLOEXEC) is called on that very descriptor in one of the
   two statements after (on both of a pipe's in the four after);
 - any of these named but to call it (`mk := posix.socket`), as what it makes through another name is not seen;
-- in host/, third_party/nbio/, zspd/, examples/ and bench/: core:net's create_socket, listen_tcp, dial_tcp,
+- in host/, nbio/, zspd/, examples/ and bench/: core:net's create_socket, listen_tcp, dial_tcp,
   make_bound_udp_socket, make_unbound_udp_socket and accept_tcp in a file built for anything but Linux (core:net makes
-  its sockets close-on-exec only there), and accept_tcp anywhere (not even there): third_party/nbio's are;
+  its sockets close-on-exec only there), and accept_tcp anywhere (not even there): nbio's are;
 - on Windows: ws2's `socket`, inheritable as it is made; WSASocketW without WSA_FLAG_NO_HANDLE_INHERIT; either named
   but to call it; a SECURITY_ATTRIBUTES with `bInheritHandle = true`; HANDLE_FLAG_INHERIT; OBJ_INHERIT (as
   NtCreateFile's OBJECT_ATTRIBUTES would have it); DuplicateHandle asked to make an inheritable one (its sixth argument
   not `false`); and core:os's pipe in a file built for Windows, whose handles it makes inheritable.
 
 What these cannot tell exactly they fail on, and a line may say why it is fine, on it or the line before:
-`// lint-inherit: why` (as third_party/nbio's macOS accept, whose one caller makes it close-on-exec at once).
+`// lint-inherit: why` (as nbio's macOS accept, whose one caller makes it close-on-exec at once).
 
 A test's logger. core:testing counts a test's failures in the logger it runs the test with: a test that sets
 context.logger to another loses every failure it says, and passes having checked nothing. So a test sets it only to
@@ -121,7 +121,7 @@ TARGETS = [
 OS_ARCHES = sorted({tuple(t.split("_")[:2]) for t in TARGETS})
 BSDS = {"darwin", "openbsd", "netbsd"}  # core:net's enumerate_interfaces gathers with map_entry on these
 BANNED_IMPORTS = {
-    "core:nbio": "core:nbio: import third_party/nbio, the copy fixed of it, until #8642, #8644, #8645 and #8647 are fixed in a release",
+    "core:nbio": "core:nbio: import nbio/, ours, which fixes what nbio/PATCHES.md lists of it",
     "core:text/i18n": "core:text/i18n interns its strings with strings.Intern, which uses map_entry",
     "core:container/topological_sort": "core:container/topological_sort writes through map_insert's pointer",
 }
@@ -586,7 +586,7 @@ NO_CLOEXEC_CALLS = {"accept", "pipe", "dup", "dup2", "epoll_create", "inotify_in
 ALWAYS_CLOEXEC_CALLS = {"pidfd_open", "pidfd_getfd", "io_uring_setup", "shm_open"}
 # Where a socket is made by what this repository ships: the host an embedder links, its nbio, zspd and the examples and
 # benches built on them. Not tests, nor tests/upstream's repros.
-SOCKET_DIRS = ("host", "third_party/nbio", "zspd", "examples", "bench")
+SOCKET_DIRS = ("host", "nbio", "zspd", "examples", "bench")
 NET_MAKERS = {"create_socket", "listen_tcp", "dial_tcp", "make_bound_udp_socket", "make_unbound_udp_socket", "accept_tcp"}
 INHERIT_NOTE = re.compile(r"//\s*lint-inherit:\s*\S")
 
@@ -771,7 +771,7 @@ def inherit_uses(path, toks, stmts, named, oses, lines=()):
         elif owner in os_names and text == "pipe" and call and "windows" in oses:
             what = "os.pipe in a file built for Windows, whose handles core:os makes inheritable (bInheritHandle = true)"
         elif owner in net_names and text in NET_MAKERS and linker and (text == "accept_tcp" or oses - {"linux"}):
-            what = f"net.{text}, whose socket is handed to every process started (but on Linux): use third_party/nbio's"
+            what = f"net.{text}, whose socket is handed to every process started (but on Linux): use nbio's"
         elif owner in win_names and text == "socket" and call:
             what = "ws2's socket, which makes an inheritable socket: use WSASocketW with WSA_FLAG_NO_HANDLE_INHERIT"
         elif owner in win_names and text == "WSASocketW" and call:
@@ -1880,7 +1880,7 @@ import "core:os"
 w :: proc(p: string) { _, _ = os.open(p, {.Write, .Trunc}) }
 """,
     "b/trunc_no_os.odin": """package b
-import nbio "../third_party/nbio"
+import nbio "../nbio"
 x :: proc(p: string) { nbio.open(p, nil, {.Write, .Trunc}) }
 """,
     "c/options.odin": """package c
@@ -2311,7 +2311,7 @@ m :: proc() {
 	_, _ = net.bound_endpoint(0)
 }
 """,
-    "third_party/nbio/net_linux.odin": """package nbio
+    "nbio/net_linux.odin": """package nbio
 import "core:net"
 m :: proc() {
 	_, _ = net.create_socket(.IP4, .TCP)
@@ -2530,7 +2530,7 @@ def main():
             print(f"FAIL {n} places a test's logger is set but through testlog.quiet, which may lose a failure: see tests/testlog/testlog.odin")
             continue
         where = (f"see https://github.com/{issue.replace('#', '/issues/')}" if "#" in issue else
-                 "see host/inherit/inherit_test.odin" if issue == INHERIT_ISSUE else "see third_party/nbio/socket_option.odin")
+                 "see host/inherit/inherit_test.odin" if issue == INHERIT_ISSUE else "see nbio/socket_option.odin")
         print(f"FAIL {n} uses of what {issue} breaks: {where}")
     return 1 if found else 0
 

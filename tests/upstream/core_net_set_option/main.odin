@@ -15,7 +15,7 @@ import "core:fmt"
 import "core:net"
 import "core:os"
 import "core:strings"
-import nbio "../../../third_party/nbio"
+import nbio "../../../nbio"
 
 main :: proc() {
 	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})

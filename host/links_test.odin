@@ -4,7 +4,7 @@ import "core:net"
 import "core:testing"
 import "core:time"
 import "../pipe"
-import "../third_party/nbio"
+import "../nbio"
 import "../zsp"
 
 // Anyone may have kept an old knock. It neither disturbs a newer one nor stands in its way.

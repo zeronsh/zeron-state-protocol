@@ -3,7 +3,7 @@ package host
 import "core:net"
 import "core:testing"
 import "core:time"
-import "../third_party/nbio"
+import "../nbio"
 
 // Every socket option set here, read back after it is set: what was asked, or what the system documents granting for
 // it. core:net's set_option set each integer option, and bool ones, to the low bytes of a pointer: TCP_NODELAY asked

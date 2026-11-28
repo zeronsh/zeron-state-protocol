@@ -9,7 +9,7 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "../tests/testlog"
-import "../third_party/nbio"
+import "../nbio"
 
 // What an operation removed is never done of whatever has its handle's number once its handle is closed: as a file the
 // process opens then, in another thread, gets the number of what was closed a moment before. A removed operation the

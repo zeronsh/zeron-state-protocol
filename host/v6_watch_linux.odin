@@ -3,7 +3,7 @@ package host
 
 import "core:net"
 import "core:sys/linux"
-import "../third_party/nbio"
+import "../nbio"
 
 // What tells the host that this machine's addresses changed: a netlink socket that hears every change to an IPv6
 // address (RTMGRP_IPV6_IFADDR: one made, let go of, deprecated, or settled by DAD) and to a link (RTMGRP_LINK: one up or

@@ -3,7 +3,7 @@ package host
 import "base:runtime"
 import "core:testing"
 import "core:time"
-import "../third_party/nbio"
+import "../nbio"
 
 // What the kernel's wait woke the loop for is done in callbacks, before the loop says it woke (ticks_woke): what they
 // asked of the disk, and a roster taken among it, is that tick's, and is kept with it, not cleared as it wakes. Built

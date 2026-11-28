@@ -4,7 +4,7 @@ package host
 import "core:c"
 import "core:net"
 import "core:sys/posix"
-import "../third_party/nbio"
+import "../nbio"
 
 foreign import system "system:System"
 

@@ -8,7 +8,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "../pipe"
-import "../third_party/nbio"
+import "../nbio"
 
 // What the event loop's timers give on this machine, run by `./x bench timers` (a test that does nothing otherwise):
 // - how late a timeout fires, and how late a tick asked to wait returns (as host_run waits for its next deadline);

@@ -2,7 +2,7 @@
 package host
 
 import "core:net"
-import "../third_party/nbio"
+import "../nbio"
 
 // Lets others listen at the same port: on macOS and the BSDs, by SO_REUSEPORT.
 @(private)

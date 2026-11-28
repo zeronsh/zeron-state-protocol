@@ -6,7 +6,7 @@ import "core:os"
 import "core:testing"
 import "core:thread"
 import win "core:sys/windows"
-import "../third_party/nbio"
+import "../nbio"
 
 // Without an event loop on the thread, a socket or a file made for one, or one tied to one, is refused, as it is said
 // to be: on Windows each is tied to its loop's port, and there is none to tie it to. (Elsewhere none is a loop's until

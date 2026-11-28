@@ -1,7 +1,7 @@
 #+build !linux
 package host
 
-import "../third_party/nbio"
+import "../nbio"
 
 // What macOS, the BSDs and Windows grant a buffer asked for, within their limits: what is asked.
 @(private)

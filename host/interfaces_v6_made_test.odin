@@ -7,7 +7,7 @@ import "core:slice"
 import "core:testing"
 import "core:time"
 import "../pipe"
-import "../third_party/nbio"
+import "../nbio"
 
 // On a network made with each kind of IPv6 address there is (tests/v6_privacy.sh, which sets ZSP_V6_MADE; elsewhere this
 // does nothing): what Linux says of each is read as it is, what pipe.v6_choose makes of them is what its rule says, a
