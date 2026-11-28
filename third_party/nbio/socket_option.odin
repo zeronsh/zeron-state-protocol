@@ -20,6 +20,14 @@ Socket_Option :: enum {
 	Send_Buffer_Size,    // int, bytes
 	Receive_Timeout,     // time.Duration, of blocking reads
 	IPv6_Only,           // bool, of an IPv6 socket, set before it is bound: it takes no IPv4, so that one of its own may share the port
+	// bool, of an IPv4 socket, and of an IPv6 one: its datagrams go whole or not at all, never cut into fragments, by
+	// this machine or on the way. One larger than the interface it goes by is refused (EMSGSIZE), and one larger than a
+	// router on the way takes is dropped there. On Linux, IP_MTU_DISCOVER and IPV6_MTU_DISCOVER of IP_PMTUDISC_PROBE
+	// (false sets IP_PMTUDISC_WANT, its default): which also ignores what ICMP has said of the path's size, so that
+	// nobody off the path can make the socket refuse what it may send; IP_DONTFRAG and IPV6_DONTFRAG on macOS and
+	// FreeBSD; IP_DONTFRAGMENT and IPV6_DONTFRAG on Windows. Unsupported elsewhere.
+	IPv4_Dont_Fragment,
+	IPv6_Dont_Fragment,
 }
 
 Socket_Option_Value :: union {
@@ -38,7 +46,7 @@ Socket_Option_Error :: enum {
 @(private="file")
 kind :: proc(option: Socket_Option) -> typeid {
 	switch option {
-	case .Reuse_Address, .Reuse_Port, .Exclusive_Address, .Broadcast, .TCP_Nodelay, .IPv6_Only: return bool
+	case .Reuse_Address, .Reuse_Port, .Exclusive_Address, .Broadcast, .TCP_Nodelay, .IPv6_Only, .IPv4_Dont_Fragment, .IPv6_Dont_Fragment: return bool
 	case .Receive_Buffer_Size, .Receive_Buffer_Size_Forced, .Send_Buffer_Size: return int
 	case .Receive_Timeout:                                      return time.Duration
 	}

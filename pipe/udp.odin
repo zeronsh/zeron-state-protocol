@@ -66,6 +66,9 @@ ANSWERS :: 16
 // And never closer than this, however little a path can answer in time.
 PROBE_FAST :: PROBE_MOST / 8
 MAX_PATH_PROBES :: 3
+// After the path was found narrower than what a probe proved it carried, before it is probed again: a route that came
+// to go by a narrower link, as a VPN's, may go back.
+PROBE_AGAIN :: 60_000 * MS
 MAX_HEADER :: 11 // urgency, then a varint
 
 // First bytes. STUN's are below 0x40.
@@ -124,6 +127,8 @@ Link :: struct {
 	dialler:     bool,
 	mtu:         int,
 	path_probes: int,
+	proven:      bool, // mtu is what a probe proved the path carries, beyond PACKET
+	probe_again: Time, // when the path's size may be probed anew, having been found narrower; zero for never
 	now:         Time, // as of the last input or output
 
 	// Streams, by id; stream 0 first, always. The dialler opens even ids, the other odd ones.
@@ -1364,6 +1369,7 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 			l.in_flight -= int(p.size)
 			if p.probe {
 				l.mtu = max(l.mtu, PACKET_MAX)
+				l.proven = true
 			} else {
 				link_measure(l, p, now)
 			}
@@ -1408,6 +1414,10 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 	if !any {
 		link_settle(l)
 		return
+	}
+	// Probed again once the link is in use again, as when it first was: an idle link sends nothing.
+	if l.probe_again != 0 && now >= l.probe_again {
+		l.probe_again, l.path_probes = 0, 0
 	}
 	l.acked_any = true
 	link_detect_loss(l, now)
@@ -2022,6 +2032,15 @@ link_expire :: proc(l: ^Link, now: Time) {
 	}
 	l.waiting = now
 	l.want_probe = true
+	// Two timeouts running with nothing heard of what is in flight: the path may no longer carry the size a probe
+	// proved, its route changed with no word of it, or none heeded (as the host's sockets heed no ICMP of the path's
+	// size, so that nobody off the path can shrink it). What goes from now, this probe first, is what every path
+	// carries; and the size is probed again once the link is next idle, as it was at first, so that a path that only
+	// lost much costs no more than a while of smaller packets.
+	if l.probes == 2 && l.proven {
+		link_narrow(l, now)
+		l.path_probes = 0
+	}
 	// What is in flight is given up only once the oldest of it has waited as long as the path is known to take, backed off
 	// by each given up since the peer was last heard, as RFC 9002's timeouts are: probes go at most PROBE_MOST apart, and
 	// faster on a slow path, so that a peer gone is found out in time, but given up at each, what was sent would be given
@@ -2071,6 +2090,54 @@ link_expire :: proc(l: ^Link, now: Time) {
 		}
 	}
 	link_settle(l) // what was lost is waited for no more
+}
+
+// The host's word that a packet link_output gave never left: the system refused it as larger than the path takes, as
+// when a route comes to go by a narrower link (a VPN's) after a probe proved a wider path, or as it may a probe. From now
+// the link sends no more than PACKET, which every path it uses carries, and probes the path again later; and what the
+// packet carried, if it could be carried smaller, goes again at once, neither waited for nor taken for congestion.
+link_too_big :: proc(l: ^Link, packet: []byte, now: Time) {
+	if l.state != .Open || len(packet) < HEAD || Type(packet[0]) != .Data {
+		return
+	}
+	link_narrow(l, now)
+	number := endian.unchecked_get_u64le(packet[5:])
+	if len(packet) <= PACKET || number < l.sent_base || number >= link_next(l) {
+		return // as small as packets go, it is left to be lost: sent again as it is, it would be refused again
+	}
+	p := &link_sent(l)[number - l.sent_base]
+	if p.time == 0 {
+		return
+	}
+	size, probe := int(p.size), p.probe
+	link_lose(l, p)
+	if !probe { // nor counted as sent, nor as lost
+		l.round_lost = max(l.round_lost - size, 0)
+		l.lost_packets -= 1
+		l.sent_packets -= 1
+	}
+	l.round_sent = max(l.round_sent - size, 0)
+	link_settle(l)
+}
+
+// The path is narrower than the link took it to be: packets of PACKET from now, until a probe proves more, which is
+// tried once the link is in use after PROBE_AGAIN.
+@(private)
+link_narrow :: proc(l: ^Link, now: Time) {
+	l.mtu, l.proven = PACKET, false
+	l.path_probes = MAX_PATH_PROBES
+	l.probe_again = now + PROBE_AGAIN
+	// A datagram too large to go now never would, and would hold up those after it: dropped, as any datagram may be.
+	kept := 0
+	for d in l.datagrams {
+		if len(d) > l.mtu - HEAD - zsp.TAG - 4 {
+			delete(d)
+		} else {
+			l.datagrams[kept] = d
+			kept += 1
+		}
+	}
+	resize(&l.datagrams, kept)
 }
 
 // A packet of this link's, as large as its path takes: what its window is never let fall below a few of.

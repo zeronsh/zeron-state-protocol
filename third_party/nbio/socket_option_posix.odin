@@ -28,8 +28,37 @@ name :: proc(option: Socket_Option) -> (level: i32, opt: posix.Sock_Option, ok: 
 	case .Send_Buffer_Size:    return posix.SOL_SOCKET, .SNDBUF, true
 	case .Receive_Timeout:     return posix.SOL_SOCKET, .RCVTIMEO, true
 	case .IPv6_Only:           return posix.IPPROTO_IPV6, posix.Sock_Option(posix.IPV6_V6ONLY), true
+	case .IPv4_Dont_Fragment:
+		when ODIN_OS == .Linux {
+			return posix.IPPROTO_IP, posix.Sock_Option(10), true // IP_MTU_DISCOVER
+		} else when ODIN_OS == .Darwin {
+			return posix.IPPROTO_IP, posix.Sock_Option(28), true // IP_DONTFRAG
+		} else when ODIN_OS == .FreeBSD {
+			return posix.IPPROTO_IP, posix.Sock_Option(67), true // IP_DONTFRAG
+		} else {
+			return 0, nil, false
+		}
+	case .IPv6_Dont_Fragment:
+		when ODIN_OS == .Linux {
+			return posix.IPPROTO_IPV6, posix.Sock_Option(23), true // IPV6_MTU_DISCOVER
+		} else {
+			return posix.IPPROTO_IPV6, posix.Sock_Option(62), true // IPV6_DONTFRAG, as RFC 3542 numbers it
+		}
 	}
 	return 0, nil, false
+}
+
+// Linux says whether a socket fragments by a mode of path MTU discovery, the same numbers for IPv4 and IPv6, not a flag.
+@(private="file")
+PMTUDISC_WANT :: 1 // fragments what is larger than the path, as learnt: the default
+@(private="file")
+PMTUDISC_DO :: 2 // fragments nothing, and refuses what is larger than the path, as learnt
+@(private="file")
+PMTUDISC_PROBE :: 3 // fragments nothing, and refuses only what is larger than the interface
+
+@(private="file")
+modal :: proc "contextless" (option: Socket_Option) -> bool {
+	return ODIN_OS == .Linux && (option == .IPv4_Dont_Fragment || option == .IPv6_Dont_Fragment)
 }
 
 // POSIX wants an int for each flag and for a size, and a timeval for a timeout.
@@ -41,6 +70,9 @@ _set_socket_option :: proc(s: net.Socket, option: Socket_Option, value: Socket_O
 	switch v in value {
 	case bool:
 		x := i32(1 if v else 0)
+		if modal(option) {
+			x = PMTUDISC_PROBE if v else PMTUDISC_WANT
+		}
 		res = posix.setsockopt(posix.FD(s), level, opt, &x, size_of(x))
 	case int:
 		x := i32(v)
@@ -86,7 +118,7 @@ _socket_option :: proc(s: net.Socket, option: Socket_Option) -> (value: Socket_O
 		} else {
 			value = time.Duration(x.tv_sec) * time.Second + time.Duration(x.tv_usec) * time.Microsecond
 		}
-	case .Reuse_Address, .Reuse_Port, .Exclusive_Address, .Broadcast, .TCP_Nodelay, .IPv6_Only, .Receive_Buffer_Size, .Receive_Buffer_Size_Forced, .Send_Buffer_Size:
+	case .Reuse_Address, .Reuse_Port, .Exclusive_Address, .Broadcast, .TCP_Nodelay, .IPv6_Only, .IPv4_Dont_Fragment, .IPv6_Dont_Fragment, .Receive_Buffer_Size, .Receive_Buffer_Size_Forced, .Send_Buffer_Size:
 		if option == .Receive_Buffer_Size_Forced {
 			opt = .RCVBUF
 		}
@@ -95,6 +127,8 @@ _socket_option :: proc(s: net.Socket, option: Socket_Option) -> (value: Socket_O
 		if posix.getsockopt(posix.FD(s), level, opt, &x, &n) != .OK { return nil, .System, int(posix.errno()) }
 		if option == .Receive_Buffer_Size || option == .Receive_Buffer_Size_Forced || option == .Send_Buffer_Size {
 			value = int(x)
+		} else if modal(option) {
+			value = x == PMTUDISC_DO || x == PMTUDISC_PROBE
 		} else {
 			value = x != 0
 		}

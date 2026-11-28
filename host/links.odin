@@ -52,6 +52,7 @@ Udp :: struct {
 	asking:   bool,
 	outside:  Maybe(pipe.Address),
 	no_gso:   bool, // the kernel cannot cut a buffer into datagrams here
+	too_big:  int, // links' packets refused by the system as larger than the path takes, all the host's life
 	stun:     net.Endpoint,
 	have_stun: bool,
 	stun_limit: pipe.Stun_Limit, // who has been answered lately
@@ -106,6 +107,7 @@ udp_open :: proc(h: ^Host, port: int) -> bool {
 	}
 	net.set_blocking(u.socket, false)
 	udp_receive_buffer(u.socket)
+	whole(u.socket, .IPv4_Dont_Fragment)
 	if at, e := net.bound_endpoint(u.socket); e == nil {
 		u.port = at.port
 	}
@@ -151,6 +153,17 @@ udp_open :: proc(h: ^Host, port: int) -> bool {
 		}
 	}
 	return true
+}
+
+// A link socket's datagrams go whole or not at all, never in fragments: so that a probe of the path's size that arrives
+// proves the path carries that size unbroken (pipe.link_output), and a packet larger than the path takes is refused, and
+// its link told (links_send), rather than cut up or, sent by GSO, whose segments cannot be cut, dropped (udp_linux.odin).
+// Where the system has no such option, as OpenBSD's IPv4, a probe may arrive in pieces, as it did everywhere before.
+@(private)
+whole :: proc(socket: net.UDP_Socket, option: nbio.Socket_Option) {
+	if err, code := nbio.set_socket_option(socket, option, true); err != nil {
+		report(.Debug, "datagrams may be fragmented: ", fmt.tprint(option, err, code))
+	}
 }
 
 @(private)
@@ -217,6 +230,7 @@ udp6_open :: proc(h: ^Host, ip: [16]byte) -> (s: Udp6, ok: bool) {
 		return {}, false
 	}
 	net.set_blocking(s.socket, false)
+	whole(s.socket, .IPv6_Dont_Fragment)
 	udp_receive_buffer(s.socket) // as much room for what arrives by IPv6 as by IPv4
 	s.op = udp_listen(h, s.socket)
 	return s, true
@@ -257,15 +271,19 @@ address_to :: proc(a: pipe.Address) -> net.Endpoint {
 	return {ip, int(a.port)}
 }
 
-// By IPv6, from the address what is answered came to (local), where that is still bound; else see udp_socket6.
+// Sends a datagram, which may be lost, as any may: by IPv6, from the address what is answered came to (local), where
+// that is still bound, else see udp_socket6. True if the system refused it as larger than the path takes, as it may a
+// link's packets, whose sockets fragment nothing (whole).
 @(private)
-udp_send :: proc(h: ^Host, packet: []byte, to: pipe.Address, local: [16]byte = {}) {
+udp_send :: proc(h: ^Host, packet: []byte, to: pipe.Address, local: [16]byte = {}) -> (too_big: bool) {
 	u := &h.udp
+	err: net.UDP_Send_Error
 	if pipe.address_is_v4(to) {
-		net.send_udp(u.socket, packet, address_to(to))
+		_, err = net.send_udp(u.socket, packet, address_to(to))
 	} else if socket, ok := udp_socket6(h, to, local); ok {
-		net.send_udp(socket, packet, address_to(to))
+		_, err = net.send_udp(socket, packet, address_to(to))
 	}
+	return err != nil && net.last_platform_error() == TOO_BIG_CODE
 }
 
 // The socket to send to an IPv6 address by, and so the address sent from: ::1's to ::1; to others, the one bound to
@@ -1026,16 +1044,19 @@ links_flush :: proc(h: ^Host) {
 			link_feed(p.session, p.link)
 			packet := pipe.link_output(p.link, b.packets[b.n][:], now)
 			if packet == nil {
-				break
+				// Done, unless the system refused some as too large: what they carried goes again now, smaller.
+				if b.n == 0 || !links_send(h, &b, p, now) {
+					break
+				}
+				continue
 			}
 			b.sizes[b.n] = len(packet)
 			b.n += 1
 			p.used = time.tick_now()
 			if b.n == UDP_BATCH {
-				udp_send_batch(h, &b, p.address, p.local)
+				links_send(h, &b, p, now)
 			}
 		}
-		udp_send_batch(h, &b, p.address, p.local)
 		if p.link.state == .Closed {
 			peer_drop(p) // given up, or closed, as it sent: let go now, not when next looked at, nor a call put on it meanwhile
 		}
@@ -1093,6 +1114,25 @@ Batch :: struct {
 	packets: [UDP_BATCH][pipe.PACKET_MAX]byte,
 	sizes:   [UDP_BATCH]int,
 	n:       int,
+	too_big: [UDP_BATCH]bool, // refused by the system as larger than the path takes: udp_send_batch says
+}
+
+// Sends a batch of one link's packets, and tells the link of each the system refused as larger than the path takes,
+// so that it sends no more such and gives again what they carried, in packets that fit (pipe.link_too_big): as when a
+// route comes to go by a narrower link, as a VPN's, after a probe proved a wider path. True if any was refused.
+@(private)
+links_send :: proc(h: ^Host, b: ^Batch, p: ^Peer, now: pipe.Time) -> (refused: bool) {
+	b.too_big = {}
+	udp_send_batch(h, b, p.address, p.local)
+	for i in 0 ..< b.n {
+		if b.too_big[i] {
+			pipe.link_too_big(p.link, b.packets[i][:b.sizes[i]], now)
+			h.udp.too_big += 1
+			refused = true
+		}
+	}
+	b.n = 0
+	return
 }
 
 // What the system may hold for the host's UDP socket of what has come and is not yet read: a burst beyond it is lost
