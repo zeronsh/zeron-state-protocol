@@ -795,6 +795,19 @@ posix_socket :: proc(family: Address_Family, protocol: Socket_Protocol) -> (sock
 	return TCP_Socket(fd) if protocol == .TCP else UDP_Socket(fd), nil
 }
 
+@(private="package")
+_dial_tcp_blocking :: proc(endpoint: Endpoint) -> (socket: TCP_Socket, err: net.Network_Error) {
+	s := posix_socket(family_from_endpoint(endpoint), .TCP) or_return
+	socket = s.(TCP_Socket)
+	sockaddr := endpoint_to_sockaddr(endpoint)
+	if posix.connect(posix.FD(socket), (^posix.sockaddr)(&sockaddr), posix.socklen_t(sockaddr.ss_len)) != .OK {
+		err = posix_dial_error()
+		posix.close(posix.FD(socket))
+		return 0, err
+	}
+	return
+}
+
 posix_accept :: proc(socket: TCP_Socket) -> (client: TCP_Socket, source: Endpoint, err: Accept_Error) {
 	fd := posix_accept4(posix.FD(socket))
 	if fd < 0 {

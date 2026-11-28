@@ -6,10 +6,10 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 
-// What of a node, with its store at `dir` and listening at those ports, a process has open: from what Linux says of each
+// What of a node, with its store at `dir` and its sockets at those local ports, a process has open: from what Linux says of each
 // of its descriptors.
 @(private)
-child_holds :: proc(pid: int, dir: string, tcp, udp: int) -> []string {
+child_holds :: proc(pid: int, dir: string, tcp: []int, udp: int) -> []string {
 	held := make([dynamic]string, context.temp_allocator)
 	real, _ := dir_real(dir)
 	fds := fmt.tprintf("/proc/%d/fd", pid)
@@ -38,14 +38,22 @@ child_holds :: proc(pid: int, dir: string, tcp, udp: int) -> []string {
 	return held[:]
 }
 
-// The inodes of the sockets bound to those local ports on loopback or anywhere, as /proc/net says, in hex there.
+// The inodes of the sockets bound to those local ports, as /proc/net says, in hex there.
 @(private = "file")
-socket_inodes :: proc(tcp, udp: int) -> []string {
+socket_inodes :: proc(tcp: []int, udp: int) -> []string {
 	inodes := make([dynamic]string, context.temp_allocator)
-	for table in ([]struct {
-			path: string,
-			port: int,
-		}{{"/proc/net/tcp", tcp}, {"/proc/net/tcp6", tcp}, {"/proc/net/udp", udp}, {"/proc/net/udp6", udp}}) {
+	Table :: struct {
+		path: string,
+		port: int,
+	}
+	tables := make([dynamic]Table, context.temp_allocator)
+	for port in tcp {
+		if port != 0 {
+			append(&tables, Table{"/proc/net/tcp", port}, Table{"/proc/net/tcp6", port})
+		}
+	}
+	append(&tables, Table{"/proc/net/udp", udp}, Table{"/proc/net/udp6", udp})
+	for table in tables {
 		data, err := os.read_entire_file(table.path, context.temp_allocator)
 		if err != nil {
 			continue

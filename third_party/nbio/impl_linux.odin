@@ -409,6 +409,11 @@ _open_sync :: proc(l: ^Event_Loop, path: string, dir: Handle, mode: File_Flags, 
 }
 
 @(private="package")
+_dial_tcp_blocking :: proc(endpoint: Endpoint) -> (TCP_Socket, net.Network_Error) {
+	return net.dial_tcp(endpoint) // its socket is SOCK_CLOEXEC, on Linux
+}
+
+@(private="package")
 _create_socket :: proc(
 	_: ^Event_Loop,
 	family: Address_Family,

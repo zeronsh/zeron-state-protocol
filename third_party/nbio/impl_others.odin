@@ -12,6 +12,7 @@ import "core:container/pool"
 import "core:container/queue"
 import "core:mem"
 import "core:slice"
+import "core:net"
 import "core:time"
 
 _FULLY_SUPPORTED :: false
@@ -127,6 +128,10 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	}
 
 	return nil
+}
+
+_dial_tcp_blocking :: proc(endpoint: Endpoint) -> (TCP_Socket, net.Network_Error) {
+	return 0, Dial_Error.Network_Unreachable
 }
 
 _create_socket :: proc(l: ^Event_Loop, family: Address_Family, protocol: Socket_Protocol) -> (socket: Any_Socket, err: Create_Socket_Error) {
