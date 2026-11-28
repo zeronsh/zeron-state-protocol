@@ -3486,6 +3486,62 @@ unfilled_only_compared :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// A row of the outbox that a Fill left off in the midst of, for want of room, stays in the outbox when what was sent of
+// it is acknowledged: the rest is still to be sent, and would otherwise be lost with the session. (Review of #16 at
+// 7803ee4, 1.)
+@(test)
+a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
+	state := seeded(123)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 1, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	desk, dev := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1) // the desk dials
+	sim_settle(&s)
+	l := s.links[0]
+	at := l.b // the partial replica's end: its peer is full, and is sent what its outbox holds
+	list := List{1 << 32 | 5, 5}
+	row := node_id(&dev.node, 1)
+	place: [24]byte
+	put_u64(place[:], list[0])
+	put_u64(place[8:], list[1])
+	put_u64(place[16:], 1)
+	s.now += 3
+	dev.node.now = sim_now(&s, dev)
+	testing.expect(t, node_write(&dev.node, {{row, PLACE, .Place, node_stamp(&dev.node), place[:]}}))
+	value := make([]byte, 4096, context.temp_allocator)
+	for i in 0 ..< 120 { // a write at a time, as no segment holds them all at once where segments are small
+		testing.expect(t, node_write(&dev.node, {{row, DATA + Slot(i), .Value, node_stamp(&dev.node), value}}))
+	}
+	in_outbox :: proc(x: ^Sim_Node, row: Id) -> bool {
+		_, ok := tree_get(&x.node, x.node.outbox, {row[0], row[1], 0, 0, 0})
+		return ok
+	}
+	testing.expect(t, in_outbox(dev, row), "the row is not in the outbox")
+	// Sent by a Fill, as after a resync, which passes over what changed and compares afresh.
+	at.cursor = dev.node.store.events.next
+	key := place_key(list, 1, row)
+	queue(at, false, {kind = .Fill, lo = key, hi = key_next(key)})
+	out := slice.clone(session_output(at), context.temp_allocator)
+	session_sent(at, len(out))
+	left_off := false
+	for x in at.tasks[at.task_head:] {
+		left_off ||= x.kind == .Fill && x.at != {}
+	}
+	testing.expect(t, left_off, "the Fill did not leave off in the midst of the row: the test does not test")
+	// What came of it is kept, and acknowledged.
+	testing.expect(t, session_input(l.a, out))
+	testing.expect(t, node_sync(&desk.node))
+	ack := slice.clone(session_output(l.a), context.temp_allocator)
+	session_sent(l.a, len(ack))
+	testing.expect(t, session_input(at, ack))
+	testing.expect(t, in_outbox(dev, row), "the outbox let go of a row of which most was still to be sent")
+	sim_settle(&s)
+	testing.expect_value(t, row_print(&desk.node.store, row), row_print(&dev.node.store, row))
+	free_all(context.temp_allocator)
+}
+
 // A way between two sessions as a network is: so many bytes a round at most, arriving so many rounds after they went.
 @(private)
 Sim_Way :: struct {
