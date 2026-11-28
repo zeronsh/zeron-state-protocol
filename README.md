@@ -227,7 +227,7 @@ and what each application on a machine may do. Its examples are in [examples/](e
 ## Working on it
 
 `./x check` type-checks every platform, `./x test` runs everything, `./x sim 10000` runs ten thousand seeded networks that fragment, partition, crash, lose
-unsynced disk, disagree on the time, have rights given and taken away, and conflict, `./x nat` punches through real NATs in network namespaces, `./x slow` watches a Durable Object sleep, `./x web` builds what a browser loads. Needs `odin` (dev-2026-11), `wasm-ld`, `lune`, `luau-analyze`, `node` (24), `python3`, and
+unsynced disk, disagree on the time, have rights given and taken away, and conflict, `./x crash <first> <seeds> [-define:ZSP_SEGMENT=65536 ...]` runs every sim that kills, cuts power or fails a disk at the sizes given, as the nightly sweep does, saying each seed that fails as the one command that runs it alone, `./x nat` punches through real NATs in network namespaces, `./x slow` watches a Durable Object sleep, `./x web` builds what a browser loads. Needs `odin` (dev-2026-11), `wasm-ld`, `lune`, `luau-analyze`, `node` (24), `python3`, and
 Chrome for the browser tests.
 
 ## License

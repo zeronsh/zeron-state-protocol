@@ -475,10 +475,12 @@ objects_sound :: proc(s: ^Store, h: ^Model_Host) -> bool {
 // that nothing names, and the store holds just what one that always answers holds.
 @(test)
 remote_store_matches_quick :: proc(t: ^testing.T) {
+	FIRST :: #config(ZSP_REMOTE_FIRST, 0)
 	SEEDS :: #config(ZSP_REMOTE_SEEDS, 6)
 	all_relocated := 0
-	defer testing.expectf(t, all_relocated > 0, "nothing was ever copied on out of a pack")
-	for seed in 0 ..< SEEDS {
+	defer testing.expectf(t, SEEDS == 1 || all_relocated > 0, "nothing was ever copied on out of a pack")
+	for seed in FIRST ..< FIRST + SEEDS {
+		sweep_seed(t, "ZSP_REMOTE_FIRST", "ZSP_REMOTE_SEEDS", u64(seed))
 		state := seeded(u64(seed) + 900)
 		context.random_generator = rand.default_random_generator(&state)
 		x: Remote_Store
