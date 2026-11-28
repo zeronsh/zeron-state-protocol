@@ -1381,6 +1381,8 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 	testing.expect(t, session_input(la, late))
 	if window {
 		testing.expect(t, len(session_output(la)) < OUT_HIGH) // not a full pipe that holds it back
+	} else {
+		testing.expect(t, window_open(la)) // not a shut window
 	}
 	told := false
 	for round := 0; round < 1000; round += 1 {
