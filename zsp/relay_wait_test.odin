@@ -67,6 +67,91 @@ review_device_brings_the_roster_it_waited_for :: proc(t: ^testing.T) {
 	testing.expect(t, s.nodes[2].node.roster.serial == b.node.roster.serial, "the relay did not take the roster b brought")
 }
 
+// What the relay has handed its pipe to b, of the roster, by the time it keeps it.
+@(private = "file", thread_local)
+handed: struct {
+	to:          ^Session,
+	on_its_way:  bool, // a Roster frame, handed to the pipe to b
+	before_kept: bool, // and that, before the relay kept the roster
+}
+
+// Whether what is queued for a peer says a roster.
+@(private = "file")
+says_roster :: proc(out: []byte) -> bool {
+	r := Reader{buf = out}
+	for r.pos < len(out) {
+		n := read_varint(&r)
+		if r.bad || n == 0 || int(n) > len(out) - r.pos {
+			return false
+		}
+		if Message(out[r.pos]) == .Roster {
+			return true
+		}
+		r.pos += int(n)
+	}
+	return false
+}
+
+// And a device waiting there has the roster as soon as the relay has it: not only once the relay has kept it, and made
+// a checkpoint, which take three flushes of a disk that may be slow. Behind them, a device that reached the relay first
+// (as CI's Windows runners' did, in test_questions_passed_on and test_call_outlasts_a_pause) waited 12 s, and the test
+// gave up on it after 10.
+@(test)
+review_roster_passed_on_before_it_is_kept :: proc(t: ^testing.T) {
+	s: Sim
+	bare_b(t, &s)
+	defer sim_destroy(&s)
+	a, b, relay := s.nodes[0], s.nodes[1], s.nodes[2]
+	b_to_relay, relay_to_b := s.links[0].a, s.links[0].b
+	handed = {to = relay_to_b}
+	relay.node.host.flush = proc(_: rawptr, s: ^Session) {
+		if s == handed.to && says_roster(session_queued(s)) {
+			handed.on_its_way = true
+		}
+	}
+	relay.node.host.roster = proc(data: rawptr, bytes: []byte) {
+		handed.before_kept = handed.on_its_way
+		x := (^Sim_Node)(data)
+		delete(x.roster_old)
+		x.roster_old = x.roster
+		x.roster = slice.clone(bytes)
+	}
+	sim_link(&s, 0, 2) // a brings the roster
+	sim_settle(&s)
+	testing.expect(t, relay.node.roster.serial == a.node.roster.serial, "the relay did not take the roster a brought")
+	testing.expect(t, handed.before_kept, "the relay kept the roster before handing it to b, who waited for it")
+	testing.expect(t, relay_to_b.ready && b_to_relay.ready, "b was not admitted when the roster came")
+	testing.expect(t, b.node.roster.serial == a.node.roster.serial && node_member(&b.node), "b does not have the roster, or is no member by it")
+}
+
+// But a roster made here goes nowhere until it is kept: should keeping it fail, the node stops, and whoever made it is
+// told it failed; which it must not then have done, by its having gone to a peer meanwhile.
+@(test)
+review_roster_made_here_goes_only_once_kept :: proc(t: ^testing.T) {
+	s: Sim
+	bare_b(t, &s)
+	defer sim_destroy(&s)
+	b := s.nodes[1]
+	b_to_relay, relay_to_b := s.links[0].a, s.links[0].b
+	handed = {to = b_to_relay}
+	b.node.host.flush = proc(_: rawptr, s: ^Session) {
+		if s == handed.to && says_roster(session_queued(s)) {
+			handed.on_its_way = true
+		}
+	}
+	b.node.host.roster = proc(data: rawptr, bytes: []byte) {
+		handed.before_kept = handed.on_its_way || says_roster(handed.to.out[handed.to.sent:])
+		x := (^Sim_Node)(data)
+		delete(x.roster_old)
+		x.roster_old = x.roster
+		x.roster = slice.clone(bytes)
+	}
+	testing.expect(t, node_adopt(&b.node, s.roster))
+	testing.expect(t, !handed.before_kept, "b handed the roster it made to the relay before keeping it")
+	sim_settle(&s)
+	testing.expect(t, b_to_relay.ready && relay_to_b.ready, "b and the relay are not ready once b kept the roster")
+}
+
 @(private = "file")
 hello_frame :: proc(space: Key32, serial: u64, calls := false, relay := false) -> []byte {
 	w := make([dynamic]byte, context.temp_allocator)

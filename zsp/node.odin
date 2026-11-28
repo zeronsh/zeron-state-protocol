@@ -190,9 +190,9 @@ node_resume :: proc(n: ^Node, before, roster: []byte) -> bool {
 	return node_adopt(n, roster)
 }
 
-// Takes a roster that is genuine and newer.
+// Takes a roster that is genuine and newer: from a peer, as `passed`, or made here.
 @(private)
-node_take :: proc(n: ^Node, r: Roster) -> bool {
+node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 	r := r
 	if n.keys != nil && !roster_unwrap(n.keys, &r) {
 		keyring_clear(n.keys)
@@ -222,6 +222,21 @@ node_take :: proc(n: ^Node, r: Roster) -> bool {
 		}
 	}
 	n.clock = max(n.clock, min(((ended >> 16) / 1000 + 1) * 1000, n.now + LEAP_MS) << 16)
+	// One a peer passed on is passed on at once to every other peer that is to have it, before it is kept here: keeping it,
+	// and the checkpoint after, take as long as the disk takes to flush three times, which a busy one may take seconds
+	// over, at every node it passes through; and a peer that waits for it, as a device that reached a relay before the
+	// roster did waits, would wait that long, and then as long again for its own keeping of it. It is signed, and stands
+	// on that, kept here or not; and it is out already. Nothing else changes: this end is ready, and judges the peer, only
+	// as below, once it is kept; and nothing the peer says meanwhile is read. One made here goes only once it is kept:
+	// should keeping it fail, the node stops, and it is not to have gone anywhere, as whoever made it is told.
+	for s in n.sessions {
+		if passed && s.role != .Open && s.greeted && s.accepted && !s.closing && s.peer_serial < n.roster.serial {
+			send_roster(s)
+			if n.host.flush != nil {
+				n.host.flush(n.host.data, s)
+			}
+		}
+	}
 	// The roster is kept first: should what follows be lost, the trees still say which they were last held
 	// against, and are held against this one at the next start. A store that fails at this has failed, and its
 	// host must begin again from what it has; but who may be here is settled already.

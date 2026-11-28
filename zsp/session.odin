@@ -724,7 +724,7 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 			return .Malformed
 		}
 		s.peer_serial = max(s.peer_serial, serial)
-		node_take(n, roster)
+		node_take(n, roster, passed = true)
 	}
 	if n.keys != nil && !node_member(n) {
 		return .Denied // a device that does not belong has no peers
