@@ -9,6 +9,7 @@ import * as ask from "./ask.ts";
 import * as codec from "./codec.ts";
 import { sha256 } from "./sha256.ts";
 import * as text from "./text.ts";
+import { pageTimers } from "./timers.ts";
 import type { Connect, Wire } from "./node.ts";
 
 const HELLO = 1, ROSTER = 2, WATCH = 3, UNWATCH = 4, CELLS = 7, ACK = 8;
@@ -65,7 +66,10 @@ export interface Host {
   now?: () => number;
   /** Runs f soon, once the current work is done: queueMicrotask by default. */
   defer?: (f: () => void) => void;
-  /** Runs f later, and returns a way to cancel it: setTimeout by default. */
+  /**
+   * Runs f later, and returns a way to cancel it. By default setTimeout; but in a browser page, a worker's, which is not
+   * held back while the tab is hidden, as the page's own are: so what is typed is sealed when it should be, unseen.
+   */
   after?: (ms: number, f: () => void) => () => void;
 }
 
@@ -812,6 +816,7 @@ let scratch = new Uint8Array(4096);
 
 export class Client {
   #host: Lent;
+  #letTimersGo?: () => void; // the page's timer worker, which this client had a share of
   #wire?: Wire;
   #hangUp: () => void = () => {};
   #ready = false;
@@ -870,6 +875,8 @@ export class Client {
 
   constructor(host: Host) {
     const credential = host.credential ?? new Uint8Array();
+    const page = host.after ? undefined : pageTimers();
+    this.#letTimersGo = page?.release;
     this.#host = {
       connect: host.connect,
       credential: typeof credential === "string" ? utf8.encode(credential) : credential,
@@ -879,6 +886,7 @@ export class Client {
       defer: host.defer ?? ((f) => queueMicrotask(f)),
       after:
         host.after ??
+        page?.after ??
         ((ms, f) => {
           const t = setTimeout(f, ms);
           return () => clearTimeout(t);
@@ -1030,6 +1038,9 @@ export class Client {
     if (early.length > 0) after();
     this.#closing = handled(early.length === 0 ? deliver() : Promise.all(early).then(deliver));
     this.#closing.then(forget, forget);
+    // Done, all it wrote delivered or never to be: nor does it keep its share of the page's timer worker.
+    const release = () => this.#letTimersGo?.();
+    this.#closing.then(release, release);
     return this.#closing;
   }
 
