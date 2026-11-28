@@ -91,7 +91,10 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   let failed = false;
   let unstarted: Error | undefined;
   let quitting: AbortController | undefined; // as the device closes: gives up on what its clients have still to deliver
-  // Told that the node has stopped: whatever it was asked, its worker has answered already, before saying so.
+  // Told that the node has stopped: what its worker was asked, it answers itself, each as it was. What it had then, it has
+  // answered before saying so; and what it had after, as the ask crossed what it said on the way, it answers once that is
+  // done, or not, by whoever holds the store next. So nothing is told it failed here: told so, what was crossing would be
+  // done after all, by the worker that had it. Only a worker that threw answers nothing, and that is settled in threw.
   const fail = (error: Error) => {
     failed = true;
     quitting?.abort(); // what the device's clients deliver, as it closes, may never be: they give up on it, saying so
@@ -99,42 +102,51 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   };
   // A worker that threw is gone, and answers nothing: it is stopped, as any is, told to go first, so that it closes the
   // store's files itself rather than leave them held, for ever as Chromium has held them, for whoever has the store next;
-  // every pipe it carried is broken, so that its clients dial again, and what it was asked is settled here. One that had started may have been doing it, which is Uncertain;
-  // what may be asked again is asked of a worker started anew, as one that had started is; one that never started did
-  // nothing, and nothing more can be asked of it, nor dialled, but is said to fail.
-  const threw = (w: Worker, error: Error, started: boolean) => {
+  // every pipe it carried is broken, so that its clients dial again, and what it was asked is settled here. Whatever it
+  // said, it may have passed on what it was asked, as a follower does to the leader, which may have done it: Uncertain,
+  // unless it may be asked again, when it is asked of the next. And a next is started, at once the first time, and then
+  // later and later while each throws in turn, until one answers something: never none for good. Until one has said its
+  // module ran, there is none to ask, nor dial, and what is asked, or dialled, fails rather than wait.
+  let restarts = 0; // workers in a row that threw, none having answered anything since
+  let restart: ReturnType<typeof setTimeout> | undefined;
+  const threw = (w: Worker, error: Error, ran: boolean) => {
     if (w !== worker) return;
     stop(w);
-    const next = started && state === "running"; // started anew, as it would be once the tab is back
     const uncertain = new Uncertain(`${error.message}, as this was asked: it may or may not have been done`);
     for (const [id, a] of answers) {
-      if (next && again.has(a.op)) continue; // asked of the next
+      if (ran && again.has(a.op)) continue; // asked of the next
       answers.delete(id);
-      if (a.op === "close" || (started && a.op === "credential")) a.resolve(undefined); // stopped, as a closed tab's is; given anew by the next
-      else a.reject(started && !again.has(a.op) ? uncertain : error);
+      if (a.op === "close" || (ran && a.op === "credential")) a.resolve(undefined); // stopped, as a closed tab's is; given anew by the next
+      else a.reject(again.has(a.op) ? error : uncertain);
     }
     for (const breakOff of [...pipes.keys()]) breakOff();
-    fail(error);
-    if (next) start();
-    else if (!started) {
+    if (!ran) {
       unstarted = error;
-      for (const port of ports.splice(0)) port.close(); // dialled for a worker that will never be
+      for (const port of ports.splice(0)) port.close(); // dialled for a worker that never was
     }
+    fail(error);
+    if (state !== "running") return;
+    const wait = restarts === 0 && ran ? 0 : Math.min(1000 * 2 ** restarts, 30000);
+    restarts++;
+    clearTimeout(restart);
+    restart = setTimeout(() => ((restart = undefined), state === "running" && !worker && start()), wait);
   };
   const start = () => {
     const w = (worker = new Worker(options.worker ?? new URL("./worker.js", import.meta.url), { type: "module", name: "zsp" }));
     failed = false;
     unstarted = undefined;
+    let ran = false; // its module has run, as it says
     w.onerror = (e) => {
       // Said as it is, what and where, whatever comes of it: a worker that throws is gone.
-      console.error("zsp: the device's worker threw:", e.message || "(nothing said)", `at ${e.filename}:${e.lineno}:${e.colno}`, heard ? "once started" : "as it started");
-      threw(w, new Error(e.message || "the worker could not be started"), heard);
+      console.error("zsp: the device's worker threw:", e.message || "(nothing said)", `at ${e.filename}:${e.lineno}:${e.colno}`, ran ? "once its module ran" : "before its module ran");
+      threw(w, new Error(e.message || "the worker could not be started"), ran);
     };
     const giving = credential;
     let heard = false;
     w.onmessage = (e: MessageEvent<Report>) => {
       if (w !== worker) return; // one stopped as the tab went away: what was on its way from it is not so now
-      // Anything it says, it says having been opened, and so having taken what it was given, if it is the tab's still.
+      if ("started" in e.data) return void (ran = true); // said as its module has run, before it has heard anything
+      // Anything else it says, it says having been opened, and so having taken what it was given, if it is the tab's still.
       if (!heard) (heard = true), giving !== undefined && credential === giving && (taken = true);
       const r = e.data;
       if ("failed" in r) return fail(errorOf(r.failed, r.name));
@@ -149,7 +161,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
       answers.delete(r.answer);
       if (r.error !== undefined) a?.reject(errorOf(r.error, r.name));
       else {
-        if (a && a.op !== "credential") failed = false; // done by a node: the store has come back, whatever failed before
+        if (a && a.op !== "credential") (failed = false), (restarts = 0); // done by a node: the store has come back, whatever failed before
         a?.resolve(r.value);
       }
     };
@@ -179,6 +191,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   const away = () => {
     if (state !== "running") return;
     state = "away";
+    clearTimeout(restart);
     quitting?.abort(); // closing, it can deliver nothing more now
     // Let go of first, before anything a client does as it is told its pipe is broken: a pipe dialled then waits for the
     // worker started once the tab is back, rather than reach this one, which would wait for it to be closed for ever.
@@ -235,6 +248,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     // Nobody has a device to close: the worker, and with it any lock or file it holds, is let go of here.
     unlisten();
     state = "closed";
+    clearTimeout(restart);
     stop();
     throw e;
   }
@@ -360,6 +374,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
         if (w && state === "running") await ask<void>("close").catch(() => {});
         unlisten();
         state = "closed";
+        clearTimeout(restart);
         w?.terminate();
         worker = undefined;
         for (const breakOff of [...pipes.keys()]) breakOff(); // its clients told, as the worker that carried their pipes is gone

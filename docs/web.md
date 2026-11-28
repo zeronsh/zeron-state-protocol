@@ -234,8 +234,10 @@ until it is answered: the holder answers all it is asked within a second, saying
 and the worker has that one from then. Only an answer to its own asking is the holder there is, or one after it; what a
 holder gone says late moves no worker off the holder there is. And a worker that throws is gone: one
 that had started may have been doing what it was asked, which is then `Uncertain` too, unless it may be asked again of the
-worker started in its place; its pipes break, and its clients dial that one. One that throws as it starts did nothing, and
-what is asked, or dialled, fails rather than wait.
+worker started in its place; its pipes break, and its clients dial that one. Whatever a worker that threw had said, what it
+was asked may have been passed on, as a follower passes it to the leader: so it is `Uncertain` too. One that throws before its
+module has run did nothing, and what is asked, or dialled, fails rather than wait, until another is started, later and
+later while each throws in turn: never none for good.
 And what a tab is told of a question comes before it is told the node has failed. In Node, a device's node says the same of a
 change to its space as its storage fails, whether it makes, joins or adopts a space or changes one, but not of a change refused
 because its storage failed before, which is plainly not done. And a pipe carried to the leader that hears nothing from it in three seconds is broken off, and its
