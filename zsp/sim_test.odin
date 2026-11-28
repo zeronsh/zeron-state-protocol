@@ -3846,6 +3846,48 @@ a_row_that_just_fits_is_done :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// A Fill that goes on with a row it left off in the midst of, and so fills the room, begins no other: that would go out
+// in part, its first cell now and the rest after, where whoever is shown the row would see it without them.
+@(test)
+a_row_gone_on_with_begins_no_other :: proc(t: ^testing.T) {
+	state := seeded(131)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
+	defer sim_destroy(&s)
+	for i in 0 ..< 2 {
+		sim_put_big(&s, s.nodes[0], 5, u64(i), 60_000)
+	}
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	at := s.links[0].b // the relay's end
+	x := &s.nodes[1].node
+	list := List{1 << 32 | 5, 5}
+	scan := tree_scan(x, x.shelf, list_lo(list), list_hi(list))
+	one, _ := tree_next(&scan)
+	two, _ := tree_next(&scan)
+	row := key_row(one.key)
+	cells := tree_scan(x, x.cells, {row[0], row[1], 0, 0, 0}, {row[0], row[1], 256 << 8, 0, 0})
+	_, _ = tree_next(&cells)
+	last, ok := tree_next(&cells) // its value, which is left to send
+	testing.expect(t, ok)
+	// Left off in the midst of the first row, with its value still to send, and with so much waiting that the value
+	// fills the room.
+	queue(at, false, {kind = .Fill, lo = key_next(one.key), hi = list_hi(list), row = row, at = last.key})
+	pad := OUT_HIGH - 30_000 - (len(at.out) - at.sent)
+	resize(&at.out, len(at.out) + pad)
+	run_task(at, &at.tasks[len(at.tasks) - 1])
+	f := at.tasks[len(at.tasks) - 1]
+	testing.expect(t, len(at.out) - at.sent >= OUT_HIGH, "the room was not filled: the test does not test")
+	testing.expect_value(t, f.at, Key{})
+	testing.expect(t, !key_less(two.key, f.lo), "the next row was begun with no room for it")
+	clear(&at.tasks)
+	at.task_head = 0
+	clear(&at.out)
+	at.sent = 0
+	free_all(context.temp_allocator)
+}
+
 // Whether a Fill still to come will send all of a range is what going over every one would say, whatever is queued,
 // done, gone on with, or taken back by a step undone, and with nothing counted that goes before what says a window
 // begins again while that is still to be said.
