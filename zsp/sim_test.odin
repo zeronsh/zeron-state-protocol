@@ -1407,6 +1407,80 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 	testing.expect_value(t, count(big), ROWS)
 }
 
+// What a full replica watches whole is level once every scope of it is: not once one of them is said to be level
+// twice, as a peer that compares it all afresh says it, while the other is still on its way.
+@(test)
+roots_are_level_each_once :: proc(t: ^testing.T) {
+	state := seeded(43)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	laptop := s.nodes[1]
+	sim_link(&s, 1, 0)
+	la, lb := s.links[0].a, s.links[0].b
+	// Which root a frame says is level, if it says one is.
+	root_level :: proc(frame: []byte) -> (scope: u64, ok: bool) {
+		if Message(frame[0]) != .Synced {
+			return
+		}
+		f := Reader{buf = frame[1:]}
+		id := read_varint(&f)
+		return id % ROOT, id < INTEREST && id % ROOT != 0 && Synced_Flags(read_u8(&f)).settled
+	}
+	// Back and forth until nothing more is said, all the big one says passed on but what says `held` is level.
+	held := max(u64)
+	settle :: proc(t: ^testing.T, s: ^Sim, la, lb: ^Session, held: ^u64) {
+		for round := 0; round < 1000; round += 1 {
+			out := slice.clone(session_output(la))
+			session_sent(la, len(out))
+			testing.expect(t, len(out) == 0 || session_input(lb, out))
+			a := len(out) > 0
+			delete(out)
+			for x in s.nodes {
+				if store_unsynced(&x.node.store) {
+					node_sync(&x.node)
+				}
+			}
+			out = slice.clone(session_output(lb))
+			defer delete(out)
+			session_sent(lb, len(out))
+			r := Reader{buf = out}
+			for r.pos < len(out) {
+				at := r.pos
+				scope, level := root_level(read_bytes(&r))
+				if level && held^ == max(u64) && len(la.roots) > 1 && scope != u64(la.roots[0]) {
+					held^ = scope
+				}
+				if level && scope == held^ {
+					continue
+				}
+				testing.expect(t, session_input(la, out[at:r.pos]))
+			}
+			if !a && len(out) == 0 {
+				return
+			}
+		}
+		testing.fail(t)
+	}
+	settle(t, &s, la, lb, &held)
+	testing.expect(t, len(la.roots) >= 2 && held != max(u64))
+	testing.expect_value(t, la.roots_due, 1)
+	testing.expect(t, !la.settled && !la.told)
+
+	// The big one compares all it is watched for afresh, and says again that the first is level.
+	lb.recompare = true
+	settle(t, &s, la, lb, &held)
+	testing.expectf(t, !la.settled && !la.told && la.level_at == 0, "level with %d of %d roots answered", len(la.roots) - 1, len(la.roots))
+	testing.expect(t, !laptop.node.whole)
+
+	// And then that the other is.
+	held = max(u64) - 1
+	lb.recompare = true
+	settle(t, &s, la, lb, &held)
+	testing.expect(t, la.settled && la.told)
+}
+
 // A partial replica lets go of what it no longer watches: of a list nobody has watched for long enough, and, when it
 // holds more than it may, of the lists watched least lately first. Never of what it wrote and nobody else is known to
 // hold, nor of what is watched; and whatever it let go of comes again once it is watched again.

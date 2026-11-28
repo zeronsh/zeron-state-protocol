@@ -58,6 +58,7 @@ Session :: struct {
 	roots:     [dynamic]Scope, // scopes this end watches whole
 	roots_gen: u64,
 	roots_due: int, // how many of them are yet to be brought level
+	roots_level: [dynamic]Scope, // of them, those said to be level, or not held there: each counts once, however often it is said
 	settled:   bool, // none
 	told:      bool, // and the responder has been told that all of it was sent
 	level_at:  u64, // the last cells sent by then, plus one, if what was watched whole was every scope this one writes in
@@ -325,6 +326,7 @@ session_close :: proc(s: ^Session) {
 	delete(s.credential)
 	delete(s.grants)
 	delete(s.roots)
+	delete(s.roots_level)
 	delete(s.input)
 	delete(s.out)
 	delete(s.calls_held)
@@ -824,6 +826,7 @@ roots_drop :: proc(s: ^Session) {
 		send_unwatch(s, s.roots_gen * ROOT + u64(scope))
 	}
 	clear(&s.roots)
+	clear(&s.roots_level)
 	s.roots_gen += 1 // answers to the old watches no longer count
 	s.roots_due = 0
 	s.settled = false
@@ -1135,15 +1138,22 @@ on_synced :: proc(s: ^Session, r: ^Reader) {
 			if r.bad || flags.restart || !(flags.settled || flags.denied) {
 				return
 			}
+			scope := Scope(id % ROOT)
 			if flags.denied {
 				// Not held there, and so not level there: never level, on this session, in what it holds keys for.
 				for x, i in s.roots {
-					if x == Scope(id % ROOT) {
+					if x == scope {
 						ordered_remove(&s.roots, i)
 						break
 					}
 				}
 			}
+			// Said again, as a peer that compares all it is watched for afresh says it, it is not one more brought
+			// level: the others are still to be.
+			if slice.contains(s.roots_level[:], scope) {
+				return
+			}
+			append(&s.roots_level, scope)
 			s.roots_due -= 1
 			s.settled = s.roots_due == 0
 			node_balance(n)
