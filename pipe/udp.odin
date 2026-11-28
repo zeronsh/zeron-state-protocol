@@ -374,8 +374,9 @@ packet_receiver :: proc(packet: []byte) -> (id: u32, ok: bool) {
 
 // ---------------------------------------------------------------- streams, for whoever uses the link
 
-// Opens a stream, to be delivered after `after` bytes of stream 0, or by default all that has yet been
-// written to it. Fails while the peer lets no more be opened.
+// Opens a stream, to be delivered after `after` bytes of stream 0, or by default all that has been written to it by
+// the time this end first writes to the stream: until then link_after may say otherwise. Fails while the peer lets no
+// more be opened.
 @(require_results)
 link_open :: proc(l: ^Link, urgency: u8, after: Maybe(u64) = nil) -> (id: u64, ok: bool) {
 	if l.state == .Closed || l.closing || l.opened >= l.may_open {
@@ -386,12 +387,11 @@ link_open :: proc(l: ^Link, urgency: u8, after: Maybe(u64) = nil) -> (id: u64, o
 	s := stream_new(l, id)
 	s.urgency = min(urgency, 7)
 	s.head_after = after
-	stream_head(l, s)
 	return id, true
 }
 
-// Says how much of stream 0 must be delivered before what this end sends on a stream the peer opened: by
-// default, all that has been written to it by the time this end first writes to the stream.
+// Says how much of stream 0 must be delivered before what this end sends on a stream, either end's, if it has
+// written nothing to it yet: by default, all that has been written to stream 0 by the time it first does.
 link_after :: proc(l: ^Link, id: u64, after: u64) {
 	if s := stream_find(l, id); s != nil && !s.headed {
 		s.head_after = after

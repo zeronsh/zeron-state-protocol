@@ -283,7 +283,7 @@ call_out :: proc(n: ^Node, c: ^Call, device: Key32, method: string, who, body: [
 	to.session = p.id
 	flush_changes(p) // it may be about them
 	cells_close(p)
-	w := &p.out
+	w := calls_out(p)
 	if l := lane_open(p, c.urgency); l != nil {
 		to.lane = l.id
 		l.calls += 1
@@ -547,8 +547,31 @@ call_flow :: proc(n: ^Node, to: ^End, speaker: int, kind: Flow, payload: []byte)
 		}
 		return
 	}
+	put(calls_out(s), to.id, speaker, kind, payload)
+}
+
+// Where what is said of calls on a session's own stream goes: there, once it is ready, and until then kept back, as
+// everything else is but its Hello and Roster. Sent before, it would come before the Roster that makes the other end
+// ready, which refuses what comes first; as calls a host begins on a session it has only just opened do.
+@(private)
+calls_out :: proc(s: ^Session) -> ^[dynamic]byte {
+	if !s.ready {
+		return &s.calls_held
+	}
 	cells_close(s)
-	put(&s.out, to.id, speaker, kind, payload)
+	return &s.out
+}
+
+// What was kept back goes, after what made the session ready.
+@(private)
+calls_release :: proc(s: ^Session) {
+	if len(s.calls_held) == 0 {
+		return
+	}
+	cells_close(s)
+	append(&s.out, ..s.calls_held[:])
+	delete(s.calls_held)
+	s.calls_held = {}
 }
 
 // A path has failed: every call on it is lost.

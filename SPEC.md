@@ -469,7 +469,10 @@ stays on the session it began on: if that fails the call faults *lost*, and may 
 
 **Lanes.** Over a link (§14) each call has a stream of its own, its **lane**, opened by whoever sends Call on it, which carries that call's Call and Flow
 frames and nothing else, each way. A lane's first bytes each way say how many bytes of the session's own stream (stream 0) its sender had produced
-before them, so that what was committed before a call is still had before it. Frames on a lane are taken only once the session is ready. A lane is
+before them, so that what was committed before a call is still had before it. Frames on a lane are taken only once the session is ready. Nor is
+anything of a call said, on a lane or on stream 0, before the session is ready at the end that says it, as with anything but Hello and Roster: calls
+begun on a session not yet ready, as on one a host has only just begun for them, wait there, and a lane's first bytes then count all the session
+said by then, its Roster among it, so that the other end is ready to take them as they come. A lane is
 finished by each side once its call is over for it; one given up (Reset) loses its call. Lanes are opened with an urgency, 0 most urgent to 7 least:
 what a local client said in its Call, or a host for a call of its own, and 4 for the nodes' own (§15). The link serves the most urgent first (§14):
 what someone types into wants 1, a bulk copy 6, and what may be either 3, where what has lately said little goes first. An urgency above 7 is malformed.

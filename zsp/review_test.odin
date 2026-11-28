@@ -465,3 +465,83 @@ review_resume_with_the_same_roster_before :: proc(t: ^testing.T) {
 		testing.expectf(t, n.roster.serial == serial, "same %v: resumed with %x, not %x", same, n.roster.serial, serial)
 	}
 }
+
+@(private, thread_local)
+reached: ^Session
+
+// Calls a host makes on a session it has begun for them, before it is ready, as through a relay before the link is
+// open, wait there until it is: what they say is then had after the roster that makes the other end ready, however
+// much they say and in whatever order the pipe allows. None is lost, nor the session failed, for an honest caller.
+@(test)
+review_calls_said_before_ready_wait_for_it :: proc(t: ^testing.T) {
+	for lanes in ([]bool{true, false}) {
+		state := seeded(106)
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+		defer sim_destroy(&s)
+		sim_level(&s)
+		a, b := s.nodes[0], s.nodes[1]
+		testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {_ = draft_scope(d)})) // so that b waits for it
+		lane_called = 0
+		b.node.host.method = proc(_: rawptr, call: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {
+			lane_called += 1
+			return nil
+		}
+		sa := session_open(&a.node, .Calls, true, b.keys.device)
+		sb := session_open(&b.node, .Calls, false, a.keys.device)
+		defer session_close(sa)
+		defer session_close(sb)
+		next := [2]u64{2, 1}
+		if lanes {
+			sa.lane_data, sb.lane_data = &next[0], &next[1]
+			for x in ([]^Session{sa, sb}) {
+				x.lane_open = proc(data: rawptr, urgency: u8, after: u64) -> (id: u64, ok: bool) {
+					next := (^u64)(data)
+					id = next^
+					next^ += 2
+					return id, true
+				}
+			}
+		}
+		reached = sa
+		a.node.host.reach = proc(_: rawptr, _: Key32) -> ^Session {return reached}
+		body := make([]byte, CALL_WINDOW, context.temp_allocator)
+		calls :: 17 // more than MAX_FRAME, all told
+		for _ in 0 ..< calls {
+			testing.expect(t, node_call_method(&a.node, b.keys.device, 1, "ping", body, urgency = 1) != 0)
+		}
+		testing.expect(t, !sa.ready)
+		// Each way, all of the session's own stream that is ready, then of each lane all that the pipe may deliver: once
+		// what it comes after has been, and ahead of what the session says after that, as an urgent lane goes.
+		said: [2]u64
+		pass :: proc(from, to: ^Session, said: ^u64) {
+			for l in session_lanes(from) {
+				out := session_lane_output(from, l)
+				if len(out) == 0 || l.after > said^ {
+					continue
+				}
+				copied := make([]byte, len(out), context.temp_allocator)
+				copy(copied, out)
+				session_lane_sent(from, l, len(out))
+				session_lane_input(to, l.id, l.urgency, copied)
+			}
+			out := session_output(from)
+			copied := make([]byte, len(out), context.temp_allocator)
+			copy(copied, out)
+			session_sent(from, len(out))
+			said^ += u64(len(out))
+			session_input(to, copied)
+		}
+		for _ in 0 ..< 6 {
+			pass(sa, sb, &said[0])
+			pass(sb, sa, &said[1])
+			pass(sa, sb, &said[0]) // what a's own stream said lets its lanes go
+			// Nothing of an honest caller's ever waits on a lane for the session to be ready: what makes it so is had first.
+			testing.expectf(t, sb.lane_held == 0, "lanes %v: %d bytes waiting on lanes", lanes, sb.lane_held)
+		}
+		testing.expectf(t, sb.fault == .None && sa.fault == .None, "lanes %v: b's end %v, a's %v", lanes, sb.fault, sa.fault)
+		testing.expectf(t, sb.ready && sa.ready, "lanes %v: ready: a's end %v, b's %v", lanes, sa.ready, sb.ready)
+		testing.expectf(t, lane_called == calls, "lanes %v: %d of %d calls taken", lanes, lane_called, calls)
+	}
+}

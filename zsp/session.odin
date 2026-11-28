@@ -126,6 +126,7 @@ Session :: struct {
 	took_out:  u64, // bytes of Took frames made, which the peer does not count
 	window:    Window,
 	lane_held: int, // bytes waiting on lanes, all of them together
+	calls_held: [dynamic]byte, // what was said of calls on its own stream before it was ready, which goes once it is
 }
 
 Watch :: struct {
@@ -326,6 +327,7 @@ session_close :: proc(s: ^Session) {
 	delete(s.roots)
 	delete(s.input)
 	delete(s.out)
+	delete(s.calls_held)
 	delete(s.tasks)
 	delete(s.watches)
 	delete(s.unacked)
@@ -736,6 +738,7 @@ session_authorize :: proc(s: ^Session) {
 	}
 	if s.role == .Calls {
 		s.ready = true
+		calls_release(s)
 		return
 	}
 	if s.role == .Open {
@@ -769,6 +772,7 @@ session_authorize :: proc(s: ^Session) {
 		return
 	}
 	s.ready = true
+	calls_release(s)
 	s.cursor, s.missed = n.events.next, false
 	roots_send(s)
 	if node_tracks(n) && s.peer_full {

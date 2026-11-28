@@ -63,7 +63,10 @@ lane_open :: proc(s: ^Session, urgency: u8) -> ^Lane {
 		return nil
 	}
 	l := new(Lane)
-	l.id, l.urgency, l.after, l.begun = id, urgency, after, true
+	l.id, l.urgency = id, urgency
+	if s.ready {
+		l.after, l.begun = after, true
+	} // else what it comes after is settled once the session is ready, as lane_begin says
 	append(&s.lanes, l)
 	return l
 }
@@ -71,12 +74,21 @@ lane_open :: proc(s: ^Session, urgency: u8) -> ^Lane {
 // Appends to a lane what a frame says, settling, at its first bytes this way, what was said before them.
 @(private)
 lane_out :: proc(s: ^Session, l: ^Lane) -> ^[dynamic]byte {
-	if !l.begun {
+	lane_begin(s, l)
+	return &l.out
+}
+
+// Settles what a lane's first bytes this way come after: all that the session has said, once it is ready. Nothing is said
+// on a lane before then, as nothing but Hello and Roster is on the session's own stream: what was said of a call before
+// the session was ready, as a host's calls on one it has only begun, comes after the Roster that makes the other end
+// ready, and not before, where it would wait there, or be refused.
+@(private)
+lane_begin :: proc(s: ^Session, l: ^Lane) {
+	if !l.begun && s.ready {
 		cells_close(s)
 		l.after = session_produced(s)
 		l.begun = true
 	}
-	return &l.out
 }
 
 // The lanes, for the host to draw from.
@@ -84,11 +96,16 @@ session_lanes :: proc(s: ^Session) -> []^Lane {
 	return s.lanes[:]
 }
 
+// What a lane has to say, once the session is ready: its `after` is settled by then, and is to be what the pipe's stream
+// says it comes after.
 session_lane_output :: proc(s: ^Session, l: ^Lane) -> []byte {
 	if s.node.failed {
 		return nil // storage failed: nothing more is said
 	}
-	return l.out[l.sent:]
+	if len(l.out) > l.sent {
+		lane_begin(s, l)
+	}
+	return l.out[l.sent:] if l.begun else nil
 }
 
 session_lane_sent :: proc(s: ^Session, l: ^Lane, n: int) {

@@ -1610,6 +1610,33 @@ stream_owes_stream_0_while_the_peer_may_hold_it :: proc(t: ^testing.T) {
 	}
 }
 
+// What a stream this end opened comes after is what it was last told before its first bytes: so that a session's lane,
+// opened before the session was ready, comes after all the session said by then, its roster among it.
+@(test)
+stream_comes_after_what_it_was_last_told :: proc(t: ^testing.T) {
+	state := rand.create(43)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	heard: [2]Heard
+	defer heard_destroy(&heard[0])
+	defer heard_destroy(&heard[1])
+	heard_wire(&n.links[0], &heard[0])
+	heard_wire(&n.links[1], &heard[1])
+	for net_step(&n) {}
+	l := &n.links[0]
+	id, _ := link_open(l, 1, 0)
+	link_write(l, 0, {1, 2, 3, 4, 5})
+	buf: [PACKET_MAX]byte
+	_ = link_output(l, buf[:], n.now) // lost
+	link_after(l, id, 5)
+	link_write(l, id, {9})
+	for net_step(&n) {}
+	testing.expect(t, string(heard[1].got[id][:]) == "\x09")
+	testing.expect_value(t, heard[1].first[id], 5)
+}
+
 // Both ends pour bytes into one stream at once, as an echo does, as fast as the link lets them: every byte arrives,
 // in order, both ways.
 @(test)
