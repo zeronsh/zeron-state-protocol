@@ -25,9 +25,9 @@ switch lists several types in one case, where the value stays an `any`). So `net
 it is called: third_party/nbio's set_socket_option sets each option with the C type the system wants.
 
 A descriptor or handle a process opens is handed to every process it starts, unless it is close-on-exec (on Windows, not
-inheritable): a store's lock file so handed is held until that process ends, and a listening socket keeps its port
-(see host/inherit_test.odin). So outside tests, each is to be made so as it is made, never after, which a fork or a
-CreateProcess in another thread may come between. So this fails on:
+inheritable): a store's lock file so handed is held until that process ends, and a listening socket keeps its port (see
+host/inherit/inherit_test.odin). So outside tests, each is to be made so as it is made, never after, which a fork or
+a CreateProcess in another thread may come between. So this fails on:
 
 - core:os's `.Inheritable` (or `O_INHERITABLE`), wherever it is named;
 - an open, openat, socket, eventfd or pipe2 of core:sys/posix or core:sys/linux, or an accept, openat or socket of
@@ -2241,7 +2241,7 @@ def main():
             print(f"FAIL {n} places a test's logger is set but through testlog.quiet, which may lose a failure: see tests/testlog/testlog.odin")
             continue
         where = (f"see https://github.com/{issue.replace('#', '/issues/')}" if "#" in issue else
-                 "see host/inherit_test.odin" if issue == INHERIT_ISSUE else "see third_party/nbio/socket_option.odin")
+                 "see host/inherit/inherit_test.odin" if issue == INHERIT_ISSUE else "see third_party/nbio/socket_option.odin")
         print(f"FAIL {n} uses of what {issue} breaks: {where}")
     return 1 if found else 0
 

@@ -318,7 +318,8 @@ assert(!judgedByRoot(0, 0) && judgedByRoot(26, 26) && !judgedByRoot(26, 27));
 // A process the embedder starts while a device is open, as one that execs a helper, is handed none of its store's files,
 // its lock file's among them: Node starts it as most do, with every descriptor that may be inherited inherited (on
 // Windows, every inheritable handle). So once the device is closed, though that process lives on, the store is another's
-// to have at once; and on Linux and macOS the child is seen to hold nothing of it. As host/inherit_test.odin holds zspd's.
+// to have at once; and on Linux and macOS the child is seen to hold nothing of it. As host/inherit/inherit_test.odin holds
+// zspd's.
 {
   const dir = realpathSync(mkdtempSync(join(TMP, "inherit-")));
   const a = await open({ dir, ...quiet });
