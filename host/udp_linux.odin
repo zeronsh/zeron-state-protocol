@@ -10,12 +10,12 @@ import "../pipe"
 
 UDP_GSO :: true
 
+// Each refused as larger than the path takes is said in b.too_big.
 @(private)
 udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = {}) {
 	if b.n == 0 {
 		return
 	}
-	defer b.n = 0
 	u := &h.udp
 	v4 := pipe.address_is_v4(to)
 	socket := u.socket
@@ -59,6 +59,10 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = 
 				return
 			case .EIO, .EINVAL, .ENOPROTOOPT, .EOPNOTSUPP:
 				u.no_gso = true // not here: one datagram at a time, many to a call
+			case .EMSGSIZE:
+				// A segment is larger than the path takes, which no segment may be, nor any datagram of a link's
+				// socket (whole, in links.odin): each goes alone, below, so that those that fit go (acknowledgements, a
+				// shorter last one), and each that does not is said.
 			case:
 				return // the socket is full: dropped, as any datagram may be
 			}
@@ -70,6 +74,11 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = 
 	}
 	for sent := 0; sent < b.n; {
 		n, err := linux.sendmmsg(fd, msgs[sent:b.n], {.NOSIGNAL})
+		if err == .EMSGSIZE { // of the first of them, alone: those before it went
+			b.too_big[sent] = true
+			sent += 1
+			continue
+		}
 		if err != .NONE || n <= 0 {
 			return
 		}

@@ -6,12 +6,12 @@ import "../pipe"
 
 UDP_GSO :: false
 
+// One at a time, each refused as too large said in b.too_big.
 @(private)
 udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = {}) {
 	for i in 0 ..< b.n {
-		udp_send(h, b.packets[i][:b.sizes[i]], to, local)
+		b.too_big[i] = udp_send(h, b.packets[i][:b.sizes[i]], to, local)
 	}
-	b.n = 0
 }
 
 @(private)

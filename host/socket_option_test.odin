@@ -39,6 +39,17 @@ socket_options_hold_what_was_asked :: proc(t: ^testing.T) {
 			flag(t, udp, .Reuse_Port, want)
 		}
 	}
+	// Datagrams whole or not at all, of each family, where the machine has IPv6.
+	udp6, uerr6 := net.make_unbound_udp_socket(.IP6)
+	defer if uerr6 == nil {
+		net.close(udp6)
+	}
+	for want in ([]bool{true, false, true}) {
+		flag(t, udp, .IPv4_Dont_Fragment, want)
+		if uerr6 == nil {
+			flag(t, udp6, .IPv6_Dont_Fragment, want)
+		}
+	}
 	when ODIN_OS == .Linux || ODIN_OS == .Windows {
 		rerr, _ := nbio.set_socket_option(udp, .Reuse_Port, true)
 		testing.expectf(t, rerr == .Unsupported, "Reuse_Port where Reuse_Address shares a port: %v", rerr)
@@ -119,4 +130,29 @@ socket_options_hold_what_was_asked :: proc(t: ^testing.T) {
 	testing.expect_value(t, werr, nbio.Socket_Option_Error.Wrong_Kind)
 	werr, _ = nbio.set_socket_option(udp, .Receive_Buffer_Size, -1)
 	testing.expect_value(t, werr, nbio.Socket_Option_Error.Wrong_Kind)
+}
+
+// A host's link sockets fragment nothing, so that a probe that arrives proves the path carries it whole: a probe cut
+// into fragments by this machine once raised a link's packets beyond what the path took.
+@(test)
+link_sockets_fragment_nothing :: proc(t: ^testing.T) {
+	w: World
+	testing.expect(t, world_init(t, &w))
+	defer world_destroy(&w)
+	for i in 1 ..= 2 {
+		u := &w.hosts[i].udp
+		whole, err, _ := nbio.socket_option(u.socket, .IPv4_Dont_Fragment)
+		testing.expectf(t, err == nil && whole == true, "host %d's IPv4 socket fragments: %v (%v)", i, whole, err)
+		sockets6 := make([dynamic]net.UDP_Socket, context.temp_allocator)
+		if u.have_local6 {
+			append(&sockets6, u.local6.socket)
+		}
+		for s in u.v6 {
+			append(&sockets6, s.socket)
+		}
+		for s in sockets6 {
+			whole6, err6, _ := nbio.socket_option(s, .IPv6_Dont_Fragment)
+			testing.expectf(t, err6 == nil && whole6 == true, "host %d's IPv6 socket fragments: %v (%v)", i, whole6, err6)
+		}
+	}
 }

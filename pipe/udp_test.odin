@@ -33,6 +33,8 @@ Net :: struct {
 	rate:     f64, // bytes per microsecond
 	free_at:  [2]f64,
 	mtu:      int,
+	refuse:   bool, // what is larger than mtu is refused as it is sent, as by a narrow interface, not lost on the way
+	refused:  int,
 	packets:  int,
 	got:      [2][dynamic]byte,
 	gotten:   [2]int, // datagrams
@@ -93,6 +95,11 @@ net_push_one :: proc(n: ^Net, from: int) -> bool {
 		return false
 	}
 	n.packets += 1
+	if len(out) + 28 > n.mtu && n.refuse {
+		n.refused += 1
+		link_too_big(&n.links[from], out, n.now)
+		return true
+	}
 	if rand.float32() < n.loss || len(out) + 28 > n.mtu {
 		return true
 	}
