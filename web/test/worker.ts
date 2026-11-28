@@ -1511,6 +1511,106 @@ for (const seed of [1, 2, 3, 4]) {
   for (const w of [f, next[next.length - 1]]) await w.tell({ ask: 9, op: "close", args: [] });
 }
 
+// And however holders go, not only saying they let go: gone with its tab without a word, frozen a while, all it says and
+// hears held back, or its storage failing as it does something; with three followers, what holders say to each shuffled.
+// Everything asked is answered in time; what may not be done again is done once at most; what is said to have failed was
+// not done; and what is said to be done was, once. Uncertain is all that may be said of the rest.
+for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+  let r = seed * 2654435761;
+  const random = () => ((r = (r * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+  const store = `hard-ways-${seed}`;
+  const name = "zsp:" + store;
+  const a = await worker();
+  await a.tell({ open: { name: store } });
+  await a.tell({ ask: 1, op: "create", args: [] });
+  const holders = [a];
+  for (let i = 0; i < 4; i++) {
+    const w = await worker();
+    await w.tell({ open: { name: store } });
+    await w.tell({ ask: 1, op: "identity", args: [] }); // in line
+    holders.push(w);
+  }
+  const chOf = new Map<(typeof holders)[number], Channel>();
+  {
+    const seen = [...channels.get(name)!];
+    holders.forEach((w, i) => chOf.set(w, seen[i]));
+  }
+  const known = new Set(channels.get(name));
+  const gone = new Set<Channel>(); // without a word: that it let go is never heard
+  const frozen = new Set<Channel>(); // all it says and hears held back, until thawed
+  const thawed: (() => void)[] = [];
+  const due = new Map<Channel, Map<Channel, number>>(); // when what each says to each last comes
+  between = (from, to, data, hear) => {
+    if (gone.has(from) && "left" in (data as object)) return;
+    if (frozen.has(from) || frozen.has(to)) return void thawed.push(hear);
+    if (known.has(to)) return void setTimeout(hear);
+    const of = due.get(from) ?? (due.set(from, new Map()), due.get(from)!);
+    const at = Math.max(performance.now() + random() * 40, of.get(to) ?? 0);
+    of.set(to, at);
+    setTimeout(hear, at - performance.now());
+  };
+  const followers: Awaited<ReturnType<typeof worker>>[] = [];
+  for (let i = 0; i < 3; i++) {
+    const f = await worker();
+    await f.tell({ open: { name: store } });
+    followers.push(f);
+  }
+  const base = await (async () => {
+    await followers[0].tell({ ask: 100, op: "scope", args: [] });
+    return answered(followers[0].said, 100)!.value as number;
+  })();
+  const asks: { w: (typeof followers)[number]; id: number; op: Op }[] = [];
+  const asking: Promise<void>[] = [];
+  let id = 1;
+  const ask = (w = followers[Math.floor(random() * followers.length)], op: Op = random() < 0.5 ? "identity" : "scope") => {
+    asks.push({ w, id, op });
+    asking.push(w.tell({ ask: id++, op, args: [] }));
+  };
+  const ways = ["closed", "put away", "gone without a word", "frozen a while, then closed", "its storage failing"] as const;
+  for (let i = 0; i < holders.length - 1; i++) {
+    const w = holders[i];
+    const way = ways[Math.floor(random() * ways.length)];
+    ask(), ask();
+    if (way === "frozen a while, then closed") {
+      frozen.add(chOf.get(w)!);
+      ask();
+      await sleep(200 + random() * 1300);
+      frozen.delete(chOf.get(w)!);
+      for (const hear of thawed.splice(0)) setTimeout(hear);
+      ask();
+    }
+    if (way === "its storage failing") {
+      failFlush = "*";
+      ask(w, "scope"); // of the holder itself, as its storage fails
+      await until(`${seed}: its storage failed`, () => w.said.some((s) => "failed" in s), 3000);
+      failFlush = undefined;
+    } else if (way === "gone without a word") {
+      gone.add(chOf.get(w)!);
+      void w.tell({ away: true });
+    } else if (way === "put away") void w.tell({ away: true });
+    else void w.tell({ ask: 9, op: "close", args: [] });
+    ask();
+    await leads(holders[i + 1], 50 + i);
+    ask();
+  }
+  const t = performance.now();
+  await Promise.race([Promise.all(asking), sleep(4 * 3000)]);
+  const told = asks.map((x) => ({ ...x, said: answered(x.w.said, x.id) }));
+  const unanswered = told.filter((x) => x.said === undefined).map((x) => `${x.op} ${x.id}`);
+  assert.deepEqual(unanswered, [], `${seed}: unanswered after ${performance.now() - t} ms`);
+  const scopes = told.filter((x) => x.op === "scope");
+  const done = scopes.filter((x) => x.said!.error === undefined).map((x) => x.said!.value as number);
+  const maybe = scopes.filter((x) => x.said!.name === "Uncertain").length;
+  await followers[0].tell({ ask: 101, op: "scope", args: [] });
+  const last = answered(followers[0].said, 101)!.value as number;
+  const made = last - base - 1; // between the first and the last
+  assert.equal(new Set(done).size, done.length, `${seed}: scopes ${done}: one said to be done twice`);
+  assert(done.every((d) => d > base && d < last), `${seed}: scopes ${done}, between ${base} and ${last}`);
+  assert(made >= done.length && made <= done.length + maybe, `${seed}: ${made} made, ${done.length} said to be done and ${maybe} Uncertain: done twice, or said done and not`);
+  between = undefined;
+  for (const w of [...followers, holders[holders.length - 1]]) await w.tell({ ask: 9, op: "close", args: [] });
+}
+
 // A node whose storage fails as it changes its space, as a scope is asked for, may have kept the change, for what was
 // written of it is read back once the store is opened again, though its flush failed: the asker is told Uncertain then.
 // Told that it failed, it was not done; told it was done, it was, once; and whatever it is told, it is never done twice.
@@ -1612,7 +1712,7 @@ for (const seed of [1, 2, 3, 4]) {
     const say = c.postMessage.bind(c);
     c.postMessage = (data) => ((data as { here?: true }).here && here.push(performance.now()), say(data));
   }
-  const followers = [];
+  const followers: Awaited<ReturnType<typeof worker>>[] = [];
   for (let i = 0; i < 8; i++) {
     const f = await worker();
     await f.tell({ open: { name: "busy" } });
@@ -1675,7 +1775,9 @@ class TabWorker {
   constructor() {
     tabSide = this;
     tabWorkers.push(this);
-    void this.#w.then((w) => w.watch((r) => setTimeout(() => this.#stopped || this.onmessage?.({ data: r }))));
+    // What it says comes to its tab a turn later, in order, what it said as its module ran first, as a browser queues it.
+    const say = (r: Report) => setTimeout(() => this.#stopped || this.onmessage?.({ data: r }));
+    void this.#w.then((w) => (w.said.forEach(say), w.watch(say)));
     if (throwing) queueMicrotask(() => (this.onerror as (e: { message: string }) => void)({ message: "it could not be started" }));
   }
   postMessage(c: { connect?: MessagePort; after?: number; op?: string }): void {
@@ -2022,8 +2124,9 @@ for (const how of ["answered since", "back since"] as const) {
   await again_.close();
 }
 
-// And one that throws as it starts did nothing, and nothing can be asked of it: what was, and is asked after, fails
-// plainly, and what is dialled has no node to dial, so that its clients say so rather than wait for ever.
+// And one that throws as it starts, before its module has run, did nothing: what may be asked again fails plainly, and
+// what is dialled has no node to dial, so that its clients say so rather than wait for ever, until another is started, a
+// while later: and then it is asked, and dialled, as ever. Never none for good.
 {
   const device = await openDevice({ name: "threw-anew" });
   await device.create();
@@ -2038,11 +2141,108 @@ for (const how of ["answered since", "back since"] as const) {
   assert.equal(device.connect(() => {}, () => {}), undefined, "dialled a worker that will never be");
   const closed = await Promise.race([client.close().then(() => "closed", (e: Error) => e), sleep(5000).then(() => "waiting")]);
   assert(closed instanceof Error, `a client of a device whose worker cannot start: ${closed}`);
+  const workers = tabWorkers.length;
+  await until("another is started", () => tabWorkers.length > workers, 3 * 3000);
+  assert.equal(typeof (await device.usage()).held, "number", "the device was not asked again once another was started");
+  const later = device.client();
+  await until("a client dialled once another was started is up", () => later.ready);
+  await later.close();
   await device.close().catch(() => {});
   throwing = true;
   const never = await openDevice({ name: "never-started" }).then(() => undefined, (e: Error) => e);
   throwing = false;
   assert(never instanceof Error && never.name !== "Uncertain", `a worker that could not be started: ${never}`);
+}
+
+// A follower's worker that throws as what it was asked is on its way back from the leader, which did it: it is Uncertain,
+// whatever the worker had said, for it passed it on, and the device is asked, and dialled, as ever after. Whether the
+// worker was started anew after another threw, or as its tab came back.
+for (const how of ["after one threw", "after its tab was back"] as const) {
+  type Tab = { onerror: (e: { message: string }) => void; terminate: () => void };
+  const name = "threw-follower-" + how.replaceAll(" ", "-");
+  const leader = await openDevice({ name });
+  await leader.create();
+  const before = await leader.scope();
+  const tab = await openDevice({ name });
+  if (how === "after one threw") {
+    const first = tabWorkers[tabWorkers.length - 1] as unknown as Tab;
+    first.terminate();
+    first.onerror({ message: "it threw" }); // and another is started in its place
+  } else tabDocument.dispatchEvent(new Event("freeze")), tabDocument.dispatchEvent(new Event("resume"));
+  const workers = tabWorkers.length;
+  let answer: (() => void) | undefined; // the leader's, on its way
+  between = (_from, _to, data, hear) => {
+    const d = data as { answer?: unknown; value?: unknown };
+    if (answer === undefined && typeof d.answer === "string" && typeof d.value === "number") return void (answer = hear); // the scope
+    setTimeout(hear);
+  };
+  const scoping = tab.scope().then((v) => v, (e: Error) => e);
+  await until("the leader has done it, its answer on its way", () => answer !== undefined, 10000);
+  const w = tabWorkers[tabWorkers.length - 1] as unknown as Tab;
+  w.terminate();
+  w.onerror({ message: "it threw again" });
+  between = undefined;
+  const told = await scoping;
+  assert(told instanceof Error && told.name === "Uncertain", `${how}: what the leader did as the follower's worker threw: ${told}`);
+  assert.equal(await leader.scope(), before + 2, `${how}: done other than once`);
+  await until(`${how}: another is started`, () => tabWorkers.length > workers, 3 * 3000);
+  assert.equal(typeof (await tab.usage()).held, "number", `${how}: the device was not asked again`);
+  assert.notEqual(tab.connect(() => {}, () => {}), undefined, `${how}: the device was not dialled again`);
+  await tab.close().catch(() => {});
+  await leader.close();
+}
+
+// And devices of one store in four tabs, asked of at once, their workers throwing now and then, leader or follower, what
+// each says to each shuffled: everything asked is answered in time; what may not be done again is done once at most, said
+// to be done only if it was, said to have failed only if it was not; and every device is asked, and answers, after.
+for (const seed of [1, 2, 3, 4, 5, 6]) {
+  type Tab = { onerror: (e: { message: string }) => void; terminate: () => void };
+  let r = seed * 2654435761;
+  const random = () => ((r = (r * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+  const name = `throwing-${seed}`;
+  const devices: Awaited<ReturnType<typeof openDevice>>[] = [];
+  const workerOf: Tab[] = [];
+  for (let i = 0; i < 4; i++) {
+    devices.push(await openDevice({ name }));
+    workerOf.push(tabWorkers[tabWorkers.length - 1] as unknown as Tab);
+  }
+  await devices[0].create();
+  const base = await devices[0].scope();
+  const due = new Map<Channel, Map<Channel, number>>();
+  between = (from, to, _data, hear) => {
+    const of = due.get(from) ?? (due.set(from, new Map()), due.get(from)!);
+    const at = Math.max(performance.now() + random() * 30, of.get(to) ?? 0);
+    of.set(to, at);
+    setTimeout(hear, at - performance.now());
+  };
+  const told: Promise<number | Error>[] = [];
+  for (let step = 0; step < 12; step++) {
+    const d = Math.floor(random() * devices.length);
+    told.push(devices[d].scope().then((v) => v, (e: Error) => e));
+    if (random() < 0.3) {
+      // Its worker throws: the one it has now, as one started in its place is the last it started.
+      const i = Math.floor(random() * devices.length);
+      const w = workerOf[i];
+      const count = tabWorkers.length;
+      w.terminate();
+      w.onerror({ message: "it threw" });
+      await until(`${seed}: another is started`, () => tabWorkers.length > count, 3 * 3000);
+      workerOf[i] = tabWorkers[tabWorkers.length - 1] as unknown as Tab;
+    }
+    await sleep(random() * 20);
+  }
+  const t = performance.now();
+  const all = await Promise.race([Promise.all(told), sleep(4 * 3000).then(() => undefined)]);
+  between = undefined;
+  assert(all, `${seed}: something asked was not answered after ${performance.now() - t} ms`);
+  const done = all.filter((x): x is number => typeof x === "number");
+  const maybe = all.filter((x) => x instanceof Error && x.name === "Uncertain").length;
+  const last = await devices[0].scope();
+  const made = last - base - 1;
+  assert.equal(new Set(done).size, done.length, `${seed}: scopes ${done}: one said to be done twice`);
+  assert(made >= done.length && made <= done.length + maybe, `${seed}: ${made} made, ${done.length} said to be done and ${maybe} Uncertain, of ${all.map(String)}`);
+  for (const [i, d] of devices.entries()) assert.equal(typeof (await d.usage()).held, "number", `${seed}: device ${i} was not asked again`);
+  for (const d of devices) await d.close().catch(() => {});
 }
 
 console.log("ok");

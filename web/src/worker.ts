@@ -72,7 +72,8 @@ export type Report =
   | { failed: string; name?: string }
   | { space: string | undefined }
   | { due: number }
-  | { credentialAt: number }; // when what the tab gave is said to have been given: anew, or again as newer, never what it is
+  | { credentialAt: number } // when what the tab gave is said to have been given: anew, or again as newer, never what it is
+  | { started: true }; // its module has run, before it has heard anything: what throws after it may have passed something on
 
 // Between workers, on the store's channel.
 type Shout =
@@ -948,3 +949,7 @@ function onSay(wire: FarWire, say: Say): void {
   } else if ("data" in say) wire.send(say.data);
   else wire.credit(say.credit);
 }
+
+// Its module has run: said first, before anything is heard, so that its tab can tell one that threw as it began from one
+// that may have passed on what it was asked.
+tab.postMessage({ started: true } satisfies Report);
