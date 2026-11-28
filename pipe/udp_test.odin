@@ -1348,11 +1348,14 @@ streams_leave_stream_0_its_window :: proc(t: ^testing.T) {
 	}
 }
 
-// A stream that waited for more of stream 0 than was ever written, given up, leaves none of the link's window owed to
-// stream 0 once it is done with: what is begun after it has the whole window.
-@(test)
-stream_let_go_owes_stream_0_nothing :: proc(t: ^testing.T) {
-	state := rand.create(29)
+// A stream given up once it has sent something keeps no window for stream 0 once its Reset is acknowledged, for the
+// peer has then let go of all of it: whether the peer then finishes its own half, and the stream is let go of, or keeps
+// it open, as one that ignores Stop may. Stream 0 is kept behind, as though its Window were on its way, with more
+// written than half the link's window: kept for it still, that would be more than the peer could ever raise the
+// window past, and a stream that waits for nothing would have only what is left.
+@(private)
+given_up_owes_nothing :: proc(t: ^testing.T, seed: u64, peer_finishes: bool) {
+	state := rand.create(seed)
 	context.random_generator = rand.default_random_generator(&state)
 	n: Net
 	net_init(t, &n)
@@ -1363,31 +1366,53 @@ stream_let_go_owes_stream_0_nothing :: proc(t: ^testing.T) {
 	heard_wire(&n.links[0], &heard[0])
 	heard_wire(&n.links[1], &heard[1])
 	for net_step(&n) {}
-	a := &n.links[0]
-	far, ok := link_open(a, 3, u64(LINK_WINDOW_MAX))
-	testing.expect(t, ok)
-	link_write(a, far, {1})
-	link_reset(a, far)
-	for net_step(&n) && !(far in heard[1].ends) {}
-	testing.expect_value(t, heard[1].ends[far], Stream_Event.Reset)
-	link_finish(&n.links[1], far)
+	a, b := &n.links[0], &n.links[1]
+	zero := a.streams[0]
+	limit := zero.out_limit
+	zero.out_limit = zero.out_next
+	Z :: 600 << 10
+	link_write(a, 0, make([]byte, Z, context.temp_allocator))
+	id, _ := link_open(a, 1) // after all of it
+	link_write(a, id, {1})
+	for net_step(&n) && stream_find(a, id).out_next == 0 {}
+	testing.expectf(t, a.out_after == Z, "%v: %d of stream 0 kept", peer_finishes, a.out_after)
+	link_reset(a, id)
+	for net_step(&n) {
+		if peer_finishes && link_has(b, id) {
+			link_finish(b, id)
+		}
+	}
+	testing.expectf(t, link_has(a, id) != peer_finishes, "%v: let go of %v", peer_finishes, !link_has(a, id))
+	free, _ := link_open(a, 3, 0)
+	total := 2 * LINK_WINDOW
+	link_write(a, free, make([]byte, total, context.temp_allocator))
+	link_finish(a, free)
 	for net_step(&n) {}
-	testing.expect_value(t, len(a.streams), 1)
-	id: u64
-	id, ok = link_open(a, 3)
-	testing.expect(t, ok)
-	link_write(a, id, make([]byte, LINK_WINDOW, context.temp_allocator))
-	link_finish(a, id)
+	testing.expectf(t, len(heard[1].got[free]) == total, "%v: %d of %d delivered, with %d of the link's %d sent and %d of stream 0 kept",
+		peer_finishes, len(heard[1].got[free]), total, a.out_total, a.out_max, a.out_after)
+	zero.out_limit = limit
+	stream_wake(a, zero)
 	for net_step(&n) {}
-	testing.expect_value(t, len(heard[1].got[id]), LINK_WINDOW)
-	testing.expect_value(t, heard[1].ends[id], Stream_Event.Fin)
+	testing.expectf(t, len(heard[1].got[0]) == Z, "%v: stream 0 %d of %d", peer_finishes, len(heard[1].got[0]), Z)
 }
 
-// A stream said to wait for more of stream 0 than is ever written, given up, keeps none of the window from what comes
-// after it, though the peer keeps its own half open: as one that has finished its own does, or one that ignores Stop.
+@(test)
+stream_let_go_owes_stream_0_nothing :: proc(t: ^testing.T) {
+	given_up_owes_nothing(t, 29, peer_finishes = true)
+}
+
 @(test)
 stream_given_up_owes_stream_0_nothing :: proc(t: ^testing.T) {
-	state := rand.create(31)
+	given_up_owes_nothing(t, 31, peer_finishes = false)
+}
+
+// Streams let go of both ways, their Fins acknowledged, while the peer still holds what they sent for stream 0 to reach
+// it, are still owed what stream 0 has yet to send of that: though the streams left are counted again, as a Reset
+// acknowledged has them be, and one that waits for nothing pours out. Else it would take all the window, and stream 0,
+// whose Window comes at last, have none left to reach what they wait for, and they none ever raised for them.
+@(test)
+streams_let_go_still_owe_stream_0 :: proc(t: ^testing.T) {
+	state := rand.create(53)
 	context.random_generator = rand.default_random_generator(&state)
 	n: Net
 	net_init(t, &n)
@@ -1397,21 +1422,79 @@ stream_given_up_owes_stream_0_nothing :: proc(t: ^testing.T) {
 	defer heard_destroy(&heard[1])
 	heard_wire(&n.links[0], &heard[0])
 	heard_wire(&n.links[1], &heard[1])
-	for net_step(&n) {}
-	a := &n.links[0]
-	far, ok := link_open(a, 3, u64(LINK_WINDOW_MAX))
-	testing.expect(t, ok)
-	link_write(a, far, {1})
-	link_reset(a, far)
-	for net_step(&n) {}
-	id: u64
-	id, ok = link_open(a, 3)
-	testing.expect(t, ok)
-	link_write(a, id, make([]byte, LINK_WINDOW, context.temp_allocator))
-	link_finish(a, id)
-	for net_step(&n) {}
-	testing.expect_value(t, len(heard[1].got[id]), LINK_WINDOW)
-	testing.expect_value(t, heard[1].ends[id], Stream_Event.Fin)
+	n.rate = 12.5
+	n.delay = 5 * MS
+	for net_step(&n) && n.now < 50 * MS {}
+	a, b := &n.links[0], &n.links[1]
+	zero := a.streams[0]
+	// As though the peer's Window for stream 0 were still on its way: stream 0 sends nothing meanwhile.
+	limit := zero.out_limit
+	zero.out_limit = zero.out_next
+	Z :: 64 << 10
+	link_write(a, 0, make([]byte, Z, context.temp_allocator))
+	held: [3]u64
+	for &id in held {
+		id, _ = link_open(a, 1) // after all of stream 0 written
+		link_write(a, id, make([]byte, 200 << 10, context.temp_allocator))
+		link_finish(a, id)
+	}
+	for steps := 0; steps < 100_000; steps += 1 {
+		gone := true
+		for id in held {
+			if s := stream_find(b, id); s != nil && s.fin == .None {
+				link_finish(b, id)
+			}
+			gone &&= !link_has(a, id)
+		}
+		if gone || !net_step(&n) {
+			break
+		}
+	}
+	for id in held {
+		testing.expectf(t, !link_has(a, id), "stream %d not let go of", id)
+	}
+	testing.expectf(t, zero.out_next < Z, "stream 0 sent %d", zero.out_next)
+	// One more that waits for as much, given up once it has sent: its Reset acknowledged, what is owed is counted again.
+	r, _ := link_open(a, 1)
+	link_write(a, r, {1})
+	for net_step(&n) && stream_find(a, r).out_next == 0 {}
+	link_reset(a, r)
+	for net_step(&n) {
+		if s := stream_find(a, r); s == nil || s.reset == .Acked {
+			break
+		}
+	}
+	free, _ := link_open(a, 1, 0)
+	total := 2 * LINK_WINDOW
+	chunk: [16 << 10]byte
+	written := 0
+	window_back := false
+	for steps := 0; steps < 400_000; steps += 1 {
+		for written < total {
+			k := min(total - written, len(chunk), link_room(a, free))
+			if k <= 0 {
+				break
+			}
+			link_write(a, free, chunk[:k])
+			written += k
+		}
+		if s := stream_find(a, free); written == total && s != nil && s.fin == .None {
+			link_finish(a, free)
+		}
+		if !net_step(&n) {
+			if window_back {
+				break
+			}
+			window_back = true // nothing moves: the Window comes at last
+			zero.out_limit = limit
+			stream_wake(a, zero)
+		}
+	}
+	testing.expectf(t, len(heard[1].got[0]) == Z, "stream 0: %d of %d delivered, with %d of the link's %d sent", len(heard[1].got[0]), Z, a.out_total, a.out_max)
+	testing.expectf(t, len(heard[1].got[free]) == total, "%d of %d delivered", len(heard[1].got[free]), total)
+	for id in held {
+		testing.expectf(t, len(heard[1].got[id]) == 200 << 10, "held %d: %d delivered", id, len(heard[1].got[id]))
+	}
 }
 
 // Nor does one that is never given up: a stream that waits for nothing has the whole window, and more as it is
