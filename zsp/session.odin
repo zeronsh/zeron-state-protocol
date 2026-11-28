@@ -3394,6 +3394,9 @@ run_task :: proc(s: ^Session, t: ^Task) {
 			}
 			t.at = {}
 			typing_owed(s, task.row)
+			if len(s.out) - s.sent >= OUT_HIGH {
+				return // no row begun where there is no room, as between rows: it would go out without its cells
+			}
 		}
 		scan := tree_scan(n, n.shelf, task.lo, task.hi)
 		for {
