@@ -3608,8 +3608,17 @@ window_takes_no_wait_of_its_own_for_the_way :: proc(t: ^testing.T) {
 	late_to_say(t, late = false)
 }
 
+// A peer kept from running but now and then, as a busy machine keeps one: it takes in all that has come, and says what
+// it took, only as it wakes, every half second to a second, and now and then sooner. What it takes in as it wakes is
+// what the window let come meanwhile: the window holds what is delivered between its wakings, not in the least round
+// trip it ever saw, nor even in one of its round trips, some of which are short.
+@(test)
+window_follows_a_peer_that_wakes_now_and_then :: proc(t: ^testing.T) {
+	late_to_say(t, late = true, lumpy = true)
+}
+
 @(private)
-late_to_say :: proc(t: ^testing.T, late: bool) {
+late_to_say :: proc(t: ^testing.T, late: bool, lumpy := false) {
 	state := seeded(113)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim
@@ -3632,14 +3641,48 @@ late_to_say :: proc(t: ^testing.T, late: bool) {
 	LATE :: 40
 	whole := -1
 	most: u64
+	// Of a peer that wakes now and then: what has come to it meanwhile, and when it next wakes.
+	held: [dynamic]byte
+	defer delete(held)
+	wake := LATE
 	for round in 0 ..< 20_000 {
 		s.now += 10
 		big.node.now = sim_now(&s, big)
 		fresh.node.now = sim_now(&s, fresh)
-		sim_way_send(l.a, &up, round, 9 if late && round >= LATE else 1)
+		if !lumpy || round < LATE {
+			sim_way_send(l.a, &up, round, 9 if late && round >= LATE else 1)
+			sim_way_deliver(&down, l.a, round, 16 << 10)
+		} else {
+			// What comes waits for it, as in a socket's buffer, at the rate the way allows.
+			budget := 16 << 10
+			for budget > 0 && len(down.line) > 0 && down.line[0].due <= round {
+				h := &down.line[0]
+				n := min(budget, len(h.bytes))
+				append(&held, ..h.bytes[:n])
+				budget -= n
+				down.queued -= n
+				if n == len(h.bytes) {
+					delete(h.bytes)
+					ordered_remove(&down.line, 0)
+				} else {
+					rest := slice.clone(h.bytes[n:])
+					delete(h.bytes)
+					h.bytes = rest
+				}
+			}
+			if round >= wake || rand.int_max(20) == 0 {
+				if len(held) > 0 {
+					testing.expect(t, session_input(l.a, held[:]))
+					clear(&held)
+				}
+				sim_way_send(l.a, &up, round, 1)
+				if round >= wake {
+					wake = round + 50 + rand.int_max(61)
+				}
+			}
+		}
 		sim_way_send(l.b, &down, round, 1)
 		sim_way_deliver(&up, l.b, round, 16 << 10)
-		sim_way_deliver(&down, l.a, round, 16 << 10)
 		if round > LATE + 300 {
 			most = max(most, l.b.window.size)
 		}
@@ -3650,8 +3693,9 @@ late_to_say :: proc(t: ^testing.T, late: bool) {
 		free_all(context.temp_allocator)
 	}
 	// 10 MB at 16 KiB a round is some 640 rounds; with word of it 100 ms late, a window of what is delivered in that is
-	// some 400 KB. Held to 64 KiB, some 1,700 rounds.
-	fmt.printfln("     10 MB brought level in %d rounds; the window at most %d KiB (rtt %d, rate %d)%s", whole, most >> 10, l.b.window.rtt, l.b.window.rate, " once word came late" if late else "")
+	// some 400 KB; of a peer that wakes every 0.5 to 1.1 s, what is delivered in that, some 1.7 MB at most. Held to the
+	// least round trip it ever saw, the window is some 160 KiB, and it takes some 1,300 rounds, or 1,700.
+	fmt.printfln("     10 MB brought level in %d rounds; the window at most %d KiB (rtt %d, rate %d)%s", whole, most >> 10, l.b.window.rtt, l.b.window.rate, " of a peer that wakes now and then" if lumpy else " once word came late" if late else "")
 	testing.expectf(t, whole >= 0 && whole <= 800, "brought level in %d rounds", whole)
 	if late {
 		testing.expectf(t, most >= 256 << 10, "the window grew to no more than %d KiB", most >> 10)
