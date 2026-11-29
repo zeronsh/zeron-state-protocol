@@ -1,6 +1,6 @@
 // Headless Chrome, driven over the DevTools protocol with nothing but Node: pages opened, closed, and asked to evaluate.
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -45,7 +45,36 @@ export interface Page {
   close(): Promise<void>;
 }
 
-const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+// Whether `p` settles within `ms`: its timer let go of once it does, so that nothing is kept waiting for it after.
+async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((done) => (timer = setTimeout(() => done(false), ms)));
+  try {
+    return await Promise.race([p.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// What a Chrome ran, its renderers, zygote, GPU and crash reporting, outlives it if it is killed, and holds its profile's
+// files, or writes them again once they are gone: each names the profile it was started with, and is killed by it.
+function killWhatHolds(profile: string): void {
+  if (process.platform !== "win32") {
+    try {
+      execFileSync("pkill", ["-KILL", "-f", "--", profile], { stdio: "ignore", timeout: 10000 });
+    } catch {
+      // none left, as is most often so
+    }
+    return;
+  }
+  const like = profile.replace(/'/g, "''");
+  const command = `Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object { $_.CommandLine -like '*${like}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+  try {
+    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { stdio: "ignore", timeout: 20000 });
+  } catch {
+    // nothing more to be done: the profile is let go of, or said not to be, as it may
+  }
+}
 
 export class Chrome {
   #p: ChildProcess;
@@ -61,12 +90,6 @@ export class Chrome {
     this.#p = p;
     this.#ws = ws;
     this.#profile = profile;
-    // What was asked of it and not yet answered is answered, as failed, once it has gone: as it may go before it answers,
-    // Browser.close among what it may not answer.
-    ws.onclose = () => {
-      for (const w of this.#waiting.values()) w.reject(new Error("Chrome has gone"));
-      this.#waiting.clear();
-    };
     ws.onmessage = (e) => {
       const m = JSON.parse(String(e.data));
       if (m.id !== undefined) {
@@ -117,6 +140,9 @@ export class Chrome {
     return new Chrome(p, ws, profile);
   }
 
+  // Nothing is asked of a browser whose socket has closed: it is said to have gone. (What was asked before it went, and
+  // not answered, is not: a page closed since may never answer what was asked of it, and nobody waits on that; nor does
+  // close, which waits for the browser to exit, not for it to answer.)
   #send<T = any>(method: string, params: object = {}, sessionId?: string): Promise<T> {
     if (this.#ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Chrome has gone"));
     const id = ++this.#next;
@@ -124,9 +150,12 @@ export class Chrome {
     return new Promise((resolve, reject) => this.#waiting.set(id, { resolve, reject }));
   }
 
-  /** The browser's process: for a test of what is left of it when it goes. */
+  /** The browser's process, and its profile: for a test of what is left of it when it goes. */
   get pid(): number | undefined {
     return this.#p.pid;
+  }
+  get profile(): string {
+    return this.#profile;
   }
 
   /** Opens a page, whose console is said to `say`. */
@@ -218,22 +247,34 @@ export class Chrome {
    * processes hold their files after it has gone.
    */
   async close(): Promise<void> {
-    try {
-      await this.#send("Browser.close");
-    } catch {
-      // it has gone already, or went before it answered
+    // Told to close, it goes, whether it answers or not; if it has not gone within 10 s, as one that is stuck may not,
+    // it is made to. (An exit already said, by a code or a signal, is not said again.)
+    const gone = this.#p.exitCode !== null || this.#p.signalCode !== null;
+    const exited = gone ? Promise.resolve() : new Promise<void>((done) => this.#p.once("exit", () => done()));
+    void this.#send("Browser.close").catch(() => {}); // answered or not, as it may go first
+    if (!(await within(exited, 10000))) {
+      this.#p.kill("SIGKILL");
+      await within(exited, 10000);
     }
     this.#ws.close();
-    const gone = () => this.#p.exitCode !== null || this.#p.signalCode !== null;
-    if (!gone()) {
-      // Told to close, it closes; if it does not soon, it is made to.
-      const exited = new Promise((resolve) => this.#p.once("exit", resolve));
-      if (!(await Promise.race([exited.then(() => true), sleep(10000).then(() => false)]))) {
-        this.#p.kill("SIGKILL");
-        await exited;
+    // What it ran goes with it, as it does when it closes itself; and lets go of the profile soon after, but not at
+    // once: the profile is let go of within 20 s, and said not to be if it is not, rather than fail what has passed.
+    if (process.platform !== "win32") killWhatHolds(this.#profile);
+    const until = Date.now() + 20000;
+    for (let tries = 0; ; tries++) {
+      try {
+        rmSync(this.#profile, { recursive: true, force: true });
+        return;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== "EPERM" && code !== "EBUSY" && code !== "ENOTEMPTY") throw e;
+        if (tries === 0 && process.platform === "win32") killWhatHolds(this.#profile);
+        if (Date.now() > until) {
+          console.error(`     Chrome's profile ${this.#profile} is held still, and is left: ${code}`);
+          return;
+        }
+        await new Promise((done) => setTimeout(done, 200));
       }
     }
-    // What it ran lets go of the profile soon after it goes, but not at once.
-    rmSync(this.#profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); // some 20 s in all
   }
 }

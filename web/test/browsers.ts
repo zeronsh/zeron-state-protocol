@@ -4,7 +4,7 @@
 // restart, with nothing to reach. `node test/browsers.ts [names...]`
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer as http } from "node:http";
 import { createServer as tcp, connect as dial } from "node:net";
 import type { AddressInfo } from "node:net";
@@ -119,13 +119,21 @@ async function browserDevice(p: Page, store: string, s: { sid: string; admit: (k
 
 const tests: Record<string, () => Promise<void>> = {
   // A Chrome that goes, killed or crashed as one may be on a busy machine, is closed all the same, rather than waited on
-  // for ever for an answer it was never to give; and so is one that goes before it answers Browser.close.
+  // for ever for an answer it was never to give; so is one that is stuck, and never answers; and its profile is let go.
   async chrome_gone() {
-    const other = await Chrome.launch();
-    await other.open("about:blank");
-    process.kill(other.pid!, "SIGKILL");
-    const closed = await Promise.race([other.close().then(() => true), new Promise<boolean>((done) => setTimeout(() => done(false), 30000))]);
-    if (!closed) throw new Error("a Chrome that had gone was never closed: closing it waited for what it was never to say");
+    const ways: [string, (pid: number) => void][] = [["killed", (pid) => process.kill(pid, "SIGKILL")]];
+    if (process.platform !== "win32") ways.push(["stuck", (pid) => process.kill(pid, "SIGSTOP")]);
+    for (const [how, go] of ways) {
+      const other = await Chrome.launch();
+      await other.open("about:blank");
+      go(other.pid!);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<boolean>((done) => (timer = setTimeout(() => done(false), 40000)));
+      const closed = await Promise.race([other.close().then(() => true), late]);
+      clearTimeout(timer);
+      if (!closed) throw new Error(`a Chrome ${how} was never closed: closing it waited for what it was never to say`);
+      if (existsSync(other.profile)) throw new Error(`a Chrome ${how} was closed, and its profile left`);
+    }
   },
   // A browser's device, and a zspd device's client in the same page, through zspd's relay.
   async browser_with_zspd() {
