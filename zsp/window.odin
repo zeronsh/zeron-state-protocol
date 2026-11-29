@@ -17,6 +17,14 @@ package zsp
 // longer than WINDOW_STALE times the least, none of that was the window's doing, and the least of them is the least
 // the way now takes. (And a shorter one, taken later, is the least again at once.)
 //
+// And a peer may say what it took in lumps, as one that a busy machine runs but now and then does: all it took while it
+// was kept from running, at once, and between, nothing; some of its round trips short, as of what it was sent just
+// before it woke. Then what the window let come is all that came while it slept, and the way idles until it wakes
+// again. So the window holds, beyond what is delivered in the least round trip, the most that was said to be taken in
+// a while beyond what the rate delivered had foretold, as BBR's extra_acked: reckoned from when what was said to be
+// taken last fell behind what the rate foretold, and never more than the window was, so that it at most doubles at
+// each lump. Of a peer that says what it took as it comes, that is little.
+//
 // But never as less than WINDOW_RTT_LEAST. A peer says what it took once it has taken in a whole message, and a round
 // trip shorter than taking one in is no round trip of the way: on a way of a millisecond, a window of a few
 // milliseconds' worth holds a message or two, and the two ends take turns, the peer taking in what was made while this
@@ -52,6 +60,10 @@ Window :: struct {
 	rtt:        u64, // least round trip, ms
 	recent:     u64, // least round trip since recent_at, ms
 	recent_at:  u64,
+	lump_at:    u64, // since when what is said to be taken has kept up with what the rate foretells, ms
+	lump:       u64, // what has been said to be taken since
+	extra:      u64, // the most said to be taken beyond what the rate foretold, lately
+	extra_at:   u64,
 }
 
 @(private)
@@ -152,8 +164,22 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 			}
 			w.recent, w.recent_at = rtt, now
 		}
-		w.size = clamp(WINDOW_GAIN * w.rate * max(w.rtt, WINDOW_RTT_LEAST) / 2, WINDOW_MIN, WINDOW_MAX)
 	}
+	if w.rate == 0 {
+		return // nothing reckoned yet: WINDOW_START
+	}
+	// What is said to be taken beyond what the rate foretells, since it last fell behind.
+	foretold := w.rate * (now - min(w.lump_at, now))
+	if w.lump_at == 0 || w.lump <= foretold {
+		w.lump_at, w.lump, foretold = now, 0, 0
+	}
+	w.lump += n
+	size := WINDOW_GAIN * w.rate * max(w.rtt, WINDOW_RTT_LEAST) / 2
+	extra := min(w.lump - min(foretold, w.lump), max(w.size, size))
+	if extra >= w.extra || now - w.extra_at > WINDOW_RATE_KEPT {
+		w.extra, w.extra_at = extra, now
+	}
+	w.size = clamp(size + w.extra, WINDOW_MIN, WINDOW_MAX)
 }
 
 // Of what has come and is not yet taken in, whole frames or a part of one, what is or may be of Took frames: what is
