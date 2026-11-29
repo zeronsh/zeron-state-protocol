@@ -3,7 +3,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 
 const CANDIDATES: Record<string, string[]> = {
   linux: ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"],
@@ -57,18 +57,21 @@ async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
 }
 
 // What a Chrome ran, its renderers, zygote, GPU and crash reporting, outlives it if it is killed, and holds its profile's
-// files, or writes them again once they are gone: each names the profile it was started with, and is killed by it.
+// files, or writes them again once they are gone: each is started with --user-data-dir naming the profile, and is
+// killed by it; and nothing else is, as nothing else names it so. (On Windows, of chrome.exe alone, by the profile's own
+// name, which is the same in a path of short names and of long ones, and has nothing in it a pattern would read.)
 function killWhatHolds(profile: string): void {
   if (process.platform !== "win32") {
+    const escaped = profile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     try {
-      execFileSync("pkill", ["-KILL", "-f", "--", profile], { stdio: "ignore", timeout: 10000 });
+      execFileSync("pkill", ["-KILL", "-f", "--", `--user-data-dir=${escaped}( |$)`], { stdio: "ignore", timeout: 10000 });
     } catch {
       // none left, as is most often so
     }
     return;
   }
-  const like = profile.replace(/'/g, "''");
-  const command = `Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object { $_.CommandLine -like '*${like}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+  const name = basename(profile).replace(/'/g, "''");
+  const command = `Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('--user-data-dir=') -and $_.CommandLine.Contains('${name}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
   try {
     execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { stdio: "ignore", timeout: 20000 });
   } catch {
@@ -266,8 +269,9 @@ export class Chrome {
         rmSync(this.#profile, { recursive: true, force: true });
         return;
       } catch (e) {
-        const code = (e as NodeJS.ErrnoException).code;
-        if (code !== "EPERM" && code !== "EBUSY" && code !== "ENOTEMPTY") throw e;
+        // Held, however it is said: Node says only EPERM, ENOTEMPTY, ENOTDIR or EACCES of what it could not remove, and
+        // UNKNOWN of anything else, as Windows' sharing violations.
+        const code = (e as NodeJS.ErrnoException).code ?? String(e);
         if (tries === 0 && process.platform === "win32") killWhatHolds(this.#profile);
         if (Date.now() > until) {
           console.error(`     Chrome's profile ${this.#profile} is held still, and is left: ${code}`);
