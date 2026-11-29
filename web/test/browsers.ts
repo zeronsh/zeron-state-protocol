@@ -118,6 +118,15 @@ async function browserDevice(p: Page, store: string, s: { sid: string; admit: (k
 }
 
 const tests: Record<string, () => Promise<void>> = {
+  // A Chrome that goes, killed or crashed as one may be on a busy machine, is closed all the same, rather than waited on
+  // for ever for an answer it was never to give; and so is one that goes before it answers Browser.close.
+  async chrome_gone() {
+    const other = await Chrome.launch();
+    await other.open("about:blank");
+    process.kill(other.pid!, "SIGKILL");
+    const closed = await Promise.race([other.close().then(() => true), new Promise<boolean>((done) => setTimeout(() => done(false), 30000))]);
+    if (!closed) throw new Error("a Chrome that had gone was never closed: closing it waited for what it was never to say");
+  },
   // A browser's device, and a zspd device's client in the same page, through zspd's relay.
   async browser_with_zspd() {
     const relay = await node("serve", join(TMP, "bz-relay"));

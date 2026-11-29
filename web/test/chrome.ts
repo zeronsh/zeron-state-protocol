@@ -45,6 +45,8 @@ export interface Page {
   close(): Promise<void>;
 }
 
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
 export class Chrome {
   #p: ChildProcess;
   #ws: WebSocket;
@@ -59,6 +61,12 @@ export class Chrome {
     this.#p = p;
     this.#ws = ws;
     this.#profile = profile;
+    // What was asked of it and not yet answered is answered, as failed, once it has gone: as it may go before it answers,
+    // Browser.close among what it may not answer.
+    ws.onclose = () => {
+      for (const w of this.#waiting.values()) w.reject(new Error("Chrome has gone"));
+      this.#waiting.clear();
+    };
     ws.onmessage = (e) => {
       const m = JSON.parse(String(e.data));
       if (m.id !== undefined) {
@@ -110,9 +118,15 @@ export class Chrome {
   }
 
   #send<T = any>(method: string, params: object = {}, sessionId?: string): Promise<T> {
+    if (this.#ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Chrome has gone"));
     const id = ++this.#next;
     this.#ws.send(JSON.stringify({ id, method, params, sessionId }));
     return new Promise((resolve, reject) => this.#waiting.set(id, { resolve, reject }));
+  }
+
+  /** The browser's process: for a test of what is left of it when it goes. */
+  get pid(): number | undefined {
+    return this.#p.pid;
   }
 
   /** Opens a page, whose console is said to `say`. */
@@ -198,14 +212,28 @@ export class Chrome {
     };
   }
 
+  /**
+   * Closes it, and lets go of its profile, however it goes: asked to close, it may go before it answers, or have gone
+   * already, killed or crashed; and its profile may be held a while by what it ran, as on Windows its renderer and GPU
+   * processes hold their files after it has gone.
+   */
   async close(): Promise<void> {
     try {
       await this.#send("Browser.close");
     } catch {
-      // it has gone already
+      // it has gone already, or went before it answered
     }
     this.#ws.close();
-    await new Promise((resolve) => (this.#p.exitCode !== null ? resolve(undefined) : this.#p.once("exit", resolve)));
-    rmSync(this.#profile, { recursive: true, force: true, maxRetries: 5 });
+    const gone = () => this.#p.exitCode !== null || this.#p.signalCode !== null;
+    if (!gone()) {
+      // Told to close, it closes; if it does not soon, it is made to.
+      const exited = new Promise((resolve) => this.#p.once("exit", resolve));
+      if (!(await Promise.race([exited.then(() => true), sleep(10000).then(() => false)]))) {
+        this.#p.kill("SIGKILL");
+        await exited;
+      }
+    }
+    // What it ran lets go of the profile soon after it goes, but not at once.
+    rmSync(this.#profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); // some 20 s in all
   }
 }
