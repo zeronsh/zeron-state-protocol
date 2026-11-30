@@ -58,6 +58,7 @@ export class Space extends DurableObject {
   #wasm;
   #view;
   #sockets = new Map(); // connection number -> WebSocket
+  #closed = new WeakSet(); // sockets this end has closed: the close each is then sent answers that, and is not answered
   #next = 1;
   #space;
   #sent = 0;
@@ -103,7 +104,7 @@ export class Space extends DurableObject {
   #fail() {
     for (const ws of this.ctx.getWebSockets()) {
       try {
-        ws.close(1011, FULL);
+        this.#close(ws, 1011, FULL);
       } catch {}
     }
     this.#sockets.clear();
@@ -176,7 +177,7 @@ export class Space extends DurableObject {
       if (id >= this.#next) this.#next = id + 1;
       if (!state || !this.#put(state, (n) => exports.load(id, n))) {
         try {
-          ws.close(1012, "resume by reconnecting");
+          this.#close(ws, 1012, "resume by reconnecting");
         } catch {} // already gone
         lost = true;
         continue;
@@ -234,7 +235,7 @@ export class Space extends DurableObject {
   webSocketMessage(ws, message) {
     if (!this.#wasm) {
       try {
-        ws.close(1011, FULL); // what came before it was let go
+        this.#close(ws, 1011, FULL); // what came before it was let go
       } catch {} // already gone
       return;
     }
@@ -249,8 +250,29 @@ export class Space extends DurableObject {
     this.#settle();
   }
 
-  webSocketClose(ws) {
+  // A client's close is answered, as RFC 6455 has it (5.5.1), with its own code, or with none should that be one the
+  // runtime may not send (as none at all, 1005, is not): the runtime does not answer it by itself at this compatibility
+  // date, and the client would else hold its socket until it gave up waiting, ten seconds in Chrome. Whatever it was to
+  // the node, it is gone to it now.
+  webSocketClose(ws, code, reason) {
+    // Unless its close answers this end's, which nothing answers. (One this end closed before it was evicted, and so
+    // forgot, is closed again: which the runtime may refuse, as it may one gone already, and that is let be.)
+    if (!this.#closed.has(ws)) {
+      try {
+        ws.close(code, reason);
+      } catch {
+        try {
+          ws.close();
+        } catch {} // already gone
+      }
+    }
     this.#gone(ws);
+  }
+
+  // Closes a socket from this end, as it is told why, and says it was: its close, when it comes, answers this one.
+  #close(ws, code, reason) {
+    this.#closed.add(ws);
+    ws.close(code, reason);
   }
 
   webSocketError(ws) {
@@ -280,7 +302,7 @@ export class Space extends DurableObject {
     this.#ready(id);
     this.#wasm.closed(id);
     try {
-      ws.close(1008, "");
+      this.#close(ws, 1008, "");
     } catch {} // already gone
   }
 

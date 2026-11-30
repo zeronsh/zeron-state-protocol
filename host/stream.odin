@@ -58,6 +58,7 @@ Stream :: struct {
 	due:       time.Tick, // to have a session ready by, until it has: see HANDSHAKE_WAIT
 	pinged:    bool,
 	closing:   bool,
+	shut:      bool, // the other end said it closes, and was answered: nothing more is heard
 }
 
 @(private)
@@ -212,6 +213,10 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 		used += head.size
 	}
 	for {
+		if s.shut {
+			used = len(s.in_buf)
+			return true
+		}
 		// Before a session, nothing larger than a handshake's message is said; nor held, however long a frame says it
 		// is. Asked of each frame, for the one that ends the handshake may come with the first of the session.
 		most := pipe.MAX_MESSAGE if s.phase == .Open else pipe.CONTROL_MAX
@@ -265,7 +270,16 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 				s.pong_owed = true
 			}
 		case .Close:
-			return false
+			// Answered, as RFC 6455 has it (5.5.1), with the code it gave, if any, and let go of once that has gone: so the
+			// other end sees it closed cleanly, at once, rather than as broken. Nothing is said after it, nor heard.
+			if !s.closing {
+				s.pong_owed, s.text_owed = false, false
+				stream_put(s, .Close, payload[:2] if len(payload) >= 2 else nil)
+				s.closing = true
+			}
+			s.shut = true
+			used = len(s.in_buf)
+			return true
 		}
 	}
 }
