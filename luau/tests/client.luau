@@ -3950,8 +3950,8 @@ do
 	assert(flushed.done and flushed.ok)
 end
 
--- And one closed with what it wrote never to be delivered says so, rather than nothing: with no node to dial, or a scope
--- it may no longer write in once the pipe is up again.
+-- And one closed with what it wrote never to be acknowledged says so, rather than nothing: with no node to dial, or a scope
+-- it may no longer write in once the pipe is up again. Said before the pipe went, it may be durable: it is Uncertain.
 for _, why in { "no node", "no right" } do
 	local h = harness()
 	h.run()
@@ -3977,6 +3977,7 @@ for _, why in { "no node", "no right" } do
 	end
 	h.run()
 	assert(flushed.done and flushed.ok == false and type(flushed.why) == "string", `{why}: flushed() did not say it failed`)
+	assert(zsp.uncertain(flushed.why), `{why}: flushed() did not say it may not be durable: {flushed.why}`)
 	assert(h.self.timers == 0, `{why}: a client closed keeps something awake`)
 end
 
@@ -4061,6 +4062,62 @@ do
 	assert(fine, `dialling again for a client closed threw at nobody: {thrown}`)
 	assert(flushed.done and flushed.ok == false and string.find(tostring(flushed.why), "no pipe here", 1, true), `flushed() was not told what the pipe threw: {flushed.why}`)
 	assert(h.self.timers == 0, "a client closed, its pipe throwing as it dialled again, keeps something awake")
+end
+
+-- What was said to a pipe that went before the node acknowledged it may be durable, the node having taken it: should it
+-- never be acknowledged, as the next pipe says the client may no longer write there, says the client is refused, or the
+-- roster narrows before it is said again, it is Uncertain, never said to have failed. What was never said to a pipe is
+-- plainly never durable.
+for _, how in { "revoked as it dials", "revoked before said again", "refused as it dials" } do
+	for _, said in { true, false } do
+		local h = harness()
+		h.run()
+		h.greet()
+		if not said then
+			h.self.closed() -- written as the pipe is down
+			h.run()
+		end
+		local wrote = false
+		h.client:write(1, function(change)
+			change.insert(Note, "a", 1, { title = "t" })
+		end, function()
+			wrote = true
+		end)
+		h.run()
+		assert(#cells_said(h) == (if said then 1 else 0))
+		if said then
+			h.self.closed() -- and the pipe goes before the node acknowledges it
+			h.run()
+		end
+		h.laters()
+		h.run()
+		local from = #h.self.said
+		if how == "revoked as it dials" then
+			h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32)) -- read only
+		elseif how == "refused as it dials" then
+			h.tell(ERROR, "\2")
+		else
+			-- Said again as the pipe comes up, and then, heard with it before that is sent, read only.
+			local w = codec.writer()
+			codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\7" .. string.rep("k", 32))
+			codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32))
+			h.self.receive(codec.string(w))
+		end
+		h.run()
+		assert(#cells_said(h, from) == 0, `{how}: it was said again`)
+		h.client:close()
+		local flushed = waited(function()
+			return h.client:flushed()
+		end)
+		h.run()
+		assert(not wrote, `{how}: a write never acknowledged was said to be durable`)
+		assert(flushed.done and flushed.ok == false, `{how}: flushed() was not told`)
+		if said then
+			assert(zsp.uncertain(flushed.why), `{how}: what the node may have taken was said to have failed: {flushed.why}`)
+		else
+			assert(not zsp.uncertain(flushed.why), `{how}: what was never said was said to be Uncertain: {flushed.why}`)
+		end
+	end
 end
 
 -- And what an editor typed before its row was here, the client closed at once after: it is typed in the row as it is
