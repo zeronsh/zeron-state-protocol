@@ -46,9 +46,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | link-dead-fixes | lan | 2 | #69's audit: the !any rule (F1, F2, withheld acks); #56 rebases onto it |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
-| #82 | xloop-release | windows | 3 | 403f6c5 with Neon 2 |
+| #82 | xloop-release | windows | 2 | Neon 2: HIGH (a zeroed TLS loop: spin, UAF, corruption) and MEDIUM (false stuck); fixing before the merge, then audit |
+| — | find-budget | sweep | 2 | find/ DoS: budget pred_rows, cap Has/Prefix work |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
-| #88 | converge-revealed | core | 3 | signed off at 792dfe5; being rebased after #91, then a range-diff check |
 | #97 | credential-standby | timers | 3 | c39e506 with Neon 3 |
 | #104 | echo-by-peer | timers | 3 | 14b1ea7 with Claude reviewer 3 |
 | #102 | adopt-design-2 | adopt | docs | the revised async-adoption design, with Neon |
@@ -86,6 +86,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #103 (6f613cb): the power sim's guard for async adoption (tests);
 - #105 (eec38cb): main's selftest expected list;
 - #91 (1d19ef2), Tier 3, signed off by Claude reviewer 3;
+- #101 (e351333): cross-thread timeout deadlines, ring-full flushing, kqueue (Tier 2 by the coordinator); audit: Claude reviewer;
+- #88 (99dc711), THE CONVERGENCE FIX, Tier 3, signed off by the Claude reviewer;
 - #48 (c79ca2a), Tier 3, signed off by Neon after five rounds; the owner did the last rebase (one line in Session_Mark);
 - #96 (185850d): the async-adoption design doc and bench/rosters.py; Neon reviews the design before any code;
 - #81 (42e072f), Tier 3, signed off by the Claude reviewer;
