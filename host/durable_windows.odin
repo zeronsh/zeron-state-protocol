@@ -45,7 +45,9 @@ dir_durable :: proc(dir: string) -> bool {
 // change, which may come before the removal, as of a segment cut to the length it had, or there may be no file to flush,
 // the segment cut to nothing not being there. Made only when a segment was removed, which is seldom (see disk_names).
 dir_removed_durable :: proc(dir: string) -> bool {
-	name := win32.utf8_to_wstring(dir if dir != "" else ".", context.temp_allocator)
+	// Taking nothing of any allocator: the host's disk thread makes it too, whose temporary allocator nothing frees.
+	path: [32768]u16 // as long as any path there, and its NUL
+	name := win32.utf8_to_wstring(path[:], dir if dir != "" else ".")
 	share := u32(win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE | win32.FILE_SHARE_DELETE)
 	handle := win32.CreateFileW(name, win32.GENERIC_WRITE, share, nil, win32.OPEN_EXISTING, win32.FILE_FLAG_BACKUP_SEMANTICS, nil)
 	if handle == win32.INVALID_HANDLE_VALUE {

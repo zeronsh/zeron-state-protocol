@@ -38,9 +38,16 @@ dir_disk :: proc(dir: string) -> (disk: u64, ok: bool) {
 	return u64(st.st_dev), true
 }
 
+// Takes nothing of any allocator: the host's disk thread makes it too, whose temporary allocator nothing frees.
 @(private)
 dir_synced :: proc(dir: string) -> Synced {
-	name := strings.clone_to_cstring(dir if dir != "" else ".", context.temp_allocator)
+	path: [4097]byte // a path as long as any system here opens, and its NUL
+	at := dir if dir != "" else "."
+	if len(at) >= len(path) {
+		return durable_told({dir = dir, fd = uintptr(max(uint)), how = .Failed})
+	}
+	copy(path[:], at)
+	name := cstring(raw_data(path[:]))
 	fd: posix.FD
 	for {
 		fd = posix.open(name, {.CLOEXEC, .DIRECTORY})
