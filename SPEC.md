@@ -619,7 +619,8 @@ further than 2), and after it at most 2 seconds apart. So a path that loses noth
 leaves room (up to some 4 seconds), and a path of round trip R that loses p of what goes each way is given up on, alive, only if all of some 16 round
 trips fail, (1 − (1 − p)²)^16 of its silences: at R = 9 s and p = 20%, some 10^-7; and a path whose round trip is 14 seconds or more is never kept.
 A handshake of which one message was sent, and said when, measures the round trip before anything else does: the dialler's by the second message,
-the other's by the first data after its own. A timeout gives the oldest packet up for
+the other's by the first data after its own; one answered 14 seconds or more after measures nothing. A dialler knocks again every 0.2 seconds (0.5
+through a relay), so this measures mostly fast paths, and a slower one is measured by its first acknowledgement. A timeout gives the oldest packet up for
 lost only once it has waited the path's own probe timeout, doubled for each given up since the peer was last heard: until then a probe only asks
 after it. Every acknowledgement of a packet, in flight or given up for lost, measures the round trip. When the peer is heard and nothing is in
 flight but Pings, they are waited for no more, so an idle link falls quiet however slow its path.
