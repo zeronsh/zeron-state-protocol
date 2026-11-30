@@ -247,16 +247,26 @@ power_give :: proc(h: ^Host, op: ^Disk_Op) {
 // Makes the write or fsync given, as the thread would, now.
 @(private = "file")
 power_do :: proc(h: ^Host, i: int) {
+	i := i
+	if !power.given[i].sync {
+		// Writes are made one at a time in the order given, as the writer makes them: the first given of them.
+		for op, j in power.given {
+			if !op.sync && op.seq < power.given[i].seq {
+				i = j
+			}
+		}
+	}
 	op := power.given[i]
 	unordered_remove(&power.given, i)
 	power.twice += int(op.file.closing && !power.dead) // let go of before its fsync was made
 	if power.failing && !power.dead && rand.int_max(12) == 0 {
 		power.injected += 1
-		op.ok = false // as a disk that could not, which made nothing durable, nor wrote anything
+		op.doomed = true // as a disk that could not, which made nothing durable, nor wrote anything
+		disk_do(&h.disk, op) // failed, and so is every write of its disk after it (see disk_do)
 		disk_done(h, op)
 		return
 	}
-	disk_do(op) // which says what it made durable, if anything, as it is made (power_seen)
+	disk_do(&h.disk, op) // which says what it made durable, if anything, as it is made (power_seen)
 	if !op.sync && !power.dead {
 		// A write, made now, by the thread as the loop asked: what it wrote, as far as the disk got to, until a sync.
 		block: [zsp.PAGE_SIZE]byte
@@ -856,7 +866,7 @@ a_segment_is_dropped_after_what_is_asked_of_it :: proc(t: ^testing.T) {
 				gone_first ||= !os.exists(os.name(op.file.file)) // the system's own name for it, whatever it was opened by
 			}
 			unordered_remove(&power.given, 0)
-			disk_do(op)
+			disk_do(&h.disk, op)
 			disk_done(h, op)
 		}
 	}

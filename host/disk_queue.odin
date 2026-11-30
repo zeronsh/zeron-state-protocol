@@ -65,6 +65,9 @@ Disk_Op :: struct {
 	at:    i64, // where the write goes
 	doomed: bool, // given once its file or disk had failed: not made, and failed (see disk_give)
 	given:  bool, // to a thread: see disk_next
+	seq:    u64, // the order given in: writes are made in it
+	wake:   bool, // the loop, once done, as something waits for it: see disk_next (guarded by Disk_Queue.lock)
+	finished: bool, // by the thread, not yet seen to (guarded by Disk_Queue.lock)
 	kept:  bool, // the disk's still once done, which reads from it until it lets go of it (see File_Disk.pages)
 	done:  bool, // of one kept, done, and seen to
 	token: u64, // from the store
@@ -121,6 +124,12 @@ Disk_Queue :: struct {
 	cond:     sync.Cond,
 	todo:     [dynamic]^Disk_Op, // fsyncs given the thread, in turn
 	writes:   [dynamic]^Disk_Op, // writes given the writer, in turn
+	due:      bool, // what was done waits to be seen to now, though the thread did not wake the loop for it
+	gives:    u64, // ops given, ever: each's Disk_Op.seq
+	// Of whoever makes the writes, one at a time in the order given (the writer, or a test's hook), the disks a write
+	// of has failed: few, as a disk that failed is let go of; past so many, every disk's.
+	write_failed:   [16]u64,
+	write_failures: int,
 	done:     ^Disk_Op,
 	stopping: bool,
 	files:    [dynamic]^Disk_File,
@@ -129,6 +138,7 @@ Disk_Queue :: struct {
 	groups:   map[u64]Disk_Group, // syncs asked of several files at once, by token
 	answers:  [dynamic]Disk_Answer, // what is to be handed to the stores
 	held:     int, // bytes asked to be written and not yet seen to: see WRITES_HELD
+	held_now: int, // the same, as the threads may read it (guarded by `lock`)
 	// Where set, what would be given the thread is given this instead, which does it whenever, and says so by
 	// disk_done: so that a test decides what is done when, and what power lost leaves (see disk_power_test.odin).
 	hook:     proc(h: ^Host, op: ^Disk_Op),
@@ -277,27 +287,39 @@ disk_ask :: proc(h: ^Host, x: ^Disk_File, op: ^Disk_Op) {
 // back as following on: commits without some made before them.
 @(private)
 disk_next :: proc(h: ^Host, x: ^Disk_File) {
-	pending, writing := false, false // before, given and not yet done: anything, a write
+	// Writes are made by one thread, in the order given: so each is given as soon as asked, after those before it, of
+	// its file and of the segment before (disk_may), and none waits for the loop to see the one before done.
+	last: ^Disk_Op // the last given, not yet seen done
+	blocked := false // an fsync before, not yet given: what follows waits for it, writes too, so as not to pass it
 	for op in x.queue {
 		if op.given {
-			pending = true
-			writing ||= !op.sync
+			last = op
 			continue
 		}
-		if op.sync {
-			if pending {
-				return
+		if !op.sync {
+			if blocked || !disk_may(h, x) {
+				break
 			}
-		} else if writing || !disk_may(h, x) {
-			return
+			disk_give(h, op)
+			last = op
+			continue
+		}
+		if last != nil {
+			// It waits for what is under way, which wakes the loop once done, that it may be given then.
+			q := &h.disk
+			sync.guard(&q.lock)
+			last.wake = true
+			q.due = q.due || last.finished
+			blocked = true
+			continue
 		}
 		disk_give(h, op)
-		pending = true
-		writing ||= !op.sync
+		last = op
 	}
 }
 
-// Whether a write of a file may be made: whether every write asked of the file it waits for is done.
+// Whether a write of a file may be given: whether every write asked of the file it waits for is, which the writer
+// makes before it.
 @(private)
 disk_may :: proc(h: ^Host, x: ^Disk_File) -> bool {
 	if x.after == 0 {
@@ -308,12 +330,12 @@ disk_may :: proc(h: ^Host, x: ^Disk_File) -> bool {
 			continue
 		}
 		for op in y.queue {
-			if !op.sync {
+			if !op.sync && !op.given {
 				return false
 			}
 		}
 	}
-	x.after = 0 // done with, or let go of and closed
+	x.after = 0 // all given, or let go of and closed
 	return true
 }
 
@@ -326,6 +348,8 @@ disk_give :: proc(h: ^Host, op: ^Disk_Op) {
 	// though it were whole, and so take later commits without some made before them.
 	op.doomed = op.file.failed || q.failed[op.file.owner]
 	op.given = true
+	q.gives += 1
+	op.seq = q.gives
 	if q.hook != nil {
 		q.hook(h, op)
 		return
@@ -356,11 +380,16 @@ disk_work :: proc(h: ^Host, writes: bool) {
 		op := todo[0]
 		ordered_remove(todo, 0)
 		sync.unlock(&q.lock)
-		disk_do(op)
+		disk_do(q, op)
 		sync.lock(&q.lock)
 		op.next, q.done = q.done, op
+		op.finished = true
 		sync.cond_broadcast(&q.cond)
-		waker_wake(h)
+		// An fsync's answer, or a write something waits for, or one of more held than may be: the loop is woken for
+		// it. Of the rest, what is done is seen to at its next turn, which costs no turn of its own.
+		if !writes || op.wake || !op.ok || q.held_now > WRITES_HELD / 2 {
+			waker_wake(h)
+		}
 	}
 	sync.unlock(&q.lock)
 }
@@ -368,7 +397,20 @@ disk_work :: proc(h: ^Host, writes: bool) {
 // What the thread does: what the loop does of a sync it must have at once, the same calls; and the writes the loop made
 // before, the same call.
 @(private)
-disk_do :: proc(op: ^Disk_Op) {
+disk_do :: proc(q: ^Disk_Queue, op: ^Disk_Op) {
+	if !op.sync {
+		// Nothing more of a disk a write of failed, though given already: so that the log has no gap (see disk_give).
+		for i in 0 ..< min(q.write_failures, len(q.write_failed)) {
+			op.doomed ||= q.write_failed[i] == op.file.owner
+		}
+		op.doomed ||= q.write_failures > len(q.write_failed)
+	}
+	defer if !op.sync && !op.ok {
+		if q.write_failures < len(q.write_failed) {
+			q.write_failed[q.write_failures] = op.file.owner
+		}
+		q.write_failures += 1
+	}
 	switch {
 	case op.doomed:
 		op.ok = false
@@ -394,6 +436,7 @@ disk_done :: proc(h: ^Host, op: ^Disk_Op) {
 	q := &h.disk
 	sync.guard(&q.lock)
 	op.next, q.done = q.done, op
+	op.finished = true
 	sync.cond_broadcast(&q.cond)
 }
 
@@ -406,6 +449,7 @@ disk_advance :: proc(h: ^Host) {
 	{
 		sync.guard(&q.lock)
 		done, q.done = q.done, nil
+		q.due = false
 	}
 	// In the order done: of each file, its writes in their order, and each fsync after all before it.
 	ordered: [dynamic]^Disk_Op
@@ -468,7 +512,17 @@ disk_advance :: proc(h: ^Host) {
 		for x in q.files {
 			disk_next(h, x)
 		}
+		sync.guard(&q.lock)
+		q.held_now = q.held
 	}
+}
+
+// Whether something the threads did waits to be seen to now: see disk_next.
+@(private)
+disk_due :: proc(h: ^Host) -> bool {
+	q := &h.disk
+	sync.guard(&q.lock)
+	return q.due
 }
 
 // Hands each store what the disk said of what it was making durable. At the start of a settle.
@@ -553,6 +607,10 @@ disk_write :: proc(h: ^Host, x: ^Disk_File, at: i64, bytes: []byte = nil, page: 
 		append(&op.bytes, ..bytes)
 	}
 	h.disk.held += disk_op_size(op)
+	{
+		sync.guard(&h.disk.lock)
+		h.disk.held_now = h.disk.held
+	}
 	disk_ask(h, x, op)
 	return op
 }

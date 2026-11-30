@@ -28,11 +28,8 @@ held_host :: proc(h: ^Host) {
 held_do :: proc(h: ^Host, i: int, fail := false) {
 	op := held[i]
 	ordered_remove(&held, i)
-	if fail {
-		op.ok = false
-	} else {
-		disk_do(op)
-	}
+	op.doomed ||= fail // as a disk that could not
+	disk_do(&h.disk, op)
 	disk_done(h, op)
 	disk_advance(h)
 }
@@ -83,7 +80,8 @@ a_write_not_yet_made_reads_back_as_made :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, disk.log_write(disk.data, 0, first[:1000]))
 	testing.expect(t, disk.log_write(disk.data, 1000, first[1000:]))
-	testing.expect_value(t, len(held), 1) // the second waits behind the first, in the file's own order
+	// Both given at once, to be made one after the other in the order given, as the writer makes them.
+	testing.expect(t, len(held) == 2 && held[0].seq < held[1].seq && held[0].at == 0)
 	back := make([]byte, 2000)
 	defer delete(back)
 	testing.expect(t, disk.log_read(disk.data, 500, back), "what is asked to be written and not yet is not read back")
@@ -114,9 +112,9 @@ a_write_not_yet_made_reads_back_as_made :: proc(t: ^testing.T) {
 	testing.expect(t, len(d.pages) == 0, "a page written is still held once the store's page sync is made")
 }
 
-// The log, gone on from one segment to the next, is written in the order asked: nothing of the next is made while any
-// write of the one before is still to be made. A process killed between would leave the next with what follows a gap,
-// read back as though it followed on.
+// The log, gone on from one segment to the next, is written in the order asked: no write of the next is given before
+// every write of the one before is, the writer making them in the order given. A process killed between would leave
+// the next with what follows a gap, read back as though it followed on.
 @(test)
 a_log_is_written_in_order_across_segments :: proc(t: ^testing.T) {
 	dir := held_dir(t, "zsp-order-*")
@@ -129,17 +127,19 @@ a_log_is_written_in_order_across_segments :: proc(t: ^testing.T) {
 	bytes := make([]byte, 100)
 	defer delete(bytes)
 	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT - 300, bytes))
-	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT - 200, bytes))
+	testing.expect(t, disk.log_sync_start(disk.data, 11)) // which waits for that write
+	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT - 200, bytes)) // and this for it, not to pass it
 	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, bytes)) // on in segment 1
 	for op in held {
-		testing.expect(t, op.file.segment == 1, "a write of the next segment is made before all of the one before")
+		testing.expect(t, op.file.segment != 2, "a write of the next segment is given before every write of the one before")
 	}
-	held_do(&h, 0)
-	for op in held {
-		testing.expect(t, op.file.segment == 1, "a write of the next segment is made before all of the one before")
+	for len(held) > 0 {
+		held_do(&h, 0)
 	}
-	held_do(&h, 0)
-	testing.expect(t, len(held) == 1 && held[0].file.segment == 2, "the next segment's write is not made once the one before's are")
+	// Each given once all before it was, and made in that order.
+	data0, _ := os.read_entire_file(segment_path(&d, 0), context.temp_allocator)
+	data1, _ := os.read_entire_file(segment_path(&d, 1), context.temp_allocator)
+	testing.expect(t, len(data0) == zsp.SEGMENT - 100 && len(data1) == 100, "the log was not written whole")
 }
 
 // Once a write of a file has failed, nothing more is made of it, nor of its disk: else the log would have a gap, which a

@@ -553,7 +553,7 @@ host_deadline :: proc(h: ^Host) -> (due: time.Tick, ok: bool) {
 	if h.syncing {
 		earliest(&due, &ok, h.sync_due)
 	}
-	if len(h.disk.answers) > 0 {
+	if len(h.disk.answers) > 0 || disk_due(h) {
 		earliest(&due, &ok, time.tick_now())
 	}
 	for d in h.dialers {
