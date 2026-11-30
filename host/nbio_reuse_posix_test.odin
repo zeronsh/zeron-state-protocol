@@ -449,6 +449,101 @@ loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits :: proc(t:
 	}
 }
 
+// A file's sending begun with room in the loop's ring for one entry and no more: it waits for room for both of its
+// entries, its splice from the file and its splice to the socket, and then sends it all. Upstream took the first's entry
+// alone, and on its next try took it again, the first under way still: whose end freed the splice, and closed its end of
+// the pipe, under the second.
+@(test)
+loop_sends_a_file_begun_with_room_for_half_of_it :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of what waits for room
+	SIZE :: 4096
+	file, path := file_for_test(t, SIZE)
+	defer os.remove_all(path)
+	defer posix.close(posix.FD(file))
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	socket, peer := connection_for_test(t, listener)
+	defer net.close(socket)
+	defer net.close(peer)
+	testing.expect(t, nbio.tick(0) == nil) // the ring empty
+	// All but two of its entries taken: one left, and the one kept for a link timeout.
+	came := 0
+	for _ in 0 ..< #config(ODIN_NBIO_QUEUE_SIZE, 2048) - 2 {
+		nbio.timeout_poly(time.Millisecond, &came, proc(_: ^nbio.Operation, came: ^int) {
+			came^ += 1
+		})
+	}
+	Sent :: struct {
+		done: bool,
+		sent: int,
+		err:  bool,
+	}
+	sent: Sent
+	nbio.sendfile_poly(socket, file, &sent, proc(op: ^nbio.Operation, sent: ^Sent) {
+		sent^ = {true, op.sendfile.sent, op.sendfile.err != nil}
+	}, nbytes = SIZE)
+	net.set_blocking(peer, false)
+	got := 0
+	buf: [SIZE]byte
+	start := time.tick_now()
+	for (!sent.done || got < SIZE) && time.tick_since(start) < 5 * time.Second {
+		testing.expect(t, nbio.tick(5 * time.Millisecond) == nil)
+		if n, _ := net.recv_tcp(peer, buf[:]); n > 0 {
+			got += n
+		}
+	}
+	testing.expectf(t, sent.done && !sent.err && sent.sent == SIZE && got == SIZE, "the sending ended %v, with an error %v, having sent %d, of which %d arrived", sent.done, sent.err, sent.sent, got)
+}
+
+// A file's sending removed at once, begun with no room in the loop's ring: ended, with nothing of its own left, its pipe
+// closed. Upstream put its splice from the file to wait for room as well, and let it go of there as nothing; then asked
+// the kernel to cancel it, which had nothing of it, and never ended it.
+@(test)
+loop_ends_a_sending_removed_while_it_waits_for_room :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of what waits for room
+	file, path := file_for_test(t, 4096)
+	defer os.remove_all(path)
+	defer posix.close(posix.FD(file))
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	socket, peer := connection_for_test(t, listener)
+	defer net.close(socket)
+	defer net.close(peer)
+	came := 0
+	for _ in 0 ..< #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 4 {
+		nbio.timeout_poly(time.Millisecond, &came, proc(_: ^nbio.Operation, came: ^int) {
+			came^ += 1
+		})
+	}
+	pipes := pipes_for_test()
+	called := false
+	s := nbio.sendfile_poly(socket, file, &called, proc(_: ^nbio.Operation, called: ^bool) {
+		called^ = true
+	}, nbytes = 4096)
+	made := pipes_made_for_test(pipes)
+	nbio.remove(s)
+	start := time.tick_now()
+	for time.tick_since(start) < 200 * time.Millisecond {
+		testing.expect(t, nbio.tick(5 * time.Millisecond) == nil)
+	}
+	testing.expect(t, !called, "a removed sending of a file called back")
+	testing.expectf(t, still_open_for_test(made) == 0, "%d ends of the pipe a removed sending made are open still", still_open_for_test(made))
+}
+
 // A file of so many bytes, opened to be read, and its directory.
 @(private = "file")
 file_for_test :: proc(t: ^testing.T, size: int) -> (file: nbio.Handle, dir: string) {

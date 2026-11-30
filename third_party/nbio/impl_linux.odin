@@ -8,6 +8,7 @@ import "core:container/queue"
 import "core:mem"
 import "core:net"
 import "core:strings"
+import "core:sync"
 import "core:sys/linux"
 import "core:sys/linux/uring"
 import "core:time"
@@ -687,6 +688,12 @@ enqueue :: proc(op: ^Operation, sqe: ^linux.IO_Uring_SQE, ok: bool) {
 	op._impl.sqe = sqe
 }
 
+// ZSP: how many entries the ring has room for now, none of them yet taken. (uring.free_space asserts it has room.)
+ring_room :: proc(l: ^Event_Loop) -> int {
+	sq := &l.ring.sq
+	return len(sq.sqes) - int(sq.sqe_tail - sync.atomic_load_explicit(sq.head, .Acquire))
+}
+
 // ZSP: whether an operation's entry is in the ring still, the kernel not given it yet: among those taken since the last
 // submission (from sqe_head, moved on as entries are given the kernel, to sqe_tail), and its own, not another's that
 // took its place once the kernel had it.
@@ -1284,15 +1291,25 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		splice_op._splice.pipe     = rw[1]
 		splice_op._splice.off      = op.sendfile.offset
 		splice_op._splice.len      = op.sendfile.nbytes
+		splice_op._splice.idle     = true // ZSP: nothing of it in the kernel yet
 
 		op.sendfile._impl.splice = splice_op
 		op.sendfile._impl.pipe   = rw[0]
 		op.sendfile._impl.len    = op.sendfile.nbytes 
 	}
 
-	splice_op: ^Operation
-	if !splice_done {
-		splice_op = op.sendfile._impl.splice
+	// ZSP: the splice from the file, only if it is idle, nothing of it in the kernel or in the ring; and the chain as a
+	// whole or not at all: with room in the ring for both entries, and the link timeout reserved after, or else the
+	// sending waits for room, its splice idle still. Upstream took the splice's entry where there was room for it alone,
+	// the sending's going to wait, and on its next try took the splice's again, the first still under way: whose end freed
+	// the splice, and closed its end of the pipe, under the second.
+	splice_op := op.sendfile._impl.splice
+	need_a := !splice_done && splice_op != nil && splice_op._splice.idle
+	if ring_room(op.l) < (2 if need_a else 1) + 1 {
+		enqueue(op, nil, false) // held until there is room, as any operation is, its splice idle still
+		return
+	}
+	if need_a {
 		splice_op._splice.idle = false
 		enqueue(splice_op, uring.splice(
 			&splice_op.l.ring,
@@ -1316,7 +1333,8 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		u32(min(op.sendfile._impl.len - op.sendfile.sent, MAX_RW)),
 		{.NONBLOCK},
 	)
-	if !splice_done && b_added {
+	assert(b_added) // there was room for it, and its splice before it
+	if need_a {
 		assert(splice_op._impl.sqe != nil) // if b was added successfully, a should've been too.
 		// Makes sure splice A (file to pipe) completes before splice B (pipe to socket).
 		splice_op._impl.sqe.flags += {.IO_HARDLINK}
