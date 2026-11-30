@@ -70,6 +70,11 @@ client.serve(1, "run", lambda device, data: work(data))
 copy = client.open(device, 1, "copy", first, urgency=6)
 ```
 
+The node takes a Serve in order with what the client says after it, and nothing else orders it: a device that calls once
+it has seen something the client wrote after serving finds the method served, but a call that nothing orders after the
+offer may reach the node first, and fault *unserved*. So a service that others wait for says it is ready by writing so,
+after it serves.
+
 Everything a service says then passes through the pipe between the client and its node, which on one machine costs little;
 for a service that moves much, or many connections, embedding the host saves that, and a process.
 
