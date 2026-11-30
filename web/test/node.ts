@@ -10,6 +10,7 @@ import { Client, columns } from "../src/client.ts";
 import { MemoryVolume, Uncertain, type File } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
 import { timerInternals } from "../src/timers.ts";
+import { where } from "../src/ask.ts";
 import { BIN } from "./procs.ts";
 
 const module = await loadModule();
@@ -1598,6 +1599,50 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
   await showing(["real-1", "alive-2"]);
   clearTimeout(deadline);
   assert(client.ready && !client.may(one, "write"));
+  await assert.rejects(client.close(), /no longer write/);
+  await Promise.all([node.close(), owner.close()]);
+}
+
+// And so is it taken back from what a question shows: asked again, as the node has it, the rows it was shown already are
+// sent again, not taken to be held as they were, so that they come to show what the node holds rather than nothing.
+{
+  const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
+  owner.create();
+  const one = owner.scope(true);
+  const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
+  owner.admit(node.key, one);
+  const roster = () => owner.store.kept("roster").latest!;
+  assert(node.adopt(roster()));
+  const client = new Client({ connect: node.connect });
+  while (!client.may(one, "write")) await new Promise((done) => setTimeout(done, 1));
+  const Item = { title: columns.string(16) };
+  let r1 = "", r2 = "";
+  await client.write(one, (change) => {
+    r1 = change.insert(Item, "x", 1, { title: "real-1" });
+    r2 = change.insert(Item, "x", 2, { title: "alive-2" });
+  });
+  let shown = "";
+  let changed = () => {};
+  const told: string[] = []; // all it was shown, in turn
+  client.ask({ scope: one, table: Item, where: where.inList("x") }, (a) => {
+    if (a.status !== "ready") return;
+    told.push((shown = a.rows.map((r) => String(r.title)).sort().join(",")));
+    changed();
+  });
+  const showing = async (want: string) => {
+    while (shown !== want) await new Promise<void>((done) => (changed = done));
+  };
+  await showing("alive-2,real-1");
+  void client.write(one, (change) => {
+    change.set(r1, Item, { title: "GHOST-MUTATION" });
+    change.delete(r2);
+  });
+  owner.admit(node.key, one, { write: false, call: true }); // before the client says them: the node refuses them
+  assert(node.adopt(roster()));
+  const from = told.length;
+  const deadline = setTimeout(() => assert.fail(`the question was shown ${JSON.stringify(told.slice(from))}`), 5000);
+  while (told.length === from || shown !== "alive-2,real-1") await new Promise<void>((done) => (changed = done));
+  clearTimeout(deadline);
   await assert.rejects(client.close(), /no longer write/);
   await Promise.all([node.close(), owner.close()]);
 }

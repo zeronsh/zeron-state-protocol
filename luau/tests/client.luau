@@ -4368,6 +4368,130 @@ do
 	assert(flushed.done and flushed.ok == false, "flushed() said all the client wrote was delivered")
 end
 
+-- What a fetch of a row is answered with, as a partial replica with nobody to ask answers it: what is held, nothing.
+local function fetched_nothing(h: any)
+	local w = codec.writer()
+	codec.put_varint(w, codec.varint(codec.reader((h.last(FETCH) :: any).body)))
+	codec.put_u8(w, 32)
+	for _ = 1, 4 do
+		codec.put_varint(w, 0)
+	end
+	h.tell(ANSWER, codec.string(w))
+end
+
+-- And what such a text sealed is taken back from the row, as any write refused is: what is shown of it, by the editor
+-- and in the window, is what the node holds, and nothing typed is said to be there that never will be.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	local st: any = nil
+	h.client:window({ scope = 1, list = "a", table = Note }, function(x)
+		st = x
+	end)
+	h.run()
+	local id = ""
+	h.client:write(1, function(change)
+		id = change.insert(Note, "a", 1, { title = "t" })
+	end)
+	h.run()
+	ack(h, 1)
+	local editor = h.client:text(id, Note.body)
+	h.run()
+	editor.append("real")
+	editor.commit()
+	h.run()
+	local sent = cells_said(h)
+	ack(h, sent[#sent].seq)
+	h.run()
+	editor.append(" GHOST") -- typed, and yet to be sealed,
+	h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32)) -- as it may no longer write there
+	local sealed = waited(function()
+		return editor.sealed()
+	end)
+	h.run()
+	assert(sealed.done and sealed.ok == false, "a commit of what was never delivered said it was durable")
+	assert(editor.read() == "real", `what was sealed and refused stays in the text: {editor.read()}`)
+	assert(st.rows[1] and st.rows[1].body == "real", "what was sealed and refused stays in the window")
+end
+
+-- A text a piece of which was said before the pipe went, and may be durable, and another sealed after, never said, both
+-- refused as the next pipe says it may no longer write there: what waits on the text is told it is Uncertain, not that
+-- it plainly failed, for some of it may have been done.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	local id = ""
+	h.client:write(1, function(change)
+		id = change.insert(Note, "a", 1, { title = "t" })
+	end)
+	h.run()
+	ack(h, 1)
+	local editor = h.client:text(id, Note.body)
+	h.run()
+	fetched_nothing(h)
+	h.run()
+	editor.append("one")
+	editor.commit()
+	h.run() -- said
+	h.self.closed() -- and the pipe goes before it is acknowledged
+	h.run()
+	editor.append(" two")
+	editor.commit() -- sealed with no pipe, never said
+	h.run()
+	h.laters()
+	h.run()
+	h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32)) -- read only, as the pipe comes up
+	local sealed = waited(function()
+		return editor.sealed()
+	end)
+	h.run()
+	assert(sealed.done and sealed.ok == false and zsp.uncertain(sealed.why), `the editor was told it plainly failed: {sealed.why}`)
+end
+
+-- A row sent afresh, as a page is had again, written by this client meanwhile and acknowledged before the page is all
+-- sent: the page does not say what this client wrote, as a node never says back what it was written, so what was
+-- acknowledged is kept, durable as it is, not taken to be gone.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	local st: any = nil
+	h.client:window({ scope = 1, list = "a", table = Note }, function(x)
+		st = x
+	end)
+	h.run()
+	local r0 = "\0\0\0\1" .. string.rep("0", 12)
+	local function said()
+		h.tell(CELLS, "\0" .. cell_of(r0, 2, 1, 1, h.client:_tag(1, "a") .. codec.u64(1)) .. cell_of(r0, 3, 16, 2, "before"))
+	end
+	local page, _, lo, hi = watch_of(h.last(WATCH))
+	said()
+	synced(h, page, 1, lo, hi)
+	assert(st.rows[1].title == "before")
+	h.self.closed()
+	h.run()
+	h.laters()
+	h.run()
+	h.greet() -- and the page is asked for afresh
+	page, _, lo, hi = watch_of(h.last(WATCH))
+	said() -- the first of it
+	local durable = false
+	h.client:write(1, function(change)
+		change.set(r0, Note, { title = "ACKED-DURABLE" })
+	end, function()
+		durable = true
+	end)
+	h.run()
+	local sent = cells_said(h)
+	ack(h, sent[#sent].seq) -- acknowledged before the rest of the page
+	h.run()
+	assert(durable)
+	synced(h, page, 1, lo, hi)
+	assert(#st.rows == 1 and st.rows[1].title == "ACKED-DURABLE", `what was acknowledged was let go of as the page ended: {st.rows[1] and st.rows[1].title}`)
+end
+
 -- An editor of a row of scope 2, as fetched, for the tests after.
 local function editing(h: any): any
 	local function both(rights: string)
