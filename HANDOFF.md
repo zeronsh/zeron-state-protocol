@@ -29,7 +29,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | #16 | hunt-core | core | 3 | fixed at 5b1d2fe; Neon 2 re-checking |
 | #33 | ownership-followup | cloexec | 2 | after #44 |
-| #36 | ask-uncertain | ask | 3 | StoreLocked false positive and the wider fuzz in progress |
+| #36 | ask-uncertain | ask | 3 | Neon 2 at ba7cd6a: 1 HIGH, 4 MEDIUM being fixed; then tab-load |
 | #40 | full-fsync | fsync | 3 | design merge with #37's disk thread in progress |
 | #44 | cloexec | cloexec | 2 (platform) | lint merge done; platform runs going |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
