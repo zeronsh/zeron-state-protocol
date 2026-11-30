@@ -77,7 +77,10 @@ Ticks :: struct {
 	worst_cpu:   [TICK_WORST]Tick_Record, // the longest on the CPU, first
 	worst_cpu_n: int,
 	// How long what came by UDP waited for the loop to look, under load: the time between two looks that each found
-	// something, which, the socket's buffer filling meanwhile, is what loses what comes.
+	// something, which, the socket's buffer filling meanwhile, is what loses what comes; or, where the loop slept
+	// between, from its waking, as what woke it came no sooner.
+	waited:      time.Tick, // in the kernel, from
+	awake:       time.Tick, // since it last slept there
 	looked:      time.Tick, // last
 	found:       bool, // something, then
 	looks:       u64, // that found something after one that did
@@ -100,6 +103,9 @@ ticks_woke :: #force_inline proc() {
 		// nbio's clock is read as the kernel's wait returns: everything after it is the callbacks.
 		ticks.cur.phases[.Events] = max(time.since(nbio.now()), 0)
 		ticks.mark = now
+		if woke := time.tick_add(now, -ticks.cur.phases[.Events]); time.tick_diff(ticks.waited, woke) > 100 * time.Microsecond {
+			ticks.awake = woke // it slept in the kernel until then
+		}
 		ticks.cpu_from, ticks.switches = thread_usage()
 	}
 }
@@ -121,6 +127,7 @@ ticks_end :: proc() {
 		if !ticks.began {
 			return
 		}
+		ticks.waited = time.tick_now()
 		r := &ticks.cur
 		for d in r.phases {
 			r.took += d
@@ -176,7 +183,18 @@ ticks_looked :: #force_inline proc(found: bool) {
 	when TICKS {
 		now := time.tick_now()
 		if found && ticks.found {
-			gap := time.tick_diff(ticks.looked, now)
+			// Should it have slept in the kernel since, which what came would have woken it from, what came waited
+			// only from its waking: in this tick, or in one since.
+			from := ticks.looked
+			if time.tick_diff(from, ticks.awake) > 0 {
+				from = ticks.awake
+			}
+			if time.tick_diff(from, ticks.waited) > 0 {
+				if woke := time.tick_add(now, -max(time.since(nbio.now()), 0)); time.tick_diff(ticks.waited, woke) > 100 * time.Microsecond {
+					from = woke
+				}
+			}
+			gap := time.tick_diff(from, now)
 			ticks.looks += 1
 			ticks.gap_most = max(ticks.gap_most, gap)
 			for limit, i in ([4]time.Duration{1, 2, 5, 10}) {
