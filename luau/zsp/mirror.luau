@@ -373,7 +373,17 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local garbage: { [string]: { [string]: boolean } } = {} -- of each list: markers nothing has
 	local dead_rows: { [string]: boolean } = {} -- seen to be deleted: what is in them is no longer anywhere
 	local cleaning: { [string]: boolean } = {} -- of those, any that may still have something in them, to let go of
-	local emptied: { [string]: boolean } = {} -- keys let go of: what is put in them meanwhile is not anywhere either
+	-- Keys let go of that something is in, put there meanwhile, which is not anywhere either: the next write empties them.
+	-- Only those: a key let go of with nothing in it costs the next write nothing, however many there are.
+	local stuffed: { [string]: boolean } = {}
+	local function filled(id: string): boolean
+		for k in owned[id] or {} :: any do
+			if members[k] ~= nil then
+				return true
+			end
+		end
+		return false
+	end
 	local dirty_node: { [string]: boolean } = {}
 	local dirty_box: { [string]: boolean } = {} -- true if what is in it or its order may have changed; false if only its members
 	local nodes: { [string]: any } = {} -- maps, as last read, by id
@@ -629,14 +639,12 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				dead_rows[id] = nil
 				cleaning[id] = nil
 			end
-			if w then
-				if w.kind == ENTRY and not w.present then
-					emptied[id] = true
-				elseif emptied[id] then
-					emptied[id] = nil
+			if w and w.kind == ENTRY and not w.present then
+				if filled(id) then
+					stuffed[id] = true
 				end
-			elseif emptied[id] then
-				emptied[id] = nil
+			elseif stuffed[id] then
+				stuffed[id] = nil
 			end
 			if w and (old == nil or differs) then
 				local k = w.owner .. w.field
@@ -646,6 +654,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					members[k] = m
 				end
 				m[id] = true
+				local ow = wheres[w.owner]
+				if ow and ow.kind == ENTRY and not ow.present then
+					stuffed[w.owner] = true -- put in a key let go of: emptied by whoever next writes
+				end
 				if dead_rows[w.owner] then
 					cleaning[w.owner] = true -- put in what is deleted: let go of by whoever next writes
 				end
@@ -712,6 +724,12 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		if next(cleaning) ~= nil then
 			for id in table.clone(cleaning) do
 				cleaned(id)
+			end
+		end
+		-- A key let go of that has nothing in it any more needs nothing more of the next write.
+		for id in table.clone(stuffed) do
+			if not filled(id) then
+				stuffed[id] = nil
 			end
 		end
 	end
@@ -1565,6 +1583,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		assert(not stopped, "the document is closed")
 		assert(client:may(scope, "write"), "this client may not write there, or does not know yet that it may")
 		refresh()
+		-- Markers nothing has, let go of in what is written: forgotten here only once it is written, as a write that throws
+		-- part way is undone, and they are in the text still.
+		local markers_gone: { [string]: boolean } = {}
 		client:write(scope, function(change)
 			-- A row and everything in it, wherever that is, shown or not.
 			local deleting: { [string]: boolean } = {}
@@ -1828,7 +1849,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 								text.remove(t, mid, 1, fresh)
 							end
 						end
-						garbage[key] = nil
+						markers_gone[key] = true
 						for id in was do
 							if not kept[id] then
 								text.remove(t, wheres[id].marker, 1, fresh)
@@ -2122,7 +2143,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					end
 				end
 			end
-			for id in emptied do
+			for id in stuffed do
 				empty(id)
 			end
 			-- What others put in rows that were being deleted meanwhile is let go of too: of those that may have anything in
@@ -2148,7 +2169,17 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				end
 			end
 		end)
-		refresh()
+		for key in markers_gone do
+			garbage[key] = nil
+		end
+		-- The write is made, and will be sent: what the observer throws now is its own, and is thrown on a turn of its own,
+		-- not from here, which would say the write was not made.
+		local ok, why = pcall(refresh)
+		if not ok then
+			client.host.defer(function()
+				error(why, 0)
+			end)
+		end
 	end
 
 	-- ------------------------------------------------ drafts
@@ -2376,7 +2407,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		-- For tests: how much is kept of what was read, that it may be seen not to grow without end.
 		_sizes = function(): { [string]: number }
 			local out = {}
-			for name, t in { nodes = nodes, schema_of = schema_of, seen = seen, tnodes = tnodes, boxes = boxes, changed_in = changed_in, moved_in = moved_in, dirty_box = dirty_box, versions = versions, dirty_node = dirty_node, owned = owned, members = members, hangs = hangs, cleaning = cleaning, standing = standing, standing_in = standing_in, tree_up = tree_up, garbage = garbage, remade = remade } :: { [string]: { [string]: any } } do
+			for name, t in { nodes = nodes, schema_of = schema_of, seen = seen, tnodes = tnodes, boxes = boxes, changed_in = changed_in, moved_in = moved_in, dirty_box = dirty_box, versions = versions, dirty_node = dirty_node, owned = owned, members = members, hangs = hangs, cleaning = cleaning, stuffed = stuffed, standing = standing, standing_in = standing_in, tree_up = tree_up, garbage = garbage, remade = remade } :: { [string]: { [string]: any } } do
 				local n = 0
 				for _ in t do
 					n += 1

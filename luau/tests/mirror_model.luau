@@ -1324,6 +1324,143 @@ do
 	answer_watches = false
 end
 
+-- Keys let go of cost a write nothing, however many there are, but those something was put in meanwhile, which it empties.
+-- (Claude reviewer's client hunt 2b, 2.)
+do
+	math.randomseed(2)
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	da.update(function(d)
+		for k = 1, 500 do
+			d.scores[`k{k}`] = k
+			d.people[`p{k}`] = { role = "r", pets = {} }
+		end
+	end)
+	run(a)
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	local since = #a.out
+	da.update(function(d)
+		for k = 1, 500 do
+			d.scores[`k{k}`] = nil
+			d.people[`p{k}`] = nil
+		end
+	end)
+	run(a)
+	assert(da._sizes().stuffed == 0, `the next write goes over {da._sizes().stuffed} keys let go of with nothing in them`)
+	-- One of them, given a pet by b, which had not heard yet that it was let go of: emptied by a's next write.
+	local mine = #b.out
+	db.update(function(d)
+		table.insert(d.people.p7.pets, { name = "rex" })
+	end)
+	run(b)
+	for k = mine + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	assert(da._sizes().stuffed == 1, `{da._sizes().stuffed} keys let go of with something in them, not 1`)
+	da.update(function(d)
+		d.title = "t"
+	end)
+	run(a)
+	assert(da._sizes().stuffed == 0, "what was put in a key let go of was not emptied")
+	for k = since + 1, #a.out do
+		hear(b, a.out[k])
+	end
+	assert(db.state().people.p7 == nil and da.state().people.p7 == nil, "a key let go of is shown")
+	da.stop()
+	db.stop()
+end
+
+-- A write that throws part way is undone: markers no item has, which it let go of in what it wrote, are still in the text,
+-- and still known to be let go of by the next. (Claude reviewer's client hunt 2b, 3.)
+do
+	math.randomseed(3)
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local root = derive("")
+	local function markers(): number
+		return #text.read(a.client:held_text(root, 18))
+	end
+	da.update(function(d)
+		for _, n in { "x", "y", "z" } do
+			table.insert(d.tasks, { title = n, tags = {}, steps = {}, plan = {} })
+		end
+	end)
+	run(a)
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	-- Both move x at once, each elsewhere: one of the two markers they make is no one's.
+	local sa, sb = #a.out, #b.out
+	da.update(function(d)
+		table.insert(d.tasks, table.remove(d.tasks, 1))
+	end)
+	run(a)
+	clock += 1
+	db.update(function(d)
+		table.insert(d.tasks, 2, table.remove(d.tasks, 1))
+	end)
+	run(b)
+	for k = sa + 1, #a.out do
+		hear(b, a.out[k])
+	end
+	for k = sb + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	assert(da._sizes().garbage > 0, "no marker is no one's: the test does not test")
+	-- An item added, and in the same update a record given a key that is not a string: the write throws, and is undone.
+	local threw = not pcall(function()
+		da.update(function(d)
+			table.insert(d.tasks, { title = "w", tags = {}, steps = {}, plan = {} })
+			d.scores[1 :: any] = 5
+		end)
+	end)
+	run(a)
+	assert(threw, "the write did not throw: the test does not test")
+	assert(da._sizes().garbage > 0, "a write undone forgot the markers no one has")
+	da.update(function(d)
+		table.insert(d.tasks, { title = "v", tags = {}, steps = {}, plan = {} })
+	end)
+	run(a)
+	assert(markers() == #da.state().tasks, `{markers()} markers for {#da.state().tasks} items`)
+	da.stop()
+	db.stop()
+end
+
+-- An observer that throws as a write is made says nothing of the write, which is made, and will be sent: what it threw
+-- is thrown on a turn of its own, not from set, which would have whoever set take the write for not made.
+do
+	local a = peer()
+	local calls = 0
+	local da = m.open(a.client, { scope = 1, name = document, schema = Board }, function()
+		calls += 1
+		if calls > 1 then
+			error("the observer throws")
+		end
+	end)
+	run(a)
+	local ok = pcall(function()
+		da.set({ title = "t" })
+	end)
+	assert(ok, "set threw what its observer threw")
+	assert(#a.client.pending == 1, "nothing was written")
+	local thrown = false
+	while #a.deferred > 0 do
+		local f = table.remove(a.deferred, 1) :: any
+		local fine, why = pcall(f)
+		thrown = thrown or (not fine and string.find(tostring(why), "the observer throws", 1, true) ~= nil)
+	end
+	assert(thrown, "what the observer threw was never thrown")
+	da.stop()
+end
+
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
 -- And with every shortcut off, held to the same.
