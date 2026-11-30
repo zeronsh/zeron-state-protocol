@@ -2272,7 +2272,7 @@ emit_run :: proc(s: ^Session, row: Id, from, last: Key) -> (next: Key, more: boo
 	scan := tree_scan(s.node, s.node.cells, from if key_less(first, from) else first, last)
 	sent := false
 	for leaf in tree_next(&scan) {
-		if sent && len(s.out) - s.sent >= OUT_HIGH {
+		if sent && len(s.out) - s.sent >= OUT_HIGH + s.bulk_more {
 			return leaf.key, true
 		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -3415,7 +3415,7 @@ run_task :: proc(s: ^Session, t: ^Task) {
 			}
 			t.at = {}
 			typing_owed(s, task.row)
-			if len(s.out) - s.sent >= OUT_HIGH {
+			if len(s.out) - s.sent >= OUT_HIGH + s.bulk_more {
 				return // no row begun where there is no room, as between rows: it would go out without its cells
 			}
 		}
