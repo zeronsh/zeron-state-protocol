@@ -184,9 +184,9 @@ slow_settle :: proc(t: ^testing.T, d: ^Slow_Disk, s: ^Store) {
 
 // A store whose reads may answer "not yet", under commits, crashes, evictions and fetches in any order, holds the
 // same as one that always answers, and nothing read while something was missing is ever believed. And its segments
-// are evacuated as the store has it (see evacuate_test.odin): once settled, none but the last is half dead, or holds
-// nothing living, or is said to be wasted once dropped. Which are, depends on the seed: a segment whose cells mostly go
-// on living is rightly kept, however old.
+// are evacuated as the store has it (see evacuate_test.odin): what it says is dead in each is exactly what is, and once
+// settled, none but the last is half dead, or holds nothing living, or is said to be wasted once dropped. Which are,
+// depends on the seed: a segment whose cells mostly go on living is rightly kept, however old.
 @(test)
 slow_store_matches_quick :: proc(t: ^testing.T) {
 	FIRST, SEEDS :: #config(ZSP_SLOW_FIRST, 0), #config(ZSP_SLOW_SEEDS, 8)
@@ -262,6 +262,10 @@ slow_store_matches_quick :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, d.unguarded, 0)
 		testing.expectf(t, d.missed > 1000, "only %d reads missed", d.missed)
+		store_flush(&s)
+		d.all = true
+		check_waste(t, &s, &d.m)
+		d.all = false
 		// Settled: each segment worst wasted, while any is at least half dead, evacuated and dropped at a checkpoint.
 		for _ in 0 ..< 1000 {
 			slow_settle(t, &d, &s)
@@ -273,6 +277,7 @@ slow_store_matches_quick :: proc(t: ^testing.T) {
 		}
 		store_flush(&s)
 		d.all = true
+		check_waste(t, &s, &d.m)
 		last := store_tail(&s) / SEGMENT
 		living := make(map[u64]int, context.temp_allocator)
 		cells := tree_scan(&s, s.cells, KEY_MIN, KEY_MAX)

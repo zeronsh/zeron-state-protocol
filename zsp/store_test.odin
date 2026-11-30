@@ -272,6 +272,7 @@ store_survives_crashes :: proc(t: ^testing.T) {
 				store_close(&s)
 				testing.expect(t, store_open(&s, memory_disk(&m)))
 				testing.expect_value(t, census(&s), want)
+				check_waste(t, &s, &m) // replayed, and evacuated again what a crash had it evacuate again
 			}
 			if round % 50 == 0 {
 				check_shelf(t, &s)
