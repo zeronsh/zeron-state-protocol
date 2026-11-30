@@ -50,7 +50,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | find-match | sweep | 2 | resumable Match (the #112 LOW); then sweep-cache on main if it can stand alone |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | — | clock-step + stale Recon | timers | 2 | #83 LOW: monotonic dialer deadlines; then the pre-existing stale-Recon MEDIUM |
-| #115 | adopt-stage-1 | adopt | 3 | Neon at e33fccb: P115-9/10/11 in call_finish, then ready to sign off |
+| #115 | adopt-stage-1 | adopt | 3 | SIGNED OFF by Neon at a760eaa; merges when its full checks are green |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
 | — | tls-fixes | e2e | 3 | after tmp-clean: answer a CertificateRequest; refuse messages spanning a key change; constant-time relay token |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |

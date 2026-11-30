@@ -20,6 +20,8 @@ Mode: every PR. Deep hunt by Neon 2 started 2026-11-30 on 90f2546. Last 3: found
 | 11-30 | #16 | 426440f | Neon 2 | MEDIUM | a Recon overtakes the restart barrier; LOW: a resumed row ignores fill_keeps |
 | 11-30 | #16 | 5b1d2fe | Neon 2 | — | clean; signed off; confirmed a pre-existing stale-Recon MEDIUM on main |
 | 11-30 | #100 (post-merge) | 03b7ddc | Claude reviewer 3 | LOW | compaction is O(other queue), about 11 ms each at 1M rows, plus a fill-index rebuild; fix-forward |
+| 11-30 | #115 | a760eaa | Neon | — | signed off after 5 rounds (P115-1..12) |
+| 11-30 | #115 | 2c49a11 | Neon | HIGH | P115-12: call_held non-nil for SELF and GONE ends (a re-entrancy use-after-free for questions calls, a double Denied, a zombie) |
 | 11-30 | #115 | e33fccb | Neon | HIGH | P115-4/5/6/8 clean; new in call_finish: P115-9 a use-after-free through a re-entrant host flow; P115-10 a Caller_Key{GONE,id} collision leaks a revoked call; P115-11 a spurious Fault(Lost) and a zombie |
 | 11-30 | #115 | 52770b1 | Neon | HIGH | P115-1/2/3 fixed; new: P115-4 unclosed Cells bypass the choke point; P115-5 far_say; P115-6 session_promote; P115-7 calls_lost and Overrun; P115-8 a test leak; a minor in staged_narrows |
 | 11-30 | #115 | ec53c4f | Neon | HIGH | P115-1 flush_changes and find answers bypass H3 (revoked cells reach a revoked peer); P115-2 sessions greeted while staged bypass H3; P115-3 flow_pass leaks a Fault reason past H3 and drops held Data on a supersede. The invariant, Host.adopted and the seed-1966 fix are clean |
