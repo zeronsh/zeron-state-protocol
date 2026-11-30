@@ -870,6 +870,12 @@ words_renewed_beneath_a_question :: proc(t: ^testing.T) {
 				fmt.println("round", round)
 				return
 			}
+			// The words are read afresh once more than DEAD texts are gone and more than live: which at DEAD as ./x
+			// test builds it (8) these rows do every few rounds, and at DEAD as nodes have it (4096) seldom if ever.
+			// So they are read afresh here too, now and then, as a column grown that dead would be, whatever DEAD is.
+			if g := f.live[0].q.where_.held; g != nil && g.filling == nil && rand.int_max(3) == 0 {
+				words_renew(g)
+			}
 		}
 	}
 	testing.expect(t, renewed > 5)
