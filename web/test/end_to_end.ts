@@ -12,7 +12,7 @@ import type { Connect, Wire } from "../src/node.ts";
 import { open } from "../src/nodejs.ts";
 import { live } from "./live.ts";
 import { mirrorSuite } from "./mirror.ts";
-import { cloud, eventually, exists, expectEqual, node, stopAll, cleanUp, proxy, TMP, token, zspd, zspdConnect } from "./procs.ts";
+import { cloud, eventually, exists, expectEqual, node, relayKeeps, stopAll, cleanUp, proxy, TMP, token, zspd, zspdConnect } from "./procs.ts";
 
 // Pipes that can be broken, as a crash of the pipe breaks them.
 class Pipes {
@@ -47,7 +47,7 @@ class Pipes {
 // devices are partial replicas, as a browser's are, unless they are "full" ones.
 async function space(
   name: string,
-  relay: { key: string; url: string },
+  relay: { key: string; url: string; local?: boolean },
   sides: ("zspd" | "web" | "full")[],
   options: string[] = [],
   relayCredential?: string,
@@ -66,6 +66,7 @@ async function space(
     // The owner is zspd's, and runs only to tell the others who belongs.
     const n = (ownerNode = await node("run", owner, ...options));
     closers.push(async () => void n.p.kill());
+    await relayKeeps(relay, sid);
   }
   for (const [i, kind] of sides.entries()) {
     const subject = i === 0 ? "ann" : "bob";
@@ -79,6 +80,7 @@ async function space(
       } else key = zspd("key", owner);
       const n = await node("run", dir, ...options);
       await eventually("it hears who belongs", () => exists(join(dir, sid, "roster")));
+      if (i === 0) await relayKeeps(relay, sid);
       connect = zspdConnect(n.address);
       credential = token(dir);
     } else {
@@ -323,6 +325,7 @@ const tests: Record<string, () => Promise<void>> = {
       // the relay has heard it belongs, while its way through the proxy waits to be tried again.
       zspd("relay", owner, relay.key, through.url);
       await node("run", owner);
+      await relayKeeps(relay, sid);
       const d = await open({ dir: join(TMP, "k-web-" + kind), keepalive: { idle: 500, wait: 2000 }, log: () => {} });
       zspd("admit", owner, d.key, "1");
       await d.join(sid, { key: relay.key, url: through.url });
@@ -363,6 +366,7 @@ const tests: Record<string, () => Promise<void>> = {
       const [a, b] = [await open({ dir: join(TMP, `nr-${kind}-a`), udp: false, full: false, log: quiet }), await open({ dir: join(TMP, `nr-${kind}-b`), udp: false, full: false, log: quiet })];
       for (const d of [a, b]) zspd("admit", owner, d.key, "1");
       const o = await node("run", owner);
+      await relayKeeps(relay, sid);
       for (const d of [a, b]) await d.join(sid, relay);
       const ca = a.client(), cb = b.client();
       await eventually("both may write", () => ca.may(1, "write") && cb.may(1, "write"));
@@ -465,6 +469,7 @@ async function partialThrough(kind: string): Promise<void> {
   const sid = zspd("create", owner);
   zspd("relay", owner, relay.key, through.url);
   const o = await node("run", owner);
+  await relayKeeps(relay, sid);
   const writer = new Client({ connect: zspdConnect(o.address), credential: token(owner) });
   const quiet = (l: string, t: string) => l === "error" && console.error(`[web] ${t}`);
   const AGE = 1.5; // seconds

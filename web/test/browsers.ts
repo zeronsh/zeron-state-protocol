@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Chrome, findChrome, type Page } from "./chrome.ts";
 import { ready, testBundle } from "./bundle.ts";
-import { cloud, eventually, exists, expectEqual, node, proxy, stopAll, cleanUp, ROOT, TMP, token, zspd, zspdConnect } from "./procs.ts";
+import { cloud, eventually, exists, expectEqual, node, proxy, relayKeeps, stopAll, cleanUp, ROOT, TMP, token, zspd, zspdConnect } from "./procs.ts";
 import { Client, columns, type State } from "../src/client.ts";
 import { where } from "../src/ask.ts";
 import type { Side } from "./browser.ts";
@@ -96,12 +96,13 @@ const call = <T>(p: Page, f: string, ...args: unknown[]) =>
   p.evaluate<T>(`window.zsp.${f}(${args.map((a) => (a === undefined ? "undefined" : JSON.stringify(a))).join(", ")})`);
 
 // A space with scope 1, and scope 2 signed in which b may vouch: a goes by "ann" and b by "bob". Its owner is zspd's.
-async function space(name: string, relay: { key: string; url: string }, credential = "") {
+async function space(name: string, relay: { key: string; url: string; local?: boolean }, credential = "") {
   const owner = join(TMP, name + "-owner");
   const sid = zspd("create", owner);
   zspd("relay", owner, relay.key, relay.url);
   expectEqual(zspd("scope", owner, "signed"), "2");
   const o = await node("run", owner, ...(credential ? [`--credential=${credential}`] : []));
+  await relayKeeps(relay, sid);
   const admit = (key: string, subject: string, vouch: boolean) => {
     zspd("admit", owner, key, "1");
     zspd("admit", owner, key, "2", ...(vouch ? ["vouch"] : []));

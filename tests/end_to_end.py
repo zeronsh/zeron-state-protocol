@@ -126,6 +126,16 @@ class Cloud:
         self.url = "ws://" + self.address
         return self
 
+    def keeps(self, space):
+        """Whether the object of a space has kept anything, here, where dev.mjs has it count what it does. workerd makes the
+        object's SQLite as it first keeps something, with fsyncs on the one thread everything there runs on, and on a slow
+        disk whoever reached it meanwhile waited seconds to be heard: on CI's Windows, longer than a roster is waited for.
+        A deployed relay, which counts nothing for anyone, is taken to keep it."""
+        if self.p is None:
+            return True
+        url = "http://" + self.address + "/" + space + "?stats"
+        return json.loads(urllib.request.urlopen(url).read())["storage"]["rowsWritten"] > 0
+
 
 def read_kept(path):
     """What a node keeps, read while it may be replacing it: which Windows refuses for a moment, mid-replace."""
@@ -210,8 +220,14 @@ def space(*names, udp=(), relay=None, options=(), partial={}):
     for d in devices[1:]:
         zspd("admit", devices[0].dir, zspd("key", d.dir), "1")
         zspd("join", d.dir, sid, relay.key, url)
+    if isinstance(relay, Cloud):
+        # The first, alone, until the object has kept its roster: making the object's storage is setting the relay up, as
+        # starting it is (see Cloud.keeps), and is given as long as that, not the while the others are timed on.
+        devices[0].start()
+        eventually("the relay keeps the space", lambda: relay.keeps(sid), timeout=120)
     for d in devices:
-        d.start()
+        if d.p is None:
+            d.start()
     for d in devices:
         eventually("every device hears who belongs", lambda: os.path.exists(os.path.join(d.dir, sid, "roster")))
     return relay, devices
