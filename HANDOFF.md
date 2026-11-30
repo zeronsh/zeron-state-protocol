@@ -18,7 +18,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon: #115 (async PR 1) at ec53c4f; #56's next head; the tab-leadership design.
   - Neon 2: #82 post-merge (65fb723), then #109 post-merge (789577f).
   - Claude reviewer: #108 at 9b5a8da (Tier 3); then ws-mask.
-  - Neon 3: a second look at #111 (post-merge, adversarial); #73's rebased head.
+  - Neon 3: #73 at cf7aa63; then a second look at #111.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: the #112 audit, the find/ hunt, then #104's next head.
 
@@ -41,7 +41,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
-| #73 | nbio-close | hold | 3 | Neon 3: 3 HIGH (sendfile leak and spin, removal ignored, unsubmitted close), 1 MEDIUM; being fixed |
+| #73 | nbio-close | hold | 3 | cf7aa63 on d7f5bf1 with Neon 3 |
 | #56 | path-mtu | pmtu | 3 | Neon HOLD at 451f847: P56-7, P56-8, 2 test gaps; being fixed; then #47 |
 | #108 | link-path-check | lan | 3 | Claude reviewer HIGH at 9b5a8da: a rewritten knock's source counted as told; being fixed; then P106-1 and the 6 s spacing experiment |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
