@@ -53,6 +53,18 @@ const killed = (p: ChildProcess) => new Promise<void>((done) => (p.exitCode !== 
   }
 }
 
+// Held a moment longer by whoever let go of it, as a process another thread starts holds a device's lock on macOS until it
+// has exec'd: waited for, not refused, and opened once let go of.
+{
+  const dir = join(TMP, "a-moment");
+  const a = await open({ dir, ...quiet });
+  const b = open({ dir, ...quiet }); // waits
+  await new Promise((done) => setTimeout(done, 100));
+  await a.close();
+  const opened = await b;
+  await opened.close();
+}
+
 // In another: refused while this one holds it; and holding it until killed, after which this one may at once.
 {
   const dir = join(TMP, "two");
