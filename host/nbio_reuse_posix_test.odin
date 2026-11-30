@@ -4,6 +4,7 @@ package host
 import "core:fmt"
 import "core:net"
 import "core:os"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -92,6 +93,7 @@ loop_sends_nothing_removed_on_a_connection_in_its_place :: proc(t: ^testing.T) {
 // number, by then another's.
 @(test)
 loop_sends_no_removed_file_on_a_connection_in_its_place :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -155,6 +157,7 @@ loop_sends_no_removed_file_on_a_connection_in_its_place :: proc(t: ^testing.T) {
 // it arrives, as it is, and the sending ends saying so, leaving nothing of its own open.
 @(test)
 loop_sends_a_file_whole :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -220,6 +223,7 @@ loop_sends_a_file_whole :: proc(t: ^testing.T) {
 // some of it already.
 @(test)
 loop_ends_a_sending_removed_as_it_begins :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -264,6 +268,7 @@ loop_ends_a_sending_removed_as_it_begins :: proc(t: ^testing.T) {
 // not asked to cancel what the kernel has nothing of (which it was asked again for ever).
 @(test)
 loop_ends_a_long_sending_removed_as_it_is_asked_for :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -295,6 +300,7 @@ loop_ends_a_long_sending_removed_as_it_is_asked_for :: proc(t: ^testing.T) {
 // The file is more than its socket takes at once, its peer reading nothing: so that the sending is under way still.
 @(test)
 loop_tells_nothing_of_a_sending_removed :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -455,6 +461,7 @@ loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits :: proc(t:
 // the pipe, under the second.
 @(test)
 loop_sends_a_file_begun_with_room_for_half_of_it :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -509,6 +516,7 @@ loop_sends_a_file_begun_with_room_for_half_of_it :: proc(t: ^testing.T) {
 // under way still.
 @(test)
 loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -570,6 +578,7 @@ loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others :: proc(t: ^testi
 // the kernel to cancel it, which had nothing of it, and never ended it.
 @(test)
 loop_ends_a_sending_removed_while_it_waits_for_room :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -625,6 +634,11 @@ file_for_test :: proc(t: ^testing.T, size: int) -> (file: nbio.Handle, dir: stri
 	testing.expectf(t, oerr == nil, "could not open: %v", oerr)
 	return
 }
+
+// Held by each test here that sends a file, one at a time: so that the pipes a test finds made, as it sends one, are the
+// loop's for its own sending, not another's beside it.
+@(private = "file")
+sending_for_test: sync.Mutex
 
 // The pipes this process has open, by number and what each is: a number may be another file's later.
 @(private = "file")
