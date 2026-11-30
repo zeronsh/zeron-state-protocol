@@ -139,23 +139,47 @@ def read_kept(path):
         return f.read()
 
 
+class Held:
+    """A lock held, let go of by close(): the lock itself first, then its file, as host/hold.odin lets go (dir_unlock).
+    Closing the file alone lets go only once nobody else has its opening either, as anything looking at what this
+    process has open has it a moment, and the node started next would be told the store is in use."""
+
+    def __init__(self, f, let_go):
+        self.f, self.let_go = f, let_go
+
+    def close(self):
+        if not self.f.closed:
+            self.let_go(self.f)
+            self.f.close()
+
+
 def hold(path):
     """Holds a store's directory as a node does (host/hold.odin), to stand for one; until what it returns is closed."""
     f = open(os.path.join(path, ".lock"), "a+b")
     if os.name == "nt":
         import msvcrt
 
+        def let_go(f):
+            os.lseek(f.fileno(), 1 << 30, os.SEEK_SET)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 512)
+
         os.lseek(f.fileno(), 1 << 30, os.SEEK_SET)
         msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 512)
     elif sys.platform.startswith("linux"):
         import fcntl
 
+        def let_go(f):
+            fcntl.fcntl(f, fcntl.F_OFD_SETLK, struct.pack("hhqqi", fcntl.F_UNLCK, os.SEEK_SET, 1 << 30, 512, 0))
+
         fcntl.fcntl(f, fcntl.F_OFD_SETLK, struct.pack("hhqqi", fcntl.F_WRLCK, os.SEEK_SET, 1 << 30, 512, 0))
     else:
         import fcntl
 
+        def let_go(f):
+            fcntl.flock(f, fcntl.LOCK_UN)
+
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    return f
+    return Held(f, let_go)
 
 
 def eventually(what, f, timeout=10):
@@ -987,13 +1011,20 @@ def starting(path):
     if os.name == "nt":
         import msvcrt
 
+        def let_go(f):
+            os.lseek(f.fileno(), 0, os.SEEK_SET)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
         os.lseek(f.fileno(), 0, os.SEEK_SET)
         msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
     else:
         import fcntl
 
+        def let_go(f):
+            fcntl.flock(f, fcntl.LOCK_UN)
+
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    return f
+    return Held(f, let_go)
 
 
 def waits(args, until):

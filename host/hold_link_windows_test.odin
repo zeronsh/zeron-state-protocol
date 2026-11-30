@@ -42,7 +42,23 @@ Opening :: win32.HANDLE
 // The opening a lock is held by, had again, for a test: as a process given it has it, and anything that looks at what
 // this process has open may have it a moment.
 @(private)
-opening_for_test :: proc(o: Opening) -> (again: Opening, ok: bool) {
+opening_for_test :: proc {
+	opening_of_dir_for_test,
+	opening_of_start_for_test,
+}
+
+@(private)
+opening_of_dir_for_test :: proc(lock: Dir_Lock) -> (again: Opening, ok: bool) {
+	return opening_again(Opening(lock))
+}
+
+@(private)
+opening_of_start_for_test :: proc(lock: File_Lock) -> (again: Opening, ok: bool) {
+	return opening_again(Opening(lock))
+}
+
+@(private = "file")
+opening_again :: proc(o: Opening) -> (again: Opening, ok: bool) {
 	process := win32.GetCurrentProcess()
 	ok = bool(win32.DuplicateHandle(process, o, process, &again, 0, false, win32.DUPLICATE_SAME_ACCESS))
 	return

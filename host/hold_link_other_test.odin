@@ -44,8 +44,20 @@ Opening :: posix.FD
 // The opening a lock is held by, had again, for a test: as a process forked has it until it execs, and anything that
 // looks at what this process has open has it a moment.
 @(private)
-opening_for_test :: proc(o: Opening) -> (again: Opening, ok: bool) {
-	again = posix.dup(o)
+opening_for_test :: proc {
+	opening_of_dir_for_test,
+	opening_of_start_for_test,
+}
+
+@(private)
+opening_of_dir_for_test :: proc(lock: Dir_Lock) -> (again: Opening, ok: bool) {
+	again = posix.dup(lock.fd)
+	return again, again >= 0
+}
+
+@(private)
+opening_of_start_for_test :: proc(lock: File_Lock) -> (again: Opening, ok: bool) {
+	again = posix.dup(lock.fd)
 	return again, again >= 0
 }
 
