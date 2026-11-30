@@ -1220,7 +1220,8 @@ far_run :: proc(l: ^Live) {
 		zsp.node_flow(f.n, far.call, .Credit, w[:])
 		far.spent = 0
 	}
-	if far.due && far_whole(l) {
+	// Said only once the session may be told: while a roster that may let it read less is kept, it waits, still due.
+	if far.due && far_whole(l) && (l.session == nil || !zsp.session_held(l.session)) {
 		far.due, far.have = false, true
 		far_say(l)
 	}

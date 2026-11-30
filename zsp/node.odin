@@ -491,10 +491,15 @@ staged_narrows :: proc(n: ^Node, s: ^Session) -> bool {
 	}
 	// What it may do now: by its grants, once it is let in; before, by the roster kept, which would let it in.
 	before :: proc(s: ^Session, was: ^Member, scope: Scope) -> Rights {
-		if s.ready {
+		switch {
+		case s.ready:
 			return session_rights(s, scope)
+		case was != nil && member_active(was):
+			return member_rights(was, scope)
+		case was == nil && s.peer_relay:
+			return {.Read, .Write} // a relay that is no member, trusted to carry, as session_authorize lets it
 		}
-		return member_rights(was, scope) if was != nil && member_active(was) else {}
+		return {}
 	}
 	for info in n.roster.scopes {
 		now := before(s, was, info.id)
