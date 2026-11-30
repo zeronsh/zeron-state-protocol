@@ -17,7 +17,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Review queues (updated 11:00 UTC):**
   - Neon: #115 at 52770b1; #114's next head; #56's next head.
   - Neon 2: the zsp core deep hunt (hostile peer with valid keys).
-  - Claude reviewer: client hunt done; next: ws-fail-fixes (pre-merge), then the client-fix PRs' audits.
+  - Claude reviewer: #121 (pre-merge); then the client-fix PRs' audits.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: the TLS 1.3 and crypto deep hunt; the find-joins audit when it's merged; #104's next head and the find-joins audit take priority.
@@ -51,9 +51,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #104 | echo-by-peer | timers | 3 | 0db65fd with Claude reviewer 3: a peer tag only among this node's own dials to one relay key; live-text echo follow-up next |
 | #115 | adopt-stage-1 | adopt | 3 | Neon HOLD at 52770b1: P115-4..8 (more H3 bypasses, one through the scan); gates at every writer, re-audited |
-| — | ws-fail-fixes | e2e | 2 (+ pre-merge review) | TOP: #111 second-look HIGH (16 MiB and a live session held for FAIL_WAIT), 2 MEDIUM, 1 LOW; cap h.failing |
-| — | ws-mask | e2e | 3 (wire) | §5.1: fail unmasked client frames and masked server frames with 1002 |
-| — | temp-leaks | e2e | 1 | tests remove the /tmp folders they make; ./x test checks |
+| #121 | ws-fail-fixes | e2e | 3 (wire) | 5c856e0 with the Claude reviewer: §5.1 masking, ws_fault order, #111's HIGH and MEDIUMs, failing streams capped |
+| — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |
