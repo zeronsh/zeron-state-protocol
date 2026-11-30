@@ -298,7 +298,9 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				// If the actual event has also been returned this tick, we need to ignore the timeout to not get a uaf.
 				if .For_Kernel not_in op._impl.flags {
 					assert(.Has_Timeout in op._impl.flags)
-					op._impl.flags -= {.Has_Timeout}
+					if .Removed not_in op._impl.flags { // ZSP: see the timeout below
+						op._impl.flags -= {.Has_Timeout}
+					}
 
 					event.filter = kq.Filter(FILTER_IGNORE)
 					debug(op.type, "timed out but was also completed this tick, ignoring timeout")
@@ -331,6 +333,11 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 			op := cast(^Operation)event.udata
 			assert(op != nil)
+			// ZSP: done with already this tick, and retired: a second word of kqueue's of it, in the same results, of
+			// a timer set again as it fired (see below), is ignored as one in later results is.
+			if .Retired in op._impl.flags {
+				continue
+			}
 			assert(op.type != .None)
 
 			// Timeout result that is a non-timeout op, meaning the operation timed out.
@@ -341,7 +348,15 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				assert(.Error not_in event.flags)
 
 				assert(.Has_Timeout in op._impl.flags)
-				op._impl.flags -= {.Has_Timeout}
+				// ZSP: a removed operation's timer was set again by the removal, to fire now (_remove), as kqueue may
+				// have had it fire already, as first set, and not said so yet: it may then say so twice. So it keeps
+				// its timer, for cleanup to delete, and goes back to the pool only once kqueue has heard of that
+				// (`.Retired`). Upstream put it back at once, and the second firing handed the loop an operation freed,
+				// or another's by then: removing a timeout from the callback of another due with it failed an
+				// assertion on macOS, `op.type != .None`.
+				if .Removed not_in op._impl.flags {
+					op._impl.flags -= {.Has_Timeout}
+				}
 
 				// Remove the actual operation.
 				timeout_and_delete(op)

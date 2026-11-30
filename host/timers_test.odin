@@ -109,7 +109,10 @@ loop_with_nothing_due_is_woken_by_nothing :: proc(t: ^testing.T) {
 		}
 		nbio.remove(later)
 		nbio.recv_poly(socket, {buf[:]}, w, heard)
-		_ = nbio.tick(0) // what removing it takes of the system, where it takes any (Linux), done
+		// The removal done with, where it takes the system's word that it is (on macOS, a wakeup of its own, at once).
+		for start := time.tick_now(); nbio.num_waiting() > 1 && time.tick_since(start) < time.Second; {
+			_ = nbio.tick()
+		}
 		sync.atomic_store(&w.removed, true)
 		// Nothing due: each tick waits until the second datagram, 300 ms on.
 		for sync.atomic_load(&w.heard) == 1 {
@@ -339,6 +342,10 @@ loop_left_with_nothing_is_woken_by_nothing_later :: proc(t: ^testing.T) {
 	}
 	nbio.remove(later)
 	_ = read
+	// The removal done with, where it takes the system's word that it is (on macOS, a wakeup of its own, at once).
+	for start := time.tick_now(); nbio.num_waiting() > 0 && time.tick_since(start) < time.Second; {
+		_ = nbio.tick()
+	}
 	testing.expect(t, nbio.tick(0) == nil)
 	testing.expect(t, nbio.num_waiting() == 0)
 	// Past when the timeout was to fire, a read, waited for: the datagram 100 ms on ends the one wait.
