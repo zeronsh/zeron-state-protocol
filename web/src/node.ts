@@ -28,8 +28,11 @@ export interface Datagrams {
   readonly port: number;
   /** A STUN server, by which to learn this machine's outside address. */
   readonly stun?: { ip: Uint8Array; port: number };
-  /** Every packet that comes, from an address as 16 bytes, IPv4 mapped, and a port. */
-  listen(receive: (ip: Uint8Array, port: number, data: Uint8Array) => void): void;
+  /**
+   * Every packet that comes, from an address as 16 bytes, IPv4 mapped, and a port; and by IPv6 the address of this
+   * machine's it came to, which what answers it is sent from (`local`, one given to `bind6`, or ::1).
+   */
+  listen(receive: (ip: Uint8Array, port: number, data: Uint8Array, local?: Uint8Array) => void): void;
   /**
    * By IPv6, `from` is the address of this machine's to send from, as given to `bind6`: a packet with none, or one not
    * bound, goes nowhere, but to ::1 (from ::1). By IPv4 there is none.
@@ -790,14 +793,16 @@ export class Node {
     this.#space = hex(space.subarray(0, 32));
     const udp = this.#options.datagrams;
     if (udp) {
-      udp.listen((ip, port, data) => {
+      udp.listen((ip, port, data, local) => {
         if (this.#stopped) return;
-        const b = this.#bytes(wasm.buffer(18 + data.length), 18 + data.length);
+        const b = this.#bytes(wasm.buffer(34 + data.length), 34 + data.length);
         b.set(ip);
         b[16] = port >> 8;
         b[17] = port & 255;
-        b.set(data, 18);
-        wasm.packet(18 + data.length);
+        b.fill(0, 18, 34);
+        if (local?.length === 16) b.set(local, 18);
+        b.set(data, 34);
+        wasm.packet(34 + data.length);
         this.#kick();
       });
       const stun = udp.stun;
