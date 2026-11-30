@@ -1,6 +1,7 @@
 #+build !js
 package pipe
 
+import "core:container/priority_queue"
 import "core:math/rand"
 import "core:slice"
 import "core:testing"
@@ -150,9 +151,94 @@ link_keeps_a_slow_path :: proc(t: ^testing.T) {
 			for n.now < until && net_step(&n) {
 			}
 		}
-		for net_step(&n) {
+		// And then, all said, it falls quiet, soon and for good: an idle link sends nothing, however slow its path.
+		said, packets := n.now, n.packets
+		for net_step(&n) && n.now - said < 600_000 * MS {
 		}
+		testing.expectf(t, !net_step(&n) && n.now - said <= 4 * rtt + LINK_GIVE_UP && n.packets - packets <= 100, "a path of %v ms: quiet %v after %v ms, %v packets after all was said", rtt / MS, !net_step(&n), (n.now - said) / MS, n.packets - packets)
 		testing.expectf(t, n.links[0].state == .Open && n.links[1].state == .Open, "a path of %v ms given up on", rtt / MS)
 		testing.expectf(t, string(n.got[1][:]) == string(sent[:]), "a path of %v ms: %v of %v bytes", rtt / MS, len(n.got[1]), len(sent))
 	}
+}
+
+// Someone on the path holds back all the peer says, while it is there and after it is gone, and lets it go one packet
+// every 8 seconds: each is a peer's word, sealed, that no one else could have said. The link hears the peer by the first,
+// which acknowledges what was sent since it last heard it, but by none after: each acknowledges only what was sent before
+// the link heard the first. So the link is given up within LINK_GIVE_UP of the first, not 14 seconds more for each.
+@(test)
+link_gives_up_though_acknowledgements_are_held_back :: proc(t: ^testing.T) {
+	state := rand.create(13)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 250
+	for i in 0 ..< 50 {
+		link_write(&n.links[i % 2], 0, {1, 2, 3})
+		for net_step(&n) {
+		}
+	}
+	a, b := &n.links[0], &n.links[1]
+	held: [dynamic][]byte
+	defer {
+		for p in held {
+			delete(p)
+		}
+		delete(held)
+	}
+	start := n.now
+	gone := start + 1000 * MS // the peer, there for a second more, says what it would; then it is gone
+	released, next_write, first := 0, start, start + 8000 * MS
+	for a.state == .Open && n.now - start < 600_000 * MS {
+		if n.now >= next_write && n.now < gone {
+			link_write(a, 0, {4, 5, 6})
+			next_write = n.now + 100 * MS
+		}
+		n.loss = 0 if n.now < gone else 1
+		net_push(&n, 0)
+		if a.state != .Open {
+			break // given up as it sent, and now
+		}
+		for n.now < gone {
+			buf: [PACKET_MAX]byte
+			out := link_output(b, buf[:], n.now)
+			if out == nil {
+				break
+			}
+			append(&held, slice.clone(out))
+		}
+		release := first + Time(released) * 8000 * MS
+		if n.now >= release && released < len(held) {
+			link_input(a, held[released], n.now)
+			released += 1
+			continue
+		}
+		next := release if released < len(held) else 0
+		if n.now < gone {
+			next = min(next, next_write) if next != 0 else next_write
+			if d := link_deadline(b); d != 0 {
+				next = min(next, d) if next != 0 else d
+			}
+		}
+		if priority_queue.len(n.flights) > 0 {
+			at := priority_queue.peek(n.flights).at
+			next = min(next, at) if next != 0 else at
+		}
+		if d := link_deadline(a); d != 0 {
+			next = min(next, d) if next != 0 else d
+		}
+		if next == 0 {
+			break
+		}
+		n.now = max(n.now, next)
+		for priority_queue.len(n.flights) > 0 && priority_queue.peek(n.flights).at <= n.now {
+			f := priority_queue.pop(&n.flights)
+			if f.to == 1 && n.now < gone {
+				link_input(b, f.bytes[:f.size], n.now)
+			}
+			free(f)
+		}
+	}
+	testing.expectf(t, len(held) >= 5, "%v held back", len(held))
+	testing.expectf(t, a.state == .Closed && n.now - first <= LINK_GIVE_UP + MS, "closed %v %v ms after the first held back was let go (%v ms after it began), %v of %v let go", a.state == .Closed, (n.now - first) / MS, (n.now - start) / MS, released, len(held))
 }
