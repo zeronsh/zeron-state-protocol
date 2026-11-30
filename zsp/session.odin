@@ -954,11 +954,14 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	mine: Sum
 	recon: Recon_Writer
 	same := false
+	// What the client says it holds counts for nothing while what says a window begins again is still to be said: it lets
+	// go of it then. Nor is it compared: a Recon is said at once, before that, and answered from what is let go of, so
+	// that what is found to be level is only what goes before. It is sent the window whole, after.
+	known := flags.known && restart_pending(s) < 0
 	if flags.data && !flags.adopt {
 		mine = store_range(&n.store, lo, hi)
-		// Not while what says a window begins again is still to be said: what the client said it held, it lets go of then.
-		same = flags.known && asked == {lo, hi} && mine == theirs && restart_pending(s) < 0
-		if !same && flags.known && !(theirs.count == 0 && s.role == .Open) {
+		same = known && asked == {lo, hi} && mine == theirs
+		if !same && known && !(theirs.count == 0 && s.role == .Open) {
 			recon = recon_prepare(s, id, lo, hi, theirs, mine)
 		}
 	}
@@ -1016,7 +1019,7 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	switch {
 	case same:
 		queue(s, first, {kind = .Synced, watch = id, lo = lo, hi = hi, settled = settled})
-	case !flags.known || (theirs.count == 0 && s.role == .Open):
+	case !known || (theirs.count == 0 && s.role == .Open):
 		queue(s, first, {kind = .Fill, watch = id, owed = true, lo = lo, hi = hi}, {kind = .Synced, watch = id, lo = lo, hi = hi, settled = settled})
 	case:
 		recon_finish(&recon, lo, hi, theirs)
@@ -3440,6 +3443,17 @@ run_task :: proc(s: ^Session, t: ^Task) {
 			}
 		}
 	case .Synced:
+		// Not of a window asked for again since over more than this was said of: what went before this is not all of
+		// that, and what answers the window as it is now asked for says so once it is. (A window bounded again is only
+		// ever bounded within what it was.)
+		if !task.restart && !task.denied {
+			for w in s.watches {
+				if w.id == task.watch && (key_less(w.lo, task.lo) || key_less(task.hi, w.hi)) {
+					task_done(s)
+					return
+				}
+			}
+		}
 		missed := store_misses(&n.store)
 		beyond := make([][2]int, len(s.watches), context.temp_allocator)
 		for &w, i in s.watches {
