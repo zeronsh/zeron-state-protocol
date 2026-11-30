@@ -46,6 +46,8 @@ Mode: every PR, after HIGHs.
 | 11-30 | #64 | 153a4e2 | Neon | HIGH | P64-5 bind6 race leak (web); P64-6; P64-7 |
 | 11-30 | #65 | f7ce361 | Neon | LOW | micro-Frame.Limit truncation; a test gap |
 | 11-30 | #64 | 9114d0a | Neon | — | clean; signed off |
+| 11-30 | #69 (post-merge) | 28b3173 | Claude reviewer + Claude reviewer 2 | MEDIUM | the !any reset: an idle slow-path link never goes quiet (F1); a path that slows keeps a stale srtt and probes every 8–130 ms (F2); LOW: withheld acks extend a dead link. Fix-forward: link-dead-fixes |
+| 11-30 | #65 (post-merge) | 5dbcf76 | Neon 2 | LOW | l.burst cleared on non-stream packets; fix-forward |
 | 11-30 | #56 | 54db335 | Neon | HIGH | P56-4 mid-path blackhole never narrows; P56-5 stale nonce replay; P56-6 |
 | 11-30 | #62 | cc7f216 | Claude reviewer | MEDIUM | a forked child's unlock frees the parent's lock |
 

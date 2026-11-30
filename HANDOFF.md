@@ -46,6 +46,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
 | #73 | nbio-close | hold | 3 | Neon 3: 3 HIGH (sendfile leak and spin, removal ignored, unsubmitted close), 1 MEDIUM; being fixed |
 | #56 | path-mtu | pmtu | 3 | Neon at 54db335: P56-4 HIGH (blackhole never narrows), P56-5, P56-6, link_keeps_a_slow_path takes 4 min; being fixed |
+| — | link-dead-fixes | lan | 2 | #69's audit: the !any rule (F1, F2, withheld acks); #56 rebases onto it |
+| — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
+| #81 | remote-bytes | sweep | 3 | the Claude reviewer's MEDIUM (a damaged record before the marker) being folded in |
 | — | credential-fixes | timers | 2 (+3 for the echo rule) | URGENT: #66 audit, dial storm first; revert #66 if not fixed within the hour of 06:50 UTC |
 | — | (cross-loop hang) | windows | 3 | fix-forward of #57's LOW: bound _destroy's wait, fail loudly |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
