@@ -25,7 +25,7 @@ posix_sendfile :: proc(fd: Handle, s: TCP_Socket, offset, nbytes: int) -> (sent:
 // handed it.
 POSIX_SOCK_CLOEXEC :: 0
 posix_accept4 :: proc(s: posix.FD) -> posix.FD {
-	return posix.accept(s, nil, nil)
+	return posix.accept(s, nil, nil) // lint-inherit: posix_accept, its one caller, sets FD_CLOEXEC on it at once after
 }
 posix_create_socket_error :: net._create_socket_error
 
