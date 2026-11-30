@@ -57,7 +57,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | ws-close-codes | e2e | 2 | #78 audit LOW: zspd echoes invalid close codes |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
-| #68 | win-hires-timer | windows | 2 (platform) | after #57; kqueue NOTE_CRITICAL/LEEWAY and Linux timer slack checks, per the coordinator |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |
 | — | loop-d / writes-off-loop | stalls | 2 / 3 | (d) to be backpressure in zsp; (f) waits for #40, plus ordering proofs and an ASan failure root cause |
 
