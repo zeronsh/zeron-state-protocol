@@ -93,6 +93,7 @@ type Asked = {
 	observer: (Answer) -> (),
 	ids: { string },
 	said: Said?, -- while being sent afresh
+	acked: Said?, -- and cells of its rows this client wrote that were acknowledged meanwhile, which are there too
 	shown: { [string]: boolean },
 	once: ((Answer) -> ())?, -- it is to be answered once, and this told
 	stopped: boolean, -- though the node may not know yet, and count on its rows being held
@@ -288,6 +289,7 @@ type Page = {
 	limit: number, -- as first asked for, until the node says what the page spans
 	back: boolean,
 	stale: Said?, -- while being sent afresh: rows, and which cells of each are there still
+	acked: Said?, -- and of those rows, cells this client wrote that were acknowledged meanwhile, which are there too
 }
 export type Window = {
 	key: string,
@@ -1120,6 +1122,7 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 			said[id] = {}
 		end
 		a.said = said
+		a.acked = nil
 	end
 	while r.pos < r.len do
 		local scope = codec.varint(r)
@@ -1472,6 +1475,7 @@ function Client._page(self: Client, window: Window, lo: string, hi: string): Pag
 		limit = 0,
 		back = false,
 		stale = nil,
+		acked = nil,
 	}
 	self.pages[page.id] = page
 	return page
@@ -1503,6 +1507,7 @@ function Client._mark(self: Client, page: Page)
 		end
 	end
 	page.stale = stale
+	page.acked = nil
 end
 
 function Client._drop_page(self: Client, page: Page)
@@ -1534,15 +1539,15 @@ function Client._on_synced(self: Client, r: codec.Reader)
 	page.before, page.after = codec.varint(r), codec.varint(r)
 	page.settled = bit32.btest(flags, 1)
 	page.open = false
-	local stale = page.stale
-	page.stale = nil
+	local stale, acked = page.stale, page.acked
+	page.stale, page.acked = nil, nil
 	if stale then
 		for id, said in stale do
 			local row = self.rows[id]
 			if row and next(said) ~= nil then
-				self:_prune(row, said)
+				self:_prune(row, said, acked and acked[id])
 			elseif row and not self:_pending(id) then
-				self:_unplace(row, page.lo, page.hi)
+				self:_unplace(row, page.lo, page.hi, acked and acked[id])
 			end
 		end
 	end
@@ -1575,19 +1580,20 @@ end
 -- A range was said over again and this row was not in it: it was moved away, or deleted, while this client
 -- was not listening. Only its place there is known to be wrong. Where else it is, and what is being typed in
 -- it, stand.
-function Client._unplace(self: Client, row: Stored, lo: string, hi: string)
+-- What this client wrote and was acknowledged meanwhile (acked) stands: it is there, though the node does not say so back.
+function Client._unplace(self: Client, row: Stored, lo: string, hi: string, acked: { [string]: boolean }?)
 	for slot, v in row do
 		if type(slot) == "number" and slot >= 1 and slot <= 15 then
 			if type(v) == "string" then
 				local key = string.sub(v, 18, 41) .. row.id
-				if key >= lo and key < hi then
+				if key >= lo and key < hi and not (acked and acked[stamp_of(v)]) then
 					row[slot] = nil
 					forget_author(row, slot, stamp_of(v))
 				end
 			else
 				for stamp, c in v do
 					local key = string.sub(c, 18, 41) .. row.id
-					if key >= lo and key < hi then
+					if key >= lo and key < hi and not (acked and acked[stamp]) then
 						v[stamp] = nil
 						forget_author(row, slot, stamp)
 					end
@@ -1600,10 +1606,14 @@ function Client._unplace(self: Client, row: Stored, lo: string, hi: string)
 end
 
 -- A row was said over again, whole: what was not said is there no longer, and nothing has said that it went. What is yet
--- to be acknowledged may not have been there to say.
-function Client._prune(self: Client, row: Stored, said: { [string]: boolean })
+-- to be acknowledged may not have been there to say; and what this client wrote, acknowledged meanwhile (acked), was not
+-- said back, as nothing it writes is.
+function Client._prune(self: Client, row: Stored, said: { [string]: boolean }, acked: { [string]: boolean }?)
 	if self:_pending(row.id) then
 		return
+	end
+	local function there(stamp: string): boolean
+		return said[stamp] == true or (acked ~= nil and acked[stamp] == true)
 	end
 	-- Which slots lost something, first: what is done for each may write in the row, which is not to be changed while it is
 	-- gone through.
@@ -1612,12 +1622,12 @@ function Client._prune(self: Client, row: Stored, said: { [string]: boolean })
 		if type(slot) ~= "number" then
 			continue
 		elseif type(v) == "string" then
-			if not said[stamp_of(v)] then
+			if not there(stamp_of(v)) then
 				table.insert(gone, slot)
 			end
 		else
 			for stamp in v do
-				if not said[stamp] then
+				if not there(stamp) then
 					table.insert(gone, slot)
 					break
 				end
@@ -1631,7 +1641,7 @@ function Client._prune(self: Client, row: Stored, said: { [string]: boolean })
 			row[slot] = nil
 		elseif v then
 			for stamp in v do
-				if not said[stamp] then
+				if not there(stamp) then
 					v[stamp] = nil
 					forget_author(row, slot, stamp)
 				end
@@ -2721,13 +2731,13 @@ function Client._on_answer(self: Client, r: codec.Reader)
 	for _ = 1, codec.varint(r) do
 		table.insert(ids, codec.take(r, 16))
 	end
-	local again = a.said
-	a.said = nil
+	local again, acked = a.said, a.acked
+	a.said, a.acked = nil, nil
 	self:_show(a, ids)
 	for _, id in ids do
 		local row = self.rows[id]
 		if again and again[id] and next(again[id]) ~= nil and row then
-			self:_prune(row, again[id])
+			self:_prune(row, again[id], acked and acked[id])
 		end
 	end
 	self:_sweep()
@@ -3368,7 +3378,7 @@ function Client._on_ack(self: Client, r: codec.Reader)
 		-- it may come before what is sent afresh does, which will not say it: whatever this client writes is not said back.
 		if refetching then
 			written(p.body, function(id, _, _, stamp)
-				self:_said(id, stamp)
+				self:_acked(id, stamp)
 			end)
 		end
 		self:_settle(p)
@@ -3453,21 +3463,31 @@ function Client._resynced(self: Client)
 					end
 				end
 			end
-			for _, a in table.clone(self.asked) do
-				if a.stopped or a.question.scope ~= scope then
-					continue
+			-- Asked again under other numbers, all of those before ended first: the node sends whole only a row no question
+			-- it has still shows, and it has shown all of these, some maybe to two questions. Ended first, they are not two at
+			-- once either, beyond as many as a client may ask.
+			local again: { Asked } = {}
+			for _, a in self.asked do
+				if not a.stopped and a.question.scope == scope then
+					table.insert(again, a)
 				end
+			end
+			table.sort(again, function(x: Asked, y: Asked)
+				return x.id < y.id
+			end)
+			for _, a in again do
 				local said: Said = {}
 				for _, id in a.ids do
 					said[id] = {}
 				end
 				a.said = said
-				-- Asked again under another number, the one before let go of: the node sends again only what it has not
-				-- shown under a number, and it has shown all of these.
+				a.acked = nil
 				local w = codec.writer()
 				codec.put_varint(w, a.id)
 				self:_frame(UNASK, w)
 				self.asked[a.id] = nil
+			end
+			for _, a in again do
 				self.next_ask += 1
 				a.id = self.next_ask
 				self.asked[a.id] = a
@@ -3476,6 +3496,31 @@ function Client._resynced(self: Client)
 		end
 	end
 	table.clear(self.resync)
+end
+
+-- That a cell this client wrote was acknowledged, of a row a page or a question is being sent afresh: never said back, it
+-- is there all the same. Kept apart from what was said, which says whether the row was sent at all.
+function Client._acked(self: Client, id: string, stamp: string)
+	local function add(into: Said, id: string, stamp: string)
+		local s = into[id]
+		if not s then
+			s = {}
+			into[id] = s
+		end
+		(s :: any)[stamp] = true
+	end
+	for _, page in self.pages do
+		if page.stale and page.stale[id] then
+			page.acked = page.acked or {}
+			add(page.acked :: Said, id, stamp)
+		end
+	end
+	for _, a in self.asked do
+		if a.said and a.said[id] then
+			a.acked = a.acked or {}
+			add(a.acked :: Said, id, stamp)
+		end
+	end
 end
 
 -- That a page or a question being sent afresh has said a cell of a row, which it is not then to let go of.

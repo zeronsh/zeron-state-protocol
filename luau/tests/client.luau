@@ -4492,6 +4492,82 @@ do
 	assert(#st.rows == 1 and st.rows[1].title == "ACKED-DURABLE", `what was acknowledged was let go of as the page ended: {st.rows[1] and st.rows[1].title}`)
 end
 
+-- And a row a page sent afresh no longer holds, moved away meanwhile, which this client wrote to and had acknowledged as
+-- it was being sent: it leaves the page, and nothing else of it is lost, what an editor has in it least of all.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	local Noted = { title = Note.title, body = Note.body, note = zsp.string(18) }
+	local st: any = nil
+	h.client:window({ scope = 1, list = "a", table = Noted }, function(x)
+		st = x
+	end)
+	h.run()
+	local id = ""
+	h.client:write(1, function(change)
+		id = change.insert(Noted, "a", 1, { title = "KEEP-ME" })
+	end)
+	h.run()
+	local sent = cells_said(h)
+	ack(h, sent[#sent].seq)
+	local editor = h.client:text(id, Noted.body)
+	h.run()
+	editor.append("base text")
+	editor.commit()
+	h.run()
+	sent = cells_said(h)
+	ack(h, sent[#sent].seq)
+	h.run()
+	local page, _, lo, hi = watch_of(h.last(WATCH))
+	synced(h, page, 1, lo, hi)
+	assert(#st.rows == 1 and st.rows[1].title == "KEEP-ME")
+	h.self.closed()
+	h.run()
+	h.laters()
+	h.run()
+	h.greet() -- the page asked for afresh, which, the row moved away meanwhile, will not hold it
+	page, _, lo, hi = watch_of(h.last(WATCH))
+	h.client:write(1, function(change)
+		change.set(id, Noted, { note = "ACKED" })
+	end)
+	h.run()
+	sent = cells_said(h)
+	ack(h, sent[#sent].seq) -- before the page is all said
+	h.run()
+	synced(h, page, 1, lo, hi)
+	h.run()
+	assert(#st.rows == 0, "a row no longer in the page was kept in it")
+	assert(editor.read() == "base text", `what was had in the row was let go of with its place: {editor.read()}`)
+end
+
+-- The questions of a scope had again, as something written there is taken back, are all ended before any is asked again:
+-- a node sends a row whole only to a question none still asked shows it to, and two may show the same row.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	h.client:ask({ scope = 1, table = Note, where = zsp.where.in_list("a") }, function() end)
+	h.client:ask({ scope = 1, table = Note, where = zsp.where.in_list("a"), limit = 5 }, function() end)
+	h.run()
+	h.client:write(1, function(change)
+		change.insert(Note, "a", 1, { title = "t" })
+	end)
+	local from = #h.self.said
+	local w = codec.writer() -- the roster, heard before the write is said
+	codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32))
+	h.self.receive(codec.string(w))
+	h.run()
+	local order = {}
+	for i = from + 1, #h.self.said do
+		local kind = h.self.said[i].kind
+		if kind == 32 or kind == 33 then
+			table.insert(order, if kind == 32 then "ask" else "unask")
+		end
+	end
+	assert(table.concat(order, ",") == "unask,unask,ask,ask", `a question was asked again while another that shows its rows was still asked: {table.concat(order, ",")}`)
+end
+
 -- An editor of a row of scope 2, as fetched, for the tests after.
 local function editing(h: any): any
 	local function both(rights: string)

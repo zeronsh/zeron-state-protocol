@@ -2324,6 +2324,62 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   assert.deepEqual(st.rows.map((r) => r.title), ["ACKED-DURABLE"], "what was acknowledged was let go of as the page ended");
 }
 
+// And a row a page sent afresh no longer holds, moved away meanwhile, which this client wrote to and had acknowledged as
+// it was being sent: it leaves the page, and nothing else of it is lost, what an editor has in it least of all.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  let st!: State<typeof Note & { note: ReturnType<typeof c.string> }>;
+  const Noted = { ...Note, note: c.string(18) };
+  h.client.window({ scope: 1, list: "a", table: Noted }, (x) => (st = x));
+  h.run();
+  let id = "";
+  void h.client.write(1, (change) => (id = change.insert(Noted, "a", 1, { title: "KEEP-ME" })));
+  h.run();
+  ack(h, cellsSaid(h).at(-1)!.seq);
+  const editor = h.client.text(id, Noted.body);
+  h.run();
+  editor.append("base text");
+  void editor.commit();
+  h.run();
+  ack(h, cellsSaid(h).at(-1)!.seq);
+  await tick();
+  let [page, , lo, hi] = watchOf(h.last(WATCH)!);
+  synced(h, page, 1, lo, hi);
+  assert.deepEqual(st.rows.map((r) => r.title), ["KEEP-ME"]);
+  h.self.closed(), h.run(), h.laters(), h.run();
+  h.greet(); // the page asked for afresh, which, the row moved away meanwhile, will not hold it
+  [page, , lo, hi] = watchOf(h.last(WATCH)!);
+  void h.client.write(1, (change) => change.set(id, Noted, { note: "ACKED" }));
+  h.run();
+  ack(h, cellsSaid(h).at(-1)!.seq); // before the page is all said
+  await tick();
+  synced(h, page, 1, lo, hi);
+  await tick();
+  assert.deepEqual(st.rows.map((r) => r.title), [], "a row no longer in the page was kept in it");
+  assert.equal(editor.read(), "base text", "what was had in the row was let go of with its place");
+}
+
+// The questions of a scope had again, as something written there is taken back, are all ended before any is asked again:
+// a node sends a row whole only to a question none still asked shows it to, and two may show the same row.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  h.client.ask({ scope: 1, table: Note, where: where.inList("a") }, () => {});
+  h.client.ask({ scope: 1, table: Note, where: where.inList("a"), limit: 5 }, () => {});
+  h.run();
+  void h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "t" }));
+  const from = h.self.said.length;
+  const w = codec.writer(); // the roster, heard before the write is said
+  codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x05" + rep("k", 32)));
+  h.self.receive(codec.written(w).slice());
+  h.run();
+  const order = h.self.said.slice(from).filter((x) => x.kind === ASK || x.kind === UNASK).map((x) => (x.kind === ASK ? "ask" : "unask"));
+  assert.deepEqual(order, ["unask", "unask", "ask", "ask"], "a question was asked again while another that shows its rows was still asked");
+}
+
 // And what else is pending in a row a refused write wrote over or killed is shown again as written, not lost with it.
 {
   const h = harness();

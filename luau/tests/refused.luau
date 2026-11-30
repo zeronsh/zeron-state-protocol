@@ -59,6 +59,39 @@ end
 local args = process.args
 local address, token, zspd, owner, key, scope = args[1], args[2], args[3], args[4], args[5], tonumber(args[6]) :: number
 
+-- What the client says is said a frame at a time, each a message of its own, with a turn between, as frames that come apart
+-- over a network may: the node takes each in as it comes, and may answer between them.
+local queue: { buffer } = {}
+local sending = false
+local function apart(s: any, data: buffer)
+	local at, size = 0, buffer.len(data)
+	while at < size do
+		local n, shift, p = 0, 0, at
+		while buffer.readu8(data, p) >= 128 do
+			n += bit32.band(buffer.readu8(data, p), 127) * 2 ^ shift
+			shift += 7
+			p += 1
+		end
+		n += buffer.readu8(data, p) * 2 ^ shift
+		p += 1
+		local frame = buffer.create(p + n - at)
+		buffer.copy(frame, 0, data, at, p + n - at)
+		table.insert(queue, frame)
+		at = p + n
+	end
+	if sending then
+		return
+	end
+	sending = true
+	task.spawn(function()
+		while #queue > 0 do
+			pcall(s.send, s, table.remove(queue, 1), true)
+			task.wait()
+		end
+		sending = false
+	end)
+end
+
 -- What the client says is held while `holding`, as if on its way, and said once let go of, or dropped with the pipe.
 local held: { buffer } = {}
 local holding = false
@@ -100,7 +133,7 @@ local host: any = {
 				if holding then
 					table.insert(held, data)
 				else
-					pcall(s.send, s, data, true)
+					apart(s, data)
 				end
 			end,
 			close = function()
@@ -141,20 +174,26 @@ client:window({ scope = scope, list = "x", table = Item }, function(st)
 end)
 -- And asked, as a question holds them: told afresh as the node has them, under another number, rather than taken by the
 -- node to be held as they were shown.
+-- Two questions that show the same row, each ended before either is asked again: else the node, which sends a row whole
+-- only to a question none other still asked shows, would send it to neither.
+local answers = { "", "" }
 local answered = ""
-client:ask({ scope = scope, table = Item, where = zsp.where.in_list("y") }, function(a)
-	if a.status ~= "ready" then
-		return
-	end
-	local titles = {}
-	for _, row in a.rows do
-		table.insert(titles, tostring(row.title))
-	end
-	table.sort(titles)
-	answered = table.concat(titles, ",")
-end)
+for q = 1, 2 do
+	client:ask({ scope = scope, table = Item, where = zsp.where.in_list("y"), limit = 10 + q }, function(a)
+		if a.status ~= "ready" then
+			return
+		end
+		local titles = {}
+		for _, row in a.rows do
+			table.insert(titles, tostring(row.title))
+		end
+		table.sort(titles)
+		answers[q] = table.concat(titles, ",")
+		answered = table.concat(answers, "|")
+	end)
+end
 eventually("it is shown", function()
-	return shown == "real-1,alive-2" and answered == "real-3"
+	return shown == "real-1,alive-2" and answered == "real-3|real-3"
 end)
 
 for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
@@ -173,7 +212,7 @@ for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
 	end)
 	check(shown == "GHOST-MUTATION,PHANTOM-INSERT", `{how}: not shown as written: {shown}`)
 	eventually(`{how}: answered as written`, function()
-		return answered == "GHOST-3"
+		return answered == "GHOST-3|GHOST-3"
 	end)
 	admit("read") -- the node's right to write there taken away, as what it was sent is on its way
 	eventually(`{how}: the node has heard`, function()
@@ -192,7 +231,7 @@ for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
 		return shown == "real-1,alive-2"
 	end)
 	eventually(`{how}: answered as the node has it, not {answered}`, function()
-		return answered == "real-3"
+		return answered == "real-3|real-3"
 	end)
 	local ok, why = client:flushed(5)
 	check(not ok and not durable, `{how}: what the node never took was said to be durable`)

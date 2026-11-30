@@ -346,6 +346,7 @@ interface Page {
   back: boolean;
   keeps?: boolean; // asked for to have again what the window showed beyond the page next to it
   stale?: Said; // while being sent afresh: rows, and which cells of each are there still
+  acked?: Said; // and of those rows, cells this client wrote that were acknowledged meanwhile, which are there too
 }
 
 interface Win {
@@ -376,6 +377,7 @@ interface Asked {
   observer: (answer: Answer<any>) => void;
   ids: string[];
   said?: Said; // while being sent afresh
+  acked?: Said; // and cells of its rows this client wrote that were acknowledged meanwhile, which are there too
   shown: Set<string>;
   once?: (answer: Answer<any>) => void; // it is to be answered once, and this told
   stopped: boolean; // though the node may not know yet, and count on its rows being held
@@ -601,6 +603,12 @@ function bodyOf(c: Held): Uint8Array {
   return out;
 }
 const cellOf = (kind: number, stamp: string, body: Uint8Array): Held => String.fromCharCode(kind) + stamp + codec.binary(body);
+
+function addTo(said: Said, id: string, stamp: string): void {
+  let s = said.get(id);
+  if (!s) said.set(id, (s = new Set()));
+  s.add(stamp);
+}
 
 // Each cell of what a client wrote, as it says it in Cells.
 function written(body: Uint8Array, f: (row: string, kind: number, slot: number, stamp: string, body: Uint8Array) => void): void {
@@ -1470,6 +1478,7 @@ export class Client {
       const said: Said = new Map();
       for (const id of a.ids) said.set(id, new Set());
       a.said = said;
+      a.acked = undefined;
     }
     while (r.pos < r.len) {
       const scope = codec.varint(r);
@@ -1729,6 +1738,7 @@ export class Client {
     const { keys, held } = page.window;
     for (let i = 0; i < keys.length; i++) if (keys[i] >= page.lo && keys[i] < page.hi) stale.set(held[i].id, new Set());
     page.stale = stale;
+    page.acked = undefined;
   }
 
   #dropPage(page: Page): void {
@@ -1760,13 +1770,13 @@ export class Client {
     page.after = codec.varint(r);
     page.settled = (flags & 1) !== 0;
     page.open = false;
-    const stale = page.stale;
-    page.stale = undefined;
+    const stale = page.stale, acked = page.acked;
+    page.stale = page.acked = undefined;
     if (stale) {
       for (const [id, said] of stale) {
         const row = this.#rows.get(id);
-        if (row && said.size > 0) this.#prune(row, said);
-        else if (row && !this.#isPending(id)) this.#unplace(row, page.lo, page.hi);
+        if (row && said.size > 0) this.#prune(row, said, acked?.get(id));
+        else if (row && !this.#isPending(id)) this.#unplace(row, page.lo, page.hi, acked?.get(id));
       }
     }
     // A page at an end of the window may come to end short of where it was first said to, as one a partial replica
@@ -1787,20 +1797,21 @@ export class Client {
 
   // A range was said over again and this row was not in it: it was moved away, or deleted, while this client was not
   // listening. Only its place there is known to be wrong. Where else it is, and what is being typed in it, stand.
-  #unplace(row: Stored, lo: string, hi: string): void {
+  // What this client wrote and was acknowledged meanwhile (acked) stands: it is there, though the node does not say so back.
+  #unplace(row: Stored, lo: string, hi: string, acked?: Set<string>): void {
     for (const slot of slotsOf(row)) {
       if (slot > 15 || slot === 0) continue;
       const v = slotOf(row, slot)!;
       if (typeof v === "string") {
         const key = placeKey(v, row.id);
-        if (key >= lo && key < hi) {
+        if (key >= lo && key < hi && !acked?.has(stampOf(v))) {
           setSlot(row, slot, undefined);
           forgetAuthor(row, slot, stampOf(v));
         }
       } else {
         for (const [stamp, c] of [...v]) {
           const key = placeKey(c, row.id);
-          if (key >= lo && key < hi) {
+          if (key >= lo && key < hi && !acked?.has(stamp)) {
             v.delete(stamp);
             forgetAuthor(row, slot, stamp);
           }
@@ -1812,13 +1823,15 @@ export class Client {
   }
 
   // A row was said over again, whole: what was not said is there no longer, and nothing has said that it went. What is
-  // yet to be acknowledged may not have been there to say.
-  #prune(row: Stored, said: Set<string>): void {
+  // yet to be acknowledged may not have been there to say; and what this client wrote, acknowledged meanwhile (acked), was
+  // not said back, as nothing it writes is.
+  #prune(row: Stored, said: Set<string>, acked?: Set<string>): void {
     if (this.#isPending(row.id)) return;
+    const there = (stamp: string) => said.has(stamp) || acked?.has(stamp) === true;
     // Which slots lost something, first: what is done for each may write in the row.
     const gone: number[] = [];
     eachSlot(row, (slot, v) => {
-      if (typeof v === "string" ? !said.has(stampOf(v)) : [...v.keys()].some((stamp) => !said.has(stamp))) gone.push(slot);
+      if (typeof v === "string" ? !there(stampOf(v)) : [...v.keys()].some((stamp) => !there(stamp))) gone.push(slot);
     });
     for (const slot of gone) {
       const v = slotOf(row, slot);
@@ -1827,7 +1840,7 @@ export class Client {
         setSlot(row, slot, undefined);
       } else if (v !== undefined) {
         for (const stamp of [...v.keys()]) {
-          if (!said.has(stamp)) {
+          if (!there(stamp)) {
             v.delete(stamp);
             forgetAuthor(row, slot, stamp);
           }
@@ -2207,6 +2220,13 @@ export class Client {
   }
 
   // A stamp of a row said again, for the pages and questions being sent afresh that listen for what is.
+  // That a cell this client wrote was acknowledged, of a row a page or a question is being sent afresh: never said back, it
+  // is there all the same. Kept apart from what was said, which says whether the row was sent at all.
+  #acked(id: string, stamp: string): void {
+    for (const page of this.#pages.values()) if (page.stale?.has(id)) addTo((page.acked ??= new Map()), id, stamp);
+    for (const a of this.#asked.values()) if (a.said?.has(id)) addTo((a.acked ??= new Map()), id, stamp);
+  }
+
   #said(id: string, stamp: string): void {
     for (const page of this.#pages.values()) page.stale?.get(id)?.add(stamp);
     for (const a of this.#asked.values()) a.said?.get(id)?.add(stamp);
@@ -2507,13 +2527,13 @@ export class Client {
     a.first = codec.varint(r);
     const ids: string[] = [];
     for (let n = codec.varint(r); n > 0; n--) ids.push(codec.takeBinary(r, 16));
-    const again = a.said;
-    a.said = undefined;
+    const again = a.said, acked = a.acked;
+    a.said = a.acked = undefined;
     this.#show(a, ids);
     for (const id of ids) {
       const row = this.#rows.get(id);
       const said = again?.get(id);
-      if (said && said.size > 0 && row) this.#prune(row, said);
+      if (said && said.size > 0 && row) this.#prune(row, said, acked?.get(id));
     }
     this.#sweep();
     const totals: Record<string, unknown> = {};
@@ -3009,7 +3029,7 @@ export class Client {
       this.#pending.shift();
       // Durable, and so what is had again of its rows, as a page or a question is sent afresh, is not to lose it, though it
       // may come before what is sent afresh does, which will not say it: whatever this client writes is not said back.
-      if (refetching) written(p.body, (id, _kind, _slot, stamp) => this.#said(id, stamp));
+      if (refetching) written(p.body, (id, _kind, _slot, stamp) => this.#acked(id, stamp));
       this.#settle(p);
       p.done();
     }
@@ -3065,17 +3085,21 @@ export class Client {
         if (window.pages.length === 0) this.#open(window);
         else for (const page of window.pages) this.#watch(page);
       }
-      for (const a of [...this.#asked.values()]) {
-        if (a.stopped || a.question.scope !== scope) continue;
+      // Asked again under other numbers, all of those before ended first: the node sends whole only a row no question it
+      // has still shows, and it has shown all of these, some maybe to two questions. Ended first, they are not two at once
+      // either, beyond as many as a client may ask.
+      const again = [...this.#asked.values()].filter((a) => !a.stopped && a.question.scope === scope);
+      for (const a of again) {
         const said: Said = new Map();
         for (const id of a.ids) said.set(id, new Set());
         a.said = said;
-        // Asked again under another number, the one before let go of: the node sends again only what it has not shown
-        // under a number, and it has shown all of these.
+        a.acked = undefined;
         const w = codec.writer();
         codec.putVarint(w, a.id);
         this.#frame(UNASK, w);
         this.#asked.delete(a.id);
+      }
+      for (const a of again) {
         a.id = ++this.#nextAsk;
         this.#asked.set(a.id, a);
         this.#ask(a, a.question, true);
