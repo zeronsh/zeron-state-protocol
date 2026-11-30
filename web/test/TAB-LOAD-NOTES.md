@@ -45,3 +45,11 @@ tab_away_back (4/6 main), tab_frozen_next, tab_hidden_durable, tab_discarded_dra
   worker, and the store's lock and files are let go of only as Chrome tears the worker down.
 - Next (a8ff5d6, SWALLOW=1): with the leader's worker never hearing {away}, so doing no synchronous file work as it is
   killed, is the teardown under load as slow? If not, the product's own work as it is killed is what holds the store.
+
+## a8ff5d6 under load, the leader's worker hearing {away} (odd) or never (even, SWALLOW=1)
+- Hand-over (the leader's page closed to the next tab's worker having the store's lock): 6492, 6, 4641, 4918, 6798,
+  6067, 6079, 0 ms. Swallowing {away}, so that the dying worker does nothing at all, does not make it quick: what holds the
+  store is Chrome tearing the closed tab down, not anything the worker does as it goes.
+- Bimodal, nothing or 4.6-6.8 s: as if the dying tab's renderer ran only when Windows boosts a thread that has been ready
+  and not run for about 4 s (the balance set manager), i.e. as if it ran below the spinners' priority. Next: spinners at
+  BelowNormal, and the test Chrome's threads' priorities sampled.
