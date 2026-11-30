@@ -20,7 +20,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer: audits of the client-fix PRs and of #125 and #126 as they merge.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: the codec differential hunt (Odin, TS, Luau); read-fail when it's up; #104's next head and the find-joins audit take priority.
+  - Claude reviewer 3: the mirror JSON differential; read-fail when it's up; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -51,7 +51,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
 | — | find-live | sweep | 2 | #130 audit MEDIUMs: the changing-hub livelock, sets held per part; then resumable Match; then sweep-cache |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
-| — | clock-step + stale Recon | timers | 2 | #83 LOW: monotonic dialer deadlines; then the pre-existing stale-Recon MEDIUM |
+| — | mono-clock | timers | 2 | Node.mono for TYPING_MS, RETAIN_SAVE, window samples, browser.ts and relay deadlines |
+| — | codec-agree | timers | 3 | after mono-clock: varint tenth byte, 2^53 in cell bodies, UTF-8 subjects and methods, Python key and varint limits, vectors |
+| — | (stale Recon) | timers | 2 | after codec-agree |
 | #115 | adopt-stage-1 | adopt | 3 | SIGNED OFF by Neon at a760eaa; merges when its full checks are green |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
 | — | zspd-dos | e2e | 2 (+ review) | after tmp-clean: an accept spin on EMFILE; a pre-session cap per address with a descriptor reserve; log injection; --allow and --udp |

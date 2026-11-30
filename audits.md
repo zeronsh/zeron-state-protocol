@@ -100,6 +100,13 @@ Mode: every PR.
 | 11-30 | #73 | cf7aa63 | Neon 3 | — | clean; signed off (5 HIGHs closed, revert-checked) |
 | 11-30 | #73 | 2875e00 | Neon 3 | HIGH | sendfile removal leaks and spins; removal ignored mid-sendfile; unsubmitted close not voided; unqueued removals leak |
 
+## wire codec (cross-implementation)
+Mode: every PR.
+
+| Date | PR | Head | Reviewer | Highest | Findings |
+|---|---|---|---|---|---|
+| 11-30 | (differential) | d95ed26 | Claude reviewer 3 | MEDIUM | zsp wraps a 10-byte varint (2^64 reads as 0), so a text cell renders differently than in TS and Luau; LOW: TS decodes subjects and methods lossily; Python takes keys over 40 bytes; a nit: Python's varint length |
+
 ## crypto and TLS (pipe/tls, Noise, AEAD)
 Mode: every PR (Tier 3).
 
