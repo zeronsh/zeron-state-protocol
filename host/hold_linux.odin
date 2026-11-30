@@ -5,12 +5,11 @@ import "core:sys/linux"
 import "core:sys/posix"
 
 // The lock an open file description holds (F_OFD_SETLK, Linux 3.15): of that one opening, and so held against another of
-// this process as against any other's; let go of when the file is closed, by whoever, or the process ends. A process's
-// own lock (F_SETLK, lockf) would let a second holder in this process through, and be let go of when any file of its on
-// the lock file was closed. It is held against SQLite's locks on the same bytes, by which Node holds a store.
+// this process as against any other's; let go of by lock_let_go, or when the process ends. A process's own lock
+// (F_SETLK, lockf) would let a second holder in this process through, and be let go of when any file of its on the lock
+// file was closed. It is held against SQLite's locks on the same bytes, by which Node holds a store.
 @(private)
 lock_held :: proc(fd: posix.FD) -> Hold {
-	F_OFD_SETLK :: 37
 	lock := linux.FLock {
 		type   = .WRLCK,
 		whence = .SET,
@@ -18,13 +17,7 @@ lock_held :: proc(fd: posix.FD) -> Hold {
 		len    = LOCK_SIZE,
 	}
 	for {
-		ret: int
-		when size_of(int) == 4 {
-			ret = int(linux.syscall(linux.SYS_fcntl64, linux.Fd(fd), F_OFD_SETLK, &lock))
-		} else {
-			ret = int(linux.syscall(linux.SYS_fcntl, linux.Fd(fd), F_OFD_SETLK, &lock))
-		}
-		#partial switch linux.Errno(-ret) {
+		#partial switch ofd_lock(fd, &lock) {
 		case .NONE:
 			return .Held
 		case .EINTR:
@@ -34,6 +27,31 @@ lock_held :: proc(fd: posix.FD) -> Hold {
 		case:
 			return .Failed
 		}
+	}
+}
+
+// Lets go of what lock_held holds, at once, before its file is closed: closing it lets go only once nobody else has the
+// opening either, which anything that looks at what this process has open has a moment (as fuser and lsof do, by
+// /proc/<pid>/fd), and a process forked has until it execs; and a node let go of a moment ago would be refused the store.
+@(private)
+lock_let_go :: proc(fd: posix.FD) {
+	lock := linux.FLock {
+		type   = .UNLCK,
+		whence = .SET,
+		start  = LOCK_AT,
+		len    = LOCK_SIZE,
+	}
+	for ofd_lock(fd, &lock) == .EINTR {
+	}
+}
+
+@(private = "file")
+ofd_lock :: proc(fd: posix.FD, lock: ^linux.FLock) -> linux.Errno {
+	F_OFD_SETLK :: 37
+	when size_of(int) == 4 {
+		return linux.Errno(-int(linux.syscall(linux.SYS_fcntl64, linux.Fd(fd), F_OFD_SETLK, lock)))
+	} else {
+		return linux.Errno(-int(linux.syscall(linux.SYS_fcntl, linux.Fd(fd), F_OFD_SETLK, lock)))
 	}
 }
 

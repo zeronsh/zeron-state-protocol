@@ -97,8 +97,9 @@ hold_a_space_while_open :: proc(t: ^testing.T) {
 	if held {
 		dir_unlock(other)
 	}
+	since := len(heard.said)
 	s = space_open(&h, space)
-	if !testing.expect(t, s != nil, "a space is kept from its directory by its own try before") {
+	if !testing.expectf(t, s != nil, "a space is kept from its directory by its own try before: %v", heard.said[since:]) {
 		return
 	}
 	if _, again := dir_hold(sdir); again {
@@ -112,8 +113,49 @@ hold_a_space_while_open :: proc(t: ^testing.T) {
 		}
 	}
 	space_close(s)
-	if lock, free := dir_hold(sdir); testing.expect(t, free, "a space's directory is held once it is closed") {
+	since = len(heard.said)
+	if lock, free := dir_hold(sdir); testing.expectf(t, free, "a space's directory is held once it is closed: %v", heard.said[since:]) {
 		dir_unlock(lock)
+	}
+}
+
+// A directory let go of is free at once, whoever else has its lock file's opening meanwhile: as anything that looks at
+// what this process has open has it a moment (fuser and lsof, by /proc/<pid>/fd), and a process forked has it until it
+// execs. Closing the file alone let go of it only once they had let go too, and a node started a moment after another
+// let go was told the store was in use: as hold_one_node_to_a_store and hold_a_space_while_open now and then were, on a
+// busy machine. A node's start, likewise.
+@(test)
+hold_let_go_whoever_else_has_it :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-hold-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	lock, held, _ := dir_try(dir)
+	if !testing.expectf(t, held == .Held, "not held: %v", held) {
+		return
+	}
+	other, had := opening_for_test(Opening(lock))
+	testing.expect(t, had, "the lock file's opening could not be had again")
+	dir_unlock(lock)
+	again, free, _ := dir_try(dir)
+	testing.expectf(t, free == .Held, "a directory let go of is held still, while another has its lock file's opening: %v", free)
+	if free == .Held {
+		dir_unlock(again)
+	}
+	if had {
+		opening_close_for_test(other)
+	}
+	start, starting := dir_starting(dir)
+	if !testing.expect(t, starting) {
+		return
+	}
+	other, had = opening_for_test(Opening(start))
+	testing.expect(t, had, "the start's lock file's opening could not be had again")
+	dir_started(start)
+	testing.expect(t, start_free_for_test(dir), "a node's start let go of is held still, while another has its lock file's opening")
+	if had {
+		opening_close_for_test(other)
 	}
 }
 

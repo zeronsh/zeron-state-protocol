@@ -23,6 +23,8 @@ foreign libc {
 LOCK_EX :: 2
 @(private)
 LOCK_NB :: 4
+@(private)
+LOCK_UN :: 8
 
 // The whole of a file, or false if there is none.
 read_file :: proc(path: string, allocator := context.allocator) -> (data: []byte, ok: bool) {
@@ -191,7 +193,17 @@ file_lock :: proc(path: string, waiting: proc(path: string) = nil) -> (lock: Fil
 
 @(private)
 file_unlock :: proc(lock: File_Lock) {
-	posix.close(posix.FD(lock)) // which lets go of the lock
+	flock_let_go(posix.FD(lock))
+	posix.close(posix.FD(lock))
+}
+
+// Lets go of flock's lock of an open file at once: closing the file lets go of it only once nobody else has the opening
+// either, which anything that looks at what this process has open has a moment (on Linux, by /proc/<pid>/fd, as fuser
+// and lsof do), and a process forked has until it execs.
+@(private)
+flock_let_go :: proc(fd: posix.FD) {
+	for flock(fd, LOCK_UN) != 0 && posix.errno() == .EINTR {
+	}
 }
 
 // A store's directory held: see hold.odin.
@@ -307,7 +319,8 @@ dir_names :: proc(dir: string) -> []string {
 	}
 }
 
-// Lets go of a store's directory, its files being closed already.
+// Lets go of a store's directory, its files being closed already: at once, whoever else has its lock file's opening.
 dir_unlock :: proc(lock: Dir_Lock) {
-	posix.close(posix.FD(lock)) // which lets go of the lock
+	lock_let_go(posix.FD(lock))
+	posix.close(posix.FD(lock))
 }

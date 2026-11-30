@@ -34,3 +34,39 @@ not_read_only_for_test :: proc(path: string) {
 	name := win32.utf8_to_wstring(path, context.temp_allocator)
 	win32.SetFileAttributesW(name, win32.GetFileAttributesW(name) & ~win32.FILE_ATTRIBUTE_READONLY)
 }
+
+// What a lock is held by, for a test: its file's opening.
+@(private)
+Opening :: win32.HANDLE
+
+// The opening a lock is held by, had again, for a test: as a process given it has it, and anything that looks at what
+// this process has open may have it a moment.
+@(private)
+opening_for_test :: proc(o: Opening) -> (again: Opening, ok: bool) {
+	process := win32.GetCurrentProcess()
+	ok = bool(win32.DuplicateHandle(process, o, process, &again, 0, false, win32.DUPLICATE_SAME_ACCESS))
+	return
+}
+
+@(private)
+opening_close_for_test :: proc(o: Opening) {
+	win32.CloseHandle(o)
+}
+
+// Whether no node is starting in a directory, nor any command holding it a while: without waiting for one that is.
+@(private)
+start_free_for_test :: proc(dir: string) -> bool {
+	name := win32.utf8_to_wstring(file_in(dir, START_FILE), context.temp_allocator)
+	handle := win32.CreateFileW(name, win32.GENERIC_READ | win32.GENERIC_WRITE, win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE | win32.FILE_SHARE_DELETE, nil, win32.OPEN_EXISTING, win32.FILE_ATTRIBUTE_NORMAL | win32.FILE_FLAG_OPEN_REPARSE_POINT, nil)
+	if handle == win32.INVALID_HANDLE_VALUE {
+		return false
+	}
+	defer win32.CloseHandle(handle)
+	over: win32.OVERLAPPED
+	if !win32.LockFileEx(handle, win32.LOCKFILE_EXCLUSIVE_LOCK | win32.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &over) {
+		return false
+	}
+	over = {}
+	win32.UnlockFileEx(handle, 0, 1, 0, &over)
+	return true
+}

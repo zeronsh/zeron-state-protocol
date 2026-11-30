@@ -17,8 +17,14 @@ import "core:path/filepath"
 // keeps its locks there: its pending byte, reserved byte and shared bytes. Elsewhere it opens the file with O_EXLOCK,
 // which is flock's.
 //
+// Whoever holds the lock lets go of it itself (dir_unlock), before it closes the file, and not by closing it: closing lets
+// go only once nobody else has the opening either, which anything that looks at what the process has open has a moment
+// (on Linux by /proc/<pid>/fd, as fuser and lsof do), and a process forked has until it execs. A node started the moment
+// after another let go would otherwise be told the store is in use.
+//
 // A process forked shares its parent's open files, and with them the lock, until it ends or execs, which lets go of every
-// file here, all being opened close-on-exec: an embedder that forks and does not exec closes them in the child.
+// file here, all being opened close-on-exec: an embedder that forks and does not exec closes them in the child, by
+// closing them alone, never by dir_unlock, which would let go of the parent's lock.
 //
 // A lock on a file system shared with other machines may not hold: one machine's lock may not be seen by another, or may
 // be lost while it is held, when the server or the network is slow. So a store on one is refused, where that can be told,
