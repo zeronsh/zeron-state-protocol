@@ -65,7 +65,7 @@ Mode: every PR, after HIGHs.
 | 11-30 | #85 (post-merge) | 4c1158c | Claude reviewer 3 | — | clean; grids reproduced |
 | 11-30 | #65 (post-merge) | 5dbcf76 | Neon 2 | LOW | l.burst cleared on non-stream packets; fix-forward |
 | 11-30 | #56 | 54db335 | Neon | HIGH | P56-4 mid-path blackhole never narrows; P56-5 stale nonce replay; P56-6 |
-| 11-30 | #62 | cc7f216 | Claude reviewer | MEDIUM | a forked child's unlock frees the parent's lock |
+| 11-30 | #56 | 451f847 | Neon | HIGH | P56-7 intermediate-size acks defeat BIG_LOST (never narrows on 1420 paths); P56-8 silent narrowing in bulk closes proven links on slow or stalled paths; 2 test gaps |
 
 ## nbio
 Mode: every PR.

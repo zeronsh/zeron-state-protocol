@@ -15,10 +15,10 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
-  - Neon: #56 at 451f847 (Tier 3 re-review); then async adoption PR 1.
-  - Neon 2: #82's fix (post-merge audit).
+  - Neon: #56's next head; async adoption PR 1; #108 (path validation) is a candidate.
+  - Neon 2: #82 post-merge (65fb723).
   - Claude reviewer: free; next is #108 (path validation, Tier 3) once it's tested.
-  - Neon 3: #73's rebased head, the #68 audit, #97's fixes.
+  - Neon 3: #97 at 1b837a0; #73's rebased head.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: #104, then the find/ deep hunt.
 
@@ -42,14 +42,14 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
 | #73 | nbio-close | hold | 3 | Neon 3: 3 HIGH (sendfile leak and spin, removal ignored, unsubmitted close), 1 MEDIUM; being fixed |
-| #56 | path-mtu | pmtu | 3 | 451f847 with Neon: P56-4/5/6 fixed, rebased on #89/#98; then #47 |
+| #56 | path-mtu | pmtu | 3 | Neon HOLD at 451f847: P56-7, P56-8, 2 test gaps; being fixed; then #47 |
 | — | link-dead-fixes | lan | 2 | #69's audit: the !any rule (F1, F2, withheld acks); #56 rebases onto it |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
-| #82 | xloop-release | windows | 2 | Neon 2: HIGH (a zeroed TLS loop: spin, UAF, corruption) and MEDIUM (false stuck); fixing before the merge, then audit |
+| — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
 | — | find-budget | sweep | 2 | find/ DoS: budget pred_rows, cap Has/Prefix work |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
-| #97 | credential-standby | timers | 3 | c39e506 with Neon 3 |
+| #97 | credential-standby | timers | 3 | 1b837a0 with Neon 3 (HIGH, MEDIUM, LOW-MEDIUM fixed) |
 | #104 | echo-by-peer | timers | 3 | 14b1ea7 with Claude reviewer 3 |
 | — | adopt PR 1 + adopt-bench | adopt | 3 / 2 | staging plus holds (Tier 3); the bench tooling with the ticks_woke fix (Tier 2) |
 | — | ws-close-fail | e2e | 3 (wire) | Close 1002/1007/1009 before dropping a malformed connection; 1007 for a non-UTF-8 Close reason |
@@ -100,7 +100,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #16 (b4f30f0), Tier 3, signed off by Neon 2;
 - #57 (670fb41), Tier 3, signed off by the Claude reviewer;
 - #58 (63ee77e), Tier 3, signed off by Claude reviewer 2;
-- #93 (ca3dba5), Tier 3 (wire), signed off by the Claude reviewer.
+- #93 (ca3dba5), Tier 3 (wire), signed off by the Claude reviewer;
+- #82 (65fb723), Tier 2, merged by the coordinator's go; post-merge audit: Neon 2.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
