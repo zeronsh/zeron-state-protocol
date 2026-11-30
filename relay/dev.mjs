@@ -27,6 +27,7 @@ const mf = new Miniflare({
     ...(process.env.BLOCKS_KEPT && { BLOCKS_KEPT: process.env.BLOCKS_KEPT }),
     ...(process.env.QUIET_TAIL && { QUIET_TAIL: process.env.QUIET_TAIL }),
     ...(process.env.QUIET_MS && { QUIET_MS: process.env.QUIET_MS }),
+    ...(process.env.JUDGE_MS && { JUDGE_MS: process.env.JUDGE_MS }),
     STATS: "1",
   },
   // A bucket for what the objects' own storage does not keep, unless NO_R2 says to see what happens without one.

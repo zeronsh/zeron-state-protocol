@@ -46,6 +46,12 @@ Session :: struct {
 	initiator: bool,
 	peer:      Key32,
 	relay:     bool, // dialled as a relay, at a key known to be one's
+	// Dialled to stand by, carrying nothing, until its host promotes it (session_promote): it says hello, and hears the
+	// other end's, but is never ready, and reads nothing more meanwhile; admitted, once anything more comes, as a relay
+	// says anything more only once it has let it in; and held, should it have been ready but for standing by.
+	standby:   bool,
+	admitted:  bool,
+	held:      bool,
 	peer_full: bool,
 	peer_relay: bool, // and says it is
 	peer_serial: u64, // known to be held by them, or on its way to them
@@ -399,6 +405,17 @@ session_fail :: proc(s: ^Session, f: Fault) {
 	}
 }
 
+// A session that stood by carries what it would have from now on: ready, if it would have been, and reading on from what
+// came while it stood by. False means close the pipe.
+session_promote :: proc(s: ^Session) -> bool {
+	s.standby = false
+	if s.held && !s.closing {
+		s.held = false
+		session_authorize(s)
+	}
+	return session_input(s, nil)
+}
+
 // Feeds bytes from the pipe, in any fragmentation. False means close the pipe.
 session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	if s.closing {
@@ -415,6 +432,16 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	used := 0
 	stalled := false
 	for !s.closing && (s.accepted || !s.greeted) {
+		if s.standby && s.greeted && used < len(bytes) {
+			// Standing by: what comes after the hello says it was let in, unless it says why not; and waits to be read.
+			r := Reader{buf = bytes[used:]}
+			n := read_varint(&r)
+			if r.bad || int(n) > len(r.buf) - r.pos || n == 0 || Message(r.buf[r.pos]) != .Error {
+				s.admitted ||= !r.bad && n > 0 && int(n) <= len(r.buf) - r.pos
+				stalled = true
+				break
+			}
+		}
 		r := Reader{buf = bytes[used:]}
 		n := read_varint(&r)
 		if r.bad {
@@ -755,6 +782,10 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 // Derives what the peer may do, now and whenever the roster changes.
 @(private)
 session_authorize :: proc(s: ^Session) {
+	if s.standby {
+		s.held = true // ready once promoted, not before
+		return
+	}
 	n := s.node
 	// Whatever it may read now: what a relay was keeping of live text for it was had under what it might read before.
 	live_owed_clear(s)

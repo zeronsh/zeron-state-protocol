@@ -967,9 +967,8 @@ const tests: Record<string, () => Promise<void>> = {
   // The relay a device's session is admitted by goes without a word, as a machine or a network may go: nothing more comes
   // of it, and nothing says it has gone, until a ping goes unanswered a minute on. Another comes in its place, which lets
   // in only another credential, and the device is given that one just then, as the old expires: the session is asked
-  // whether it is there, given up on in a round trip's time (RENEW_WAIT, 3 s), not a minute, and the relay come in its
-  // place dialled with the new one. One relay is reached one way at a time: never by a second session beside the first,
-  // which relayed calls and windows would wait on, and which all that came in by one would go back by. (As tab_credential
+  // whether it is there, and the relay dialled with the new one at once, standing by: let in by the relay come in its
+  // place, it takes the session's place in the same step, rather than once the session is given up on. (As tab_credential
   // once failed on CI's Windows, its relay killed just before, and its going not yet seen.)
   async tab_credential_unseen() {
     let r = await relay("first");
@@ -1005,12 +1004,14 @@ const tests: Record<string, () => Promise<void>> = {
     const t = Date.now();
     await call(a, "setCredential", "cu", "second");
     await call(a, "put", "cu", "notes", ["two"]);
-    // In a few seconds, not a minute, nor fifteen seconds, as long as a session pinged for being quiet has to answer.
+    // In a round trip or so of what stood by being let in, not once the session gone quiet is given up on.
     await eventually(() => titles === "one,two", "one set as the relay went without a word is presented, to the one in its place", 10000);
     console.log(`     presented, and what was written after delivered, ${Date.now() - t} ms after it was set`);
-    // One way to the relay at a time: the second dialled only once the first was let go of.
+    // What stood by took over, and the session before was let go of as it did: two connections at most at once, the second
+    // carrying nothing until the first was let go of. (That no two sessions with a relay are ever ready at once is
+    // test/renew.ts's, which can look at the device's sessions at every turn.)
     await eventually(() => way.browsers().open === 1, "the session before given up on", 30000);
-    expectEqual({ ...way.browsers(), most: way.most() }, { made: 2, open: 1, first: false, most: 1 }, "the device's sessions with the relays");
+    expectEqual({ ...way.browsers(), most: way.most() }, { made: 2, open: 1, first: false, most: 2 }, "the device's connections with the relays");
     await call(a, "put", "cu", "notes", ["three"]);
     await eventually(() => titles === "one,two,three", "what is written after, through what took its place", 20000);
     watching.close();

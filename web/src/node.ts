@@ -114,6 +114,7 @@ interface Exports {
   closed(id: number): void;
   tick(): number;
   keepalive(idle: number, wait: number): void;
+  relays_ready(): number;
   credential_set(size: number): void;
   segment(): number;
   genuine(size: number): number;
@@ -370,6 +371,12 @@ export class Node {
    * Becomes a device of a space that has admitted it, or will: by a relay, which it then keeps going back to, whatever
    * the roster says of relays. `url` is the relay's, as `zspd relay` is given it, and the space is put after it.
    */
+  /** For tests: how many sessions with relays are ready, and how many stand by, carrying nothing. */
+  relaySessions(): { ready: number; standing: number } {
+    const n = this.#wasm!.relays_ready();
+    return { ready: n & 0xffff, standing: n >>> 16 };
+  }
+
   join(space: string, relay: { key: string; url: string }): void {
     this.#working();
     if (this.#space !== undefined) throw new Error("this device is of a space already");
