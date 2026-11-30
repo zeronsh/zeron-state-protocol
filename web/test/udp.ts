@@ -74,12 +74,37 @@ if (process.platform === "linux") {
     const came = first(ours);
     udp.send(ip, ours.address().port, new TextEncoder().encode("from where the system picks"));
     udp.bind6!([ip]);
+    udp.send(ip, ours.address().port, new TextEncoder().encode("while it is being bound"), ip);
+    await new Promise((done) => made[made.length - 1].once("listening", done));
+    await new Promise((done) => setImmediate(done));
     udp.send(ip, ours.address().port, new TextEncoder().encode("from what is bound"), ip);
     const got = await came;
-    assert.equal(got.data, "from what is bound", "sent by IPv6 without a source to send from");
+    assert.equal(got.data, "from what is bound", "sent by IPv6 without a source to send from, or from a socket not yet bound");
     assert.deepEqual(Buffer.from(v6Bytes(got.from)).toString("hex"), told[0]);
     ours.close();
   }
+}
+// A socket asked for (bind6) that cannot be bound, as at an address not this machine's (EADDRNOTAVAIL) or at one whose
+// port another holds (EADDRINUSE: ::1's, held by the socket already there), sends nothing: neither while it is being
+// bound, when Node would bind it to :: and an ephemeral port as it sent, the system picking the source, nor after.
+{
+  const v6 = (hex: string) => Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16));
+  for (const at of ["20010db8000000000000000000dead01", "0".repeat(31) + "1"]) {
+    const before = made.length;
+    udp.bind6!([v6(at)]);
+    assert.equal(made.length, before + 1, "bind6 made no socket");
+    const s = made[made.length - 1];
+    let sent = 0;
+    const send = s.send.bind(s);
+    s.send = ((...args: Parameters<typeof send>) => (sent++, send(...args))) as typeof s.send;
+    const failed = new Promise((done) => s.once("error", done));
+    udp.send(v6("20010db8000000000000000000000001"), 9, Uint8Array.of(1), v6(at));
+    await failed;
+    await new Promise((done) => setImmediate(done));
+    udp.send(v6("20010db8000000000000000000000001"), 9, Uint8Array.of(2), v6(at));
+    assert.equal(sent, 0, `sent by a socket at ${at} not bound there`);
+  }
+  udp.bind6!([]);
 }
 udp.close();
 console.log("ok");

@@ -1,7 +1,7 @@
 // A device, on its own: what it keeps of itself, what it refuses, and what it does when there is nothing to do.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -724,8 +724,8 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   const hex = (b?: Uint8Array) => (b ? Buffer.from(b).toString("hex") : "none");
   type Interface = { ip: Uint8Array; broadcast?: Uint8Array; v6?: ReturnType<typeof state> };
   // The answers sent back, each as its size and the address it was sent from; and what was bound, last.
-  const answers = async (interfaces: Interface[], from: Uint8Array, requests: Uint8Array[], binds = true) => {
-    let hear: ((ip: Uint8Array, port: number, data: Uint8Array) => void) | undefined;
+  const answers = async (interfaces: Interface[], from: Uint8Array, requests: Uint8Array[], binds = true, local?: Uint8Array) => {
+    let hear: ((ip: Uint8Array, port: number, data: Uint8Array, local?: Uint8Array) => void) | undefined;
     const sent: string[] = [];
     let bound: string[] = [];
     const node = await Node.open({
@@ -744,7 +744,7 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     node.create();
     for (let i = 0; i < 100 && !hear; i++) await new Promise((done) => setTimeout(done, 5));
     const began = performance.now();
-    for (const r of requests) hear!(from, 5000, r);
+    for (const r of requests) hear!(from, 5000, r, local);
     took = performance.now() - began;
     await new Promise((done) => setTimeout(done, 50));
     await node.close();
@@ -762,9 +762,77 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert.deepEqual(await answers([...v4, { ip: eui, v6: state(false) }], peer, [ask(44)]), { sent: [], bound: [] }, "sent by IPv6 from a hardware address");
   assert.deepEqual(await answers([...v4, { ip: temp }], peer, [ask(44)]), { sent: [], bound: [] }, "sent by IPv6 where the system said nothing of its address");
   assert.deepEqual((await answers([...v4, { ip: temp, v6: state(true) }], peer, [ask(44)], false)).sent, [], "sent by IPv6 where nothing could be bound");
+  // Answered from where it was asked (RFC 8489), not from the address nearest the asker.
+  const ula = v6("fd12:3456:789a:1:a1b2:c3d4:e5f6:789");
+  const at = await answers([...v4, { ip: temp, v6: state(true) }, { ip: ula, v6: state(false) }], peer, [ask(44)], true, ula);
+  assert.deepEqual(at.sent, [`44 ${hex(ula)}`], "not answered from the address it was asked at");
   // Past the 64 a first look has room for: the temporary address is still found, and bound.
   const many = Array.from({ length: 70 }, (_, k) => ({ ip: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 0, 0, k + 1) }));
   assert.deepEqual(await answers([...many, { ip: eui, v6: state(false) }, { ip: temp, v6: state(true) }], peer, [ask(44)]), { sent: [`44 ${hex(temp)}`], bound: [hex(temp)] }, "an interface past the 64th was not looked at");
+}
+
+// What a device tells another of itself through a relay: an IPv6 address only where it has it bound, and so sends from
+// it (Datagrams.bind6); a Datagrams without bind6 has none told of. The other knocks on all it is told of, by UDP that
+// carries what goes to a port of theirs between them, at whatever address: which IPv6 address it knocks on is what it
+// was told of.
+{
+  const relay = spawn(BIN, ["serve", join(TMP, "told-relay"), "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
+  const [key, address] = await new Promise<string[]>((done) => relay.stdout.once("data", (d) => done(/(\w{64}) listening on ws:\/\/(\S+)/.exec(String(d))!.slice(1))));
+  const url = "ws://127.0.0.1:" + address.split(":")[1];
+  const owner = join(TMP, "told-owner");
+  const sid = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
+  execFileSync(BIN, ["relay", owner, key, url]);
+  // The owner's device, there to hand the relay the roster that admits the two.
+  const ownerNode = spawn(BIN, ["run", owner, "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
+  await new Promise((done) => ownerNode.stdout.once("data", done));
+  const loopback = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
+  const temp = Uint8Array.of(0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 2, 0x5a, 0x1e, 0x77, 0xc2, 0xd0, 0x0b, 0x3e, 0x41);
+  const state = { temporary: true, deprecated: false, tentative: false, duplicate: false };
+  const knockedOn = async (binds: boolean) => {
+    const hear = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
+    const toA: string[] = []; // where b sent, as 32 hex digits and a port
+    // What a sends goes nowhere: so b learns of a only by what a tells of itself, and knocks on all of it, answered or
+    // not, rather than having a link already by a's knock.
+    const datagrams = (port: number, interfaces: { ip: Uint8Array; v6?: typeof state }[], out?: string[], bind = false) => ({
+      port,
+      listen: (f: (ip: Uint8Array, port: number, data: Uint8Array) => void) => void hear.set(port, f),
+      send: (ip: Uint8Array, to: number, data: Uint8Array) => {
+        out?.push(`${Buffer.from(ip).toString("hex")} ${to}`);
+        const f = hear.get(to);
+        if (f && out) queueMicrotask(() => f(loopback, port, data));
+      },
+      ...(bind ? { bind6: () => {} } : {}),
+      interfaces: () => interfaces,
+      close: () => void hear.delete(port),
+    });
+    const lan = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 9, 9, 1);
+    const a = await Node.open({ module, volume: new MemoryVolume(), datagrams: datagrams(40041, [{ ip: lan }, { ip: temp, v6: state }], undefined, binds), log: () => {} });
+    // b has an IPv6 address of its own to knock from, bound.
+    const lanB = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 9, 9, 2);
+    const tempB = Uint8Array.of(0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 2, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88);
+    const b = await Node.open({ module, volume: new MemoryVolume(), datagrams: datagrams(40042, [{ ip: lanB }, { ip: tempB, v6: state }], toA, true), log: () => {} });
+    for (const node of [a, b]) {
+      execFileSync(BIN, ["admit", owner, node.key, "1"]);
+      node.join(sid, { key, url });
+    }
+    const ca = new Client({ connect: a.connect });
+    const cb = new Client({ connect: b.connect });
+    while (!ca.may(1, "write") || !cb.may(1, "write")) await new Promise((done) => setTimeout(done, 5));
+    await ca.write(1, (change) => change.insert({}, "x", 1, {})); // something to say: worth a direct path
+    await cb.write(1, (change) => change.insert({}, "y", 1, {}));
+    // Its knocks on a's IPv4 address, which a tells of with the rest, all at once: the rest are knocked on with it.
+    const lan4 = Buffer.from(lan).toString("hex") + " 40041";
+    for (let i = 0; i < 400 && !toA.includes(lan4); i++) await new Promise((done) => setTimeout(done, 10));
+    assert(toA.includes(lan4), "b never knocked on a at all");
+    ca.close(), cb.close();
+    await a.close();
+    await b.close();
+    return toA.some((t) => t.startsWith(Buffer.from(temp).toString("hex")));
+  };
+  assert.equal(await knockedOn(true), true, "an address bound was not told of");
+  assert.equal(await knockedOn(false), false, "an address told of that its Datagrams could not bind");
+  ownerNode.kill();
+  relay.kill();
 }
 
 // A device in Node whose node could not be compiled tries again the next time, rather than failing for ever; and one that
