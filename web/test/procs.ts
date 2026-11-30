@@ -10,6 +10,19 @@ import type { Connect } from "../src/node.ts";
 export const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export const BIN = process.env.ZSPD ?? join(ROOT, "build", process.platform === "win32" ? "zspd.exe" : "zspd");
 export const TMP = mkdtempSync(join(tmpdir(), "zsp-web-"));
+// Let go of when the process ends, however it ends, if cleanUp has not let go of it: a test that fails, or one that
+// only borrows a helper from here and never cleans up, leaves nothing in the system's temporary folder.
+process.on("exit", () => {
+  try {
+    rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  } catch {}
+});
+// What a relay under workerd here is to keep its storage in: Miniflare's own folder, in the system's temporary folder
+// were it told nothing, is let go of only when the relay is stopped politely, and not when it is killed.
+export const relayEnv = (): Record<string, string> => {
+  const dir = mkdtempSync(join(TMP, "relay-"));
+  return { TMPDIR: dir, TMP: dir, TEMP: dir };
+};
 export const procs: ChildProcess[] = [];
 
 export const zspd = (...args: string[]) => execFileSync(BIN, args, { encoding: "utf8" }).trim();
@@ -54,7 +67,7 @@ export async function cloud(env: Record<string, string> = {}): Promise<Started> 
     procs.push(p);
     return { key, address: at.host, url: remote.replace(/\/$/, ""), p };
   }
-  const relay = await started(spawn(process.execPath, [join(ROOT, "relay", "dev.mjs")], { ...log("cloud"), env: { ...process.env, ...env } }), "cloud");
+  const relay = await started(spawn(process.execPath, [join(ROOT, "relay", "dev.mjs")], { ...log("cloud"), env: { ...process.env, ...relayEnv(), ...env } }), "cloud");
   return { ...relay, local: true };
 }
 

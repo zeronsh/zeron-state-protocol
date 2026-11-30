@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Chrome, findChrome, LEFT, type Page } from "./chrome.ts";
 import { ready, testBundle } from "./bundle.ts";
-import { cleanUp, node, procs, relayKeeps, ROOT, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
+import { cleanUp, node, procs, relayEnv, relayKeeps, ROOT, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
 import { Client, columns } from "../src/client.ts";
 
 // `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
@@ -179,7 +179,7 @@ const RELAY_SECRET = randomBytes(32).toString("hex");
 async function relay(token: string, port = 0): Promise<Started> {
   const p = spawn(process.execPath, [join(ROOT, "relay", "dev.mjs"), String(port)], {
     stdio: ["ignore", "pipe", "ignore"],
-    env: { ...process.env, ACCESS_TOKEN: token, RELAY_SECRET },
+    env: { ...process.env, ...relayEnv(), ACCESS_TOKEN: token, RELAY_SECRET },
   });
   procs.push(p);
   return new Promise((resolve, reject) => {
