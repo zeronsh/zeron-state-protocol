@@ -4,6 +4,7 @@ import "core:encoding/hex"
 import "core:net"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -155,13 +156,21 @@ review_pings_owe_one_answer :: proc(t: ^testing.T) {
 		testing.expect_value(t, string(s.out[len(s.out) - 4:]), "pong")
 	}
 
-	// A message said to be a mebibyte long, before any session: refused at its head.
+	// A message said to be a mebibyte long, before any session: refused at its head, the connection failed as too big
+	// (RFC 6455 7.1.7), and nothing more of it taken.
 	big: [10]byte
 	big[0], big[1], big[7] = 0x82, 127, 0x10
+	h: Host
 	quiet: Stream
+	quiet.host = &h
 	quiet.phase = .Noise
-	defer delete(quiet.in_buf)
-	testing.expect(t, !stream_input(&quiet, big[:]), "a mebibyte is waited for before any session")
+	defer {
+		delete(quiet.in_buf)
+		delete(quiet.out)
+	}
+	testing.expect(t, stream_input(&quiet, big[:]))
+	testing.expect(t, quiet.shut && quiet.failing != {} && h.failing == 1, "a mebibyte is waited for before any session")
+	testing.expectf(t, slice.equal(quiet.out[:], []byte{0x88, 2, 0x03, 0xf1}), "failed with %v, not a Close of 1009", quiet.out[:])
 }
 
 // What a store forgets of its log is forgotten by the files that held it: a segment truncated away, or dropped, while it
@@ -266,6 +275,60 @@ review_relay_opens_nothing_for_strangers :: proc(t: ^testing.T) {
 		h.streams[0].due = time.tick_now() // as though HANDSHAKE_WAIT had passed
 		host_settle(&h)
 		testing.expectf(t, len(h.streams) == 0 && h.handshaking == 0, "%d streams, %d handshaking, after HANDSHAKE_WAIT", len(h.streams), h.handshaking)
+	}
+}
+
+// A frame RFC 6455 does not allow fails the WebSocket connection (7.1.7): a Close that says why, then the end of what is
+// said, so that the Close reaches the peer, not a reset; and the socket let go of once the peer hangs up, or FAIL_WAIT
+// on if it never does, so that nobody holds it by never hanging up.
+@(test)
+review_malformed_frame_is_failed_with_a_close :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-fail-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	defer os.remove_all(dir)
+	h: Host
+	testing.expect(t, host_init(&h, {dir = dir, relay = true, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}}))
+	defer host_destroy(&h)
+	at, _ := net.bound_endpoint(h.listener)
+	socket, _ := net.dial_tcp(at)
+	defer net.close(socket)
+	net.set_blocking(socket, false)
+	request := pipe.ws_request("x", strings.concatenate({"/", strings.repeat("ab", 32, context.temp_allocator)}, context.temp_allocator))
+	net.send_tcp(socket, transmute([]byte)request)
+	got := make([dynamic]byte, context.temp_allocator)
+	buf := make([]byte, 512, context.temp_allocator)
+	sent, ended := false, false
+	for start := time.tick_now(); !ended && time.tick_since(start) < 5 * time.Second; {
+		host_settle(&h)
+		_ = nbio.tick(5 * time.Millisecond)
+		n, rerr := net.recv_tcp(socket, buf)
+		if rerr == .Would_Block {
+			continue
+		}
+		if n <= 0 {
+			ended = true
+			break
+		}
+		append(&got, ..buf[:n])
+		if !sent && strings.contains(string(got[:]), "\r\n\r\n") {
+			testing.expectf(t, strings.contains(string(got[:]), " 101 "), "not upgraded: %q", string(got[:]))
+			clear(&got)
+			sent = true
+			never := [6]byte{0x83, 0x80, 1, 2, 3, 4} // an opcode never negotiated, masked, empty
+			net.send_tcp(socket, never[:])
+		}
+	}
+	testing.expect(t, sent, "never upgraded")
+	testing.expectf(t, len(got) == 4 && got[0] == 0x88 && got[1] == 2 && got[2] == 0x03 && got[3] == 0xea, "answered with %v, not a Close of 1002", got[:])
+	testing.expect(t, ended, "the Close was not followed by the end of what is said")
+	// The peer has not hung up: the stream is held for it, but only until FAIL_WAIT.
+	testing.expect_value(t, len(h.streams), 1)
+	testing.expect_value(t, h.failing, 1)
+	if len(h.streams) == 1 {
+		h.streams[0].failing = time.tick_now() // as though FAIL_WAIT had passed
+		host_settle(&h)
+		testing.expectf(t, len(h.streams) == 0 && h.failing == 0 && h.handshaking == 0, "%d streams, %d failing, %d handshaking, FAIL_WAIT on", len(h.streams), h.failing, h.handshaking)
 	}
 }
 

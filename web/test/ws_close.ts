@@ -97,6 +97,70 @@ async function checkCodes(what: string, url: string): Promise<void> {
   console.log(`ok   ${what} gives again in its Close only a code that may be said, of ${cases.length}`);
 }
 
+// A frame RFC 6455 does not allow, said raw after the upgrade: what Close it is answered with, and that the connection
+// then ends, from the other end, as RFC 6455 has it (7.1.7): not merely dropped, so that the client hears why.
+async function failing(url: string, frame: Uint8Array): Promise<{ code: number | undefined; ended: boolean }> {
+  const at = new URL(url.replace(/^ws/, "http"));
+  return new Promise((done, fail) => {
+    const sock = connect(Number(at.port), at.hostname);
+    let got = Buffer.alloc(0), upgraded = false, code: number | undefined;
+    const timer = setTimeout(() => (sock.destroy(), done({ code, ended: false })), 10000);
+    sock.on("connect", () =>
+      sock.write(`GET ${at.pathname} HTTP/1.1\r\nHost: ${at.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`),
+    );
+    sock.on("data", (d: Buffer) => {
+      got = Buffer.concat([got, d]);
+      if (!upgraded) {
+        const end = got.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        if (!/^HTTP\/1\.1 101/.test(got.toString("latin1"))) return void (clearTimeout(timer), sock.destroy(), fail(new Error(`${url}: not upgraded`)));
+        upgraded = true;
+        got = got.subarray(end + 4);
+        sock.write(frame);
+      }
+      while (code === undefined && got.length >= 2) {
+        const n = got[1] & 0x7f; // what is answered here is short, and unmasked
+        if (n > 125 || got.length < 2 + n) return;
+        if ((got[0] & 15) === 8) code = n >= 2 ? got.readUInt16BE(2) : 1005;
+        got = got.subarray(2 + n);
+      }
+    });
+    sock.on("end", () => (clearTimeout(timer), sock.destroy(), done({ code, ended: true })));
+    sock.on("error", (e) => (clearTimeout(timer), fail(e)));
+  });
+}
+
+// A frame as a client says it, masked; `head` its first byte, `length` what it says its payload is if not its own.
+function frame(head: number, payload: Uint8Array, length?: number): Uint8Array {
+  const n = length ?? payload.length;
+  const len = n < 126 ? [0x80 | n] : n < 65536 ? [0x80 | 126, n >> 8, n & 255] : [0x80 | 127, 0, 0, 0, 0, (n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const mask = [0x12, 0x34, 0x56, 0x78];
+  return new Uint8Array([head, ...len, ...mask, ...payload.map((b, i) => b ^ mask[i % 4])]);
+}
+
+// Failed with why, then ended: each frame zspd cannot take, and the code RFC 6455 gives for it.
+async function checkFailing(what: string, url: string, open: boolean): Promise<void> {
+  const text = (s: string) => new TextEncoder().encode(s);
+  const cases: [string, Uint8Array, number][] = [
+    ["an opcode never negotiated", frame(0x83, new Uint8Array()), 1002],
+    ["a reserved bit", frame(0xc2, new Uint8Array(4)), 1002],
+    ["a ping in pieces", frame(0x09, new Uint8Array(1)), 1002],
+    ["a ping too long for a control frame", frame(0x89, new Uint8Array(126)), 1002],
+    ["a continuation of nothing", frame(0x80, new Uint8Array(4)), 1002],
+    ["text in pieces", frame(0x01, text("pi")), 1002],
+    ["text that is not UTF-8", frame(0x81, new Uint8Array([0x70, 0xff, 0x6e])), 1007],
+    ["text that is not a ping", frame(0x81, text("hello")), 1003],
+    ["a Close whose reason is not UTF-8", frame(0x88, new Uint8Array([0x03, 0xe8, 0x6f, 0xff, 0x6b])), 1007],
+    // Before a session, nothing longer than a handshake's message is taken; after, nothing longer than 8 MiB.
+    open ? ["a message too big, by its head", frame(0x82, new Uint8Array(), 9 << 20), 1009] : ["a handshake too big", frame(0x82, new Uint8Array(200)), 1009],
+  ];
+  for (const [name, f, want] of cases) {
+    const r = await failing(url, f);
+    if (r.code !== want || !r.ended) throw new Error(`${what}, sent ${name}: answered with ${r.code ?? "no Close"}, not ${want}, and ${r.ended ? "ended" : "not ended in 10 s"}`);
+  }
+  console.log(`ok   ${what} fails each of ${cases.length} frames it cannot take with a Close that says why, then ends`);
+}
+
 let failed = false;
 try {
   const relay = await cloud();
@@ -108,6 +172,8 @@ try {
   await check("a peer's WebSocket to zspd", `${device.url}/${space}`);
   await checkCodes("a local client's WebSocket to zspd", `${device.url}/`);
   await checkCodes("a peer's WebSocket to zspd", `${device.url}/${space}`);
+  await checkFailing("a local client's WebSocket to zspd", `${device.url}/`, true);
+  await checkFailing("a peer's WebSocket to zspd", `${device.url}/${space}`, false);
 } catch (e) {
   failed = true;
   console.log(`FAIL ${e instanceof Error ? e.message : e}`);

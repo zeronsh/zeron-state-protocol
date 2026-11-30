@@ -189,6 +189,31 @@ ws_close_code :: proc(payload: []byte) -> []byte {
 	return nil
 }
 
+// Why a WebSocket connection is failed, said in the Close that fails it (RFC 6455 7.4.1).
+WS_PROTOCOL_ERROR :: 1002
+WS_UNSUPPORTED :: 1003 // a kind of message this end does not take
+WS_NOT_UTF8 :: 1007 // text that is not UTF-8
+WS_TOO_BIG :: 1009
+
+// Why ws_take found a frame broken: too big, for a message frame longer than `most`; else a frame RFC 6455 does not allow.
+@(require_results)
+ws_fault :: proc(buf: []byte, most := MAX_MESSAGE) -> u16 {
+	if len(buf) < 2 {
+		return WS_PROTOCOL_ERROR
+	}
+	op := Opcode(buf[0] & 15)
+	if op != .Continue && op != .Text && op != .Binary {
+		return WS_PROTOCOL_ERROR // a control frame long or in pieces, or one never negotiated
+	}
+	n := u64(buf[1] & 0x7f)
+	if n == 126 && len(buf) >= 4 {
+		n = u64(endian.unchecked_get_u16be(buf[2:]))
+	} else if n == 127 && len(buf) >= 10 {
+		n = endian.unchecked_get_u64be(buf[2:])
+	}
+	return WS_TOO_BIG if n > u64(most) else WS_PROTOCOL_ERROR
+}
+
 ws_put :: proc(w: ^[dynamic]byte, op: Opcode, payload: []byte, client: bool) {
 	at := ws_begin(w, op, len(payload), client)
 	append(w, ..payload)
