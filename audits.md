@@ -43,6 +43,7 @@ Mode: every PR. Deep hunt by Claude reviewer 3 started 2026-11-30. #112 (the HIG
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
+| 11-30 | #112 (post-merge) | 6347d27 | Claude reviewer 3 | HIGH | new: nested joins over a costly leaf take 32 s in one call at depth 3; pre-existing: index-only nested joins through And are exponential (12.8 s at depth 3); LOW: Match linear in the lexicon, in one turn. Fix-forward: find-joins |
 | 11-30 | (deep hunt) | 185850d | Claude reviewer 3 | HIGH | an Or of Has over a long column freezes finder_run for 17 s to 12 min, sendable by any reader; fix: find-budget |
 
 ## host and pipe (links, udp, stun, candidates, interfaces)

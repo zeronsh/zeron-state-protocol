@@ -46,7 +46,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
-| — | find-bound-rest | sweep | 2 | bound Match and the joins with no costly leaf; words_renewed_beneath_a_question at default sizes |
+| — | find-joins | sweep | 2 | TOP: #112 audit HIGHs (exponential nested joins, new and pre-existing); Match LOW; then words_renewed at default sizes |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #104 | echo-by-peer | timers | 3 | Claude reviewer 3 MEDIUM at 14b1ea7: twins under one key lose live writes; fix after #97 |
 | #115 | adopt-stage-1 | adopt | 3 | ec53c4f with Neon; seed-1966 regression fixed with a deterministic test; full checks rerunning |
