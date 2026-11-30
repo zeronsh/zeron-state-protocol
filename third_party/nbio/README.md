@@ -55,6 +55,12 @@ kqueue (macOS, the BSDs), `impl_posix.odin`:
 - `cleanup`: an operation with a timer kqueue may still fire goes back to the pool only once the timer's deletion has
   been given to kqueue (`_Event_Loop.retired`), and what kqueue says of it meanwhile is ignored. The release put it back
   at once, and a timer firing before a deletion held back in the overflow handed the loop an operation freed or reused.
+- `handle_results`: a removed operation whose timer fires keeps it, for `cleanup` to delete and to retire it, and what
+  kqueue says of a retired operation later in the same results is ignored too. A removal sets the operation's timer
+  again, to fire at once (`_remove`), and kqueue, which may have had it fire as first set without saying so yet, then
+  says so twice. The release put the operation back in the pool at the first, and the second handed the loop one freed
+  or reused: removing a timeout from the callback of another due with it failed `op.type != .None`, 9 of 10 runs of
+  `host/timers_test.odin`'s `loop_timeouts_removed_and_made_as_others_fire` on macOS.
 
 Windows, `impl_windows.odin`:
 - `accept_exec`, `dial_exec`, `recv_exec`, `send_exec`, `sendfile_exec`, `read_exec`, `write_exec`: an overlapped call
