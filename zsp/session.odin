@@ -42,9 +42,12 @@ Fault :: enum u8 {
 Session :: struct {
 	node:      ^Node,
 	id:        u32,
-	// What it brings in is tagged with this, and what is so tagged goes not back by it: its id, or for a peer, a tag that
-	// every session to that peer shares, so that what comes in by one goes back by no other, as when one relay is
-	// reached two ways for a moment. Never 0, which is what is written here.
+	// What it brings in is tagged with this, and what is so tagged goes not back by it: its id; or, of a relay this node
+	// dialled, a tag every session it dialled to that relay shares, so that what comes in by one goes back by no other,
+	// as when one relay is reached two ways for a moment. Only there: a relay is one relay, by the key it proves, as
+	// this node's dialling has it (one way to it at a time); but two sessions of one device's key may be two stores,
+	// as a directory copied or a backup restored and run beside the first, and each must have what the other writes.
+	// Never 0, which is what is written here.
 	from:      u32,
 	role:      Role,
 	initiator: bool,
@@ -434,11 +437,11 @@ session_promote :: proc(s: ^Session) -> bool {
 // Session tags of peers: apart from session ids, which never come so high.
 PEER_TAG :: u32(1) << 31
 
-// Its tag, Session.from: one a peer's other sessions have, if it has any.
+// Its tag, Session.from: of a relay this node dialled, the one its other sessions it dialled to that relay have, if any.
 @(private)
 session_tag :: proc(s: ^Session) {
 	n := s.node
-	if s.role != .Peer {
+	if !session_dialled_relay(s) {
 		s.from = s.id
 		return
 	}
@@ -455,7 +458,7 @@ session_tag :: proc(s: ^Session) {
 @(private)
 session_untag :: proc(s: ^Session) {
 	n := s.node
-	if s.role != .Peer {
+	if !session_dialled_relay(s) {
 		return
 	}
 	if t, ok := &n.peers[s.peer]; ok {
@@ -464,6 +467,11 @@ session_untag :: proc(s: ^Session) {
 			delete_key(&n.peers, s.peer)
 		}
 	}
+}
+
+@(private)
+session_dialled_relay :: proc(s: ^Session) -> bool {
+	return s.role == .Peer && s.initiator && s.relay
 }
 
 // Feeds bytes from the pipe, in any fragmentation. False means close the pipe.
