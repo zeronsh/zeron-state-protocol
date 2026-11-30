@@ -56,6 +56,7 @@ Mode: every PR.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
+| 11-30 | #79 (post-merge) | 155fd11 | Neon 3 | — | clean |
 | 11-30 | #57 | 9e3d96e | Claude reviewer | LOW | a handle used across loops hangs a release silently; fix-forward |
 | 11-30 | #73 | 2875e00 | Neon 3 | HIGH | sendfile removal leaks and spins; removal ignored mid-sendfile; unsubmitted close not voided; unqueued removals leak |
 
@@ -66,6 +67,8 @@ Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and 
 |---|---|---|---|---|---|
 | 11-30 | #36 | ba7cd6a | Neon 2 | HIGH | #govern reports done as plain Error after a background store failure; a follower ask hangs when its probe is evicted; a zombie Wire on redial in closed(); a stale hereLater across epochs; the fuzz hides hangs and fails falsely |
 | 11-30 | #49 | b6a10c9 | Claude reviewer | LOW | queued jobs write after failure (folded in) |
+| 11-30 | #48 | 8f31187 | Neon | HIGH | P48-1 refused writes leave phantoms in windows; P48-2 seq; P48-3 rights advertised |
+| 11-30 | #48 | e9b4361 | Neon | HIGH | P48-4 a re-ask never re-sends shown rows; P48-5 a refused seal stays; P48-6 Uncertain overwritten; P48-7 a re-fetch prunes an acked write |
 | 11-30 | #66 (post-merge) | 688a82a | Neon 3 | HIGH | dial storm on an unchanged credential (a regression); two sessions to one relay during pong_wait break relayed calls and stall windows; duplicate uploads and echo; a missing kick; twin dialers. Fix-forward: credential-fixes |
 | 11-30 | #31 (post-merge) | 40b721c | Neon 2 | MEDIUM | close() throwing with writes pending leaves a zombie that respawns the timer worker; LOW: timer order inverted across start-up and fallback; LOW: constructor share leak; LOW: dist/ race in the harness; the footprint is 5.1 MB, not 1. Fix-forward: own-timers-fixes |
 
