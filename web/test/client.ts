@@ -2295,6 +2295,32 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   assert(!kept.settled);
 }
 
+// And what else is pending in a row a refused write wrote over or killed is shown again as written, not lost with it.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  let st!: State<typeof Note>;
+  h.client.window({ scope: 1, list: "a", table: Note }, (x) => (st = x));
+  h.run();
+  const r1 = "\0\0\0\x01" + rep("1", 12);
+  const truth = () => {
+    const [page, , lo, hi] = watchOf(h.last(WATCH)!);
+    h.tell(CELLS, "\0" + cellOf(r1, 2, 1, 1, h.client.tag(1, "a") + codec.u64(1)) + cellOf(r1, 3, 16, 2, "real-1"));
+    synced(h, page, 1, lo, hi);
+  };
+  truth();
+  void h.client.write(1, (change) => change.set(codec.hex(r1), Note, { title: "mine" }));
+  h.run(); // said, and not yet acknowledged
+  void h.client.write(1, (change) => change.delete(codec.hex(r1)));
+  const w = codec.writer(); // and the roster, heard before the delete is said
+  codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x05" + rep("k", 32)));
+  h.self.receive(codec.written(w).slice());
+  h.run();
+  truth();
+  assert.deepEqual(st.rows.map((r) => r.title), ["mine"], "what is pending under what was refused was lost with it");
+}
+
 // What was said to a pipe that went before the node acknowledged it may be durable, the node having taken it: should it
 // never be acknowledged, as the next pipe says the client may no longer write there, says the client is refused, or the
 // roster narrows before it is said again, it is Uncertain, never said to have failed. What was never said to a pipe is

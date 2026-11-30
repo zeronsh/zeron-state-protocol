@@ -602,6 +602,18 @@ function bodyOf(c: Held): Uint8Array {
 }
 const cellOf = (kind: number, stamp: string, body: Uint8Array): Held => String.fromCharCode(kind) + stamp + codec.binary(body);
 
+// Each cell of what a client wrote, as it says it in Cells.
+function written(body: Uint8Array, f: (row: string, kind: number, slot: number, stamp: string, body: Uint8Array) => void): void {
+  const r = codec.reader(body);
+  let id = "";
+  while (r.pos < r.len) {
+    const tag = codec.u8(r);
+    if (!(tag & 128)) id = codec.takeBinary(r, 16);
+    const slot = codec.u8(r), stamp = codec.takeBinary(r, 16);
+    f(id, tag & 127, slot, stamp, codec.bytes(r));
+  }
+}
+
 /** The latest value in a slot, if any. */
 export function latest(row: Stored, slot: number): Held | undefined {
   const v = slotOf(row, slot);
@@ -3003,29 +3015,34 @@ export class Client {
   // killed, they are had again as the node has them, as are all the windows and questions of its scope. What else is
   // pending stays, whoever wrote it, and whatever is had again of what it touched merges under it.
   #unwrite(p: Pending): void {
-    const r = codec.reader(p.body);
-    let id = "";
-    const touched = new Set<Stored>();
-    while (r.pos < r.len) {
-      const tag = codec.u8(r);
-      if (!(tag & 128)) id = codec.takeBinary(r, 16);
-      const slot = codec.u8(r), stamp = codec.takeBinary(r, 16);
-      codec.bytes(r);
+    const touched = new Set<Stored>(), ids = new Set<string>();
+    written(p.body, (id, kind, slot, stamp) => {
+      ids.add(id);
       const row = this.#rows.get(id);
-      if (!row) continue;
+      if (!row) return;
       touched.add(row);
-      if ((tag & 127) === GRAVE) {
+      if (kind === GRAVE) {
         row.dead = false; // what it killed is had again
-        continue;
+        return;
       }
       const v = slotOf(row, slot);
       if (typeof v === "string") {
-        if (stampOf(v) !== stamp) continue;
+        if (stampOf(v) !== stamp) return;
         setSlot(row, slot, undefined);
-      } else if (v?.delete(stamp)) compact(row, slot);
-      else continue;
+      } else if (!v?.delete(stamp)) return;
+      else compact(row, slot);
       forgetAuthor(row, slot, stamp);
       if (row.texts?.has(slot)) this.#rebuild(row, slot);
+    });
+    // What else is pending there, which this may have written over, or killed, is shown again as it was written.
+    for (const q of this.#pending) {
+      const mine = this.#mine(q.scope);
+      written(q.body, (id, kind, slot, stamp, body) => {
+        if (!ids.has(id)) return;
+        const row = this.#rows.get(id) ?? this.#row(id); // as one deleted here is let go of
+        touched.add(row);
+        this.#accept(row, slot, cellOf(kind, stamp, body), mine);
+      });
     }
     for (const row of touched) unview(row), this.#place(row);
     this.#resync.add(p.scope);
