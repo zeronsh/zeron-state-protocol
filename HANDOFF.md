@@ -11,7 +11,15 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Reviewer pool:** spread requests across it. Each reviewer replies to whoever asked.
   - Neon, chat 58730fc7 (on dev);
   - Neon 2, chat c2a6d2f1-bb48-4c8f-ae66-e3764467adf6;
-  - Claude reviewer, chat 7e4c66eb-f144-49c8-83a0-e9ab3c98a71a.
+  - Claude reviewer, chat 7e4c66eb-f144-49c8-83a0-e9ab3c98a71a;
+  - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
+  - Claude reviewer 2, chat 3045f7ce-fc49-408a-b5b7-f20feac3fa1e (cloud).
+- **Review queues (2026-11-30):**
+  - Neon: #40, #56, #48.
+  - Neon 2: #16, #36, audits of #65 and #75.
+  - Claude reviewer: #49, #62.
+  - Neon 3: #73, audit of #66.
+  - Claude reviewer 2: #58, audits of #69, #63 and #78.
 - **Chat ac2af044** owns zsp/window.odin, live text and #61.
 
 ## The merge model (the user's choice, 2026-11-30)
