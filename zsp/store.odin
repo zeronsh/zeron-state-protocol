@@ -21,7 +21,10 @@ ROLLED :: 0xffff_ffff_7a73_7021 // where a record would begin, says that the seg
 MAX_RECORD :: SEGMENT / 2
 CHECKPOINT_TAIL :: SEGMENT / 4 // log bytes replayed at worst on open
 CHECKPOINT_DIRTY :: #config(ZSP_CHECKPOINT_DIRTY, 1024) // pages changed past which there is a checkpoint: what memory holds at worst
-#assert(CHECKPOINT_DIRTY >= 4, "ZSP_CHECKPOINT_DIRTY: fewer than 4 pages leaves GC_WORTH none, which would want a checkpoint always")
+// Far fewer, and a checkpoint is due at nearly every commit, and where storage is remote, packs are copied on only with
+// room in the next, which there seldom is: at 16, more than three times the pages that live are stored, and at 8 relays
+// never settle. At 32, 100 seeds of each remote sim pass: 64 is twice that.
+#assert(CHECKPOINT_DIRTY >= 64, "ZSP_CHECKPOINT_DIRTY: fewer than 64 pages, and a checkpoint is due at nearly every commit")
 BUFFER_KEEP :: 64 << 10
 
 Store :: struct {

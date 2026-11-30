@@ -44,7 +44,7 @@ jobs:
   # - ci: what ./x test runs with, on seeds it never reaches;
   # - roll: segments of 64 KiB and the rest as they follow from them, which roll four times as often as ci's;
   # - edge: one extent a segment and one block an extent, a checkpoint whenever writing stops, packs reclaimed at once,
-  #   and a checkpoint for every few pages changed, the fewest ZSP_CHECKPOINT_DIRTY may be;
+  #   and a checkpoint for every 64 pages changed, the fewest ZSP_CHECKPOINT_DIRTY may be;
   # - fine: segments no power of two, extents and blocks of one page, the host keeping only one, no checkpoint before the
   #   most the log may be replayed, and one for every 100 pages changed;
   # - mid: 1 MiB segments, the largest the host power sim is quick at, and 8192 pages changed before a checkpoint, so
@@ -67,7 +67,7 @@ jobs:
         include:
           - { id: 0, os: ubuntu-latest, name: ci, run: crash, seeds: 4000, sizes: "-define:ZSP_SEGMENT=262144 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3" }
           - { id: 1, os: ubuntu-latest, name: roll, run: crash, seeds: 5000, sizes: "-define:ZSP_SEGMENT=65536" }
-          - { id: 2, os: ubuntu-latest, name: edge, run: crash, seeds: 3000, sizes: "-define:ZSP_SEGMENT=65536 -define:ZSP_EXTENT=65536 -define:ZSP_LOG_BLOCK=65536 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_QUIET_TAIL=0 -define:ZSP_GC_HOT=0 -define:ZSP_GC_DEAD=0 -define:ZSP_CHECKPOINT_DIRTY=4" }
+          - { id: 2, os: ubuntu-latest, name: edge, run: crash, seeds: 3000, sizes: "-define:ZSP_SEGMENT=65536 -define:ZSP_EXTENT=65536 -define:ZSP_LOG_BLOCK=65536 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_QUIET_TAIL=0 -define:ZSP_GC_HOT=0 -define:ZSP_GC_DEAD=0 -define:ZSP_CHECKPOINT_DIRTY=64" }
           - { id: 3, os: ubuntu-latest, name: fine, run: crash, seeds: 1800, sizes: "-define:ZSP_SEGMENT=196608 -define:ZSP_EXTENT=4096 -define:ZSP_LOG_BLOCK=4096 -define:ZSP_LOCAL_KEEP=4096 -define:ZSP_QUIET_TAIL=49152 -define:ZSP_GC_HOT=1 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3 -define:ZSP_CHECKPOINT_DIRTY=100" }
           - { id: 4, os: ubuntu-latest, name: mid, run: crash, seeds: 3000, sizes: "-define:ZSP_SEGMENT=1048576 -define:ZSP_CHECKPOINT_DIRTY=8192" }
           - { id: 5, os: ubuntu-latest, name: full, run: crash, seeds: 150, sizes: "" }

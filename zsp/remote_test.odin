@@ -554,10 +554,16 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 					remote_store_settle(t, &x)
 				} else {
 					// Opened, and on with more before anything else: the next checkpoint differs from the one lost.
-					for x.store.replaying {
+					// As a host replays: with remote_work, which checkpoints a replay that holds as much as one should,
+					// as replay waits for it to (see replay_steps).
+					for rounds := 0; x.store.replaying; rounds += 1 {
 						store_work(&x.store)
+						remote_work(&x.remote)
 						remote_ops(&x.remote)
 						model_tick(&x.host, &x.remote, 16)
+						if rounds > 100_000 {
+							testing.fail_now(t, "a replay never ends")
+						}
 					}
 				}
 				crashes += 1
