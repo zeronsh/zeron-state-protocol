@@ -4018,6 +4018,70 @@ a_row_gone_on_with_begins_no_other :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// A row sent as there is room for it has for it the room live text given this turn took, as all else made beside live
+// text has (see pump): whether it is left off in its midst, and whether a row is begun after one gone on with. Else live
+// text would take the place of the rows, which it only overtakes. (So with a window that shuts as a task begins, for
+// then what it stops at is not gone on with this turn: with the window open, run_tasks, held to OUT_HIGH + bulk_more,
+// would go on with it at once.)
+@(test)
+rows_have_the_room_live_text_took :: proc(t: ^testing.T) {
+	state := seeded(134)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
+	defer sim_destroy(&s)
+	for i in 0 ..< 8 {
+		sim_put_big(&s, s.nodes[0], 5, u64(i), 2000)
+	}
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	at := s.links[0].b // the relay's end
+	took := at.peer_took
+	x := &s.nodes[1].node
+	list := List{1 << 32 | 5, 5}
+	scan := tree_scan(x, x.shelf, list_lo(list), list_hi(list))
+	one, _ := tree_next(&scan)
+	row := key_row(one.key)
+	cells := tree_scan(x, x.cells, {row[0], row[1], 0, 0, 0}, {row[0], row[1], 256 << 8, 0, 0})
+	_, _ = tree_next(&cells)
+	value, ok := tree_next(&cells)
+	testing.expect(t, ok)
+	// What a task makes with 4 KiB of room left in the pipe and a window shut by its first byte, and so much live text
+	// given beside what waits, which bulk_more says.
+	made :: proc(at: ^Session, task: Task, live: int) -> int {
+		cells_close(at)
+		session_sent(at, len(at.out) - at.sent)
+		resize(&at.out, OUT_HIGH - 4096 + live)
+		at.peer_took = true
+		at.window.size = window_in_flight(at) - u64(live) + 1
+		from := len(at.out)
+		at.task_head = len(at.tasks) // nothing else queued
+		queue(at, false, task)
+		at.bulk_more = live
+		_ = run_tasks(at)
+		at.bulk_more = 0
+		cells_close(at)
+		return len(at.out) - from
+	}
+	tasks := []Task {
+		{kind = .Row, row = row}, // left off in its midst, or not
+		{kind = .Fill, lo = list_lo(list), hi = list_hi(list)}, // so too, and a row begun after
+		{kind = .Fill, lo = key_next(one.key), hi = list_hi(list), row = row, at = value.key}, // one gone on with first
+	}
+	for task, i in tasks {
+		without := made(at, task, 0)
+		testing.expectf(t, without > 2000 + 24, "task %d made %d bytes: the test does not test", i, without)
+		testing.expectf(t, task.kind == .Row || len(at.out) - at.sent >= OUT_HIGH, "task %d did not fill the room: the test does not test", i)
+		with := made(at, task, 8 << 10)
+		testing.expectf(t, with == without, "task %d made %d bytes beside live text, and %d without", i, with, without)
+	}
+	cells_close(at)
+	session_sent(at, len(at.out) - at.sent)
+	at.task_head = len(at.tasks)
+	at.peer_took, at.window.size = took, 0
+	free_all(context.temp_allocator)
+}
+
 // Whether a Fill still to come will send all of a range is what going over every one would say, whatever is queued,
 // done, gone on with, or taken back by a step undone, and with nothing counted that goes before what says a window
 // begins again while that is still to be said.
