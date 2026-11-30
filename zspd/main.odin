@@ -546,7 +546,7 @@ speak :: proc(dir: string, roster: []byte) -> (clock: u64, ok: bool, reached: bo
 			used = head.size
 		}
 		for {
-			op, payload, size, _, result := pipe.ws_take(got[used:])
+			op, payload, size, _, result := pipe.ws_take(got[used:], masked = false)
 			if result != .Message {
 				break
 			}

@@ -159,7 +159,7 @@ review_pings_owe_one_answer :: proc(t: ^testing.T) {
 	// A message said to be a mebibyte long, before any session: refused at its head, the connection failed as too big
 	// (RFC 6455 7.1.7), and nothing more of it taken.
 	big: [10]byte
-	big[0], big[1], big[7] = 0x82, 127, 0x10
+	big[0], big[1], big[7] = 0x82, 0x80 | 127, 0x10 // masked, as a client says it
 	h: Host
 	quiet: Stream
 	quiet.host = &h

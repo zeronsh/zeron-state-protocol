@@ -15,9 +15,9 @@ websocket_round_trip :: proc(t: ^testing.T) {
 		for client in ([]bool{false, true}) {
 			w := make([dynamic]byte, context.temp_allocator)
 			ws_put(&w, .Binary, payload, client)
-			_, _, _, _, partial := ws_take(w[:len(w) - 1])
+			_, _, _, _, partial := ws_take(w[:len(w) - 1], masked = client)
 			testing.expect_value(t, partial, Ws_Result.More)
-			op, got, used, fin, result := ws_take(w[:])
+			op, got, used, fin, result := ws_take(w[:], masked = client)
 			testing.expect(t, fin && op == .Binary && result == .Message && used == len(w) && string(got) == string(payload))
 		}
 	}
@@ -96,7 +96,8 @@ parsers_survive_noise :: proc(t: ^testing.T) {
 		for &x in b {
 			x = byte(rand.uint32()) & (0xff if rand.int_max(3) == 0 else 0x13)
 		}
-		_, _, _, _, _ = ws_take(b)
+		_, _, _, _, _ = ws_take(b, masked = false)
+		_, _, _, _, _ = ws_take(b, masked = true)
 		_, _ = http_head(b)
 		_, _ = url_parse(string(b))
 		ask := stun_request()
@@ -159,20 +160,20 @@ websocket_frames_are_bounded :: proc(t: ^testing.T) {
 		for size in ([]int{CONTROL_MAX, CONTROL_MAX + 1}) {
 			w := make([dynamic]byte, context.temp_allocator)
 			ws_put(&w, op, make([]byte, size, context.temp_allocator), true)
-			_, _, _, _, result := ws_take(w[:])
+			_, _, _, _, result := ws_take(w[:], masked = true)
 			testing.expectf(t, result == (.Message if size <= CONTROL_MAX else .Broken), "%v of %d: %v", op, size, result)
 		}
 		big := head(u8(op), 1 << 20)
-		_, _, _, _, result := ws_take(big[:])
+		_, _, _, _, result := ws_take(big[:], masked = false)
 		testing.expectf(t, result == .Broken, "%v of a mebibyte, by its head: %v", op, result)
 	}
 	for op in ([]byte{3, 7, 11, 15}) {
 		b := [2]byte{0x80 | op, 0}
-		_, _, _, _, result := ws_take(b[:])
+		_, _, _, _, result := ws_take(b[:], masked = false)
 		testing.expectf(t, result == .Broken, "opcode %d: %v", op, result)
 	}
 	long := head(u8(Opcode.Binary), 200)
-	_, _, _, _, result := ws_take(long[:], most = 125)
+	_, _, _, _, result := ws_take(long[:], masked = false, most = 125)
 	testing.expect_value(t, result, Ws_Result.Broken)
 }
 
@@ -283,4 +284,38 @@ ws_close_code_said_only_if_it_may_be :: proc(t: ^testing.T) {
 	testing.expect(t, ws_close_code([]byte{3}) == nil, "a lone byte given again")
 	with_reason := []byte{3, 232, 'b', 'y', 'e'}
 	testing.expect_value(t, len(ws_close_code(with_reason)), 2)
+}
+
+// A client masks all it sends, a server nothing (RFC 6455 5.1): a frame not as it must be is broken, and the connection
+// failed with 1002; as is one with a reserved bit, or a 64-bit length with its most significant bit set (5.2), however
+// long it says it is. Only a frame as it must be in all else, but longer than is taken, is failed as too big (1009).
+@(test)
+websocket_masked_as_it_must_be :: proc(t: ^testing.T) {
+	for client in ([]bool{false, true}) {
+		w := make([dynamic]byte, context.temp_allocator)
+		ws_put(&w, .Binary, []byte{1, 2, 3}, client)
+		_, _, _, _, as_must := ws_take(w[:], masked = client)
+		testing.expectf(t, as_must == .Message, "from a %s: %v", "client" if client else "server", as_must)
+		_, _, _, _, not := ws_take(w[:], masked = !client)
+		testing.expectf(t, not == .Broken, "%s to a %s: %v", "masked" if client else "unmasked", "client" if client else "server", not)
+		testing.expect_value(t, ws_fault(w[:], masked = !client), WS_PROTOCOL_ERROR)
+	}
+	long :: proc(first, second: byte, n: u64) -> [14]byte {
+		b: [14]byte
+		b[0], b[1] = first, second
+		for i in 0 ..< 8 {
+			b[2 + i] = byte(n >> uint(56 - 8 * i))
+		}
+		return b
+	}
+	too_big := long(0x82, 0x80 | 127, MAX_MESSAGE + 1)
+	testing.expect_value(t, ws_fault(too_big[:], masked = true), WS_TOO_BIG)
+	unmasked_big := long(0x82, 127, MAX_MESSAGE + 1)
+	testing.expect_value(t, ws_fault(unmasked_big[:], masked = true), WS_PROTOCOL_ERROR)
+	reserved_big := long(0xc2, 0x80 | 127, MAX_MESSAGE + 1)
+	testing.expect_value(t, ws_fault(reserved_big[:], masked = true), WS_PROTOCOL_ERROR)
+	top_bit := long(0x82, 0x80 | 127, 1 << 63)
+	_, _, _, _, result := ws_take(top_bit[:], masked = true)
+	testing.expect_value(t, result, Ws_Result.Broken)
+	testing.expect_value(t, ws_fault(top_bit[:], masked = true), WS_PROTOCOL_ERROR)
 }
