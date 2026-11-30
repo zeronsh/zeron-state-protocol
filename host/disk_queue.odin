@@ -7,8 +7,8 @@ import "core:thread"
 import "../zsp"
 
 // The disk's work the loop does not wait for: the writes of the log and of the page file (zsp.Disk.log_write,
-// page_write, page_take), the fsyncs of them (log_sync_start, page_sync_start), and of the store's directory with them where names were made or removed in it since it was last
-// synced (see disk_names). A thread of the host's makes each by file_durable, dir_durable or dir_removed_durable, the
+// page_write, page_take), the fsyncs of them (log_sync_start, page_sync_start), and of the store's directory with them
+// where names were made or removed in it since it was last synced (see disk_names). A thread of the host's makes each by file_durable, dir_durable or dir_removed_durable, the
 // same calls the loop makes of a sync it must have at once, so each is as strong as there: F_FULLFSYNC on macOS. Here
 // it is only not waited for.
 //
@@ -33,6 +33,23 @@ import "../zsp"
 // on the loop's thread reads what it writes as though it were (see File_Disk.pages, log_read): none is waited for to
 // be read. What is asked to be written and not yet is held in memory, WRITES_HELD of it at most: past that, a write
 // waits for those before it.
+//
+// The log is written in the order asked, whatever the files: a write of a segment the log went on in is made only once
+// every write of the one before is (Disk_File.after), and nothing of a disk is made once anything of it failed
+// (Disk_Op.doomed). So what any process, killed at any point, leaves of the log is all it asked to be written up to some
+// point, perhaps torn there, and nothing after: replay, which steps over what is damaged within, never finds a later
+// commit without every one before it.
+//
+// What is durable as each acknowledgement goes out, and what a crash leaves (see zsp.Flight): a commit is acknowledged
+// only once `synced` reaches it, which it does only when an fsync of the log asked after its write is done and said so,
+// of every segment the log was in since the last; that fsync was made after the write (same file, in order), and said
+// done only if no write or fsync of that disk had failed (failed, doomed). Power lost before that leaves the write
+// perhaps torn or not made, and nothing counted on it. A checkpoint's pages are written to numbers the durable one does
+// not use, and their fsync made after them; its header is asked only once that fsync and the log's as far as it names
+// are done, and its fsync after it; pages it no longer uses are reused, and segments dropped, only once that is done:
+// their writes are asked after it, so made after it. Power lost at any point of that leaves the header before standing,
+// with all it names, or the new one with all it names; a torn header does not sum. A process killed outright leaves
+// whatever was written, of each file a beginning of what was asked of it, and of the log, as above, a beginning of it.
 //
 // What waits (disk_drain) is only what must: a sync the store cannot go on without, or the host's end. It waits for
 // the thread, never for the loop, whose callbacks would be the store's own work again, under it.
