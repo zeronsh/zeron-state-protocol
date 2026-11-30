@@ -183,9 +183,15 @@ to be. What is sealed in a scope the client may no longer write in, its right ta
 delivered either, and never said to be: whatever waits on it, a commit, the editor closed, a barrier, the client closed, is told
 so, and its editor says so for as long as it is asked; and so the client's close says, should anything it wrote never be
 delivered, once all else it wrote is acknowledged, for what is refused in one scope never cuts short the delivery of what was
-written in another. A signal given up on already gives up before anything is sealed, sent or dialled for. The Luau client's `close()` and `commit()` never yield, and never
+written in another. **What may have been delivered is never said not to be.** What was said to a pipe that went before the node
+acknowledged it, and is then never acknowledged (the next pipe says the client may no longer write there, or refuses the client, or
+there is no node to dial), the node may have taken and made durable: whatever waits on it is told `Uncertain` (exported), never that it
+failed, and a close or barrier that covers it and what plainly failed says `Uncertain`. Look before writing it again. A node names
+what it refused in its Ack, which then plainly failed; what was never said to a pipe plainly failed too. A signal given up on already
+gives up before anything is sealed, sent or dialled for. The Luau client's `close()` and `commit()` never yield, and never
 drop anything either; `client:flushed(timeout)` and `editor:sealed(timeout)` yield until the same is so, returning `true`, or
-`false` and why, how much was not delivered should `timeout` seconds pass first, after which a client closed dials no more.
+`false` and why, how much was not delivered should `timeout` seconds pass first, after which a client closed dials no more. A why
+that `zsp.uncertain(why)` says is Uncertain, beginning `"Uncertain: "`, is what may or may not have been delivered.
 
 A client is told what it wrote is durable only by an Ack from the node that made it so: so a write acknowledged to a tab that
 does not run the device is durable at the node of the tab that does, and the first tab going, right after, takes none of it with

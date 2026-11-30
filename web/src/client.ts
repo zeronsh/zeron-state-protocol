@@ -11,6 +11,7 @@ import { sha256 } from "./sha256.ts";
 import * as text from "./text.ts";
 import { pageTimers } from "./timers.ts";
 import type { Connect, Wire } from "./node.ts";
+import { Uncertain } from "./volume.ts";
 
 const HELLO = 1, ROSTER = 2, WATCH = 3, UNWATCH = 4, CELLS = 7, ACK = 8;
 const ASK = 32, UNASK = 33, ANSWER = 34, FETCH = 35;
@@ -436,6 +437,11 @@ interface Barrier {
 const handled = <T>(p: Promise<T>): Promise<T> => (p.catch(() => {}), p); // whoever does not wait for it is not thrown at
 // Why what was written in a scope never will be durable: its right there ended, as the node said, before it took it.
 const noLongerWrites = () => new Error("this client may no longer write there");
+// What was said on a pipe and not acknowledged, and is given up on for something else than its Ack: the node may have taken
+// it, and it may be durable, or not. Never said to have failed.
+// Of two things to say of what was written, the first, unless only the second says it may have been done.
+const worse = (was: Error | undefined, e: Error): Error => (was === undefined || (e instanceof Uncertain && !(was instanceof Uncertain)) ? e : was);
+const uncertain = (e: Error) => new Uncertain(`${e.message}, after this was said and before the node acknowledged it: it may or may not be durable`);
 
 /**
  * Seals what every editor of a client has typed and sends it, there and then: for a browser's device, as its tab is put
@@ -856,6 +862,8 @@ export class Client {
   #shapes = new WeakMap<Table, number>();
   #nextShape = 0;
   #seq = 0;
+  #framed = 0; // the latest of what is pending framed for the pipe there is, in order
+  #handed = 0; // and of it handed to a pipe, this one or one before: what the node may have taken, and not yet acknowledged
   #pending: Pending[] = [];
   #barriers: Barrier[] = []; // by sequence number
   #closing: Promise<void> | undefined; // once closed: until all it wrote is acknowledged
@@ -933,6 +941,7 @@ export class Client {
     };
     this.#hold();
     this.#out = codec.writer();
+    this.#framed = 0;
     this.#faulted = false;
     const wire = this.#host.connect((data) => {
       if (!over) this.#receive(data);
@@ -1001,7 +1010,8 @@ export class Client {
    * it wrote is dropped. The pipe is let go of once all of that is acknowledged, durable on the node this client speaks to,
    * at once when nothing waits; until then the client dials again should the pipe be lost, as an open one does, and does
    * nothing else. Resolves then. Rejects only should what it wrote never be durable: no node to dial, one that refuses this
-   * client for good, or a scope it may no longer write in; or should `signal` give up on it, when the client dials no more,
+   * client for good, or a scope it may no longer write in; with Uncertain, should any of that have been said to a node that
+   * may have taken it before its pipe went, and never acknowledged; or should `signal` give up on it, when the client dials no more,
    * and the error, Undelivered, says how much was never delivered. A promise that has not settled is the client still
    * trying: nothing is ever dropped unsaid. Questions asked once are answered as far as they got.
    */
@@ -1034,7 +1044,8 @@ export class Client {
           if (this.#owed) this.#take();
           return this.#neverDelivered ? Promise.reject(this.#neverDelivered) : Promise.resolve();
         }
-        return Promise.reject(why);
+        // Refused, what it said before may be durable: so said, rather than that it never will be.
+        return Promise.reject(this.#neverDelivered instanceof Uncertain && !(why instanceof Undelivered) ? this.#neverDelivered : why);
       }
       this.#flush();
       if (this.#pending.length === 0) {
@@ -1204,21 +1215,30 @@ export class Client {
     }
   }
 
-  // What was written that can never be durable is pending no more, and whoever waits for it is told so.
+  // What was written that can never be durable, or may or may not be, is pending no more, and whoever waits for it is told
+  // so. Whoever waits for that and more is told it is Uncertain should any of it be: told it failed, it might do again what
+  // was done.
   #fail(p: Pending, e: Error): void {
     this.#pending.splice(this.#pending.indexOf(p), 1);
     this.#settle(p);
     let told = false;
-    for (const b of this.#barriers) if (b.seq >= p.seq) (b.failed ??= e), (told = true);
-    if (!told) this.#owed ??= e; // nobody waits for it yet: whoever next does is told
-    this.#neverDelivered ??= e;
+    for (const b of this.#barriers) if (b.seq >= p.seq) (b.failed = worse(b.failed, e)), (told = true);
+    if (!told) this.#owed = worse(this.#owed, e); // nobody waits for it yet: whoever next does is told
+    this.#neverDelivered = worse(this.#neverDelivered, e);
     for (const t of p.texts) this.#refusedTexts.set(t, e); // and the editor of each text in it, whoever else is told
     p.fail(e);
     this.#unbar();
   }
 
   #giveUp(e: Error): void {
-    for (const p of [...this.#pending]) this.#givenUp.push(p), this.#fail(p, e);
+    // Given up on by whoever waits, it is said to be undelivered, which is so: for anything else, it is lost, if never said.
+    for (const p of [...this.#pending]) this.#givenUp.push(p), e instanceof Undelivered ? this.#fail(p, e) : this.#lose(p, e);
+  }
+
+  // What will never be acknowledged, for e: never durable, if never said to a pipe; else Uncertain, for the node may have
+  // taken it, and whether it holds it cannot be known here.
+  #lose(p: Pending, e: Error): void {
+    this.#fail(p, p.seq <= this.#handed ? uncertain(e) : e);
   }
 
   // Runs f later, unless the client is closed first, with nothing it wrote still to deliver; returns a way to cancel it.
@@ -1278,6 +1298,7 @@ export class Client {
       // Emptied first, for sending may break the pipe, or say more, there and then: what is left is for the pipe it was for.
       const written = codec.written(out).slice(); // a piece of its own each, which a pipe may hand on as it is
       out.pos = 0;
+      this.#handed = Math.max(this.#handed, this.#framed);
       const wire = this.#wire;
       for (let at = 0; at < written.length && this.#wire === wire; at += MESSAGE_MOST) wire.send(written.slice(at, at + MESSAGE_MOST));
     }
@@ -1465,13 +1486,14 @@ export class Client {
     if (!this.#closed) for (const key of this.#handlers.keys()) this.#serve(key, true);
     for (const p of [...this.#pending]) {
       if (!this.may(p.scope, "write")) {
-        this.#fail(p, noLongerWrites());
+        this.#lose(p, noLongerWrites());
         continue;
       }
       const w = codec.writer();
       codec.putVarint(w, p.seq);
       codec.put(w, p.body);
       this.#frame(CELLS, w);
+      this.#framed = p.seq;
     }
     if (this.#closed) return; // and nothing more
     for (const window of this.#windows.values()) {
@@ -1505,7 +1527,7 @@ export class Client {
       else codec.put(out, was.subarray(at, r.pos));
     }
     this.#out = out;
-    for (const p of unsaid) this.#fail(p, noLongerWrites());
+    for (const p of unsaid) this.#lose(p, noLongerWrites()); // yet to be said here, though maybe said to a pipe before
   }
 
   // ---------------------------------------------------------------- observing things that are not windows
@@ -2948,6 +2970,7 @@ export class Client {
       codec.putVarint(framed, seq);
       codec.put(framed, body);
       this.#frame(CELLS, framed);
+      this.#framed = seq;
     }
   }
 
@@ -2986,7 +3009,8 @@ export class Client {
    * Applies several changes as one: all visible in the same turn, all durable together or not at all. Resolves when they
    * are durable on the node this client speaks to, and all this client wrote before them; a change of nothing is so a
    * barrier, resolving once all written before it is durable. Should they never be, the scope being one it may no longer
-   * write in, or the client closed with no node to deliver them to, it does not resolve, as it never did: close() says so.
+   * write in, or the client closed with no node to deliver them to, it does not resolve, as it never did: close() says so,
+   * and says Uncertain should they have been said to a node that may have taken them, before its pipe went.
    * Should `signal` give up on it first, it rejects with Undelivered, saying how much was not yet acknowledged; what it
    * wrote is not given up, but delivered still.
    */

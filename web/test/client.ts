@@ -8,6 +8,7 @@ import * as text from "../src/text.ts";
 import * as ask from "../src/ask.ts";
 import { where } from "../src/ask.ts";
 import * as m from "../src/mirror.ts";
+import { Uncertain } from "../src/volume.ts";
 
 // `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
@@ -2148,8 +2149,8 @@ const answerFetch = async (h: ReturnType<typeof harness>) => {
   assert(closing.settled && closing.failed === undefined);
 }
 
-// And one closed with what it wrote never to be delivered is told so, not left waiting: with no node to dial, or a scope
-// it may no longer write in once the pipe is up again.
+// And one closed with what it wrote never to be acknowledged is told so, not left waiting: with no node to dial, or a scope
+// it may no longer write in once the pipe is up again. Said before the pipe went, it may be durable: it is Uncertain.
 for (const why of ["no node", "no right"] as const) {
   const h = harness();
   h.run();
@@ -2167,8 +2168,8 @@ for (const why of ["no node", "no right"] as const) {
     h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32)); // read only
   }
   await tick();
-  assert(closing.settled && closing.failed instanceof Error, `${why}: closing was not told it failed`);
-  assert(!wrote.settled, `${why}: a write that was never durable was said to be, or rejected, as no write ever was`);
+  assert(closing.settled && closing.failed instanceof Uncertain, `${why}: closing was not told it may not be durable: ${closing.failed}`);
+  assert(!wrote.settled, `${why}: a write that was never acknowledged was said to be durable, or rejected, as no write ever was`);
   assert.equal(h.self.timers, 0, `${why}: a client closed keeps something awake`);
 }
 
@@ -2241,6 +2242,45 @@ for (const why of ["no node", "no right"] as const) {
   await tick();
   assert(closing.settled && closing.failed instanceof Undelivered && closing.failed.cells > 0, `closing given up on said ${closing.failed}, not what was never delivered`);
   assert.equal(h.self.timers, 0, "a client given up on keeps something awake");
+}
+
+// What was said to a pipe that went before the node acknowledged it may be durable, the node having taken it: should it
+// never be acknowledged, as the next pipe says the client may no longer write there, says the client is refused, or the
+// roster narrows before it is said again, it is Uncertain, never said to have failed. What was never said to a pipe is
+// plainly never durable.
+for (const how of ["revoked as it dials", "revoked before said again", "refused as it dials"] as const) {
+  for (const said of [true, false]) {
+    const h = harness();
+    h.run();
+    h.greet();
+    if (!said) h.self.closed(), h.run(); // written as the pipe is down
+    const wrote = state(h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "t" })));
+    h.run();
+    assert.equal(cellsSaid(h).length, said ? 1 : 0);
+    if (said) h.self.closed(), h.run(); // and the pipe goes before the node acknowledges it
+    h.laters();
+    h.run();
+    const from = h.self.said.length;
+    if (how === "revoked as it dials") h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32)); // read only
+    else if (how === "refused as it dials") h.tell(ERROR, "\x02");
+    else {
+      // Said again as the pipe comes up, and then, heard with it before that is sent, read only.
+      const w = codec.writer();
+      codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x07" + rep("k", 32)));
+      codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x01" + rep("k", 32)));
+      h.self.receive(codec.written(w).slice());
+    }
+    h.run();
+    assert.equal(cellsSaid(h, from).length, 0, `${how}: it was said again`);
+    const closing = state(h.client.close());
+    await tick();
+    h.run();
+    await tick();
+    assert(!wrote.settled, `${how}: a write never acknowledged was said to be durable`);
+    assert(closing.settled && closing.failed instanceof Error, `${how}: closing was not told`);
+    if (said) assert(closing.failed instanceof Uncertain, `${how}: what the node may have taken was said to have failed: ${closing.failed}`);
+    else assert(!(closing.failed instanceof Uncertain), `${how}: what was never said was said to be Uncertain`);
+  }
 }
 
 // And what an editor typed before its row was here, the client closed at once after: it is typed in the row as it is looked

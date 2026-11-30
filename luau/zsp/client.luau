@@ -34,6 +34,20 @@ local LEAP_SECONDS = 15 * 60 -- a node refuses a stamp further ahead of its cloc
 local NOWHERE = "no such position"
 -- Why what was written in a scope never will be durable: its right there ended, as the node said, before it took it.
 local NO_LONGER_WRITES = "this client may no longer write there"
+-- What was said on a pipe and not acknowledged, and is given up on for something else than its Ack: the node may have taken
+-- it, and it may be durable, or not. Never said to have failed: why begins so, as TypeScript's Uncertain says itself.
+local UNCERTAIN = "Uncertain: "
+local function uncertain(why: string): string
+	return `{UNCERTAIN}{why}, after this was said and before the node acknowledged it: it may or may not be durable`
+end
+-- Whether what flushed(), close() or an editor says of what was written is that it may or may not be durable.
+local function is_uncertain(why: string?): boolean
+	return why ~= nil and string.sub(why, 1, #UNCERTAIN) == UNCERTAIN
+end
+-- Of two things to say of what was written, the first, unless only the second says it may have been done.
+local function worse(was: string?, why: string): string
+	return if was == nil or (is_uncertain(why) and not is_uncertain(was)) then why else was
+end
 
 export type Wire = { send: (data: buffer) -> (), close: () -> () }
 export type Host = {
@@ -427,6 +441,8 @@ local function new_client(host: Host)
 		shapes = (setmetatable({}, { __mode = "k" }) :: any) :: { [Table]: number },
 		next_shape = 0,
 		seq = 0,
+		framed = 0, -- the latest of what is pending framed for the pipe there is, in order
+		handed = 0, -- and of it handed to a pipe, this one or one before: what the node may have taken, and not acknowledged
 		pending = {} :: { Pending },
 		barriers = {} :: { Barrier }, -- by sequence number
 		-- Once closed: until all it wrote is acknowledged, then whether it was, and those who wait to hear.
@@ -482,6 +498,7 @@ function Client._dial(self: Client)
 	end
 	self.input = ""
 	self.out = codec.writer()
+	self.framed = 0
 	self.faulted = false
 	wire = self.host.connect(function(data)
 		if not over then
@@ -614,7 +631,8 @@ function Client.close(self: Client)
 			local why = self:_abandon(self.abandoned, self.abandon_counted)
 			pcall(self.hang_up) -- what was not delivered says more than what letting go of the pipe threw
 			after()
-			settle(false, why)
+			-- Refused, what it said before may be durable: so said, rather than that it never will be.
+			settle(false, if not self.abandon_counted and is_uncertain(self.never_delivered) then self.never_delivered else why)
 			return
 		end
 		self:_flush()
@@ -723,7 +741,7 @@ function Client._abandon(self: Client, why: string?, counted: boolean): string
 	self.abandoned = why or "given up on"
 	self.abandon_counted = counted
 	local told = if counted then self:_undelivered(true, math.huge) else why :: string
-	self:_give_up(told)
+	self:_give_up(told, counted)
 	return told
 end
 
@@ -821,7 +839,9 @@ function Client._unbar(self: Client)
 	end
 end
 
--- What was written that can never be durable is pending no more, and whoever waits for it is told so.
+-- What was written that can never be durable, or may or may not be, is pending no more, and whoever waits for it is told
+-- so. Whoever waits for that and more is told it is Uncertain should any of it be: told it failed, it might do again what
+-- was done.
 function Client._fail(self: Client, p: Pending, why: string)
 	table.remove(self.pending, table.find(self.pending, p) :: number)
 	self:_settle(p)
@@ -829,26 +849,36 @@ function Client._fail(self: Client, p: Pending, why: string)
 	for _, b in self.barriers do
 		if b.seq >= p.seq then
 			told = true
-			if not b.failed then
-				b.failed = why
-			end
+			b.failed = worse(b.failed, why)
 		end
 	end
-	if not told and not self.owed then
-		self.owed = why -- nobody waits for it yet: whoever next does is told
+	if not told then
+		self.owed = worse(self.owed, why) -- nobody waits for it yet: whoever next does is told
 	end
-	self.never_delivered = self.never_delivered or why
+	self.never_delivered = worse(self.never_delivered, why)
 	for _, t in p.texts do
 		self.refused_texts[t] = why -- and the editor of each text in it, whoever else is told
 	end
 	self:_unbar()
 end
 
-function Client._give_up(self: Client, why: string)
+-- Given up on by whoever waits (counted), it is said to be undelivered, which is so: for anything else, it is lost, if never
+-- said.
+function Client._give_up(self: Client, why: string, counted: boolean?)
 	for _, p in table.clone(self.pending) do
 		table.insert(self.given_up, p)
-		self:_fail(p, why)
+		if counted then
+			self:_fail(p, why)
+		else
+			self:_lose(p, why)
+		end
 	end
+end
+
+-- What will never be acknowledged, for why: never durable, if never said to a pipe; else Uncertain, for the node may have
+-- taken it, and whether it holds it cannot be known here.
+function Client._lose(self: Client, p: Pending, why: string)
+	self:_fail(p, if p.seq <= self.handed then uncertain(why) else why)
 end
 
 -- Runs f later, unless the client is closed first; returns a way to cancel it.
@@ -915,6 +945,7 @@ function Client._flush(self: Client)
 		local written = buffer.create(size)
 		buffer.copy(written, 0, out.buf, 0, size)
 		out.pos = 0
+		self.handed = math.max(self.handed, self.framed)
 		local wire = self.wire
 		for at = 0, size - 1, MESSAGE_MOST do
 			if self.wire ~= wire then
@@ -1115,13 +1146,14 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 	end
 	for _, p in table.clone(self.pending) do
 		if not self:may(p.scope, "write") then
-			self:_fail(p, NO_LONGER_WRITES)
+			self:_lose(p, NO_LONGER_WRITES)
 			continue
 		end
 		local w = codec.writer()
 		codec.put_varint(w, p.seq)
 		codec.put(w, p.body)
 		self:_frame(CELLS, w)
+		self.framed = p.seq
 	end
 	if self.closed then
 		return -- and nothing more
@@ -1178,7 +1210,7 @@ function Client._refuse_unwritable(self: Client)
 	end
 	self.out = out
 	for _, p in unsaid do
-		self:_fail(p, NO_LONGER_WRITES)
+		self:_lose(p, NO_LONGER_WRITES) -- yet to be said here, though maybe said to a pipe before
 	end
 end
 
@@ -3293,6 +3325,7 @@ function Client._send_cells(self: Client, cells: { Written }, done: (() -> ())?)
 		codec.put_varint(framed, self.seq)
 		codec.put(framed, body)
 		self:_frame(CELLS, framed)
+		self.framed = self.seq
 	end
 end
 
@@ -3877,4 +3910,5 @@ return table.freeze({
 	whose = whose,
 	same = same,
 	decode_number = decode_number,
+	uncertain = is_uncertain,
 })
