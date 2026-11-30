@@ -2,7 +2,7 @@ package host
 
 import "core:crypto"
 import "core:encoding/hex"
-import "core:mem"
+@(require) import "core:mem" // but on Windows, where the test that uses it is not had
 import "core:os"
 import "core:strings"
 import "core:sync"
