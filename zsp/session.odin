@@ -1826,11 +1826,12 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	name, owner_sent := tag >> 1, tag & 1 == 1
 	lo := read_key(r)
 	scope := key_scope(lo)
+	// A reply is had, whatever becomes of it: one owed no longer, though what it says may not be heeded.
+	if !r.bad && !owner_sent {
+		s.replies = max(s.replies - 1, 0)
+	}
 	if r.bad || .Read not_in session_rights(s, scope) {
 		return
-	}
-	if !owner_sent {
-		s.replies = max(s.replies - 1, 0)
 	}
 	// A reply to this end's comparison is of the watch that compares by that name: none, if the watch was asked for
 	// again since, or let go of, and then the reply is of what was asked before, and goes for nothing. (Of the other's,

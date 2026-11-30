@@ -1594,3 +1594,81 @@ review_no_session_sleeps_owing_a_reply_to_a_comparison :: proc(t: ^testing.T) {
 	testing.expect(t, three != 0, "nothing was compared once woken: the test does not test")
 	testing.expect(t, agree(t, woken, three, 3, drain), "the reply to a comparison begun once woken was not taken")
 }
+
+// A reply had while the watcher may not read what it is of is owed no longer all the same: else the session, owing it
+// for good, would never be saved again, once it might read again. (Claude reviewer 3's review of #91 at b4b07cf, LOW.)
+@(test)
+review_a_reply_unheeded_is_owed_no_longer :: proc(t: ^testing.T) {
+	state := seeded(144)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 2, 0, 1, 64)
+	defer sim_destroy(&s)
+	sim_link(&s, 1, 2)
+	for i in 0 ..< 20 {
+		sim_put(&s, s.nodes[1], u64(i))
+	}
+	pass_all(&s)
+	at := s.links[0].b // the relay's end, which owns what it holds
+	drain :: proc(at: ^Session) -> []byte {
+		said := make([dynamic]byte, context.temp_allocator)
+		for out := session_output(at); len(out) > 0; out = session_output(at) {
+			append(&said, ..out)
+			session_sent(at, len(out))
+		}
+		return said[:]
+	}
+	_ = drain(at)
+	f: [dynamic]byte
+	defer delete(f)
+	h := frame_begin(&f, .Watch)
+	write_varint(&f, 1)
+	flags := Watch_Flags{data = true, known = true}
+	write_u8(&f, u8(flags))
+	write_key(&f, scope_lo(1))
+	write_key(&f, scope_hi(1))
+	write_varint(&f, 0)
+	write_varint(&f, 1)
+	write_pair(&f, Print{1, 2})
+	frame_end(&f, h)
+	testing.expect(t, session_input(at, f[:]))
+	name: u64
+	r := Reader{buf = drain(at)}
+	for r.pos < len(r.buf) && !r.bad {
+		frame := read_bytes(&r)
+		if Message(frame[0]) == .Recon {
+			g := Reader{buf = frame[1:]}
+			name = read_varint(&g) >> 1
+		}
+	}
+	testing.expect(t, name != 0 && at.replies == 1, "nothing was compared: the test does not test")
+	// The watcher may read scope 1 no longer; its reply comes; and then it may again.
+	relay := &s.nodes[2].node
+	rights :: proc(n: ^Node, device: Key32, read: bool) {
+		m := roster_member(&n.roster, device)
+		for &g in m.grants {
+			if g.scope == 1 {
+				if read {
+					g.rights += {.Read}
+				} else {
+					g.rights -= {.Read}
+				}
+			}
+		}
+	}
+	rights(relay, at.peer, false)
+	session_authorize(at)
+	testing.expect(t, .Read not_in session_rights(at, 1), "it may read still: the test does not test")
+	clear(&f)
+	h = frame_begin(&f, .Recon)
+	write_varint(&f, name << 1)
+	write_key(&f, scope_lo(1))
+	frame_end(&f, h)
+	testing.expect(t, session_input(at, f[:]))
+	rights(relay, at.peer, true)
+	session_authorize(at)
+	_ = drain(at)
+	testing.expect_value(t, at.replies, 0)
+	saved := make([dynamic]byte, context.temp_allocator)
+	testing.expect(t, session_save(at, &saved), "not saved, though it owed nothing")
+}
