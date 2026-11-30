@@ -911,7 +911,8 @@ session_narrow :: proc(s: ^Session) {
 // what the session may no longer have. Nothing that does should have been made (see session_narrow's callers, and what
 // each that makes anything for a session does while it is so), but whatever way it was, it does not go: the session ends
 // there, what was made before goes, and it begins again, told by the roster kept. Frames that carry nothing of any
-// scope go as made: rosters, presence, acknowledgements and what was taken, and an error.
+// scope go as made: a peer's rosters, presence, acknowledgements and what was taken, an error, and what this node asks
+// of it (watches, and rows it wants), which says what this node wants and nothing of what it holds.
 @(private)
 narrowed_release :: proc(s: ^Session) {
 	mark := s.sent + int(s.narrowed_at - s.taken)
@@ -928,6 +929,8 @@ narrowed_release :: proc(s: ^Session) {
 			}
 		case .Presence, .Ack, .Took, .Error:
 			continue
+		case .Watch, .Unwatch, .Want:
+			continue // what this node asks of it: ranges and rows it wants, and nothing of what it holds
 		}
 		resize(&s.out, mark)
 		s.narrowed = false
