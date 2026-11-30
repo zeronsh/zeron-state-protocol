@@ -35,6 +35,9 @@ local NOWHERE = "no such position"
 -- Why what was written in a scope never will be durable: its right there ended, as the node said, before it took it.
 local NO_LONGER_WRITES = "this client may no longer write there"
 local CLOSED = "this client is closed: it writes nothing more"
+-- The most methods a node lets one client serve at once (zsp/rpc.odin, MAX_SERVED): the next is refused, and the
+-- client with it, which serves all it serves again as it dials again, and is refused again, for good.
+local MAX_SERVED = 256
 -- What was said on a pipe and not acknowledged, and is given up on for something else than its Ack: the node may have taken
 -- it, and it may be durable, or not. Never said to have failed: why begins so, as TypeScript's Uncertain says itself.
 local UNCERTAIN = "Uncertain: "
@@ -495,6 +498,7 @@ local function new_client(host: Host)
 		answers = {} :: { [number]: Live_Call }, -- of others
 		next_call = 0,
 		handlers = {} :: { [string]: (Call, string) -> () },
+		served = 0, -- of handlers, how many
 		followers = {} :: { Follower }, -- made anew as they change: what is being told stays as it was
 		typing = {} :: { [Stored]: boolean }, -- rows with live text to send
 		tags = {} :: { [number]: { key: string, lists: { [string]: string } } }, -- of lists, by their scope, while its key is the same
@@ -1096,8 +1100,8 @@ function Client._receive(self: Client, data: buffer | string)
 end
 
 function Client._handle(self: Client, kind: number, r: codec.Reader)
-	if self.closed and kind ~= ACK and kind ~= ROSTER and kind ~= ERROR then
-		return -- closed, it only delivers what it wrote
+	if self.closed and kind ~= ACK and kind ~= ROSTER and kind ~= ERROR and kind ~= FLOW and kind ~= CALL then
+		return -- closed, it only delivers what it wrote, and ends the calls it has (a call made to it is refused)
 	end
 	if kind == CELLS then
 		self:_on_cells(r)
@@ -3859,6 +3863,9 @@ function Client._call(self: Client, id: number, side: number, device: string, me
 			end
 		end,
 		consumed = function(n: number)
+			if type(n) ~= "number" or n < 0 or n % 1 ~= 0 then
+				error("consumed takes a whole number of bytes, 0 or more", 2)
+			end
 			if not over() then
 				self:_consume(id, live, n)
 			end
@@ -3919,8 +3926,8 @@ end
 -- Credits what is done with. A window used up quickly grows, to 4 MiB, so that a long path is kept full by a reader that
 -- keeps up; one that does not never gets more than it has room for.
 function Client._consume(self: Client, id: number, live: Live_Call, n: number)
-	if n <= 0 then
-		return
+	if n <= 0 or live.theirs_ended then
+		return -- nothing more will come: no credit is wanted
 	end
 	local credit = n
 	live.used += n
@@ -3951,6 +3958,9 @@ end
 
 -- Calls a method on a device. Set on_data, on_end and on_fault on the result before yielding.
 function Client.call(self: Client, device: string, scope: number, method: string, data: string, options: Call_Options?): Call
+	if self.closed then
+		error(CLOSED, 2)
+	end
 	local urgency = urgency_of(options)
 	if type(device) ~= "string" or #device ~= 32 then
 		error("a device's id is 32 bytes", 2)
@@ -4029,7 +4039,16 @@ function Client.serve(self: Client, scope: number, method: string, handler: (Cal
 	if type(method) ~= "string" or #method == 0 or #method > 255 then
 		error("a method's name is 1 to 255 bytes", 2)
 	end
+	if self.closed then
+		error(CLOSED, 2)
+	end
 	local key = `{scope}/{method}`
+	if self.handlers[key] == nil then
+		if self.served >= MAX_SERVED then
+			error(`a client may serve {MAX_SERVED} methods at most: stop one first`, 2)
+		end
+		self.served += 1
+	end
 	self.handlers[key] = handler
 	if self.ready then
 		self:_serve(key, true)
@@ -4037,6 +4056,7 @@ function Client.serve(self: Client, scope: number, method: string, handler: (Cal
 	return function()
 		if self.handlers[key] == handler then
 			self.handlers[key] = nil
+			self.served -= 1
 			if self.ready then
 				self:_serve(key, false)
 			end
@@ -4060,17 +4080,35 @@ function Client._on_call(self: Client, r: codec.Reader)
 	local method = codec.bytes(r)
 	local subject = codec.bytes(r)
 	local handler = self.handlers[`{scope}/{method}`]
-	if not handler then
-		self:_flow(id, 1, F_FAULT, "\3")
+	if not handler or self.closed then
+		self:_flow(id, 1, F_FAULT, "\3") -- unserved: and by a client closing, which answers nothing more
 		return
 	end
 	local data = codec.rest(r)
 	local live = self:_call(id, 1, device, method)
 	live.call.subject = subject
 	self:_consume(id, live, #data) -- the first message is always taken
-	self:_hand(function(d: string)
-		handler(live.call, d)
-	end, data)
+	-- On a coroutine of its own, as fetch's are: a handler that yields, as one that asks another device first does, holds
+	-- up nothing of this client's, which reads on. One that throws, then or later, ends the call, cancelled, so that whoever
+	-- called is not left waiting for good; and what it threw is thrown on a turn of its own.
+	local co = coroutine.create(function()
+		local fine, why = pcall(handler, live.call, data)
+		if not fine then
+			if self.answers[id] == live then
+				self.answers[id] = nil
+				self:_flow(id, 1, F_CANCEL)
+			end
+			self.host.defer(function()
+				error(why, 0)
+			end)
+		end
+	end)
+	local fine, why = coroutine.resume(co)
+	if not fine then
+		self.host.defer(function()
+			error(why, 0)
+		end)
+	end
 end
 
 function Client._on_flow(self: Client, r: codec.Reader)
@@ -4098,10 +4136,14 @@ function Client._on_flow(self: Client, r: codec.Reader)
 	elseif kind == F_CREDIT then
 		live.credit += codec.varint(r)
 		self:_drain(id, live)
-		if call.on_room and set[id] == live then
+		-- Room for more: only once nothing waits for credit, as what waits goes first.
+		if #live.queue == 0 and call.on_room and set[id] == live then
 			self:_hand(call.on_room, nil)
 		end
 	elseif kind == F_END then
+		if live.theirs_ended then
+			return -- told once: an End said again is nothing more
+		end
 		live.theirs_ended = true
 		if live.mine_ended then
 			set[id] = nil

@@ -1728,4 +1728,20 @@ assert.equal(spaceUrl("wss://relay.example/", "ab"), "wss://relay.example/ab");
 assert.equal(spaceUrl("wss://relay.example/zsp?key=1", "ab"), "wss://relay.example/zsp/ab?key=1");
 
 rmSync(TMP, { recursive: true, force: true });
+// A client serves as many methods as a node lets it, 256: all are taken, and the client is not refused, as a 257th would
+// have it be, and every time it dialled again for good; the 257th is refused here, at once. A call to the last answers.
+{
+  const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
+  node.create();
+  const client = new Client({ connect: node.connect });
+  while (!client.may(1, "write")) await new Promise((done) => setTimeout(done, 1));
+  for (let i = 0; i < 256; i++) client.serve(1, `m${i}`, (call, data) => (call.send(data), call.finish()));
+  assert.throws(() => client.serve(1, "m256", () => {}), /256 methods at most/);
+  await client.write(1, (change) => change.insert({}, "x", 1, {})); // acknowledged: the node took every offer
+  const echoed = await client.request(node.id, 1, "m255", "echo");
+  assert.equal(new TextDecoder().decode(echoed), "echo");
+  await client.close();
+  await node.close();
+}
+
 console.log("ok");

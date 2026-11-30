@@ -5429,4 +5429,143 @@ do
 	assert(took < 0.25, `a 4 MiB frame in 4 KiB pieces took {took} s`)
 end
 
+-- A handler that throws ends the call it answers, cancelled, rather than leaving whoever called waiting for good; what it
+-- threw is thrown on a turn of its own.
+do
+	local h = call_harness()
+	h.greet()
+	h.client:serve(1, "fails", function()
+		error("the handler's own", 0)
+	end)
+	h.run()
+	local c = h.call_in(3, 1, "fails", "", "")
+	local fine = pcall(h.run)
+	assert(not fine, "what the handler threw was not thrown")
+	assert(c.cancelled, "the call a throwing handler answers is left open")
+end
+
+-- A handler that yields, as one that asks another device first does, holds up nothing: the client reads on, and the
+-- handler goes on when it is resumed, its call answered in order.
+do
+	local h = call_harness()
+	h.greet()
+	local waiting: thread? = nil
+	h.client:serve(1, "slow", function(call, data)
+		call.send("first")
+		waiting = coroutine.running()
+		coroutine.yield()
+		call.send("then " .. data)
+		call.finish()
+	end)
+	h.run()
+	-- As a socket's reader would: the client's reading is its coroutine, which must not be left suspended.
+	local reader = coroutine.create(function()
+		h.call_in(4, 1, "slow", "", "q")
+	end)
+	assert(coroutine.resume(reader))
+	assert(coroutine.status(reader) == "dead", "a handler that yields froze the client's reading")
+	h.run()
+	local c = h.self.theirs[4]
+	assert(waiting ~= nil and h.next(c) == "first", "the handler did not begin")
+	assert(coroutine.resume(waiting :: thread))
+	h.run()
+	assert(h.next(c) == "then q" and c.ended, "the handler's call was not answered in order")
+end
+
+-- No more than 256 methods are served at once, as a node refuses the next, and the client with it, every time it dials
+-- again: the 257th throws, and stopping one makes room.
+do
+	local h = call_harness()
+	h.greet()
+	local stops = {}
+	for i = 1, 256 do
+		table.insert(stops, h.client:serve(1, `m{i}`, function() end))
+	end
+	local fine, why = pcall(h.client.serve, h.client, 1, "one too many", function() end)
+	assert(not fine and string.find(tostring(why), "256 methods at most", 1, true), `the 257th was served: {why}`)
+	h.client:serve(1, "m1", function() end) -- serving one served already takes no more room
+	stops[2]()
+	h.client:serve(1, "in its place", function() end)
+end
+
+-- An End said twice is heard once.
+do
+	local h = call_harness()
+	h.greet()
+	local call = h.client:call(DEVICE, 1, "m", "x")
+	local ends = 0
+	call.on_end = function()
+		ends += 1
+	end
+	h.run()
+	local r = h.last("m")
+	h.finish(r)
+	r.over = false
+	h.finish(r)
+	h.run()
+	assert(ends == 1, `on_end fired {ends} times`)
+end
+
+-- on_room only once nothing waits for credit, as what waits goes first; consumed() after the other side's End credits
+-- nothing; and consumed takes only a whole number of bytes.
+do
+	local h = call_harness()
+	h.greet()
+	local call = h.client:call(DEVICE, 1, "m", "")
+	local rooms = 0
+	call.on_room = function()
+		rooms += 1
+	end
+	call.on_data = function()
+		return false
+	end
+	h.run()
+	local r = h.last("m")
+	call.send(string.rep("x", WINDOW)) -- all there is room for
+	call.send("more") -- which waits
+	h.run()
+	h.credit(r, 2) -- not enough for it
+	h.run()
+	assert(rooms == 0, `on_room fired {rooms} times while a message still waited`)
+	h.credit(r, 2)
+	h.run()
+	assert(rooms == 1, `on_room fired {rooms} times once the message went`)
+	h.reply(r, "kept")
+	h.finish(r)
+	h.run()
+	local before = r.credited
+	call.consumed(4)
+	h.run()
+	assert(r.credited == before, "credit was given after the other side's End")
+	for _, n in { -1, 1.5 } do
+		assert(not pcall(call.consumed, n), `consumed({n}) was taken`)
+	end
+end
+
+-- Calls around close(): a call open as the client closes hears the rest of it, its answer and its end, rather than being
+-- dropped; once close() is called, call() and serve() refuse, as write() does; and a call made to it is unserved.
+do
+	local h = call_harness()
+	h.greet()
+	local answered = h.spawn(function()
+		return h.client:request(DEVICE, 1, "m", "question")
+	end)
+	h.client:write(1, function(change)
+		change.insert(Note, "a", 1, { title = "to deliver" })
+	end)
+	h.run()
+	local r = h.last("m")
+	h.client:close() -- which waits for what it wrote to be acknowledged
+	h.run()
+	assert(not pcall(h.client.call, h.client, DEVICE, 1, "m", "x"), "call() after close() was taken")
+	assert(not pcall(h.client.serve, h.client, 1, "late", function() end), "serve() after close() was taken")
+	h.reply(r, "an answer")
+	h.finish(r)
+	h.run()
+	assert(answered.done and answered.values[1] == "an answer", `the request said {answered.values[1]}, {answered.values[2]}`)
+	local c = h.call_in(11, 1, "anything", "", "")
+	h.run()
+	assert(c.fault == 3, "a call to a client closing was not refused")
+end
+
 print("ok")
