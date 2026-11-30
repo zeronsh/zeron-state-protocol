@@ -37,7 +37,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | #120 | luau-dial-epoch | cloexec | 2 | rebase onto d95ed26 (conflicts with #124/#129), then merge |
 | — | presence-crash + flow-bounds | cloexec | 3 / 2 | Neon 2 HIGH 1 (a Presence frame crashes a node; non-relay spoofing), its own PR first; HIGH 4; the rpc LOWs |
-| — | tab-leadership PR 2 | ask | 3 | after the WING-PC bench and the TENURE decision; brings follower holderVisible, holder cleared on {left}, and the timestamps |
+| — | handover-cost | ask | 2/3 | the coordinator: find why hand-over grows with store size (a phase breakdown at 2k/20k/100k, Linux and WING-PC); make store open lazy or incremental before tuning TENURE; coordinate with read-fail |
+| — | tab-leadership PR 2 | ask | 3 | after handover-cost; brings follower holderVisible, holder cleared on {left}, and the timestamps |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | read-fail | hold | 3 | TOP: PR 1 = the log fix plus its sim mode. Then the "error taken as absent" audit across every backend (native Disk, OPFS store and volume, volume-node/sqlite, the DO's storage.js, remote.odin R2, roster/keys/address loads (keys first), find pages); table first, then PRs by backend |
 | — | (remote byte loss) | hold | 3? | seed 70200021, paused for read-fail |
