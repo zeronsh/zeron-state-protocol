@@ -64,6 +64,15 @@ _Event_Loop :: struct {
 	under:         ^Operation,
 	// ZSP: how many threads are handing this loop a completion (route_completed) now, which _destroy waits out too.
 	routing:       int,
+	// ZSP: what a wait for a time is timed by: a high-resolution waitable timer, set only while a wait has a time, whose
+	// firing a wait completion packet puts on the port (its entry's `lpOverlapped` is `&l.timer`). The port's own
+	// timeout, in whole milliseconds, ends on the system's clock interrupt, every 15.6 ms unless some process has asked
+	// for more of every one (timeBeginPeriod): a 5 ms wait was one of 15.6. Nil where the system has none (before
+	// Windows 10 1803), and the port's timeout then.
+	timer:         win.HANDLE,
+	timer_packet:  win.HANDLE,
+	timer_waiting: bool,      // the packet is tied to the timer and the port, and not yet taken from the port
+	timer_due:     time.Tick, // when the timer is set to fire, {} if it is not set
 	timeouts:      avl.Tree(^Operation),
 	thread:        win.HANDLE,
 	completed:     queue.Queue(^Operation),
@@ -218,9 +227,125 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 		err = General_Error(win.GetLastError())
 		win.CloseHandle(l.afd)
 		l.afd = nil
+		return
 	}
+
+	timer_init(l)
 	return
 }
+
+// ZSP: the loop's timer (see _Event_Loop.timer), or none where the system cannot give one, or `timer_fallback` asks
+// for none.
+timer_init :: proc(l: ^Event_Loop) {
+	if timer_fallback {
+		return
+	}
+	l.timer = win.CreateWaitableTimerExW(nil, nil, win.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, win.TIMER_ALL_ACCESS)
+	if l.timer == nil {
+		return // ERROR_INVALID_PARAMETER before Windows 10 1803
+	}
+	if NtCreateWaitCompletionPacket(&l.timer_packet, win.GENERIC_ALL, nil) != 0 {
+		win.CloseHandle(l.timer)
+		l.timer, l.timer_packet = nil, nil
+	}
+}
+
+timer_destroy :: proc(l: ^Event_Loop) {
+	if l.timer == nil {
+		return
+	}
+	// The packet's wait undone, and the packet taken from the port if it is there: nothing of the timer's is left.
+	NtCancelWaitCompletionPacket(l.timer_packet, true)
+	win.CloseHandle(l.timer_packet)
+	win.CloseHandle(l.timer)
+	l.timer, l.timer_packet = nil, nil
+}
+
+// ZSP: whether a completion taken from the port is the timer's firing, which is then done with.
+timer_fired :: #force_inline proc(l: ^Event_Loop, event: win.OVERLAPPED_ENTRY) -> bool {
+	if event.lpOverlapped != (^win.OVERLAPPED)(&l.timer) {
+		return false
+	}
+	l.timer_waiting = false
+	l.timer_due = {}
+	return true
+}
+
+// ZSP: what to give the port to wait, in milliseconds, for a wait of `d` (negative for as long as it takes): where the
+// loop has a timer, the timer is set for `d` and the port waits for as long as it takes, for the timer's firing too;
+// where it has none, or it cannot be set, the port waits for `d` rounded up to whole milliseconds. A wait for as long
+// as it takes leaves no timer set, and so the loop is woken by nothing but what it waits for.
+wait_for :: proc(l: ^Event_Loop, d: time.Duration) -> win.DWORD {
+	switch {
+	case d < 0:
+		if l.timer_due != {} {
+			CancelWaitableTimer(l.timer)
+			l.timer_due = {}
+		}
+		return win.INFINITE
+	case d == 0:
+		return 0
+	case l.timer != nil && timer_set(l, d):
+		return win.INFINITE
+	}
+	return wait_ms(d)
+}
+
+// Within this of when it is set to fire, the timer is not set again: each tick of a host for the same deadline asks
+// for it again, a few microseconds later.
+TIMER_SLACK :: 50 * time.Microsecond
+
+timer_set :: proc(l: ^Event_Loop, d: time.Duration) -> bool {
+	due := time.tick_add(time.tick_now(), d)
+	if l.timer_due == {} || abs(time.tick_diff(l.timer_due, due)) > TIMER_SLACK {
+		// Relative, so that the system's clock being set does not move it; in 100 ns, rounded up.
+		at := win.LARGE_INTEGER(-((i64(d) + 99) / 100))
+		if !win.SetWaitableTimerEx(l.timer, &at, 0, nil, nil, nil, 0) {
+			l.timer_due = {}
+			return false
+		}
+		l.timer_due = due
+	}
+	if !l.timer_waiting {
+		signaled: win.BOOLEAN
+		if win.NtAssociateWaitCompletionPacket(l.timer_packet, l.iocp, l.timer, nil, &l.timer, 0, 0, &signaled) != 0 {
+			CancelWaitableTimer(l.timer)
+			l.timer_due = {}
+			return false
+		}
+		l.timer_waiting = true
+	}
+	return true
+}
+
+// ZSP: a wait in whole milliseconds, rounded up, and short of INFINITE (odin-lang/Odin#8647). Upstream truncated it: a
+// wait of under a millisecond, as is left of any once the system wakes a little early, was no wait, and the loop spun
+// until it was over; and one of more than some 49 days wrapped round to a short one.
+wait_ms :: proc(d: time.Duration) -> win.DWORD {
+	if d <= 0 {
+		return 0
+	}
+	ms := d / time.Millisecond
+	if d % time.Millisecond != 0 {
+		ms += 1
+	}
+	return win.DWORD(min(ms, time.Duration(win.INFINITE - 1)))
+}
+
+@(default_calling_convention = "system")
+foreign kernel32 {
+	CancelWaitableTimer :: proc(hTimer: win.HANDLE) -> win.BOOL ---
+}
+
+foreign import kernel32 "system:Kernel32.lib"
+
+@(default_calling_convention = "system")
+foreign ntdll {
+	NtCreateWaitCompletionPacket :: proc(WaitCompletionPacketHandle: ^win.HANDLE, DesiredAccess: win.ACCESS_MASK, ObjectAttributes: win.POBJECT_ATTRIBUTES) -> win.NTSTATUS ---
+	NtCancelWaitCompletionPacket :: proc(WaitCompletionPacketHandle: win.HANDLE, RemoveSignaledPacket: win.BOOLEAN) -> win.NTSTATUS ---
+}
+
+foreign import ntdll "system:ntdll.lib"
 
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) {
@@ -259,6 +384,9 @@ _destroy :: proc(l: ^Event_Loop) {
 		}
 		sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
 		for event in events[:removed] {
+			if timer_fired(l, event) {
+				continue
+			}
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
 			if op.l == l {
 				handle_taken(op)
@@ -277,6 +405,7 @@ _destroy :: proc(l: ^Event_Loop) {
 	// What came of a handle tied to this loop, for an operation of another's, is that other's, as in __tick: what the
 	// port has of those now is handed on. One of those that completes once the port is closed reaches no loop: a
 	// handle is the loop's it was made on, or tied to, and is to be done with before that loop is let go of.
+	timer_destroy(l)
 	if l.afd != nil {
 		win.CloseHandle(l.afd)
 	}
@@ -287,6 +416,9 @@ _destroy :: proc(l: ^Event_Loop) {
 			break
 		}
 		for event in events[:removed] {
+			if timer_fired(l, event) {
+				continue
+			}
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
 			assert(op.l != l)
 			route_completed(op)
@@ -373,9 +505,9 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 
 	if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
 
-	actual_timeout := compute_timeout(l, timeout, next_timeout)
+	wait := compute_wait(l, timeout, next_timeout)
 
-	if actual_timeout > 0 {
+	if wait != 0 {
 		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
 
 		// There could be a race condition where we go sleeping at the same time as things get queued
@@ -395,8 +527,11 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 
 		// The drains can add timeouts, and `timeout_exec` only puts those in
 		// `l.timeouts` without posting anything
-		actual_timeout = compute_timeout(l, timeout, check_timeouts(l))
+		wait = compute_wait(l, timeout, check_timeouts(l))
 	}
+
+	// ZSP: the wait is the port's for nothing, and the timer's, to the microsecond, for a while (see _Event_Loop.timer).
+	actual_timeout := wait_for(l, wait)
 
 	for {
 		events: [256]win.OVERLAPPED_ENTRY
@@ -425,6 +560,9 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 
 		for event in events[:entries_removed] {
 			assert(event.lpOverlapped != nil)
+			if timer_fired(l, event) {
+				continue
+			}
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
 
 			if op.l == l {
@@ -459,31 +597,17 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 
 	return nil
 
-	compute_timeout :: proc(l: ^Event_Loop, timeout: time.Duration, next_timeout: Maybe(time.Duration)) -> win.DWORD {
-		actual: win.DWORD = win.INFINITE
+	// ZSP: how long to wait, negative for as long as it takes, rather than the port's whole milliseconds at once (see
+	// wait_for).
+	compute_wait :: proc(l: ^Event_Loop, timeout: time.Duration, next_timeout: Maybe(time.Duration)) -> time.Duration {
 		if queue.len(l.completed) > 0 || mpsc_count(&l.completed_oob) > 0 {
-			actual = 0
-		} else if timeout >= 0 {
-			actual = wait_ms(timeout)
-		}
-		if nt, ok := next_timeout.?; ok {
-			actual = min(actual, wait_ms(nt))
-		}
-		return actual
-	}
-
-	// ZSP: a wait in whole milliseconds, rounded up, and short of INFINITE (odin-lang/Odin#8647). Upstream truncated it: a wait of under a
-	// millisecond, as is left of any once the system wakes a little early, was no wait, and the loop spun until it was
-	// over; and one of more than some 49 days wrapped round to a short one.
-	wait_ms :: proc(d: time.Duration) -> win.DWORD {
-		if d <= 0 {
 			return 0
 		}
-		ms := d / time.Millisecond
-		if d % time.Millisecond != 0 {
-			ms += 1
+		wait := timeout if timeout >= 0 else -1
+		if next, ok := next_timeout.?; ok {
+			wait = max(next, 0) if wait < 0 else min(wait, max(next, 0))
 		}
-		return win.DWORD(min(ms, time.Duration(win.INFINITE - 1)))
+		return wait
 	}
 
 	check_timeouts :: proc(l: ^Event_Loop) -> (expires: Maybe(time.Duration)) {
