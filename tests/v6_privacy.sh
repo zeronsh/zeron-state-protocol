@@ -70,12 +70,14 @@ TEMP=$(ip -n zv6a -6 addr show dev a0 temporary | sed -n 's/.*inet6 \(2001:db8:1
 [ -n "$TEMP" ] || { echo "no temporary address was made"; ip -n zv6a -6 addr show dev a0; exit 1; }
 ip -n zv6a -6 addr show
 ip netns exec zv6a env ZSP_V6_MADE=1 ZSP_V6_TEMP="$TEMP" ZSP_V6_SINK=2001:db8:1::99 "$BIN"
-# What came to the sink: the knock (0x40) and the STUN answer (1), each from the temporary address alone.
+# What came to the sink: the knock (0x40) and the STUN answer (1), each from the temporary address alone; and the link's
+# packet (7) from the stable one, where its peer was heard.
 want=$(python3 -c 'import ipaddress, sys; print(ipaddress.ip_address(sys.argv[1]).exploded)' "$TEMP")
+stable=$(python3 -c 'import ipaddress; print(ipaddress.ip_address("2001:db8:2::8d3c:12a7:44e0:9b1f").exploded)')
 i=0
-until [ "$(wc -l <"$T/sink")" -ge 2 ]; do i=$((i + 1)); [ $i -lt 30 ] || break; sleep 0.1; done
+until [ "$(wc -l <"$T/sink")" -ge 3 ]; do i=$((i + 1)); [ $i -lt 30 ] || break; sleep 0.1; done
 cat "$T/sink"
-[ "$(sort -u "$T/sink")" = "$(printf '%s 1\n%s 64' "$want" "$want")" ] || { echo "sent from other than $want"; exit 1; }
+[ "$(sort -u "$T/sink")" = "$(printf '%s 1\n%s 64\n%s 7' "$want" "$want" "$stable" | sort)" ] || { echo "sent from other than $want, or $stable where heard there"; exit 1; }
 # The EUI-64 ones alone.
 ip -n zv6a -6 addr flush dev a0 scope global
 a 2001:db8:1::21b:21ff:fe3a:4b5c/64 nodad

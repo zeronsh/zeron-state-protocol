@@ -127,3 +127,28 @@ stun_flood_spares_others :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, refused == 0, "%d of 3000 requests of those who ask as they should refused", refused)
 }
+
+// In the second before the clock the table keeps wraps (every 6.2 days), an entry never used is idle as at any other
+// time: a sender new to an empty table has all its burst, not what is left of a share of an entry of nobody's.
+@(test)
+stun_new_table_at_the_wrap :: proc(t: ^testing.T) {
+	wrap := Time(1 << 32) * STUN_TICK
+	for before in ([]Time{100, 500_000, 999_000}) { // µs before it
+		l: Stun_Limit
+		defer stun_limit_destroy(&l)
+		from := address_v4(198, 51, 100, 7, 1000)
+		answered := 0
+		for _ in 0 ..< 100 {
+			answered += int(stun_allowed(&l, from, wrap - before))
+		}
+		testing.expectf(t, answered == STUN_BURST, "%d µs before the wrap: %d answered", before, answered)
+	}
+	// A flood across the wrap is held as anywhere else: a second's worth, one a millisecond, from half a second before.
+	l: Stun_Limit
+	defer stun_limit_destroy(&l)
+	answered := 0
+	for ms in 0 ..< 1000 {
+		answered += int(stun_allowed(&l, address_v4(198, 51, 100, 8, 1000), wrap - 500_000 + Time(ms) * 1000))
+	}
+	testing.expectf(t, answered >= STUN_BURST && answered <= STUN_BURST + 33, "across the wrap: %d answered in a second", answered)
+}

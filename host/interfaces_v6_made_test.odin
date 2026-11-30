@@ -87,6 +87,28 @@ v6_on_a_made_network :: proc(t: ^testing.T) {
 		// To the sink: a knock, and an answer to a STUN request that came from it, which nobody asked for.
 		udp_send(&h, []byte{byte(pipe.Type.Punch)}, sink)
 		udp_input(&h, ask[:], sink)
+		// And a link's packets, to a peer heard at the stable address: from there, though the temporary one is nearer
+		// the sink.
+		b: Batch
+		b.packets[0][0], b.sizes[0], b.n = 7, 1, 1
+		udp_send_batch(&h, &b, sink, stable)
+		// A STUN request to the stable address, from an address in the temporary one's /64, is answered from where it
+		// was asked: by the socket that heard it, as the loop has it.
+		asker, aerr := net.make_bound_udp_socket(address_to({eui, 0}).address, 0)
+		if testing.expect(t, aerr == nil, "no socket at the EUI-64 address to ask from") {
+			defer net.close(asker)
+			net.set_blocking(asker, false)
+			net.send_udp(asker, ask[:], address_to({stable, u16(h.udp.port)}))
+			answered: pipe.Address
+			for began := time.tick_now(); answered.port == 0 && time.tick_since(began) < 5 * time.Second; {
+				nbio.tick(50 * time.Millisecond)
+				buf: [128]byte
+				if n, from, rerr := net.recv_udp(asker, buf[:]); rerr == nil && n > 0 && buf[0] == 1 {
+					answered = address_from(from)
+				}
+			}
+			testing.expectf(t, answered.ip == stable, "asked at the stable address, answered from %v", answered.ip)
+		}
 		// An address made meanwhile is bound as netlink says so; one let go of, let go of.
 		added := ip6("2001:db8:6::6")
 		testing.expect(t, ip_run(t, {"ip", "-6", "addr", "add", "2001:db8:6::6/64", "dev", "a0", "nodad"}))

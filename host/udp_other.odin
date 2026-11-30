@@ -7,15 +7,16 @@ import "../pipe"
 UDP_GSO :: false
 
 @(private)
-udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address) {
+udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = {}) {
 	for i in 0 ..< b.n {
-		udp_send(h, b.packets[i][:b.sizes[i]], to)
+		udp_send(h, b.packets[i][:b.sizes[i]], to, local)
 	}
 	b.n = 0
 }
 
 @(private)
 udp_receive :: proc(h: ^Host, socket: net.UDP_Socket) {
+	local := udp_local(h, socket)
 	for _ in 0 ..< 256 {
 		n, from, err := net.recv_udp(socket, h.shared)
 		if err == .Would_Block {
@@ -24,6 +25,6 @@ udp_receive :: proc(h: ^Host, socket: net.UDP_Socket) {
 		if err != nil {
 			continue // an unreachable peer, reported late; the link will notice
 		}
-		udp_input(h, h.shared[:n], address_from(from))
+		udp_input(h, h.shared[:n], address_from(from), local)
 	}
 }
