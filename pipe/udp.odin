@@ -143,8 +143,10 @@ Link :: struct {
 	probe_again: Time, // when the path's size may be probed anew, once in use; zero for at once, path_probes allowing
 	probing:     [MAX_PATH_PROBES]Nonce, // of this round's probes, whose Probed proves the path
 	probing_at:  [MAX_PATH_PROBES]Time, // when each went
-	big_acked:   u64, // one more than the largest number acknowledged of a packet larger than PACKET, not a probe
-	big_lost:    int, // packets larger than PACKET lost since, numbered from big_acked
+	carried:     [4]Carried, // packets larger than PACKET acknowledged, the latest of each size or larger (link_carried)
+	big_lost:    int, // packets larger than PACKET lost that no packet at least as large, sent after, was acknowledged for
+	big_lost_size: int, // the largest of them
+	big_lost_after: u64, // one more than the number of the latest of them
 	probed:      Maybe(Nonce), // of the last Probe that came, to be said again in Probed
 	now:         Time, // as of the last input or output
 
@@ -314,6 +316,15 @@ Sent :: struct {
 Given_Up :: struct {
 	number: u64,
 	time:   Time,
+}
+
+// A packet larger than PACKET that was acknowledged: one more than its number, and its size. A link keeps the latest of
+// each size, and of the sizes, only those larger than every one acknowledged after: an acknowledgement of a packet says
+// the path carried that size then, and nothing of larger ones.
+@(private)
+Carried :: struct {
+	after: u64,
+	size:  int,
 }
 
 // Something a packet carried that must come again if the packet does not arrive.
@@ -1416,8 +1427,8 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 			// carries it still, as nothing smaller can.
 			if !p.probe {
 				link_measure(l, p, now)
-				if int(p.size) > PACKET && number >= l.big_acked {
-					l.big_acked, l.big_lost = number + 1, 0
+				if int(p.size) > PACKET {
+					link_carried(l, number, int(p.size))
 				}
 			}
 			for c in link_chunks(l, p) {
@@ -1687,6 +1698,55 @@ link_patience :: proc(l: ^Link) -> Time {
 	return Time(1.125 * l.srtt) + MS
 }
 
+// A packet larger than PACKET, numbered so and of size, was acknowledged: the path carries that size, and all smaller.
+// It answers for the packets counted lost so far, if it is at least as large as each and went after them: a smaller one,
+// of a size the path carries though a larger one it does not, says nothing of them (on a path of 1420, packets of 1300
+// get through, and of 1452 not), nor one that went before, its word long on the way.
+@(private)
+link_carried :: proc(l: ^Link, number: u64, size: int) {
+	if size >= l.big_lost_size && number >= l.big_lost_after {
+		l.big_lost, l.big_lost_size, l.big_lost_after = 0, 0, 0
+	}
+	for c in l.carried {
+		if c.after > number && c.size >= size {
+			return // one at least as large, of later: this says no more
+		}
+	}
+	// Those it says more of let go of: of before, and smaller. The rest, in order of number, are of before and larger,
+	// or of later and smaller; it goes among them, in its place.
+	kept: [len(l.carried) + 1]Carried
+	n := 0
+	placed := false
+	for c in l.carried {
+		if c.after == 0 || (c.after <= number + 1 && c.size <= size) {
+			continue
+		}
+		if !placed && c.after > number + 1 {
+			kept[n], n, placed = {number + 1, size}, n + 1, true
+		}
+		kept[n], n = c, n + 1
+	}
+	if !placed {
+		kept[n], n = {number + 1, size}, n + 1
+	}
+	// Four at most: the oldest lets go, which says least of what is sent now.
+	first := max(n - len(l.carried), 0)
+	l.carried = {}
+	copy(l.carried[:], kept[first:n])
+}
+
+// Whether a packet as large as size, numbered so, or larger, sent after it, was acknowledged: so that losing it says
+// only that it was lost, not that the path no longer carries it.
+@(private)
+link_carries :: proc(l: ^Link, number: u64, size: int) -> bool {
+	for c in l.carried {
+		if c.after > number + 1 && c.size >= size {
+			return true
+		}
+	}
+	return false
+}
+
 @(private)
 link_lose :: proc(l: ^Link, p: ^Sent, number: u64) {
 	l.given_up[l.given_up_at] = {number, p.time}
@@ -1695,8 +1755,10 @@ link_lose :: proc(l: ^Link, p: ^Sent, number: u64) {
 	// longer carries what was proven, and says nothing of it (as when ICMP is filtered, or ignored, as the host's sockets
 	// ignore it). Without this, a link whose small packets got through, a datagram's or an acknowledgement's, kept to
 	// its size for ever, and lost every large packet, and every one that carried it again.
-	if l.mtu > PACKET && l.mtu <= PACKET_MAX && int(p.size) > PACKET && !p.probe && number >= l.big_acked {
+	if l.mtu > PACKET && l.mtu <= PACKET_MAX && int(p.size) > PACKET && !p.probe && !link_carries(l, number, int(p.size)) {
 		l.big_lost += 1
+		l.big_lost_size = max(l.big_lost_size, int(p.size))
+		l.big_lost_after = max(l.big_lost_after, number + 1)
 		if l.big_lost >= BIG_LOST {
 			link_narrow(l, l.now)
 			l.path_probes, l.probe_again = 0, 0 // probed again once idle: a path that only lost much costs no more
@@ -1790,6 +1852,13 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	}
 
 	limit := min(l.mtu, len(into)) - zsp.TAG
+	// A probe after one that gave a packet up is no larger than PACKET: else, the path having come to drop the size the
+	// link was proven at, with no word of it, each probe is lost as all before it were, nothing is heard, and the link is
+	// given up before it sees why. One that every path carries is answered, which keeps the link, and says what went
+	// before it, larger, was lost, so that link_lose finds the path narrower.
+	if l.want_probe && l.gave_up > 0 {
+		limit = min(limit, PACKET - zsp.TAG)
+	}
 	w := zsp_writer(into[:limit])
 	w.pos = HEAD
 	p: Sent
@@ -2209,7 +2278,7 @@ link_narrow :: proc(l: ^Link, now: Time) {
 	l.mtu, l.proven = PACKET, false
 	l.path_probes = MAX_PATH_PROBES
 	l.probe_again = now + PROBE_AGAIN
-	l.probing, l.big_lost = {}, 0
+	l.probing, l.big_lost, l.big_lost_size, l.big_lost_after, l.carried = {}, 0, 0, 0, {}
 	// A datagram too large to go now never would, and would hold up those after it: dropped, as any datagram may be.
 	kept := 0
 	for d in l.datagrams {
@@ -2231,7 +2300,7 @@ link_probed :: proc(l: ^Link, nonce: Nonce, now: Time) {
 	for n, i in l.probing {
 		if n == nonce && n != (Nonce{}) && now - l.probing_at[i] <= PROBED_WITHIN {
 			l.mtu, l.proven = max(l.mtu, PACKET_MAX), true
-			l.probe_again, l.probing, l.big_lost = 0, {}, 0
+			l.probe_again, l.probing, l.big_lost, l.big_lost_size, l.big_lost_after, l.carried = 0, {}, 0, 0, 0, {}
 			return
 		}
 	}

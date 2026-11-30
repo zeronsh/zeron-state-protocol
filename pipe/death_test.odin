@@ -295,37 +295,51 @@ link_keeps_its_size_on_a_slow_path :: proc(t: ^testing.T) {
 	}
 }
 
-// A proven link on a slow path that comes to drop PACKET_MAX, spoken to now and then: it narrows, and goes on, and falls
-// quiet once all is said; on #69 it did neither, at a round trip of 3 seconds.
+// A proven link on a path that comes to drop PACKET_MAX with no word of it, in the midst of a bulk send of 64 KiB: it
+// narrows, delivers it all, stays open, and falls quiet once all is said. Each probe, once one gave a packet up, filled
+// another packet of PACKET_MAX, lost too: nothing was heard, nothing more was found lost, and the link was given up first
+// wherever four timeouts and a round trip came to more than the give-up, as at round trips of 2 to 6 seconds, and on a
+// fast path after a stall had made its timeout seconds long. The probes are now no larger than PACKET.
 @(test)
 link_narrows_on_a_slow_path_and_falls_quiet :: proc(t: ^testing.T) {
-	for rtt in ([]Time{1500 * MS, 3000 * MS, 6000 * MS}) {
-		state := rand.create(43 + u64(rtt))
+	Case :: struct {
+		rtt:   Time,
+		stall: Time, // the link held up for so long first, its timeout made long by it
+	}
+	for c in ([]Case{{1500 * MS, 0}, {2000 * MS, 0}, {2500 * MS, 0}, {3000 * MS, 0}, {6000 * MS, 0}, {50 * MS, 3000 * MS}}) {
+		state := rand.create(43 + u64(c.rtt))
 		context.random_generator = rand.default_random_generator(&state)
 		n: Net
 		net_init(t, &n)
 		defer net_destroy(&n)
-		n.delay = rtt / 2
+		n.delay = c.rtt / 2
 		l := &n.links[0]
 		net_proven(t, &n)
+		if c.stall > 0 {
+			held_up(&n, c.stall)
+			for net_step(&n) {
+			}
+		}
 		n.mtu = 1420
-		sent: [dynamic]byte
-		defer delete(sent)
 		before := len(n.got[1])
+		data := make([]byte, 64 << 10)
+		defer delete(data)
+		for &b, i in data {
+			b = byte(i * 5)
+		}
+		testing.expect(t, link_write(l, 0, data), "64 KiB written at once")
 		start := n.now
-		for i := 0; n.now - start < 300_000 * MS && l.state == .Open; i += 1 {
-			chunk: [3]byte = {byte(i), byte(i >> 8), 9}
-			link_write(l, 0, chunk[:])
-			append(&sent, ..chunk[:])
-			until := n.now + 3 * rtt
-			for n.now < until && net_step(&n) {
+		for n.now - start < 300_000 * MS && l.state == .Open && len(n.got[1]) - before < len(data) {
+			if !net_step(&n) {
+				break
 			}
 		}
 		spoken := n.packets
 		for n.now - start < 900_000 * MS && net_step(&n) {
 		}
-		testing.expectf(t, !net_step(&n) && n.packets - spoken <= 200, "a path of %v ms: never quiet, %d packets after all was said", rtt / MS, n.packets - spoken)
-		testing.expectf(t, l.state == .Open, "a path of %v ms given up on", rtt / MS)
-		testing.expectf(t, string(n.got[1][before:]) == string(sent[:]), "a path of %v ms: %d of %d bytes", rtt / MS, len(n.got[1]) - before, len(sent))
+		testing.expectf(t, !net_step(&n) && n.packets - spoken <= 200, "%v: never quiet, %d packets after all was said", c, n.packets - spoken)
+		testing.expectf(t, l.state == .Open, "%v: given up on, %d of %d bytes", c, len(n.got[1]) - before, len(data))
+		testing.expectf(t, l.mtu == PACKET, "%v: at %d", c, l.mtu)
+		testing.expectf(t, string(n.got[1][before:]) == string(data), "%v: %d of %d bytes", c, len(n.got[1]) - before, len(data))
 	}
 }

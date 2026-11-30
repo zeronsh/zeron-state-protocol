@@ -651,12 +651,13 @@ given up for lost, but not once 14 seconds have passed since the probe went, nor
 probe's number proves nothing: anyone who sees the numbers either side of it come knows which never did, and the peer may say it came; the
 nonce, sealed in the probe, only who got it knows. A link sends at most three probes, then none until it is in use 60 seconds later, and so
 on; an idle link sends none. When its path is found narrower than proven, by a packet refused as too large before it left, or by three
-packets larger than 1200 lost that went after the last such acknowledged (smaller ones getting through say nothing of the size; nor does a
-path's being slow), the link sends 1200 from then, and no probe sent before proves anything after: it went by the path as it was, or never
-went. What a refused packet carried goes again at once, in packets that fit, taken neither for loss nor for congestion. A link whose peer is
-heard from another address is on another path: it sends 1200, and probes anew. A sender heeds no word of the path's size that anyone may
-forge, as ICMP's Fragmentation Needed or Packet Too Big: where its system would refuse datagrams of 1200 or less for one (for IPv4 it may be
-told as little as 576 bytes), it sends them again, fragments allowed, so that the link goes on; a probe, never.
+packets larger than 1200 lost with none at least as large acknowledged that went after them (smaller ones getting through say nothing of the
+size, nor does a path's being slow; and once a probe timeout has given a packet up for lost, each probe after it is of 1200 at most, so that
+its answer comes and says what was lost), the link sends 1200 from then, and no probe sent before proves anything after: it went by the path
+as it was, or never went. What a refused packet carried goes again at once, in packets that fit, taken neither for loss nor for congestion.
+A link whose peer is heard from another address is on another path: it sends 1200, and probes anew. A sender heeds no word of the path's
+size that anyone may forge, as ICMP's Fragmentation Needed or Packet Too Big: where its system would refuse datagrams of 1200 or less for
+one (for IPv4 it may be told as little as 576 bytes), it sends them again, fragments allowed, so that the link goes on; a probe, never.
 
 Streams are numbered: 0 is open from the start, and the dialler opens 2, 4, 6 … and the other 1, 3, 5 …, each the next of its own, implicitly by its
 first frame. Each other stream's first bytes, each way, are a header: urgency (1) ‖ after varint: it is delivered no earlier than `after` bytes of

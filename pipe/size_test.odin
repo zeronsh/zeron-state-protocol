@@ -263,11 +263,11 @@ link_probes_again_every_while_in_use :: proc(t: ^testing.T) {
 	}
 }
 
-// The path narrows with no word of it, as before, while a datagram is sent every tenth of a second: one that went alone,
-// as datagrams did, got through and was acknowledged, so that no timeout came twice running, every packet of
-// PACKET_MAX was lost, and every one that carried it again, and the link kept to its size for ever: 0 of 64 KiB arrived
-// in 30 seconds. (Datagrams now ride with what streams send, and are lost with it; the link then lived 12 seconds.)
-// Packets larger than PACKET lost BIG_LOST in a row, none acknowledged since, narrow it.
+// The path narrows with no word of it, as before, while small packets get through and are acknowledged: the short last
+// packet of what stream 0 has written, and a datagram every tenth of a second, sent alone once all of that is in flight. Every packet of PACKET_MAX was
+// lost, and every one that carried it again, and the link kept to its size for ever, for no timeout came twice running:
+// 0 of 64 KiB arrived in 30 seconds. Packets larger than PACKET lost BIG_LOST in a row, none as large acknowledged since,
+// narrow it, as soon as a small one's acknowledgement says they were lost: within a few round trips.
 @(test)
 link_narrows_when_only_small_packets_get_through :: proc(t: ^testing.T) {
 	state := rand.create(28)
@@ -281,7 +281,7 @@ link_narrows_when_only_small_packets_get_through :: proc(t: ^testing.T) {
 	l := &n.links[0]
 	before := len(n.got[1])
 	n.mtu = 1420
-	data: [64 << 10]byte
+	data: [8 << 10]byte // all of it in flight at once, so that what follows it goes alone
 	for &b, i in data {
 		b = byte(i * 7)
 	}
@@ -302,7 +302,9 @@ link_narrows_when_only_small_packets_get_through :: proc(t: ^testing.T) {
 	testing.expectf(t, len(n.got[1]) - before == len(data), "%d of %d bytes in %v ms", len(n.got[1]) - before, len(data), (n.now - start) / MS)
 	testing.expect_value(t, l.mtu, PACKET)
 	testing.expect_value(t, l.state, Link_State.Open)
-	testing.expectf(t, n.now - start < 10_000 * MS, "%v ms", (n.now - start) / MS) // before LINK_GIVE_UP, by its third packet given up
+	// The short last packet's acknowledgement a round trip (100 ms) in, which says the larger before it were lost, and
+	// what they carried sent again at PACKET and acknowledged a round trip after that.
+	testing.expectf(t, n.now - start <= 300 * MS, "%v ms", (n.now - start) / MS)
 }
 
 // And so when the peer, to keep the link at a size the path does not carry, acknowledges packets the link gave up for
@@ -431,4 +433,51 @@ link_probe_in_a_packet_not_taken_is_not_answered :: proc(t: ^testing.T) {
 	link_input(&n.links[1], out, n.now)
 	_, echoing := n.links[1].probed.?
 	testing.expect(t, !echoing, "a Probe in a packet not taken is to be answered")
+}
+
+// A path of 1420, as WireGuard's, IPsec's, GRE's or IPv6 over PPPoE, carries packets up to some 1390 and drops those
+// larger: packets of sizes between PACKET and PACKET_MAX that get through say nothing of the larger ones lost. They
+// once answered for them, and the link never narrowed: stream 0's 4 KiB went in packets of some 1430, all lost, beside
+// another stream's 1280 bytes, or a datagram of 1250, every 50 ms, which got through: 0 of 4096 in 30 s, or 138.
+@(test)
+link_narrows_though_smaller_large_packets_get_through :: proc(t: ^testing.T) {
+	for datagrams in ([]bool{false, true}) {
+		state := rand.create(33)
+		context.random_generator = rand.default_random_generator(&state)
+		n: Net
+		net_init(t, &n)
+		defer net_destroy(&n)
+		n.delay = 20 * MS
+		n.rate = 12.5
+		net_proven(t, &n)
+		l := &n.links[0]
+		n.mtu = 1420
+		before := len(n.got[1])
+		data: [4096]byte
+		for &b, i in data {
+			b = byte(i * 3)
+		}
+		testing.expect(t, link_write(l, 0, data[:]))
+		other, ok := link_open(l, 1, 0)
+		testing.expect(t, ok)
+		start := n.now
+		next := start + 10 * MS
+		middling: [1280]byte
+		for n.now - start < 30_000 * MS && len(n.got[1]) - before < len(data) && l.state == .Open {
+			if n.now >= next {
+				if datagrams {
+					link_datagram(l, middling[:1250])
+				} else {
+					link_write(l, other, middling[:])
+				}
+				next += 50 * MS
+			}
+			if !net_step(&n) {
+				n.now = next
+			}
+			n.now = min(n.now, next)
+		}
+		testing.expectf(t, len(n.got[1]) - before == len(data), "datagrams %v: %d of %d in %v ms", datagrams, len(n.got[1]) - before, len(data), (n.now - start) / MS)
+		testing.expectf(t, l.mtu == PACKET && l.state == .Open, "datagrams %v: %v at %d", datagrams, l.state, l.mtu)
+	}
 }
