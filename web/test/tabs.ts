@@ -8,7 +8,7 @@ import { createServer as tcp, connect as dial, type AddressInfo, type Server, ty
 import { join } from "node:path";
 import { Chrome, findChrome, type Page } from "./chrome.ts";
 import { ready, testBundle } from "./bundle.ts";
-import { cleanUp, node, procs, ROOT, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
+import { cleanUp, node, procs, relayKeeps, ROOT, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
 import { Client, columns } from "../src/client.ts";
 
 // `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
@@ -162,7 +162,7 @@ async function relay(token: string, port = 0): Promise<Started> {
     p.stdout!.on("data", (d) => {
       out += d;
       const m = /(\w{64}) listening on ws:\/\/(\S+)/.exec(out);
-      if (m) resolve({ key: m[1], address: m[2], url: "ws://127.0.0.1:" + m[2].split(":").pop(), p });
+      if (m) resolve({ key: m[1], address: m[2], url: "ws://127.0.0.1:" + m[2].split(":").pop(), p, local: true });
     });
     p.on("exit", (code) => reject(new Error(`the relay exited with ${code}`)));
   });
@@ -625,6 +625,7 @@ const tests: Record<string, () => Promise<void>> = {
     const sid = zspd("create", owner);
     zspd("relay", owner, via.key, via.url);
     let o = await node("run", owner, "--credential=first");
+    await relayKeeps(r, sid);
     const reader = () => new Client({ connect: zspdConnect(o.address), credential: token(owner) });
     let watching = reader();
     let titles = "";
@@ -645,6 +646,7 @@ const tests: Record<string, () => Promise<void>> = {
       await stop(r.p);
       r = await relay(t, port);
       o = await node("run", owner, `--credential=${t}`);
+      await relayKeeps(r, sid);
       watching = reader();
       watch(watching);
     };
@@ -954,6 +956,7 @@ const tests: Record<string, () => Promise<void>> = {
     const sid = zspd("create", owner);
     zspd("relay", owner, via.key, via.url);
     let o = await node("run", owner, "--credential=first");
+    await relayKeeps(r, sid);
     let titles = "";
     const watch = () => {
       const c = new Client({ connect: zspdConnect(o.address), credential: token(owner) });
@@ -974,6 +977,7 @@ const tests: Record<string, () => Promise<void>> = {
     r = await relay("second");
     way.to(r.address);
     o = await node("run", owner, "--credential=second");
+    await relayKeeps(r, sid);
     watching = watch();
     const t = Date.now();
     await call(a, "setCredential", "cu", "second");
@@ -999,6 +1003,7 @@ const tests: Record<string, () => Promise<void>> = {
     const sid = zspd("create", owner);
     zspd("relay", owner, via.key, via.url);
     const o = await node("run", owner, "--credential=any");
+    await relayKeeps(r, sid);
     let titles = "";
     const watching = new Client({ connect: zspdConnect(o.address), credential: token(owner) });
     watching.window({ scope: 1, list: "notes", table: { title: columns.string(16) } }, (st) => (titles = st.rows.map((x) => x.title).join()));
@@ -1034,6 +1039,7 @@ const tests: Record<string, () => Promise<void>> = {
     const sid = zspd("create", owner);
     zspd("relay", owner, via.key, via.url);
     let o = await node("run", owner, "--credential=first");
+    await relayKeeps(r, sid);
     let watching: Client | undefined;
     let titles = "";
     const watch = () => {
@@ -1048,6 +1054,7 @@ const tests: Record<string, () => Promise<void>> = {
       await stop(r.p);
       r = await relay(t, port);
       o = await node("run", owner, `--credential=${t}`);
+      await relayKeeps(r, sid);
       watch();
     };
     const a = await page();
@@ -1108,6 +1115,7 @@ const tests: Record<string, () => Promise<void>> = {
     const sid = zspd("create", owner);
     zspd("relay", owner, via.key, via.url);
     let o = await node("run", owner, "--credential=first");
+    await relayKeeps(r, sid);
     let watching: Client | undefined;
     let titles = "";
     const watch = () => {
@@ -1122,6 +1130,7 @@ const tests: Record<string, () => Promise<void>> = {
       await stop(r.p);
       r = await relay(t, port);
       o = await node("run", owner, `--credential=${t}`);
+      await relayKeeps(r, sid);
       watch();
     };
     const a = await page();

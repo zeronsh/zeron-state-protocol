@@ -19,6 +19,7 @@ export interface Started {
   address: string;
   url: string;
   p: ChildProcess;
+  local?: boolean; // the Durable Object under workerd here
 }
 
 function started(p: ChildProcess, name: string): Promise<Started> {
@@ -53,7 +54,18 @@ export async function cloud(env: Record<string, string> = {}): Promise<Started> 
     procs.push(p);
     return { key, address: at.host, url: remote.replace(/\/$/, ""), p };
   }
-  return started(spawn(process.execPath, [join(ROOT, "relay", "dev.mjs")], { ...log("cloud"), env: { ...process.env, ...env } }), "cloud");
+  const relay = await started(spawn(process.execPath, [join(ROOT, "relay", "dev.mjs")], { ...log("cloud"), env: { ...process.env, ...env } }), "cloud");
+  return { ...relay, local: true };
+}
+
+// Waits until the Durable Object of a space has kept something, as it does its roster once a member comes: workerd makes
+// the object's SQLite as it first keeps anything, with fsyncs on the one thread everything there runs on, and on a slow
+// disk whoever reached it meanwhile waited seconds to be heard. That is setting the relay up, as starting it is, and is
+// given as long as that, not the while a test then waits for what it tests. Nothing to wait for of any other relay.
+export async function relayKeeps(relay: { url: string; local?: boolean }, space: string): Promise<void> {
+  if (!relay.local) return;
+  const at = relay.url.replace(/^ws/, "http") + "/" + space + "?stats";
+  await eventually("the relay keeps the space", async () => JSON.parse(await (await fetch(at)).text()).storage.rowsWritten > 0, 120000);
 }
 
 export const token = (dir: string) => readFileSync(join(dir, "token"), "utf8");

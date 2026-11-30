@@ -35,6 +35,14 @@ const mf = new Miniflare({
   durableObjectsPersist: process.env.PERSIST ?? false,
 });
 const url = await mf.ready;
+// The bucket is made before anyone is let in: workerd makes it, as it keeps all it keeps, with fsyncs on the one thread
+// everything here runs on, and on a slow disk making it held up for seconds whoever reached the relay as the first
+// space was first checkpointed. Its first put and delete are its making; nothing of them is left.
+if (!process.env.NO_R2) {
+  const bucket = await mf.getR2Bucket("STORE");
+  await bucket.put("made", "");
+  await bucket.delete("made");
+}
 const key = (await (await fetch(url)).text()).trim();
 console.log(`${key} listening on ws://${url.host}`);
 process.on("SIGTERM", async () => { await mf.dispose(); process.exit(0); });
