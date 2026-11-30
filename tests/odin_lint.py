@@ -30,17 +30,29 @@ host/inherit/inherit_test.odin). So outside tests, each is to be made so as it i
 a CreateProcess in another thread may come between. So this fails on:
 
 - core:os's `.Inheritable` (or `O_INHERITABLE`), wherever it is named;
-- an open, openat, socket, eventfd or pipe2 of core:sys/posix or core:sys/linux, or an accept, openat or socket of
-  core:sys/linux/uring, whose flags do not add CLOEXEC (or POSIX_SOCK_CLOEXEC), in the call or in what the name given is assigned in the file (but a
-  posix.socket in a file built for macOS alone, which has no SOCK_CLOEXEC, followed at once by fcntl(.SETFD, FD_CLOEXEC)); and posix.accept, linux.accept,
-  posix.pipe, linux.pipe, posix.dup, linux.dup and dup2, which cannot, but in a file built for macOS alone, which has no
-  other way;
+- a call of core:sys/posix or core:sys/linux that makes a descriptor and can make it close-on-exec (open, openat,
+  socket, socketpair, accept4, eventfd, pipe2, dup3, epoll_create1, inotify_init1, timerfd_create, memfd_create,
+  signalfd4, fanotify_init, userfaultfd, perf_event_open, posix_openpt, ...), or an accept, openat or socket of
+  core:sys/linux/uring, whose flags do not add a CLOEXEC (CLOEXEC, SOCK_CLOEXEC, POSIX_SOCK_CLOEXEC, ...): in the call,
+  or in what a name given there is assigned (or incl'd) in the same procedure or at the file's top; and on one that
+  takes it away (`- {.CLOEXEC}`, `&~`, `-=`, excl) anywhere it is looked for. Not pidfd_open, pidfd_getfd,
+  io_uring_setup or shm_open, whose descriptor the system always makes close-on-exec;
+- one that cannot (accept, pipe, dup, dup2, epoll_create, inotify_init, signalfd, creat, mkstemp, and fcntl(.DUPFD)),
+  but accept, pipe, dup and dup2, and a socket, socketpair or accept4 without CLOEXEC, in a file built for macOS
+  alone, which has no other way, where what it makes is assigned to a name as a statement of its own (given by
+  `&name`, of a pipe or a socketpair) and fcntl(.SETFD, FD_CLOEXEC) is called on that very descriptor in one of the
+  two statements after (on both of a pipe's in the four after);
+- any of these named but to call it (`mk := posix.socket`), as what it makes through another name is not seen;
 - in host/, third_party/nbio/, zspd/, examples/ and bench/: core:net's create_socket, listen_tcp, dial_tcp,
   make_bound_udp_socket, make_unbound_udp_socket and accept_tcp in a file built for anything but Linux (core:net makes
   its sockets close-on-exec only there), and accept_tcp anywhere (not even there): third_party/nbio's are;
-- on Windows: ws2's `socket`, inheritable as it is made; WSASocketW without WSA_FLAG_NO_HANDLE_INHERIT; a
-  SECURITY_ATTRIBUTES with `bInheritHandle = true`; HANDLE_FLAG_INHERIT; and DuplicateHandle asked to make an
-  inheritable one (its sixth argument not `false`).
+- on Windows: ws2's `socket`, inheritable as it is made; WSASocketW without WSA_FLAG_NO_HANDLE_INHERIT; either named
+  but to call it; a SECURITY_ATTRIBUTES with `bInheritHandle = true`; HANDLE_FLAG_INHERIT; OBJ_INHERIT (as
+  NtCreateFile's OBJECT_ATTRIBUTES would have it); DuplicateHandle asked to make an inheritable one (its sixth argument
+  not `false`); and core:os's pipe in a file built for Windows, whose handles it makes inheritable.
+
+What these cannot tell exactly they fail on, and a line may say why it is fine, on it or the line before:
+`// lint-inherit: why` (as third_party/nbio's macOS accept, whose one caller makes it close-on-exec at once).
 
 A test's logger. core:testing counts a test's failures in the logger it runs the test with: a test that sets
 context.logger to another loses every failure it says, and passes having checked nothing. So a test sets it only to
@@ -560,56 +572,153 @@ def trunc_uses(toks, os_names):
     return sorted(set(found))
 
 
-# Calls of core:sys/posix and core:sys/linux that make a descriptor: each to say CLOEXEC in its flags.
-CLOEXEC_CALLS = {"open", "openat", "socket", "eventfd", "pipe2"}
-# Those that cannot: not to be called, but where nothing else will do (macOS, which has no accept4, pipe2 or SOCK_CLOEXEC).
-NO_CLOEXEC_CALLS = {"accept", "pipe", "dup", "dup2"}
+# Calls of core:sys/posix and core:sys/linux that make a descriptor and can make it close-on-exec as they do: each to
+# say so in its flags, by a name with CLOEXEC in it (CLOEXEC, O_CLOEXEC, SOCK_CLOEXEC, POSIX_SOCK_CLOEXEC, EPOLL_CLOEXEC,
+# IN_CLOEXEC, TFD_CLOEXEC, MFD_CLOEXEC, FAN_CLOEXEC, PERF_FLAG_FD_CLOEXEC, ...), added and not taken away.
+CLOEXEC_CALLS = {"open", "openat", "openat2", "socket", "socketpair", "accept4", "eventfd", "pipe2", "dup3",
+                 "epoll_create1", "inotify_init1", "timerfd_create", "memfd_create", "signalfd4", "fanotify_init",
+                 "userfaultfd", "perf_event_open", "posix_openpt", "open_by_handle_at", "mkostemp"}
+# Those that cannot: not to be called, but in a file built for macOS alone (which has no accept4, pipe2, dup3 or
+# SOCK_CLOEXEC), and there with fcntl(.SETFD, FD_CLOEXEC) on what it made at once after.
+NO_CLOEXEC_CALLS = {"accept", "pipe", "dup", "dup2", "epoll_create", "inotify_init", "signalfd", "creat", "mkstemp"}
+# Those whose descriptor the system always makes close-on-exec: pidfd_open and pidfd_getfd (pidfd_open(2),
+# pidfd_getfd(2)), io_uring_setup (io_uring_setup(2)), and shm_open (POSIX sets FD_CLOEXEC on it).
+ALWAYS_CLOEXEC_CALLS = {"pidfd_open", "pidfd_getfd", "io_uring_setup", "shm_open"}
 # Where a socket is made by what this repository ships: the host an embedder links, its nbio, zspd and the examples and
 # benches built on them. Not tests, nor tests/upstream's repros.
 SOCKET_DIRS = ("host", "third_party/nbio", "zspd", "examples", "bench")
 NET_MAKERS = {"create_socket", "listen_tcp", "dial_tcp", "make_bound_udp_socket", "make_unbound_udp_socket", "accept_tcp"}
+INHERIT_NOTE = re.compile(r"//\s*lint-inherit:\s*\S")
 
 
-def says_cloexec(toks, stmts, s, e):
-    """Whether toks[s:e], the arguments of a call, add CLOEXEC: there, or, of a name given there, in what it is assigned
-    in the file, and never taken away."""
-    names = set()
-    for k in range(s, e):
+def flag_terms(toks, s, e):
+    """The terms of the flags expression toks[s:e], as (start, end, added): split at its operators outside brackets, each
+    taken away if `-` or `&~` comes before it, else added."""
+    terms, depth, start, added = [], 0, s, True
+    k = s
+    while k < e:
         t = toks[k][1]
-        if toks[k][0] == "ident" and t in ("CLOEXEC", "POSIX_SOCK_CLOEXEC", "SOCK_CLOEXEC", "O_CLOEXEC"):
-            return True
-        if toks[k][0] == "ident" and not (k >= 1 and toks[k - 1][1] == "."):
-            names.add(t)
+        if t in "([{":
+            depth += 1
+        elif t in ")]}":
+            depth -= 1
+        elif depth == 0 and toks[k][0] == "punct" and t in ("-", "+", "|", "&~", "-=", "|=", "+=", "&~="):
+            if k > start:
+                terms.append((start, k, added))
+            added = t not in ("-", "&~", "-=", "&~=")
+            start = k + 1
+        k += 1
+    if e > start:
+        terms.append((start, e, added))
+    return terms
+
+
+def cloexec_in(toks, s, e):
+    """Whether toks[s:e] name a CLOEXEC flag, added, and none taken away: (added, taken)."""
     added = taken = False
+    for a, b, plus in flag_terms(toks, s, e):
+        has = any(toks[k][0] == "ident" and "CLOEXEC" in toks[k][1] for k in range(a, b))
+        if has and plus:
+            added = True
+        elif has:
+            taken = True
+    return added, taken
+
+
+def says_cloexec(toks, stmts, s, e, scope):
+    """Whether toks[s:e], the arguments of a call, add CLOEXEC: there, or, of a name given there, in what it is assigned
+    (or incl'd, or excl'd) in the procedure the call is in, or at the file's top, and never take it away. scope is
+    (open, close) of that procedure's body, or None at the top."""
+    names = set()
+    added = taken = False
+    for a, b in split_depth0(toks, s, e, {","}):
+        plus, minus = cloexec_in(toks, a, b)
+        added, taken = added or plus, taken or minus
+        for k in range(a, b):
+            if toks[k][0] == "ident" and not (k >= 1 and toks[k - 1][1] == "."):
+                names.add(toks[k][1])
+    if taken:
+        return False
+    if added:
+        return True
     for a, b in stmts:
-        if b - a < 3 or toks[a][1] not in names:
+        if not (scope is not None and scope[0] < a < scope[1] or toplevel_stmt(toks, a)):
+            continue  # another procedure's: a name there is not the one given here
+        if b - a < 3:
             continue
-        op = next((k for k in range(a, b) if toks[k][0] == "punct" and toks[k][1] in ASSIGN), None)
+        if toks[a][1] in ("incl", "excl") and toks[a + 1][1] == "(":
+            target = next((toks[k][1] for k in range(a + 2, b) if toks[k][0] == "ident"), None)
+            if target in names:
+                has = any(toks[k][0] == "ident" and "CLOEXEC" in toks[k][1] for k in range(a + 2, b))
+                if toks[a][1] == "incl":
+                    added = added or has
+                else:
+                    taken = taken or has
+            continue
+        if toks[a][1] not in names:
+            continue
+        op = next((k for k in range(a, b) if toks[k][0] == "punct" and toks[k][1] in ASSIGN | {"::"}), None)
         if op is None or op != a + 1 and not (toks[a + 1][1] == ":" and op == a + 3):
             continue
-        has = any(toks[k][0] == "ident" and "CLOEXEC" in toks[k][1] for k in range(op + 1, b))
+        plus, minus = cloexec_in(toks, op + 1, b)
         if toks[op][1] in ("-=", "&~="):
-            taken = taken or has
+            taken = taken or plus or minus
         else:
-            added = added or has
+            added, taken = added or plus, taken or minus
     return added and not taken
 
 
-def cloexec_set_next(toks, stmts, close):
-    """Whether one of the two statements after the one that ends at toks[close] sets FD_CLOEXEC by fcntl(.SETFD): as
-    macOS, which has no SOCK_CLOEXEC, has a socket made close-on-exec at once after, the one way it can be there."""
-    after = [k for k, (a, b) in enumerate(stmts) if a <= close < b]
+_BODIES = {}
+
+
+def toplevel_stmt(toks, a):
+    """Whether the statement at toks[a] is at the file's top, outside every procedure."""
+    key = id(toks)
+    if key not in _BODIES:
+        _BODIES.clear()
+        _BODIES[key] = proc_bodies(toks)
+    return innermost(_BODIES[key], a) is None
+
+
+def assigned_to(toks, stmts, i):
+    """The one name the call at toks[i] (a selector's name) is assigned to as a whole statement, `x := p.f(...)` or
+    `x = p.f(...)` (or `x, err := ...`'s first), or None."""
+    st = next(((a, b) for a, b in stmts if a <= i < b), None)
+    if st is None:
+        return None, None
+    a, b = st
+    op = next((k for k in range(a, i) if toks[k][0] == "punct" and toks[k][1] in (":=", "=")), None)
+    if op is None or op != i - 3 or op != a + 1 or toks[a][0] != "ident":
+        return None, st
+    return toks[a][1], st
+
+
+def fcntl_cloexec_on(toks, stmts, st, scope, names, within):
+    """Whether, of the `within` statements after st in the same procedure, fcntl(.SETFD, FD_CLOEXEC) is called on each of
+    names (as written: `fd`, `fds[0]`)."""
+    after = [k for k, x in enumerate(stmts) if x == st]
     if not after:
         return False
-    for a, b in stmts[after[0] + 1:after[0] + 3]:
-        names = {toks[k][1] for k in range(a, b) if toks[k][0] == "ident"}
-        if {"fcntl", "SETFD", "FD_CLOEXEC"} <= names:
-            return True
-    return False
+    left = set(names)
+    for a, b in stmts[after[0] + 1:after[0] + 1 + within]:
+        if scope is not None and not (scope[0] < a < scope[1]):
+            break
+        for k in range(a, b):
+            if toks[k][1] == "fcntl" and k + 1 < b and toks[k + 1][1] == "(":
+                close = matching(toks, k + 1)
+                args = split_depth0(toks, k + 2, close, {","})
+                if len(args) < 3:
+                    continue
+                first = "".join(toks[x][1] for x in range(*args[0]))
+                rest = {toks[x][1] for x in range(args[1][0], close) if toks[x][0] == "ident"}
+                if {"SETFD", "FD_CLOEXEC"} <= rest:
+                    left.discard(first)
+    return not left
 
 
-def inherit_uses(path, toks, stmts, named, oses):
-    """The lines on which a descriptor or handle is made that a process started is handed (see above)."""
+def inherit_uses(path, toks, stmts, named, oses, lines=()):
+    """The lines on which a descriptor or handle is made that a process started is handed (see above). A line that says
+    why it is fine, on it or the line before (`// lint-inherit: why`), is passed over: for what the rules cannot tell."""
     found = []
     rel = path.replace(os.sep, "/")
     test = rel.endswith("_test.odin") or "/tests/" in "/" + rel
@@ -619,6 +728,12 @@ def inherit_uses(path, toks, stmts, named, oses):
     net_names = set(n for n, p in named.items() if p == "core:net")
     win_names = set(n for n, p in named.items() if p == "core:sys/windows")
     uring_names = set(n for n, p in named.items() if p == "core:sys/linux/uring")
+    bodies = proc_bodies(toks)
+    darwin = oses == {"darwin"}
+
+    def note(line):
+        return any(0 < n <= len(lines) and INHERIT_NOTE.search(lines[n - 1]) for n in (line, line - 1))
+
     for i, (kind, text, line) in enumerate(toks):
         if kind != "ident":
             continue
@@ -629,32 +744,77 @@ def inherit_uses(path, toks, stmts, named, oses):
             found.append((line, "core:os's .Inheritable: a file so opened is handed to every process started"))
         if test:
             continue
-        if owner in sys_names and text in CLOEXEC_CALLS and call:
+        what = None
+        body = innermost(bodies, i)
+        scope = (body[0], body[1]) if body else None
+        if owner in sys_names and text in CLOEXEC_CALLS | NO_CLOEXEC_CALLS and not call:
+            what = f"{owner}.{text} named but to call it: what it makes through another name is not seen to be close-on-exec"
+        elif owner in sys_names and text in CLOEXEC_CALLS and call:
             close = matching(toks, i + 1)
-            if not says_cloexec(toks, stmts, i + 2, close) and not (text == "socket" and oses == {"darwin"} and cloexec_set_next(toks, stmts, close)):
-                found.append((line, f"{owner}.{text} without CLOEXEC: what it makes is handed to every process started"))
+            if not says_cloexec(toks, stmts, i + 2, close, scope):
+                if darwin and text in ("socket", "socketpair", "accept4") and not cloexec_in(toks, i + 2, close)[1]:
+                    what = macos_after(toks, stmts, i, close, text, scope, owner)
+                else:
+                    what = f"{owner}.{text} without CLOEXEC: what it makes is handed to every process started"
         elif owner in uring_names and text in ("accept", "openat", "socket") and call:
-            if not says_cloexec(toks, stmts, i + 2, matching(toks, i + 1)):
-                found.append((line, f"{owner}.{text} without CLOEXEC: what it makes is handed to every process started"))
-        elif owner in sys_names and text in NO_CLOEXEC_CALLS and call and oses != {"darwin"}:
-            found.append((line, f"{owner}.{text}, which cannot make what it makes close-on-exec: use its CLOEXEC form"))
+            if not says_cloexec(toks, stmts, i + 2, matching(toks, i + 1), scope):
+                what = f"{owner}.{text} without CLOEXEC: what it makes is handed to every process started"
+        elif owner in sys_names and text in NO_CLOEXEC_CALLS and call:
+            if darwin and text in ("accept", "pipe", "dup", "dup2"):
+                what = macos_after(toks, stmts, i, matching(toks, i + 1), text, scope, owner)
+            else:
+                what = f"{owner}.{text}, which cannot make what it makes close-on-exec: use its CLOEXEC form"
+        elif owner in sys_names and text == "fcntl" and call:
+            close = matching(toks, i + 1)
+            if any(toks[k][1] in ("DUPFD", "F_DUPFD") for k in range(i + 2, close)):
+                what = f"{owner}.fcntl(.DUPFD), whose descriptor is handed to every process started: use .DUPFD_CLOEXEC"
+        elif owner in os_names and text == "pipe" and call and "windows" in oses:
+            what = "os.pipe in a file built for Windows, whose handles core:os makes inheritable (bInheritHandle = true)"
         elif owner in net_names and text in NET_MAKERS and linker and (text == "accept_tcp" or oses - {"linux"}):
-            found.append((line, f"net.{text}, whose socket is handed to every process started (but on Linux): use third_party/nbio's"))
+            what = f"net.{text}, whose socket is handed to every process started (but on Linux): use third_party/nbio's"
         elif owner in win_names and text == "socket" and call:
-            found.append((line, "ws2's socket, which makes an inheritable socket: use WSASocketW with WSA_FLAG_NO_HANDLE_INHERIT"))
+            what = "ws2's socket, which makes an inheritable socket: use WSASocketW with WSA_FLAG_NO_HANDLE_INHERIT"
         elif owner in win_names and text == "WSASocketW" and call:
             close = matching(toks, i + 1)
             if not any(toks[k][1] == "WSA_FLAG_NO_HANDLE_INHERIT" for k in range(i + 2, close)):
-                found.append((line, "WSASocketW without WSA_FLAG_NO_HANDLE_INHERIT: the socket is inheritable"))
-        elif owner in win_names and text == "HANDLE_FLAG_INHERIT":
-            found.append((line, "HANDLE_FLAG_INHERIT: a handle made inheritable"))
+                what = "WSASocketW without WSA_FLAG_NO_HANDLE_INHERIT: the socket is inheritable"
+        elif owner in win_names and text in ("socket", "WSASocketW") and not call:
+            what = f"{owner}.{text} named but to call it: what it makes through another name is not seen to be uninheritable"
+        elif text == "HANDLE_FLAG_INHERIT" and (owner in win_names or not selector):
+            what = "HANDLE_FLAG_INHERIT: a handle made inheritable"
+        elif text == "OBJ_INHERIT" and (owner in win_names or not selector):
+            what = "OBJ_INHERIT: an object's handle, as NtCreateFile opens it, made inheritable"
         elif owner in win_names and text == "DuplicateHandle" and call:
             args = split_depth0(toks, i + 2, matching(toks, i + 1), {","})
             if len(args) < 6 or [toks[k][1] for k in range(*args[5])] not in (["false"], ["FALSE"]):
-                found.append((line, "DuplicateHandle whose sixth argument is not false: the handle may be inheritable"))
+                what = "DuplicateHandle whose sixth argument is not false: the handle may be inheritable"
         elif text == "bInheritHandle" and i + 2 < len(toks) and toks[i + 1][1] in ("=", ":") and toks[i + 2][1] not in ("false", "FALSE"):
-            found.append((line, "a SECURITY_ATTRIBUTES whose handle is inheritable"))
+            what = "a SECURITY_ATTRIBUTES whose handle is inheritable"
+        if what and not note(line):
+            found.append((line, what))
     return found
+
+
+def macos_after(toks, stmts, i, close, text, scope, owner):
+    """What is wrong, or None, of a descriptor made in a file built for macOS alone by a call that cannot make it
+    close-on-exec: it is to be assigned to a name as the whole statement, and fcntl(.SETFD, FD_CLOEXEC) called on it in
+    one of the two statements after (on each of the two of a pipe, or a socketpair, in the four after)."""
+    if text in ("pipe", "socketpair"):
+        args = split_depth0(toks, i + 2, close, {","})
+        last = args[-1] if args else None
+        if not last or toks[last[0]][1] != "&" or last[1] - last[0] != 2:
+            return f"{owner}.{text} on macOS given other than &a name: the two it makes are not seen made close-on-exec at once"
+        name = toks[last[0] + 1][1]
+        st = next(((a, b) for a, b in stmts if a <= i < b), None)
+        if st and fcntl_cloexec_on(toks, stmts, st, scope, {name + "[0]", name + "[1]"}, 4):
+            return None
+        return f"{owner}.{text} on macOS without fcntl(.SETFD, FD_CLOEXEC) on {name}[0] and {name}[1] at once after"
+    name, st = assigned_to(toks, stmts, i)
+    if name is None:
+        return f"{owner}.{text} on macOS not assigned to a name as a statement of its own: what it makes is not seen made close-on-exec"
+    if fcntl_cloexec_on(toks, stmts, st, scope, {name}, 2):
+        return None
+    return f"{owner}.{text} on macOS without fcntl({name}, .SETFD, FD_CLOEXEC) at once after: what it makes is handed to every process started"
 
 
 def proc_bodies(toks):
@@ -1340,7 +1500,7 @@ def lint_file(path, src, wasi_built, under_test=False, in_helper=False, main_onl
                 found.append((line, "net.enumerate_interfaces in a file built for macOS, OpenBSD or NetBSD: it gathers with map_entry there", ISSUE))
             if owner in all_net_names and text == "set_option":
                 found.append((line, "net.set_option sets integer and bool options to the bytes of a pointer: use nbio.set_socket_option", OPTION_ISSUE))
-    for line, what in inherit_uses(path, toks, stmts, named, oses):
+    for line, what in inherit_uses(path, toks, stmts, named, oses, src.splitlines()):
         found.append((line, what, INHERIT_ISSUE))
     if "windows" in oses:
         if "core:os" in by_path:
@@ -2107,7 +2267,7 @@ b :: proc() {
 """,
     "i/accept_darwin.odin": """package i
 import "core:sys/posix"
-a :: proc() { _ = posix.accept(0, nil, nil) } // macOS has no accept4
+a :: proc() { _ = posix.accept(0, nil, nil) } // use inherit
 """,
     "i/net.odin": """package i
 import "core:net"
@@ -2161,6 +2321,97 @@ m :: proc() {
     "host/net_test.odin": """package host
 import "core:net"
 t :: proc() { _, _ = net.listen_tcp({}) }
+""",
+    "j/more.odin": """package j
+import "core:sys/posix"
+import "core:sys/linux"
+import "core:os"
+import win "core:sys/windows"
+FLAGS :: posix.O_Flags{.RDWR, .CLOEXEC}
+m1 :: proc(name: cstring) {
+	_ = posix.open(name, {.RDWR} - {.CLOEXEC}) // use inherit
+	_ = posix.open(name, {.RDWR, .CLOEXEC} - {.CLOEXEC}) // use inherit
+	_ = posix.open(name, {.RDWR} &~ {.CLOEXEC}) // use inherit
+	_ = posix.open(name, FLAGS)
+	_ = posix.open(name, FLAGS - {.CLOEXEC}) // use inherit
+	_, _ = linux.epoll_create1({}) // use inherit
+	_, _ = linux.epoll_create1({.CLOEXEC})
+	_, _ = linux.epoll_create() // use inherit
+	_, _ = linux.inotify_init1({}) // use inherit
+	_, _ = linux.inotify_init1({.CLOEXEC})
+	_, _ = linux.inotify_init() // use inherit
+	_, _ = linux.timerfd_create(.MONOTONIC, {}) // use inherit
+	_, _ = linux.timerfd_create(.MONOTONIC, {.CLOEXEC})
+	_, _ = linux.memfd_create("x", {}) // use inherit
+	_, _ = linux.memfd_create("x", {.CLOEXEC})
+	_, _ = linux.dup3(0, 1, {}) // use inherit
+	_, _ = linux.dup3(0, 1, {.CLOEXEC})
+	pair: [2]linux.Fd
+	_ = linux.socketpair(.UNIX, .STREAM, .HOPOPT, &pair) // use inherit
+	_ = linux.socketpair(.UNIX, linux.Socket_Type(u32(linux.Socket_Type.STREAM) | SOCK_CLOEXEC), .HOPOPT, &pair)
+	ppair: [2]posix.FD
+	_ = posix.socketpair(.UNIX, .STREAM, .IP, &ppair) // use inherit
+	_, _ = linux.pidfd_open(1, {}) // the kernel makes it close-on-exec, always (pidfd_open(2))
+	_ = posix.fcntl(0, .DUPFD, 3) // use inherit
+	_ = posix.fcntl(0, .DUPFD_CLOEXEC, 3)
+	_ = posix.creat(name, {}) // use inherit
+	_ = posix.mkstemp(name) // use inherit
+	mk := posix.socket // use inherit
+	_ = mk
+	_ = posix.socket(.INET, .STREAM) // lint-inherit: a fixture of the annotation, which passes over what it says is fine
+	_ = os.pipe
+}
+m2 :: proc(name: cstring) {
+	flags := posix.O_Flags{.RDWR, .CLOEXEC}
+	_ = posix.open(name, flags)
+	_ = win.OBJ_INHERIT // use inherit
+}
+m3 :: proc(name: cstring) {
+	flags := posix.O_Flags{.RDWR}
+	_ = posix.open(name, flags) // use inherit
+	excl_too := posix.O_Flags{.RDWR, .CLOEXEC}
+	excl(&excl_too, posix.O_Flag_Bits.CLOEXEC)
+	_ = posix.open(name, excl_too) // use inherit
+}
+SOCK_CLOEXEC :: 0o2000000
+""",
+    "j/pipe_windows.odin": """package j
+import "core:os"
+w :: proc() {
+	_, _, _ = os.pipe() // use inherit
+}
+""",
+    "j/pipe_linux.odin": """package j
+import "core:os"
+l :: proc() { _, _, _ = os.pipe() }
+""",
+    "j/mac_darwin.odin": """package j
+import "core:sys/posix"
+d :: proc() {
+	other: posix.FD
+	fd := posix.socket(.INET6, .DGRAM) // use inherit
+	posix.fcntl(other, .SETFD, posix.FD_CLOEXEC)
+	ok := posix.socket(.INET6, .DGRAM)
+	if ok >= 0 {
+		posix.fcntl(ok, .SETFD, posix.FD_CLOEXEC)
+	}
+	c := posix.accept(0, nil, nil) // use inherit
+	_ = c
+	c2 := posix.accept(0, nil, nil)
+	posix.fcntl(c2, .SETFD, posix.FD_CLOEXEC)
+	fds: [2]posix.FD
+	_ = posix.pipe(&fds)
+	posix.fcntl(fds[0], .SETFD, posix.FD_CLOEXEC)
+	posix.fcntl(fds[1], .SETFD, posix.FD_CLOEXEC)
+	half: [2]posix.FD
+	_ = posix.pipe(&half) // use inherit
+	posix.fcntl(half[0], .SETFD, posix.FD_CLOEXEC)
+	d1 := posix.dup(0) // use inherit
+	_ = d1
+	d2 := posix.dup(0)
+	posix.fcntl(d2, .SETFD, posix.FD_CLOEXEC)
+	_ = fd
+}
 """,
     "node_modules/x/y.odin": """package y
 e :: proc(m: ^map[int]int) { map_entry(m, 1) }
