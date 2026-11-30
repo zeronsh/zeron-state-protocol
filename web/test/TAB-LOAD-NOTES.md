@@ -86,3 +86,15 @@ listening on the store's channel for {left}), on main and with option 1:
 - So option 1 is not a fix: main's way (tell, then terminate at once) is already the quickest a browser allows for a tab
   put away, and nothing shortens it for a tab closed. Option 3 (tests stating the browser's real bound) is what is left,
   with option 2 decided by the measurement of a hidden leader.
+
+## The backgrounded-leader measurement (WING-PC, real Chrome with windows, no background flags; 9ecd421)
+A visible tab writing (one row each, ack latency), typing (one character each, shown live by another client of the same
+tab) and opening windows (50 of 200 rows, a client of its own each), its device's leader either a hidden tab of the same
+window, or visible, in a window of its own beside it.
+- Idle, run 1: write ack p50/p95/max 1.6/22.8/220.4 ms hidden against 1.1/3.6/4.6 visible; live text 4.8/5.9/72.1 against
+  4.7/5.5/8.3; window open 4.8/8.6/17.3 against 4.8/5.3/5.4.
+- Idle, run 2: write ack 7.2/31.0/143.2 hidden against 1.1/1.8/5.2 visible; live text 5.0/114.9/260.1 against 4.9/5.4/5.5;
+  window open 4.8/5.7/13.2 against 4.9/5.6/5.6.
+- Under load (20 spinners, Normal): neither run finished in the harness's three minutes (60 writes, 60 characters and 30
+  windows, each config); which phase stalled was not recorded. c345b71 says each figure as it is had, within a 20 s
+  budget per phase, the visible leader first, unfinished samples counted: the next WING-PC turn runs it.
