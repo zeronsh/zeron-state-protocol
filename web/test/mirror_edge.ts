@@ -6,6 +6,7 @@ import { where } from "../src/ask.ts";
 import { Client, columns as c } from "../src/client.ts";
 import * as m from "../src/mirror.ts";
 import * as codec from "../src/codec.ts";
+import * as text from "../src/text.ts";
 import { board, derive } from "./mirror_cases.ts";
 import { ack, admit, drain, hear, KEY, peer, run, take, type Peer } from "./peers.ts";
 
@@ -574,6 +575,118 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   for (const cells of b.out) hear(a, cells);
   assert.equal((db.state as any).meta.owner, "bob");
   assert.equal((da.state as any).meta.owner, "bob", "a never shows what b set in meta");
+  da.close();
+  db.close();
+}
+
+// Keys let go of cost a write nothing, however many there are, but those something was put in meanwhile, which it empties.
+// (Claude reviewer's client hunt 2b, 2.)
+{
+  const Board = board();
+  const a = peer(random, now), b = peer(random, now);
+  const da = m.open(a.client, { scope: 1, name: "board", schema: Board });
+  const db = m.open(b.client, { scope: 1, name: "board", schema: Board });
+  run(a);
+  run(b);
+  void da.update((d: any) => {
+    for (let k = 1; k <= 500; k++) {
+      d.scores[`k${k}`] = k;
+      d.people[`p${k}`] = { role: "r", pets: [] };
+    }
+  });
+  run(a);
+  for (const cells of a.out) hear(b, cells);
+  const since = a.out.length;
+  void da.update((d: any) => {
+    for (let k = 1; k <= 500; k++) {
+      delete d.scores[`k${k}`];
+      delete d.people[`p${k}`];
+    }
+  });
+  run(a);
+  assert.equal(m._sizes(da).stuffed, 0, "the next write goes over keys let go of with nothing in them");
+  // One of them, given a pet by b, which had not heard yet that it was let go of: emptied by a's next write.
+  const mine = b.out.length;
+  void db.update((d: any) => void d.people.p7.pets.push({ name: "rex" }));
+  run(b);
+  for (let k = mine; k < b.out.length; k++) hear(a, b.out[k]);
+  assert.equal(m._sizes(da).stuffed, 1, "a key let go of with something in it");
+  void da.update((d: any) => void (d.title = "t"));
+  run(a);
+  assert.equal(m._sizes(da).stuffed, 0, "what was put in a key let go of was not emptied");
+  for (let k = since; k < a.out.length; k++) hear(b, a.out[k]);
+  assert.equal((db.state as any).people.p7, undefined);
+  assert.equal((da.state as any).people.p7, undefined);
+  da.close();
+  db.close();
+}
+
+// A write that throws part way is undone: markers no item has, which it let go of in what it wrote, are still in the text,
+// and still known to be let go of by the next. (Claude reviewer's client hunt 2b, 3.)
+{
+  const Board = board();
+  const a = peer(random, now), b = peer(random, now);
+  const da = m.open(a.client, { scope: 1, name: "board", schema: Board });
+  const db = m.open(b.client, { scope: 1, name: "board", schema: Board });
+  run(a);
+  run(b);
+  const root = derive("");
+  const markers = () => text.read(a.client.heldText(Buffer.from(root, "latin1").toString("hex"), 18)!).length;
+  void da.update((d: any) => {
+    for (const n of ["x", "y", "z"]) d.tasks.push({ title: n, tags: [], steps: [], plan: {} });
+  });
+  run(a);
+  for (const cells of a.out) hear(b, cells);
+  // Both move x at once, each elsewhere: one of the two markers they make is no one's.
+  const sa = a.out.length, sb = b.out.length;
+  void da.update((d: any) => void d.tasks.push(d.tasks.shift()));
+  run(a);
+  clock += 1;
+  void db.update((d: any) => void d.tasks.splice(1, 0, d.tasks.shift()));
+  run(b);
+  for (let k = sa; k < a.out.length; k++) hear(b, a.out[k]);
+  for (let k = sb; k < b.out.length; k++) hear(a, b.out[k]);
+  assert(m._sizes(da).garbage > 0, "no marker is no one's: the test does not test");
+  // An item added with notes longer than an edit may be: the write throws part way, and is undone.
+  let threw = false;
+  try {
+    void da.update((d: any) => void d.tasks.push({ title: "w", notes: "n".repeat(2 << 20), tags: [], steps: [], plan: {} }));
+  } catch {
+    threw = true;
+  }
+  run(a);
+  assert(threw, "the write did not throw: the test does not test");
+  assert(m._sizes(da).garbage > 0, "a write undone forgot the markers no one has");
+  void da.update((d: any) => void d.tasks.push({ title: "v", tags: [], steps: [], plan: {} }));
+  run(a);
+  assert.equal(markers(), (da.state as any).tasks.length, "markers no item has are never let go of");
+  da.close();
+  db.close();
+}
+
+// An observer that throws as a write is made says nothing of the write, which is made, and will be sent: what it threw is
+// thrown on a turn of its own, not from set, which would have whoever set take the write for not made.
+{
+  const Board = board();
+  const a = peer(random, now);
+  let calls = 0;
+  const da = m.open(a.client, { scope: 1, name: "board", schema: Board }, () => {
+    if (++calls > 1) throw new Error("the observer throws");
+  });
+  run(a);
+  let done: Promise<void> | undefined;
+  assert.doesNotThrow(() => (done = da.set({ title: "t" } as any)), "set threw what its observer threw");
+  assert(done instanceof Promise);
+  // Thrown on a turn of its own, which comes once this one is over.
+  const thrown: unknown[] = [];
+  const catcher = (e: unknown) => void thrown.push(e);
+  process.on("uncaughtException", catcher);
+  await new Promise((r) => setTimeout(r, 0));
+  process.off("uncaughtException", catcher);
+  assert(thrown.some((e) => e instanceof Error && e.message === "the observer throws"), "what the observer threw was never thrown");
+  run(a);
+  assert.equal(a.out.length, 1, "nothing was written");
+  da.close();
 }
 
 console.log("ok");

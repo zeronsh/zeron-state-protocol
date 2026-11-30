@@ -620,9 +620,16 @@ function opened<S extends MapSchema<any>>(
   const dirtyRows = new Set<string>();
   const movedIn = new Map<string, Map<string, string | true>>(); // of each list: what came, went or moved, and from which marker
   const garbage = new Map<string, Set<string>>(); // of each list: markers nothing has
+  const markersGone = new Set<string>(); // of those, the lists' let go of in what is being written
   const deadRows = new Set<string>(); // seen to be deleted: what is in them is no longer anywhere
   const cleaning = new Set<string>(); // of those, any that may still have something in them, to let go of
-  const emptied = new Set<string>(); // keys let go of: what is put in them meanwhile is not anywhere either
+  // Keys let go of that something is in, put there meanwhile, which is not anywhere either: the next write empties them.
+  // Only those: a key let go of with nothing in it costs the next write nothing, however many there are.
+  const stuffed = new Set<string>();
+  const filled = (id: string): boolean => {
+    for (const k of owned.get(id) ?? NONE) if (members.has(k)) return true;
+    return false;
+  };
   const dirtyNode = new Set<string>();
   const dirtyBox = new Map<string, boolean>(); // true if what is in it or its order may have changed; false if only its members
   const nodes = new Map<string, Obj>(); // maps, as last read, by id
@@ -821,13 +828,16 @@ function opened<S extends MapSchema<any>>(
       }
       if (w) wheres.set(id, w);
       else wheres.delete(id);
-      if (w && w.kind === ENTRY && !w.present) emptied.add(id);
-      else emptied.delete(id);
+      if (w && w.kind === ENTRY && !w.present) {
+        if (filled(id)) stuffed.add(id);
+      } else stuffed.delete(id);
       if (w && (!old || !sameWhere(old, w))) {
         const k = keyOf(w.owner, w.field);
         let m = members.get(k);
         if (!m) members.set(k, (m = new Set()));
         m.add(id);
+        const ow = wheres.get(w.owner);
+        if (ow && ow.kind === ENTRY && !ow.present) stuffed.add(w.owner); // put in a key let go of: emptied by whoever next writes
         if (deadRows.has(w.owner)) cleaning.add(w.owner); // put in what is deleted: let go of by whoever next writes
         let o = owned.get(w.owner);
         if (!o) owned.set(w.owner, (o = new Set()));
@@ -877,6 +887,8 @@ function opened<S extends MapSchema<any>>(
     for (const [id, old] of forgotten) forget(id, old);
     forgotten.clear();
     if (cleaning.size > 0) for (const id of [...cleaning]) cleaned(id);
+    // A key let go of that has nothing in it any more needs nothing more of the next write.
+    for (const id of stuffed) if (!filled(id)) stuffed.delete(id);
   };
 
   // ------------------------------------------------ reading
@@ -1527,8 +1539,21 @@ function opened<S extends MapSchema<any>>(
     if (stopped) throw new Error("the document is closed");
     if (!client.may(scope, "write")) throw new Error("this client may not write there, or does not know yet that it may");
     refresh();
+    // Markers nothing has, let go of in what is written: forgotten here only once it is written, as a write that throws
+    // part way is undone, and they are in the text still.
+    markersGone.clear();
     const done = client.write(scope, (change) => write(change, state));
-    refresh();
+    for (const key of markersGone) garbage.delete(key);
+    markersGone.clear();
+    // The write is made, and will be sent: what the observer throws now is its own, and is thrown on a turn of its own,
+    // not from here, which would say the write was not made.
+    try {
+      refresh();
+    } catch (e) {
+      queueMicrotask(() => {
+        throw e;
+      });
+    }
     return done;
   };
 
@@ -1787,7 +1812,7 @@ function opened<S extends MapSchema<any>>(
       change.edit(hex(owner), slot, (t, fresh) => {
         // What is no longer, or is to move, gives up its marker; and markers nothing has are let go.
         if (gc) for (const m of gc) if (text.has(t, m)) text.remove(t, m, 1, fresh);
-        garbage.delete(key);
+        markersGone.add(key);
         for (const h of was.keys()) if (!kept.has(h)) text.remove(t, wheres.get(ownId.get(h)!)!.marker, 1, fresh);
         for (let k = 0; k < seq.length; k++) if (!stay[k] && was.has(seq[k])) text.remove(t, wheres.get(ownId.get(seq[k])!)!.marker, 1, fresh);
         let prev = a > 0 ? wheres.get(oldIds[a - 1])!.marker : "";
@@ -1993,7 +2018,7 @@ function opened<S extends MapSchema<any>>(
         }
       }
     };
-    for (const id of emptied) empty(id);
+    for (const id of stuffed) empty(id);
     // What others put in rows that were being deleted meanwhile is let go of too: of those that may have anything in them,
     // not of every row ever deleted.
     for (const id of cleaning) {
@@ -2034,7 +2059,7 @@ function opened<S extends MapSchema<any>>(
     },
   });
   sizes.set(mirror, () => {
-    const all: Record<string, ReadonlyMap<unknown, unknown> | ReadonlySet<unknown>> = { nodes, schemaOf, seen, tnodes, boxes, changedIn, movedIn, dirtyBox, versions, dirtyNode, owned, members, hangs, cleaning, standing, standingIn, treeUp, garbage, remade };
+    const all: Record<string, ReadonlyMap<unknown, unknown> | ReadonlySet<unknown>> = { nodes, schemaOf, seen, tnodes, boxes, changedIn, movedIn, dirtyBox, versions, dirtyNode, owned, members, hangs, cleaning, stuffed, standing, standingIn, treeUp, garbage, remade };
     let ownedKeys = 0;
     for (const ks of owned.values()) ownedKeys += ks.size;
     return { ...Object.fromEntries(Object.entries(all).map(([name, t]) => [name, t.size])), ownedKeys };
