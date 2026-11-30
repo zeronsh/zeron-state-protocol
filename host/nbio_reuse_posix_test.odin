@@ -211,8 +211,9 @@ loop_sends_a_file_whole :: proc(t: ^testing.T) {
 	testing.expect(t, ended_for_test(peer), "the connection a sending ended on is held open still, as by a copy of its socket the sending kept")
 }
 
-// A file's sending removed before it has begun, while the loop asks the file's size: ended, never called back, and with
-// nothing of its own left open.
+// A file's sending removed as soon as it is asked for: ended, never called back, and with nothing of its own left open. On
+// Linux, where it begins by asking the file's size, it sends nothing; where it begins as it is asked, it may have sent
+// some of it already.
 @(test)
 loop_ends_a_sending_removed_as_it_begins :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -249,7 +250,7 @@ loop_ends_a_sending_removed_as_it_begins :: proc(t: ^testing.T) {
 	net.set_blocking(peer, false)
 	buf: [64]byte
 	n, _ := net.recv_tcp(peer, buf[:])
-	testing.expectf(t, n <= 0, "a sending removed as it began sent %q", string(buf[:max(n, 0)]))
+	testing.expectf(t, ODIN_OS != .Linux || n <= 0, "a sending removed before it began sent %q", string(buf[:max(n, 0)]))
 	net.close(socket)
 	testing.expect(t, ended_for_test(peer), "the connection a removed sending was of is held open still, as by a copy of its socket the sending kept")
 }
