@@ -890,13 +890,19 @@ const tests: Record<string, () => Promise<void>> = {
     // Nor does a host that throws as what it gives is read, after its connect.
     expectEqual(await call<string>(p, "ownClientBadHost", "tt"), "no linger here", "a client of a host that throws is not made");
     expectEqual(await call<Timers>(p, "timers"), none, "and takes no share of the worker");
-    // Nor a pipe that throws as what a client closed with a write unacknowledged sends: closing it says so, and the client
-    // is ended, asking for no time when the window it kept is let go of, nor dialling again. (The write, never to be
-    // durable, does not resolve, as none such ever does: close() says so.)
+    // Nor a pipe that throws as what a client closed with a write unacknowledged sends: closing it says the write may or
+    // may not be durable, as it was said and never acknowledged, and the client is ended, asking for no time when the
+    // window it kept is let go of, nor dialling again. (The write does not resolve, as none such ever does: close() says so.)
     const thrown = await call<{ closing: string; write: string; after: Timers; later: Timers }>(p, "closeAsSendThrows", "tt");
     expectEqual(
       thrown,
-      { closing: "rejected: the pipe threw as it was sent to", write: "pending", after: none, later: none },
+      {
+        closing:
+          "rejected: the pipe threw as it was sent to, after this was said and before the node acknowledged it: it may or may not be durable",
+        write: "pending",
+        after: none,
+        later: none,
+      },
       "closed with a write unacknowledged as its pipe threw",
     );
     // Nor one that throws as it is let go of once what was written as it was closed is acknowledged: nothing is thrown
