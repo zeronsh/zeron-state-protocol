@@ -853,7 +853,12 @@ function opened<S extends MapSchema<any>>(
       // What was in a row that is gone is gone with it, wherever it is; and a row that is here is not gone, whatever was
       // seen of it, as when it was let go of from memory while it was elsewhere, and is back. Where only some rows are
       // held, one that is not held is not known to be gone.
-      const gone = heldOnly ? row !== undefined && row.dead : !row || row.dead;
+      // Not one had no longer only as what was written in it was taken back (refused, or uncertain): it may be at the node
+      // all the same, or be made again, as the document's own is by the next write; and what another write put in it, the
+      // node took, and is not to be let go of for good.
+      const taken = row === undefined && client.takenBack(id);
+      if (row) client.takenBack(id, true); // had again
+      const gone = heldOnly ? row !== undefined && row.dead : !taken && (!row || row.dead);
       if (old && !w && gone) {
         deadRows.add(id); // deleted, and perhaps let go of from memory already
         cleaning.add(id);

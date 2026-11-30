@@ -5,7 +5,7 @@
 import * as codec from "../src/codec.ts";
 import { Client } from "../src/client.ts";
 
-const ROSTER = 2, CELLS = 7, ASK = 32, UNASK = 33, ANSWER = 34, FETCH = 35;
+const ROSTER = 2, CELLS = 7, ACK = 8, ASK = 32, UNASK = 33, ANSWER = 34, FETCH = 35;
 export const KEY = "k".repeat(32);
 
 export interface Peer {
@@ -22,6 +22,9 @@ export interface Peer {
   said: Map<number, string>;
   /** Rows its own writing put in the list, which the node then sends whole. */
   entered: Set<string>;
+  /** While set, what it writes is held on its way to the node, there to be taken or refused (see take, ack). */
+  holding?: boolean;
+  held: { seq: number; cells: Uint8Array }[];
 }
 
 /**
@@ -39,6 +42,7 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
     asked: new Map(),
     said: new Map(),
     entered: new Set(),
+    held: [],
   };
   self.client = new Client({
     credential: "x",
@@ -71,10 +75,10 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
             const f = codec.reader(body.subarray(1));
             if (body[0] === CELLS) {
               // What it writes, as another would be sent it; and its own node has it.
-              codec.varint(f);
+              const seq = codec.varint(f);
               const cells = codec.rest(f).slice();
-              self.out.push(cells);
-              for (const id of store(self, cells)) self.entered.add(id);
+              if (self.holding) self.held.push({ seq, cells });
+              else take(self, cells);
             } else if (body[0] === ASK || body[0] === FETCH) {
               const id = codec.varint(f);
               self.asked.set(id, parseQuestion(codec.rest(f)));
@@ -93,6 +97,22 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
   });
   if (told) admit(self);
   return self;
+}
+
+/** What it wrote, taken by its node: as another would be sent it, and its own node has it. */
+export function take(p: Peer, cells: Uint8Array): void {
+  p.out.push(cells);
+  for (const id of store(p, cells)) p.entered.add(id);
+}
+
+/** The node's Ack of what it was sent, to `seq`, naming what it refused. */
+export function ack(p: Peer, seq: number, refused: number[] = []): void {
+  const w = codec.writer();
+  codec.putU8(w, ACK);
+  codec.putVarint(w, seq);
+  for (const s of refused) codec.putVarint(w, s);
+  tell(p, codec.written(w));
+  run(p);
 }
 
 /** Tells a client what it may do: read, write and call in scope 1. */
