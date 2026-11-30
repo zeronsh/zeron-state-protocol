@@ -74,6 +74,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #36 (ea1b6f2), Tier 3, signed off by Neon 2;
 - #87 (922d8f3): #66 audit findings 2, 4 and 5;
 - #86 (bae54b1): a test waits on failures counted, not seconds;
+- #90 (00765e9): the fix-forward for #75's audit;
+- #72: the local relay is warmed before the timed waits, and one_way's proxy counts only WebSockets;
 - #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict;
 - #16 (b4f30f0), Tier 3, signed off by Neon 2;
 - #57 (670fb41), Tier 3, signed off by the Claude reviewer;
@@ -81,7 +83,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3).** Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
-- **The joined-vs-named relay address:** a device admitted through the roster's address first stays there, even if the address it was told to join by would admit it too. This is a product question, written up in #72's body.
+- **The joined-vs-named relay address:** decided, no change (the owner, 2026-11-30). Either admitted address serves the device equally, and retrying the joined address would add idle dials. Written up in #72's body.
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.
