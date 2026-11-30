@@ -22,6 +22,7 @@ Mode: every PR. Last 3: found, found, clean.
 | 11-30 | #88 | 5433fd0 | Claude reviewer | MEDIUM | a crash after the reveal loses the outbox entry (replay doesn't collect revealed rows) |
 | 11-30 | #91 | bd8f441 | Claude reviewer 3 | HIGH | hibernation loses comparison names, a regression |
 | 11-30 | #91 | bba4f8e | Claude reviewer 3 | — | signed off (one LOW folded in) |
+| 11-30 | #104 | 14b1ea7 | Claude reviewer 3 | MEDIUM | twins under one device key: the relay withholds one's writes from the other (a peer-wide tag); fixing; the live-text echo is a follow-up |
 | 11-30 | #88 | 792dfe5 | Claude reviewer | — | signed off |
 
 ## store and disk (store, lazy, tree, disk, log, fsync, OPFS store)
@@ -38,7 +39,7 @@ Mode: every PR.
 | 11-30 | #40 | 28f5cd3 | Neon | LOW | log_truncate discards errors; Windows dir_make accepts a file; fix-forward |
 
 ## find
-Mode: every PR. Deep hunt by Claude reviewer 3 started 2026-11-30.
+Mode: every PR. Deep hunt by Claude reviewer 3 started 2026-11-30. #112 (the HIGH's fix) merged; post-merge audit: Claude reviewer 3.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|

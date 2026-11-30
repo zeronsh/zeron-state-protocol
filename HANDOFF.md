@@ -15,12 +15,12 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
-  - Neon: #56's next head; async adoption PR 1; #108 (path validation) is a candidate.
+  - Neon: the #106 post-merge audit; #56's next head; async adoption PR 1; the tab-leadership design.
   - Neon 2: #82 post-merge (65fb723), then #109 post-merge (789577f).
   - Claude reviewer: #108 when it's up; then ws-mask.
   - Neon 3: #97 at 1b837a0; #73's rebased head.
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: #104, then the find/ deep hunt.
+  - Claude reviewer 3: the #112 audit, the find/ hunt, then #104's next head.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -36,7 +36,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | #33 | ownership-followup | cloexec | 2 | after #44 |
-| #36 | ask-uncertain | ask | 3 | Neon 2 at ba7cd6a: 1 HIGH, 4 MEDIUM being fixed; then tab-load |
+| — | tab-leadership | ask | 3 | option 2 SCHEDULED: design doc first (Neon); option 3 tests; option 1 dropped (Chrome stops a closing tab's worker within about 1 ms) |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
@@ -47,10 +47,10 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
-| — | find-budget | sweep | 2 | find/ DoS: budget pred_rows, cap Has/Prefix work |
+| — | find-bound-rest | sweep | 2 | bound Match and the joins with no costly leaf; words_renewed_beneath_a_question at default sizes |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #97 | credential-standby | timers | 3 | Neon 3 at 1b837a0: earlier findings fixed; a new MEDIUM (returning device) and a LOW being fixed |
-| #104 | echo-by-peer | timers | 3 | 14b1ea7 with Claude reviewer 3 |
+| #104 | echo-by-peer | timers | 3 | Claude reviewer 3 MEDIUM at 14b1ea7: twins under one key lose live writes; fix after #97 |
 | — | adopt-stage-1 | adopt | 3 | 4cb541c: staging plus every hold (480 product lines, 600 test lines); checks running, then a PR for Neon |
 | — | ws-mask | e2e | 3 (wire) | §5.1: fail unmasked client frames and masked server frames with 1002; ws_fault ordering |
 | — | temp-leaks | e2e | 1 | tests remove the /tmp folders they make; ./x test checks |
@@ -58,7 +58,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |
 | #100 | tasks-compact | stalls | 2 | merging |
-| — | writes-off-loop | stalls | 3 | stalls fixed; zero-copy log writes approved, to bring peak memory and relay CPU to main's level; design note first |
+| — | writes-off-loop | stalls | 3 | (a) chosen: a hybrid writer thread plus inline fast path, 1 MiB limit (memory ≤ main + 1 MiB, CPU level, stalls never worse than main); zero-copy was moot |
 
 **Merged since the takeover:**
 - #54 (d8096aa);
@@ -104,12 +104,14 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #93 (ca3dba5), Tier 3 (wire), signed off by the Claude reviewer;
 - #82 (65fb723), Tier 2, merged by the coordinator's go; post-merge audit: Neon 2;
 - #111 (2187efc), Tier 3 (wire), signed off by the Claude reviewer;
-- #109 (789577f): the ticks fix and the multi-space relay bench; post-merge audit: Neon 2.
+- #109 (789577f): the ticks fix and the multi-space relay bench; post-merge audit: Neon 2;
+- #112 (c7a3d56): find-budget; post-merge audit: Claude reviewer 3;
+- #106 (6347d27): link-probe-cost; post-merge audit: Neon.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
 - **The joined-vs-named relay address:** decided, no change (the owner, 2026-11-30). Either admitted address serves the device equally, and retrying the joined address would add idle dials. Written up in #72's body.
-- **Tab hand-over under load:** a closed leader's renderer is starved by Chrome under CPU load, so the next tab waits about 5–10 s for the store. Option 1 (the leader releases the lock and files before termination) and option 3 (tests state the bound measured after 1) are in progress. **Decision rule** (the coordinator): if, with the leader in a hidden tab in real Chrome under all-core load, the visible tab's p95 write-ack, live-text or window-open latency is more than 2× the visible-leader case, or anything stalls over 1 s, option 2 (leadership follows visibility) is scheduled as Tier 3 with a design review first. Otherwise it stays open here. A SharedWorker can't stand in, since OPFS sync handles need a dedicated worker.
+- **Tab hand-over under load: option 2 SCHEDULED (2026-11-30).** The idle measurement met the rule: hidden-leader write-ack p95 at 6–17× and live text at 21×. Option 1 is dropped, as Chrome stops a closing tab's worker within about 1 ms of pagehide. A closed leader's renderer is starved by Chrome under CPU load, so the next tab waits about 5–10 s for the store. **Decision rule** (the coordinator): if, with the leader in a hidden tab in real Chrome under all-core load, the visible tab's p95 write-ack, live-text or window-open latency is more than 2× the visible-leader case, or anything stalls over 1 s, option 2 (leadership follows visibility) is scheduled as Tier 3 with a design review first. Otherwise it stays open here. A SharedWorker can't stand in, since OPFS sync handles need a dedicated worker.
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.
