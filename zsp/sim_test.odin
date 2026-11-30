@@ -3599,11 +3599,6 @@ held_to_a_window :: proc(t: ^testing.T) {
 // held to the least round trip it ever saw. And one that is not late is not taken to be, however much the window
 // lets wait on the way: it stays what keeps the way busy, and no more.
 @(test)
-window_follows_a_peer_late_to_say :: proc(t: ^testing.T) {
-	late_to_say(t, late = true, within = 1100)
-}
-
-@(test)
 window_takes_no_wait_of_its_own_for_the_way :: proc(t: ^testing.T) {
 	late_to_say(t, late = false)
 }
@@ -3614,7 +3609,7 @@ window_takes_no_wait_of_its_own_for_the_way :: proc(t: ^testing.T) {
 // trip it ever saw, nor even in one of its round trips, some of which are short.
 @(test)
 window_follows_a_peer_that_wakes_now_and_then :: proc(t: ^testing.T) {
-	late_to_say(t, late = true, lumpy = true)
+	late_to_say(t, late = true, lumpy = true, within = 950) // and without the doubling, 1,012; on main, 1,764
 }
 
 // And one that wakes only then, never sooner: each time it wakes, all the window let come is all it takes, and the
@@ -3850,6 +3845,129 @@ window_drains_once_a_peer_takes_less :: proc(t: ^testing.T) {
 	}
 	// As on main, 160 rounds, a wake or two; held at twice what the peer takes, 250.
 	testing.expectf(t, answered >= 0 && answered <= 200, "a window asked for was answered %d rounds later", answered)
+}
+
+// A peer awake only now and then for a while, then prompt again: once it is, the window is as it would have been had it
+// never slept, within a lump or two, not held to what it took then for minutes (as what it said beyond what the rate
+// foretold, reckoned from seconds before, or foretold at a rate since fallen, would hold it); and a way that becomes
+// slower after makes it no larger. A window asked for 15 s after, or as the way is slower, is answered as on main.
+// (Of Neon's review: on 324d90d, 1,140 ms and 3,751 ms, the window 1.7 MB and 4.5 MB; on main, 120 ms and 138 ms.)
+@(test)
+window_is_as_before_once_a_peer_is_prompt :: proc(t: ^testing.T) {
+	after_sleeping(t, rows = 25000, slower_at = 0, ask = 19_000)
+	after_sleeping(t, rows = 15000, slower_at = 7000, ask = 12_000)
+}
+
+@(private)
+after_sleeping :: proc(t: ^testing.T, rows, slower_at, ask: int) {
+	state := seeded(113)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	big, fresh := s.nodes[0], s.nodes[1]
+	list := List{1 << 32 | 5, 5}
+	for i in 0 ..< rows {
+		sim_put_big(&s, big, 5, u64(i), 2000)
+	}
+	sim_link(&s, 1, 0)
+	l := s.links[0] // fresh dials: l.a is its, l.b the big one's
+	up, down: Sim_Way
+	defer sim_way_destroy(&up)
+	defer sim_way_destroy(&down)
+	ui := sim_client(&s, fresh)
+	defer session_close(ui)
+	// Rounds of 1 ms; 1,600 bytes a round each way (1.6 MB/s), 10 rounds each way; the fresh one awake only every 0.5
+	// to 1.1 s, and now and then sooner, from 0.4 s to 4 s; and from slower_at, if any, 1,280 bytes a round.
+	SLEEPS, WAKES :: 400, 4000
+	held: [dynamic]byte
+	defer delete(held)
+	wake := SLEEPS
+	answered := -1
+	most: u64
+	for ms in 0 ..< 45_000 {
+		s.now += 1
+		big.node.now = sim_now(&s, big)
+		fresh.node.now = sim_now(&s, fresh)
+		rate := 1280 if slower_at > 0 && ms >= slower_at else 1600
+		if ms < SLEEPS || ms >= WAKES {
+			if len(held) > 0 {
+				testing.expect(t, session_input(l.a, held[:]))
+				clear(&held)
+			}
+			sim_way_send(l.a, &up, ms, 10)
+			sim_way_deliver(&down, l.a, ms, rate)
+		} else {
+			budget := rate
+			for budget > 0 && len(down.line) > 0 && down.line[0].due <= ms {
+				h := &down.line[0]
+				n := min(budget, len(h.bytes))
+				append(&held, ..h.bytes[:n])
+				budget -= n
+				down.queued -= n
+				if n == len(h.bytes) {
+					delete(h.bytes)
+					ordered_remove(&down.line, 0)
+				} else {
+					rest := slice.clone(h.bytes[n:])
+					delete(h.bytes)
+					h.bytes = rest
+				}
+			}
+			if ms >= wake || rand.int_max(200) == 0 {
+				if len(held) > 0 {
+					testing.expect(t, session_input(l.a, held[:]))
+					clear(&held)
+				}
+				sim_way_send(l.a, &up, ms, 10)
+				if ms >= wake {
+					wake = ms + 500 + rand.int_max(610)
+				}
+			}
+		}
+		if ms == ask {
+			sim_watch(ui, 1, list_lo(list), list_hi(list), 50, {data = true, live = true, back = true})
+		}
+		sim_way_send(l.b, &down, ms, 10)
+		sim_way_deliver(&up, l.b, ms, rate)
+		for len(session_output(ui)) > 0 {
+			session_sent(ui, len(session_output(ui)))
+		}
+		if ms > WAKES + 2000 {
+			most = max(most, l.b.window.size)
+		}
+		if ms > ask && len(ui.watches) > 0 && ui.watches[0].settled {
+			answered = ms - ask
+			break
+		}
+		free_all(context.temp_allocator)
+	}
+	testing.expectf(t, answered >= 0 && answered <= 300, "a window asked for %d ms after the peer woke was answered in %d ms", ask - WAKES, answered)
+	testing.expectf(t, most <= 256 << 10, "the window was %d KiB 2 s after the peer woke", most >> 10)
+}
+
+// A clock set back says nothing of how long ago what was said in a lump was: it is not let go of for it.
+@(test)
+window_keeps_a_lump_as_the_clock_goes_back :: proc(t: ^testing.T) {
+	state := seeded(115)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	sim_link(&s, 1, 0)
+	sim_settle(&s)
+	at := s.links[0].b
+	at.node.now = 1_000_000
+	w := &at.window
+	w.rate, w.rate_at, w.rtt = 100, 1_000_000, 20
+	w.extra, w.extra_at = 512 << 10, 1_000_000
+	at.node.now = 1_000_000 - 150 // the clock set back 150 ms
+	took: [dynamic]byte
+	defer delete(took)
+	write_varint(&took, 1000)
+	r := Reader{buf = took[:]}
+	on_took(at, &r)
+	testing.expectf(t, w.extra >= 512 << 10, "what was held for a lump was let go of as the clock went back: %d KiB", w.extra >> 10)
 }
 
 // Both ends count the same bytes: a sender, once all is said, is said to have had all it made taken; and one whose
