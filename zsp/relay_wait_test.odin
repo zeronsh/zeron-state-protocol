@@ -109,12 +109,13 @@ review_roster_passed_on_before_it_is_kept :: proc(t: ^testing.T) {
 			handed.on_its_way = true
 		}
 	}
-	relay.node.host.roster = proc(data: rawptr, bytes: []byte) {
+	relay.node.host.save = proc(data: rawptr, _: u64, bytes, _: []byte) -> Save {
 		handed.before_kept = handed.on_its_way
 		x := (^Sim_Node)(data)
 		delete(x.roster_old)
 		x.roster_old = x.roster
 		x.roster = slice.clone(bytes)
+		return .Kept
 	}
 	sim_link(&s, 0, 2) // a brings the roster
 	sim_settle(&s)
@@ -139,12 +140,17 @@ review_roster_made_here_goes_only_once_kept :: proc(t: ^testing.T) {
 			handed.on_its_way = true
 		}
 	}
-	b.node.host.roster = proc(data: rawptr, bytes: []byte) {
+	b.node.host.save = proc(data: rawptr, _: u64, bytes, keys: []byte) -> Save {
 		handed.before_kept = handed.on_its_way || says_roster(handed.to.out[handed.to.sent:])
 		x := (^Sim_Node)(data)
 		delete(x.roster_old)
 		x.roster_old = x.roster
 		x.roster = slice.clone(bytes)
+		if keys != nil {
+			delete(x.kept)
+			x.kept = slice.clone(keys)
+		}
+		return .Kept
 	}
 	testing.expect(t, node_adopt(&b.node, s.roster))
 	testing.expect(t, !handed.before_kept, "b handed the roster it made to the relay before keeping it")

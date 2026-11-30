@@ -51,6 +51,7 @@ End :: struct {
 	id:      u64,
 	ended:   bool, // has sent its last message
 	granted: int, // how much more it may send
+	held:    [dynamic]byte, // what was said to it while a roster taken, which would end the call, was yet to be kept
 }
 
 @(private)
@@ -80,7 +81,18 @@ rpc_destroy :: proc(n: ^Node) {
 		delete(s.method)
 	}
 	delete(n.serving)
+	for &c in n.calls {
+		call_free(&c)
+	}
 	delete(n.calls)
+}
+
+@(private)
+call_free :: proc(c: ^Call) {
+	for &e in c.ends {
+		delete(e.held)
+		e.held = {}
+	}
 }
 
 // ---------------------------------------------------------------- from local clients
@@ -213,6 +225,7 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 			found := false
 			for x, i in n.calls {
 				if x.ends[CALLEE].session == SELF && x.ends[CALLEE].id == to.id {
+					call_free(&n.calls[i])
 					unordered_remove(&n.calls, i)
 					found = true
 					break
@@ -242,7 +255,8 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 		}
 		to.session = server.id
 		append(&n.calls, c)
-		call_put(&server.out, server, to.id, caller, scope, method, who, body)
+		at := &n.calls[len(n.calls) - 1]
+		call_put(&at.ends[CALLEE].held if call_doomed(n, at) else &server.out, server, to.id, caller, scope, method, who, body)
 		return
 	}
 	if f, ok := call_out(n, &c, device, method, who, body).?; ok {
@@ -290,6 +304,9 @@ call_out :: proc(n: ^Node, c: ^Call, device: Key32, method: string, who, body: [
 		w = lane_out(p, l)
 	}
 	append(&n.calls, c^)
+	if at := &n.calls[len(n.calls) - 1]; call_doomed(n, at) {
+		w = &at.ends[CALLEE].held
+	}
 	call_put(w, nil, to.id, device, c.scope, method, who, body)
 	return nil
 }
@@ -512,6 +529,7 @@ call_end_now :: proc(n: ^Node, i: int) {
 	c := n.calls[i]
 	unordered_remove(&n.calls, i)
 	call_over(n, &c)
+	call_free(&c) // what it held is not to be said: the call is over
 }
 
 // Sends to an end what the other side said.
@@ -541,6 +559,10 @@ call_flow :: proc(n: ^Node, to: ^End, speaker: int, kind: Flow, payload: []byte)
 		append(w, ..payload)
 		frame_end(w, at)
 	}
+	if held := call_held(n, to); held != nil {
+		put(held, to.id, speaker, kind, payload)
+		return
+	}
 	if to.lane != 0 {
 		if l := lane_find(s, to.lane); l != nil && !l.ended {
 			put(lane_out(s, l), to.id, speaker, kind, payload)
@@ -548,6 +570,73 @@ call_flow :: proc(n: ^Node, to: ^End, speaker: int, kind: Flow, payload: []byte)
 		return
 	}
 	put(calls_out(s), to.id, speaker, kind, payload)
+}
+
+// Whether a roster taken and yet to be kept would end a call, as rpc_roster_changed ends one once it is kept: until then,
+// what is said in it is kept with it, and said once it is kept if the call goes on, and never if it is ended.
+@(private)
+call_doomed :: proc(n: ^Node, c: ^Call) -> bool {
+	st := n.staged
+	if st == nil || n.keys == nil {
+		return false
+	}
+	need := Right.Read if c.own else Right.Call
+	if need not_in roster_rights(&st.roster, n.keys.device, c.scope) {
+		return true
+	}
+	for e in c.ends {
+		if s := node_session(n, e.session); s != nil && s.role != .Open && need not_in roster_rights(&st.roster, s.peer, c.scope) {
+			return true
+		}
+	}
+	return false
+}
+
+// Where what is said to an end of a call is kept while a roster that would end it is yet to be kept, or nil where it
+// may be said now: once anything is kept so, all after it is, in order.
+@(private)
+call_held :: proc(n: ^Node, to: ^End) -> ^[dynamic]byte {
+	for &c in n.calls {
+		for &e in c.ends {
+			if e.session == to.session && e.id == to.id && e.lane == to.lane && !e.host {
+				return &e.held if len(e.held) > 0 || call_doomed(n, &c) else nil
+			}
+		}
+	}
+	return nil
+}
+
+// The roster is kept, and the calls it ended are over: what was kept for those that go on is said now, as it would
+// have been.
+@(private)
+calls_unheld :: proc(n: ^Node) {
+	for &c in n.calls {
+		for &e in c.ends {
+			if len(e.held) == 0 {
+				continue
+			}
+			if s := node_session(n, e.session); s != nil && !s.closing {
+				w := calls_out(s) if e.lane == 0 || s.role == .Open else nil
+				if e.lane != 0 && s.role != .Open {
+					if l := lane_find(s, e.lane); l != nil && !l.ended {
+						w = lane_out(s, l)
+					}
+				}
+				if w != nil {
+					append(w, ..e.held[:])
+				}
+			}
+			delete(e.held)
+			e.held = {}
+		}
+	}
+}
+
+// What a device may do in a scope, by a roster.
+@(private)
+roster_rights :: proc(r: ^Roster, device: Key32, scope: Scope) -> Rights {
+	m := roster_member(r, device)
+	return member_rights(m, scope) if m != nil else {}
 }
 
 // Where what is said of calls on a session's own stream goes: there, once it is ready, and until then kept back, as

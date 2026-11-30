@@ -36,6 +36,25 @@ Node :: struct {
 	sweep:       Sweep, // what a roster has made unlawful, yet to be gone over
 	keep:        Keep, // of a partial replica: what it keeps of what it no longer watches, and for how long
 	retain:      Retain,
+	staged:      ^Staged, // a roster taken and not yet kept, if any: see node_take
+	next_save:   u64,
+}
+
+// A roster taken, and its keys, until the host has kept them: the node goes on by the one it kept last until then, and
+// switches to this once they are (node_saved). Nothing it does in the meantime counts on this one, but that it was
+// passed on, as it was had, to peers that were behind: see session_held.
+Staged :: struct {
+	roster: Roster,
+	keys:   Keyring, // what it gives this device, unwrapped onto the newest it had: of a relay, nothing
+	member: bool, // whether it allows this device anything
+	token:  u64, // of its saves
+}
+
+// What a host says of what it was asked to keep.
+Save :: enum u8 {
+	Kept, // durable already
+	Asked, // to be, as the host will say by node_saved
+	Failed,
 }
 
 // Everything this package leaves to whoever embeds it. Any field may be nil.
@@ -47,8 +66,13 @@ Host :: struct {
 	// session_accept or session_refuse, now or whenever the answer is known; until then the session's
 	// input waits. When nil, peers are judged by the roster alone and open sessions are refused.
 	authenticate: proc(data: rawptr, s: ^Session, credential: []byte),
-	keep:         proc(data: rawptr, bytes: []byte), // what keyring_load should be given at the next start
-	roster:       proc(data: rawptr, bytes: []byte), // a newer roster was adopted: persist it
+	// Keeps a roster the node took, then the keys it gives this device (what keyring_load is to be given at the next
+	// start; nil for a relay), each durable before the next is begun, and nothing after one that failed. The roster
+	// first: the keys are what roster_unwrap makes of it and of the keys kept before, as the next start makes them again
+	// should their save be lost. Neither is the node's until both are kept, and nothing it does before counts on them.
+	// Says which: if .Asked, the host calls node_saved with the token once it knows.
+	save:         proc(data: rawptr, token: u64, roster, keys: []byte) -> Save,
+	adopted:      proc(data: rawptr), // the node now goes by the roster it kept last: its relays, members and all
 	signal:       proc(data: rawptr, from: Key32, blob: []byte), // from another member, via a relay
 	presence:     proc(data: rawptr, online: []Key32),
 	questions:    Questions,
@@ -168,19 +192,21 @@ node_destroy :: proc(n: ^Node) {
 	}
 	delete(n.typing)
 	delete(n.rewant)
+	staged_free(n.staged)
+	n.staged = nil
 	roster_destroy(&n.roster)
 	store_close(&n.store)
 	n^ = {}
 }
 
-// Adopts a roster if it is genuine and newer. Sessions it no longer allows end; if this device is the
-// one it no longer allows, its keys go and its clients are told. (What it already holds is the host's to
-// keep or wipe.)
+// Adopts a roster if it is genuine and newer than any this node has, kept or taken. Sessions it no longer allows end; if
+// this device is the one it no longer allows, its keys go and its clients are told. (What it already holds is the host's
+// to keep or wipe.) Taken, it is the node's once it is kept: see node_take.
 node_adopt :: proc(n: ^Node, bytes: []byte) -> bool {
-	if serial := roster_claims(bytes, n.space) or_return; serial <= n.roster.serial {
+	if serial := roster_claims(bytes, n.space) or_return; serial <= node_serial(n) {
 		return false
 	}
-	r := roster_parse(bytes, n.space, &n.roster) or_return
+	r := roster_parse(bytes, n.space, node_newest(n)) or_return
 	return node_take(n, r)
 }
 
@@ -195,13 +221,127 @@ node_resume :: proc(n: ^Node, before, roster: []byte) -> bool {
 	return node_adopt(n, roster)
 }
 
-// Takes a roster that is genuine and newer: from a peer, as `passed`, or made here.
+// The serial of the newest roster this node has: taken, if one is yet to be kept, else kept.
+@(require_results)
+node_serial :: proc(n: ^Node) -> u64 {
+	return n.staged.roster.serial if n.staged != nil else n.roster.serial
+}
+
+@(private)
+node_newest :: proc(n: ^Node) -> ^Roster {
+	return &n.staged.roster if n.staged != nil else &n.roster
+}
+
+// Whether these are the bytes of the roster taken and not yet kept. By its bytes, not its serial: anyone can claim a
+// serial, and what is not this one is not counted as its peer holding it.
+@(private)
+node_staged_is :: proc(n: ^Node, bytes: []byte) -> bool {
+	return n.staged != nil && string(bytes) == string(n.staged.roster.bytes)
+}
+
+// Takes a roster that is genuine and newer: from a peer, as `passed`, or made here. It is staged: checked, its keys
+// unwrapped onto the newest this device has, and its saves asked of the host; and the node goes on by the roster it
+// kept last until they are kept (node_saved), so that nothing it says counts on one that may yet be lost. Of a host
+// that keeps them at once, as all do that cannot wait, it is the node's before this returns. One taken while another is
+// yet to be kept stands in for it: that one's saves are let finish, and this one's come after them.
 @(private)
 node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
-	r := r
-	if n.keys != nil && !roster_unwrap(n.keys, &r) {
-		keyring_clear(n.keys)
+	st := new(Staged)
+	st.roster = r
+	if n.keys != nil {
+		st.keys = keyring_copy(&n.staged.keys if n.staged != nil else n.keys)
+		st.member = roster_unwrap(&st.keys, &st.roster)
+		keyring_forget(&st.keys) // what it was unwrapped onto
+		if !st.member {
+			keyring_clear(&st.keys)
+		}
 	}
+	staged_free(n.staged)
+	n.staged = st
+	// One a peer passed on is passed on at once to every other peer that is to have it, before it is kept here: keeping it,
+	// and the checkpoint after, take as long as the disk takes to flush three times, which a busy one may take seconds
+	// over, at every node it passes through; and a peer that waits for it, as a device that reached a relay before the
+	// roster did waits, would wait that long, and then as long again for its own keeping of it. It is signed, and stands
+	// on that, kept here or not; and it is out already. Nothing else changes: this node goes by the roster it kept last
+	// until this one is kept, and takes nothing from a peer that has this one meanwhile (session_held), for what it says
+	// may count on it. One made here goes only once it is kept: should keeping it fail, the node stops, and it is not to
+	// have gone anywhere, as whoever made it is told.
+	for s in n.sessions {
+		if passed && s.role != .Open && s.greeted && s.accepted && !s.closing && s.peer_serial < st.roster.serial {
+			send_roster_of(s, &st.roster)
+			if n.host.flush != nil {
+				n.host.flush(n.host.data, s)
+			}
+		}
+	}
+	// And whoever it would allow less is said nothing more meanwhile: after the forward, which it is to have.
+	for s in n.sessions {
+		if !s.narrowed && !s.closing && staged_narrows(n, s) {
+			cells_close(s)
+			s.narrowed = true
+			s.narrowed_at = session_produced(s)
+		}
+	}
+	n.next_save += 1
+	st.token = n.next_save
+	saved := Save.Kept
+	if n.host.save != nil {
+		saved = n.host.save(n.host.data, st.token, st.roster.bytes, keyring_save(&st.keys) if n.keys != nil else nil)
+	}
+	switch saved {
+	case .Kept:
+		return node_switch(n)
+	case .Failed:
+		n.failed = true // and nothing that counts on it was said: the host stops
+		return false
+	case .Asked:
+	}
+	return true
+}
+
+// The host says whether what it was asked to keep (Host.save) is kept. Once the newest roster taken is, the node goes by
+// it. One that could not be kept has failed the node: nothing that counted on it was said, and the host stops.
+node_saved :: proc(n: ^Node, token: u64, ok: bool) -> bool {
+	if !ok {
+		n.failed = true
+		return false
+	}
+	if n.staged == nil || n.staged.token != token {
+		return !n.failed // one stood in for since, whose saves come after
+	}
+	return node_switch(n)
+}
+
+// The roster taken is kept: the node goes by it from now on, as it would have when it took it had keeping it been
+// instant, and takes what its peers said meanwhile.
+@(private)
+node_switch :: proc(n: ^Node) -> bool {
+	st := n.staged
+	held := make([dynamic]u32, context.temp_allocator) // by id: what is done for one may let go of another
+	for s in n.sessions {
+		if session_held(s) || s.narrowed {
+			append(&held, s.id)
+		}
+		s.narrowed = false
+	}
+	n.staged = nil
+	r := st.roster
+	st.roster = {}
+	if n.keys != nil {
+		// As roster_unwrap would have left them, had it been given this roster at once: the keys had before in `before`,
+		// for what was sealed under them to be opened by the sweep, or none of them where this device is no longer a
+		// member.
+		keyring_forget(n.keys)
+		if st.member {
+			n.keys.before = n.keys.scopes
+			n.keys.scopes = st.keys.scopes
+			st.keys.scopes = {}
+		} else {
+			keyring_clear(n.keys)
+		}
+		n.keys.root = st.keys.root
+	}
+	staged_free(st)
 	old := n.roster
 	n.roster = r
 	renamed := false
@@ -234,30 +374,8 @@ node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 		}
 	}
 	n.clock = max(n.clock, min(((ended >> 16) / 1000 + 1) * 1000, n.now + LEAP_MS) << 16)
-	// One a peer passed on is passed on at once to every other peer that is to have it, before it is kept here: keeping it,
-	// and the checkpoint after, take as long as the disk takes to flush three times, which a busy one may take seconds
-	// over, at every node it passes through; and a peer that waits for it, as a device that reached a relay before the
-	// roster did waits, would wait that long, and then as long again for its own keeping of it. It is signed, and stands
-	// on that, kept here or not; and it is out already. Nothing else changes: this end is ready, and judges the peer, only
-	// as below, once it is kept; and nothing the peer says meanwhile is read. One made here goes only once it is kept:
-	// should keeping it fail, the node stops, and it is not to have gone anywhere, as whoever made it is told.
-	for s in n.sessions {
-		if passed && s.role != .Open && s.greeted && s.accepted && !s.closing && s.peer_serial < n.roster.serial {
-			send_roster(s)
-			if n.host.flush != nil {
-				n.host.flush(n.host.data, s)
-			}
-		}
-	}
-	// The roster is kept first: should what follows be lost, the trees still say which they were last held
-	// against, and are held against this one at the next start. A store that fails at this has failed, and its
-	// host must begin again from what it has; but who may be here is settled already.
-	if n.host.keep != nil && n.keys != nil {
-		n.host.keep(n.host.data, keyring_save(n.keys))
-	}
-	if n.host.roster != nil {
-		n.host.roster(n.host.data, n.roster.bytes)
-	}
+	// The roster is kept: should what follows be lost, the trees still say which they were last held against, and are
+	// held against this one at the next start.
 	if sweeping {
 		n.sweep.serial = n.roster.serial // the store says so once the sweep is done
 	} else {
@@ -265,7 +383,7 @@ node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 	}
 	// Where storage may answer "not yet", checkpoints are the host's to make, and store_wants_checkpoint says so.
 	ok := n.serial == n.serial_kept || store_lazy(&n.store) || store_checkpoint(&n.store)
-	woken := make([dynamic]u32, context.temp_allocator) // by id: what is done for one may let go of another
+	woken := make([dynamic]u32, context.temp_allocator)
 	for s in n.sessions {
 		if s.greeted && s.accepted {
 			send_roster(s) // and to one whose own, older, is still on its way
@@ -295,15 +413,72 @@ node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 	}
 	node_balance(n) // there may be scopes a hushed relay was never asked about
 	rpc_roster_changed(n)
+	calls_unheld(n) // what calls it was to end said meanwhile, of those it did not
 	reach_tell(n)
+	if n.host.adopted != nil {
+		n.host.adopted(n.host.data)
+	}
 	// What came on a lane of one that waited, as a call, held until it was ready, is taken now: not when it next hears
-	// something, which may be never. (Not within the loop above: taking it may say anything, a roster included.)
+	// something, which may be never; and what each held while this was being kept. (Not within the loop above: taking it
+	// may say anything, a roster included.)
+	append(&woken, ..held[:])
 	for id in woken {
 		if s := node_session(n, id); s != nil && !s.busy && !s.closing {
 			session_input(s, nil)
+			if s.ready && !s.closing && len(s.lanes) > 0 {
+				lanes_take(s)
+			}
 		}
 	}
 	return ok
+}
+
+// Lets go of a roster taken and not kept, and of its keys.
+@(private)
+staged_free :: proc(st: ^Staged) {
+	if st == nil {
+		return
+	}
+	roster_destroy(&st.roster)
+	keyring_destroy(&st.keys)
+	free(st)
+}
+
+// Whether the roster taken would allow a session less than the one kept: a peer, by its own grants; a local client, by
+// this device's. Until it is kept, nothing more is said to it.
+@(private)
+staged_narrows :: proc(n: ^Node, s: ^Session) -> bool {
+	st := n.staged
+	if st == nil || !s.greeted || !s.accepted {
+		return false
+	}
+	if n.keys != nil && !st.member && node_member(n) {
+		return true // this device belongs no longer
+	}
+	if s.role == .Open {
+		if n.keys == nil {
+			return false
+		}
+		for info in n.roster.scopes {
+			if card(device_rights(n, n.keys.device, info.id) - roster_rights(&st.roster, n.keys.device, info.id)) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	m := roster_member(&st.roster, s.peer)
+	if m == nil && s.peer_relay && roster_member(&n.roster, s.peer) == nil {
+		return false // a relay that is no member, trusted alike by both
+	}
+	if m == nil || !member_active(m) {
+		return len(s.grants) > 0
+	}
+	for info in n.roster.scopes {
+		if card(session_rights(s, info.id) - member_rights(m, info.id)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether the roster allows this device anything at all.

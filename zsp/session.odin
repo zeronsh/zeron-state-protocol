@@ -64,6 +64,9 @@ Session :: struct {
 	peer_relay: bool, // and says it is
 	peer_serial: u64, // known to be held by them, or on its way to them
 	promised:  u64, // what their hello said they held
+	wait_serial: u64, // of a local client: the roster it brought, taken and yet to be kept, which it waits for
+	narrowed:  bool, // the roster taken and yet to be kept allows it less: nothing more is said to it until then
+	narrowed_at: u64, // what had been made for it then (session_produced), which goes
 	credential: []byte, // owned; presented in our hello
 	grants:    [dynamic]Grant, // what the peer may do; scope zero stands for every scope
 	greeted:   bool, // their hello arrived
@@ -494,7 +497,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 		bytes = s.input[:]
 	}
 	used := 0
-	stalled := false
+	stalled, held := false, false
 	frames: for !s.closing && (s.accepted || !s.greeted) {
 		r := Reader{buf = bytes[used:]}
 		n := read_varint(&r)
@@ -533,6 +536,10 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			stalled = true
 			break frames
 		}
+		if session_held(s) && (s.role == .Open || Message(frame[0]) != .Roster) {
+			held = true // and taken once the roster is kept: a peer's roster, which may stand in for it, at once
+			break frames
+		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		if !frame_step(s, frame) {
 			stalled = true // and again when what it read has come
@@ -548,8 +555,8 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	if !s.closing {
 		s.took_held = took_held(rest)
 	}
-	if len(rest) > (MAX_STALLED if stalled else MAX_FRAME + 16) {
-		session_fail(s, .Failed if stalled else .Malformed)
+	if len(rest) > (MAX_STALLED if stalled || held else MAX_FRAME + 16) {
+		session_fail(s, .Failed if stalled || held else .Malformed)
 	}
 	if len(s.input) > 0 {
 		copy(s.input[:], rest)
@@ -626,10 +633,43 @@ session_output :: proc(s: ^Session) -> []byte {
 		return nil // storage failed: nothing more is said, whoever asks, of what may be lost
 	}
 	_ = replies_owed(s, between_steps = true)
-	if s.ready && !s.closing {
+	if s.ready && !s.closing && !s.narrowed {
 		pump(s)
 	}
-	return s.out[s.sent:]
+	return session_sayable(s)
+}
+
+// What of what is queued may go: of a local client that waits for the roster it brought to be kept, nothing, not even
+// what was queued before it brought it, which its answer would be taken to be; of one the roster taken allows less,
+// what was made for it before it was taken, and the roster itself.
+@(private)
+session_sayable :: proc(s: ^Session) -> []byte {
+	out := s.out[s.sent:]
+	switch {
+	case s.role == .Open && s.wait_serial > s.node.roster.serial:
+		return nil
+	case s.narrowed:
+		return out[:min(u64(len(out)), s.narrowed_at - min(s.narrowed_at, s.taken))]
+	}
+	return out
+}
+
+// Whether what a session's peer says is to wait, as frames whose storage has yet to come do, for the roster taken to be
+// kept: a peer that holds it, or that it is on its way to, may say what counts on it, sealed under its keys or by
+// rights it grants; a local client that brought it is answered only once it is kept; and whoever it would allow less
+// is answered nothing meanwhile. A peer's roster is taken all the same (session_input).
+session_held :: proc(s: ^Session) -> bool {
+	n := s.node
+	if n.staged == nil || !s.greeted || !s.accepted {
+		return false
+	}
+	if s.narrowed {
+		return true
+	}
+	if s.role == .Open {
+		return s.wait_serial > n.roster.serial
+	}
+	return max(s.peer_serial, s.promised) > n.roster.serial
 }
 
 // What is queued for the peer already, without making more: for a host to send in the midst of the session's work.
@@ -638,7 +678,7 @@ session_queued :: proc(s: ^Session) -> []byte {
 		return nil
 	}
 	cells_close(s) // whole frames only: cells being gathered are ended here, and go on in another
-	return s.out[s.sent:]
+	return session_sayable(s)
 }
 
 session_sent :: proc(s: ^Session, n: int) {
@@ -814,17 +854,21 @@ session_waited :: proc(s: ^Session) -> bool {
 // Peers get the roster; open sessions get what it means for them.
 @(private)
 send_roster :: proc(s: ^Session) {
-	n := s.node
+	send_roster_of(s, &s.node.roster)
+}
+
+@(private)
+send_roster_of :: proc(s: ^Session, r: ^Roster) {
 	if s.role == .Open {
 		return
 	}
-	if s.peer_serial >= n.roster.serial {
+	if s.peer_serial >= r.serial {
 		return
 	}
-	s.peer_serial = n.roster.serial
+	s.peer_serial = r.serial
 	cells_close(s)
 	at := frame_begin(&s.out, .Roster)
-	append(&s.out, ..n.roster.bytes)
+	append(&s.out, ..r.bytes)
 	frame_end(&s.out, at)
 }
 
@@ -861,8 +905,12 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 	n := s.node
 	bytes := r.buf[r.pos:]
 	if s.role == .Open {
-		// The signature is all the authority a roster needs, whoever brings it.
+		// The signature is all the authority a roster needs, whoever brings it. Taken and yet to be kept, by this or as
+		// brought before, the client is answered once it is: its answer is read as saying it is kept (zspd's announce).
 		node_adopt(n, bytes)
+		if node_staged_is(n, bytes) {
+			s.wait_serial = n.staged.roster.serial
+		}
 		return .None
 	}
 	serial, ok := roster_claims(bytes, n.space)
@@ -872,13 +920,18 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 	if !s.ready && serial < s.promised {
 		return .Malformed // it said it had a later one
 	}
-	if serial > n.roster.serial {
-		roster, sound := roster_parse(bytes, n.space, &n.roster)
+	if node_staged_is(n, bytes) {
+		s.peer_serial = max(s.peer_serial, serial) // the one taken, again: as a relay passes it back
+	} else if serial > node_serial(n) {
+		roster, sound := roster_parse(bytes, n.space, node_newest(n))
 		if !sound {
 			return .Malformed
 		}
 		s.peer_serial = max(s.peer_serial, serial)
 		node_take(n, roster, passed = true)
+	}
+	if n.staged != nil {
+		return .None // judged, it and this device, by the roster taken once it is kept, and not before
 	}
 	if n.keys != nil && !node_member(n) {
 		return .Denied // a device that does not belong has no peers
@@ -2786,6 +2839,9 @@ live_bind :: proc(l: ^Live) -> (b: [33]byte) {
 
 @(private)
 send_live :: proc(s: ^Session, l: ^Live, whole := false) -> bool {
+	if s.narrowed {
+		return true // dropped, as live text may be: nothing more is said to it until the roster taken is kept
+	}
 	if !whole && (len(s.out) - s.sent > OUT_LIVE || len(s.live_owed) > 0) {
 		// No room now: what the node keeps of it is given once there is, and before what else is made then. A relay keeps
 		// none of what is typed, which it cannot read: so it keeps the frame, as it came, for this peer alone, as far as
@@ -2827,7 +2883,7 @@ send_live :: proc(s: ^Session, l: ^Live, whole := false) -> bool {
 session_datagram :: proc(s: ^Session, bytes: []byte) {
 	r := Reader{buf = bytes}
 	frame := read_bytes(&r)
-	if s.ready && len(frame) > 0 && Message(frame[0]) == .Live && read_done(&r) {
+	if s.ready && !session_held(s) && len(frame) > 0 && Message(frame[0]) == .Live && read_done(&r) {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		live := Reader{buf = frame[1:]}
 		// A step, where storage may answer "not yet": one that reads what is not at hand is dropped, as any live frame may be.

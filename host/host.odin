@@ -216,37 +216,36 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 	s.node.host = {
 		data         = s,
 		authenticate = space_authenticate,
-		keep         = proc(data: rawptr, bytes: []byte) {
-			// Keys learnt and not kept are lost at the next start, and with them all sealed under them: storage has
-			// failed, as the node is told, so that it writes no checkpoint and the host stops before anything more is
-			// said, an acknowledgement least of all.
-			s := (^Space)(data)
-			since := ticks_now()
-			defer ticks_disk(.Keys_Save, since)
-			if !file_disk_make(&s.disk) || !save(file_in(s.dir, "keys"), bytes) {
-				report(.Error, "could not keep the keys; stopping rather than going on with what may be lost")
-				s.node.failed = true
-			}
-		},
-		roster       = proc(data: rawptr, bytes: []byte) {
+		save         = proc(data: rawptr, _: u64, roster, keys: []byte) -> zsp.Save {
+			// The roster first, then the keys: the keys are what the next start makes again of the roster and of the keys
+			// kept before it, should their save be lost; the other way round, keys kept beside a roster that was not would
+			// be held to without it, an empty keyring among them. What could not be kept is storage failed, and nothing
+			// after it is kept: the node takes up nothing of it, says nothing more, an acknowledgement least of all, and
+			// the host stops.
 			s := (^Space)(data)
 			ticks_roster()
-			if s.node.failed {
-				return // nor a roster whose keys were not kept, which would be held to at the next start without them
-			}
 			since := ticks_now()
 			made := file_disk_make(&s.disk)
-			_, kept := roster_keep(s.dir, s.node.space, bytes)
+			_, kept := roster_keep(s.dir, s.node.space, roster)
 			ticks_disk(.Roster_Save, since)
 			if !made || !kept {
 				report(.Error, "could not keep the roster; stopping rather than going on with what may be lost")
-				s.node.failed = true
-				return
+				return .Failed
 			}
-			if serial, ok := zsp.roster_claims(bytes, s.node.space); ok && debugging() {
+			since = ticks_now()
+			saved := keys == nil || save(file_in(s.dir, "keys"), keys)
+			ticks_disk(.Keys_Save, since)
+			if !saved {
+				report(.Error, "could not keep the keys; stopping rather than going on with what may be lost")
+				return .Failed
+			}
+			if serial, ok := zsp.roster_claims(roster, s.node.space); ok && debugging() {
 				report(.Debug, "roster ", fmt.tprintf("%x", serial), " taken and kept")
 			}
-			dialers_refresh(s.host)
+			return .Kept
+		},
+		adopted      = proc(data: rawptr) {
+			dialers_refresh((^Space)(data).host)
 		},
 		signal       = links_signalled,
 		presence     = proc(data: rawptr, online: []zsp.Key32) {

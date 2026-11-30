@@ -173,18 +173,18 @@ power_check :: proc(upto: int) {
 	}
 }
 
-// The store's keys saved, as a node saves keys it learns (Node_Host.keep), with bytes of no meaning: so that each sync
-// the store counts on is seen to come after what was saved before it was asked (power_check). Kept as the call
-// returns, as save keeps them, if they are there then: written, synced, renamed and their name synced.
+// The store's keys saved, as the host saves keys a node learns (Host.save, after the roster), with bytes of no meaning:
+// so that each sync the store counts on is seen to come after what was saved before it was asked (power_check). Kept as
+// the call returns, as save keeps them, if they are there then: written, synced, renamed and their name synced.
 @(private = "file")
 power_keep :: proc(sp: ^Space) {
 	keys: [64]byte
 	crypto.rand_bytes(keys[:])
 	append(&power.noted, Noted{path = strings.clone("keys"), kind = .Saved})
 	at := len(power.noted) - 1
-	sp.node.host.keep(sp, keys[:])
+	saved := file_disk_make(&sp.disk) && save(file_in(sp.dir, "keys"), keys[:])
 	kept, read := read_file(file_in(sp.dir, "keys"), context.temp_allocator)
-	power.noted[at].durable = read && !sp.node.failed && string(kept) == string(keys[:])
+	power.noted[at].durable = saved && read && string(kept) == string(keys[:])
 }
 
 // What the store asks of its disk, seen: as each sync is asked, and each made at once is had.
@@ -1027,19 +1027,17 @@ a_replayed_segment_that_cannot_be_had_fails_the_open :: proc(t: ^testing.T) {
 	}
 }
 
-// Keys that could not be kept stop the node, and a roster that comes after them is not kept: it would be held to at the
-// next start without the keys.
+// What a host was asked to keep is kept in order, the roster and then the keys, and nothing after what could not be:
+// keys kept beside a roster that was not would be held to at the next start without it. Keys that could not be kept,
+// after a roster that was, lose nothing: the next start makes them again of the roster and the keys kept before. Either
+// way, the host says it failed, and the node stops.
 @(test)
-a_roster_after_keys_not_kept_is_not_kept :: proc(t: ^testing.T) {
+keys_after_a_roster_not_kept_are_not_kept :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
-	// What the host says of keys it could not keep, as here it is made not to, is meant.
+	// What the host says of what it could not keep, as here it is made not to, is meant.
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
 	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
-	dir, err := os.make_directory_temp(base, "zsp-unkept-*", context.allocator)
-	testing.expect(t, err == nil)
-	defer delete(dir)
-	defer os.remove_all(dir)
 	secret, root: zsp.Key32
 	secret[0], root[0] = 3, 4
 	keys: zsp.Keyring
@@ -1051,22 +1049,30 @@ a_roster_after_keys_not_kept_is_not_kept :: proc(t: ^testing.T) {
 	zsp.draft_grant(&draft, keys.device, keys.signer, zsp.draft_scope(&draft), {.Write}).owner = true
 	roster, signed := zsp.roster_sign(&keys, root, &draft, context.temp_allocator)
 	testing.expect(t, signed)
-
-	h: Host
-	testing.expect(t, host_init(&h, {dir = dir, full = true}))
-	defer host_destroy(&h)
-	sp := space_open(&h, space)
-	testing.expect(t, sp != nil)
-	testing.expect(t, file_disk_make(&sp.disk))
-	// A directory, with something in it, where the keys are to be: so that they cannot be renamed into place.
-	keys_path := file_in(sp.dir, "keys")
-	testing.expect(t, os.make_directory(keys_path) == nil)
-	body := [1]byte{1}
-	testing.expect(t, os.write_entire_file(file_in(keys_path, "in"), body[:]) == nil)
-	sp.node.host.keep(sp, transmute([]byte)string("keys"))
-	testing.expect(t, sp.node.failed, "the node goes on with keys not kept")
-	sp.node.host.roster(sp, roster)
-	testing.expect(t, !os.exists(file_in(sp.dir, "roster")), "a roster kept after keys that were not")
+	for what in ([]string{"roster", "keys"}) {
+		dir, err := os.make_directory_temp(base, "zsp-unkept-*", context.allocator)
+		testing.expect(t, err == nil)
+		defer delete(dir)
+		defer os.remove_all(dir)
+		h: Host
+		testing.expect(t, host_init(&h, {dir = dir, full = true}))
+		defer host_destroy(&h)
+		sp := space_open(&h, space)
+		testing.expect(t, sp != nil)
+		testing.expect(t, file_disk_make(&sp.disk))
+		// A directory, with something in it, where it is to be: so that nothing can be renamed into place.
+		path := file_in(sp.dir, what)
+		testing.expect(t, os.make_directory(path) == nil)
+		body := [1]byte{1}
+		testing.expect(t, os.write_entire_file(file_in(path, "in"), body[:]) == nil)
+		testing.expectf(t, sp.node.host.save(sp, 1, roster, transmute([]byte)string("keys")) == .Failed, "%s not kept, and the host says all was", what)
+		if what == "roster" {
+			testing.expect(t, !os.exists(file_in(sp.dir, "keys")), "keys kept after a roster that was not")
+		} else {
+			kept, _ := os.read_entire_file(file_in(sp.dir, "roster"), context.temp_allocator)
+			testing.expect(t, string(kept) == string(roster), "the roster, before the keys that were not kept, was not kept")
+		}
+	}
 }
 
 // A crash, or power lost, at any point, and above all just after the node has said something that counts on a roster or
