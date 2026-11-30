@@ -292,12 +292,13 @@ loop_ends_a_long_sending_removed_as_it_is_asked_for :: proc(t: ^testing.T) {
 
 // A file's sending, telling of its progress, removed after its first turn: it tells nothing more, and sends nothing more.
 // Upstream went on to the end of the file, and called back after each part, to an owner who had let go of what it gave.
+// The file is more than its socket takes at once, its peer reading nothing: so that the sending is under way still.
 @(test)
 loop_tells_nothing_of_a_sending_removed :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
-	SIZE :: 512 << 10
+	SIZE :: 8 << 20
 	file, path := file_for_test(t, SIZE)
 	defer os.remove_all(path)
 	defer posix.close(posix.FD(file))
@@ -312,14 +313,19 @@ loop_tells_nothing_of_a_sending_removed :: proc(t: ^testing.T) {
 	Told :: struct {
 		removed: bool,
 		after:   int, // calls once removed
+		done:    bool,
 	}
 	told: Told
-	s := nbio.sendfile_poly(socket, file, &told, proc(_: ^nbio.Operation, told: ^Told) {
+	s := nbio.sendfile_poly(socket, file, &told, proc(op: ^nbio.Operation, told: ^Told) {
 		if told.removed {
 			told.after += 1
 		}
+		told.done ||= op.sendfile.sent >= SIZE || op.sendfile.err != nil
 	}, nbytes = SIZE, progress_updates = true)
 	testing.expect(t, nbio.tick(0) == nil)
+	if !testing.expect(t, !told.done, "the sending was done before it could be removed") {
+		return
+	}
 	nbio.remove(s)
 	told.removed = true
 	settle(t)
@@ -375,14 +381,21 @@ loop_closes_the_socket_of_a_dial_removed_while_it_waits :: proc(t: ^testing.T) {
 	d := nbio.dial_poly(at, &called, proc(_: ^nbio.Operation, called: ^bool) {
 		called^ = true
 	})
-	socket := posix.FD(d.dial.socket)
+	socket := d.dial.socket
 	held: posix.stat_t
-	made := socket > 0 && posix.fstat(socket, &held) == .OK
+	made := socket > 0 && posix.fstat(posix.FD(socket), &held) == .OK
+	bound, _ := net.bound_endpoint(socket) // which, on macOS, where every socket is inode 0, tells it from another
 	nbio.remove(d)
 	settle(t)
 	testing.expect(t, !called, "a removed dial called back")
+	// Closed, or the number another's by now.
 	now: posix.stat_t
-	testing.expect(t, !made || posix.fstat(socket, &now) != .OK || now.st_ino != held.st_ino, "the socket of a dial removed while it waited is open still")
+	open := made && posix.fstat(posix.FD(socket), &now) == .OK && now.st_ino == held.st_ino && posix.S_ISSOCK(now.st_mode)
+	if open && held.st_ino == 0 {
+		still, err := net.bound_endpoint(socket)
+		open = err == nil && still == bound && bound.port != 0
+	}
+	testing.expect(t, !open, "the socket of a dial removed while it waited is open still")
 }
 
 // A receive removed while more changes wait for the system than it is given in one call: kqueue is told to stop watching
@@ -474,8 +487,9 @@ pipes_for_test :: proc() -> [dynamic]Pipe_End {
 			}
 			fd = fd * 10 + posix.FD(c - '0')
 		}
+		// Only one the loop could have made, which makes its own not blocking: a test's beside it may be made meanwhile.
 		st: posix.stat_t
-		if fd >= 0 && name != "" && posix.fstat(fd, &st) == .OK && posix.S_ISFIFO(st.st_mode) {
+		if fd >= 0 && name != "" && posix.fstat(fd, &st) == .OK && posix.S_ISFIFO(st.st_mode) && .NONBLOCK in transmute(posix.O_Flags)posix.fcntl(fd, .GETFL) {
 			append(&ends, Pipe_End{fd, st.st_ino})
 		}
 	}
