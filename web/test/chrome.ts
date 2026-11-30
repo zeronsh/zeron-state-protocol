@@ -107,9 +107,10 @@ export class Chrome {
   }
 
   /** With `throttled`, hidden tabs are held back as Chrome holds them back for anyone, and `flags` are added. */
-  static async launch(options: { throttled?: boolean; flags?: string[] } = {}): Promise<Chrome> {
+  static async launch(options: { throttled?: boolean; flags?: string[]; headed?: boolean } = {}): Promise<Chrome> {
     const bin = findChrome();
     if (!bin) throw new Error("no Chrome here: set CHROME to where it is");
+    Chrome.#headed = options.headed === true;
     try {
       return await Chrome.#launch(bin, options.flags ?? [], options.throttled === true);
     } catch (e) {
@@ -119,6 +120,7 @@ export class Chrome {
     }
   }
 
+  static #headed = false; // a browser with windows of its own, as anyone's, rather than headless
   static async #launch(bin: string, more: string[], throttled: boolean): Promise<Chrome> {
     const profile = mkdtempSync(join(tmpdir(), "zsp-chrome-"));
     // Every page here is a tab of one window, so all but the last opened are hidden; and the first, hidden as soon as a
@@ -127,7 +129,7 @@ export class Chrome {
     // in milliseconds took tens of seconds (browser_tabs 5 to 30 s, against 1.5 to 5 s with these, on CI's macOS):
     // which is Chrome's scheduling of tabs nobody is looking at, not what these tests are of.
     const background = ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
-    const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", ...(throttled ? [] : background), ...more];
+    const flags = [...(Chrome.#headed ? [] : ["--headless=new"]), "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", ...(throttled ? [] : background), ...more];
     const p = spawn(bin, [...flags, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
     const url = await new Promise<string>((resolve, reject) => {
       let err = "";
@@ -162,8 +164,8 @@ export class Chrome {
   }
 
   /** Opens a page, whose console is said to `say`. */
-  async open(url: string, say: (line: string) => void = console.log): Promise<Page> {
-    const { targetId } = await this.#send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
+  async open(url: string, say: (line: string) => void = console.log, window?: { left: number }): Promise<Page> {
+    const { targetId } = await this.#send<{ targetId: string }>("Target.createTarget", { url: "about:blank", ...(window ? { newWindow: true, left: window.left, top: 0, width: 800, height: 700 } : {}) });
     const { sessionId } = await this.#send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
     // What a page or any of its workers says is said.
     const workers: string[] = [];

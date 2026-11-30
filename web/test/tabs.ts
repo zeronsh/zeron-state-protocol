@@ -217,7 +217,47 @@ const pageTrace = (p: Page, who: string) => p.evaluate(`const bc = new Broadcast
   if ("${who}" === "last") bc.onmessage = (e) => String(e.data).includes(" leader") && console.log("RELAYED " + Date.now() % 1000000 + " " + e.data);
   addEventListener("pagehide", () => log("TR ${who}-page " + Date.now() % 1000000 + " pagehide")); for (const ev of ["freeze", "resume", "visibilitychange"]) document.addEventListener(ev, () => log("TR ${who}-page " + Date.now() % 1000000 + " " + ev + " " + document.visibilityState)); 1`);
 
+const quantiles = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b);
+  const q = (f: number) => s[Math.min(s.length - 1, Math.floor(f * s.length))];
+  return { n: s.length, p50: +q(0.5).toFixed(1), p95: +q(0.95).toFixed(1), max: +s[s.length - 1].toFixed(1) };
+};
 const tests: Record<string, () => Promise<void>> = {
+  // For a measurement, not a test (MEASURE=1): a visible tab writing, typing and opening windows, its device's leader in a
+  // hidden tab of the same window, and then in a window of its own, both visible; in a browser with windows, its tabs
+  // treated as anyone's are, unless HEADLESS=1. Says each figure's p50, p95 and max.
+  async measure_leader() {
+    if (!process.env.MEASURE) return;
+    await chrome?.close();
+    chrome = await Chrome.launch({ throttled: true, headed: !process.env.HEADLESS });
+    try {
+      for (const where of ["hidden", "visible"] as const) {
+        const store = `ml-${where}`;
+        // Hidden: a tab, the writer opened after it in the same window. Visible: each in a window of its own, side by side.
+        const inWindow = async (left: number) => {
+          const p = await chrome!.open(origin, (line) => console.log("     page: " + line), { left });
+          await ready(p);
+          pages.push(p);
+          return p;
+        };
+        const leader = where === "hidden" ? await page() : await inWindow(820);
+        await call(leader, "device", store);
+        await call(leader, "create", store);
+        const writer = where === "hidden" ? await page() : await inWindow(0);
+        await call(writer, "device", store);
+        const seen = { leader: await call<string>(leader, "visibility"), writer: await call<string>(writer, "visibility") };
+        const writes = await call<number[]>(writer, "measureWrites", store, 60);
+        const text = await call<number[]>(writer, "measureText", store, 60);
+        const windows = await call<number[]>(writer, "measureWindows", store, 30);
+        console.log(`     MEASURE leader ${where} (leader ${seen.leader}, writer ${seen.writer}): ` + JSON.stringify({ writeAck: quantiles(writes), liveText: quantiles(text), windowOpen: quantiles(windows) }));
+        for (const p of [writer, leader]) await gone(p);
+      }
+    } finally {
+      await chrome?.close();
+      chrome = await Chrome.launch(); // as the next test has it
+    }
+  },
+
   // The tab running the device is frozen, as Chrome freezes a tab hidden for long: another tab goes on, and so does the
   // frozen one once it is back.
   async tab_frozen_leader() {
