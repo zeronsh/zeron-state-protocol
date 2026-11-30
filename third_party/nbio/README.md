@@ -61,6 +61,14 @@ io_uring (Linux), `impl_linux.odin`:
   beside a ring's worth of others far off fired when those did (`loop_holds_no_timeout_for_want_of_room_in_the_ring`,
   after the 100 ms its test ticks by), and 2000 timeouts said the ring was full 6867 times.
 
+io_uring (Linux), `impl_linux.odin`:
+- `_remove`: an operation removed before its entry was submitted is never submitted: the entry is made a no-op in place
+  (`UNMADE_MASK` in its user data), which completes as a removal that took. The kernel takes an entry's file by its
+  number when the entry is submitted, at the next tick; whoever removes an operation may close its handle at once, and
+  the release gave the kernel the entry all the same, by then of whatever had the number: a write landed in another file,
+  a send went to another connection, a receive took what another connection was sent (`host/nbio_reuse_posix_test.odin`).
+  One the kernel was given already holds its own file, whatever is closed, and is cancelled as before.
+
 kqueue (macOS, the BSDs), `impl_posix.odin`:
 - `add_pending` and `timeout_and_delete`: looked up, then assigned, rather than `map_entry` (#8642).
 - `__tick`: changes held back for want of room in a kqueue call are moved over only while there is room. The release

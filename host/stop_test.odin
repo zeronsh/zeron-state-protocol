@@ -211,3 +211,32 @@ loop_does_not_wait_for_a_segment_it_goes_on_from :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.node.store.synced, tail)
 	testing.expect(t, !disk_busy(&h, s.disk.active) && !s.node.failed)
 }
+
+// A host let go of leaves nothing of its own on its thread's loop, which may outlive it, as an embedder's does that uses
+// the loop for more than the host: nothing waiting on a socket of its, which would hold the socket, call back to the host
+// let go of, or, not yet given the system, be given it by the socket's number, by then whatever was opened next. Its UDP
+// sockets were closed with what waited on each left there.
+@(test)
+host_leaves_nothing_on_its_threads_loop :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	before := nbio.num_waiting()
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-leave-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	h: Host
+	if !testing.expect(t, host_init(&h, {dir = dir, full = true, udp_port = 0, listen = net.Endpoint{net.IP4_Loopback, 0}})) {
+		return
+	}
+	for _ in 0 ..< 3 {
+		testing.expect(t, nbio.tick(0) == nil)
+	}
+	host_destroy(&h)
+	start := time.tick_now()
+	for nbio.num_waiting() > before && time.tick_since(start) < 2 * time.Second {
+		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
+	}
+	testing.expectf(t, nbio.num_waiting() == before, "%d operations of a host let go of wait on its thread's loop still", nbio.num_waiting() - before)
+}

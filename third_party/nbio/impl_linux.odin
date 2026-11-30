@@ -275,6 +275,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				op, is_timeout := unpack_operation(cqe.user_data)
 				if is_timeout {
 					link_timeout_callback(op, cqe.res)
+				} else if cqe.user_data & UNMADE_MASK != 0 {
+					handle_completed(op, -i32(linux.Errno.ECANCELED)) // ZSP: the no-op in its place, as a removal that took
 				} else {
 					handle_completed(op, cqe.res)
 				}
@@ -474,6 +476,27 @@ _remove :: proc(target: ^Operation) {
 		return
 	}
 
+	// ZSP: one the kernel has not been given yet is never given it: its entry is made a no-op in place, which completes
+	// as a removal that took. The kernel takes an entry's file by its number when it is submitted, at the next tick, and
+	// whoever removes an operation closes its handle at once, as they may: by then the number may be another file's,
+	// opened meanwhile by any thread, and what was removed would be done of that file. A write landed in it, a send went
+	// to another connection, a receive took what another connection was sent. Upstream gave it the kernel all the same.
+	if unsubmitted(target) {
+		#partial switch target.type {
+		case .Accept, .Dial, .Read, .Write, .Recv, .Send, .Poll, .Open, .Stat:
+			sqe := target._impl.sqe
+			linked := sqe.flags & {.IO_LINK, .IO_HARDLINK} // its link timeout, if any, stays tied to it, and ends with it
+			user_data := sqe.user_data
+			sqe^ = {}
+			sqe.opcode = .NOP
+			sqe.fd = -1
+			sqe.flags = linked
+			sqe.user_data = user_data | UNMADE_MASK
+			target._impl.removal = (^Operation)(REMOVED)
+			return
+		}
+	}
+
 	op := _prep(target.l, proc(_: ^Operation) {}, ._Remove)
 	op._remove.target = target
 
@@ -619,9 +642,10 @@ handle_completed :: proc(op: ^Operation, res: i32) {
 }
 
 enqueue :: proc(op: ^Operation, sqe: ^linux.IO_Uring_SQE, ok: bool) {
-	assert(uintptr(op) & LINK_TIMEOUT_MASK == 0)
+	assert(uintptr(op) & (LINK_TIMEOUT_MASK | UNMADE_MASK) == 0)
 	debug("enqueue", op.type)
 	if !ok {
+		op._impl.sqe = nil
 		if !op.l.held {
 			warn("the ring is full: operations are held until it has room again (ODIN_NBIO_QUEUE_SIZE is less than what is asked for at once)")
 			op.l.held = true
@@ -634,7 +658,21 @@ enqueue :: proc(op: ^Operation, sqe: ^linux.IO_Uring_SQE, ok: bool) {
 	op._impl.sqe = sqe
 }
 
+// ZSP: whether an operation's entry is in the ring still, the kernel not given it yet: among those taken since the last
+// submission (from sqe_head, moved on as entries are given the kernel, to sqe_tail), and its own, not another's that
+// took its place once the kernel had it.
+unsubmitted :: proc(op: ^Operation) -> bool {
+	sq := &op.l.ring.sq
+	if op._impl.sqe == nil {
+		return false
+	}
+	at := u32(uintptr(op._impl.sqe) - uintptr(&sq.sqes[0])) / size_of(linux.IO_Uring_SQE)
+	return (at - sq.sqe_head) & sq.mask < sq.sqe_tail - sq.sqe_head && op._impl.sqe.user_data == u64(uintptr(op))
+}
+
 LINK_TIMEOUT_MASK :: 1
+// ZSP: an operation's entry made a no-op as it was removed, before the kernel was given it: see _remove.
+UNMADE_MASK :: 2
 
 link_timeout :: proc(target: ^Operation, expires: time.Time) {
 	if expires == {} {
@@ -675,7 +713,7 @@ link_timeout_callback :: proc(op: ^Operation, res: i32) {
 
 unpack_operation :: #force_inline proc(user_data: u64) -> (op: ^Operation, timed_out: bool) {
 	p := uintptr(user_data)
-	return (^Operation)(p &~ LINK_TIMEOUT_MASK), bool(p & LINK_TIMEOUT_MASK)
+	return (^Operation)(p &~ (LINK_TIMEOUT_MASK | UNMADE_MASK)), bool(p & LINK_TIMEOUT_MASK)
 }
 
 @(require_results)
