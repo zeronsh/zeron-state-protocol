@@ -34,7 +34,10 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #44 | cloexec | cloexec | 2 (platform) | lint merge done; platform runs going |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | #48/#49 | scope-refusal / store-failures | store | 3 | #48 4dbffd2 (adds Uncertain writes) with Neon; #49 b6a10c9 with the Claude reviewer |
-| #53/#58 | crash-sweep / evac-check | sweep | 1, or 3 for #58 if it changes store logic | in progress |
+| #58 | evac-check | sweep | 3 | 87efedb with the Claude reviewer (WASTE_GONE on-disk flag) |
+| — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
+| — | (network convergence) | core | 3 | network_converges seed 2800023, through_slow_relays seed 70200093: a full replica one cell short |
+| — | relay-ws-close | timers | 2 | the relay doesn't answer WebSocket close, so Chrome holds the socket 10 s |
 | #56 | path-mtu | pmtu | 3 | Neon at 54db335: P56-4 HIGH (blackhole never narrows), P56-5, P56-6, link_keeps_a_slow_path takes 4 min; being fixed |
 | #57 | wincrash | windows | 3 | WING-PC runs |
 | #62 | hold-fix | hold | 3 | root cause found (last-reference lock release); the Claude reviewer's MEDIUM (a forked child frees the parent's lock) being fixed; next: nbio close/fd-reuse hazard |
@@ -49,7 +52,10 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #69 (430b5ea);
 - #67 (6296535), Tier 3, signed off by the Claude reviewer;
 - #65 (aeae280); post-merge audit of the f7ce361..5dbcf76 delta: Neon 2;
-- #64 (7ea4eff), Tier 3, signed off by Neon.
+- #64 (7ea4eff), Tier 3, signed off by Neon;
+- #66 (29275de); post-merge audit: Neon;
+- #75 (018b317), the fix-forward for #31's audit; post-merge audit: Neon 2;
+- #53 (0cd2826).
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.
