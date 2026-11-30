@@ -94,12 +94,12 @@ Session :: struct {
 	hurried:   [dynamic]u64, // watches whose tasks go first, as the comparing of them goes on
 	compares:  u64, // comparisons this end has begun as the owner, each called by the next
 	replies:   int, // what this end has said as the owner of comparisons that the watcher has yet to reply to
-	queued:    map[Id]Queued, // where a row's task was queued, believed only while that task is there and still to do
+	queued:    [2]map[Id]Queued, // where a row's task was queued, in `tasks` and in `first`, believed only while that task is there and still to do
 	fills:     [2][dynamic]int, // where Fill tasks were queued, in `tasks` and in `first`, likewise
 	fills_head: [2]int, // those before, done
 	fill_index: [2]avl.Tree(Fill_Entry), // of those still to come, for whether one will send all of a range
 	fill_ready: bool, // the index is made
-	fill_stale: bool, // to be made again from `fills` before it is next looked at
+	fill_stale: [2]bool, // to be made again from `fills` before it is next looked at, of `tasks` and of `first`
 	fill_gen:   u64, // counts what the index let go of for a Fill queued, which a step undone would have to put back
 	restart_at: int, // in `tasks`, the last Synced that says a window begins again: see restart_pending
 	hurrying:  bool, // within on_recon, of one of them
@@ -366,7 +366,8 @@ session_close :: proc(s: ^Session) {
 	delete(s.reoffer)
 	delete(s.first)
 	delete(s.hurried)
-	delete(s.queued)
+	delete(s.queued[0])
+	delete(s.queued[1])
 	delete(s.fills[0])
 	delete(s.fills[1])
 	if s.fill_ready {
@@ -1106,7 +1107,7 @@ queue :: proc(s: ^Session, first: bool, tasks: ..Task) {
 		append(list, t)
 		#partial switch t.kind {
 		case .Row:
-			s.queued[t.row] = {first, at}
+			s.queued[int(first)][t.row] = {first, at}
 		case .Fill:
 			fill_listed(s, first, at)
 		}
@@ -1169,9 +1170,11 @@ recon_unfilled :: proc(s: ^Session, w: ^Watch) {
 @(private)
 row_queued :: proc(s: ^Session, row: Id, first: bool) -> bool {
 	barrier := restart_pending(s)
-	if q, ok := s.queued[row]; ok && (q.first || !first) && (barrier < 0 || (!q.first && q.at > barrier)) {
-		if t := queued_task(s, q); t != nil && t.kind == .Row && t.row == row && t.lo == {} {
-			return true
+	for which in ([]bool{true, false} if !first else []bool{true}) {
+		if q, ok := s.queued[int(which)][row]; ok && (barrier < 0 || (!q.first && q.at > barrier)) {
+			if t := queued_task(s, q); t != nil && t.kind == .Row && t.row == row && t.lo == {} {
+				return true
+			}
 		}
 	}
 	return false
@@ -1262,10 +1265,13 @@ fill_index :: proc(s: ^Session, first: bool) -> ^avl.Tree(Fill_Entry) {
 		}
 		s.fill_ready = true
 	}
-	if s.fill_stale {
-		s.fill_stale = false
+	if s.fill_stale[0] || s.fill_stale[1] {
 		barrier := restart_pending(s)
 		for which in 0 ..< 2 {
+			if !s.fill_stale[which] {
+				continue // only what was let go of in its queue (tasks_compact), not the other's
+			}
+			s.fill_stale[which] = false
 			avl.destroy(&s.fill_index[which], false)
 			for at in fills_pending(s, which == 1) {
 				if barrier >= 0 && (which == 1 || at <= barrier) {
@@ -1387,15 +1393,14 @@ tasks_compact :: proc(s: ^Session, first: bool) {
 	}
 	resize(fills, kept)
 	fills_head^ = 0
-	s.fill_stale ||= s.fill_ready // the index says where each was: made again from `fills` (fill_index)
+	s.fill_stale[int(first)] ||= s.fill_ready // the index says where each was: made again from `fills` (fill_index)
 	if !first {
 		s.restart_at = s.restart_at - n if s.restart_at >= n else -1
 	}
 	gone := make([dynamic]Id, context.temp_allocator)
-	for row, &q in s.queued {
-		if q.first != first {
-			continue
-		}
+	queued := &s.queued[int(first)] // its own, not the other queue's: so a compaction costs what its queue holds
+	for row, &q in queued {
+		tasks_compact_work += 1
 		if q.at < n {
 			append(&gone, row)
 		} else {
@@ -1403,9 +1408,13 @@ tasks_compact :: proc(s: ^Session, first: bool) {
 		}
 	}
 	for row in gone {
-		delete_key(&s.queued, row)
+		delete_key(queued, row)
 	}
 }
+
+// What tasks_compact has looked at, ever, of this thread's sessions: so that a test counts its work, not its time.
+@(private, thread_local)
+tasks_compact_work: int
 
 // A task is done, of whichever queue it was.
 @(private)
@@ -3416,8 +3425,9 @@ pump :: proc(s: ^Session) {
 			avl.destroy(&s.fill_index[1], false)
 		}
 	}
-	if tasks_idle(s) && len(s.queued) > 0 {
-		clear(&s.queued)
+	if tasks_idle(s) {
+		clear(&s.queued[0])
+		clear(&s.queued[1])
 	}
 	cells_close(s)
 	if n.failed {
