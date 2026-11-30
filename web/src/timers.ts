@@ -101,7 +101,7 @@ function start(): Worker | undefined {
       // timer's delay does not count.
       started = true;
       const now = performance.now();
-      for (const [id, p] of pending) if (p.page === undefined) w.postMessage([id, Math.max(0, Math.ceil(p.due - now))]);
+      for (const [id, p] of unkept()) w.postMessage([id, Math.max(0, Math.ceil(p.due - now))]);
     };
     // One that could not be started after all, as one a policy forbids may not be until it is fetched: what it was to
     // keep the page keeps, each due when it was.
@@ -122,7 +122,13 @@ function fallBack(): void {
   broken = true;
   stop();
   const now = performance.now();
-  for (const [id, p] of pending) if (p.page === undefined) p.page = setTimeout(() => fire(id), Math.max(0, p.due - now));
+  for (const [id, p] of unkept()) p.page = setTimeout(() => fire(id), Math.max(0, Math.ceil(p.due - now)));
+}
+
+// The timers pending that the page does not keep, soonest due first, and those due together as they were asked for: so
+// that, given all at once, what is due first goes off first though each is due already.
+function unkept(): [number, Pending][] {
+  return [...pending].filter(([, p]) => p.page === undefined).sort((a, b) => a[1].due - b[1].due);
 }
 
 // Nothing to keep and nobody to keep it for: the worker goes, and is made again should a client come to ask.

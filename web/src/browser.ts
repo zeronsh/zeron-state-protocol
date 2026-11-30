@@ -1,7 +1,7 @@
 // A device in a browser. Its node runs in a worker, where its store, a directory of the origin's private file system,
 // may be read and written synchronously; tabs of one origin share it, whichever of them happens to run it (./worker.ts).
 
-import { Client, madeOn, sealNow, unacknowledged, Undelivered } from "./client.ts";
+import { Client, keepsTime, madeOn, sealNow, unacknowledged, Undelivered } from "./client.ts";
 
 // A device's close, settled however it goes: rejected, should anything its clients wrote never be delivered, but never
 // thrown at whoever does not wait for it.
@@ -229,7 +229,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     };
   };
 
-  const connect: Connect & { [madeOn]?: (c: Client) => void } = (receive, closed) => {
+  const connect: Connect & { [madeOn]?: (c: Client) => void; [keepsTime]?: typeof after } = (receive, closed) => {
     if (state === "closed") return undefined;
     const { port1, port2 } = new MessageChannel();
     let open = true;
@@ -280,6 +280,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   };
 
   connect[madeOn] = (c) => void clients.add(new WeakRef(c)); // every client made on it is this device's to see to
+  connect[keepsTime] = after; // and keeps time by its worker, as the device's own does, unless given time of its own
 
   return {
     id: identity.id,

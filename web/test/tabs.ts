@@ -1,13 +1,13 @@
 // Tabs as browsers treat them, rather than as a test would like: hidden, frozen, put in the back/forward cache, and held
 // back. Headless Chrome, with the origin's device shared by its tabs. `node test/tabs.ts [names...]`
 
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { createServer as http } from "node:http";
 import { createServer as tcp, connect as dial, type AddressInfo, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { Chrome, findChrome, type Page } from "./chrome.ts";
+import { ready, testBundle } from "./bundle.ts";
 import { cleanUp, node, procs, ROOT, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
 import { Client, columns } from "../src/client.ts";
 
@@ -20,8 +20,7 @@ if (!findChrome()) {
   process.exit(0);
 }
 
-const WEB = join(ROOT, "web");
-execFileSync(process.execPath, [join(WEB, "build.ts"), "--test"], { stdio: "inherit" });
+const bundle = testBundle();
 
 const TYPES: Record<string, string> = { ".js": "text/javascript", ".wasm": "application/wasm", ".html": "text/html" };
 const site = http((req, res) => {
@@ -44,7 +43,8 @@ const site = http((req, res) => {
     return;
   }
   try {
-    const body = readFileSync(join(WEB, "dist", path.slice(1)));
+    const body = bundle.get(path.slice(1));
+    if (!body) throw new Error("not built");
     res.writeHead(200, { "content-type": TYPES[path.slice(path.lastIndexOf("."))] ?? "application/octet-stream" });
     res.end(body);
   } catch {
@@ -57,23 +57,12 @@ const origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
 let chrome: Chrome | undefined;
 const said: string[] = []; // what pages and their workers said
 const pages: Page[] = [];
-// Waits for a page's script to have defined window.zsp, for so long at most: one that never does, as a script served
-// empty or cut short does not, fails saying so, rather than waiting until the test's own time is up.
-async function ready(p: Page, ms = 30000): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, fail) => (timer = setTimeout(() => fail(new Error(`the page never defined window.zsp, in ${ms / 1000} s`)), ms)));
-  try {
-    await Promise.race([p.evaluate("new Promise((done) => { const go = () => window.zsp ? done() : setTimeout(go, 10); go(); })"), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 async function page(path = ""): Promise<Page> {
   const t = performance.now();
   const p = await chrome!.open(origin + path, (line) => (said.push(line), console.log("     page: " + line)));
   if (process.env.TRACE) console.log("     opened in", performance.now() - t);
-  await ready(p);
-  pages.push(p);
+  pages.push(p); // closed with the rest, whatever readying it finds
+  await ready(chrome!, p);
   return p;
 }
 async function gone(p: Page): Promise<void> {
@@ -841,6 +830,9 @@ const tests: Record<string, () => Promise<void>> = {
     const slow = await call<{ took: number; first: boolean }>(p, "timerSlowStart", 1000, 1000);
     if (!slow.first) throw new Error(`a timer of a second, asked of a worker a second slow to start, went off ${slow.took.toFixed(0)} ms on: its delay counted from the worker's start`);
     expectEqual(await call<Timers>(p, "timers"), { worker: false, broken: false, users: 0, pending: 0 }, "that let go of too");
+    // Timers asked for as it starts, slow, go off in the order they are due, not as they were asked for, though both are
+    // due by the time it has started.
+    expectEqual(await call<string[]>(p, "timerOrder", 300), ["due at once", "due in 20 ms"], "the order of timers asked for as a slow worker starts");
     const outlived = await call<{ released: Timers; fired: Timers; went: boolean }>(p, "timerOutlivesRelease");
     expectEqual(outlived.released, { worker: true, broken: false, users: 0, pending: 1 }, "a timer pending, its client gone");
     expectEqual({ fired: outlived.fired, went: outlived.went }, { fired: { worker: false, broken: false, users: 0, pending: 0 }, went: true }, "and once it has gone off");
@@ -871,6 +863,45 @@ const tests: Record<string, () => Promise<void>> = {
     expectEqual({ worker: kept.worker, users: kept.users, pending: kept.pending }, { worker: true, users: 1, pending: 1 }, "a window kept warm");
     expectEqual(await call<string | undefined>(p, "closeClient", "brittle"), "the pipe threw as it closed", "closing it");
     expectEqual(await call<Timers>(p, "timers"), { worker: false, broken: false, users: 0, pending: 0 }, "closed, though its pipe threw");
+    const none: Timers = { worker: false, broken: false, users: 0, pending: 0 };
+    // Nor does a host that throws as what it gives is read, after its connect.
+    expectEqual(await call<string>(p, "ownClientBadHost", "tt"), "no linger here", "a client of a host that throws is not made");
+    expectEqual(await call<Timers>(p, "timers"), none, "and takes no share of the worker");
+    // Nor a pipe that throws as what a client closed with a write unacknowledged sends: closing it says so, and the client
+    // is ended, asking for no time when the window it kept is let go of, nor dialling again. (The write, never to be
+    // durable, does not resolve, as none such ever does: close() says so.)
+    const thrown = await call<{ closing: string; write: string; after: Timers; later: Timers }>(p, "closeAsSendThrows", "tt");
+    expectEqual(
+      thrown,
+      { closing: "rejected: the pipe threw as it was sent to", write: "pending", after: none, later: none },
+      "closed with a write unacknowledged as its pipe threw",
+    );
+    // Nor one that throws as it is let go of once what was written as it was closed is acknowledged: nothing is thrown
+    // that nobody waits for, and closing it says so.
+    expectEqual(
+      await call<{ write: string; closing: string; timers: Timers }>(p, "closeAsWriteDelivered", "tt"),
+      { write: "acknowledged", closing: "rejected: the pipe threw as it closed", timers: none },
+      "closed with a write on its way, its pipe throwing as it is let go of",
+    );
+  },
+  // A client of its own made on a device's connect keeps time by the device's worker, as the device's own clients do: no
+  // timer worker of the page's is made for it; and in a tab whose timers are held back for good it seals what it types.
+  async tab_own_client_of_device() {
+    type Timers = { worker: boolean; broken: boolean; users: number; pending: number };
+    const p = await page();
+    await call(p, "device", "od");
+    await call(p, "create", "od");
+    await call(p, "countTimerWorker");
+    await call(p, "ownClient", "od", "own", false, 600000, true);
+    await call(p, "put", "own", "warm", ["its client ready"]);
+    await call(p, "watch", "own", "warm", 10);
+    await call(p, "unwatch", "own", "warm"); // a window kept warm ten minutes, by a timer
+    await call(p, "holdTimers");
+    await call(p, "type", "own", "docs", ["typed ", "by a client of the device's connect"]);
+    await eventually(() => call<boolean>(p, "typedSealed"), "what a client of its own, of a device's connect, typed with its tab's timers held back is sealed", 60000);
+    expectEqual(await call<Timers>(p, "timers"), { worker: false, broken: false, users: 0, pending: 0 }, "the page's timer worker, of a client on a device's connect");
+    expectEqual((await call<{ made: number }>(p, "timerTraffic")).made, 0, "timer workers made");
+    await call(p, "closeClient", "own");
   },
   // In a page that may start no worker of its own, as one whose policy forbids it, a client of its own keeps time by the
   // page's timers, as it would anywhere, and seals what it types: whether starting one fails at once or only later.
@@ -906,6 +937,9 @@ const tests: Record<string, () => Promise<void>> = {
     await call(r, "type", "own", "docs", ["typed ", "with no Worker"]);
     await eventually(() => call<boolean>(r, "typedSealed"), "what a client of its own typed with no Worker is sealed");
     expectEqual(await call<{ worker: boolean; broken: boolean; users: number; pending: number }>(r, "timers"), { worker: false, broken: false, users: 0, pending: 0 }, "kept by the page's timers, with no share");
+    // Timers asked for before the worker is refused go off by the page's in the order they are due, not as asked for.
+    const s = await page("no-workers");
+    expectEqual(await call<string[]>(s, "timerOrder", 0), ["due at once", "due in 20 ms"], "the order of timers asked for as the worker is refused");
   },
   // The relay a device's session is admitted by goes without a word, as a machine or a network may go: nothing more comes
   // of it, and nothing says it has gone, until a ping goes unanswered a minute on. Another comes in its place, which lets

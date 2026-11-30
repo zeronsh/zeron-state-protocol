@@ -3,13 +3,13 @@
 // Object; tabs share one device and hand it on when the one running it goes; and a device is what it was after a
 // restart, with nothing to reach. `node test/browsers.ts [names...]`
 
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer as http } from "node:http";
 import { createServer as tcp, connect as dial } from "node:net";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Chrome, findChrome, type Page } from "./chrome.ts";
+import { ready, testBundle } from "./bundle.ts";
 import { cloud, eventually, exists, expectEqual, node, proxy, stopAll, cleanUp, ROOT, TMP, token, zspd, zspdConnect } from "./procs.ts";
 import { Client, columns, type State } from "../src/client.ts";
 import { where } from "../src/ask.ts";
@@ -22,8 +22,7 @@ if (!findChrome()) {
   process.exit(0);
 }
 
-const WEB = join(ROOT, "web");
-execFileSync(process.execPath, [join(WEB, "build.ts"), "--test"], { stdio: "inherit" });
+const bundle = testBundle();
 
 // The test page, and what it loads, from this origin.
 const TYPES: Record<string, string> = { ".js": "text/javascript", ".wasm": "application/wasm", ".html": "text/html" };
@@ -46,7 +45,8 @@ const site = http((req, res) => {
     return;
   }
   try {
-    const body = readFileSync(join(WEB, "dist", path === "/once.wasm" ? "node.wasm" : path.slice(1)));
+    const body = bundle.get(path === "/once.wasm" ? "node.wasm" : path.slice(1));
+    if (!body) throw new Error("not built");
     res.writeHead(200, { "content-type": TYPES[path.slice(path.lastIndexOf("."))] ?? "application/octet-stream" });
     res.end(body);
   } catch {
@@ -85,21 +85,10 @@ async function bridge(address: string): Promise<string> {
 
 let chrome: Chrome;
 const pages: Page[] = [];
-// Waits for a page's script to have defined window.zsp, for so long at most: one that never does, as a script served
-// empty or cut short does not, fails saying so, rather than waiting until the test's own time is up.
-async function ready(p: Page, ms = 30000): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, fail) => (timer = setTimeout(() => fail(new Error(`the page never defined window.zsp, in ${ms / 1000} s`)), ms)));
-  try {
-    await Promise.race([p.evaluate("new Promise((done) => { const go = () => window.zsp ? done() : setTimeout(go, 10); go(); })"), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 async function page(): Promise<Page> {
   const p = await chrome.open(origin, (line) => console.log("     page: " + line));
-  await ready(p);
-  pages.push(p);
+  pages.push(p); // closed with the rest, whatever readying it finds
+  await ready(chrome, p);
   return p;
 }
 
