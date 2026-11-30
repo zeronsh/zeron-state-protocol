@@ -3457,6 +3457,48 @@ queued_once :: proc(t: ^testing.T) {
 	at.task_head, at.first_head = 0, 0
 }
 
+// What was done of a queue still being added to is let go of, once it is most of it: a session drained a turn at a time
+// while its peer asks more is seldom idle, and held every task it ever had, and what said where each was, until it was.
+// What is still to do is still found where it is: a row queued is not queued again, nor what a Fill still to come sends.
+@(test)
+tasks_done_let_go_of :: proc(t: ^testing.T) {
+	state := seeded(109)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
+	defer sim_destroy(&s)
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	at := s.links[0].b
+	list := List{1 << 32 | 5, 5}
+	row :: proc(i: int) -> Id {return {1 << 32 | 5, u64(1000 + i)}}
+	base := len(at.tasks)
+	for i in 0 ..< 200 {
+		push_row(at, row(i), false)
+	}
+	queue(at, false, {kind = .Fill, lo = list_lo(list), hi = list_hi(list)})
+	at.task_head = base + 150 // done, as if sent, with more yet to do
+	// Its pipe full, so that nothing more is done now: only what is done is let go of.
+	sent := len(at.out)
+	resize(&at.out, len(at.out) + OUT_HIGH + 1)
+	_ = session_output(at)
+	testing.expectf(t, len(at.tasks) == 51 && at.task_head == 0, "%d tasks held, %d of them done, of 51 still to do", len(at.tasks), at.task_head)
+	testing.expectf(t, len(at.queued) <= 50, "%d rows said to be queued, of 50 still to be sent", len(at.queued))
+	// What is still to do is found where it is now.
+	n := len(at.tasks)
+	push_row(at, row(170), false)
+	testing.expect_value(t, len(at.tasks), n)
+	testing.expect(t, fill_covers(at, list_lo(list), list_hi(list), false), "what a Fill still to come sends is not found")
+	push_row(at, row(10), false) // done: queued again
+	testing.expect_value(t, len(at.tasks), n + 1)
+	resize(&at.out, sent)
+	clear(&at.tasks)
+	clear(&at.queued)
+	clear(&at.fills[0])
+	at.task_head, at.fills_head[0] = 0, 0
+	at.fill_stale ||= at.fill_ready
+}
+
 // A watch compared afresh is not compared where a Fill still to come will send all of it.
 @(test)
 unfilled_only_compared :: proc(t: ^testing.T) {
