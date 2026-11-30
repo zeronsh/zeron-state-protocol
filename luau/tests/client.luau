@@ -5746,5 +5746,67 @@ do
 	assert(y.dials[3].said[1] == HELLO, "the next pipe did not say HELLO")
 end
 
+-- A handler that yields before it sets what hears its call, as one waiting on something else does: what the caller sends
+-- meanwhile is held, uncredited, and heard in order once the handler has set on_data and on_end, its End too. (It was
+-- credited and dropped, and its End with it: the caller took it for heard, and whoever waited for the End waited for good.)
+do
+	local h = call_harness()
+	h.greet()
+	local gate: thread? = nil
+	local got: { string } = {}
+	local ended = false
+	h.client:serve(1, "gated", function(call, first)
+		table.insert(got, first)
+		gate = coroutine.running()
+		coroutine.yield() -- until the gate opens
+		call.on_data = function(d)
+			table.insert(got, d)
+		end
+		call.on_end = function()
+			ended = true
+			call.finish()
+		end
+	end)
+	h.run()
+	local c = h.call_in(7, 1, "gated", "", "first")
+	h.run()
+	local credited = c.credited
+	h.reply(c, "second")
+	h.finish(c)
+	h.run()
+	assert(c.credited == credited, `what was held was credited: {c.credited - credited} bytes`)
+	assert(#got == 1 and not ended, "what came before the handler set what hears it was heard by nothing")
+	assert(coroutine.resume(gate :: thread))
+	h.run()
+	assert(#got == 2 and got[2] == "second", `{#got - 1} of 1 delivered`)
+	assert(ended, "the End held was not heard")
+	assert(c.credited == credited + #"second", `{c.credited - credited} bytes credited once it was heard`)
+	assert(c.ended, "the handler's own End was not said")
+end
+
+-- One that sets only on_data, and is done: what came is heard once it is done, and an End with no on_end is nothing.
+do
+	local h = call_harness()
+	h.greet()
+	local gate: thread? = nil
+	local got: { string } = {}
+	h.client:serve(1, "half", function(call)
+		gate = coroutine.running()
+		coroutine.yield()
+		call.on_data = function(d)
+			table.insert(got, d)
+		end
+	end)
+	h.run()
+	local c = h.call_in(8, 1, "half", "", "")
+	h.run()
+	h.reply(c, "a")
+	h.reply(c, "b")
+	h.run()
+	assert(#got == 0, "heard before the handler was done or had set both")
+	assert(coroutine.resume(gate :: thread))
+	h.run()
+	assert(#got == 2 and got[1] == "a" and got[2] == "b", `heard {#got}, in another order or none`)
+end
 
 print("ok")

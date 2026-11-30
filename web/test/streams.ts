@@ -401,4 +401,56 @@ async function harness() {
   assert(h.of(id, 0).some((f) => f.kind === F_CANCEL), "the call given up on was not cancelled");
 }
 
+// A handler that awaits something before it sets what hears its call: what the caller sends meanwhile is held, uncredited,
+// and heard in order once the handler has set ondata and onend, its End too. (It was credited and dropped, and its End
+// with it: the caller took it for heard, and whoever waited for the End waited for good.)
+{
+  const h = await harness();
+  let open!: () => void;
+  const gate = new Promise<void>((done) => (open = done));
+  const got: string[] = [];
+  let ended = false;
+  h.client.serve(1, "gated", async (call, first) => {
+    got.push(text(first));
+    await gate;
+    call.ondata = (d) => void got.push(text(d));
+    call.onend = () => ((ended = true), call.finish());
+  });
+  await tick();
+  await h.incoming(7, 1, "gated", "", bytes("first"));
+  const credited = h.credited(7, 1);
+  await h.caller(7, F_DATA, bytes("second"));
+  await h.caller(7, F_END);
+  assert.equal(h.credited(7, 1), credited, "what was held was credited");
+  assert.deepEqual([got, ended], [["first"], false], "what came before the handler set what hears it was heard by nothing");
+  open();
+  await tick();
+  await tick();
+  assert.deepEqual(got, ["first", "second"], "what was held was not delivered");
+  assert.ok(ended, "the End held was not heard");
+  assert.equal(h.credited(7, 1), credited + "second".length, "what was heard was not credited");
+  assert.ok(h.of(7, 1).some((f) => f.kind === F_END), "the handler's own End was not said");
+}
+
+// One that sets only ondata, and is done: what came is heard once it is done.
+{
+  const h = await harness();
+  const got: string[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((done) => (open = done));
+  h.client.serve(1, "half", async (call) => {
+    await gate;
+    call.ondata = (d) => void got.push(text(d));
+  });
+  await tick();
+  await h.incoming(8, 1, "half", "", new Uint8Array());
+  await h.caller(8, F_DATA, bytes("a"));
+  await h.caller(8, F_DATA, bytes("b"));
+  assert.equal(got.length, 0, "heard before the handler was done or had set both");
+  open();
+  await tick();
+  await tick();
+  assert.deepEqual(got, ["a", "b"]);
+}
+
 console.log("ok");

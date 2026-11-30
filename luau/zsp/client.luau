@@ -356,6 +356,10 @@ type Live_Call = {
 	window: number, -- what the other side may have outstanding
 	used: number, -- of it, consumed since the window last grew
 	since: number,
+	-- Of a call answered, while its handler has not set what hears it: what came meanwhile, Data and End, in order, to be
+	-- heard once it has (see _held_heard). Not credited until on_data takes it, so what is held is within the window granted.
+	holding: boolean,
+	held: { { kind: number, data: string } },
 }
 
 local Faults = { "denied", "unreachable", "unserved", "lost", "overrun", "busy" }
@@ -3913,9 +3917,55 @@ function Client._call(self: Client, id: number, side: number, device: string, me
 		window = CALL_WINDOW,
 		used = 0,
 		since = self.host.now(),
+		holding = false,
+		held = {},
 	}
 	set[id] = live
 	return live
+end
+
+-- Hears what an answered call held while its handler set what hears it, in order: once the handler has set both on_data
+-- and on_end, or is done, whichever is first. What on_data does not take stays uncredited, as anything it keeps does.
+function Client._held_heard(self: Client, id: number, live: Live_Call)
+	if not live.holding then
+		return
+	end
+	live.holding = false
+	local held = live.held
+	live.held = {}
+	for _, x in held do
+		if self.answers[id] ~= live then
+			return -- ended meanwhile, by what heard the rest
+		end
+		self:_call_heard(id, live, self.answers, x.kind, x.data)
+	end
+end
+
+-- Data, or End, heard by a call.
+function Client._call_heard(self: Client, id: number, live: Live_Call, set: { [number]: Live_Call }, kind: number, data: string)
+	local call = live.call
+	if kind == F_DATA then
+		-- Kept only if the reader says so, and one that threw kept nothing: else what it was sent would never be credited
+		-- back, and the call would wait for good.
+		local done = true
+		if call.on_data then
+			done = self:_hand(call.on_data, data) ~= false
+		end
+		if done and set[id] == live then
+			self:_consume(id, live, #data)
+		end
+	else
+		if live.theirs_ended then
+			return -- told once: an End said again is nothing more
+		end
+		live.theirs_ended = true
+		if live.mine_ended then
+			set[id] = nil
+		end
+		if call.on_end then
+			self:_hand(call.on_end, nil)
+		end
+	end
 end
 
 -- Sends what the other side has room for, and then, if there is no more, says so.
@@ -4054,6 +4104,11 @@ end
 
 -- Answers a method within a scope. The handler gets the call and its first message. Returns a way to stop.
 --
+-- What the caller sends after its first message, and its End, are heard once the handler has set both on_data and
+-- on_end, or is done (it runs on a coroutine of its own, and may yield first), whichever is first: until then they are
+-- held, in order, and not credited, so a handler may wait on something else before it listens, and miss nothing. One
+-- that throws, then or later, ends the call, cancelled.
+--
 -- The node takes the offer in order with what this client says after it: what this client writes or asks after
 -- serve() is had there after the offer, so a device that calls once it has seen that finds the method served. A call
 -- from another device that nothing orders so may come first, and fault "unserved".
@@ -4112,6 +4167,17 @@ function Client._on_call(self: Client, r: codec.Reader)
 	local live = self:_call(id, 1, device, method)
 	live.call.subject = subject
 	self:_consume(id, live, #data) -- the first message is always taken
+	-- What the caller sends before the handler has set what hears it is held, not dropped: until it has set both on_data
+	-- and on_end, or is done (as it may yield first, or ask another device), and then heard in order.
+	live.holding = true
+	setmetatable(live.call :: any, {
+		__newindex = function(t: any, k: string, v: any)
+			rawset(t, k, v)
+			if (k == "on_data" or k == "on_end") and t.on_data ~= nil and t.on_end ~= nil then
+				self:_held_heard(id, live)
+			end
+		end,
+	})
 	-- On a coroutine of its own, as fetch's are: a handler that yields, as one that asks another device first does, holds
 	-- up nothing of this client's, which reads on. One that throws, then or later, ends the call, cancelled, so that whoever
 	-- called is not left waiting for good; and what it threw is thrown on a turn of its own.
@@ -4125,7 +4191,9 @@ function Client._on_call(self: Client, r: codec.Reader)
 			self.host.defer(function()
 				error(why, 0)
 			end)
+			return
 		end
+		self:_held_heard(id, live) -- done: what it did not set hears nothing, as before
 	end)
 	local fine, why = coroutine.resume(co)
 	if not fine then
@@ -4146,16 +4214,12 @@ function Client._on_flow(self: Client, r: codec.Reader)
 		return
 	end
 	local call = live.call
-	if kind == F_DATA then
-		local data = codec.rest(r)
-		-- Kept only if the reader says so, and one that threw kept nothing: else what it was sent would never be credited
-		-- back, and the call would wait for good.
-		local done = true
-		if call.on_data then
-			done = self:_hand(call.on_data, data) ~= false
-		end
-		if done and set[id] == live then
-			self:_consume(id, live, #data)
+	if kind == F_DATA or kind == F_END then
+		local data = if kind == F_DATA then codec.rest(r) else ""
+		if live.holding then
+			table.insert(live.held, { kind = kind, data = data }) -- until its handler has set what hears it
+		else
+			self:_call_heard(id, live, set, kind, data)
 		end
 	elseif kind == F_CREDIT then
 		live.credit += codec.varint(r)
@@ -4163,17 +4227,6 @@ function Client._on_flow(self: Client, r: codec.Reader)
 		-- Room for more: only once nothing waits for credit, as what waits goes first.
 		if #live.queue == 0 and call.on_room and set[id] == live then
 			self:_hand(call.on_room, nil)
-		end
-	elseif kind == F_END then
-		if live.theirs_ended then
-			return -- told once: an End said again is nothing more
-		end
-		live.theirs_ended = true
-		if live.mine_ended then
-			set[id] = nil
-		end
-		if call.on_end then
-			self:_hand(call.on_end, nil)
 		end
 	else
 		set[id] = nil
