@@ -42,6 +42,7 @@ Host :: struct {
 	spaces:       [dynamic]^Space,
 	streams:      [dynamic]^Stream,
 	handshaking:  int, // of them, with no session ready yet
+	failing:      int, // of them, whose WebSocket connection this end failed: see stream_fail
 	listener:     net.TCP_Socket,
 	dialers:      [dynamic]^Dialer,
 	udp:          Udp,
@@ -497,6 +498,10 @@ host_settle :: proc(h: ^Host) {
 			stream_close(s)
 			continue
 		}
+		if s.failing != {} && time.tick_diff(now, s.failing) <= 0 {
+			stream_close(s)
+			continue
+		}
 		stream_flush(s)
 	}
 	ticks_mark(.Streams)
@@ -573,10 +578,13 @@ host_deadline :: proc(h: ^Host) -> (due: time.Tick, ok: bool) {
 			earliest(&due, &ok, time.tick_add(time.tick_now(), time.Duration(wait) * time.Millisecond))
 		}
 	}
-	if h.handshaking > 0 {
+	if h.handshaking > 0 || h.failing > 0 {
 		for s in h.streams {
 			if s.due != {} {
 				earliest(&due, &ok, s.due)
+			}
+			if s.failing != {} {
+				earliest(&due, &ok, s.failing)
 			}
 		}
 	}

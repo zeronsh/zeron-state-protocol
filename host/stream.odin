@@ -7,6 +7,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "core:unicode/utf8"
 import "../pipe"
 import "../third_party/nbio"
 import "../zsp"
@@ -58,7 +59,9 @@ Stream :: struct {
 	due:       time.Tick, // to have a session ready by, until it has: see HANDSHAKE_WAIT
 	pinged:    bool,
 	closing:   bool,
-	shut:      bool, // the other end said it closes, and was answered: nothing more is heard
+	shut:      bool, // the other end said it closes, and was answered, or this end failed it: nothing more is heard
+	failing:   time.Tick, // this end failed the WebSocket connection, and lets go of it by then at the latest: see stream_fail
+	half_shut: bool, // and has said all it will, its Close last, and shut its half of the socket
 }
 
 @(private)
@@ -95,6 +98,27 @@ stream_due :: proc(s: ^Stream, now: time.Tick) -> bool {
 		return true
 	}
 	return time.tick_diff(now, s.due) > 0
+}
+
+// How long a stream whose WebSocket connection this end failed is kept, at most, for its Close to go and the peer to
+// hang up: so that the Close reaches it, not a reset for what came after, and nobody holds the socket by never doing so.
+FAIL_WAIT :: 2 * time.Second
+
+// Fails the WebSocket connection, as RFC 6455 has it (7.1.7): a Close with why, and nothing more said or heard. Once the
+// Close has gone the stream shuts its half of the socket, and is let go of when the peer hangs up, or FAIL_WAIT on.
+@(private)
+stream_fail :: proc(s: ^Stream, code: u16) {
+	if !s.closing {
+		s.pong_owed, s.text_owed = false, false
+		why := [2]byte{byte(code >> 8), byte(code)}
+		stream_put(s, .Close, why[:])
+		s.closing = true
+	}
+	s.shut = true
+	if s.failing == {} {
+		s.failing = time.tick_add(time.tick_now(), FAIL_WAIT)
+		s.host.failing += 1
+	}
 }
 
 // Where two polls wait on one socket, Windows completes whichever was made first, whichever of them it was
@@ -137,6 +161,9 @@ stream_close :: proc(s: ^Stream) {
 	}
 	if s.due != {} {
 		h.handshaking -= 1
+	}
+	if s.failing != {} {
+		h.failing -= 1
 	}
 	if s.dialer != nil {
 		dialer_lost(s.dialer, fault, waited, ready)
@@ -225,14 +252,20 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 		case .More:
 			return true
 		case .Broken:
-			return false
+			stream_fail(s, pipe.ws_fault(s.in_buf[used:], most))
+			continue
 		case .Message:
 		}
 		used += n
 		#partial switch op {
 		case .Binary, .Continue:
-			if (op == .Continue) != s.fragmented || len(s.pieces) + len(payload) > most {
-				return false
+			if (op == .Continue) != s.fragmented {
+				stream_fail(s, pipe.WS_PROTOCOL_ERROR)
+				continue
+			}
+			if len(s.pieces) + len(payload) > most {
+				stream_fail(s, pipe.WS_TOO_BIG)
+				continue
 			}
 			if fin && op == .Binary {
 				stream_message(s, payload) or_return
@@ -248,8 +281,16 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 		case .Text:
 			// Nothing is said in text but this, by whoever cannot send a WebSocket's own ping: a browser.
 			// And not within a message in several frames, which nothing may come between (RFC 6455 5.4).
-			if !fin || s.fragmented || string(payload) != "ping" {
-				return false
+			switch {
+			case !fin || s.fragmented:
+				stream_fail(s, pipe.WS_PROTOCOL_ERROR)
+				continue
+			case !utf8.valid_string(string(payload)):
+				stream_fail(s, pipe.WS_NOT_UTF8)
+				continue
+			case string(payload) != "ping":
+				stream_fail(s, pipe.WS_UNSUPPORTED)
+				continue
 			}
 			if len(s.out) == s.sent {
 				stream_put(s, .Text, transmute([]byte)string("pong"))
@@ -270,6 +311,11 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 				s.pong_owed = true
 			}
 		case .Close:
+			// Its reason, if it gives one, is UTF-8, or the connection is failed for it (RFC 6455 5.5.1, 8.1).
+			if len(payload) > 2 && !utf8.valid_string(string(payload[2:])) {
+				stream_fail(s, pipe.WS_NOT_UTF8)
+				continue
+			}
 			// Answered, as RFC 6455 has it (5.5.1), with the code it gave if that may be said (pipe.ws_close_code), and let
 			// go of once that has gone: so the other end sees it closed cleanly, at once, rather than as broken. Nothing is
 			// said after it, nor heard.
@@ -439,7 +485,17 @@ stream_flush :: proc(s: ^Stream) {
 		}
 	}
 	if s.closing && s.send_op == nil && len(s.out) == s.sent {
-		stream_close(s)
+		if s.failing == {} {
+			stream_close(s)
+		} else if !s.half_shut {
+			// All said, the Close last: what the peer says now is not read, and closing with it unread would reset the
+			// connection, and with it perhaps the Close, before the peer had it. So the peer is told there is no more,
+			// and hangs up in its turn (stream_readable), or is let go of FAIL_WAIT on (host_settle).
+			s.half_shut = true
+			if net.shutdown(s.socket, .Send) != nil {
+				stream_close(s)
+			}
+		}
 	}
 }
 
