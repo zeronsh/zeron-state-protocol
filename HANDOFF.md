@@ -20,7 +20,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer: client hunt round 2 (mirror, editors, calls/Flow parity); ws-mask when it's up.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: the #100 audit (small), then the store/durability deep hunt; #104's next head and the find-joins audit take priority.
+  - Claude reviewer 3: #104 at 0db65fd, then the store/durability deep hunt; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -48,7 +48,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
 | — | find-joins | sweep | 2 | TOP: #112 audit HIGHs (exponential nested joins, new and pre-existing); Match LOW; then words_renewed at default sizes |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
-| #104 | echo-by-peer | timers | 3 | Claude reviewer 3 MEDIUM at 14b1ea7: twins under one key lose live writes; fix after #97 |
+| #104 | echo-by-peer | timers | 3 | 0db65fd with Claude reviewer 3: a peer tag only among this node's own dials to one relay key; live-text echo follow-up next |
 | #115 | adopt-stage-1 | adopt | 3 | Neon HOLD at ec53c4f: P115-1/2/3 (H3 bypasses) and 2 minors; being fixed, with a single s.out choke point considered |
 | — | ws-fail-fixes | e2e | 2 (+ pre-merge review) | TOP: #111 second-look HIGH (16 MiB and a live session held for FAIL_WAIT), 2 MEDIUM, 1 LOW; cap h.failing |
 | — | ws-mask | e2e | 3 (wire) | §5.1: fail unmasked client frames and masked server frames with 1002 |
