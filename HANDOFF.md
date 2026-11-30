@@ -20,7 +20,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer: audits of the client-fix PRs and of #125 and #126 as they merge.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: the web runtime deep hunt; the find-joins audit when it's merged; #104's next head and the find-joins audit take priority.
+  - Claude reviewer 3: #128 post-merge (small); find-joins and read-fail when they're up; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -51,7 +51,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | find-joins | sweep | 2 | TOP: #112 audit HIGHs (exponential nested joins, new and pre-existing); Match LOW; then words_renewed at default sizes |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #104 | echo-by-peer | timers | 3 | 0db65fd with Claude reviewer 3: a peer tag only among this node's own dials to one relay key; live-text echo follow-up next |
-| #115 | adopt-stage-1 | adopt | 3 | e33fccb with Neon (P115-4..8 fixed, writers re-audited); checks and mutations running |
+| #115 | adopt-stage-1 | adopt | 3 | Neon at e33fccb: P115-9/10/11 in call_finish, then ready to sign off |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
 | — | tls-fixes | e2e | 3 | after tmp-clean: answer a CertificateRequest; refuse messages spanning a key change; constant-time relay token |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
