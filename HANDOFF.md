@@ -35,7 +35,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | PR | Branch | Helper | Tier | State |
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
-| #33 | ownership-followup | cloexec | 2 | after #44 |
+| #33 | ownership-followup | cloexec | 2 | 46b2cf8 is based before #82 and would revert its nbio changes; rebasing with an exact nbio diff check; goes before #73 and timer-audit |
 | — | tab-leadership | ask | 3 | option 2 SCHEDULED: design doc first (Neon); option 3 tests; option 1 dropped (Chrome stops a closing tab's worker within about 1 ms) |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
@@ -107,7 +107,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #112 (c7a3d56): find-budget; post-merge audit: Claude reviewer 3;
 - #106 (6347d27): link-probe-cost; post-merge audit: Neon;
 - #113 (ed765cc): web-tabs expects #48's Uncertain (main's red test), by the owner;
-- #97 (d7f5bf1), Tier 3, signed off by Neon 3; WING-PC web suites to follow after the merge.
+- #97 (d7f5bf1), Tier 3, signed off by Neon 3; WING-PC web suites to follow after the merge;
+- #110 (77ed10a): the inherit lint covers E1–E14 and OBJ_INHERIT (lint only).
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
