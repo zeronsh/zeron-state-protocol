@@ -1304,6 +1304,50 @@ fill_index_put :: proc(s: ^Session, first: bool, at: int, lo, hi: Key) {
 	}
 }
 
+// Lets go of what was done of a queue still being added to, once it is most of it: a queue drained a turn at a time
+// while more is asked is seldom idle, and until it is, all it ever held is held, and what said where each task was.
+// What is still to do moves to the front, and what says where it is (`queued`, `fills`, the index, `restart_at`) with it.
+@(private)
+tasks_compact :: proc(s: ^Session, first: bool) {
+	list := &s.first if first else &s.tasks
+	head := &s.first_head if first else &s.task_head
+	if head^ < 64 || 2 * head^ < len(list) {
+		return
+	}
+	n := head^
+	copy(list[:], list[n:])
+	resize(list, len(list) - n)
+	head^ = 0
+	fills, fills_head := &s.fills[int(first)], &s.fills_head[int(first)]
+	kept := 0
+	for at in fills[fills_head^:] {
+		if at >= n {
+			fills[kept] = at - n
+			kept += 1
+		}
+	}
+	resize(fills, kept)
+	fills_head^ = 0
+	s.fill_stale ||= s.fill_ready // the index says where each was: made again from `fills` (fill_index)
+	if !first {
+		s.restart_at = s.restart_at - n if s.restart_at >= n else -1
+	}
+	gone := make([dynamic]Id, context.temp_allocator)
+	for row, &q in s.queued {
+		if q.first != first {
+			continue
+		}
+		if q.at < n {
+			append(&gone, row)
+		} else {
+			q.at -= n
+		}
+	}
+	for row in gone {
+		delete_key(&s.queued, row)
+	}
+}
+
 // A task is done, of whichever queue it was.
 @(private)
 task_done :: proc(s: ^Session) {
@@ -3234,6 +3278,8 @@ pump :: proc(s: ^Session) {
 			node_level(s)
 		}
 	}
+	tasks_compact(s, false)
+	tasks_compact(s, true)
 	if s.task_head == len(s.tasks) && len(s.tasks) > 0 {
 		clear(&s.tasks)
 		s.task_head = 0
