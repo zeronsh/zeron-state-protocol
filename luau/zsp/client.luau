@@ -431,6 +431,10 @@ local function new_client(host: Host)
 		closing = nil :: { result: { any }?, waiters: { (boolean, string?) -> () } }?,
 		early = {} :: { [{}]: boolean }, -- editors' typing before their rows were here: until it is typed in them
 		early_done = nil :: (() -> ())?, -- what a client closed does once it is
+		-- Once closed: what ends it should its pipe throw as it goes on dialling and saying what it has to; and once that,
+		-- or closing, is over, it asks for no time and dials no more.
+		broken = nil :: ((string) -> ())?,
+		done = false,
 		-- Given up on, or refused for good: nothing more is delivered, nor dialled for, and why; counted, as given up on.
 		abandoned = nil :: string?,
 		abandon_counted = false,
@@ -462,7 +466,7 @@ export type Client = typeof(new_client(nil :: any))
 -- ---------------------------------------------------------------- the pipe
 
 function Client._dial(self: Client)
-	if self.wire or self.abandoned or (self.closed and #self.pending == 0) then
+	if self.done or self.wire or self.abandoned or (self.closed and #self.pending == 0) then
 		return -- a client closed dials only to deliver what it wrote
 	end
 	local wire: Wire? = nil
@@ -494,8 +498,11 @@ function Client._dial(self: Client)
 	-- A pipe let go of from this end is as lost as one that broke: nothing says so but this.
 	local let_go: Wire = wire
 	self.hang_up = function()
-		let_go.close()
-		closed()
+		local fine, why = pcall(let_go.close)
+		closed() -- lost all the same, whatever closing it threw
+		if not fine then
+			error(why, 0)
+		end
 	end
 	local w = codec.writer()
 	codec.put(w, "\1\4") -- telling who wrote what
@@ -565,6 +572,10 @@ function Client.close(self: Client)
 	self.closing = closing
 	-- However it ends, whoever waits for it is told.
 	local function settle(ok: boolean, why: string?)
+		if closing.result then
+			return -- told already
+		end
+		self.done = true
 		closing.result = { ok, why }
 		for _, notify in closing.waiters do
 			notify(ok, why)
@@ -599,7 +610,7 @@ function Client.close(self: Client)
 			-- rest, never sent, though it was framed.
 			self.out = codec.writer()
 			local why = self:_abandon(self.abandoned, self.abandon_counted)
-			self.hang_up()
+			pcall(self.hang_up) -- what was not delivered says more than what letting go of the pipe threw
 			after()
 			settle(false, why)
 			return
@@ -633,13 +644,47 @@ function Client.close(self: Client)
 			self:_dial() -- now, rather than as an open client would have later
 		end
 	end
+	-- Should the pipe throw as it is had or used, here or later as the client goes on delivering, as connect or send may:
+	-- the client is ended, all it holds given up on with what was thrown, which flushed() says.
+	self.broken = function(why: string)
+		if closing.result then
+			return
+		end
+		self.done = true
+		self.out = codec.writer()
+		pcall(self._give_up, self, why)
+		if self.wire then
+			pcall(self.hang_up) -- a pipe that threw again says no more than it did
+		end
+		pcall(after)
+		settle(false, why)
+	end
+	local function safely()
+		local fine, why = pcall(deliver)
+		if not fine then
+			(self.broken :: any)(tostring(why))
+		end
+	end
 	if next(self.early) then
 		-- Questions are answered as far as they got: so are those for rows editors typed in before they were here, and
 		-- what they typed is typed in them, to be sealed with the rest.
-		self.early_done = deliver
+		self.early_done = safely
 		after()
 	else
-		deliver()
+		safely()
+	end
+end
+
+-- Runs what is done later, as a client's timers and deferred turns are: what the pipe throws then, as a client closing goes
+-- on dialling and saying what it has to, ends it, as it would were it thrown there and then, and flushed() says so. (An
+-- open one's pipe that throws is its host's to see to, and thrown at.)
+function Client._closing_safely(self: Client, f: () -> ())
+	local fine, why = pcall(f)
+	if not fine then
+		if not self.closed or self.done or not self.broken then
+			error(why, 0)
+		end
+		self.broken(tostring(why))
 	end
 end
 
@@ -803,7 +848,7 @@ end
 
 -- Runs f later, unless the client is closed first; returns a way to cancel it.
 function Client._after(self: Client, seconds: number, f: () -> ()): () -> ()
-	if self.closed and #self.pending == 0 then
+	if self.done or (self.closed and #self.pending == 0) then
 		return function() end
 	end
 	local stop: () -> () = function() end
@@ -816,7 +861,7 @@ function Client._after(self: Client, seconds: number, f: () -> ()): () -> ()
 	self.timers[cancel] = true
 	stop = self.host.after(seconds, function()
 		self.timers[cancel] = nil
-		f()
+		self:_closing_safely(f)
 	end)
 	return cancel
 end
@@ -836,7 +881,9 @@ function Client._later(self: Client)
 	if not self.flushing then
 		self.flushing = true
 		self.host.defer(function()
-			self:_flush()
+			self:_closing_safely(function()
+				self:_flush()
+			end)
 		end)
 	end
 end

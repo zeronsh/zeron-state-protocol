@@ -1023,7 +1023,9 @@ export class Client {
         // never sent, though it was framed.
         this.#out = codec.writer();
         const why = this.#abandon(this.#abandoned);
-        this.#hangUp();
+        try {
+          this.#hangUp();
+        } catch {} // what was not delivered says more than that
         after();
         // Given up on with nothing to give up, nothing is lost: unless something it wrote never was delivered.
         if (why instanceof Undelivered && why.cells === 0) {
@@ -1227,9 +1229,21 @@ export class Client {
     this.#timers.add(cancel);
     stop = this.#host.after(ms, () => {
       this.#timers.delete(cancel);
-      f();
+      this.#closingSafely(f);
     });
     return cancel;
+  }
+
+  // Runs what is done later, as a client's timers and deferred turns are. What the pipe throws then, as connect or send may,
+  // as a client closing goes on dialling and saying what it has to: it ends it, as it would were it thrown there and then,
+  // and closing it says so. (An open one's pipe that throws is its host's to see to, and thrown at.)
+  #closingSafely(f: () => void): void {
+    try {
+      f();
+    } catch (e) {
+      if (!this.#closed || this.#done) throw e;
+      handled(this.#broken(e as Error));
+    }
   }
 
   #frame(kind: number, w?: codec.Writer): void {
@@ -1244,16 +1258,7 @@ export class Client {
   #later(): void {
     if (!this.#flushing) {
       this.#flushing = true;
-      this.#host.defer(() => {
-        try {
-          this.#flush();
-        } catch (e) {
-          // What the pipe throws as what a client closing says is sent ends it, as it would were it sent there and then:
-          // closing it says so. (An open one's pipe that throws is its host's to see to, and thrown at.)
-          if (!this.#closed || this.#done) throw e;
-          handled(this.#broken(e as Error));
-        }
-      });
+      this.#host.defer(() => this.#closingSafely(() => this.#flush()));
     }
   }
 
@@ -1350,7 +1355,7 @@ export class Client {
           // from the frame after, on a turn of its own, rather than losing the rest and reading on from inside a frame.
           if (this.#wire === wire) {
             this.#hold(s.subarray(at));
-            this.#host.defer(() => this.#wire === wire && this.#receive(new Uint8Array(0)));
+            this.#host.defer(() => this.#closingSafely(() => void (this.#wire === wire && this.#receive(new Uint8Array(0)))));
           }
           throw e;
         }
