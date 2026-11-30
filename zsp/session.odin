@@ -431,17 +431,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	}
 	used := 0
 	stalled := false
-	for !s.closing && (s.accepted || !s.greeted) {
-		if s.standby && s.greeted && used < len(bytes) {
-			// Standing by: what comes after the hello says it was let in, unless it says why not; and waits to be read.
-			r := Reader{buf = bytes[used:]}
-			n := read_varint(&r)
-			if r.bad || int(n) > len(r.buf) - r.pos || n == 0 || Message(r.buf[r.pos]) != .Error {
-				s.admitted ||= !r.bad && n > 0 && int(n) <= len(r.buf) - r.pos
-				stalled = true
-				break
-			}
-		}
+	frames: for !s.closing && (s.accepted || !s.greeted) {
 		r := Reader{buf = bytes[used:]}
 		n := read_varint(&r)
 		if r.bad {
@@ -458,6 +448,19 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			break
 		}
 		frame := r.buf[r.pos:][:n]
+		if s.standby && s.greeted {
+			// Standing by: a whole frame after the hello says the other end let it in, unless it says why not, or is a
+			// hello again, which nothing says twice. It is read once the session is promoted, as all after it is.
+			#partial switch Message(frame[0]) {
+			case .Error:
+			case .Hello:
+				session_fail(s, .Malformed)
+				break frames
+			case:
+				s.admitted = true
+				break frames
+			}
+		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		if !frame_step(s, frame) {
 			stalled = true // and again when what it read has come
@@ -957,7 +960,7 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	limit := read_varint(r)
 	theirs: Sum
 	if flags.known {
-		theirs.count = int(read_varint(r) & 0xffff_ffff)
+		theirs.count = read_count31(r)
 		theirs.print = read_pair(r, Print)
 	}
 	scope := key_scope(lo)
@@ -1439,7 +1442,7 @@ on_synced :: proc(s: ^Session, r: ^Reader) {
 	}
 	flags := Synced_Flags(read_u8(r))
 	lo, hi := read_key(r), read_key(r)
-	before, after := int(read_varint(r) & 0xffff_ffff), int(read_varint(r) & 0xffff_ffff)
+	before, after := read_count31(r), read_count31(r)
 	if r.bad || !interest_asked(s, id, lo, hi, flags) {
 		return // nobody else's to say: not believed, nor passed on
 	}
@@ -1886,7 +1889,7 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 			recon_part(&out, hi, .Skip)
 		case .Print:
 			theirs: Sum
-			theirs.count = int(read_varint(r) & 0xffff_ffff)
+			theirs.count = read_count31(r)
 			theirs.print = read_pair(r, Print)
 			mine := store_range(&n.store, lo, hi)
 			switch {
