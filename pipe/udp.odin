@@ -179,6 +179,7 @@ Link :: struct {
 	probes:      int,
 	gave_up:     int, // of the probes since the peer was last heard, those that gave the oldest packet up for lost
 	heard_sent:  Time, // when the newest packet the peer is known to have had was sent, at the latest
+	heard_at:    Time, // and when that came to be known
 	busy_since:  Time, // when something was sent, nothing being owed an answer before it
 	owed:        bool, // something sent is owed an answer: none has come since, of all in flight (a loss is none)
 	last_sent:   Time, // when something to be acknowledged was last sent
@@ -1428,7 +1429,9 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 		link_rtt(l, now - newest, delay, now)
 	}
 	// What the peer is known to have had, by when it was sent: the peer was there then, however late the word of it.
-	l.heard_sent = max(l.heard_sent, newest if newest != 0 else link_sent_at(l, largest))
+	if sent := newest if newest != 0 else link_sent_at(l, largest); sent > l.heard_sent {
+		l.heard_sent, l.heard_at = sent, now
+	}
 	// The peer is heard only by word of something sent since it was last heard: that says it is there now. What it
 	// says of older packets, in flight or given up, it may have said long ago, and been held up on the way, as by
 	// someone on the path who holds its acknowledgements back to let them go one by one once it is gone: so that ends no
@@ -2179,8 +2182,13 @@ link_timeout :: proc(l: ^Link) -> Time {
 	if l.probes == 0 && l.last_sent < base + first {
 		return base + first + 1
 	}
-	// Then the rest, spread through what is left of it; and so on while anything is in flight, for each packet sent may be
-	// the newest the peer is next known to have had, and what is sent after it is what may answer in time then.
+	// Then the rest, spread through what is left of it; and after it, at most PROBE_MOST apart, which find out a path that
+	// came to be faster, and keep count until the give-up time.
+	// (Under HEARD_STRICT, every packet sent may be the newest the peer is next known to have had, and what is sent after it
+	// what answers in time then: so the spacing holds while anything is in flight.)
+	if !HEARD_STRICT && l.last_sent >= base + room {
+		return l.last_sent + min(pto << uint(min(l.probes, 20)), PROBE_MOST) + 1
+	}
 	spacing := clamp((room - first) / (ANSWERS - 1), PROBE_FAST, PROBE_MOST)
 	return l.last_sent + min(pto << uint(min(l.probes, 20)), spacing) + 1
 }
@@ -2200,8 +2208,21 @@ link_limit :: proc(l: ^Link) -> Time {
 	if !l.sampled {
 		return LINK_GIVE_UP
 	}
-	return min(Time(l.srtt) + link_give_up(l), LINK_GIVE_UP)
+	when HEARD_STRICT {
+		return min(Time(l.srtt) + link_give_up(l), LINK_GIVE_UP)
+	} else {
+		// As long after the newest packet known had was sent as it took to know it (LINK_GIVE_UP at most, however long
+		// someone held the word up), and then the give-up time: never more than that after it was known.
+		if l.heard_sent >= l.busy_since {
+			return min(l.heard_at - l.heard_sent, LINK_GIVE_UP) + link_give_up(l)
+		}
+		return link_give_up(l)
+	}
 }
+
+// (i) true: within LINK_GIVE_UP of the last packet the peer could have had; (ii) false: within the give-up time of when the
+// peer was last known to have had anything, as SPEC says today.
+HEARD_STRICT :: #config(ZSP_HEARD_STRICT, true)
 
 // How long a silence the link outlasts, with probes unanswered: LINK_DEAD, which a busy machine may be silent for, and on
 // a path whose round trip is longer than LINK_DEAD less ANSWER_ROOM, that round trip and ANSWER_ROOM; never more than
