@@ -20,7 +20,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer: client hunt done; next: ws-fail-fixes (pre-merge), then the client-fix PRs' audits.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: #104 at 0db65fd, then the store/durability deep hunt; #104's next head and the find-joins audit take priority.
+  - Claude reviewer 3: the TLS 1.3 and crypto deep hunt; the find-joins audit when it's merged; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -119,6 +119,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #122 (90f2546): main's selftest expects web-renew, by the owner.
 
 ## Open items, deferred but not dropped
+- **Asynchronous roster adoption, PR 2 note (Claude reviewer 3):** when host saves move off the loop, no acknowledgement of a cell lawful only under the staged roster may go out before that roster is kept; otherwise the old roster at the next start would sweep it.
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
 - **The joined-vs-named relay address:** decided, no change (the owner, 2026-11-30). Either admitted address serves the device equally, and retrying the joined address would add idle dials. Written up in #72's body.
 - **Tab hand-over under load: option 2 SCHEDULED (2026-11-30).** The idle measurement met the rule: hidden-leader write-ack p95 at 6–17× and live text at 21×. Option 1 is dropped, as Chrome stops a closing tab's worker within about 1 ms of pagehide. A closed leader's renderer is starved by Chrome under CPU load, so the next tab waits about 5–10 s for the store. **Decision rule** (the coordinator): if, with the leader in a hidden tab in real Chrome under all-core load, the visible tab's p95 write-ack, live-text or window-open latency is more than 2× the visible-leader case, or anything stalls over 1 s, option 2 (leadership follows visibility) is scheduled as Tier 3 with a design review first. Otherwise it stays open here. A SharedWorker can't stand in, since OPFS sync handles need a dedicated worker.

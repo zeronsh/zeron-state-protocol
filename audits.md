@@ -30,7 +30,7 @@ Mode: every PR. Deep hunt by Neon 2 started 2026-11-30 on 90f2546. Last 3: found
 | 11-30 | #88 | 792dfe5 | Claude reviewer | — | signed off |
 
 ## store and disk (store, lazy, tree, disk, log, fsync, OPFS store)
-Mode: every PR. Deep hunt by Claude reviewer 3 started 2026-11-30 on 114b244.
+Mode: every PR. Deep hunt by Claude reviewer 3, 2026-11-30 on 114b244: CLEAN (crash 1×400 small, 5000×300 full, kill_loop, OPFS store worlds; read-through of ack ordering, corruption, recovery, growth).
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
