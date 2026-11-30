@@ -859,7 +859,7 @@ end
 -- was done.
 function Client._fail(self: Client, p: Pending, why: string)
 	table.remove(self.pending, table.find(self.pending, p) :: number)
-	self:_unwrite(p)
+	self:_unwrite(p.scope, p.body)
 	self:_settle(p)
 	local told = false
 	for _, b in self.barriers do
@@ -873,7 +873,7 @@ function Client._fail(self: Client, p: Pending, why: string)
 	end
 	self.never_delivered = worse(self.never_delivered, why)
 	for _, t in p.texts do
-		self.refused_texts[t] = why -- and the editor of each text in it, whoever else is told
+		self.refused_texts[t] = worse(self.refused_texts[t], why) -- and each text's editor, whoever else is told
 	end
 	self:_unbar()
 end
@@ -2239,19 +2239,7 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 			self.clock_ms, self.clock_n = ms, n
 		end
 		if saying then
-			local stamp = string.sub(c, 2, 17)
-			for _, page in self.pages do
-				local said = page.stale and page.stale[id]
-				if said then
-					said[stamp] = true
-				end
-			end
-			for _, a in self.asked do
-				local said = a.said and a.said[id]
-				if said then
-					said[stamp] = true
-				end
-			end
+			self:_said(id, string.sub(c, 2, 17))
 		end
 		local into = row :: Stored
 		local slots = into
@@ -3302,19 +3290,6 @@ end
 
 function Client._send_cells(self: Client, cells: { Written }, done: (() -> ())?)
 	local scope: number = string.unpack(">I4", cells[1].row) :: any
-	-- What this client may no longer write in, since it began, is never said: a node refuses it. It is not delivered, and
-	-- whoever next waits for what was written is told so.
-	if self.ready and not self:may(scope, "write") then
-		local why = "this client may no longer write there: what it wrote there is not delivered"
-		self.owed = self.owed or why
-		self.never_delivered = self.never_delivered or why
-		for _, c in cells do
-			if c.kind == PIECE then
-				self.refused_texts[c.row .. string.char(c.slot)] = why
-			end
-		end
-		return
-	end
 	local w = codec.writer()
 	local last = ""
 	local rows: { string } = {}
@@ -3326,7 +3301,6 @@ function Client._send_cells(self: Client, cells: { Written }, done: (() -> ())?)
 		local again = c.row == last
 		if not again then
 			table.insert(rows, c.row)
-			self.unacked[c.row] = (self.unacked[c.row] or 0) + 1
 		end
 		codec.put_u8(w, c.kind + if again then 128 else 0)
 		if not again then
@@ -3337,8 +3311,24 @@ function Client._send_cells(self: Client, cells: { Written }, done: (() -> ())?)
 		codec.put_bytes(w, c.body)
 		last = c.row
 	end
-	self.seq += 1
 	local body = codec.string(w)
+	-- What this client may no longer write in, since it began, is never said: a node refuses it. It is not delivered, and
+	-- whoever next waits for what was written is told so; and it is taken back from what is shown, as anything written
+	-- that failed is, a text sealed there as much as anything.
+	if self.ready and not self:may(scope, "write") then
+		local why = "this client may no longer write there: what it wrote there is not delivered"
+		self.owed = worse(self.owed, why)
+		self.never_delivered = worse(self.never_delivered, why)
+		for _, t in texts do
+			self.refused_texts[t] = worse(self.refused_texts[t], why)
+		end
+		self:_unwrite(scope, body)
+		return
+	end
+	for _, id in rows do
+		self.unacked[id] = (self.unacked[id] or 0) + 1
+	end
+	self.seq += 1
 	table.insert(self.pending, { seq = self.seq, scope = scope, body = body, rows = rows, cells = #cells, texts = texts, done = done })
 	if self.ready then
 		local framed = codec.writer()
@@ -3360,6 +3350,13 @@ function Client._on_ack(self: Client, r: codec.Reader)
 		refused = refused or {}
 		;(refused :: { [number]: boolean })[codec.varint(r)] = true
 	end
+	local refetching = false
+	for _, page in self.pages do
+		refetching = refetching or page.stale ~= nil
+	end
+	for _, a in self.asked do
+		refetching = refetching or a.said ~= nil
+	end
 	while #self.pending > 0 and self.pending[1].seq <= seq do
 		local p = self.pending[1]
 		if refused and refused[p.seq] then
@@ -3367,6 +3364,13 @@ function Client._on_ack(self: Client, r: codec.Reader)
 			continue
 		end
 		table.remove(self.pending, 1)
+		-- Durable, and so what is had again of its rows, as a page or a question is sent afresh, is not to lose it, though
+		-- it may come before what is sent afresh does, which will not say it: whatever this client writes is not said back.
+		if refetching then
+			written(p.body, function(id, _, _, stamp)
+				self:_said(id, stamp)
+			end)
+		end
 		self:_settle(p)
 		if p.done then
 			self.host.defer(p.done)
@@ -3381,10 +3385,10 @@ end
 -- rows as they were but for it, as far as they are known here. As far as they are not, what it wrote over, or a row it
 -- killed, they are had again as the node has them, as are all the windows and questions of its scope. What else is
 -- pending stays, whoever wrote it, and whatever is had again of what it touched merges under it.
-function Client._unwrite(self: Client, p: Pending)
+function Client._unwrite(self: Client, scope: number, body: string)
 	local touched: { [Stored]: boolean } = {}
 	local ids: { [string]: boolean } = {}
-	written(p.body, function(id, kind, slot, stamp)
+	written(body, function(id, kind, slot, stamp)
 		ids[id] = true
 		local row = self.rows[id]
 		if not row then
@@ -3428,7 +3432,7 @@ function Client._unwrite(self: Client, p: Pending)
 		unview(row)
 		self:_place(row)
 	end
-	self.resync[p.scope] = true
+	self.resync[scope] = true
 	self:_later()
 end
 
@@ -3458,11 +3462,36 @@ function Client._resynced(self: Client)
 					said[id] = {}
 				end
 				a.said = said
+				-- Asked again under another number, the one before let go of: the node sends again only what it has not
+				-- shown under a number, and it has shown all of these.
+				local w = codec.writer()
+				codec.put_varint(w, a.id)
+				self:_frame(UNASK, w)
+				self.asked[a.id] = nil
+				self.next_ask += 1
+				a.id = self.next_ask
+				self.asked[a.id] = a
 				self:_ask(a, nil, true)
 			end
 		end
 	end
 	table.clear(self.resync)
+end
+
+-- That a page or a question being sent afresh has said a cell of a row, which it is not then to let go of.
+function Client._said(self: Client, id: string, stamp: string)
+	for _, page in self.pages do
+		local said = page.stale and page.stale[id]
+		if said then
+			said[stamp] = true
+		end
+	end
+	for _, a in self.asked do
+		local said = a.said and a.said[id]
+		if said then
+			said[stamp] = true
+		end
+	end
 end
 
 -- What was written is pending no more: its rows are let go of, unless something else holds them.

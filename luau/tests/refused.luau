@@ -119,11 +119,12 @@ local client = zsp.connect(host)
 eventually("it may write", function()
 	return client.ready and client:may(scope, "write")
 end)
-local r1, r2 = "", ""
+local r1, r2, r3 = "", "", ""
 local written = false
 client:write(scope, function(change)
 	r1 = change.insert(Item, "x", 1, { title = "real-1" })
 	r2 = change.insert(Item, "x", 2, { title = "alive-2" })
+	r3 = change.insert(Item, "y", 1, { title = "real-3" }) -- in no window: held only by the question
 end, function()
 	written = true
 end)
@@ -138,8 +139,22 @@ client:window({ scope = scope, list = "x", table = Item }, function(st)
 	end
 	shown = table.concat(titles, ",")
 end)
+-- And asked, as a question holds them: told afresh as the node has them, under another number, rather than taken by the
+-- node to be held as they were shown.
+local answered = ""
+client:ask({ scope = scope, table = Item, where = zsp.where.in_list("y") }, function(a)
+	if a.status ~= "ready" then
+		return
+	end
+	local titles = {}
+	for _, row in a.rows do
+		table.insert(titles, tostring(row.title))
+	end
+	table.sort(titles)
+	answered = table.concat(titles, ",")
+end)
 eventually("it is shown", function()
-	return shown == "real-1,alive-2"
+	return shown == "real-1,alive-2" and answered == "real-3"
 end)
 
 for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
@@ -149,6 +164,7 @@ for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
 		change.set(r1, Item, { title = "GHOST-MUTATION" })
 		change.insert(Item, "x", 3, { title = "PHANTOM-INSERT" })
 		change.delete(r2)
+		change.set(r3, Item, { title = "GHOST-3" })
 	end, function()
 		durable = true
 	end)
@@ -156,6 +172,9 @@ for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
 		return #held > 0
 	end)
 	check(shown == "GHOST-MUTATION,PHANTOM-INSERT", `{how}: not shown as written: {shown}`)
+	eventually(`{how}: answered as written`, function()
+		return answered == "GHOST-3"
+	end)
 	admit("read") -- the node's right to write there taken away, as what it was sent is on its way
 	eventually(`{how}: the node has heard`, function()
 		return not client:may(scope, "write")
@@ -171,6 +190,9 @@ for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
 	table.clear(held)
 	eventually(`{how}: shown as the node has it, not {shown}`, function()
 		return shown == "real-1,alive-2"
+	end)
+	eventually(`{how}: answered as the node has it, not {answered}`, function()
+		return answered == "real-3"
 	end)
 	local ok, why = client:flushed(5)
 	check(not ok and not durable, `{how}: what the node never took was said to be durable`)

@@ -1233,13 +1233,13 @@ export class Client {
   // was done.
   #fail(p: Pending, e: Error): void {
     this.#pending.splice(this.#pending.indexOf(p), 1);
-    this.#unwrite(p);
+    this.#unwrite(p.scope, p.body);
     this.#settle(p);
     let told = false;
     for (const b of this.#barriers) if (b.seq >= p.seq) (b.failed = worse(b.failed, e)), (told = true);
     if (!told) this.#owed = worse(this.#owed, e); // nobody waits for it yet: whoever next does is told
     this.#neverDelivered = worse(this.#neverDelivered, e);
-    for (const t of p.texts) this.#refusedTexts.set(t, e); // and the editor of each text in it, whoever else is told
+    for (const t of p.texts) this.#refusedTexts.set(t, worse(this.#refusedTexts.get(t), e)); // and each text's editor, whoever else is told
     p.fail(e);
     this.#unbar();
   }
@@ -2950,16 +2950,6 @@ export class Client {
 
   #sendCells(cells: Written[], done?: () => void, fail?: (e: Error) => void): void {
     const scope = codec.u32Of(cells[0].row);
-    // What this client may no longer write in, since it began, is never said: a node refuses it. It is not delivered, and
-    // whoever waits for it is told so, or, should nobody yet, whoever next waits for what was written.
-    if (this.#ready && !this.may(scope, "write")) {
-      const e = new Error("this client may no longer write there: what it wrote there is not delivered");
-      this.#owed ??= e;
-      this.#neverDelivered ??= e;
-      for (const c of cells) if (c.kind === PIECE) this.#refusedTexts.set(c.row + "/" + c.slot, e);
-      fail?.(e);
-      return;
-    }
     const w = codec.writer();
     let last = "";
     const rows: string[] = [];
@@ -2967,10 +2957,7 @@ export class Client {
     for (const c of cells) {
       if (c.kind === PIECE) texts.push(c.row + "/" + c.slot);
       const again = c.row === last;
-      if (!again) {
-        rows.push(c.row);
-        this.#unacked.set(c.row, (this.#unacked.get(c.row) ?? 0) + 1);
-      }
+      if (!again) rows.push(c.row);
       codec.putU8(w, c.kind + (again ? 128 : 0));
       if (!again) codec.putBinary(w, c.row);
       codec.putU8(w, c.slot);
@@ -2979,6 +2966,19 @@ export class Client {
       last = c.row;
     }
     const body = codec.written(w).slice();
+    // What this client may no longer write in, since it began, is never said: a node refuses it. It is not delivered, and
+    // whoever waits for it is told so, or, should nobody yet, whoever next waits for what was written; and it is taken
+    // back from what is shown, as anything written that failed is, a text sealed there as much as anything.
+    if (this.#ready && !this.may(scope, "write")) {
+      const e = new Error("this client may no longer write there: what it wrote there is not delivered");
+      this.#owed = worse(this.#owed, e);
+      this.#neverDelivered = worse(this.#neverDelivered, e);
+      for (const t of texts) this.#refusedTexts.set(t, worse(this.#refusedTexts.get(t), e));
+      this.#unwrite(scope, body);
+      fail?.(e);
+      return;
+    }
+    for (const id of rows) this.#unacked.set(id, (this.#unacked.get(id) ?? 0) + 1);
     const seq = ++this.#seq;
     this.#pending.push({ seq, scope, body, rows, cells: cells.length, texts, done: done ?? (() => {}), fail: fail ?? (() => {}) });
     if (this.#ready) {
@@ -2997,6 +2997,9 @@ export class Client {
     const seq = codec.varint(r);
     let refused: Set<number> | undefined;
     while (r.pos < r.len) (refused ??= new Set()).add(codec.varint(r));
+    let refetching = false;
+    for (const page of this.#pages.values()) refetching ||= page.stale !== undefined;
+    for (const a of this.#asked.values()) refetching ||= a.said !== undefined;
     while (this.#pending.length > 0 && this.#pending[0].seq <= seq) {
       const p = this.#pending[0];
       if (refused?.has(p.seq)) {
@@ -3004,6 +3007,9 @@ export class Client {
         continue;
       }
       this.#pending.shift();
+      // Durable, and so what is had again of its rows, as a page or a question is sent afresh, is not to lose it, though it
+      // may come before what is sent afresh does, which will not say it: whatever this client writes is not said back.
+      if (refetching) written(p.body, (id, _kind, _slot, stamp) => this.#said(id, stamp));
       this.#settle(p);
       p.done();
     }
@@ -3014,9 +3020,9 @@ export class Client {
   // rows as they were but for it, as far as they are known here. As far as they are not, what it wrote over, or a row it
   // killed, they are had again as the node has them, as are all the windows and questions of its scope. What else is
   // pending stays, whoever wrote it, and whatever is had again of what it touched merges under it.
-  #unwrite(p: Pending): void {
+  #unwrite(scope: number, body: Uint8Array): void {
     const touched = new Set<Stored>(), ids = new Set<string>();
-    written(p.body, (id, kind, slot, stamp) => {
+    written(body, (id, kind, slot, stamp) => {
       ids.add(id);
       const row = this.#rows.get(id);
       if (!row) return;
@@ -3045,7 +3051,7 @@ export class Client {
       });
     }
     for (const row of touched) unview(row), this.#place(row);
-    this.#resync.add(p.scope);
+    this.#resync.add(scope);
     this.#later();
   }
 
@@ -3059,11 +3065,19 @@ export class Client {
         if (window.pages.length === 0) this.#open(window);
         else for (const page of window.pages) this.#watch(page);
       }
-      for (const a of this.#asked.values()) {
+      for (const a of [...this.#asked.values()]) {
         if (a.stopped || a.question.scope !== scope) continue;
         const said: Said = new Map();
         for (const id of a.ids) said.set(id, new Set());
         a.said = said;
+        // Asked again under another number, the one before let go of: the node sends again only what it has not shown
+        // under a number, and it has shown all of these.
+        const w = codec.writer();
+        codec.putVarint(w, a.id);
+        this.#frame(UNASK, w);
+        this.#asked.delete(a.id);
+        a.id = ++this.#nextAsk;
+        this.#asked.set(a.id, a);
         this.#ask(a, a.question, true);
       }
     }

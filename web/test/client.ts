@@ -2295,6 +2295,35 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   assert(!kept.settled);
 }
 
+// A row sent afresh, as a page is had again, written by this client meanwhile and acknowledged before the page is all
+// sent: the page does not say what this client wrote, as a node never says back what it was written, so what was
+// acknowledged is kept, durable as it is, not taken to be gone.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  let st!: State<typeof Note>;
+  h.client.window({ scope: 1, list: "a", table: Note }, (x) => (st = x));
+  h.run();
+  const r0 = "\0\0\0\x01" + rep("0", 12);
+  const said = () => h.tell(CELLS, "\0" + cellOf(r0, 2, 1, 1, h.client.tag(1, "a") + codec.u64(1)) + cellOf(r0, 3, 16, 2, "before"));
+  let [page, , lo, hi] = watchOf(h.last(WATCH)!);
+  said();
+  synced(h, page, 1, lo, hi);
+  assert.deepEqual(st.rows.map((r) => r.title), ["before"]);
+  h.self.closed(), h.run(), h.laters(), h.run();
+  h.greet(); // and the page is asked for afresh
+  [page, , lo, hi] = watchOf(h.last(WATCH)!);
+  said(); // the first of it
+  const durable = state(h.client.write(1, (change) => change.set(codec.hex(r0), Note, { title: "ACKED-DURABLE" })));
+  h.run();
+  ack(h, cellsSaid(h).at(-1)!.seq); // acknowledged before the rest of the page
+  await tick();
+  assert(durable.settled && durable.failed === undefined);
+  synced(h, page, 1, lo, hi);
+  assert.deepEqual(st.rows.map((r) => r.title), ["ACKED-DURABLE"], "what was acknowledged was let go of as the page ended");
+}
+
 // And what else is pending in a row a refused write wrote over or killed is shown again as written, not lost with it.
 {
   const h = harness();
@@ -2479,6 +2508,67 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   assert(committed.settled && committed.failed instanceof Error, "a commit of what was never delivered said it was durable");
   assert(closed.settled && closed.failed instanceof Error, "the editor closed said what it typed was delivered");
   assert(closing.settled && closing.failed instanceof Error, "the client closed said all it wrote was delivered");
+}
+
+// And what such a text sealed is taken back from the row, as any write refused is: what is shown of it, by the editor and
+// in the window, is what the node holds, and nothing typed is said to be there that never will be.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  let st!: State<typeof Note>;
+  h.client.window({ scope: 1, list: "a", table: Note }, (x) => (st = x));
+  h.run();
+  let id = "";
+  void h.client.write(1, (change) => (id = change.insert(Note, "a", 1, { title: "t" })));
+  h.run();
+  ack(h, 1);
+  const editor = h.client.text(id, Note.body);
+  h.run();
+  editor.append("real");
+  const durable = state(editor.commit());
+  h.run();
+  ack(h, cellsSaid(h).at(-1)!.seq);
+  await tick();
+  assert(durable.settled && durable.failed === undefined);
+  editor.append(" GHOST"); // typed, and yet to be sealed,
+  h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32)); // as it may no longer write there
+  const committed = state(editor.commit());
+  h.run();
+  await tick();
+  assert(committed.settled && committed.failed instanceof Error, "a commit of what was never delivered said it was durable");
+  assert.equal(editor.read(), "real", "what was sealed and refused stays in the text");
+  assert.equal(st.rows[0]?.body, "real", "what was sealed and refused stays in the window");
+}
+
+// A text a piece of which was said before the pipe went, and may be durable, and another sealed after, never said, both
+// refused as the next pipe says it may no longer write there: what waits on the text is told it is Uncertain, not that it
+// plainly failed, for some of it may have been done.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  let id = "";
+  void h.client.write(1, (change) => (id = change.insert(Note, "a", 1, { title: "t" })));
+  h.run();
+  ack(h, 1);
+  const editor = h.client.text(id, Note.body);
+  h.run();
+  await answerFetch(h);
+  editor.append("one");
+  void editor.commit();
+  h.run(); // said
+  h.self.closed(); // and the pipe goes before it is acknowledged
+  h.run();
+  editor.append(" two");
+  void editor.commit(); // sealed with no pipe, never said
+  h.run();
+  h.laters();
+  h.run();
+  h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32)); // read only, as the pipe comes up
+  const closed = state(editor.close());
+  await tick();
+  assert(closed.settled && closed.failed instanceof Uncertain, `the editor was told it plainly failed: ${closed.failed}`);
 }
 
 // A text refused in one scope, as the client closes, never cuts short the delivery of what it wrote in another, with its
