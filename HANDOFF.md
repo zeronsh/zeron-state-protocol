@@ -49,8 +49,10 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | #82 | xloop-release | windows | 3 | 403f6c5 with Neon 2 |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
-| #88 | converge-revealed | core | 3 | 5433fd0 with the Claude reviewer; sweeps running |
-| #91 | (stale Recon) | core | 3 | bd8f441 with Claude reviewer 3 |
+| #88 | converge-revealed | core | 3 | signed off at 792dfe5; being rebased after #91, then a range-diff check |
+| #97 | credential-standby | timers | 3 | c39e506 with Neon 3 |
+| #104 | echo-by-peer | timers | 3 | 14b1ea7 with Claude reviewer 3 |
+| #102 | adopt-design-2 | adopt | docs | the revised async-adoption design, with Neon |
 | — | ws-close-codes | e2e | 2 | #78 audit LOW: zspd echoes invalid close codes |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
@@ -82,6 +84,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #95 (eefa430): the fix-forward for #90's audit;
 - #92 (f6228bf): the power sim checks keys saves;
 - #98 (8f269e2): slow lossy links are kept within the 14 s bound;
+- #103 (6f613cb): the power sim's guard for async adoption (tests);
+- #105 (eec38cb): main's selftest expected list;
+- #91 (1d19ef2), Tier 3, signed off by Claude reviewer 3;
 - #96 (185850d): the async-adoption design doc and bench/rosters.py; Neon reviews the design before any code;
 - #81 (42e072f), Tier 3, signed off by the Claude reviewer;
 - #68 (b7561f2): high-resolution timers on Windows and NOTE_CRITICAL on macOS; post-merge audit: Neon 3;

@@ -21,6 +21,8 @@ Mode: every PR. Last 3: found, found, clean.
 | 11-30 | #16 | 5b1d2fe | Neon 2 | — | clean; signed off; confirmed a pre-existing stale-Recon MEDIUM on main |
 | 11-30 | #88 | 5433fd0 | Claude reviewer | MEDIUM | a crash after the reveal loses the outbox entry (replay doesn't collect revealed rows) |
 | 11-30 | #91 | bd8f441 | Claude reviewer 3 | HIGH | hibernation loses comparison names, a regression |
+| 11-30 | #91 | bba4f8e | Claude reviewer 3 | — | signed off (one LOW folded in) |
+| 11-30 | #88 | 792dfe5 | Claude reviewer | — | signed off |
 
 ## store and disk (store, lazy, tree, disk, log, fsync, OPFS store)
 Mode: every PR.
@@ -51,6 +53,7 @@ Mode: every PR, after HIGHs.
 | 11-30 | #65 | f7ce361 | Neon | LOW | micro-Frame.Limit truncation; a test gap |
 | 11-30 | #64 | 9114d0a | Neon | — | clean; signed off |
 | 11-30 | #63 (post-merge) | fefc386 | Claude reviewer 3 | — | clean |
+| 11-30 | #98 (post-merge) | aad8da0 | Claude reviewer 2 | LOW | 2–6× packets per exchange on lossless paths of 600 ms RTT or more; fix-forward. Also flagged: peer_heard address migration, to check |
 | 11-30 | #89 (post-merge) | 2709440 | Claude reviewer 2 | MEDIUM | slow, lossy, live paths given up on far more often (17 of 120 runs, against 2 at #69); fix-forward |
 | 11-30 | #80 | ae18349 | Neon + Claude reviewer 2 | LOW | Windows dir_durable("") lacks the "." mapping; folding in |
 | 11-30 | #69 (post-merge) | 28b3173 | Claude reviewer + Claude reviewer 2 | MEDIUM | the !any reset: an idle slow-path link never goes quiet (F1); a path that slows keeps a stale srtt and probes every 8–130 ms (F2); LOW: withheld acks extend a dead link. Fix-forward: link-dead-fixes |
