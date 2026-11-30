@@ -65,8 +65,13 @@ Dialer :: struct {
 	key:      zsp.Key32,
 	url:      string, // owned
 	conn:     ^Conn,
+	// While renew: conn's session, admitted before a credential was set, has been asked whether it is still there, and
+	// this, presenting that credential, takes its place should it not answer. Dialled when due, as conn is while there
+	// is none.
+	next:     ^Conn,
+	renew:    bool,
 	failures: int,
-	due:      f64, // when to try again, while there is no conn
+	due:      f64, // when to try again, while there is no conn, or no next to renew it
 	pinned:   bool, // named by whoever runs this rather than by the roster
 	dropped:  bool, // no longer in the roster
 }
@@ -399,8 +404,13 @@ relay :: proc "c" (size: int) {
 }
 
 // The credential to present to relays from now on, in the buffer, which is wiped: one given by the host as the old one
-// expires. A relay that has not admitted this device yet, or is waiting to be tried again, is dialled again at once
-// with it; a session it has admitted already goes on as it is, and presents this one when it is next dialled.
+// expires. A relay that has not admitted this device yet, or is waiting to be tried again, is dialled again at once with
+// it. A session one has admitted is asked at once whether it is still there, as it is when it has been quiet for long,
+// and the relay is dialled again with this meanwhile: should the session answer, it goes on as it is, and presents this
+// when it is next dialled; should it not, as when the relay has gone without a word yet heard of, as a machine or a
+// network may go, what was dialled with this is had already, rather than once the session is given up on and then
+// dialled again. (A dialler is not told that a relay admits it, only when one refuses it: so a session that answers is
+// not let go of for one that may yet be refused.)
 @(export)
 credential_set :: proc "c" (size: int) {
 	context = ctx()
@@ -417,10 +427,18 @@ credential_set :: proc "c" (size: int) {
 	copy(credential, given)
 	t := now()
 	for d in dialers {
-		if c := d.conn; c != nil {
-			if c.session != nil && c.session.ready {
-				continue
+		if n := d.next; n != nil {
+			conn_drop(n) // presenting the old one, or about to
+		}
+		c := d.conn
+		if c != nil && c.session != nil && c.session.ready && !c.session.closing {
+			if !c.pinged {
+				c.pinged = true
+				c.quiet_at = t
+				ping(c.id)
 			}
+			d.renew = true
+		} else if c != nil {
 			conn_drop(c) // presenting the old one, or about to
 		}
 		d.failures = 0
@@ -505,8 +523,7 @@ input :: proc "c" (id: u32, size: int) {
 		return
 	}
 	node.now = u64(now())
-	c.quiet_at = now()
-	c.pinged = false
+	conn_heard(c)
 	bytes := message[:size]
 	ok := true
 	switch {
@@ -542,9 +559,23 @@ input :: proc "c" (id: u32, size: int) {
 // Anything at all was heard on a connection, such as the answer to a ping.
 @(export)
 heard :: proc "c" (id: u32) {
-	if c := conns[id] or_else nil; c != nil {
-		c.quiet_at = now()
-		c.pinged = false
+	context = ctx()
+	if c := conns[id] or_else nil; c != nil && !c.gone {
+		conn_heard(c)
+	}
+}
+
+// A session asked whether it is still there as a credential was set that answers goes on as it is: what was dialled to
+// take its place should it not is let go of.
+@(private)
+conn_heard :: proc(c: ^Conn) {
+	c.quiet_at = now()
+	c.pinged = false
+	if d := c.dialer; d != nil && d.conn == c && d.renew {
+		d.renew = false
+		if n := d.next; n != nil {
+			conn_drop(n)
+		}
 	}
 }
 
@@ -587,21 +618,37 @@ conn_drop :: proc(c: ^Conn) {
 	// A session the relay was ready for and that ended of nothing but the connection going is no failure: dialled again
 	// soon. One that ended for a reason, the relay's or this end's, as a device the relay turns away has, is. One that
 	// only waited for a roster neither end had is neither: see dialer_failed.
-	clean, waited := false, false
+	clean, waited, faulted := false, false, false
 	if c.session != nil {
-		clean = (c.admitted || c.session.ready) && c.session.fault == .None
-		waited = !clean && zsp.session_waited(c.session) && c.session.fault == .None
+		faulted = c.session.fault != .None
+		clean = (c.admitted || c.session.ready) && !faulted
+		waited = !clean && zsp.session_waited(c.session) && !faulted
 		zsp.session_close(c.session)
 	}
 	if c.handshake != nil {
 		free(c.handshake)
 	}
 	if d := c.dialer; d != nil {
-		d.conn = nil
-		if clean {
-			d.failures = 0
+		if c == d.next {
+			d.next = nil
+			if faulted {
+				d.renew = false // refused, or found at fault: what it was to take the place of goes on, answering or not
+			} else if d.renew {
+				dialer_failed(d, waited) // and tried again, while what it is to take the place of is unanswered
+			}
+		} else if c == d.conn {
+			d.conn = nil
+			if clean {
+				d.failures = 0
+			}
+			if n := d.next; n != nil {
+				// What was dialled to take its place is the way to the relay now, as though dialled once it went.
+				d.conn, d.next, d.renew = n, nil, false
+			} else {
+				d.renew = false
+				dialer_failed(d, waited)
+			}
 		}
-		dialer_failed(d, waited)
 	}
 	free(c)
 }
@@ -752,6 +799,7 @@ dialer_preferred :: proc(a, b: ^Dialer) -> bool {
 @(private)
 dialers_run :: proc(t: f64) {
 	for d in dialers {
+		dialer_renew(d, t)
 		c := d.conn
 		switch {
 		case c == nil:
@@ -762,18 +810,18 @@ dialers_run :: proc(t: f64) {
 				dial(c.id, raw_data(d.url), len(d.url))
 			}
 		case d.dropped:
-			conn_drop(c)
+			dialer_let_go(d)
 		case:
 			quiet := t - c.quiet_at
 			if c.pinged && quiet >= pong_wait {
-				conn_drop(c)
+				conn_drop(c) // and what renews it, if anything, is the way to it now
 				continue
 			}
 			if c.session != nil && c.session.ready {
 				c.admitted = true // not merely answered: whether that was a failure is known when it ends
 				for x in dialers {
 					if x != d && x.key == d.key && dialer_alive(x, t) && dialer_preferred(x, d) {
-						conn_drop(c) // the other way to it is kept
+						dialer_let_go(d) // the other way to it is kept
 						break
 					}
 				}
@@ -787,6 +835,30 @@ dialers_run :: proc(t: f64) {
 				ping(c.id)
 			}
 		}
+	}
+}
+
+// What is to take the place of a dialer's session should it not answer, asked whether it is still there as a credential
+// was set: dialled when due; let go of once the session answers, as it does by saying anything (see conn_heard).
+@(private)
+dialer_renew :: proc(d: ^Dialer, t: f64) {
+	if d.renew && !d.dropped && d.next == nil && t >= d.due {
+		n := conn_new()
+		n.dialer = d
+		d.next = n
+		dial(n.id, raw_data(d.url), len(d.url))
+	}
+}
+
+// Lets go of a dialer's connection, and of what renews it first, so that nothing takes its place.
+@(private)
+dialer_let_go :: proc(d: ^Dialer) {
+	if n := d.next; n != nil {
+		conn_drop(n)
+	}
+	d.renew = false
+	if c := d.conn; c != nil {
+		conn_drop(c)
 	}
 }
 
@@ -1015,6 +1087,9 @@ tick :: proc "c" () -> f64 {
 			sooner(&wait, d.due - t)
 		} else if d.conn != nil {
 			sooner(&wait, d.conn.quiet_at + (pong_wait if d.conn.pinged else ping_idle) - t)
+		}
+		if d.renew && d.next == nil && !d.dropped {
+			sooner(&wait, d.due - t)
 		}
 	}
 	if w, ok := found_deadline(time.tick_now()); ok {

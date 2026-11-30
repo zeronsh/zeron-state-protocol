@@ -5,7 +5,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer as http } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as tcp, connect as dial, type AddressInfo, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { Chrome, findChrome, type Page } from "./chrome.ts";
 import { cleanUp, node, procs, ROOT, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
@@ -177,6 +177,89 @@ async function relay(token: string, port = 0): Promise<Started> {
     });
     p.on("exit", (code) => reject(new Error(`the relay exited with ${code}`)));
   });
+}
+// A way to a relay, through this, that can go without a word, as a machine or a network can: every connection made
+// through it then hears nothing more, and is not closed, nor is anything said to it; and those made after reach wherever
+// it is told to go to then.
+interface Silent {
+  url: string;
+  silence(): void;
+  to(address: string): void;
+  /** Of connections a browser made through it: how many, how many are still open, and whether the first is. */
+  browsers(): { made: number; open: number; first: boolean };
+  close(): void;
+}
+const silents: Silent[] = [];
+async function silent(address: string): Promise<Silent> {
+  let to = address;
+  const hushes = new Set<() => void>();
+  const sockets = new Set<Socket>();
+  const browsers = { made: 0, open: 0, first: false };
+  const server: Server = tcp((from: Socket) => {
+    // A browser's says what it is, as zspd's does not; and is let go of once the browser closes it, or says it is closing
+    // it, as it does at once, whether anything answers or not.
+    from.once("data", (d: Buffer) => {
+      if (!/^user-agent:.*Chrome/im.test(d.toString("latin1"))) return;
+      const first = ++browsers.made === 1;
+      browsers.open++, (browsers.first ||= first);
+      let open = true;
+      const gone = () => {
+        if (!open) return;
+        open = false;
+        browsers.open--;
+        if (first) browsers.first = false;
+      };
+      from.once("close", gone);
+      // Its frames, after the request that opened it: a close is opcode 8. Each is masked, as a client's are.
+      let rest = d.subarray(d.indexOf("\r\n\r\n") + 4);
+      const frames = (more: Buffer) => {
+        rest = Buffer.concat([rest, more]);
+        for (;;) {
+          if (rest.length < 2) return;
+          let len = rest[1] & 0x7f, at = 2;
+          if (len === 126) (len = rest.length < 4 ? -1 : rest.readUInt16BE(2)), (at = 4);
+          else if (len === 127) (len = rest.length < 10 ? -1 : Number(rest.readBigUInt64BE(2))), (at = 10);
+          if (len < 0 || rest.length < at + 4 + len) return;
+          if ((rest[0] & 0x0f) === 8) return gone();
+          rest = rest.subarray(at + 4 + len);
+        }
+      };
+      frames(Buffer.alloc(0));
+      from.on("data", frames);
+    });
+    const at = to.lastIndexOf(":");
+    const relay = dial(Number(to.slice(at + 1)), to.slice(0, at));
+    for (const s of [from, relay]) sockets.add(s), s.on("close", () => sockets.delete(s));
+    let hushed = false;
+    from.pipe(relay).pipe(from);
+    const hush = () => {
+      hushed = true;
+      from.unpipe(relay);
+      relay.unpipe(from);
+      relay.destroy();
+      from.resume(); // what it says goes nowhere, and nothing comes back
+    };
+    hushes.add(hush);
+    relay.on("error", () => hushed || from.destroy());
+    from.on("error", () => relay.destroy());
+    from.on("close", () => hushes.delete(hush));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const way: Silent = {
+    url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    silence: () => {
+      for (const hush of [...hushes]) hush();
+      hushes.clear();
+    },
+    to: (address) => (to = address),
+    browsers: () => ({ ...browsers }),
+    close: () => {
+      server.close();
+      for (const s of sockets) s.destroy();
+    },
+  };
+  silents.push(way);
+  return way;
 }
 async function stop(p: ChildProcess): Promise<void> {
   if (p.exitCode !== null) return;
@@ -824,6 +907,81 @@ const tests: Record<string, () => Promise<void>> = {
     await eventually(() => call<boolean>(r, "typedSealed"), "what a client of its own typed with no Worker is sealed");
     expectEqual(await call<{ worker: boolean; broken: boolean; users: number; pending: number }>(r, "timers"), { worker: false, broken: false, users: 0, pending: 0 }, "kept by the page's timers, with no share");
   },
+  // The relay a device's session is admitted by goes without a word, as a machine or a network may go: nothing more comes
+  // of it, and nothing says it has gone, until a ping goes unanswered a minute on. Another comes in its place, which lets
+  // in only another credential, and the device is given that one just then, as the old expires: it is presented at once,
+  // to the relay come in its place, rather than once the old session is found gone. (As tab_credential once failed on
+  // CI's Windows, its relay killed just before, and its going not yet seen.)
+  async tab_credential_unseen() {
+    let r = await relay("first");
+    const way = await silent(r.address);
+    const via = { key: r.key, url: way.url };
+    const owner = join(TMP, "cu-owner");
+    const sid = zspd("create", owner);
+    zspd("relay", owner, via.key, via.url);
+    let o = await node("run", owner, "--credential=first");
+    let titles = "";
+    const watch = () => {
+      const c = new Client({ connect: zspdConnect(o.address), credential: token(owner) });
+      c.window({ scope: 1, list: "notes", table: { title: columns.string(16) } }, (st) => (titles = st.rows.map((x) => x.title).join()));
+      return c;
+    };
+    let watching = watch();
+    const a = await page();
+    const { key } = await call<{ key: string }>(a, "device", "cu", "first");
+    zspd("admit", owner, key, "1");
+    await call(a, "join", "cu", sid, via);
+    await call(a, "put", "cu", "notes", ["one"]);
+    await eventually(() => titles === "one", "the relay lets in what presents the credential it was opened with", 20000);
+    watching.close();
+    way.silence(); // the device's session to the relay hears nothing more, and is not closed
+    await stop(o.p);
+    await stop(r.p);
+    r = await relay("second");
+    way.to(r.address);
+    o = await node("run", owner, "--credential=second");
+    watching = watch();
+    const t = Date.now();
+    await call(a, "setCredential", "cu", "second");
+    await call(a, "put", "cu", "notes", ["two"]);
+    // In less time than the session asked whether it is there has to answer, fifteen seconds: not once it is given up on.
+    await eventually(() => titles === "one,two", "one set as the relay went without a word is presented, to the one in its place", 10000);
+    console.log(`     presented, and what was written after delivered, ${Date.now() - t} ms after it was set`);
+    // And once the session before is given up on, unanswered fifteen seconds on, what took its place is the way to the
+    // relay: nothing is dialled again.
+    await eventually(() => way.browsers().open === 1, "the session before given up on", 30000);
+    expectEqual(way.browsers(), { made: 2, open: 1, first: false }, "the device's sessions with the relays");
+    await call(a, "put", "cu", "notes", ["three"]);
+    await eventually(() => titles === "one,two,three", "what is written after, through what took its place", 20000);
+    watching.close();
+  },
+  // A credential set while the relay the device's session is admitted by is there: the session answers when asked
+  // whether it is, and goes on as it is, rather than being let go of for one that may yet be refused; nothing is lost.
+  async tab_credential_answered() {
+    const r = await relay(""); // which lets in whatever is presented
+    const way = await silent(r.address);
+    const via = { key: r.key, url: way.url };
+    const owner = join(TMP, "ca-owner");
+    const sid = zspd("create", owner);
+    zspd("relay", owner, via.key, via.url);
+    const o = await node("run", owner, "--credential=any");
+    let titles = "";
+    const watching = new Client({ connect: zspdConnect(o.address), credential: token(owner) });
+    watching.window({ scope: 1, list: "notes", table: { title: columns.string(16) } }, (st) => (titles = st.rows.map((x) => x.title).join()));
+    const a = await page();
+    const { key } = await call<{ key: string }>(a, "device", "ca", "first");
+    zspd("admit", owner, key, "1");
+    await call(a, "join", "ca", sid, via);
+    await call(a, "put", "ca", "notes", ["one"]);
+    await eventually(() => titles === "one", "what the device wrote, through the relay", 20000);
+    expectEqual(way.browsers(), { made: 1, open: 1, first: true }, "the device's sessions with the relay");
+    await call(a, "setCredential", "ca", "second");
+    await call(a, "put", "ca", "notes", ["two"]);
+    await eventually(() => titles === "one,two", "what the device wrote after", 20000);
+    await eventually(() => way.browsers().open === 1, "what was dialled meanwhile let go of, if anything was", 20000);
+    expectEqual(way.browsers().first, true, "the session the relay admitted first, which answered, still open");
+    watching.close();
+  },
   // A tab that opens the device after a credential was given, and gives none, presents the newest given though it heard
   // of none being given; a tab that comes back from being frozen does not present what it gave as newer than what was
   // given while it was away; and nothing said on the channel, nonsense or a credential said to be from the future, is
@@ -1092,6 +1250,7 @@ async function main(): Promise<void> {
     } finally {
       clearTimeout(timer);
       for (const p of pages.splice(0)) await p.close().catch(() => {});
+      for (const way of silents.splice(0)) way.close();
       await stopAll();
     }
   }
