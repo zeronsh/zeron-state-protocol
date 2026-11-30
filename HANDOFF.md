@@ -49,7 +49,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
-| — | find-live | sweep | 2 | #130 audit MEDIUMs: the changing-hub livelock, sets held per part; then resumable Match; then sweep-cache |
+| — | find-live | sweep | 2 | #130 audit MEDIUMs: the changing-hub livelock, sets held per part; then find JSON strict (JSON.parse reference); then resumable Match; then sweep-cache |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | — | mono-clock | timers | 2 | Node.mono for TYPING_MS, RETAIN_SAVE, window samples, browser.ts and relay deadlines |
 | — | codec-agree | timers | 3 | after mono-clock: varint tenth byte, 2^53 in cell bodies, UTF-8 subjects and methods, Python key and varint limits, vectors |

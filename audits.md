@@ -106,6 +106,7 @@ Mode: every PR.
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
 | 11-30 | (differential) | d95ed26 | Claude reviewer 3 | MEDIUM | zsp wraps a 10-byte varint (2^64 reads as 0), so a text cell renders differently than in TS and Luau; LOW: TS decodes subjects and methods lossily; Python takes keys over 40 bytes; a nit: Python's varint length |
+| 11-30 | (differential: JSON values) | 8dbee26 | Claude reviewer 3 | MEDIUM | find's json_walk is tolerant (duplicate keys, missing commas, trailing garbage, 01, +1), so find matches rows clients read differently. Fix: JSON.parse as the reference (sweep) |
 
 ## crypto and TLS (pipe/tls, Noise, AEAD)
 Mode: every PR (Tier 3).
