@@ -45,8 +45,9 @@ odin (dev-2026-11, as CI uses), lune, luau, lld, wasm-ld, node 24 and google-chr
 - **Node on Windows: a known Node bug, not ours.** Node 24.11.1 on WING-PC can die at exit with `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\win\async.c, line 76`. It did once, in web-end_to_end, during #33's run on 2026-11-30.
   - It is nodejs/node#56645: Node calls `uv_async_send` after `uv_close`, typically on `process.exit` while fetch (undici) sockets are still open.
   - Bisected to Node's V8 update (nodejs/node#54077). Node 20 and 22 are unaffected; it is reported on 23.x, 24.4 to 24.10 and 25.0.
-  - The issue was closed on 2026-07-24 with no fix confirmed in any 24.x. It still reproduces on 24.11.1, as above.
-  - Treat that exact assertion as Node's, and say so. Don't retry it away. Where a script can, close its fetch connections before exiting.
+  - It was fixed by nodejs/node#61999, shipped in Node 24.20.0 and 26.7.0 (in no 22.x). CI uses 24.22.3, and web/package.json needs >=24.15.
+  - **On WING-PC and home-laptop, use Node 24.22.3 (what CI uses), never an older 24.x.** 24.11.1 is below package.json's minimum and has this bug.
+  - If that assertion appears on 24.20 or later, it's a new finding: report it.
 
 ## Context
 - The predecessor's whole chat is in /tmp/claude-1000/-home-user-zeron-state-protocol/41ae656f-7b33-4736-9515-fc65d55265a6/scratchpad/chat.txt
