@@ -156,6 +156,15 @@ test)
 		(odin test host/forked -out:build/forked-test $STRICT >build/forked.log 2>&1 || echo forked >>build/failed; cat build/forked.log) &
 		pids="$pids $!:forked"
 	fi
+	# Links over a narrow path, in a network namespace of each test's own (Linux): in a test binary of its own, for each
+	# starts a process (unshare), which shares every descriptor of this one until it execs, the store locks of the
+	# host's other tests among them. In the host's own binary they say so and pass.
+	if [ "$(uname -s)" = Linux ]; then
+		(odin test host -out:build/host-narrow-test $STRICT $SMALL -define:ZSP_NARROW_TESTS=true \
+			-define:ODIN_TEST_NAMES=host.links_keep_to_a_narrow_ipv4_path,host.links_keep_to_a_narrow_ipv6_path,host.links_narrow_with_their_path,host.links_go_on_by_an_ipv4_path_narrower_than_their_packets \
+			>build/host-narrow.log 2>&1 || echo host-narrow >>build/failed; cat build/host-narrow.log) &
+		pids="$pids $!:host-narrow"
+	fi
 	# And quiet's, through which alone a test quiets what is said (tests/testlog): that it loses none of its failures.
 	(odin test tests/testlog -out:build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
 	pids="$pids $!:testlog"
