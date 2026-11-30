@@ -1161,3 +1161,167 @@ adopt_relay_greeted_meanwhile_judged_as_trusted :: proc(t: ^testing.T) {
 	testing.expect(t, s.links[0].a.narrowed, "a relay greeted meanwhile, which the roster taken lets carry less, was let in by the one before")
 	answer(a)
 }
+
+@(private = "file", thread_local)
+reentrant: struct {
+	x, y, z: u64,
+	to:      Key32,
+	faults:  int,
+	scopes:  [dynamic]Scope, // of calls a host was called in
+}
+
+@(private = "file")
+local_call :: proc(t: ^testing.T, ui: ^Session, id: u64, to: Key32, scope: Scope) {
+	f := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&f, .Call)
+	write_varint(&f, id)
+	to := to
+	append(&f, ..to[:])
+	write_varint(&f, u64(scope))
+	write_bytes(&f, transmute([]byte)string("x"))
+	write_bytes(&f, nil)
+	write_u8(&f, URGENCY)
+	frame_end(&f, at)
+	testing.expect(t, session_input(ui, f[:]))
+}
+
+@(private = "file")
+narrow_b_in_2 :: proc(s: ^Sim, d: ^Draft) {
+	draft_revoke(d, s.nodes[1].keys.device, 2) // b may still call in scope 1
+}
+
+// A host told that a call it is an end of is over may, from within being told, end other calls, begin calls, and say
+// more in that one: a call kept while a roster is (call_finish) is settled whole before anyone is told, so that what
+// the host does moves nothing it still counts on, and what it says in the call is taken for said in one that is over.
+// (P115-9)
+@(test)
+adopt_told_of_a_kept_call_host_may_do_anything :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	defer {
+		delete(reentrant.scopes)
+		reentrant = {}
+	}
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	sim_link(&s, 0, 1)
+	sim_link(&s, 0, 2)
+	sim_settle(&s)
+	for x in ([]^Sim_Node{b, c}) {
+		x.node.host.method = proc(_: rawptr, _: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {return nil}
+	}
+	reentrant.x = node_call_method(&a.node, c.keys.device, 1, "x", nil) // to c, which the roster taken leaves as it is
+	reentrant.y = node_call_method(&a.node, b.keys.device, 1, "y", nil) // the last of a's calls
+	sim_settle(&s)
+	saves_later(a)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, narrow_b_in_2)))
+	reentrant.to = c.keys.device
+	a.node.host.flow = proc(data: rawptr, call: u64, kind: Flow, _: []byte) {
+		x := (^Sim_Node)(data)
+		if call == reentrant.y && kind == .Fault {
+			reentrant.faults += 1
+			node_flow(&x.node, reentrant.x, .Cancel) // which moves the last call into its place
+			node_flow(&x.node, reentrant.y, .Data, transmute([]byte)string("after")) // in one that is over
+			reentrant.z = node_call_method(&x.node, reentrant.to, 1, "z", nil) // to c: which may move them all
+		}
+	}
+	node_flow(&a.node, reentrant.y, .Data, make([]byte, CALL_WINDOW + 1, context.temp_allocator)) // overrun
+	testing.expect_value(t, reentrant.faults, 1)
+	ending, x_there, z_there := false, false, false
+	for c in a.node.calls {
+		ending ||= c.ends[CALLER].id == reentrant.y && c.ending
+		x_there ||= c.ends[CALLER].id == reentrant.x
+		z_there ||= c.ends[CALLER].id == reentrant.z && !c.ending
+	}
+	testing.expect(t, ending, "the overrun call, kept, is not said to be ending once its host was told")
+	testing.expect(t, !x_there && z_there, "what the host did from within being told was not done")
+	answer(a)
+	sim_settle(&s)
+	testing.expectf(t, s.links[0].a.fault == .None, "the narrowed peer was ended at the switch: %v", s.links[0].a.fault)
+}
+
+// Calls kept, their callers let go of (call_finish), are told apart by this node's own number for them, not by their
+// callers', which only their callers' sessions told apart: one the roster kept ends is ended, whatever else was kept.
+// (P115-10)
+@(test)
+adopt_kept_calls_told_apart :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	defer {
+		delete(reentrant.scopes)
+		reentrant = {}
+	}
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	// Both may call in both scopes.
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		for x in s.nodes[:2] {
+			draft_grant(d, x.keys.device, x.keys.signer, 2, {.Write, .Call})
+		}
+	})))
+	sim_settle(&s)
+	b.node.host.method = proc(_: rawptr, _: u64, _: Caller_Info, scope: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {
+		append(&reentrant.scopes, scope)
+		return nil
+	}
+	saves_later(a)
+	// b may call in scope 1 no longer, and in scope 2 still: narrowed.
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		x := s.nodes[1]
+		draft_grant(d, x.keys.device, x.keys.signer, 1, {.Write})
+	})))
+	testing.expect(t, s.links[0].a.narrowed)
+	// Two local clients each call b by their own number 1, one in each scope, and are gone.
+	ui1, ui2 := sim_client(&s, a), sim_client(&s, a)
+	_, _ = said(ui1), said(ui2)
+	local_call(t, ui1, 1, b.keys.device, 2)
+	local_call(t, ui2, 1, b.keys.device, 1)
+	session_close(ui1)
+	session_close(ui2)
+	answer(a)
+	// What a says to b once the roster is kept: no call in scope 1, which b may call in no longer (and would refuse).
+	r := Reader{buf = session_output(s.links[0].a)}
+	for r.pos < len(r.buf) && !r.bad {
+		frame := read_bytes(&r)
+		if r.bad || len(frame) == 0 || Message(frame[0]) != .Call {
+			continue
+		}
+		f := Reader{buf = frame[1:]}
+		_ = read_varint(&f)
+		_ = read_take(&f, 32)
+		testing.expectf(t, Scope(read_varint(&f)) != 1, "a call the roster kept ends was said to b")
+	}
+	sim_settle(&s)
+	testing.expectf(t, !slice.contains(reentrant.scopes[:], 1), "a call the roster kept ends was taken by b: %v", reentrant.scopes[:])
+	testing.expectf(t, slice.contains(reentrant.scopes[:], 2), "a call the roster kept lets go on was not said to b: %v", reentrant.scopes[:])
+}
+
+// A call already ending, kept, whose kept end is lost before the roster is kept, is over: its other end, told its end
+// already, is told nothing more, and nothing is left of it. (P115-11)
+@(test)
+adopt_ending_call_lost_is_over :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	defer reentrant = {}
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	b.node.host.method = proc(_: rawptr, _: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {return nil}
+	a.node.host.flow = proc(_: rawptr, _: u64, kind: Flow, _: []byte) {
+		reentrant.faults += int(kind == .Fault)
+	}
+	saves_later(a)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, narrow_b_in_2)))
+	call := node_call_method(&a.node, b.keys.device, 1, "x", nil)
+	node_flow(&a.node, call, .Cancel) // ending: what it said last kept with the rest
+	testing.expect(t, len(a.node.calls) == 1 && a.node.calls[0].ending)
+	sim_cut(&s, 0) // and b's session gone
+	testing.expect_value(t, reentrant.faults, 0)
+	testing.expect(t, len(a.node.calls) == 0, "a call ending, its kept end lost, was left")
+	answer(a)
+}
