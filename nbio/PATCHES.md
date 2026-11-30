@@ -59,6 +59,22 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Ours:** a removed operation does nothing more, and `let_go` closes what it had taken: an accepted client, a connected socket, an opened file.
 - **Tests:** `loop_reads_nothing_for_a_removed_read`, `loop_lets_go_of_what_a_removed_accept_took`. **Repros:** `nbio_removed_read_reads`, `nbio_removed_accept_leaks`.
 
+### Room for 128 results in all, and a call with more failed changes failing for ever
+- **Platform:** macOS, the BSDs.
+- **Symptom:** a tick that gives more than 128 changes that fail fails itself, and every tick after it fails too, for ever, with the same changes. Deleting the timers of a queue's worth of timeouts removed at once is one way to get there: a deletion of a timer that has already fired fails with ENOENT.
+- **Upstream:** `__tick` has room for 128 results (`results_buf`, impl_posix.odin:177–189). kqueue reports each change that failed among the results, and fails the call when there is no room for it, whether or not it applied the rest.
+- **Status:** no issue.
+- **Ours:** `_Event_Loop.results` has room for one entry per change given (QUEUE_SIZE at most), and as many events again.
+- **Test:** `loop_fires_thousands_of_timeouts_on_time` (`host/timers_test.odin`), which failed on macOS before this: timeouts fired 360 to 405 ms late at the median, 3 of 3 runs on home-laptop. **Repro:** none standalone yet. It takes a kqueue call with more than 128 changes that fail at once, which the test above reaches only together with the next entry.
+
+### Changes beyond one call's room, given only after the next wait
+- **Platform:** macOS, the BSDs.
+- **Symptom:** changes beyond the first QUEUE_SIZE go in the next kevent call, which comes after this call's wait. So timeouts made beside a queue's worth of others far off wait a whole wait late.
+- **Upstream:** `__tick` (impl_posix.odin:137–178) moves what it held in the overflow into the next call only, and that call waits.
+- **Status:** no issue.
+- **Ours:** what is held in the overflow is given before the wait, by calls that do not wait, as many as that takes.
+- **Test:** `loop_fires_thousands_of_timeouts_on_time`. **Repro:** `nbio_timeouts_held_for_room`.
+
 ### Timers left to macOS's coalescing
 - **Platform:** macOS.
 - **Symptom:** timeouts, and a tick's wait for a time, fire late by macOS's timer coalescing, about a tenth of their time.
@@ -98,6 +114,14 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Status:** no issue.
 - **Ours:** not given again once removing (`removing`); the operation is done with what it has.
 - **Test:** `loop_reads_no_more_for_a_removed_read_of_all`. **Repro:** `nbio_removed_partial_rereads`.
+
+### What does not fit in the ring, held until something completes
+- **Platform:** Linux.
+- **Symptom:** timeouts made beside a ring's worth of others far off fire only when those do. The test's near timeouts were held until the 100 ms its ticks waited. 2000 timeouts said the ring was full 6867 times.
+- **Upstream:** `__tick` gives the kernel a ring's worth of what it holds per tick, and only once something completes (`_flush_unqueued`, impl_linux.odin:256, :307).
+- **Status:** no issue.
+- **Ours:** `__tick`, `drain_unqueued` and `enqueue` give the kernel everything held before the loop waits, handing the ring over as often as that takes. The kernel bounds by the ring only what is handed at once, not what it has under way. That the ring was full is said once a time, not once per operation per retry.
+- **Test:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` (`host/timers_test.odin`). **Repro:** `nbio_timeouts_held_for_room`.
 
 ## nbio/, Windows: impl_windows.odin
 
@@ -230,6 +254,14 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Status:** no issue.
 - **Ours:** `Operation.system_error: u16`, the system's own code, taken where it failed. It lives in the padding after `detached`, so an operation is no larger. Async write and sendfile callbacks too.
 - **Tests:** `loop_keeps_what_the_system_said_of_a_refusal`, `loop_ends_reads_and_writes_of_a_reset_connection`. **Repro:** `nbio_error_code` (stock only: ours keeps the code with the operation rather than mending the last error).
+
+### A timeout asked for from another thread, counted from the loop's last tick
+- **Platform:** all.
+- **Symptom:** a timeout's duration counts from the loop's now when the loop gets to it, which is the now of its last tick. A timeout asked for from another thread, while the loop is busy between ticks, fires early by as long: 31 ms of a 200 ms one in the test. On Linux, a timeout held for want of room in the ring counted again each time it was tried. `impl_others.odin` set no `expires` at all, so its timeouts were due at once.
+- **Upstream:** each `timeout_exec` (impl_posix.odin:1101, impl_windows.odin:1720, impl_linux.odin) counts from `op.l.now`.
+- **Status:** no issue.
+- **Ours:** `Timeout._from`, `exec` and `timeout_from`. A timeout counts from when it was asked for, on the thread that asked if that is not its loop's, and otherwise from its loop's now when it is first executed. It counts once: a timeout executed again keeps its start.
+- **Test:** `loop_times_a_timeout_asked_for_from_another_thread_from_then` (`host/timers_test.odin`). **Repro:** `nbio_timeout_from_another_thread`.
 
 ## nbio/, sockets, all platforms: impl.odin, impl_posix*.odin, impl_linux.odin, impl_windows.odin
 
