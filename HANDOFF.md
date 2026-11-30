@@ -48,7 +48,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #56 | path-mtu | pmtu | 3 | Neon at 54db335: P56-4 HIGH (blackhole never narrows), P56-5, P56-6, link_keeps_a_slow_path takes 4 min; being fixed |
 | — | link-dead-fixes | lan | 2 | #69's audit: the !any rule (F1, F2, withheld acks); #56 rebases onto it |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
-| #81 | remote-bytes | sweep | 3 | the Claude reviewer's MEDIUM (a damaged record before the marker) being folded in |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | #82 | xloop-release | windows | 3 | 403f6c5 with Neon 2 |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
@@ -81,6 +80,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #90 (00765e9): the fix-forward for #75's audit;
 - #89 (bb0eb44): #69's audit fix-forward;
 - #85 (6cbfe2f): control frames packed into the head stream packet;
+- #81 (42e072f), Tier 3, signed off by the Claude reviewer;
 - #68 (b7561f2): high-resolution timers on Windows and NOTE_CRITICAL on macOS; post-merge audit: Neon 3;
 - #72: the local relay is warmed before the timed waits, and one_way's proxy counts only WebSockets;
 - #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict;

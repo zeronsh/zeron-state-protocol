@@ -29,6 +29,8 @@ Mode: every PR.
 | 11-30 | #62 | 9f5fac7 | Claude reviewer | — | clean; signed off |
 | 11-30 | #49 | 759d666 | Claude reviewer | — | clean; signed off |
 | 11-30 | #58 | 3889244 | Claude reviewer 2 | — | clean; signed off |
+| 11-30 | #81 | 2070ba1 | Claude reviewer | MEDIUM | a damaged record before a synced marker still rewrites the segment |
+| 11-30 | #81 | 282c02b | Claude reviewer | — | clean; signed off |
 | 11-30 | #40 | 28f5cd3 | Neon | LOW | log_truncate discards errors; Windows dir_make accepts a file; fix-forward |
 
 ## find
