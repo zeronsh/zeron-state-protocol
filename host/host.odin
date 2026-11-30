@@ -136,7 +136,13 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 	}
 	s.node.now = now_ms()
 	if !zsp.node_init(&s.node, file_disk(&s.disk), id, keys, h.full || h.relay) {
-		file_disk_close(&s.disk) // and with it the directory, which a later try would find held
+		// What its store made of what it read is let go of, and the disk with it, and the directory, which a later try
+		// would find held: as when the store opened, then could not go on, as on a log it could not make durable.
+		if s.node.store.disk.close != nil {
+			zsp.node_destroy(&s.node)
+		} else {
+			file_disk_close(&s.disk)
+		}
 		zsp.keyring_destroy(&s.keys)
 		delete(s.dir)
 		free(s)
