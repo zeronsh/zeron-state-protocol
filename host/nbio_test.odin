@@ -763,3 +763,29 @@ settle :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, nbio.num_waiting() == 0, "%d operations still waiting as the test ends", nbio.num_waiting())
 }
+
+// More operations removed at once than kqueue is given changes in one call: all of them end. Each one's removal deletes
+// its timer, which has fired, and kqueue says each deletion failed by an event: upstream had room for 128 of 256 changes'
+// events, and once more than that failed, kqueue failed every call, and the loop was stuck for good. Meaningful where the
+// loop is kqueue's; elsewhere it is only many timeouts, removed.
+@(test)
+loop_ends_more_removed_at_once_than_one_call_takes :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of each change it holds back
+	waiting := make([dynamic]^nbio.Operation, context.temp_allocator)
+	for _ in 0 ..< 3 * #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 7 {
+		append(&waiting, nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {}))
+	}
+	testing.expect(t, nbio.tick(0) == nil)
+	for op in waiting {
+		nbio.remove(op)
+	}
+	start := time.tick_now()
+	for nbio.num_waiting() > 0 && time.tick_since(start) < 5 * time.Second {
+		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
+	}
+	testing.expectf(t, nbio.num_waiting() == 0, "%d of %d removed at once never ended", nbio.num_waiting(), len(waiting))
+}
