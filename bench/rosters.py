@@ -51,9 +51,14 @@ while not done.is_set():
         c.put(1, "w", n, [value]); n += 1; nxt += 4.0 / 1024
     c.drain(0.002)
 c.until(lambda: c.acked >= c.seq, 30)
-p.send_signal(signal.SIGTERM); p.wait(60); log.close()
+if os.name == "nt":
+    p.kill()  # no polite stop from here: the loop's ticks are not said, node_take's times are
+else:
+    p.send_signal(signal.SIGTERM)
+p.wait(60); log.close()
 lines = open(os.path.join(tmp, "a.log")).read().splitlines()
-loop = json.loads([l for l in lines if l.startswith("bench ")][-1][6:])["loop"]
+bench = [l for l in lines if l.startswith("bench ")]
+loop = json.loads(bench[-1][6:])["loop"] if bench else {"long": None, "worst": []}
 takes = [l for l in lines if l.startswith("TAKE")]
 t = re.match(r"TAKE n=(\d+) total_ms=([\d.]+) max_ms=([\d.]+)", takes[-1]) if takes else None
 shutil.rmtree(tmp, ignore_errors=True)
