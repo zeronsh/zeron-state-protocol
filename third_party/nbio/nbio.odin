@@ -106,6 +106,12 @@ acquire_thread_event_loop :: proc() -> General_Error {
 	return _acquire_thread_event_loop()
 }
 
+// ZSP: for tests: on Windows, an event loop made on this thread while this is set has no high-resolution timer, as
+// where the system has none (before Windows 10 1803), and its waits are its completion port's, in whole milliseconds.
+// Nothing elsewhere.
+@(thread_local)
+timer_fallback: bool
+
 /*
 Destroy or decrease the reference counted event loop for the current thread.
 */
