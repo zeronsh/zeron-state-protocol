@@ -98,3 +98,10 @@ window, or visible, in a window of its own beside it.
 - Under load (20 spinners, Normal): neither run finished in the harness's three minutes (60 writes, 60 characters and 30
   windows, each config); which phase stalled was not recorded. c345b71 says each figure as it is had, within a 20 s
   budget per phase, the visible leader first, unfinished samples counted: the next WING-PC turn runs it.
+
+## The loaded measurement (779b85b, two runs, then %TEMP%\zsp-tabload-1l1ces deleted)
+Leader hidden: writes acknowledged in 15 s 7 and 23 of 60, one waited 9840 / 6647 ms (acknowledged 13.8 / 5.6 s after it
+was made: queued, not lost); characters shown 12 and 6 of 60, one waited 6837 / 10600 ms; windows 13 and 5 of 30, one
+waited 1191 ms; the hidden leader's device worker, beating every 100 ms, went 7944 / 6832 ms without a beat, 1 to 3
+gaps over 1 s in each phase. Leader visible, same load: everything done, write ack p95 5.6 / 1.7 ms, live text p95 5.6 /
+5.4, windows p95 5.2 / 5.2, longest gap between beats 117 / 116 ms. In docs/design/tab-leadership.md (PR #114).
