@@ -313,7 +313,8 @@ bench)
 		build/bench$EXE build/bench-data
 	fi
 	;;
-nat) odin build zspd -out:build/zspd -debug $STRICT && sudo tests/nat.sh && sudo env NAT_B=--random-fully EXPECT_RELAY=1 tests/nat.sh ;;
+nat) odin build zspd -out:build/zspd -debug $STRICT && sudo tests/nat.sh && sudo env NAT_B=--random-fully EXPECT_RELAY=1 tests/nat.sh &&
+	odin build host -build-mode:test -out:build/v6-made-test $STRICT -define:ODIN_TEST_NAMES=host.v6_on_a_made_network && sudo tests/v6_privacy.sh ;;
 slow) wasm && odin build zspd -out:build/zspd$EXE -debug $STRICT $TESTING && end_to_end slow_hibernation ;;
 *) sed -n 2p "$0" && exit 2 ;;
 esac
