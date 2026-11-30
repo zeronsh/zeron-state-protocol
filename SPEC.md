@@ -574,15 +574,19 @@ Data frames:
 
 Runs count downward from the largest. Loss recovery is RFC 9002's, less the delay a peer says it held an acknowledgement for, up to 25 ms; congestion
 control is the sender's affair. A packet that is not wholly understood, or that there is no room for, goes unacknowledged. A link with nothing in
-flight sends nothing. A sender gives a link up when what it has in flight goes unacknowledged through six probes and at least 10 seconds: on a fast
-path six probes come to less than a second, which a busy machine, or a relay's, may be silent for without being gone. Probes are at most 2 seconds
-apart, however long a stall made the round trip seem, so a link is given up at most 14 seconds after the peer was last heard (or what is in flight
-was sent, if nothing was in flight before it). The peer is heard only by an acknowledgement of a packet sent since it was last heard, whether that
-packet is in flight or was given up for lost: that alone ends a silence and restarts the timeout. An acknowledgement of older packets settles them
-and measures the round trip but says nothing of the peer now, as it may have been held up on the way; so someone on the path who holds
-acknowledgements back gains at most one more 14 seconds. A timeout gives the oldest packet up for lost only once it has waited the path's own probe
-timeout, unbacked-off: until then a probe only asks after it. Every acknowledgement of a packet, in flight or given up for lost, measures the round
-trip. When the peer is heard and nothing is in flight but Pings, they are waited for no more, so an idle link falls quiet however slow its path.
+flight sends nothing. A sender gives a link up when what it has in flight goes unacknowledged through six probes and its give-up time: 10 seconds,
+which a busy machine, or a relay's, may be silent for without being gone, or on a path whose round trip is longer than 2 seconds that round trip and
+8 seconds, and never more than 14 seconds; on a path never yet measured, 14 seconds. It is timed from when the peer was last heard (or what is in
+flight was sent, if nothing was in flight before it). The peer is heard only by an acknowledgement of a packet sent since it was last heard, whether
+that packet is in flight or was given up for lost: that alone ends a silence and restarts the timeout. An acknowledgement of older packets settles
+them and measures the round trip but says nothing of the peer now, as it may have been held up on the way; so someone on the path who holds
+acknowledgements back gains at most one more 14 seconds. So what can answer in time is what is sent in the give-up time less the round trip after
+the peer was heard, and probes go, while nothing is heard, at most a sixteenth of that apart (never closer than 0.25 seconds, nor further than 2): a
+path of round trip R that loses p of what goes each way is given up on, alive, only if all of some 16 round trips fail, (1 − (1 − p)²)^16 of its
+silences: at R = 9 s and p = 20%, some 10^-7; and a path whose round trip is 14 seconds or more is never kept. A timeout gives the oldest packet up for
+lost only once it has waited the path's own probe timeout, doubled for each given up since the peer was last heard: until then a probe only asks
+after it. Every acknowledgement of a packet, in flight or given up for lost, measures the round trip. When the peer is heard and nothing is in
+flight but Pings, they are waited for no more, so an idle link falls quiet however slow its path.
 
 Streams are numbered: 0 is open from the start, and the dialler opens 2, 4, 6 … and the other 1, 3, 5 …, each the next of its own, implicitly by its
 first frame. Each other stream's first bytes, each way, are a header: urgency (1) ‖ after varint: it is delivered no earlier than `after` bytes of

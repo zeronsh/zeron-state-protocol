@@ -55,6 +55,16 @@ LINK_DEAD :: Time(#config(ZSP_LINK_DEAD, 10_000)) * MS
 // The most a link waits, with nothing heard of what is in flight, before it gives up: MAX_PROBES and one more timeouts,
 // none longer than PROBE_MOST, or LINK_DEAD and the one timeout past it, whichever is later.
 LINK_GIVE_UP :: max((MAX_PROBES + 1) * PROBE_MOST, LINK_DEAD + PROBE_MOST)
+// What a slow path is given past its round trip to answer, within LINK_GIVE_UP (see link_give_up). The peer is heard only
+// by an acknowledgement of what was sent since it was last heard, so what can answer in time is what is sent in the
+// link's give-up time less the round trip after it is heard: of a path of 9 s, the first 5 s.
+ANSWER_ROOM :: LINK_DEAD - PROBE_MOST
+// The probes sent, at the least, in what can answer in time, so that on a path that loses much one of them is answered
+// (link_spacing): of a path that loses a fifth each way, all 16 round trips fail in some 10^7 silences. A Ping each, only
+// while something is in flight and nothing heard: an idle link sends nothing.
+ANSWERS :: 16
+// And never closer than this, however little a path can answer in time.
+PROBE_FAST :: PROBE_MOST / 8
 MAX_PATH_PROBES :: 3
 MAX_HEADER :: 11 // urgency, then a varint
 
@@ -164,6 +174,7 @@ Link :: struct {
 	heard_from:  u64, // the first packet sent since the peer was last heard: only an acknowledgement of it or later is
 	waiting:     Time, // since when, for word of what is in flight: since the peer was last heard, or since the first sent
 	probes:      int,
+	gave_up:     int, // of the probes since the peer was last heard, those that gave the oldest packet up for lost
 	quiet_since: Time, // since when nothing was heard of what is in flight, while probing
 	want_probe:  bool,
 	resend:      Maybe(u64), // the stream whose oldest data a probe sends again, which it carries first
@@ -1390,7 +1401,7 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 	// silence, nor puts off the next probe. Of each silence, an acknowledgement held back so ends it once at the most.
 	if largest >= l.heard_from {
 		l.heard_from = link_next(l)
-		l.probes, l.waiting = 0, now
+		l.probes, l.gave_up, l.waiting = 0, 0, now
 		link_heard(l)
 	}
 	l.largest_acked = max(l.largest_acked, largest)
@@ -1990,31 +2001,40 @@ link_expire :: proc(l: ^Link, now: Time) {
 	if l.acked_any {
 		link_detect_loss(l, now)
 	}
-	if l.in_flight == 0 || now < link_timeout(l) {
+	if l.in_flight == 0 {
+		return
+	}
+	// Given up by time, once enough probes have gone unanswered: however many more went, faster on a slow path.
+	if l.probes > MAX_PROBES && now - l.quiet_since >= link_give_up(l) {
+		l.state = .Closed
+		return
+	}
+	if now < link_timeout(l) {
 		return
 	}
 	if l.probes == 0 {
 		l.quiet_since = l.waiting
 	}
 	l.probes += 1
-	if l.probes > MAX_PROBES && now - l.quiet_since >= LINK_DEAD {
+	if l.probes > MAX_PROBES && now - l.quiet_since >= link_give_up(l) {
 		l.state = .Closed
 		return
 	}
 	l.waiting = now
 	l.want_probe = true
-	// What is in flight is given up only once the oldest of it has waited as long as the path is known to take: probes
-	// go at most PROBE_MOST apart, however slow the path, so that a peer gone is found out in time, but on a path slower
-	// than that what was sent would be given up before every answer, sent again and again, and never taken for delivered.
-	// Until then a probe only asks after it, and its answer says what was lost.
+	// What is in flight is given up only once the oldest of it has waited as long as the path is known to take, backed off
+	// by each given up since the peer was last heard, as RFC 9002's timeouts are: probes go at most PROBE_MOST apart, and
+	// faster on a slow path, so that a peer gone is found out in time, but given up at each, what was sent would be given
+	// up before every answer, sent again and again, never taken for delivered, and the path never measured. Until then a
+	// probe only asks after it, and its answer says what was lost.
 	late := false
 	for p in link_sent(l) {
 		if p.time != 0 {
-			late = now - p.time >= link_pto(l)
+			late = now - p.time >= link_pto(l) << uint(min(l.gave_up, 20))
 			break
 		}
 	}
-	if l.probes > 2 && late {
+	if late && l.gave_up >= 2 {
 		l.window = 2 * link_floor(l)
 	}
 	// A probe asks for word of what is in flight, which is as likely only late as lost: on a busy machine the peer's
@@ -2027,6 +2047,7 @@ link_expire :: proc(l: ^Link, now: Time) {
 	}
 	for &p in link_sent(l) {
 		if p.time != 0 && late {
+			l.gave_up += 1
 			chunks := link_chunks(l, &p) // kept until link_settle, below
 			size, probe := p.size, p.probe
 			link_lose(l, &p)
@@ -2060,7 +2081,27 @@ link_floor :: proc(l: ^Link) -> f64 {
 
 @(private)
 link_timeout :: proc(l: ^Link) -> Time {
-	return l.waiting + min(link_pto(l) << uint(min(l.probes, 20)), PROBE_MOST) + 1
+	return l.waiting + min(link_pto(l) << uint(min(l.probes, 20)), link_spacing(l)) + 1
+}
+
+// The most between probes: ANSWERS of them in what can be answered in time, the link's give-up time less the round
+// trip (on a path never yet measured, as of one as slow as LINK_DEAD), within PROBE_FAST and PROBE_MOST.
+@(private)
+link_spacing :: proc(l: ^Link) -> Time {
+	room := link_give_up(l) - Time(l.srtt) if l.sampled else LINK_GIVE_UP - LINK_DEAD
+	return clamp(room / ANSWERS, PROBE_FAST, PROBE_MOST)
+}
+
+// How long a silence the link outlasts, with probes unanswered: LINK_DEAD, which a busy machine may be silent for, and on
+// a path whose round trip is longer than LINK_DEAD less ANSWER_ROOM, that round trip and ANSWER_ROOM; never more than
+// LINK_GIVE_UP, however long someone holding acknowledgements back made the round trip seem. A path never yet measured
+// may be as slow as any: it has all of LINK_GIVE_UP.
+@(private)
+link_give_up :: proc(l: ^Link) -> Time {
+	if !l.sampled {
+		return LINK_GIVE_UP
+	}
+	return min(max(LINK_DEAD, Time(l.srtt) + ANSWER_ROOM), LINK_GIVE_UP)
 }
 
 // How long a packet is waited for, as the path is known: RFC 9002's probe timeout, before it is backed off.
@@ -2078,6 +2119,9 @@ link_deadline :: proc(l: ^Link) -> (t: Time) {
 	t = l.ack_due
 	if l.in_flight > 0 {
 		out := link_timeout(l)
+		if l.probes > MAX_PROBES {
+			out = min(out, l.quiet_since + link_give_up(l))
+		}
 		if l.acked_any && l.largest_acked > l.sent_base {
 			for &p, i in link_sent(l) {
 				if l.sent_base + u64(i) >= l.largest_acked {
