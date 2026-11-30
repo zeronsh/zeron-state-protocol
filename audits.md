@@ -20,7 +20,14 @@ Mode: every PR. Last 3: found, found, clean.
 | 11-30 | #16 | 426440f | Neon 2 | MEDIUM | a Recon overtakes the restart barrier; LOW: a resumed row ignores fill_keeps |
 
 ## store and disk (store, lazy, tree, disk, log, fsync, OPFS store)
-Mode: every PR. No audits since the takeover.
+Mode: every PR.
+
+| Date | PR | Head | Reviewer | Highest | Findings |
+|---|---|---|---|---|---|
+| 11-30 | #62 | cc7f216 | Claude reviewer | MEDIUM | a forked child's unlock frees the parent's lock |
+| 11-30 | #62 | 9f5fac7 | Claude reviewer | — | clean; signed off |
+| 11-30 | #49 | 759d666 | Claude reviewer | — | clean; signed off |
+| 11-30 | #40 | 28f5cd3 | Neon | LOW | log_truncate discards errors; Windows dir_make accepts a file; fix-forward |
 
 ## find
 Mode: every PR. No audits since the takeover.

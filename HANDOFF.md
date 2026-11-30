@@ -17,7 +17,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Review queues (2026-11-30):**
   - Neon: #40, #56, #48.
   - Neon 2: #16, #36, audits of #65 and #75.
-  - Claude reviewer: #49, #62.
+  - Claude reviewer: #57.
   - Neon 3: #73, audit of #66.
   - Claude reviewer 2: #58, audits of #69, #63 and #78.
 - **Chat ac2af044** owns zsp/window.odin, live text and #61.
@@ -38,19 +38,18 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #16 | hunt-core | core | 3 | fixed at 5b1d2fe; Neon 2 re-checking |
 | #33 | ownership-followup | cloexec | 2 | after #44 |
 | #36 | ask-uncertain | ask | 3 | Neon 2 at ba7cd6a: 1 HIGH, 4 MEDIUM being fixed; then tab-load |
-| #40 | full-fsync | fsync | 3 | 28f5cd3 with Neon (top priority); next: save() onto the disk thread, on a branch |
+| — | (40 notes) | fsync | 3 | fix-forward of Neon's two #40 notes; then save() onto the disk thread |
 | #44 | cloexec | cloexec | 2 (platform) | lint merge done; platform runs going |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
-| #48/#49 | scope-refusal / store-failures | store | 3 | #48 4dbffd2 (adds Uncertain writes) with Neon; #49 b6a10c9 with the Claude reviewer |
+| #48 | scope-refusal | store | 3 | Neon: P48-1 HIGH (refused writes leave phantoms in windows), P48-2, P48-3; being fixed |
 | #58 | evac-check | sweep | 3 | 87efedb with the Claude reviewer (WASTE_GONE on-disk flag) |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | (network convergence) | core | 3 | network_converges seed 2800023, through_slow_relays seed 70200093: a full replica one cell short |
 | #56 | path-mtu | pmtu | 3 | Neon at 54db335: P56-4 HIGH (blackhole never narrows), P56-5, P56-6, link_keeps_a_slow_path takes 4 min; being fixed |
-| #57 | wincrash | windows | 3 | WING-PC runs |
-| #62 | hold-fix | hold | 3 | root cause found (last-reference lock release); the Claude reviewer's MEDIUM (a forked child frees the parent's lock) being fixed; next: nbio close/fd-reuse hazard |
+| #57 | wincrash | windows | 3 | 9e3d96e with the Claude reviewer |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
-| #68 | win-hires-timer | windows | 2 (platform) | after #57 |
+| #68 | win-hires-timer | windows | 2 (platform) | after #57; kqueue NOTE_CRITICAL/LEEWAY and Linux timer slack checks, per the coordinator |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |
 | — | loop-d / writes-off-loop | stalls | 2 / 3 | (d) to be backpressure in zsp; (f) waits for #40, plus ordering proofs and an ASan failure root cause |
 | #73 | nbio-close | hold | 3 | io_uring fd-reuse fix with Neon; sendfile and the Windows run pending |
@@ -66,7 +65,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #75 (018b317), the fix-forward for #31's audit; post-merge audit: Neon 2;
 - #53 (0cd2826);
 - #71 (52719da), docs;
-- #78 (227474a); post-merge audit: Claude reviewer.
+- #78 (227474a); post-merge audit: Claude reviewer 2;
+- #62 (hold-fix) and #49 (store-failures), Tier 3, signed off by the Claude reviewer;
+- #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict.
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.
