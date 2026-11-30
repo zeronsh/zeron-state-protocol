@@ -522,6 +522,24 @@ def test_luau():
     assert p.returncode == 0 and p.stdout.endswith("ok\n"), p.stderr
 
 
+def test_luau_refused():
+    """The Luau client against a real node, over a real socket: what it wrote in a signed scope as its node's right to write
+    there was taken away, the node hearing of it before what was written came to it, is refused, or Uncertain as the pipe
+    breaks with it on its way; never said to be durable, and what the client shows comes to be what the node holds."""
+    _, (a, b) = space("lr", "ls")
+    signed = zspd("scope", a.dir, "signed")
+    key = zspd("key", b.dir)
+    zspd("admit", a.dir, key, signed)
+    with open(os.path.join(b.dir, "token")) as f:
+        token = f.read()
+    try:
+        p = subprocess.run(["lune", "run", os.path.join(ROOT, "luau", "tests", "refused.luau"), b.address, token, BIN, a.dir, key, signed], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as e:
+        raise timed_out(e) from None
+    sys.stdout.write(p.stdout.replace("ok\n", ""))
+    assert p.returncode == 0 and p.stdout.endswith("ok\n"), p.stdout[-2000:] + p.stderr
+
+
 def timed_out(e):
     """What a process said before it was given up on: bytes, as Python keeps them, but text on Windows."""
     said = []
