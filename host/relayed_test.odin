@@ -259,10 +259,15 @@ turned_away_backs_off :: proc(t: ^testing.T) {
 	testing.expect(t, world_init(t, &w, udp = false))
 	defer world_destroy(&w)
 	w.hosts[0].authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {zsp.session_refuse(s)}
-	world_run(&w, proc(_: ^World, _: rawptr) -> bool {return false}, nil, 3 * time.Second)
+	// Each turned away counted, so that it is asked again ever less often: three of them, however long the handshakes
+	// take, as on a machine slow for a while, or under the address sanitizer. Counted afresh at each, as it was, a dialer
+	// never got past one, and asked again every quarter of a second for ever.
+	world_run(&w, proc(w: ^World, _: rawptr) -> bool {
+		return w.hosts[1].dialers[0].failures >= 3 && w.hosts[2].dialers[0].failures >= 3
+	})
 	for i in 1 ..= 2 {
 		d := w.hosts[i].dialers[0]
-		testing.expectf(t, d.failures >= 3, "host %d: %d failures counted in three seconds of being turned away", i, d.failures)
+		testing.expectf(t, d.failures >= 3, "host %d: %d failures counted of being turned away", i, d.failures)
 	}
 }
 
