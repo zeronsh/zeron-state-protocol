@@ -270,16 +270,16 @@ sim_boot :: proc(s: ^Sim, x: ^Sim_Node) {
 			session_input(r.session, packet[1:])
 		}
 	}
-	x.node.host.roster = proc(data: rawptr, bytes: []byte) {
+	x.node.host.save = proc(data: rawptr, _: u64, roster, keys: []byte) -> Save {
 		x := (^Sim_Node)(data)
 		delete(x.roster_old)
 		x.roster_old = x.roster
-		x.roster = slice.clone(bytes)
-	}
-	x.node.host.keep = proc(data: rawptr, bytes: []byte) {
-		x := (^Sim_Node)(data)
-		delete(x.kept)
-		x.kept = slice.clone(bytes)
+		x.roster = slice.clone(roster)
+		if keys != nil {
+			delete(x.kept)
+			x.kept = slice.clone(keys)
+		}
+		return .Kept
 	}
 }
 

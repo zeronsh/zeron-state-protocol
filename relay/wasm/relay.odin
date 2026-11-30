@@ -114,8 +114,9 @@ init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len
 	if roster_len > 0 {
 		zsp.node_resume(&node, before[:before_len], roster[:roster_len])
 	}
-	node.host.roster = proc(_: rawptr, bytes: []byte) {
+	node.host.save = proc(_: rawptr, _: u64, bytes, _: []byte) -> zsp.Save {
 		save_roster(raw_data(bytes), len(bytes))
+		return .Kept
 	}
 	node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, credential: []byte) {
 		for id, c in conns {

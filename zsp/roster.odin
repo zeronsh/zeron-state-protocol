@@ -134,6 +134,19 @@ keyring_destroy :: proc(k: ^Keyring) {
 	crypto.zero_explicit(k, size_of(Keyring))
 }
 
+// A copy of a keyring's own keys, and none of `before`: what a roster taken is unwrapped onto, leaving these as they are.
+@(private)
+keyring_copy :: proc(k: ^Keyring) -> (c: Keyring) {
+	c = {secret = k.secret, device = k.device, seed = k.seed, signer = k.signer, root = k.root}
+	for &s in k.scopes {
+		x := Scope_Keys{scope = s.scope, list_key = s.list_key}
+		append(&x.epochs, ..s.epochs[:])
+		append(&x.ids, ..s.ids[:])
+		append(&c.scopes, x)
+	}
+	return
+}
+
 // To be called once the keys are in place.
 scope_keys_index :: proc(k: ^Scope_Keys) {
 	resize(&k.ids, len(k.epochs))

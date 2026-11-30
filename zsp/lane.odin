@@ -102,6 +102,9 @@ session_lane_output :: proc(s: ^Session, l: ^Lane) -> []byte {
 	if s.node.failed {
 		return nil // storage failed: nothing more is said
 	}
+	if s.narrowed || (s.role == .Open && s.wait_serial > s.node.roster.serial) {
+		return nil // as its own stream says nothing more meanwhile: see session_sayable
+	}
 	if len(l.out) > l.sent {
 		lane_begin(s, l)
 	}
@@ -183,7 +186,7 @@ session_lane_input :: proc(s: ^Session, id: u64, urgency: u8, bytes: []byte) -> 
 	if l.heard {
 		return true
 	}
-	if len(l.input) == 0 && s.ready && !s.busy {
+	if len(l.input) == 0 && s.ready && !s.busy && !session_held(s) {
 		// Taken where they lie, and only what is cut short kept for later.
 		used := lane_frames(s, l, bytes)
 		if !s.closing {
@@ -215,7 +218,7 @@ lane_keep :: proc(s: ^Session, l: ^Lane, bytes: []byte) {
 // Takes the whole frames that have come on a lane, once the session may act on them.
 @(private)
 lane_take :: proc(s: ^Session, l: ^Lane) {
-	if !s.ready || s.busy || len(l.input) == 0 {
+	if !s.ready || s.busy || session_held(s) || len(l.input) == 0 {
 		return // they wait, as frames on the session's own stream do
 	}
 	used := lane_frames(s, l, l.input[:])
@@ -306,7 +309,7 @@ session_lane_heard :: proc(s: ^Session, id: u64, given_up: bool) {
 // for the session to be ready wait on, and are taken then. True while the lane is still there.
 @(private)
 lane_heard_done :: proc(s: ^Session, l: ^Lane) -> bool {
-	if len(l.input) > 0 && (!s.ready || s.busy) && !s.closing {
+	if len(l.input) > 0 && (!s.ready || s.busy || session_held(s)) && !s.closing {
 		return true
 	}
 	if l.calls <= 0 {

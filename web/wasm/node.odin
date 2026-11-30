@@ -299,25 +299,27 @@ start :: proc "c" (full: bool, age, bytes: f64) -> bool {
 	}
 	zsp.node_keep(&node, {u64(min(age, 1e15)), u64(min(bytes, 1e18))})
 	node.host = {
-		keep = proc(_: rawptr, bytes: []byte) {
-			// Keys learnt and not kept are lost at the next start, and with them all sealed under them: storage has failed.
-			if !keep(0, raw_data(bytes), len(bytes)) {
-				report(.Error, "could not keep the keys; stopping rather than going on with what may be lost")
-				failed = true
-			}
-		},
-		roster = proc(_: rawptr, bytes: []byte) {
-			// Kept after the keys it needs: should they not have been, nor is it, so that a change said to have failed is not
-			// found done at the next start, under a roster whose keys were never kept.
+		save = proc(_: rawptr, _: u64, roster, keys: []byte) -> zsp.Save {
+			// The roster first, then the keys, which the next start makes again of it and of the keys kept before should
+			// their save be lost; and nothing after what could not be kept, which is storage failed. Kept, the roster is
+			// what the device holds at the next start, whatever happens after (adopt_kept).
 			if failed {
-				return
+				return .Failed
 			}
-			if !keep(1, raw_data(bytes), len(bytes)) {
+			if !keep(1, raw_data(roster), len(roster)) {
 				report(.Error, "could not keep the roster; stopping rather than going on with what may be lost")
 				failed = true
-			} else {
-				kept_roster = true
+				return .Failed
 			}
+			kept_roster = true
+			if keys != nil && !keep(0, raw_data(keys), len(keys)) {
+				report(.Error, "could not keep the keys; stopping rather than going on with what may be lost")
+				failed = true
+				return .Failed
+			}
+			return .Kept
+		},
+		adopted = proc(_: rawptr) {
 			dialers_refresh()
 		},
 		authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {

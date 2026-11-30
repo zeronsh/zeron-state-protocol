@@ -1,0 +1,604 @@
+#+build !js
+package zsp
+
+import "core:slice"
+import "core:testing"
+
+// A roster taken is the node's only once it is kept: until the host says so (node_saved), the node goes by the one it
+// kept last, says nothing that counts on the one it took but passes it on, takes nothing from whoever may count on it,
+// answers no local client that brought it, and says nothing more to whoever it would allow less. These hold a host's
+// saves until the test answers them, as a host that keeps them on another thread does.
+
+@(private = "file")
+Adopt_Ask :: struct {
+	x:      ^Sim_Node,
+	token:  u64,
+	roster: []byte, // owned
+	keys:   []byte, // owned
+}
+
+@(private = "file", thread_local)
+asks: [dynamic]Adopt_Ask
+
+// The node's saves are asked, and kept only once answered.
+@(private = "file")
+saves_later :: proc(x: ^Sim_Node) {
+	x.node.host.save = proc(data: rawptr, token: u64, roster, keys: []byte) -> Save {
+		append(&asks, Adopt_Ask{(^Sim_Node)(data), token, slice.clone(roster), slice.clone(keys)})
+		return .Asked
+	}
+}
+
+// How many of the node's saves are asked and not answered.
+@(private = "file")
+asked :: proc(x: ^Sim_Node) -> (n: int) {
+	for a in asks {
+		n += int(a.x == x)
+	}
+	return
+}
+
+// Answers the first of the node's saves asked, as kept or as failed.
+@(private = "file")
+answer :: proc(x: ^Sim_Node, ok := true) {
+	for a, i in asks {
+		if a.x != x {
+			continue
+		}
+		ordered_remove(&asks, i)
+		if ok {
+			delete(x.roster_old)
+			x.roster_old = x.roster
+			x.roster = a.roster
+			if a.keys != nil {
+				delete(x.kept)
+				x.kept = a.keys
+			}
+		} else {
+			delete(a.roster)
+			delete(a.keys)
+		}
+		node_saved(&x.node, a.token, ok)
+		return
+	}
+}
+
+@(private = "file")
+asks_reset :: proc() {
+	for a in asks {
+		delete(a.roster)
+		delete(a.keys)
+	}
+	delete(asks)
+	asks = {}
+}
+
+// The space's owner, the first node, draws up the next roster from the one it holds, as `change` says.
+@(private = "file")
+next_roster :: proc(s: ^Sim, change: proc(s: ^Sim, d: ^Draft)) -> []byte {
+	a := s.nodes[0]
+	s.now += 1000
+	for x in s.nodes {
+		x.node.now = sim_now(s, x)
+	}
+	d := draft_from(node_newest(&a.node), max(a.node.clock, a.node.now << 16) + 1 << 16)
+	d.random = sim_random
+	change(s, &d)
+	bytes, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	assert(ok)
+	return bytes
+}
+
+// A scope, for all three to write in: new keys for each.
+@(private = "file")
+with_scope :: proc(s: ^Sim, d: ^Draft) {
+	scope := draft_scope(d)
+	for x in s.nodes[1:] {
+		if !x.relay {
+			draft_grant(d, x.keys.device, x.keys.signer, scope, {.Write})
+		}
+	}
+}
+
+// The scopes a local client was told of, by the Roster frames in what it was said.
+@(private = "file")
+told_scopes :: proc(said: []byte) -> (scopes: [dynamic]Scope) {
+	scopes = make([dynamic]Scope, context.temp_allocator)
+	r := Reader{buf = said}
+	for r.pos < len(r.buf) && !r.bad {
+		frame := read_bytes(&r)
+		if r.bad || len(frame) == 0 || Message(frame[0]) != .Roster {
+			continue
+		}
+		f := Reader{buf = frame[1:]}
+		_ = read_u64(&f)
+		for f.pos < len(f.buf) && !f.bad {
+			scope := Scope(read_varint(&f))
+			_ = read_u8(&f)
+			_ = read_take(&f, 32)
+			if !f.bad {
+				append(&scopes, scope)
+			}
+		}
+	}
+	return
+}
+
+// What a local client has been said since it was last asked, taken.
+@(private = "file")
+said :: proc(ui: ^Session) -> []byte {
+	out := slice.clone(session_output(ui), context.temp_allocator)
+	session_sent(ui, len(out))
+	return out
+}
+
+// A roster a peer passed on is passed on at once, and not gone by until it is kept: the peers that have it are heard
+// from only then, and are neither refused meanwhile nor heard under the roster before; a local client is told of its
+// scope only then.
+@(test)
+adopt_passed_roster_waits_to_be_kept :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	sim_link(&s, 0, 1)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+	ui := sim_client(&s, b)
+	defer session_close(ui)
+	_ = said(ui)
+	saves_later(b)
+	kept := b.node.roster.serial
+	r2 := next_roster(&s, with_scope)
+	testing.expect(t, node_adopt(&a.node, r2))
+	scope := a.node.roster.scopes[len(a.node.roster.scopes) - 1].id
+	sim_settle(&s)
+	testing.expect_value(t, asked(b), 1)
+	testing.expect(t, b.node.roster.serial == kept && b.node.staged != nil, "b went by the roster before it was kept")
+	testing.expect(t, c.node.roster.serial == a.node.roster.serial, "b did not pass the roster on at once")
+	b_to_c, a_to_b := s.links[1].a, s.links[0].b
+	testing.expect(t, session_held(b_to_c) && session_held(a_to_b), "b hears from peers that have the roster it has yet to keep")
+	// c writes in the new scope, under its new key: b takes none of it, and refuses nothing, until it has kept the roster.
+	id := node_id(&c.node, scope)
+	place: [24]byte
+	put_u64(place[:], u64(scope) << 32 | 5)
+	put_u64(place[8:], 5)
+	testing.expect(t, node_write(&c.node, {{id, PLACE, .Place, node_stamp(&c.node), place[:]}}))
+	sim_settle(&s)
+	testing.expect(t, row_places(&b.node.store, id).count == 0, "b took a cell sealed under a key it has yet to keep")
+	testing.expect(t, len(b_to_c.input) > 0, "b took in what c said, under the roster before, while keeping the one c has")
+	testing.expect(t, b_to_c.fault == .None && !b_to_c.closing, "b refused a peer that has the roster it has yet to keep")
+	testing.expect(t, !slice.contains(told_scopes(said(ui))[:], scope), "b told its client of a scope by a roster it has yet to keep")
+	answer(b)
+	sim_settle(&s)
+	testing.expect(t, b.node.roster.serial == a.node.roster.serial && b.node.staged == nil, "b did not go by the roster once kept")
+	testing.expect(t, row_places(&b.node.store, id).count > 0, "b did not take what waited, once it kept the roster")
+	testing.expect(t, slice.contains(told_scopes(said(ui))[:], scope), "b did not tell its client of the new scope once kept")
+	testing.expect(t, !b.node.failed && b_to_c.ready && a_to_b.ready)
+}
+
+// One that greets while a roster is yet to be kept, saying it holds that one, is not refused for what it says next:
+// its frames wait, and it is heard, and judged, once the roster is kept.
+@(test)
+adopt_greeting_with_the_roster_taken_waits :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	saves_later(b)
+	r2 := next_roster(&s, with_scope)
+	testing.expect(t, node_adopt(&a.node, r2))
+	testing.expect(t, node_adopt(&c.node, r2))
+	sim_settle(&s)
+	testing.expect(t, b.node.staged != nil)
+	sim_link(&s, 2, 1) // c, ready at its end (b says it holds the roster before), says what it likes at once
+	sim_settle(&s)
+	c_to_b, b_from_c := s.links[1].a, s.links[1].b
+	testing.expect(t, b_from_c.fault == .None && !b_from_c.closing, "b refused one that greeted with the roster it has yet to keep")
+	testing.expect(t, !b_from_c.ready && session_held(b_from_c))
+	answer(b)
+	sim_settle(&s)
+	testing.expect(t, b_from_c.ready && c_to_b.ready && b_from_c.fault == .None, "b did not hear the one that waited once the roster was kept")
+}
+
+// A local client that hands over a roster, as zspd's admin commands do, Hello and Roster at once, is told nothing at all
+// until it is kept: the Scopes its Hello was answered with included, which it would take for the answer to the roster,
+// and read the roster from disk on. One that hands it over again meanwhile waits likewise. One the node will not take
+// is answered at once.
+@(test)
+adopt_local_change_answered_once_kept :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	b := s.nodes[1]
+	saves_later(b)
+	r2 := next_roster(&s, with_scope)
+	speak :: proc(s: ^Sim, x: ^Sim_Node, roster: []byte) -> ^Session {
+		ui := session_open(&x.node, .Open, false)
+		f := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&f, .Hello)
+		append(&f, VERSION, 0)
+		zero: Key32
+		append(&f, ..zero[:])
+		write_varint(&f, 0)
+		write_bytes(&f, transmute([]byte)string("let me in"))
+		frame_end(&f, at)
+		at = frame_begin(&f, .Roster)
+		append(&f, ..roster)
+		frame_end(&f, at)
+		testing.expect(s.t, session_input(ui, f[:]))
+		return ui
+	}
+	first := speak(&s, b, r2)
+	defer session_close(first)
+	again := speak(&s, b, r2)
+	defer session_close(again)
+	stale := speak(&s, b, s.roster)
+	defer session_close(stale)
+	testing.expect(t, b.node.staged != nil)
+	testing.expect(t, len(session_output(first)) == 0 && len(session_queued(first)) == 0, "a client that brought a roster was answered before it was kept")
+	testing.expect(t, len(session_output(again)) == 0, "a client that brought the roster again was answered before it was kept")
+	testing.expect(t, len(told_scopes(said(stale))) > 0, "a client whose roster was not taken was not answered at once")
+	answer(b)
+	testing.expect(t, len(told_scopes(said(first))) > 0 && len(told_scopes(said(again))) > 0, "the clients were not answered once it was kept")
+}
+
+// One the roster taken would allow less is said nothing more until it is kept: what this node writes meanwhile does not
+// reach a peer it revokes.
+@(test)
+adopt_narrowed_peer_told_nothing_more :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, c := s.nodes[0], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_settle(&s)
+	saves_later(a)
+	r2 := next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		draft_revoke(d, s.nodes[2].keys.device)
+	})
+	testing.expect(t, node_adopt(&a.node, r2)) // made here: it goes nowhere until kept
+	a_to_c := s.links[0].a
+	testing.expect(t, a.node.staged != nil && a_to_c.narrowed)
+	id := node_id(&a.node, 1)
+	place: [24]byte
+	put_u64(place[:], 1 << 32 | 5)
+	put_u64(place[8:], 5)
+	testing.expect(t, node_write(&a.node, {{id, PLACE, .Place, node_stamp(&a.node), place[:]}}))
+	sim_settle(&s)
+	testing.expect(t, row_places(&c.node.store, id).count == 0, "a peer the roster taken revokes was sent what was written meanwhile")
+	answer(a)
+	testing.expect(t, a_to_c.fault == .Denied && a_to_c.closing, "the revoked peer was not let go of once the roster was kept")
+	// What is said to it now, its last: nothing of what was written meanwhile.
+	_ = session_input(s.links[0].b, session_output(a_to_c))
+	testing.expect(t, row_places(&c.node.store, id).count == 0, "a peer the roster revokes was sent what was written while it was being kept")
+}
+
+// A device that has only joined, and holds no roster, is not judged a non-member by none while the first roster it is
+// brought is being kept: it does not turn away the relay that brought it.
+@(test)
+adopt_bare_device_keeps_its_relay_while_keeping :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	b := s.nodes[1]
+	node_destroy(&b.node)
+	memory_disk_destroy(&b.disk)
+	b.disk = {}
+	delete(b.roster)
+	delete(b.roster_old)
+	b.roster, b.roster_old = nil, nil
+	b.bare = true
+	sim_boot(&s, b)
+	saves_later(b)
+	sim_link(&s, 1, 2) // b dials the relay, before anyone who has the roster does
+	sim_settle(&s)
+	sim_link(&s, 0, 2) // a brings the roster to the relay, which passes it to b
+	sim_settle(&s)
+	b_to_relay := s.links[0].a
+	testing.expect(t, b.node.staged != nil && b.node.roster.serial == 0)
+	testing.expectf(t, b_to_relay.fault == .None && !b_to_relay.closing, "b turned its relay away while keeping its first roster: %v", b_to_relay.fault)
+	answer(b)
+	sim_settle(&s)
+	testing.expect(t, b_to_relay.ready && node_member(&b.node), "b was not admitted once it kept its first roster")
+}
+
+// A roster taken while another is yet to be kept stands in for it: that one's saves are let finish, and only the newer
+// is gone by, once kept. One that could not be kept fails the node, and nothing that counted on it was said.
+@(test)
+adopt_newer_stands_in_and_failure_fails :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	saves_later(b)
+	kept := b.node.roster.serial
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, with_scope)))
+	sim_settle(&s)
+	// The next, by its embedder: from a it would wait behind what a said after the first, which waits to be heard.
+	r3 := next_roster(&s, with_scope)
+	testing.expect(t, node_adopt(&a.node, r3) && node_adopt(&b.node, r3))
+	testing.expect_value(t, asked(b), 2)
+	answer(b)
+	testing.expect(t, b.node.roster.serial == kept && b.node.staged != nil, "b went by a roster that the newer stood in for")
+	answer(b)
+	testing.expect(t, b.node.roster.serial == a.node.roster.serial && b.node.staged == nil, "b did not go by the newer once kept")
+	testing.expect(t, keyring_scope(&b.keys, a.node.roster.scopes[len(a.node.roster.scopes) - 1].id) != nil, "b lacks the newer's keys")
+	// And one that cannot be kept.
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, with_scope)))
+	sim_settle(&s)
+	b_to_a := s.links[0].b
+	answer(b, ok = false)
+	testing.expect(t, b.node.failed, "a roster that could not be kept did not fail the node")
+	testing.expect(t, session_output(b_to_a) == nil, "a failed node said more")
+}
+
+// A roster that claims the serial of the one taken, and is not it, as one forged or drawn up beside it, is not taken
+// for it: it neither holds the session that brought it nor counts as its peer holding the one taken.
+@(test)
+adopt_same_serial_is_not_the_roster_taken :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a := s.nodes[0]
+	sim_link(&s, 0, 2)
+	sim_settle(&s)
+	saves_later(a)
+	now := max(a.node.clock, a.node.now << 16) + 1 << 16
+	draw :: proc(s: ^Sim, now: u64, scopes: int) -> []byte {
+		d := draft_from(&s.nodes[0].node.roster, now)
+		d.random = proc(into: []byte) {
+			for &b in into {
+				b = 7 // and so the same serial, which is salted
+			}
+		}
+		for _ in 0 ..< scopes {
+			draft_scope(&d)
+		}
+		bytes, ok := roster_sign(&s.nodes[0].keys, s.root, &d, context.temp_allocator)
+		assert(ok)
+		return bytes
+	}
+	mine, theirs := draw(&s, now, 1), draw(&s, now, 2)
+	ms, _ := roster_claims(mine, s.space)
+	ts, _ := roster_claims(theirs, s.space)
+	testing.expect_value(t, ms, ts)
+	testing.expect(t, node_adopt(&a.node, mine))
+	a_to_c := s.links[0].a
+	f := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&f, .Roster)
+	append(&f, ..theirs)
+	frame_end(&f, at)
+	testing.expect(t, session_input(a_to_c, f[:]))
+	testing.expect(t, !session_held(a_to_c) && a_to_c.peer_serial < ms, "a roster with the serial of the one taken was taken for it")
+	testing.expect(t, node_staged_is(&a.node, mine))
+	answer(a)
+}
+
+// No session sleeps while a roster taken is yet to be kept: it would wake with neither it nor what it held, judged by
+// the one before.
+@(test)
+adopt_no_sleep_while_keeping :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	b := s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	b_to_a := s.links[0].b
+	buf: [dynamic]byte
+	defer delete(buf)
+	testing.expect(t, session_save(b_to_a, &buf), "an idle session would not sleep at all")
+	clear(&buf)
+	saves_later(b)
+	testing.expect(t, node_adopt(&b.node, next_roster(&s, with_scope))) // made here: no peer has it, nor is held
+	testing.expect(t, b.node.staged != nil && !session_held(b_to_a))
+	testing.expect(t, !session_save(b_to_a, &buf), "a session was saved to sleep while a roster was yet to be kept")
+	answer(b)
+}
+
+@(private = "file", thread_local)
+heard: struct {
+	calls:  [dynamic]u64,
+	data:   [dynamic]byte,
+	faults: int,
+}
+
+// What a call says while a roster that would end it is being kept is kept with it: never said, once the roster that
+// ends it is kept; and said, in order, of one that goes on.
+@(test)
+adopt_call_ended_by_the_roster_taken_says_no_more :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	defer {
+		delete(heard.calls)
+		delete(heard.data)
+		heard = {}
+	}
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	b.node.host.method = proc(_: rawptr, call: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {
+		append(&heard.calls, call)
+		return nil
+	}
+	b.node.host.flow = proc(_: rawptr, _: u64, kind: Flow, payload: []byte) {
+		#partial switch kind {
+		case .Data:
+			append(&heard.data, ..payload)
+		case .Fault:
+			heard.faults += 1
+		}
+	}
+	call := node_call_method(&a.node, b.keys.device, 1, "x", nil)
+	testing.expect(t, call != 0)
+	sim_settle(&s)
+	testing.expect_value(t, len(heard.calls), 1)
+	saves_later(a)
+	// b may call in scope 1 no longer: the call is to end once that is kept.
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		x := s.nodes[1]
+		draft_grant(d, x.keys.device, x.keys.signer, 1, {.Write})
+	})))
+	testing.expect(t, a.node.staged != nil)
+	node_flow(&a.node, call, .Data, transmute([]byte)string("meanwhile"))
+	sim_settle(&s)
+	testing.expect(t, len(heard.data) == 0, "what a call said while the roster ending it was kept went before it was kept")
+	answer(a)
+	sim_settle(&s)
+	testing.expectf(t, len(heard.data) == 0, "what a call said while the roster ending it was kept went once it was: %q", string(heard.data[:]))
+	testing.expect_value(t, heard.faults, 1)
+}
+
+// And one that goes on, as a newer roster stood in for the one that would have ended it: what it said meanwhile is said
+// once the newer is kept, and before what it says after.
+@(test)
+adopt_call_that_goes_on_says_what_it_held :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	defer {
+		delete(heard.calls)
+		delete(heard.data)
+		heard = {}
+	}
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	b.node.host.method = proc(_: rawptr, call: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {
+		append(&heard.calls, call)
+		return nil
+	}
+	b.node.host.flow = proc(_: rawptr, _: u64, kind: Flow, payload: []byte) {
+		#partial switch kind {
+		case .Data:
+			append(&heard.data, ..payload)
+		case .Fault:
+			heard.faults += 1
+		}
+	}
+	call := node_call_method(&a.node, b.keys.device, 1, "x", nil)
+	sim_settle(&s)
+	saves_later(a)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		x := s.nodes[1]
+		draft_grant(d, x.keys.device, x.keys.signer, 1, {.Write})
+	})))
+	node_flow(&a.node, call, .Data, transmute([]byte)string("one,"))
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		x := s.nodes[1]
+		draft_grant(d, x.keys.device, x.keys.signer, 1, {.Write, .Call})
+	})))
+	node_flow(&a.node, call, .Data, transmute([]byte)string("two,"))
+	sim_settle(&s)
+	testing.expect(t, len(heard.data) == 0, "what a call said while a roster ending it was kept went before it was kept")
+	answer(a)
+	answer(a)
+	node_flow(&a.node, call, .Data, transmute([]byte)string("three"))
+	sim_settle(&s)
+	testing.expectf(t, string(heard.data[:]) == "one,two,three" && heard.faults == 0, "the call that went on said %q, %d faults", string(heard.data[:]), heard.faults)
+}
+
+// A live frame that comes by the lossy way, from a peer that has the roster taken, is not taken while it is kept: it
+// may be sealed under a key only that one gives. Dropped, as any live frame may be.
+@(test)
+adopt_datagram_from_a_held_peer_is_dropped :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	row := node_id(&a.node, 1)
+	place: [24]byte
+	put_u64(place[:], 1 << 32 | 5)
+	put_u64(place[8:], 5)
+	testing.expect(t, node_write(&a.node, {{row, PLACE, .Place, node_stamp(&a.node), place[:]}}))
+	sim_settle(&s)
+	saves_later(b)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, with_scope)))
+	sim_settle(&s)
+	b_from_a := s.links[0].b
+	testing.expect(t, session_held(b_from_a))
+	datagram :: proc(a: ^Sim_Node, row: Id) -> (dg: []byte, salt: u64) {
+		l := Live{row = row, slot = DATA, piece = 7, stamp = node_stamp(&a.node), body = transmute([]byte)string("typed")}
+		assert(live_seal(&a.node, keyring_scope(a.node.keys, 1), false, &l))
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Live)
+		write_pair(&w, l.row)
+		write_u8(&w, u8(l.slot))
+		write_u64(&w, l.piece)
+		write_varint(&w, l.offset)
+		write_stamp(&w, l.stamp)
+		append(&w, ..l.body)
+		frame_end(&w, at)
+		return w[:], l.stamp.salt
+	}
+	dg, salt := datagram(a, row)
+	session_datagram(b_from_a, dg)
+	testing.expect(t, !slice.contains(b.node.recent[:], salt), "a live frame from a peer that has the roster taken was taken while it was kept")
+	answer(b)
+	dg, salt = datagram(a, row)
+	session_datagram(b_from_a, dg)
+	testing.expect(t, slice.contains(b.node.recent[:], salt), "a live frame was not taken once the roster was kept: this says nothing")
+}
+
+@(private = "file", thread_local)
+lane_calls: int
+
+// A whole call that came on a lane the other end then finished, while the session waits for a roster to be kept, is not
+// taken for one cut short and lost: it waits with the rest, and is answered once the roster is kept.
+@(test)
+adopt_finished_lane_waits_while_held :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	lane_calls = 0
+	b.node.host.method = proc(_: rawptr, call: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {
+		lane_calls += 1
+		return nil
+	}
+	saves_later(b)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, with_scope)))
+	sim_settle(&s)
+	b_from_a := s.links[0].b
+	testing.expect(t, b_from_a.ready && session_held(b_from_a))
+	w := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&w, .Call)
+	write_varint(&w, 1)
+	append(&w, ..b.keys.device[:])
+	write_varint(&w, 1)
+	write_bytes(&w, transmute([]byte)string("ping"))
+	write_bytes(&w, nil)
+	append(&w, "hello")
+	frame_end(&w, at)
+	at = frame_begin(&w, .Flow)
+	write_varint(&w, 1 << 1 | CALLER)
+	write_u8(&w, u8(Flow.End))
+	frame_end(&w, at)
+	testing.expect(t, session_lane_input(b_from_a, 2, URGENCY, w[:]))
+	session_lane_heard(b_from_a, 2, given_up = false)
+	testing.expect_value(t, lane_calls, 0)
+	answer(b)
+	testing.expect(t, lane_calls == 1, "a whole call on a lane finished while the session was held was lost")
+}

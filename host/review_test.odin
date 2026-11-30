@@ -494,10 +494,13 @@ review_unkept_keys_stop_the_host :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, s.node.failed, "%s not kept, and the node goes on", what)
 		testing.expectf(t, s.node.serial_kept == checkpoint, "%s not kept, and a checkpoint says the roster was taken", what)
+		kept, _ := os.read_entire_file(file_in(sdir, "roster"), context.temp_allocator)
 		if what == "keys" {
-			kept, _ := os.read_entire_file(file_in(sdir, "roster"), context.temp_allocator)
-			testing.expect(t, string(kept) == string(first), "a roster kept whose keys were not")
+			// Kept before them: the next start makes them again of it and of the keys kept before.
+			testing.expect(t, string(kept) == string(second), "the roster, kept before the keys, was not kept")
 		}
+		was, _ := zsp.roster_claims(first, space)
+		testing.expectf(t, s.node.roster.serial == was, "%s not kept, and the node goes by the roster it took", what)
 		testing.expectf(t, h.stopping, "%s not kept, and the host goes on", what)
 	}
 }
