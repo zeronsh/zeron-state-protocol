@@ -42,7 +42,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
 | #56 | path-mtu | pmtu | 3 | Neon HOLD at 451f847: P56-7, P56-8, 2 test gaps; being fixed; then #47 |
-| — | (burst loss) | lan | 2 (+ Neon pre-merge) | live links given up under bursts; design approved: liveness judged by send time, 14 s bound kept |
+| — | link-heard-by-send | lan | 2 (+ Neon pre-merge) | coded; the strict 14 s cap doubles lossless cost at 6–9 s; grids pending, then the coordinator picks the bound; spacing experiment dropped |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
@@ -111,7 +111,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #117 (e79b84f): P106-1; post-merge audit: Neon 2;
 - #108 (114b244), Tier 3, signed off by the Claude reviewer;
 - #33 (fc86735): nbio is our own at nbio/, with PATCHES.md and repros; the owner verified the exact diff;
-- #100 (03b7ddc): tasks_compact; post-merge audit: Claude reviewer 3.
+- #100 (03b7ddc): tasks_compact; post-merge audit: Claude reviewer 3;
+- #118 (6907882): web peer_silent re-knock parity; post-merge audit: the Claude reviewer.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
