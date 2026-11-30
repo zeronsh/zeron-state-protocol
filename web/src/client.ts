@@ -1254,8 +1254,9 @@ export class Client {
   }
 
   #giveUp(e: Error): void {
-    // Given up on by whoever waits, it is said to be undelivered, which is so: for anything else, it is lost, if never said.
-    for (const p of [...this.#pending]) this.#givenUp.push(p), e instanceof Undelivered ? this.#fail(p, e) : this.#lose(p, e);
+    // All it holds is given up on, for e: what was never said to a node, never to be done (Undelivered, given up on by
+    // whoever waits); what was, and never acknowledged, Uncertain, however it is given up on, for the node may have taken it.
+    for (const p of [...this.#pending]) this.#givenUp.push(p), this.#lose(p, e);
   }
 
   // What will never be acknowledged, for e: never durable, if never said to a pipe; else Uncertain, for the node may have
@@ -1386,6 +1387,13 @@ export class Client {
         n += (b & 127) * scale;
         if (b < 128) break;
         scale *= 128;
+      }
+      if (n > MAX_FRAME) {
+        // More than any node says in one frame: nonsense, and not to be held for, however much is announced.
+        this.#hold();
+        this.#faulted = true;
+        this.#closingSafely(() => this.#hangUp());
+        return;
       }
       if (p + n > s.length) {
         this.#hold(s.subarray(at), p + n - at);
@@ -3127,9 +3135,12 @@ export class Client {
    * write in, or the client closed with no node to deliver them to, it does not resolve, as it never did: close() says so,
    * and says Uncertain should they have been said to a node that may have taken them, before its pipe went.
    * Should `signal` give up on it first, it rejects with Undelivered, saying how much was not yet acknowledged; what it
-   * wrote is not given up, but delivered still.
+   * wrote is not given up, but delivered still. Throws once close() has been called.
    */
   write(scope: number, f: (change: Change) => void, options: { signal?: AbortSignal } = {}): Promise<void> {
+    // A client closing, or closed, delivers what it wrote before, and writes nothing more: what it was given now would
+    // never be sent, and close() would say nothing of it.
+    if (this.#closed) throw new Error("this client is closed: it writes nothing more");
     const s = this.#scopes.get(scope);
     if (!s || !(s.rights & 2)) throw new Error("this client may not write there");
     const cells: Written[] = [];
