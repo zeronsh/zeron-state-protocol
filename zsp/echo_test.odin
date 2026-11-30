@@ -36,3 +36,39 @@ review_two_ways_to_one_relay_echo_nothing :: proc(t: ^testing.T) {
 	testing.expectf(t, first.seq_out == before[0] && second.seq_out == before[1], "b sent what came from the relay back up to it: %d and %d frames of cells", first.seq_out - before[0], second.seq_out - before[1])
 	sim_check(&s)
 }
+
+// Two stores under one device key, as a directory copied, or a backup restored, run beside the one it was copied from,
+// each reaching the relay: what one writes reaches the other through the relay at once, as anyone's would, rather than
+// only at some later comparison. (SPEC §Stamps has twins write apart: they are two replicas, which nothing may withhold
+// from each other for sharing a key.)
+@(test)
+review_twins_hear_each_other :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	b := s.nodes[1]
+	twin := new(Sim_Node)
+	twin.secret = b.secret
+	keyring_init(&twin.keys, twin.secret)
+	twin.full = true
+	append(&s.nodes, twin)
+	sim_boot(&s, twin)
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_link(&s, 3, 2)
+	sim_settle(&s)
+	rows := len(s.rows)
+	sim_write(&s, b)
+	testing.expect(t, len(s.rows) > rows || len(s.rows) > 0, "b wrote nothing")
+	sim_settle(&s)
+	Look :: struct {
+		row:   Id,
+		there: bool,
+	}
+	look := Look{row = s.rows[len(s.rows) - 1]}
+	store_since(&twin.node.store, 0, 1 << 30, &look, proc(data: rawptr, c: ^Cell) {
+		l := (^Look)(data)
+		l.there ||= c.row == l.row
+	})
+	testing.expect(t, look.there, "the twin never got what its twin wrote")
+}

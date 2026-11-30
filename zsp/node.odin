@@ -20,7 +20,7 @@ Node :: struct {
 	rewant:      [dynamic]Id, // rows replay let go of cells of, to be wanted of the first full replica reached: see node_revealed
 	now:         u64, // milliseconds; the host advances this
 	sessions:    [dynamic]^Session,
-	peers:       map[Key32]Peer_Tag, // the tag of each peer's sessions, while it has any: see Session.from
+	peers:       map[Key32]Peer_Tag, // the tag of the sessions to each relay this node dialled, while it has any: see Session.from
 	next_tag:    u32,
 	interests:   [dynamic]Interest,
 	next_id:     u32,
