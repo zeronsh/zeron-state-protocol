@@ -59,6 +59,7 @@ Conn :: struct {
 	pinged:    bool,
 	gone:      bool, // the host has been told to let go of it
 	admitted:  bool, // its session has been ready
+	gen:       u64, // of the credential its session presented
 }
 
 Dialer :: struct {
@@ -72,6 +73,7 @@ Dialer :: struct {
 	renew:    bool,
 	failures: int,
 	due:      f64, // when to try again, while there is no conn, or no next to renew it
+	dialed:   f64, // when it last dialled, conn or next
 	pinned:   bool, // named by whoever runs this rather than by the roster
 	dropped:  bool, // no longer in the roster
 }
@@ -84,6 +86,7 @@ Pages :: struct {
 node: zsp.Node
 keys: zsp.Keyring
 credential: []byte
+credential_gen: u64 // how often it has changed
 conns: map[u32]^Conn
 next_conn: u32 = 1
 dialers: [dynamic]^Dialer
@@ -404,13 +407,17 @@ relay :: proc "c" (size: int) {
 }
 
 // The credential to present to relays from now on, in the buffer, which is wiped: one given by the host as the old one
-// expires. A relay that has not admitted this device yet, or is waiting to be tried again, is dialled again at once with
-// it. A session one has admitted is asked at once whether it is still there, as it is when it has been quiet for long,
-// and the relay is dialled again with this meanwhile: should the session answer, it goes on as it is, and presents this
-// when it is next dialled; should it not, as when the relay has gone without a word yet heard of, as a machine or a
-// network may go, what was dialled with this is had already, rather than once the session is given up on and then
-// dialled again. (A dialler is not told that a relay admits it, only when one refuses it: so a session that answers is
-// not let go of for one that may yet be refused.)
+// expires. The same as it is changes nothing, however often it is given, as every tab that opens a device gives its own.
+// Another is presented by whatever is dialled from now on, and by what is dialled already once its handshake ends; and
+// nothing dialled is cut short for it, nor dialled again but as a dialler's wait allows, so that credentials however often
+// changed are presented one dial at a time, a second apart at most. A relay that has not admitted this device yet is
+// awaited, and should it refuse the one before, dialled again with this soon, a second after it was last dialled at the
+// soonest, though the wait after that refusal be longer. A session one has admitted is asked at once whether it is still
+// there, as it is when it has been quiet for long, and the relay dialled again with this meanwhile, as soon: should the
+// session answer, it goes on as it is, and presents this when it is next dialled; should it not, as when the relay has
+// gone without a word yet heard of, as a machine or a network may go, what was dialled with this is had already, rather
+// than once the session is given up on and then dialled again. (A dialler is not told that a relay admits it, only when
+// one refuses it: so a session that answers is not let go of for one that may yet be refused.)
 @(export)
 credential_set :: proc "c" (size: int) {
 	context = ctx()
@@ -419,32 +426,44 @@ credential_set :: proc "c" (size: int) {
 		return // the host gives it at the start
 	}
 	given := message[:size]
+	if len(given) == len(credential) && crypto.compare_constant_time(given, credential) == 1 {
+		return // presented already
+	}
 	if len(credential) > 0 {
 		crypto.zero_explicit(raw_data(credential), len(credential))
 	}
 	delete(credential)
 	credential = make([]byte, size)
 	copy(credential, given)
+	credential_gen += 1
 	t := now()
 	for d in dialers {
-		if n := d.next; n != nil {
-			conn_drop(n) // presenting the old one, or about to
-		}
 		c := d.conn
-		if c != nil && c.session != nil && c.session.ready && !c.session.closing {
+		switch {
+		case d.dropped:
+		case c == nil:
+			d.due = min(d.due, max(t, d.dialed + REDIAL_SOONEST)) // waiting after the one before failed
+		case c.session == nil:
+			// dialled, and to present this once its handshake ends
+		case c.session.ready && !c.session.closing:
+			if d.renew {
+				break // renewed already: by what is dialled, which presents this, or the one before it, which does as well
+			}
 			if !c.pinged {
 				c.pinged = true
 				c.quiet_at = t
 				ping(c.id)
 			}
 			d.renew = true
-		} else if c != nil {
-			conn_drop(c) // presenting the old one, or about to
+			d.due = max(t, d.dialed + REDIAL_SOONEST)
+		case:
+			// presenting the one before, its verdict yet to come: awaited, and dialled again with this should it refuse
 		}
-		d.failures = 0
-		d.due = t
 	}
 }
+
+// The soonest a relay is dialled again after it was last dialled, for a credential changed since.
+REDIAL_SOONEST :: 1000
 
 // How long a connection to a relay may be quiet before it is pinged, and how long it then has to answer.
 @(export)
@@ -536,6 +555,7 @@ input :: proc "c" (id: u32, size: int) {
 		if ok = done; ok {
 			c.channel = channel
 			c.session = zsp.session_open(&node, .Peer, true, channel.peer, credential, relay = true)
+			c.gen = credential_gen
 		}
 	case c.session != nil:
 		plain: []byte
@@ -618,8 +638,9 @@ conn_drop :: proc(c: ^Conn) {
 	// A session the relay was ready for and that ended of nothing but the connection going is no failure: dialled again
 	// soon. One that ended for a reason, the relay's or this end's, as a device the relay turns away has, is. One that
 	// only waited for a roster neither end had is neither: see dialer_failed.
-	clean, waited, faulted := false, false, false
+	clean, waited, faulted, stale := false, false, false, false
 	if c.session != nil {
+		stale = c.gen < credential_gen
 		faulted = c.session.fault != .None
 		clean = (c.admitted || c.session.ready) && !faulted
 		waited = !clean && zsp.session_waited(c.session) && !faulted
@@ -631,10 +652,10 @@ conn_drop :: proc(c: ^Conn) {
 	if d := c.dialer; d != nil {
 		if c == d.next {
 			d.next = nil
-			if faulted {
+			if faulted && !stale {
 				d.renew = false // refused, or found at fault: what it was to take the place of goes on, answering or not
 			} else if d.renew {
-				dialer_failed(d, waited) // and tried again, while what it is to take the place of is unanswered
+				dialer_failed(d, waited, stale) // and tried again, while what it is to take the place of is unanswered
 			}
 		} else if c == d.conn {
 			d.conn = nil
@@ -646,7 +667,7 @@ conn_drop :: proc(c: ^Conn) {
 				d.conn, d.next, d.renew = n, nil, false
 			} else {
 				d.renew = false
-				dialer_failed(d, waited)
+				dialer_failed(d, waited, stale)
 			}
 		}
 	}
@@ -746,7 +767,7 @@ dial_relay :: proc(key: zsp.Key32, url: string, pinned: bool) {
 
 // Tries again, soon at first and then ever less often.
 @(private)
-dialer_failed :: proc(d: ^Dialer, waited := false) {
+dialer_failed :: proc(d: ^Dialer, waited := false, stale := false) {
 	wait := 200 * f64(u64(1) << uint(min(d.failures, 8)))
 	if waited {
 		wait = 1000 // as host/stream.odin's WAITED_REDIAL: soon after a roster comes, and never in a storm
@@ -755,7 +776,12 @@ dialer_failed :: proc(d: ^Dialer, waited := false) {
 	}
 	jitter: [1]byte
 	crypto.rand_bytes(jitter[:])
-	d.due = now() + wait + wait * f64(jitter[0] % 64) / 128
+	t := now()
+	d.due = t + wait + wait * f64(jitter[0] % 64) / 128
+	if stale {
+		// What failed presented a credential changed since: this one is tried soon, whatever the one before came to.
+		d.due = min(d.due, max(t, d.dialed + REDIAL_SOONEST))
+	}
 }
 
 // Whether another way to the same relay is admitted: then this one is not tried. One relay is reached one way at a
@@ -807,6 +833,7 @@ dialers_run :: proc(t: f64) {
 				c = conn_new()
 				c.dialer = d
 				d.conn = c
+				d.dialed = t
 				dial(c.id, raw_data(d.url), len(d.url))
 			}
 		case d.dropped:
@@ -846,6 +873,7 @@ dialer_renew :: proc(d: ^Dialer, t: f64) {
 		n := conn_new()
 		n.dialer = d
 		d.next = n
+		d.dialed = t
 		dial(n.id, raw_data(d.url), len(d.url))
 	}
 }

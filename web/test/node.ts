@@ -660,10 +660,12 @@ for (const when of ["in the background", "as it is asked"] as const) {
   await node.close();
 }
 
-// A credential given as the old one expires is presented to a relay not yet letting the device in, which is dialled
-// again for it at once, however long it would otherwise have waited to try again.
+// A credential given as the old one expires, the relay dialled and its handshake not yet ended: it is not dialled again,
+// nor what was dialled cut short, for what was dialled presents the new one once its handshake ends. (See also
+// test/credential.ts.)
 {
   const dialled: number[] = [];
+  let closed = 0;
   class Silent extends EventTarget {
     binaryType = "arraybuffer";
     readyState = 0;
@@ -680,17 +682,17 @@ for (const when of ["in the background", "as it is asked"] as const) {
     send() {}
     close() {
       this.readyState = 3;
+      closed++;
     }
   }
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {}, credential: "old", WebSocket: Silent as unknown as typeof WebSocket });
   node.join("ab".repeat(32), { key: "cd".repeat(32), url: "ws://127.0.0.1:1" });
   await new Promise((done) => setTimeout(done, 100));
   assert.equal(dialled.length, 1);
-  const given = performance.now();
   node.setCredential("new");
   await new Promise((done) => setTimeout(done, 100));
-  assert.equal(dialled.length, 2, "not dialled again for the new credential");
-  assert(dialled[1] - given < 50, `dialled again ${(dialled[1] - given).toFixed(0)} ms after`);
+  assert.equal(dialled.length, 1, "dialled again for the new credential, though what was dialled presents it");
+  assert.equal(closed, 0, "what was dialled cut short for the new credential");
   await node.close();
   assert.throws(() => node.setCredential("later"), /closed/);
 }
