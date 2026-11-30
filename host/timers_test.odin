@@ -24,8 +24,8 @@ median :: proc(late: []time.Duration) -> time.Duration {
 }
 
 // Thousands of timeouts at once (hundreds on Linux, see N), of times from none to 40 ms: each fires once, none before
-// its time, and the median of how late they fire is under 4 ms. On Windows it was 6 to 8 ms, half the clock's tick; it is well under 1 ms now, and
-// the bound is to hold on a busy machine too.
+// its time, and the median of how late they fire is under 4 ms. On Windows it was 6 to 8 ms, half the clock's tick;
+// it is well under 1 ms now, and the bound is to hold on a busy machine too.
 @(test)
 loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
