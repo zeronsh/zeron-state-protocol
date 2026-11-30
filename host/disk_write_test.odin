@@ -10,6 +10,9 @@ import "../zsp"
 @(private = "file", thread_local)
 held: [dynamic]^Disk_Op
 
+@(private = "file", thread_local)
+waits: int
+
 @(private = "file")
 held_host :: proc(h: ^Host) {
 	h.disk.hook = proc(h: ^Host, op: ^Disk_Op) {append(&held, op)}
@@ -200,16 +203,30 @@ writes_held_are_bounded :: proc(t: ^testing.T) {
 	d: File_Disk
 	disk := held_disk(t, &h, &d, file_in(dir, "a"))
 	defer held_end(&h, &d)
+	// A disk that makes nothing until the loop waits for it, as one others keep busy: the loop waits, rather than
+	// holding more.
+	waits = 0
+	h.disk.waiting = proc(h: ^Host, for_: ^Disk_File) {
+		waits += 1
+		for op, i in held {
+			if for_ == nil || op.file == for_ {
+				held_do(h, i)
+				return
+			}
+		}
+	}
 	bytes := make([]byte, 64 << 10)
 	defer delete(bytes)
 	most := 0
 	testing.expect(t, disk.log_write(disk.data, 0, bytes)) // made now
 	testing.expect(t, disk.log_sync_start(disk.data, 3)) // under way, so that what follows is the thread's
-	for at := len(bytes); at < 2 * WRITES_HELD; at += len(bytes) {
+	for at := len(bytes); at < 8 * WRITES_HELD; at += len(bytes) {
 		testing.expect(t, disk.log_write(disk.data, u64(at), bytes))
 		most = max(most, h.disk.held)
 	}
 	testing.expectf(t, most <= WRITES_HELD + len(bytes), "%d bytes held, asked to be written and not yet, beyond %d", most, WRITES_HELD)
+	testing.expect(t, waits > 0, "the loop never waited for a disk that fell behind")
+	testing.expect(t, WRITES_HELD <= 1 << 20, "more than 1 MiB may be held of writes not yet made")
 }
 
 // A write waits for the writes asked of its file before it, not for an fsync: one under way that takes long, as on a

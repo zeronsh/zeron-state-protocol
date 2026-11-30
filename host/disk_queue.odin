@@ -75,8 +75,11 @@ Disk_Op :: struct {
 	next:  ^Disk_Op, // of those done, not yet seen to
 }
 
-// What may be asked to be written and not yet be, at most: past it, a write waits for those before it (disk_hold).
-WRITES_HELD :: 8 << 20
+// What may be asked to be written and not yet be, at most: past it, a write waits for those before it (disk_hold). On a
+// disk others keep busy, a write itself may take tens of milliseconds: what is written meanwhile either waits in the
+// loop, as it did when the loop wrote, or in memory. So much in memory, at most, and then the loop waits, as before:
+// it holds no more than this beyond what it did, and waits only once the disk has fallen this far behind.
+WRITES_HELD :: 1 << 20
 
 // What a write writes.
 @(private)
