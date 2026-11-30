@@ -619,6 +619,12 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 		scan: for pos < size {
 			n := record_at(part[pos:])
 			if n == 0 {
+				if !missed.active && size == limit && s.replay_at + u64(pos) == s.replay_tail && rolled(part[pos:]) {
+					// Whole, and gone on from: the log goes on in the next segment, and never here again (see log_scan).
+					s.replay_tail = next_seg
+					pos = size
+					break scan
+				}
 				if size < limit {
 					// Perhaps a record that runs past the window: the next window begins with it.
 					if pos + RECORD_HEAD > size {
