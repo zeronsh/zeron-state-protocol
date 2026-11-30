@@ -29,17 +29,39 @@ const relay = (accessToken: string, judgeMs = 0) =>
 async function way(address: string) {
   let to = address;
   let allLag = 0; // of every connection, from now on, as of a relay whose loop has stalled
-  const conns: { device: boolean; hush: () => void; slow: (ms: number) => void; closed: () => boolean }[] = [];
+  const conns: { device: boolean; hush: () => void; slow: (ms: number) => void; closed: () => boolean; texts: () => number }[] = [];
   const sockets = new Set<Socket>();
   const server = tcp((from: Socket) => {
     const at = to.lastIndexOf(":");
     const relay = dial(Number(to.slice(at + 1)), to.slice(0, at));
     for (const s of [from, relay]) sockets.add(s), s.on("close", () => sockets.delete(s));
-    let hushed = false, lag = 0, gone = false;
+    let hushed = false, lag = 0, gone = false, texts = 0;
+    // The device's frames, after the request that opened the connection: a text frame (opcode 1) is a ping, as it says
+    // nothing else in text. Each is masked, as a client's are.
+    let rest = Buffer.alloc(0), opened = false;
+    from.on("data", (d: Buffer) => {
+      rest = Buffer.concat([rest, d]);
+      if (!opened) {
+        const end = rest.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        rest = rest.subarray(end + 4);
+        opened = true;
+      }
+      for (;;) {
+        if (rest.length < 2) return;
+        let len = rest[1] & 0x7f, at = 2;
+        if (len === 126) (len = rest.length < 4 ? -1 : rest.readUInt16BE(2)), (at = 4);
+        else if (len === 127) (len = rest.length < 10 ? -1 : Number(rest.readBigUInt64BE(2))), (at = 10);
+        if (len < 0 || rest.length < at + 4 + len) return;
+        if ((rest[0] & 0x0f) === 1) texts++;
+        rest = rest.subarray(at + 4 + len);
+      }
+    });
     from.on("close", () => (gone = true));
     const conn = {
       device: false,
       closed: () => gone,
+      texts: () => texts,
       hush: () => {
         hushed = true;
         relay.destroy();
@@ -178,6 +200,13 @@ await test(async () => {
   await s.put("one");
   await sampled(s.device, () => s.titles() === "one", 20000);
   const first = s.way.device()[0];
+  // The same credential given again, ten times, a second after the last dial: nothing is asked of the session, nor dialled.
+  await sleep(1100);
+  const pings = first.texts();
+  for (let i = 0; i < 10; i++) s.device.setCredential("c0"), await sleep(20);
+  await sleep(500);
+  assert.equal(first.texts() - pings, 0, "the same credential given again pinged the session it has");
+  assert.equal(s.way.device().length, 1, "the same credential given again dialled the relay");
   const before = s.way.device().length;
   let expected = "one";
   let handed = 0;
