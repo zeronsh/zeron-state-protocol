@@ -17,7 +17,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Review queues (updated 11:00 UTC):**
   - Neon: #114 (the tab-leadership design); #115's and #56's next heads when they're up.
   - Neon 2: post-merge audits of #82 (65fb723), #109 (789577f) and #117 (e79b84f).
-  - Claude reviewer: client hunt round 2 (mirror, editors, calls/Flow parity); ws-mask when it's up.
+  - Claude reviewer: client hunt done; next: ws-fail-fixes (pre-merge), then the client-fix PRs' audits.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: #104 at 0db65fd, then the store/durability deep hunt; #104's next head and the find-joins audit take priority.
@@ -40,7 +40,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
-| — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
+| — | mirror-fixes | core | 2 | mirror hunt: a refused-then-accepted write deletes derived rows for good (MEDIUM); emptied growth; garbage leak |
+| — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); after mirror-fixes |
 | #56 | path-mtu | pmtu | 3 | Neon HOLD at 451f847: P56-7, P56-8, 2 test gaps; being fixed; then #47 |
 | — | link-heard-by-send | lan | 2 (+ Neon pre-merge) | coded; the strict 14 s cap doubles lossless cost at 6–9 s; grids pending, then the coordinator picks the bound; spacing experiment dropped |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
