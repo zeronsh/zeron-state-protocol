@@ -479,22 +479,31 @@ durable_a_cut_not_made_fails :: proc(t: ^testing.T) {
 		disk.close(disk.data)
 		free(d)
 	}
-	// A FIFO in the segment's place, which cannot be cut: opened to be, and as the one written to.
-	for open in ([]bool{false, true}) {
-		dir := file_in(top, "fifo" if !open else "fifo-open")
+	// A FIFO in the segment's place, which has no length to cut to: opened to be, or failing to be, as it may.
+	{
+		dir := file_in(top, "fifo")
 		testing.expect(t, os.make_directory(dir) == nil)
 		d := new(File_Disk)
 		defer free(d)
 		testing.expect(t, file_disk_open(d, dir))
 		disk := file_disk(d)
 		testing.expect(t, posix.mkfifo(cstring_of(segment_path(d, 0)), {.IRUSR, .IWUSR}) == .OK)
-		if open {
-			_ = disk.log_write(disk.data, 0, transmute([]byte)string("x")) // which opens it, and fails to write there
-			testing.expect_value(t, d.number, 0)
-			d.failed = false
-		}
 		disk.log_truncate(disk.data, 0)
-		testing.expectf(t, d.failed && !disk.log_sync(disk.data), "a cut kept of a FIFO, opened before: %v", open)
+		testing.expect(t, d.failed && !disk.log_sync(disk.data), "a cut kept of a FIFO")
 		disk.close(disk.data)
+	}
+	// The segment written to, open only to be read, as it cannot be cut by then.
+	{
+		d, disk := store(t, file_in(top, "unwritable"))
+		testing.expect(t, disk.log_write(disk.data, 4, transmute([]byte)string("more")))
+		testing.expect_value(t, d.number, 0)
+		os.close(d.active)
+		ro, oerr := os.open(segment_path(d, 0), {.Read})
+		testing.expect(t, oerr == nil)
+		d.active, d.dirty = ro, false
+		disk.log_truncate(disk.data, 4)
+		testing.expect(t, d.failed, "a cut kept of the segment written to, not made")
+		disk.close(disk.data)
+		free(d)
 	}
 }
