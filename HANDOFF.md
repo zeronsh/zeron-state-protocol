@@ -48,7 +48,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
-| — | find-match | sweep | 2 | resumable Match (the #112 LOW); then sweep-cache on main if it can stand alone |
+| — | find-live | sweep | 2 | #130 audit MEDIUMs: the changing-hub livelock, sets held per part; then resumable Match; then sweep-cache |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | — | clock-step + stale Recon | timers | 2 | #83 LOW: monotonic dialer deadlines; then the pre-existing stale-Recon MEDIUM |
 | #115 | adopt-stage-1 | adopt | 3 | SIGNED OFF by Neon at a760eaa; merges when its full checks are green |
