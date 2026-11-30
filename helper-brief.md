@@ -117,3 +117,6 @@ The token's 5,000 calls an hour are shared by every agent, and polling CI used t
   your change touches, e.g. `odin test pipe`, `odin test host -define:ODIN_TEST_NAMES=...`, one web test file, or the end-to-end tests
   you changed. It does NOT mean a full `./x test` + selftest + sim for every push. Run a full suite only when the change is broad.
   The sim stays required for zsp session or store logic. Kill queued `slot` jobs you no longer need.
+- **State that matters is pushed, never left only on this machine.** That means your progress notes, reports, the reasoning behind
+  a design, and measurements: put them in your PR body, or commit them to your branch. A local scratch file is a working copy only.
+  The owner's own state is on the orphan branch `audit-log` (HANDOFF.md, audits.md, helper-brief.md).
