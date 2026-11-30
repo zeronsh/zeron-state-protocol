@@ -1214,6 +1214,30 @@ review_checkpoints_wait_for_quiet :: proc(t: ^testing.T) {
 	testing.expect(t, x.remote.stats.checkpoints >= before + 2)
 }
 
+// A roster taken, and nothing else: no checkpoint for it while anything goes on, for a checkpoint is a put and the host
+// keeps the roster whatever; once quiet, one, however little there is to replay, so that waking need not look the roster
+// over again. Made at once, it held up under workerd a device that reached the relay as the roster did: see
+// remote_wants_checkpoint.
+@(test)
+review_roster_checkpointed_once_quiet :: proc(t: ^testing.T) {
+	x: Remote_Store
+	defer model_host_destroy(&x.host)
+	remote_store_open(t, &x)
+	defer remote_store_close(&x)
+	remote_store_settle(t, &x)
+	before := x.remote.stats.checkpoints
+	x.store.serial = x.store.serial_kept + 1 // as node_take says of a roster it has taken
+	remote_store_settle(t, &x)
+	testing.expectf(t, x.remote.stats.checkpoints == before, "%d checkpoints for a roster, with nothing yet quiet", x.remote.stats.checkpoints - before)
+	testing.expect(t, store_tail(&x.store) - x.store.checkpoint <= x.remote.quiet_tail, "more to replay than a roster alone")
+	testing.expect(t, remote_quiet_due(&x.remote), "once quiet, no checkpoint is due for the roster")
+	remote_quiet(&x.remote)
+	remote_store_settle(t, &x)
+	testing.expect_value(t, x.remote.stats.checkpoints, before + 1)
+	testing.expect_value(t, x.store.serial_kept, x.store.serial)
+	testing.expect(t, !remote_quiet_due(&x.remote))
+}
+
 COLD_SEED :: #config(COLD_SEED, 11)
 
 // Where the host has little room, writing that goes on is checkpointed so that it need not wait, whatever QUIET_TAIL is.

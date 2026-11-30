@@ -110,7 +110,7 @@ async function world(extra) {
     await node.close();
     rmSync(tmp, { recursive: true, force: true });
   };
-  return { client, stats, servers, end };
+  return { client, stats, servers, end, sql };
 }
 
 const schema = { body: columns.bytes(16) };
@@ -138,6 +138,33 @@ const schema = { body: columns.bytes(16) };
     const s3 = await stats();
     assert.equal(s3.checkpoints, s2.checkpoints, "a checkpoint for a little");
     console.log("ok   a relay checkpoints when writing stops, not while it goes on");
+  } finally {
+    await end();
+  }
+}
+
+{
+  // A roster taken, and nothing written: no checkpoint for it, which is a put, until the object is quiet; then one. Made
+  // at once, under workerd, which flushes the disk its R2 is kept on with the one thread everything runs on, it held up a
+  // device that reached the relay as the roster did, until the put was kept: see remote_wants_checkpoint.
+  const puts = [];
+  const STORE = {
+    async put(key) { puts.push(key); },
+    async delete() {},
+    async get() { return null; },
+  };
+  const { stats, end, sql } = await world({ STORE, QUIET_MS: "400" });
+  try {
+    const kept = () => sql.exec("SELECT name FROM sqlite_master WHERE name = 'kept'").toArray().length > 0 && sql.exec("SELECT name FROM kept WHERE name = 'roster'").toArray().length > 0;
+    for (let i = 0; i < 100 && !kept(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(kept(), "the relay never took the roster");
+    await new Promise((r) => setTimeout(r, 50)); // what taking it started, begun
+    const packs = () => puts.filter((k) => k.includes("/p/")).length;
+    assert.equal(packs(), 0, `${packs()} pack(s) put for a roster before the object was quiet`);
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(packs(), 1, `${packs()} pack(s) put for a roster once quiet`);
+    assert.equal((await stats()).checkpoints, 1);
+    console.log("ok   a relay checkpoints a roster once quiet, not as it takes it");
   } finally {
     await end();
   }

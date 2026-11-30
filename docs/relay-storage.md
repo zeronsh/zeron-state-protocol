@@ -28,9 +28,10 @@ touched, which copies them into the next pack, and is soon deleted in its turn.
 A checkpoint is a put, and costs as much as some three seconds of the object awake, while replaying what came after one
 on waking costs little: a bulk write's records next to nothing, a small one some 0.1 ms. So a relay does not
 checkpoint while writing goes on until there are 4 MiB of log to replay (sooner where `STORAGE_LIMIT` leaves it little
-room), and once nothing has happened for a second, it checkpoints if there are more than 256 KiB: what hibernates wakes
-with little to replay, and what is written on and on is put a checkpoint every few megabytes, not every few hundred
-kilobytes.
+room), and once nothing has happened for a second, it checkpoints if there are more than 256 KiB, or if it has taken a
+roster since the last: what hibernates wakes with little to replay, and what is written on and on is put a checkpoint
+every few megabytes, not every few hundred kilobytes. A roster alone is no reason for one sooner: the object keeps it
+in its own SQLite whatever.
 
 ## Reading what is not at hand
 
