@@ -162,7 +162,9 @@ link_check :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	}
 	p.delivered, p.delivered_at = l.delivered, l.delivered_at
 	p.idle = !link_sendable(l)
+	number := link_next(l)
 	append(&l.sent, p)
+	link_sending(l, number, now)
 	l.in_flight += len(out)
 	l.round_sent += len(out)
 	l.sent_packets += 1

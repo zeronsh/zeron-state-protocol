@@ -36,6 +36,8 @@ Net :: struct {
 	packets:  int,
 	got:      [2][dynamic]byte,
 	gotten:   [2]int, // datagrams
+	drop:     proc(n: ^Net, from: int) -> bool, // whether a packet sent now is lost, beside `loss`: for losses that come in bursts
+	drop_data: rawptr,
 }
 
 @(private)
@@ -93,7 +95,7 @@ net_push_one :: proc(n: ^Net, from: int) -> bool {
 		return false
 	}
 	n.packets += 1
-	if rand.float32() < n.loss || len(out) + 28 > n.mtu {
+	if rand.float32() < n.loss || len(out) + 28 > n.mtu || (n.drop != nil && n.drop(n, from)) {
 		return true
 	}
 	at := f64(n.now)
