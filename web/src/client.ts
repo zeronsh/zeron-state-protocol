@@ -1441,8 +1441,9 @@ export class Client {
       this.#scopes.set(scope, { rights, key: codec.take(r, 32).slice() });
     }
     if (this.#ready) {
-      // Rights have changed. What was written where this client may no longer write is let go of at once, never to be
-      // durable, and not said if it is yet to be: a node refuses it, and only it. What it wrote elsewhere goes on.
+      // Rights have changed. What is yet to be said where this client may no longer write is let go of at once, never to
+      // be durable, and not said: a node refuses it, and only it. What was said already the node may have taken before
+      // the change, and its Ack says which. What it wrote elsewhere goes on.
       this.#refuseUnwritable();
       if (this.#closed) return;
       // Windows waiting for this one open.
@@ -1481,29 +1482,30 @@ export class Client {
     this.#tell("status", true);
   }
 
-  // What is pending where this client may write no longer, as the node has just said, fails now, and what of it is yet to
-  // be said is not: the rest goes on as it was.
+  // What is yet to be said where this client may write no longer, as the node has just said, fails now, and is not said:
+  // the rest goes on as it was. What was said already waits for its Ack, as the node may have taken it before the change,
+  // and then it is durable: said to have failed, it would be something done said never to be.
   #refuseUnwritable(): void {
-    const unsaid = new Set<number>();
-    for (const p of [...this.#pending]) {
-      if (this.may(p.scope, "write")) continue;
-      unsaid.add(p.seq);
-      this.#fail(p, noLongerWrites());
-    }
-    if (unsaid.size === 0 || this.#out.pos === 0) return;
+    if (this.#out.pos === 0) return;
+    const unwritable = new Map<number, Pending>();
+    for (const p of this.#pending) if (!this.may(p.scope, "write")) unwritable.set(p.seq, p);
+    if (unwritable.size === 0) return;
     // Frames are whole in what is yet to be said: those Cells are left out, and the rest kept as it was, in order.
     const was = codec.written(this.#out);
     const out = codec.writer(was.length);
     const r = codec.reader(was);
+    const unsaid: Pending[] = [];
     while (r.pos < r.len) {
       const at = r.pos;
       const n = codec.varint(r);
       const frame = codec.reader(was.subarray(r.pos, r.pos + n));
       r.pos += n;
-      if (codec.u8(frame) === CELLS && unsaid.has(codec.varint(frame))) continue;
-      codec.put(out, was.subarray(at, r.pos));
+      const p = codec.u8(frame) === CELLS ? unwritable.get(codec.varint(frame)) : undefined;
+      if (p) unsaid.push(p);
+      else codec.put(out, was.subarray(at, r.pos));
     }
     this.#out = out;
+    for (const p of unsaid) this.#fail(p, noLongerWrites());
   }
 
   // ---------------------------------------------------------------- observing things that are not windows
@@ -2949,15 +2951,16 @@ export class Client {
     }
   }
 
-  // Durable, all of it up to there, but for what the node refused: written where this client may no longer write, its right
-  // having ended as it came, and named by its rows. That never will be, and is said so; the rest is.
+  // Durable, all of it up to there, but for the Cells the node refused, written where this client may no longer write, its
+  // right having ended as they came, and named by their sequence. Those never will be, and are said so; the rest is. (Not
+  // by their rows: what wrote a row before the right ended, under the same Ack, is durable.)
   #onAck(r: codec.Reader): void {
     const seq = codec.varint(r);
-    const refused = new Set<string>();
-    while (r.pos < r.len) refused.add(codec.takeBinary(r, 16));
+    let refused: Set<number> | undefined;
+    while (r.pos < r.len) (refused ??= new Set()).add(codec.varint(r));
     while (this.#pending.length > 0 && this.#pending[0].seq <= seq) {
       const p = this.#pending[0];
-      if (refused.size > 0 && p.rows.some((id) => refused.has(id))) {
+      if (refused?.has(p.seq)) {
         this.#fail(p, noLongerWrites());
         continue;
       }

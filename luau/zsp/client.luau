@@ -1077,8 +1077,9 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 		self.scopes[scope] = { rights = rights, key = codec.take(r, 32) }
 	end
 	if self.ready then
-		-- Rights have changed. What was written where this client may no longer write is let go of at once, never to be
-		-- durable, and not said if it is yet to be: a node refuses it, and only it. What it wrote elsewhere goes on.
+		-- Rights have changed. What is yet to be said where this client may no longer write is let go of at once, never to
+		-- be durable, and not said: a node refuses it, and only it. What was said already the node may have taken before
+		-- the change, and its Ack says which. What it wrote elsewhere goes on.
 		self:_refuse_unwritable()
 		if self.closed then
 			return
@@ -1140,35 +1141,45 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 	self:_tell("status", true)
 end
 
--- What is pending where this client may write no longer, as the node has just said, fails now, and what of it is yet to be
--- said is not: the rest goes on as it was.
+-- What is yet to be said where this client may write no longer, as the node has just said, fails now, and is not said:
+-- the rest goes on as it was. What was said already waits for its Ack, as the node may have taken it before the change,
+-- and then it is durable: said to have failed, it would be something done said never to be.
 function Client._refuse_unwritable(self: Client)
-	local unsaid: { [number]: boolean } = {}
+	if self.out.pos == 0 then
+		return
+	end
+	local unwritable: { [number]: Pending } = {}
 	local any = false
-	for _, p in table.clone(self.pending) do
+	for _, p in self.pending do
 		if not self:may(p.scope, "write") then
-			unsaid[p.seq] = true
+			unwritable[p.seq] = p
 			any = true
-			self:_fail(p, NO_LONGER_WRITES)
 		end
 	end
-	if not any or self.out.pos == 0 then
+	if not any then
 		return
 	end
 	-- Frames are whole in what is yet to be said: those Cells are left out, and the rest kept as it was, in order.
 	local was = codec.string(self.out)
 	local out = codec.writer()
 	local r = codec.reader(was)
+	local unsaid: { Pending } = {}
 	while r.pos < r.len do
 		local at = r.pos
 		local n = codec.varint(r)
 		local frame = codec.reader(string.sub(was, r.pos + 1, r.pos + n))
 		r.pos += n
-		if not (codec.u8(frame) == CELLS and unsaid[codec.varint(frame)]) then
+		local p = if codec.u8(frame) == CELLS then unwritable[codec.varint(frame)] else nil
+		if p then
+			table.insert(unsaid, p)
+		else
 			codec.put(out, string.sub(was, at + 1, r.pos))
 		end
 	end
 	self.out = out
+	for _, p in unsaid do
+		self:_fail(p, NO_LONGER_WRITES)
+	end
 end
 
 -- ---------------------------------------------------------------- observing things that are not windows
@@ -3286,27 +3297,19 @@ function Client._send_cells(self: Client, cells: { Written }, done: (() -> ())?)
 end
 
 -- Each write acknowledged is let go of, and whoever waits for it is told on a turn of its own, as a promise is kept: durable,
--- all of it up to there, but for what the node refused, written where this client may no longer write, its right having
--- ended as it came, and named by its rows. That never will be, and is said so; the rest is.
+-- all of it up to there, but for the Cells the node refused, written where this client may no longer write, its right
+-- having ended as they came, and named by their sequence. Those never will be, and are said so; the rest is. (Not by their
+-- rows: what wrote a row before the right ended, under the same Ack, is durable.)
 function Client._on_ack(self: Client, r: codec.Reader)
 	local seq = codec.varint(r)
-	local refused: { [string]: boolean }? = nil
+	local refused: { [number]: boolean }? = nil
 	while r.pos < r.len do
 		refused = refused or {}
-		;(refused :: { [string]: boolean })[codec.take(r, 16)] = true
+		;(refused :: { [number]: boolean })[codec.varint(r)] = true
 	end
 	while #self.pending > 0 and self.pending[1].seq <= seq do
 		local p = self.pending[1]
-		local lost = false
-		if refused then
-			for _, id in p.rows do
-				if refused[id] then
-					lost = true
-					break
-				end
-			end
-		end
-		if lost then
+		if refused and refused[p.seq] then
 			self:_fail(p, NO_LONGER_WRITES)
 			continue
 		end

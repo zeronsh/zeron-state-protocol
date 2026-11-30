@@ -1542,14 +1542,14 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   const errors: number[] = [];
   client.on("error", (code) => errors.push(code));
   while (!client.may(1, "write") || !client.may(two, "write")) await new Promise((done) => setTimeout(done, 1));
-  let one = false, other = false;
+  let one = false;
   void client.write(1, (change) => change.insert({}, "x", 1, {})).then(() => (one = true));
-  void client.write(two, (change) => change.insert({}, "x", 1, {})).then(() => (other = true));
+  const other = client.write(two, (change) => change.insert({}, "x", 1, {}));
   owner.revoke(node.key, 1); // as both are on their way
   assert(node.adopt(roster()));
-  for (let i = 0; i < 200 && !other; i++) await new Promise((done) => setTimeout(done, 5));
+  await other; // delivered, after the other was refused, or not: the node refusing the client would leave it waiting
   assert.deepEqual(errors, [], "the node refused the client");
-  assert(client.ready && other && !one, `ready ${client.ready}, delivered ${one}, ${other}`);
+  assert(client.ready && !one, `ready ${client.ready}, delivered ${one}`);
   assert(!client.may(1, "write") && client.may(two, "write"));
   await client.write(two, (change) => change.insert({}, "x", 2, {})); // and goes on
   await assert.rejects(client.close(), /no longer write/);

@@ -313,7 +313,8 @@ device it no longer allows gives up its keys.
 
 ```
 7 Cells    sequence varint ‖ cells       applied atomically, in order
-8 Ack      sequence varint ‖ rows (16 each)   everything up to here is durable, but that something of these rows was not accepted
+8 Ack      sequence varint ‖ rows (16 each)   everything up to here is durable, but that something of these rows was not accepted;
+                                              to a local client, sequence varint ‖ sequences (varint each): but these Cells
 13 Error   code (1): 1 malformed, 2 denied, 3 version, 4 failed, 5 clock.  The sender closes.
 ```
 
@@ -363,10 +364,12 @@ refuses it with Error 2 or 3, or a scope it may no longer write in, or its appli
 session is up. It tells its application that something it wrote is durable only once an Ack covers it.
 
 A right to write is a scope's, and so is its refusal. A node takes none of a local client's Cells with a cell in a scope where the client, or its
-device, may not write, or where the device may not vouch for whom the client writes, as when the roster changed as they came: it names the frame's
-rows in the Ack, and the session goes on, and so does all the client writes elsewhere. Error 2 is for a client that may do nothing at all. A local
-client lets go of what an Ack names, never to be durable, and the rest of what it covers is durable; and as it hears that it may no longer write in a
-scope, it lets go at once of what it wrote there, and says none of it it has yet to.
+device, may not write, or where the device may not vouch for whom the client writes, as when the roster changed as they came: it names the frame
+in the Ack, by its sequence, and the session goes on, and so does all the client writes elsewhere. Error 2 is for a client that may do nothing at
+all. Not by its rows: a frame taken before the roster changed, under the same Ack, may have written them, and is durable. A local client lets go of
+what an Ack names, never to be durable, and the rest of what it covers is durable; and as it hears that it may no longer write in a scope, it lets
+go at once of what it has yet to say there, and says none of it. What it said there already it holds until an Ack, which says whether the node
+took it before the roster changed: no roster can say so.
 
 If an offered cell was refused because something had killed it, the receiver sends back the row as it has it: the sender held something
 old and would not otherwise hear.

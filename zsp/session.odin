@@ -111,8 +111,12 @@ Session :: struct {
 	ack_prior: struct {
 		seq, at: u64,
 		refused: int, // of `refused`, those it says
+		cells:   int, // and of `refused_cells`
 	},
 	refused:   [dynamic]Id, // rows something of which was not taken since
+	// A local client's Cells taken none of since, by their sequence: named so, not by their rows, as a row may be in one
+	// taken and one not, under one Ack, when its right to write there ends between them.
+	refused_cells: [dynamic]u64,
 	unacked:   [dynamic]Unacked,
 	reoffer:   [dynamic]Id, // kept for what was still to be sent of them, which may yet send nothing: offered again after
 	owed:      [dynamic]u64, // interests this peer has yet to say are level
@@ -363,6 +367,7 @@ session_close :: proc(s: ^Session) {
 		avl.destroy(&s.fill_index[1], false)
 	}
 	delete(s.refused)
+	delete(s.refused_cells)
 	session_forget(s)
 	delete(s.owed)
 	delete(s.online)
@@ -2343,7 +2348,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		pending := f.log != 0 && s.ack_at <= f.log_upto
 		held := s.ack_prior.seq > s.acked_in && n.synced >= s.ack_prior.at
 		if durable || (pending && !held) {
-			s.ack_prior = {s.seq_in, s.ack_at, len(s.refused)}
+			s.ack_prior = {s.seq_in, s.ack_at, len(s.refused), len(s.refused_cells)}
 		}
 	}
 	seq := read_varint(r)
@@ -2389,14 +2394,11 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 	}
 	if refused {
 		// A scope it may no longer write in, its right having ended as it wrote, or one it never could: a right in one
-		// scope, not the client's. Its rows are named in the Ack, as a peer's refused rows are, and the session goes on,
-		// and so does what it wrote elsewhere. (Error 2 is for a client that may do nothing at all.)
-		for c in cells {
-			if len(s.refused) == 0 || s.refused[len(s.refused) - 1] != c.row {
-				append(&s.refused, c.row)
-			}
-		}
-		if len(s.refused) > MAX_REFUSED {
+		// scope, not the client's. The frame is named in the Ack, by its sequence, and the session goes on, and so does
+		// what it wrote elsewhere. (Error 2 is for a client that may do nothing at all.) Not by its rows, as a peer's
+		// refused rows are: one taken before the right ended may have written them too, and is durable.
+		append(&s.refused_cells, seq)
+		if len(s.refused_cells) > MAX_REFUSED {
 			// More than an Ack may say: ended, to be dialled again, by when the client has heard where it may write.
 			session_fail(s, .Failed)
 			return
@@ -3320,9 +3322,13 @@ pump :: proc(s: ^Session) {
 		for row in s.refused {
 			write_pair(&s.out, row)
 		}
+		for seq in s.refused_cells {
+			write_varint(&s.out, seq) // to a local client, which has no refused rows
+		}
 		frame_end(&s.out, at)
 		s.acked_in = s.seq_in
 		clear(&s.refused)
+		clear(&s.refused_cells)
 		s.ack_prior = {}
 	} else if p := s.ack_prior; p.seq > s.acked_in && n.synced >= p.at {
 		at := frame_begin(&s.out, .Ack)
@@ -3330,9 +3336,13 @@ pump :: proc(s: ^Session) {
 		for row in s.refused[:p.refused] {
 			write_pair(&s.out, row)
 		}
+		for seq in s.refused_cells[:p.cells] {
+			write_varint(&s.out, seq)
+		}
 		frame_end(&s.out, at)
 		s.acked_in = p.seq
 		remove_range(&s.refused, 0, p.refused)
+		remove_range(&s.refused_cells, 0, p.cells)
 		s.ack_prior = {}
 	}
 	took_send(s)
