@@ -36,7 +36,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | — | client-fixes | cloexec | 2 | client hunt batch 1: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes. Batch 2: 257th serve (HIGH), throwing and yielding handlers, calls around close, parity |
-| #114 | tab-leadership-design | ask | 3 | Neon HOLD at 06b0138: B4, B5, 2 minors (then ready); option 3 as its own tests PR with outer caps |
+| #114 | tab-leadership-design | ask | 3 | 50e8ed6 with Neon for sign-off (B4, B5, minors fixed); then option 2 PR 1 |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | read-fail | hold | 3 | TOP: PR 1 = the log fix plus its sim mode. Then the "error taken as absent" audit across every backend (native Disk, OPFS store and volume, volume-node/sqlite, the DO's storage.js, remote.odin R2, roster/keys/address loads (keys first), find pages); table first, then PRs by backend |
 | — | (remote byte loss) | hold | 3? | seed 70200021, paused for read-fail |
@@ -117,7 +117,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #118 (6907882): web peer_silent re-knock parity; post-merge audit: the Claude reviewer;
 - #119 (78bc3ae): SPEC, why probes go no closer than 0.25 s (docs);
 - #122 (90f2546): main's selftest expects web-renew, by the owner;
-- #121 (86a005d), Tier 3 (wire), signed off by the Claude reviewer: #111's fix-forward plus §5.1 masking.
+- #121 (86a005d), Tier 3 (wire), signed off by the Claude reviewer: #111's fix-forward plus §5.1 masking;
+- #128 (2e4dcaf): tab tests hold to the browser's real bound, with a 90 s outer cap (option 3; tests only).
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption, PR 2 note (Claude reviewer 3):** when host saves move off the loop, no acknowledgement of a cell lawful only under the staged roster may go out before that roster is kept; otherwise the old roster at the next start would sweep it.
