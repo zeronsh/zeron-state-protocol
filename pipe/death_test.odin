@@ -150,8 +150,14 @@ link_keeps_a_slow_path :: proc(t: ^testing.T) {
 			for n.now < until && net_step(&n) {
 			}
 		}
-		for net_step(&n) {
+		// And then it falls quiet, all it was told acknowledged: once a link on such a path, its every packet given up
+		// before it was answered and its every Ping outliving the probe after it, sent again and pinged for ever, or
+		// for a million seconds and as many packets, until a chance of jitter let one answer come in time.
+		spoken := n.packets
+		for n.now - start < 600_000 * MS && net_step(&n) {
 		}
+		testing.expectf(t, !net_step(&n), "a path of %v ms: never quiet, %d packets in %v s after all was said", rtt / MS, n.packets - spoken, (n.now - start) / 1000 / MS - 60)
+		testing.expectf(t, n.packets - spoken <= 100, "a path of %v ms: %d packets after all was said", rtt / MS, n.packets - spoken)
 		testing.expectf(t, n.links[0].state == .Open && n.links[1].state == .Open, "a path of %v ms given up on", rtt / MS)
 		testing.expectf(t, string(n.got[1][:]) == string(sent[:]), "a path of %v ms: %v of %v bytes", rtt / MS, len(n.got[1]), len(sent))
 	}

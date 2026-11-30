@@ -578,7 +578,9 @@ flight sends nothing. A sender gives a link up when what it has in flight goes u
 path six probes come to less than a second, which a busy machine, or a relay's, may be silent for without being gone. Probes are at most 2 seconds
 apart, however long a stall made the round trip seem, so a link is given up at most 14 seconds after what is in flight was last acknowledged (or
 was sent, if nothing was in flight before it); and an acknowledgement of a packet given up for lost, as a probe on a path slower than that is,
-still says the peer is there.
+still says the peer is there, and measures the round trip. A probe gives a packet up for lost only once it has waited as long as the path
+is measured to take; and once the peer answers, Pings in flight with nothing else are waited for no more. Else a path slower than 2 seconds
+had every packet given up before its answer came, and sent again, and every Ping pinged after, for ever.
 
 Streams are numbered: 0 is open from the start, and the dialler opens 2, 4, 6 … and the other 1, 3, 5 …, each the next of its own, implicitly by its
 first frame. Each other stream's first bytes, each way, are a header: urgency (1) ‖ after varint: it is delivered no earlier than `after` bytes of

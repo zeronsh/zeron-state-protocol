@@ -171,6 +171,9 @@ Link :: struct {
 
 	// The path, as measured. Rates are bytes per microsecond.
 	srtt, rttvar: f64,
+	sampled:     bool, // srtt is of a round trip measured, not the first guess
+	given_up:    [4]Given_Up, // the last packets given up for lost by a timeout, whose acknowledgement may yet come
+	given_up_at: int,
 	rtt_min:     f64,
 	rtt_min_at:  Time,
 	delivered:   u64,
@@ -258,11 +261,20 @@ Sent :: struct {
 	time:   Time, // zero once settled
 	size:   i32,
 	probe:  bool, // of the path's size: its loss says nothing about congestion
+	ping:   bool, // carried nothing but a Ping, to ask after what else was in flight
 	idle:   bool, // sent with nothing queued behind it, so no measure of the path's rate
 	delivered: u64, // at the time of sending
 	delivered_at: Time,
 	chunk:  u64, // the first of its chunks
 	chunks: u16,
+}
+
+// A packet given up for lost when its timeout came, as on a path slower than PROBE_MOST every packet is: what it was
+// numbered and when it was sent, so that its acknowledgement, if it comes, still measures the path.
+@(private)
+Given_Up :: struct {
+	number: u64,
+	time:   Time,
 }
 
 // Something a packet carried that must come again if the packet does not arrive.
@@ -1364,33 +1376,70 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 		if largest >= l.answered {
 			l.answered = largest + 1
 			l.probes, l.waiting = 0, now
+			link_answered(l)
+			link_settle(l)
+			// And how long it took, if the largest was given up by a timeout: else a path slower than the first guess
+			// of its round trip, whose every packet is so given up before it is answered, is never measured, and its
+			// every packet is given up so, and sent again, for ever.
+			for g in l.given_up {
+				if g.number == largest && g.time != 0 {
+					link_rtt(l, now - g.time, delay, now)
+					break
+				}
+			}
 		}
 		return
 	}
 	l.answered = max(l.answered, largest + 1)
 	l.probes, l.waiting = 0, now
+	link_answered(l)
 	if newest != 0 {
-		rtt := max(f64(now - newest), 1)
-		// Remeasure the empty path now and then, lest a route change go unnoticed.
-		if rtt <= l.rtt_min || now - l.rtt_min_at > 10_000 * MS {
-			l.rtt_min, l.rtt_min_at = rtt, now
-		}
-		// Less what the peer says it sat on, as RFC 9002 has it, but never below the least ever seen.
-		if held := f64(delay); rtt - held >= l.rtt_min {
-			rtt -= held
-		}
-		if !l.acked_any {
-			l.srtt, l.rttvar = rtt, rtt / 2
-		} else {
-			l.rttvar = 0.75 * l.rttvar + 0.25 * abs(l.srtt - rtt)
-			l.srtt = 0.875 * l.srtt + 0.125 * rtt
-		}
+		link_rtt(l, now - newest, delay, now)
 	}
 	l.acked_any = true
 	l.largest_acked = max(l.largest_acked, largest)
 	link_detect_loss(l, now)
 	link_model(l, now)
 	link_settle(l)
+}
+
+// The peer has answered: Pings in flight, if nothing else is, are waited for no more. Each asked only for word of what
+// else was in flight, and there is none; else on a path slower than PROBE_MOST each Ping, outliving its probe's timeout,
+// had another sent after it, and an idle link pinged for ever.
+@(private)
+link_answered :: proc(l: ^Link) {
+	for p in link_sent(l) {
+		if p.time != 0 && !p.ping {
+			return
+		}
+	}
+	for &p in link_sent(l) {
+		if p.time != 0 {
+			l.in_flight -= int(p.size)
+			p = {}
+		}
+	}
+}
+
+// A round trip measured: of the packet acknowledged as the largest, less what the peer says it held its acknowledgement.
+@(private)
+link_rtt :: proc(l: ^Link, took: Time, delay: Time, now: Time) {
+	rtt := max(f64(took), 1)
+	// Remeasure the empty path now and then, lest a route change go unnoticed.
+	if rtt <= l.rtt_min || now - l.rtt_min_at > 10_000 * MS {
+		l.rtt_min, l.rtt_min_at = rtt, now
+	}
+	// Less what the peer says it sat on, as RFC 9002 has it, but never below the least ever seen.
+	if held := f64(delay); rtt - held >= l.rtt_min {
+		rtt -= held
+	}
+	if !l.sampled {
+		l.srtt, l.rttvar = rtt, rtt / 2
+	} else {
+		l.rttvar = 0.75 * l.rttvar + 0.25 * abs(l.srtt - rtt)
+		l.srtt = 0.875 * l.srtt + 0.125 * rtt
+	}
+	l.sampled = true
 }
 
 // Lets go of the records of packets that are settled.
@@ -1689,6 +1738,7 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	if !eliciting && l.want_probe {
 		put(&w, byte(Frame.Ping))
 		eliciting = true
+		p.ping = true
 	}
 	if l.want_probe && eliciting {
 		l.want_probe = false
@@ -1960,8 +2010,16 @@ link_expire :: proc(l: ^Link, now: Time) {
 	if l.probes == 1 && link_sendable(l) {
 		return
 	}
-	for &p in link_sent(l) {
+	for &p, i in link_sent(l) {
 		if p.time != 0 {
+			// Only once it has waited as long as the path is known to take, at the least: a probe asks after it at
+			// most PROBE_MOST apart, however slow the path, but on a path slower than that a packet given up at each
+			// would be given up before every answer, and what it carried never be taken for delivered.
+			if now - p.time < link_pto(l) {
+				break
+			}
+			l.given_up[l.given_up_at] = {l.sent_base + u64(i), p.time}
+			l.given_up_at = (l.given_up_at + 1) % len(l.given_up)
 			chunks := link_chunks(l, &p) // kept until link_settle, below
 			size, probe := p.size, p.probe
 			link_lose(l, &p)
@@ -1995,8 +2053,13 @@ link_floor :: proc(l: ^Link) -> f64 {
 
 @(private)
 link_timeout :: proc(l: ^Link) -> Time {
-	pto := Time(l.srtt + max(4 * l.rttvar, 1000)) + ACK_DELAY
-	return l.waiting + min(pto << uint(min(l.probes, 20)), PROBE_MOST) + 1
+	return l.waiting + min(link_pto(l) << uint(min(l.probes, 20)), PROBE_MOST) + 1
+}
+
+// How long a packet is waited for, as the path is known, RFC 9002's probe timeout before backing off.
+@(private)
+link_pto :: proc(l: ^Link) -> Time {
+	return Time(l.srtt + max(4 * l.rttvar, 1000)) + ACK_DELAY
 }
 
 // When link_output must next be called, absent other reasons; zero for never.
