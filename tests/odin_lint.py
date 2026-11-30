@@ -31,7 +31,8 @@ a CreateProcess in another thread may come between. So this fails on:
 
 - core:os's `.Inheritable` (or `O_INHERITABLE`), wherever it is named;
 - an open, openat, socket, eventfd or pipe2 of core:sys/posix or core:sys/linux, or an accept, openat or socket of
-  core:sys/linux/uring, whose flags do not add CLOEXEC (or POSIX_SOCK_CLOEXEC), in the call or in what the name given is assigned in the file; and posix.accept, linux.accept,
+  core:sys/linux/uring, whose flags do not add CLOEXEC (or POSIX_SOCK_CLOEXEC), in the call or in what the name given is assigned in the file (but a
+  posix.socket in a file built for macOS alone, which has no SOCK_CLOEXEC, followed at once by fcntl(.SETFD, FD_CLOEXEC)); and posix.accept, linux.accept,
   posix.pipe, linux.pipe, posix.dup, linux.dup and dup2, which cannot, but in a file built for macOS alone, which has no
   other way;
 - in host/, third_party/nbio/, zspd/, examples/ and bench/: core:net's create_socket, listen_tcp, dial_tcp,
@@ -594,6 +595,19 @@ def says_cloexec(toks, stmts, s, e):
     return added and not taken
 
 
+def cloexec_set_next(toks, stmts, close):
+    """Whether one of the two statements after the one that ends at toks[close] sets FD_CLOEXEC by fcntl(.SETFD): as
+    macOS, which has no SOCK_CLOEXEC, has a socket made close-on-exec at once after, the one way it can be there."""
+    after = [k for k, (a, b) in enumerate(stmts) if a <= close < b]
+    if not after:
+        return False
+    for a, b in stmts[after[0] + 1:after[0] + 3]:
+        names = {toks[k][1] for k in range(a, b) if toks[k][0] == "ident"}
+        if {"fcntl", "SETFD", "FD_CLOEXEC"} <= names:
+            return True
+    return False
+
+
 def inherit_uses(path, toks, stmts, named, oses):
     """The lines on which a descriptor or handle is made that a process started is handed (see above)."""
     found = []
@@ -617,7 +631,7 @@ def inherit_uses(path, toks, stmts, named, oses):
             continue
         if owner in sys_names and text in CLOEXEC_CALLS and call:
             close = matching(toks, i + 1)
-            if not says_cloexec(toks, stmts, i + 2, close):
+            if not says_cloexec(toks, stmts, i + 2, close) and not (text == "socket" and oses == {"darwin"} and cloexec_set_next(toks, stmts, close)):
                 found.append((line, f"{owner}.{text} without CLOEXEC: what it makes is handed to every process started"))
         elif owner in uring_names and text in ("accept", "openat", "socket") and call:
             if not says_cloexec(toks, stmts, i + 2, matching(toks, i + 1)):
@@ -2065,6 +2079,30 @@ f :: proc(name: cstring, ring: ^uring.Ring) {
 	_ = sa
 	_ = "posix.open(name, {}) .Inheritable"
 	// posix.socket(.INET, .STREAM, .TCP)
+}
+""",
+    "i/socket_darwin.odin": """package i
+import "core:sys/posix"
+s :: proc() {
+	fd := posix.socket(.INET6, .DGRAM)
+	if fd >= 0 {
+		posix.fcntl(fd, .SETFD, posix.FD_CLOEXEC) // macOS has no SOCK_CLOEXEC: at once after
+	}
+	late := posix.socket(.INET6, .DGRAM) // use inherit
+	_ = posix.close(fd)
+	_ = posix.close(late)
+	_ = posix.close(fd)
+	posix.fcntl(late, .SETFD, posix.FD_CLOEXEC)
+	bare := posix.socket(.INET6, .DGRAM) // use inherit
+	_ = bare
+}
+""",
+    "i/socket_bsd.odin": """#+build darwin, openbsd
+package i
+import "core:sys/posix"
+b :: proc() {
+	fd := posix.socket(.INET6, .DGRAM) // use inherit
+	posix.fcntl(fd, .SETFD, posix.FD_CLOEXEC)
 }
 """,
     "i/accept_darwin.odin": """package i

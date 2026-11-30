@@ -32,11 +32,10 @@ v6_watch_open :: proc(h: ^Host) {
 	PF_SYSTEM :: 32
 	SYSPROTO_EVENT :: 1
 	SIOCSKEVFILT :: 0x800c6502 // _IOW('e', 2, struct kev_request), as the SDK's headers make it
-	fd := posix.socket(posix.AF(PF_SYSTEM), .RAW, posix.Protocol(SYSPROTO_EVENT))
+	fd := socket_cloexec(posix.AF(PF_SYSTEM), .RAW, posix.Protocol(SYSPROTO_EVENT))
 	if fd < 0 {
 		return
 	}
-	posix.fcntl(fd, .SETFD, posix.FD_CLOEXEC)
 	posix.fcntl(fd, .SETFL, posix.fcntl(fd, .GETFL) | posix.O_NONBLOCK)
 	// struct kev_request: vendor KEV_VENDOR_APPLE, class KEV_NETWORK_CLASS, subclass KEV_INET6_SUBCLASS.
 	filter := [3]u32{1, 1, 6}
