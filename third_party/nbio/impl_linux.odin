@@ -371,7 +371,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 @(private="package")
 _exec :: proc(op: ^Operation) {
-	assert(op.l == &_tls_event_loop)
+	assert(op.l == _tls_event_loop)
 	switch op.type {
 	case .Accept:        accept_exec(op)
 	case .Dial:          dial_exec(op)
@@ -500,7 +500,7 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 
 @(private="package")
 _wake_up :: proc(l: ^Event_Loop) {
-	assert(l != &_tls_event_loop)
+	assert(l != _tls_event_loop)
 	one: u64 = 1
 	// Called from another thread, in which we can't use the uring.
 	n, err := linux.write(l.wake.read.handle, ([^]byte)(&one)[:size_of(one)])

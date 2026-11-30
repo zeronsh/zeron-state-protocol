@@ -13,25 +13,40 @@ import "core:time"
 @(init, private)
 init_thread_local_cleaner :: proc "contextless" () {
 	runtime.add_thread_local_cleaner(proc() {
-		l := &_tls_event_loop
-		if l.refs > 0 {
+		l := _tls_event_loop
+		if l != nil && l.refs > 0 {
 			l.refs = 1
 			_release_thread_event_loop()
 		}
 	})
 }
 
+// ZSP: this thread's event loop, nil while it has none. Each is its own allocation, not the thread's own storage: one
+// let go of while the system may still write into it (on Windows, see release_stuck) is kept, for good, and the thread
+// goes on without it, to a new one if it wants one; what still names the one kept finds it, never another's, nor memory
+// let go of with the thread. Upstream had the loop in the thread's storage, zeroed and made again in place.
 @(thread_local)
-_tls_event_loop: Event_Loop
+_tls_event_loop: ^Event_Loop
+
+loop_allocator :: proc() -> runtime.Allocator {
+	when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 && ODIN_OS != .Orca {
+		return runtime.default_wasm_allocator()
+	} else {
+		return runtime.heap_allocator()
+	}
+}
 
 _acquire_thread_event_loop :: proc() -> General_Error {
-	l := &_tls_event_loop
-	if l.err == nil && l.refs == 0 {
-		when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 && ODIN_OS != .Orca {
-			allocator := runtime.default_wasm_allocator()
-		} else {
-			allocator := runtime.heap_allocator()
+	if _tls_event_loop == nil {
+		made, merr := new(Event_Loop, loop_allocator())
+		if merr != nil {
+			return .Allocation_Failed
 		}
+		_tls_event_loop = made
+	}
+	l := _tls_event_loop
+	if l.err == nil && l.refs == 0 {
+		allocator := loop_allocator()
 
 		l.allocator = allocator
 
@@ -60,7 +75,10 @@ _acquire_thread_event_loop :: proc() -> General_Error {
 }
 
 _release_thread_event_loop :: proc() {
-	l := &_tls_event_loop
+	l := _tls_event_loop
+	if l == nil {
+		return
+	}
 	if l.err != nil {
 		assert(l.refs == 0)
 		return
@@ -73,20 +91,21 @@ _release_thread_event_loop :: proc() {
 			// what completed and was never taken is taken from its port, and that is read from those operations.
 			// ZSP: kept, for good, where the system may still write into it (on Windows, see release_stuck).
 			if _destroy(l) {
-				l^ = {}
+				_tls_event_loop = nil // kept, as it is, for good: never made again, nor let go of
 				return
 			}
 			mpsc_destroy(&l.queue, l.allocator)
 			pool.destroy(&l.operation_pool)
-			l^ = {}
+			free(l, loop_allocator())
+			_tls_event_loop = nil
 		}
 	}
 }
 
 _current_thread_event_loop :: #force_inline proc(loc := #caller_location) -> (^Event_Loop) {
-	l := &_tls_event_loop
+	l := _tls_event_loop
 
-	if intrinsics.expect(l.refs == 0, false) {
+	if intrinsics.expect(l == nil || l.refs == 0, false) {
 		return nil
 	}
 
