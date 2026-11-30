@@ -45,3 +45,20 @@ durable_syncs_take_nothing :: proc(t: ^testing.T) {
 		testing.expect(t, dir_removed_durable(dir))
 	}
 }
+
+// A file where a directory is to be is not taken for one, on any system: neither made into one by dir_make, nor kept
+// by dir_durable, as POSIX's O_DIRECTORY says and Windows, whose dir_durable syncs nothing, would not.
+@(test)
+durable_a_file_is_no_directory :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-file-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	file := file_in(dir, "file")
+	testing.expect(t, os.write_entire_file(file, transmute([]byte)string("not a directory")) == nil)
+	testing.expect(t, !dir_make(file), "a file made a directory")
+	testing.expect(t, !dir_make(file_in(file, "below")), "a directory made in a file")
+	testing.expect(t, !dir_durable(file), "a file kept as a directory")
+	testing.expect(t, !dir_removed_durable(file), "a file's names kept removed")
+}

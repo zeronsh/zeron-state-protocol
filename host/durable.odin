@@ -64,6 +64,9 @@ dir_make :: proc(dir: string) -> bool {
 		}
 		was = up
 	}
+	if !os.is_dir(was) {
+		return false // a file where a directory is to be, or one is to be made in: as POSIX's O_DIRECTORY says, and Windows would not
+	}
 	raced := len(made) == 0 // made since the caller looked
 	#reverse for at in made {
 		if os.make_directory(at) != nil {
