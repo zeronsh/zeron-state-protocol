@@ -6,9 +6,10 @@ import "core:testing"
 
 // A segment is evacuated once it is at least half dead, as the store counts what is dead in it: each dead cell's body
 // and 36 bytes more. Not a byte before: a segment less than half dead is kept, however long, as it costs less than
-// copying on what lives in it. Once it is, what lives in it is copied on and it is dropped at a checkpoint, and what
-// was said of its waste is let go of; and so, should the store be killed before the next checkpoint, at that one. The
-// same whether storage always answers, and the checkpoint evacuates, or may answer "not yet", and evacuation is a job.
+// copying on what lives in it. Once it is, what lives in it is copied on and it is dropped at a checkpoint, whose trees
+// say it is gone, and what was said of its waste is let go of; and so, should the store be killed before the next
+// checkpoint, at that one, having dropped it again unread. The same whether storage always answers, and the checkpoint
+// evacuates, or may answer "not yet", and evacuation is a job.
 @(test)
 evacuated_once_half_dead :: proc(t: ^testing.T) {
 	for lazy in ([]bool{false, true}) {
@@ -70,12 +71,23 @@ evacuated_once_half_dead :: proc(t: ^testing.T) {
 		settle(t, &d, &s)
 		_, said := waste_of(&s, 0)
 		testing.expectf(t, 0 not_in d.m.log && !said, "lazy %v: a segment half dead was not evacuated, or is still said to be", lazy)
-		// Killed: whatever the trees say of it now is as the last checkpoint wrote them; and once another is made, nothing.
+		// Killed: what the trees say of it now is as the checkpoint that dropped it wrote them, that it is gone; so it is
+		// dropped again, unread, rather than evacuated again and every cell sought out of it; and once another
+		// checkpoint is made, nothing.
 		store_flush(&s)
 		store_close(&s)
 		testing.expect(t, store_open(&s, slow_disk(&d) if lazy else memory_disk(&d.m)))
 		if lazy {
 			slow_settle(t, &d, &s) // replayed, a step at a time
+		}
+		gone, said_gone := tree_get(&s, s.waste, {0, 0, 0, 0, 0})
+		testing.expectf(t, said_gone && gone[1] == WASTE_GONE, "lazy %v: a segment dropped is not said, in the trees of the checkpoint that dropped it, to be gone: %v", lazy, gone)
+		if lazy {
+			// Where evacuation is a job, it is dropped again and forgotten though nothing is written, no checkpoint is
+			// due, and so none drops it: else it would stand in the way of every other, one at a time as they are.
+			slow_settle(t, &d, &s)
+			_, said = waste_of(&s, 0)
+			testing.expectf(t, !said && len(s.evacuated) == 0, "lazy: a segment said to be gone is still said to be wasted, or waits to be dropped: %v", s.evacuated[:])
 		}
 		kill(&s, rows, &stamp, body)
 		settle(t, &d, &s)
