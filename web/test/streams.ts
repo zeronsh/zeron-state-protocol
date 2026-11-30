@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import * as codec from "../src/codec.ts";
-import { CallFault, Client, type Call, type Fault } from "../src/client.ts";
+import { CallFault, Client, columns, type Call, type Fault } from "../src/client.ts";
 
 const ROSTER = 2, CALL = 15, FLOW = 16;
 const F_DATA = 0, F_END = 1, F_FAULT = 2, F_CANCEL = 3, F_CREDIT = 4;
@@ -312,6 +312,93 @@ async function harness() {
   await tick();
   await h.incoming(9, 1, "work", "", new Uint8Array());
   for (const id of [7, 8, 9]) assert.deepEqual(h.of(id, 1).map((f) => [f.kind, ...f.payload]), [[F_FAULT, 3]], `call ${id} is unserved`);
+}
+
+
+// A handler that throws ends the call it answers, cancelled, rather than leaving whoever called waiting for good; and what
+// it threw is thrown on a turn of its own, as it was.
+{
+  const h = await harness();
+  const thrown: unknown[] = [];
+  const hear = (e: unknown) => void thrown.push(e);
+  process.on("uncaughtException", hear);
+  h.client.serve(1, "fails", () => {
+    throw new Error("the handler's own");
+  });
+  await tick();
+  await h.incoming(3, 1, "fails", "", new Uint8Array());
+  await tick();
+  process.off("uncaughtException", hear);
+  assert.deepEqual(h.of(3, 1).filter((f) => f.kind !== F_CREDIT).map((f) => f.kind), [F_CANCEL], "the call a throwing handler answers is left open");
+  assert.equal(thrown.length, 1, "what the handler threw was not thrown");
+}
+
+// No more than MAX_SERVED methods are served at once, as a node refuses the next, and the client with it, for good: the
+// 257th throws, and stopping one makes room.
+{
+  const h = await harness();
+  const stops: (() => void)[] = [];
+  for (let i = 0; i < 256; i++) stops.push(h.client.serve(1, `m${i}`, () => {}));
+  assert.throws(() => h.client.serve(1, "one too many", () => {}), /256 methods at most/);
+  h.client.serve(1, "m0", () => {}); // serving one served already takes no more room
+  stops[1]();
+  h.client.serve(1, "in its place", () => {});
+}
+
+// An End said twice is heard once.
+{
+  const h = await harness();
+  const call = h.client.call(DEVICE, 1, "m", "x");
+  let ends = 0;
+  call.onend = () => void ends++;
+  await tick();
+  const id = h.calls()[0].id;
+  await h.answer(id, F_END);
+  await h.answer(id, F_END);
+  assert.equal(ends, 1, `onend fired ${ends} times`);
+}
+
+// A call's room is none once it is finished, as nothing more may be sent; and consumed takes only a whole number of bytes.
+{
+  const h = await harness();
+  const call = h.client.call(DEVICE, 1, "m", "x");
+  await tick();
+  assert(call.room > 0);
+  call.finish();
+  assert.equal(call.room, 0, "a finished call has room");
+  for (const n of [-1, 1.5, Number.NaN]) assert.throws(() => call.consumed(n), RangeError, `consumed(${n}) was taken`);
+}
+
+// Calls around close(): a call open as the client closes hears the rest of it, its answer and its end, rather than being
+// dropped; and once close() is called, call() and serve() refuse, as write() does, and a call made to it is unserved.
+{
+  const h = await harness();
+  const answer = h.client.request(DEVICE, 1, "m", "question");
+  void h.client.write(1, (change) => void change.insert({ title: columns.string(18) }, "a", 1, { title: "to deliver" }));
+  await tick();
+  const id = h.calls()[0].id;
+  void h.client.close(); // which waits for what it wrote to be acknowledged
+  await tick();
+  assert.throws(() => h.client.call(DEVICE, 1, "m", "x"), /closed/);
+  assert.throws(() => h.client.serve(1, "late", () => {}), /closed/);
+  await h.answer(id, F_DATA, bytes("an answer"));
+  await h.answer(id, F_END);
+  assert.equal(text(await answer), "an answer");
+  await h.incoming(11, 1, "anything", "", new Uint8Array());
+  assert.deepEqual(h.of(11, 1).map((f) => [f.kind, ...f.payload]), [[F_FAULT, 3]], "a call to a client closing was not refused");
+}
+
+// A request given up on by its signal cancels the call and rejects with the signal's reason.
+{
+  const h = await harness();
+  const quit = new AbortController();
+  const answer = h.client.request(DEVICE, 1, "m", "question", { signal: quit.signal });
+  await tick();
+  const id = h.calls()[0].id;
+  quit.abort(new Error("no longer wanted"));
+  await assert.rejects(answer, /no longer wanted/);
+  await tick();
+  assert(h.of(id, 0).some((f) => f.kind === F_CANCEL), "the call given up on was not cancelled");
 }
 
 console.log("ok");

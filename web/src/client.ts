@@ -22,6 +22,9 @@ const MESSAGE_MOST = 1 << 20; // bytes sent down the pipe at a time
 const MAX_FRAME = 4 << 20; // the most a node reads as one frame
 const F_DATA = 0, F_END = 1, F_FAULT = 2, F_CANCEL = 3, F_CREDIT = 4;
 const CALL_WINDOW = 262144;
+// The most methods a node lets one client serve at once (zsp/rpc.odin, MAX_SERVED): the next is refused, and the client
+// with it, which serves all it serves again as it dials again, and is refused again, for good.
+const MAX_SERVED = 256;
 const WINDOW_MOST = 16 * CALL_WINDOW; // what the protocol lets a receiver credit ahead
 const WINDOW_QUICK = 250; // ms: a window used up within this grows
 const MAX_OPEN = 1048576 - 192;
@@ -1428,7 +1431,8 @@ export class Client {
   }
 
   #handle(kind: number, r: codec.Reader): void {
-    if (this.#closed && kind !== ACK && kind !== ROSTER && kind !== ERROR) return; // closed, it only delivers what it wrote
+    // Closed, it only delivers what it wrote, and ends the calls it has (a call made to it is refused).
+    if (this.#closed && kind !== ACK && kind !== ROSTER && kind !== ERROR && kind !== FLOW && kind !== CALL) return;
     switch (kind) {
       case CELLS:
         return this.#onCells(r);
@@ -3304,7 +3308,7 @@ export class Client {
       method,
       subject,
       get room() {
-        return over() ? 0 : Math.max(0, live.credit - live.queued);
+        return over() || live.finishing ? 0 : Math.max(0, live.credit - live.queued);
       },
       send: (data) => {
         const bytes = toBytes(data);
@@ -3329,6 +3333,7 @@ export class Client {
         }
       },
       consumed: (n) => {
+        if (!Number.isInteger(n) || n < 0) throw new RangeError("consumed takes a whole number of bytes, 0 or more");
         if (!over()) this.#consumed(id, live, n);
       },
     };
@@ -3394,6 +3399,7 @@ export class Client {
 
   /** Calls a method on a device, by its id. Set ondata, onend and onfault on the result before the turn is out. */
   call(device: string, scope: number, method: string, data: Uint8Array | string = new Uint8Array(), options: CallOptions = {}): Call {
+    if (this.#closed) throw new Error("this client is closed: it calls nothing more");
     if (!DEVICE_ID.test(device)) throw new RangeError("a device's id is 64 hex digits");
     const urgency = options.urgency ?? 3;
     if (!Number.isInteger(urgency) || urgency < 0 || urgency > 7) throw new RangeError("an urgency is a whole number from 0 to 7");
@@ -3422,14 +3428,22 @@ export class Client {
     return live.call;
   }
 
-  /** One question, one answer. Rejects with the fault, as a CallFault, if there is one. */
-  request(device: string, scope: number, method: string, data: Uint8Array | string = new Uint8Array(), options: CallOptions = {}): Promise<Uint8Array> {
+  /**
+   * One question, one answer. Rejects with the fault, as a CallFault, if there is one; and should `signal` give up on it
+   * first, cancels the call and rejects with the signal's reason.
+   */
+  request(device: string, scope: number, method: string, data: Uint8Array | string = new Uint8Array(), options: CallOptions & { signal?: AbortSignal } = {}): Promise<Uint8Array> {
+    const signal = options.signal;
+    if (signal?.aborted) return Promise.reject(signal.reason);
     return new Promise((resolve, reject) => {
       const parts: Uint8Array[] = [];
       const call = this.call(device, scope, method, data, options);
+      const giveUp = () => (call.cancel(), reject(signal!.reason));
+      const forget = () => signal?.removeEventListener("abort", giveUp);
+      signal?.addEventListener("abort", giveUp, { once: true });
       call.ondata = (d) => void parts.push(d);
-      call.onend = () => resolve(concat(parts));
-      call.onfault = (f) => reject(new CallFault(f));
+      call.onend = () => (forget(), resolve(concat(parts)));
+      call.onfault = (f) => (forget(), reject(new CallFault(f)));
       call.finish();
     });
   }
@@ -3444,7 +3458,9 @@ export class Client {
     // A node refuses a method of no name, or of a longer one, for good: so here, at once.
     const n = codec.utf8Length(method);
     if (n === 0 || n > 255) throw new RangeError("a method's name is 1 to 255 bytes");
+    if (this.#closed) throw new Error("this client is closed: it serves nothing more");
     const key = `${scope}/${method}`;
+    if (!this.#handlers.has(key) && this.#handlers.size >= MAX_SERVED) throw new RangeError(`a client may serve ${MAX_SERVED} methods at most: stop one first`);
     this.#handlers.set(key, handler);
     if (this.#ready) this.#serve(key, true);
     return () => {
@@ -3471,14 +3487,23 @@ export class Client {
     const method = fromUtf8.decode(codec.bytes(r));
     const subject = fromUtf8.decode(codec.bytes(r));
     const handler = this.#handlers.get(`${scope}/${method}`);
-    if (!handler) {
-      this.#flow(id, 1, F_FAULT, Uint8Array.of(3));
+    if (!handler || this.#closed) {
+      this.#flow(id, 1, F_FAULT, Uint8Array.of(3)); // unserved: and by a client closing, which answers nothing more
       return;
     }
     const data = codec.rest(r).slice();
     const live = this.#call(id, 1, device, method, subject);
     this.#consumed(id, live, data.length); // the first message is always taken
-    this.#hand((d: Uint8Array) => handler(live.call, d), data);
+    try {
+      handler(live.call, data);
+    } catch (e) {
+      // A handler that throws ends the call, cancelled, so that whoever called is not left waiting for good; and what it
+      // threw is thrown on a turn of its own.
+      if (this.#answers.get(id) === live) this.#answers.delete(id), this.#flow(id, 1, F_CANCEL);
+      this.#host.defer(() => {
+        throw e;
+      });
+    }
   }
 
   #onFlow(r: codec.Reader): void {
@@ -3500,6 +3525,7 @@ export class Client {
       this.#drain(id, live);
       if (live.queue.length === 0 && set.get(id) === live && call.onroom) this.#hand(call.onroom, undefined, call);
     } else if (kind === F_END) {
+      if (live.theirsEnded) return; // told once: an End said again is nothing more
       live.theirsEnded = true;
       if (live.mineEnded) set.delete(id);
       if (call.onend) this.#hand(call.onend, undefined, call);

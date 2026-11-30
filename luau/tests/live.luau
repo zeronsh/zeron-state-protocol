@@ -348,6 +348,27 @@ run(function()
 	local self_answer = b:request(b.devices[1].id, 1, "shout", "me")
 	assert(self_answer == "ME")
 
+	-- As many methods as a node lets one client serve, 256: all taken, the client not refused (as a 257th said to the node
+	-- would have it be, and again each time it dialled), and the last answers; the 257th is refused here, at once.
+	local stops = {}
+	for i = 1, 256 do
+		table.insert(stops, a:serve(1, `echo{i}`, function(call, data)
+			call.send(data)
+			call.finish()
+		end))
+	end
+	assert(not pcall(a.serve, a, 1, "echo257", function() end), "a 257th method was served")
+	a:write(1, function(change)
+		change.insert(Message, "chat", 1999, { author = "serving" })
+	end)
+	eventually("what a client serving 256 methods writes is durable", function()
+		return #a.pending == 0
+	end)
+	assert(a:request(a.devices[1].id, 1, "echo256", "echoed") == "echoed", "the 256th method did not answer")
+	for _, stop in stops do
+		stop()
+	end
+
 	-- The pipe breaks; nothing is lost and nothing needs saying again.
 	for _, s in sockets do
 		pcall(s.close, s)
