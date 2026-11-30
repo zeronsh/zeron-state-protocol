@@ -1,0 +1,194 @@
+#+build windows
+package host
+
+import "core:net"
+import "core:slice"
+import "core:sync"
+import "core:testing"
+import "core:thread"
+import "core:time"
+import "../third_party/nbio"
+
+// On Windows a wait for a time is a high-resolution timer's, where the system has one (Windows 10 1803 and later), and
+// otherwise the completion port's, in whole milliseconds (third_party/nbio/README.md). A loop on a thread that sets
+// nbio.timer_fallback before it is made has none, as on a system that has none.
+
+// How late timeouts of `d` fire on this thread's loop, made one at a time, at the median.
+@(private = "file")
+late_by :: proc(t: ^testing.T, d: time.Duration, n := 40) -> time.Duration {
+	late := make([]time.Duration, n, context.temp_allocator)
+	for &l in late {
+		fired: time.Time
+		due := time.time_add(nbio.now(), d)
+		nbio.timeout_poly(d, &fired, proc(_: ^nbio.Operation, fired: ^time.Time) {fired^ = time.now()})
+		for fired == {} {
+			testing.expect(t, nbio.tick() == nil)
+		}
+		l = time.diff(due, fired)
+		testing.expectf(t, l >= 0, "a timeout of %v fired %v early", d, -l)
+	}
+	slice.sort(late)
+	return late[n / 2]
+}
+
+// Timeouts of 250 µs fire within a millisecond of their time, while another loop is busy, where by the port's wait
+// (on a loop without a timer) they fire at least a millisecond late, and some 15 ms on a system's clock left as it is.
+@(test)
+loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
+	Busy :: struct {
+		stop, failed: bool,
+		went:         int,
+	}
+	b: Busy
+	other := thread.create_and_start_with_poly_data(&b, proc(b: ^Busy) {
+		if nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&b.failed, true)
+			return
+		}
+		defer nbio.release_thread_event_loop()
+		socket, err := nbio.create_udp_socket(.IP4)
+		sender, serr := net.make_unbound_udp_socket(.IP4)
+		if err != nil || serr != nil || net.bind(socket, {net.IP4_Loopback, 0}) != nil {
+			sync.atomic_store(&b.failed, true)
+			return
+		}
+		defer net.close(socket)
+		defer net.close(sender)
+		at, _ := net.bound_endpoint(socket)
+		for !sync.atomic_load(&b.stop) {
+			got := false
+			buf: [16]byte
+			nbio.recv_poly(socket, {buf[:]}, &got, proc(_: ^nbio.Operation, got: ^bool) {got^ = true})
+			net.send_udp(sender, {1}, at)
+			for !got {
+				if nbio.tick() != nil {
+					sync.atomic_store(&b.failed, true)
+					return
+				}
+			}
+			sync.atomic_add(&b.went, 1)
+		}
+	}, init_context = context)
+
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	fine := late_by(t, 250 * time.Microsecond)
+	nbio.release_thread_event_loop()
+	sync.atomic_store(&b.stop, true)
+	thread.join(other)
+	thread.destroy(other)
+	testing.expectf(t, !b.failed && b.went > 0, "the other loop was not busy: %d reads", b.went)
+
+	Coarse :: struct {
+		t:      ^testing.T,
+		late:   time.Duration,
+		failed: bool,
+	}
+	c := Coarse{t = t}
+	coarse := thread.create_and_start_with_poly_data(&c, proc(c: ^Coarse) {
+		nbio.timer_fallback = true
+		if nbio.acquire_thread_event_loop() != nil {
+			c.failed = true
+			return
+		}
+		defer nbio.release_thread_event_loop()
+		c.late = late_by(c.t, 250 * time.Microsecond)
+	}, init_context = context)
+	thread.join(coarse)
+	thread.destroy(coarse)
+	testing.expect(t, !c.failed)
+	testing.expectf(t, fine < time.Millisecond && 2 * fine < c.late, "timeouts of 250 µs fired %v late at the median by the timer, beside a busy loop, and %v by the port alone", fine, c.late)
+}
+
+// A loop without a timer, as on a system that has none: its waits are the port's, rounded up to whole milliseconds,
+// and so are what it is (a timeout of 250 µs fires a millisecond or more after it is made); thousands of timeouts each
+// fire once and none early; and with nothing due it is woken by nothing.
+@(test)
+loop_without_a_timer_waits_by_its_port :: proc(t: ^testing.T) {
+	Coarse :: struct {
+		t:          ^testing.T,
+		at:         net.Endpoint,
+		late:       time.Duration,
+		ready:      bool,
+		failed:     bool,
+		heard:      int,
+		woke:       int,
+		fired:      [500]int,
+		early:      int,
+		left:       int,
+	}
+	c := new(Coarse)
+	defer free(c)
+	c.t = t
+	coarse := thread.create_and_start_with_poly_data(c, proc(c: ^Coarse) {
+		nbio.timer_fallback = true
+		if nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&c.failed, true)
+			return
+		}
+		defer nbio.release_thread_event_loop()
+		c.late = late_by(c.t, 250 * time.Microsecond, 20)
+
+		Due :: struct {
+			c:   ^Coarse,
+			i:   int,
+			due: time.Time,
+		}
+		dues := make([]Due, len(c.fired))
+		defer delete(dues)
+		c.left = len(dues)
+		for &d, i in dues {
+			wait := time.Duration((i * 7919) % 20_000) * time.Microsecond
+			d = {c, i, time.time_add(nbio.now(), wait)}
+			nbio.timeout_poly(wait, &d, proc(_: ^nbio.Operation, d: ^Due) {
+				d.c.fired[d.i] += 1
+				if time.diff(d.due, time.now()) < 0 {
+					d.c.early += 1
+				}
+				d.c.left -= 1
+			})
+		}
+		for start := time.tick_now(); c.left > 0 && time.tick_since(start) < 5 * time.Second; {
+			if nbio.tick() != nil {
+				sync.atomic_store(&c.failed, true)
+				return
+			}
+		}
+
+		socket, err := nbio.create_udp_socket(.IP4)
+		if err != nil || net.bind(socket, {net.IP4_Loopback, 0}) != nil {
+			sync.atomic_store(&c.failed, true)
+			return
+		}
+		defer net.close(socket)
+		c.at, _ = net.bound_endpoint(socket)
+		buf: [16]byte
+		nbio.recv_poly(socket, {buf[:]}, c, proc(_: ^nbio.Operation, c: ^Coarse) {sync.atomic_add(&c.heard, 1)})
+		sync.atomic_store(&c.ready, true)
+		for sync.atomic_load(&c.heard) == 0 {
+			if nbio.tick() != nil {
+				sync.atomic_store(&c.failed, true)
+				return
+			}
+			sync.atomic_add(&c.woke, 1)
+		}
+	}, init_context = context)
+	for !sync.atomic_load(&c.ready) && !sync.atomic_load(&c.failed) {
+		time.sleep(time.Millisecond)
+	}
+	time.sleep(200 * time.Millisecond)
+	if sender, err := net.make_unbound_udp_socket(.IP4); err == nil {
+		net.send_udp(sender, {1}, c.at)
+		net.close(sender)
+	}
+	thread.join(coarse)
+	thread.destroy(coarse)
+	testing.expect(t, !c.failed)
+	testing.expectf(t, c.late >= 500 * time.Microsecond, "timeouts of 250 µs fired %v late at the median, as no wait of the port's does", c.late)
+	testing.expectf(t, c.left == 0 && c.early == 0, "of %d timeouts, %d never fired and %d fired early", len(c.fired), c.left, c.early)
+	for n, i in c.fired {
+		if !testing.expectf(t, n == 1, "timeout %d fired %d times", i, n) {
+			break
+		}
+	}
+	testing.expectf(t, c.woke == 1, "a loop with nothing due woke %d times in 200 ms for one datagram", c.woke)
+}
