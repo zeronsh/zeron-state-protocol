@@ -233,7 +233,10 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
   - A loop being let go of removes all of it, and waits out each completion, whether it comes by its own port or is handed on by another loop, and waits for any thread still handing it one (`_Event_Loop.under`, `_Event_Loop.routing`, `route_completed`). Only then are its port and driver handle closed and its operations' memory freed.
   - A handle belongs to the loop it was made on or tied to.
   - `_release_thread_event_loop` calls the platform's `_destroy` before it lets go of the operations' pool, not after.
-- **Tests:** `host/loops_test.odin`. **Repro:** `nbio_released_loop_written`.
+- **Ours, bounded (#82):** what a loop waits for may never come to it. An operation on a handle tied to another loop that was let go of first completes on that loop's closed port, and nothing hands it on, so the release waited for ever and said nothing. Now:
+  - A release gives up only `RELEASE_WAIT` after it last took something, and only once a look that does not wait finds nothing. It then says, as an error, what it still has under way, and keeps the loop's memory for the system to write into (`release_stuck`).
+  - The loop it gives up on is kept for good as an allocation of its own, not in the thread's storage, and the thread goes on to a new loop if it wants one. What is handed to the kept loop afterwards is dropped.
+- **Tests:** `host/loops_test.odin`. For #82, Neon 2's `review_op_on_released_loops_handle`, `review_completion_for_a_loop_kept_is_dropped` and `review_slow_release_that_goes_on_is_not_stuck`. **Repro:** `nbio_released_loop_written`. #82 needs no repro of its own: stock never waits at all, which that repro already shows. The three tests hold our own wait to its bound.
 
 ### A handle that cannot be tied to the loop's port, asserted
 - **Platform:** Windows.
