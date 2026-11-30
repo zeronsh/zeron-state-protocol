@@ -59,6 +59,28 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Ours:** a removed operation does nothing more, and `let_go` closes what it had taken: an accepted client, a connected socket, an opened file.
 - **Tests:** `loop_reads_nothing_for_a_removed_read`, `loop_lets_go_of_what_a_removed_accept_took`. **Repros:** `nbio_removed_read_reads`, `nbio_removed_accept_leaks`.
 
+### Timers left to macOS's coalescing
+- **Platform:** macOS.
+- **Symptom:** timeouts, and a tick's wait for a time, fire late by macOS's timer coalescing, about a tenth of their time.
+  - On an idle M5, a 20 ms timeout fired 2 ms late, and a lone message was acknowledged after 6 to 12 ms instead of `ACK_DELAY`'s 5.
+  - On CI's runners they fired 8 to 15 ms late.
+- **Upstream:** `timeout_exec` (impl_posix.odin:1101) and `link_timeout` (:1203) set EVFILT_TIMER without `NOTE_CRITICAL`. `__tick` (:161–178) waits by kevent's own timeout.
+- **Status:** no issue.
+- **Ours (#68):**
+  - Timers are critical (`NOTE_CRITICAL`, `TIMER_PRECISE`).
+  - A tick's wait for a time is such a timer (`IDENT_TICK`). It is set with the changes of the kevent call that waits, and deleted by the next tick that does not wait for a time.
+  - Measured: 0.02 ms late, and an acknowledgement after 5.3 ms.
+  - Nothing of the system's is changed, and a loop with nothing due is still woken by nothing.
+- **Tests:** `host/timers_test.odin`; `./x bench timers` measures it. **Repro:** `nbio_timer_late`.
+
+### A removed timeout's timer firing twice
+- **Platform:** macOS, the BSDs.
+- **Symptom:** removing a timeout from the callback of another that is due with it fails `assert(op.type != .None)` (impl_posix.odin:251). This happened in 9 of 10 runs of `loop_timeouts_removed_and_made_as_others_fire`.
+- **Upstream:** a removal sets the operation's timer again, to fire at once (`_remove`, impl_posix.odin:422). kqueue, which may already have had the timer fire as first set without saying so, then says so twice. Stock puts the operation back in the pool at the first, and the second hands the loop an operation that was freed or reused.
+- **Status:** no issue.
+- **Ours (#68):** in `handle_results`, a removed operation whose timer fires keeps it, for `cleanup` to delete and retire. What kqueue says later of a retired operation, in the same results, is ignored.
+- **Test:** `loop_timeouts_removed_and_made_as_others_fire` (`host/timers_test.odin`). **Repro:** `nbio_removed_timer_fires_twice`.
+
 ## nbio/, io_uring (Linux): impl_linux.odin
 
 ### What a removed operation got, left open
@@ -104,6 +126,27 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Status:** open (#8647).
 - **Ours:** round up to a whole millisecond, capped short of `INFINITE` (`wait_ms`). A timeout under 1 ms now fires on the system timer's tick (about 15.6 ms by default), as every longer one already did upstream. The CPU cost of such a wait falls from 0.9–3.2 M cycles and thousands of rounds to about 0.2 M cycles and 2 rounds.
 - **Test:** `loop_waits_out_a_wait_of_under_a_millisecond`. **Repro:** `odin_8647`.
+
+### Waits timed by the clock interrupt
+- **Platform:** Windows.
+- **Symptom:** a wait for a time ends on the system's clock interrupt, every 15.6 ms. A timeout of 5 ms fired some 11 ms late, and a lone message was acknowledged after 15.7 ms instead of `ACK_DELAY`'s 5. Every timer of ZSP's was late the same way.
+- **Upstream:** `__tick` waits by the port's own timeout, in whole milliseconds (`compute_timeout`, impl_windows.odin:200–228, :292).
+- **Status:** no issue. This is apart from #8647, which is the truncation to whole milliseconds.
+- **Ours (#68):**
+  - A wait for a time is timed by a high-resolution waitable timer of the loop's own (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`, Windows 10 1803 and later).
+  - A wait completion packet (`NtAssociateWaitCompletionPacket`) puts the timer's firing on the loop's port (`_Event_Loop.timer`, `timer_init`, `wait_for`, `timer_set`, `timer_fired`).
+  - The timer is set only while a wait has a time, set again only when that time moves by more than 50 µs, and cancelled when nothing is due. A loop with nothing due is woken by nothing.
+  - Nothing of the process's clock is changed (no `timeBeginPeriod`).
+  - Where the system has no such timer, or `timer_fallback` is set on the thread (for tests), the wait is the port's, as before.
+- **Tests:** `host/timers_test.odin`, `host/timers_windows_test.odin`; `./x bench timers` measures it. **Repro:** `nbio_timer_late`.
+
+### A timeout due as a tick waits, fired only in the next tick
+- **Platform:** Windows.
+- **Symptom:** a timeout that comes due while a tick waits is fired at the start of the next tick, which then waits again for whatever comes next. So a caller ticking until a timeout fires also waits for something else.
+- **Upstream:** `__tick` fires the timeouts due as it begins (`check_timeouts`, impl_windows.odin:181), and then waits (:200–228).
+- **Status:** no issue.
+- **Ours (#68):** the timeouts due once the loop has waited are fired in the tick that waited, as on Linux and macOS.
+- **Test:** `loop_fires_a_timeout_in_the_tick_that_waits_for_it` (`host/timers_test.odin`). **Repro:** `nbio_timeout_fired_next_tick`.
 
 ### The timeout walk freeing a timeout under itself
 - **Platform:** Windows.
@@ -154,7 +197,7 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Upstream:** `g.iocp` and `g.afd` (impl_windows.odin:856–915), and `__tick`'s hand-off (:254–263).
 - **Status:** no issue.
 - **Ours (#57):** each loop has a completion port and a socket-driver handle of its own (`_Event_Loop.iocp`, `_Event_Loop.afd`, `_init`, `_destroy`, `__tick`). `./x test` now runs the host tests side by side on Windows too.
-- **Tests:** `host/loops_test.odin`. **Repro:** none in `tests/upstream` yet; to be written (#57's entries came in after the others).
+- **Tests:** `host/loops_test.odin`. **Repro:** `nbio_loops_share_a_port`.
 
 ### What a loop has under way, written into after the loop is let go of
 - **Platform:** Windows.
@@ -166,7 +209,7 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
   - A loop being let go of removes all of it, and waits out each completion, whether it comes by its own port or is handed on by another loop, and waits for any thread still handing it one (`_Event_Loop.under`, `_Event_Loop.routing`, `route_completed`). Only then are its port and driver handle closed and its operations' memory freed.
   - A handle belongs to the loop it was made on or tied to.
   - `_release_thread_event_loop` calls the platform's `_destroy` before it lets go of the operations' pool, not after.
-- **Tests:** `host/loops_test.odin`. **Repro:** none in `tests/upstream` yet; to be written (#57's entries came in after the others).
+- **Tests:** `host/loops_test.odin`. **Repro:** `nbio_released_loop_written`.
 
 ### A handle that cannot be tied to the loop's port, asserted
 - **Platform:** Windows.
@@ -176,7 +219,7 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Upstream:** `_create_socket`, `_open_sync`, `_associate_handle` and `_associate_socket` assert that the handle can always be tied.
 - **Status:** no issue.
 - **Ours (#57):** what cannot be tied is closed and refused, with `Association_Error.No_Event_Loop` (new) where the thread has no loop.
-- **Test:** `host/loops_windows_test.odin`. **Repro:** none in `tests/upstream` yet; to be written (#57's entries came in after the others).
+- **Test:** `host/loops_windows_test.odin`. **Repro:** `nbio_loopless_association`.
 
 ## nbio/, all platforms: nbio.odin and every impl
 
