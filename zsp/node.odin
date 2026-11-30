@@ -20,6 +20,8 @@ Node :: struct {
 	rewant:      [dynamic]Id, // rows replay let go of cells of, to be wanted of the first full replica reached: see node_revealed
 	now:         u64, // milliseconds; the host advances this
 	sessions:    [dynamic]^Session,
+	peers:       map[Key32]Peer_Tag, // the tag of each peer's sessions, while it has any: see Session.from
+	next_tag:    u32,
 	interests:   [dynamic]Interest,
 	next_id:     u32,
 	next_watch:  u64,
@@ -159,6 +161,7 @@ node_destroy :: proc(n: ^Node) {
 		delete(it.reports)
 	}
 	delete(n.sessions)
+	delete(n.peers)
 	delete(n.interests)
 	for &x in n.typing {
 		delete(x.ops)
@@ -657,13 +660,19 @@ node_may_write :: proc(n: ^Node, scope: Scope) -> bool {
 	return m != nil && .Write in member_rights(m, scope)
 }
 
+// The tag the sessions to one peer share, and how many there are.
+Peer_Tag :: struct {
+	tag:   u32,
+	users: int,
+}
+
 @(private)
 node_commit :: proc(n: ^Node, cells: []Cell, from: ^Session, held: []Key = nil) -> int {
 	local := from == nil || from.role == .Open
 	revealed: [dynamic]Key // not in temporary memory, which merging gives back
 	defer delete(revealed)
 	n.store.revealed = &revealed if node_tracks(n) else nil
-	accepted := store_commit(&n.store, cells, from.id if from != nil else 0, own = node_tracks(n) && local)
+	accepted := store_commit(&n.store, cells, from.from if from != nil else 0, own = node_tracks(n) && local)
 	n.store.revealed = nil
 	node_revealed(n, revealed[:], cells, held, from)
 	if len(n.typing) > 0 {
