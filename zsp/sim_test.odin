@@ -2905,6 +2905,54 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 	testing.expectf(t, count(phone, last) == count(owner, last), "the row moved has %d of its %d cells", count(phone, last), count(owner, last))
 }
 
+// What says a window hurried is level, waiting for what has changed to be said first, has for it the room live text
+// given this turn took, as all else made beside live text has (see pump): live text overtakes what has changed, and never
+// takes its place, so the window is not left a turn unlevel for it.
+@(test)
+hurried_level_has_the_room_live_text_took :: proc(t: ^testing.T) {
+	state := seeded(99)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 1, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	owner, phone := s.nodes[0], s.nodes[1]
+	list := List{1 << 32 | 5, 5}
+	for i in 0 ..< 10 {
+		sim_put_big(&s, owner, 5, u64(i), 100)
+	}
+	sim_link(&s, 1, 0)
+	sim_settle(&s)
+	at := s.links[0].b // the owner's end
+	ui := sim_client(&s, phone)
+	defer session_close(ui)
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 1000, {data = true})
+	for _ in 0 ..< 4 {
+		sim_settle(&s)
+		sim_drain(ui)
+	}
+	testing.expect_value(t, len(at.watches), 1)
+	if len(at.watches) != 1 {
+		return
+	}
+	w := at.watches[0]
+
+	// Something changes in the window, and what says it is level is next to go first: once what has changed is said.
+	sim_put_big(&s, owner, 5, 100, 100)
+	testing.expect(t, at.cursor < owner.node.events.next)
+	queue(at, true, {kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, settled = true})
+	for &x in at.watches {
+		x.level = false
+	}
+	// The pipe holds a little more than OUT_HIGH: what was there, and live text given this turn, 8 KiB of it.
+	at.peer_took = false // no window: what bounds it is the pipe alone
+	resize(&at.out, len(at.out) + OUT_HIGH + 100)
+	at.bulk_more = 8 << 10
+	testing.expect(t, run_tasks(at))
+	at.bulk_more = 0
+	testing.expectf(t, at.cursor == owner.node.events.next, "what changed was not said: %d of %d", at.cursor, owner.node.events.next)
+	testing.expect(t, at.watches[0].level, "the window was left unlevel for live text")
+}
+
 // A watch replaced is not hurried for the one it was: what replaces it, however large, waits its turn.
 @(test)
 review6_replaced_watch_is_not_hurried :: proc(t: ^testing.T) {
