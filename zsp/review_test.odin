@@ -2,6 +2,7 @@
 package zsp
 
 import "core:math/rand"
+import "core:slice"
 import "core:testing"
 
 // Each a reproduction from adversarial review, kept so that what it found stays found.
@@ -810,7 +811,10 @@ cells_seen_then_lost_to_a_crash_are_offered_again :: proc(t: ^testing.T) {
 
 // Cells held so of a scope that is not signed, which the partial replica may not write: no peer would take them from
 // it, and no full replica may ever hold them by it. They are let go of as the row is placed, rather than kept as what
-// the partial replica alone holds; what of them a full replica holds comes again, as the rest of the row does.
+// the partial replica alone holds; what of them a full replica holds comes again, as the rest of the row does. (A state
+// no real roster makes, live: Write is taken away here in memory, on both sides. A roster that takes the grant away
+// rotates the scope's key, and then nothing of the scope is taken at all. So this holds the rule as defence in depth;
+// cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of is the way real rosters reach it.)
 @(test)
 cells_seen_that_none_would_take_are_let_go_of :: proc(t: ^testing.T) {
 	state := seeded(142)
@@ -870,7 +874,8 @@ cells_seen_that_none_would_take_are_let_go_of :: proc(t: ^testing.T) {
 }
 
 // And where the placement came alone, as a change that takes the row to be held already: what of the cells let go of its
-// sender holds, it is asked for, and sends again; what it does not hold is not had again.
+// sender holds, it is asked for, and sends again; what it does not hold is not had again. (As above, a state only
+// memory makes.)
 @(test)
 cells_seen_that_none_would_take_by_a_change_are_asked_for :: proc(t: ^testing.T) {
 	state := seeded(143)
@@ -921,7 +926,8 @@ cells_seen_that_none_would_take_by_a_change_are_asked_for :: proc(t: ^testing.T)
 
 // What replay finds so, in a scope the partial replica may not write, is let go of whole: which of those cells came
 // again with the placement it cannot tell. So the first full replica it reaches is asked for the row, as holding the rest,
-// and what of them that one holds comes again. (Claude reviewer's re-check of #88 at 9242f67.)
+// and what of them that one holds comes again. (Claude reviewer's re-check of #88 at 9242f67. A quick check of what
+// node_take does, Write taken away in memory: see cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of for real.)
 @(test)
 cells_let_go_of_on_replay_are_asked_for :: proc(t: ^testing.T) {
 	state := seeded(142)
@@ -980,4 +986,89 @@ cells_let_go_of_on_replay_are_asked_for :: proc(t: ^testing.T) {
 	_, again := tree_get(&p.node, p.node.cells, held)
 	testing.expect(t, again, "the partial replica places the row but lacks a piece the full replica holds")
 	testing.expect(t, len(p.node.rewant) == 0, "what was asked for is still to be asked")
+}
+
+// With real rosters, the one way a partial replica comes to hold cells it held before their row was placed in a scope
+// that is not signed and that it may not write: its grant there revoked, the roster kept (as node_take keeps it first),
+// and power lost before the checkpoint after it, the reveal not yet checkpointed. Replay then finds them under the
+// revoking roster: they are let go of, the row is wanted of the first full replica reached, and nothing a full replica
+// holds is lost. (Live, the revoking roster takes the scope's key with it, and cell_welcome refuses every cell of it.)
+@(test)
+cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of :: proc(t: ^testing.T) {
+	state := seeded(142)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 8)
+	defer sim_destroy(&s)
+	f, gone, p := s.nodes[0], s.nodes[1], s.nodes[2]
+	row := node_id(&f.node, 1)
+	body: [24]byte
+	put_u64(body[:], 1 << 32 | 5)
+	put_u64(body[8:], 5)
+	testing.expect(t, node_write(&f.node, {{row, PLACE, .Place, node_stamp(&f.node), body[:]}, {row, DATA, .Value, node_stamp(&f.node), transmute([]byte)string("v")}}))
+	held_stamp := node_stamp(&f.node)
+	testing.expect(t, node_write(&f.node, {{row, DATA + 9, .Piece, held_stamp, transmute([]byte)string("h")}}))
+	gone.node.now, gone.node.clock = f.node.now, max(gone.node.clock, f.node.clock)
+	lone_stamp := node_stamp(&gone.node)
+	testing.expect(t, node_write(&gone.node, {{row, DATA + 9, .Piece, lone_stamp, transmute([]byte)string("p")}}))
+	for x in ([]struct {
+			from:  ^Sim_Node,
+			stamp: Stamp,
+		}{{f, held_stamp}, {gone, lone_stamp}}) {
+		c, ok := store_cell(&x.from.node.store, row, DATA + 9, .Piece, x.stamp)
+		testing.expect(t, ok)
+		testing.expect_value(t, store_commit(&p.node.store, {c}, origin = 99), 1)
+	}
+	testing.expect(t, store_sync(&p.node.store) && store_checkpoint(&p.node.store))
+	// The roster that ends the partial replica's grant in scope 1, which it stays a member by scope 2.
+	f.node.now = sim_now(&s, f)
+	d := draft_from(&f.node.roster, max(f.node.clock, f.node.now << 16))
+	d.random = sim_random
+	draft_revoke(&d, p.keys.device, 1)
+	bytes, signed := roster_sign(&f.keys, s.root, &d)
+	defer delete(bytes)
+	testing.expect(t, signed)
+	sim_link(&s, 2, 0)
+	sim_settle(&s)
+	ui := sim_client(&s, p)
+	list := List{1 << 32 | 5, 5}
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true})
+	// Placed, and its cells seen, while it may still write.
+	sim_settle(&s)
+	sim_drain(ui)
+	sim_settle(&s)
+	placed := row_places(&p.node.store, row).count > 0
+	// The roster kept, as node_take keeps it first, and power lost before the checkpoint after it.
+	delete(p.roster_old)
+	p.roster_old = p.roster
+	p.roster = slice.clone(bytes)
+	_, live_lone := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, lone_stamp))
+	_, live_held := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, held_stamp))
+	// Power lost: the log synced, nothing checkpointed since the orphans; the revoking roster kept.
+	testing.expect(t, store_sync(&p.node.store))
+	session_close(ui)
+	for len(s.links) > 0 {
+		sim_cut(&s, 0)
+	}
+	node_destroy(&p.node)
+	p.ui = nil
+	keyring_destroy(&p.keys)
+	keyring_init(&p.keys, p.secret)
+	if p.kept != nil {
+		testing.expect(t, keyring_load(&p.keys, p.kept))
+	}
+	sim_boot(&s, p)
+	_, boot_held := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, held_stamp))
+	rewant := len(p.node.rewant)
+	revoked := !node_may_write(&p.node, 1)
+	sim_link(&s, 2, 0)
+	sim_settle(&s)
+	_, end_held := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, held_stamp))
+	_, end_lone := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, lone_stamp))
+	_, f_lone := tree_get(&f.node, f.node.cells, cell_key(row, DATA + 9, .Piece, lone_stamp))
+	_, f_held := tree_get(&f.node, f.node.cells, cell_key(row, DATA + 9, .Piece, held_stamp))
+	testing.expect(t, placed && live_lone && live_held, "the row never came, or was not whole: the test does not test")
+	testing.expect(t, revoked && !boot_held && rewant == 1, "replay under the revoking roster did not let go of the row's cells, and want it")
+	testing.expect(t, !end_held && !end_lone, "the partial replica holds cells of a scope it no longer has")
+	testing.expect(t, f_held && f_lone, "a full replica lost what it held")
 }

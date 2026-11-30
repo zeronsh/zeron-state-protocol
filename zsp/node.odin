@@ -688,6 +688,10 @@ node_commit :: proc(n: ^Node, cells: []Cell, from: ^Session, held: []Key = nil) 
 // than held as what no full replica may ever come to hold; but not those given again with the placement (`given`, and
 // those of it `held` already), which whoever gave them holds; and what of the rest its sender holds, it is asked for
 // again, in case the placement came alone, as a change: told it holds the row, a full replica sends no more of it.
+// (Live, that is defence in depth: no real roster lets a replica read a scope that is not signed and not write it, and
+// one that ends its grant there rotates the scope's key, so cell_welcome refuses every cell of it from then on. It is
+// reached for real by replay, under a roster that ended the grant after the cells were seen and before they were
+// checkpointed.)
 @(private)
 node_revealed :: proc(n: ^Node, cells: []Key, given: []Cell = nil, held: []Key = nil, from: ^Session = nil) {
 	lost := make([dynamic]Leaf, context.temp_allocator)
