@@ -311,3 +311,54 @@ loop_fires_a_timeout_in_the_tick_that_waits_for_it :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A loop that has had a timeout waited for, and then nothing at all under way, is woken by nothing of it later: what
+// timed the timeout is let go of once nothing is under way, not left to fire into the loop's next wait.
+@(test)
+loop_left_with_nothing_is_woken_by_nothing_later :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	socket, err := nbio.create_udp_socket(.IP4)
+	sender, serr := net.make_unbound_udp_socket(.IP4)
+	if !testing.expect(t, err == nil && serr == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
+	}
+	defer net.close(socket)
+	defer net.close(sender)
+	at, _ := net.bound_endpoint(socket)
+	buf: [16]byte
+	heard := 0
+	count :: proc(_: ^nbio.Operation, heard: ^int) {heard^ += 1}
+	// A timeout of 50 ms, waited for until a datagram ends the wait; then both removed: nothing under way.
+	later := nbio.timeout(50 * time.Millisecond, proc(_: ^nbio.Operation) {})
+	read := nbio.recv_poly(socket, {buf[:]}, &heard, count)
+	net.send_udp(sender, {1}, at)
+	for heard == 0 {
+		testing.expect(t, nbio.tick() == nil)
+	}
+	nbio.remove(later)
+	_ = read
+	testing.expect(t, nbio.tick(0) == nil)
+	testing.expect(t, nbio.num_waiting() == 0)
+	// Past when the timeout was to fire, a read, waited for: the datagram 100 ms on ends the one wait.
+	time.sleep(60 * time.Millisecond)
+	nbio.recv_poly(socket, {buf[:]}, &heard, count)
+	Later :: struct {
+		sender: net.UDP_Socket,
+		at:     net.Endpoint,
+	}
+	l := Later{sender, at}
+	poke := thread.create_and_start_with_poly_data(&l, proc(l: ^Later) {
+		time.sleep(100 * time.Millisecond)
+		net.send_udp(l.sender, {2}, l.at)
+	})
+	woke := 0
+	for heard == 1 {
+		testing.expect(t, nbio.tick() == nil)
+		woke += 1
+	}
+	thread.join(poke)
+	thread.destroy(poke)
+	testing.expectf(t, woke == 1, "a loop woke %d times for one datagram, after a timeout it no longer had", woke)
+}
