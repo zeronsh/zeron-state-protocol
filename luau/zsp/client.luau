@@ -139,6 +139,20 @@ local function cell(kind: number, stamp: string, body: string): Cell
 	return string.char(kind) .. stamp .. body
 end
 
+-- Each cell of what a client wrote, as it says it in Cells.
+local function written(body: string, f: (row: string, kind: number, slot: number, stamp: string, body: string) -> ())
+	local r = codec.reader(body)
+	local id = ""
+	while r.pos < r.len do
+		local tag = codec.u8(r)
+		if tag < 128 then
+			id = codec.take(r, 16)
+		end
+		local slot, stamp = codec.u8(r), codec.take(r, 16)
+		f(id, tag % 128, slot, stamp, codec.bytes(r))
+	end
+end
+
 local function kind_of(c: Cell): number
 	return (string.byte(c, 1))
 end
@@ -3368,41 +3382,47 @@ end
 -- killed, they are had again as the node has them, as are all the windows and questions of its scope. What else is
 -- pending stays, whoever wrote it, and whatever is had again of what it touched merges under it.
 function Client._unwrite(self: Client, p: Pending)
-	local r = codec.reader(p.body)
-	local id = ""
 	local touched: { [Stored]: boolean } = {}
-	while r.pos < r.len do
-		local tag = codec.u8(r)
-		if tag < 128 then
-			id = codec.take(r, 16)
-		end
-		local slot, stamp = codec.u8(r), codec.take(r, 16)
-		codec.bytes(r)
+	local ids: { [string]: boolean } = {}
+	written(p.body, function(id, kind, slot, stamp)
+		ids[id] = true
 		local row = self.rows[id]
 		if not row then
-			continue
+			return
 		end
 		touched[row] = true
-		if tag % 128 == GRAVE then
+		if kind == GRAVE then
 			row.dead = nil -- what it killed is had again
-			continue
+			return
 		end
 		local v = row[slot]
 		if type(v) == "string" then
 			if stamp_of(v) ~= stamp then
-				continue
+				return
 			end
 			row[slot] = nil
 		elseif type(v) == "table" and v[stamp] then
 			v[stamp] = nil
 			compact(row, slot)
 		else
-			continue
+			return
 		end
 		forget_author(row, slot, stamp)
 		if row.texts and row.texts[slot] then
 			self:_rebuild(row, slot)
 		end
+	end)
+	-- What else is pending there, which this may have written over, or killed, is shown again as it was written.
+	for _, q in self.pending do
+		local mine = self:_mine(q.scope)
+		written(q.body, function(id, kind, slot, stamp, body)
+			if not ids[id] then
+				return
+			end
+			local row = self.rows[id] or self:_row(id) -- as one deleted here is let go of
+			touched[row] = true
+			self:_accept(row, slot, cell(kind, stamp, body), mine)
+		end)
 	end
 	for row in touched do
 		unview(row)

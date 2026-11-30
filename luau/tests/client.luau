@@ -4146,6 +4146,38 @@ for _, how in { "before said", "refused by its Ack", "uncertain" } do
 	assert(not kept)
 end
 
+-- And what else is pending in a row a refused write wrote over or killed is shown again as written, not lost with it.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	local st: any = nil
+	h.client:window({ scope = 1, list = "a", table = Note }, function(x)
+		st = x
+	end)
+	h.run()
+	local r1 = "\0\0\0\1" .. string.rep("1", 12)
+	local function truth()
+		local page, _, lo, hi = watch_of(h.last(WATCH))
+		h.tell(CELLS, "\0" .. cell_of(r1, 2, 1, 1, h.client:_tag(1, "a") .. codec.u64(1)) .. cell_of(r1, 3, 16, 2, "real-1"))
+		synced(h, page, 1, lo, hi)
+	end
+	truth()
+	h.client:write(1, function(change)
+		change.set(r1, Note, { title = "mine" })
+	end)
+	h.run() -- said, and not yet acknowledged
+	h.client:write(1, function(change)
+		change.delete(r1)
+	end)
+	local w = codec.writer() -- and the roster, heard before the delete is said
+	codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32))
+	h.self.receive(codec.string(w))
+	h.run()
+	truth()
+	assert(#st.rows == 1 and st.rows[1].title == "mine", "what is pending under what was refused was lost with it")
+end
+
 -- What was said to a pipe that went before the node acknowledged it may be durable, the node having taken it: should it
 -- never be acknowledged, as the next pipe says the client may no longer write there, says the client is refused, or the
 -- roster narrows before it is said again, it is Uncertain, never said to have failed. What was never said to a pipe is
