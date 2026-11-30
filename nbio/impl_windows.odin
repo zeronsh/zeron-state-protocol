@@ -390,12 +390,14 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 		if l.under == nil {
 			break
 		}
-		left := max(RELEASE_WAIT - time.tick_since(waiting_since), 0)
+		left := max((release_wait.? or_else RELEASE_WAIT) - time.tick_since(waiting_since), 0)
 		events: [64]win.OVERLAPPED_ENTRY
 		removed: win.ULONG
+		interrupted := false
 		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &removed, 0 if took else wait_ms(left), true) {
 			winerr := win.GetLastError()
 			ensure(winerr == win.WAIT_IO_COMPLETION || winerr == win.WAIT_TIMEOUT, "the completion port failed while its loop was let go of")
+			interrupted = winerr == win.WAIT_IO_COMPLETION // by a wake, before the port was looked at
 			removed = 0
 		}
 		sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
@@ -411,9 +413,14 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 				route_completed(op)
 			}
 		}
+		// ZSP: given up on only once the port has been looked at and found to have nothing more: not when what it gave
+		// filled `events`, other loops' all, with more behind them, maybe this one's; nor when a wake ended the look
+		// before it was made; nor while another loop has handed something here meanwhile. Until then it is looked at
+		// again, without waiting (Neon 2's audit of #82: 64 of another loop's ahead of this one's own, or a wake as
+		// it looked, and the loop was kept for good with its own completion on the port).
 		if took {
 			waiting_since = time.tick_now()
-		} else if left == 0 {
+		} else if left == 0 && !interrupted && int(removed) < len(events) && mpsc_count(&l.completed_oob) == 0 {
 			// Nothing taken by the port, waited for not at all, nor handed here: RELEASE_WAIT since the last.
 			release_stuck(l)
 			sync.atomic_store_explicit(&l.abandoned, true, .Release)
@@ -473,7 +480,7 @@ release_stuck :: proc(l: ^Event_Loop) {
 	b: strings.Builder
 	b.buf.allocator = context.temp_allocator
 	strings.write_string(&b, "an event loop let go of still has under way, nothing of it taken for ")
-	strings.write_i64(&b, i64(RELEASE_WAIT / time.Second))
+	strings.write_i64(&b, i64((release_wait.? or_else RELEASE_WAIT) / time.Second))
 	strings.write_string(&b, " s:")
 	for n, type in counts {
 		if n > 0 {

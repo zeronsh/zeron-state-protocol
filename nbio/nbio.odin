@@ -112,6 +112,11 @@ acquire_thread_event_loop :: proc() -> General_Error {
 @(thread_local)
 timer_fallback: bool
 
+// ZSP: for tests: on Windows, how long a loop let go of on this thread waits for what it has under way, nothing of it
+// taken, before it is kept for good (nil: 10 s; see release_stuck). Nothing elsewhere.
+@(thread_local)
+release_wait: Maybe(time.Duration)
+
 // ZSP: for tests: whether this thread's event loop times its waits by a timer finer than the system's clock tick: on
 // Windows, whether it has its high-resolution timer; elsewhere the system's own waits are, and so it does.
 waits_timed_finely :: proc() -> bool {
