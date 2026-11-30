@@ -196,7 +196,7 @@ const TRACER = (who: string) => `(() => {
   const ae = BroadcastChannel.prototype.addEventListener;
   Object.defineProperty(BroadcastChannel.prototype, "onmessage", { set(f) { ae.call(this, "message", (e) => { log("heard", this.name.slice(-8), JSON.stringify(e.data).slice(0, 90)); f.call(this, e); }); }, configurable: true });
 })()`;
-const pageTrace = (p: Page, who: string) => p.evaluate(`for (const ev of ["freeze", "resume", "visibilitychange"]) document.addEventListener(ev, () => console.log("TR", "${who}-page", Date.now() % 1000000, ev, document.visibilityState)); 1`);
+const pageTrace = (p: Page, who: string) => p.evaluate(`addEventListener("pagehide", () => console.log("TR", "${who}-page", Date.now() % 1000000, "pagehide")); for (const ev of ["freeze", "resume", "visibilitychange"]) document.addEventListener(ev, () => console.log("TR", "${who}-page", Date.now() % 1000000, ev, document.visibilityState)); 1`);
 
 const tests: Record<string, () => Promise<void>> = {
   // The tab running the device is frozen, as Chrome freezes a tab hidden for long: another tab goes on, and so does the
