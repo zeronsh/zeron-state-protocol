@@ -5568,4 +5568,183 @@ do
 	assert(c.fault == 3, "a call to a client closing was not refused")
 end
 
+-- A host whose connect yields, as one over a real socket does (net.socket): each dial waits until the test gives it its
+-- pipe. Everything the client is given to run later, or soon, runs as a task of its own, so that a dial in it may yield.
+local function yielding()
+	local self: any = { dials = {}, later = {}, deferred = {}, client = nil }
+	local function spawn(f: () -> ())
+		local ok, why = coroutine.resume(coroutine.create(f))
+		assert(ok, why)
+	end
+	local function frames(d: any, data: buffer)
+		local all = d.partial .. buffer.tostring(data)
+		local at = 1
+		while true do
+			local n, shift, p = 0, 0, at
+			while p <= #all and string.byte(all, p) >= 128 do
+				n += (string.byte(all, p) - 128) * 2 ^ shift
+				shift += 7
+				p += 1
+			end
+			if p > #all then
+				break
+			end
+			n += string.byte(all, p) * 2 ^ shift
+			p += 1
+			if p + n - 1 > #all then
+				break
+			end
+			table.insert(d.said, string.byte(all, p))
+			at = p + n
+		end
+		d.partial = string.sub(all, at)
+	end
+	local host = {
+		credential = "x",
+		now = function(): number
+			return 1800000000
+		end,
+		random = function(n: number): string
+			return string.rep("r", n)
+		end,
+		defer = function(f: () -> ())
+			table.insert(self.deferred, f)
+		end,
+		after = function(_: number, f: () -> ())
+			local live = true
+			table.insert(self.later, function()
+				if live then
+					live = false
+					f()
+				end
+			end)
+			return function()
+				live = false
+			end
+		end,
+		connect = function(receive: any, closed: any): any
+			local d = { receive = receive, closed = closed, said = {}, partial = "", closes = 0, co = coroutine.running() }
+			table.insert(self.dials, d)
+			coroutine.yield() -- until the test gives it its pipe
+			return {
+				send = function(data: buffer)
+					frames(d, data)
+				end,
+				close = function()
+					d.closes += 1
+				end,
+			}
+		end,
+	}
+	function self.run()
+		while #self.deferred > 0 do
+			spawn(table.remove(self.deferred, 1))
+		end
+	end
+	function self.laters()
+		local due = self.later
+		self.later = {}
+		for _, f in due do
+			spawn(f)
+		end
+		self.run()
+	end
+	-- The dial's connect returns its pipe.
+	function self.give(d: any)
+		local ok, why = coroutine.resume(d.co)
+		assert(ok, why)
+		self.run()
+	end
+	function self.tell(d: any, kind: number, body: string)
+		local w = codec.writer()
+		codec.put_bytes(w, string.char(kind) .. body)
+		d.receive(codec.string(w))
+		self.run()
+	end
+	function self.ack(d: any, seq: number)
+		local w = codec.writer()
+		codec.put_varint(w, seq)
+		self.tell(d, ACK, codec.string(w))
+	end
+	spawn(function()
+		self.client = zsp.connect(host)
+	end)
+	-- The first dial given its pipe, and the node's roster: the client is up.
+	self.give(self.dials[1])
+	self.tell(self.dials[1], ROSTER, string.rep("\0", 8) .. "\1\7" .. string.rep("k", 32))
+	return self
+end
+
+-- A client closed while a dial's connect yields, with nothing to deliver: the pipe that dial is given once the client is
+-- done is let go of at once, and nothing is said on it, not even HELLO; nor is its end anything of the client's, which
+-- dials no more. (A closed client held it open for good, saying HELLO on it.)
+do
+	local y = yielding()
+	local first = y.dials[1]
+	first.closed() -- the pipe lost: the client dials again, later
+	y.laters()
+	assert(#y.dials == 2, `{#y.dials} dials`)
+	local second = y.dials[2]
+	y.client:close()
+	y.run()
+	y.give(second)
+	assert(second.closes == 1, `the pipe had once the client was done was closed {second.closes} times`)
+	assert(#second.said == 0, `the client said {#second.said} frames on a pipe it no longer wanted, the first {second.said[1]}`)
+	second.closed()
+	y.laters()
+	assert(#y.dials == 2, `a client done dialled again: {#y.dials} dials`)
+end
+
+-- A client closed with a write to deliver, while a dial's connect yields: close() waits for that dial rather than dialling
+-- again, and delivers on its pipe; and every pipe it opened is let go of once it is done. (It dialled a second, both
+-- were given pipes, and the one it went on without read into the same input as the other, its half frame swallowing the
+-- other's Ack, and lost the client the pipe it was using when it closed.)
+do
+	local y = yielding()
+	local first = y.dials[1]
+	y.client:write(1, function(change)
+		change.insert(Note, "a", 1, { title = "x" })
+	end)
+	y.run()
+	first.closed()
+	y.laters()
+	assert(#y.dials == 2, `{#y.dials} dials`)
+	local second = y.dials[2]
+	local flushed = waited(function()
+		y.client:close()
+		return y.client:flushed()
+	end)
+	y.run()
+	assert(#y.dials == 2, `close() dialled again with a dial in flight: {#y.dials} dials`)
+	y.give(second)
+	assert(second.said[1] == HELLO, `the pipe first said {second.said[1]}`)
+	y.tell(second, ROSTER, string.rep("\0", 8) .. "\1\7" .. string.rep("k", 32))
+	y.ack(second, 1)
+	y.run()
+	assert(flushed.done and flushed.ok, `close() delivered {flushed.ok}: {flushed.why}`)
+	assert(#y.dials == 2, `{#y.dials} dials`)
+	for i, d in y.dials do
+		assert(d.closes == 1 or (i == 1), `pipe {i} closed {d.closes} times`)
+	end
+	assert(second.closes == 1, `the pipe delivered on was closed {second.closes} times`)
+end
+
+-- A pipe told closed while its connect still yields is never the client's: the pipe connect then gives back is let go of,
+-- nothing is said on it, and the client dials again, once.
+do
+	local y = yielding()
+	local first = y.dials[1]
+	first.closed()
+	y.laters()
+	local second = y.dials[2]
+	second.closed() -- before connect returns
+	y.give(second)
+	assert(second.closes == 1 and #second.said == 0, `a pipe told closed as it was had was used: {second.closes} closes, {#second.said} frames`)
+	y.laters()
+	assert(#y.dials == 3, `{#y.dials} dials, not 3`)
+	y.give(y.dials[3])
+	assert(y.dials[3].said[1] == HELLO, "the next pipe did not say HELLO")
+end
+
+
 print("ok")
