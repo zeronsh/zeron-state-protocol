@@ -410,6 +410,10 @@ interface LiveCall {
   window: number; // what the other side may have outstanding with us
   used: number; // of it, consumed since the window last grew
   since: number; // when it last grew, or was used up
+  // Of a call answered, while its handler has not set what hears it: what came meanwhile, Data and End, in order, to be
+  // heard once it has (see #heldHeard). Not credited until ondata takes it, so what is held is within the window granted.
+  holding: boolean;
+  held: { kind: number; data: Uint8Array }[];
 }
 
 interface Written {
@@ -3349,6 +3353,8 @@ export class Client {
       window: CALL_WINDOW,
       used: 0,
       since: this.#host.now(),
+      holding: false,
+      held: [],
     };
     set.set(id, live);
     return live;
@@ -3450,6 +3456,11 @@ export class Client {
 
   /** Answers a method within a scope. The handler gets the call and its first message. Returns a way to stop.
    *
+   * What the caller sends after its first message, and its End, are heard once the handler has set both ondata and onend,
+   * or has returned (an async one: once its promise settles), whichever is first: until then they are held, in order, and
+   * not credited, so a handler may wait on something else before it listens, and miss nothing. One that throws, or whose
+   * promise rejects, ends the call, cancelled.
+   *
    * The node takes the offer in order with what this client says after it: what this client writes or asks after
    * serve() is had there after the offer, so a device that calls once it has seen that finds the method served. A call
    * from another device that nothing orders so may come first, and fault "unserved". */
@@ -3494,15 +3505,59 @@ export class Client {
     const data = codec.rest(r).slice();
     const live = this.#call(id, 1, device, method, subject);
     this.#consumed(id, live, data.length); // the first message is always taken
-    try {
-      handler(live.call, data);
-    } catch (e) {
-      // A handler that throws ends the call, cancelled, so that whoever called is not left waiting for good; and what it
-      // threw is thrown on a turn of its own.
+    // What the caller sends before the handler has set what hears it is held, not dropped: until it has set both ondata and
+    // onend, or is done (an async one once its promise settles), and then heard in order.
+    live.holding = true;
+    const call = live.call as { ondata?: Call["ondata"]; onend?: Call["onend"] };
+    let ondata: Call["ondata"], onend: Call["onend"];
+    const listening = () => ondata !== undefined && onend !== undefined && this.#heldHeard(id, live);
+    Object.defineProperties(call, {
+      ondata: { get: () => ondata, set: (f) => ((ondata = f), listening()), enumerable: true, configurable: true },
+      onend: { get: () => onend, set: (f) => ((onend = f), listening()), enumerable: true, configurable: true },
+    });
+    // A handler that throws, or whose promise rejects, ends the call, cancelled, so that whoever called is not left
+    // waiting for good; and what it threw is thrown on a turn of its own.
+    const failed = (e: unknown) => {
       if (this.#answers.get(id) === live) this.#answers.delete(id), this.#flow(id, 1, F_CANCEL);
       this.#host.defer(() => {
         throw e;
       });
+    };
+    let returned: unknown;
+    try {
+      returned = (handler as (call: Call, data: Uint8Array) => unknown)(live.call, data);
+    } catch (e) {
+      return failed(e);
+    }
+    if (returned instanceof Promise) returned.then(() => this.#heldHeard(id, live), failed);
+    else this.#heldHeard(id, live);
+  }
+
+  // Hears what an answered call held while its handler set what hears it, in order: once the handler has set both ondata
+  // and onend, or is done, whichever is first. What ondata does not take stays uncredited, as anything it keeps does.
+  #heldHeard(id: number, live: LiveCall): void {
+    if (!live.holding) return;
+    live.holding = false;
+    const held = live.held;
+    live.held = [];
+    for (const x of held) {
+      if (this.#answers.get(id) !== live) return; // ended meanwhile, by what heard the rest
+      this.#callHeard(id, live, this.#answers, x.kind, x.data);
+    }
+  }
+
+  // Data, or End, heard by a call.
+  #callHeard(id: number, live: LiveCall, set: Map<number, LiveCall>, kind: number, data: Uint8Array): void {
+    const call = live.call;
+    if (kind === F_DATA) {
+      // Kept only if the reader says so, and one that threw kept nothing: else what it was sent would never be credited
+      // back, and the call would wait for good.
+      if ((!call.ondata || this.#hand(call.ondata, data, call) !== false) && set.get(id) === live) this.#consumed(id, live, data.length);
+    } else {
+      if (live.theirsEnded) return; // told once: an End said again is nothing more
+      live.theirsEnded = true;
+      if (live.mineEnded) set.delete(id);
+      if (call.onend) this.#hand(call.onend, undefined, call);
     }
   }
 
@@ -3515,20 +3570,14 @@ export class Client {
     const live = set.get(id);
     if (!live) return;
     const call = live.call;
-    if (kind === F_DATA) {
-      const data = codec.rest(r).slice();
-      // Kept only if the reader says so, and one that threw kept nothing: else what it was sent would never be credited
-      // back, and the call would wait for good.
-      if ((!call.ondata || this.#hand(call.ondata, data, call) !== false) && set.get(id) === live) this.#consumed(id, live, data.length);
+    if (kind === F_DATA || kind === F_END) {
+      const data = kind === F_DATA ? codec.rest(r).slice() : new Uint8Array(0);
+      if (live.holding) live.held.push({ kind, data }); // until its handler has set what hears it
+      else this.#callHeard(id, live, set, kind, data);
     } else if (kind === F_CREDIT) {
       live.credit += codec.varint(r);
       this.#drain(id, live);
       if (live.queue.length === 0 && set.get(id) === live && call.onroom) this.#hand(call.onroom, undefined, call);
-    } else if (kind === F_END) {
-      if (live.theirsEnded) return; // told once: an End said again is nothing more
-      live.theirsEnded = true;
-      if (live.mineEnded) set.delete(id);
-      if (call.onend) this.#hand(call.onend, undefined, call);
     } else {
       set.delete(id);
       const code = kind === F_FAULT && r.pos < r.len ? codec.u8(r) : 0;
