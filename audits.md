@@ -19,6 +19,8 @@ Mode: every PR. Last 3: found, found, clean.
 | 11-30 | #54 | d8096aa | Neon | — | clean |
 | 11-30 | #16 | 426440f | Neon 2 | MEDIUM | a Recon overtakes the restart barrier; LOW: a resumed row ignores fill_keeps |
 | 11-30 | #16 | 5b1d2fe | Neon 2 | — | clean; signed off; confirmed a pre-existing stale-Recon MEDIUM on main |
+| 11-30 | #88 | 5433fd0 | Claude reviewer | MEDIUM | a crash after the reveal loses the outbox entry (replay doesn't collect revealed rows) |
+| 11-30 | #91 | bd8f441 | Claude reviewer 3 | HIGH | hibernation loses comparison names, a regression |
 
 ## store and disk (store, lazy, tree, disk, log, fsync, OPFS store)
 Mode: every PR.
@@ -49,6 +51,7 @@ Mode: every PR, after HIGHs.
 | 11-30 | #65 | f7ce361 | Neon | LOW | micro-Frame.Limit truncation; a test gap |
 | 11-30 | #64 | 9114d0a | Neon | — | clean; signed off |
 | 11-30 | #63 (post-merge) | fefc386 | Claude reviewer 3 | — | clean |
+| 11-30 | #89 (post-merge) | 2709440 | Claude reviewer 2 | MEDIUM | slow, lossy, live paths given up on far more often (17 of 120 runs, against 2 at #69); fix-forward |
 | 11-30 | #80 | ae18349 | Neon + Claude reviewer 2 | LOW | Windows dir_durable("") lacks the "." mapping; folding in |
 | 11-30 | #69 (post-merge) | 28b3173 | Claude reviewer + Claude reviewer 2 | MEDIUM | the !any reset: an idle slow-path link never goes quiet (F1); a path that slows keeps a stale srtt and probes every 8–130 ms (F2); LOW: withheld acks extend a dead link. Fix-forward: link-dead-fixes |
 | 11-30 | #65 (post-merge) | 5dbcf76 | Neon 2 | LOW | l.burst cleared on non-stream packets; fix-forward |
@@ -73,6 +76,8 @@ Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and 
 | 11-30 | #49 | b6a10c9 | Claude reviewer | LOW | queued jobs write after failure (folded in) |
 | 11-30 | #48 | 8f31187 | Neon | HIGH | P48-1 refused writes leave phantoms in windows; P48-2 seq; P48-3 rights advertised |
 | 11-30 | #48 | e9b4361 | Neon | HIGH | P48-4 a re-ask never re-sends shown rows; P48-5 a refused seal stays; P48-6 Uncertain overwritten; P48-7 a re-fetch prunes an acked write |
+| 11-30 | #87 (post-merge) | cf2b2b7 | Claude reviewer 2 | — | clean; notes to the make-before-break follow-up |
+| 11-30 | #83 (post-merge) | b65a100 | Neon 2 | LOW | wall-clock dialer deadlines after a clock step; a test gap |
 | 11-30 | #66 (post-merge) | 688a82a | Neon 3 | HIGH | dial storm on an unchanged credential (a regression); two sessions to one relay during pong_wait break relayed calls and stall windows; duplicate uploads and echo; a missing kick; twin dialers. Fix-forward: credential-fixes |
 | 11-30 | #31 (post-merge) | 40b721c | Neon 2 | MEDIUM | close() throwing with writes pending leaves a zombie that respawns the timer worker; LOW: timer order inverted across start-up and fallback; LOW: constructor share leak; LOW: dist/ race in the harness; the footprint is 5.1 MB, not 1. Fix-forward: own-timers-fixes |
 

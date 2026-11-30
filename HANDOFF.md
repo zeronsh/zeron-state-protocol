@@ -38,7 +38,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #33 | ownership-followup | cloexec | 2 | after #44 |
 | #36 | ask-uncertain | ask | 3 | Neon 2 at ba7cd6a: 1 HIGH, 4 MEDIUM being fixed; then tab-load |
 | — | (40 notes) | fsync | 3 | fix-forward of Neon's two #40 notes; then save() onto the disk thread |
-| #44 | cloexec | cloexec | 2 (platform) | lint merge done; platform runs going |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | #48 | scope-refusal | store | 3 | Neon: P48-1 HIGH (refused writes leave phantoms in windows), P48-2, P48-3; being fixed |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
@@ -80,6 +79,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #90 (00765e9): the fix-forward for #75's audit;
 - #89 (bb0eb44): #69's audit fix-forward;
 - #85 (6cbfe2f): control frames packed into the head stream packet;
+- #44 (b2a4057): close-on-exec everywhere;
 - #81 (42e072f), Tier 3, signed off by the Claude reviewer;
 - #68 (b7561f2): high-resolution timers on Windows and NOTE_CRITICAL on macOS; post-merge audit: Neon 3;
 - #72: the local relay is warmed before the timed waits, and one_way's proxy counts only WebSockets;
