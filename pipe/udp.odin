@@ -2094,15 +2094,6 @@ link_expire :: proc(l: ^Link, now: Time) {
 	}
 	l.waiting = now
 	l.want_probe = true
-	// Two timeouts running with nothing heard of what is in flight: the path may no longer carry the size a probe
-	// proved, its route changed with no word of it, or none heeded (as the host's sockets heed no ICMP of the path's
-	// size, so that nobody off the path can shrink it). What goes from now, this probe first, is what every path
-	// carries; and the size is probed again once the link is next idle, as it was at first, so that a path that only
-	// lost much costs no more than a while of smaller packets.
-	if l.probes == 2 && l.proven {
-		link_narrow(l, now)
-		l.path_probes, l.probe_again = 0, 0
-	}
 	// What is in flight is given up only once the oldest of it has waited as long as the path is known to take, backed off
 	// by each given up since the peer was last heard, as RFC 9002's timeouts are: probes go at most PROBE_MOST apart, and
 	// faster on a slow path, so that a peer gone is found out in time, but given up at each, what was sent would be given
