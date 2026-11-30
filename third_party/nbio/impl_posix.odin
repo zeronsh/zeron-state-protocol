@@ -221,10 +221,16 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	}
 
 	for {
+		// ZSP: what is held in the overflow for want of room in one call is given before the wait, by calls that do not
+		// wait, as many as that takes. Upstream gave it only with the next call, after this one's wait: changes beyond
+		// the first QUEUE_SIZE, as timeouts made beside a queue's worth of others far off, waited as long.
+		no_wait: posix.timespec
+		wait := &no_wait if queue.len(l.overflow) > 0 else ts_pointer
+
 		// ZSP: room for a word of every change given, and for events (see _Event_Loop.results). Upstream had room for
 		// 128 in all: a tick that gave more changes than that which failed, as deleting the timers of a ring's worth of
 		// timeouts removed at once, failed itself, and every tick after it again, for ever, with the same changes.
-		results := kevent(l, l.results, ts_pointer) or_return
+		results := kevent(l, l.results, wait) or_return
 
 		l.given += u64(len(l.pending)) // ZSP: see _Event_Loop.retired
 		clear(&l.pending)
@@ -239,6 +245,9 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		handle_results(l, results)
 		release_retired(l)
 
+		if wait == &no_wait && wait != ts_pointer && len(results) == 0 {
+			continue // all given that was held, or the rest of it: and now the wait, if there is still something to give
+		}
 		if len(results) < len(l.results) {
 			break
 		}
