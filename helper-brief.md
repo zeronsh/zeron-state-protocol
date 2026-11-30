@@ -131,3 +131,5 @@ The token's 5,000 calls an hour are shared by every agent, and polling CI used t
   - Windows: `New-Item -Force -ItemType Directory "$env:TEMP\zsp-suite.queue"`, then a file named `<unix seconds>-<name>` in it.
   Only take the lock when your file sorts FIRST (oldest) in the queue. Delete your queue file when you take the lock. Remove stale
   entries only if they're yours. Don't hold a lock across several runs: take it per run, and release it in between.
+- **Holding a machine's lock means the machine is reserved: nothing else runs there, not even a single package's tests.** Measurements
+  (e.g. chat ac2af044's loaded-macOS window runs on home-laptop) take the lock for their whole duration.
