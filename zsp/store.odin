@@ -823,6 +823,20 @@ waste_add :: proc(s: ^Store, off: u64, n: int) {
 	tree_put(s, &s.waste, k, v + {u64(n + 36), 0})
 }
 
+// What waste says of a segment, besides its dead bytes, once all that lived in it has been moved: in the trees of the
+// checkpoint that drops it. It is forgotten only after, once dropped, and so durably only at the checkpoint after
+// that; should the store be killed between, it opens with a segment said to be gone, and drops it again at once,
+// unread, rather than evacuate it again, find it empty, and seek every cell there is out of it. Seen anywhere but in
+// the segment evacuated and not yet dropped, which nothing evacuates again, it is what a durable checkpoint said.
+WASTE_GONE :: u64(1) // in val[1]
+
+@(private)
+waste_gone :: proc(s: ^Store, seg: u64) {
+	k := Key{0, 0, 0, 0, seg}
+	v, _ := tree_get(s, s.waste, k)
+	tree_put(s, &s.waste, k, {v[0], WASTE_GONE})
+}
+
 // Goes on in a fresh segment, having marked where this one ends, so that it can be told from one cut short.
 @(private)
 log_roll :: proc(s: ^Store) -> bool {
@@ -1157,13 +1171,23 @@ evacuate :: proc(s: ^Store) -> []u64 {
 	victims := make([dynamic]u64, context.temp_allocator)
 	scan := tree_scan(s, s.waste, KEY_MIN, KEY_MAX)
 	worst: u64
+	gone := make([dynamic]u64, context.temp_allocator)
 	for leaf in tree_next(&scan) {
 		seg := leaf.key[4]
+		if leaf.val[1] == WASTE_GONE {
+			append(&gone, seg)
+			continue
+		}
 		if leaf.val[0] >= SEGMENT / 2 && seg != store_tail(s) / SEGMENT && leaf.val[0] > worst {
 			worst = leaf.val[0]
 			clear(&victims)
 			append(&victims, seg)
 		}
+	}
+	for seg in gone {
+		// Evacuated and dropped already, by a checkpoint whose trees, durable, say so: dropped again, unread, at once.
+		s.disk.log_drop(s.disk.data, seg)
+		tree_delete(s, &s.waste, {0, 0, 0, 0, seg})
 	}
 	if len(victims) == 0 {
 		return nil
@@ -1213,6 +1237,7 @@ evacuate :: proc(s: ^Store) -> []u64 {
 		}
 		forget(s, lost[:])
 	}
+	waste_gone(s, seg)
 	return victims[:]
 }
 

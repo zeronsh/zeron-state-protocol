@@ -305,23 +305,31 @@ store_work :: proc(s: ^Store) -> (waiting: bool) {
 	if s.replaying {
 		return replay_steps(s)
 	}
-	if len(s.dropped) > 0 {
-		// What is said of segments a checkpoint dropped goes in a step of its own, as it reads the tree it is in.
-		t := store_begin(s)
-		for seg in s.dropped {
-			tree_delete(s, &s.waste, {0, 0, 0, 0, seg})
+	for {
+		if len(s.dropped) > 0 {
+			// What is said of segments dropped goes in a step of its own, as it reads the tree it is in.
+			t := store_begin(s)
+			for seg in s.dropped {
+				tree_delete(s, &s.waste, {0, 0, 0, 0, seg})
+			}
+			if store_missed(s, &t) {
+				store_end(s, &t, false)
+				return true
+			}
+			store_end(s, &t, true)
+			clear(&s.dropped)
 		}
-		if store_missed(s, &t) {
-			store_end(s, &t, false)
+		if s.repair.root != 0 && repair_steps(s) {
 			return true
 		}
-		store_end(s, &t, true)
-		clear(&s.dropped)
+		if evac_steps(s) {
+			return true
+		}
+		if len(s.dropped) == 0 {
+			return false
+		}
+		// Evacuation dropped again, at once, what a durable checkpoint said was gone: forgotten now too.
 	}
-	if s.repair.root != 0 && repair_steps(s) {
-		return true
-	}
-	return evac_steps(s)
 }
 
 SWEEP_STEP :: 2048 // cells gone over in a step
@@ -378,7 +386,7 @@ evac_steps :: proc(s: ^Store) -> (waiting: bool) {
 				return false // one at a time: the next checkpoint drops it first
 			}
 			t := store_begin(s)
-			seg, found := evac_victim(s)
+			seg, found, gone := evac_victim(s)
 			if store_missed(s, &t) {
 				store_end(s, &t, false)
 				return true
@@ -387,11 +395,20 @@ evac_steps :: proc(s: ^Store) -> (waiting: bool) {
 			if !found {
 				return false
 			}
+			if gone {
+				// Dropped again, unread, at once, and forgotten in a step of its own: see WASTE_GONE.
+				s.disk.log_drop(s.disk.data, seg)
+				append(&s.dropped, seg)
+				continue
+			}
 			e^ = {seg = seg, active = true}
 		}
 		saved := e^
 		t := store_begin(s)
 		finished := evac_scan_step(s) if e.scanning else evac_step(s)
+		if finished {
+			waste_gone(s, e.seg) // in the same step, and so in the trees of the checkpoint that drops it
+		}
 		if store_missed(s, &t) {
 			store_end(s, &t, false)
 			s.evac = saved
@@ -408,14 +425,18 @@ evac_steps :: proc(s: ^Store) -> (waiting: bool) {
 	}
 }
 
-// The segment worst wasted, if any is at least half dead.
+// The segment worst wasted, if any is at least half dead; or first, one said to be gone already (WASTE_GONE).
 @(private)
-evac_victim :: proc(s: ^Store) -> (seg: u64, ok: bool) {
+evac_victim :: proc(s: ^Store) -> (seg: u64, ok: bool, gone: bool) {
 	scan := tree_scan(s, s.waste, KEY_MIN, KEY_MAX)
 	worst: u64
 	for leaf in tree_next(&scan) {
 		if slice.contains(s.dropped[:], leaf.key[4]) {
 			continue
+		}
+		if leaf.val[1] == WASTE_GONE && s.remote == nil {
+			// (Where storage is remote, the checkpoint that drops a segment forgets its waste itself: never seen there.)
+			return leaf.key[4], true, true
 		}
 		if s.remote != nil && (leaf.key[4] + 1) * SEGMENT > s.remote.uploaded {
 			continue // not yet wholly in object storage, where it is let go of from
