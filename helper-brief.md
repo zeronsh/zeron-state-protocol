@@ -126,3 +126,8 @@ The token's 5,000 calls an hour are shared by every agent, and polling CI used t
 - **Never kill by a broad pattern** (`pkill -f "build/.*-test"`, `killall odin`, and so on): other agents' runs match it too. One agent's pkill
   did kill others' test runs once. Kill only the PIDs you started, or match on your own worktree's path.
 - **A gh 401 ("bad credentials") is transient:** the token rotates. Wait a few minutes and try once again; don't loop.
+- **The suite locks are first come, first served.** Before trying a machine's lock, JOIN ITS QUEUE once:
+  - macOS: `mkdir -p /tmp/zsp-suite.queue && touch /tmp/zsp-suite.queue/$(date +%s)-<name>`.
+  - Windows: `New-Item -Force -ItemType Directory "$env:TEMP\zsp-suite.queue"`, then a file named `<unix seconds>-<name>` in it.
+  Only take the lock when your file sorts FIRST (oldest) in the queue. Delete your queue file when you take the lock. Remove stale
+  entries only if they're yours. Don't hold a lock across several runs: take it per run, and release it in between.
