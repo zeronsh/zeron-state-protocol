@@ -81,34 +81,39 @@ net_destroy :: proc(n: ^Net) {
 
 @(private)
 net_push :: proc(n: ^Net, from: int) {
-	for {
-		buf: [PACKET_MAX]byte
-		out := link_output(&n.links[from], buf[:], n.now)
-		if out == nil {
-			return
-		}
-		n.packets += 1
-		if rand.float32() < n.loss || len(out) + 28 > n.mtu {
-			continue
-		}
-		at := f64(n.now)
-		if n.rate > 0 {
-			n.free_at[from] = max(n.free_at[from], at) + f64(len(out)) / n.rate
-			if n.free_at[from] - at > 100_000 {
-				n.free_at[from] -= f64(len(out)) / n.rate
-				continue // the bottleneck's queue is full
-			}
-			at = n.free_at[from]
-		}
-		many := (2 if rand.float32() < n.loss else 1)
-		for _ in 0 ..< many {
-			f := new(Flight)
-			n.order += 1
-			f.at, f.order, f.to, f.size = Time(at) + n.delay + Time(rand.int_max(n.jitter + 1)), n.order, 1 - from, len(out)
-			copy(f.bytes[:], out)
-			priority_queue.push(&n.flights, f)
-		}
+	for net_push_one(n, from) {}
+}
+
+// Sends one packet, if there is one to send.
+@(private)
+net_push_one :: proc(n: ^Net, from: int) -> bool {
+	buf: [PACKET_MAX]byte
+	out := link_output(&n.links[from], buf[:], n.now)
+	if out == nil {
+		return false
 	}
+	n.packets += 1
+	if rand.float32() < n.loss || len(out) + 28 > n.mtu {
+		return true
+	}
+	at := f64(n.now)
+	if n.rate > 0 {
+		n.free_at[from] = max(n.free_at[from], at) + f64(len(out)) / n.rate
+		if n.free_at[from] - at > 100_000 {
+			n.free_at[from] -= f64(len(out)) / n.rate
+			return true // the bottleneck's queue is full
+		}
+		at = n.free_at[from]
+	}
+	many := (2 if rand.float32() < n.loss else 1)
+	for _ in 0 ..< many {
+		f := new(Flight)
+		n.order += 1
+		f.at, f.order, f.to, f.size = Time(at) + n.delay + Time(rand.int_max(n.jitter + 1)), n.order, 1 - from, len(out)
+		copy(f.bytes[:], out)
+		priority_queue.push(&n.flights, f)
+	}
+	return true
 }
 
 // Advances to the next event; false when nothing will ever happen again.
@@ -1132,9 +1137,11 @@ interactive_is_not_held_by_bulk :: proc(t: ^testing.T) {
 
 // Stream 0, the session's own, is never held back for long by streams said to be more urgent, or as urgent, that never
 // run dry, as a call's may, and that were handed all the link would hold before it: while it has something to send, it
-// has an eighth of what is sent at least. What a session writes to it, as the link has room, is delivered within a
-// quarter more than it would take at an eighth of the bottleneck, and four round trips; and the streams beside it keep
-// most of the rest.
+// has an eighth of what is sent at least, and a packet a round trip. What a session writes to it, as the link has room,
+// is delivered within a quarter more than it would take at that share of the bottleneck, a packet at least, and four
+// round trips as the link measured them, queue and all; and the
+// streams beside it keep most of the rest. So too over a slow path whose short queue drops what comes last of each
+// burst, and beside a peer that gives the link's window back a little at a time and loses what is sent.
 @(test)
 stream_0_has_its_share :: proc(t: ^testing.T) {
 	Case :: struct {
@@ -1143,9 +1150,11 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		loss:    f32,
 		rate:    f64,
 		delay:   Time,
+		jitter:  int,
 		rest:    f64, // of the bottleneck, that the rest have at least meanwhile
 		size:    int, // written to stream 0, if not 256 KiB
 		share:   int, // stream 0 has one byte in this many at least, if not SHARE: where a window is as many packets
+		trickle: u64, // what of the link's window the peer gives back each round trip, if it is so mean
 	}
 	cases := []Case {
 		{urgency = 0, streams = 1, rate = 12.5, delay = 5 * MS, rest = 0.75}, // 100 Mbit/s
@@ -1157,6 +1166,17 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		{urgency = 0, streams = 1, rate = 2.5, delay = 20 * MS, rest = 0.75}, // 20 Mbit/s
 		// And where the window is so few packets that a packet a round trip is more than an eighth.
 		{urgency = 0, streams = 1, rate = 0.0625, delay = 1 * MS, rest = 0.6, size = 16 << 10, share = 6}, // 500 kbit/s
+		// Where 100 ms of queue is fewer packets than a window's least, so that the last of each burst is dropped: were
+		// stream 0's turn to fall there, and its turn again once that was found lost, it would never arrive.
+		{urgency = 0, streams = 1, rate = 0.0125, delay = 5 * MS, size = 32 << 10, share = 4}, // 100 kbit/s
+		{urgency = 0, streams = 1, rate = 0.0125, delay = 20 * MS, jitter = 5000, size = 8 << 10, share = 4},
+		{urgency = 0, streams = 1, rate = 0.025, delay = 5 * MS, jitter = 5000, size = 8 << 10, share = 4}, // 200 kbit/s
+		{urgency = 0, streams = 1, rate = 0.025, delay = 20 * MS, size = 32 << 10, share = 4},
+		{urgency = 0, streams = 1, rate = 0.058, delay = 20 * MS, jitter = 5000, size = 200, share = 4}, // 465 kbit/s
+		// A peer that gives back the link's window a few packets at a time, all of which the rest would take, and
+		// loses some of each burst, so that what is sent again is theirs.
+		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, size = 64 << 10, trickle = 6 << 10},
+		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, loss = 0.1, size = 64 << 10, trickle = 6 << 10},
 	}
 	for c, i in cases {
 		state := rand.create(u64(41 + i))
@@ -1166,6 +1186,7 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		defer net_destroy(&n)
 		n.rate = c.rate
 		n.delay = c.delay
+		n.jitter = c.jitter
 		n.loss = c.loss
 		for net_step(&n) && n.now < 50 * MS {}
 		a, b := &n.links[0], &n.links[1]
@@ -1185,8 +1206,13 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 			return
 		}
 		Z := c.size if c.size > 0 else 256 << 10
-		written, begun, before := 0, Time(0), u64(0)
-		for steps := 0; steps < 4_000_000 && len(n.got[1]) < Z && n.now < 20_000 * MS; steps += 1 {
+		rate := c.rate
+		granted, given_at, peer := a.out_max, n.now, a.out_max
+		if c.trickle > 0 {
+			rate = min(rate, f64(c.trickle) / f64(2 * c.delay))
+		}
+		written, begun, before, round := 0, Time(0), u64(0), Time(0)
+		for steps := 0; steps < 4_000_000 && len(n.got[1]) < Z && n.now < 30_000 * MS; steps += 1 {
 			for id in ids {
 				for {
 					k := min(len(chunk), link_room(a, id)) // all there is room for, as a host hands a call's
@@ -1197,7 +1223,7 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 				}
 			}
 			if begun == 0 && n.now >= 500 * MS + 40 * c.delay { // once they fill the pipe
-				begun, before = n.now, app(b, ids)
+				begun, before, round = n.now, app(b, ids), Time(a.srtt)
 			}
 			for begun != 0 && written < Z {
 				k := min(Z - written, len(chunk), link_room(a, 0))
@@ -1208,17 +1234,97 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 				written += k
 			}
 			if !net_step(&n) {
-				break
+				if c.trickle == 0 {
+					break
+				}
+				n.now = max(n.now, given_at + 2 * c.delay) // nothing happens meanwhile
+			}
+			if c.trickle > 0 {
+				// The peer's Limit, as this one would have it: so much more each round trip.
+				if n.now - given_at >= 2 * c.delay {
+					granted, given_at = granted + c.trickle, n.now
+					for s in a.streams {
+						stream_wake(a, s)
+					}
+				}
+				peer = max(peer, a.out_max) // what the peer would let it send, as its own Limits said
+				a.out_max = min(peer, granted)
 			}
 		}
 		took := n.now - begun
-		bound := Time(f64(c.share if c.share > 0 else SHARE) * f64(Z) / c.rate * 1.25) + 8 * c.delay
+		bound := Time(f64(c.share if c.share > 0 else SHARE) * f64(max(Z, a.mtu)) / rate * 1.25) + 4 * round
 		testing.expectf(t, len(n.got[1]) == Z && took <= bound, "%v: stream 0 had %d of %d delivered in %v ms, beyond %v ms",
 			c, len(n.got[1]), Z, took / MS, bound / MS)
-		rest := f64(app(b, ids) - before) / (c.rate * f64(took))
+		rest := f64(app(b, ids) - before) / (rate * f64(took))
 		testing.expectf(t, rest >= c.rest, "%v: the rest had %.2f of the bottleneck meanwhile", c, rest)
 		testing.expect_value(t, a.state, Link_State.Open)
 	}
+}
+
+// What stream 0 lost goes again in its turn all together, as much as a packet holds, though it is lost in many pieces
+// apart, and with streams more urgent than it that never run dry: not a piece a turn, an eighth of a share. And once
+// its turn has left it nothing to send, it is out of line, so that what is written to it next puts it in line afresh.
+@(test)
+stream_0_sends_all_it_lost_in_its_turn :: proc(t: ^testing.T) {
+	state := rand.create(59)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.rate = 12.5
+	n.delay = 5 * MS
+	for net_step(&n) && n.now < 50 * MS {}
+	a, b := &n.links[0], &n.links[1]
+	zero := a.streams[0]
+	// Each piece alone in a packet; every other one lost.
+	PIECES :: 48
+	piece: [32]byte
+	buf: [PACKET_MAX]byte
+	for i in 0 ..< PIECES {
+		link_write(a, 0, piece[:])
+		out := link_output(a, buf[:], n.now)
+		testing.expect(t, out != nil)
+		if i % 2 == 0 {
+			link_input(b, out, n.now)
+		}
+	}
+	id, _ := link_open(a, 0, 0)
+	chunk: [16 << 10]byte
+	lost :: proc(s: ^Stream) -> (n: u64) {
+		stream_prune_lost(s)
+		for r in s.lost {
+			n += r.hi - r.lo
+		}
+		return
+	}
+	most, times, carried := 0, 0, 0 // the most pieces lost at once, how many times any were, and the packets that took them
+	for steps := 0; steps < 200_000 && len(n.got[1]) < PIECES * len(piece); steps += 1 {
+		for {
+			k := min(len(chunk), link_room(a, id))
+			if k <= 0 {
+				break
+			}
+			link_write(a, id, chunk[:k])
+		}
+		if lost(zero) > 0 {
+			most, times = max(most, len(zero.lost)), times + 1
+			for lost(zero) > 0 {
+				before := lost(zero)
+				if !net_push_one(&n, 0) {
+					break
+				}
+				carried += 1 if lost(zero) < before else 0
+			}
+			if lost(zero) == 0 && stream_end(zero) == zero.out_next {
+				testing.expectf(t, zero.list == .None, "stream 0, with nothing to send, is still in line: %v", zero.list)
+			}
+		}
+		if !net_step(&n) {
+			break
+		}
+	}
+	testing.expectf(t, len(n.got[1]) == PIECES * len(piece), "stream 0 had %d of %d delivered", len(n.got[1]), PIECES * len(piece))
+	testing.expectf(t, most > 1 && carried == times, "what stream 0 lost, %d pieces at the most at once, %d times, took %d packets to send again", most, times, carried)
 }
 
 // One stream alone fills a long fat pipe: its window, and the link's, grow until they are not what limits it; and
