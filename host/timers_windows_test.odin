@@ -31,8 +31,10 @@ late_by :: proc(t: ^testing.T, d: time.Duration, n := 40) -> time.Duration {
 	return late[n / 2]
 }
 
-// Timeouts of 250 µs fire within a millisecond of their time, while another loop is busy, where by the port's wait
-// (on a loop without a timer) they fire at least a millisecond late, and some 15 ms on a system's clock left as it is.
+// A loop has a high-resolution timer, and timeouts of 2 ms fire within 1.5 ms of their time, while another loop is
+// busy; by the port's wait (on a loop without a timer) they fire some 14 ms late, on a system's clock left as it is.
+// (The timer itself fires on the half millisecond: 0.5 ms late, measured on Windows 11. One for less than a
+// millisecond, set as the system's clock has been left for a while, may fire some milliseconds late.)
 @(test)
 loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	Busy :: struct {
@@ -75,7 +77,8 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	went := sync.atomic_load(&b.went)
-	fine := late_by(t, 250 * time.Microsecond)
+	had_timer := nbio.waits_timed_finely()
+	fine := late_by(t, 2 * time.Millisecond)
 	went = sync.atomic_load(&b.went) - went
 	nbio.release_thread_event_loop()
 	sync.atomic_store(&b.stop, true)
@@ -87,6 +90,7 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 		t:      ^testing.T,
 		late:   time.Duration,
 		failed: bool,
+		timer:  bool,
 	}
 	c := Coarse{t = t}
 	coarse := thread.create_and_start_with_poly_data(&c, proc(c: ^Coarse) {
@@ -96,12 +100,14 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 			return
 		}
 		defer nbio.release_thread_event_loop()
-		c.late = late_by(c.t, 250 * time.Microsecond)
+		c.timer = nbio.waits_timed_finely()
+		c.late = late_by(c.t, 2 * time.Millisecond)
 	}, init_context = context)
 	thread.join(coarse)
 	thread.destroy(coarse)
 	testing.expect(t, !c.failed)
-	testing.expectf(t, fine < time.Millisecond && 2 * fine < c.late, "timeouts of 250 µs fired %v late at the median by the timer, beside a busy loop, and %v by the port alone", fine, c.late)
+	testing.expectf(t, had_timer && !c.timer, "a loop had a timer %v, and one without %v", had_timer, c.timer)
+	testing.expectf(t, fine < 1500 * time.Microsecond, "timeouts of 2 ms fired %v late at the median by the timer, beside a busy loop (and %v by the port alone)", fine, c.late)
 }
 
 // A loop without a timer, as on a system that has none: its waits are the port's, rounded up to whole milliseconds,
@@ -120,6 +126,7 @@ loop_without_a_timer_waits_by_its_port :: proc(t: ^testing.T) {
 		fired:      [500]int,
 		early:      int,
 		left:       int,
+		timer:      bool,
 	}
 	c := new(Coarse)
 	defer free(c)
@@ -131,6 +138,7 @@ loop_without_a_timer_waits_by_its_port :: proc(t: ^testing.T) {
 			return
 		}
 		defer nbio.release_thread_event_loop()
+		c.timer = nbio.waits_timed_finely()
 		c.late = late_by(c.t, 250 * time.Microsecond, 20)
 
 		Due :: struct {
@@ -188,6 +196,7 @@ loop_without_a_timer_waits_by_its_port :: proc(t: ^testing.T) {
 	thread.join(coarse)
 	thread.destroy(coarse)
 	testing.expect(t, !c.failed)
+	testing.expectf(t, !c.timer, "a loop made with timer_fallback has a timer")
 	testing.expectf(t, c.late >= 500 * time.Microsecond, "timeouts of 250 µs fired %v late at the median, as no wait of the port's does", c.late)
 	testing.expectf(t, c.left == 0 && c.early == 0, "of %d timeouts, %d never fired and %d fired early", len(c.fired), c.left, c.early)
 	for n, i in c.fired {

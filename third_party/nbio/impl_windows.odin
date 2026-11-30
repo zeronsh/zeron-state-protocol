@@ -261,6 +261,12 @@ timer_destroy :: proc(l: ^Event_Loop) {
 	l.timer, l.timer_packet = nil, nil
 }
 
+@(private="package")
+_waits_timed_finely :: proc() -> bool {
+	l := _current_thread_event_loop()
+	return l != nil && l.timer != nil
+}
+
 // ZSP: whether a completion taken from the port is the timer's firing, which is then done with.
 timer_fired :: #force_inline proc(l: ^Event_Loop, event: win.OVERLAPPED_ENTRY) -> bool {
 	if event.lpOverlapped != (^win.OVERLAPPED)(&l.timer) {

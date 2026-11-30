@@ -112,6 +112,16 @@ acquire_thread_event_loop :: proc() -> General_Error {
 @(thread_local)
 timer_fallback: bool
 
+// ZSP: for tests: whether this thread's event loop times its waits by a timer finer than the system's clock tick: on
+// Windows, whether it has its high-resolution timer; elsewhere the system's own waits are, and so it does.
+waits_timed_finely :: proc() -> bool {
+	when ODIN_OS == .Windows {
+		return _waits_timed_finely()
+	} else {
+		return _current_thread_event_loop() != nil
+	}
+}
+
 /*
 Destroy or decrease the reference counted event loop for the current thread.
 */
