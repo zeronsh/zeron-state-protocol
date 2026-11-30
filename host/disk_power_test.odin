@@ -676,6 +676,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 				if step % 5 == 0 {
 					power_collect(h)
 					file_disk_settle(&sp.disk)
+					file_disk_pages_settle(&sp.disk) // as a tick begins: between steps, the store holds nothing `page` gave it
 				}
 				if st.failed {
 					failures += 1
@@ -893,6 +894,7 @@ a_segment_is_dropped_after_what_is_asked_of_it :: proc(t: ^testing.T) {
 		testing.expect(t, os.exists(second) && len(sp.disk.unremoved) == 1)
 		os.chmod(sp.dir, {.Read_User, .Write_User, .Execute_User})
 		file_disk_settle(&sp.disk)
+		file_disk_pages_settle(&sp.disk) // as a tick begins: between steps, the store holds nothing `page` gave it
 		testing.expect(t, !os.exists(second) && len(sp.disk.unremoved) == 0)
 	}
 	h.disk.waiting(&h, nil)
@@ -966,6 +968,7 @@ a_removal_put_off_is_kept_once_made :: proc(t: ^testing.T) {
 			write(st, &stamp, body)
 			testing.expect(t, synced(&h, st, at_once)) // with it not yet removed
 			file_disk_settle(&sp.disk)
+			file_disk_pages_settle(&sp.disk) // as a tick begins: between steps, the store holds nothing `page` gave it
 			testing.expect(t, !os.exists(path) && len(sp.disk.unremoved) == 0, "and made at a settle")
 			removals := power.removals
 			write(st, &stamp, body)
@@ -1314,6 +1317,7 @@ told_run :: proc(t: ^testing.T, seed: u64, c: ^Told_Counts) {
 		case:
 			power_collect(h)
 			file_disk_settle(&sp.disk)
+			file_disk_pages_settle(&sp.disk) // as a tick begins: between steps, the store holds nothing `page` gave it
 		}
 		if just_changed && rand.int_max(3) == 0 {
 			// What it said of it, said at once, and the crash then and there.

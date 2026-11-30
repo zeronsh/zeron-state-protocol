@@ -444,6 +444,7 @@ host_settle :: proc(h: ^Host) {
 	disk_collect(h)
 	for s in h.spaces {
 		file_disk_settle(&s.disk)
+		file_disk_pages_settle(&s.disk)
 	}
 	if host_failed(h) {
 		return

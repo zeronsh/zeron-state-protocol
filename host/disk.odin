@@ -285,6 +285,21 @@ file_disk_settle :: proc(d: ^File_Disk) {
 	}
 }
 
+// As a tick begins, outside anything the store does: lets go of the pages written since. Between ticks the store holds
+// nothing `page` gave it, so they are read from the mapping from now on, which must reach them: held no longer than it
+// takes the writer to write them, as before they were only as long as the loop's own write took.
+file_disk_pages_settle :: proc(d: ^File_Disk) {
+	if len(d.pages) == 0 && len(d.overtaken) == 0 || disk_owner_failed(d.host, d.id) {
+		return
+	}
+	file_pages_settle(d)
+	if d.tree != nil {
+		if size, err := os.file_size(d.tree); err == nil && int(size) != len(d.mapped) {
+			file_remap(d)
+		}
+	}
+}
+
 // An fsync made now, by the loop, as a sync that must be had at once is: as the host's thread makes one, by the same call.
 @(private)
 disk_sync :: proc(d: ^File_Disk, f: ^os.File, kind: Tick_Disk) -> bool {
@@ -362,7 +377,9 @@ file_page_hold :: proc(d: ^File_Disk, no: zsp.Page_No, op: ^Disk_Op) {
 file_pages_settle :: proc(d: ^File_Disk) {
 	done := make([dynamic]zsp.Page_No, context.temp_allocator)
 	for no, op in d.pages {
-		if op.done {
+		// Written, that is: one that failed was not, and is still read from what it was to write, the disk failed
+		// for good, until it is let go of.
+		if op.done && op.ok {
 			append(&done, no)
 		}
 	}
@@ -435,6 +452,7 @@ file_disk :: proc(d: ^File_Disk) -> zsp.Disk {
 			since := ticks_now()
 			defer ticks_disk(.Page_Write, since)
 			file_page_hold(d, no, disk_write(d.host, disk_file(d.host, d.tree, d.id), i64(no) * zsp.PAGE_SIZE, page = page, kept = true))
+			disk_hold(d.host) // no more held than any write may be
 			return true
 		}
 	}
@@ -673,6 +691,7 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 					return false
 				}
 				file_page_hold(d, no, disk_write(d.host, disk_file(d.host, d.tree, d.id), i64(no) * zsp.PAGE_SIZE, block[:], kept = true))
+				disk_hold(d.host)
 				return true
 			}
 			n, err := os.write_at(d.tree, block[:], i64(no) * zsp.PAGE_SIZE)
