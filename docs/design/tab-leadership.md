@@ -1,6 +1,6 @@
 # Tab leadership that follows visibility
 
-Status: design, not built; for review before any code. Written for whoever implements it; line numbers are at main
+Status: design, revised after review (Neon's hold at 85f95e0: B1-B3, G1-G3), not built; for review before any code. Written for whoever implements it; line numbers are at main
 6347d27. Evidence and raw figures: branch `tab-load-trace`, `web/test/TAB-LOAD-NOTES.md`.
 
 ## Why
@@ -90,53 +90,95 @@ So leadership is best where the user is looking, and a hand-over must never rely
    client keeps and sends again to the next (as now on any pipe broken).
 3. **At most once.** Asks keep #36's contract: each said to one leadership, done once by it; what a leadership that
    lets go says it never took is done by the next; what it took is answered before it says it left (FIFO from one sender).
-4. **Bounded.** Every hand-over ends, the store held by someone or free, within a bound stated below; and nothing waits
+4. **Bounded.** Every hand-over ends, the store held by someone or free, within the bound stated under **The bound (invariant 4)**; and nothing waits
    on a tab that is gone longer than the browser holds that tab's lock.
 
 ## The design
 
 ### What each worker knows
 
-- **Its tab's visibility.** `browser.ts` tells its worker `{visible: boolean}` as it starts it and on every
-  `visibilitychange`, before anything else it does then (`unseen`, browser.ts:246, which seals editors as the tab is
-  hidden, stays). A worker's `visibleSince` is when it last became visible.
-- **The holder's visibility.** The holder says it with everything it says of itself: `{leader}`, `{here}` gain
-  `visible: boolean`, and it says `{seen: visible, from: epoch}` as its tab's visibility changes. Followers keep it with
-  the holder (`heldBy`, worker.ts:708): what a gone leadership says late is ignored as now.
+- **Its tab's visibility.** `browser.ts` gives it in `{open}` (`visible`, as `document.visibilityState` is then), and tells
+  its worker `{visible: boolean}` on every `visibilitychange`, before anything else it does then (`unseen`,
+  browser.ts:246, which seals editors as the tab is hidden, stays). A worker keeps `visibleSince` and `hiddenSince`.
+- **The holder's visibility.** The holder says it with everything it says of itself: `{leader}` and `{here}` gain
+  `visible: boolean`, and it says `{seen: visible, from: epoch}` as its tab's visibility changes. A follower keeps
+  `holderVisible` with the holder (`heldBy`, worker.ts:708): set from `{leader}`, from any `{here}` of its holder, fresh
+  or not, and from `{seen}`, each of which also counts as hearing from the holder (`holderHeard`); what a gone leadership
+  says late is ignored, as now.
+
+Every worker is in line for the store's lock from the time it is opened (`open` calls `contend`, worker.ts:219), and
+`ask` (:457) and `connect` (:843) call `contend` again should it not be: so "in line" is the normal state of a follower,
+and stepping aside (below) has to hold `contend` off for its whole length, or the next ask or pipe dialled, which every
+client of a hidden tab does within 100 ms of its pipe breaking (client.ts:1017-1023), would put it back in line.
 
 ### Wanting
 
-A worker **wants** the store when its tab has been visible for `SETTLE` (1 s), it does not hold the store, it has a
-holder it has heard from within a silence, and that holder has said it is hidden. It then:
+A worker **wants** the store when its tab has been visible for `SETTLE` (1 s), it does not hold the store, it knows a
+holder, and that holder's last word of its visibility is that it is hidden. Nothing is asked of the holder's liveness:
+a leader idle for longer than a silence is heard from by nobody (`listen` runs only while something waits on it,
+worker.ts:579), and one starved is exactly the one to want from. A worker that wants:
 
-1. gets in line for the store's lock if it is not (`contend`), and
-2. says `{want: true, by: me}` on the store's channel, once, and again at most once a silence while it still wants.
+1. is in line for the lock (`contend`, should it not be), and
+2. says `{want: true, by: me, of: holder}` on the store's channel, at once, and again once a silence while it still wants.
 
-It stops wanting as its tab is hidden, as it comes to hold the store, or as the holder says it is visible.
+It stops wanting as its tab is hidden, as it comes to hold the store, or as its holder says it is visible.
 
-A hidden worker **gives up its place in line** (`line.abort()`, as `leave` does) as it hears a `{want}` from a worker
-other than itself, and gets in line again only once it hears a `{leader}` from a leadership after the one that was
-asked to yield, or once its own tab is visible. So the first in line, as the holder lets go, is a visible worker; the Web
-Lock's queue is first come, first served, and nothing else orders it.
+### Stepping aside
+
+A hidden worker hearing a `{want}` from another, of the holder it knows, **steps aside**: it gives up its place in line
+(`line.abort()`), and holds `contend` off, so that the first in line as the holder lets go is the visible one; the Web
+Lock's queue is first come, first served, and nothing else orders it. What it is asked meanwhile is kept, as asks are
+kept now while no node runs (`shout`, worker.ts:551), and its pipes wait. Stepping aside is **bounded**: the worker gets in
+line again on the first of
+
+- a `{holding}` or `{leader}` from a leadership other than the one wanted of (`e !== askedOf && !ended.has(e)`; epochs
+  are UUIDs, unordered, so "after" means "other than, and not ended");
+- its own tab becoming visible;
+- `HEARD_WITHIN` since the last `{want}` it heard, should none renew it (the wanter closed before taking the lock, its
+  `{want}` crossed the holder's `{seen: true}` so that the holder never yields, or a `{want}` came from a script while
+  every tab is hidden);
+- a grace of one second after a `{left}` from the holder with no `{holding}` from anyone since.
+
+So no store is left with nobody in line for longer than `HEARD_WITHIN`, whatever is said or not said.
+
+A worker granted the lock while it is stepping aside, or whose `line.abort()` came after the lock was granted, returns
+from the lock's callback at once (it checks `giveUp.signal.aborted`, which worker.ts:283 does not now), opening nothing.
+And a hidden worker granted the lock first hears what is already on its way to it (the callback waits one task before
+anything else, so that a `{want}` queued behind the grant is heard), and, should a `{want}` from another have come
+within a silence, returns at once too, and steps aside: a worker that never ran the node owes no `TENURE`.
 
 ### Yielding
 
 The holder **yields** when all of these hold:
 
 - its tab has been hidden for `HIDDEN_FOR` (1 s);
-- it has held the store for `TENURE` (5 s) at least, counted from when it began running the node;
-- it heard a `{want}` within the last silence (`HEARD_WITHIN`, 3 s);
-- it is not mid-way through opening the store, nor its storage failed (then it gives the store up as now).
+- it has run the node for `TENURE` (5 s) at least;
+- a `{want}` of it came within the last silence;
+- it runs the node (not mid-way through opening the store), its storage has not failed, it is not leaving, and it is not
+  draining (`drained` is unset: `drainAway`, worker.ts:414, has the worker go once its pipes are flushed, and a yield
+  then would close the node under what is still being had).
 
-Yielding is `leave()` (worker.ts:364) without going: the worker stays, as a follower.
+A `{want}` heard before the first two hold arms a timer for `max(hiddenSince + HIDDEN_FOR, ranSince + TENURE)`, which
+yields then if the rest still hold; it is cleared as the tab is shown or the hold ends.
 
-1. Stop taking: asks heard from now are not done (they were said to this leadership; #36's rule makes them the next's).
-2. Answer what was taken; then say `{left, from: epoch}` (as `leave` does now): followers settle and re-send, never
-   `Uncertain` for what was not taken.
-3. Break every pipe it served and its own tab's; each client keeps what it has not had acknowledged, and dials again.
-4. `Node.closeNow()`: what the node holds made durable, every file closed (`stopNow`); `opening?.close()`; `letGo()`.
-5. The lock is let go of as `hold` returns, after `node.close()`, as now: so after every file is closed (invariant 1).
-6. The worker is then a follower like any other: it does not get in line again while a visible worker wants (above).
+`yield` is its own procedure, not `leave()`: the worker stays, as a follower, its tab's timers and everything of its
+tab's kept.
+
+1. **Stop taking.** From now, asks said to this leadership are not done; what was taken is answered first (answers go
+   out before `{left}`, FIFO from one sender), and what was not is the next's, by #36's rule.
+2. **Say it left, and believe it.** `{left, from: epoch}` on the channel; and, as BroadcastChannel does not echo a
+   message to its sender, the worker does to itself what a follower does on hearing it: `ended.add(epoch)`,
+   `holder = leading = undefined`, so that what its own tab asks from now is kept for the next leadership, never said
+   to its own dead one (which would answer nothing, and have it said to be `Uncertain`, though it was never sent).
+3. **Close.** Every pipe it served is closed and its own tab's direct pipes with them (`Node.closeNow` closes every
+   wire): each client keeps what it has not had acknowledged, and dials again, now carried to the next holder.
+   `Node.closeNow()` makes durable what the node holds and closes every file; `opening?.close()`; `letGo()`.
+4. **Let go.** `hold` returns after `node.close()`, and the lock is let go of as the lock's callback returns: after every
+   file is closed (invariant 1). `contending` is cleared only there, in the callback's `finally`, never before
+   `node.close()` has resolved, so that no new request for the lock is made while this one is still held.
+5. **Step aside.** The worker is now a hidden follower that has heard a `{want}`: it steps aside, as above.
+6. **Unlike `leave()`**: the tab's timers (`timers`, worker.ts:373-374: editors' seals, a client's linger and its
+   dialling again) are not cleared, `leaving` is not set, and nothing is said to the tab but what any follower says.
 
 The worker that gets the lock opens the store as any holder does now, with `take`'s wait for a file the browser still
 holds (volume-opfs.ts:38, `HELD_WITHIN` 2 s), says `{holding}` and then `{leader, visible}`, and answers what was kept
@@ -146,7 +188,8 @@ for it.
 
 - **Hidden**, leader: nothing at once; it yields once the rules above say so. A tab hidden and shown again within
   `HIDDEN_FOR` costs nothing.
-- **Visible**, follower: it wants after `SETTLE`. A tab merely glanced at (`< SETTLE`) costs nothing.
+- **Visible**, follower: it wants after `SETTLE`, and stops stepping aside at once. A tab merely glanced at (`< SETTLE`)
+  costs nothing.
 - **pagehide / freeze**: as now (`away`, browser.ts:213): seal and send what editors typed, tell the worker `{away}` and
   terminate it, which for a freeze lets it run its `{away}` to the end first, the store let go of in about 110 ms. A
   **close** cannot be helped: the closing tab's worker is stopped forcibly within about a millisecond, and its lock and
@@ -157,13 +200,14 @@ for it.
 
 ### When no tab is visible
 
-Nothing moves: no worker wants, and the holder keeps the store, as now. A window minimised, the machine locked, or
-every tab of the origin in the back: the store stays where it is, run as fast as the browser lets a hidden tab run.
-Leadership moves again only once a tab is visible for `SETTLE`.
+No worker wants, and the holder keeps the store, as now: a window minimised, the machine locked, or every tab of the
+origin in the back, the store stays where it is, run as fast as the browser lets a hidden tab run. A `{want}` said then
+(by a script; no worker says one) costs at most one hand-over each `TENURE`, and has hidden workers step aside for
+`HEARD_WITHIN` at most.
 
 ### Two or more visible
 
-A worker wants only from a hidden holder: no hand-over between visible tabs (two windows side by side).
+A worker wants only from a holder that says it is hidden: no hand-over between visible tabs (two windows side by side).
 
 ### Hysteresis
 
@@ -171,13 +215,31 @@ Three rules keep switching tabs from thrashing the store between workers:
 
 - `SETTLE` (1 s): a tab only glanced at never wants.
 - `HIDDEN_FOR` (1 s): a leader hidden and shown again soon never yields.
-- `TENURE` (5 s): at most one hand-over in any 5 s, however a script or the user switches.
+- `TENURE` (5 s): no worker that ran the node yields within 5 s of beginning to, however a script or the user switches.
 
 A same-origin script can say `{want}` at will (as it can say anything on the channel, or open the device itself): the
 most it can cost is one hand-over each `TENURE`.
 
 The three figures are first values, to be set from the measured cost of a hand-over (below): `TENURE` at least 20
 times a hand-over's cost, so that hand-overs take under 5 % of the store's time whatever the switching.
+
+### The bound (invariant 4)
+
+From a visible tab's wanting to its worker running the node:
+
+- **Usually one hand-over:** the holder's yield (closeNow and closing files: tens of ms) + the lock passing + the next
+  opening the store (to be measured by store size in PR 1), after `HIDDEN_FOR` and `TENURE` have passed on the holder.
+- **K hidden workers in line that did not step aside** (starved, so that they never ran to hear the `{want}`): the lock
+  is granted to each in turn, by the browser, whether it runs or not; each, as it runs, finds itself hidden with a `{want}`
+  heard within a silence and the visible worker in line, and returns from the lock's callback at once without opening
+  the store (a worker granted the lock while a visible one wants defers to it: no `TENURE` for one that never ran the
+  node). So the bound is the holder's yield, plus, for each of the K, as long as the OS keeps it from running (seconds
+  each under load, as measured), plus one opening of the store. K is at most the number of hidden tabs of the origin.
+- **The OS sets the rest**: a starved holder yields only once it runs; a hand-over to a visible worker is then as quick
+  as that worker is.
+
+`measure_leader` in PR 2 measures only once leadership has settled (it waits for the writer's tab to run the node
+before the first sample), and reports the hand-over itself separately.
 
 ## Cost of a hand-over
 
@@ -193,8 +255,24 @@ What a hand-over does, and what it is expected to cost (to be measured in PR 1 a
 - **The node's own sessions**: a hand-over restarts the node, so every relay session and direct link is dialled again,
   and catch-up with peers starts from what the store holds. With `TENURE` that is at most once each 5 s; in use, once each
   time the user comes back to the origin after leaving it.
-- **What clients see**: pipes break and are dialled again, as on a tab put away now: `status` false then true; nothing
-  acknowledged is lost, unacknowledged writes and unsealed typing are sent again.
+- **What every client of every tab sees**, as on a tab put away now (`Client.#lost`, client.ts:1001-1023):
+  - its pipe breaks: `status` false, then true once it has dialled again, 100 ms after a pipe that was well, 200 ms after
+    one that never came up, and so on;
+  - **every call it made and every handler it serves fault "lost"**: an RPC in flight across a hand-over fails, and the
+    application must call again;
+  - every window is marked unsettled and every answer `stale` until asked again of the next node; asks are asked again;
+  - nothing acknowledged is lost; unacknowledged writes and unsealed typing are sent again.
+
+**Weighed.** The stall removed is of every write, text and window of the visible tab, for as long as the hidden leader
+is starved: up to 10 s at a time under load, and p95 6 to 21 times worse idle (Why). The cost added is, once per
+hand-over (at most each `TENURE`, in use once each time the user comes back to the origin): ~200 ms of reconnecting,
+windows and answers stale until re-asked, and every RPC in flight failed "lost". The second is the one a user could
+notice: an app mid-call as the user switches back sees one call fail, where now it waits seconds for every call.
+
+**Calls across a hand-over** could be kept alive as writes are: a client would need to re-issue a call the node never
+answered, which is safe only for calls an app declares safe to repeat, and a served handler would need the next node to
+route the reply back; both are changes to the client and the node's call protocol, not to which tab leads. Out of scope
+here, and recorded as an open item (an RPC failed "lost" on a hand-over is the same as one failed now on a tab put away).
 
 ## Failure modes
 
@@ -207,17 +285,22 @@ What a hand-over does, and what it is expected to cost (to be measured in PR 1 a
 - **The yielding holder is killed mid-yield** (its tab closed, or frozen and discarded): as a close or a freeze now. The
   lock and files are let go of by the browser; nothing acknowledged is lost (only durable writes are acknowledged); what
   it took and did not answer is `Uncertain`, as now.
-- **The wanting tab goes before it has the store** (hidden, closed): it has the lock in its turn all the same, or its
-  place is given up as it closes; once it holds the store hidden, it yields again only to another visible tab that wants,
-  under `TENURE`. Never two hand-overs within `TENURE`.
-- **A hidden worker ahead in line does not hear `{want}`** (its renderer starved): it may have the lock first, as a
-  hidden holder, and yields after `TENURE`: the cost is one more hand-over, bounded.
+- **The wanter closes, or is hidden, before it takes the lock**: its place in line goes with it, or it has the lock in
+  its turn and, hidden, keeps it until another visible tab wants (no `TENURE` breach: it is a new tenure). Hidden workers
+  that stepped aside for it get in line again within `HEARD_WITHIN` (no `{want}` renews), or on the next `{holding}`.
+- **`{want}` crosses the holder's `{seen: true}`**: the holder, visible, ignores it; the wanter stops wanting as it hears
+  `{seen: true}`; those who stepped aside get in line again within `HEARD_WITHIN`.
+- **A hidden worker ahead in line does not hear `{want}`** (its renderer starved): granted the lock, it defers at once as
+  it runs (see The bound): the cost is how long the OS keeps it from running.
 - **Files still held by the browser** after the old holder closed them (Chromium has been seen to hold them a while):
   `take` waits up to `HELD_WITHIN` for each, as now; past that the store is said to be locked, and tried again as its
   clients dial.
-- **Storage fails mid-yield**: the node fails as now (`fail`), every tab is told, and the next to hold tries again.
+- **Storage fails as the yielding holder makes durable what it holds**: `Node.closeNow` sets `#stopped` before stopping
+  (node.ts), so `fail()` is not fired: the other tabs are not told the store failed, and the next holder opens what is
+  durable. Nothing acknowledged is lost (acknowledged means durable already); what the failed flush held, unacknowledged,
+  is sent again by its clients. Safe; the failure is said in the yielding worker's log only.
 - **Flapping visibility** (a tab dragged between windows, a laptop lid): bounded by the three rules.
-- **Two windows of one origin in two browsers profiles**: separate origins' storage; nothing shared.
+- **Two windows of one origin in two browser profiles**: separate origins' storage; nothing shared.
 
 ## What does not work, and why
 
@@ -243,20 +326,33 @@ What a hand-over does, and what it is expected to cost (to be measured in PR 1 a
 ## Test plan
 
 - **Node harness (`web/test/worker.ts`)**, on a clock wholly the test's (`virtually`):
-  - a hidden holder yields to a visible follower that wants, after `HIDDEN_FOR` and `TENURE`, and not before;
+  - a hidden holder yields to a visible follower that wants, after `HIDDEN_FOR` and `TENURE`, and not before; a `{want}`
+    heard early yields at `max(hiddenSince + HIDDEN_FOR, ranSince + TENURE)`;
+  - the holder idle for longer than a silence before the tab switch (nothing heard from it): the visible tab still wants,
+    and has the store;
+  - the wanter closed mid-hand-over; a `{want}` crossing the holder's `{seen: true}`; a `{want}` from a script with every
+    tab hidden: in each, every hidden worker back in line within `HEARD_WITHIN`, and the store held by someone, never
+    left with nobody in line;
+  - the yielding tab's own non-AGAIN ask, made as it yields: said to the next leadership, done once, never `Uncertain`;
+  - the yielding tab's timers (an editor's seal, a client's dialling again) kept across its yield;
+  - `drainAway` and a yield at once: no yield, the drain done;
+  - `line.abort()` after the lock was granted: the callback returns at once, opening nothing;
+  - a worker granted the lock while a visible one wants, hidden: defers at once;
   - no worker opens a file of the store while another has one open (the fake OPFS refuses a second handle; the test
     also asserts no two workers ever hold handles at once, sampled at every step);
   - every acknowledged write is read back after any number of hand-overs (the wide fuzz extended with visibility
     changes as one more way holders go);
   - #36's at-most-once checks hold across hand-overs (the wide fuzz's outcome rules);
   - switching visibility every 100 ms for a minute makes at most one hand-over each `TENURE`;
-  - no tab visible: no hand-over, whatever is wanted;
-  - a `{want}` from a script that is no worker: at most one hand-over each `TENURE`.
+  - no tab visible: no hand-over, whatever is wanted but by a script, and that one at most each `TENURE`.
 - **Real Chrome (`web/test/tabs.ts`)**, headless with backgrounding on (the `held` Chrome), tabs brought to the front by
-  CDP: the visible tab runs the node within `SETTLE + HIDDEN_FOR + hand-over` of becoming visible; writes and live text
-  across a hand-over, none lost; a visible leader closed, the next tab served once the browser lets go (the bound test).
-- **WING-PC, loaded** (`measure_leader`): the visible tab's p95 for writes, live text and windows within 2 times the
-  visible-leader case, and nothing over 1 s, where now nothing finishes.
+  CDP: the visible tab runs the node within `SETTLE + max(HIDDEN_FOR, what is left of TENURE)` + a hand-over of becoming
+  visible, unloaded (OS starvation is no part of a headless CI run's bound; WING-PC's loaded run measures it); writes and
+  live text across a hand-over, none lost; a call in flight across a hand-over faults "lost", once; a visible leader
+  closed, the next tab served once the browser lets go (the bound test).
+- **WING-PC, loaded** (`measure_leader`, from when leadership has settled): the visible tab's p95 for writes, live text
+  and windows within 2 times the visible-leader case, and nothing over 1 s, where now one write waits up to 10 s; and the
+  hand-over's own latency, loaded, reported separately.
 
 ### Bounds the browser sets (written with PR 1, as `tab-load`'s tests)
 
