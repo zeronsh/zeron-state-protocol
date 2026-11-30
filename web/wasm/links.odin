@@ -36,6 +36,9 @@ ANNOUNCES :: 4 // at once, then 0.3, 1.2 and 4.8 seconds apart
 ANNOUNCE_AFTER :: 300 * time.Millisecond
 MAX_CANDIDATES :: 16
 BEACON :: pipe.Type(0x44)
+// What a link that may be to a process gone is given to answer a poke, before another is sought: long enough for a busy
+// machine to say something, short enough that a device that started again is reached again soon. As zspd's (host).
+SUSPECT_WAIT :: 3 * time.Second
 
 @(private)
 Udp :: struct {
@@ -76,12 +79,17 @@ Peer :: struct {
 	told_link:  ^pipe.Link, // the link whose handshake it is: an answered one was told of nothing
 	far:        bool, // beyond a NAT
 	used:       time.Tick,
+	answered:   time.Tick, // something was heard, last
 	knocks:     int, // left
 	next_knock: time.Tick,
 	tried:      time.Tick, // when candidates were last sent
 	ever_tried: bool,
 	heard:      time.Tick, // a beacon, last answered
 	owed:       bool, // candidates are to be sent once the outside address is known
+	suspect:    time.Tick, // since when the link may be to a process gone (a beacon came while it has a session), if set
+	suspect_at: pipe.Address, // where that beacon said the device is
+	reknocks:   int, // left, of knocking anew beside a link that did not answer
+	next_reknock: time.Tick,
 }
 
 udp: Udp
@@ -305,6 +313,14 @@ peer_answer :: proc(packet: []byte, from: pipe.Address, local: [16]byte) {
 	send_to(pipe.link_hello(p.answer, buf[:], now_us()), from, local) // told of nothing: see Peer.told
 }
 
+// Sends the handshake this device dialled to an address it chose, and keeps where (Peer.told).
+@(private)
+peer_hello :: proc(p: ^Peer, l: ^pipe.Link, to: pipe.Address, local: [16]byte = {}) {
+	buf: [pipe.PACKET]byte
+	send_to(pipe.link_hello(l, buf[:], now_us()), to, local)
+	peer_told(p, l, to)
+}
+
 @(private)
 peer_told :: proc(p: ^Peer, l: ^pipe.Link, to: pipe.Address) {
 	if p.told_link != l {
@@ -337,6 +353,7 @@ peer_heard :: proc(p: ^Peer, l: ^pipe.Link, from: pipe.Address, local: [16]byte,
 	pipe.path_answered(&p.path, l)
 	p.far = !address_near(p.path.address)
 	p.used = time.tick_now()
+	p.answered = p.used
 	if l.state == .Closed {
 		if l == p.link {
 			peer_drop(p) // told so: its session ends now, and no call is put on it meanwhile
@@ -365,7 +382,7 @@ peer_opened :: proc(p: ^Peer, l: ^pipe.Link) {
 		}
 		p.link, p.answer = p.answer, nil
 	}
-	p.knocks = 0
+	p.knocks, p.reknocks, p.suspect = 0, 0, {}
 	p.session = zsp.session_open(&node, .Peer, peer_dials(p), p.device)
 	session_link(p.session, p.link)
 }
@@ -403,6 +420,7 @@ peer_drop :: proc(p: ^Peer) {
 		}
 	}
 	p.link, p.answer = nil, nil
+	p.suspect, p.reknocks = {}, 0
 	peer_untold(p)
 }
 
@@ -624,13 +642,17 @@ beacon_heard :: proc(packet: []byte, from: pipe.Address) {
 	}
 	p := peer_for(device)
 	report(.Debug, "a beacon")
-	if p == nil || p.session != nil {
+	if p == nil {
 		return
 	}
 	at := from
 	at.port = u16(port)
 	if !pipe.address_usable(at) {
 		return // a beacon that says it is nowhere
+	}
+	if p.session != nil {
+		peer_suspect(p, at)
+		return
 	}
 	if p.knocks > 0 {
 		// Heard by another road, which may be the one that works; or again, our answer having been lost.
@@ -651,6 +673,44 @@ beacon_heard :: proc(packet: []byte, from: pipe.Address) {
 		beacon_send(at) // so that it knows to: where it says it is, its own socket, for others may share the port it says from
 	}
 	peer_knock(p)
+}
+
+// A beacon from a device this one has a session with. A device with a session says none but when it starts, or its
+// network changes; so it may have started again, and the link here be to a process that is gone, which a quiet link
+// would not find out for a long while, nor would the other dial, not being the one to. Or the beacon may be an old one,
+// said again by anyone, for none is bound to a time. So nothing is believed of it: the link is poked, and a live peer
+// answers that at once, which settles it. Only if nothing comes back on the link for SUSPECT_WAIT is another sought
+// (peer_silent), and the link it makes gives way only once it is proven. As zspd's (host).
+@(private)
+peer_suspect :: proc(p: ^Peer, at: pipe.Address) {
+	if p.suspect != {} || p.link == nil {
+		return // being looked into already
+	}
+	p.suspect, p.suspect_at = time.tick_now(), at
+	pipe.link_poke(p.link)
+}
+
+// The link did not answer: the dialler knocks anew where the beacon said, beside the old link; the other tells the
+// dialler where it is, so that it knocks.
+@(private)
+peer_silent :: proc(p: ^Peer) {
+	report(.Debug, "a link that answered nothing, sought anew")
+	if !peer_dials(p) {
+		beacon_send(p.suspect_at)
+		return
+	}
+	if p.answer == nil {
+		l := new(pipe.Link)
+		if !pipe.link_dial(l, keys.secret, p.device, node.space, zsp.node_stamp(&node).time) {
+			free(l)
+			return
+		}
+		p.answer = l
+		peer_wire(p, l)
+		peer_untold(p)
+	}
+	p.reknocks = KNOCKS
+	p.next_reknock = time.tick_now()
 }
 
 @(private)
@@ -700,6 +760,28 @@ links_run :: proc() {
 			peer_drop(p)
 		}
 		if p.session != nil {
+			if p.suspect != {} {
+				if time.tick_diff(p.suspect, p.answered) >= 0 {
+					p.suspect = {} // it answered: alive
+				} else if time.tick_diff(p.suspect, now) >= SUSPECT_WAIT {
+					p.suspect = {}
+					peer_silent(p)
+				}
+			}
+			if p.reknocks > 0 && time.tick_diff(p.next_reknock, now) >= 0 {
+				p.reknocks -= 1
+				p.next_reknock = time.tick_add(now, KNOCK_EVERY)
+				if p.answer != nil && p.answer.state != .Open {
+					peer_hello(p, p.answer, p.suspect_at)
+					if p.reknocks == 0 {
+						pipe.link_destroy(p.answer) // never answered: let go
+						free(p.answer)
+						p.answer = nil
+					}
+				} else {
+					p.reknocks = 0
+				}
+			}
 			// Its last word heard, a session that has ended is done with, and what its calls still had on their way.
 			if p.session.closing && len(zsp.session_output(p.session)) == 0 && pipe.link_said(p.link) {
 				pipe.link_close(p.link)
@@ -793,6 +875,12 @@ links_deadline :: proc() -> (wait: time.Duration, ok: bool) {
 			}
 			if p.far {
 				nearer(&due, at(p.used, NAT_IDLE + time.Millisecond))
+			}
+			if p.suspect != {} {
+				nearer(&due, at(p.suspect, SUSPECT_WAIT))
+			}
+			if p.reknocks > 0 {
+				nearer(&due, at(p.next_reknock, 0))
 			}
 		} else if p.knocks > 0 {
 			nearer(&due, at(p.next_knock, 0))

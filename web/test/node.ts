@@ -1294,6 +1294,60 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await Promise.all([a.close(), again.close(), c.close()]);
 }
 
+// A device whose process went without a word, and started again elsewhere, is found again soon by the beacon it says as it
+// starts, though the link to where it was has not yet been given up: as zspd finds it (host's peer_suspect), the link is
+// asked after, and when nothing answers, the device is sought where the beacon says. Else it was found only once the dead
+// link was given up, 14 s on, if a beacon came after that, which none does.
+{
+  const owner = join(TMP, "again-owner");
+  const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
+  const ip = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
+  const hear = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
+  const muted = new Set<number>(); // a process gone: nothing it sends goes, nothing comes to it
+  const sent: { from: number; to: number; type: number }[] = [];
+  const datagrams = (port: number) => ({
+    port,
+    interfaces: () => [{ ip, broadcast: Uint8Array.of(127, 0, 0, 255) }],
+    send(_to: Uint8Array, to: number, data: Uint8Array) {
+      if (muted.has(port)) return;
+      for (const at of to === 9083 ? [...hear.keys()].filter((p) => p !== port) : [to]) {
+        sent.push({ from: port, to: at, type: data[0] });
+        const receive = hear.get(at);
+        if (receive && !muted.has(at)) queueMicrotask(() => receive(ip, port, data.slice()));
+      }
+    },
+    listen(receive: (ip: Uint8Array, port: number, data: Uint8Array) => void) {
+      hear.set(port, receive);
+    },
+    close() {
+      hear.delete(port);
+    },
+  });
+  const until = async (what: string, f: () => boolean, within = 5000) => {
+    for (const end = Date.now() + within; !f(); await new Promise((done) => setTimeout(done, 10))) {
+      if (Date.now() > end) throw new Error("never: " + what);
+    }
+  };
+  const a = await Node.open({ volume: new MemoryVolume(), module, datagrams: datagrams(40011), log: () => {} });
+  const kept = new MemoryVolume();
+  const b = await Node.open({ volume: kept, module, datagrams: datagrams(40012), log: () => {} });
+  execFileSync(BIN, ["admit", owner, a.key, "1"]);
+  execFileSync(BIN, ["admit", owner, b.key, "1"]);
+  const roster = readFileSync(join(owner, space, "roster"));
+  assert(a.adopt(roster) && b.adopt(roster));
+  const opened = Date.now();
+  await until("a links to b directly", () => sent.some((p) => p.from === 40011 && p.to === 40012 && p.type === 0x43));
+  // Once a's own beacons are over (at once, then 0.3, 1.2 and 4.8 s apart), which b would hear and dial by.
+  await new Promise((done) => setTimeout(done, Math.max(0, opened + 7000 - Date.now())));
+  muted.add(40012);
+  await b.close();
+  const start = Date.now();
+  const again = await Node.open({ volume: kept, module, datagrams: datagrams(40013), log: () => {} });
+  await until("a links to b where it is now, before the old link is given up", () => sent.some((p) => p.from === 40011 && p.to === 40013 && p.type === 0x43), 9000);
+  assert(Date.now() - start < 9000);
+  await Promise.all([a.close(), again.close()]);
+}
+
 // A member that says it is at port 0, or anywhere that is nobody, is sent nothing there: it is knocked for only where it
 // could be.
 {
