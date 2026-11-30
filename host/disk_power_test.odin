@@ -7,6 +7,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "../tests/sweep"
 import "../tests/testlog"
 import "../zsp"
 
@@ -255,6 +256,10 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
 	for seed in first ..< first + runs {
 		sweep_seed(t, defined ? "ZSP_HOST_POWER_FIRST" : "", defined ? "ZSP_HOST_POWER_SEEDS" : "", seed, loc)
+		// What a seed read back, as each segment and file it reads whole, let go of with it: else the run holds every
+		// seed's, some 2.5 MB each, and the thousands the sweep runs come to more than the machine has.
+		testing.expectf(t, sweep.temp_held() < 1 << 20, "seed %d begins with %d bytes still held of those before it", seed, sweep.temp_held())
+		defer free_all(context.temp_allocator)
 		// Named by the test's generator, not the seed's: see a_power_run_is_its_seeds_alone.
 		base, _ := os.temp_directory(context.temp_allocator)
 		root, err := os.make_directory_temp(base, "zsp-power-*", context.allocator)
