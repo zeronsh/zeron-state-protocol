@@ -831,6 +831,15 @@ on_hello :: proc(s: ^Session, r: ^Reader) -> Fault {
 @(private)
 session_settle_membership :: proc(s: ^Session) {
 	n := s.node
+	// One that a roster taken and yet to be kept would allow less is let in only once it is kept: judged by the one
+	// before, it would be told and given what it is to have no more (session_authorize at the switch).
+	if n.staged != nil && staged_narrows(n, s) {
+		session_narrow(s)
+		if s.role != .Open {
+			send_roster(s)
+		}
+		return
+	}
 	if s.role == .Open {
 		if n.keys == nil {
 			session_fail(s, .Denied)
@@ -867,9 +876,65 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 	}
 	s.peer_serial = r.serial
 	cells_close(s)
-	at := frame_begin(&s.out, .Roster)
-	append(&s.out, ..r.bytes)
-	frame_end(&s.out, at)
+	if !s.narrowed {
+		at := frame_begin(&s.out, .Roster)
+		append(&s.out, ..r.bytes)
+		frame_end(&s.out, at)
+		return
+	}
+	// To one said nothing more meanwhile, as a newer roster passed on while one taken is kept: ahead of what was made for
+	// it since, which waits, and with what was made before, which goes. Nothing made since is a frame cut short there:
+	// frames are closed as it is marked (session_narrow).
+	frame: [dynamic]byte
+	defer delete(frame)
+	at := frame_begin(&frame, .Roster)
+	append(&frame, ..r.bytes)
+	frame_end(&frame, at)
+	mark := s.sent + int(s.narrowed_at - s.taken)
+	inject_at_elems(&s.out, mark, ..frame[:])
+	s.narrowed_at += u64(len(frame))
+}
+
+// Says nothing more to a session, from what has been made for it now, until the roster taken is kept: see
+// session_sayable, and narrowed_release.
+@(private)
+session_narrow :: proc(s: ^Session) {
+	if s.narrowed {
+		return
+	}
+	cells_close(s)
+	s.narrowed = true
+	s.narrowed_at = session_produced(s)
+}
+
+// The roster taken is kept: what was made for a session said nothing more meanwhile goes, if it carries nothing of
+// what the session may no longer have. Nothing that does should have been made (see session_narrow's callers, and what
+// each that makes anything for a session does while it is so), but whatever way it was, it does not go: the session ends
+// there, what was made before goes, and it begins again, told by the roster kept. Frames that carry nothing of any
+// scope go as made: rosters, presence, acknowledgements and what was taken, and an error.
+@(private)
+narrowed_release :: proc(s: ^Session) {
+	mark := s.sent + int(s.narrowed_at - s.taken)
+	r := Reader{buf = s.out[mark:]}
+	for r.pos < len(r.buf) && !r.bad {
+		frame := read_bytes(&r)
+		if r.bad || len(frame) == 0 {
+			break
+		}
+		#partial switch Message(frame[0]) {
+		case .Roster:
+			if s.role != .Open {
+				continue // a peer's: a roster, signed; a local client's says what it may read, and with which keys
+			}
+		case .Presence, .Ack, .Took, .Error:
+			continue
+		}
+		resize(&s.out, mark)
+		s.narrowed = false
+		session_fail(s, .Failed)
+		return
+	}
+	s.narrowed = false
 }
 
 SAYS_WHOSE :: 0x80 // with the rights in a scope: what is written there says who wrote it
@@ -3336,7 +3401,7 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 		for to in n.sessions {
 			// What was committed before goes before: all of it, to everyone it goes to, or nothing yet. Whole frames,
 			// whether the signal goes after them or not.
-			if to.ready && to.peer == device {
+			if to.ready && to.peer == device && !to.narrowed {
 				flushed := flush_changes(to)
 				cells_close(to)
 				if !flushed {
@@ -3346,7 +3411,7 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 		}
 		for to in n.sessions {
 			if to.ready && to.peer == device {
-				if session_backlog_beyond(to, len(rest) + 64, LINK_QUEUE) {
+				if to.narrowed || session_backlog_beyond(to, len(rest) + 64, LINK_QUEUE) {
 					continue // dropped, as a router would: what matters is sent again, and its sender slows
 				}
 				cells_close(to)
@@ -3680,6 +3745,9 @@ pump :: proc(s: ^Session) {
 @(private)
 flush_changes :: proc(s: ^Session, high := max(int), windowed := false, first := false) -> bool {
 	n := s.node
+	if s.narrowed {
+		return true // nothing more is said to it until the roster taken is kept, and its changes are owed until then
+	}
 	// Whoever flushes, the counts are owed until pump has told them.
 	s.counts_due ||= s.cursor != n.events.next
 	if s.cursor < n.events.first && !s.missed && s.cursor >= n.events.known {

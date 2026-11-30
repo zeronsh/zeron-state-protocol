@@ -921,6 +921,9 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 		if l.far.have || (l.once && l.far.call != 0) {
 			continue // another answers
 		}
+		if l.session != nil && zsp.session_held(l.session) {
+			continue // nothing is said to it while a roster is kept that may let it read less: answered once it is
+		}
 		if l.once && len(l.far.near) > 0 && !l.far.sure {
 			continue // once what it is about is had, and confirmed
 		}
@@ -977,6 +980,9 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 		}
 	}
 	#reverse for l in f.live {
+		if l.session != nil && zsp.session_held(l.session) && !l.session.closing {
+			continue // told once the roster is kept
+		}
 		if l.over {
 			answer_flag(l, {faulty = true})
 		}

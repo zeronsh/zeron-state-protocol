@@ -278,9 +278,7 @@ node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 	// And whoever it would allow less is said nothing more meanwhile: after the forward, which it is to have.
 	for s in n.sessions {
 		if !s.narrowed && !s.closing && staged_narrows(n, s) {
-			cells_close(s)
-			s.narrowed = true
-			s.narrowed_at = session_produced(s)
+			session_narrow(s)
 		}
 	}
 	n.next_save += 1
@@ -326,11 +324,17 @@ node_saved :: proc(n: ^Node, token: u64, ok: bool) -> bool {
 node_switch :: proc(n: ^Node, later: bool) -> bool {
 	st := n.staged
 	held := make([dynamic]u32, context.temp_allocator) // by id: what is done for one may let go of another
+	deferred := make([dynamic]u32, context.temp_allocator) // let in once this is kept: see session_settle_membership
 	for s in n.sessions {
 		if later && (session_held(s) || s.narrowed) {
 			append(&held, s.id)
 		}
-		s.narrowed = false
+		if s.narrowed {
+			if !s.ready && s.greeted && s.accepted {
+				append(&deferred, s.id)
+			}
+			narrowed_release(s)
+		}
 	}
 	n.staged = nil
 	r := st.roster
@@ -400,7 +404,9 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 			// One that waits for a roster, as where this end knew none, has it now, whoever brought it, if it is as new as
 			// the one the peer said it has: judged by it, both the peer and, at a device, whether this one still belongs.
 			// Calls' sessions as peers': each end of one is ready as the other is.
-			if s.greeted && s.accepted && !s.closing && s.role != .Open && s.promised <= n.roster.serial {
+			// And a local client let in only now.
+			let_in := s.role != .Open && s.promised <= n.roster.serial || s.role == .Open && slice.contains(deferred[:], s.id)
+			if s.greeted && s.accepted && !s.closing && let_in {
 				session_authorize(s)
 				if s.ready {
 					append(&woken, s.id)
@@ -479,14 +485,26 @@ staged_narrows :: proc(n: ^Node, s: ^Session) -> bool {
 		return false
 	}
 	m := roster_member(&st.roster, s.peer)
-	if m == nil && s.peer_relay && roster_member(&n.roster, s.peer) == nil {
+	was := roster_member(&n.roster, s.peer)
+	if m == nil && s.peer_relay && was == nil {
 		return false // a relay that is no member, trusted alike by both
 	}
-	if m == nil || !member_active(m) {
-		return len(s.grants) > 0
+	// What it may do now: by its grants, once it is let in; before, by the roster kept, which would let it in.
+	before :: proc(s: ^Session, was: ^Member, scope: Scope) -> Rights {
+		if s.ready {
+			return session_rights(s, scope)
+		}
+		return member_rights(was, scope) if was != nil && member_active(was) else {}
 	}
 	for info in n.roster.scopes {
-		if card(session_rights(s, info.id) - member_rights(m, info.id)) > 0 {
+		now := before(s, was, info.id)
+		if m == nil || !member_active(m) {
+			if now != {} {
+				return true
+			}
+			continue
+		}
+		if card(now - member_rights(m, info.id)) > 0 {
 			return true
 		}
 	}
