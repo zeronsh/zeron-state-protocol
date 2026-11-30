@@ -33,9 +33,28 @@ export interface Datagrams {
   send(ip: Uint8Array, port: number, data: Uint8Array): void;
   /** The same to everyone on a network, by a socket that may broadcast, which `send`'s should not: `send` if not said. */
   announce?(ip: Uint8Array, port: number, data: Uint8Array): void;
-  /** This machine's addresses, each with its network's broadcast address if it is IPv4. */
-  interfaces(): { ip: Uint8Array; broadcast?: Uint8Array }[];
+  /**
+   * This machine's addresses, each with its network's broadcast address if it is IPv4, and of an IPv6 one what the
+   * system says of it. An IPv6 address it says nothing of is told to no peer, and while the machine has any but its own
+   * (::1) and its links' (fe80::/10), the device sends by IPv6 to nobody else: it may be the source the system picks,
+   * and made from the network card's hardware address (SPEC.md §14).
+   */
+  interfaces(): { ip: Uint8Array; broadcast?: Uint8Array; v6?: V6State }[];
   close(): void;
+}
+
+/** What the system says of one of this machine's IPv6 addresses. */
+export interface V6State {
+  /** RFC 4941's, made afresh every so often. */
+  temporary: boolean;
+  /** To be used no longer. */
+  deprecated: boolean;
+  /** Not yet known to be this machine's alone. */
+  tentative: boolean;
+  /** Found not to be. */
+  duplicate: boolean;
+  /** Temporary, and picked by the system as a source over any other address of its /64 (Linux: use_tempaddr 2). */
+  preferred: boolean;
 }
 
 export interface NodeOptions {
@@ -706,10 +725,18 @@ export class Node {
           const d = this.#options.datagrams;
           (d?.announce ?? d?.send)?.call(d, view(ip, 16).slice(), port, view(ptr, len).slice());
         }, undefined),
+      // 24 bytes each: the address, its broadcast address or 0 (4), what the system says of it (1, as
+      // web/wasm/links.odin's interfaces reads it), and 0 (3).
       udp_interfaces: (into: number, most: number) => {
         const list = (this.#options.datagrams?.interfaces() ?? []).slice(0, most);
-        const b = view(into, 20 * list.length);
-        list.forEach((i, k) => (b.set(i.ip, 20 * k), b.fill(0, 20 * k + 16, 20 * k + 20), i.broadcast && b.set(i.broadcast, 20 * k + 16)));
+        const b = view(into, 24 * list.length);
+        list.forEach((i, k) => {
+          b.set(i.ip, 24 * k);
+          b.fill(0, 24 * k + 16, 24 * k + 24);
+          if (i.broadcast) b.set(i.broadcast, 24 * k + 16);
+          const v = i.v6;
+          if (v) b[24 * k + 20] = 1 | (+v.temporary << 1) | (+v.deprecated << 2) | (+v.tentative << 3) | (+v.duplicate << 4) | (+(v.preferred && v.temporary) << 5);
+        });
         return list.length;
       },
       say: (level: number, ptr: number, len: number) => log(LEVELS[Math.min(4, Math.floor(level / 10))], decoder.decode(view(ptr, len))),

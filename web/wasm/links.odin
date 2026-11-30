@@ -46,6 +46,8 @@ Udp :: struct {
 	asking:    bool,
 	outside:   Maybe(pipe.Address),
 	stun:      Maybe(pipe.Address),
+	stun_limit: pipe.Stun_Limit, // who has been answered lately
+	v6_may:    bool, // may send by IPv6 to others than this machine: see pipe.v6_choose
 	seen:      u64, // events already noticed
 	admitted:  u64, // the roster whose members links were last held to: see peers_admitted
 }
@@ -80,6 +82,9 @@ now_us :: proc() -> pipe.Time {
 @(private)
 send_to :: proc(packet: []byte, to: pipe.Address) {
 	to := to
+	if !pipe.address_is_v4(to) && !udp.v6_may && to.ip != {15 = 1} {
+		return // an address the system could send it from says what no candidate may: see pipe.v6_choose
+	}
 	udp_send(&to.ip[0], u32(to.port), raw_data(packet), len(packet))
 }
 
@@ -98,6 +103,7 @@ links_open :: proc "c" (port: int, size: int) {
 			udp.stun = a
 		}
 	}
+	_ = v6_chosen()
 	node.host.signal = links_signalled
 	node.host.presence = proc(_: rawptr, online: []zsp.Key32) {
 		links_greet(online)
@@ -135,7 +141,9 @@ udp_input :: proc(packet: []byte, from: pipe.Address) {
 	if pipe.is_stun(packet) {
 		reply: [pipe.STUN_REPLY]byte
 		if out := pipe.stun_answer(packet, from, reply[:]); out != nil {
-			send_to(out, from)
+			if pipe.stun_allowed(&udp.stun_limit, from, now_us()) {
+				send_to(out, from)
+			}
 		} else if a, ok := pipe.stun_address(udp.ask[:], packet); ok {
 			udp.outside = a
 			udp.asking = false
@@ -334,23 +342,44 @@ address_near :: proc(a: pipe.Address) -> bool {
 Interface :: struct {
 	address:   pipe.Address,
 	broadcast: Maybe(pipe.Address),
+	flags:     pipe.V6_Flags, // of an IPv6 address, what the system said of it
 }
 
-// Temporary memory.
+// Each is 24 bytes: the address (16), its broadcast address if IPv4 (4, else 0), and of an IPv6 one what the system
+// says of it, a byte of 1 told, 2 temporary, 4 deprecated, 8 tentative, 16 duplicate, 32 preferred (as pipe.V6_Flag
+// has them), and 3 bytes of 0. Temporary memory.
 @(private)
 interfaces :: proc() -> []Interface {
-	raw := make([]byte, 20 * 64, context.temp_allocator)
+	raw := make([]byte, 24 * 64, context.temp_allocator)
 	n := udp_interfaces(raw_data(raw), 64)
 	out := make([]Interface, n, context.temp_allocator)
 	for &i, k in out {
-		e := raw[k * 20:]
+		e := raw[k * 24:]
 		copy(i.address.ip[:], e[:16])
 		i.address.port = u16(udp.port)
 		if e[16] | e[17] | e[18] | e[19] != 0 {
 			i.broadcast = pipe.address_v4(e[16], e[17], e[18], e[19], BEACON_PORT)
 		}
+		i.flags = transmute(pipe.V6_Flags)(e[20] & 63)
 	}
 	return out
+}
+
+// The IPv6 addresses this device tells of, as the system says now, and whether it sends by IPv6 at all (udp.v6_may),
+// which it is so held to until next asked: as links open and as it tells a peer of its addresses. Node says nothing of
+// the cards an address may be made from but their 6 bytes, whose making pipe.v6_from_hardware knows without them.
+// Temporary memory.
+@(private)
+v6_chosen :: proc() -> [][16]byte {
+	all := make([dynamic]pipe.V6_Address, context.temp_allocator)
+	for i in interfaces() {
+		if !pipe.address_is_v4(i.address) {
+			append(&all, pipe.V6_Address{i.address.ip, i.flags})
+		}
+	}
+	chosen := make([dynamic][16]byte, context.temp_allocator)
+	udp.v6_may = pipe.v6_choose(all[:], nil, &chosen)
+	return chosen[:]
 }
 
 // Others have come online at a relay.
@@ -406,12 +435,13 @@ peer_send_candidates :: proc(p: ^Peer) {
 	}
 	for i in interfaces() {
 		a := i.address
-		v4 := pipe.address_is_v4(a)
-		loopback := (v4 && a.ip[12] == 127) || a.ip == {15 = 1}
-		link_local := !v4 && a.ip[0] == 0xfe
-		if !loopback && !link_local {
+		if pipe.address_is_v4(a) && a.ip[12] != 127 {
 			put(&w, a)
 		}
+	}
+	// IPv6's, as pipe.v6_choose has them: none made from a card's hardware address, temporary ones where there are.
+	for ip in v6_chosen() {
+		put(&w, {ip, u16(udp.port)})
 	}
 	zsp.node_signal(&node, p.device, w[:])
 }
@@ -661,5 +691,6 @@ links_destroy :: proc() {
 		free(p)
 	}
 	delete(udp.links)
+	pipe.stun_limit_destroy(&udp.stun_limit)
 	udp = {}
 }

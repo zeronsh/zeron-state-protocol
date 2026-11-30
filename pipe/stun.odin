@@ -1,13 +1,23 @@
 package pipe
 
 import "core:crypto"
+import "core:crypto/siphash"
 import "core:encoding/endian"
 
 // The sliver of RFC 8489 that answers "what address do I have out there?", as asked and as answered.
+//
+// Anyone may ask, from any address they care to write as theirs: so that nobody can have answers sent where they would,
+// in more bytes than they spent asking, a request is answered only if it is at least as large as the answer, and each
+// sender only so often (stun_allowed). A request of ours is made as large as the largest answer, by a SOFTWARE attribute
+// (0x8022), which every server must let pass, understood or not: RFC 5780's PADDING (0x0026), which must be understood,
+// was refused by one public server (stun.sipgate.net) and made another (coturn, at stun.nextcloud.com) answer in 1572
+// bytes; zero bytes beyond the message, which are not STUN, were answered by none of seven. Its text is spaces, which
+// says nothing of what asks.
 
 STUN_MAGIC :: u32(0x2112A442)
-STUN_REQUEST :: 20
-STUN_REPLY :: 44
+STUN_REPLY :: 44 // the largest answer: 20 bytes of header, and an IPv6 XOR-MAPPED-ADDRESS of 24
+STUN_REQUEST :: STUN_REPLY
+STUN_SOFTWARE :: 0x8022
 
 Address :: struct {
 	ip:   [16]byte, // IPv4 is mapped
@@ -57,8 +67,14 @@ address_is_v4 :: proc(a: Address) -> bool {
 
 stun_request :: proc() -> (packet: [STUN_REQUEST]byte) {
 	packet[1] = 1
+	endian.unchecked_put_u16be(packet[2:], STUN_REQUEST - 20)
 	endian.unchecked_put_u32be(packet[4:], STUN_MAGIC)
-	crypto.rand_bytes(packet[8:])
+	crypto.rand_bytes(packet[8:20])
+	endian.unchecked_put_u16be(packet[20:], STUN_SOFTWARE)
+	endian.unchecked_put_u16be(packet[22:], STUN_REQUEST - 24)
+	for &b in packet[24:] {
+		b = ' '
+	}
 	return
 }
 
@@ -67,7 +83,8 @@ is_stun :: proc(packet: []byte) -> bool {
 	return len(packet) >= 20 && packet[0] < 0x40 && endian.unchecked_get_u32be(packet[4:]) == STUN_MAGIC
 }
 
-// Answers a request with the address it came from.
+// Answers a request with the address it came from; or nothing, to one smaller than the answer, which would make whoever
+// asked in another's name an amplifier. That it is answered at all is stun_allowed's to say.
 @(require_results)
 stun_answer :: proc(request: []byte, from: Address, into: []byte) -> []byte {
 	if !is_stun(request) || request[0] != 0 || request[1] != 1 {
@@ -76,6 +93,9 @@ stun_answer :: proc(request: []byte, from: Address, into: []byte) -> []byte {
 	from := from
 	v4 := address_is_v4(from)
 	n := 12 if v4 else 24
+	if len(request) < 20 + n {
+		return nil
+	}
 	into[0], into[1], into[2], into[3] = 1, 1, 0, byte(n)
 	copy(into[4:20], request[4:20])
 	into[20], into[21], into[22], into[23] = 0, 0x20, 0, byte(n - 4)
@@ -118,4 +138,48 @@ stun_address :: proc(request, reply: []byte) -> (a: Address, ok: bool) {
 		at += (n + 3) / 4 * 4
 	}
 	return
+}
+
+// How often a sender is answered: STUN_BURST at once, and then one every STUN_EVERY (32 a second). Ours asks at most
+// once per STUN_WAIT, and only as it offers a peer its addresses; so this is far beyond what devices behind one NAT ask,
+// and holds what one address can have sent it in another's name, at no more bytes than were sent to have it.
+STUN_BURST :: 32
+STUN_EVERY :: Time(31_250)
+STUN_SLOTS :: 1024 // of 8 bytes: 8 KiB, made when the first request is answered
+
+// Who has been answered lately, in a table of fixed size: a sender's slot is chosen by a hash keyed with a secret of
+// this process's, so that nobody can choose senders that share a slot with another, to have it go unanswered, nor
+// grow anything by asking from more addresses. Senders that happen to share one share its answers. Each slot holds
+// when its next answer is due, as the generic cell rate algorithm keeps it (a token bucket in one number).
+Stun_Limit :: struct {
+	key: [16]byte,
+	due: ^[STUN_SLOTS]Time,
+}
+
+// Whether a sender may be answered now; if so, it counts. An IPv6 sender is taken as its /64, all of which a machine
+// may have, and so ask from.
+@(require_results)
+stun_allowed :: proc(l: ^Stun_Limit, from: Address, now: Time) -> bool {
+	if l.due == nil {
+		l.due = new([STUN_SLOTS]Time)
+		crypto.rand_bytes(l.key[:])
+	}
+	ip := from.ip
+	if !address_is_v4(from) {
+		for &b in ip[8:] {
+			b = 0
+		}
+	}
+	slot := &l.due[siphash.sum_1_3(ip[:], l.key[:]) % STUN_SLOTS]
+	due := max(slot^, now)
+	if due - now > (STUN_BURST - 1) * STUN_EVERY {
+		return false
+	}
+	slot^ = due + STUN_EVERY
+	return true
+}
+
+stun_limit_destroy :: proc(l: ^Stun_Limit) {
+	free(l.due)
+	l^ = {}
 }

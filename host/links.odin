@@ -47,6 +47,9 @@ Udp :: struct {
 	no_gso:   bool, // the kernel cannot cut a buffer into datagrams here
 	stun:     net.Endpoint,
 	have_stun: bool,
+	stun_limit: pipe.Stun_Limit, // who has been answered lately
+	prefer_temporary: bool, // the IPv6 socket sends from a temporary address where it can (see pipe.v6_choose)
+	v6_may:   bool, // and may send to others than this machine: none of its addresses the system could send from says what no candidate may
 }
 
 // What this host knows of reaching one device. Survives the link itself.
@@ -99,6 +102,10 @@ udp_open :: proc(h: ^Host, port: int) -> bool {
 		if net.bind(u.socket6, {net.IP6_Any, u.port}) == nil {
 			net.set_blocking(u.socket6, false)
 			u.have6 = true
+			// Windows prefers temporary addresses unasked, wherever it makes them.
+			perr, _ := nbio.set_socket_option(u.socket6, .IPv6_Prefer_Temporary, true)
+			u.prefer_temporary = perr == nil || ODIN_OS == .Windows
+			_ = udp_v6(h)
 			udp_listen(h, u.socket6)
 		} else {
 			net.close(u.socket6)
@@ -154,6 +161,7 @@ udp_close :: proc(h: ^Host) {
 		free(p)
 	}
 	delete(u.links)
+	pipe.stun_limit_destroy(&u.stun_limit)
 	net.close(u.socket)
 	if u.have6 {
 		net.close(u.socket6)
@@ -206,9 +214,35 @@ udp_send :: proc(h: ^Host, packet: []byte, to: pipe.Address) {
 	u := &h.udp
 	if pipe.address_is_v4(to) {
 		net.send_udp(u.socket, packet, address_to(to))
-	} else if u.have6 {
+	} else if udp_may_send6(h, to) {
 		net.send_udp(u.socket6, packet, address_to(to))
 	}
+}
+
+// Whether this host may send to an IPv6 address: to this machine, or anywhere if no address the system could send it
+// from says what no candidate may (pipe.v6_choose). A relay's addresses are known to all who use it, and it tells of
+// none of its own.
+@(private)
+udp_may_send6 :: proc(h: ^Host, to: pipe.Address) -> bool {
+	u := &h.udp
+	return u.have6 && (u.v6_may || h.relay || to.ip == {15 = 1})
+}
+
+// The IPv6 addresses this host tells of, as the system says now, and whether it sends by IPv6 at all (u.v6_may), which
+// it is so held to until next asked. Asked as the host opens and as it tells a peer of its addresses: never meanwhile.
+// Temporary memory.
+@(private)
+udp_v6 :: proc(h: ^Host) -> [][16]byte {
+	u := &h.udp
+	u.v6_may = false
+	if !u.have6 {
+		return nil
+	}
+	chosen := make([dynamic][16]byte, context.temp_allocator)
+	if all, cards, ok := v6_addresses(u.prefer_temporary); ok {
+		u.v6_may = pipe.v6_choose(all, cards, &chosen)
+	}
+	return chosen[:]
 }
 
 @(private)
@@ -220,7 +254,9 @@ udp_input :: proc(h: ^Host, packet: []byte, from: pipe.Address) {
 	if pipe.is_stun(packet) {
 		reply: [pipe.STUN_REPLY]byte
 		if out := pipe.stun_answer(packet, from, reply[:]); out != nil {
-			udp_send(h, out, from)
+			if pipe.stun_allowed(&u.stun_limit, from, now_us()) {
+				udp_send(h, out, from)
+			}
 		} else if a, ok := pipe.stun_address(u.ask[:], packet); ok {
 			u.outside = a
 			u.asking = false
@@ -557,12 +593,13 @@ peer_send_candidates :: proc(p: ^Peer) {
 	}
 	for i in interfaces() {
 		a := address_from({i.address, u.port})
-		v4 := pipe.address_is_v4(a)
-		loopback := (v4 && a.ip[12] == 127) || a.ip == {15 = 1}
-		link_local := !v4 && a.ip[0] == 0xfe
-		if !loopback && !link_local && (v4 || u.have6) {
+		if pipe.address_is_v4(a) && a.ip[12] != 127 {
 			put(&w, a)
 		}
+	}
+	// IPv6's, as pipe.v6_choose has them: none made from a card's hardware address, temporary ones where there are.
+	for ip in udp_v6(h) {
+		put(&w, {ip, u16(u.port)})
 	}
 	zsp.node_signal(&p.space.node, p.device, w[:])
 }

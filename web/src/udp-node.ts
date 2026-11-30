@@ -3,8 +3,9 @@
 
 import { createSocket, type Socket } from "node:dgram";
 import { lookup } from "node:dns/promises";
+import { readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import type { Datagrams } from "./node.ts";
+import type { Datagrams, V6State } from "./node.ts";
 
 const BEACON_PORT = 9083;
 
@@ -34,6 +35,49 @@ function stringOf(ip: Uint8Array): { address: string; v4: boolean } {
   for (let i = 0; i < 16; i += 2) groups.push(((ip[i] << 8) | ip[i + 1]).toString(16));
   return { address: groups.join(":"), v4 };
 }
+
+// What Linux says of each of this machine's IPv6 addresses, by address as 32 hex digits, from /proc/net/if_inet6: its
+// IFA_F_* flags (temporary 0x01, dadfailed 0x08, deprecated 0x20, tentative 0x40), and whether the system picks a
+// temporary address of its interface as a source first (/proc/sys/net/ipv6/conf/<name>/use_tempaddr 2), which a socket
+// in Node cannot ask it to. Elsewhere Node is told none of it: so there no IPv6 address is told of (see Datagrams).
+export function v6States(): Map<string, V6State> {
+  const out = new Map<string, V6State>();
+  if (process.platform !== "linux") return out;
+  let table: string;
+  try {
+    table = readFileSync("/proc/net/if_inet6", "latin1");
+  } catch {
+    return out;
+  }
+  const prefers = new Map<string, boolean>();
+  for (const line of table.split("\n")) {
+    const [hex, , , , flagsHex, name] = line.trim().split(/\s+/);
+    if (!hex || hex.length !== 32 || !name || /[^\w.-]/.test(name)) continue;
+    const flags = parseInt(flagsHex, 16);
+    if (!prefers.has(name)) {
+      let p = false;
+      try {
+        p = Number(readFileSync(`/proc/sys/net/ipv6/conf/${name}/use_tempaddr`, "latin1").trim()) >= 2;
+      } catch {
+        // as not
+      }
+      prefers.set(name, p);
+    }
+    const old = out.get(hex);
+    const v: V6State = {
+      temporary: (flags & 0x01) !== 0,
+      duplicate: (flags & 0x08) !== 0,
+      deprecated: (flags & 0x20) !== 0,
+      tentative: (flags & 0x40) !== 0,
+      preferred: (flags & 0x01) !== 0 && prefers.get(name) === true,
+    };
+    // On two interfaces at once: what either says against it stands.
+    out.set(hex, old ? { temporary: old.temporary && v.temporary, duplicate: old.duplicate || v.duplicate, deprecated: old.deprecated || v.deprecated, tentative: old.tentative || v.tentative, preferred: old.preferred && v.preferred } : v);
+  }
+  return out;
+}
+
+const hexOf = (ip: Uint8Array) => Array.from(ip, (b) => b.toString(16).padStart(2, "0")).join("");
 
 export interface UdpOptions {
   /** The port links use; any if not said. */
@@ -120,7 +164,8 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
       }
     },
     interfaces: () => {
-      const out: { ip: Uint8Array; broadcast?: Uint8Array }[] = [];
+      const out: { ip: Uint8Array; broadcast?: Uint8Array; v6?: V6State }[] = [];
+      let states: Map<string, V6State> | undefined;
       for (const list of Object.values(networkInterfaces())) {
         for (const i of list ?? []) {
           const ip = bytesOf(i.address);
@@ -128,7 +173,9 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
             const mask = bytesOf(i.netmask).subarray(12);
             out.push({ ip, broadcast: Uint8Array.from(ip.subarray(12), (b, k) => b | (~mask[k] & 255)) });
           } else {
-            out.push({ ip });
+            states ??= v6States();
+            const v6 = states.get(hexOf(ip));
+            out.push(v6 ? { ip, v6 } : { ip });
           }
         }
       }
