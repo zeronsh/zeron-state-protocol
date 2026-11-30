@@ -265,3 +265,22 @@ addresses_usable :: proc(t: ^testing.T) {
 		testing.expectf(t, !address_usable(a), "%d: %v taken", i, a)
 	}
 }
+
+// A Close is answered with the code it gave only where that may be said in a Close (RFC 6455 7.4.1): never 1005, 1006 or
+// 1015, nor one reserved or out of range, nor a lone byte; and with the code alone, not the reason after it.
+@(test)
+ws_close_code_said_only_if_it_may_be :: proc(t: ^testing.T) {
+	code :: proc(c: u16) -> [2]byte {return {byte(c >> 8), byte(c)}}
+	for c in ([?]u16{1000, 1001, 1002, 1003, 1007, 1011, 1012, 1014, 3000, 3999, 4000, 4999}) {
+		b := code(c)
+		testing.expectf(t, len(ws_close_code(b[:])) == 2, "%d not given again", c)
+	}
+	for c in ([?]u16{0, 999, 1004, 1005, 1006, 1015, 1016, 2000, 2999, 5000, 65535}) {
+		b := code(c)
+		testing.expectf(t, ws_close_code(b[:]) == nil, "%d given again", c)
+	}
+	testing.expect(t, ws_close_code(nil) == nil)
+	testing.expect(t, ws_close_code([]byte{3}) == nil, "a lone byte given again")
+	with_reason := []byte{3, 232, 'b', 'y', 'e'}
+	testing.expect_value(t, len(ws_close_code(with_reason)), 2)
+}

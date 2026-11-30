@@ -270,11 +270,12 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 				s.pong_owed = true
 			}
 		case .Close:
-			// Answered, as RFC 6455 has it (5.5.1), with the code it gave, if any, and let go of once that has gone: so the
-			// other end sees it closed cleanly, at once, rather than as broken. Nothing is said after it, nor heard.
+			// Answered, as RFC 6455 has it (5.5.1), with the code it gave if that may be said (pipe.ws_close_code), and let
+			// go of once that has gone: so the other end sees it closed cleanly, at once, rather than as broken. Nothing is
+			// said after it, nor heard.
 			if !s.closing {
 				s.pong_owed, s.text_owed = false, false
-				stream_put(s, .Close, payload[:2] if len(payload) >= 2 else nil)
+				stream_put(s, .Close, pipe.ws_close_code(payload))
 				s.closing = true
 			}
 			s.shut = true
