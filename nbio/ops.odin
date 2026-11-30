@@ -1363,9 +1363,8 @@ Timeout :: struct {
 	// Duration after which the timeout expires.
 	duration: time.Duration,
 
-	// ZSP: from when the duration counts: when it was asked for, on the thread that asked, where that is not its
-	// loop's; else its loop's now when it is first executed. Set once: an operation executed again (on Linux, one held
-	// for want of room in the ring) keeps it. Private.
+	// ZSP: from when the duration counts: when it was executed (`exec`), on whichever thread. Kept by the loop's own
+	// executing it again (on Linux, one held for want of room in the ring). Private.
 	_from:    time.Time `fmt:"-"`,
 
 	// Implementation specifics, private.

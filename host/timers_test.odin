@@ -46,7 +46,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	defer testlog.destroy(&heard)
 	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
 	Timer :: struct {
-		due:   time.Time, // as the loop has it: from its now
+		due:   time.Time, // from when it is asked for, as the loop has it
 		fired: time.Time,
 		times: int,
 	}
@@ -62,7 +62,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	start := time.tick_now()
 	for i in 0 ..< N {
 		d := time.Duration(rand.int_max(40_000, gen)) * time.Microsecond
-		s.timers[i].due = time.time_add(nbio.now(), d)
+		s.timers[i].due = time.time_add(time.now(), d)
 		nbio.timeout_poly2(d, s, i, proc(_: ^nbio.Operation, s: ^State, i: int) {
 			s.timers[i].fired = time.now()
 			s.timers[i].times += 1
@@ -198,7 +198,7 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 			// Each datagram, once the loop waits for its far timeout again, makes one of 5 ms.
 			o.fired = false
 			nbio.recv_poly2(socket, {buf[:]}, o, &buf, proc(_: ^nbio.Operation, o: ^Owner, _: ^[16]byte) {
-				o.due = time.time_add(nbio.now(), 5 * time.Millisecond)
+				o.due = time.time_add(time.now(), 5 * time.Millisecond)
 				nbio.timeout_poly(5 * time.Millisecond, o, proc(_: ^nbio.Operation, o: ^Owner) {o.fired = true})
 				sync.atomic_add(&o.heard, 1)
 			})
@@ -240,7 +240,7 @@ loop_timeouts_removed_and_made_as_others_fire :: proc(t: ^testing.T) {
 	N :: 400
 	Slot :: struct {
 		op:      ^nbio.Operation,
-		due:     time.Time, // as the loop has it: from its now
+		due:     time.Time, // from when it is asked for, as the loop has it
 		removed: bool,
 		times:   int,
 		early:   bool,
@@ -263,7 +263,7 @@ loop_timeouts_removed_and_made_as_others_fire :: proc(t: ^testing.T) {
 		s.made += 1
 		s.pending += 1
 		d := time.Duration(rand.int_max(3000, s.gen)) * time.Microsecond
-		s.slots[i].due = time.time_add(nbio.now(), d)
+		s.slots[i].due = time.time_add(time.now(), d)
 		s.slots[i].op = nbio.timeout_poly2(d, s, i, proc(_: ^nbio.Operation, s: ^State, i: int) {
 			slot := &s.slots[i]
 			slot.times += 1
@@ -460,7 +460,7 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	near: [100]Near
 	left := len(near)
 	for &n in near {
-		n.due = time.time_add(nbio.now(), 10 * time.Millisecond)
+		n.due = time.time_add(time.now(), 10 * time.Millisecond)
 		nbio.timeout_poly2(10 * time.Millisecond, &n, &left, proc(_: ^nbio.Operation, n: ^Near, left: ^int) {
 			n.fired = time.now()
 			left^ -= 1
@@ -479,4 +479,137 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, left == 0 && median(late) < LATE_BY_MEDIAN, "%d timeouts of 10 ms, made beside %d of 10 s, %d never fired, the rest %v late at the median", len(near), RING, left, median(late))
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
+}
+
+// What timed a wait the loop woke from sooner, for something else, wakes it for nothing later: not a wait for a later
+// time, ended at once, nor a wait for as long as it takes, nor one of a loop left with nothing under way. On Windows the
+// timer, set for 5 ms, fired once the wait it was for was over, and put its packet on the port, which neither stopping
+// the timer nor setting it again took off: the next wait, for 100 ms, ended at once (Neon 3's audit of #68), and one of
+// a loop with nothing due woke for it. On macOS the timer of the tick's wait was not deleted where a tick found nothing
+// under way, and fired into a later wait.
+@(test)
+loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	socket, err := nbio.create_udp_socket(.IP4)
+	sender, serr := net.make_unbound_udp_socket(.IP4)
+	if !testing.expect(t, err == nil && serr == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
+	}
+	defer net.close(socket)
+	defer net.close(sender)
+	at, _ := net.bound_endpoint(socket)
+	buf: [16]byte
+	heard := 0
+	count :: proc(_: ^nbio.Operation, heard: ^int) {heard^ += 1}
+
+	// A wait of 5 ms, which a datagram there already ends at once; then the 5 ms go by, between ticks.
+	nbio.recv_poly(socket, {buf[:]}, &heard, count)
+	net.send_udp(sender, {1}, at)
+	for heard < 1 {
+		testing.expect(t, nbio.tick(5 * time.Millisecond) == nil)
+	}
+	time.sleep(10 * time.Millisecond)
+
+	// A wait of 100 ms, for a read nothing comes for: it lasts 100 ms.
+	read := nbio.recv_poly(socket, {buf[:]}, &heard, count)
+	start := time.tick_now()
+	testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
+	took := time.tick_since(start)
+	testing.expectf(t, took >= 95 * time.Millisecond, "a wait of 100 ms, after one of 5 ms woken from sooner, ended after %v", took)
+
+	// Woken sooner again; then nothing under way at all; then a read, waited for as long as it takes, which a datagram
+	// 100 ms on ends: the wait is woken once, by it.
+	net.send_udp(sender, {2}, at)
+	for heard < 2 {
+		testing.expect(t, nbio.tick(5 * time.Millisecond) == nil)
+	}
+	_ = read
+	testing.expect(t, nbio.num_waiting() == 0)
+	testing.expect(t, nbio.tick(0) == nil)
+	time.sleep(10 * time.Millisecond)
+	nbio.recv_poly(socket, {buf[:]}, &heard, count)
+	Later :: struct {
+		sender: net.UDP_Socket,
+		at:     net.Endpoint,
+	}
+	l := Later{sender, at}
+	poke := thread.create_and_start_with_poly_data(&l, proc(l: ^Later) {
+		time.sleep(100 * time.Millisecond)
+		net.send_udp(l.sender, {3}, l.at)
+	})
+	woke := 0
+	for heard < 3 {
+		testing.expect(t, nbio.tick() == nil)
+		woke += 1
+	}
+	thread.join(poke)
+	thread.destroy(poke)
+	testing.expectf(t, woke == 1, "a wait for as long as it takes woke %d times for one datagram", woke)
+}
+
+// A wait for as long as there is, near the most a duration can be, waits: it is not ended at once. On Windows the
+// timer's due time, -((d + 99) / 100) in 100 ns, wrapped round to a time past, and the wait ended at once.
+@(test)
+loop_waits_for_the_longest_wait_there_is :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	socket, err := nbio.create_udp_socket(.IP4)
+	sender, serr := net.make_unbound_udp_socket(.IP4)
+	if !testing.expect(t, err == nil && serr == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
+	}
+	defer net.close(socket)
+	defer net.close(sender)
+	at, _ := net.bound_endpoint(socket)
+	buf: [16]byte
+	heard := false
+	nbio.recv_poly(socket, {buf[:]}, &heard, proc(_: ^nbio.Operation, heard: ^bool) {heard^ = true})
+	Later :: struct {
+		sender: net.UDP_Socket,
+		at:     net.Endpoint,
+	}
+	l := Later{sender, at}
+	poke := thread.create_and_start_with_poly_data(&l, proc(l: ^Later) {
+		time.sleep(50 * time.Millisecond)
+		net.send_udp(l.sender, {1}, l.at)
+	})
+	start := time.tick_now()
+	testing.expect(t, nbio.tick(time.Duration(max(i64))) == nil)
+	took := time.tick_since(start)
+	thread.join(poke)
+	thread.destroy(poke)
+	for !heard {
+		testing.expect(t, nbio.tick(0) == nil)
+	}
+	testing.expectf(t, took >= 40 * time.Millisecond, "a wait of the longest there is ended after %v, before the datagram 50 ms on", took)
+}
+
+// A detached timeout, done, and executed again, counts from then: it fires its duration later, not at once. Its
+// start was kept from the first time (Timeout._from), as the duration had been counted once (the Claude reviewer's
+// audit of #101).
+@(test)
+loop_times_a_detached_timeout_again_from_when_it_is_asked_for :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	fired := 0
+	op := nbio.prep_timeout(100 * time.Millisecond, proc(op: ^nbio.Operation) {(^int)(op.user_data[0])^ += 1})
+	op.user_data[0] = &fired // the callback's, as nbio's poly procedures keep theirs
+	nbio.detach(op)
+	defer nbio.reattach(op)
+	nbio.exec(op)
+	for fired < 1 {
+		testing.expect(t, nbio.tick() == nil)
+	}
+	time.sleep(150 * time.Millisecond)
+	start := time.tick_now()
+	nbio.exec(op)
+	for fired < 2 {
+		testing.expect(t, nbio.tick() == nil)
+	}
+	took := time.tick_since(start)
+	testing.expectf(t, took >= 100 * time.Millisecond, "a detached timeout of 100 ms, executed again, fired after %v", took)
 }

@@ -286,10 +286,7 @@ timer_fired :: #force_inline proc(l: ^Event_Loop, event: win.OVERLAPPED_ENTRY) -
 wait_for :: proc(l: ^Event_Loop, d: time.Duration) -> win.DWORD {
 	switch {
 	case d < 0:
-		if l.timer_due != {} {
-			CancelWaitableTimer(l.timer)
-			l.timer_due = {}
-		}
+		timer_cancel(l)
 		return win.INFINITE
 	case d == 0:
 		return 0
@@ -303,11 +300,29 @@ wait_for :: proc(l: ^Event_Loop, d: time.Duration) -> win.DWORD {
 // for it again, a few microseconds later.
 TIMER_SLACK :: 50 * time.Microsecond
 
+// ZSP: the timer stopped, and its packet's wait undone, and the packet taken off the port if the timer fired while the
+// loop did not wait: nothing of it is left to end a wait. Neither stopping the timer nor setting it again takes off the
+// port a packet already on it, which ended the next wait at once, for nothing (Neon 3's audit of #68): one for a time
+// the loop no longer waited for, as it woke sooner for something else.
+timer_cancel :: proc(l: ^Event_Loop) {
+	if l.timer_due != {} {
+		CancelWaitableTimer(l.timer)
+		l.timer_due = {}
+	}
+	if l.timer_waiting {
+		NtCancelWaitCompletionPacket(l.timer_packet, true)
+		l.timer_waiting = false
+	}
+}
+
 timer_set :: proc(l: ^Event_Loop, d: time.Duration) -> bool {
 	due := time.tick_add(time.tick_now(), d)
 	if l.timer_due == {} || abs(time.tick_diff(l.timer_due, due)) > TIMER_SLACK {
-		// Relative, so that the system's clock being set does not move it; in 100 ns, rounded up.
-		at := win.LARGE_INTEGER(-((i64(d) + 99) / 100))
+		timer_cancel(l) // what the timer was set for is not waited for: nothing of it is to end this wait
+		// Relative, so that the system's clock being set does not move it; in 100 ns, rounded up. Divided first:
+		// upstream's -((d + 99) / 100) wrapped round, for a d near the most there is, to a time past, at once.
+		ticks := i64(d) / 100 + (1 if i64(d) % 100 != 0 else 0)
+		at := win.LARGE_INTEGER(-ticks)
 		if !win.SetWaitableTimerEx(l.timer, &at, 0, nil, nil, nil, 0) {
 			l.timer_due = {}
 			return false

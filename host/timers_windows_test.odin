@@ -19,7 +19,7 @@ late_by :: proc(t: ^testing.T, d: time.Duration, n := 40) -> time.Duration {
 	late := make([]time.Duration, n, context.temp_allocator)
 	for &l in late {
 		fired: time.Time
-		due := time.time_add(nbio.now(), d)
+		due := time.time_add(time.now(), d)
 		nbio.timeout_poly(d, &fired, proc(_: ^nbio.Operation, fired: ^time.Time) {fired^ = time.now()})
 		for fired == {} {
 			testing.expect(t, nbio.tick() == nil)
@@ -151,7 +151,7 @@ loop_without_a_timer_waits_by_its_port :: proc(t: ^testing.T) {
 		c.left = len(dues)
 		for &d, i in dues {
 			wait := time.Duration((i * 7919) % 20_000) * time.Microsecond
-			d = {c, i, time.time_add(nbio.now(), wait)}
+			d = {c, i, time.time_add(time.now(), wait)}
 			nbio.timeout_poly(wait, &d, proc(_: ^nbio.Operation, d: ^Due) {
 				d.c.fired[d.i] += 1
 				if time.diff(d.due, time.now()) < 0 {

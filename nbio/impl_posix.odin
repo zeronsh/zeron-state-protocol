@@ -170,7 +170,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			handle_completed(op)
 		}
 
-		if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
+		// ZSP: not while the timer of a tick's wait is set: it is deleted first, below, by a call that does not wait.
+		if pool.num_outstanding(&l.operation_pool) == 0 && !l.tick_timer { return nil }
 	}
 
 	if NBIO_DEBUG {
@@ -211,10 +212,10 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		debug("timeout 0, there is completed work pending")
 		ts_pointer = &ts_backing
 	}
-	if l.tick_timer && !tick_timer && len(l.pending) < cap(l.pending) {
+	if l.tick_timer && !tick_timer {
 		// ZSP: the last tick's timer, if it did not fire, deleted: nothing of it is to wake this loop later. Where
-		// there is no room for that this call, its firing later wakes the loop once, for nothing.
-		append(&l.pending, kq.KEvent{ident = IDENT_TICK, filter = .Timer, flags = {.Delete}})
+		// there is no room for that in this call, it is held over, and given before this tick waits.
+		append_pending(l, kq.KEvent{ident = IDENT_TICK, filter = .Timer, flags = {.Delete}})
 		l.tick_timer = false
 	}
 	if tick_timer {

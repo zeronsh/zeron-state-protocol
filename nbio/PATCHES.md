@@ -95,7 +95,8 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
   - A tick's wait for a time is such a timer (`IDENT_TICK`). It is set with the changes of the kevent call that waits, and deleted by the next tick that does not wait for a time.
   - Measured: 0.02 ms late, and an acknowledgement after 5.3 ms.
   - Nothing of the system's is changed, and a loop with nothing due is still woken by nothing.
-- **Tests:** `host/timers_test.odin`; `./x bench timers` measures it. **Repro:** `nbio_timer_late`.
+  - (#116, Neon 3's audit of #68) The tick timer is deleted however the next tick finds the loop. `__tick` no longer returns early, with nothing under way, while it is set, and its deletion goes through `append_pending`, held over where its call has no room, rather than skipped. Before, it was left set and fired into a later wait.
+- **Tests:** `host/timers_test.odin`, `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` among them; `./x bench timers` measures it. **Repro:** `nbio_timer_late`.
 
 ### A removed timeout's timer firing twice
 - **Platform:** macOS, the BSDs.
@@ -217,7 +218,9 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
   - The timer is set only while a wait has a time, set again only when that time moves by more than 50 µs, and cancelled when nothing is due. A loop with nothing due is woken by nothing.
   - Nothing of the process's clock is changed (no `timeBeginPeriod`).
   - Where the system has no such timer, or `timer_fallback` is set on the thread (for tests), the wait is the port's, as before.
-- **Tests:** `host/timers_test.odin`, `host/timers_windows_test.odin`; `./x bench timers` measures it. **Repro:** `nbio_timer_late`.
+  - (#116, Neon 3's audit of #68) `timer_cancel`: the timer is stopped, and its packet's wait undone and the packet taken off the port (`NtCancelWaitCompletionPacket(packet, TRUE)`), when the loop waits for no time and before the timer is set again for another. Neither stopping the timer nor setting it again takes off the port a packet already there, of a time the loop woke from sooner: the next wait for a later time ended at once, and a wait with nothing due woke for it.
+  - (#116, Neon 3) The due time is divided before it is rounded up. `-((d + 99) / 100)` wrapped round, for a `d` near the most there is, to a time past, and the timer fired at once.
+- **Tests:** `host/timers_test.odin` (with `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` and `loop_waits_for_the_longest_wait_there_is`), `host/timers_windows_test.odin`; `./x bench timers` measures it. **Repro:** `nbio_timer_late`. The audit's two are of ours, not stock, which has no such timer.
 
 ### A timeout due as a tick waits, fired only in the next tick
 - **Platform:** Windows.
@@ -313,13 +316,13 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Ours:** `Operation.system_error: u16`, the system's own code, taken where it failed. It lives in the padding after `detached`, so an operation is no larger. Async write and sendfile callbacks too.
 - **Tests:** `loop_keeps_what_the_system_said_of_a_refusal`, `loop_ends_reads_and_writes_of_a_reset_connection`. **Repro:** `nbio_error_code` (stock only: ours keeps the code with the operation rather than mending the last error).
 
-### A timeout asked for from another thread, counted from the loop's last tick
+### A timeout counted from the loop's last tick
 - **Platform:** all.
-- **Symptom:** a timeout's duration counts from the loop's now when the loop gets to it, which is the now of its last tick. A timeout asked for from another thread, while the loop is busy between ticks, fires early by as long: 31 ms of a 200 ms one in the test. On Linux, a timeout held for want of room in the ring counted again each time it was tried. `impl_others.odin` set no `expires` at all, so its timeouts were due at once.
+- **Symptom:** a timeout's duration counts from the loop's now when the loop gets to it, which is the now of its last tick. A timeout asked for from another thread, while the loop is busy between ticks, fires early by as long: 31 ms of a 200 ms one in the test. So does one asked for on the loop's own thread between ticks, and a detached one executed again (100 ms asked, after a 150 ms pause, fired after 21.8 µs). On Linux, a timeout held for want of room in the ring counted again each time it was tried. `impl_others.odin` set no `expires` at all, so its timeouts were due at once.
 - **Upstream:** each `timeout_exec` (impl_posix.odin:1101, impl_windows.odin:1720, impl_linux.odin) counts from `op.l.now`.
 - **Status:** no issue.
-- **Ours:** `Timeout._from`, `exec` and `timeout_from`. A timeout counts from when it was asked for, on the thread that asked if that is not its loop's, and otherwise from its loop's now when it is first executed. It counts once: a timeout executed again keeps its start.
-- **Test:** `loop_times_a_timeout_asked_for_from_another_thread_from_then` (`host/timers_test.odin`). **Repro:** `nbio_timeout_from_another_thread`.
+- **Ours:** `Timeout._from`, `exec` and `timeout_from`. A timeout counts from when it is executed (`exec`), from `time.now()` then, on whichever thread, and from then again each time it is executed again. The loop's own executing it again (on Linux, one held for want of room in the ring) keeps it. (#101 counted from the loop's now on its own thread, and once: #116, from the Claude reviewer's audit of #101.)
+- **Tests:** `loop_times_a_timeout_asked_for_from_another_thread_from_then`, `loop_times_a_detached_timeout_again_from_when_it_is_asked_for` (`host/timers_test.odin`). **Repro:** `nbio_timeout_from_another_thread`.
 
 ## nbio/, sockets, all platforms: impl.odin, impl_posix*.odin, impl_linux.odin, impl_windows.odin
 
