@@ -509,7 +509,10 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		handle_taken(op)
 	}
 
-	if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
+	if pool.num_outstanding(&l.operation_pool) == 0 {
+		wait_for(l, -1) // ZSP: nothing to wait for: nor is the timer left set for what was
+		return nil
+	}
 
 	wait := compute_wait(l, timeout, next_timeout)
 
