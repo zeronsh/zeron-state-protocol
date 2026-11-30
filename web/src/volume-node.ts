@@ -326,9 +326,6 @@ function madeAside(dir: string, bytes: Uint8Array): string {
   }
 }
 
-// Where a directory that is not there would be, as the system takes its path: a part at a time, each that is there
-// resolved as the system resolves it (realpath), links and `..` and all, from where the last led, and each that is not,
-// which is to be made and so is no link, as written, a `..` after it taking it away. Windows takes `..` only as written.
 // Makes a directory, and each above it not there yet, each kept in the one it was made in as it is made, before anything is
 // kept in it: deepest first, and last the one they were all made in, which was there already. Else a power cut may take a
 // new store's directory, and all in it, after what was in it was said to be durable. Once in a directory's life: one there
@@ -348,6 +345,9 @@ function makeDirectory(at: string, was: string): void {
   }
 }
 
+// Where a directory that is not there would be, as the system takes its path: a part at a time, each that is there
+// resolved as the system resolves it (realpath), links and `..` and all, from where the last led, and each that is not,
+// which is to be made and so is no link, as written, a `..` after it taking it away. Windows takes `..` only as written.
 function resolved(dir: string): string {
   if (process.platform === "win32") return resolve(dir);
   const real = (path: string): string | undefined => {

@@ -215,6 +215,52 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   await c.close();
 }
 
+// Storage failed as a segment queued to be opened fails to open: nothing queued behind it is done after, as a crash would
+// have left the store. No segment after it is opened or made, nothing held is written to one, the journal is told nothing
+// more, and a segment dropped is not removed.
+{
+  const name = (n: number) => n.toString(16).padStart(8, "0") + ".log";
+  class Failing extends MemoryVolume {
+    failed = false;
+    after: string[] = []; // all that was done to the files once the open failed
+    override async open(n: string, create: boolean): Promise<File | undefined> {
+      if (this.failed) this.after.push(`open ${n}`);
+      const f = await super.open(n, create);
+      if (n === name(50) && !this.failed) {
+        this.failed = true;
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      }
+      if (!f) return f;
+      for (const op of ["write", "truncate", "flush"] as const) {
+        const was = f[op].bind(f) as (...a: unknown[]) => unknown;
+        (f as unknown as Record<string, unknown>)[op] = (...a: unknown[]) => (this.failed && this.after.push(`${op} ${n}`), was(...a));
+      }
+      return f;
+    }
+    override async remove(n: string): Promise<void> {
+      if (this.failed) this.after.push(`remove ${n}`);
+      return super.remove(n);
+    }
+  }
+  const volume = new Failing({ slow: true });
+  const s = await opened(volume);
+  assert(s.logWrite(1 * SEGMENT, bytes("a", 30)));
+  assert(s.logSync());
+  for (let i = 0; i < 50 && !s.settled; i++) volume.settle(), await turn();
+  assert(s.settled);
+  assert(s.logWrite(50 * SEGMENT, bytes("x", 100))); // well past what was opened ahead: held, and opened in turn
+  assert(s.logWrite(51 * SEGMENT, bytes("y", 100))); // and this after it
+  assert(s.logSync(), "what is held is durable in the journal");
+  s.logDrop(1); // and this removed after that
+  for (let i = 0; i < 50 && volume.waiting + (volume.failed ? 0 : 1) > 0; i++) volume.settle(), await turn();
+  for (let i = 0; i < 20; i++) volume.settle(), await turn();
+  assert(volume.failed && s.failure !== undefined, "storage did not fail");
+  assert.deepEqual(volume.after, [], "the store went on after storage failed");
+  const settling = setInterval(() => volume.settle(), 1);
+  await s.close();
+  clearInterval(settling);
+}
+
 // A held segment cut short and then written past its end reads nothing but zeroes between, as a file does: not what was
 // there before it was cut short.
 {
