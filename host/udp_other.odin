@@ -7,8 +7,7 @@ import "../nbio"
 
 UDP_GSO :: false
 
-// One at a time, each refused as too large said in b.too_big, as by udp_send_whole, but fragments let be once a
-// batch at most, for all of PACKET or less after the first refused whole.
+// One at a time (send_whole), by the system.
 @(private)
 udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = {}) {
 	u := &h.udp
@@ -20,27 +19,27 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = 
 			return // where there is none to send it from, nothing is sent: see udp_socket6
 		}
 	}
-	option := nbio.Socket_Option.IPv4_Dont_Fragment if v4 else .IPv6_Dont_Fragment
-	at := address_to(to)
-	pieces := false // fragments let be
-	for i in 0 ..< b.n {
-		packet := b.packets[i][:b.sizes[i]]
-		if pieces && len(packet) > pipe.PACKET {
-			whole(socket, option)
-			pieces = false
-		}
-		if _, err := net.send_udp(socket, packet, at); err == nil || pieces || net.last_platform_error() != TOO_BIG_CODE {
-			continue
-		}
-		if len(packet) > pipe.PACKET {
-			b.too_big[i] = true
-		} else if pieces = in_pieces(socket, option); pieces {
-			net.send_udp(socket, packet, at)
-		}
+	By :: struct {
+		socket: net.UDP_Socket,
+		option: nbio.Socket_Option,
+		to:     net.Endpoint,
 	}
-	if pieces {
-		whole(socket, option)
-	}
+	by := By{socket, .IPv4_Dont_Fragment if v4 else .IPv6_Dont_Fragment, address_to(to)}
+	send_whole(b, {
+		data = &by,
+		send = proc(data: rawptr, packet: []byte) -> bool {
+			by := (^By)(data)
+			return udp_refused(by.socket, packet, by.to)
+		},
+		pieces = proc(data: rawptr, let: bool) -> bool {
+			by := (^By)(data)
+			if !let {
+				whole(by.socket, by.option)
+				return true
+			}
+			return in_pieces(by.socket, by.option)
+		},
+	})
 }
 
 @(private)
