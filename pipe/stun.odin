@@ -145,23 +145,41 @@ stun_address :: proc(request, reply: []byte) -> (a: Address, ok: bool) {
 // and holds what one address can have sent it in another's name, at no more bytes than were sent to have it.
 STUN_BURST :: 32
 STUN_EVERY :: Time(31_250)
-STUN_SLOTS :: 1024 // of 8 bytes: 8 KiB, made when the first request is answered
 
-// Who has been answered lately, in a table of fixed size: a sender's slot is chosen by a hash keyed with a secret of
-// this process's, so that nobody can choose senders that share a slot with another, to have it go unanswered, nor
-// grow anything by asking from more addresses. Senders that happen to share one share its answers. Each slot holds
-// when its next answer is due, as the generic cell rate algorithm keeps it (a token bucket in one number).
-Stun_Limit :: struct {
-	key: [16]byte,
-	due: ^[STUN_SLOTS]Time,
+// Who has been answered lately, in a table of fixed size, 8 KiB, made when the first request is answered: STUN_SETS
+// sets of STUN_WAYS entries, each a sender's own, found by a tag. A sender's set and tag are a hash keyed with a secret
+// of this process's, so that nobody can choose senders that share a set, nor grow anything by asking from more
+// addresses. A sender new to its set takes the entry that is idle (its sender due again already), and so shares fate
+// with nobody; only where all are busy does it share the least busy one's. Simulated, with 1000 senders asking once a
+// second among a flood of 40 000 requests a second from spoofed addresses, it refused of theirs 0% beside 100 of those,
+// 0.5% beside 600, 9% beside 10 000, where one slot a sender (1024 of them) refused 7.9%, 24% and 16.5%.
+// Each entry holds when its sender is next due, as the generic cell rate algorithm keeps it (a token bucket in one
+// number), in STUN_TICK, wrapping every 6.2 days: an entry is busy while that is at most STUN_BURST answers ahead, so
+// one idle for a multiple of 6.2 days to within a second is taken as busy, for that second.
+STUN_SETS :: 128
+STUN_WAYS :: 8
+STUN_TICK :: Time(125) // µs: STUN_EVERY is 250 of them
+
+@(private = "file")
+Stun_Entry :: struct {
+	tag: u32, // never 0, which no entry used has
+	due: u32, // in STUN_TICK
 }
+
+Stun_Limit :: struct {
+	key:  [16]byte,
+	sets: ^[STUN_SETS][STUN_WAYS]Stun_Entry,
+}
+
+#assert(size_of([STUN_SETS][STUN_WAYS]Stun_Entry) == 8192)
 
 // Whether a sender may be answered now; if so, it counts. An IPv6 sender is taken as its /64, all of which a machine
 // may have, and so ask from.
 @(require_results)
 stun_allowed :: proc(l: ^Stun_Limit, from: Address, now: Time) -> bool {
-	if l.due == nil {
-		l.due = new([STUN_SLOTS]Time)
+	EVERY :: u32(STUN_EVERY / STUN_TICK)
+	if l.sets == nil {
+		l.sets = new([STUN_SETS][STUN_WAYS]Stun_Entry)
 		crypto.rand_bytes(l.key[:])
 	}
 	ip := from.ip
@@ -170,16 +188,42 @@ stun_allowed :: proc(l: ^Stun_Limit, from: Address, now: Time) -> bool {
 			b = 0
 		}
 	}
-	slot := &l.due[siphash.sum_1_3(ip[:], l.key[:]) % STUN_SLOTS]
-	due := max(slot^, now)
-	if due - now > (STUN_BURST - 1) * STUN_EVERY {
+	h := siphash.sum_1_3(ip[:], l.key[:])
+	set := &l.sets[h % STUN_SETS]
+	tag := u32(h >> 32) | 1
+	at := u32(now / STUN_TICK)
+	// How far ahead of now an entry's sender is due: 0 for one idle.
+	ahead :: proc(e: Stun_Entry, at: u32) -> u32 {
+		d := e.due - at
+		return d if d <= STUN_BURST * EVERY else 0
+	}
+	e: ^Stun_Entry
+	for &x in set {
+		if x.tag == tag {
+			e = &x
+			break
+		}
+	}
+	if e == nil {
+		e = &set[0]
+		for &x in set[1:] {
+			if ahead(x, at) < ahead(e^, at) {
+				e = &x
+			}
+		}
+		if ahead(e^, at) == 0 {
+			e^ = {tag = tag, due = at} // its own
+		}
+	}
+	d := ahead(e^, at)
+	if d > (STUN_BURST - 1) * EVERY {
 		return false
 	}
-	slot^ = due + STUN_EVERY
+	e.due = at + d + EVERY
 	return true
 }
 
 stun_limit_destroy :: proc(l: ^Stun_Limit) {
-	free(l.due)
+	free(l.sets)
 	l^ = {}
 }

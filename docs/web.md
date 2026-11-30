@@ -285,7 +285,8 @@ In Node, a device links straight to others over UDP, as zspd does (SPEC.md §14)
 it and knock on each other's doors at once; those on one network hear each other's beacons and need no relay at all. `open({ dir,
 udp: false })` makes none, and `udp: { port, stun }` says where. Of its IPv6 addresses it tells others only those SPEC.md §14 allows,
 which needs what the system says of each: Node on Linux reads it from /proc/net/if_inet6, and elsewhere is told none of it, so there
-a device that has any IPv6 address but ::1 and its links' sends nothing by IPv6 but to itself, and links by IPv4. A browser has no UDP, so everything a browser's device says goes
+a device sends nothing by IPv6 but to itself, and links by IPv4. It sends by IPv6 only from the addresses it tells of, each by a
+socket bound to it (`Datagrams.bind6`); a `Datagrams` without `bind6` sends nothing by IPv6 but to ::1. A browser has no UDP, so everything a browser's device says goes
 through a relay. Browsers could link to each other by WebRTC, but that would need a kind of signal and of link the protocol does not
 have, and zspd devices could not take part.
 

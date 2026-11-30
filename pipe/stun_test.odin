@@ -85,26 +85,45 @@ stun_flood_from_one_is_held :: proc(t: ^testing.T) {
 stun_many_senders_fixed_state :: proc(t: ^testing.T) {
 	l: Stun_Limit
 	defer stun_limit_destroy(&l)
-	testing.expect(t, l.due == nil, "kept before anything was asked")
+	testing.expect(t, l.sets == nil, "kept before anything was asked")
 	now := Time(1_000_000)
 	_ = stun_allowed(&l, address_v4(10, 0, 0, 1, 1), now)
-	table := l.due
-	testing.expect_value(t, size_of(l.due^), STUN_SLOTS * size_of(Time))
+	table := l.sets
+	testing.expect_value(t, size_of(l.sets^), 8192)
 	refused := 0
 	for i in 0 ..< 100_000 {
 		from := address_v4(100, byte(i >> 16), byte(i >> 8), byte(i), 4000)
 		refused += int(!stun_allowed(&l, from, now + Time(i)))
 	}
-	testing.expect(t, l.due == table, "the table was made again")
-	// 100 000 senders asking once each within 0.1 s into 1024 slots: about 98 a slot, so each slot answers its burst
-	// and a few more; the rest, sharing a slot with that many, wait their turn.
-	testing.expectf(t, refused <= 100_000 - STUN_SLOTS * STUN_BURST, "only %d of 100000 refused", refused)
-	// Senders as many as there are slots, each once: shared slots hold up to STUN_BURST between them, so all are answered.
+	testing.expect(t, l.sets == table, "the table was made again")
+	// 100 000 senders asking once each within 0.1 s into 1024 entries: about 98 an entry, so each answers its burst
+	// and a few more; the rest, sharing an entry with that many, wait their turn.
+	testing.expectf(t, refused <= 100_000 - STUN_SETS * STUN_WAYS * STUN_BURST, "only %d of 100000 refused", refused)
+	// Senders as many as there are entries, each once: shared ones hold up to STUN_BURST between them, so all are answered.
 	l2: Stun_Limit
 	defer stun_limit_destroy(&l2)
-	for i in 0 ..< STUN_SLOTS {
+	for i in 0 ..< STUN_SETS * STUN_WAYS {
 		testing.expectf(t, stun_allowed(&l2, address_v4(100, 64, byte(i >> 8), byte(i), 4000), now), "sender %d refused", i)
 	}
 	// And the keys of two tables differ, so no list of senders made against one shares slots in another.
 	testing.expect(t, l.key != l2.key)
+}
+
+// A flood from many spoofed senders costs those who ask as they should nothing: 100 of them, each far beyond its rate,
+// among 1000 that ask once a second, for 3 seconds. Each of the 1000 finds an entry of its own, idle, in its set.
+@(test)
+stun_flood_spares_others :: proc(t: ^testing.T) {
+	l: Stun_Limit
+	defer stun_limit_destroy(&l)
+	refused := 0
+	for ms in 0 ..< 3000 {
+		now := Time(1_000_000 + ms * 1000)
+		for k in 0 ..< 40 { // 40 000 a second
+			_ = stun_allowed(&l, address_v4(198, 51, 100, byte((ms * 40 + k) % 100), 7), now)
+		}
+		// Each of the 1000 asks once a second, one each millisecond.
+		s := ms % 1000
+		refused += int(!stun_allowed(&l, address_v4(203, 0, byte(s >> 8), byte(s), 4000), now))
+	}
+	testing.expectf(t, refused == 0, "%d of 3000 requests of those who ask as they should refused", refused)
 }

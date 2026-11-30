@@ -567,12 +567,14 @@ above, IPv6's groups (ff00::/8), its link- and site-local addresses (fe80::/10, 
 its link socket may not broadcast, so that no address a member names, as its network's own broadcast address, reaches everyone on it. Of its own IPv6
 addresses a device sends as candidates none whose interface identifier is made from a network card's hardware address (modified EUI-64:
 ff:fe as the address's bytes 11 and 12, whatever its universal/local bit says, or a card's own 8 bytes, its universal/local bit turned
-or not), nor any its system says is deprecated, tentative or duplicate, nor any its system says nothing of; and of a /64 that has a
-temporary address (RFC 4941) it sends only those, else its stable ones (as RFC 7217's). A device that has an address of the first or
-the last kind, not tentative or duplicate, whose /64 has no temporary address its system picks as a source first (it asks the system
-to prefer them where it can), sends nothing by IPv6 but to ::1, for its system could send from that address: so one with only
-hardware addresses sends no IPv6 candidates, and reaches others by IPv4 or through a relay. A relay, which tells of no address of
-its own, is held to none of this. On a local network a
+or not), nor any its system says is deprecated, tentative (or optimistic) or duplicate, nor any its system says nothing of; and of a
+/64 that has a temporary address (RFC 4941) it sends only those, else its stable ones (as RFC 7217's). And it sends by IPv6 only from
+those, each by a socket bound to it, never by one bound to every address (::), whose source its system would pick, and could pick a
+hardware address (by interface, before temporary ones), or to ::1 by one bound to ::1; nor from one it has stopped telling of but
+where none it tells of is bound, while the system still has it. It reads its addresses afresh before it tells them, or knocks, and as
+its system says they changed, where its system says so. So one with only hardware addresses sends no IPv6 candidates and nothing by
+IPv6 but to itself, and reaches others by IPv4 or through a relay. A relay, which tells of no address of its own, is held to none of
+this. On a local network a
 device broadcasts by a socket of its own instead, at start and a few times soon after, to UDP port 9083, and a device that hears it and should be dialled
 answers with the same at the link port the beacon names, at the address it came from: 0x44 ‖ salt (8) ‖
 XChaCha20-Poly1305 under derive(space, "zsp-beacon"), nonce 0 (8) ‖ salt ‖ 0 ‖ 0x42 ‖ 0 (6), of device (32) ‖ link port (2, big-endian), no associated data. A beacon is bound to no time, so anyone may say an old one
@@ -583,8 +585,9 @@ the new link takes the old one's place only once it is proven. So a device that 
 Devices and relays answer a STUN Binding request (RFC 8489) on their link port with the address it came from, as XOR-MAPPED-ADDRESS,
 and only one at least as large as the answer (32 bytes to an IPv4 sender, 44 to an IPv6 one), so that nobody can have more sent in
 another's name than they sent. Each sender, an IPv4 address or an IPv6 /64, is answered at most 32 times at once and then 32 times
-a second, by a table of fixed size whose slots are chosen by a hash keyed with a secret of the answerer's, so that asking from more
-addresses grows nothing and nobody can choose senders that share another's slot. A device's own request is 44 bytes: the header,
+a second, by a table of fixed size: a sender's place in it is chosen by a hash keyed with a secret of the answerer's, so that asking
+from more addresses grows nothing and nobody can choose senders that share another's place, and senders share one only where every
+place their hash may have is held by another answered within the last second. A device's own request is 44 bytes: the header,
 and a SOFTWARE attribute (0x8022) of 20 spaces, which every server must let pass.
 
 A link over UDP through a NAT is closed after 25 idle seconds, before the NAT forgets it, and dialled again when there is something to say. While a call is under
