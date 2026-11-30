@@ -91,17 +91,23 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   let failed = false;
   let dead: Worker | undefined;
   let quitting: AbortController | undefined; // as the device closes: gives up on what its clients have still to deliver
-  const fail = (error: Error) => {
+  // What was asked of a worker that says the store failed, it answers itself, each as it was: what it had then failed, and
+  // what it had after, as it crossed what it said on the way, done by whoever holds the store next, or not. So nothing is
+  // told it failed here but by a worker that is dead, which answers nothing: told so here, what was crossing would be done
+  // after all, by the worker that had it.
+  const fail = (error: Error, dead = false) => {
     failed = true;
     quitting?.abort(); // what the device's clients deliver, as it closes, may never be: they give up on it, saying so
-    for (const a of answers.values()) a.reject(error);
-    answers.clear();
+    if (dead) {
+      for (const a of answers.values()) a.reject(error);
+      answers.clear();
+    }
     options.onFailure?.(error);
   };
   const start = () => {
     const w = (worker = new Worker(options.worker ?? new URL("./worker.js", import.meta.url), { type: "module", name: "zsp" }));
     failed = false;
-    w.onerror = (e) => w === worker && ((dead = w), fail(new Error(e.message || "the worker could not be started")));
+    w.onerror = (e) => w === worker && ((dead = w), fail(new Error(e.message || "the worker could not be started"), true));
     const giving = credential;
     let heard = false;
     w.onmessage = (e: MessageEvent<Report>) => {

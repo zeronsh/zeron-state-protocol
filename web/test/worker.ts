@@ -1389,6 +1389,21 @@ async function bodyOf(device: Awaited<ReturnType<typeof openDevice>>, id: string
   refusePipes = keepTimes = false;
 }
 
+// An ask the tab sent its worker as the worker said the store failed, the two crossing on their way, is not told it failed:
+// the worker had not had it, so it was none of what failed then, and it is done, or not, by whoever holds the store next,
+// and answered, as every ask is. Told it failed, and then done, it would be done after all (browser_failed_asks).
+{
+  const device = await openDevice({ name: "tab-crossed" });
+  await device.create();
+  const asking = device.scope().then(String, (e: Error) => "error: " + e.message);
+  // Said by the worker before it had the ask, and heard by the tab after it sent it.
+  tabSide!.onmessage!({ data: { failed: "storage failed: the node has stopped rather than lose what it said was durable" } });
+  const said = await asking;
+  const next = String(await device.scope());
+  assert.equal(next, said.startsWith("error") ? "2" : "3", `told ${said}, and the next scope made is ${next}: what was told it failed was done`);
+  await device.close();
+}
+
 // A tab frozen, its device's editors open, what they typed not yet sealed: it is sealed, and sent down the pipes, before
 // the worker is told to stop, there and then, for nothing after that is sure to be run.
 {
