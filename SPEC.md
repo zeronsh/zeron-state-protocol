@@ -518,7 +518,7 @@ watch afresh when that ceases to be so.
 
 A link is ordered byte streams and datagrams (live frames) over UDP, or through a relay (§13). First byte: 0x40 punch (ignored), 0x41 first (sender's id (4, little-endian) ‖ Noise 1),
 0x42 second (sender's id ‖ receiver's id ‖ Noise 2), 0x43 data (receiver's id ‖ counter (8, little-endian) ‖ ciphertext, the 13 bytes before it being
-associated data), 0x44 beacon. Anything lower is STUN. The source of a genuine data packet newer than any before it is thenceforth the
+associated data), 0x44 beacon. Anything lower is STUN (below). The source of a genuine data packet newer than any before it is thenceforth the
 peer's address; a packet seen before, or too old to tell, is dropped. A live link gives way to a new knock only when that proves itself with data.
 The payload of Noise 1 is a stamp time drawn by the dialler, and a knock no later than the last from that device is ignored: anyone may have kept an old one.
 
@@ -564,13 +564,28 @@ had lately nothing to send. Out-of-order data, held, is bounded by these windows
 The device with the lesser key dials. Devices that share a relay swap candidate addresses, 18 bytes each (IPv6 or mapped IPv4, then port, big-endian), in signals of kind 0, and
 both send to all of the other's at once. A device sends nothing to, and answers nothing from, an address that is not one peer's: port 0, 0/8, 224/4 and
 above, IPv6's groups (ff00::/8), its link- and site-local addresses (fe80::/10, fec0::/10), whose link or site 18 bytes cannot name, and ::/96 but ::1; and
-its link socket may not broadcast, so that no address a member names, as its network's own broadcast address, reaches everyone on it. On a local network a
+its link socket may not broadcast, so that no address a member names, as its network's own broadcast address, reaches everyone on it. Of its own IPv6
+addresses a device sends as candidates none whose interface identifier is made from a network card's hardware address (modified EUI-64:
+ff:fe as the address's bytes 11 and 12, whatever its universal/local bit says, or a card's own 8 bytes, its universal/local bit turned
+or not), nor any its system says is deprecated, tentative or duplicate, nor any its system says nothing of; and of a /64 that has a
+temporary address (RFC 4941) it sends only those, else its stable ones (as RFC 7217's). A device that has an address of the first or
+the last kind, not tentative or duplicate, whose /64 has no temporary address its system picks as a source first (it asks the system
+to prefer them where it can), sends nothing by IPv6 but to ::1, for its system could send from that address: so one with only
+hardware addresses sends no IPv6 candidates, and reaches others by IPv4 or through a relay. A relay, which tells of no address of
+its own, is held to none of this. On a local network a
 device broadcasts by a socket of its own instead, at start and a few times soon after, to UDP port 9083, and a device that hears it and should be dialled
 answers with the same at the link port the beacon names, at the address it came from: 0x44 ‖ salt (8) ‖
 XChaCha20-Poly1305 under derive(space, "zsp-beacon"), nonce 0 (8) ‖ salt ‖ 0 ‖ 0x42 ‖ 0 (6), of device (32) ‖ link port (2, big-endian), no associated data. A beacon is bound to no time, so anyone may say an old one
 again: a device that hears one from a device it has a link to asks after the link, and only if nothing comes back on it for a
 few seconds (3, here) does it act as though it had no link, the dialler knocking where the beacon says and the other answering it in kind;
 the new link takes the old one's place only once it is proven. So a device that starts again is found again soon, and a beacon said again moves nothing.
+
+Devices and relays answer a STUN Binding request (RFC 8489) on their link port with the address it came from, as XOR-MAPPED-ADDRESS,
+and only one at least as large as the answer (32 bytes to an IPv4 sender, 44 to an IPv6 one), so that nobody can have more sent in
+another's name than they sent. Each sender, an IPv4 address or an IPv6 /64, is answered at most 32 times at once and then 32 times
+a second, by a table of fixed size whose slots are chosen by a hash keyed with a secret of the answerer's, so that asking from more
+addresses grows nothing and nobody can choose senders that share another's slot. A device's own request is 44 bytes: the header,
+and a SOFTWARE attribute (0x8022) of 20 spaces, which every server must let pass.
 
 A link over UDP through a NAT is closed after 25 idle seconds, before the NAT forgets it, and dialled again when there is something to say. While a call is under
 way on a link, an end that has said nothing on it for 15 seconds pings; and so does one whose relay says that the device has gone.
