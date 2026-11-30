@@ -17,7 +17,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Review queues (updated 11:00 UTC):**
   - Neon: #115 (async PR 1) at ec53c4f; #56's next head; the tab-leadership design.
   - Neon 2: post-merge audits of #82 (65fb723), #109 (789577f) and #117 (e79b84f).
-  - Claude reviewer: free; ws-mask when it's up.
+  - Claude reviewer: client hunt round 2 (mirror, editors, calls/Flow parity); ws-mask when it's up.
   - Neon 3: a second look at #111; then timer-audit (post-merge).
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: the store/durability deep hunt; #104's next head and the find-joins audit take priority.
@@ -35,7 +35,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | PR | Branch | Helper | Tier | State |
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
-| #33 | ownership-followup | cloexec | 2 | 46b2cf8 is based before #82 and would revert its nbio changes; rebasing with an exact nbio diff check; goes before #73 and timer-audit |
+| — | client-fixes | cloexec | 2 | client hunt: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes |
 | — | tab-leadership | ask | 3 | option 2 SCHEDULED: design doc first (Neon); option 3 tests; option 1 dropped (Chrome stops a closing tab's worker within about 1 ms) |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
@@ -110,7 +110,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #110 (77ed10a): the inherit lint covers E1–E14 and OBJ_INHERIT (lint only);
 - #73 (72e74f2), Tier 3, signed off by Neon 3;
 - #117 (e79b84f): P106-1; post-merge audit: Neon 2;
-- #108 (114b244), Tier 3, signed off by the Claude reviewer.
+- #108 (114b244), Tier 3, signed off by the Claude reviewer;
+- #33 (fc86735): nbio is our own at nbio/, with PATCHES.md and repros; the owner verified the exact diff.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).

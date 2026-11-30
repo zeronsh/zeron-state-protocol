@@ -42,6 +42,12 @@ odin (dev-2026-11, as CI uses), lune, luau, lld, wasm-ld, node 24 and google-chr
 `./x test`, `./x selftest`, `./x sim N`, `./x nat`, `./x bench <what>` and `./x crash`. Read `x` for the rest.
 `odin test <pkg> $STRICT $SMALL -define:ODIN_TEST_NAMES=pkg.test_name` runs one test; see how `x` builds them.
 
+- **Node on Windows: a known Node bug, not ours.** Node 24.11.1 on WING-PC can die at exit with `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\win\async.c, line 76`. It did once, in web-end_to_end, during #33's run on 2026-11-30.
+  - It is nodejs/node#56645: Node calls `uv_async_send` after `uv_close`, typically on `process.exit` while fetch (undici) sockets are still open.
+  - Bisected to Node's V8 update (nodejs/node#54077). Node 20 and 22 are unaffected; it is reported on 23.x, 24.4 to 24.10 and 25.0.
+  - The issue was closed on 2026-07-24 with no fix confirmed in any 24.x. It still reproduces on 24.11.1, as above.
+  - Treat that exact assertion as Node's, and say so. Don't retry it away. Where a script can, close its fetch connections before exiting.
+
 ## Context
 - The predecessor's whole chat is in /tmp/claude-1000/-home-user-zeron-state-protocol/41ae656f-7b33-4736-9515-fc65d55265a6/scratchpad/chat.txt
   (594 messages, ~880 KB; messages are delimited by `===== #N role time`). **Grep it for your PR number and topic** and read every

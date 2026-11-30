@@ -111,7 +111,11 @@ Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and 
 Mode: every PR. No audits since the takeover.
 
 ## Luau client and mirror
-Mode: every PR. No audits since the takeover.
+Mode: every PR.
+
+| Date | PR | Head | Reviewer | Highest | Findings |
+|---|---|---|---|---|---|
+| 11-30 | (deep hunt, round 1) | 114b244 | Claude reviewer | HIGH | Luau: a yielding connect races redials and close (orphan pipes, a swallowed Ack, a leaked live pipe); both clients: a write after close is silently accepted (MEDIUM); unbounded frame length, and Luau quadratic buffering (LOW–MEDIUM); a sent write given up on isn't called Uncertain (LOW). TS model test: 4,500 runs clean |
 
 ## relay and zspd
 Mode: every PR.
