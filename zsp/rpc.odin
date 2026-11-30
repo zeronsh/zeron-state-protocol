@@ -666,12 +666,14 @@ call_doomed :: proc(n: ^Node, c: ^Call) -> bool {
 // may be said now: once anything is kept so, all after it is, in order.
 @(private)
 call_held :: proc(n: ^Node, to: ^End) -> ^[dynamic]byte {
-	if n.staged == nil && !n.holding {
-		return nil // nothing is kept: not before a roster is taken, nor once what was is said (calls_unheld)
+	// Nothing is kept for this node's own end, which is told at once (call_flow), nor for one let go of; nor anything not
+	// before a roster is taken, nor once what was is said (calls_unheld).
+	if to.session == SELF || to.session == GONE || (n.staged == nil && !n.holding) {
+		return nil
 	}
 	for &c in n.calls {
 		for &e in c.ends {
-			if e.session == to.session && e.id == to.id && e.lane == to.lane && !e.host {
+			if e.session == to.session && e.id == to.id && e.lane == to.lane {
 				if len(e.held) == 0 && !call_doomed(n, &c) && !session_narrowed(n, e.session) {
 					return nil
 				}
