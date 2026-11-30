@@ -18,6 +18,7 @@ Mode: every PR. Last 3: found, found, clean.
 | 11-28 | #16 | 75115dd | Neon | MEDIUM | P16R3-1 |
 | 11-30 | #54 | d8096aa | Neon | — | clean |
 | 11-30 | #16 | 426440f | Neon 2 | MEDIUM | a Recon overtakes the restart barrier; LOW: a resumed row ignores fill_keeps |
+| 11-30 | #16 | 5b1d2fe | Neon 2 | — | clean; signed off; confirmed a pre-existing stale-Recon MEDIUM on main |
 
 ## store and disk (store, lazy, tree, disk, log, fsync, OPFS store)
 Mode: every PR.
@@ -48,7 +49,11 @@ Mode: every PR, after HIGHs.
 | 11-30 | #62 | cc7f216 | Claude reviewer | MEDIUM | a forked child's unlock frees the parent's lock |
 
 ## nbio
-Mode: every PR. No audits since the takeover.
+Mode: every PR.
+
+| Date | PR | Head | Reviewer | Highest | Findings |
+|---|---|---|---|---|---|
+| 11-30 | #73 | 2875e00 | Neon 3 | HIGH | sendfile removal leaks and spins; removal ignored mid-sendfile; unsubmitted close not voided; unqueued removals leak |
 
 ## web runtime (node.ts, worker, browser, timers) and TS client
 Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and pipe.

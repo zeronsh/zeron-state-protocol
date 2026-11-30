@@ -35,7 +35,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | PR | Branch | Helper | Tier | State |
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
-| #16 | hunt-core | core | 3 | fixed at 5b1d2fe; Neon 2 re-checking |
 | #33 | ownership-followup | cloexec | 2 | after #44 |
 | #36 | ask-uncertain | ask | 3 | Neon 2 at ba7cd6a: 1 HIGH, 4 MEDIUM being fixed; then tab-load |
 | — | (40 notes) | fsync | 3 | fix-forward of Neon's two #40 notes; then save() onto the disk thread |
@@ -44,7 +43,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #48 | scope-refusal | store | 3 | Neon: P48-1 HIGH (refused writes leave phantoms in windows), P48-2, P48-3; being fixed |
 | #58 | evac-check | sweep | 3 | 87efedb with the Claude reviewer (WASTE_GONE on-disk flag) |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
-| — | (network convergence) | core | 3 | network_converges seed 2800023, through_slow_relays seed 70200093: a full replica one cell short |
+| — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
+| — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
+| #73 | nbio-close | hold | 3 | Neon 3: 3 HIGH (sendfile leak and spin, removal ignored, unsubmitted close), 1 MEDIUM; being fixed |
 | #56 | path-mtu | pmtu | 3 | Neon at 54db335: P56-4 HIGH (blackhole never narrows), P56-5, P56-6, link_keeps_a_slow_path takes 4 min; being fixed |
 | #57 | wincrash | windows | 3 | 9e3d96e with the Claude reviewer |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
@@ -52,7 +53,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #68 | win-hires-timer | windows | 2 (platform) | after #57; kqueue NOTE_CRITICAL/LEEWAY and Linux timer slack checks, per the coordinator |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |
 | — | loop-d / writes-off-loop | stalls | 2 / 3 | (d) to be backpressure in zsp; (f) waits for #40, plus ordering proofs and an ASan failure root cause |
-| #73 | nbio-close | hold | 3 | io_uring fd-reuse fix with Neon; sendfile and the Windows run pending |
 
 **Merged since the takeover:**
 - #54 (d8096aa);
@@ -67,7 +67,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #71 (52719da), docs;
 - #78 (227474a); post-merge audit: Claude reviewer 2;
 - #62 (hold-fix) and #49 (store-failures), Tier 3, signed off by the Claude reviewer;
-- #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict.
+- #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict;
+- #16 (b4f30f0), Tier 3, signed off by Neon 2.
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.
