@@ -384,6 +384,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local tag: string? = nil
 
 	local rows_held: { [string]: any } = client.rows -- as the client holds them, read straight
+	local taken_back: { [string]: boolean } = client.taken_back or {}
 	local function ours(id: string): boolean
 		if wheres[id] ~= nil then
 			return true
@@ -678,7 +679,14 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			end
 			-- What was in a row that is gone is gone with it, wherever it is. Where only some rows are held, one that is not
 			-- held is not known to be gone.
-			if old and not w and (if held then row ~= nil and row.dead else (not row or row.dead)) then
+			-- Not one had no longer only as what was written in it was taken back (refused, or uncertain): it may be at the
+			-- node all the same, or be made again, as the document's own is by the next write; and what another write put in
+			-- it, the node took, and is not to be let go of for good.
+			local taken = row == nil and taken_back[id] == true
+			if row then
+				taken_back[id] = nil -- had again
+			end
+			if old and not w and not taken and (if held then row ~= nil and row.dead else (not row or row.dead)) then
 				dead_rows[id] = true -- deleted, and perhaps let go of from memory already
 				cleaning[id] = true
 			end

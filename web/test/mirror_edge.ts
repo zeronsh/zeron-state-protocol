@@ -6,7 +6,8 @@ import { where } from "../src/ask.ts";
 import { Client, columns as c } from "../src/client.ts";
 import * as m from "../src/mirror.ts";
 import * as codec from "../src/codec.ts";
-import { admit, drain, hear, KEY, peer, run, type Peer } from "./peers.ts";
+import { board, derive } from "./mirror_cases.ts";
+import { ack, admit, drain, hear, KEY, peer, run, take, type Peer } from "./peers.ts";
 
 // `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
@@ -520,6 +521,59 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   run(a);
   assert(statuses.includes("denied"), `said ${statuses}`);
   assert(made > 0 && stopped === made, `${made} asked and ${stopped} stopped`);
+}
+
+// A write refused, its row taken back from the writer, and another of the writer's taken that put a map in that row: the
+// writer's next write lets go of nothing that other write put there, which the node took. Here a map within the document,
+// whose row's id is the same for ever: deleted, nobody could ever set it again. (Claude reviewer's client hunt 2b, 1.)
+{
+  const Board = board();
+  const a = peer(random, now), b = peer(random, now);
+  const da = m.open(a.client, { scope: 1, name: "board", schema: Board });
+  const db = m.open(b.client, { scope: 1, name: "board", schema: Board });
+  run(a);
+  run(b);
+  const meta = derive(derive(""), "meta");
+  const graves = (cells: Uint8Array): string[] => {
+    const out: string[] = [];
+    const r = codec.reader(cells);
+    let id = "";
+    while (r.pos < r.len) {
+      const tag = codec.u8(r);
+      if (tag < 128) id = codec.takeBinary(r, 16);
+      codec.u8(r);
+      codec.takeBinary(r, 16);
+      codec.bytes(r);
+      if (tag % 64 === 1) out.push(id);
+    }
+    return out;
+  };
+  const swallow = (p: Promise<void>) => void p.catch(() => {});
+  // Three writes on their way: the first makes the document's row, the second puts meta in it, the third a number.
+  a.holding = true;
+  swallow(da.update((d: any) => void (d.title = "a")));
+  run(a);
+  swallow(da.update((d: any) => void (d.meta.owner = "ann")));
+  run(a);
+  swallow(da.update((d: any) => void d.numbers.push(7)));
+  run(a);
+  a.holding = false;
+  const [w1, w2, w3] = a.held.splice(0);
+  assert(w1 && w2 && w3, "three writes");
+  // The node refuses the first and the third, the right to write having ended as they came, and takes the second.
+  take(a, w2.cells);
+  ack(a, w3.seq, [w1.seq, w3.seq]);
+  // And a writes again, of its title only.
+  const since = a.out.length;
+  swallow(da.update((d: any) => void (d.title = "again")));
+  run(a);
+  for (let k = since; k < a.out.length; k++) assert(!graves(a.out[k]).includes(meta), "a's next write deleted meta's row, for ever");
+  for (const cells of a.out) hear(b, cells);
+  swallow(db.update((d: any) => void (d.meta.owner = "bob")));
+  run(b);
+  for (const cells of b.out) hear(a, cells);
+  assert.equal((db.state as any).meta.owner, "bob");
+  assert.equal((da.state as any).meta.owner, "bob", "a never shows what b set in meta");
 }
 
 console.log("ok");

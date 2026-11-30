@@ -887,6 +887,9 @@ export class Client {
   #devices: readonly Device[] = Object.freeze([]);
   #watchers = new Map<Event, Set<(value: any) => void>>();
   #rows = new Map<string, Stored>();
+  // Rows something written was taken back from, as refused or uncertain: gone from here, if they are, for that, and not
+  // known to be gone at the node. Until they are had again (see the mirror).
+  #takenBack = new Set<string>();
   #windows = new Map<string, Win>();
   #pages = new Map<number, Page>();
   #nextPage = 0;
@@ -2944,6 +2947,14 @@ export class Client {
     return this.#rows.get(id);
   }
 
+  /**
+   * Whether something written in a row was taken back, as refused or uncertain, since the row was last had: for what is
+   * built on the client, to which a row no longer had for that is not known to be gone. `had` says it is had again.
+   */
+  takenBack(id: string, had = false): boolean {
+    return had ? this.#takenBack.delete(id) : this.#takenBack.has(id);
+  }
+
   /** A text column of a held row, as it is; undefined if the row is not held. */
   heldText(id: string, slot: number): text.Text | undefined {
     const row = this.held(id);
@@ -3076,6 +3087,7 @@ export class Client {
     const touched = new Set<Stored>(), ids = new Set<string>();
     written(body, (id, kind, slot, stamp) => {
       ids.add(id);
+      this.#takenBack.add(id);
       const row = this.#rows.get(id);
       if (!row) return;
       touched.add(row);

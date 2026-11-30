@@ -466,6 +466,9 @@ local function new_client(host: Host)
 		devices = {} :: { Device },
 		watchers = {} :: { [string]: { [(any) -> ()]: boolean } },
 		rows = {} :: { [string]: Stored },
+		-- Rows something written was taken back from, as refused or uncertain: gone from here, if they are, for that, and not
+		-- known to be gone at the node. Until they are had again (see mirror).
+		taken_back = {} :: { [string]: boolean },
 		windows = {} :: { [string]: Window },
 		pages = {} :: { [number]: Page },
 		next_page = 0,
@@ -3464,6 +3467,7 @@ function Client._unwrite(self: Client, scope: number, body: string)
 	local ids: { [string]: boolean } = {}
 	written(body, function(id, kind, slot, stamp)
 		ids[id] = true
+		self.taken_back[id] = true
 		local row = self.rows[id]
 		if not row then
 			return

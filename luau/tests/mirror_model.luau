@@ -15,7 +15,7 @@ if require("@lune/process").env.ZSP_FAIL then
 	error("failing, as ZSP_FAIL asks")
 end
 
-local CELLS, ROSTER, ASK, UNASK, ANSWER, FETCH = 7, 2, 32, 33, 34, 35
+local CELLS, ROSTER, ASK, UNASK, ANSWER, FETCH, WATCH, ACK, SYNCED = 7, 2, 32, 33, 34, 35, 3, 8, 10
 local KEY = string.rep("k", 32)
 
 -- ---------------------------------------------------------------- clients that hear only each other
@@ -28,14 +28,19 @@ type Peer = {
 	asked: { [number]: any },
 	said: { [number]: string },
 	entered: { [string]: boolean }, -- rows its own writing put in the list, which the node then sends whole
+	watches: { any }, -- windows it asked for, to be answered (where `answer_watches`)
 }
 local store: (Peer, string) -> { [string]: boolean }
 local parse_question: (string) -> any
 
 local clock = 1800000000
+-- What a client writes may be held on its way to the node (`holding`), there to be taken or refused, in an Ack; and a
+-- window it watches may be answered, as a node answers it, with the rows it holds there and Synced (`answer_watches`).
+local holding, answer_watches = false, false
+local held_writes: { { peer: Peer, seq: number, cells: string } } = {}
 -- One told its scopes at once; or, `later`, when the function it is given back is called.
 local function peer(later: boolean?): (Peer, () -> ())
-	local self: Peer = { client = nil, receive = function() end, deferred = {}, out = {}, asked = {}, said = {}, entered = {} }
+	local self: Peer = { client = nil, receive = function() end, deferred = {}, out = {}, asked = {}, said = {}, entered = {}, watches = {} }
 	self.client = zsp.connect({
 		credential = "x",
 		now = function(): number
@@ -65,12 +70,21 @@ local function peer(later: boolean?): (Peer, () -> ())
 						if kind == CELLS then
 							-- What it writes, as another would be sent it; and its own node has it.
 							local f = codec.reader(string.sub(body, 2))
-							codec.varint(f)
+							local seq = codec.varint(f)
 							local cells = codec.rest(f)
-							table.insert(self.out, cells)
-							for id in store(self, cells) do
-								self.entered[id] = true
+							if holding then
+								table.insert(held_writes, { peer = self, seq = seq, cells = cells })
+							else
+								table.insert(self.out, cells)
+								for id in store(self, cells) do
+									self.entered[id] = true
+								end
 							end
+						elseif kind == WATCH and answer_watches then
+							local f = codec.reader(string.sub(body, 2))
+							local id = codec.varint(f)
+							codec.u8(f)
+							table.insert(self.watches, { id = id, lo = codec.key(f), hi = codec.key(f) })
 						elseif kind == ASK or kind == FETCH then
 							local f = codec.reader(string.sub(body, 2))
 							local id = codec.varint(f)
@@ -104,6 +118,7 @@ end
 
 local answer: (Peer) -> boolean
 local enter: (Peer) -> boolean
+local synced: (Peer) -> boolean
 -- What the client itself defers, and nothing a node sends back.
 local function drain(p: Peer)
 	while #p.deferred > 0 do
@@ -115,7 +130,7 @@ local function run(p: Peer)
 		while #p.deferred > 0 do
 			(table.remove(p.deferred, 1) :: any)()
 		end
-	until not enter(p) and not answer(p)
+	until not enter(p) and not answer(p) and not synced(p)
 end
 
 -- As a node would send it: whole rows, of what it holds; and nothing of a row it holds deleted, but a later deletion.
@@ -204,6 +219,53 @@ local function hear(p: Peer, cells: string)
 	local node = nodes[p]
 	-- Only what is in the list, as a watch of it is sent: a row with no place yet is nowhere until it has one.
 	send_cells(p, rows_of(node, touched))
+	run(p)
+end
+
+-- A window watched, answered as a node answers it: every row it holds in the list, and then that the window is synced.
+synced = function(p: Peer): boolean
+	if #p.watches == 0 then
+		return false
+	end
+	local ws = p.watches
+	p.watches = {}
+	local node = nodes[p] or { rows = {}, dead = {} }
+	nodes[p] = node
+	for _, watch in ws do
+		local ids = {}
+		for id in node.rows do
+			ids[id] = true
+		end
+		local cells = rows_of(node, ids)
+		if #cells > 0 then
+			send_cells(p, cells)
+		end
+		local w = codec.writer()
+		codec.put_u8(w, SYNCED)
+		codec.put_varint(w, watch.id)
+		codec.put_u8(w, 1)
+		codec.put_key(w, watch.lo)
+		codec.put_key(w, watch.hi)
+		codec.put_varint(w, 0)
+		codec.put_varint(w, 0)
+		local framed = codec.writer()
+		codec.put_bytes(framed, codec.string(w))
+		p.receive(codec.string(framed))
+	end
+	return true
+end
+
+-- The node's Ack of what it was sent, to `seq`, naming what it refused.
+local function ack(p: Peer, seq: number, refused: { number })
+	local w = codec.writer()
+	codec.put_u8(w, ACK)
+	codec.put_varint(w, seq)
+	for _, r in refused do
+		codec.put_varint(w, r)
+	end
+	local framed = codec.writer()
+	codec.put_bytes(framed, codec.string(w))
+	p.receive(codec.string(framed))
 	run(p)
 end
 
@@ -1181,6 +1243,87 @@ do
 	assert(text.close(t, string.rep("\1", 16)) == nil, "and nothing is written")
 end
 
+-- A write refused, its row taken back from the writer, and another of the writer's taken that put a map in that row: the
+-- writer's next write lets go of nothing that other write put there, which the node took. Here a map within the document,
+-- whose row's id is the same for ever: deleted, nobody could ever set it again. (Claude reviewer's client hunt 2b, 1.)
+do
+	math.randomseed(1)
+	answer_watches = true
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local meta = derive(derive(""), "meta")
+	local function graves(cells: string): { [string]: boolean }
+		local out = {}
+		local r = codec.reader(cells)
+		local id = ""
+		while r.pos < r.len do
+			local tag = codec.u8(r)
+			if tag < 128 then
+				id = codec.take(r, 16)
+			end
+			codec.u8(r)
+			codec.take(r, 16)
+			codec.bytes(r)
+			if tag % 64 == 1 then
+				out[id] = true
+			end
+		end
+		return out
+	end
+	-- Three writes on their way: the first makes the document's row, the second puts meta in it, the third a number.
+	holding = true
+	da.update(function(d)
+		d.title = "a"
+	end)
+	run(a)
+	da.update(function(d)
+		d.meta.owner = "ann"
+	end)
+	run(a)
+	da.update(function(d)
+		table.insert(d.numbers, 7)
+	end)
+	run(a)
+	holding = false
+	local w1, w2, w3 = held_writes[1], held_writes[2], held_writes[3]
+	held_writes = {}
+	assert(w1 and w2 and w3, "three writes")
+	-- The node refuses the first and the third, the right to write having ended as they came, and takes the second; and
+	-- sends the window again, as a refusal has it watched again.
+	table.insert(a.out, w2.cells)
+	for id in store(a, w2.cells) do
+		a.entered[id] = true
+	end
+	ack(a, w3.seq, { w1.seq, w3.seq })
+	-- And a writes again, of its title only.
+	local since = #a.out
+	da.update(function(d)
+		d.title = "again"
+	end)
+	run(a)
+	for k = since + 1, #a.out do
+		assert(not graves(a.out[k])[meta], "a's next write deleted meta's row, for ever")
+	end
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	db.update(function(d)
+		d.meta.owner = "bob"
+	end)
+	run(b)
+	for _, cells in b.out do
+		hear(a, cells)
+	end
+	assert(db.state().meta.owner == "bob", `b shows {db.state().meta.owner}`)
+	assert(da.state().meta.owner == "bob", `a never shows what b set in meta: {da.state().meta.owner}`)
+	da.stop()
+	db.stop()
+	answer_watches = false
+end
+
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
 -- And with every shortcut off, held to the same.
@@ -1564,5 +1707,115 @@ end, function(e: any): string
 end)
 if not ok then
 	error(why, 0)
+end
+
+-- And with writes held on their way, some of them refused by the node, as when a right to write ends and comes back while
+-- they are: each written over what it had heard, and what was taken back had again from the node. Over as many seeds; and
+-- those that once found what a refused write's row left behind deleted for good, or shown nowhere.
+local REFUSED_AGAIN = if require("@lune/process").args[2] == "plain" then { 1040, 1054 } else { 5193, 5301, 5324 }
+local function refused_world(seed: number)
+	now = seed
+	math.randomseed(seed)
+	clock, hostile_clock = 1800000000, 0
+	answer_watches = true
+	local peers, docs = {}, {}
+	for i = 1, 2 do
+		peers[i] = peer()
+		docs[i] = m.open(peers[i].client, { scope = 1, name = "board", schema = Board })
+		run(peers[i])
+	end
+	local function check(i: number, what: string)
+		local want = model(peers[i].client, Board)
+		if not equal(docs[i].state(), want) then
+			failures += 1
+			error(`seed {seed} (refused), client {i}, {what}: {where_differ(docs[i].state(), want, "")}`)
+		end
+	end
+	local delivered = { 0, 0 }
+	for step = 1, 30 do
+		clock += 1
+		local i = math.random(2)
+		local p, d = peers[i], docs[i]
+		if math.random(3) == 1 then
+			-- Written, and held on the way, perhaps hearing what the other wrote meanwhile; then each taken or refused.
+			holding = true
+			for _ = 1, math.random(1, 3) do
+				d.update(mutate)
+				run(p)
+				if math.random(2) == 1 then
+					local out = peers[3 - i].out
+					local upto = math.random(delivered[i], #out)
+					holding = false
+					for k = delivered[i] + 1, upto do
+						hear(p, out[k])
+					end
+					holding = true
+					delivered[i] = upto
+					check(i, `step {step}, heard while some were on their way`)
+				end
+			end
+			holding = false
+			local held = held_writes
+			held_writes = {}
+			local refused = {}
+			for _, h in held do
+				if math.random(2) == 1 then
+					table.insert(refused, h.seq)
+				else
+					table.insert(p.out, h.cells)
+					for id in store(p, h.cells) do
+						p.entered[id] = true
+					end
+				end
+			end
+			if #held > 0 then
+				ack(p, held[#held].seq, refused)
+			end
+			check(i, `step {step}, some refused`)
+		else
+			d.update(mutate)
+			run(p)
+			ack(p, p.client.seq, {})
+			check(i, `step {step}, written`)
+		end
+		-- Some of what the other wrote reaches each.
+		for j = 1, 2 do
+			local out = peers[3 - j].out
+			local upto = math.random(delivered[j], #out)
+			for k = delivered[j] + 1, upto do
+				hear(peers[j], out[k])
+			end
+			delivered[j] = upto
+			check(j, `step {step}, after hearing`)
+		end
+	end
+	for j = 1, 2 do
+		local out = peers[3 - j].out
+		for k = delivered[j] + 1, #out do
+			hear(peers[j], out[k])
+		end
+		check(j, "at the end")
+	end
+	if not equal(docs[1].state(), docs[2].state()) then
+		failures += 1
+		error(`seed {seed} (refused): the two differ: {where_differ(docs[1].state(), docs[2].state(), "")}`)
+	end
+	for _, d in docs do
+		d.stop()
+	end
+	answer_watches = false
+end
+local refused_ok, refused_why = xpcall(function()
+	for seed = FIRST, FIRST + SEEDS - 1 do
+		refused_world(seed)
+	end
+	for _, seed in REFUSED_AGAIN do
+		refused_world(seed)
+	end
+end, function(e: any): string
+	return `seed {now}: {e}\n{debug.traceback()}`
+end)
+if not refused_ok then
+	error(refused_why, 0)
 end
 print(if failures == 0 then "ok" else `{failures} failed`)
