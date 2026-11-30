@@ -310,15 +310,16 @@ async function hold(o: Options): Promise<void> {
   let stopped: Error | undefined;
   try {
     const volume = (opening = await OpfsVolume.at("zsp/" + o.name));
-    stage++;
+    volume.onStep = gotOn;
+    stage++, gotOn();
     if (leaving) return volume.close();
     const module = await loadModule(o.wasm ? new URL(o.wasm, tab.location.href) : undefined);
-    stage++;
+    stage++, gotOn();
     if (leaving) return volume.close();
     // Partial unless told otherwise: a browser holds what its tabs watch and ask about, not the whole space.
     const given = newest;
     node = await Node.open({ volume, module, full: o.full === true, keep: o.keep, credential: given?.credential });
-    stage++;
+    stage++, gotOn();
     ended = new Promise((done) => {
       letGo = () => done(undefined);
       node.onFailure = (e) => done((stopped ??= e)); // at once, should it have failed in its first turn, as it opened
@@ -335,6 +336,7 @@ async function hold(o: Options): Promise<void> {
     holderChanged(); // what waited on this worker has it here now
     leading = epoch;
     channel.postMessage({ leader: true, from: epoch } satisfies Shout);
+    gotOn(); // and so there, for whatever asked whether it is as it got nowhere
     tellSpace();
     // What this worker itself was waiting to hear, it now answers: but what the one before may have done already, it says
     // may have been.
@@ -662,6 +664,13 @@ function here(): void {
   channel.postMessage({ here: true, from: epoch, running: device !== undefined, probes: asking.splice(0) } satisfies Shout);
 }
 
+// Asked whether it is there as it got nowhere, since it last said so, the holder says nothing then; but what asked is
+// answered once it gets on, by a step of its volume's or of its own, or runs the node: else it would wait for another to
+// ask, and give up on a holder there, as another's asking it heard kept it from asking again.
+function gotOn(): void {
+  if (holding && asking.length > 0) here();
+}
+
 // Asks whoever holds the store whether it is there: it says so, and who it is.
 function probe(): void {
   const p = crypto.randomUUID();
@@ -671,8 +680,9 @@ function probe(): void {
 }
 
 // Leadership `e` may hold the store, rather than the holder this worker has: it asks, once for each that says so, and
-// says nothing more to the holder it has until it is answered.
+// says nothing more to the holder it has until it is answered. One leaving waits on no holder, and asks nothing.
 function doubtHolder(e: string): void {
+  if (leaving) return;
   doubt = true;
   if (doubted.has(e)) return;
   doubted.add(e);

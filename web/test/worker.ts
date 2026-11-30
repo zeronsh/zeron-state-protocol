@@ -1409,6 +1409,121 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   await a.tell({ ask: 9, op: "close", args: [] });
 }
 
+// A holder asked whether it is there as it gets nowhere opening the store, since it last said so, says nothing then, for it
+// is not there for anything that waits on it; but once it gets on it answers what asked, within the second, as it would
+// have had it got on before: else what asked would wait on another's asking, and give up on a holder there.
+{
+  const store = "asked-stuck";
+  const a = await worker();
+  await a.tell({ open: { name: store } });
+  await a.tell({ ask: 1, op: "create", args: [] });
+  const b = await worker();
+  await b.tell({ open: { name: store } });
+  await b.tell({ ask: 1, op: "identity", args: [] }); // in line
+  const tree = pause(store, "tree");
+  const answeredFor = new Map<string, boolean>(); // and whether it said it ran the node
+  const spy = new Channel("zsp:" + store);
+  spy.onmessage = (e) => {
+    const d = e.data as { here?: true; running?: boolean; probes?: string[] };
+    if (d.here) for (const p of d.probes ?? []) answeredFor.set(p, d.running === true);
+  };
+  await a.tell({ ask: 9, op: "close", args: [] });
+  await tree.reached; // b holds the store, and is stuck opening it
+  spy.postMessage({ anyone: true, probe: "first" });
+  await until("it says it is there, having got on since it came to hold the store", () => answeredFor.has("first"));
+  spy.postMessage({ anyone: true, probe: "then" });
+  await sleep(1000 + 100); // longer than it takes to answer one there
+  assert(!answeredFor.has("then"), "stuck, it said it is there");
+  tree.release();
+  await until("asked as it got nowhere, it answers once it gets on", () => answeredFor.has("then"), 1000 + 500);
+  await b.tell({ ask: 2, op: "identity", args: [] }); // and runs the node
+  spy.postMessage({ anyone: true, probe: "running" });
+  await until("it says it runs the node", () => answeredFor.get("running") === true, 1000 + 500);
+  spy.close();
+  await b.tell({ ask: 9, op: "close", args: [] });
+}
+
+// A worker closed waits on no holder, and asks nothing of whichever it hears of after: else whoever heard it ask need not
+// ask itself, for nothing it would hear answered.
+{
+  const a = await worker();
+  await a.tell({ open: { name: "closed-asks-nothing" } });
+  await a.tell({ ask: 1, op: "create", args: [] });
+  await a.tell({ ask: 9, op: "close", args: [] });
+  const said: unknown[] = [];
+  const spy = new Channel("zsp:closed-asks-nothing");
+  spy.onmessage = (e) => void said.push(e.data);
+  spy.postMessage({ holding: true, from: "next" });
+  spy.postMessage({ leader: true, from: "next" });
+  spy.postMessage({ here: true, from: "next", running: true, probes: [] });
+  await sleep(50);
+  spy.close();
+  assert.deepEqual(said, [], "a worker closed said something of a holder it heard of after");
+}
+
+// And so a follower that asked the next holder whether it is there as it got nowhere, and heard another ask after, and so
+// did not ask again itself, comes to that holder as it gets on, and has what it asks done: rather than give up on it, told
+// the store is locked by a holder that runs the node, as the fuzz of shuffled holders below once had it. What each says
+// comes to the follower as it came there: the next holder's word that it is there, to another, before the one before's
+// that it let go; and the follower's asking to the next holder only once it had said that, stuck.
+await clocked(async (_advance, turns) => {
+  const store = "doubt-stuck";
+  const name = "zsp:" + store;
+  const a = await worker();
+  await a.tell({ open: { name: store } });
+  await a.tell({ ask: 1, op: "create", args: [] });
+  const b = await worker();
+  await b.tell({ open: { name: store } });
+  await b.tell({ ask: 1, op: "identity", args: [] }); // in line
+  const f = await worker();
+  await f.tell({ open: { name: store } });
+  await f.tell({ ask: 1, op: "scope", args: [] }); // of a, which leads
+  const before = answered(f.said, 1)?.value as number;
+  const [aCh, bCh, fCh] = channels.get(name)!;
+  const tree = pause(store, "tree");
+  const ofA: (() => void)[] = []; // what a says to f, until it is heard
+  const toB: (() => void)[] = []; // what f says to b
+  let holdA = true;
+  let holdF = true;
+  between = (from, to, _data, hear) => {
+    if (from === aCh && to === fCh && holdA) ofA.push(hear);
+    else if (from === fCh && to === bCh && holdF) toB.push(hear);
+    else setTimeout(hear);
+  };
+  const spy = new Channel(name);
+  const answeredFor = new Set<string>();
+  spy.onmessage = (e) => {
+    const d = e.data as { here?: true; probes?: string[] };
+    if (d.here) for (const p of d.probes ?? []) answeredFor.add(p);
+  };
+  try {
+    await a.tell({ ask: 9, op: "close", args: [] });
+    await tree.reached; // b holds the store, and is stuck opening it
+    await until("f asks whether b is there, as it heard b holds the store", () => toB.length > 0);
+    spy.postMessage({ anyone: true, probe: "another's" });
+    await until("b says it is there, stuck, as it got on since it came to hold the store", () => answeredFor.has("another's"), 1000 + 500);
+    await turns(); // and f hears it
+    holdA = false;
+    for (const hear of ofA.splice(0)) hear(); // and, after that, that a let go
+    await turns();
+    holdF = false;
+    for (const hear of toB.splice(0)) hear(); // b is asked by f as it gets nowhere since it said it is there
+    spy.postMessage({ anyone: true, probe: "another's again" }); // and f hears another ask, and so need not ask again
+    await turns();
+    void f.tell({ ask: 2, op: "scope", args: [] }); // kept, as f has yet to hear which holds the store
+    await turns();
+    tree.release();
+    await b.tell({ ask: 2, op: "identity", args: [] }); // b runs the node
+    // Within the second, by the clock each worker keeps, as no silence of f's ends, on the one the test moves.
+    await until("f has what it asked done", () => answered(f.said, 2) !== undefined, 1000 + 500);
+    assert.equal(answered(f.said, 2)?.value, before + 1, JSON.stringify(answered(f.said, 2)));
+  } finally {
+    between = undefined;
+    spy.close();
+  }
+  for (const w of [f, b]) await w.tell({ ask: 9, op: "close", args: [] });
+});
+
 // A holder gone with its tab, saying nothing of it, whose word comes late, after the next has the store: what it said, that
 // it holds the store or is there, moves no follower off the holder there is, nor makes what it asked of that one Uncertain.
 {
