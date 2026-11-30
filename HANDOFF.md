@@ -82,6 +82,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #44 (b2a4057): close-on-exec everywhere;
 - #95 (eefa430): the fix-forward for #90's audit;
 - #92 (f6228bf): the power sim checks keys saves;
+- #96 (185850d): the async-adoption design doc and bench/rosters.py; Neon reviews the design before any code;
 - #81 (42e072f), Tier 3, signed off by the Claude reviewer;
 - #68 (b7561f2): high-resolution timers on Windows and NOTE_CRITICAL on macOS; post-merge audit: Neon 3;
 - #72: the local relay is warmed before the timed waits, and one_way's proxy counts only WebSockets;
