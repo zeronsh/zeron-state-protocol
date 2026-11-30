@@ -40,8 +40,12 @@ Mode: every PR, after HIGHs.
 ## nbio
 Mode: every PR. No audits since the takeover.
 
-## web runtime (node.ts, worker, browser, timers)
+## web runtime (node.ts, worker, browser, timers) and TS client
 Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and pipe.
+
+| Date | PR | Head | Reviewer | Highest | Findings |
+|---|---|---|---|---|---|
+| 11-30 | #31 (post-merge) | 40b721c | Neon 2 | MEDIUM | close() throwing with writes pending leaves a zombie that respawns the timer worker; LOW: timer order inverted across start-up and fallback; LOW: constructor share leak; LOW: dist/ race in the harness; the footprint is 5.1 MB, not 1. Fix-forward: own-timers-fixes |
 
 ## TS client
 Mode: every PR. No audits since the takeover.
@@ -57,5 +61,5 @@ Mode: every PR. Last 3: clean (only 1 audit).
 | 11-30 | #67 | a8464d4 | Claude reviewer | LOW | test environment only: local workerd's one-time SQLite and R2 creation stalls; follow-up durable-warm |
 
 ## Pending
-- #31 post-merge audit: Neon 2.
+- #36 pre-merge review (Tier 3): Neon 2.
 - #63 audit of the fefc386 delta, and #69 post-merge audit: Claude reviewer.
