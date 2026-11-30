@@ -192,10 +192,10 @@ const TRACER = (who: string) => `(() => {
   const req = navigator.locks.request.bind(navigator.locks);
   navigator.locks.request = (name, o, f) => { const fn = typeof o === "function" ? o : f; log("lock ask", name.slice(-8)); const w = async (l) => { log("lock got", name.slice(-8)); navigator.locks.query().then((q) => log("held as", q.held.filter((h) => h.name === name).map((h) => h.clientId.slice(0, 8)).join())); try { return await fn(l); } finally { log("lock let go", name.slice(-8)); } }; return typeof o === "function" ? req(name, w) : req(name, o, w); };
   const pm = BroadcastChannel.prototype.postMessage;
-  BroadcastChannel.prototype.postMessage = function (m) { if (this.name !== "zsp-files") log("say", this.name.slice(-8), JSON.stringify(m).slice(0, 90)); return pm.call(this, m); };
+  BroadcastChannel.prototype.postMessage = function (m) { if (this.name !== "zsp-files" && this.name !== "zsp-trace") log("say", this.name.slice(-8), JSON.stringify(m).slice(0, 90)); return pm.call(this, m); };
   self.addEventListener("message", (e) => log("tab says", JSON.stringify(e.data).slice(0, 90)), true);
   const ae = BroadcastChannel.prototype.addEventListener;
-  Object.defineProperty(BroadcastChannel.prototype, "onmessage", { set(f) { ae.call(this, "message", (e) => { log("heard", this.name.slice(-8), JSON.stringify(e.data).slice(0, 90)); f.call(this, e); }); }, configurable: true });
+  Object.defineProperty(BroadcastChannel.prototype, "onmessage", { set(f) { ae.call(this, "message", (e) => { if (this.name !== "zsp-trace") log("heard", this.name.slice(-8), JSON.stringify(e.data).slice(0, 90)); f.call(this, e); }); }, configurable: true });
 })()`;
 const pageTrace = (p: Page, who: string) => p.evaluate(`const bc = new BroadcastChannel("zsp-trace"); const log = (line) => (console.log(line), bc.postMessage(line));
   if ("${who}" === "last") bc.onmessage = (e) => String(e.data).includes(" leader") && console.log("RELAYED " + Date.now() % 1000000 + " " + e.data);
