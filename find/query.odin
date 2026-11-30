@@ -146,7 +146,9 @@ MAX_DEPTH :: 32
 MAX_PREDS :: 4096
 MAX_LIMIT :: 1000
 MAX_MATCH :: 4096 // bytes of text to match, in all
-MAX_SCANS :: 32 // words to match that are looked for through every word there is: with letters wrong, or inside others
+// What is looked for through all there is: words to match with letters wrong, or inside others; and a Has, or a Prefix
+// longer than a key, of a column's bytes, which goes over the cells of every row.
+MAX_SCANS :: 32
 
 // What is left of what a question may ask.
 @(private)
@@ -318,6 +320,10 @@ pred_parse :: proc(r: ^zsp.Reader, depth: int, left: ^Budget) -> (p: Pred) {
 		if !kind_long(p.col.kind) {
 			r.bad = true
 		}
+		// One the index cannot tell from the keys it keeps goes over the cells of every row it may hold for, as many
+		// times as the question is answered: as a word looked for through every word there is does.
+		left.scans -= 1 if leaf_unkeyed(&p) else 0
+		r.bad ||= left.scans < 0
 	case .Exists:
 		p.col = column_parse(r)
 		r.bad ||= p.col.kind == .Words
@@ -486,6 +492,20 @@ leaf_cells :: proc(p: ^Pred, r: ^Row) -> bool {
 		if leaf_bytes(p, b) {
 			return true
 		}
+	}
+	return false
+}
+
+// Whether a Has or Prefix may need a row's cells to say, as a key keeps only a value's first 16 bytes (see
+// leaf_answer): a Has of anything, and a Prefix longer than that, or one whose first 16 end with a zero.
+@(private)
+leaf_unkeyed :: proc(p: ^Pred) -> bool {
+	#partial switch p.op {
+	case .Has:
+		return len(p.bytes) > 0
+	case .Prefix:
+		n := min(len(p.bytes), 16)
+		return len(p.bytes) > 16 || (n > 0 && p.bytes[n - 1] == 0)
 	}
 	return false
 }

@@ -41,6 +41,7 @@ Finder :: struct {
 	pace:    bool, // an answer dear to find is not found again at once
 	wake:    Maybe(time.Tick), // when there will be something to do
 	failed:  time.Tick, // when the index last had to be made again
+	asked:   int, // rows asked of by live_evaluate, in all: so that a test may see how many a turn
 }
 
 @(private)
@@ -113,6 +114,86 @@ Live :: struct {
 	renew:   bool, // and so may all of it
 	waited:  int, // the last said of how much of the index is made
 	judged:  u64, // the batch of changes it was last found whole for
+	job:     ^Job, // what it holds for, being found a few rows a turn, if it is
+}
+
+// A question being answered a few rows a turn: one that asks what only rows' cells can say (pred_cost), of every row
+// it may hold for, which could take a node seconds, or minutes, if done at once. The rows it holds for are the old
+// ones until it is done.
+@(private)
+Job :: struct {
+	rows:    Set, // that it holds for, so far
+	check:   Set, // that it may, and have yet to be asked
+	it:      Set_Iterator, // over check
+	changed: Set, // that changed meanwhile, to be asked again at the end
+	cost:    int, // of asking a row, as EVAL_STEP counts
+}
+
+// What is asked of rows' cells, at most, each finder_run: so many rows, a question of k costly leaves counting as 1 + k.
+EVAL_STEP :: #config(ZSP_FIND_EVAL, 2048)
+
+// Some more of what a question holds for, as far as `work` lets it go. True when it is all found, in l.rows.
+@(private)
+live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
+	s := index_scope(&l.f.x, l.q.scope)
+	if l.job == nil {
+		cost := pred_cost(&l.q.where_)
+		if cost == 0 {
+			// The index says it all: at once.
+			set_destroy(&l.rows)
+			l.rows = pred_rows(s, &l.q.where_)
+			return true
+		}
+		if work^ <= 0 {
+			return false
+		}
+		j := new(Job)
+		j.cost = 1 + cost
+		sure, maybe := pred_bounds(s, &l.q.where_)
+		set_and_not(&maybe, &sure)
+		j.rows, j.check = sure, maybe
+		j.it = set_iterator(&j.check)
+		l.job = j
+	}
+	j := l.job
+	for {
+		if work^ <= 0 {
+			return false // the rest in a later turn
+		}
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		row := set_next(&j.it) or_break
+		work^ -= j.cost
+		l.f.asked += 1
+		if pred_holds(s, &l.q.where_, row) {
+			set_add(&j.rows, row)
+		}
+	}
+	// Those that changed while it was being found, asked again: as live_changed asks of a question found already.
+	it := set_iterator(&j.changed)
+	for row in set_next(&it) {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		if set_has(&s.all, row) && pred_holds(s, &l.q.where_, row) {
+			set_add(&j.rows, row)
+		} else {
+			set_remove(&j.rows, row)
+		}
+	}
+	set_destroy(&l.rows)
+	l.rows, j.rows = j.rows, {}
+	job_drop(l)
+	return true
+}
+
+// Lets go of a question's being found a few rows a turn: as when what it asks of is being made again.
+@(private)
+job_drop :: proc(l: ^Live) {
+	if j := l.job; j != nil {
+		set_destroy(&j.rows)
+		set_destroy(&j.check)
+		set_destroy(&j.changed)
+		free(j)
+		l.job = nil
+	}
 }
 
 finder_open :: proc(f: ^Finder, n: ^zsp.Node, disk: Disk, key: zsp.Key32) {
@@ -430,6 +511,7 @@ live_free :: proc(l: ^Live) {
 		zsp.node_flow(f.n, l.call, .Fault, {u8(zsp.Call_Fault.Unserved)})
 	}
 	query_uses(&l.q, -1)
+	job_drop(l)
 	set_destroy(&l.rows)
 	for at in l.lives {
 		zsp.session_unwants(l.session, at[0], at[1])
@@ -517,6 +599,9 @@ finder_done :: proc(data: rawptr) {
 
 @(private)
 live_changed :: proc(l: ^Live, c: ^Changed) {
+	if l.job != nil && c.s.id == l.q.scope {
+		set_add(&l.job.changed, c.row) // asked again once it is found
+	}
 	if !l.ready || l.renew || l.far.have {
 		return
 	}
@@ -573,6 +658,13 @@ live_ordered :: proc(l: ^Live, c: ^Changed) -> bool {
 // Asks a question again of the rows it may hold for, or not, because of others that have changed.
 @(private)
 live_touched :: proc(l: ^Live) {
+	if l.job != nil {
+		// Asked again once it is found; or, where they are as many as all, it is found afresh.
+		if !pred_touched(l.f, index_scope(&l.f.x, l.q.scope), &l.q.where_, &l.job.changed) {
+			job_drop(l)
+		}
+		return
+	}
 	if !l.ready || l.renew || l.far.have {
 		return
 	}
@@ -714,6 +806,7 @@ finder_remake :: proc(f: ^Finder) {
 	index_reset(&f.x)
 	index_follow(&f.x)
 	for l in f.live {
+		job_drop(l)
 		l.ready, l.renew, l.waited = false, true, 0
 		query_prepare(&f.x, &l.q)
 		query_uses(&l.q, 1)
@@ -788,6 +881,7 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 		near_check(l)
 	}
 	now := time.tick_now()
+	work, more := EVAL_STEP, false
 	for l in f.live {
 		if l.far.have || (l.once && l.far.call != 0) {
 			continue // another answers
@@ -806,13 +900,16 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 		}
 		if !l.ready || l.renew {
 			if !index_level(&f.x) || !query_ready(&f.x, &l.q) {
+				job_drop(l) // what it was found of may mean nothing once that is made again
 				if !l.ready {
 					answer_wait(l)
 				}
 				continue
 			}
-			set_destroy(&l.rows)
-			l.rows = pred_rows(index_scope(&f.x, l.q.scope), &l.q.where_)
+			if !live_evaluate(l, &work) {
+				more = true // and the old answer stands until then
+				continue
+			}
 			l.ready, l.renew, l.stale, l.moved = true, false, true, true
 		}
 		if l.stale && !f.x.checking {
@@ -833,7 +930,7 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 			live_free(l)
 		}
 	}
-	return level && !f.x.failed
+	return level && !more && !f.x.failed
 }
 
 // ---------------------------------------------------------------- answers
