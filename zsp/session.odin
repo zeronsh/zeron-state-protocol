@@ -1037,18 +1037,28 @@ HURRY_LIMIT :: 1024
 queue :: proc(s: ^Session, first: bool, tasks: ..Task) {
 	list := &s.first if first else &s.tasks
 	for t in tasks {
+		if t.kind == .Fill && fill_covers(s, t.lo, t.hi, first) {
+			continue
+		}
+		at := len(list)
+		append(list, t)
 		#partial switch t.kind {
 		case .Row:
-			s.queued[t.row] = {first, len(list)}
+			s.queued[t.row] = {first, at}
 		case .Fill:
-			if fill_covers(s, t.lo, t.hi, first) {
-				continue
-			}
-			append(&s.fills[int(first)], len(list))
-			fill_index_put(s, first, len(list), t.lo, t.hi)
+			fill_listed(s, first, at)
 		}
-		append(list, t)
 	}
+}
+
+// A Fill was put in its queue at `at`: it is one of those still to come, in `fills` and in the index. Only once it is
+// in its place: the index may be made again here (fill_index), from `fills`, and would take a place not yet filled for
+// one done, and pass over it from then on (fills_pending).
+@(private)
+fill_listed :: proc(s: ^Session, first: bool, at: int) {
+	t := (s.first if first else s.tasks)[at]
+	append(&s.fills[int(first)], at)
+	fill_index_put(s, first, at, t.lo, t.hi)
 }
 
 // Where a task was queued: believed only while the task there is still to be done, and is the one it was. So what a
@@ -1138,6 +1148,17 @@ restart_begun :: proc(s: ^Session, at: int) {
 			}
 		}
 	}
+}
+
+// What says a window begins again, and the Fill after it that says the window over. Not through queue, which would find
+// what was queued before to send it: that goes before what says the window begins again, and is no part of what it is
+// shown after. But it is one of the Fills still to come, after it, that what is asked for later may count on.
+@(private)
+queue_begun_again :: proc(s: ^Session, watch: u64, lo, hi: Key) {
+	append(&s.tasks, Task{kind = .Synced, watch = watch, lo = lo, hi = hi, restart = true})
+	restart_begun(s, len(s.tasks) - 1)
+	append(&s.tasks, Task{kind = .Fill, watch = watch, owed = true, lo = lo, hi = hi})
+	fill_listed(s, false, len(s.tasks) - 1)
 }
 
 // Where Fills were queued, of those not yet done: they are done in order, so those done are those before the first not.
@@ -1266,7 +1287,7 @@ fill_index_put :: proc(s: ^Session, first: bool, at: int, lo, hi: Key) {
 		e := node.value
 		if fill_entry_task(s, first, e, head) == nil {
 			avl.iterator_remove(&it)
-		} else if e.at != head {
+		} else if e.at != head && e.at != at { // nor this one, put in already if the index was made again from `fills`
 			if key_less(hi, e.hi) {
 				break // nor any after it
 			}
@@ -3505,14 +3526,7 @@ resync :: proc(s: ^Session) {
 			if moved[i] {
 				w.lo, w.hi = bounds[i][0], bounds[i][1]
 			}
-			append(&s.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, restart = true})
-			restart_begun(s, len(s.tasks) - 1)
-			// Not through queue, which would find what was queued before to send it: that goes before what says the
-			// window begins again, and is no part of what it is shown after. But it is one of the Fills still to come,
-			// after it, that what is asked for later may count on.
-			append(&s.fills[0], len(s.tasks))
-			fill_index_put(s, false, len(s.tasks), w.lo, w.hi)
-			append(&s.tasks, Task{kind = .Fill, watch = w.id, owed = true, lo = w.lo, hi = w.hi})
+			queue_begun_again(s, w.id, w.lo, w.hi)
 			settled := true
 			for &it in n.interests {
 				settled &&= it.session != s.id || it.watch.id != w.id || interest_sure(n, &it)

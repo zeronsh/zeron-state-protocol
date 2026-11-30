@@ -3810,6 +3810,69 @@ nothing_before_a_window_begun_again_counts :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// A Fill is listed among those still to come, whenever the index is made again: resync's, and one queued while what says
+// a window begins again is still to be said, which goes first, where nothing is looked at before it is queued. So it is
+// owed no longer once its watch is let go of. Listed before it was in its place, the index made again took it for done.
+// (Neon's review of #16 at 75115dd, P16R3-1.)
+@(test)
+a_fill_is_listed_however_the_index_was_left :: proc(t: ^testing.T) {
+	state := seeded(133)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	for i in 0 ..< 20 {
+		sim_put(&s, x, u64(i))
+	}
+	list := List{1 << 32 | 5, 5}
+	ui := sim_client(&s, x)
+	defer session_close(ui)
+	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true})
+	sim_drain(ui)
+	listed :: proc(s: ^Session, first: bool) -> (fills: int) {
+		for at in fills_pending(s, first) {
+			if t := queued_task(s, {first, at}); t != nil && t.kind == .Fill && t.watch == 7 && t.owed {
+				fills += 1
+			}
+		}
+		return
+	}
+	owed :: proc(s: ^Session) -> (fills: int) {
+		for x in s.tasks[s.task_head:] {
+			fills += int(x.kind == .Fill && x.owed)
+		}
+		for x in s.first[s.first_head:] {
+			fills += int(x.kind == .Fill && x.owed)
+		}
+		return
+	}
+	// The index to be made again, as a step undone may leave it, and the window begun again.
+	ui.fill_stale = true
+	resync(ui)
+	testing.expect(t, restart_pending(ui) >= 0, "nothing says the window begins again: the test does not test")
+	testing.expect_value(t, listed(ui, false), 1)
+	testing.expect(t, fill_covers(ui, list_lo(list), list_hi(list), false), "resync's Fill was not found to send the window")
+	// Then one that goes first, the index again to be made again: what goes first counts for nothing until the window
+	// has begun again, and is not looked at before it is queued.
+	ui.fill_stale = true
+	queue(ui, true, {kind = .Fill, watch = 7, owed = true, lo = list_lo(list), hi = list_hi(list)})
+	testing.expect_value(t, listed(ui, true), 1)
+	testing.expect_value(t, owed(ui), 2)
+	on_unwatch(ui, 7)
+	testing.expect_value(t, owed(ui), 0)
+	// And one listed as the index is made again with it there lets go of nothing: it does not lie within itself. (Taken
+	// to, it would have whatever step is undone next make the index again for nothing.)
+	ui.fill_stale = true
+	append(&ui.tasks, Task{kind = .Fill, lo = key_next(list_lo(list)), hi = list_hi(list)})
+	gen := ui.fill_gen
+	fill_listed(ui, false, len(ui.tasks) - 1)
+	testing.expect_value(t, ui.fill_gen, gen)
+	testing.expect(t, fill_covers(ui, key_next(list_lo(list)), list_hi(list), false))
+	sim_drain(ui)
+	free_all(context.temp_allocator)
+}
+
 // A row whose last cell fills the room there is is sent once: nothing is left of it, and nothing says there is.
 // (Review of #16 at d6b8bed, 4.)
 @(test)
@@ -4041,21 +4104,37 @@ fills_covered_world :: proc(t: ^testing.T, seed: u64) {
 			m := session_mark(at)
 			for _ in 0 ..< rand.int_max(8) {
 				if rand.int_max(4) == 0 {
-					append(&at.tasks, Task{kind = .Synced, watch = 1, restart = true})
-					restart_begun(at, len(at.tasks) - 1)
+					lo, hi := range()
+					queue_begun_again(at, 1, lo, hi)
 				} else {
 					push(t, at, seed)
 				}
 			}
 			session_restore(at, &m)
 		case 10:
-			// What says a window begins again, as resync queues it.
-			append(&at.tasks, Task{kind = .Synced, watch = 1, restart = true})
-			restart_begun(at, len(at.tasks) - 1)
+			// What says a window begins again, and the Fill after it, as resync queues them.
+			lo, hi := range()
+			queue_begun_again(at, 1, lo, hi)
 		case:
 			lo, hi := range()
 			first := rand.int_max(3) == 0
 			testing.expectf(t, fill_covers(at, lo, hi, first) == every(at, lo, hi, first), "seed %d: covered %v, %v going over every one", seed, fill_covers(at, lo, hi, first), every(at, lo, hi, first))
+			// And every Fill still to come is listed as one (fills_pending), as on_unwatch and recon_unfilled need.
+			for which in 0 ..< 2 {
+				list, head := at.tasks[:], at.task_head
+				if which == 1 {
+					list, head = at.first[:], at.first_head
+				}
+				pending, j := fills_pending(at, which == 1), 0 // in order, as they were queued
+				for x, i in list[head:] {
+					if x.kind == .Fill {
+						for j < len(pending) && pending[j] < head + i {
+							j += 1
+						}
+						testing.expectf(t, j < len(pending) && pending[j] == head + i, "seed %d: a Fill still to come is not listed", seed)
+					}
+				}
+			}
 		}
 		free_all(context.temp_allocator)
 	}
