@@ -642,18 +642,19 @@ unanswered for the path's probe timeout or a second, whichever is longer; heard 
 each time, and a check answered however late proves where it went. So rewriting where packets come from sends a third party at most three times what
 was rewritten, a link opening included.
 
-**Path size.** A link over UDP sends packets of at most 1200 bytes until a probe proves its path carries 1452, and never lets its
-datagrams be fragmented on the way: a fragmented probe would prove nothing, and a size the path does not carry whole is lost whole, or
-refused before it leaves. A probe goes while nothing else is in flight: a packet of 1452 that is a Probe, of 8 random bytes, and Pad.
-Only a Probed of the same nonce proves the path, whenever it comes, even after the probe was given up for lost: an Ack of the probe's number
-proves nothing, for its number, being next, says itself, and the peer may say it came when it did not; the nonce, sealed in the probe, only
-who got it knows. Probed is not acknowledgement-eliciting and goes once; lost, the probe is as unanswered. A link sends at most three probes,
-then none until it has been in use again 60 seconds later, and so on; an idle link sends none. When its path is found narrower than proven,
-by a packet refused as too large before it left, or by two probe timeouts running, the link sends 1200 from then, and no probe sent before
-proves anything after: it went by the path as it was, or never went. What a refused packet carried goes again at once, in packets that fit,
-taken neither for loss nor for congestion. A sender heeds no word of the path's size that anyone may forge, as ICMP's Fragmentation Needed or
-Packet Too Big: where its system would refuse datagrams of 1200 or less for one (IPv4 knowing no floor above 576), it sends them again,
-fragments allowed, so that the link goes on; probes, never.
+**Path size.** A link over UDP sends packets (UDP payloads) of at most 1200 bytes until a probe proves its path carries 1452, and
+lets none of its datagrams be fragmented: a fragmented probe would prove nothing, and a packet the path does not carry whole is lost
+whole, or refused before it leaves. A probe goes while nothing else is in flight: a packet of 1452 that is a Probe, of 8 random bytes,
+and Pad. Its receiver says the nonce again in a Probed, with the first Ack it sends after it, once; Probed is not acknowledgement-eliciting,
+and lost, the probe is as unanswered. Only a Probed of the same nonce proves the path, however late, even after the probe was given up for
+lost. An Ack of the probe's number proves nothing: anyone who sees the numbers either side of it come knows which never did, and the peer
+may say it came; the nonce, sealed in the probe, only who got it knows. A link sends at most three probes, then none until it is in use 60
+seconds later, and so on; an idle link sends none. When its path is found narrower than proven, by a packet refused as too large before it
+left, or by two loss-recovery timeouts running, the link sends 1200 from then, and no probe sent before proves anything after: it went by
+the path as it was, or never went. What a refused packet carried goes again at once, in packets that fit, taken neither for loss nor for
+congestion. A sender heeds no word of the path's size that anyone may forge, as ICMP's Fragmentation Needed or Packet Too Big: where its
+system would refuse datagrams of 1200 or less for one (for IPv4 it may be told as little as 576 bytes), it sends them again, fragments allowed, so that the
+link goes on; a probe, never.
 
 Streams are numbered: 0 is open from the start, and the dialler opens 2, 4, 6 … and the other 1, 3, 5 …, each the next of its own, implicitly by its
 first frame. Each other stream's first bytes, each way, are a header: urgency (1) ‖ after varint: it is delivered no earlier than `after` bytes of
