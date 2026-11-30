@@ -47,6 +47,9 @@ jobs:
       # That ./x test says every failure: with one put in each kind of test, it must fail, naming each.
       - if: runner.os == 'Linux'
         run: ./x selftest
+      # And, where the nightly sweep also runs, that ./x crash says each seed that fails or hangs (on Linux, in the above).
+      - if: runner.os != 'Linux'
+        run: ./x selftest crash
       - if: runner.os == 'Linux'
         run: ./x nat
       # Whatever failed, what each test said, kept with the run.
