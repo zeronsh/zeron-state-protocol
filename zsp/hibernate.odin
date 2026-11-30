@@ -155,6 +155,7 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 		append(&s.grants, ..m.grants)
 	}
 	n.next_id = max(n.next_id, s.id + 1)
+	session_tag(s)
 	append(&n.sessions, s)
 	return s, true
 }

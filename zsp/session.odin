@@ -42,6 +42,10 @@ Fault :: enum u8 {
 Session :: struct {
 	node:      ^Node,
 	id:        u32,
+	// What it brings in is tagged with this, and what is so tagged goes not back by it: its id, or for a peer, a tag that
+	// every session to that peer shares, so that what comes in by one goes back by no other, as when one relay is
+	// reached two ways for a moment. Never 0, which is what is written here.
+	from:      u32,
 	role:      Role,
 	initiator: bool,
 	peer:      Key32,
@@ -239,6 +243,7 @@ session_open :: proc(n: ^Node, role: Role, initiator: bool, peer: Key32 = {}, cr
 	s.relay = relay
 	s.credential = slice.clone(credential)
 	s.cursor = n.events.next
+	session_tag(s)
 	append(&n.sessions, s)
 	send_hello(s)
 	return s
@@ -336,6 +341,7 @@ session_close :: proc(s: ^Session) {
 			break
 		}
 	}
+	session_untag(s)
 	#reverse for it, i in n.interests {
 		if it.session == s.id {
 			interest_remove(n, i)
@@ -423,6 +429,41 @@ session_promote :: proc(s: ^Session) -> bool {
 		session_authorize(s)
 	}
 	return session_input(s, nil)
+}
+
+// Session tags of peers: apart from session ids, which never come so high.
+PEER_TAG :: u32(1) << 31
+
+// Its tag, Session.from: one a peer's other sessions have, if it has any.
+@(private)
+session_tag :: proc(s: ^Session) {
+	n := s.node
+	if s.role != .Peer {
+		s.from = s.id
+		return
+	}
+	if t, ok := &n.peers[s.peer]; ok {
+		t.users += 1
+		s.from = t.tag
+		return
+	}
+	n.next_tag += 1
+	s.from = PEER_TAG | n.next_tag
+	n.peers[s.peer] = {s.from, 1}
+}
+
+@(private)
+session_untag :: proc(s: ^Session) {
+	n := s.node
+	if s.role != .Peer {
+		return
+	}
+	if t, ok := &n.peers[s.peer]; ok {
+		t.users -= 1
+		if t.users <= 0 {
+			delete_key(&n.peers, s.peer)
+		}
+	}
 }
 
 // Feeds bytes from the pipe, in any fragmentation. False means close the pipe.
@@ -2584,7 +2625,7 @@ on_ack :: proc(s: ^Session, r: ^Reader) {
 	for done < len(s.unacked) && s.unacked[done].seq <= seq {
 		done += 1
 	}
-	if done == 0 || ring_lost(&n.events, s.cursor, s.id) {
+	if done == 0 || ring_lost(&n.events, s.cursor, s.from) {
 		remove_range(&s.unacked, 0, done)
 		return // what was written since is not known
 	}
@@ -2598,7 +2639,7 @@ on_ack :: proc(s: ^Session, r: ^Reader) {
 	}
 	// What fell off the ring since came from there, if anything did: it would not have gone back.
 	for i := max(s.cursor, n.events.first); i < n.events.next; i += 1 {
-		if c := ring_at(&n.events, i); c.origin != s.id { // what came from there does not go back
+		if c := ring_at(&n.events, i); c.origin != s.from { // what came from there does not go back
 			owed[c.row] = true
 		}
 	}
@@ -3482,7 +3523,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 	c := ring_at(&n.events, s.cursor)
 	s.cursor += 1
 	covered := c.row == s.whole && s.cursor <= s.whole_to
-	if c.origin != s.id && !covered {
+	if c.origin != s.from && !covered {
 		emit_change(s, &c)
 	}
 }
@@ -3497,7 +3538,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 node_dropped :: proc(data: rawptr, c: ^Change, at: u64) {
 	n := (^Node)(data)
 	for s in n.sessions {
-		if s.cursor <= at && !s.missed && c.origin != s.id {
+		if s.cursor <= at && !s.missed && c.origin != s.from {
 			was, now, _ := change_seen(s, c)
 			s.missed = !s.ready || was || now
 		}
