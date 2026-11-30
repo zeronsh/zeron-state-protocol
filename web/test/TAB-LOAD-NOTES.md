@@ -24,3 +24,13 @@ tab_away_back (4/6 main), tab_frozen_next, tab_hidden_durable, tab_discarded_dra
   with pagehide traced and the test Chrome's processes sampled (pid, type, priority, CPU, exit time) every 300 ms.
 - Linux cannot show it so far (taskset 2 CPUs + 4 spinners: 1.6 s, passes); Windows' scheduling of a closing renderer is
   the suspect, but that is a guess until the sample says.
+
+## Run of e99f195 under load (4 of tab_frozen_next: 9.2 s, 7.1 s, 1.3 s, 10.6 s; unloaded 0.4 s)
+- navigator.locks.query() from the visible tab, every 250 ms: after the leader's page is closed (170873), the store's lock
+  zsp:fn stays held by the closed leader's worker (client 0E918E4D), with a pipe lock of its, for 8.6 s; the visible tab's
+  worker waits in line all that while, and has it at 179459.
+- The test Chrome's processes, sampled: one renderer (pid 14544) outlives the close by the same 8.5 s, using 63 ms of CPU
+  meanwhile, and is gone between 178958 and 179358: the lock is let go of as that process exits, and not before. Its
+  priority class reads Normal (Chrome runs with --disable-renderer-backgrounding).
+- WING-PC is an i7-12700KF: 8 P-cores (16 threads) and 4 E-cores. Next: whether Windows throttles the dying renderer
+  (EcoQoS, read by GetProcessInformation(ProcessPowerThrottling)), and its threads' priorities, sampled every 200 ms.
