@@ -3716,6 +3716,142 @@ late_to_say :: proc(t: ^testing.T, late: bool, lumpy := false, only_then := fals
 	}
 }
 
+// A host that is told what its peer took a batch at a time, and draws what its session says after each message of the
+// batch, as the web's does, takes its least round trip to be as long as the batches make it; and a window that holds
+// so much already holds a batch, and is not made larger for it, a batch besides: else what is made waits on the way
+// a batch longer, and a window asked for meanwhile is answered so much later, for nothing.
+@(test)
+window_holds_no_batch_twice :: proc(t: ^testing.T) {
+	state := seeded(113)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	big, fresh := s.nodes[0], s.nodes[1]
+	list := List{1 << 32 | 5, 5}
+	for i in 0 ..< 15000 {
+		sim_put_big(&s, big, 5, u64(i), 2000)
+	}
+	sim_link(&s, 1, 0)
+	l := s.links[0] // fresh dials: l.a is its, l.b the big one's
+	ui := sim_client(&s, fresh)
+	defer session_close(ui)
+	up, down: Sim_Way
+	defer sim_way_destroy(&up)
+	defer sim_way_destroy(&down)
+	BATCH :: 20 // rounds of 10 ms: what the fresh one says reaches the big one's host only so often
+	ASK :: 900
+	answered := -1
+	for round in 0 ..< 4000 {
+		s.now += 10
+		big.node.now = sim_now(&s, big)
+		fresh.node.now = sim_now(&s, fresh)
+		sim_way_send(l.a, &up, round, 1)
+		sim_way_send(l.b, &down, round, 1)
+		if round % BATCH == 0 {
+			for len(up.line) > 0 && up.line[0].due <= round {
+				h := up.line[0]
+				ordered_remove(&up.line, 0)
+				up.queued -= len(h.bytes)
+				testing.expect(t, session_input(l.b, h.bytes))
+				delete(h.bytes)
+				sim_way_send(l.b, &down, round, 1) // and draws what it says, as after each message
+			}
+		}
+		sim_way_deliver(&down, l.a, round, 16 << 10)
+		if round == ASK {
+			sim_watch(ui, 1, list_lo(list), list_hi(list), 50, {data = true, live = true, back = true})
+		}
+		for len(session_output(ui)) > 0 {
+			session_sent(ui, len(session_output(ui)))
+		}
+		if round > ASK && len(ui.watches) > 0 && ui.watches[0].settled {
+			answered = round - ASK
+			break
+		}
+		free_all(context.temp_allocator)
+	}
+	// As on main, 61 rounds; with the batch held besides the window, 90.
+	testing.expectf(t, answered >= 0 && answered <= 65, "a window asked for was answered %d rounds later", answered)
+}
+
+// A peer awake only now and then is let come, at each wake, what it takes in one; once it takes less than it was let,
+// the window holds a little more than that, not twice it: else a wake's worth of what was made waits on the way, ahead
+// of a window asked for, which is then answered a wake later.
+@(test)
+window_drains_once_a_peer_takes_less :: proc(t: ^testing.T) {
+	state := seeded(113)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	big, fresh := s.nodes[0], s.nodes[1]
+	list := List{1 << 32 | 5, 5}
+	for i in 0 ..< 15000 {
+		sim_put_big(&s, big, 5, u64(i), 2000)
+	}
+	sim_link(&s, 1, 0)
+	l := s.links[0] // fresh dials: l.a is its, l.b the big one's
+	ui := sim_client(&s, fresh)
+	defer session_close(ui)
+	up, down: Sim_Way
+	defer sim_way_destroy(&up)
+	defer sim_way_destroy(&down)
+	held: [dynamic]byte
+	defer delete(held)
+	ASK :: 1200
+	wake := 40
+	answered := -1
+	for round in 0 ..< 6000 {
+		s.now += 10
+		big.node.now = sim_now(&s, big)
+		fresh.node.now = sim_now(&s, fresh)
+		// The fresh one wakes every 50 to 110 rounds from the 40th: it takes in what came, and says so, only then.
+		awake := round < 40 || round >= wake
+		if awake {
+			if len(held) > 0 {
+				testing.expect(t, session_input(l.a, held[:]))
+				clear(&held)
+			}
+			sim_way_send(l.a, &up, round, 1)
+			if round >= wake {
+				wake = round + 50 + rand.int_max(61)
+			}
+		}
+		sim_way_send(l.b, &down, round, 1)
+		sim_way_deliver(&up, l.b, round, 1 << 30)
+		budget := 16 << 10
+		for budget > 0 && len(down.line) > 0 && down.line[0].due <= round {
+			h := &down.line[0]
+			n := min(budget, len(h.bytes))
+			append(&held, ..h.bytes[:n])
+			budget -= n
+			down.queued -= n
+			if n == len(h.bytes) {
+				delete(h.bytes)
+				ordered_remove(&down.line, 0)
+			} else {
+				rest := slice.clone(h.bytes[n:])
+				delete(h.bytes)
+				h.bytes = rest
+			}
+		}
+		if round == ASK {
+			sim_watch(ui, 1, list_lo(list), list_hi(list), 50, {data = true, live = true, back = true})
+		}
+		for len(session_output(ui)) > 0 {
+			session_sent(ui, len(session_output(ui)))
+		}
+		if round > ASK && awake && len(ui.watches) > 0 && ui.watches[0].settled {
+			answered = round - ASK
+			break
+		}
+		free_all(context.temp_allocator)
+	}
+	// As on main, 160 rounds, a wake or two; held at twice what the peer takes, 250.
+	testing.expectf(t, answered >= 0 && answered <= 200, "a window asked for was answered %d rounds later", answered)
+}
+
 // Both ends count the same bytes: a sender, once all is said, is said to have had all it made taken; and one whose
 // peer says nothing of what it took holds nothing back, and is sent no Took.
 @(test)

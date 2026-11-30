@@ -18,7 +18,10 @@ package zsp
 // that besides: a lump the window holds already, as of a host that says what it took a batch at a time, and whose round
 // trips the batches lengthen, adds nothing. And while a lump is all the window let come, the peer took all it could be
 // given and may take more: as BBR's startup does, that is held twice over, so that the window doubles at each, rather
-// than stay at what the rate, held to what the window let come, delivers in the least round trip.
+// than stay at what the rate, held to what the window let come, delivers in the least round trip; and once a lump said
+// whole is less than the window let come, the peer takes no more than that, and the window holds a quarter more than
+// it at once, as BBR then drains: not twice it, which would leave a wake's worth waiting on the way ahead of what goes
+// first.
 //
 // But never as less than WINDOW_RTT_LEAST. A peer says what it took once it has taken in a whole message, and a round
 // trip shorter than taking one in is no round trip of the way: on a way of a millisecond, a window of a few
@@ -55,6 +58,7 @@ Window :: struct {
 	lump_at:    u64, // since when what is said to be taken has kept up with what the rate foretells, ms
 	lump:       u64, // what has been said to be taken since
 	extra:      u64, // the most said to be taken beyond what the rate foretold, lately
+	lump_most:  u64, // and of the lump being said, the most so far
 	extra_at:   u64,
 }
 
@@ -152,13 +156,20 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 	}
 	// What is said to be taken beyond what the rate foretells, since it last fell behind.
 	foretold := w.rate * (now - min(w.lump_at, now))
+	held := w.size if w.size > 0 else WINDOW_START // the window as it is now
 	if w.lump_at == 0 || w.lump <= foretold {
-		w.lump_at, w.lump, foretold = now, 0, 0
+		// A lump said whole that was less than the window let come: the peer takes no more than that, and the window
+		// holds a quarter more than it, at once, not twice it for another 2 s, which would leave a wake's worth of what
+		// was made waiting on the way, ahead of what goes first; as BBR, past its startup, drains.
+		if w.lump_most > 0 && w.lump_most < held - held / 8 {
+			w.extra, w.extra_at = w.lump_most + w.lump_most / 4, now
+		}
+		w.lump_at, w.lump, foretold, w.lump_most = now, 0, 0, 0
 	}
 	w.lump += n
 	size := WINDOW_GAIN * w.rate * max(w.rtt, WINDOW_RTT_LEAST) / 2
-	held := w.size if w.size > 0 else WINDOW_START // the window as it is now
 	extra := min(w.lump - min(foretold, w.lump), max(held, size))
+	w.lump_most = max(w.lump_most, extra)
 	if extra >= held - held / 8 {
 		extra *= 2 // it took all the window let come, and may take more: as BBR's startup doubles
 	}
