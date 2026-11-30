@@ -674,10 +674,12 @@ const tests: Record<string, () => Promise<void>> = {
   },
   // Clients of their own let go of the page's timer worker as they close, the last of them of all of it: nothing of theirs
   // is left to go off, and no worker is left awake. Each keeps a window warm for ten minutes once nobody looks at it, so
-  // each has a timer pending however slow the machine.
+  // each has a timer pending however slow the machine. And a client made after keeps time by a worker made again, which
+  // its timers go off by, and which goes as that client closes.
   async tab_own_client_closed() {
     type Timers = { worker: boolean; broken: boolean; users: number; pending: number };
     const p = await page();
+    await call(p, "countTimerWorker");
     await call(p, "device", "ot");
     await call(p, "create", "ot");
     for (const as of ["a", "b"]) {
@@ -698,9 +700,51 @@ const tests: Record<string, () => Promise<void>> = {
     expectEqual(await call<Timers>(p, "timers"), none, "both closed");
     await sleep(1500);
     expectEqual(await call<Timers>(p, "timers"), none, "both closed, a while on");
+    expectEqual((await call<{ made: number }>(p, "timerTraffic")).made, 1, "one worker made for both");
+    await call(p, "ownClient", "ot", "c", false, 200);
+    await call(p, "put", "c", "warm", ["c ready"]);
+    await call(p, "watch", "c", "warm", 10);
+    await call(p, "unwatch", "c", "warm");
+    const again = await call<Timers>(p, "timers");
+    expectEqual({ worker: again.worker, users: again.users }, { worker: true, users: 1 }, "a client made after, keeping a window warm");
+    expectEqual((await call<{ made: number }>(p, "timerTraffic")).made, 2, "by a worker made again");
+    await eventually(async () => (await call<Timers>(p, "timers")).pending === 0, "and the window it kept warm let go of by it");
+    await call(p, "closeClient", "c");
+    expectEqual(await call<Timers>(p, "timers"), none, "that client closed too");
+  },
+  // A client of its own that has nothing due costs the page's timer worker nothing: no message either way, and no timer
+  // kept, however long it is left so; nor does one with a timer due ten minutes on, but the message that set it.
+  async tab_own_client_idle() {
+    type Timers = { worker: boolean; broken: boolean; users: number; pending: number };
+    type Traffic = { made: number; sent: number; heard: number };
+    const p = await page();
+    await call(p, "countTimerWorker");
+    await call(p, "device", "oi");
+    await call(p, "create", "oi");
+    await call(p, "ownClient", "oi", "own", false, 200);
+    await call(p, "put", "own", "warm", ["its client ready"]);
+    await call(p, "watch", "own", "warm", 10);
+    await call(p, "unwatch", "own", "warm"); // and so the worker is made, for a window kept warm a moment
+    await eventually(async () => (await call<Timers>(p, "timers")).pending === 0, "the window let go of");
+    const idle = await call<Timers>(p, "timers");
+    expectEqual({ worker: idle.worker, users: idle.users }, { worker: true, users: 1 }, "the worker made, for a client with nothing due");
+    const before = await call<Traffic>(p, "timerTraffic");
+    await sleep(4000);
+    expectEqual(await call<Traffic>(p, "timerTraffic"), before, "what was said to and by the worker, the client with nothing due");
+    expectEqual((await call<Timers>(p, "timers")).pending, 0, "timers it keeps, the client with nothing due");
+    await call(p, "ownClient", "oi", "warm", false, 600000);
+    await call(p, "put", "warm", "warm", ["the other ready"]);
+    await call(p, "watch", "warm", "warm", 10);
+    await call(p, "unwatch", "warm", "warm");
+    const due = await call<Traffic>(p, "timerTraffic");
+    expectEqual({ made: due.made, set: due.sent - before.sent, heard: due.heard - before.heard }, { made: 1, set: 1, heard: 0 }, "a window kept warm ten minutes, by the worker made before");
+    await sleep(4000);
+    expectEqual(await call<Traffic>(p, "timerTraffic"), due, "what was said to and by the worker since, a timer due ten minutes on");
+    expectEqual((await call<Timers>(p, "timers")).pending, 1, "timers it keeps, one due ten minutes on");
   },
   // The page's timer worker takes a delay as setTimeout does: one less than none, or none at all (NaN), or past what a
-  // timer holds, goes off at once, as it does there; no delay is taken for forgetting a timer. A client of its own keeping
+  // timer holds, goes off at once, as it does there; no delay is taken for forgetting a timer; and none is counted from
+  // when the worker has started, rather than from when it was asked for. A client of its own keeping
   // a window warm for less than no time lets it go at once. And a timer that outlasts its only client goes off, and then
   // the worker goes too.
   async tab_own_client_timer_edges() {
@@ -710,6 +754,10 @@ const tests: Record<string, () => Promise<void>> = {
     const went = await call<{ given: number | string; ours: boolean; page: boolean }[]>(p, "timerDelays", given);
     for (const w of went) if (w.ours !== w.page) throw new Error(`a delay of ${w.given}: the worker's ${w.ours ? "went off" : "did not"}, setTimeout's ${w.page ? "did" : "did not"}`);
     expectEqual(await call<Timers>(p, "timers"), { worker: false, broken: false, users: 0, pending: 0 }, "each let go of");
+    // A timer asked for as the worker is made is due when it was asked for, however long the worker takes to start.
+    const slow = await call<{ took: number; first: boolean }>(p, "timerSlowStart", 1000, 1000);
+    if (!slow.first) throw new Error(`a timer of a second, asked of a worker a second slow to start, went off ${slow.took.toFixed(0)} ms on: its delay counted from the worker's start`);
+    expectEqual(await call<Timers>(p, "timers"), { worker: false, broken: false, users: 0, pending: 0 }, "that let go of too");
     const outlived = await call<{ released: Timers; fired: Timers; went: boolean }>(p, "timerOutlivesRelease");
     expectEqual(outlived.released, { worker: true, broken: false, users: 0, pending: 1 }, "a timer pending, its client gone");
     expectEqual({ fired: outlived.fired, went: outlived.went }, { fired: { worker: false, broken: false, users: 0, pending: 0 }, went: true }, "and once it has gone off");
@@ -765,6 +813,16 @@ const tests: Record<string, () => Promise<void>> = {
     await eventually(() => call<boolean>(q, "typedSealed"), "what a client of its own typed where no worker can start is sealed");
     const u = await call<{ worker: boolean; broken: boolean; users: number; pending: number }>(q, "timers");
     expectEqual({ worker: u.worker, broken: u.broken, users: u.users }, { worker: false, broken: true, users: 1 }, "kept by the page's timers there too");
+    // And in a page with no Worker at all, which takes no share of a worker it could never have.
+    const r = await page();
+    await call(r, "device", "nx");
+    await call(r, "create", "nx");
+    await call(r, "noWorkers");
+    await call(r, "ownClient", "nx", "own");
+    await call(r, "put", "own", "warm", ["its client ready"]);
+    await call(r, "type", "own", "docs", ["typed ", "with no Worker"]);
+    await eventually(() => call<boolean>(r, "typedSealed"), "what a client of its own typed with no Worker is sealed");
+    expectEqual(await call<{ worker: boolean; broken: boolean; users: number; pending: number }>(r, "timers"), { worker: false, broken: false, users: 0, pending: 0 }, "kept by the page's timers, with no share");
   },
   // A tab that opens the device after a credential was given, and gives none, presents the newest given though it heard
   // of none being given; a tab that comes back from being frozen does not present what it gave as newer than what was
@@ -971,6 +1029,27 @@ const held: Record<string, () => Promise<void>> = {
     const ms = await call<number>(p, "pageNodeAsk", 20000);
     console.log(`     a question of 12000 rows answered in ${ms.toFixed(0)} ms in a hidden page`);
     if (ms < 0) throw new Error("a question of a node in a hidden page was not answered in 20 s: held back between its steps");
+  },
+  // A client of its own in a hidden tab, whose timers Chrome holds back as it does for anyone: what it types is sealed a
+  // second on, by the page's timer worker, though the page's own timers next go off a minute on. Typed at one of the
+  // page's wake-ups held back to the minute, beside a client keeping time by the page's own timers, which types first: so
+  // that were both held back alike, the other's would be sealed first, or as it is, at the next a minute on.
+  async tab_hidden_own_client() {
+    const p = await page();
+    await call(p, "device", "ho");
+    await call(p, "create", "ho");
+    await call(p, "ownClient", "ho", "own");
+    await call(p, "ownClient", "ho", "paged", true);
+    for (const as of ["paged", "own"]) await call(p, "begin", as, "docs");
+    await page(); // and so the first is hidden
+    await sleep(GRACE * 1000 + 1000);
+    const at = await call<number>(p, "typeAtMinute", ["paged", "own"], "typed while hidden");
+    const sealed = async (as: string) => call<boolean>(p, "begunSealed", as);
+    let own = false, paged = false;
+    for (const until = Date.now() + 120000; !own && !paged && Date.now() < until; await sleep(5)) [own, paged] = [await sealed("own"), await sealed("paged")]; // the other looked at after
+    const took = Date.now() - at;
+    if (!own || paged) throw new Error(`what a client of its own typed in a hidden tab was not sealed before what one keeping the page's time typed: ${own ? "both were" : paged ? "only the other was" : "neither was"} ${took} ms after`);
+    console.log(`     sealed ${took} ms after it was typed, by the timer worker; by the page's timers, not yet`);
   },
   // A node in a hidden page, rather than a worker, whose client waits for room: another client is answered at once.
   async tab_hidden_node() {

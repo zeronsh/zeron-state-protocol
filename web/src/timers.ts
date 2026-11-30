@@ -7,9 +7,9 @@
 /** Runs f later, and returns a way to cancel it. */
 export type After = (ms: number, f: () => void) => () => void;
 
-// The worker's whole script: [id, ms] sets a timer, said back by its id when it is up; [id] alone forgets it. No delay,
-// whatever it is, means forgetting.
-const SCRIPT = "const t=new Map();onmessage=(e)=>{const[i,m]=e.data;if(e.data.length<2){clearTimeout(t.get(i));t.delete(i)}else t.set(i,setTimeout(()=>{t.delete(i);postMessage(i)},m))}";
+// The worker's whole script: 0, said once it has started; [id, ms] sets a timer, said back by its id when it is up; [id]
+// alone forgets it. No delay, whatever it is, means forgetting.
+const SCRIPT = "const t=new Map();onmessage=(e)=>{const[i,m]=e.data;if(e.data.length<2){clearTimeout(t.get(i));t.delete(i)}else t.set(i,setTimeout(()=>{t.delete(i);postMessage(i)},m))};postMessage(0)";
 
 // A delay as setTimeout takes one, a WebIDL long: NaN and the infinities none, the rest wrapped to 32 bits, and what is
 // less than none none.
@@ -24,6 +24,7 @@ interface Pending {
 }
 
 let worker: Worker | undefined;
+let started = false; // the worker has said it has: until then, timers wait to be given it, each for what is left of its delay
 let url = "";
 let broken = false; // no worker can be made here: timers are the page's
 let users = 0; // clients that keep time here, not yet closed
@@ -67,14 +68,14 @@ function after(given: number, f: () => void): () => void {
   const p: Pending = { f, due: performance.now() + ms };
   pending.set(id, p);
   const w = start();
-  if (w) w.postMessage([id, ms]);
-  else p.page = setTimeout(() => fire(id), ms);
+  if (!w) p.page = setTimeout(() => fire(id), ms);
+  else if (started) w.postMessage([id, ms]);
   return () => {
     const was = pending.get(id);
     if (!was) return;
     pending.delete(id);
     if (was.page !== undefined) clearTimeout(was.page);
-    else worker?.postMessage([id]);
+    else if (started) worker?.postMessage([id]); // one not yet given it is forgotten here alone
     stopIfIdle();
   };
 }
@@ -93,7 +94,15 @@ function start(): Worker | undefined {
   try {
     url = URL.createObjectURL(new Blob([SCRIPT], { type: "text/javascript" }));
     const w = new Worker(url, { name: "zsp timers" });
-    w.onmessage = (e: MessageEvent<number>) => w === worker && fire(e.data);
+    w.onmessage = (e: MessageEvent<number>) => {
+      if (w !== worker) return;
+      if (e.data !== 0) return fire(e.data);
+      // Started: given what it is to keep, each for what is left of its delay, as it took its time to start, which a
+      // timer's delay does not count.
+      started = true;
+      const now = performance.now();
+      for (const [id, p] of pending) if (p.page === undefined) w.postMessage([id, Math.max(0, Math.ceil(p.due - now))]);
+    };
     // One that could not be started after all, as one a policy forbids may not be until it is fetched: what it was to
     // keep the page keeps, each due when it was.
     w.onerror = (e) => {
@@ -124,6 +133,7 @@ function stopIfIdle(): void {
 function stop(): void {
   worker?.terminate();
   worker = undefined;
+  started = false;
   if (url) URL.revokeObjectURL(url);
   url = "";
 }

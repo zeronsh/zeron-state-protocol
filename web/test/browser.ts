@@ -83,6 +83,8 @@ const editors: Editor[] = [];
 let shownText = "", textNow = "", textDropped = false, textRow = "";
 let textOf: Client | undefined;
 let typed: { c: Client; id: string } | undefined; // what was typed last, and by whom
+const timerTraffic = { made: 0, sent: 0, heard: 0 }; // of the page's timer worker, once counted
+const texts = new Map<string, { c: Client; id: string; editor: Editor }>(); // a text begun by each client, by its name
 let pageNodeOf: Node | undefined;
 let pageNodeRows = 0;
 
@@ -396,6 +398,43 @@ const zsp = {
   async hiddenTook(): Promise<number> {
     return hiddenTook;
   },
+  /** Begins a text in a new row of a list, by a client, typing nothing in it yet. */
+  async begin(name: string, list: string): Promise<void> {
+    const c = clientOf(name);
+    for (let i = 0; i < 1000 && !c.may(1, "write"); i++) await sleep(10);
+    let id = "";
+    await c.write(1, (change) => (id = change.insert(Doc, list, 1, {})));
+    texts.set(name, { c, id, editor: c.text(id, Doc.body) });
+  },
+  /**
+   * Types into the texts begun, of each client named in turn, at one of a hidden page's wake-ups held back to the minute,
+   * as Chrome holds back timers that timers set, chained, once the page has been hidden a while: so that the page's own
+   * timers next go off a minute on. A chain of timers, each set as the one before goes off, the last of them the first
+   * that goes off more than five seconds after it was set, as none held back to the second does, on a machine however
+   * busy (one held back to a minute that was up sooner is followed by one that is a minute on); given up on after forty.
+   * When it was typed, by Date.now().
+   */
+  async typeAtMinute(names: string[], words: string): Promise<number> {
+    return new Promise((done, fail) => {
+      let hops = 0;
+      const go = () => {
+        const set = Date.now();
+        setTimeout(() => {
+          const at = Date.now();
+          if (at - set < 5000) return ++hops < 40 ? go() : fail(new Error(`no timer of ${hops} chained was held back to the minute`));
+          for (const name of names) texts.get(name)!.editor.append(words);
+          done(at);
+        }, 1);
+      };
+      go();
+    });
+  },
+  /** Whether what a client typed in the text it began is sealed by it: a piece of it is a cell of its row there. */
+  async begunSealed(name: string): Promise<boolean> {
+    const t = texts.get(name)!;
+    const row = Client.internals(t.c).rows.get(binaryFromHex(t.id));
+    return row !== undefined && cells(row, Doc.body.slot).length > 0;
+  },
   /** Whether what was typed last is sealed by its writer: a piece of it is a cell of its row there. */
   async typedSealed(): Promise<boolean> {
     const row = typed && Client.internals(typed.c).rows.get(binaryFromHex(typed.id));
@@ -475,6 +514,38 @@ const zsp = {
     }
     return out;
   },
+  /**
+   * A timer of `ms` asked of the page's timer worker as it is made, which takes `lag` ms more to start than it would: when
+   * it goes off, after it was asked for, and whether before a timer of the page's own set beside it for half the lag more.
+   */
+  async timerSlowStart(lag: number, ms: number): Promise<{ took: number; first: boolean }> {
+    const Made = globalThis.Worker;
+    globalThis.Worker = class extends Made {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        // The worker's own script, read as it would be, after a wait: a page may read what its own blob holds, at once.
+        let script = "";
+        if (options?.name === "zsp timers") {
+          const x = new XMLHttpRequest();
+          x.open("GET", String(url), false);
+          x.send();
+          script = `{const s=Date.now();while(Date.now()-s<${lag});}\n${x.responseText}`;
+        }
+        super(script ? URL.createObjectURL(new Blob([script], { type: "text/javascript" })) : url, options);
+      }
+    };
+    try {
+      const share = pageTimers()!;
+      const t = performance.now();
+      let marked = false;
+      const mark = setTimeout(() => (marked = true), ms + lag / 2);
+      const r = await new Promise<{ took: number; first: boolean }>((done) => share.after(ms, () => done({ took: performance.now() - t, first: !marked })));
+      clearTimeout(mark);
+      share.release();
+      return r;
+    } finally {
+      globalThis.Worker = Made;
+    }
+  },
   /** A timer let go of by its only client before it goes off: how the worker stands then, and once it has gone off. */
   async timerOutlivesRelease(): Promise<{ released: ReturnType<typeof timerInternals>; fired: ReturnType<typeof timerInternals>; went: boolean }> {
     const share = pageTimers()!;
@@ -492,6 +563,27 @@ const zsp = {
         throw new DOMException("no workers here", "SecurityError");
       }
     } as unknown as typeof Worker;
+  },
+  /** From now on no worker can be started here, nor is there any to start, as in a page of a browser that has none. */
+  async noWorkers(): Promise<void> {
+    Reflect.deleteProperty(globalThis, "Worker");
+  },
+  /** Counts from now on what is said to and by the page's timer worker, and how often one is made. */
+  async countTimerWorker(): Promise<void> {
+    const Made = globalThis.Worker;
+    globalThis.Worker = class extends Made {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (options?.name !== "zsp timers") return;
+        timerTraffic.made++;
+        const post = this.postMessage.bind(this) as (message: unknown) => void;
+        this.postMessage = ((message: unknown) => (timerTraffic.sent++, post(message))) as Worker["postMessage"];
+        this.addEventListener("message", () => timerTraffic.heard++);
+      }
+    };
+  },
+  async timerTraffic(): Promise<{ made: number; sent: number; heard: number }> {
+    return { ...timerTraffic };
   },
   /** How the page's timer worker stands. */
   async timers(): Promise<{ worker: boolean; broken: boolean; users: number; pending: number }> {
