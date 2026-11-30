@@ -2196,9 +2196,27 @@ for (const why of ["no node", "no right"] as const) {
   }
   await tick();
   assert.equal(thrown, undefined, `dialling again for a client closed threw at nobody: ${thrown}`);
-  assert(closing.settled && closing.failed instanceof Error && /no pipe here/.test(closing.failed.message), `closing was not told what the pipe threw: ${closing.failed}`);
+  assert(closing.settled && closing.failed instanceof Uncertain && /no pipe here/.test(closing.failed.message), `closing was not told what the pipe threw, of what may be durable: ${closing.failed}`);
   assert(!wrote.settled, "a write that was never durable was said to be, or rejected, as no write ever was");
   assert.equal(h.self.timers, 0, "a client closed, its pipe throwing as it dialled again, keeps something awake");
+}
+
+// And one closed once its pipe is lost, whose pipe throws as it is dialled for at once to deliver what was said on the one
+// lost: closing it says what was thrown, and that what was said may be durable.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "t" }));
+  h.run();
+  h.self.closed();
+  h.run();
+  h.self.throws = true;
+  const closing = state(h.client.close());
+  h.run();
+  await tick();
+  assert(closing.settled && closing.failed instanceof Uncertain && /no pipe here/.test(closing.failed.message), `closing was not told what the pipe threw, of what may be durable: ${closing.failed}`);
+  assert.equal(h.self.timers, 0);
 }
 
 // A client closed with a write unacknowledged, whose pipe says nonsense, as a frame longer than any, and throws as it is
@@ -2223,7 +2241,7 @@ for (const why of ["no node", "no right"] as const) {
   }
   await tick();
   assert.equal(thrown, undefined, `nonsense from the pipe of a client closed threw at nobody: ${thrown}`);
-  assert(closing.settled && closing.failed instanceof Error && /threw as it closed/.test(closing.failed.message), `closing was not told what the pipe threw: ${closing.failed}`);
+  assert(closing.settled && closing.failed instanceof Uncertain && /threw as it closed/.test(closing.failed.message), `closing was not told what the pipe threw, of what may be durable: ${closing.failed}`);
   assert.equal(h.self.connects, 1, "a client closed whose pipe threw as it was let go of dialled again");
   assert.equal(h.self.timers, 0, "a client closed whose pipe threw as it was let go of keeps something awake");
 }

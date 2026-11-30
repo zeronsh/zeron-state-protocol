@@ -1138,7 +1138,8 @@ export class Client {
         this.#letGo();
       }
     }
-    return Promise.reject(e);
+    // What it said before, and given up on with the rest, may be durable: so said, rather than that it never will be.
+    return Promise.reject(this.#neverDelivered instanceof Uncertain ? this.#neverDelivered : e);
   }
 
   // Nothing else is left to be done later: a closed client keeps nothing awake but the delivery of what it wrote.
