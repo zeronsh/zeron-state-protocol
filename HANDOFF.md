@@ -50,7 +50,11 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | #81 | remote-bytes | sweep | 3 | the Claude reviewer's MEDIUM (a damaged record before the marker) being folded in |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
-| — | (cross-loop hang) | windows | 3 | fix-forward of #57's LOW: bound _destroy's wait, fail loudly |
+| #82 | xloop-release | windows | 3 | 403f6c5 with Neon 2 |
+| — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
+| #88 | converge-revealed | core | 3 | 5433fd0 with the Claude reviewer; sweeps running |
+| #91 | (stale Recon) | core | 3 | bd8f441 with Claude reviewer 3 |
+| — | ws-close-codes | e2e | 2 | #78 audit LOW: zspd echoes invalid close codes |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #68 | win-hires-timer | windows | 2 (platform) | after #57; kqueue NOTE_CRITICAL/LEEWAY and Linux timer slack checks, per the coordinator |
@@ -78,6 +82,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #90 (00765e9): the fix-forward for #75's audit;
 - #89 (bb0eb44): #69's audit fix-forward;
 - #85 (6cbfe2f): control frames packed into the head stream packet;
+- #68 (b7561f2): high-resolution timers on Windows and NOTE_CRITICAL on macOS; post-merge audit: Neon 3;
 - #72: the local relay is warmed before the timed waits, and one_way's proxy counts only WebSockets;
 - #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict;
 - #16 (b4f30f0), Tier 3, signed off by Neon 2;
