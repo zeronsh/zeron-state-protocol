@@ -67,7 +67,9 @@ Window :: struct {
 	full:       bool, // the window doubled, and the rate did not rise with it: the way is full, and it doubles no more
 	grew:       bool, // the window doubled in the lump being said
 	grown:      bool, // it doubled in the lump said last, and is yet to be seen to have brought more
-	grow_rate:  u64, // the rate as that lump was said whole
+	grow_lump:  u64, // that lump, beyond what was foretold, whole
+	lump_whole: u64, // of the lump being said, the most beyond what was foretold, so far, however large
+	busy:       u8, // of the last lumps said, a bit for each that left the peer so much more it had and did not take
 
 }
 
@@ -173,30 +175,61 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 	if w.lump_at == 0 || w.lump <= w.foretold || now - min(w.lump_at, now) > WINDOW_RATE_KEPT {
 		// A lump is said whole, as what is said falls behind what the rate foretells, or a while has gone by.
 		if w.lump_most > 0 {
-			// It doubled for the lump said before this one: if the rate did not rise by a quarter with this one, which
-			// what the doubling let come brought, the way, not the window, held back what came, and it doubles no more;
-			// as BBR's startup ends once the pipe is full.
+			// It doubled for the lump said before this one: if this one, which what the doubling let come brought, is not
+			// a quarter more, the way, not the window, held back what came, and it doubles no more; as BBR's startup ends
+			// once the pipe is full. (Of the lumps themselves: a rate kept from before they began says nothing of them.)
 			if w.grown {
-				w.full ||= w.rate < w.grow_rate + w.grow_rate / 4
+				w.full ||= w.lump_whole < w.grow_lump + w.grow_lump / 4
 			}
 			w.grown = w.grew
 			if w.grew {
-				w.grow_rate = w.rate
+				w.grow_lump = w.lump_whole
 			}
-			// Less than the window let come, or the way full: the peer takes no more than the lump, and the window
-			// holds an eighth more than it, at once, not twice it for another 2 s, which would leave so much of what was
-			// made waiting on the way, ahead of what goes first; as BBR, past its startup, drains.
-			if w.lump_most < held - held / 8 || w.full {
-				w.extra, w.extra_at = w.lump_most + w.lump_most / 8, now
+			if w.full && w.lump_most >= held - held / 8 {
+				// Full, and yet the lump is all the window let come, though it holds a quarter more than the lump that
+				// last was: the window holds it back again, as of a way become faster, and may double again.
+				w.full, w.grown = false, false
+			} else if w.lump_most < held - held / 8 || w.full {
+				// Less than the window let come, or the way full: the peer takes no more than the lump, and the window
+				// holds a quarter more than it, at once, not twice it for another 2 s, which would leave so much of what
+				// was made waiting on the way, ahead of what goes first; as BBR, past its startup, drains.
+				w.extra, w.extra_at = w.lump_most + w.lump_most / 4, now
 			}
 		}
-		w.lump_at, w.lump, w.foretold, w.lump_most, w.grew = now, 0, 0, 0, false
+		w.lump_at, w.lump, w.foretold, w.lump_most, w.lump_whole, w.grew = now, 0, 0, 0, 0, false
 	}
 	w.lump += n
 	size := WINDOW_GAIN * w.rate * max(w.rtt, WINDOW_RTT_LEAST) / 2
-	extra := min(w.lump - min(w.foretold, w.lump), max(held, size))
+	whole := w.lump - min(w.foretold, w.lump)
+	if whole > WINDOW_LUMP_LEAST {
+		// What the peer had, as it said it took this, and did not take: of what went long enough ago to have come,
+		// what it has not said it took. A peer that wakes now and then takes all it has as it does. One busy taking
+		// in, a lump at a time, all that has come as it begins one, and as long over it as it is large, has the next
+		// lump, or the most of it, as it says it took this one, or the one before: so the more the window lets come,
+		// the more it says in a lump, and the longer what goes first waits behind it, and it takes in no more. What
+		// such a peer says in a lump is not held for, nor doubled, and what was held for before fades, an eighth a
+		// lump: its window is the way's own. (Of Neon's review: on f0d0d8a, its window grew an eighth a lump, past
+		// 2 MB, against 166 KiB on main.) A peer that sleeps on a way slower than the window lets come may be taken
+		// for one so busy, and its window then held less, a little, than it might.
+		backlog: u64
+		for i in 0 ..< w.held {
+			x := w.samples[(w.head + i) % len(w.samples)]
+			if now - min(x.time, now) < 2 * WINDOW_RTT_LEAST {
+				break
+			}
+			backlog = x.at - min(s.acked, x.at)
+		}
+		w.busy = w.busy << 1 | (1 if backlog > held / 4 else 0)
+		if w.busy & 0b11 != 0 {
+			w.extra -= w.extra / 8
+			w.size = clamp(max(size, w.extra), WINDOW_MIN, WINDOW_MAX)
+			return
+		}
+	}
+	extra := min(whole, max(held, size))
 	w.lump_most = max(w.lump_most, extra)
-	if extra >= held - held / 8 && extra > WINDOW_LUMP_LEAST && !w.full {
+	w.lump_whole = max(w.lump_whole, whole)
+	if extra >= held - held / 8 && whole > WINDOW_LUMP_LEAST && !w.full {
 		// It took all the window let come, and may take more: as BBR's startup doubles.
 		extra *= 2
 		w.grew = true

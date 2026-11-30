@@ -4028,6 +4028,236 @@ window_takes_no_message_for_a_lump :: proc(t: ^testing.T) {
 	}
 }
 
+// A way between two full replicas of so much a round of 10 ms, from `faster_at` so much more; the fresh one awake from
+// `asleep` only every 0.5 to 1.1 s, taking in what came, and saying so, only then. How many rounds until it holds all.
+@(private)
+lumpy_way :: proc(t: ^testing.T, seed: u64, rows, rate, asleep: int, faster_at := 0, faster := 0) -> (whole: int) {
+	state := seeded(seed)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	big, fresh := s.nodes[0], s.nodes[1]
+	list := List{1 << 32 | 5, 5}
+	for i in 0 ..< rows {
+		sim_put_big(&s, big, 5, u64(i), 2000)
+	}
+	sim_link(&s, 1, 0)
+	l := s.links[0] // fresh dials: l.a is its, l.b the big one's
+	up, down: Sim_Way
+	defer sim_way_destroy(&up)
+	defer sim_way_destroy(&down)
+	held: [dynamic]byte
+	defer delete(held)
+	wake := asleep
+	for round in 0 ..< 60_000 {
+		s.now += 10
+		big.node.now = sim_now(&s, big)
+		fresh.node.now = sim_now(&s, fresh)
+		r := faster if faster_at > 0 && round >= faster_at else rate
+		budget := r
+		for budget > 0 && len(down.line) > 0 && down.line[0].due <= round {
+			h := &down.line[0]
+			n := min(budget, len(h.bytes))
+			append(&held, ..h.bytes[:n])
+			budget -= n
+			down.queued -= n
+			if n == len(h.bytes) {
+				delete(h.bytes)
+				ordered_remove(&down.line, 0)
+			} else {
+				rest := slice.clone(h.bytes[n:])
+				delete(h.bytes)
+				h.bytes = rest
+			}
+		}
+		if round < asleep || round >= wake {
+			if len(held) > 0 {
+				testing.expect(t, session_input(l.a, held[:]))
+				clear(&held)
+			}
+			sim_way_send(l.a, &up, round, 1)
+			if round >= asleep {
+				wake = round + 50 + rand.int_max(61)
+			}
+		}
+		sim_way_send(l.b, &down, round, 1)
+		sim_way_deliver(&up, l.b, round, 1 << 30)
+		if store_range(&fresh.node.store, list_lo(list), list_hi(list)).count == rows {
+			return round
+		}
+		free_all(context.temp_allocator)
+	}
+	return -1
+}
+
+// One that sleeps once its window is as small as it is (WINDOW_MIN), as on a way of 200 KB/s: what it says at a wake is
+// more than a message only as the window lets more than a message come, which it does, what is said in a lump being held
+// to the window as it could be, not as it is. 6 MB in some 3,300 rounds; held to the window as it is, as on main, 7,090.
+@(test)
+window_grows_from_its_least_for_a_peer_asleep :: proc(t: ^testing.T) {
+	whole := lumpy_way(t, 113, rows = 3000, rate = 2 << 10, asleep = 400)
+	testing.expectf(t, whole >= 0 && whole <= 4000, "brought level in %d rounds", whole)
+}
+
+// One prompt, then awake only now and then: what it brought as it was prompt says nothing of what doubling the window
+// brings once it sleeps, and the way is taken to be full only as a lump after doubling is no more than the lump before.
+// Judged by a rate kept from before it slept, it was taken for full in 14 seeds of 16, 15 to 35% later (f0d0d8a: 1,058
+// to 1,515 rounds); here 886 to 1,058; on main, some 12,000.
+@(test)
+window_is_not_taken_to_be_full_for_what_was_before :: proc(t: ^testing.T) {
+	for seed in u64(1) ..= 8 {
+		whole := lumpy_way(t, seed, rows = 5000, rate = 16 << 10, asleep = 40)
+		testing.expectf(t, whole >= 0 && whole <= 1100, "seed %d: brought level in %d rounds", seed, whole)
+	}
+}
+
+// And taken to be full, and then the way faster, the window may double again, once a lump is again all the window lets
+// come: else it grows an eighth a wake for good. 60 MB, the way four times faster from round 1,500: 3,645 rounds; on
+// f0d0d8a, which never doubled again, and on main, not in 60,000.
+@(test)
+window_doubles_again_for_a_way_become_faster :: proc(t: ^testing.T) {
+	whole := lumpy_way(t, 113, rows = 30000, rate = 8 << 10, asleep = 40, faster_at = 1500, faster = 32 << 10)
+	testing.expectf(t, whole >= 0 && whole <= 3700, "brought level in %d rounds", whole)
+}
+
+// A rate that falls late in a lump says nothing of what was foretold before it did: else, foretold at the rate now for
+// all the lump, so much less is foretold of what has long been said that it is taken for a lump.
+@(test)
+window_foretells_nothing_anew_as_the_rate_falls :: proc(t: ^testing.T) {
+	state := seeded(116)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	sim_link(&s, 1, 0)
+	sim_settle(&s)
+	at := s.links[0].b
+	w := &at.window
+	took :: proc(at: ^Session, n: u64) {
+		f: [dynamic]byte
+		defer delete(f)
+		write_varint(&f, n)
+		r := Reader{buf = f[:]}
+		on_took(at, &r)
+	}
+	// 1.6 KB a ms, said as it comes, a Took every 10 ms, for 1.9 s: what is foretold keeps up with what is said.
+	now: u64 = 10_000_000
+	at.node.now = now
+	w.rate, w.rate_at, w.rtt, w.size = 1600, now, 20, 160 << 10
+	for _ in 0 ..< 190 {
+		now += 10
+		at.node.now = now
+		took(at, 16_000)
+		w.rate_at = now // and the rate is the same
+	}
+	before := w.size
+	// Then the way is a fifth slower.
+	w.rate = 1280
+	now += 10
+	at.node.now = now
+	took(at, 12_800)
+	testing.expectf(t, w.size <= max(before, 160 << 10), "the window grew from %d to %d KiB as the rate fell", before >> 10, w.size >> 10)
+	testing.expectf(t, w.extra < 128 << 10, "%d KiB taken for a lump as the rate fell", w.extra >> 10)
+}
+
+// A way of `net` bytes a round of 10 ms down, and the fresh replica, from round `busy_from` on, busy taking in what came:
+// so many bytes a round of it, a lump at a time, all that has come as it begins one, and saying what it took as it is
+// done; before, awake only every 0.8 s. The window, round by round.
+@(private)
+busy_way :: proc(t: ^testing.T, net, cpu, busy_from, rounds: int) -> (sizes: [dynamic]u64) {
+	state := seeded(7)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	big := s.nodes[0]
+	for i in 0 ..< 100_000 {
+		sim_put_big(&s, big, 5, u64(i), 2000)
+	}
+	sim_link(&s, 1, 0)
+	l := s.links[0] // fresh dials: l.a is its, l.b the big one's
+	up, down: Sim_Way
+	defer sim_way_destroy(&up)
+	defer sim_way_destroy(&down)
+	come, lump: [dynamic]byte
+	defer delete(come)
+	defer delete(lump)
+	done := 0
+	for round in 0 ..< rounds {
+		s.now += 10
+		for x in s.nodes {
+			x.node.now = sim_now(&s, x)
+		}
+		way := net if round >= busy_from else 16 << 10
+		for way > 0 && len(down.line) > 0 && down.line[0].due <= round {
+			h := &down.line[0]
+			n := min(way, len(h.bytes))
+			append(&come, ..h.bytes[:n])
+			way -= n
+			down.queued -= n
+			if n == len(h.bytes) {
+				delete(h.bytes)
+				ordered_remove(&down.line, 0)
+			} else {
+				rest := slice.clone(h.bytes[n:])
+				delete(h.bytes)
+				h.bytes = rest
+			}
+		}
+		if round >= busy_from && round >= done {
+			if len(lump) > 0 {
+				testing.expect(t, session_input(l.a, lump[:]))
+				clear(&lump)
+			}
+			if len(come) > 0 {
+				append(&lump, ..come[:])
+				clear(&come)
+				done = round + (len(lump) + cpu - 1) / cpu
+			}
+		} else if round < busy_from && round % 80 == 0 && len(come) > 0 {
+			testing.expect(t, session_input(l.a, come[:]))
+			clear(&come)
+		}
+		sim_way_send(l.a, &up, round, 1)
+		sim_way_send(l.b, &down, round, 1)
+		sim_way_deliver(&up, l.b, round, 1 << 30)
+		append(&sizes, l.b.window.size)
+		free_all(context.temp_allocator)
+	}
+	return
+}
+
+// Of Neon's review: a peer busy taking in, a lump at a time, all that has come as it begins one, and as long over it as
+// it is large, says more in a lump the more the window lets come, and takes in no more for it; what it says in a lump is
+// not held for, and its window is the way's own, as on main. On f0d0d8a, the window grew an eighth a lump, past 2 MB at
+// 100 KB/s; on 7c3e1b0's way to this, 640 KiB; on main, and here, 166 KiB at 100 KB/s, 131 at 200, 240 at 1 MB/s.
+@(test)
+window_holds_no_lump_of_a_peer_busy_taking_in :: proc(t: ^testing.T) {
+	Case :: struct {
+		net, cpu: int,
+		most:     u64,
+	}
+	for c in ([]Case{{500_000, 1_000, 180 << 10}, {50_000, 2_000, 150 << 10}, {500_000, 10_000, 260 << 10}}) {
+		sizes := busy_way(t, c.net, c.cpu, busy_from = 0, rounds = 3000)
+		defer delete(sizes)
+		testing.expectf(t, sizes[2999] <= c.most, "at %d KB/s taken in, behind %d KB/s, the window is %d KiB", c.cpu / 10, c.net / 10, sizes[2999] >> 10)
+	}
+}
+
+// And once it is busy taking in, after it was awake only every 0.8 s: what was held for its lumps then is not, now, nor
+// does the window double for what it says. 30 s on, the window is as main's, 1,662 KiB; without the backlog said, 3,770.
+@(test)
+window_holds_nothing_once_a_peer_is_busy_taking_in :: proc(t: ^testing.T) {
+	sizes := busy_way(t, 500_000, 10_000, busy_from = 800, rounds = 3000)
+	defer delete(sizes)
+	most: u64
+	for size in sizes[2000:] {
+		most = max(most, size)
+	}
+	testing.expectf(t, most <= 1750 << 10, "the window was up to %d KiB, 20 s after the peer was busy", most >> 10)
+}
+
 // A clock set back says nothing of how long ago what was said in a lump was: it is not let go of for it.
 @(test)
 window_keeps_a_lump_as_the_clock_goes_back :: proc(t: ^testing.T) {
