@@ -40,6 +40,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | handover-cost | ask | 2/3 | the coordinator: find why hand-over grows with store size (a phase breakdown at 2k/20k/100k, Linux and WING-PC); make store open lazy or incremental before tuning TENURE; coordinate with read-fail |
 | — | tab-leadership PR 2 | ask | 3 | after handover-cost; brings follower holderVisible, holder cleared on {left}, and the timestamps |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
+| — | device-secret | hold | 3 | URGENT: device_secret replaces device.key on any read failure (EACCES, EIO, a Windows CreateFileW failure); a new secret only on Not_Exist, created exclusively; Claude reviewer 3 reviews it |
 | — | read-fail | hold | 3 | TOP: PR 1 = the log fix plus its sim mode. Then the "error taken as absent" audit across every backend (native Disk, OPFS store and volume, volume-node/sqlite, the DO's storage.js, remote.odin R2, roster/keys/address loads (keys first), find pages); table first, then PRs by backend |
 | — | (remote byte loss) | hold | 3? | seed 70200021, paused for read-fail |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
@@ -53,7 +54,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | — | mono-clock | timers | 2 | Node.mono for TYPING_MS, RETAIN_SAVE, window samples, browser.ts and relay deadlines |
 | — | codec-agree | timers | 3 | after mono-clock: varint tenth byte, 2^53 in cell bodies, UTF-8 subjects and methods, Python key and varint limits, vectors |
-| — | (stale Recon) | timers | 2 | after codec-agree |
 | #115 | adopt-stage-1 | adopt | 3 | SIGNED OFF by Neon at a760eaa; merges when its full checks are green |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
 | — | zspd-dos | e2e | 2 (+ review) | after tmp-clean: an accept spin on EMFILE; a pre-session cap per address with a descriptor reserve; log injection; --allow and --udp |
@@ -90,7 +90,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #98 (8f269e2): slow lossy links are kept within the 14 s bound;
 - #103 (6f613cb): the power sim's guard for async adoption (tests);
 - #105 (eec38cb): main's selftest expected list;
-- #91 (1d19ef2), Tier 3, signed off by Claude reviewer 3;
+- #91 (1d19ef2), Tier 3, signed off by Claude reviewer 3 (also fixed the stale-Recon MEDIUM from #16's review);
 - #101 (e351333): cross-thread timeout deadlines, ring-full flushing, kqueue (Tier 2 by the coordinator); audit: Claude reviewer;
 - #102 (82ad1e7): the async-adoption design, approved by Neon;
 - #80 (97228dd), Tier 3, signed off by Neon and, for Windows, by Claude reviewer 2;
