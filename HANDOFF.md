@@ -20,7 +20,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer: audits of the client-fix PRs and of #125 and #126 as they merge.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: #128 post-merge (small); find-joins and read-fail when they're up; #104's next head and the find-joins audit take priority.
+  - Claude reviewer 3: the #130 audit; then the zspd server hunt; read-fail when it's up; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -48,7 +48,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
-| — | find-joins | sweep | 2 | TOP: #112 audit HIGHs (exponential nested joins, new and pre-existing); Match LOW; then words_renewed at default sizes |
+| — | find-match | sweep | 2 | resumable Match (the #112 LOW); then sweep-cache on main if it can stand alone |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | — | live-echo-guard | timers | 1 | bd3004b: the zero-frames guard test plus a SPEC line; PR after #104 |
 | #115 | adopt-stage-1 | adopt | 3 | Neon at e33fccb: P115-9/10/11 in call_finish, then ready to sign off |
@@ -120,7 +120,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #121 (86a005d), Tier 3 (wire), signed off by the Claude reviewer: #111's fix-forward plus §5.1 masking;
 - #128 (2e4dcaf): tab tests hold to the browser's real bound, with a 90 s outer cap (option 3; tests only);
 - #114 (bfc689d): the tab-leadership design, signed off by Neon after three rounds;
-- #104 (d4d1795), Tier 3, signed off by Claude reviewer 3; SPEC §13: a relay's key names one store.
+- #104 (d4d1795), Tier 3, signed off by Claude reviewer 3; SPEC §13: a relay's key names one store;
+- #130 (7db363f): find joins bounded per turn (the #112 audit HIGHs); post-merge audit: Claude reviewer 3;
+- #127 (2b27c1b): words_renewed test at any DEAD (tests).
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption, PR 2 note (Claude reviewer 3):** when host saves move off the loop, no acknowledgement of a cell lawful only under the staged roster may go out before that roster is kept; otherwise the old roster at the next start would sweep it.
