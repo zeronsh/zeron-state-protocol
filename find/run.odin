@@ -236,6 +236,63 @@ word_span :: proc(w: ^Word) -> (lo, hi: Key) {
 
 // ---------------------------------------------------------------- which
 
+// How many of a predicate's leaves only rows' cells may say (leaf_unkeyed): what asking one row of it costs, beyond
+// the index.
+@(private)
+pred_cost :: proc(p: ^Pred) -> (n: int) {
+	if p.held != nil && leaf_unkeyed(p) {
+		n += 1
+	}
+	for &k in p.kids {
+		n += pred_cost(&k)
+	}
+	return
+}
+
+// What the index alone tells of the rows a predicate holds for: those it surely holds for, and those it may, the first
+// among them. What only rows' cells say, it leaves to them, a row at a time and a few each turn (see live_evaluate):
+// for every row, what a costly leaf says, and of what a join asks; what nothing costly is in, it says exactly.
+@(require_results)
+pred_bounds :: proc(s: ^Scope, p: ^Pred) -> (sure, maybe: Set) {
+	if pred_cost(p) == 0 {
+		sure = pred_rows(s, p)
+		return sure, set_clone(&sure)
+	}
+	#partial switch p.op {
+	case .Or:
+		for &k in p.kids {
+			a, b := pred_bounds(s, &k)
+			set_or(&sure, &a)
+			set_or(&maybe, &b)
+			set_destroy(&a)
+			set_destroy(&b)
+		}
+	case .And:
+		for &k, i in p.kids {
+			a, b := pred_bounds(s, &k)
+			if i == 0 {
+				sure, maybe = a, b
+				continue
+			}
+			set_and(&sure, &a)
+			set_and(&maybe, &b)
+			set_destroy(&a)
+			set_destroy(&b)
+		}
+	case .Not:
+		a, b := pred_bounds(s, &p.kids[0])
+		defer set_destroy(&a)
+		defer set_destroy(&b)
+		sure = set_clone(&s.all)
+		set_and_not(&sure, &b)
+		maybe = set_clone(&s.all)
+		set_and_not(&maybe, &a)
+	case:
+		maybe = set_clone(&s.all)
+	}
+	return
+}
+
 // The rows a predicate holds for.
 @(require_results)
 pred_rows :: proc(s: ^Scope, p: ^Pred) -> (out: Set) {
@@ -471,40 +528,56 @@ leaf_rows :: proc(s: ^Scope, p: ^Pred) -> Set {
 	return g.out
 }
 
-// What the cells themselves say.
+// What the cells themselves say: of `r`, where given, which holds what has been read of the row already.
 @(private)
-row_cells :: proc(s: ^Scope, p: ^Pred, row: u32) -> bool {
-	id, ok := row_id(s, row)
-	r := Row{n = s.x.n, x = s.x, id = id}
-	return ok && leaf_cells(p, &r)
+row_cells :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row = nil) -> bool {
+	r := r
+	read: Row
+	if r == nil {
+		r = &read
+	}
+	if r.n == nil {
+		id, ok := row_id(s, row)
+		if !ok {
+			return false
+		}
+		r^ = Row{n = s.x.n, x = s.x, id = id}
+	}
+	return leaf_cells(p, r)
 }
 
-// Whether a predicate holds for one row. Temporary memory.
+// Whether a predicate holds for one row: each of its cells read once, however many leaves ask of it. Temporary memory.
 @(require_results)
 pred_holds :: proc(s: ^Scope, p: ^Pred, row: u32) -> bool {
+	r: Row
+	return row_holds(s, p, row, &r)
+}
+
+@(private)
+row_holds :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row) -> bool {
 	x := s.x
 	switch p.op {
 	case .All:
 		return true
 	case .And:
 		for &k in p.kids {
-			if !pred_holds(s, &k, row) {
+			if !row_holds(s, &k, row, r) {
 				return false
 			}
 		}
 		return true
 	case .Or:
 		for &k in p.kids {
-			if pred_holds(s, &k, row) {
+			if row_holds(s, &k, row, r) {
 				return true
 			}
 		}
 		return false
 	case .Not:
-		return !pred_holds(s, &p.kids[0], row)
+		return !row_holds(s, &p.kids[0], row, r)
 	case .Range, .In, .Prefix, .Has, .Exists:
 		if p.held == nil {
-			return row_cells(s, p, row)
+			return row_cells(s, p, row, r)
 		}
 		perhaps := false
 		for v in held_values(p.held, row) {
@@ -516,7 +589,7 @@ pred_holds :: proc(s: ^Scope, p: ^Pred, row: u32) -> bool {
 			case .No:
 			}
 		}
-		return perhaps && row_cells(s, p, row)
+		return perhaps && row_cells(s, p, row, r)
 	case .Match:
 		return match_holds(s, p, row)
 	case .List:
