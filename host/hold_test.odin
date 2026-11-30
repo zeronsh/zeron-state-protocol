@@ -2,6 +2,7 @@ package host
 
 import "core:crypto"
 import "core:encoding/hex"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -375,4 +376,55 @@ hold_lock_file_no_file :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, held == .Failed, "a directory is held as a lock file: %v", held)
 	testing.expect(t, read_only_still_for_test(path), "what is no lock file was changed")
+}
+
+// A space that cannot be opened, its store having opened and then failed, as on a log it cannot make durable, leaves
+// nothing of what the store made: before, space_open let go of the disk alone, and the store's memory was lost.
+@(test)
+a_space_that_fails_to_open_lets_go_of_its_store :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		return // a file read-only to its owner is not the same there
+	} else {
+		base, _ := os.temp_directory(context.temp_allocator)
+		dir, err := os.make_directory_temp(base, "zsp-unopened-*", context.allocator)
+		testing.expect(t, err == nil)
+		defer delete(dir)
+		defer os.remove_all(dir)
+		space: zsp.Key32
+		space[0] = 7
+		h: Host
+		testing.expect(t, host_init(&h, {dir = dir, relay = true, full = true})) // which leaves a short tail to replay
+		defer host_destroy(&h)
+		sp := space_open(&h, space)
+		testing.expect(t, sp != nil)
+		if sp == nil {
+			return
+		}
+		body := [4]byte{1, 2, 3, 4}
+		zsp.store_commit(&sp.node.store, {{row = {1 << 32, 1}, slot = 16, kind = .Value, stamp = {zsp.node_stamp(&sp.node).time, 0}, body = body[:]}})
+		testing.expect(t, zsp.store_sync(&sp.node.store))
+		at := strings.clone(sp.dir, context.temp_allocator)
+		for x, i in h.spaces {
+			if x == sp {
+				ordered_remove(&h.spaces, i)
+				break
+			}
+		}
+		space_close(sp) // its log past its checkpoint, to be replayed: which cannot be, once it cannot be written
+		segment := file_in(at, "00000000.log")
+		testing.expect(t, os.chmod(segment, {.Read_User}) == nil)
+		defer os.chmod(segment, {.Read_User, .Write_User})
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		defer mem.tracking_allocator_destroy(&track)
+		{
+			context.allocator = mem.tracking_allocator(&track)
+			testing.expect(t, space_open(&h, space) == nil, "a space opened on a log it cannot make durable")
+		}
+		left := 0
+		for _, entry in track.allocation_map {
+			left += entry.size
+		}
+		testing.expectf(t, len(track.allocation_map) == 0, "a space that failed to open left %d allocations, %d bytes", len(track.allocation_map), left)
+	}
 }
