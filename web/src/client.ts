@@ -1333,7 +1333,7 @@ export class Client {
           // no frame is so long
           this.#hold();
           this.#faulted = true;
-          this.#hangUp();
+          this.#closingSafely(() => this.#hangUp());
           return;
         }
         n += (b & 127) * scale;
@@ -1359,10 +1359,11 @@ export class Client {
           }
           throw e;
         }
-        // Nonsense from the pipe ends the pipe and nothing else.
+        // Nonsense from the pipe ends the pipe and nothing else: should letting go of it throw, of a client closing, that
+        // ends the client, as it would anywhere else.
         this.#hold();
         this.#faulted = true;
-        this.#hangUp();
+        this.#closingSafely(() => this.#hangUp());
         return;
       }
       if (this.#wire !== wire) return; // let go of, by what it said or by whoever was told of it: nothing more is read from it

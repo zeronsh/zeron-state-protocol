@@ -632,12 +632,15 @@ function Client.close(self: Client)
 		after()
 		self:_barrier(function(ok, why)
 			self.host.defer(function()
-				local lost = self.never_delivered -- the rest delivered, but not all
-				if ok and lost then
-					finished(false, lost)
-				else
-					finished(ok, why)
-				end
+				-- Letting go of the pipe may throw: that ends the client, flushed() saying so, rather than leaving it waiting.
+				self:_closing_safely(function()
+					local lost = self.never_delivered -- the rest delivered, but not all
+					if ok and lost then
+						finished(false, lost)
+					else
+						finished(ok, why)
+					end
+				end)
 			end)
 		end)
 		if not self.wire then
@@ -954,7 +957,7 @@ function Client._receive(self: Client, data: buffer | string)
 			if p - at > 5 then -- no frame is so long
 				self.input = ""
 				self.faulted = true
-				self.hang_up()
+				self:_closing_safely(self.hang_up)
 				return
 			end
 			n += b % 128 * scale
@@ -979,17 +982,20 @@ function Client._receive(self: Client, data: buffer | string)
 				if self.wire == wire then
 					self.input = string.sub(s, at)
 					self.host.defer(function()
-						if self.wire == wire then
-							self:_receive("")
-						end
+						self:_closing_safely(function()
+							if self.wire == wire then
+								self:_receive("")
+							end
+						end)
 					end)
 				end
 				error(why, 0)
 			end
-			-- Nonsense from the pipe ends the pipe and nothing else.
+			-- Nonsense from the pipe ends the pipe and nothing else: should letting go of it throw, of a client closing, that
+			-- ends the client, as it would anywhere else.
 			self.input = ""
 			self.faulted = true
-			self.hang_up()
+			self:_closing_safely(self.hang_up)
 			return
 		end
 		if self.wire ~= wire then

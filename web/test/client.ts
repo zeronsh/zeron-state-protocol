@@ -2200,6 +2200,33 @@ for (const why of ["no node", "no right"] as const) {
   assert.equal(h.self.timers, 0, "a client closed, its pipe throwing as it dialled again, keeps something awake");
 }
 
+// A client closed with a write unacknowledged, whose pipe says nonsense, as a frame longer than any, and throws as it is
+// let go of for it: closing it says so, rather than the pipe's own turn throwing it at nobody, and the client dials no more.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "t" }));
+  h.run();
+  const closing = state(h.client.close());
+  h.run();
+  h.self.closeThrows = true;
+  let thrown: unknown;
+  try {
+    h.self.receive(Uint8Array.of(0x80, 0x80, 0x80, 0x80, 0x80, 0x80));
+    h.run();
+    h.laters();
+    h.run();
+  } catch (e) {
+    thrown = e;
+  }
+  await tick();
+  assert.equal(thrown, undefined, `nonsense from the pipe of a client closed threw at nobody: ${thrown}`);
+  assert(closing.settled && closing.failed instanceof Error && /threw as it closed/.test(closing.failed.message), `closing was not told what the pipe threw: ${closing.failed}`);
+  assert.equal(h.self.connects, 1, "a client closed whose pipe threw as it was let go of dialled again");
+  assert.equal(h.self.timers, 0, "a client closed whose pipe threw as it was let go of keeps something awake");
+}
+
 // A client given up on before it was closed, with a write unacknowledged, whose pipe throws as it is let go of: closing
 // it says how much was never delivered, Undelivered, which says more than what the pipe threw.
 {
