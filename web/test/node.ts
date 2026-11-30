@@ -122,7 +122,8 @@ const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
 }
 
 // A segment the node drops, whose file then cannot be removed in the background: storage has failed, and the node stops
-// at once, though it is idle, with nothing to make durable that would have found it so.
+// at once, though it is idle, with nothing to make durable that would have found it so: woken by the store, within a turn
+// or two, not by whatever timer it had set.
 {
   class Unremovable extends MemoryVolume {
     failing = false;
@@ -143,9 +144,131 @@ const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
   volume.failing = true;
   const ahead = Math.max(...(await volume.list()).filter((name) => name.endsWith(".log")).map((name) => parseInt(name, 16)));
   node.store.logDrop(ahead); // as the node drops one it went on from, once a checkpoint has evacuated it
-  for (let i = 0; i < 100 && !failure; i++) await new Promise((done) => setTimeout(done, 5));
+  for (let i = 0; i < 2 && !failure; i++) await new Promise((done) => setImmediate(done));
   assert(failure && /storage failed/.test(failure.message), `it went on: ${failure}`);
   void client.close();
+  await node.close();
+}
+
+// Once its store has failed, nothing reaches the node's core: no turn of its own, nothing a relay's socket says nor its
+// closing, no pong, nothing a client says nor its going, no datagram; and everything asked of it refuses, with what it
+// failed of, a pipe asked for being none. So too as soon as the store has failed, before the turn in which the node would
+// stop of itself: nobody is told something was done that was not kept.
+for (const when of ["in the background", "as it is asked"] as const) {
+  const calls: string[] = [];
+  let counting = false;
+  const Instance = WebAssembly.Instance;
+  // The node's core, each call into which is counted while counting.
+  (WebAssembly as { Instance: unknown }).Instance = function (m: WebAssembly.Module, imports: WebAssembly.Imports) {
+    const real = new Instance(m, imports).exports as Record<string, unknown>;
+    const exports: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(real)) {
+      exports[k] = typeof v !== "function" ? v : (...args: unknown[]) => (counting && calls.push(k), (v as (...a: unknown[]) => unknown)(...args));
+    }
+    return { exports };
+  };
+  const sockets: Fake[] = [];
+  class Fake {
+    binaryType = "arraybuffer";
+    readyState = 0;
+    bufferedAmount = 0;
+    onopen: (() => void) | null = null;
+    onmessage: ((e: { data: unknown }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() {
+      sockets.push(this);
+    }
+    send() {}
+    close() {
+      this.readyState = 3;
+    }
+  }
+  let heard: ((ip: Uint8Array, port: number, data: Uint8Array) => void) | undefined;
+  const datagrams = { port: 1, listen: (f: typeof heard) => (heard = f), send() {}, interfaces: () => [], close() {} };
+  class Failing extends MemoryVolume {
+    failing = false;
+    override async remove(name: string): Promise<void> {
+      if (this.failing) throw new Error("the disk cannot be written");
+      return super.remove(name);
+    }
+    override async open(name: string, create: boolean): Promise<File | undefined> {
+      const f = await super.open(name, create);
+      if (!f) return f;
+      const write = f.write.bind(f);
+      f.write = (bytes, at) => {
+        if (this.failing) throw new Error("the disk cannot be written");
+        return write(bytes, at);
+      };
+      return f;
+    }
+  }
+  const volume = new Failing();
+  volume.openNow = undefined; // through open, which is watched
+  let node: Node;
+  try {
+    node = await Node.open({ volume, module, datagrams, log: () => {}, WebSocket: Fake as unknown as typeof WebSocket });
+  } finally {
+    (WebAssembly as { Instance: unknown }).Instance = Instance;
+  }
+  node.create();
+  node.relay("cd".repeat(32), "ws://127.0.0.1:1");
+  const wire = node.connect(() => {}, () => {})!;
+  await node.settled();
+  assert(sockets.length > 0 && heard, "no relay dialled, or no datagrams listened for");
+  const ws = sockets[sockets.length - 1];
+  const { onopen, onmessage, onclose } = ws;
+  ws.readyState = 1;
+  onopen!();
+  await node.settled();
+  let failure: Error | undefined;
+  node.onFailure = (e) => (failure = e);
+  volume.failing = true;
+  const ahead = Math.max(...(await volume.list()).filter((name) => name.endsWith(".log")).map((name) => parseInt(name, 16)));
+  counting = true; // from as the store fails, which is not the core's doing
+  if (when === "in the background") {
+    node.store.logDrop(ahead);
+    for (let i = 0; i < 2 && !failure; i++) await new Promise((done) => setImmediate(done));
+    assert(failure, "the node went on");
+  } else {
+    assert.throws(() => node.store.keep("roster", new Uint8Array(8)), /cannot be written/);
+    // And the node yet to have a turn since.
+    wire.send(Uint8Array.of(1, 2, 3));
+    assert.equal(node.connect(() => {}, () => {}), undefined, "a pipe was given");
+    assert.deepEqual(calls, [], "what a client said after reached the core");
+  }
+  const key = node.key;
+  for (const [what, ask] of [
+    ["setCredential", () => node.setCredential("new")],
+    ["member", () => node.member],
+    ["join", () => node.join("ab".repeat(32), { key: "cd".repeat(32), url: "ws://127.0.0.1:1" })],
+    ["adopt", () => node.adopt(new Uint8Array(64))],
+    ["create", () => node.create()],
+    ["scope", () => node.scope()],
+    ["admit", () => node.admit(key, 1)],
+    ["revoke", () => node.revoke(key, 1)],
+    ["subject", () => node.subject(key, "someone")],
+    ["admin", () => node.admin(key)],
+    ["owner", () => node.owner(key)],
+    ["relay", () => node.relay("ef".repeat(32), "ws://127.0.0.1:2")],
+    ["members", () => node.members()],
+  ] as const) {
+    assert.throws(ask, (e) => e === failure && /storage failed/.test((e as Error).message), `${when}: ${what} did not refuse with what the node failed of`);
+  }
+  assert(failure, `${when}: the node was not told`);
+  assert.equal(node.connect(() => {}, () => {}), undefined, `${when}: a pipe was given`);
+  assert.equal(node.attach(() => {}, () => {}), undefined, `${when}: a far pipe was given`);
+  assert(ws.onopen === null && ws.onmessage === null && ws.onclose === null && ws.onerror === null, `${when}: the socket's handlers were kept`);
+  // As the socket would have called them, were they kept.
+  onmessage!({ data: new Uint8Array([1, 2, 3]).buffer });
+  onmessage!({ data: "pong" });
+  onopen!();
+  onclose!();
+  wire.send(Uint8Array.of(1, 2, 3));
+  wire.close();
+  heard!(new Uint8Array(16), 1, Uint8Array.of(1));
+  await new Promise((done) => setTimeout(done, 20)); // whatever turns, timers and draining it had
+  assert.deepEqual(calls, [], `${when}: the core was called after`);
   await node.close();
 }
 
