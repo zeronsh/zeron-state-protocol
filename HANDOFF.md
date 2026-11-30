@@ -36,7 +36,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | — | client-fixes | cloexec | 2 | client hunt batch 1: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes. Batch 2: 257th serve (HIGH), throwing and yielding handlers, calls around close, parity |
-| #114 | tab-leadership-design | ask | 3 | Neon HOLD at 85f95e0: B1–B3, G1–G3; the doc being revised; option 3 tests on tab-load (12dc841) |
+| #114 | tab-leadership-design | ask | 3 | Neon HOLD at 06b0138: B4, B5, 2 minors (then ready); option 3 as its own tests PR with outer caps |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |

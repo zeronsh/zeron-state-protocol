@@ -107,6 +107,7 @@ Mode: every PR. Deep hunt by Claude reviewer 3 started 2026-11-30 on 90f2546 (le
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
+| 11-30 | #114 (design) | 06b0138 | Neon | HIGH | B1–B3 and G1–G3 fixed; new: B4 contending stuck on an aborted request; B5 the grace defeated by the {want} deferral, with repeated wants able to strand hidden tabs; 2 minors |
 | 11-30 | #114 (design) | 85f95e0 | Neon | HIGH | B1 step-aside can leave the store with no leader (StoreLocked); B2 the want gate breaks after 3 s idle; B3 yield breaks Invariant 3, plus 4 worker traps; G1–G3 (bound unstated, client cost, doc errors). Invariants 1 and 2 hold |
 | 11-30 | #36 | ba7cd6a | Neon 2 | HIGH | #govern reports done as plain Error after a background store failure; a follower ask hangs when its probe is evicted; a zombie Wire on redial in closed(); a stale hereLater across epochs; the fuzz hides hangs and fails falsely |
 | 11-30 | #49 | b6a10c9 | Claude reviewer | LOW | queued jobs write after failure (folded in) |
