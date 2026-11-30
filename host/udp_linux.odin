@@ -11,7 +11,7 @@ import "../pipe"
 UDP_GSO :: true
 
 @(private)
-udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address) {
+udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = {}) {
 	if b.n == 0 {
 		return
 	}
@@ -21,7 +21,7 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address) {
 	socket := u.socket
 	if !v4 {
 		ok: bool
-		if socket, ok = udp_socket6(h, to); !ok {
+		if socket, ok = udp_socket6(h, to, local); !ok {
 			return // where there is none to send it from, nothing is sent: see udp_socket6
 		}
 	}
@@ -83,6 +83,7 @@ udp_receive :: proc(h: ^Host, socket: net.UDP_Socket) {
 	SLOT :: 2048 // a datagram, at most, of what links send
 	COUNT :: SHARED_BUFFER / SLOT
 	fd := linux.Fd(socket)
+	local := udp_local(h, socket)
 	for _ in 0 ..< 256 / COUNT {
 		msgs: [COUNT]linux.MMsg_Hdr
 		iov: [COUNT]linux.IO_Vec
@@ -104,7 +105,7 @@ udp_receive :: proc(h: ^Host, socket: net.UDP_Socket) {
 			} else {
 				a.ip, a.port = from[i].ipv6.sin6_addr, u16(from[i].ipv6.sin6_port)
 			}
-			udp_input(h, h.shared[i * SLOT:][:min(int(msgs[i].len), SLOT)], a)
+			udp_input(h, h.shared[i * SLOT:][:min(int(msgs[i].len), SLOT)], a, local)
 		}
 		if n < COUNT {
 			return

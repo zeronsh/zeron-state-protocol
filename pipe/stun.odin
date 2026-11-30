@@ -155,7 +155,7 @@ STUN_EVERY :: Time(31_250)
 // 0.5% beside 600, 9% beside 10 000, where one slot a sender (1024 of them) refused 7.9%, 24% and 16.5%.
 // Each entry holds when its sender is next due, as the generic cell rate algorithm keeps it (a token bucket in one
 // number), in STUN_TICK, wrapping every 6.2 days: an entry is busy while that is at most STUN_BURST answers ahead, so
-// one idle for a multiple of 6.2 days to within a second is taken as busy, for that second.
+// one idle for a multiple of 6.2 days to within a second is taken as busy, for that second; one never used is idle.
 STUN_SETS :: 128
 STUN_WAYS :: 8
 STUN_TICK :: Time(125) // µs: STUN_EVERY is 250 of them
@@ -192,8 +192,12 @@ stun_allowed :: proc(l: ^Stun_Limit, from: Address, now: Time) -> bool {
 	set := &l.sets[h % STUN_SETS]
 	tag := u32(h >> 32) | 1
 	at := u32(now / STUN_TICK)
-	// How far ahead of now an entry's sender is due: 0 for one idle.
+	// How far ahead of now an entry's sender is due: 0 for one idle, or never used (whose due of 0 is just ahead of now
+	// for the second before each wrap).
 	ahead :: proc(e: Stun_Entry, at: u32) -> u32 {
+		if e.tag == 0 {
+			return 0
+		}
 		d := e.due - at
 		return d if d <= STUN_BURST * EVERY else 0
 	}
