@@ -66,12 +66,12 @@ interfaces :: proc() -> []Interface {
 }
 
 // This machine's IPv6 addresses on interfaces that are up, each with what the system says of it, and its cards' hardware
-// addresses: for pipe.v6_choose; not ok if the system would not say. Temporary ones are .Preferred where sockets are asked to prefer them (preferred).
+// addresses: for pipe.v6_choose; not ok if the system would not say.
 // What the system says is had from netlink (RTM_GETADDR), as getifaddrs has it but drops: IFA_F_TEMPORARY,
 // IFA_F_DEPRECATED, IFA_F_TENTATIVE, IFA_F_DADFAILED. Where netlink says nothing of an address, it is not .Told.
 // Temporary memory.
 @(private, require_results)
-v6_addresses :: proc(preferred: bool) -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
+v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
 	UP_AND_RUNNING :: 0x1 | 0x40
 	out := make([dynamic]pipe.V6_Address, context.temp_allocator)
 	cards := make([dynamic]pipe.Hardware, context.temp_allocator)
@@ -113,16 +113,17 @@ v6_addresses :: proc(preferred: bool) -> (all: []pipe.V6_Address, hardware: []pi
 			}
 		}
 	}
+	// Where netlink lists one address more than once (on two interfaces), what any says against it stands: temporary
+	// only if every one says so.
 	told := v6_flags(context.temp_allocator)
 	for &v in out {
+		temporary := true
 		for f in told {
 			if f.ip != v.ip {
 				continue
 			}
 			v.flags += {.Told}
-			if f.flags & IFA_F_TEMPORARY != 0 {
-				v.flags += {.Temporary, .Preferred} if preferred else {.Temporary}
-			}
+			temporary &&= f.flags & IFA_F_TEMPORARY != 0
 			if f.flags & IFA_F_DEPRECATED != 0 {
 				v.flags += {.Deprecated}
 			}
@@ -132,6 +133,9 @@ v6_addresses :: proc(preferred: bool) -> (all: []pipe.V6_Address, hardware: []pi
 			if f.flags & IFA_F_DADFAILED != 0 {
 				v.flags += {.Duplicate}
 			}
+		}
+		if temporary && .Told in v.flags {
+			v.flags += {.Temporary}
 		}
 	}
 	return out[:], cards[:], true
@@ -160,6 +164,7 @@ v6_flags :: proc(allocator := context.allocator) -> []V6_Told {
 	NLMSG_ERROR :: 2
 	NLMSG_DONE :: 3
 	IFA_ADDRESS :: 1
+	IFA_LOCAL :: 2
 	IFA_FLAGS :: 8
 	fd, err := linux.socket(.NETLINK, .RAW, {.CLOEXEC}, .UNSPECIFIED) // NETLINK_ROUTE
 	if err != .NONE {
@@ -218,8 +223,10 @@ v6_flags :: proc(allocator := context.allocator) -> []V6_Told {
 				if size < 24 || buf[at + 16] != 10 {
 					break
 				}
-				told := V6_Told{flags = u32(buf[at + 18])} // ifa_flags, of which IFA_FLAGS, if there, says all
-				has := false
+				// ifa_flags, of which IFA_FLAGS, if there, says all; and the address: IFA_LOCAL's where there is one, as
+				// of a point-to-point link's (local X peer Y), whose IFA_ADDRESS is the other end's.
+				told := V6_Told{flags = u32(buf[at + 18])}
+				has, local := false, false
 				for r := at + 24; r + 4 <= at + size; {
 					rlen := int((^u16le)(&buf[r])^)
 					rtype := (^u16le)(&buf[r + 2])^
@@ -227,7 +234,10 @@ v6_flags :: proc(allocator := context.allocator) -> []V6_Told {
 						break
 					}
 					switch {
-					case rtype == IFA_ADDRESS && rlen == 4 + 16:
+					case rtype == IFA_LOCAL && rlen == 4 + 16:
+						copy(told.ip[:], buf[r + 4:r + 20])
+						has, local = true, true
+					case rtype == IFA_ADDRESS && rlen == 4 + 16 && !local:
 						copy(told.ip[:], buf[r + 4:r + 20])
 						has = true
 					case rtype == IFA_FLAGS && rlen == 4 + 4:

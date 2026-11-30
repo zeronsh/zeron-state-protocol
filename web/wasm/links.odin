@@ -14,11 +14,14 @@ foreign import host "host"
 
 @(default_calling_convention = "contextless")
 foreign host {
-	// A packet to an address: 16 bytes of IPv6, IPv4 mapped, and a port.
-	udp_send :: proc(ip: [^]byte, port: u32, ptr: [^]byte, len: int) ---
+	// A packet to an address: 16 bytes of IPv6, IPv4 mapped, and a port; by IPv6, from (16 bytes) the address it is to
+	// be sent from, of those udp_bind6 said, or nil to ::1, or by IPv4.
+	udp_send :: proc(ip: [^]byte, port: u32, ptr: [^]byte, len: int, from: [^]byte) ---
+	// The only addresses to send from by IPv6, n of 16 bytes, each to have a socket bound to it: whether the host does.
+	udp_bind6 :: proc(ptr: [^]byte, n: int) -> bool ---
 	// The same to everyone on a network, by what may broadcast, which what udp_send sends by may not.
 	udp_announce :: proc(ip: [^]byte, port: u32, ptr: [^]byte, len: int) ---
-	// This machine's addresses: for each, 16 bytes of it and 4 of its network's broadcast address, zero for none. Returns how many.
+	// This machine's addresses, as many as there is room for (see interfaces): how many there are.
 	udp_interfaces :: proc(into: [^]byte, most: int) -> int ---
 }
 
@@ -47,7 +50,9 @@ Udp :: struct {
 	outside:   Maybe(pipe.Address),
 	stun:      Maybe(pipe.Address),
 	stun_limit: pipe.Stun_Limit, // who has been answered lately
-	v6_may:    bool, // may send by IPv6 to others than this machine: see pipe.v6_choose
+	v6_at:     [dynamic]pipe.V6_Bound, // the addresses the host has sockets bound to for IPv6, as udp_bind6 was last told
+	v6_bound:  bool, // and whether it binds them: if not, nothing is sent by IPv6 but to ::1
+	v6_stale:  bool, // what the system says of its addresses may have changed: read again before anything is told or sent
 	seen:      u64, // events already noticed
 	admitted:  u64, // the roster whose members links were last held to: see peers_admitted
 }
@@ -82,10 +87,17 @@ now_us :: proc() -> pipe.Time {
 @(private)
 send_to :: proc(packet: []byte, to: pipe.Address) {
 	to := to
-	if !pipe.address_is_v4(to) && !udp.v6_may && to.ip != {15 = 1} {
-		return // an address the system could send it from says what no candidate may: see pipe.v6_choose
+	from: [^]byte // by IPv4, and to ::1
+	if !pipe.address_is_v4(to) && to.ip != {15 = 1} {
+		// From an address told of, by a socket bound to it, where there is one; else nothing is sent (see
+		// pipe.v6_choose): the system is never left to pick the source.
+		i, ok := pipe.v6_source(udp.v6_at[:], to.ip)
+		if !ok || !udp.v6_bound {
+			return
+		}
+		from = &udp.v6_at[i].ip[0]
 	}
-	udp_send(&to.ip[0], u32(to.port), raw_data(packet), len(packet))
+	udp_send(&to.ip[0], u32(to.port), raw_data(packet), len(packet), from)
 }
 
 // The host has UDP sockets, on this port, and whether it hears beacons on BEACON_PORT; and perhaps a STUN server's
@@ -103,7 +115,7 @@ links_open :: proc "c" (port: int, size: int) {
 			udp.stun = a
 		}
 	}
-	_ = v6_chosen()
+	_ = v6_rebind()
 	node.host.signal = links_signalled
 	node.host.presence = proc(_: rawptr, online: []zsp.Key32) {
 		links_greet(online)
@@ -117,6 +129,7 @@ links_announce :: proc "c" () {
 	if udp.open {
 		udp.announces = ANNOUNCES
 		udp.announce = time.tick_now()
+		udp.v6_stale = true
 	}
 }
 
@@ -141,7 +154,10 @@ udp_input :: proc(packet: []byte, from: pipe.Address) {
 	if pipe.is_stun(packet) {
 		reply: [pipe.STUN_REPLY]byte
 		if out := pipe.stun_answer(packet, from, reply[:]); out != nil {
-			if pipe.stun_allowed(&udp.stun_limit, from, now_us()) {
+			// Counted only where it would be sent: an IPv6 sender only where there is an address to answer it from.
+			_, can := pipe.v6_source(udp.v6_at[:], from.ip)
+			can &&= udp.v6_bound
+			if (pipe.address_is_v4(from) || from.ip == {15 = 1} || can) && pipe.stun_allowed(&udp.stun_limit, from, now_us()) {
 				send_to(out, from)
 			}
 		} else if a, ok := pipe.stun_address(udp.ask[:], packet); ok {
@@ -346,12 +362,18 @@ Interface :: struct {
 }
 
 // Each is 24 bytes: the address (16), its broadcast address if IPv4 (4, else 0), and of an IPv6 one what the system
-// says of it, a byte of 1 told, 2 temporary, 4 deprecated, 8 tentative, 16 duplicate, 32 preferred (as pipe.V6_Flag
-// has them), and 3 bytes of 0. Temporary memory.
+// says of it, a byte of 1 told, 2 temporary, 4 deprecated, 8 tentative, 16 duplicate (as pipe.V6_Flag has them), and
+// 3 bytes of 0. All of them: none is passed over, which could be one to say nothing of. Temporary memory.
 @(private)
 interfaces :: proc() -> []Interface {
-	raw := make([]byte, 24 * 64, context.temp_allocator)
-	n := udp_interfaces(raw_data(raw), 64)
+	most := 64
+	raw := make([]byte, 24 * most, context.temp_allocator)
+	n := udp_interfaces(raw_data(raw), most)
+	if n > most {
+		most = n
+		raw = make([]byte, 24 * most, context.temp_allocator)
+		n = min(udp_interfaces(raw_data(raw), most), most)
+	}
 	out := make([]Interface, n, context.temp_allocator)
 	for &i, k in out {
 		e := raw[k * 24:]
@@ -360,17 +382,18 @@ interfaces :: proc() -> []Interface {
 		if e[16] | e[17] | e[18] | e[19] != 0 {
 			i.broadcast = pipe.address_v4(e[16], e[17], e[18], e[19], BEACON_PORT)
 		}
-		i.flags = transmute(pipe.V6_Flags)(e[20] & 63)
+		i.flags = transmute(pipe.V6_Flags)(e[20] & 31)
 	}
 	return out
 }
 
-// The IPv6 addresses this device tells of, as the system says now, and whether it sends by IPv6 at all (udp.v6_may),
-// which it is so held to until next asked: as links open and as it tells a peer of its addresses. Node says nothing of
-// the cards an address may be made from but their 6 bytes, whose making pipe.v6_from_hardware knows without them.
-// Temporary memory.
+// The IPv6 addresses this device tells of, as the system says now, and has the host bind a socket to each, keeping
+// those bound before that the system still has (pipe.v6_rebind), and sends from no other: as links open, as the network
+// changes (links_announce), and as it tells a peer of its addresses or knocks. Node says nothing of the cards an
+// address may be made from but their 6 bytes, whose making pipe.v6_from_hardware knows without them. Temporary memory.
 @(private)
-v6_chosen :: proc() -> [][16]byte {
+v6_rebind :: proc() -> [][16]byte {
+	udp.v6_stale = false
 	all := make([dynamic]pipe.V6_Address, context.temp_allocator)
 	for i in interfaces() {
 		if !pipe.address_is_v4(i.address) {
@@ -378,7 +401,16 @@ v6_chosen :: proc() -> [][16]byte {
 		}
 	}
 	chosen := make([dynamic][16]byte, context.temp_allocator)
-	udp.v6_may = pipe.v6_choose(all[:], nil, &chosen)
+	pipe.v6_choose(all[:], nil, &chosen)
+	want := make([dynamic]pipe.V6_Bound, context.temp_allocator)
+	pipe.v6_rebind(udp.v6_at[:], all[:], nil, chosen[:], &want)
+	clear(&udp.v6_at)
+	append(&udp.v6_at, ..want[:])
+	ips := make([][16]byte, len(want), context.temp_allocator)
+	for w, i in want {
+		ips[i] = w.ip
+	}
+	udp.v6_bound = udp_bind6(([^]byte)(raw_data(ips)), len(ips))
 	return chosen[:]
 }
 
@@ -409,6 +441,7 @@ peer_offer :: proc(p: ^Peer) {
 	p.ever_tried = true
 	p.tried = time.tick_now()
 	p.owed = true
+	udp.v6_stale = true // read afresh before its candidates are told, or it is knocked on
 	if stun, ok := udp.stun.?; ok && !udp.asking {
 		// Asked afresh each time: it also opens the NAT's mapping, from the very socket links use.
 		udp.ask = pipe.stun_request()
@@ -430,7 +463,8 @@ peer_send_candidates :: proc(p: ^Peer) {
 		append(w, ..a.ip[:])
 		append(w, byte(a.port >> 8), byte(a.port))
 	}
-	if a, ok := udp.outside.?; ok {
+	// IPv4's only: an IPv6 one would be the STUN server's word alone, of an address this machine never sent from.
+	if a, ok := udp.outside.?; ok && pipe.address_is_v4(a) {
 		put(&w, a)
 	}
 	for i in interfaces() {
@@ -440,7 +474,7 @@ peer_send_candidates :: proc(p: ^Peer) {
 		}
 	}
 	// IPv6's, as pipe.v6_choose has them: none made from a card's hardware address, temporary ones where there are.
-	for ip in v6_chosen() {
+	for ip in v6_rebind() {
 		put(&w, {ip, u16(udp.port)})
 	}
 	zsp.node_signal(&node, p.device, w[:])
@@ -471,6 +505,7 @@ links_signalled :: proc(_: rawptr, from: zsp.Key32, blob: []byte) {
 
 @(private)
 peer_knock :: proc(p: ^Peer) {
+	udp.v6_stale = true // and the addresses it is knocked from read afresh, before the first knock
 	if peer_dials(p) && p.link == nil {
 		p.link = new(pipe.Link)
 		if !pipe.link_dial(p.link, keys.secret, p.device, node.space, zsp.node_stamp(&node).time) {
@@ -561,6 +596,9 @@ announce_run :: proc(now: time.Tick) {
 links_run :: proc() {
 	if !udp.open || !started {
 		return
+	}
+	if udp.v6_stale {
+		_ = v6_rebind()
 	}
 	now := time.tick_now()
 	announce_run(now)
@@ -692,5 +730,6 @@ links_destroy :: proc() {
 	}
 	delete(udp.links)
 	pipe.stun_limit_destroy(&udp.stun_limit)
+	delete(udp.v6_at)
 	udp = {}
 }

@@ -21,7 +21,7 @@ v6_addresses_are_the_systems :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux && ODIN_OS != .Darwin && ODIN_OS != .Windows {
 		return
 	}
-	before, cards, ok := v6_addresses(true)
+	before, cards, ok := v6_addresses()
 	if !testing.expect(t, ok, "v6_addresses read nothing") {
 		return
 	}
@@ -29,7 +29,7 @@ v6_addresses_are_the_systems :: proc(t: ^testing.T) {
 	if !testing.expect(t, tool_ok, "the system's own way said nothing") {
 		return
 	}
-	after, _, _ := v6_addresses(true)
+	after, _, _ := v6_addresses()
 	listed := 0
 	for a in before {
 		same := false
@@ -47,9 +47,6 @@ v6_addresses_are_the_systems :: proc(t: ^testing.T) {
 			}
 			found = true
 			want := s.flags + {.Told}
-			if .Temporary in want {
-				want += {.Preferred}
-			}
 			testing.expectf(t, a.flags == want, "%s: read %v, where the system says %v", show(a.ip), a.flags, want)
 		}
 		testing.expectf(t, found, "%s: read, and not among what the system says: %v", show(a.ip), theirs)
@@ -65,12 +62,12 @@ v6_addresses_are_the_systems :: proc(t: ^testing.T) {
 		testing.expectf(t, has_loopback, "no ::1 among %v", before)
 	}
 	chosen := make([dynamic][16]byte, context.temp_allocator)
-	may := pipe.v6_choose(before, cards, &chosen)
+	pipe.v6_choose(before, cards, &chosen)
 	names := make([dynamic]string, context.temp_allocator)
 	for ip in chosen {
 		append(&names, show(ip))
 	}
-	log.infof("%d addresses, as the system says; told of: %v; sends by IPv6: %v", listed, names[:], may)
+	log.infof("%d addresses, as the system says; told of, and sent from: %v", listed, names[:])
 }
 
 @(private = "file")
@@ -146,7 +143,7 @@ system_v6 :: proc(t: ^testing.T) -> (out: [dynamic]pipe.V6_Address, ok: bool) {
 				switch w {
 				case "temporary": a.flags += {.Temporary}
 				case "deprecated", "detached": a.flags += {.Deprecated}
-				case "tentative": a.flags += {.Tentative}
+				case "tentative", "optimistic": a.flags += {.Tentative}
 				case "duplicated": a.flags += {.Duplicate}
 				}
 			}

@@ -40,11 +40,10 @@ interfaces :: proc() -> []Interface {
 // addresses: for pipe.v6_choose; not ok if the system would not say. On Windows, GetAdaptersAddresses says it, as core:net hands it on: an address is
 // temporary whose SuffixOrigin is IpSuffixOriginRandom and its PrefixOrigin IpPrefixOriginRouterAdvertisement (the
 // public one, randomized or not, is IpSuffixOriginLinkLayerAddress; netsh calls these Temporary and Public), and its
-// DadState says whether it is deprecated, tentative or duplicate (or invalid, taken as that). Windows prefers temporary
-// addresses as sources wherever it makes them (UseTemporaryAddresses), so they are .Preferred. On FreeBSD core:net says
+// DadState says whether it is deprecated, tentative or duplicate (or invalid, taken as that). On FreeBSD core:net says
 // none of this: no address there is .Told. Temporary memory.
 @(private, require_results)
-v6_addresses :: proc(preferred: bool) -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
+v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
 	out := make([dynamic]pipe.V6_Address, context.temp_allocator)
 	cards := make([dynamic]pipe.Hardware, context.temp_allocator)
 	list, err := net.enumerate_interfaces(context.temp_allocator)
@@ -70,7 +69,7 @@ v6_addresses :: proc(preferred: bool) -> (all: []pipe.V6_Address, hardware: []pi
 			when ODIN_OS == .Windows {
 				v.flags += {.Told}
 				if lease.origin.suffix == .Random && lease.origin.prefix == .Router_Advertisement {
-					v.flags += {.Temporary, .Preferred}
+					v.flags += {.Temporary}
 				}
 				#partial switch lease.address_duplication {
 				case .Deprecated:

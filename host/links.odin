@@ -4,6 +4,7 @@ import "core:encoding/endian"
 import "core:fmt"
 import "core:net"
 import "core:slice"
+import "core:sync"
 import "core:time"
 import "../pipe"
 import "../third_party/nbio"
@@ -32,8 +33,14 @@ MAX_CANDIDATES :: 16
 Udp :: struct {
 	open:     bool,
 	socket:   net.UDP_Socket, // IPv4
-	socket6:  net.UDP_Socket,
-	have6:    bool,
+	// IPv6, by sockets each bound to one address told of, or kept (see pipe.v6_choose): v6_at says which, v6 the socket.
+	v6_at:    [dynamic]pipe.V6_Bound,
+	v6:       [dynamic]Udp6,
+	local6:   Udp6, // bound to ::1, to this machine; or a relay's, to every address (::), which are known to all who use it
+	have_local6: bool,
+	v6_stale: bool, // what the system says of its addresses may have changed: read again before anything is told or sent
+	v6_changed: bool, // set from another thread, by Windows (atomic): as v6_stale
+	watch:    V6_Watch, // what tells of changes to this machine's addresses
 	announces: int, // yet to make
 	announce: time.Tick, // when the next is due
 	beacon:   net.UDP_Socket,
@@ -48,8 +55,13 @@ Udp :: struct {
 	stun:     net.Endpoint,
 	have_stun: bool,
 	stun_limit: pipe.Stun_Limit, // who has been answered lately
-	prefer_temporary: bool, // the IPv6 socket sends from a temporary address where it can (see pipe.v6_choose)
-	v6_may:   bool, // and may send to others than this machine: none of its addresses the system could send from says what no candidate may
+}
+
+// An IPv6 socket of a host's, and its listening, until it is let go of.
+@(private)
+Udp6 :: struct {
+	socket: net.UDP_Socket,
+	op:     ^nbio.Operation,
 }
 
 // What this host knows of reaching one device. Survives the link itself.
@@ -97,19 +109,11 @@ udp_open :: proc(h: ^Host, port: int) -> bool {
 		u.port = at.port
 	}
 	udp_listen(h, u.socket)
-	if u.socket6, err = nbio.create_udp_socket(.IP6); err == nil {
-		// Where one socket covers both families this bind fails, harmlessly.
-		if net.bind(u.socket6, {net.IP6_Any, u.port}) == nil {
-			net.set_blocking(u.socket6, false)
-			u.have6 = true
-			// Windows prefers temporary addresses unasked, wherever it makes them.
-			perr, _ := nbio.set_socket_option(u.socket6, .IPv6_Prefer_Temporary, true)
-			u.prefer_temporary = perr == nil || ODIN_OS == .Windows
-			_ = udp_v6(h)
-			udp_listen(h, u.socket6)
-		} else {
-			net.close(u.socket6)
-		}
+	// A relay's IPv6 socket hears at every address, a device's only at ::1: its others are bound as udp_v6 finds them.
+	// Where the machine has no IPv6 the bind fails, harmlessly.
+	if u.local6, u.have_local6 = udp6_open(h, {} if h.relay else {15 = 1}); !h.relay {
+		_ = udp_v6(h)
+		v6_watch_open(h)
 	}
 	if !h.relay {
 		// Beacons go out by a socket of their own, the only one that may broadcast: so that nothing sent where a peer
@@ -163,8 +167,14 @@ udp_close :: proc(h: ^Host) {
 	delete(u.links)
 	pipe.stun_limit_destroy(&u.stun_limit)
 	net.close(u.socket)
-	if u.have6 {
-		net.close(u.socket6)
+	v6_watch_close(h)
+	for s in u.v6 {
+		udp6_close(s)
+	}
+	delete(u.v6)
+	delete(u.v6_at)
+	if u.have_local6 {
+		udp6_close(u.local6)
 	}
 	if u.have_beacon {
 		net.close(u.beacon)
@@ -172,14 +182,51 @@ udp_close :: proc(h: ^Host) {
 }
 
 @(private)
-udp_listen :: proc(h: ^Host, socket: net.UDP_Socket) {
-	nbio.poll_poly2(socket, .Receive, h, socket, proc(op: ^nbio.Operation, h: ^Host, socket: net.UDP_Socket) {
-		if op.poll.result != .Ready {
-			return
+udp_listen :: proc(h: ^Host, socket: net.UDP_Socket) -> ^nbio.Operation {
+	return nbio.poll_poly2(socket, .Receive, h, socket, proc(op: ^nbio.Operation, h: ^Host, socket: net.UDP_Socket) {
+		again: ^nbio.Operation
+		if op.poll.result == .Ready {
+			udp_receive(h, socket)
+			again = udp_listen(h, socket)
 		}
-		udp_receive(h, socket)
-		udp_listen(h, socket)
+		// An IPv6 socket's listening, kept so that it can be let go of: none, where it ended.
+		u := &h.udp
+		if u.have_local6 && u.local6.socket == socket {
+			u.local6.op = again
+		}
+		for &s in u.v6 {
+			if s.socket == socket {
+				s.op = again
+			}
+		}
 	})
+}
+
+// An IPv6 socket bound to one address (or to every one, ::), at the host's port, that it sends from and hears at.
+@(private)
+udp6_open :: proc(h: ^Host, ip: [16]byte) -> (s: Udp6, ok: bool) {
+	err: net.Create_Socket_Error
+	if s.socket, err = nbio.create_udp_socket(.IP6); err != nil {
+		return
+	}
+	// IPv6 alone: one of both families may not share the IPv4 socket's port, which Linux refuses it (EADDRINUSE).
+	nbio.set_socket_option(s.socket, .IPv6_Only, true)
+	if net.bind(s.socket, address_to({ip, u16(h.udp.port)})) != nil {
+		net.close(s.socket)
+		return {}, false
+	}
+	net.set_blocking(s.socket, false)
+	udp_receive_buffer(s.socket) // as much room for what arrives by IPv6 as by IPv4
+	s.op = udp_listen(h, s.socket)
+	return s, true
+}
+
+@(private)
+udp6_close :: proc(s: Udp6) {
+	if s.op != nil {
+		nbio.remove(s.op)
+	}
+	net.close(s.socket)
 }
 
 @(private)
@@ -214,36 +261,81 @@ udp_send :: proc(h: ^Host, packet: []byte, to: pipe.Address) {
 	u := &h.udp
 	if pipe.address_is_v4(to) {
 		net.send_udp(u.socket, packet, address_to(to))
-	} else if udp_may_send6(h, to) {
-		net.send_udp(u.socket6, packet, address_to(to))
+	} else if socket, ok := udp_socket6(h, to); ok {
+		net.send_udp(socket, packet, address_to(to))
 	}
 }
 
-// Whether this host may send to an IPv6 address: to this machine, or anywhere if no address the system could send it
-// from says what no candidate may (pipe.v6_choose). A relay's addresses are known to all who use it, and it tells of
-// none of its own.
-@(private)
-udp_may_send6 :: proc(h: ^Host, to: pipe.Address) -> bool {
+// The socket to send to an IPv6 address by, and so the address sent from: ::1's to ::1, and to others one bound to an
+// address told of (pipe.v6_source), where there is one; a relay's, which hears at every address, to anyone. Not ok where
+// there is none, and nothing is sent: the system is never left to pick the source.
+@(private, require_results)
+udp_socket6 :: proc(h: ^Host, to: pipe.Address) -> (net.UDP_Socket, bool) {
 	u := &h.udp
-	return u.have6 && (u.v6_may || h.relay || to.ip == {15 = 1})
+	if u.have_local6 && (h.relay || to.ip == {15 = 1}) {
+		return u.local6.socket, true
+	}
+	if i, ok := pipe.v6_source(u.v6_at[:], to.ip); ok && to.ip != {15 = 1} {
+		return u.v6[i].socket, true
+	}
+	return {}, false
 }
 
-// The IPv6 addresses this host tells of, as the system says now, and whether it sends by IPv6 at all (u.v6_may), which
-// it is so held to until next asked. Asked as the host opens and as it tells a peer of its addresses: never meanwhile.
-// Temporary memory.
+// The IPv6 addresses this host tells of, as the system says now, each with a socket bound to it; those bound before and
+// still the system's kept, the rest let go of. Called where no socket is being read (links_run): as the host opens, as
+// the system says its addresses changed, and as it tells a peer of its addresses or knocks. Temporary memory.
 @(private)
 udp_v6 :: proc(h: ^Host) -> [][16]byte {
 	u := &h.udp
-	u.v6_may = false
-	if !u.have6 {
-		return nil
-	}
+	u.v6_stale = false
 	chosen := make([dynamic][16]byte, context.temp_allocator)
-	if all, cards, ok := v6_addresses(u.prefer_temporary); ok {
-		u.v6_may = pipe.v6_choose(all, cards, &chosen)
+	all, cards, ok := v6_addresses()
+	if !ok || !u.have_local6 {
+		all = nil // nothing said, or no IPv6 here: none bound
 	}
-	return chosen[:]
+	pipe.v6_choose(all, cards, &chosen)
+	want := make([dynamic]pipe.V6_Bound, context.temp_allocator)
+	pipe.v6_rebind(u.v6_at[:], all, cards, chosen[:], &want)
+	// Let go of what is no longer wanted; then bind what is new, in want's order, keeping what is still wanted.
+	#reverse for at, i in u.v6_at {
+		keep := false
+		for w in want {
+			keep ||= w.ip == at.ip
+		}
+		if !keep {
+			udp6_close(u.v6[i])
+			ordered_remove(&u.v6, i)
+			ordered_remove(&u.v6_at, i)
+		}
+	}
+	at := make([dynamic]pipe.V6_Bound, 0, len(want))
+	sockets := make([dynamic]Udp6, 0, len(want))
+	for w in want {
+		s: Udp6
+		found := false
+		for b, i in u.v6_at {
+			if b.ip == w.ip {
+				s, found = u.v6[i], true
+			}
+		}
+		if !found {
+			s = udp6_open(h, w.ip) or_continue // as one the system has just let go of
+		}
+		append(&at, w)
+		append(&sockets, s)
+	}
+	delete(u.v6_at)
+	delete(u.v6)
+	u.v6_at, u.v6 = at, sockets
+	told := make([dynamic][16]byte, context.temp_allocator)
+	for b in u.v6_at {
+		if b.told {
+			append(&told, b.ip)
+		}
+	}
+	return told[:]
 }
+
 
 @(private)
 udp_input :: proc(h: ^Host, packet: []byte, from: pipe.Address) {
@@ -254,7 +346,9 @@ udp_input :: proc(h: ^Host, packet: []byte, from: pipe.Address) {
 	if pipe.is_stun(packet) {
 		reply: [pipe.STUN_REPLY]byte
 		if out := pipe.stun_answer(packet, from, reply[:]); out != nil {
-			if pipe.stun_allowed(&u.stun_limit, from, now_us()) {
+			// Counted only where it would be sent: an IPv6 sender only where there is a socket to answer it by.
+			_, can := udp_socket6(h, from)
+			if (pipe.address_is_v4(from) || can) && pipe.stun_allowed(&u.stun_limit, from, now_us()) {
 				udp_send(h, out, from)
 			}
 		} else if a, ok := pipe.stun_address(u.ask[:], packet); ok {
@@ -565,6 +659,7 @@ peer_offer :: proc(p: ^Peer) {
 	p.ever_tried = true
 	p.tried = time.tick_now()
 	p.owed = true
+	u.v6_stale = true // read afresh before its candidates are told, or it is knocked on
 	if u.have_stun && !u.asking {
 		// Asked afresh each time: it also opens the NAT's mapping, from the very socket links use.
 		u.ask = pipe.stun_request()
@@ -588,7 +683,8 @@ peer_send_candidates :: proc(p: ^Peer) {
 		append(w, ..a.ip[:])
 		append(w, byte(a.port >> 8), byte(a.port))
 	}
-	if a, ok := u.outside.?; ok {
+	// IPv4's only: an IPv6 one would be the STUN server's word alone, of an address this machine never sent from.
+	if a, ok := u.outside.?; ok && pipe.address_is_v4(a) {
 		put(&w, a)
 	}
 	for i in interfaces() {
@@ -597,7 +693,7 @@ peer_send_candidates :: proc(p: ^Peer) {
 			put(&w, a)
 		}
 	}
-	// IPv6's, as pipe.v6_choose has them: none made from a card's hardware address, temporary ones where there are.
+	// IPv6's, as pipe.v6_choose has them now: none made from a card's hardware address, temporary ones where there are.
 	for ip in udp_v6(h) {
 		put(&w, {ip, u16(u.port)})
 	}
@@ -630,6 +726,7 @@ links_signalled :: proc(data: rawptr, from: zsp.Key32, blob: []byte) {
 
 @(private)
 peer_knock :: proc(p: ^Peer) {
+	p.space.host.udp.v6_stale = true // and the addresses it is knocked from read afresh, before the first knock
 	if peer_dials(p) && p.link == nil {
 		p.link = new(pipe.Link)
 		if !pipe.link_dial(p.link, p.space.host.secret, p.device, p.space.node.space, zsp.node_stamp(&p.space.node).time) {
@@ -763,6 +860,7 @@ links_announce :: proc(h: ^Host) {
 	if h.udp.open && !h.relay {
 		h.udp.announces = ANNOUNCES
 		h.udp.announce = time.tick_now()
+		h.udp.v6_stale = true
 	}
 }
 
@@ -786,6 +884,12 @@ links_run :: proc(h: ^Host) {
 	u := &h.udp
 	if !u.open {
 		return
+	}
+	if sync.atomic_exchange(&u.v6_changed, false) {
+		u.v6_stale = true
+	}
+	if u.v6_stale && !h.relay {
+		_ = udp_v6(h) // here, where no socket is being read, which it may let go of
 	}
 	now := time.tick_now()
 	announce_run(h, now)
