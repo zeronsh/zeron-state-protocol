@@ -291,6 +291,24 @@ crash) # every sim that kills, cuts power or fails a disk, over many seeds, at t
 	n=${3:?"./x crash <first> <seeds> [-define:...]"}
 	shift 3
 	sizes="$*"
+	# Each a parameter the sims are built with and say in their reruns: Odin only warns of a -define: nothing uses, and
+	# a set of sizes misspelt would run, unseen, as the sizes it meant to leave.
+	for d in $sizes; do
+		name=${d%%=*}
+		case "$name" in
+		-define:ZSP_SEGMENT | -define:ZSP_EXTENT | -define:ZSP_LOG_BLOCK | -define:ZSP_LOCAL_KEEP | -define:ZSP_QUIET_TAIL | \
+			-define:ZSP_GC_HOT | -define:ZSP_GC_DEAD | -define:ZSP_LOOSE | -define:ZSP_ALIKE | -define:ZSP_REDELETE_AFTER | \
+			-define:ZSP_CHECKPOINT_DIRTY) ;;
+		*) name= ;;
+		esac
+		case "${d#*=}" in
+		"" | *[!0-9]*) name= ;;
+		esac
+		if [ -z "$name" ]; then
+			echo "FAIL ./x crash takes only the sizes its reruns say, each -define:ZSP_<name>=<number>, not $d"
+			exit 1
+		fi
+	done
 	deadline=${ZSP_SIM_DEADLINE:-300} # seconds a seed may take, past which it is said as one that hangs: most take one
 	rm -f build/failed build/reruns build/crash-*.log
 	run() { # in build/crash-<name>.log; the command, whole, in build/failed should it fail
