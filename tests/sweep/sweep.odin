@@ -55,6 +55,16 @@ command :: proc(pkg, test, first, seeds: string, seed: u64, built: string, alloc
 	return strings.to_string(b)
 }
 
+// What the temporary allocator holds, as a seed begins: of the runtime's own, which a test runs with; else nothing known.
+temp_held :: proc() -> uint {
+	when !ODIN_DEFAULT_TO_NIL_ALLOCATOR && !ODIN_DEFAULT_TO_PANIC_ALLOCATOR {
+		if context.temp_allocator.procedure == runtime.default_temp_allocator_proc {
+			return (^runtime.Default_Temp_Allocator)(context.temp_allocator.data).arena.total_used
+		}
+	}
+	return 0
+}
+
 // Watches s, from now until end, should DEADLINE be given.
 begin :: proc(s: ^Seed) {
 	s.began = time.tick_now()

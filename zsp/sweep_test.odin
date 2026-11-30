@@ -10,9 +10,11 @@ import "core:time"
 import "../tests/sweep"
 
 // Called first in each seed of a seeded sim, as `sweep_seed(t, "ZSP_POWER_FIRST", "ZSP_POWER_SEEDS", seed)`: should the
-// seed fail or never end, the one command that runs it alone again is said (see tests/sweep). It is said from here, a line testlog.quiet passes on.
+// seed fail or never end, the one command that runs it alone again is said (see tests/sweep), from here, a line
+// testlog.quiet passes on.
 @(private, deferred_out = sweep_end)
 sweep_seed :: proc(t: ^testing.T, first, seeds: string, seed: u64, loc := #caller_location) -> ^Sweep_Seed {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // nothing of a seed's own is left to pile up over thousands
 	// The heap's, not the test's: the seed's command outlives what the test checks it let go of, should it stop short.
 	h := runtime.heap_allocator()
 	s := new(Sweep_Seed, h)
@@ -45,6 +47,7 @@ Sweep_Seed :: struct {
 
 @(private = "file")
 sweep_end :: proc(s: ^Sweep_Seed) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	s.ended = true
 	// As ./x selftest asks, that ./x crash says each seed that fails, and only those.
 	testing.expectf(s.t, os.get_env("ZSP_SWEEP_FAIL", context.temp_allocator) != fmt.tprint(s.seed.seed), "seed %d failing, as ZSP_SWEEP_FAIL asks", s.seed.seed)
