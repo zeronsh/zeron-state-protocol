@@ -67,17 +67,17 @@ store_held :: proc(s: ^Store) -> u64 {
 // Says what is kept, and looks again at once.
 node_keep :: proc(n: ^Node, keep: Keep) {
 	n.keep = {min(keep.age, KEEP_MOST.age), min(keep.bytes, KEEP_MOST.bytes)}
-	n.retain.due = n.now if n.now > 0 else 1
+	n.retain.due = max(n.mono, 1)
 }
 
-// When there is next something to let go of, in milliseconds: 0 for never.
+// When there is next something to let go of, by Node.mono: 0 for never.
 @(require_results)
 node_retain_due :: proc(n: ^Node) -> u64 {
 	switch {
 	case !retaining(n):
 		return 0
 	case n.retain.running:
-		return max(n.now, 1)
+		return max(n.mono, 1)
 	case n.retain.unsaved != 0 && (n.retain.due == 0 || n.retain.unsaved + RETAIN_SAVE < n.retain.due):
 		return n.retain.unsaved + RETAIN_SAVE
 	}
@@ -117,10 +117,10 @@ used_stamp :: proc(n: ^Node, lo, hi: Key) {
 used_now :: proc(n: ^Node, list: List) {
 	tree_put(n, &n.used, {list[0], list[1], 0, 0, 0}, {n.now, 0})
 	if n.retain.unsaved == 0 {
-		n.retain.unsaved = max(n.now, 1)
+		n.retain.unsaved = max(n.mono, 1)
 	}
-	if n.keep.age > 0 && !n.retain.running && (n.retain.due == 0 || n.retain.due > n.now + n.keep.age) {
-		n.retain.due = n.now + n.keep.age
+	if n.keep.age > 0 && !n.retain.running && (n.retain.due == 0 || n.retain.due > n.mono + n.keep.age) {
+		n.retain.due = n.mono + n.keep.age
 	}
 }
 
@@ -144,16 +144,16 @@ node_retain :: proc(n: ^Node) -> (more: bool) {
 		retain_reset(r)
 		return false
 	}
-	if !r.running && r.unsaved != 0 && n.now >= r.unsaved + RETAIN_SAVE {
+	if !r.running && r.unsaved != 0 && n.mono >= r.unsaved + RETAIN_SAVE {
 		r.unsaved = 0
 		store_checkpoint(&n.store)
 	}
 	if !r.running {
-		if r.due == 0 || n.now < r.due {
+		if r.due == 0 || n.mono < r.due {
 			return false
 		}
 		if len(n.sweep.plans) > 0 {
-			r.due = n.now + 1000 // what a roster made unlawful is gone over first; then this
+			r.due = n.mono + 1000 // what a roster made unlawful is gone over first; then this
 			return false
 		}
 		r.running, r.over, r.cursor, r.forgot = true, false, KEY_MIN, n.forgot
@@ -200,7 +200,7 @@ retain_released :: proc(n: ^Node) {
 // At once, but no more than once a second, however much is let go of by however many.
 @(private)
 retain_soon :: proc(n: ^Node) {
-	at := max(n.now, n.retain.ended + 1000, 1)
+	at := max(n.mono, n.retain.ended + 1000, 1)
 	if n.retain.due == 0 || n.retain.due > at {
 		n.retain.due = at
 	}
@@ -215,7 +215,7 @@ retain_done :: proc(n: ^Node) {
 		store_checkpoint(&n.store)
 	}
 	retain_reset(r)
-	r.due, r.left, r.ended = 0, store_held(&n.store), n.now
+	r.due, r.left, r.ended = 0, store_held(&n.store), n.mono
 	soonest := max(u64)
 	empty := make([dynamic]Key, context.temp_allocator) // lists nothing is held of any more, as when all moved away
 	scan := tree_scan(n, n.used, KEY_MIN, KEY_MAX)
@@ -231,7 +231,8 @@ retain_done :: proc(n: ^Node) {
 		tree_delete(n, &n.used, k)
 	}
 	if n.keep.age > 0 && soonest != max(u64) {
-		r.due = max(soonest + n.keep.age, n.now + 1)
+		// When it comes of age by the clock it was used by, which ages are kept by, as it is now: then timed by Node.mono.
+		r.due = n.mono + max(soonest + n.keep.age - min(soonest + n.keep.age, n.now), 1)
 	}
 }
 
@@ -289,7 +290,7 @@ list_used :: proc(n: ^Node, list: List) -> u64 {
 	}
 	tree_put(n, &n.used, {list[0], list[1], 0, 0, 0}, {n.now, 0})
 	if n.retain.unsaved == 0 {
-		n.retain.unsaved = max(n.now, 1)
+		n.retain.unsaved = max(n.mono, 1)
 	}
 	return n.now
 }

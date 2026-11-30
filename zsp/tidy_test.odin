@@ -13,6 +13,7 @@ tidy_write :: proc(t: ^testing.T, s: ^Sim, x: ^Sim_Node, row: Id, word: string, 
 	s.now += 500
 	for y in s.nodes {
 		y.node.now = sim_now(s, y)
+		y.node.mono = y.node.now
 	}
 	body := make([dynamic]byte, context.temp_allocator)
 	write_u64(&body, rand.uint64() | 1)
@@ -21,6 +22,7 @@ tidy_write :: proc(t: ^testing.T, s: ^Sim, x: ^Sim_Node, row: Id, word: string, 
 	c := Cell{row, DATA, .Piece, node_stamp(&x.node), body[:]}
 	plain := c
 	x.node.now += 60_000 // it is written down later than it was written
+	x.node.mono += 60_000 // it is written down later than it was written
 	testing.expect(t, node_write(&x.node, {c}, transmute([]byte)as))
 	return plain
 }
@@ -180,6 +182,7 @@ tidying_takes_nothing_with_it :: proc(t: ^testing.T) {
 	s.now += 60 * 60 * 1000
 	for y in s.nodes {
 		y.node.now = sim_now(&s, y)
+		y.node.mono = y.node.now
 	}
 	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {
 		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, 2, {.Read})
@@ -220,6 +223,7 @@ clients_are_tidied_after :: proc(t: ^testing.T) {
 	for i in 0 ..< 10 * LOOSE {
 		s.now += 500
 		a.node.now = sim_now(&s, a)
+		a.node.mono = a.node.now
 		body := make([dynamic]byte, context.temp_allocator)
 		write_u64(&body, rand.uint64() | 1)
 		append(&body, 1, 0, 0, 1, 'x')

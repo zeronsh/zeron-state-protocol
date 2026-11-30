@@ -532,6 +532,7 @@ rotation_is_not_retroactive :: proc(t: ^testing.T) {
 	for x in ([]^Sim_Node{&a, &b, &c}) {
 		testing.expect(t, node_init(&x.node, memory_disk(&x.disk), space, &x.keys, true, 64))
 		x.node.now = 1_800_000_000_000
+		x.node.mono = x.node.now
 		testing.expect(t, node_adopt(&x.node, first))
 	}
 	put :: proc(n: ^Node, home: Scope) -> Id {
@@ -550,6 +551,7 @@ rotation_is_not_retroactive :: proc(t: ^testing.T) {
 	testing.expect(t, ok && node_adopt(&a.node, second))
 	for x in ([]^Sim_Node{&b, &c}) {
 		x.node.now += 5000
+		x.node.mono += 5000
 	}
 	put(&b.node, home)
 	// What c seals from now on, nobody takes.
@@ -623,6 +625,7 @@ sim_level :: proc(s: ^Sim) {
 	for x in s.nodes {
 		x.skew = 0
 		x.node.now = s.now
+		x.node.mono = x.node.now
 	}
 }
 
@@ -678,8 +681,10 @@ a_writer_cannot_outrun_the_clock :: proc(t: ^testing.T) {
 	s.now += 1000
 	for x in s.nodes {
 		x.node.now = s.now
+		x.node.mono = x.node.now
 	}
 	relay.node.now -= 50 // a little behind
+	relay.node.mono -= 50 // a little behind
 	put :: proc(n: ^Node) -> bool {
 		body := make([]byte, 24, context.temp_allocator)
 		put_u64(body, 1 << 32 | 5)
@@ -699,6 +704,7 @@ a_writer_cannot_outrun_the_clock :: proc(t: ^testing.T) {
 	sim_cut(&s, 0)
 	for x in s.nodes {
 		x.node.now += 60
+		x.node.mono += 60
 	}
 	sim_link(&s, 0, 2)
 	sim_settle(&s)
@@ -794,6 +800,7 @@ clients_see_what_is_forgotten :: proc(t: ^testing.T) {
 	put_u64(body[8:], 5)
 	s.now += 1000
 	b.node.now = s.now
+	b.node.mono = b.node.now
 	testing.expect(t, node_write(&b.node, {{node_id(&b.node, 2), PLACE, .Place, node_stamp(&b.node), body[:]}}))
 	sim_settle(&s)
 	ui := session_open(&a.node, .Open, false)
@@ -1041,6 +1048,7 @@ resealing_is_canonical :: proc(t: ^testing.T) {
 	testing.expect(t, node_adopt(&b.node, a.node.roster.bytes))
 	s.now += 1000
 	a.node.now = s.now
+	a.node.mono = a.node.now
 	testing.expect(t, test_amend(&s, a, rotate))
 	testing.expect(t, node_adopt(&b.node, a.node.roster.bytes)) // has heard both
 	testing.expect(t, node_adopt(&c.node, a.node.roster.bytes)) // only the second
@@ -1234,6 +1242,7 @@ the_revoked_take_nothing_with_them :: proc(t: ^testing.T) {
 	sim_cut(&s, 0)
 	s.now += 1000
 	a.node.now = s.now
+	a.node.mono = a.node.now
 	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {
 		draft_revoke(d, s.nodes[1].keys.device)
 	}))
@@ -1340,6 +1349,7 @@ an_owner_outlasts_a_rogue_admin :: proc(t: ^testing.T) {
 	// And takes it back.
 	s.now += 1000
 	a.node.now = s.now
+	a.node.mono = a.node.now
 	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {
 		draft_revoke(d, s.nodes[1].keys.device)
 	}))
@@ -1417,6 +1427,7 @@ an_older_roster_undoes_nothing :: proc(t: ^testing.T) {
 	for i in 0 ..< 2 {
 		s.now += 1000
 		a.node.now = s.now
+		a.node.mono = a.node.now
 		testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {
 			d.scopes[0].rotate = true
 		}))
@@ -1485,6 +1496,7 @@ rows_are_younger_than_what_ended :: proc(t: ^testing.T) {
 	sim_level(&s)
 	a, b := s.nodes[0], s.nodes[1]
 	b.node.now -= 5 * 60 * 1000
+	b.node.mono -= 5 * 60 * 1000
 	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {
 		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, 2, {.Read})
 	}))
@@ -1630,6 +1642,8 @@ forks_heal :: proc(t: ^testing.T) {
 	}
 	s.now += 1000
 	a.node.now, b.node.now = s.now, s.now
+	a.node.mono = a.node.now
+	b.node.mono = b.node.now
 	testing.expect(t, test_amend(&s, a, both))
 	d := draft_from(&b.node.roster, max(b.node.clock, b.node.now << 16))
 	both(&s, &d)
@@ -1927,6 +1941,7 @@ a_scope_that_is_there_is_never_gone :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&writer, memory_disk(&w_disk), space, &admin, true))
 	defer node_destroy(&writer)
 	writer.now = now
+	writer.mono = writer.now
 	testing.expect(t, node_adopt(&writer, r1))
 	d = draft_from(&writer.roster, (now + 1000) << 16)
 	draft_revoke(&d, bob.device, one) // a sweep, a job where storage may answer "not yet"
@@ -1937,6 +1952,7 @@ a_scope_that_is_there_is_never_gone :: proc(t: ^testing.T) {
 	r3, _ := roster_sign(&admin, root, &d, context.temp_allocator)
 	testing.expect(t, node_adopt(&writer, r3))
 	writer.now = now + 3000
+	writer.mono = writer.now
 	for scope in ([]Scope{one, two}) {
 		row := node_id(&writer, scope)
 		place: [24]byte
@@ -1959,6 +1975,7 @@ a_scope_that_is_there_is_never_gone :: proc(t: ^testing.T) {
 		testing.expect(t, node_init(&relay, lazy(&relay_disk), space, nil, true))
 		defer node_destroy(&relay)
 		relay.now = writer.now
+		relay.mono = relay.now
 		testing.expect(t, node_adopt(&relay, r1))
 		for node_retry(&relay) {}
 		testing.expect(t, store_checkpoint(&relay.store))
@@ -1987,6 +2004,7 @@ a_scope_that_is_there_is_never_gone :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&relay, lazy(&relay_disk), space, nil, true))
 	defer node_destroy(&relay)
 	relay.now = writer.now
+	relay.mono = relay.now
 	testing.expect(t, node_resume(&relay, r2, r3))
 	for node_retry(&relay) {}
 	testing.expect_value(t, in_two(&relay, two), 1)
@@ -2013,6 +2031,7 @@ a_scope_made_again_is_not_the_one_that_went :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&writer, memory_disk(&w_disk), space, &admin, true))
 	defer node_destroy(&writer)
 	writer.now = now
+	writer.mono = writer.now
 	testing.expect(t, node_adopt(&writer, r1))
 	// Two drawn up at once from the first: one with a second scope, and the other, which wins, without.
 	d = draft_from(&writer.roster, (now + 1000) << 16)
@@ -2039,6 +2058,7 @@ a_scope_made_again_is_not_the_one_that_went :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, node_adopt(&writer, lost))
 	writer.now = now + 2000
+	writer.mono = writer.now
 	gone := place(&writer, 2)
 	// And one made at the first moment there is, as a row born then may be.
 	first := Id{2 << 32, 0x12345}
@@ -2056,6 +2076,7 @@ a_scope_made_again_is_not_the_one_that_went :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&relay, lazy, space, nil, true))
 	defer node_destroy(&relay)
 	relay.now = writer.now
+	relay.mono = relay.now
 	testing.expect(t, node_adopt(&relay, r1))
 	for node_retry(&relay) {}
 	testing.expect(t, node_adopt(&relay, lost))
@@ -2089,6 +2110,7 @@ a_scope_made_again_is_not_the_one_that_went :: proc(t: ^testing.T) {
 	r3, _ := roster_sign(&admin, root, &d, context.temp_allocator)
 	testing.expect(t, node_adopt(&writer, r3))
 	writer.now = now + 4000
+	writer.mono = writer.now
 	kept := place(&writer, 2)
 	testing.expect(t, node_adopt(&relay, won) && len(relay.sweep.plans) > 0)
 	testing.expect(t, node_adopt(&relay, r3) && len(relay.sweep.plans) > 0)
@@ -2123,6 +2145,7 @@ what_was_held_against_no_roster_is_looked_at :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&writer, memory_disk(&w_disk), space, &admin, true))
 	defer node_destroy(&writer)
 	writer.now = now
+	writer.mono = writer.now
 	testing.expect(t, node_adopt(&writer, r0))
 	accept :: proc(_: rawptr, s: ^Session, _: []byte) {session_accept(s)}
 	writer.host.authenticate = accept
@@ -2156,8 +2179,10 @@ what_was_held_against_no_roster_is_looked_at :: proc(t: ^testing.T) {
 		defer node_destroy(&w2)
 		w2.host.authenticate = accept
 		w2.now = writer.now
+		w2.mono = w2.now
 		testing.expect(t, node_adopt(&w2, writer.roster.bytes) && node_adopt(&w2, lost))
 		w2.now += 3000
+		w2.mono += 3000
 		row := node_id(&w2, 2)
 		body: [24]byte
 		put_u64(body[:], 2 << 32 | 1)
@@ -2173,6 +2198,7 @@ what_was_held_against_no_roster_is_looked_at :: proc(t: ^testing.T) {
 			defer node_destroy(&relay)
 			relay.host.authenticate = accept
 			relay.now = w2.now
+			relay.mono = relay.now
 			for node_retry(&relay) {}
 			testing.expect(t, node_adopt(&relay, lost))
 			testing.expect(t, trigger == 1 || relay.serial == 0) // its first sweep is yet to be done
@@ -2203,6 +2229,7 @@ what_was_held_against_no_roster_is_looked_at :: proc(t: ^testing.T) {
 		testing.expect(t, node_init(&relay, lazy, space, nil, true))
 		defer node_destroy(&relay)
 		relay.now = w2.now
+		relay.mono = relay.now
 		if trigger == 0 {
 			for node_retry(&relay) {}
 		}
@@ -2237,6 +2264,7 @@ the_first_moment_is_swept_too :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&writer, memory_disk(&w_disk), space, &admin, true))
 	defer node_destroy(&writer)
 	writer.now = now
+	writer.mono = writer.now
 	testing.expect(t, node_adopt(&writer, r1))
 	// Two drawn up at once, each with a new key for the scope.
 	d = draft_from(&writer.roster, (now + 1000) << 16)
@@ -2255,6 +2283,7 @@ the_first_moment_is_swept_too :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, node_adopt(&writer, lost))
 	writer.now = now + 2000
+	writer.mono = writer.now
 	body: [24]byte
 	put_u64(body[:], 1 << 32 | 1)
 	put_u64(body[8:], 1)
@@ -2275,6 +2304,7 @@ the_first_moment_is_swept_too :: proc(t: ^testing.T) {
 		defer node_destroy(&relay)
 		relay.host.authenticate = accept
 		relay.now = writer.now
+		relay.mono = relay.now
 		testing.expect(t, node_adopt(&relay, lost))
 		for node_retry(&relay) {}
 		sw := session_open(&writer, .Peer, true, {0 = 9}, nil, true)

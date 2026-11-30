@@ -190,7 +190,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     w.postMessage({ open: { name, full: options.full, keep: options.keep, credential, credentialAt, credentialAgain: taken, wasm: options.wasm?.toString() } } satisfies Command);
     for (const [id, a] of answers) w.postMessage({ ask: id, op: a.op, args: a.args } satisfies Command);
     for (const port of ports.splice(0)) w.postMessage({ connect: port } satisfies Command, [port]);
-    for (const [id, t] of timers) w.postMessage({ after: id, ms: Math.max(0, t.due - Date.now()) } satisfies Command);
+    for (const [id, t] of timers) w.postMessage({ after: id, ms: Math.max(0, t.due - performance.now()) } satisfies Command);
   };
   const ask = <T>(op: Op, ...args: unknown[]): Promise<T> =>
     new Promise((resolve, reject) => {
@@ -281,7 +281,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   const after = (ms: number, f: () => void): (() => void) => {
     if (stopping) return () => {}; // nothing is due on a device closing
     const id = ++ticks;
-    timers.set(id, { f, due: Date.now() + ms });
+    timers.set(id, { f, due: performance.now() + ms }); // by the tab's clock, which only goes forward, as its worker comes and goes
     worker?.postMessage({ after: id, ms } satisfies Command);
     return () => {
       if (timers.delete(id)) worker?.postMessage({ cancel: id } satisfies Command);

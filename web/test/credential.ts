@@ -141,4 +141,28 @@ await test(async () => {
   await node.close();
   console.log("ok   a credential given as the clock is set back five minutes is dialled for at once");
 });
+// The clock set an hour on, then an hour back, as a dialler waits after refusals: it dials neither all at once, as though
+// every wait were up, nor not for an hour, as though each had an hour more to go, but as its waits allow, by a clock that
+// only goes forward.
+await test(async () => {
+  const { Socket, seen } = sockets("refused", 0);
+  const node = await device(Socket);
+  for (let i = 0; i < 100 && seen.made < 3; i++) await sleep(20); // refused three times: waiting 1.6 s or so
+  const real = Date.now;
+  try {
+    let before = seen.made;
+    Date.now = () => real() + 3600000;
+    await sleep(300);
+    const on = seen.made - before;
+    assert(on <= 1, `the clock set an hour on, ${on} dials in 300 ms`);
+    before = seen.made;
+    Date.now = () => real() - 3600000;
+    for (let i = 0; i < 250 && seen.made === before; i++) await sleep(20);
+    assert(seen.made > before, "the clock set an hour back, no dial in 5 s, as a wait of less than 4 s would have had");
+  } finally {
+    Date.now = real;
+  }
+  await node.close();
+  console.log("ok   the clock set an hour on and back as a dialler waits: it dials as its waits allow");
+});
 process.exit(failed ? 1 : 0);

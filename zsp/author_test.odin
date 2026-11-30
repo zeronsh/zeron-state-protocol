@@ -116,6 +116,7 @@ reader_hear :: proc(t: ^testing.T, c: ^Reader_Client) {
 @(private)
 reader_write :: proc(x: ^Sim_Node, c: ^Reader_Client, scope: Scope, text: string, again: Id = {}) -> Id {
 	x.node.now += 1000
+	x.node.mono += 1000
 	row := again if again != {} else node_id(&x.node, scope)
 	body: [24]byte
 	list := list_tag(keyring_scope(&x.keys, scope), "a")
@@ -157,6 +158,7 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	change :: proc(t: ^testing.T, s: ^Sim, f: proc(s: ^Sim, d: ^Draft)) {
 		x := s.nodes[0]
 		x.node.now = sim_now(s, x)
+		x.node.mono = x.node.now
 		d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
 		d.random = sim_random
 		f(s, &d)
@@ -219,6 +221,7 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	forged: Id
 	{
 		b.node.now += 1000
+		b.node.mono += 1000
 		forged = node_id(&b.node, SHOWN)
 		body: [24]byte
 		list := list_tag(keyring_scope(&b.keys, SHOWN), "a")
@@ -329,6 +332,7 @@ callers_are_who_they_are :: proc(t: ^testing.T) {
 		grant :: proc(t: ^testing.T, s: ^Sim, rights: Rights) {
 			x := s.nodes[0]
 			x.node.now = sim_now(s, x) + 1
+			x.node.mono = x.node.now
 			d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
 			d.random = sim_random
 			draft_grant(&d, x.keys.device, x.keys.signer, 1, rights)
@@ -427,6 +431,7 @@ a_scope_written_in_no_longer_refuses_only_that :: proc(t: ^testing.T) {
 	// b may no longer write in SHOWN, and has heard so before what its client wrote there comes.
 	{
 		a.node.now = sim_now(&s, a)
+		a.node.mono = a.node.now
 		d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
 		d.random = sim_random
 		draft_grant(&d, b.keys.device, b.keys.signer, SHOWN, {.Read})
@@ -480,6 +485,7 @@ a_row_written_across_the_end_of_a_right_refuses_only_what_came_after :: proc(t: 
 	testing.expectf(t, mine.body[row] == "in time", "what was written was not taken: %q", mine.body[row])
 	{
 		a.node.now = sim_now(&s, a)
+		a.node.mono = a.node.now
 		d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
 		d.random = sim_random
 		draft_grant(&d, b.keys.device, b.keys.signer, SHOWN, {.Read})

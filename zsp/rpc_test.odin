@@ -466,6 +466,7 @@ calls_come_after_what_they_are_about :: proc(t: ^testing.T) {
 		settle(&s, &ca, &cb)
 		for i in 0 ..< 30 {
 			a.node.now = sim_now(&s, a)
+			a.node.mono = a.node.now
 			row := node_id(&a.node, 1)
 			body: [24]byte
 			list := list_tag(keyring_scope(&a.keys, 1), "a")

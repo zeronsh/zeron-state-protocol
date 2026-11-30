@@ -105,7 +105,7 @@ window_sent :: proc(s: ^Session) {
 	if w.held == len(w.samples) {
 		return // so many on their way: this one goes untimed
 	}
-	w.samples[(w.head + w.held) % len(w.samples)] = {first, s.node.now, s.acked}
+	w.samples[(w.head + w.held) % len(w.samples)] = {first, s.node.mono, s.acked}
 	w.held += 1
 }
 
@@ -118,7 +118,7 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 	}
 	s.acked += n
 	w := &s.window
-	now := s.node.now
+	now := s.node.mono
 	for w.held > 0 && w.samples[w.head].at <= s.acked {
 		x := w.samples[w.head]
 		w.head = (w.head + 1) % len(w.samples)

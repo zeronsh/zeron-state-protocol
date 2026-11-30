@@ -265,7 +265,7 @@ start :: proc "c" (full: bool, age, bytes: f64) -> bool {
 	if len(kept) > 0 {
 		zsp.keyring_load(&keys, kept)
 	}
-	node.now = u64(now())
+	node.now, node.mono = u64(now()), u64(mono())
 	disk := zsp.Disk {
 		log_write = proc(_: rawptr, off: u64, bytes: []byte) -> bool {
 			return log_write(f64(off), raw_data(bytes), len(bytes))
@@ -578,7 +578,7 @@ input :: proc "c" (id: u32, size: int) {
 	if c == nil || c.gone {
 		return
 	}
-	node.now = u64(now())
+	node.now, node.mono = u64(now()), u64(mono())
 	conn_heard(c)
 	bytes := message[:size]
 	ok := true
@@ -1119,8 +1119,8 @@ tick :: proc "c" () -> f64 {
 		return -2
 	}
 	t := now()
-	m := mono() // what dialers and connections are timed by: no clock set back or on holds them
-	node.now = u64(t)
+	m := mono() // what dialers, connections and all else waited for are timed by: no clock set back or on holds them
+	node.now, node.mono = u64(t), u64(m)
 	if node.failed {
 		report(.Error, "storage failed; stopping rather than going on with what may be lost")
 		failed = true
@@ -1130,7 +1130,7 @@ tick :: proc "c" () -> f64 {
 	links_run()
 	relayed_run(time.tick_now())
 	retain_more := false
-	if due := zsp.node_retain_due(&node); due != 0 && f64(due) <= t {
+	if due := zsp.node_retain_due(&node); due != 0 && f64(due) <= m {
 		retain_more = zsp.node_retain(&node) // a step at a time, others' turns between
 	}
 	found_run(time.tick_now())
@@ -1191,7 +1191,7 @@ tick :: proc "c" () -> f64 {
 	if retain_more {
 		sooner(&wait, 0)
 	} else if due := zsp.node_retain_due(&node); due != 0 {
-		sooner(&wait, f64(due) - t)
+		sooner(&wait, f64(due) - m)
 	}
 	if w, ok := links_deadline(); ok {
 		sooner(&wait, f64(w) / f64(time.Millisecond))
@@ -1278,7 +1278,7 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 	}
 	// Now, and no earlier: a node told nothing for a while has an old idea of the time, and a grant ended at that time
 	// would undo what was rightly written since.
-	node.now = u64(now())
+	node.now, node.mono = u64(now()), u64(mono())
 	if !zsp.keyring_rules(&keys, &node.roster) {
 		return NOT_ADMIN
 	}

@@ -117,7 +117,7 @@ export class Space extends DurableObject {
     this.#epoch++;
     this.#storage.cancel();
     this.#broken = false;
-    this.#full = Date.now();
+    this.#full = performance.now() || Number.MIN_VALUE; // and so never none
     console.log(FULL);
   }
 
@@ -215,14 +215,14 @@ export class Space extends DurableObject {
     if (this.env.STATS === "1" && url.searchParams.has("stats")) return this.#stats();
     if (this.env.STATS === "1" && url.searchParams.has("evict")) return this.#evict(url.searchParams.get("evict"));
     if (this.env.STATS === "1" && url.searchParams.has("probe")) return this.#storage.probe().then((t) => new Response(JSON.stringify(t) + "\n"));
-    if (this.#full && Date.now() - this.#full < wait) return new Response(FULL + "\n", { status: 507 });
+    if (this.#full && performance.now() - this.#full < wait) return new Response(FULL + "\n", { status: 507 });
     if (!this.#wasm && (!this.#begin() || (this.#settle(), !this.#wasm))) return new Response(FULL + "\n", { status: 507 });
     const { 0: client, 1: server } = new WebSocketPair();
     const id = this.#next++;
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ id, space: this.#space });
     this.#sockets.set(id, server);
-    this.#unready.set(id, Date.now() + Number(this.env.HANDSHAKE_MS ?? 15000));
+    this.#unready.set(id, performance.now() + Number(this.env.HANDSHAKE_MS ?? 15000));
     const dropped = this.#unkeep();
     this.#wasm.opened(id);
     // Nothing follows from a connection opening, but the rest hear of one let go of at once, as after any other event;
@@ -390,7 +390,7 @@ export class Space extends DurableObject {
   // awake. (Asleep, such a connection is not kept, and is let go of on waking.) One timer, for the soonest.
   // `drop`: let go of those whose time is up, or only time what is left, as once nothing more is to be said this time.
   #overdue(drop = true) {
-    const now = Date.now();
+    const now = performance.now();
     let soonest = 0;
     for (const [id, due] of this.#unready) {
       if (this.#wasm.ready(id)) this.#ready(id);
