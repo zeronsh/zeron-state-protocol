@@ -28,6 +28,7 @@ Mode: every PR.
 | 11-30 | #62 | cc7f216 | Claude reviewer | MEDIUM | a forked child's unlock frees the parent's lock |
 | 11-30 | #62 | 9f5fac7 | Claude reviewer | — | clean; signed off |
 | 11-30 | #49 | 759d666 | Claude reviewer | — | clean; signed off |
+| 11-30 | #58 | 3889244 | Claude reviewer 2 | — | clean; signed off |
 | 11-30 | #40 | 28f5cd3 | Neon | LOW | log_truncate discards errors; Windows dir_make accepts a file; fix-forward |
 
 ## find
@@ -53,6 +54,7 @@ Mode: every PR.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
+| 11-30 | #57 | 9e3d96e | Claude reviewer | LOW | a handle used across loops hangs a release silently; fix-forward |
 | 11-30 | #73 | 2875e00 | Neon 3 | HIGH | sendfile removal leaks and spins; removal ignored mid-sendfile; unsubmitted close not voided; unqueued removals leak |
 
 ## web runtime (node.ts, worker, browser, timers) and TS client

@@ -41,13 +41,12 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #44 | cloexec | cloexec | 2 (platform) | lint merge done; platform runs going |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | #48 | scope-refusal | store | 3 | Neon: P48-1 HIGH (refused writes leave phantoms in windows), P48-2, P48-3; being fixed |
-| #58 | evac-check | sweep | 3 | 87efedb with the Claude reviewer (WASTE_GONE on-disk flag) |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
 | #73 | nbio-close | hold | 3 | Neon 3: 3 HIGH (sendfile leak and spin, removal ignored, unsubmitted close), 1 MEDIUM; being fixed |
 | #56 | path-mtu | pmtu | 3 | Neon at 54db335: P56-4 HIGH (blackhole never narrows), P56-5, P56-6, link_keeps_a_slow_path takes 4 min; being fixed |
-| #57 | wincrash | windows | 3 | 9e3d96e with the Claude reviewer |
+| — | (cross-loop hang) | windows | 3 | fix-forward of #57's LOW: bound _destroy's wait, fail loudly |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #68 | win-hires-timer | windows | 2 (platform) | after #57; kqueue NOTE_CRITICAL/LEEWAY and Linux timer slack checks, per the coordinator |
@@ -68,7 +67,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #78 (227474a); post-merge audit: Claude reviewer 2;
 - #62 (hold-fix) and #49 (store-failures), Tier 3, signed off by the Claude reviewer;
 - #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict;
-- #16 (b4f30f0), Tier 3, signed off by Neon 2.
+- #16 (b4f30f0), Tier 3, signed off by Neon 2;
+- #57 (670fb41), Tier 3, signed off by the Claude reviewer;
+- #58 (63ee77e), Tier 3, signed off by Claude reviewer 2.
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.
