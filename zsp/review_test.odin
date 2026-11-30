@@ -726,3 +726,195 @@ review_rows_seen_at_once_are_let_go_of_once_taken :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Cells a partial replica held of a row before it was placed, and then lost power before a full replica took them: the
+// outbox it named the row in is as it was last written down, before, and replay names the row again, as the store
+// opens, once there is a roster to judge it by. Without that, only a client asking for the window again would have it
+// compared, and found. (Claude reviewer's review of #88 at 5433fd0.)
+@(test)
+cells_seen_then_lost_to_a_crash_are_offered_again :: proc(t: ^testing.T) {
+	for rewatch in ([]bool{true, false}) {
+		state := seeded(138)
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 8)
+		defer sim_destroy(&s)
+		f, gone, p := s.nodes[0], s.nodes[1], s.nodes[2]
+		row := node_id(&f.node, 1)
+		body: [24]byte
+		put_u64(body[:], 1 << 32 | 5)
+		put_u64(body[8:], 5)
+		testing.expect(t, node_write(&f.node, {{row, PLACE, .Place, node_stamp(&f.node), body[:]}, {row, DATA, .Value, node_stamp(&f.node), transmute([]byte)string("v")}}))
+		for i in 1 ..< 40 {
+			sim_put(&s, f, u64(i))
+		}
+		stamp := node_stamp(&gone.node)
+		testing.expect(t, node_write(&gone.node, {{row, DATA + 9, .Piece, stamp, transmute([]byte)string("p")}}))
+		piece, ok := store_cell(&gone.node.store, row, DATA + 9, .Piece, stamp)
+		testing.expect(t, ok)
+		testing.expect_value(t, store_commit(&p.node.store, {piece}, origin = 99), 1)
+		testing.expect(t, store_sync(&p.node.store) && store_checkpoint(&p.node.store)) // the orphan, checkpointed
+		sim_link(&s, 2, 0)
+		sim_settle(&s)
+		ui := sim_client(&s, p)
+		list := List{1 << 32 | 5, 5}
+		sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true})
+		// Until the row is placed at the partial replica, and no further.
+		placed := false
+		for round := 0; round < 1000 && !placed; round += 1 {
+			for l in s.links {
+				sim_pass(&s, l.a, l.b, l.lanes, 0)
+				if placed = row_places(&p.node.store, row).count > 0; placed {
+					break
+				}
+				sim_pass(&s, l.b, l.a, l.lanes, 1)
+				if placed = row_places(&p.node.store, row).count > 0; placed {
+					break
+				}
+			}
+			sim_drain(ui)
+		}
+		testing.expect(t, placed, "the row never came to the partial replica: the test does not test")
+		// Power lost: the log as synced, and nothing checkpointed since the orphan.
+		testing.expect(t, store_sync(&p.node.store))
+		session_close(ui)
+		for len(s.links) > 0 {
+			sim_cut(&s, 0)
+		}
+		node_destroy(&p.node)
+		p.ui = nil
+		keyring_destroy(&p.keys)
+		keyring_init(&p.keys, p.secret)
+		if p.kept != nil {
+			testing.expect(t, keyring_load(&p.keys, p.kept))
+		}
+		sim_boot(&s, p)
+		_, kept := tree_get(&p.node, p.node.outbox, {row[0], row[1], 0, 0, 0})
+		testing.expect(t, kept, "replay did not name the row again")
+		sim_link(&s, 2, 0)
+		sim_settle(&s)
+		if rewatch {
+			again := sim_client(&s, p)
+			sim_watch(again, 1, list_lo(list), list_hi(list), 0, {data = true})
+			sim_settle(&s)
+			sim_drain(again)
+			sim_settle(&s)
+			session_close(again)
+		}
+		sim_settle(&s)
+		_, held := tree_get(&f.node, f.node.cells, cell_key(row, DATA + 9, .Piece, stamp))
+		testing.expectf(t, held, "rewatch %v: the full replica never came to hold what the partial one did", rewatch)
+		testing.expectf(t, p.node.outbox.root == 0, "rewatch %v: what the full replica took is still offered", rewatch)
+	}
+}
+
+// Cells held so of a scope that is not signed, which the partial replica may not write: no peer would take them from
+// it, and no full replica may ever hold them by it. They are let go of as the row is placed, rather than kept as what
+// the partial replica alone holds; what of them a full replica holds comes again, as the rest of the row does.
+@(test)
+cells_seen_that_none_would_take_are_let_go_of :: proc(t: ^testing.T) {
+	state := seeded(142)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 8)
+	defer sim_destroy(&s)
+	f, gone, p := s.nodes[0], s.nodes[1], s.nodes[2]
+	row := node_id(&f.node, 1)
+	body: [24]byte
+	put_u64(body[:], 1 << 32 | 5)
+	put_u64(body[8:], 5)
+	testing.expect(t, node_write(&f.node, {{row, PLACE, .Place, node_stamp(&f.node), body[:]}, {row, DATA, .Value, node_stamp(&f.node), transmute([]byte)string("v")}}))
+	// Two pieces it was given alone: one the full replica holds, and one nobody else does.
+	held_stamp := node_stamp(&f.node)
+	testing.expect(t, node_write(&f.node, {{row, DATA + 9, .Piece, held_stamp, transmute([]byte)string("h")}}))
+	gone.node.now, gone.node.clock = f.node.now, max(gone.node.clock, f.node.clock) // nothing is older than its row
+	lone_stamp := node_stamp(&gone.node)
+	testing.expect(t, node_write(&gone.node, {{row, DATA + 9, .Piece, lone_stamp, transmute([]byte)string("p")}}))
+	for x in ([]struct {
+			from:  ^Sim_Node,
+			stamp: Stamp,
+		}{{f, held_stamp}, {gone, lone_stamp}}) {
+		c, ok := store_cell(&x.from.node.store, row, DATA + 9, .Piece, x.stamp)
+		testing.expect(t, ok)
+		testing.expect_value(t, store_commit(&p.node.store, {c}, origin = 99), 1)
+	}
+	// Scope 1 is not signed; and the partial replica may read it, not write it.
+	info := roster_scope(&p.node.roster, 1)
+	testing.expect(t, info != nil && .Signed not_in info.flags)
+	for x in ([]^Sim_Node{p, f}) { // as it says, and as the full replica takes it
+		m := roster_member(&x.node.roster, p.keys.device)
+		for &g in m.grants {
+			if g.scope == 1 {
+				g.rights -= {.Write}
+			}
+		}
+	}
+	testing.expect(t, !node_may_write(&p.node, 1))
+	sim_link(&s, 2, 0)
+	sim_settle(&s)
+	ui := sim_client(&s, p)
+	defer session_close(ui)
+	list := List{1 << 32 | 5, 5}
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true})
+	sim_settle(&s)
+	sim_drain(ui)
+	sim_settle(&s)
+	testing.expect(t, row_places(&p.node.store, row).count > 0, "the row never came to the partial replica: the test does not test")
+	_, lone := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, lone_stamp))
+	_, held := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, held_stamp))
+	testing.expect(t, !lone, "the partial replica holds what no full replica ever may")
+	testing.expect(t, held, "what the full replica holds of it did not come again")
+	testing.expect(t, p.node.outbox.root == 0, "what nobody would take is offered")
+	_, f_lone := tree_get(&f.node, f.node.cells, cell_key(row, DATA + 9, .Piece, lone_stamp))
+	testing.expect(t, !f_lone, "the full replica took what the partial one may not give")
+}
+
+// And where the placement came alone, as a change that takes the row to be held already: what of the cells let go of its
+// sender holds, it is asked for, and sends again; what it does not hold is not had again.
+@(test)
+cells_seen_that_none_would_take_by_a_change_are_asked_for :: proc(t: ^testing.T) {
+	state := seeded(143)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	f, gone, p := s.nodes[0], s.nodes[1], s.nodes[2]
+	row := node_id(&f.node, 1)
+	body: [24]byte
+	put_u64(body[:], 1 << 32 | 5)
+	put_u64(body[8:], 5)
+	place_stamp := node_stamp(&f.node)
+	testing.expect(t, node_write(&f.node, {{row, PLACE, .Place, place_stamp, body[:]}}))
+	held_stamp := node_stamp(&f.node)
+	testing.expect(t, node_write(&f.node, {{row, DATA + 9, .Piece, held_stamp, transmute([]byte)string("h")}}))
+	gone.node.now, gone.node.clock = f.node.now, max(gone.node.clock, f.node.clock) // nothing is older than its row
+	lone_stamp := node_stamp(&gone.node)
+	testing.expect(t, node_write(&gone.node, {{row, DATA + 9, .Piece, lone_stamp, transmute([]byte)string("p")}}))
+	for x in ([]struct {
+			from:  ^Sim_Node,
+			stamp: Stamp,
+		}{{f, held_stamp}, {gone, lone_stamp}}) {
+		c, ok := store_cell(&x.from.node.store, row, DATA + 9, .Piece, x.stamp)
+		testing.expect(t, ok)
+		testing.expect_value(t, store_commit(&p.node.store, {c}, origin = 99), 1)
+	}
+	for x in ([]^Sim_Node{p, f}) {
+		m := roster_member(&x.node.roster, p.keys.device)
+		for &g in m.grants {
+			if g.scope == 1 {
+				g.rights -= {.Write}
+			}
+		}
+	}
+	sim_link(&s, 2, 0)
+	sim_settle(&s)
+	// The placement alone, from the full replica, as a change would bring it.
+	place, ok := store_cell(&f.node.store, row, PLACE, .Place, place_stamp)
+	testing.expect(t, ok)
+	testing.expect_value(t, node_commit(&p.node, {place}, s.links[0].a), 1)
+	sim_settle(&s)
+	_, lone := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, lone_stamp))
+	_, held := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, held_stamp))
+	testing.expect(t, !lone, "the partial replica holds what no full replica ever may")
+	testing.expect(t, held, "what the full replica holds of it was not asked for again")
+}

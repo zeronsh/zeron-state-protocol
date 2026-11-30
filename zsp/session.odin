@@ -2366,6 +2366,8 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		}
 	}
 	cells := make([dynamic]Cell, context.temp_allocator)
+	again: [dynamic]Key // of them, those held already; not in temporary memory, which merging gives back
+	defer delete(again)
 	row: Id
 	refused := false // a local client's frame with a cell where it may not write: refused whole, as frames are taken
 	for r.pos < len(r.buf) {
@@ -2390,6 +2392,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 				refused = true
 			}
 		} else if _, held := tree_get(&n.store, n.cells, cell_key(c.row, c.slot, c.kind, c.stamp)); held {
+			append(&again, cell_key(c.row, c.slot, c.kind, c.stamp)) // the sender holds it: see node_revealed
 			continue // whatever it says, it goes no further: most often, it came by two roads
 		} else if !cell_welcome(s, c) {
 			// Each row once a frame, and once a run of frames, but never across what an acknowledgement owed already says
@@ -2427,7 +2430,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 	stale: [dynamic]Id // not in temporary memory, which merging gives back
 	defer delete(stale)
 	n.stale = &stale
-	node_commit(n, cells[:], s)
+	node_commit(n, cells[:], s, again[:])
 	n.stale = nil
 	if s.role == .Open {
 		for c in cells {

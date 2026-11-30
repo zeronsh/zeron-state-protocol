@@ -40,7 +40,8 @@ Store :: struct {
 	whole:       bool, // the outbox names all that this replica wrote and no full one is known to hold
 	whole_kept:  bool, // as the last checkpoint says
 	stale:       ^[dynamic]Id, // when set, collects rows whose offered cells were dominated
-	revealed:    ^[dynamic]Id, // when set, collects rows placed now that held cells before: see apply
+	revealed:    ^[dynamic]Key, // when set, collects the cells held of a row before its first placement, as that comes
+	replayed:    [dynamic]Key, // what replay found so, for whoever opened the store to deal with (see node_revealed)
 	clock:       u64, // highest stamp time seen
 	generation:  u64,
 
@@ -222,7 +223,10 @@ store_open :: proc(s: ^Store, disk: Disk, ring := 256) -> bool {
 		return false
 	}
 	find_free(s)
-	replay(s) or_return
+	s.revealed = &s.replayed if s.own else nil
+	replayed := replay(s)
+	s.revealed = nil
+	replayed or_return
 	if best.generation == 0 && s.own && !s.unmarked {
 		// Never written down, and all that was written here, if anything, its own clients wrote and its outbox names: it
 		// can have missed nothing.
@@ -237,6 +241,7 @@ store_close :: proc(s: ^Store) {
 		free(pg)
 	}
 	delete(s.dirty)
+	delete(s.replayed)
 	delete(s.free)
 	delete(s.pending)
 	delete(s.buf)
@@ -682,10 +687,15 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 	}
 	// Cells that arrived ahead of their row's first placement were invisible until now, and whoever sent the placement
 	// may not have them; nor may anyone, for who gave them may have lost them since. All its peers are told of them; and
-	// whoever commits may be told of the row too (see node_commit).
+	// whoever commits, or replays, may be told of them too (see node_revealed).
 	unseen := before.count == 0 && print != cell_print(c)
 	if unseen && after.count > 0 && s.revealed != nil {
-		append(s.revealed, c.row)
+		scan := row_scan(s, c.row)
+		for leaf in tree_next(&scan) {
+			if leaf.key != key {
+				append(s.revealed, leaf.key)
+			}
+		}
 	}
 	if !replaying {
 		origin := origin
