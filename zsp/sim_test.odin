@@ -3639,7 +3639,7 @@ fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	// Listing a key between each two it holds: a range it lacks at each.
 	recon := make([dynamic]byte, context.temp_allocator)
 	at_ := frame_begin(&recon, .Recon)
-	write_varint(&recon, 0)
+	write_varint(&recon, sim_compared(t, at, 1) << 1) // a reply to its comparison of the scope
 	write_key(&recon, scope_lo(1))
 	write_key(&recon, scope_hi(1))
 	append(&recon, u8(Part.List))
@@ -3658,7 +3658,7 @@ fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	// And then that it holds nothing of the scope, over and over: one Fill, however many are before it.
 	whole := make([dynamic]byte, context.temp_allocator)
 	at_ = frame_begin(&whole, .Recon)
-	write_varint(&whole, 0)
+	write_varint(&whole, sim_compared(t, at, 1) << 1)
 	write_key(&whole, scope_lo(1))
 	write_key(&whole, scope_hi(1))
 	append(&whole, u8(Part.Print))

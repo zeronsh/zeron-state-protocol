@@ -437,6 +437,9 @@ and of what lies outside watched ranges last of all.
 6 Want     final (1) ‖ n varint ‖ n × { row (16), n varint, n × { kind (1), slot (1), stamp (16) } }
 ```
 
+The id is the owner's name for the comparison, and the watcher's replies give it again. The owner names each comparison afresh,
+not by the watch it compares, so that a reply still on its way to one begun again since, as the watch is asked for again, or to one of a
+watch let go of, is known for what it is, and passed over. (An older owner named it by the watch; a watcher need only give it back.)
 Parts are consecutive ranges from `lo`, within one scope; keys in a list ascend strictly within their part; the unmentioned remainder is level. A
 reply is kept short, about 128 KiB: what it has no room for it returns as one part of type 1, to be gone into next time. The owner begins; the sides alternate; the watcher
 always replies; the owner, on a reply with no parts, says Synced. A receiver answers each part of type

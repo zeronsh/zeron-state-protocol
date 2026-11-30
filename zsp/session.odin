@@ -85,6 +85,7 @@ Session :: struct {
 	first_head: int,
 	in_first:  bool, // a task of `first` is being run
 	hurried:   [dynamic]u64, // watches whose tasks go first, as the comparing of them goes on
+	compares:  u64, // comparisons this end has begun as the owner, each called by the next
 	queued:    map[Id]Queued, // where a row's task was queued, believed only while that task is there and still to do
 	fills:     [2][dynamic]int, // where Fill tasks were queued, in `tasks` and in `first`, likewise
 	fills_head: [2]int, // those before, done
@@ -150,6 +151,7 @@ Watch :: struct {
 	before, after: int, // as last told
 	far:    bool, // what lies beyond is known from a full replica:
 	far_before, far_after: int,
+	compare: u64, // of a watch this end answers, what its comparison under way is called, if one is (see recon_prepare)
 }
 
 Watch_Flags :: bit_field u8 {
@@ -987,7 +989,7 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	if !s.initiator && id < INTEREST {
 		s.settled = false
 	}
-	w := Watch{id = id, lo = lo, hi = hi, data = flags.data, live = flags.live, counts = flags.counts}
+	w := Watch{id = id, lo = lo, hi = hi, data = flags.data, live = flags.live, counts = flags.counts, compare = recon.id}
 	append(&s.watches, w)
 	// What is being typed there goes once the pipe has room; of a row it has yet to be sent, again once it is (emit_row).
 	s.typing_due ||= w.live && len(n.typing) > 0
@@ -1098,7 +1100,7 @@ recon_unfilled :: proc(s: ^Session, w: ^Watch) {
 		}
 	}
 	if key_less(w.lo, hi) {
-		recon_start(s, w.id, w.lo, hi, {count = 1}, store_range(&n.store, w.lo, hi))
+		w.compare = recon_start(s, w.id, w.lo, hi, {count = 1}, store_range(&n.store, w.lo, hi))
 	}
 }
 
@@ -1705,7 +1707,8 @@ Part :: enum u8 {
 @(private)
 Recon_Writer :: struct {
 	s:     ^Session,
-	id:    u64,
+	id:    u64, // as it is called
+	watch: u64, // of the owner, the watch it compares
 	owner: bool, // this end answers the watch
 	buf:   [dynamic]byte, // temporary
 	skip:  Key, // pending skip, up to here
@@ -1780,17 +1783,22 @@ recon_describe :: proc(w: ^Recon_Writer, lo, hi: Key, mine: Sum) {
 	}
 }
 
-// Opens the comparison of a watched range, from the side that owns the data.
+// Opens the comparison of a watched range, from the side that owns the data. What it is called, for the watch to keep.
 @(private)
-recon_start :: proc(s: ^Session, id: u64, lo, hi: Key, theirs: Sum, mine: Sum) {
-	w := recon_prepare(s, id, lo, hi, theirs, mine)
+recon_start :: proc(s: ^Session, watch: u64, lo, hi: Key, theirs: Sum, mine: Sum) -> (name: u64) {
+	w := recon_prepare(s, watch, lo, hi, theirs, mine)
 	recon_finish(&w, lo, hi, theirs)
+	return w.id
 }
 
-// What recon_start reads, read; recon_finish does what it does.
+// What recon_start reads, read; recon_finish does what it does. A comparison is called by a name of its own, not the
+// watch's, which the watcher's replies say again: so that one begun again, as a watch is asked for again, is not taken
+// to be answered by what was said of the one before, still on its way (see on_recon). The watch keeps the name.
 @(private)
-recon_prepare :: proc(s: ^Session, id: u64, lo, hi: Key, theirs: Sum, mine: Sum) -> (w: Recon_Writer) {
-	w = recon_begin(s, id, true, lo)
+recon_prepare :: proc(s: ^Session, watch: u64, lo, hi: Key, theirs: Sum, mine: Sum) -> (w: Recon_Writer) {
+	s.compares += 1
+	w = recon_begin(s, s.compares, true, lo)
+	w.watch = watch
 	if theirs.count != 0 {
 		recon_describe(&w, lo, hi, mine)
 	}
@@ -1801,7 +1809,7 @@ recon_prepare :: proc(s: ^Session, id: u64, lo, hi: Key, theirs: Sum, mine: Sum)
 recon_finish :: proc(w: ^Recon_Writer, lo, hi: Key, theirs: Sum) {
 	if theirs.count == 0 {
 		// Nothing to compare, only to send.
-		queue(w.s, w.owner && hurried(w.s, w.id), {kind = .Fill, watch = w.id, owed = w.owner, lo = lo, hi = hi})
+		queue(w.s, w.owner && hurried(w.s, w.watch), {kind = .Fill, watch = w.watch, owed = w.owner, lo = lo, hi = hi})
 	}
 	recon_end(w)
 }
@@ -1811,11 +1819,26 @@ recon_finish :: proc(w: ^Recon_Writer, lo, hi: Key, theirs: Sum) {
 on_recon :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
 	tag := read_varint(r)
-	id, owner_sent := tag >> 1, tag & 1 == 1
+	name, owner_sent := tag >> 1, tag & 1 == 1
 	lo := read_key(r)
 	scope := key_scope(lo)
 	if r.bad || .Read not_in session_rights(s, scope) {
 		return
+	}
+	// A reply to this end's comparison is of the watch that compares by that name: none, if the watch was asked for
+	// again since, or let go of, and then the reply is of what was asked before, and goes for nothing. (Of the other's,
+	// what this end says is called as the other called it, and what it queues is owed to nothing.)
+	id := name
+	if !owner_sent {
+		found := false
+		for w in s.watches {
+			if w.compare == name && name != 0 {
+				id, found = w.id, true
+			}
+		}
+		if !found {
+			return
+		}
 	}
 	// What answers a watch hurried goes first, as all it asked for did.
 	s.hurrying = !owner_sent && hurried(s, id)
@@ -1829,7 +1852,8 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 		}
 		return
 	}
-	out := recon_begin(s, id, !owner_sent, lo)
+	out := recon_begin(s, name, !owner_sent, lo)
+	out.watch = id
 	wants := want_begin(s)
 	rest, rests: Key // parts put off until next time
 	put_off := false
