@@ -436,3 +436,65 @@ durable_thread_syncs_as_the_loop_does :: proc(t: ^testing.T) {
 	disk.close(disk.data)
 	host_destroy(&h)
 }
+
+// A cut the log cannot make, or finish, is not kept, and every sync after it fails: as when the directory cannot be
+// read for the segments past it, the segment cut cannot be opened though it is there, or cannot be cut, here a FIFO in
+// its place, which has no length to cut to, open or not.
+@(test)
+durable_a_cut_not_made_fails :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	top, err := os.make_directory_temp(base, "zsp-uncut-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(top)
+	defer os.remove_all(top)
+	store :: proc(t: ^testing.T, dir: string) -> (d: ^File_Disk, disk: zsp.Disk) {
+		d = new(File_Disk)
+		testing.expect(t, file_disk_open(d, dir))
+		disk = file_disk(d)
+		testing.expect(t, disk.log_write(disk.data, 0, transmute([]byte)string("kept torn")))
+		testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, transmute([]byte)string("torn")))
+		testing.expect(t, disk.log_sync(disk.data))
+		disk.close(disk.data)
+		testing.expect(t, file_disk_open(d, dir))
+		return d, file_disk(d)
+	}
+
+	// The directory not to be read, for what is past the cut.
+	{
+		d, disk := store(t, file_in(top, "unread"))
+		os.chmod(d.dir, {.Write_User, .Execute_User})
+		disk.log_truncate(disk.data, 4)
+		os.chmod(d.dir, {.Read_User, .Write_User, .Execute_User})
+		testing.expect(t, d.failed && !disk.log_sync(disk.data), "a cut kept whose directory was not read")
+		disk.close(disk.data)
+		free(d)
+	}
+	// The segment cut there, and not to be opened.
+	{
+		d, disk := store(t, file_in(top, "unopened"))
+		os.chmod(segment_path(d, 0), {.Read_User})
+		disk.log_truncate(disk.data, 4)
+		os.chmod(segment_path(d, 0), {.Read_User, .Write_User})
+		testing.expect(t, d.failed && !disk.log_sync(disk.data), "a cut kept of a segment not opened")
+		disk.close(disk.data)
+		free(d)
+	}
+	// A FIFO in the segment's place, which cannot be cut: opened to be, and as the one written to.
+	for open in ([]bool{false, true}) {
+		dir := file_in(top, "fifo" if !open else "fifo-open")
+		testing.expect(t, os.make_directory(dir) == nil)
+		d := new(File_Disk)
+		defer free(d)
+		testing.expect(t, file_disk_open(d, dir))
+		disk := file_disk(d)
+		testing.expect(t, posix.mkfifo(cstring_of(segment_path(d, 0)), {.IRUSR, .IWUSR}) == .OK)
+		if open {
+			_ = disk.log_write(disk.data, 0, transmute([]byte)string("x")) // which opens it, and fails to write there
+			testing.expect_value(t, d.number, 0)
+			d.failed = false
+		}
+		disk.log_truncate(disk.data, 0)
+		testing.expectf(t, d.failed && !disk.log_sync(disk.data), "a cut kept of a FIFO, opened before: %v", open)
+		disk.close(disk.data)
+	}
+}

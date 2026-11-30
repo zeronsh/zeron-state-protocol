@@ -462,7 +462,12 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			d := (^File_Disk)(data)
 			last := off / zsp.SEGMENT
 			segments_close(d, last + 1)
-			files, _ := os.read_all_directory_by_path(d.dir, context.temp_allocator)
+			// What is not done here is not kept, and fails the log's next sync and every one after: so with any segment
+			// past the cut found or not, removed or not, or the cut made or not.
+			files, lerr := os.read_all_directory_by_path(d.dir, context.temp_allocator)
+			if lerr != nil {
+				d.failed = true
+			}
 			for f in files {
 				// Removed now, whatever the host's thread had of it done first, and kept removed by the directory's next
 				// sync (disk_names). One that cannot be would be read as though it followed once the log reached it
@@ -474,7 +479,9 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			// The cut is kept by the next sync of the log, as a write is: the segment cut is the one the log goes on in,
 			// none being left past it. Before it is, a sync would keep the log as it was, a torn tail and all.
 			if last == d.number {
-				os.truncate(d.active, i64(off % zsp.SEGMENT))
+				if os.truncate(d.active, i64(off % zsp.SEGMENT)) != nil {
+					d.failed = true
+				}
 				disk_noted(d.host, d.active, i64(off % zsp.SEGMENT), nil, truncated = true)
 				d.dirty = true
 				return
@@ -488,9 +495,14 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 				d.active, d.number, d.dirty = nil, max(u64), false
 			}
 			path := segment_path(d, last)
-			if f, err := os.open(path, {.Read, .Write}); err == nil {
+			f, err := os.open(path, {.Read, .Write})
+			if err != nil {
+				d.failed ||= os.exists(path) // one not there has nothing to cut, as when the cut is at the start of a segment
+			} else {
 				disk_named(d.host, f, path)
-				os.truncate(f, i64(off % zsp.SEGMENT))
+				if os.truncate(f, i64(off % zsp.SEGMENT)) != nil {
+					d.failed = true
+				}
 				disk_noted(d.host, f, i64(off % zsp.SEGMENT), nil, truncated = true)
 				d.active, d.number, d.dirty = f, last, true
 			}

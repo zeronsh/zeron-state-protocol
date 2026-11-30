@@ -36,7 +36,7 @@ handle_durable :: proc(handle: win32.HANDLE) -> Synced {
 // write, and slow where the disk is (on CI's, after every save, it doubled what the end-to-end tests took): it is made
 // only for what no file's flush is sure to keep, names removed (dir_removed_durable).
 dir_durable :: proc(dir: string) -> bool {
-	return true
+	return os.is_dir(dir) // nothing kept of a file in its place, which POSIX's O_DIRECTORY fails on as this does
 }
 
 // A directory's names removed, kept removed: by a flush of the directory itself, which on NTFS "ensures that the
