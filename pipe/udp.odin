@@ -40,6 +40,7 @@ STREAMS :: 256 // that the peer may have open at once
 URGENT :: 3 // an urgency this or lower is interactive: bulk never keeps it waiting for the link's window
 RESERVE :: 64 << 10 // of the link's window, which bulk may not take
 SHARE :: 8 // stream 0, while it has something to send, has at least one byte in this many sent, however urgent the rest
+OWED :: 420 // what stream 0 is owed is counted in this much of a byte: a multiple of each share of what the rest send, 1 to 7
 QUANTUM :: PACKET
 ACK_DELAY :: 5 * MS
 MAX_ACK_DELAY :: 25 * MS // that a peer's word is believed about
@@ -129,7 +130,8 @@ Link :: struct {
 	limit_due:   bool,
 	due:         [dynamic]^Stream, // with something to say about themselves
 	classes:     [8]Class,
-	zero_owed:   int, // what stream 0 is owed of its share, while it has anything unacknowledged: once a packet, it goes first
+	zero_owed:   int, // in OWEDths of a byte, what stream 0 is owed while it has anything unacknowledged: a packet, and it goes first
+	burst:       bool, // nothing has been sent since what came last: what is sent next is the first of a burst
 	held:        int, // bytes written and not yet acknowledged, all streams together
 
 	// Flow control of the link as a whole.
@@ -907,6 +909,7 @@ link_input :: proc(l: ^Link, packet: []byte, now: Time) -> bool {
 			return false // as though it were lost: it will come again, and is no proof of anything meanwhile
 		}
 		range_add(&l.seen, number)
+		l.burst = true
 		if newest {
 			l.largest_at = now
 		}
@@ -1501,7 +1504,7 @@ chunk_lost :: proc(l: ^Link, c: Chunk) {
 		if s.id == 0 {
 			// Its turn at once, before what the loss of this would have it wait behind: else, where the path drops
 			// what comes last of each burst, as a short queue does, the turn that follows would fall there again.
-			l.zero_owed = l.mtu
+			l.zero_owed = l.mtu * OWED
 		}
 	case .Reset:
 		if s.reset == .Sent {
@@ -1705,6 +1708,7 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 		return nil
 	}
 	out := link_seal(l, into, w.pos)
+	l.burst = false
 	p.time = now if eliciting else 0
 	p.size = i32(len(out)) if eliciting else 0
 	if l.in_flight == 0 {
@@ -1790,10 +1794,14 @@ link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 	own, others: int
 	if !busy {
 		l.zero_owed = 0 // nothing is put by for it while it has nothing to say
-	} else if space := len(w.buf) - w.pos - 32; space > 0 && l.zero_owed >= space {
-		// Its turn: all it may send, what was lost first, as much as there is room for.
-		for p.chunks < max(u16) && len(w.buf) - w.pos - 32 > 0 {
-			r, fin := stream_take(l, zero, len(w.buf) - w.pos - 32)
+	} else if space := len(w.buf) - w.pos - 32; space > 0 && l.zero_owed >= (0 if l.burst else space * OWED) {
+		// Its turn once it is owed a packet; or, once it owes nothing, at the head of a burst, which a queue that drops
+		// what comes last of each holds: the turn then put on what it is owed after, as a debt, so that its share is
+		// the same, but no longer falls, a packet in so many, on what such a queue drops each time. All it may send,
+		// what was lost first, as much as there is room for.
+		leave := zero_leaves(l, space)
+		for p.chunks < max(u16) && len(w.buf) - w.pos - 32 - leave > 0 {
+			r, fin := stream_take(l, zero, len(w.buf) - w.pos - 32 - leave)
 			if r.lo == r.hi && !fin {
 				break
 			}
@@ -1807,10 +1815,12 @@ link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 	}
 	defer if busy {
 		// Of every SHARE bytes, one; and a packet a round trip, should that be more, as it is while the window is less
-		// than SHARE packets. Never more than a packet is put by, which its next turn takes: it is owed a share as it
-		// goes, not a burst for having been held back.
+		// than SHARE packets. Counted in OWEDths of a byte, so that however few bytes the rest send at a time, as a
+		// peer that raises the link's window a byte or two a packet would have them, each counts. Never more than a
+		// packet is put by, which its next turn takes, nor owed by it: it has a share as it goes, not a burst for having
+		// been held back, nor less for having been ahead.
 		rest := clamp(int(l.window) / l.mtu - 1, 1, SHARE - 1)
-		l.zero_owed = clamp(l.zero_owed + others / rest - own, 0, l.mtu)
+		l.zero_owed = clamp(l.zero_owed + others * (OWED / rest) - own * OWED, -l.mtu * OWED, l.mtu * OWED)
 	}
 	for &c in l.classes {
 		for len(c.fresh) + len(c.old) > 0 {
@@ -1851,6 +1861,22 @@ link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 		}
 	}
 	return
+}
+
+// The room stream 0's turn leaves in a packet for what streams as urgent as it or more, that have lately had nothing to
+// say, have now, as keystrokes: so that they wait behind no turn. A quarter of the packet at most, so that the turn is
+// most of it, and what it is short of that it is still owed.
+@(private)
+zero_leaves :: proc(l: ^Link, space: int) -> (leave: int) {
+	zero := l.streams[0]
+	for &c in l.classes[:URGENT + 1] {
+		for s in c.fresh {
+			if s != zero {
+				leave += int(stream_end(s) - s.out_next) + 16
+			}
+		}
+	}
+	return min(leave, space / 4)
 }
 
 // What a stream has lost, as much as there is room for.
