@@ -27,18 +27,17 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | PR | Branch | Helper | Tier | State |
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
-| #16 | hunt-core | core | 3 | Neon 2 found a MEDIUM (a Recon overtakes the restart barrier) and a LOW (a resumed row ignores fill_keeps); being fixed |
+| #16 | hunt-core | core | 3 | fixed at 5b1d2fe; Neon 2 re-checking |
 | #33 | ownership-followup | cloexec | 2 | after #44 |
 | #36 | ask-uncertain | ask | 3 | StoreLocked false positive and the wider fuzz in progress |
 | #40 | full-fsync | fsync | 3 | design merge with #37's disk thread in progress |
 | #44 | cloexec | cloexec | 2 (platform) | lint merge done; platform runs going |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
-| #48/#49 | scope-refusal / store-failures | store | 3 | the straddle fix and node.ts's three guarantees in progress |
+| #48/#49 | scope-refusal / store-failures | store | 3 | #48 4dbffd2 (adds Uncertain writes) with Neon; #49 b6a10c9 with the Claude reviewer |
 | #53/#58 | crash-sweep / evac-check | sweep | 1, or 3 for #58 if it changes store logic | in progress |
-| #56 | path-mtu | pmtu | 3 | P56-1/2/3 and the late probe ack in progress |
+| #56 | path-mtu | pmtu | 3 | Neon at 54db335: P56-4 HIGH (blackhole never narrows), P56-5, P56-6, link_keeps_a_slow_path takes 4 min; being fixed |
 | #57 | wincrash | windows | 3 | WING-PC runs |
-| #62 | hold-fix | hold | ? | root cause of the hold_* failures |
-| #64 | candidate-privacy | privacy | 3 | fixes for P64-5, 6 and 7 at ceb6164+; then Neon re-checks |
+| #62 | hold-fix | hold | 3 | root cause found (last-reference lock release); the Claude reviewer's MEDIUM (a forked child frees the parent's lock) being fixed; next: nbio close/fd-reuse hazard |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #68 | win-hires-timer | windows | 2 (platform) | after #57 |
@@ -49,7 +48,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #31 and #63 (b4c6fc7);
 - #69 (430b5ea);
 - #67 (6296535), Tier 3, signed off by the Claude reviewer;
-- #65 (aeae280); post-merge audit of the f7ce361..5dbcf76 delta: Neon 2.
+- #65 (aeae280); post-merge audit of the f7ce361..5dbcf76 delta: Neon 2;
+- #64 (7ea4eff), Tier 3, signed off by Neon.
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.

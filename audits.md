@@ -36,6 +36,9 @@ Mode: every PR, after HIGHs.
 | 11-30 | #63 | 0cdba44 | Neon | — | clean (tests and clients); found the link-death bound, fixed by #69 |
 | 11-30 | #64 | 153a4e2 | Neon | HIGH | P64-5 bind6 race leak (web); P64-6; P64-7 |
 | 11-30 | #65 | f7ce361 | Neon | LOW | micro-Frame.Limit truncation; a test gap |
+| 11-30 | #64 | 9114d0a | Neon | — | clean; signed off |
+| 11-30 | #56 | 54db335 | Neon | HIGH | P56-4 mid-path blackhole never narrows; P56-5 stale nonce replay; P56-6 |
+| 11-30 | #62 | cc7f216 | Claude reviewer | MEDIUM | a forked child's unlock frees the parent's lock |
 
 ## nbio
 Mode: every PR. No audits since the takeover.
