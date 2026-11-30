@@ -1666,9 +1666,10 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 		}
 	}
 	eliciting := resent
-	// What streams have to say of themselves is small, and rides along with acknowledgements. A packet that says any of
-	// it carries no stream's data besides, nor does one with a datagram: so that what the peer always takes is never
-	// refused with what it may not.
+	// What streams have to say of themselves is small, and rides along with acknowledgements, a datagram, and what
+	// streams send, which fill the rest: so that no packet of these alone goes ahead of them, as the head of a burst,
+	// which stream 0's turn is, and the last of a short queue's room after it. The peer takes these frames whether or
+	// not it has room for the data beside them; a datagram, only with the packet whole, as though the packet were lost.
 	if !resent && (room || acking) {
 		eliciting = link_put_control(l, &w, &p)
 	}
@@ -1683,8 +1684,8 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 			eliciting = true
 		}
 	}
-	if !eliciting && room {
-		eliciting = link_put_streams(l, &w, &p)
+	if !resent && room {
+		eliciting = link_put_streams(l, &w, &p) || eliciting
 	}
 	if !eliciting && l.want_probe {
 		put(&w, byte(Frame.Ping))
