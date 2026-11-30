@@ -70,3 +70,19 @@ tab_away_back (4/6 main), tab_frozen_next, tab_hidden_durable, tab_discarded_dra
   millisecond in (after its first flush, seen locally by synchronous XHR), and with SWALLOW=1, doing nothing at all, the
   hand-over is as slow. Unloaded, the same exit takes tens of milliseconds, which is why nothing shows without load.
 - It is the product's hand-over, not the test: the next tab cannot have the store until a closed tab's process exits.
+
+## Option 1 tried (the worker told to go lets go of the store itself, browser.ts waiting for it to say so, LEAVING 1 s)
+Linux Chrome, a new test tab_closed_lets_go (the leader's worker's files counted by the files() preamble, the next tab
+listening on the store's channel for {left}), on main and with option 1:
+- Leader's tab closed: on main AND with option 1, its worker closes 1 of the 14 files it opened before it is gone; {left},
+  said before it closes them, is heard. So as the tab closes, Chrome tears the document down right after pagehide and
+  stops its worker forcibly, within about a millisecond, whether or not browser.ts waits for it: nothing the page or the
+  worker does can buy the worker the time to let go of the store. After a close, the store is let go of only as the browser
+  tears the closed tab down: the bound is the browser's.
+- Leader's tab frozen: on main, every file closed by the worker itself, {left} heard, the next tab writing 110 ms on: an
+  explicit terminate() runs the {away} already sent to completion first, as browser.ts's comments say Chrome does. With
+  option 1, no terminate(), the worker is frozen with its tab part way through leaving, the store held, and the next tab
+  is never answered (the page's LEAVING timer cannot fire in a frozen page). Option 1 is worse there.
+- So option 1 is not a fix: main's way (tell, then terminate at once) is already the quickest a browser allows for a tab
+  put away, and nothing shortens it for a tab closed. Option 3 (tests stating the browser's real bound) is what is left,
+  with option 2 decided by the measurement of a hidden leader.
