@@ -144,7 +144,7 @@ store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 // What a step may change of its session, to be put back should the step be undone.
 @(private)
 Session_Mark :: struct {
-	out, tasks, task_head, refused, unacked, first, first_head, hurried, replies: int,
+	out, tasks, task_head, refused, refused_cells, unacked, first, first_head, hurried, replies: int,
 	fills, fills_head:                        [2]int,
 	restart_at:                               int,
 	fill_gen:                                 u64,
@@ -174,6 +174,7 @@ session_mark :: proc(s: ^Session) -> (m: Session_Mark) {
 		fill_gen  = s.fill_gen,
 		fill_stale = s.fill_stale,
 		refused   = len(s.refused),
+		refused_cells = len(s.refused_cells),
 		unacked   = len(s.unacked),
 		cells     = s.cells,
 		seq_out   = s.seq_out,
@@ -225,6 +226,7 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 		s.tasks[s.task_head] = m.head
 	}
 	resize(&s.refused, m.refused)
+	resize(&s.refused_cells, m.refused_cells)
 	resize(&s.unacked, m.unacked)
 	s.cells = m.cells
 	s.seq_out, s.cursor, s.whole_to, s.seq_in, s.ack_at = m.seq_out, m.cursor, m.whole_to, m.seq_in, m.ack_at

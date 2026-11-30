@@ -495,6 +495,56 @@ acknowledged_as_far_as_a_sync_reaches :: proc(t: ^testing.T) {
 	testing.expect_value(t, ack_heard(&c), 2)
 }
 
+// Each of a client's Cells refused is named by the Ack that covers it, and by no other, though an Ack covers what a sync
+// under way reaches, and the one after it the rest: two refused for one row, either side of that line, are each named by
+// their own. Named by the row once, as the first was, the second would be said to be durable.
+@(test)
+refused_each_by_the_ack_that_covers_it :: proc(t: ^testing.T) {
+	state := seeded(44)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	@(static) tokens: [dynamic]u64
+	defer delete(tokens)
+	x.node.store.disk.log_sync_start = proc(_: rawptr, token: u64) -> bool {
+		append(&tokens, token)
+		return true
+	}
+	c, other := reader_open(x, "as ann"), reader_open(x, "as bob")
+	defer reader_close(&c)
+	defer reader_close(&other)
+	reader_hear(t, &c)
+	reader_hear(t, &other)
+	nowhere := Id{u64(Scope(77)) << 32, 1} // a scope this node may not write in
+	refused :: proc(x: ^Sim_Node, c: ^Reader_Client, row: Id) {
+		x.node.now += 1000
+		c.seq += 1
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Cells)
+		write_varint(&w, c.seq)
+		cell := Cell{row, 16, .Value, node_stamp(&x.node), nil}
+		write_cell(&w, &cell, false)
+		frame_end(&w, at)
+		session_input(c.s, w[:])
+	}
+	_ = reader_write(x, &c, 1, "taken")
+	testing.expect(t, store_sync_start(&x.node.store) && len(tokens) == 1)
+	refused(x, &c, nowhere) // 2, which that sync makes as durable as all before it
+	_ = reader_write(x, &other, 1, "another's") // after it began: so 3, below, waits for the next
+	refused(x, &c, nowhere) // 3
+	reader_hear(t, &c)
+	testing.expect_value(t, c.acked, 0)
+	testing.expect(t, store_disk_synced(&x.node.store, pop(&tokens), true))
+	reader_hear(t, &c)
+	testing.expectf(t, c.acked == 2 && slice.equal(c.refused[:], []u64{2}), "acknowledged %v, refused %v", c.acked, c.refused[:])
+	testing.expect(t, store_sync_start(&x.node.store) && store_disk_synced(&x.node.store, pop(&tokens), true))
+	reader_hear(t, &c)
+	testing.expectf(t, c.acked == 3 && slice.equal(c.refused[:], []u64{2, 3}), "acknowledged %v, refused %v", c.acked, c.refused[:])
+	testing.expect(t, !c.s.closing)
+}
+
 // Once storage has failed, nothing more is said: no acknowledgement, of what was synced before or not, and nothing else,
 // whatever path asks, as what was written may be lost.
 @(test)

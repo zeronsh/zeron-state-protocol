@@ -4359,7 +4359,8 @@ do
 end
 
 -- What was said in a scope this client may no longer write in, its right having ended on the way, the node refuses, and
--- names its rows in the Ack: never durable, and so told; what was written elsewhere, acknowledged with it, is delivered.
+-- names it in the Ack, by its sequence: never durable, and so told; what was written elsewhere, acknowledged with it, is
+-- delivered.
 do
 	local h = harness()
 	h.run()
@@ -4376,14 +4377,9 @@ do
 		two = true
 	end)
 	h.run()
-	local first: Said? = nil
-	for _, x in h.self.said do
-		if x.kind == CELLS then
-			first = x
-			break
-		end
-	end
-	h.tell(ACK, "\2" .. string.sub((first :: Said).body, 3, 18)) -- its seq, and then its first cell's tag, are a byte each
+	local sent = cells_said(h)
+	assert(#sent == 2 and sent[1].seq == 1 and sent[2].seq == 2)
+	h.tell(ACK, "\2\1") -- all up to 2, but for 1
 	h.run()
 	assert(two and not one, `delivered: {one}, {two}`)
 	assert(h.client.ready and h.self.closes == 0, "the client was let go of")
@@ -4393,6 +4389,55 @@ do
 	end)
 	h.run()
 	assert(flushed.done and flushed.ok == false and string.find(flushed.why, "no longer write", 1, true), `{flushed.why}`)
+end
+
+-- A row written, said, and written and said again, its right to write there ending between the two, as the node then says:
+-- what the node took before that is durable, and is told so, though the same row was refused after it under the same Ack.
+-- Neither the roster nor the Ack says it failed: the roster cannot tell what the node took of what was said before it, and
+-- the Ack names what it refused, not its rows. Only what was refused fails.
+for _, order in { "roster first", "ack first" } do
+	local h = harness()
+	h.run()
+	h.greet()
+	local id = "\0\0\0\1" .. string.pack(">I4", 1800000000) .. "\1\2\3\4\5\6\10\11"
+	local before, after = false, false
+	h.client:write(1, function(change)
+		change.set(id, Note, { title = "in time" })
+	end, function()
+		before = true
+	end)
+	h.run()
+	h.client:write(1, function(change)
+		change.set(id, Note, { title = "too late" })
+	end, function()
+		after = true
+	end)
+	h.run()
+	local sent = cells_said(h)
+	assert(#sent == 2 and sent[1].seq == 1 and sent[2].seq == 2, "both said, before the client heard")
+	local function revoke()
+		h.tell(ROSTER, string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32)) -- read and call in scope 1, and no more
+	end
+	if order == "roster first" then
+		revoke()
+		h.run()
+		assert(not before and not after, "what was said was told durable before its Ack")
+		assert(#h.client.pending == 2, `{order}: what was said was let go of before its Ack: {#h.client.pending} left`)
+	end
+	h.tell(ACK, "\2\2") -- both, the second refused
+	if order == "ack first" then
+		revoke()
+	end
+	h.run()
+	assert(before, `{order}: what the node took was not said to be durable`)
+	assert(not after, `{order}: what the node refused was said to be durable`)
+	assert(h.client.ready and h.self.closes == 0, "the client was let go of")
+	h.client:close()
+	local flushed = waited(function()
+		return h.client:flushed()
+	end)
+	h.run()
+	assert(flushed.done and flushed.ok == false and string.find(flushed.why, "no longer write", 1, true), `{order}: {flushed.why}`)
 end
 
 -- A client closed and given up on as it dials again to deliver what it wrote says nothing on the pipe it dialled: not even

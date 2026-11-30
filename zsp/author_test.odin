@@ -13,8 +13,9 @@ Reader_Client :: struct {
 	devices: map[u32]Key32,
 	by:      map[Id]u32, // who wrote what is in slot 16
 	body:    map[Id]string,
-	refused: [dynamic]Id, // rows Acks said were not taken
+	refused: [dynamic]u64, // Cells Acks said were not taken, by their sequence
 	seq:     u64, // of the last Cells it sent
+	acked:   u64, // all up to which an Ack said was durable, or refused
 }
 
 @(private)
@@ -65,9 +66,11 @@ reader_hear :: proc(t: ^testing.T, c: ^Reader_Client) {
 			c.authors[number] = strings.clone(string(read_bytes(&f)))
 			testing.expect(t, read_done(&f))
 		case .Ack:
-			_ = read_varint(&f)
-			for f.pos < len(f.buf) {
-				append(&c.refused, read_pair(&f, Id))
+			c.acked = read_varint(&f)
+			for f.pos < len(f.buf) && !f.bad {
+				seq := read_varint(&f)
+				testing.expectf(t, seq <= c.acked, "an Ack up to %v named %v", c.acked, seq)
+				append(&c.refused, seq)
 			}
 			testing.expect(t, read_done(&f))
 		case .Cells:
@@ -100,9 +103,9 @@ reader_hear :: proc(t: ^testing.T, c: ^Reader_Client) {
 }
 
 @(private)
-reader_write :: proc(x: ^Sim_Node, c: ^Reader_Client, scope: Scope, text: string) -> Id {
+reader_write :: proc(x: ^Sim_Node, c: ^Reader_Client, scope: Scope, text: string, again: Id = {}) -> Id {
 	x.node.now += 1000
-	row := node_id(&x.node, scope)
+	row := again if again != {} else node_id(&x.node, scope)
 	body: [24]byte
 	list := list_tag(keyring_scope(&x.keys, scope), "a")
 	put_u64(body[:], list[0])
@@ -197,7 +200,7 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	// refused, and said to be, in one scope; its session goes on, and so does what it writes in another.
 	not_yet := reader_write(b, &gate, SHOWN, "not yet")
 	hear(t, &s, &gate)
-	testing.expect(t, !gate.s.closing && len(gate.refused) == 1 && gate.refused[0] == not_yet)
+	testing.expect(t, not_yet != {} && !gate.s.closing && len(gate.refused) == 1 && gate.refused[0] == gate.seq)
 	forged: Id
 	{
 		b.node.now += 1000
@@ -254,9 +257,9 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	reader_watch(&again, 1, SHOWN)
 	hear(t, &s, &again)
 	testing.expect_value(t, again.authors[again.by[zoe]], "zoe")
-	no_more := reader_write(b, &gate, SHOWN, "no more")
+	_ = reader_write(b, &gate, SHOWN, "no more")
 	hear(t, &s, &gate)
-	testing.expect(t, !gate.s.closing && gate.refused[len(gate.refused) - 1] == no_more)
+	testing.expect(t, !gate.s.closing && gate.refused[len(gate.refused) - 1] == gate.seq)
 	// So is what was put together since, of what was written then.
 	{
 		m := roster_member(&e.node.roster, b.keys.device)
@@ -414,6 +417,7 @@ a_scope_written_in_no_longer_refuses_only_that :: proc(t: ^testing.T) {
 		testing.expect(t, ok && node_adopt(&a.node, bytes) && node_adopt(&b.node, bytes))
 	}
 	shown := reader_write(b, &writer, SHOWN, "too late")
+	late := writer.seq
 	testing.expectf(t, !writer.s.closing && writer.s.fault == .None, "a write where it may no longer refused the client: %v", writer.s.fault)
 	home := reader_write(b, &writer, HOME, "in time")
 	for _ in 0 ..< 3 {
@@ -422,7 +426,57 @@ a_scope_written_in_no_longer_refuses_only_that :: proc(t: ^testing.T) {
 		reader_hear(t, &other)
 	}
 	testing.expect(t, !writer.s.closing, "and ended it after")
-	testing.expectf(t, len(writer.refused) == 1 && writer.refused[0] == shown, "refused %v", writer.refused[:])
+	testing.expectf(t, len(writer.refused) == 1 && writer.refused[0] == late && writer.acked == writer.seq, "refused %v", writer.refused[:])
 	testing.expect(t, other.body[home] == "in time", "what it wrote where it may was not taken")
 	testing.expect(t, shown not_in other.body, "what it wrote where it may not was")
+}
+
+// A local client writes a row, its right to write there ends, and it writes the row again, all under one Ack: what was
+// taken before the right ended is durable, and the Ack says so; only what came after is named, by its sequence, as refused.
+// Named by its rows, both would be, and what was done said never to be.
+@(test)
+a_row_written_across_the_end_of_a_right_refuses_only_what_came_after :: proc(t: ^testing.T) {
+	state := seeded(41)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	SHOWN :: Scope(2) // the first two write
+	a, b := s.nodes[0], s.nodes[1]
+	for i in 0 ..< 2 {
+		sim_link(&s, i, 2)
+	}
+	sim_settle(&s)
+	writer, mine := reader_open(b, "let me in"), reader_open(b, "let me in")
+	defer reader_close(&writer)
+	defer reader_close(&mine)
+	reader_watch(&mine, 1, SHOWN)
+	for _ in 0 ..< 3 {
+		sim_settle(&s)
+		reader_hear(t, &writer)
+		reader_hear(t, &mine)
+	}
+	row := reader_write(b, &writer, SHOWN, "in time")
+	taken := writer.seq
+	reader_hear(t, &mine)
+	testing.expectf(t, mine.body[row] == "in time", "what was written was not taken: %q", mine.body[row])
+	{
+		a.node.now = sim_now(&s, a)
+		d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+		d.random = sim_random
+		draft_grant(&d, b.keys.device, b.keys.signer, SHOWN, {.Read})
+		bytes, ok := roster_sign(&a.keys, s.root, &d)
+		defer delete(bytes)
+		testing.expect(t, ok && node_adopt(&a.node, bytes) && node_adopt(&b.node, bytes))
+	}
+	_ = reader_write(b, &writer, SHOWN, "too late", again = row)
+	late := writer.seq
+	testing.expect(t, writer.acked < taken, "acknowledged before the second came: not one Ack")
+	for _ in 0 ..< 3 {
+		sim_settle(&s)
+		reader_hear(t, &writer)
+		reader_hear(t, &mine)
+	}
+	testing.expect(t, !writer.s.closing)
+	testing.expectf(t, writer.acked == late && len(writer.refused) == 1 && writer.refused[0] == late, "acknowledged %v, refused %v of %v, %v", writer.acked, writer.refused[:], taken, late)
 }

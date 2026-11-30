@@ -2427,7 +2427,8 @@ for (const up of [true, false]) {
 }
 
 // What was said in a scope this client may no longer write in, its right having ended on the way, the node refuses, and
-// names its rows in the Ack: never durable, and so told; what was written elsewhere, acknowledged with it, is delivered.
+// names it in the Ack, by its sequence: never durable, and so told; what was written elsewhere, acknowledged with it, is
+// delivered.
 {
   const h = harness();
   h.run();
@@ -2436,14 +2437,45 @@ for (const up of [true, false]) {
   void h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "one" })).then(() => (one = true));
   void h.client.write(2, (change) => change.insert(Note, "a", 1, { title: "two" })).then(() => (two = true));
   h.run();
-  const first = h.self.said.find((x) => x.kind === CELLS)!;
-  h.tell(ACK, ch(2) + first.body.slice(2, 18)); // its seq, and then its first cell's tag, are a byte each
+  assert.deepEqual(cellsSaid(h).map((x) => x.seq), [1, 2]);
+  h.tell(ACK, ch(2, 1)); // all up to 2, but for 1
   await tick();
   assert(two && !one, `delivered: ${one}, ${two}`);
   assert(h.client.ready && h.self.closes === 0, "the client was let go of");
   const closing = state(h.client.close());
   await tick();
   assert(closing.settled && closing.failed instanceof Error && /no longer write/.test(closing.failed.message), `${closing.failed}`);
+}
+
+// A row written, said, and written and said again, its right to write there ending between the two, as the node then says:
+// what the node took before that is durable, and is told so, though the same row was refused after it under the same Ack.
+// Neither the roster nor the Ack says it failed: the roster cannot tell what the node took of what was said before it, and
+// the Ack names what it refused, not its rows. Only what was refused fails.
+for (const order of ["roster first", "ack first"] as const) {
+  const h = harness();
+  h.run();
+  h.greet();
+  const id = "00000001" + "6b49d200" + "0102030405060a0b";
+  const before = state(h.client.write(1, (change) => change.set(id, Note, { title: "in time" })));
+  h.run();
+  const after = state(h.client.write(1, (change) => change.set(id, Note, { title: "too late" })));
+  h.run();
+  assert.deepEqual(cellsSaid(h).map((x) => x.seq), [1, 2], "both said, before the client heard");
+  const revoke = () => h.tell(ROSTER, rep("\0", 8) + "\x01\x05" + rep("k", 32)); // read and call in scope 1, and no more
+  if (order === "roster first") {
+    revoke();
+    await tick();
+    assert(!before.settled && !after.settled, "what was said was told durable before its Ack");
+  }
+  h.tell(ACK, ch(2, 2)); // both, the second refused
+  if (order === "ack first") revoke();
+  await tick();
+  assert(before.settled && before.failed === undefined, `${order}: what the node took was not said to be durable: ${before.failed}`);
+  assert(!after.settled, `${order}: what the node refused was said to be durable`); // as it never will be
+  assert(h.client.ready && h.self.closes === 0, "the client was let go of");
+  const closing = state(h.client.close());
+  await tick();
+  assert(closing.settled && closing.failed instanceof Error && /no longer write/.test(closing.failed.message), `${order}: ${closing.failed}`);
 }
 
 // And a text refused as the pipe came up again, sealed while it was down, is told so by its editor for as long as it is
