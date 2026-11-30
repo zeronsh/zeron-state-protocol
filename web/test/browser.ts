@@ -219,6 +219,16 @@ const zsp = {
     return devices.get(name)!.create();
   },
   /** Writes a note of so many bytes; its durability is not waited for. */
+  /** Writes so many rows of 64 bytes to a list of scope 1, 500 to a change, each change acknowledged before the next. */
+  async putRows(name: string, list: string, n: number): Promise<void> {
+    const c = clientOf(name);
+    for (let i = 0; i < 1000 && !c.may(1, "write"); i++) await sleep(10);
+    for (let at = 0; at < n; at += 500) {
+      await c.write(1, (change) => {
+        for (let i = at; i < Math.min(n, at + 500); i++) change.insert(Note, list, i + 1, { title: "r".repeat(64) });
+      });
+    }
+  },
   async putLarge(name: string, list: string, size: number): Promise<void> {
     const c = clientOf(name);
     void c.write(1, (change) => change.insert({ v: columns.bytes(16) }, list, Date.now(), { v: new Uint8Array(size).fill(7) }));

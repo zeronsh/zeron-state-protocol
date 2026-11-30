@@ -187,7 +187,8 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
         a?.resolve(r.value);
       }
     };
-    w.postMessage({ open: { name, full: options.full, keep: options.keep, credential, credentialAt, credentialAgain: taken, wasm: options.wasm?.toString() } } satisfies Command);
+    const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
+    w.postMessage({ open: { name, full: options.full, keep: options.keep, credential, credentialAt, credentialAgain: taken, wasm: options.wasm?.toString(), visible } } satisfies Command);
     for (const [id, a] of answers) w.postMessage({ ask: id, op: a.op, args: a.args } satisfies Command);
     for (const port of ports.splice(0)) w.postMessage({ connect: port } satisfies Command, [port]);
     for (const [id, t] of timers) w.postMessage({ after: id, ms: Math.max(0, t.due - Date.now()) } satisfies Command);
@@ -243,7 +244,9 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   const shown = (e: PageTransitionEvent) => e.persisted && back();
   // Hidden, a page may be frozen or thrown away later, unasked, with time now to make sure of what it has: what editors
   // have typed is sealed and sent, and the worker makes it durable, while the tab is still running.
+  // And the worker is told, before anything else, whether its tab is visible now.
   const unseen = () => {
+    worker?.postMessage({ visible: document.visibilityState !== "hidden" } satisfies Command);
     if (document.visibilityState === "hidden") each((c) => c[sealNow]());
   };
   const listening = typeof document !== "undefined" && typeof addEventListener === "function";

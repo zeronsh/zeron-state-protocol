@@ -264,7 +264,22 @@ before the first sample), and reports the hand-over itself separately.
 
 ## Cost of a hand-over
 
-What a hand-over does, and what it is expected to cost (to be measured in PR 1 and stated here before PR 2 merges):
+What a hand-over does, and what it costs.
+
+**Measured** (PR 1, `tabs.ts measure_handover`, MEASURE=1): the leader's tab frozen, whose worker, told to go, makes
+durable what it holds, closes every file and lets go of the lock, as a yield will; the next tab's worker has the lock,
+opens the store and acknowledges a write. Linux, headless Chrome, the cloud box loaded by other work; three of each, p50 /
+max:
+
+| store | lock let go of | next tab's write acknowledged | files the next opened |
+|---|---|---|---|
+| empty (a space just made) | 32 / 36 ms | 123 / 129 ms | 16, 16, 16 |
+| 2,000 rows of 64 bytes | 31 / 36 ms | 117 / 128 ms | 15, 16, 16 |
+| 20,000 rows of 64 bytes | 53 / 88 ms | 349 / 355 ms | 16, 16, 16 |
+
+So `TENURE` of 5 s is 14 to 40 times a hand-over here, near the 20 times this design asks for at 20,000 rows; WING-PC's
+figures, idle and loaded, are to be added before PR 2 sets the three.
+
 
 - **Latency**, from the holder deciding to yield to the next answering its first ask: closeNow on the holder (making
   durable what it holds: 6 to 25 ms for a store of up to 20,000 rows, docs/web.md) + the lock passing (one browser hop)
