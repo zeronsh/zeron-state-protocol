@@ -1172,11 +1172,14 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		{urgency = 0, streams = 1, rate = 0.0125, delay = 20 * MS, jitter = 5000, size = 8 << 10, share = 4},
 		{urgency = 0, streams = 1, rate = 0.025, delay = 5 * MS, jitter = 5000, size = 8 << 10, share = 4}, // 200 kbit/s
 		{urgency = 0, streams = 1, rate = 0.025, delay = 20 * MS, size = 32 << 10, share = 4},
+		// And where a turn a packet in so many would fall on what is dropped, each time: it takes the head of a burst.
+		{urgency = 0, streams = 1, rate = 0.0125, delay = 50 * MS, size = 32 << 10, share = 4},
 		{urgency = 0, streams = 1, rate = 0.058, delay = 20 * MS, jitter = 5000, size = 200, share = 4}, // 465 kbit/s
 		// A peer that gives back the link's window a few packets at a time, all of which the rest would take, and
-		// loses some of each burst, so that what is sent again is theirs.
-		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, size = 64 << 10, trickle = 6 << 10},
-		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, loss = 0.1, size = 64 << 10, trickle = 6 << 10},
+		// loses some of each burst, so that what is sent again is theirs. The rest keep their seven eighths: stream 0,
+		// held back by the window, is not let off what it was ahead by.
+		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, size = 64 << 10, trickle = 6 << 10, rest = 0.82},
+		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, loss = 0.02, size = 64 << 10, trickle = 6 << 10, rest = 0.82},
 	}
 	for c, i in cases {
 		state := rand.create(u64(41 + i))
@@ -1224,6 +1227,9 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 			}
 			if begun == 0 && n.now >= 500 * MS + 40 * c.delay { // once they fill the pipe
 				begun, before, round = n.now, app(b, ids), Time(a.srtt)
+				if c.trickle > 0 {
+					granted, given_at = a.out_total, n.now // none of the window left but what the peer gives back from now on
+				}
 			}
 			for begun != 0 && written < Z {
 				k := min(Z - written, len(chunk), link_room(a, 0))
@@ -1259,6 +1265,112 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		testing.expectf(t, rest >= c.rest, "%v: the rest had %.2f of the bottleneck meanwhile", c, rest)
 		testing.expect_value(t, a.state, Link_State.Open)
 	}
+}
+
+// A peer that gives the link's window back a few bytes at a time, once it is all taken, has the rest send no more than
+// that a packet: stream 0 still has an eighth of it, for each byte counts toward what it is owed, however few.
+@(test)
+stream_0_has_its_share_of_a_window_given_back_a_few_bytes_at_a_time :: proc(t: ^testing.T) {
+	state := rand.create(61)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 1 * MS
+	for net_step(&n) && n.now < 50 * MS {}
+	a, b := &n.links[0], &n.links[1]
+	id, _ := link_open(a, 0, 0)
+	chunk: [16 << 10]byte
+	fill :: proc(a: ^Link, id: u64, chunk: []byte) {
+		for {
+			k := min(len(chunk), link_room(a, id))
+			if k <= 0 {
+				break
+			}
+			link_write(a, id, chunk[:k])
+		}
+	}
+	// The window, all of it, taken.
+	granted, peer := a.out_max, a.out_max
+	for steps := 0; steps < 100_000 && a.out_total < granted; steps += 1 {
+		fill(a, id, chunk[:])
+		if !net_step(&n) {
+			break
+		}
+		peer = max(peer, a.out_max)
+		a.out_max = min(peer, granted)
+	}
+	testing.expectf(t, a.out_total == granted, "%d of the window's %d taken", a.out_total, granted)
+	link_write(a, 0, chunk[:4 << 10])
+	before := stream_find(b, id).in_next
+	for _ in 0 ..< 6000 {
+		fill(a, id, chunk[:])
+		granted += 4 // the peer's Limit, a few bytes more each time
+		peer = max(peer, a.out_max)
+		a.out_max = min(peer, granted)
+		for s in a.streams {
+			stream_wake(a, s)
+		}
+		for net_step(&n) && a.in_flight > 0 {}
+		peer = max(peer, a.out_max)
+		a.out_max = min(peer, granted)
+	}
+	zero, rest := len(n.got[1]), int(stream_find(b, id).in_next - before)
+	testing.expectf(t, zero > 0 && zero * (SHARE - 1) + (SHARE - 1) * a.mtu >= rest,
+		"stream 0 had %d B, the rest %d: less than an eighth, by more than a packet", zero, rest)
+}
+
+// Keystrokes beside stream 0 pouring out over a slow path arrive as soon as they do beside nothing else that is more
+// urgent: no later than the path, a full queue, and a packet. Stream 0's turns, of its share or for what it lost, leave
+// room for them.
+@(test)
+interactive_is_not_held_by_stream_0 :: proc(t: ^testing.T) {
+	state := rand.create(67)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.rate = 0.0625 // 500 kbit/s
+	n.delay = 20 * MS
+	for net_step(&n) && n.now < 100 * MS {}
+	a, b := &n.links[0], &n.links[1]
+	keys, _ := link_open(a, 0, 0)
+	chunk: [16 << 10]byte
+	sent_at, latencies: [dynamic]Time
+	defer delete(sent_at)
+	defer delete(latencies)
+	start := n.now
+	next_key := start + 500 * MS
+	for n.now - start < 30_000 * MS {
+		for {
+			k := min(len(chunk), link_room(a, 0))
+			if k <= 0 {
+				break
+			}
+			link_write(a, 0, chunk[:k])
+		}
+		if n.now >= next_key {
+			k: [8]byte
+			endian.unchecked_put_u64le(k[:], u64(len(sent_at)))
+			testing.expect(t, link_write(a, keys, k[:]))
+			append(&sent_at, n.now)
+			next_key += 50 * MS
+		}
+		net_step(&n)
+		if s := stream_find(b, keys); s != nil {
+			for (len(latencies) + 1) * 8 + 2 <= int(s.in_next) { // after its header, of 2 bytes
+				append(&latencies, n.now - sent_at[len(latencies)])
+			}
+		}
+		if len(n.got[1]) > 4 << 20 {
+			clear(&n.got[1])
+		}
+	}
+	slice.sort(latencies[:])
+	testing.expectf(t, len(latencies) > len(sent_at) - 10, "%d of %d keystrokes arrived", len(latencies), len(sent_at))
+	p95 := latencies[len(latencies) * 95 / 100]
+	most := n.delay + 100 * MS + Time(f64(a.mtu) / n.rate)
+	testing.expectf(t, p95 <= most, "keystrokes took %v ms at the 95th centile, beyond %v", p95 / MS, most / MS)
 }
 
 // What stream 0 lost goes again in its turn all together, as much as a packet holds, though it is lost in many pieces

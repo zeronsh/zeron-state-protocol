@@ -568,11 +568,14 @@ raised again. A sender should serve streams most urgent first, and within an urg
 had lately nothing to send. But stream 0 is the session's own (sync, roster, acknowledgements of cells), and no urgency said of
 another stream may hold it back, for a session's liveness cannot hang on its applications behaving: while it has something
 it may send, a sender gives it, of each round trip's sending (a congestion window), one packet or an eighth of the stream data
-sent, whichever is more, however urgent the rest, and takes it first in a packet once it is owed a packet, with all it then
-may send, what it lost first. What it is owed is kept while it has anything unacknowledged, whatever holds it back meanwhile,
-its window, the link's, or a loss, and is never more than a packet; once all it sent is acknowledged, nothing is put by for it.
-A packet of its found lost has it go first in the next, so that a path that drops what comes last of each burst, as a short
-queue does, cannot keep taking its turn. Nor is it kept from that share by what the sender will hold: of that, stream 0 may
+sent, whichever is more, however urgent the rest, counting every byte however few are sent at a time. It goes first in a
+packet, with all it then may send, what it lost first, once it is owed a packet, or at the head of a burst (the first packet
+after one comes in) once it owes nothing, what it then takes beyond its due owed back from what follows; and a packet of its
+found lost has it go first in the next: so that a path that drops what comes last of each burst, as a short queue does,
+cannot keep taking its turn. What it is owed, or owes, is kept while it has anything unacknowledged, whatever holds it back
+meanwhile, its window, the link's, or a loss, and is never more than a packet either way; once all it sent is acknowledged,
+it is nothing. Its turn leaves room, a quarter of the packet at most, for what streams of urgency 3 or below that had lately
+nothing to send have now, so that keystrokes wait behind no turn. Nor is it kept from that share by what the sender will hold: of that, stream 0 may
 always have an eighth, and 16 KiB at the least, whatever was handed the rest first.
 The other streams keep strict priority among themselves. Out-of-order data, held, is bounded by these windows.
 
