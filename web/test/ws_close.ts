@@ -168,13 +168,22 @@ async function checkFailing(what: string, url: string, open: boolean): Promise<v
 }
 
 // A relay that masks what it says to zspd, as a server must not (RFC 6455 5.1): zspd, which dialled it, fails the
-// connection with a Close of 1002, masked as a client's is, then ends it.
+// connection with a Close of 1002, masked as a client's is, then ends it; and dials again as for any connection lost, at
+// once, not once the relay hangs up or FAIL_WAIT (2 s) is up: the relay here never hangs up.
 async function checkDialled(): Promise<void> {
   let answered: (r: { code: number | undefined; ended: boolean }) => void = () => {};
   const result = new Promise<{ code: number | undefined; ended: boolean }>((done) => (answered = done));
-  const server = createServer((sock) => {
+  let again: () => void = () => {};
+  const dialledAgain = new Promise<void>((done) => (again = done));
+  const held: import("node:net").Socket[] = [];
+  let connections = 0, failedAt = 0;
+  // Half-open, as Node would not leave it: what zspd shut is not shut back from here.
+  const server = createServer({ allowHalfOpen: true }, (sock) => {
+    held.push(sock);
+    sock.on("error", () => {});
+    if (++connections > 1) return void again();
     let got = Buffer.alloc(0), upgraded = false, code: number | undefined;
-    const timer = setTimeout(() => (sock.destroy(), answered({ code, ended: false })), 10000);
+    const timer = setTimeout(() => answered({ code, ended: false }), 10000);
     sock.on("data", (d: Buffer) => {
       got = Buffer.concat([got, d]);
       if (!upgraded) {
@@ -192,12 +201,11 @@ async function checkDialled(): Promise<void> {
         if (n === 126) (n = got.readUInt16BE(2)), (at = 4);
         if (got.length < at + 4 + n) return;
         const mask = got.subarray(at, at + 4), payload = Buffer.from(got.subarray(at + 4, at + 4 + n).map((b, i) => b ^ mask[i % 4]));
-        if ((got[0] & 15) === 8) code = n >= 2 ? payload.readUInt16BE(0) : 1005;
+        if ((got[0] & 15) === 8) (code = n >= 2 ? payload.readUInt16BE(0) : 1005), (failedAt = performance.now());
         got = got.subarray(at + 4 + n);
       }
     });
-    sock.on("end", () => (clearTimeout(timer), sock.destroy(), answered({ code, ended: true })));
-    sock.on("error", () => {});
+    sock.on("end", () => (clearTimeout(timer), answered({ code, ended: true }))); // and not hung up on from here
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as import("node:net").AddressInfo).port;
@@ -206,9 +214,12 @@ async function checkDialled(): Promise<void> {
   zspd("relay", dir, "ab".repeat(32), `ws://127.0.0.1:${port}`);
   await node("run", dir);
   const r = await result;
+  const soon = await Promise.race([dialledAgain.then(() => performance.now() - failedAt), new Promise<number>((done) => setTimeout(() => done(-1), 5000))]);
+  for (const sock of held) sock.destroy();
   server.close();
   if (r.code !== 1002 || !r.ended) throw new Error(`zspd, sent a masked frame by the relay it dialled: answered with ${r.code ?? "no Close"}, not 1002, and ${r.ended ? "ended" : "not ended in 10 s"}`);
-  console.log("ok   zspd fails a connection it dialled whose relay masks what it says with a Close of 1002, then ends it");
+  if (soon < 0 || soon > 1500) throw new Error(`zspd dialled the relay again ${soon < 0 ? "not in 5 s" : `${soon.toFixed(0)} ms`} after it failed the connection, the relay not having hung up: not at once`);
+  console.log(`ok   zspd fails a connection it dialled whose relay masks what it says with a Close of 1002, ends it, and dials again ${soon.toFixed(0)} ms on`);
 }
 
 let failed = false;

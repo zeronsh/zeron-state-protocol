@@ -103,20 +103,65 @@ stream_due :: proc(s: ^Stream, now: time.Tick) -> bool {
 // hang up: so that the Close reaches it, not a reset for what came after, and nobody holds the socket by never doing so.
 FAIL_WAIT :: 2 * time.Second
 
+// Streams kept at once for their failure's Close to go, at most; and how much may be queued before a Close for it to be
+// waited for. Beyond either, a stream that fails is let go of at once, as one whose peer reads nothing would never take
+// the Close anyway: so what failing streams hold is bounded in all, whoever opens one after another.
+FAILING_MOST :: 256
+FAIL_QUEUED_MOST :: 64 << 10
+
 // Fails the WebSocket connection, as RFC 6455 has it (7.1.7): a Close with why, and nothing more said or heard. Once the
 // Close has gone the stream shuts its half of the socket, and is let go of when the peer hangs up, or FAIL_WAIT on.
+// Everything else it held is let go of now, not then: what it was putting together, and its TLS, its session, whose peers
+// are told it has gone, and its dialer, which dials again as for any connection lost.
 @(private)
 stream_fail :: proc(s: ^Stream, code: u16) {
+	s.shut = true
+	queued := false
 	if !s.closing {
 		s.pong_owed, s.text_owed = false, false
 		why := [2]byte{byte(code >> 8), byte(code)}
-		stream_put(s, .Close, why[:])
+		stream_put(s, .Close, why[:]) // sealed, by TLS too, and masked if this end dialled: before either is let go of
 		s.closing = true
+		queued = true
 	}
-	s.shut = true
-	if s.failing == {} {
-		s.failing = time.tick_add(time.tick_now(), FAIL_WAIT)
-		s.host.failing += 1
+	delete(s.pieces)
+	s.pieces = nil
+	s.fragmented = false
+	delete(s.pong)
+	s.pong = nil
+	free(s.handshake)
+	s.handshake = nil
+	if s.tls != nil {
+		pipe.tls_destroy(s.tls) // all it is to say is sealed, and what comes now is not read
+		free(s.tls)
+		s.tls = nil
+	}
+	stream_detach(s)
+	if !queued {
+		return // its last words were said already, or are being said: let go of once they have gone, as ever
+	}
+	if s.host.failing >= FAILING_MOST || len(s.out) - s.sent > FAIL_QUEUED_MOST {
+		s.dead = true // let go of at once
+		return
+	}
+	s.failing = time.tick_add(time.tick_now(), FAIL_WAIT)
+	s.host.failing += 1
+}
+
+// Lets go of a stream's session and its dialer, as when it closes: what the dialer is told is how the session ended.
+@(private)
+stream_detach :: proc(s: ^Stream) {
+	fault := s.session.fault if s.session != nil else .None
+	waited := s.session != nil && zsp.session_waited(s.session)
+	ready := s.session != nil && s.session.ready // though the dialers have not run since
+	if s.session != nil {
+		session_end(s.session)
+		s.session = nil
+	}
+	s.space = nil
+	if d := s.dialer; d != nil {
+		s.dialer = nil
+		dialer_lost(d, fault, waited, ready)
 	}
 }
 
@@ -152,20 +197,12 @@ stream_close :: proc(s: ^Stream) {
 	if s.send_op != nil {
 		nbio.remove(s.send_op)
 	}
-	fault := s.session.fault if s.session != nil else .None
-	waited := s.session != nil && zsp.session_waited(s.session)
-	ready := s.session != nil && s.session.ready // though the dialers have not run since
-	if s.session != nil {
-		session_end(s.session)
-	}
+	stream_detach(s)
 	if s.due != {} {
 		h.handshaking -= 1
 	}
 	if s.failing != {} {
 		h.failing -= 1
-	}
-	if s.dialer != nil {
-		dialer_lost(s.dialer, fault, waited, ready)
 	}
 	if s.tls != nil {
 		pipe.tls_destroy(s.tls)
@@ -193,6 +230,9 @@ stream_readable :: proc(s: ^Stream) {
 		}
 		s.quiet_at = time.tick_now()
 		s.pinged = false
+		if s.shut {
+			continue // its Close said, or being said: what comes now is only taken off the socket, until the peer hangs up
+		}
 		if !stream_input(s, s.host.shared[:n]) {
 			if s.session != nil && s.session.closing {
 				stream_flush(s) // says why, and closes

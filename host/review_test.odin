@@ -1,6 +1,7 @@
 package host
 
 import "core:encoding/hex"
+import "core:crypto"
 import "core:net"
 import "core:os"
 import "core:path/filepath"
@@ -329,6 +330,119 @@ review_malformed_frame_is_failed_with_a_close :: proc(t: ^testing.T) {
 		h.streams[0].failing = time.tick_now() // as though FAIL_WAIT had passed
 		host_settle(&h)
 		testing.expectf(t, len(h.streams) == 0 && h.failing == 0 && h.handshaking == 0, "%d streams, %d failing, %d handshaking, FAIL_WAIT on", len(h.streams), h.failing, h.handshaking)
+	}
+}
+
+// A stream that fails lets go at once of all it held but the socket, kept only for its Close to go (Neon 3 on #111): what
+// it was putting together, its TLS, which would go on deciphering what it is no longer to read, its handshake; and it
+// half-shuts only where it has a Close of its own to say, not where its last words were being said already.
+@(test)
+review_failing_holds_nothing :: proc(t: ^testing.T) {
+	h: Host
+	// 128 pieces of 64 KiB of a message, and one more that makes it too big.
+	s: Stream
+	s.host, s.phase = &h, .Open
+	piece := make([]byte, 64 << 10, context.temp_allocator)
+	wire := make([dynamic]byte, context.temp_allocator)
+	pipe.ws_put(&wire, .Binary, piece, true)
+	wire[0] &= 0x7f // not the last
+	for _ in 0 ..< 127 {
+		at := len(wire)
+		pipe.ws_put(&wire, .Continue, piece, true)
+		wire[at] &= 0x7f
+	}
+	testing.expect(t, stream_input(&s, wire[:]))
+	testing.expectf(t, len(s.pieces) == 8 << 20, "%d bytes of the message held", len(s.pieces))
+	clear(&wire)
+	pipe.ws_put(&wire, .Continue, piece, true)
+	testing.expect(t, stream_input(&s, wire[:]))
+	testing.expectf(t, s.shut && s.failing != {} && h.failing == 1, "not failed: shut %v, failing %v", s.shut, h.failing)
+	testing.expectf(t, cap(s.pieces) == 0 && !s.fragmented, "%d bytes kept of what it was putting together, failing", cap(s.pieces))
+	testing.expectf(t, len(s.out) == 4 && s.out[2] == 0x03 && s.out[3] == 0xf1, "not a Close of 1009: %v", s.out[:])
+	delete(s.in_buf)
+	delete(s.pieces)
+	delete(s.out)
+
+	// One over TLS, in its handshake still.
+	k: Host
+	sealed: Stream
+	sealed.host, sealed.phase = &k, .Noise
+	sealed.tls = new(pipe.Tls)
+	sealed.handshake = new(zsp.Handshake)
+	stream_fail(&sealed, pipe.WS_PROTOCOL_ERROR)
+	testing.expect(t, sealed.tls == nil && sealed.handshake == nil, "its TLS or its handshake kept, failing")
+	free(sealed.tls)
+	free(sealed.handshake)
+	delete(sealed.out)
+
+	// One whose last words are being said already: nothing more is said, and it is let go of once they have gone, as ever.
+	g: Host
+	last: Stream
+	last.host, last.phase, last.closing = &g, .Open, true
+	never := [6]byte{0x83, 0x80, 1, 2, 3, 4}
+	testing.expect(t, stream_input(&last, never[:]))
+	testing.expectf(t, last.shut && last.failing == {} && g.failing == 0 && len(last.out) == 0, "half-shut with no Close of its own: failing %v, %d bytes said", g.failing, len(last.out))
+	delete(last.in_buf)
+}
+
+// And its session ends at once, not FAIL_WAIT on: the peers it was in a space with are told it has gone, and a relay lets
+// go of a space nobody else is in.
+@(test)
+review_failing_ends_its_session :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-fail-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	defer os.remove_all(dir)
+	h: Host
+	testing.expect(t, host_init(&h, {dir = dir, relay = true, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}}))
+	defer host_destroy(&h)
+	at, _ := net.bound_endpoint(h.listener)
+	socket, _ := net.dial_tcp(at)
+	defer net.close(socket)
+	net.set_blocking(socket, false)
+	space: zsp.Key32
+	crypto.rand_bytes(space[:])
+	request := pipe.ws_request("x", strings.concatenate({"/", string(hex.encode(space[:], context.temp_allocator))}, context.temp_allocator))
+	net.send_tcp(socket, transmute([]byte)request)
+	// Its handshake's first message, as a device's: the relay opens the space, and a session in it.
+	mine: zsp.Key32
+	crypto.rand_bytes(mine[:])
+	hs: zsp.Handshake
+	first, started := zsp.handshake_start(&hs, mine, zsp.x25519_public(h.secret), space)
+	testing.expect(t, started)
+	hello := make([dynamic]byte, context.temp_allocator)
+	pipe.ws_put(&hello, .Binary, first[:], true)
+	net.send_tcp(socket, hello[:])
+	buf := make([]byte, 4096, context.temp_allocator)
+	pump :: proc(h: ^Host, socket: net.TCP_Socket, buf: []byte, until: proc(h: ^Host) -> bool) -> bool {
+		for start := time.tick_now(); time.tick_since(start) < 5 * time.Second; {
+			host_settle(h)
+			_ = nbio.tick(5 * time.Millisecond)
+			_, _ = net.recv_tcp(socket, buf)
+			if until(h) {
+				return true
+			}
+		}
+		return false
+	}
+	opened := pump(&h, socket, buf, proc(h: ^Host) -> bool {return len(h.spaces) == 1 && len(h.streams) == 1 && h.streams[0].session != nil})
+	testing.expect(t, opened, "the relay opened no session for the handshake")
+	if !opened {
+		return
+	}
+	never := [6]byte{0x83, 0x80, 1, 2, 3, 4} // an opcode never negotiated
+	net.send_tcp(socket, never[:])
+	failed := pump(&h, socket, buf, proc(h: ^Host) -> bool {return len(h.streams) == 1 && h.streams[0].failing != {}})
+	testing.expect(t, failed, "the stream was not failed")
+	if failed {
+		host_settle(&h)
+		testing.expectf(t, h.streams[0].session == nil && h.streams[0].space == nil, "its session kept, failing")
+		testing.expectf(t, len(h.spaces) == 0, "%d spaces kept for a session that has failed", len(h.spaces))
+		// The peer hangs up: heard at once, not FAIL_WAIT on, though nothing it says is read.
+		net.shutdown(socket, .Send)
+		start := time.tick_now()
+		gone := pump(&h, socket, buf, proc(h: ^Host) -> bool {return len(h.streams) == 0})
+		testing.expectf(t, gone && time.tick_since(start) < FAIL_WAIT / 2, "the peer's hanging up not heard: %v after", time.tick_since(start))
 	}
 }
 
