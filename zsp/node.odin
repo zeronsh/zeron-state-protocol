@@ -291,7 +291,7 @@ node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 	}
 	switch saved {
 	case .Kept:
-		return node_switch(n)
+		return node_switch(n, later = false)
 	case .Failed:
 		n.failed = true // and nothing that counts on it was said: the host stops
 		return false
@@ -301,7 +301,9 @@ node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 }
 
 // The host says whether what it was asked to keep (Host.save) is kept. Once the newest roster taken is, the node goes by
-// it. One that could not be kept has failed the node: nothing that counted on it was said, and the host stops.
+// it, and takes what was held meanwhile. One that could not be kept has failed the node: nothing that counted on it was
+// said, and the host stops. Called by the host as it settles, never from within a session's input: taking what was held
+// is a frame's work of its own, and within another's step, which storage may have undone and done again, would not be.
 node_saved :: proc(n: ^Node, token: u64, ok: bool) -> bool {
 	if !ok {
 		n.failed = true
@@ -310,17 +312,18 @@ node_saved :: proc(n: ^Node, token: u64, ok: bool) -> bool {
 	if n.staged == nil || n.staged.token != token {
 		return !n.failed // one stood in for since, whose saves come after
 	}
-	return node_switch(n)
+	return node_switch(n, later = true)
 }
 
 // The roster taken is kept: the node goes by it from now on, as it would have when it took it had keeping it been
-// instant, and takes what its peers said meanwhile.
+// instant, and, kept `later` than it was taken, takes what its peers said meanwhile. Kept at once, nothing was said
+// meanwhile, and nothing more is done than when it was taken: within a frame's step, which may be undone and done again.
 @(private)
-node_switch :: proc(n: ^Node) -> bool {
+node_switch :: proc(n: ^Node, later: bool) -> bool {
 	st := n.staged
 	held := make([dynamic]u32, context.temp_allocator) // by id: what is done for one may let go of another
 	for s in n.sessions {
-		if session_held(s) || s.narrowed {
+		if later && (session_held(s) || s.narrowed) {
 			append(&held, s.id)
 		}
 		s.narrowed = false
@@ -422,8 +425,12 @@ node_switch :: proc(n: ^Node) -> bool {
 	// What came on a lane of one that waited, as a call, held until it was ready, is taken now: not when it next hears
 	// something, which may be never; and what each held while this was being kept. (Not within the loop above: taking it
 	// may say anything, a roster included.)
-	append(&woken, ..held[:])
 	for id in woken {
+		if s := node_session(n, id); s != nil && !s.busy && !s.closing {
+			session_input(s, nil)
+		}
+	}
+	for id in held {
 		if s := node_session(n, id); s != nil && !s.busy && !s.closing {
 			session_input(s, nil)
 			if s.ready && !s.closing && len(s.lanes) > 0 {
