@@ -16,7 +16,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
   - Neon: #115 (async PR 1) at ec53c4f; #56's next head; the tab-leadership design.
-  - Neon 2: #82 post-merge (65fb723), then #109 post-merge (789577f).
+  - Neon 2: post-merge audits of #82 (65fb723), #109 (789577f) and #117 (e79b84f).
   - Claude reviewer: #108 at 9b5a8da (Tier 3); then ws-mask.
   - Neon 3: a second look at #111; then timer-audit (post-merge).
   - Claude reviewer 2 (still active): free; will audit #82.
@@ -43,8 +43,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
 | #56 | path-mtu | pmtu | 3 | Neon HOLD at 451f847: P56-7, P56-8, 2 test gaps; being fixed; then #47 |
 | #108 | link-path-check | lan | 3 | 0816789 with the Claude reviewer (HIGH fixed; rebinding onto a slower path fixed) |
-| — | link-probe-fixes | lan | 2 | P106-1 at aded2b8; PR to open |
-| — | (burst loss) | lan | 2 | live links given up under packet bursts (27–162 of 300 at 600 ms); bisect, then a design before code |
+| — | (burst loss) | lan | 2 (+ Neon pre-merge) | live links given up under bursts; design approved: liveness judged by send time, 14 s bound kept |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
@@ -110,7 +109,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #113 (ed765cc): web-tabs expects #48's Uncertain (main's red test), by the owner;
 - #97 (d7f5bf1), Tier 3, signed off by Neon 3; WING-PC web suites to follow after the merge;
 - #110 (77ed10a): the inherit lint covers E1–E14 and OBJ_INHERIT (lint only);
-- #73 (72e74f2), Tier 3, signed off by Neon 3.
+- #73 (72e74f2), Tier 3, signed off by Neon 3;
+- #117 (e79b84f): P106-1; post-merge audit: Neon 2.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
