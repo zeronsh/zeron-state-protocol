@@ -1275,6 +1275,44 @@ const tests: Record<string, () => Promise<void>> = {
     chrome = await Chrome.launch();
     if (existsSync(left)) throw new Error(`a profile left held was not removed as the next Chrome was launched: ${left}`);
   },
+  // For a measurement, not a test (MEASURE=1): what handing the store from one tab's worker to another's costs, by how much
+  // the store holds: the leader's tab frozen, whose worker, told to go, makes durable what it holds, closes every file and
+  // lets go of the lock, as a yield would (docs/design/tab-leadership.md); and the next tab's worker has the lock, opens
+  // the store and answers a write. Says, for each size, the time to the lock let go of and to the write acknowledged,
+  // p50 and max of three, and how many files the next opened.
+  async measure_handover() {
+    if (!process.env.MEASURE) return;
+    for (const rows of [0, 2000, 20000]) {
+      const letGo: number[] = [];
+      const done: number[] = [];
+      const opened: number[] = [];
+      for (let k = 0; k < 3; k++) {
+        const store = `mh-${rows}-${k}`;
+        const leader = await page();
+        const next = await page();
+        await next.preamble(files({ who: `next ${store}` }));
+        await call(leader, "device", store);
+        await call(leader, "create", store);
+        if (rows > 0) await call(leader, "putRows", store, "rows", rows);
+        await call(next, "device", store);
+        await call(next, "put", store, "notes", ["one"]); // carried to the leader
+        const held = await holderOf(next, store);
+        const t = performance.now();
+        await leader.cdp("Page.setWebLifecycleState", { state: "frozen" });
+        const writing = call(next, "put", store, "notes", ["two"]).then(() => performance.now());
+        letGo.push((await letGoBy(next, store, held, "the frozen leader")) - t);
+        done.push((await writing) - t);
+        opened.push((await filesSaid(next, `next ${store}`)).reduce((n, f) => n + f.opened, 0));
+        await leader.cdp("Page.setWebLifecycleState", { state: "active" });
+        for (const p of [next, leader]) await gone(p);
+      }
+      const q = (xs: number[]) => {
+        const s = [...xs].sort((a, b) => a - b);
+        return `p50 ${s[Math.floor(s.length / 2)].toFixed(0)} ms, max ${s[s.length - 1].toFixed(0)} ms`;
+      };
+      console.log(`     MEASURE hand-over, ${rows} rows: lock let go of ${q(letGo)}; written ${q(done)}; files opened by the next ${opened.join(", ")}`);
+    }
+  },
   // The tab running the device frozen: its worker, told to go and stopped, runs what it was told to the end first, as
   // Chrome runs what was sent a worker before it stops it: every file closed by it, the store's lock let go of, and that
   // it left said to every other tab's worker; and the next tab has the store within a silence (about 110 ms on Linux),

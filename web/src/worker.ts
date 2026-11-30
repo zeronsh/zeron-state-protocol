@@ -28,6 +28,8 @@ export interface Options {
   credentialAt?: number;
   /** That the tab gave it before, to a worker it has since started again in this one's place. */
   credentialAgain?: boolean;
+  /** Whether its tab is visible as it is opened; visible, when not said. */
+  visible?: boolean;
   /** Where node.wasm is, if not beside this script. */
   wasm?: string;
 }
@@ -42,6 +44,7 @@ export type Command =
   | { connect: MessagePort }
   | { ask: number; op: Op; args: unknown[] }
   | { after: number; ms: number }
+  | { visible: boolean }
   | { cancel: number };
 
 /** What a device can be asked to do, by whichever tab. */
@@ -77,7 +80,8 @@ export type Report =
 
 // Between workers, on the store's channel.
 type Shout =
-  | { leader: true; from?: string } // a worker has opened the store: whatever was carried to another is broken; or, said again, that it runs it
+  | { leader: true; from?: string; visible?: boolean } // a worker has opened the store: whatever was carried to another is broken; or, said again, that it runs it; and whether its tab is visible
+  | { seen: boolean; from?: string } // the tab of the worker running the node is visible now, or hidden
   | { failed: string; name?: string; from?: string } // its storage has failed, or could not be opened: it has stopped, and lets another try
   | { space: string | undefined } // the space the device is of, now
   | { open: string } // a pipe, on the channel of that name
@@ -89,7 +93,7 @@ type Shout =
   | { anyone: true; probe?: string } // a worker whose asks nobody has answered: whoever holds the store says it is there
   | { holding: true; from?: string } // a worker has the store's lock, and is opening the store: whoever had it before has let go of it
   | { left: true; from?: string } // the holder is letting go of the store, as closed or put away: it does nothing more asked
-  | { here: true; from?: string; running?: boolean; probes?: string[] }; // the worker that holds the store, opening it or running it, as asked by these
+  | { here: true; from?: string; running?: boolean; probes?: string[]; visible?: boolean }; // the worker that holds the store, opening it or running it, as asked by these; and whether its tab is visible
 
 // What may be asked again of the next leader, as having been done or not it is the same: anything else, asked of one that
 // went as it did it, may have been done, and is said to have failed rather than be done twice.
@@ -165,7 +169,18 @@ tab.onmessage = async (e: MessageEvent<Command>) => {
     timers.set(id, setTimeout(() => (timers.delete(id), tell({ due: id })), c.ms));
   } else if ("cancel" in c) clearTimeout(timers.get(c.cancel)), timers.delete(c.cancel);
   else if ("ask" in c) ask(c.op, c.args, (a) => tab.postMessage({ answer: c.ask, ...a } satisfies Report));
+  else if ("visible" in c) seen(c.visible === true);
 };
+
+// Whether this worker's tab is visible, as its tab says: said to every other worker while this one runs
+// the node, so that each knows whether the tab running it is one the user sees (docs/design/tab-leadership.md). One stuck
+// opening the store says nothing of itself (here), and so nothing of this.
+let visible = true;
+function seen(now: boolean): void {
+  if (now === visible) return;
+  visible = now;
+  if (holding && device) channel.postMessage({ seen: now, from: epoch } satisfies Shout);
+}
 
 let options: Options;
 let contending = false; // in line for the store, or running it
@@ -212,6 +227,7 @@ function open(o: Options): void {
     return void tell({ failed: failure(e).message });
   }
   options = { ...o, name };
+  visible = o.visible !== false;
   channel = new BroadcastChannel("zsp:" + name);
   channel.onmessage = (e: MessageEvent<Shout>) => heard(e.data);
   channel.postMessage({ credentials: true } satisfies Shout);
@@ -335,7 +351,7 @@ async function hold(o: Options): Promise<void> {
     device = node;
     holderChanged(); // what waited on this worker has it here now
     leading = epoch;
-    channel.postMessage({ leader: true, from: epoch } satisfies Shout);
+    channel.postMessage({ leader: true, from: epoch, visible } satisfies Shout);
     gotOn(); // and so there, for whatever asked whether it is as it got nowhere
     tellSpace();
     // What this worker itself was waiting to hear, it now answers: but what the one before may have done already, it says
@@ -673,7 +689,7 @@ function here(crowded = false): void {
   saidAt = now;
   // Which leadership it is, and whether it runs the node: so whoever hears it has the holder as it is, whatever it heard
   // before, in whatever order what each holder said came.
-  channel.postMessage({ here: true, from: epoch, running: device !== undefined, probes: asking.splice(0) } satisfies Shout);
+  channel.postMessage({ here: true, from: epoch, running: device !== undefined, probes: asking.splice(0), visible } satisfies Shout);
 }
 
 // Asked whether it is there as it got nowhere, since it last said so, the holder says nothing then; but what asked is
@@ -796,7 +812,7 @@ function heard(s: Shout): void {
     heardGiven(s);
   } else if ("credentials" in s) {
     if (newest) channel.postMessage({ ...newest, old: true } satisfies Shout); // to one that has just begun, and so to all
-    if (device) channel.postMessage({ leader: true, from: epoch } satisfies Shout); // and which leadership it may ask
+    if (device) channel.postMessage({ leader: true, from: epoch, visible } satisfies Shout); // and which leadership it may ask
   } else if ("anyone" in s) {
     probeHeard = true;
     if (typeof s.probe === "string" && holding) asking.push(s.probe);

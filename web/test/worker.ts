@@ -1396,6 +1396,45 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   for (const w of [f, c, b]) await w?.tell({ ask: 9, op: "close", args: [] });
 }
 
+// Whether its tab is visible, a worker is told as it is opened and as it changes; and the holder says it of itself, with
+// all it says of itself, so that every other worker knows whether the tab running the device is one the user sees: in
+// {leader} and in {here}, and in {seen} as its tab changes, though only while it runs the node, a holder stuck opening the
+// store saying nothing of itself. (Nothing acts on it yet: docs/design/tab-leadership.md, PR 1.)
+{
+  const store = "visible";
+  const heard: { leader?: true; here?: true; seen?: boolean; visible?: boolean; from?: string }[] = [];
+  const spy = new Channel("zsp:" + store);
+  spy.onmessage = (e) => void heard.push(e.data as (typeof heard)[number]);
+  const tree = pause(store, "tree");
+  const a = await worker();
+  await a.tell({ open: { name: store, visible: false } }); // opened hidden
+  void a.tell({ ask: 1, op: "create", args: [] });
+  await tree.reached; // holding the store, stuck opening it
+  await a.tell({ visible: true });
+  await sleep(20);
+  assert(!heard.some((h) => "seen" in h), `a holder stuck opening the store said it was seen: ${JSON.stringify(heard)}`);
+  tree.release();
+  await until("it says it runs the node", () => heard.some((h) => h.leader));
+  const leader = heard.find((h) => h.leader);
+  assert.equal(leader?.visible, true, `it said it runs the node, but not that its tab is visible: ${JSON.stringify(leader)}`);
+  await a.tell({ visible: false });
+  await until("it says its tab is hidden", () => heard.some((h) => h.seen === false));
+  assert.equal(heard.find((h) => "seen" in h)?.from, leader?.from, "said by another leadership than its own");
+  spy.postMessage({ anyone: true, probe: "hidden?" });
+  await until("it answers whether it is there", () => heard.some((h) => h.here));
+  assert.equal(heard.find((h) => h.here)?.visible, false, `it said it is there, but not that its tab is hidden: ${JSON.stringify(heard.find((h) => h.here))}`);
+  // A follower says nothing of its tab: it is no holder.
+  const b = await worker();
+  await b.tell({ open: { name: store, visible: true } });
+  await b.tell({ ask: 1, op: "identity", args: [] });
+  const before = heard.filter((h) => "seen" in h).length;
+  await b.tell({ visible: false });
+  await sleep(20);
+  assert.equal(heard.filter((h) => "seen" in h).length, before, "a follower said whether its tab is seen");
+  spy.close();
+  for (const w of [b, a]) await w.tell({ ask: 9, op: "close", args: [] });
+}
+
 // A holder there answers whoever asks whether it is there, every one: asked again within the second it last answered in, it
 // answers at the end of it, all it was asked since. Else two asking within it would each hear the other ask, wait on that,
 // and give up on a holder there.
@@ -2393,6 +2432,25 @@ for (const how of ["answered since", "back since"] as const) {
   const from = posted.length;
   await device.close().catch(() => {});
   assert(posted.slice(from).some((x) => x.to === "worker" && x.what.op === "close"), "the worker started anew was not asked to close");
+}
+
+// The tab tells its worker whether it is visible: as it opens it, and as it is shown or hidden, before anything else it
+// does then.
+{
+  const from = posted.length;
+  Object.defineProperty(tabDocument, "visibilityState", { value: "hidden", writable: true });
+  const device = await openDevice({ name: "tab-visible" });
+  const open = posted.slice(from).find((x) => x.to === "worker" && x.what.open);
+  assert.equal(open?.what.open.visible, false, `opened hidden, its worker was told ${JSON.stringify(open?.what.open)}`);
+  for (const state of ["visible", "hidden"] as const) {
+    const at = posted.length;
+    Object.defineProperty(tabDocument, "visibilityState", { value: state, writable: true });
+    tabDocument.dispatchEvent(new Event("visibilitychange"));
+    const told = posted.slice(at).filter((x) => x.to === "worker").map((x) => x.what);
+    assert.deepEqual(told[0], { visible: state === "visible" }, `${state}: its worker was told ${JSON.stringify(told)}`);
+  }
+  Object.defineProperty(tabDocument, "visibilityState", { value: "visible", writable: true });
+  await device.close();
 }
 
 // What a device was asked, and not answered, as its tab was put away, or as it was closed, may have been done: Uncertain,
