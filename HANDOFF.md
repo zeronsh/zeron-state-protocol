@@ -39,7 +39,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #57 | wincrash | windows | 3 | WING-PC runs |
 | #62 | hold-fix | hold | ? | root cause of the hold_* failures |
 | #64 | candidate-privacy | privacy | 3 | fixes for P64-5, 6 and 7 at ceb6164+; then Neon re-checks |
-| #65 | stream0-share | share | 2 | Neon is clean on P65-1/2/3; the LOW truncation, a test gap and the 500 kbit/s p95 being closed |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #68 | win-hires-timer | windows | 2 (platform) | after #57 |
@@ -49,7 +48,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #54 (d8096aa);
 - #31 and #63 (b4c6fc7);
 - #69 (430b5ea);
-- #67 (6296535), Tier 3, signed off by the Claude reviewer.
+- #67 (6296535), Tier 3, signed off by the Claude reviewer;
+- #65 (aeae280); post-merge audit of the f7ce361..5dbcf76 delta: Neon 2.
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.

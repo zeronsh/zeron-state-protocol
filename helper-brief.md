@@ -123,3 +123,6 @@ The token's 5,000 calls an hour are shared by every agent, and polling CI used t
 - **home-laptop has no `lune` and no Chrome,** so the Lune and browser suites fail or are skipped there. For a complete macOS run, download lune
   0.11.1 (lune-0.11.1-macos-aarch64.zip, the same URL as CI) into YOUR temp folder and put it on PATH for that run. Say in your report
   which suites the platform run actually covered.
+- **Never kill by a broad pattern** (`pkill -f "build/.*-test"`, `killall odin`, and so on): other agents' runs match it too. One agent's pkill
+  did kill others' test runs once. Kill only the PIDs you started, or match on your own worktree's path.
+- **A gh 401 ("bad credentials") is transient:** the token rotates. Wait a few minutes and try once again; don't loop.
