@@ -829,10 +829,13 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     await b.close();
     return toA.some((t) => t.startsWith(Buffer.from(temp).toString("hex")));
   };
-  assert.equal(await knockedOn(true), true, "an address bound was not told of");
-  assert.equal(await knockedOn(false), false, "an address told of that its Datagrams could not bind");
-  ownerNode.kill();
-  relay.kill();
+  try {
+    assert.equal(await knockedOn(true), true, "an address bound was not told of");
+    assert.equal(await knockedOn(false), false, "an address told of that its Datagrams could not bind");
+  } finally {
+    ownerNode.kill();
+    relay.kill();
+  }
 }
 
 // A device in Node whose node could not be compiled tries again the next time, rather than failing for ever; and one that
