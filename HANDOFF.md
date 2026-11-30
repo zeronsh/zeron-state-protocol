@@ -20,7 +20,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer: audits of the client-fix PRs and of #125 and #126 as they merge.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: the #130 audit; then the zspd server hunt; read-fail when it's up; #104's next head and the find-joins audit take priority.
+  - Claude reviewer 3: the codec differential hunt (Odin, TS, Luau); read-fail when it's up; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -53,7 +53,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | clock-step + stale Recon | timers | 2 | #83 LOW: monotonic dialer deadlines; then the pre-existing stale-Recon MEDIUM |
 | #115 | adopt-stage-1 | adopt | 3 | SIGNED OFF by Neon at a760eaa; merges when its full checks are green |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
-| — | tls-fixes | e2e | 3 | after tmp-clean: answer a CertificateRequest; refuse messages spanning a key change; constant-time relay token |
+| — | zspd-dos | e2e | 2 (+ review) | after tmp-clean: an accept spin on EMFILE; a pre-session cap per address with a descriptor reserve; log injection; --allow and --udp |
+| — | tls-fixes | e2e | 3 | after zspd-dos: answer a CertificateRequest; refuse messages spanning a key change; constant-time relay token |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |

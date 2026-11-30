@@ -148,6 +148,7 @@ Mode: every PR. Deep hunt of the relay by Neon 3 started 2026-11-30 on 78bc3ae.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
+| 11-30 | (deep hunt: zspd server) | d4d1795 | Claude reviewer 3 | MEDIUM | a failing accept spins at full CPU and floods the log; unbounded pre-session streams lock a relay shut (and chain into the read-fail HIGH); LOW: log injection from a status line; an empty --allow serves every space; --udp out of range. No crash-on-input; no traversal |
 | 11-30 | #121 | 5c856e0 | Claude reviewer | — | clean; signed off (RSS during FAIL_WAIT 405 → 5 MiB; cap of 256 verified; ASan clean) |
 | 11-30 | #111 (post-merge, 2nd look) | 2187efc | Neon 3 | HIGH | stream_fail holds about 16 MiB of pieces and a live session or dialer for FAIL_WAIT (no cap on failing; a relay black hole); MEDIUM: TLS decrypts while shut; MEDIUM: close_notify goes deaf, and a half-shut with no Close; LOW: ws_fault ordering. Fix-forward: ws-fail-fixes |
 | 11-30 | #78 (post-merge) | a0b7db8 | Claude reviewer 3 | LOW | zspd echoes reserved or invalid close codes; fix-forward ws-close-codes |
