@@ -41,6 +41,7 @@ Tick_Disk :: enum u8 {
 	Page_Write,
 	Log_Sync_Start, // the log's fsync begun, not waited for
 	Page_Sync_Start, // the page file's, likewise
+	Dir_Sync, // the store's directory's, for names made or removed in it, with a sync had at once
 }
 
 Tick_Record :: struct {

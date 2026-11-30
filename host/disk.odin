@@ -23,6 +23,9 @@ File_Disk :: struct {
 	reading: ^os.File, // the segment last read, if another
 	read_no: u64,
 	dirty:   bool,
+	named:   bool, // a name made, or perhaps made, or removed in the directory since it was last synced: see disk_names
+	removed: bool, // and of those, one removed
+	failed:  bool, // a sync of the log that failed where it could not say so: every sync fails from then on
 	hold:    bool, // the directory, from before anything in it is read or written: see hold.odin
 	lock:    Maybe(Dir_Lock),
 	look:    bool, // only: nothing is made, nor opened to be written
@@ -82,15 +85,18 @@ file_disk_make :: proc(d: ^File_Disk) -> bool {
 		return file_remap(d)
 	}
 	if d.hold && d.lock == nil {
-		d.lock = dir_hold(d.dir) or_return // which makes it
-	} else if err = os.make_directory_all(d.dir); err != nil && !os.is_dir(d.dir) {
+		d.lock = dir_hold(d.dir) or_return // which makes it, as dir_make does
+	} else if !os.exists(d.dir) && !dir_make(d.dir) {
 		return false
 	}
+	there := disk_named_there(d.host, path)
 	d.tree, err = os.open(path, {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User})
 	if err != nil {
 		d.tree = nil
 		return false
 	}
+	disk_named(d.host, d.tree, path, made = !there)
+	d.named = true // the tree's name, perhaps made just now: the directory's own was kept as it was made
 	return file_remap(d)
 }
 
@@ -154,7 +160,7 @@ segment_file :: proc(d: ^File_Disk, number: u64) -> ^os.File {
 
 // Lets go of the files of segments from `first` on, before they go: one still open would be written to nothing, its
 // writes lost with a sync to say they were kept, or read from as though it were still there; and Windows removes no file
-// that is open.
+// that is open. Of one the log went on from, too, not yet asked to be made durable: what it held is not wanted either.
 @(private)
 segments_close :: proc(d: ^File_Disk, first: u64, last := max(u64)) {
 	if d.active != nil && d.number >= first && d.number <= last {
@@ -165,6 +171,31 @@ segments_close :: proc(d: ^File_Disk, first: u64, last := max(u64)) {
 		os.close(d.reading)
 		d.reading, d.read_no = nil, max(u64)
 	}
+	#reverse for r, i in d.rolled {
+		if r.number >= first && r.number <= last {
+			segment_let_go(d, r.number, r.file)
+			ordered_remove(&d.rolled, i)
+		}
+	}
+}
+
+// Lets go of the segment written to, as the log goes on from it to another: made durable with the next sync of the log,
+// which is begun, not waited for, where the host's thread makes the fsyncs; else now. Until then nothing written to it
+// is counted on, as nothing written since the last sync is.
+@(private)
+segment_roll :: proc(d: ^File_Disk) -> bool {
+	switch {
+	case !d.dirty:
+		segment_let_go(d, d.number, d.active) // an fsync of it may yet be under way
+	case d.host != nil:
+		append(&d.rolled, Rolled{d.number, d.active})
+	case !disk_sync(d, d.active, .Roll_Sync):
+		return false
+	case:
+		os.close(d.active)
+	}
+	d.active, d.number, d.dirty = nil, max(u64), false
+	return true
 }
 
 // Closes a file of the disk's, once the host's thread has done all asked of it, if it is the host's to do.
@@ -200,9 +231,10 @@ file_drained :: proc(d: ^File_Disk, f: ^os.File) -> bool {
 	return d.host == nil || disk_drain(d.host, f)
 }
 
-// Removes the file of a segment dropped, once nothing is asked of it; or later, at a settle, if it cannot be now.
+// Removes the file of a segment dropped, once nothing is asked of it; or later, at a settle, if it cannot be now. False
+// if it cannot be now. Its name is kept removed by the next sync of the log or pages, made once it is (see disk_names).
 @(private)
-segment_remove :: proc(d: ^File_Disk, number: u64) {
+segment_remove :: proc(d: ^File_Disk, number: u64) -> bool {
 	path := segment_path(d, number)
 	#reverse for r, i in d.released {
 		// Its handles' last fsyncs made, and the handles closed, as they are once none is left: so that the file goes.
@@ -215,7 +247,18 @@ segment_remove :: proc(d: ^File_Disk, number: u64) {
 	}
 	if os.remove(path) != nil && os.exists(path) {
 		append(&d.unremoved, number)
+		return false
 	}
+	segment_removed(d, path)
+	return true
+}
+
+// A segment's file removed: as it is, and only once it is, so that the directory's next sync, which keeps it removed, is
+// made after it.
+@(private)
+segment_removed :: proc(d: ^File_Disk, path: string) {
+	d.named, d.removed = true, true
+	disk_named(d.host, nil, path)
 }
 
 // As a settle begins: removes what could not be removed before.
@@ -224,20 +267,63 @@ file_disk_settle :: proc(d: ^File_Disk) {
 		path := segment_path(d, number)
 		if os.remove(path) == nil || !os.exists(path) {
 			unordered_remove(&d.unremoved, i)
+			segment_removed(d, path)
 		}
 	}
 }
 
-// An fsync made now, by the loop, as a sync that must be had at once is.
+// An fsync made now, by the loop, as a sync that must be had at once is: as the host's thread makes one, by the same call.
 @(private)
 disk_sync :: proc(d: ^File_Disk, f: ^os.File, kind: Tick_Disk) -> bool {
 	since := ticks_now()
 	defer ticks_disk(kind, since)
-	ok := os.sync(f) == nil
-	if ok && d.host != nil && d.host.disk.synced != nil {
-		d.host.disk.synced(d.host, f) // a test's, as in disk_power_test.odin
+	return file_durable(f)
+}
+
+// Keeps the names in the directory as they are, should any have been made or removed since this last did: a sync of a
+// file keeps what it holds, and not that it is there to be found; nor does it keep a segment that was removed from coming
+// back, as one beyond the log's end would, after its tail was cut and written again, to be read as though it followed.
+// Once for each file opened to be written, which may or may not have been made then, and after any are removed; before
+// anything kept is said to be. The directory's own name was kept when it was made (dir_make). Names removed are kept
+// removed as Windows keeps them, by a flush of the directory, which nothing else there needs (see dir_removed_durable).
+//
+// Made now, by the loop, after what the host's thread was asked of the directory before (disk_drain_dir), as a file's
+// sync made now is; or asked of the thread, with the files' (disk_dir_ask). Either is made after every name it is
+// to keep was made or removed: as the flags are set only once one is, and cleared only as a sync of them is made or
+// asked, after.
+@(private)
+disk_names :: proc(d: ^File_Disk) -> bool {
+	if d.host != nil {
+		disk_drain_dir(d.host, d.dir)
+		if disk_owner_failed(d.host, d.id) {
+			return false
+		}
 	}
-	return ok
+	if !d.named {
+		return true
+	}
+	since := ticks_now()
+	defer ticks_disk(.Dir_Sync, since)
+	if !(dir_removed_durable(d.dir) if d.removed else dir_durable(d.dir)) {
+		return false
+	}
+	d.named, d.removed = false, false
+	return true
+}
+
+// What a sync begun asks of the directory (disk_sync_ask): a sync of it, if names are to be kept, those made or removed
+// before now, which are then no more to be; else, while a sync of it asked before is still to be done, to wait for
+// that, which keeps what this one is to count on; else nothing.
+@(private)
+disk_dir_ask :: proc(d: ^File_Disk) -> (ask: Disk_Dir_Ask) {
+	switch {
+	case d.named:
+		ask = {dir = d.dir, removed = d.removed}
+		d.named, d.removed = false, false
+	case disk_find_dir(d.host, d.dir) != nil:
+		ask = {dir = d.dir, wait = true}
+	}
+	return
 }
 
 @(require_results)
@@ -248,10 +334,11 @@ file_disk :: proc(d: ^File_Disk) -> zsp.Disk {
 			d := (^File_Disk)(data)
 			since := ticks_now()
 			defer ticks_disk(.Log_Sync_Start, since)
-			if disk_owner_failed(d.host, d.id) {
+			if d.failed || disk_owner_failed(d.host, d.id) {
 				return false
 			}
-			// Every segment the log went on from since, then the one it goes on in: all, as one sync, for one token.
+			// Every segment the log went on from since, then the one it goes on in, and the directory if names were
+			// made or removed in it: all, as one sync, for one token.
 			files := make([dynamic]^os.File, context.temp_allocator)
 			for r in d.rolled {
 				append(&files, r.file)
@@ -260,7 +347,7 @@ file_disk :: proc(d: ^File_Disk) -> zsp.Disk {
 				append(&files, d.active)
 				d.dirty = false // what is written from now on is for the next
 			}
-			disk_sync_ask(d.host, token, d.id, ..files[:])
+			disk_sync_ask(d.host, token, d.id, disk_dir_ask(d), ..files[:])
 			for r in d.rolled {
 				segment_let_go(d, r.number, r.file) // closed once it is durable
 			}
@@ -271,11 +358,11 @@ file_disk :: proc(d: ^File_Disk) -> zsp.Disk {
 			d := (^File_Disk)(data)
 			since := ticks_now()
 			defer ticks_disk(.Page_Sync_Start, since)
-			if disk_owner_failed(d.host, d.id) {
+			if d.failed || disk_owner_failed(d.host, d.id) {
 				return false
 			}
 			if d.tree == nil {
-				disk_sync_ask(d.host, token, d.id)
+				disk_sync_ask(d.host, token, d.id, disk_dir_ask(d))
 				return true
 			}
 			// Read from the mapping from now on, durable or not: so it must reach every page written.
@@ -283,7 +370,7 @@ file_disk :: proc(d: ^File_Disk) -> zsp.Disk {
 			if err != nil || (int(size) != len(d.mapped) && !file_remap(d)) {
 				return false
 			}
-			disk_sync_ask(d.host, token, d.id, d.tree)
+			disk_sync_ask(d.host, token, d.id, disk_dir_ask(d), d.tree)
 			return true
 		}
 	}
@@ -301,26 +388,18 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			}
 			number := off / zsp.SEGMENT
 			if number != d.number {
-				if d.active != nil {
-					switch {
-					case !d.dirty:
-						segment_let_go(d, d.number, d.active) // an fsync of it may yet be under way
-					case d.host != nil:
-						// Made durable with the next sync of the log, which is begun, not waited for: until then nothing
-						// written to it is counted on, as nothing written since the last sync is.
-						append(&d.rolled, Rolled{d.number, d.active})
-					case !disk_sync(d, d.active, .Roll_Sync):
-						return false
-					case:
-						os.close(d.active)
-					}
+				if d.active != nil && !segment_roll(d) {
+					return false
 				}
-				f, err := os.open(segment_path(d, number), {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User})
+				path := segment_path(d, number)
+				there := disk_named_there(d.host, path)
+				f, err := os.open(path, {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User})
 				if err != nil {
 					d.active, d.number = nil, max(u64)
 					return false
 				}
-				d.active, d.number = f, number
+				disk_named(d.host, f, path, made = !there)
+				d.active, d.number, d.named = f, number, true
 			}
 			since := ticks_now()
 			n, err := os.write_at(d.active, bytes, i64(off % zsp.SEGMENT))
@@ -351,6 +430,7 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 					if gerr != nil {
 						return false
 					}
+					disk_named(d.host, g, f.fullpath)
 					append(&d.rolled, Rolled{number, g})
 				}
 			}
@@ -377,21 +457,42 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			segments_close(d, last + 1)
 			files, _ := os.read_all_directory_by_path(d.dir, context.temp_allocator)
 			for f in files {
-				if number, ok := segment_number(f.name); ok && number > last {
-					os.remove(segment_path(d, number))
+				// Removed now, whatever the host's thread had of it done first, and kept removed by the directory's next
+				// sync (disk_names). One that cannot be would be read as though it followed once the log reached it
+				// again: so nothing is kept from then on.
+				if number, ok := segment_number(f.name); ok && number > last && !segment_remove(d, number) {
+					d.failed = true
 				}
 			}
+			// The cut is kept by the next sync of the log, as a write is: the segment cut is the one the log goes on in,
+			// none being left past it. Before it is, a sync would keep the log as it was, a torn tail and all.
 			if last == d.number {
 				os.truncate(d.active, i64(off % zsp.SEGMENT))
 				disk_noted(d.host, d.active, i64(off % zsp.SEGMENT), nil, truncated = true)
-			} else if f, err := os.open(segment_path(d, last), {.Write}); err == nil {
+				d.dirty = true
+				return
+			}
+			segments_close(d, last, last) // a handle read from, beside the one written to; or one gone on from
+			// One before it, as a log never cuts past where it writes, but a caller of the Disk might: let go of as on
+			// going on from it to another, or else the log is not kept, and says so at its next sync.
+			if d.active != nil && !segment_roll(d) {
+				d.failed = true
+				os.close(d.active)
+				d.active, d.number, d.dirty = nil, max(u64), false
+			}
+			path := segment_path(d, last)
+			if f, err := os.open(path, {.Read, .Write}); err == nil {
+				disk_named(d.host, f, path)
 				os.truncate(f, i64(off % zsp.SEGMENT))
 				disk_noted(d.host, f, i64(off % zsp.SEGMENT), nil, truncated = true)
-				os.close(f)
+				d.active, d.number, d.dirty = f, last, true
 			}
 		},
 		log_sync = proc(data: rawptr) -> bool {
 			d := (^File_Disk)(data)
+			if d.failed {
+				return false
+			}
 			// What the host's thread is still making durable of segments let go of, first: a sync made now counts on
 			// them as on any, and fails if any of them failed, however long ago.
 			if d.host != nil {
@@ -411,14 +512,16 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 				ordered_remove(&d.rolled, 0)
 				file_let_go(d, f)
 			}
-			if d.active == nil || !d.dirty {
-				return (d.active == nil || file_drained(d, d.active)) && !disk_owner_failed(d.host, d.id)
-			}
-			if !file_drained(d, d.active) || !disk_sync(d, d.active, .Log_Sync) {
+			if d.active != nil && !file_drained(d, d.active) {
 				return false
 			}
-			d.dirty = false
-			return !disk_owner_failed(d.host, d.id)
+			if d.active != nil && d.dirty {
+				if !disk_sync(d, d.active, .Log_Sync) {
+					return false
+				}
+				d.dirty = false
+			}
+			return disk_names(d) && !disk_owner_failed(d.host, d.id)
 		},
 		page = proc(data: rawptr, no: zsp.Page_No) -> ^zsp.Page {
 			d := (^File_Disk)(data)
@@ -442,13 +545,13 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 		},
 		page_sync = proc(data: rawptr) -> bool {
 			d := (^File_Disk)(data)
-			if disk_owner_failed(d.host, d.id) {
+			if d.failed || disk_owner_failed(d.host, d.id) {
 				return false
 			}
 			if d.tree == nil || d.look {
 				return true // nothing to make durable; or, only looked at, nothing it holds is reused
 			}
-			if !file_drained(d, d.tree) || !disk_sync(d, d.tree, .Page_Sync) {
+			if !file_drained(d, d.tree) || !disk_sync(d, d.tree, .Page_Sync) || !disk_names(d) {
 				return false
 			}
 			size, err := os.file_size(d.tree)
@@ -558,7 +661,7 @@ pages_file :: proc(p: ^Pages_File, dir: string) -> find.Disk {
 		},
 		sync = proc(data: rawptr) -> bool {
 			p := (^Pages_File)(data)
-			return p.file == nil || os.sync(p.file) == nil
+			return p.file == nil || file_durable(p.file)
 		},
 		close = proc(data: rawptr) {
 			p := (^Pages_File)(data)

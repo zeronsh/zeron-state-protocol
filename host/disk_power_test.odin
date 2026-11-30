@@ -13,41 +13,207 @@ import "../zsp"
 
 // Power lost at any point of what a host asked of its files, with real files and the host's own File_Disk: the host's
 // thread is a test's here (Disk_Queue.hook), which makes each fsync it was given whenever it likes, of whichever file,
-// and notes what each made durable, as it notes each write the loop makes (Disk_Queue.noted). Power going leaves, of
-// each file, the writes an fsync of it made since made durable, and of the rest whatever the disk got to, each perhaps
-// torn. A store opened on that has every commit the store counted as synced, and reads back each as it was written.
+// and notes what each made durable, as it notes each write the loop makes (Disk_Queue.noted), and each file it makes,
+// opens to write or removes (Disk_Queue.named). Power going leaves, of each file, the writes and cuts an fsync of it
+// made since made durable, and of the rest whatever the disk got to, each perhaps torn or not made; and of each name,
+// the files made and removed by it as far as the last a sync of its directory made durable, and of those after it as
+// many as the disk got to, in order. A store opened on that has every commit the store counted as synced, and reads
+// back each as it was written.
+//
+// A sync is taken to make durable only what it does where it is as strong as SPEC asks (SYNCED): made by file_durable,
+// dir_durable or dir_removed_durable, as their hook tells (durable_hook), on macOS by F_FULLFSYNC. One made otherwise,
+// as by os.sync, or by a plain fsync on macOS, keeps nothing here, as it keeps nothing through a loss of power there.
+// A name is kept by a sync of its directory made after it was made or removed; on Windows, a file made by its own
+// flush too (see dir_durable). And whenever the store counts a sync as done, every segment removed before it was asked
+// is kept removed: a sync of the directory made before the removal, or none, fails the test there and then.
 //
 // And the process killed outright, as it may be at any point too, without power going: what it wrote is there, durable
 // or not, and a host opens on it and goes on, until power goes later. What it replays from a log it did not make
 // durable, it must, before it counts on it.
 
 @(private = "file")
+Noted_Kind :: enum u8 {
+	Write,
+	Cut, // cut short there
+	Made, // the file made, by its name
+	Removed,
+}
+
+@(private = "file")
 Noted :: struct {
-	path:      string,
-	at:        i64,
-	bytes:     []byte,
-	truncated: bool, // cut short there, which is taken as durable at once
-	durable:   bool,
+	path:    string,
+	gen:     int, // which of the files that had the name: one more for each made
+	kind:    Noted_Kind,
+	at:      i64,
+	bytes:   []byte,
+	durable: bool,
+}
+
+// What a file the loop opened is: its name, and which of the files that had it.
+@(private = "file")
+Power_File :: struct {
+	path: string,
+	gen:  int,
 }
 
 @(private = "file")
 Power :: struct {
-	given:  [dynamic]^Disk_Op, // fsyncs given the test's thread, not yet made
-	noted:  [dynamic]Noted, // in the order made
-	dead:   bool, // of a host killed: what it does as it is let go of is nobody's
-	syncs:  int, // made
-	failing: bool, // an fsync fails now and then
-	twice:  int, // made of a file let go of meanwhile, and so closed only after
+	given:    [dynamic]^Disk_Op, // fsyncs given the test's thread, not yet made
+	noted:    [dynamic]Noted, // in the order made
+	files:    map[^os.File]Power_File, // what the loop opened to write is of
+	gens:     map[string]int, // the last made of each name
+	dir:      string, // owned: the store's directory's name, which is the same in every life, though where it is is not
+	inner:    zsp.Disk, // the store's own, under what the test sees of it (power_wrap)
+	asked:    map[u64]int, // by token, how much was noted as that sync was asked
+	on:       bool, // a test on this thread is looking, at what durable_hook tells
+	dead:     bool, // of a host killed: what it does as it is let go of is nobody's
+	syncs:    int, // made, as strong as they should be
+	dirs:     int, // of the store's directory, of them
+	failing:  bool, // an fsync fails now and then
+	twice:    int, // made of a file let go of meanwhile, and so closed only after
+	removals: int, // segments removed, found kept removed as a sync the store counted on was done
+	t:        ^testing.T,
+	seed:     u64,
 }
 
 @(private = "file", thread_local)
 power: Power // each test's own, as tests run beside each other
 
 @(private = "file")
+power_of :: proc(f: ^os.File) -> Power_File {
+	path := filepath.base(os.name(f))
+	if pf, known := power.files[f]; known && pf.path == path {
+		return pf
+	}
+	// Opened where the host was not told, as by a disk opened before it is the host's: perhaps at the address of one
+	// closed since, which it was told of.
+	return {path, power.gens[path] or_else 0}
+}
+
+@(private = "file")
 power_note :: proc(h: ^Host, f: ^os.File, at: i64, bytes: []byte, truncated: bool) {
 	if !power.dead {
-		append(&power.noted, Noted{strings.clone(filepath.base(os.name(f))), at, slice.clone(bytes), truncated, truncated})
+		pf := power_of(f)
+		append(&power.noted, Noted{strings.clone(pf.path), pf.gen, .Cut if truncated else .Write, at, slice.clone(bytes), false})
 	}
+}
+
+@(private = "file")
+power_named :: proc(h: ^Host, f: ^os.File, path: string, made: bool) {
+	if power.dead {
+		return
+	}
+	name := filepath.base(path)
+	if f == nil {
+		append(&power.noted, Noted{path = strings.clone(name), gen = power.gens[name] or_else 0, kind = .Removed})
+		return
+	}
+	if made {
+		if name not_in power.gens {
+			power.gens[strings.clone(name)] = 0
+		}
+		power.gens[name] += 1
+		append(&power.noted, Noted{path = strings.clone(name), gen = power.gens[name], kind = .Made})
+	}
+	if was, known := power.files[f]; known {
+		delete(was.path) // a file closed, whose handle's address this one has now
+	}
+	power.files[f] = {strings.clone(name), power.gens[name] or_else 0}
+}
+
+// What a sync made, as the hook tells of it: on whatever thread, but only this test's thread's are this test's.
+@(private)
+power_seen :: proc(s: Durable_Sync) {
+	if !power.on || power.dead || s.how != SYNCED {
+		return
+	}
+	if s.file != nil {
+		pf := power_of(s.file)
+		for &w in power.noted {
+			if w.path == pf.path && w.gen == pf.gen && (w.kind == .Write || w.kind == .Cut || (ODIN_OS == .Windows && w.kind == .Made)) {
+				w.durable = true
+			}
+		}
+		power.syncs += 1
+	} else if s.dir != "" && filepath.base(s.dir) == power.dir {
+		for &w in power.noted {
+			if w.kind == .Made || w.kind == .Removed {
+				w.durable = true
+			}
+		}
+		power.syncs += 1
+		power.dirs += 1
+	}
+}
+
+// The store counts on a sync begun when as much was noted as `upto`, or made now: every segment removed before it was
+// asked is kept removed. Not of a host killed, whose syncs as it is let go of never happened.
+@(private = "file")
+power_check :: proc(upto: int) {
+	if power.dead {
+		return
+	}
+	for w in power.noted[:upto] {
+		if w.kind != .Removed {
+			continue
+		}
+		if !w.durable {
+			testing.expectf(power.t, false, "seed %d: %s, removed before a sync the store counts on was asked, may come back", power.seed, w.path)
+			return
+		}
+		power.removals += 1
+	}
+}
+
+// What the store asks of its disk, seen: as each sync is asked, and each made at once is had.
+@(private = "file")
+power_wrap :: proc(sp: ^Space) {
+	if sp == nil {
+		return
+	}
+	delete(power.dir)
+	power.dir = strings.clone(filepath.base(sp.dir))
+	st := &sp.node.store
+	power.inner = st.disk
+	st.disk.log_sync_start = proc(data: rawptr, token: u64) -> bool {
+		power.asked[token] = len(power.noted)
+		return power.inner.log_sync_start(data, token)
+	}
+	st.disk.page_sync_start = proc(data: rawptr, token: u64) -> bool {
+		power.asked[token] = len(power.noted)
+		return power.inner.page_sync_start(data, token)
+	}
+	st.disk.log_sync = proc(data: rawptr) -> bool {
+		upto := len(power.noted)
+		ok := power.inner.log_sync(data)
+		if ok {
+			power_check(upto)
+		}
+		return ok
+	}
+	st.disk.page_sync = proc(data: rawptr) -> bool {
+		upto := len(power.noted)
+		ok := power.inner.page_sync(data)
+		if ok {
+			power_check(upto)
+		}
+		return ok
+	}
+}
+
+// Hands the stores what the disk said, as disk_collect does: each sync said done seen first.
+@(private = "file")
+power_collect :: proc(h: ^Host) {
+	disk_advance(h)
+	for a in h.disk.answers {
+		if upto, asked := power.asked[a.token]; asked {
+			if a.ok {
+				power_check(upto)
+			}
+			delete_key(&power.asked, a.token)
+		}
+	}
+	disk_collect(h)
 }
 
 @(private = "file")
@@ -66,10 +232,7 @@ power_do :: proc(h: ^Host, i: int) {
 		disk_done(h, op)
 		return
 	}
-	disk_do(op)
-	if !power.dead && op.ok {
-		power_durable(filepath.base(os.name(op.file.file)))
-	}
+	disk_do(op) // which says what it made durable, if anything, as it is made (power_seen)
 	disk_done(h, op)
 }
 
@@ -89,20 +252,9 @@ power_hooks :: proc(h: ^Host) {
 		}
 	}
 	h.disk.noted = power_note
-	h.disk.synced = proc(h: ^Host, f: ^os.File) {
-		if !power.dead {
-			power_durable(filepath.base(os.name(f)))
-		}
-	}
-}
-
-// What was written of a file before an fsync of it is durable.
-@(private = "file")
-power_durable :: proc(path: string) {
-	for &w in power.noted {
-		w.durable ||= w.path == path
-	}
-	power.syncs += 1
+	h.disk.named = power_named
+	durable_look()
+	power.on = true
 }
 
 // The files of the log and the pages as power lost would leave them, the rest as they are, in a directory of their own.
@@ -120,18 +272,44 @@ power_image :: proc(dir, into: string) {
 			_ = os.write_entire_file(file_in(into, f.name), data)
 		}
 	}
-	for path in noted {
-		if !os.exists(file_in(dir, path)) {
-			continue // dropped, which is taken as durable at once
+	paths, _ := slice.map_keys(noted, context.temp_allocator)
+	slice.sort(paths) // in an order of their own, as each draws
+	for path in paths {
+		// What the name came to: the files made and removed by it, as far as the last made durable, and of those after
+		// as many as the disk got to, in order, a name being made only where none is. With none, the file there before
+		// any was noted, if any was.
+		events := make([dynamic]Noted, context.temp_allocator)
+		for w in power.noted {
+			if w.path == path && (w.kind == .Made || w.kind == .Removed) {
+				append(&events, w)
+			}
+		}
+		kept := 0
+		for e, i in events {
+			if e.durable {
+				kept = i + 1
+			}
+		}
+		happened := kept + rand.int_max(len(events) - kept + 1)
+		gen := 0
+		switch {
+		case happened > 0 && events[happened - 1].kind == .Removed:
+			continue
+		case happened > 0:
+			gen = events[happened - 1].gen
+		case len(events) > 0 && events[0].kind == .Made:
+			continue // not yet made
 		}
 		image: [dynamic]byte
 		defer delete(image)
 		for w in power.noted {
-			if w.path != path {
+			if w.path != path || w.gen != gen || (w.kind != .Write && w.kind != .Cut) {
 				continue
 			}
-			if w.truncated {
-				resize(&image, min(len(image), int(w.at)))
+			if w.kind == .Cut {
+				if w.durable || rand.int_max(2) == 0 {
+					resize(&image, min(len(image), int(w.at)))
+				}
 				continue
 			}
 			n := len(w.bytes)
@@ -174,6 +352,16 @@ power_reset :: proc() {
 	}
 	delete(power.noted)
 	delete(power.given)
+	for _, pf in power.files {
+		delete(pf.path)
+	}
+	delete(power.files)
+	for name in power.gens {
+		delete(name)
+	}
+	delete(power.gens)
+	delete(power.asked)
+	delete(power.dir)
 	power = {}
 }
 
@@ -212,7 +400,7 @@ power_cuts_lose_nothing_the_host_counted_on :: proc(t: ^testing.T) {
 	SEEDS :: #config(ZSP_HOST_POWER_SEEDS, POWER_RUNS)
 	c := power_runs(t, #config(ZSP_HOST_POWER_FIRST, 0), SEEDS)
 	if t.error_count == 0 && SEEDS > 1 { // one seed, run again on its own, need not cover everything
-		testing.expectf(t, c.kills > 0 && c.rolled > 0 && c.twice > 0 && c.syncs > 0 && c.live_reads > 0 && c.failures > 0 && c.closes > 0, "killed %d times, %d with a segment gone on from not yet durable; fsyncs of a file let go of meanwhile %d, %d made; %d values read back live; %d stores failed; %d spaces closed and opened again", c.kills, c.rolled, c.twice, c.syncs, c.live_reads, c.failures, c.closes)
+		testing.expectf(t, c.kills > 0 && c.rolled > 0 && c.twice > 0 && c.syncs > 0 && c.dirs > 0 && c.removals > 0 && c.live_reads > 0 && c.failures > 0 && c.closes > 0, "killed %d times, %d with a segment gone on from not yet durable; fsyncs of a file let go of meanwhile %d, %d made, %d of them of the store's directory; %d segments removed found kept removed as a sync was counted on; %d values read back live; %d stores failed; %d spaces closed and opened again", c.kills, c.rolled, c.twice, c.syncs, c.dirs, c.removals, c.live_reads, c.failures, c.closes)
 	}
 }
 
@@ -242,14 +430,14 @@ a_power_run_is_its_seeds_alone :: proc(t: ^testing.T) {
 
 @(private = "file")
 Power_Counts :: struct {
-	kills, rolled, twice, syncs, live_reads, failures, closes: int,
+	kills, rolled, twice, syncs, dirs, removals, live_reads, failures, closes: int,
 }
 
 // Runs the seeds from first on, and says what they came to. A seed that fails is said as the one command that reruns it
 // alone: by ZSP_HOST_POWER_FIRST where the seeds are those defined, by the test's name where they are its own.
 @(private = "file")
 power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #caller_location) -> Power_Counts {
-	kills, twice, syncs, rolled, live_reads, failures, closes := 0, 0, 0, 0, 0, 0, 0
+	kills, twice, syncs, dirs, removals, rolled, live_reads, failures, closes := 0, 0, 0, 0, 0, 0, 0, 0, 0
 	// What the host says of a disk failing, as here it is made to, is meant: only what the test says is passed on.
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
@@ -277,9 +465,11 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 		defer free(h)
 		dir := file_in(root, "a")
 		power_hooks(h)
+		power.t, power.seed = t, seed
 		testing.expect(t, host_init(h, {dir = dir, full = true}))
 		power_hooks(h)
 		sp := space_open(h, space)
+		power_wrap(sp)
 		space_dir := strings.clone(sp.dir)
 		defer delete(space_dir)
 		size := max(zsp.SEGMENT / 128, 64)
@@ -399,6 +589,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 						testing.expectf(t, x.owner != owner, "seed %d: a file of a disk closed is still the host's thread's", seed)
 					}
 					sp = space_open(h, space)
+					power_wrap(sp)
 					testing.expectf(t, sp != nil, "seed %d: the space opens again where it was; the host said:\n%s", seed, testlog.kept(&q) if sp == nil else "")
 					if sp == nil {
 						break life_loop
@@ -419,10 +610,10 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 						live_reads += 1
 					}
 				case:
-					disk_collect(h)
+					power_collect(h)
 				}
 				if step % 5 == 0 {
-					disk_collect(h)
+					power_collect(h)
 					file_disk_settle(&sp.disk)
 				}
 				if st.failed {
@@ -484,6 +675,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 			testing.expect(t, host_init(h, {dir = dir, full = true}))
 			power_hooks(h)
 			sp = space_open(h, space)
+			power_wrap(sp)
 			testing.expectf(t, sp != nil && !sp.node.failed, "seed %d: the space opens again after it was killed; the host said:\n%s", seed, testlog.kept(&q) if sp == nil || sp.node.failed else "")
 			// Where it found the log to end, as it replayed it: before anything it does next writes there too.
 			replayed := zsp.store_tail(&sp.node.store) if sp != nil else 0
@@ -520,6 +712,8 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 		}
 		twice += power.twice
 		syncs += power.syncs
+		dirs += power.dirs
+		removals += power.removals
 		image := file_in(root, "image")
 		power_image(space_dir, image)
 		power_bury(h)
@@ -546,7 +740,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 			break
 		}
 	}
-	return {kills, rolled, twice, syncs, live_reads, failures, closes}
+	return {kills, rolled, twice, syncs, dirs, removals, live_reads, failures, closes}
 }
 
 // A file is closed only once nothing asked of it is left, however many fsyncs of it were asked, and whoever let go of it
@@ -563,8 +757,8 @@ a_file_outlives_what_is_asked_of_it :: proc(t: ^testing.T) {
 	defer power_reset()
 	f, ferr := os.open(file_in(dir, "x"), {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User})
 	testing.expect(t, ferr == nil)
-	disk_sync_ask(&h, 1, 0, f)
-	disk_sync_ask(&h, 2, 0, f)
+	disk_sync_ask(&h, 1, 0, {}, f)
+	disk_sync_ask(&h, 2, 0, {}, f)
 	id := disk_release(&h, f)
 	testing.expect(t, id != 0 && disk_known(&h, id))
 	testing.expect_value(t, len(power.given), 1) // one at a time
@@ -606,7 +800,9 @@ a_segment_is_dropped_after_what_is_asked_of_it :: proc(t: ^testing.T) {
 	h.disk.waiting = proc(h: ^Host, _: ^Disk_File) {
 		for len(power.given) > 0 {
 			op := power.given[0]
-			gone_first ||= !os.exists(os.name(op.file.file)) // the system's own name for it, whatever it was opened by
+			if op.file.file != nil {
+				gone_first ||= !os.exists(os.name(op.file.file)) // the system's own name for it, whatever it was opened by
+			}
 			unordered_remove(&power.given, 0)
 			disk_do(op)
 			disk_done(h, op)
@@ -643,6 +839,75 @@ a_segment_is_dropped_after_what_is_asked_of_it :: proc(t: ^testing.T) {
 	host_destroy(&h)
 }
 
+// A segment whose removal was put off, as one is that cannot be removed yet, is kept removed by a sync of its directory
+// made once it is removed, at a settle: not by one made before, when it was dropped, which keeps it there; whether that
+// sync is the host's thread's or one made at once.
+@(test)
+a_removal_put_off_is_kept_once_made :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		return // a directory that may not be changed is not had so there; nor are its removals put off but by others
+	} else {
+		base, _ := os.temp_directory(context.temp_allocator)
+		dir, err := os.make_directory_temp(base, "zsp-put-off-*", context.allocator)
+		testing.expect(t, err == nil)
+		defer delete(dir)
+		defer os.remove_all(dir)
+		defer power_reset()
+		h: Host
+		testing.expect(t, host_init(&h, {dir = dir, full = true}))
+		power_hooks(&h)
+		power.t = t
+		h.disk.waiting = proc(h: ^Host, _: ^Disk_File) {
+			for len(power.given) > 0 {
+				power_do(h, 0)
+			}
+		}
+		space: zsp.Key32
+		crypto.rand_bytes(space[:])
+		sp := space_open(&h, space)
+		power_wrap(sp)
+		st := &sp.node.store
+		body := make([]byte, 4000)
+		defer delete(body)
+		stamp := u64(1000)
+		write :: proc(st: ^zsp.Store, stamp: ^u64, body: []byte) {
+			zsp.store_commit(st, {{row = {1, stamp^}, slot = 16, kind = .Value, stamp = {stamp^, 1}, body = body}})
+			stamp^ += 1
+			zsp.store_flush(st)
+		}
+		for zsp.store_tail(st) < 2 * zsp.SEGMENT + 4096 {
+			write(st, &stamp, body)
+		}
+		synced :: proc(h: ^Host, st: ^zsp.Store, at_once: bool) -> bool {
+			if at_once {
+				return zsp.store_sync(st)
+			}
+			ok := zsp.store_sync_start(st)
+			h.disk.waiting(h, nil)
+			power_collect(h)
+			return ok && !zsp.store_unsynced(st)
+		}
+		testing.expect(t, synced(&h, st, false))
+		for at_once in ([]bool{false, true}) {
+			segment := u64(0 if !at_once else 1)
+			path := segment_path(&sp.disk, segment)
+			os.chmod(sp.dir, {.Read_User, .Execute_User})
+			st.disk.log_drop(st.disk.data, segment)
+			os.chmod(sp.dir, {.Read_User, .Write_User, .Execute_User})
+			testing.expect(t, os.exists(path) && len(sp.disk.unremoved) == 1, "the removal is put off")
+			write(st, &stamp, body)
+			testing.expect(t, synced(&h, st, at_once)) // with it not yet removed
+			file_disk_settle(&sp.disk)
+			testing.expect(t, !os.exists(path) && len(sp.disk.unremoved) == 0, "and made at a settle")
+			removals := power.removals
+			write(st, &stamp, body)
+			testing.expect(t, synced(&h, st, at_once))
+			testing.expectf(t, power.removals > removals, "the removal, %s, kept removed by the sync after it, made at once: %v", path, at_once)
+		}
+		host_destroy(&h)
+	}
+}
+
 // A sync made at once is had only once every fsync asked of the log before it is done: of a segment let go of as the
 // log went on from it, however it was (P37R2-1c: one with nothing written since its fsync was asked), and of segments
 // replayed (1a). And one of them that failed fails it, however long ago, whatever became of the file (1b).
@@ -675,11 +940,12 @@ a_sync_made_at_once_waits_for_every_segment :: proc(t: ^testing.T) {
 		full := make([]byte, zsp.SEGMENT)
 		defer delete(full)
 		testing.expect(t, disk.log_write(disk.data, 0, full)) // segment 0, to its very end
-		testing.expect(t, disk.log_sync_start(disk.data, 7)) // its fsync asked, not yet made
-		testing.expect_value(t, len(power.given), 1)
+		testing.expect(t, disk.log_sync_start(disk.data, 7)) // its fsync asked, not yet made, and its directory's
+		testing.expect_value(t, len(power.given), 2)
 		if failing {
-			op := power.given[0]
-			clear(&power.given)
+			at := 0 if power.given[0].file.file != nil else 1
+			op := power.given[at]
+			unordered_remove(&power.given, at)
 			op.ok = false // the disk could not, and nobody waits for the answer any more
 			disk_done(&h, op)
 			disk_advance(&h)
@@ -688,7 +954,7 @@ a_sync_made_at_once_waits_for_every_segment :: proc(t: ^testing.T) {
 		ok := disk.log_sync(disk.data)
 		testing.expectf(t, ok == !failing, "a sync made at once says %v, one of the log's having failed: %v", ok, failing)
 		for op in power.given {
-			testing.expectf(t, filepath.base(os.name(op.file.file)) != "00000000.log", "a sync made at once is had with segment 0's fsync still to be made")
+			testing.expectf(t, op.file.file == nil || filepath.base(os.name(op.file.file)) != "00000000.log", "a sync made at once is had with segment 0's fsync still to be made")
 		}
 		disk.close(disk.data)
 		for len(power.given) > 0 {

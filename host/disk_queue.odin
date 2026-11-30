@@ -1,13 +1,16 @@
 package host
 
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "../zsp"
 
 // The disk's work the loop does not wait for: the fsyncs of the log and of the page file (zsp.Disk.log_sync_start,
-// page_sync_start). A thread of the host's makes each, by os.sync, the same call as the loop made before, so each is
-// as strong as it was: here it is only not waited for.
+// page_sync_start), and of the store's directory with them where names were made or removed in it since it was last
+// synced (see disk_names). A thread of the host's makes each by file_durable, dir_durable or dir_removed_durable, the
+// same calls the loop makes of a sync it must have at once, so each is as strong as there: F_FULLFSYNC on macOS. Here
+// it is only not waited for.
 //
 // What each file is asked is done in the order it was asked, one thing at a time (Disk_File.queue). An fsync's answer
 // is handed to the store at the next settle, by the token the store gave (disk_collect); one asked of several files, as
@@ -17,6 +20,12 @@ import "../zsp"
 // (Disk_File.failed). A file let go of (disk_release) is closed once nothing asked of it is left to do: its handle
 // could otherwise be another file's by then.
 //
+// A directory's sync, asked with a store's, is of the names as they are when it is made: of every one made or removed
+// before it was asked, which the loop made or removed before asking, and perhaps of some after, which the next is
+// asked for. A sync asked while one of the directory is still to be done, with no names of its own to keep, waits for
+// that one (Disk_Op.wait): else it could be said done before the names made or removed before it were kept. One that
+// failed fails its disk for good, as a file's does.
+//
 // What waits (disk_drain) is only what must: a sync the store cannot go on without, or the host's end. It waits for
 // the thread, never for the loop, whose callbacks would be the store's own work again, under it.
 
@@ -24,6 +33,8 @@ import "../zsp"
 Disk_Op :: struct {
 	file:  ^Disk_File,
 	sync:  bool, // always, until writes are made here too
+	removed: bool, // of a directory, names removed from it: as dir_removed_durable keeps them
+	wait:  bool, // of a directory, nothing made: done once what was asked of it before is
 	bytes: [dynamic]byte,
 	token: u64, // from the store
 	ok:    bool,
@@ -32,7 +43,8 @@ Disk_Op :: struct {
 
 @(private)
 Disk_File :: struct {
-	file:    ^os.File,
+	file:    ^os.File, // or nil, of a directory
+	dir:     string, // owned: the directory's, if it is one; let go of once nothing is asked of it
 	queue:   [dynamic]^Disk_Op, // in order; the first is the thread's
 	failed:  bool, // an fsync of it failed: none after is said to have succeeded
 	closing: bool, // let go of: closed once its queue is empty
@@ -59,7 +71,7 @@ Disk_Queue :: struct {
 	hook:     proc(h: ^Host, op: ^Disk_Op),
 	waiting:  proc(h: ^Host, for_: ^Disk_File), // and this does something, when the loop must wait: for that file, if one
 	noted:    proc(h: ^Host, f: ^os.File, at: i64, bytes: []byte, truncated: bool), // told of each write the loop makes
-	synced:   proc(h: ^Host, f: ^os.File), // and of each fsync it makes itself
+	named:    proc(h: ^Host, f: ^os.File, path: string, made: bool), // and of each file it opens to write, or removes (f nil)
 }
 
 // Tells a test what the loop wrote, or cut short, of a file, where one asks.
@@ -68,6 +80,20 @@ disk_noted :: #force_inline proc(h: ^Host, f: ^os.File, at: i64, bytes: []byte, 
 	if h != nil && h.disk.noted != nil {
 		h.disk.noted(h, f, at, bytes, truncated)
 	}
+}
+
+// Tells a test what the loop opened to write, made there or not, or removed, where one asks.
+@(private)
+disk_named :: #force_inline proc(h: ^Host, f: ^os.File, path: string, made := false) {
+	if h != nil && h.disk.named != nil {
+		h.disk.named(h, f, path, made)
+	}
+}
+
+// Whether a file is there, where a test is told what is made: else nobody asks.
+@(private)
+disk_named_there :: #force_inline proc(h: ^Host, path: string) -> bool {
+	return h != nil && h.disk.named != nil && os.exists(path)
 }
 
 @(private)
@@ -109,21 +135,64 @@ disk_find :: proc(h: ^Host, f: ^os.File) -> ^Disk_File {
 	return nil
 }
 
-// Asks an fsync of each of these files, after all asked of it before, as one sync for the store whose token this is.
-// With none, the sync is done at once, said so at the next settle (host_deadline comes at once).
+// A directory's, as the files asked of are: one that something is asked of, else a new one.
 @(private)
-disk_sync_ask :: proc(h: ^Host, token: u64, owner: u64, files: ..^os.File) {
-	if len(files) == 0 {
+disk_dir :: proc(h: ^Host, dir: string, owner: u64) -> ^Disk_File {
+	if x := disk_find_dir(h, dir); x != nil {
+		x.owner = max(x.owner, owner)
+		return x
+	}
+	x := new(Disk_File)
+	h.disk.ids += 1
+	x.dir, x.id, x.owner = strings.clone(dir), h.disk.ids, owner
+	append(&h.disk.files, x)
+	return x
+}
+
+@(private)
+disk_find_dir :: proc(h: ^Host, dir: string) -> ^Disk_File {
+	if h != nil {
+		for x in h.disk.files {
+			if x.file == nil && x.dir == dir {
+				return x
+			}
+		}
+	}
+	return nil
+}
+
+// What a sync asks of a store's directory: a sync of it, of names removed from it too, or only to wait for one asked
+// before; or nothing, with no directory.
+@(private)
+Disk_Dir_Ask :: struct {
+	dir:     string,
+	removed: bool,
+	wait:    bool,
+}
+
+// Asks an fsync of each of these files, after all asked of it before, and what it asks of the directory, if it names
+// one, as one sync for the store whose token this is. With none, the sync is done at once, said so at the next settle
+// (host_deadline comes at once).
+@(private)
+disk_sync_ask :: proc(h: ^Host, token: u64, owner: u64, dir: Disk_Dir_Ask, files: ..^os.File) {
+	n := len(files) + int(dir.dir != "")
+	if n == 0 {
 		append(&h.disk.answers, Disk_Answer{token, !h.disk.failed[owner]})
 		return
 	}
-	if len(files) > 1 {
-		h.disk.groups[token] = {left = len(files), ok = true}
+	if n > 1 {
+		h.disk.groups[token] = {left = n, ok = true}
 	}
 	for f in files {
 		x := disk_file(h, f, owner)
 		op := new(Disk_Op)
 		op.file, op.sync, op.token = x, true, token
+		disk_ask(h, x, op)
+	}
+	if dir.dir != "" {
+		x := disk_dir(h, dir.dir, owner)
+		op := new(Disk_Op)
+		op.file, op.sync, op.token, op.removed, op.wait = x, true, token, dir.removed, dir.wait
 		disk_ask(h, x, op)
 	}
 }
@@ -175,10 +244,19 @@ disk_work :: proc(h: ^Host) {
 	sync.unlock(&q.lock)
 }
 
-// What the thread does: what the loop did before, the same call.
+// What the thread does: what the loop does of a sync it must have at once, the same calls.
 @(private)
 disk_do :: proc(op: ^Disk_Op) {
-	op.ok = os.sync(op.file.file) == nil
+	switch {
+	case op.wait:
+		op.ok = true // what came before it says, as it was done
+	case op.file.file != nil:
+		op.ok = file_durable(op.file.file)
+	case op.removed:
+		op.ok = dir_removed_durable(op.file.dir)
+	case:
+		op.ok = dir_durable(op.file.dir)
+	}
 }
 
 // Where a hook does the work: says it is done.
@@ -231,8 +309,10 @@ disk_advance :: proc(h: ^Host) {
 		free(op)
 		if len(x.queue) > 0 {
 			disk_give(h, x.queue[0])
-		} else if x.closing {
-			os.close(x.file)
+		} else if x.closing || x.file == nil {
+			if x.file != nil {
+				os.close(x.file)
+			}
 			for y, i in q.files {
 				if y == x {
 					ordered_remove(&q.files, i)
@@ -263,6 +343,7 @@ disk_collect :: proc(h: ^Host) {
 @(private)
 disk_file_free :: proc(x: ^Disk_File) {
 	delete(x.queue)
+	delete(x.dir)
 	free(x)
 }
 
@@ -312,6 +393,16 @@ disk_wait :: proc(h: ^Host, for_: ^Disk_File = nil) {
 	sync.guard(&q.lock)
 	for q.done == nil {
 		sync.cond_wait(&q.cond, &q.lock)
+	}
+}
+
+// Waits until nothing asked of a directory is left to do: before a sync of it made now, which a failure of one asked
+// before might otherwise not be told to (see disk_drain). What failed of it fails its disk.
+@(private)
+disk_drain_dir :: proc(h: ^Host, dir: string) {
+	for x := disk_find_dir(h, dir); x != nil; x = disk_find_dir(h, dir) {
+		disk_wait(h, x)
+		disk_advance(h)
 	}
 }
 
@@ -389,7 +480,7 @@ disk_end :: proc(h: ^Host) {
 		disk_advance(h)
 	}
 	for x in q.files {
-		if x.closing {
+		if x.closing && x.file != nil {
 			os.close(x.file)
 		}
 		disk_file_free(x)
