@@ -14,12 +14,13 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer, chat 7e4c66eb-f144-49c8-83a0-e9ab3c98a71a;
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
-- **Review queues (updated 10:00 UTC):**
-  - Neon: #48 (614b6c0), then the revised async-adoption design.
-  - Neon 2: #82 (403f6c5).
-  - Claude reviewer: #88 (792dfe5).
-  - Neon 3: #97 (credential standby), then the #68 audit, then #73's next head.
-  - Claude reviewer 3: #91 (bba4f8e), #80 on WING-PC (5cefb0f), the #98 audit, then the find/ deep hunt.
+- **Review queues (updated 11:00 UTC):**
+  - Neon: async adoption PR 1, when it's up.
+  - Neon 2: #82's fix (post-merge audit).
+  - Claude reviewer: the #101 audit.
+  - Neon 3: #73's rebased head, the #68 audit, #97's fixes.
+  - Claude reviewer 2 (still active): free; will audit #82.
+  - Claude reviewer 3: #104, then the find/ deep hunt.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -36,7 +37,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | #33 | ownership-followup | cloexec | 2 | after #44 |
 | #36 | ask-uncertain | ask | 3 | Neon 2 at ba7cd6a: 1 HIGH, 4 MEDIUM being fixed; then tab-load |
-| #80 | truncate-errors | fsync | 3 | 5cefb0f; Neon signed ae18349; Claude reviewer 3's WING-PC check pending |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
@@ -51,7 +51,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #97 | credential-standby | timers | 3 | c39e506 with Neon 3 |
 | #104 | echo-by-peer | timers | 3 | 14b1ea7 with Claude reviewer 3 |
-| #102 | adopt-design-2 | adopt | docs | the revised async-adoption design, with Neon |
+| — | adopt PR 1 + adopt-bench | adopt | 3 / 2 | staging plus holds (Tier 3); the bench tooling with the ticks_woke fix (Tier 2) |
 | — | ws-close-codes | e2e | 2 | #78 audit LOW: zspd echoes invalid close codes |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
@@ -87,6 +87,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #105 (eec38cb): main's selftest expected list;
 - #91 (1d19ef2), Tier 3, signed off by Claude reviewer 3;
 - #101 (e351333): cross-thread timeout deadlines, ring-full flushing, kqueue (Tier 2 by the coordinator); audit: Claude reviewer;
+- #102 (82ad1e7): the async-adoption design, approved by Neon;
+- #80 (97228dd), Tier 3, signed off by Neon and, for Windows, by Claude reviewer 2;
 - #88 (99dc711), THE CONVERGENCE FIX, Tier 3, signed off by the Claude reviewer;
 - #48 (c79ca2a), Tier 3, signed off by Neon after five rounds; the owner did the last rebase (one line in Session_Mark);
 - #96 (185850d): the async-adoption design doc and bench/rosters.py; Neon reviews the design before any code;
