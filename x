@@ -252,7 +252,7 @@ selftest) # that ./x test says every kind of test that fails: with one made to f
 	fi
 	# Exactly those: each kind, and nothing that did not fail. mirror_model runs beside the rest, so that what waits for
 	# such a job is held to it too.
-	expected="end_to_end forward luau-client mirror_model mirror_model-plain relay_settle testlog web-client web-tabs web-text zsp"
+	expected="end_to_end forward luau-client mirror_model mirror_model-plain relay_settle testlog web-client web-credential web-tabs web-text web-ws_close zsp"
 	said=$(LC_ALL=C sort -u build/failed | tr '\n' ' ' | sed 's/ $//')
 	if [ "$said" != "$expected" ]; then
 		echo "FAIL ./x test said '$said' failed, not '$expected'"
