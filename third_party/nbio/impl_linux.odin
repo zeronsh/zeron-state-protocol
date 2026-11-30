@@ -112,6 +112,15 @@ _Send_File :: struct {
 	pipe:   Handle,
 
 	splice: ^Operation,
+
+	// ZSP: the operation's own copies of the socket and the file, by which alone it acts, made as it begins, while its
+	// owner has them open: what it asks the kernel of is looked up by number only when it is done, after what is linked
+	// before it (splice B after A), or a tick or more later (after a stat or a poll), by when its owner may have closed
+	// what it gave, and the number be another's. Closed as it ends. 0 until made.
+	socket: linux.Fd,
+	file:   linux.Fd,
+	// ZSP: the stat or poll it waits on, while it does, rather than the kernel's splice: see _remove.
+	helper: ^Operation,
 }
 
 @(private="package")
@@ -481,9 +490,21 @@ _remove :: proc(target: ^Operation) {
 	// whoever removes an operation closes its handle at once, as they may: by then the number may be another file's,
 	// opened meanwhile by any thread, and what was removed would be done of that file. A write landed in it, a send went
 	// to another connection, a receive took what another connection was sent. Upstream gave it the kernel all the same.
+	// ZSP: a sending of a file waiting on its stat or its poll has nothing in the kernel to cancel: the helper is removed,
+	// and the sending ended now, as one cancelled, rather than going on when the helper is done, of a socket its owner
+	// let go of, or never ending, should the socket never take more.
+	if target.type == .Send_File && target.sendfile._impl.helper != nil {
+		helper := target.sendfile._impl.helper
+		target.sendfile._impl.helper = nil
+		_remove(helper)
+		target._impl.removal = (^Operation)(REMOVED)
+		handle_completed(target, -i32(linux.Errno.ECANCELED))
+		return
+	}
+
 	if unsubmitted(target) {
 		#partial switch target.type {
-		case .Accept, .Dial, .Read, .Write, .Recv, .Send, .Poll, .Open, .Stat:
+		case .Accept, .Dial, .Read, .Write, .Recv, .Send, .Poll, .Open, .Stat, .Send_File, ._Splice:
 			sqe := target._impl.sqe
 			linked := sqe.flags & {.IO_LINK, .IO_HARDLINK} // its link timeout, if any, stays tied to it, and ends with it
 			user_data := sqe.user_data
@@ -1198,12 +1219,31 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 
 	debug("sendfile_exec")
 
+	// ZSP: its own copies of what it was given, by which alone it acts from now on; see _Send_File.
+	if op.sendfile._impl.socket == 0 {
+		socket, serr := linux.fcntl(linux.Fd(op.sendfile.socket), linux.F_DUPFD_CLOEXEC, linux.Fd(3))
+		if serr != nil {
+			op.sendfile.err = TCP_Send_Error(net._tcp_send_error(serr))
+			queue.push_back(&op.l.completed, op)
+			return
+		}
+		file, ferr := linux.fcntl(linux.Fd(op.sendfile.file), linux.F_DUPFD_CLOEXEC, linux.Fd(3))
+		if ferr != nil {
+			linux.close(socket)
+			op.sendfile.err = FS_Error(ferr)
+			queue.push_back(&op.l.completed, op)
+			return
+		}
+		op.sendfile._impl.socket, op.sendfile._impl.file = socket, file
+	}
+
 	if op.sendfile._impl.splice == nil {
 		// First stat for the file size.
 		if op.sendfile.nbytes == SEND_ENTIRE_FILE {
 			debug("sendfile SEND_ENTIRE_FILE, doing stat")
 
-			stat_poly(op.sendfile.file, op, proc(stat_op: ^Operation, sendfile_op: ^Operation) {
+			op.sendfile._impl.helper = stat_poly(op.sendfile._impl.file, op, proc(stat_op: ^Operation, sendfile_op: ^Operation) {
+				sendfile_op.sendfile._impl.helper = nil
 				if stat_op.stat.err != nil {
 					sendfile_op.sendfile.err = stat_op.stat.err
 				} else if stat_op.stat.type != .Regular {
@@ -1237,7 +1277,7 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 
 		splice_op := _prep(op.l, proc(_: ^Operation) { debug("sendfile splice helper callback") }, ._Splice)
 		splice_op._splice.sendfile = op
-		splice_op._splice.file     = op.sendfile.file
+		splice_op._splice.file     = op.sendfile._impl.file
 		splice_op._splice.pipe     = rw[1]
 		splice_op._splice.off      = op.sendfile.offset
 		splice_op._splice.len      = op.sendfile.nbytes
@@ -1267,7 +1307,7 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		u64(uintptr(op)),
 		op.sendfile._impl.pipe,
 		-1,
-		linux.Fd(op.sendfile.socket),
+		op.sendfile._impl.socket,
 		-1,
 		u32(min(op.sendfile._impl.len - op.sendfile.sent, MAX_RW)),
 		{.NONBLOCK},
@@ -1349,7 +1389,8 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 
 			debug("sendfile needs to poll")
 
-			poll_op := poll_poly(op.sendfile.socket, .Send, op, proc(poll_op: ^Operation, sendfile_op: ^Operation) {
+			poll_op := poll_poly(TCP_Socket(op.sendfile._impl.socket), .Send, op, proc(poll_op: ^Operation, sendfile_op: ^Operation) {
+				sendfile_op.sendfile._impl.helper = nil
 				#partial switch poll_op.poll.result {
 				case .Ready:
 					// Do not enqueue a splice right away, we know there is at least one splice call worth of data in the kernel buffer.
@@ -1366,6 +1407,7 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 				handle_completed(sendfile_op, 0)
 			})
 
+			op.sendfile._impl.helper = poll_op
 			link_timeout(poll_op, op.sendfile.expires)
 			return false
 
@@ -1390,6 +1432,7 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 			_remove(splice_op)
 		}
 
+		sendfile_let_go(op)
 		return true
 	}
 
@@ -1402,7 +1445,24 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 	}
 
 	debug("sendfile completely done")
+	// ZSP: and its pipe's end it reads from, which the release left open, once for every file sent: its other end is
+	// closed by the splice that wrote into it, as it is done.
+	if op.sendfile._impl.pipe > 0 {
+		close(op.sendfile._impl.pipe)
+		op.sendfile._impl.pipe = 0
+	}
+	sendfile_let_go(op)
 	return true
+}
+
+// ZSP: closes a sending's own copies of its socket and file, as it ends: nothing of it is left to the kernel by them, but
+// what holds its own reference already, or has been made a no-op (see _remove).
+sendfile_let_go :: proc(op: ^Operation) {
+	if op.sendfile._impl.socket > 0 {
+		linux.close(op.sendfile._impl.socket)
+		linux.close(op.sendfile._impl.file)
+		op.sendfile._impl.socket, op.sendfile._impl.file = 0, 0
+	}
 }
 
 open_exec :: proc(op: ^Operation) {
