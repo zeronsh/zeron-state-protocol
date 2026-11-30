@@ -270,3 +270,36 @@ loop_timeouts_removed_and_made_as_others_fire :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A tick that waits for a timeout fires it, and returns: a caller ticking until it has fired ticks once. On Windows the
+// tick the wait ended returned without it, and the next fired it and then waited again, for whatever came next.
+@(test)
+loop_fires_a_timeout_in_the_tick_that_waits_for_it :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	socket, err := nbio.create_udp_socket(.IP4) // a read that never ends, so that each tick has something to wait for
+	if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
+	}
+	defer net.close(socket)
+	buf: [16]byte
+	read := nbio.recv_poly(socket, {buf[:]}, &buf, proc(_: ^nbio.Operation, _: ^[16]byte) {})
+	defer nbio.remove(read)
+	limit := nbio.timeout(time.Second, proc(_: ^nbio.Operation) {}) // what ends the wait that went on without it
+	defer nbio.remove(limit)
+	for _ in 0 ..< 5 {
+		fired := false
+		nbio.timeout_poly(5 * time.Millisecond, &fired, proc(_: ^nbio.Operation, fired: ^bool) {fired^ = true})
+		ticks := 0
+		start := time.tick_now()
+		for !fired && ticks < 3 {
+			testing.expect(t, nbio.tick() == nil)
+			ticks += 1
+		}
+		took := time.tick_since(start)
+		if !testing.expectf(t, fired && ticks == 1 && took < 500 * time.Millisecond, "a timeout of 5 ms fired %v after %d ticks, in %v", fired, ticks, took) {
+			return
+		}
+	}
+}

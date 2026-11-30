@@ -532,6 +532,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 
 	// ZSP: the wait is the port's for nothing, and the timer's, to the microsecond, for a while (see _Event_Loop.timer).
 	actual_timeout := wait_for(l, wait)
+	waited := actual_timeout != 0
 
 	for {
 		events: [256]win.OVERLAPPED_ENTRY
@@ -579,6 +580,13 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		// `events` was filled up, get more.
 		debug("GetQueuedCompletionStatusEx filled entire events buffer, getting more")
 		actual_timeout = 0
+	}
+
+	// ZSP: what the wait was for, if it was for a time: the timeouts due by now, fired in this tick, as on Linux and
+	// macOS. Upstream fired them in the next, after which it waited again, for whatever came next: a caller ticking
+	// until a timeout fired ticked once more, and waited for that, however long it was.
+	if waited {
+		check_timeouts(l)
 	}
 
 	// A wake, or another loop routing a completion to us, can leave work queued.
