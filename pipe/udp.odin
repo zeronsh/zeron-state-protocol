@@ -41,10 +41,16 @@ QUANTUM :: PACKET
 ACK_DELAY :: 5 * MS
 MAX_ACK_DELAY :: 25 * MS // that a peer's word is believed about
 MAX_PROBES :: 6
-PROBE_MOST :: 2_000 * MS // between them, unless the path is slower than that
+// Between them, however slow the path has seemed: what a stall made of the round trip's estimate (a peer that held its
+// acknowledgements for seconds) is no reason to ask after it less often once it may be gone. A path slower than this is
+// asked after more often than it answers, which costs a probe each, and a probe resends at most the oldest packet.
+PROBE_MOST :: 2_000 * MS
 // And with nothing heard for so long, at the least, however short the probes were: on a fast path six of them come to
 // less than a second, which a busy machine, or a relay's, can be silent for without being gone.
 LINK_DEAD :: Time(#config(ZSP_LINK_DEAD, 10_000)) * MS
+// The most a link waits, with nothing heard of what is in flight, before it gives up: MAX_PROBES and one more timeouts,
+// none longer than PROBE_MOST, or LINK_DEAD and the one timeout past it, whichever is later.
+LINK_GIVE_UP :: max((MAX_PROBES + 1) * PROBE_MOST, LINK_DEAD + PROBE_MOST)
 MAX_PATH_PROBES :: 3
 MAX_HEADER :: 11 // urgency, then a varint
 
@@ -149,6 +155,7 @@ Link :: struct {
 	in_flight:   int,
 	largest_acked: u64,
 	acked_any:   bool,
+	answered:    u64, // one more than the largest number acknowledged, of what was in flight or given up for lost
 	waiting:     Time, // since when, for word of what is in flight: more being sent is none
 	probes:      int,
 	quiet_since: Time, // since when nothing was heard of what is in flight, while probing
@@ -1342,8 +1349,15 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 		hi -= run + gap
 	}
 	if !any {
+		// Only what was given up for lost, as a probe on a path slower than PROBE_MOST is: it came all the same, and
+		// only a peer that is there can say so. Nothing is measured of it, but the link is not quiet.
+		if largest >= l.answered {
+			l.answered = largest + 1
+			l.probes, l.waiting = 0, now
+		}
 		return
 	}
+	l.answered = max(l.answered, largest + 1)
 	l.probes, l.waiting = 0, now
 	if newest != 0 {
 		rtt := max(f64(now - newest), 1)
@@ -1909,7 +1923,7 @@ link_floor :: proc(l: ^Link) -> f64 {
 @(private)
 link_timeout :: proc(l: ^Link) -> Time {
 	pto := Time(l.srtt + max(4 * l.rttvar, 1000)) + ACK_DELAY
-	return l.waiting + max(min(pto << uint(min(l.probes, 20)), PROBE_MOST), pto) + 1
+	return l.waiting + min(pto << uint(min(l.probes, 20)), PROBE_MOST) + 1
 }
 
 // When link_output must next be called, absent other reasons; zero for never.
