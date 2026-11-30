@@ -1068,3 +1068,275 @@ a_roster_after_keys_not_kept_is_not_kept :: proc(t: ^testing.T) {
 	sp.node.host.roster(sp, roster)
 	testing.expect(t, !os.exists(file_in(sp.dir, "roster")), "a roster kept after keys that were not")
 }
+
+// A crash, or power lost, at any point, and above all just after the node has said something that counts on a roster or
+// on keys it took: what it told a peer or a local client of them is in what it starts again from. A peer told of a
+// roster this device made, which it does not then keep, would hold a roster the space's own owner does not; a cell
+// sealed, or a list key given, under keys not kept, would be had by others and never again by this device. The node's
+// peer is another node, in memory, through whose eyes what was said is seen: the roster it holds, and the cells, each
+// of which the keys started again from must open; and its local client's list keys, each of which they must hold.
+@(test)
+power_cuts_leave_what_was_told_of_rosters_and_keys :: proc(t: ^testing.T) {
+	SEEDS :: #config(ZSP_HOST_TOLD_SEEDS, 40)
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test, keep = true)
+	c: Told_Counts
+	for seed in #config(ZSP_HOST_TOLD_FIRST, 0) ..< u64(#config(ZSP_HOST_TOLD_FIRST, 0)) + SEEDS {
+		testlog.forget(&q)
+		sweep_seed(t, "ZSP_HOST_TOLD_FIRST", "ZSP_HOST_TOLD_SEEDS", seed)
+		defer free_all(context.temp_allocator)
+		told_run(t, seed, &c)
+		if t.error_count > 0 {
+			break
+		}
+	}
+	if t.error_count == 0 && SEEDS > 1 {
+		testing.expectf(t, c.changes > 0 && c.at_once > 0 && c.rosters > 0 && c.cells > 0 && c.list_keys > 0 && c.cuts > 0 && c.kills > 0, "%d rosters made, %d of them followed by a crash at once; at the crash, peers held %d rosters made here, %d cells and %d list keys", c.changes, c.at_once, c.rosters, c.cells, c.list_keys)
+	}
+}
+
+@(private = "file")
+Told_Counts :: struct {
+	changes, at_once, rosters, cells, list_keys, cuts, kills: int,
+}
+
+// What a local client was told of keys: each scope's list key, as each Roster frame to it says (send_scopes).
+@(private = "file")
+told_list_keys :: proc(local: ^zsp.Session, into: ^map[zsp.Scope][dynamic]zsp.Key32) {
+	out := zsp.session_output(local)
+	r := zsp.Reader{buf = out}
+	for r.pos < len(r.buf) && !r.bad {
+		size := int(zsp.read_varint(&r))
+		frame := zsp.read_take(&r, size)
+		if r.bad || len(frame) == 0 || zsp.Message(frame[0]) != .Roster {
+			continue
+		}
+		f := zsp.Reader{buf = frame[1:]}
+		_ = zsp.read_u64(&f) // the clock
+		for f.pos < len(f.buf) && !f.bad {
+			scope := zsp.Scope(zsp.read_varint(&f))
+			_ = zsp.read_u8(&f)
+			key: zsp.Key32
+			copy(key[:], zsp.read_take(&f, 32))
+			if !f.bad {
+				if scope not_in into {
+					into[scope] = make([dynamic]zsp.Key32, context.temp_allocator)
+				}
+				append(&into[scope], key)
+			}
+		}
+	}
+	zsp.session_sent(local, len(out))
+}
+
+// What each end of a pair of sessions has to say, given the other, until neither has more.
+@(private = "file")
+told_pump :: proc(a, b: ^zsp.Session) {
+	for _ in 0 ..< 64 {
+		moved := false
+		for pair in ([2][2]^zsp.Session{{a, b}, {b, a}}) {
+			out := zsp.session_output(pair[0])
+			if len(out) > 0 {
+				moved = true
+				_ = zsp.session_input(pair[1], out)
+				zsp.session_sent(pair[0], len(out))
+			}
+		}
+		if !moved {
+			break
+		}
+	}
+}
+
+@(private = "file")
+told_run :: proc(t: ^testing.T, seed: u64, c: ^Told_Counts) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	root, err := os.make_directory_temp(base, "zsp-told-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(root)
+	defer os.remove_all(root)
+	state := rand.create(seed + 9300)
+	context.random_generator = rand.default_random_generator(&state)
+	seedkey: zsp.Key32 // the space's signing seed, which this device's owner holds
+	crypto.rand_bytes(seedkey[:])
+	space := zsp.ed25519_public(seedkey)
+	h := new(Host)
+	defer free(h)
+	dir := file_in(root, "a")
+	power_hooks(h)
+	power.t, power.seed = t, seed
+	power.failing = rand.int_max(4) == 0
+	testing.expect(t, host_init(h, {dir = dir, full = true}))
+	power_hooks(h)
+	sp := space_open(h, space)
+	power_wrap(sp)
+	space_dir := strings.clone(sp.dir)
+	defer delete(space_dir)
+
+	// The peer, which reads, and a third device, revoked and admitted again so that what the first could read is
+	// rotated: each rotation, like each new scope, new keys.
+	peer_secret, third_secret: zsp.Key32
+	crypto.rand_bytes(peer_secret[:])
+	crypto.rand_bytes(third_secret[:])
+	peer_keys, third: zsp.Keyring
+	zsp.keyring_init(&peer_keys, peer_secret)
+	zsp.keyring_init(&third, third_secret)
+	defer zsp.keyring_destroy(&peer_keys)
+	defer zsp.keyring_destroy(&third)
+	none: zsp.Roster
+	d := zsp.draft_from(&none, (sp.node.now + 1) << 16)
+	home := zsp.draft_scope(&d)
+	zsp.draft_grant(&d, sp.keys.device, sp.keys.signer, home, {.Read, .Write}).owner = true
+	zsp.draft_grant(&d, peer_keys.device, peer_keys.signer, home, {.Read, .Write})
+	zsp.draft_grant(&d, third.device, third.signer, home, {.Read, .Write})
+	first, signed := zsp.roster_sign(&sp.keys, seedkey, &d, context.temp_allocator)
+	testing.expect(t, signed)
+	testing.expect(t, zsp.node_adopt(&sp.node, first))
+	first_serial := sp.node.roster.serial
+
+	peer_disk: zsp.Memory_Disk
+	defer zsp.memory_disk_destroy(&peer_disk)
+	peer: zsp.Node
+	testing.expect(t, zsp.node_init(&peer, zsp.memory_disk(&peer_disk), space, &peer_keys, true))
+	peer.now = sp.node.now // as their clocks agree: else what is written here is from its future
+	defer zsp.node_destroy(&peer)
+	testing.expect(t, zsp.node_adopt(&peer, first))
+	ours := zsp.session_open(&sp.node, .Peer, false, peer_keys.device)
+	theirs := zsp.session_open(&peer, .Peer, true, sp.keys.device)
+	local := open_local_session(t, sp, space, {{0, {.Read, .Write}, 0}})
+	list_keys := make(map[zsp.Scope][dynamic]zsp.Key32, context.temp_allocator)
+	rows := make([dynamic]zsp.Id, context.temp_allocator)
+	told_pump(ours, theirs)
+	told_list_keys(local, &list_keys)
+
+	steps := 20 + rand.int_max(120)
+	just_changed := false
+	for _ in 0 ..< steps {
+		just_changed = false
+		switch r := rand.int_max(100); {
+		case r < 12:
+			// A change made here: a scope, or the third revoked from one or let in again, given the node by its embedder
+			// or by a local client, as zspd's admin commands give it.
+			now := max(sp.node.clock, sp.node.now << 16) + 1 << 16
+			more := zsp.draft_from(&sp.node.roster, now)
+			switch rand.int_max(3) {
+			case 0:
+				scope := zsp.draft_scope(&more)
+				zsp.draft_grant(&more, peer_keys.device, peer_keys.signer, scope, {.Read, .Write})
+				zsp.draft_grant(&more, third.device, third.signer, scope, {.Read, .Write})
+			case 1:
+				zsp.draft_revoke(&more, third.device, sp.node.roster.scopes[rand.int_max(len(sp.node.roster.scopes))].id)
+			case:
+				for info in sp.node.roster.scopes {
+					zsp.draft_grant(&more, third.device, third.signer, info.id, {.Read, .Write})
+				}
+			}
+			bytes, ok := zsp.roster_sign(&sp.keys, seedkey, &more, context.temp_allocator)
+			if !ok {
+				break
+			}
+			if rand.int_max(2) == 0 {
+				_ = zsp.node_adopt(&sp.node, bytes)
+			} else {
+				frame := make([dynamic]byte, context.temp_allocator)
+				at := zsp.frame_begin(&frame, .Roster)
+				append(&frame, ..bytes)
+				zsp.frame_end(&frame, at)
+				_ = zsp.session_input(local, frame[:])
+			}
+			c.changes += 1
+			just_changed = true
+		case r < 40:
+			// A cell, sealed under the latest keys of a scope.
+			info := sp.node.roster.scopes[rand.int_max(len(sp.node.roster.scopes))]
+			body := make([]byte, 16 + rand.int_max(64), context.temp_allocator)
+			crypto.rand_bytes(body)
+			id := zsp.node_id(&sp.node, info.id)
+			place: [24]byte
+			zsp.put_u64(place[:], u64(info.id) << 32 | 5)
+			zsp.put_u64(place[8:], 5)
+			if zsp.node_write(&sp.node, {{id, zsp.PLACE, .Place, zsp.node_stamp(&sp.node), place[:]}, {id, zsp.DATA, .Value, zsp.node_stamp(&sp.node), body}}) {
+				append(&rows, id)
+			}
+		case r < 60:
+			told_pump(ours, theirs)
+			told_list_keys(local, &list_keys)
+		case r < 64:
+			zsp.store_sync_start(&sp.node.store)
+		case r < 66:
+			zsp.store_checkpoint_start(&sp.node.store)
+		case r < 92:
+			if len(power.given) > 0 {
+				power_do(h, rand.int_max(len(power.given)))
+			}
+		case:
+			power_collect(h)
+			file_disk_settle(&sp.disk)
+		}
+		if just_changed && rand.int_max(3) == 0 {
+			// What it said of it, said at once, and the crash then and there.
+			told_pump(ours, theirs)
+			told_list_keys(local, &list_keys)
+			c.at_once += 1
+			break
+		}
+		if sp.node.failed {
+			break
+		}
+	}
+	// Whatever was said is said, crash or not: as far as the pipes took it.
+	told_pump(ours, theirs)
+	told_list_keys(local, &list_keys)
+
+	// Killed outright, or power lost: what this device starts again from, in a directory of its own.
+	image := file_in(root, "image")
+	if rand.int_max(2) == 0 {
+		power_image(space_dir, image)
+		c.cuts += 1
+	} else {
+		power_kill(space_dir, image)
+		c.kills += 1
+	}
+	secret := h.secret
+	power_bury(h)
+	power_reset()
+	again: zsp.Keyring
+	zsp.keyring_init(&again, secret)
+	defer zsp.keyring_destroy(&again)
+	if kept, read := read_file(file_in(image, "keys"), context.temp_allocator); read {
+		testing.expectf(t, zsp.keyring_load(&again, kept), "seed %d: the keys kept do not open", seed)
+	}
+	disk: File_Disk
+	testing.expect(t, file_disk_open(&disk, image))
+	n: zsp.Node
+	testing.expectf(t, zsp.node_init(&n, file_disk(&disk), space, &again, true), "seed %d: the store opens", seed)
+	defer zsp.node_destroy(&n)
+	roster, read := read_file(file_in(image, "roster"), context.temp_allocator)
+	if read {
+		before, _ := read_file(file_in(image, "roster.old"), context.temp_allocator)
+		testing.expectf(t, zsp.node_resume(&n, before, roster), "seed %d: the roster kept is not sound", seed)
+	}
+
+	// The peer holds no roster made here that is not kept here.
+	c.rosters += int(peer.roster.serial > first_serial)
+	testing.expectf(t, peer.roster.serial <= n.roster.serial, "seed %d: a peer was told of roster %x, and what is kept is %x", seed, peer.roster.serial, n.roster.serial)
+	// Every cell it was given opens under the keys kept.
+	for id in rows {
+		scan := zsp.row_scan(&peer.store, id)
+		for cell in zsp.row_next(&peer.store, &scan) {
+			cell := cell
+			cell.body = slice.clone(cell.body, context.temp_allocator)
+			c.cells += 1
+			testing.expectf(t, zsp.cell_open(&again, &n.roster, &cell), "seed %d: a peer was given a cell of scope %d sealed under keys not kept", seed, zsp.row_scope(id))
+		}
+	}
+	// Every list key the local client was given is kept.
+	for scope, keys in list_keys {
+		k := zsp.keyring_scope(&again, scope)
+		for key in keys {
+			c.list_keys += 1
+			testing.expectf(t, k != nil && k.list_key == key, "seed %d: a local client was given scope %d's list key, which is not kept", seed, scope)
+		}
+	}
+}
