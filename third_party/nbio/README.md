@@ -68,13 +68,31 @@ io_uring (Linux), `impl_linux.odin`:
   the release gave the kernel the entry all the same, by then of whatever had the number: a write landed in another file,
   a send went to another connection, a receive took what another connection was sent (`host/nbio_reuse_posix_test.odin`).
   One the kernel was given already holds its own file, whatever is closed, and is cancelled as before.
+- `_remove`: every kind of operation is made a no-op so, a close and a timeout among them (the switch is exhaustive): a
+  close removed before it was submitted closed whatever had the number by then.
+- `remove_callback`: a cancel the kernel finds nothing to cancel for (`-ENOENT`) is not asked again: the operation is
+  done already, its completion to come, and taken then as a removal that took. The release asked again, every tick, for
+  ever, for one the kernel was never to hear of again.
+- `_flush_unqueued`, `__tick`: an operation removed while it waited for room in the ring ends as one cancelled, through
+  `handle_completed`, so that what it holds is let go of (a socket made to dial, a path to open, a receive's or send's
+  buffers, a sending's pipe and copies); the release put it back in the pool as it was. One done outside the kernel lets
+  go of a receive's or send's buffers too, and, removed, of what `let_go` lets go of.
 - `sendfile_exec`, `sendfile_callback`, `_remove`: a file's sending acts only by its own copies of the socket and the file
   (`F_DUPFD_CLOEXEC`, made as it begins, closed as it ends). The kernel looks up a splice's handle when the splice is
   done, which for splice B is after A, and the sending goes on after a stat or a poll, ticks later: by the number its
   owner gave, which the owner may have closed by then, removing the sending, and so of whatever had the number. A sending
   removed while it waits on its stat or its poll is ended at once, as cancelled; the release went on with it once the
   stat or poll was done, and one whose socket never took more never ended. And the end of its pipe it reads from is
-  closed as it ends, which the release left open once for every file sent.
+  closed as it ends, which the release left open once for every file sent. A sending removed stops at its next step,
+  sending nothing more and telling nothing more of its progress; the release went on to the end of the file, calling back
+  after each part. Its splice from the file is kept, idle, between parts (`_Splice.idle`), and, idle, is let go of
+  directly as the sending ends, rather than removed, which asked the kernel for ever to cancel what it had nothing of; nor
+  is it put back in the pool when the pipe is full, the sending still holding it, as the release did. All a sending holds
+  is let go of by one procedure, however it ends (`sendfile_let_go`).
+
+kqueue, `timeout_and_delete`, `cleanup`: an operation whose event's deletion is queued goes back to the pool only once
+kqueue has been given the deletion (`.Deleted`, as `_Event_Loop.retired` does for a timer's): held back behind a full
+queue, kqueue could say the event came, naming an operation freed or reused.
 
 kqueue (macOS, the BSDs), `impl_posix.odin`:
 - `add_pending` and `timeout_and_delete`: looked up, then assigned, rather than `map_entry` (#8642).

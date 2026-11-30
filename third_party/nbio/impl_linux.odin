@@ -133,6 +133,8 @@ _Splice :: struct {
 	written: int,
 
 	sendfile: ^Operation,
+	// ZSP: done with its last splice, and waiting for the sending to ask the next: nothing of it is in the kernel.
+	idle:     bool,
 }
 
 @(private="package")
@@ -236,8 +238,16 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			completed := queue.pop_front(&l.completed)
 			if completed._impl.removal == nil {
 				completed.cb(completed)
-			} else if completed._impl.removal != (^Operation)(REMOVED) {
-				completed._impl.removal._remove.target = nil
+			} else {
+				if completed._impl.removal != (^Operation)(REMOVED) {
+					completed._impl.removal._remove.target = nil
+				}
+				let_go(completed) // ZSP: what a removed one holds, as handle_completed lets go of it
+			}
+			// ZSP: and its buffers, as handle_completed lets go of them: upstream kept them for good.
+			#partial switch completed.type {
+			case .Send: bufs_delete(&completed.send._impl.bufs, completed.send.bufs, l.allocator)
+			case .Recv: bufs_delete(&completed.recv._impl.bufs, completed.recv.bufs, l.allocator)
 			}
 			if !completed.detached {
 				pool.put(&l.operation_pool, completed)
@@ -347,15 +357,11 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		for _ in 0..<n {
 			unqueued := queue.pop_front(&l.unqueued)
 
-			if unqueued._impl.removal != nil {
+			if unqueued._impl.removal != nil && unqueued.type != ._Remove {
+				// ZSP: ended as a removal that took, as any other does, so that what it holds is let go of: a socket dialled,
+				// a path to open, a receive's or send's buffers, a sending's pipe and copies. Upstream put it back in the pool.
 				debug(unqueued.type, "was removed and has not been on the ring yet")
-				if unqueued._impl.removal != (^Operation)(REMOVED) {
-					// Set the removal target to nil to indicate we've already done it.
-					unqueued._impl.removal._remove.target = nil
-				}
-				if !unqueued.detached {
-					pool.put(&l.operation_pool, unqueued)
-				}
+				handle_completed(unqueued, -i32(linux.Errno.ECANCELED))
 				continue
 			} else if unqueued.type == ._Remove {
 				if unqueued._remove.target == nil {
@@ -503,8 +509,10 @@ _remove :: proc(target: ^Operation) {
 	}
 
 	if unsubmitted(target) {
-		#partial switch target.type {
-		case .Accept, .Dial, .Read, .Write, .Recv, .Send, .Poll, .Open, .Stat, .Send_File, ._Splice:
+		switch target.type {
+		case .None, ._Remove, ._Link_Timeout:
+			unreachable() // never removed, nor held in the ring as an operation of its own
+		case .Accept, .Close, .Dial, .Read, .Recv, .Send, .Write, .Timeout, .Poll, .Send_File, .Open, .Stat, ._Splice:
 			sqe := target._impl.sqe
 			linked := sqe.flags & {.IO_LINK, .IO_HARDLINK} // its link timeout, if any, stays tied to it, and ends with it
 			user_data := sqe.user_data
@@ -635,29 +643,29 @@ handle_completed :: proc(op: ^Operation, res: i32) {
 		}
 	}
 
-	// ZSP: what a removed operation got all the same, before its removal took, let go of: its callback is not called,
-	// so nobody else will. Upstream left an accepted or connected socket open for good.
-	let_go :: proc(op: ^Operation) {
-		#partial switch op.type {
-		case .Accept:
-			if op.accept.err == nil && op.accept.client > 0 {
-				close(op.accept.client)
-			}
-		case .Dial:
-			// One that failed closed its socket already, in dial_callback.
-			if op.dial.err == nil && op.dial.socket > 0 {
-				close(op.dial.socket)
-			}
-		case .Open:
-			if op.open.err == nil && op.open.handle > 0 {
-				close(op.open.handle)
-			}
-		}
-	}
-
 	cleanup :: proc(op: ^Operation) {
 		if !op.detached {
 			pool.put(&op.l.operation_pool, op)
+		}
+	}
+}
+
+// ZSP: what a removed operation got all the same, before its removal took, let go of: its callback is not called,
+// so nobody else will. Upstream left an accepted or connected socket open for good.
+let_go :: proc(op: ^Operation) {
+	#partial switch op.type {
+	case .Accept:
+		if op.accept.err == nil && op.accept.client > 0 {
+			close(op.accept.client)
+		}
+	case .Dial:
+		// One that failed closed its socket already, in dial_callback.
+		if op.dial.err == nil && op.dial.socket > 0 {
+			close(op.dial.socket)
+		}
+	case .Open:
+		if op.open.err == nil && op.open.handle > 0 {
+			close(op.open.handle)
 		}
 	}
 }
@@ -752,15 +760,9 @@ remove_callback :: proc(op: ^Operation, res: i32) -> bool {
 	assert(target._impl.removal == op)
 
 	if err == .ENOENT {
-		debug("remove ENOENT, trying again")
-
-		enqueue(op, uring.async_cancel(
-			&op.l.ring,
-			u64(uintptr(target)),
-			u64(uintptr(op)),
-		))
-
-		return false
+		// ZSP: nothing of it in the kernel to cancel: done already, its completion to come, which is then taken as a removal
+		// that took. Upstream asked again, and again for ever, for one the kernel was never to hear of again.
+		debug("remove ENOENT, done already")
 	} else if err == .EALREADY {
 		debug("remove is accepted and will be tried")
 	} else if err != nil {
@@ -1271,6 +1273,7 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		err := linux.pipe2(&rw, {.NONBLOCK, .CLOEXEC})
 		if err != nil {
 			op.sendfile.err = FS_Error(err)
+			sendfile_let_go(op) // ZSP: its copies, which upstream had none of
 			queue.push_back(&op.l.completed, op)
 			return
 		}
@@ -1290,6 +1293,7 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 	splice_op: ^Operation
 	if !splice_done {
 		splice_op = op.sendfile._impl.splice
+		splice_op._splice.idle = false
 		enqueue(splice_op, uring.splice(
 			&splice_op.l.ring,
 			u64(uintptr(splice_op)),
@@ -1333,6 +1337,12 @@ splice_callback :: proc(op: ^Operation, res: i32) -> bool {
 			// Splice A (from file to pipe) would block, this means the buffer is full and it first needs
 			// to be sent over the socket by splice B (from pipe to socket).
 			// So we don't do anything here, once a splice B completes a new splice A will be created.
+			// ZSP: and it is kept for that, idle: upstream let it go back to the pool, the sending still holding it.
+			if op._splice.sendfile != nil {
+				op._splice.idle = true
+				return false
+			}
+			close(op._splice.pipe)
 
 		case:
 			// Splice A (from file to pipe) error, we need to close the pipes, cancel the pending splice B,
@@ -1362,6 +1372,7 @@ splice_callback :: proc(op: ^Operation, res: i32) -> bool {
 	sendfile_op := op._splice.sendfile
 	if sendfile_op != nil {
 		if op._splice.written < sendfile_op.sendfile.nbytes {
+			op._splice.idle = true // ZSP: until the sending asks its next: see sendfile_let_go
 			return false
 		}
 
@@ -1386,6 +1397,13 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 			// Splice B (from pipe to socket) would block. We are waiting on the remote to read more
 			// of our buffer before we can send more to it.
 			// We use a poll to find out when this is.
+
+			// ZSP: unless it was removed meanwhile, when it ends, as cancelled: upstream went on with it, and called back
+			// once it was done, to an owner who had let go of what it was given.
+			if removing(op) {
+				op.sendfile.err = TCP_Send_Error.Timeout
+				break
+			}
 
 			debug("sendfile needs to poll")
 
@@ -1418,46 +1436,51 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 		}
 	}
 
+	if op.sendfile.err == nil && res >= 0 {
+		op.sendfile.sent += int(res)
+		if op.sendfile.sent < op.sendfile._impl.len {
+			// ZSP: unless removed meanwhile, as above.
+			if removing(op) {
+				op.sendfile.err = TCP_Send_Error.Timeout
+			} else {
+				debug("sendfile not completely done yet")
+				sendfile_exec(op)
+				if op.sendfile.progress_updates { op.cb(op) }
+				return false
+			}
+		}
+	}
+
 	if op.sendfile.err != nil {
 		debug("sendfile error")
-
-		if op.sendfile._impl.pipe > 0 {
-			close(op.sendfile._impl.pipe)
-		}
-
-		splice_op := op.sendfile._impl.splice
-		if splice_op != nil {
-			assert(splice_op.type == ._Splice)
-			splice_op._splice.sendfile = nil
-			_remove(splice_op)
-		}
-
-		sendfile_let_go(op)
-		return true
-	}
-
-	op.sendfile.sent += int(res)
-	if op.sendfile.sent < op.sendfile._impl.len {
-		debug("sendfile not completely done yet")
-		sendfile_exec(op)
-		if op.sendfile.progress_updates { op.cb(op) }
-		return false
-	}
-
-	debug("sendfile completely done")
-	// ZSP: and its pipe's end it reads from, which the release left open, once for every file sent: its other end is
-	// closed by the splice that wrote into it, as it is done.
-	if op.sendfile._impl.pipe > 0 {
-		close(op.sendfile._impl.pipe)
-		op.sendfile._impl.pipe = 0
+	} else {
+		debug("sendfile completely done")
 	}
 	sendfile_let_go(op)
 	return true
 }
 
-// ZSP: closes a sending's own copies of its socket and file, as it ends: nothing of it is left to the kernel by them, but
-// what holds its own reference already, or has been made a no-op (see _remove).
+// ZSP: lets go of all a sending holds, as it ends however it ends, once: the end of its pipe it reads from (which
+// upstream left open once for every file sent), its splice from the file (let go of now if it is idle, nothing of it
+// being in the kernel, else removed, closing its end of the pipe as it ends; upstream removed even an idle one, and was
+// told for ever that there was nothing to cancel), and its own copies of its socket and file. Nothing of the sending is
+// left to the kernel by those, but what holds its own reference already, or has been made a no-op (see _remove).
 sendfile_let_go :: proc(op: ^Operation) {
+	if op.sendfile._impl.pipe > 0 {
+		close(op.sendfile._impl.pipe)
+		op.sendfile._impl.pipe = 0
+	}
+	if splice_op := op.sendfile._impl.splice; splice_op != nil {
+		assert(splice_op.type == ._Splice)
+		op.sendfile._impl.splice = nil
+		splice_op._splice.sendfile = nil
+		if splice_op._splice.idle {
+			close(splice_op._splice.pipe)
+			pool.put(&op.l.operation_pool, splice_op)
+		} else {
+			_remove(splice_op)
+		}
+	}
 	if op.sendfile._impl.socket > 0 {
 		linux.close(op.sendfile._impl.socket)
 		linux.close(op.sendfile._impl.file)

@@ -658,6 +658,7 @@ Operation_Flag :: enum {
 	EOF,
 	Error,
 	Retired, // ZSP: done with, and waiting for kqueue to have been told so: see _Event_Loop.retired
+	Deleted, // ZSP: its event's deletion queued for kqueue, which may name it until given it: see timeout_and_delete
 }
 Operation_Flags :: bit_set[Operation_Flag]
 
@@ -745,11 +746,14 @@ handle_completed :: proc(op: ^Operation) {
 	} 
 
 	cleanup :: proc(op: ^Operation) {
-		if .Has_Timeout in op._impl.flags {
-			remove_link_timeout(op)
+		if .Has_Timeout in op._impl.flags || .Deleted in op._impl.flags {
+			if .Has_Timeout in op._impl.flags {
+				remove_link_timeout(op)
+			}
 			// ZSP: kqueue has its timer, with this operation in it, until the deletion just queued is given to it, which
 			// may be ticks away when the queue is full: it goes back to the pool only then (see _Event_Loop.retired).
 			// Upstream put it back at once, and a timer firing meanwhile handed the loop an operation freed or reused.
+			// So too one whose event's deletion is queued (timeout_and_delete).
 			if !op.detached {
 				op._impl.flags += {.Retired}
 				op._impl.given_at = queued(op.l)
@@ -1591,6 +1595,10 @@ timeout_and_delete :: proc(target: ^Operation) {
 			filter = filter,
 			flags  = {.Delete, .Disable, .One_Shot},
 		})
+		// ZSP: until kqueue is given the deletion, which may be ticks away when the queue is full, it may say the event
+		// came, naming this operation: so it goes back to the pool only then, as one with a timer does (cleanup).
+		// Upstream put it back at once, and kqueue handed the loop an operation freed or reused.
+		target._impl.flags += {.Deleted}
 	} else {
 		debug("remove without delete event, because target is not in kernel")
 	}
