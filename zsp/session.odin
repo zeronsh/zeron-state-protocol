@@ -47,8 +47,9 @@ Session :: struct {
 	peer:      Key32,
 	relay:     bool, // dialled as a relay, at a key known to be one's
 	// Dialled to stand by, carrying nothing, until its host promotes it (session_promote): it says hello, and hears the
-	// other end's, but is never ready, and reads nothing more meanwhile; admitted, once anything more comes, as a relay
-	// says anything more only once it has let it in; and held, should it have been ready but for standing by.
+	// other end's, but is never ready, and reads nothing more meanwhile; and held, should it have been ready but for
+	// standing by. Of any session, admitted once a whole frame comes after the other end's hello that is neither a hello
+	// nor an error, as nothing else is said until the other end has let it in.
 	standby:   bool,
 	admitted:  bool,
 	held:      bool,
@@ -456,18 +457,26 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			break
 		}
 		frame := r.buf[r.pos:][:n]
-		if s.standby && s.greeted {
-			// Standing by: a whole frame after the hello says the other end let it in, unless it says why not, or is a
-			// hello again, which nothing says twice. It is read once the session is promoted, as all after it is.
+		if s.greeted && !s.admitted {
+			// A whole frame after the hello says the other end let this one in, unless it says why not, or is a hello
+			// again, which nothing says twice: nothing else is said before it has (see session_accept). So it is known,
+			// of any session, whether it was let in, rather than whether it is ready, which a dialler that holds the
+			// roster is as soon as the other end's hello comes, before it is judged.
 			#partial switch Message(frame[0]) {
 			case .Error:
 			case .Hello:
-				session_fail(s, .Malformed)
-				break frames
+				if s.standby {
+					session_fail(s, .Malformed)
+					break frames
+				}
 			case:
 				s.admitted = true
-				break frames
 			}
+		}
+		if s.standby && s.admitted {
+			// Standing by: read once the session is promoted, as all after it is; held meanwhile as a stalled read is.
+			stalled = true
+			break frames
 		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		if !frame_step(s, frame) {

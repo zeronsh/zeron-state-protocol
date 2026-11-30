@@ -907,11 +907,12 @@ dialers_run :: proc(t: f64) {
 
 // A session asked whether it is still there as the credential changed that is there, and let in, answering: what stood by
 // for it is let go of. One yet to be let in is not taken to answer by anything it hears, as a relay answers pings and says
-// its hello before it judges what it is presented: so what stands by for it goes on standing by, to be let in first.
+// its hello before it judges what it is presented, nor by being ready, which a device that holds a roster already is
+// once the relay's hello comes: so what stands by for it goes on standing by, to be let in first.
 @(private)
 dialer_answered :: proc(c: ^Conn) {
 	d := c.dialer
-	if d == nil || d.conn != c || !d.renewing || c.session == nil || !c.session.ready {
+	if d == nil || d.conn != c || !d.renewing || c.session == nil || !c.session.admitted {
 		return
 	}
 	d.renewing = false
