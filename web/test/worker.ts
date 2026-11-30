@@ -206,8 +206,10 @@ Object.defineProperty(globalThis, "FileSystemFileHandle", { value: Entry, config
 let workers = 0;
 // One at a time, for each takes `self` as it is while its module is evaluated: two at once would both take the second's.
 let making: Promise<unknown> = Promise.resolve();
+let importing = 0; // workers whose module is being read and run, which no clock of a test's waits on
 function worker(): Promise<{ said: Report[]; tell: (data: unknown) => Promise<void>; watch: (f: (r: Report) => void) => void }> {
-  const made = making.then(workerNow);
+  importing++;
+  const made = making.then(workerNow).finally(() => importing--);
   making = made.catch(() => {});
   return made;
 }
@@ -1082,10 +1084,11 @@ for (const when of ["heard of", "not yet heard of"] as const) {
   }
 }
 
-// A new leader that says so and then answers nothing, not even whether it is there, is given up on as any holder is, asked
-// after a silence and given up on after as long again, from when the one before was last heard from: and what was asked
-// of the one before, which may have done it as it went, is Uncertain; what may be asked again, plainly failed. On a clock
-// the test moves.
+// A new leader that says so and then answers nothing, not even whether it is there, is given up on as any holder is: asked
+// as it is heard of, for it may hold the store rather than the one this worker had, and asked again as the silence then
+// running ends with no answer to that, whatever the one before said in it, and given up on after a silence more, asked and
+// unanswered: and what was asked of the one before, which may have done it as it went, is Uncertain; what may be asked
+// again, plainly failed. On a clock the test moves, the silence running from when the worker first asked, at 0.
 await clocked(async (advance, turns) => {
   void request("zsp:leader-lost", () => new Promise<void>(() => {})); // in line behind it, for good
   let anyone = 0;
@@ -1107,13 +1110,16 @@ await clocked(async (advance, turns) => {
   leaders.postMessage({ holding: true, from: "next" }); // the new one, which then answers nothing
   leaders.postMessage({ leader: true, from: "next" });
   await turns();
-  // Heard from last as it heard of the new one: the rest of that silence, a silence, and as long again asked.
-  const asked = anyone; // as it heard of the new one
+  const asked = anyone; // as it heard of the new one, and asked
   const locked = () => w.said.some((r) => "failed" in r && r.name === "StoreLocked");
-  await advance(2 * 3000);
-  assert.equal(anyone, asked + 1, "the new leader was not asked whether it is there after a silence");
-  assert(!locked(), "given up on before it was asked whether it is there");
-  await advance(3000);
+  await advance(3000 - 1);
+  assert.equal(anyone, asked, "the new leader was asked again before the silence ended");
+  await advance(1);
+  assert.equal(anyone, asked + 1, "the new leader, unanswered, was not asked again as the silence ended");
+  assert(!locked(), "given up on as it was asked again");
+  await advance(3000 - 1);
+  assert(!locked(), "given up on before a silence passed after it was asked again");
+  await advance(1);
   assert(locked(), "the new leader, asked and silent, was not given up on after as long again");
   assert.match(answered(w.said, 1)?.error ?? "", /may or may not have been done/, JSON.stringify(w.said));
   assert.equal(answered(w.said, 1)?.name, "Uncertain", "what the leader that went may have done was said plainly to have failed");
@@ -1406,8 +1412,54 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   const asked = ["first", "second", "third"];
   for (const p of asked) spy.postMessage({ anyone: true, probe: p });
   await until("every one asking is answered", () => asked.every((p) => answeredFor.has(p)), 2000);
+  // And asked by more within the second than it keeps, it answers every one, at once, none let go of unanswered.
+  const crowd = Array.from({ length: 70 }, (_, i) => `crowd ${i}`);
+  for (const p of crowd) spy.postMessage({ anyone: true, probe: p });
+  await until("every one of a crowd asking is answered", () => crowd.every((p) => answeredFor.has(p)), 2000).catch(() => {});
+  const unanswered = crowd.filter((p) => !answeredFor.has(p));
+  assert.deepEqual(unanswered, [], "asked by a crowd within the second, it let some go unanswered");
   spy.close();
   await a.tell({ ask: 9, op: "close", args: [] });
+}
+
+// What a holder was to answer at the end of the second, asked within it, is the leadership's that was asked: should it let go
+// of the store first, and come to hold it again, the next leadership says nothing of it, unprompted, nor counts having said
+// so as being there: stuck opening the store, it answers the first asking of its own, as any holder having got on since it
+// came to hold the store does.
+{
+  const store = "asked-across";
+  const w = await worker();
+  await w.tell({ open: { name: store } });
+  await w.tell({ ask: 1, op: "create", args: [] });
+  const heard: { probes: string[]; from?: string }[] = [];
+  const spy = new Channel("zsp:" + store);
+  spy.onmessage = (e) => {
+    const d = e.data as { here?: true; probes?: string[]; from?: string };
+    if (d.here) heard.push({ probes: d.probes ?? [], from: d.from });
+  };
+  spy.postMessage({ anyone: true, probe: "first" });
+  await until("it says it is there", () => heard.some((h) => h.probes.includes("first")));
+  const before = heard[0].from;
+  spy.postMessage({ anyone: true, probe: "within the second" }); // to be answered at its end
+  await sleep(20);
+  failFlush = "*";
+  await w.tell({ ask: 2, op: "scope", args: [] }); // its node fails, and it lets go of the store
+  await until("its node fails", () => w.said.some((r) => "failed" in r));
+  failFlush = undefined;
+  await until("the store is let go of", () => !locks.has("zsp:" + store));
+  const tree = pause(store, "tree");
+  void w.tell({ ask: 3, op: "identity", args: [] }); // and so it holds it again, and is stuck opening it
+  await tree.reached;
+  await sleep(1000 + 100); // past the end of the second the first leadership was asked within
+  const unprompted = heard.filter((h) => h.from !== before && !h.probes.length);
+  spy.postMessage({ anyone: true, probe: "of the next" });
+  await until("the next leadership answers its first asking, stuck", () => heard.some((h) => h.probes.includes("of the next")), 1000 + 500).catch(() => {});
+  const answeredNext = heard.some((h) => h.probes.includes("of the next"));
+  tree.release();
+  await w.tell({ ask: 9, op: "close", args: [] });
+  spy.close();
+  assert.deepEqual(unprompted, [], "the next leadership said it is there, unprompted, of what the one before was asked");
+  assert(answeredNext, "the next leadership, stuck, did not answer its first asking");
 }
 
 // A holder asked whether it is there as it gets nowhere opening the store, since it last said so, says nothing then, for it
@@ -1523,6 +1575,54 @@ await clocked(async (_advance, turns) => {
     spy.close();
   }
   for (const w of [f, b]) await w.tell({ ask: 9, op: "close", args: [] });
+});
+
+// A follower that doubts which holds the store, as it hears another say it does, says nothing more to the holder it has
+// until its own asking is answered: and should that asking go unanswered, however (here it never reaches the holder), the
+// follower asks again after a silence, though the holder it had is heard all along answering others, which is no answer
+// to its doubt. Else what it asks is kept for good, and never given up on. On a clock the test moves, the holder asked
+// by another once a silence.
+await clocked(async (advance, turns) => {
+  const store = "doubt-unanswered";
+  const name = "zsp:" + store;
+  const l = await worker();
+  await l.tell({ open: { name: store } });
+  await l.tell({ ask: 1, op: "create", args: [] });
+  const f = await worker();
+  await f.tell({ open: { name: store } });
+  await f.tell({ ask: 1, op: "scope", args: [] }); // of l, which leads
+  const before = answered(f.said, 1)?.value as number;
+  const answeredFor = new Set<string>();
+  const spy = new Channel(name);
+  spy.onmessage = (e) => {
+    const d = e.data as { here?: true; probes?: string[] };
+    if (d.here) for (const p of d.probes ?? []) answeredFor.add(p);
+  };
+  const ask = async (p: string) => {
+    spy.postMessage({ anyone: true, probe: p });
+    await until(`l answers ${p}`, () => answeredFor.has(p), 1000 + 500);
+  };
+  const [lCh, fCh] = channels.get(name)!;
+  let lost = 0;
+  between = (from, to, data, hear) => {
+    if (from === fCh && to === lCh && (data as { anyone?: true }).anyone && lost++ === 0) return; // its first asking
+    setTimeout(hear);
+  };
+  try {
+    spy.postMessage({ holding: true, from: "someone else" }); // f doubts, and asks
+    await until("f asks", () => lost > 0);
+    void f.tell({ ask: 2, op: "scope", args: [] }); // kept, f doubting
+    for (let silence = 0; silence < 4 && answered(f.said, 2) === undefined; silence++) {
+      await ask(`another's ${silence}`); // l is heard, answering another
+      await advance(3000);
+      await until("f has what it asked done, or is told", () => answered(f.said, 2) !== undefined, 1000 + 500).catch(() => {});
+    }
+    assert.equal(answered(f.said, 2)?.value, before + 1, `doubting, its asking unanswered: ${JSON.stringify(answered(f.said, 2))}`);
+  } finally {
+    between = undefined;
+    spy.close();
+  }
+  for (const w of [f, l]) await w.tell({ ask: 9, op: "close", args: [] });
 });
 
 // A holder gone with its tab, saying nothing of it, whose word comes late, after the next has the store: what it said, that
@@ -1958,6 +2058,7 @@ const afters: number[] = [];
 let tabSide: { onmessage: ((e: { data: Report }) => void) | null } | undefined;
 const lost = new Set<string>(); // ops asked of the worker that never reach it
 let throwing = false; // the next worker started throws before it says anything, as one that cannot be started
+let unheardNext = false; // what the next worker started says never reaches its tab, as of one whose module has yet to run
 const tabWorkers: TabWorker[] = [];
 // Stopped, as a browser stops a worker: nothing more reaches it, and what was still on its way to it down its pipes is
 // dropped with them, as it may be; but what its tab told it before, it is told, as Chrome runs what was sent a worker
@@ -1975,7 +2076,8 @@ class TabWorker {
     tabSide = this;
     tabWorkers.push(this);
     // What it says comes to its tab a turn later, in order, what it said as its module ran first, as a browser queues it.
-    const say = (r: Report) => setTimeout(() => this.#stopped || this.onmessage?.({ data: r }));
+    const unheard = unheardNext;
+    const say = (r: Report) => setTimeout(() => this.#stopped || unheard || this.onmessage?.({ data: r }));
     void this.#w.then((w) => (w.said.forEach(say), w.watch(say)));
     if (throwing) queueMicrotask(() => (this.onerror as (e: { message: string }) => void)({ message: "it could not be started" }));
   }
@@ -2447,6 +2549,59 @@ await clocked(async (advance, turns) => {
   await device.close().catch(() => {});
 });
 
+// A worker that throws before its module has run, a client of its tab dialling again as it is told its pipe broke: the
+// client is told there is no node to dial, never handed a pipe that goes nowhere, closed without a word. And the
+// application, told the worker failed, throwing, the next worker is started all the same, in its time. On a clock the test
+// moves.
+await clocked(async (advance, turns) => {
+  type Tab = { onerror: (e: { message: string }) => void; ran: Promise<unknown> };
+  const latest = () => tabWorkers[tabWorkers.length - 1] as unknown as Tab;
+  let throwOnFailure = false;
+  const device = await openDevice({
+    name: "threw-redialled",
+    onFailure: () => {
+      if (throwOnFailure) throw new Error("the application threw, told the worker failed");
+    },
+  });
+  await device.create();
+  await latest().ran;
+  await turns();
+  unheardNext = true; // the next says nothing, as one whose module has yet to run
+  let count = tabWorkers.length;
+  latest().onerror({ message: "it threw" }); // once it ran: the next is started at once
+  await turns();
+  unheardNext = false;
+  assert.equal(tabWorkers.length, count + 1, "none was started at once after one that threw once it ran");
+  await latest().ran;
+  let again: unknown = "not dialled again";
+  let closedAgain = false;
+  const first = device.connect(
+    () => {},
+    () => void (again = device.connect(() => {}, () => void (closedAgain = true))),
+  );
+  assert(first, "the device was not dialled");
+  const thrown: unknown[] = [];
+  const caught = (e: unknown) => void thrown.push(e);
+  process.on("uncaughtException", caught);
+  try {
+    throwOnFailure = true;
+    count = tabWorkers.length;
+    latest().onerror({ message: "it could not be started" }); // before its module ran
+    throwOnFailure = false;
+    await turns();
+  } finally {
+    process.off("uncaughtException", caught);
+  }
+  assert(again === undefined || closedAgain, `dialled again as its pipe broke, a worker never started, it was handed ${again === "not dialled again" ? "nothing, never told" : "a pipe that goes nowhere"}`);
+  assert.equal(again, undefined, "dialled again as its pipe broke, a worker never started");
+  assert.equal(thrown.length, 1, `what the application threw was not thrown after: ${thrown}`);
+  await advance(2000); // the second in a row: 2 s
+  await turns();
+  assert.equal(tabWorkers.length, count + 1, "no worker was started after the application threw, told the last failed");
+  assert.equal(typeof (await device.usage()).held, "number", "the device was not asked again");
+  await device.close().catch(() => {});
+});
+
 // A follower's worker that throws as what it was asked is on its way back from the leader, which did it: it is Uncertain,
 // whatever the worker had said, for it passed it on, and the device is asked, and dialled, as ever after. Whether the
 // worker was started anew after another threw, or as its tab came back.
@@ -2485,24 +2640,89 @@ for (const how of ["after one threw", "after its tab was back"] as const) {
   await leader.close();
 }
 
+// Runs f with every timer, and performance.now() and Date.now(), on a clock of its own, which moves only as f has it:
+// `run(ms)` moves it on so far, and `until(what, ms)` until what is so or so long has passed, each timer due run in its
+// turn, in the order it is due, and everything else there is to do (what a MessagePort carries, what is read) done between
+// each and the next. So that nothing is late for being busy, nor early for the test's waiting.
+async function virtually(
+  f: (v: { run: (ms: number) => Promise<void>; until: (what: () => boolean, ms: number) => Promise<boolean>; now: () => number }) => Promise<void>,
+): Promise<void> {
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, perf: performance.now, date: Date.now };
+  const base = Date.now();
+  let now = 0;
+  let order = 0;
+  const timers = new Map<object, { at: number; order: number; f: () => void }>();
+  const busy = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((done) => setImmediate(done));
+  };
+  const next = () => {
+    let first: [object, { at: number; order: number; f: () => void }] | undefined;
+    for (const e of timers) if (!first || e[1].at < first[1].at || (e[1].at === first[1].at && e[1].order < first[1].order)) first = e;
+    return first;
+  };
+  const until = async (what: () => boolean, ms: number) => {
+    const end = now + ms;
+    for (;;) {
+      await busy();
+      while (importing > 0) await new Promise((done) => real.setTimeout(done, 1)), await busy(); // a worker's module, read as it is
+      if (what()) return true;
+      const t = next();
+      if (!t || t[1].at > end) {
+        now = end;
+        return what();
+      }
+      timers.delete(t[0]);
+      now = Math.max(now, t[1].at);
+      t[1].f();
+    }
+  };
+  globalThis.setTimeout = ((g: (...a: unknown[]) => void, ms?: number, ...a: unknown[]) => {
+    const h = {};
+    timers.set(h, { at: now + Math.max(0, Number(ms) || 0), order: order++, f: () => g(...a) });
+    return h;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((h: unknown) => void (h && timers.delete(h as object))) as typeof clearTimeout;
+  performance.now = () => now;
+  Date.now = () => base + Math.floor(now);
+  // The node, compiled already, to whoever loads it from WASM_HERE: read and compiled anew it would take time of the
+  // machine's, which no clock of the test's could wait on.
+  const realFetch = globalThis.fetch;
+  const realCompile = WebAssembly.compileStreaming;
+  globalThis.fetch = ((u: unknown, ...a: unknown[]) => (String(u) === WASM_HERE ? Promise.resolve(new Response()) : (realFetch as (...x: unknown[]) => Promise<Response>)(u, ...a))) as typeof fetch;
+  WebAssembly.compileStreaming = async () => module;
+  try {
+    await f({ run: async (ms) => void (await until(() => false, ms)), until, now: () => now });
+  } finally {
+    globalThis.setTimeout = real.setTimeout;
+    globalThis.clearTimeout = real.clearTimeout;
+    performance.now = real.perf;
+    Date.now = real.date;
+    globalThis.fetch = realFetch;
+    WebAssembly.compileStreaming = realCompile;
+  }
+}
+const WASM_HERE = "zsp-test:node.wasm";
+
 // And devices of one store in many tabs, more opened as some go, asked of at once, as whichever runs the node, or any
 // other, goes in every hard way there is: its worker throwing, once, or again and again, as each started in its place does
 // before it answers anything; its tab crashing, its worker gone without a word; frozen a while, all it says and hears held
-// back; or its storage failing as it does something. What each says to each is shuffled, each worker's in order. On a
-// clock the test moves, so that workers started later and later, as one after another throws, cost no time: by when the
-// restart schedule (at once, then 2 s, 4 s and so on to 30 s) says for as many throws in a row as the seed caused a tab, and
-// three silences after that, as long as a follower waits on a holder that says nothing, everything asked of a tab still
-// there is answered; what may not be done again is done once at most, said to be done only if it was, and said to have
-// failed only if it was not; and every tab still there is asked, and answers, after. ZSP_SEEDS=from-to runs those seeds.
+// back; or its storage failing as it does something. What each says to each is shuffled, each worker's in order. Every
+// timer, and the clock, of the test's own, so that workers started later and later as one after another throws cost no
+// time, and nothing is late or early for the machine being busy. Each ask is held to what it may come to: what was asked
+// with nothing going wrong from then until three silences after it was answered, a follower's longest wait on a holder
+// that says nothing, is done; what was, may be done, fail, or, but for what may be asked again, be Uncertain; and it is
+// told the store is locked only as a holder, or the asker, was frozen. Everything asked of a tab still there is answered
+// by three silences after the last worker it needed was started; what may not be done again is done once at most, said
+// to be done only if it was, and said to have failed only if it was not; and every tab still there answers after.
+// ZSP_SEEDS=from-to runs those seeds.
 {
   type Device = Awaited<ReturnType<typeof openDevice>>;
+  type Op = "scope" | "members" | "usage";
   const [from, to] = (process.env.ZSP_SEEDS ?? "1-12").split("-").map(Number);
   const HEARD = 3000; // HEARD_WITHIN, of src/worker.ts
-  const restartWait = (inARow: number) => (inARow <= 1 ? 0 : Math.min(1000 * 2 ** (inARow - 1), 30000)); // after the nth throw in a row
   for (let seed = from; seed <= (to ?? from); seed++) {
-    await clocked(async (advance, turns, _later, clock) => {
-      // What is done, and when, by the seed alone; what each says is held back by as long as it is had, which depends on
-      // how quickly it was said, by one of its own: so that a seed does the same again, whatever the timing.
+    await virtually(async ({ run, until, now }) => {
+      // What is done, and when, by the seed alone; what each says is held back, by one of its own.
       let r = seed * 2654435761;
       const random = () => ((r = (r * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
       let j = seed * 40503;
@@ -2510,18 +2730,38 @@ for (const how of ["after one threw", "after its tab was back"] as const) {
       const pick = <T>(xs: T[]) => xs[Math.floor(random() * xs.length)];
       const name = `wide-${seed}`;
       let failures = 0; // told the store failed, by any tab
-      type Tab = { n: number; device: Device; gone: boolean; throws: number; lastThrow: number };
+      type Tab = { n: number; device: Device; gone: boolean };
       const tabs: Tab[] = [];
       const workerOf = (t: Tab) => tabWorkers.findLast((w) => w.url === `file:///tab-${t.n}`)!;
+      const live = () => tabs.filter((t) => !t.gone);
+      // What happened that may keep an ask from being done, from when to when: once over, three silences more.
+      type Trouble = { kind: "throws" | "crashes" | "is frozen" | "fails storage"; from: number; to: number };
+      const troubles: Trouble[] = [];
+      const trouble = (kind: Trouble["kind"], from: number) => {
+        const t = { kind, from, to: Infinity };
+        troubles.push(t);
+        return t;
+      };
+      // Waits for p on the test's clock, so long at most: what it came to, or why not.
+      const settled = <T>(p: Promise<T>) => {
+        const s: { at?: number; value?: T | Error } = {};
+        p.then((v) => ((s.at = now()), (s.value = v)), (e: Error) => ((s.at = now()), (s.value = e)));
+        return s;
+      };
+      const drive = async <T>(what: string, p: Promise<T>, ms = 3 * HEARD): Promise<T> => {
+        const s = settled(p);
+        if (!(await until(() => s.at !== undefined, ms))) throw new Error(`${seed}: ${what}: not in ${ms} ms on the test's clock`);
+        if (s.value instanceof Error) throw s.value;
+        return s.value as T;
+      };
       const openTab = async () => {
         const n = tabs.length;
-        const device = await openDevice({ name, worker: `file:///tab-${n}`, onFailure: () => void failures++ });
-        tabs.push({ n, device, gone: false, throws: 0, lastThrow: -Infinity });
+        const device = await drive(`tab ${n} opens`, openDevice({ name, worker: `file:///tab-${n}`, wasm: WASM_HERE, onFailure: () => void failures++ }));
+        tabs.push({ n, device, gone: false });
       };
-      const live = () => tabs.filter((t) => !t.gone);
       for (let i = 0; i < 6; i++) await openTab();
-      await tabs[0].device.create();
-      const base = await tabs[0].device.scope();
+      await drive("create", tabs[0].device.create());
+      const base = await drive("the first scope", tabs[0].device.scope());
       // What each worker says to each comes within 30 ms, in order, but in none with another's; nothing from or to a tab
       // crashed; and what a frozen worker says or would hear, once it is thawed.
       const muted = new Set<Channel>();
@@ -2534,37 +2774,30 @@ for (const how of ["after one threw", "after its tab was back"] as const) {
         if ((data as { leader?: true }).leader) leader = from;
         if (frozen.has(from) || frozen.has(to)) return void thawed.push(hear);
         const of = due.get(from) ?? (due.set(from, new Map()), due.get(from)!);
-        const at = Math.max(performance.now() + jitter() * 30, of.get(to) ?? 0);
+        const at = Math.max(now() + Math.floor(jitter() * 30), of.get(to) ?? 0);
         of.set(to, at);
-        setTimeout(hear, at - performance.now());
+        setTimeout(hear, at - now());
       };
-      const settled = <T>(p: Promise<T>) => {
-        const s: { done: boolean; value?: T | Error } = { done: false };
-        p.then((v) => ((s.done = true), (s.value = v)), (e: Error) => ((s.done = true), (s.value = e)));
-        return s;
-      };
-      type Asked = { tab: Tab; op: "scope" | "members" | "usage"; s: ReturnType<typeof settled<unknown>> };
+      type Asked = { tab: Tab; op: Op; at: number; s: ReturnType<typeof settled<unknown>> };
       const asked: Asked[] = [];
-      const ask = (tab = pick(live()), op: Asked["op"] = random() < 0.6 ? "scope" : random() < 0.5 ? "members" : "usage") =>
-        void asked.push({ tab, op, s: settled(tab.device[op]() as Promise<unknown>) });
+      const ask = (tab = pick(live()), op: Op = random() < 0.6 ? "scope" : random() < 0.5 ? "members" : "usage") =>
+        void asked.push({ tab, op, at: now(), s: settled(tab.device[op]() as Promise<unknown>) });
       const target = () => {
         const t = live().find((t) => workerOf(t).channel === leader);
         return t && random() < 0.6 ? t : pick(live());
       };
-      // Its worker throws, once its tab has heard it ran; and the next is started as the schedule says, within 30 s.
+      // Its worker throws, once its tab has heard it ran; and the next is started, as the restart schedule says.
       const throwOnce = async (t: Tab) => {
         const w = workerOf(t);
         await w.ran;
-        await turns();
-        t.throws++;
-        t.lastThrow = clock();
+        await run(0); // and its tab has heard it ran
+        ask(t, "scope"); // and asked something, on its way as it throws, as far as the seed says
+        await run(Math.floor(random() * 40));
+        const tr = trouble("throws", now());
         (w as unknown as { onerror: (e: { message: string }) => void }).onerror({ message: "it threw" });
-        for (let waited = 0; ; waited += 500) {
-          await turns();
-          if (workerOf(t) !== w) break;
-          assert(waited < 30000, `${seed}: tab ${t.n}: no worker was started 30 s after one threw`);
-          await advance(500);
-        }
+        if (!(await until(() => workerOf(t) !== w, 30000))) throw new Error(`${seed}: tab ${t.n}: no worker was started 30 s after one threw`);
+        tr.to = now(); // and from now, three silences
+        await workerOf(t).ran;
       };
       const events: string[] = [];
       for (let step = 0; step < 16; step++) {
@@ -2572,65 +2805,83 @@ for (const how of ["after one threw", "after its tab was back"] as const) {
         const t = target();
         const e = random();
         const way = e < 0.25 ? "throws" : e < 0.35 ? "throws again and again" : e < 0.47 ? "crashes" : e < 0.6 ? "is frozen a while" : e < 0.7 ? "fails storage" : e < 0.8 ? "is joined by another tab" : "";
-        events.push(`${t.n}${workerOf(t).channel === leader ? " (leading)" : ""} ${way}`);
+        events.push(`${now()} ${t.n}${workerOf(t).channel === leader ? " (leading)" : ""} ${way}`);
         if (way === "throws") await throwOnce(t);
         else if (way === "throws again and again") {
           for (let k = 2 + Math.floor(random() * 3); k > 0; k--) {
             await throwOnce(t);
-            if (random() < 0.5) ask(t); // as there is no worker, or one just started
+            if (random() < 0.5) ask(t); // as one has just been started
           }
         } else if (way === "crashes") {
           const w = workerOf(t);
           await w.ran;
-          await turns(); // and has opened the store's channel
+          await run(0); // and has opened the store's channel
+          ask(), ask(t, "scope"); // on their way as it crashes
+          await run(Math.floor(random() * 40));
+          const tr = trouble("crashes", now());
           muted.add(w.channel!);
           w.crash();
           t.gone = true;
           await openTab(); // and another is opened
+          tr.to = now();
         } else if (way === "is frozen a while") {
           await workerOf(t).ran;
-          await turns();
+          await run(0);
           const ch = workerOf(t).channel!;
+          const tr = trouble("is frozen", now());
           frozen.add(ch);
           ask(), ask();
-          await advance(Math.floor(random() * 2.5 * HEARD));
+          await run(Math.floor(random() * 2.5 * HEARD));
           frozen.delete(ch);
           for (const hear of thawed.splice(0)) setTimeout(hear);
+          tr.to = now();
         } else if (way === "fails storage") {
           const before = failures;
+          const tr = trouble("fails storage", now());
           failFlush = "*";
           ask(t, "scope");
-          await until(`${seed}: the storage failed`, () => failures > before, 3000).catch(() => {}); // or what was asked went nowhere yet
+          await until(() => failures > before, HEARD); // or what was asked went nowhere yet
           failFlush = undefined;
+          tr.to = now();
         } else if (way === "is joined by another tab" && live().length < 9) await openTab();
-        await turns();
-        await advance(Math.floor(random() * 1500));
+        await run(Math.floor(random() * 1500));
       }
-      // By the deadline, everything asked of a tab still there is answered.
-      const deadline = Math.max(clock(), ...live().map((t) => t.lastThrow + restartWait(t.throws))) + 3 * HEARD;
-      await advance(deadline - clock());
-      await turns();
-      const kept = asked.filter((a) => !a.tab.gone);
-      const unanswered = kept.filter((a) => !a.s.done).map((a) => `tab ${a.tab.n} ${a.op}`);
-      assert.deepEqual(unanswered, [], `${seed}: unanswered ${deadline} ms on, as ${events.join("; ")}`);
+      // Every worker needed has been started; and three silences after, everything asked of a tab still there is answered.
+      const last = now();
+      const answered = await until(() => asked.every((a) => a.tab.gone || a.s.at !== undefined), 3 * HEARD);
+      const all = events.join("; ");
+      const unanswered = asked.filter((a) => !a.tab.gone && a.s.at === undefined).map((a) => `tab ${a.tab.n} ${a.op} at ${a.at}`);
+      assert(answered, `${seed}: unanswered three silences after ${last}: ${unanswered.join(", ")}, as ${all}`);
+      // Each as it may come to.
+      const right = (op: Op, v: unknown) =>
+        op === "scope" ? Number.isInteger(v) : op === "members" ? Array.isArray(v) : typeof (v as { held?: unknown })?.held === "number";
+      for (const a of asked.filter((a) => a.s.at !== undefined)) {
+        const during = troubles.filter((t) => t.from <= a.s.at! && t.to + 3 * HEARD >= a.at).map((t) => t.kind);
+        const v = a.s.value;
+        const what = `${seed}: tab ${a.tab.n}'s ${a.op}, asked at ${a.at} and settled at ${a.s.at}, ${during.length ? `as it ${[...new Set(during)].join(", ")}` : "nothing going wrong"}: ${v instanceof Error ? `${v.name}: ${v.message}` : JSON.stringify(v)}; as ${all}`;
+        if (!(v instanceof Error)) assert(right(a.op, v), what);
+        else if (during.length === 0) assert.fail(what);
+        else if (v.name === "Uncertain") assert(a.op === "scope", what);
+        else if (v.name === "StoreLocked") assert(during.includes("is frozen"), what);
+        else assert(during.some((k) => k !== "is frozen"), what);
+      }
       between = undefined;
       for (const hear of thawed.splice(0)) setTimeout(hear);
       const scopes = asked.filter((a) => a.op === "scope");
-      const done = scopes.filter((a) => a.s.done && typeof a.s.value === "number").map((a) => a.s.value as number);
+      const done = scopes.filter((a) => a.s.at !== undefined && !(a.s.value instanceof Error)).map((a) => a.s.value as number);
       // What a crashed tab asked and never heard of may have been done, as may what was told Uncertain.
-      const maybe = scopes.filter((a) => !a.s.done || (a.s.value as Error).name === "Uncertain").length;
-      const last = await live()[0].device.scope();
-      const made = last - base - 1;
-      assert.equal(new Set(done).size, done.length, `${seed}: scopes ${done}: one said to be done twice, as ${events.join("; ")}`);
-      assert(done.every((d) => d > base && d < last), `${seed}: scopes ${done}, between ${base} and ${last}`);
-      assert(made >= done.length && made <= done.length + maybe, `${seed}: ${made} made, ${done.length} said to be done and ${maybe} Uncertain or unheard, as ${events.join("; ")}`);
+      const maybe = scopes.filter((a) => a.s.at === undefined || (a.s.value as Error).name === "Uncertain").length;
+      const lastScope = await drive("the last scope", live()[0].device.scope());
+      const made = lastScope - base - 1;
+      assert.equal(new Set(done).size, done.length, `${seed}: scopes ${done}: one said to be done twice, as ${all}`);
+      assert(done.every((d) => d > base && d < lastScope), `${seed}: scopes ${done}, between ${base} and ${lastScope}`);
+      assert(made >= done.length && made <= done.length + maybe, `${seed}: ${made} made, ${done.length} said to be done and ${maybe} Uncertain or unheard, as ${all}`);
       for (const t of live()) {
-        const used = settled(t.device.usage());
-        await until(`${seed}: tab ${t.n} is answered after`, () => used.done);
-        assert.equal(typeof (used.value as { held?: number }).held, "number", `${seed}: tab ${t.n} after: ${used.value}`);
+        const used = await drive(`tab ${t.n} is answered after`, t.device.usage());
+        assert.equal(typeof used.held, "number", `${seed}: tab ${t.n} after: ${JSON.stringify(used)}`);
       }
-      for (const t of live()) await t.device.close().catch(() => {});
-      console.log(`     seed ${seed}: ${tabs.length} tabs, ${asked.length} asks, ${events.filter((e) => /throws|crashes|frozen|fails/.test(e)).length} holders and others gone wrong`);
+      for (const t of live()) await drive(`tab ${t.n} closes`, t.device.close()).catch(() => {});
+      console.log(`     seed ${seed}: ${tabs.length} tabs, ${asked.length} asks, ${troubles.length} holders and others gone wrong, ${Math.round(now() / 1000)} s on its clock`);
     });
   }
 }

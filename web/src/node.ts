@@ -565,13 +565,15 @@ export class Node {
   #govern(op: number, payload: Uint8Array): number {
     this.#working();
     const wasm = this.#wasm!;
-    // Storage that had failed before refuses the change before it is begun; storage failing as it is made may leave what was
-    // written of it to be read back at the next start, its flush failed.
-    const failedBefore = this.#keepsFailed > 0 || this.#store.failure !== undefined;
+    // Storage failing as the change is made, as its keys or roster are kept, may leave what was written of it to be read back
+    // at the next start, its flush failed: Uncertain. Storage that had failed before, kept nothing of this, refuses it before
+    // it is begun, plainly; what failed before in the store's own time, as a segment was opened, is no refusal of this, which
+    // was made, and kept or not, as the roster's flush says.
+    const keeps = this.#keepsFailed;
     this.#bytes(wasm.buffer(payload.length), payload.length).set(payload);
     const r = wasm.govern(op, payload.length);
     this.#kick();
-    if (r === -7 && !failedBefore) throw new Uncertain(`${REFUSED[r]}, as this was done: it may or may not have been`);
+    if (r === -7 && this.#keepsFailed !== keeps) throw new Uncertain(`${REFUSED[r]}, as this was done: it may or may not have been`);
     if (r < 0) throw new Error(REFUSED[r] ?? "the roster could not be changed");
     return r;
   }

@@ -286,9 +286,8 @@ function contend(): void {
     holder = epoch = crypto.randomUUID(); // a leadership of its own: what it did before, it did with a node gone
     leading = undefined;
     executed.clear();
-    asking = [];
+    hereAnew(); // and, holding it anew, it has said nothing of how far it has got, nor been asked anything
     channel.postMessage({ holding: true, from: epoch } satisfies Shout); // and on every other, which waits on this one now
-    saidStage = -1; // and, holding it anew, it has said nothing of how far it has got
     try {
       await hold(o);
     } finally {
@@ -296,6 +295,7 @@ function contend(): void {
       // has it next, as asks made while this one let go of it do, waits as any does.
       holding = false;
       opening = undefined;
+      hereAnew(); // nor answers, later, what it was asked as it held it: the next leadership here is asked anew
       listen();
     }
   });
@@ -592,10 +592,13 @@ function listen(): void {
     if (!waitingOnHolder()) return;
     // Asked, by this worker or another, a holder that is there answers within a second: so another's asking, unanswered
     // for as long as this waited, is this worker's too. But one that answered another is there, though not the holder
-    // this worker had: it asks, and waits for it.
-    if (holderHeard || !askedHolder || otherHeard) {
-      if (!holderHeard && (!probeHeard || otherHeard)) probe();
-      askedHolder = !holderHeard;
+    // this worker had: it asks, and waits for it. And one doubting which holds the store waits on the answer to its own
+    // asking, and nothing else: what the holder it had says to others is no answer to that, nor what another's asking
+    // has answered; unanswered for a silence, it asks again, and given up on after another.
+    const heardHolder = holderHeard && !doubt;
+    if (heardHolder || !askedHolder || otherHeard) {
+      if (!heardHolder && (doubt || !probeHeard || otherHeard)) probe();
+      askedHolder = !heardHolder;
       return look();
     }
     const f: Failure = { message: "the store is held by something that does not answer: another tab of this site, hung, or the browser, until it is restarted", name: "StoreLocked" };
@@ -649,12 +652,21 @@ function holderChanged(): void {
 // said as it held it before: what it said then is let go of as it holds it again, and it says it is there when first asked.
 let saidStage = -1;
 let saidAt = -Infinity;
-function here(): void {
+// Each leadership's own: what one was asked, and how far it said it had got, and when, are none of the next's.
+function hereAnew(): void {
+  clearTimeout(hereLater);
+  hereLater = undefined;
+  asking = [];
+  saidStage = -1;
+  saidAt = -Infinity;
+}
+function here(crowded = false): void {
   const now = performance.now();
   const got = stage + (opening?.steps ?? 0);
   if (!device && got === saidStage) return; // stuck: not there
-  // Asked again within the second, it answers at the end of it, all it was asked: none goes unanswered by one there.
-  if (now - saidAt < 1000) return void (hereLater ??= setTimeout(() => ((hereLater = undefined), holding && here()), 1000 - (now - saidAt)));
+  // Asked again within the second, it answers at the end of it, all it was asked: none goes unanswered by one there. But
+  // asked by more than it keeps, it answers them at once, rather than let one go unanswered.
+  if (now - saidAt < 1000 && !crowded) return void (hereLater ??= setTimeout(() => ((hereLater = undefined), holding && here()), 1000 - (now - saidAt)));
   clearTimeout(hereLater);
   hereLater = undefined;
   saidStage = got;
@@ -787,8 +799,10 @@ function heard(s: Shout): void {
     if (device) channel.postMessage({ leader: true, from: epoch } satisfies Shout); // and which leadership it may ask
   } else if ("anyone" in s) {
     probeHeard = true;
-    if (typeof s.probe === "string" && holding) asking.push(s.probe), asking.length > 64 && asking.shift();
-    if (holding) here();
+    if (typeof s.probe === "string" && holding) asking.push(s.probe);
+    // Asked by more than it keeps, it answers at once; or, stuck, lets go of the oldest, which asks again after a silence.
+    if (holding) here(asking.length > 64);
+    if (asking.length > 64) asking.shift();
   } else if ("taking" in s) {
     if (typeof s.taking === "string" && waiting.has(s.taking)) taken.add(s.taking);
   } else if ("answer" in s) {
