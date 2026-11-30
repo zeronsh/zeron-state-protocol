@@ -82,6 +82,8 @@ Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and 
 | 11-30 | #36 | ba7cd6a | Neon 2 | HIGH | #govern reports done as plain Error after a background store failure; a follower ask hangs when its probe is evicted; a zombie Wire on redial in closed(); a stale hereLater across epochs; the fuzz hides hangs and fails falsely |
 | 11-30 | #49 | b6a10c9 | Claude reviewer | LOW | queued jobs write after failure (folded in) |
 | 11-30 | #48 | 8f31187 | Neon | HIGH | P48-1 refused writes leave phantoms in windows; P48-2 seq; P48-3 rights advertised |
+| 11-30 | #48 | 45d7d5d | Neon | HIGH | P48-8 interleaved re-asks; P48-9 acked stamps turn unplace into prune |
+| 11-30 | #48 | 44f85bd | Neon | — | signed off |
 | 11-30 | #48 | e9b4361 | Neon | HIGH | P48-4 a re-ask never re-sends shown rows; P48-5 a refused seal stays; P48-6 Uncertain overwritten; P48-7 a re-fetch prunes an acked write |
 | 11-30 | #90 (post-merge) | a4e8a00 | Claude reviewer 3 | MEDIUM | Luau flushed() wedges when the pipe's close throws after the last ack; LOW: receive-path hang-ups unguarded. Fixed in #95 |
 | 11-30 | #87 (post-merge) | cf2b2b7 | Claude reviewer 2 | — | clean; notes to the make-before-break follow-up |

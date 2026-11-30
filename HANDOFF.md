@@ -38,7 +38,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #36 | ask-uncertain | ask | 3 | Neon 2 at ba7cd6a: 1 HIGH, 4 MEDIUM being fixed; then tab-load |
 | #80 | truncate-errors | fsync | 3 | 5cefb0f; Neon signed ae18349; Claude reviewer 3's WING-PC check pending |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
-| #48 | scope-refusal | store | 3 | Neon at 45d7d5d: P48-8 and P48-9 HIGH (interleaved re-asks; acked stamps turn unplace into prune); being fixed |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
@@ -87,6 +86,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #103 (6f613cb): the power sim's guard for async adoption (tests);
 - #105 (eec38cb): main's selftest expected list;
 - #91 (1d19ef2), Tier 3, signed off by Claude reviewer 3;
+- #48 (c79ca2a), Tier 3, signed off by Neon after five rounds; the owner did the last rebase (one line in Session_Mark);
 - #96 (185850d): the async-adoption design doc and bench/rosters.py; Neon reviews the design before any code;
 - #81 (42e072f), Tier 3, signed off by the Claude reviewer;
 - #68 (b7561f2): high-resolution timers on Windows and NOTE_CRITICAL on macOS; post-merge audit: Neon 3;
