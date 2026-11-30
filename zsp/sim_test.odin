@@ -3798,7 +3798,16 @@ nothing_before_a_window_begun_again_counts :: proc(t: ^testing.T) {
 	out := len(ui.out)
 	tasks = len(ui.tasks)
 	testing.expect(t, session_input(ui, f[:]))
-	testing.expect(t, len(ui.out) > out, "the window was taken to be level with what the client held before it began again")
+	// Nor compared, which would be said at once, before that: sent whole, after it, by resync's Fill, which counts.
+	// (Neon 2's review at 426440f, 1.)
+	testing.expect_value(t, len(ui.out), out)
+	testing.expect(t, fill_covers(ui, list_lo(list), list_hi(list), false), "the window was taken to be level with what the client held before it began again")
+	synced := false
+	for x in ui.tasks[tasks:] {
+		synced ||= x.kind == .Synced && x.watch == 7 && !x.restart
+	}
+	testing.expect(t, synced, "nothing says the window asked for is level")
+	tasks = len(ui.tasks)
 	// Asked for again as it was, holding nothing: the Fill after what says it begins again sends it.
 	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true})
 	fills := 0
@@ -3807,6 +3816,130 @@ nothing_before_a_window_begun_again_counts :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, fills, 0)
 	sim_drain(ui)
+	free_all(context.temp_allocator)
+}
+
+// All a client is told from now on, drawn as it is made.
+@(private)
+sim_said :: proc(ui: ^Session) -> []byte {
+	said := make([dynamic]byte, context.temp_allocator)
+	for {
+		out := session_output(ui)
+		if len(out) == 0 {
+			break
+		}
+		append(&said, ..out)
+		session_sent(ui, len(out))
+	}
+	return said[:]
+}
+
+// Of what a client was told, in order: whether watch 7 was compared before it began again (if it did), how many rows
+// were sent since (or from the first) before it was first said to be level with [lo, hi), and whether it was.
+@(private)
+sim_rows_by_level :: proc(said: []byte, lo, hi: Key, restart: bool) -> (compared_before: bool, rows: int, level: bool) {
+	begun := !restart
+	seen := make(map[Id]bool, context.temp_allocator)
+	r := Reader{buf = said}
+	for r.pos < len(r.buf) && !r.bad && !level {
+		frame := read_bytes(&r)
+		g := Reader{buf = frame[1:]}
+		#partial switch Message(frame[0]) {
+		case .Recon:
+			compared_before ||= !begun && read_varint(&g) >> 1 == 7
+		case .Cells:
+			_ = read_varint(&g)
+			prev: Id
+			for g.pos < len(g.buf) {
+				c, ok := read_cell(&g, prev)
+				if !ok {
+					break
+				}
+				prev = c.row
+				seen[c.row] = true
+			}
+		case .Synced:
+			if read_varint(&g) != 7 {
+				continue
+			}
+			flags := Synced_Flags(read_u8(&g))
+			from, to := read_key(&g), read_key(&g)
+			if flags.restart && restart {
+				begun = true
+				clear(&seen)
+			} else if begun && !flags.restart && from == lo && to == hi {
+				level = true
+			}
+		}
+	}
+	return compared_before, len(seen), level
+}
+
+// A window a client asks for again while what says its windows begin again is still to be said, saying what it holds of
+// it, is not compared: a Recon would be said at once, before that, and answered from what the client lets go of then,
+// and the window found level with what it was, not what it is. It is sent whole, after. (Neon 2's review of #16 at
+// 426440f, 1.)
+@(test)
+a_window_asked_for_while_begun_again_is_sent_whole :: proc(t: ^testing.T) {
+	state := seeded(135)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	for i in 0 ..< 20 {
+		sim_put(&s, x, u64(i))
+	}
+	list := List{1 << 32 | 5, 5}
+	ui := sim_client(&s, x)
+	defer session_close(ui)
+	sim_watch(ui, 7, list_lo(list), {list[0], list[1], 10, 0, 0}, 0, {data = true, live = true})
+	sim_drain(ui)
+	resync(ui) // it fell behind
+	testing.expect(t, restart_pending(ui) >= 0, "nothing says the window begins again: the test does not test")
+	// Before that is said, it asks for all of the list, saying it holds what it held, and all of it.
+	f: [dynamic]byte
+	defer delete(f)
+	at := frame_begin(&f, .Watch)
+	write_varint(&f, 7)
+	flags := Watch_Flags{data = true, live = true, known = true}
+	write_u8(&f, u8(flags))
+	write_key(&f, list_lo(list))
+	write_key(&f, list_hi(list))
+	write_varint(&f, 0)
+	theirs := store_range(&x.node.store, list_lo(list), list_hi(list))
+	write_varint(&f, u64(theirs.count))
+	write_pair(&f, theirs.print)
+	frame_end(&f, at)
+	testing.expect(t, session_input(ui, f[:]))
+	compared_before, rows, level := sim_rows_by_level(sim_said(ui), list_lo(list), list_hi(list), restart = true)
+	testing.expect(t, !compared_before, "the window was compared before it began again")
+	testing.expect(t, level, "the window was never said to be level with all of the list")
+	testing.expectf(t, rows == 20, "%d rows sent after the window began again, before it was said to be level with all 20", rows)
+	free_all(context.temp_allocator)
+}
+
+// A window asked for again over more, while what was said of it as it was is still to go, is said to be level only once
+// all of it is sent: not by what was to say it of what it was, which comes after only so much. (Found with Neon 2's 1.)
+@(test)
+a_window_asked_for_over_more_is_level_once_all_is_sent :: proc(t: ^testing.T) {
+	state := seeded(136)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	for i in 0 ..< 20 {
+		sim_put(&s, x, u64(i))
+	}
+	list := List{1 << 32 | 5, 5}
+	ui := sim_client(&s, x)
+	defer session_close(ui)
+	sim_watch(ui, 7, list_lo(list), {list[0], list[1], 10, 0, 0}, 0, {data = true, live = true})
+	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true}) // before any of that is sent
+	_, rows, level := sim_rows_by_level(sim_said(ui), list_lo(list), list_hi(list), restart = false)
+	testing.expect(t, level, "the window was never said to be level with all of the list")
+	testing.expectf(t, rows == 20, "%d rows sent before the window was said to be level with all 20", rows)
 	free_all(context.temp_allocator)
 }
 
