@@ -977,3 +977,56 @@ adopt_nothing_made_meanwhile_goes_to_the_narrowed :: proc(t: ^testing.T) {
 	_ = session_input(s.links[0].b, session_output(a_to_c))
 	testing.expect(t, row_places(&c.node.store, id).count == 0, "what was made for a narrowed session meanwhile went once the roster was kept")
 }
+
+// A call the roster taken does not end, to a peer it narrows elsewhere, waits with all else said to it, and goes once
+// the roster is kept: made meanwhile, it would be what the session ends for at the switch rather than go.
+@(test)
+adopt_call_to_a_narrowed_peer_waits :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	defer told_reset()
+	a, c := s.nodes[0], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_settle(&s)
+	hears(c)
+	saves_later(a)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		draft_revoke(d, s.nodes[2].keys.device, 2) // what c reads of scope 2: it may still call in scope 1
+	})))
+	a_to_c := s.links[0].a
+	testing.expect(t, a_to_c.narrowed)
+	call := node_call_method(&a.node, c.keys.device, 1, "x", transmute([]byte)string("first"))
+	testing.expect(t, call != 0)
+	node_flow(&a.node, call, .Data, transmute([]byte)string("more"))
+	sim_settle(&s)
+	testing.expect(t, told.call == 0, "a call reached a narrowed peer before the roster was kept")
+	answer(a)
+	sim_settle(&s)
+	testing.expectf(t, a_to_c.fault == .None && told.call != 0 && string(told.data[:]) == "more", "the call to the narrowed peer did not go on once the roster was kept: fault %v, called %v, said %q", a_to_c.fault, told.call != 0, string(told.data[:]))
+}
+
+// What a narrowed peer was owed before, as rows queued for it, waits too, and goes as the roster kept allows: made
+// meanwhile, it would be what the session ends for at the switch.
+@(test)
+adopt_narrowed_peer_tasks_wait :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, c := s.nodes[0], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_settle(&s)
+	saves_later(a)
+	id := place_row(t, a, 1)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, revoke_c_from_1)))
+	a_to_c := s.links[0].a
+	append(&a_to_c.tasks, Task{kind = .Row, row = id}) // owed to it, as by a Want it said before
+	sim_settle(&s)
+	testing.expect(t, row_places(&c.node.store, id).count == 0, "a row of a scope the roster taken takes from a peer went to it")
+	answer(a)
+	sim_settle(&s)
+	testing.expectf(t, a_to_c.fault == .None, "a narrowed peer owed rows was ended at the switch: %v", a_to_c.fault)
+	testing.expect(t, row_places(&c.node.store, id).count == 0, "a row of a scope the roster kept takes from a peer went to it")
+}
