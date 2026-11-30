@@ -138,3 +138,45 @@ stun_flood_held_by_a_host :: proc(t: ^testing.T) {
 	udp_input(&h, ask[:], address_from(oat))
 	testing.expect_value(t, answers(other), 1)
 }
+
+// What a host tells of itself: an outside address only if it is IPv4's, an IPv6 one being the STUN server's word alone;
+// and of its IPv6 addresses only those it has sockets bound to, told of, none made from a card's hardware address.
+@(test)
+candidates_told :: proc(t: ^testing.T) {
+	h: Host
+	dir, ok := host_for_test(t, &h)
+	if !ok {
+		return
+	}
+	defer delete(dir)
+	defer os.remove_all(dir)
+	defer host_destroy(&h)
+	has :: proc(blob: []byte, a: pipe.Address) -> bool {
+		a := a
+		for at := 0; at + 18 <= len(blob); at += 18 {
+			if string(blob[at:at + 16]) == string(a.ip[:]) {
+				return true
+			}
+		}
+		return false
+	}
+	v4 := pipe.address_v4(203, 0, 113, 9, 4242)
+	v6 := pipe.Address{{0 = 0x20, 1 = 0x01, 2 = 0x0d, 3 = 0xb8, 8 = 0x02, 9 = 0x1b, 10 = 0x21, 11 = 0xff, 12 = 0xfe, 15 = 9}, 4242}
+	h.udp.outside = v4
+	testing.expect(t, has(candidates(&h), v4), "the IPv4 outside address not told of")
+	h.udp.outside = v6
+	blob := candidates(&h)
+	testing.expect(t, !has(blob, v6), "an IPv6 outside address told of")
+	for at := 0; at + 18 <= len(blob); at += 18 {
+		a: pipe.Address
+		copy(a.ip[:], blob[at:])
+		if pipe.address_is_v4(a) {
+			continue
+		}
+		bound := false
+		for b in h.udp.v6_at {
+			bound ||= b.told && b.ip == a.ip
+		}
+		testing.expectf(t, bound && !pipe.v6_from_hardware(a.ip, nil), "%v told of, not bound, or made from hardware", a.ip)
+	}
+}

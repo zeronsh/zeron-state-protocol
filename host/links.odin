@@ -671,9 +671,14 @@ peer_offer :: proc(p: ^Peer) {
 
 @(private)
 peer_send_candidates :: proc(p: ^Peer) {
-	h := p.space.host
-	u := &h.udp
 	p.owed = false
+	zsp.node_signal(&p.space.node, p.device, candidates(p.space.host))
+}
+
+// This host's addresses, as candidates are told (18 bytes each), as they stand now. Temporary memory.
+@(private)
+candidates :: proc(h: ^Host) -> []byte {
+	u := &h.udp
 	w := make([dynamic]byte, context.temp_allocator)
 	put :: proc(w: ^[dynamic]byte, a: pipe.Address) {
 		a := a
@@ -697,7 +702,7 @@ peer_send_candidates :: proc(p: ^Peer) {
 	for ip in udp_v6(h) {
 		put(&w, {ip, u16(u.port)})
 	}
-	zsp.node_signal(&p.space.node, p.device, w[:])
+	return w[:]
 }
 
 // The other side's addresses have come: knock on all of them, and answer in kind.
