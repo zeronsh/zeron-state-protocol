@@ -185,6 +185,19 @@ async function stop(p: ChildProcess): Promise<void> {
   await exited;
 }
 
+
+const TRACER = (who: string) => `(() => {
+  const log = (...a) => console.log("TR", "${who}", Date.now() % 1000000, ...a);
+  const req = navigator.locks.request.bind(navigator.locks);
+  navigator.locks.request = (name, o, f) => { const fn = typeof o === "function" ? o : f; log("lock ask", name.slice(-8)); const w = async (l) => { log("lock got", name.slice(-8)); try { return await fn(l); } finally { log("lock let go", name.slice(-8)); } }; return typeof o === "function" ? req(name, w) : req(name, o, w); };
+  const pm = BroadcastChannel.prototype.postMessage;
+  BroadcastChannel.prototype.postMessage = function (m) { if (this.name !== "zsp-files") log("say", this.name.slice(-8), JSON.stringify(m).slice(0, 90)); return pm.call(this, m); };
+  self.addEventListener("message", (e) => log("tab says", JSON.stringify(e.data).slice(0, 90)), true);
+  const ae = BroadcastChannel.prototype.addEventListener;
+  Object.defineProperty(BroadcastChannel.prototype, "onmessage", { set(f) { ae.call(this, "message", (e) => { log("heard", this.name.slice(-8), JSON.stringify(e.data).slice(0, 90)); f.call(this, e); }); }, configurable: true });
+})()`;
+const pageTrace = (p: Page, who: string) => p.evaluate(`for (const ev of ["freeze", "resume", "visibilitychange"]) document.addEventListener(ev, () => console.log("TR", "${who}-page", Date.now() % 1000000, ev, document.visibilityState)); 1`);
+
 const tests: Record<string, () => Promise<void>> = {
   // The tab running the device is frozen, as Chrome freezes a tab hidden for long: another tab goes on, and so does the
   // frozen one once it is back.
@@ -231,16 +244,35 @@ const tests: Record<string, () => Promise<void>> = {
   // A frozen tab next in line for the store does not come to hold it, frozen: the one after it has it.
   async tab_frozen_next() {
     const leader = await page();
+    await leader.preamble(TRACER("leader")), await pageTrace(leader, "leader");
     await call(leader, "device", "fn");
     await call(leader, "create", "fn");
     const frozen = await page();
+    await frozen.preamble(TRACER("frozen")), await pageTrace(frozen, "frozen");
     await call(frozen, "device", "fn"); // in line
     const last = await page();
+    await last.preamble(TRACER("last")), await pageTrace(last, "last");
     await call(last, "device", "fn");
     await call(last, "put", "fn", "notes", ["one"]);
+    let sampling = true;
+    void (async () => {
+      for (; sampling; await sleep(250)) {
+        for (const [w, q] of [["last", last], ["leader", leader]] as const) {
+          const t = Date.now();
+          const r = await Promise.race([q.evaluate("1").then(() => "ok", () => "gone"), sleep(3000).then(() => "3s+")]);
+          if (r !== "gone") console.log("     TR rt", w, t % 1000000, r, Date.now() - t);
+        }
+      }
+    })();
+    console.log("     TR test", Date.now() % 1000000, "freezing");
     await frozen.cdp("Page.setWebLifecycleState", { state: "frozen" });
+    console.log("     TR test", Date.now() % 1000000, "frozen; closing the leader");
     await gone(leader);
-    expectEqual(await within(10000, call(last, "put", "fn", "notes", ["two"]).then(() => "written")), "written", "written with the next in line frozen");
+    console.log("     TR test", Date.now() % 1000000, "leader gone; putting");
+    const wrote = await within(10000, call(last, "put", "fn", "notes", ["two"]).then(() => "written"));
+    console.log("     TR test", Date.now() % 1000000, "put:", wrote);
+    sampling = false;
+    expectEqual(wrote, "written", "written with the next in line frozen");
     await frozen.cdp("Page.setWebLifecycleState", { state: "active" });
     expectEqual((await call<string[]>(frozen, "titles", "fn", "notes", 2)).join(), "one,two", "and the frozen one has it all, thawed");
   },
