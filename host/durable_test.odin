@@ -65,7 +65,9 @@ durable_a_file_is_no_directory :: proc(t: ^testing.T) {
 }
 
 // A file saved by a bare name, relative to where the process is, is kept in the directory that is, as one saved by a
-// path is in its own: a directory named "" is taken for ".", on every system.
+// path is in its own: a directory named "" is taken for ".", on every system. Each half is for one system: on POSIX
+// save syncs filepath.dir of the name, "", through dir_synced, which the save half tests; on Windows save renames by
+// full_path and syncs no directory, so only the dir_durable("") half can fail there.
 @(test)
 durable_a_bare_name_saves :: proc(t: ^testing.T) {
 	name: [24]byte

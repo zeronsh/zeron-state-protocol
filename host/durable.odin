@@ -64,8 +64,10 @@ dir_make :: proc(dir: string) -> bool {
 		}
 		was = up
 	}
+	// A file where a directory is to be, or one is to be made in. Defence in depth, which no test pins: dir_durable
+	// refuses a file in its place on every system, and make_directory one below a file (ENOTDIR), before this would.
 	if !os.is_dir(was) {
-		return false // a file where a directory is to be, or one is to be made in: as POSIX's O_DIRECTORY says, and Windows would not
+		return false
 	}
 	raced := len(made) == 0 // made since the caller looked
 	#reverse for at in made {
