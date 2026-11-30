@@ -443,7 +443,7 @@ credential_set :: proc "c" (size: int) {
 	credential = make([]byte, size)
 	copy(credential, given)
 	credential_gen += 1
-	t := now()
+	t := mono()
 	for d in dialers {
 		c := d.conn
 		switch {
@@ -467,6 +467,13 @@ credential_set :: proc "c" (size: int) {
 			d.due = max(t, d.dialed + REDIAL_SOONEST)
 		}
 	}
+}
+
+// Milliseconds by a clock that only goes forward: what dialers and connections are timed by, whatever the clock of the
+// machine is set to.
+@(private)
+mono :: proc() -> f64 {
+	return f64(time.tick_now()._nsec) / 1e6
 }
 
 // The soonest a relay is dialled again after it was last dialled, for a credential changed since.
@@ -553,7 +560,7 @@ conn_new :: proc() -> ^Conn {
 	c := new(Conn)
 	c.id = next_conn
 	next_conn += 1
-	c.quiet_at = now()
+	c.quiet_at = mono()
 	conns[c.id] = c
 	return c
 }
@@ -617,7 +624,7 @@ heard :: proc "c" (id: u32) {
 // take its place should it not is let go of.
 @(private)
 conn_heard :: proc(c: ^Conn) {
-	c.quiet_at = now()
+	c.quiet_at = mono()
 	c.pinged = false
 	// Asked whether it is still there as the credential changed, and answering: what stood by for it is let go of.
 	if d := c.dialer; d != nil && d.conn == c && d.renewing {
@@ -636,7 +643,7 @@ opened :: proc "c" (id: u32) {
 	if c == nil || c.dialer == nil || c.gone {
 		return
 	}
-	c.quiet_at = now()
+	c.quiet_at = mono()
 	c.handshake = new(zsp.Handshake)
 	first, ok := zsp.handshake_start(c.handshake, keys.secret, c.dialer.key, node.space)
 	if !ok {
@@ -785,7 +792,7 @@ dial_relay :: proc(key: zsp.Key32, url: string, pinned: bool) {
 		}
 	}
 	d := new(Dialer)
-	d.key, d.pinned, d.due = key, pinned, now()
+	d.key, d.pinned, d.due = key, pinned, mono()
 	d.url = string(make([]byte, len(url)))
 	copy(transmute([]byte)d.url, url)
 	append(&dialers, d)
@@ -802,7 +809,7 @@ dialer_failed :: proc(d: ^Dialer, waited := false, stale := false) {
 	}
 	jitter: [1]byte
 	crypto.rand_bytes(jitter[:])
-	t := now()
+	t := mono()
 	d.due = t + wait + wait * f64(jitter[0] % 64) / 128
 	if stale {
 		// What failed presented a credential changed since: this one is tried soon, whatever the one before came to.
@@ -1091,13 +1098,14 @@ tick :: proc "c" () -> f64 {
 		return -2
 	}
 	t := now()
+	m := mono() // what dialers and connections are timed by: no clock set back or on holds them
 	node.now = u64(t)
 	if node.failed {
 		report(.Error, "storage failed; stopping rather than going on with what may be lost")
 		failed = true
 		return -2
 	}
-	dialers_run(t)
+	dialers_run(m)
 	links_run()
 	relayed_run(time.tick_now())
 	retain_more := false
@@ -1146,13 +1154,13 @@ tick :: proc "c" () -> f64 {
 		sooner(&wait, f64(time.tick_diff(time.tick_now(), due)) / f64(time.Millisecond))
 	}
 	for d in dialers {
-		if d.conn == nil && !d.dropped && !dialer_twin(d, t) { // one waiting on its twin is woken by that one's going
-			sooner(&wait, d.due - t)
+		if d.conn == nil && !d.dropped && !dialer_twin(d, m) { // one waiting on its twin is woken by that one's going
+			sooner(&wait, d.due - m)
 		} else if d.conn != nil {
 			c := d.conn
-			sooner(&wait, c.quiet_at + (pong_wait if c.pinged else ping_idle) - t)
+			sooner(&wait, c.quiet_at + (pong_wait if c.pinged else ping_idle) - m)
 			if d.renewing && d.standby == nil && !d.dropped {
-				sooner(&wait, d.due - t)
+				sooner(&wait, d.due - m)
 			}
 		}
 	}
