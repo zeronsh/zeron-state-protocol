@@ -479,18 +479,21 @@ durable_a_cut_not_made_fails :: proc(t: ^testing.T) {
 		disk.close(disk.data)
 		free(d)
 	}
-	// A FIFO in the segment's place, which has no length to cut to: opened to be, or failing to be, as it may.
-	{
-		dir := file_in(top, "fifo")
-		testing.expect(t, os.make_directory(dir) == nil)
-		d := new(File_Disk)
-		defer free(d)
-		testing.expect(t, file_disk_open(d, dir))
-		disk := file_disk(d)
-		testing.expect(t, posix.mkfifo(cstring_of(segment_path(d, 0)), {.IRUSR, .IWUSR}) == .OK)
-		disk.log_truncate(disk.data, 0)
-		testing.expect(t, d.failed && !disk.log_sync(disk.data), "a cut kept of a FIFO")
-		disk.close(disk.data)
+	// A FIFO in the segment's place, which has no length to cut to: on Linux, whose ftruncate says so. (macOS's says it
+	// has cut it.)
+	when ODIN_OS == .Linux {
+		{
+			dir := file_in(top, "fifo")
+			testing.expect(t, os.make_directory(dir) == nil)
+			d := new(File_Disk)
+			defer free(d)
+			testing.expect(t, file_disk_open(d, dir))
+			disk := file_disk(d)
+			testing.expect(t, posix.mkfifo(cstring_of(segment_path(d, 0)), {.IRUSR, .IWUSR}) == .OK)
+			disk.log_truncate(disk.data, 0)
+			testing.expect(t, d.failed && !disk.log_sync(disk.data), "a cut kept of a FIFO")
+			disk.close(disk.data)
+		}
 	}
 	// The segment written to, open only to be read, as it cannot be cut by then.
 	{
