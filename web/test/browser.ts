@@ -12,6 +12,25 @@ import { pageTimers, timerInternals } from "../src/timers.ts";
 
 const devices = new Map<string, Device>();
 
+// From now on the page's timer worker takes `lag` ms more to start than it would: its own script, read as it would be,
+// after a wait (a page may read what its own blob holds, at once). Gives back the Worker there was, to put back.
+function slowTimerWorker(lag: number): typeof Worker {
+  const Made = globalThis.Worker;
+  globalThis.Worker = class extends Made {
+    constructor(url: string | URL, options?: WorkerOptions) {
+      let script = "";
+      if (options?.name === "zsp timers") {
+        const x = new XMLHttpRequest();
+        x.open("GET", String(url), false);
+        x.send();
+        script = `{const s=Date.now();while(Date.now()-s<${lag});}\n${x.responseText}`;
+      }
+      super(script ? URL.createObjectURL(new Blob([script], { type: "text/javascript" })) : url, options);
+    }
+  };
+  return Made;
+}
+
 // Every worker this page starts, so that a test may stop one as a crash would: without a word.
 const started: Worker[] = [];
 const PageWorker = Worker;
@@ -447,13 +466,17 @@ const zsp = {
    * A client of a device made as an application makes one of its own, rather than by device.client(): keeping time by
    * nothing it was given. Known by `as` to what follows, as a device's own client is by its name.
    */
-  async ownClient(name: string, as: string, pageTimers = false, linger = 200): Promise<void> {
+  async ownClient(name: string, as: string, pageTimers = false, linger = 200, ofDevice = false): Promise<void> {
     // Or, with `pageTimers`, given the page's own timers, as every such client kept time before.
     const after = (ms: number, f: () => void) => {
       const t = setTimeout(f, ms);
       return () => clearTimeout(t);
     };
-    clients.set(as, new Client({ connect: devices.get(name)!.connect, linger, ...(pageTimers ? { after } : {}) }));
+    // On the device's own connect, `ofDevice`, which keeps time by the device's worker; else on one of the application's
+    // that hands each pipe to it, as one that is no device's, keeping time by the page's timer worker.
+    const device = devices.get(name)!;
+    const connect: Connect = ofDevice ? device.connect : (receive, closed) => device.connect(receive, closed);
+    clients.set(as, new Client({ connect, linger, ...(pageTimers ? { after } : {}) }));
   },
   /** Types more into what was typed last. */
   async typeMore(words: string[]): Promise<void> {
@@ -464,7 +487,89 @@ const zsp = {
     const c = clients.get(as);
     clients.delete(as);
     try {
-      c?.close();
+      await c?.close();
+    } catch (e) {
+      return (e as Error).message;
+    }
+  },
+  /**
+   * A client of its own whose pipe can be made to swallow what is sent, so that what it writes is never acknowledged, and
+   * then to throw as anything is sent, as a broken one may: it writes so, types, keeps a window it watches warm ten
+   * minutes, and is closed as its pipe throws; then the window is let go of. What closing it, and the write, came to, and
+   * how the page's timer worker stands then, and a while on.
+   */
+  async closeAsSendThrows(name: string): Promise<{ closing: string; write: string; after: ReturnType<typeof timerInternals>; later: ReturnType<typeof timerInternals> }> {
+    const device = devices.get(name)!;
+    let mode: "pass" | "swallow" | "throw" = "pass";
+    const connect: Connect = (receive, closed) => {
+      const wire = device.connect(receive, closed);
+      if (!wire) return undefined;
+      return {
+        send: (data) => {
+          if (mode === "throw") throw new Error("the pipe threw as it was sent to");
+          if (mode === "pass") wire.send(data);
+        },
+        close: () => wire.close(),
+      };
+    };
+    const c = new Client({ connect, linger: 600000 });
+    for (let i = 0; i < 1000 && !c.may(1, "write"); i++) await sleep(10);
+    let id = "";
+    await c.write(1, (change) => (id = change.insert(Doc, "zombie", 1, {})));
+    const w = c.window({ scope: 1, list: "zombie", table: Doc, size: 10 }, () => {});
+    mode = "swallow";
+    let write = "pending";
+    c.write(1, (change) => change.insert(Doc, "zombie", 2, {})).then(
+      () => (write = "acknowledged"),
+      (e) => (write = `refused: ${(e as Error).message}`),
+    );
+    c.text(id, Doc.body).append("typed, and to be sealed as it closes");
+    await sleep(50);
+    mode = "throw";
+    let closing = "pending";
+    try {
+      await c.close().then(() => (closing = "resolved"), (e) => (closing = `rejected: ${(e as Error).message}`));
+    } catch (e) {
+      closing = `threw: ${(e as Error).message}`;
+    }
+    w.stop();
+    const after = timerInternals();
+    await sleep(500);
+    return { closing, write, after, later: timerInternals() };
+  },
+  /** A client of its own whose pipe throws as it is closed writes, and is closed at once: what each came to. */
+  async closeAsWriteDelivered(name: string): Promise<{ write: string; closing: string; timers: ReturnType<typeof timerInternals> }> {
+    const device = devices.get(name)!;
+    const connect: Connect = (receive, closed) => {
+      const wire = device.connect(receive, closed);
+      if (!wire) return undefined;
+      return {
+        send: (data) => wire.send(data),
+        close: () => {
+          wire.close();
+          throw new Error("the pipe threw as it closed");
+        },
+      };
+    };
+    const c = new Client({ connect });
+    for (let i = 0; i < 1000 && !c.may(1, "write"); i++) await sleep(10);
+    const write = c.write(1, (change) => change.insert(Doc, "brittle", 1, {})).then(() => "acknowledged", (e) => `refused: ${(e as Error).message}`);
+    const closing = c.close().then(() => "resolved", (e) => `rejected: ${(e as Error).message}`);
+    const r = { write: await write, closing: await closing };
+    await sleep(100);
+    return { ...r, timers: timerInternals() };
+  },
+  /** A client of its own of a host that throws as one of what it gives is read, after its connect: what making it threw. */
+  async ownClientBadHost(name: string): Promise<string> {
+    const device = devices.get(name)!;
+    try {
+      new Client({
+        connect: (receive, closed) => device.connect(receive, closed),
+        get linger(): number {
+          throw new Error("no linger here");
+        },
+      });
+      return "made";
     } catch (e) {
       return (e as Error).message;
     }
@@ -522,20 +627,7 @@ const zsp = {
    * it goes off, after it was asked for, and whether before a timer of the page's own set beside it for half the lag more.
    */
   async timerSlowStart(lag: number, ms: number): Promise<{ took: number; first: boolean }> {
-    const Made = globalThis.Worker;
-    globalThis.Worker = class extends Made {
-      constructor(url: string | URL, options?: WorkerOptions) {
-        // The worker's own script, read as it would be, after a wait: a page may read what its own blob holds, at once.
-        let script = "";
-        if (options?.name === "zsp timers") {
-          const x = new XMLHttpRequest();
-          x.open("GET", String(url), false);
-          x.send();
-          script = `{const s=Date.now();while(Date.now()-s<${lag});}\n${x.responseText}`;
-        }
-        super(script ? URL.createObjectURL(new Blob([script], { type: "text/javascript" })) : url, options);
-      }
-    };
+    const Made = slowTimerWorker(lag);
     try {
       const share = pageTimers()!;
       const t = performance.now();
@@ -545,6 +637,28 @@ const zsp = {
       clearTimeout(mark);
       share.release();
       return r;
+    } finally {
+      globalThis.Worker = Made;
+    }
+  },
+  /**
+   * Timers asked for one after another, the first due 20 ms later than the second, as the page's timer worker starts,
+   * `lag` ms slow, or with none, as it is refused once started, as a page's policy may refuse it: the order they go off in.
+   * The worker is made for one asked for before them, due later than both, so that its making delays neither.
+   */
+  async timerOrder(lag: number): Promise<string[]> {
+    const Made = lag > 0 ? slowTimerWorker(lag) : globalThis.Worker;
+    try {
+      const share = pageTimers()!;
+      const went: string[] = [];
+      const cancel = share.after(60000, () => went.push("made for"));
+      await new Promise<void>((done) => {
+        share.after(20, () => (went.push("due in 20 ms"), went.length === 2 && done()));
+        share.after(0, () => (went.push("due at once"), went.length === 2 && done()));
+      });
+      cancel();
+      share.release();
+      return went;
     } finally {
       globalThis.Worker = Made;
     }

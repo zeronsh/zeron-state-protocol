@@ -450,6 +450,12 @@ export const unacknowledged = Symbol("unacknowledged");
  */
 export const madeOn = Symbol("made on");
 
+/**
+ * On a host's connect: the timers of whatever the pipes lead to, as a browser's device keeps its clients' by its worker,
+ * which nothing holds back while the tab is hidden. A client made on it, given no `after` of its own, keeps time by them.
+ */
+export const keepsTime = Symbol("keeps time");
+
 /** What a client had written, and not seen acknowledged, when whoever waited for it gave up: never to be delivered by a client closed. */
 export class Undelivered extends Error {
   /** Rows written to, of cells... */
@@ -872,20 +878,30 @@ export class Client {
   #tags = new Map<string, string>(); // of lists, by their scope, its key and their name
   #bulk?: Map<Win, Stored[]>; // rows to add to windows, all at once
   #timers = new Set<() => void>(); // what is to be done later, by the ways to cancel each
+  #done = false; // let go of for good: it asks for no time, and dials no more
 
   constructor(host: Host) {
+    // All that is given read first, whatever reading it throws: only then is a share of the page's timer worker taken.
     const credential = host.credential ?? new Uint8Array();
-    const page = host.after ? undefined : pageTimers();
-    this.#letTimersGo = page?.release;
-    this.#host = {
-      connect: host.connect,
+    const connect = host.connect as Connect & { [madeOn]?: (client: Client) => void; [keepsTime]?: Host["after"] };
+    const given = {
+      connect,
       credential: typeof credential === "string" ? utf8.encode(credential) : credential,
       linger: host.linger ?? 5000,
-      random: host.random ?? ((n) => crypto.getRandomValues(new Uint8Array(n))),
+      random: host.random ?? ((n: number) => crypto.getRandomValues(new Uint8Array(n))),
       now: host.now ?? (() => Date.now()),
-      defer: host.defer ?? ((f) => queueMicrotask(f)),
+      defer: host.defer ?? ((f: () => void) => queueMicrotask(f)),
+      after: host.after ?? connect[keepsTime],
+      made: connect[madeOn],
+    };
+    // Time kept as it was given, or by what the pipes lead to, as a browser's device; else, in a page, by its timer worker.
+    const page = given.after ? undefined : pageTimers();
+    this.#letTimersGo = page?.release;
+    const { made, ...lent } = given;
+    this.#host = {
+      ...lent,
       after:
-        host.after ??
+        given.after ??
         page?.after ??
         ((ms, f) => {
           const t = setTimeout(f, ms);
@@ -893,7 +909,7 @@ export class Client {
         }),
     };
     try {
-      (host.connect as { [madeOn]?: (client: Client) => void })[madeOn]?.(this);
+      made?.call(connect, this);
       this.#dial();
     } catch (e) {
       // No client comes of it: nor does it keep anything awake, or its share of the page's timer worker.
@@ -906,7 +922,7 @@ export class Client {
   // ---------------------------------------------------------------- the pipe
 
   #dial(): void {
-    if (this.#wire || this.#abandoned || (this.#closed && this.#pending.length === 0)) return; // a client closed dials only to deliver what it wrote
+    if (this.#done || this.#wire || this.#abandoned || (this.#closed && this.#pending.length === 0)) return; // a client closed dials only to deliver what it wrote
     let over = false;
     const closed = () => {
       if (over) return;
@@ -928,8 +944,11 @@ export class Client {
     this.#wire = wire;
     // A pipe let go of from this end is as lost as one that broke: nothing says so but this.
     this.#hangUp = () => {
-      wire.close();
-      closed();
+      try {
+        wire.close();
+      } finally {
+        closed(); // lost all the same, whatever closing it threw
+      }
     };
     const w = codec.writer();
     codec.putU8(w, 1);
@@ -996,12 +1015,7 @@ export class Client {
     }
     if (this.#closing) return void this.#closing.then(forget, forget), this.#closing;
     this.#closed = true;
-    const after = () => {
-      // Nothing else is left to be done later: a closed client keeps nothing awake but the delivery of what it wrote.
-      for (const cancel of [...this.#timers]) cancel();
-      for (const a of [...this.#asked.values()]) this.#fetched(a);
-      for (const live of [...this.#faults.keys()]) this.#fault(live); // calls never made end here, as those made do
-    };
+    const after = () => this.#quiet();
     const deliver = (): Promise<void> => {
       this.#sealAll();
       if (this.#abandoned) {
@@ -1030,27 +1044,39 @@ export class Client {
       const lost = () => {
         if (this.#neverDelivered) throw this.#neverDelivered; // the rest delivered, but not all
       };
-      const delivered = this.#barrier().then(lost);
       const end = () => {
         for (const cancel of [...this.#timers]) cancel();
         if (this.#wire) this.#hangUp();
       };
-      delivered.then(end, end);
+      // Settled once all is delivered, or never will be, and the pipe let go of: rejecting with what letting go of it
+      // threw, should it throw, though all was delivered, as it does when nothing waits.
+      const ended = handled(
+        this.#barrier()
+          .then(lost)
+          .then(end, (e) => {
+            try {
+              end();
+            } catch {} // what was not delivered says more than that
+            throw e;
+          }),
+      );
       if (!this.#wire) this.#dial(); // now, rather than as an open client would have later
-      return handled(delivered);
+      return ended;
+    };
+    // Should the pipe throw as it is had or used here, as connect or send may, or let go of with nothing to wait for: it
+    // is ended, and all the client holds given up on with what was thrown, which closing it rejects with.
+    const safely = (): Promise<void> => {
+      try {
+        return deliver();
+      } catch (e) {
+        return this.#broken(e as Error);
+      }
     };
     // Questions are answered as far as they got: so are those for rows editors typed in before they were here, and what
     // they typed is typed in them, to be sealed with the rest.
     const early = [...this.#early];
-    let closing: Promise<void>;
-    try {
-      if (early.length > 0) after();
-      closing = early.length === 0 ? deliver() : Promise.all(early).then(deliver);
-    } catch (e) {
-      this.#letGo(); // whatever its pipe threw
-      throw e;
-    }
-    this.#closing = handled(closing);
+    if (early.length > 0) after();
+    this.#closing = handled(early.length === 0 ? safely() : Promise.all(early).then(safely));
     this.#closing.then(forget, forget);
     // Done once all it wrote is delivered, or never will be, however that ends: and then it keeps nothing awake, nor its
     // share of the page's timer worker.
@@ -1059,9 +1085,37 @@ export class Client {
     return this.#closing;
   }
 
+  // What its pipe threw as the client was closed: it is ended, no more said or dialled, and all it holds given up on, so
+  // that every write waiting on it is told.
+  #broken(e: Error): Promise<void> {
+    this.#done = true; // nothing more is dialled, nor any time asked for, whatever giving up does
+    try {
+      this.#out = codec.writer();
+      this.#abandon(e);
+      if (this.#wire) this.#hangUp();
+    } catch {
+      // a pipe that threw again says no more than it did
+    } finally {
+      try {
+        this.#quiet();
+      } finally {
+        this.#letGo();
+      }
+    }
+    return Promise.reject(e);
+  }
+
+  // Nothing else is left to be done later: a closed client keeps nothing awake but the delivery of what it wrote.
+  #quiet(): void {
+    for (const cancel of [...this.#timers]) cancel();
+    for (const a of [...this.#asked.values()]) this.#fetched(a);
+    for (const live of [...this.#faults.keys()]) this.#fault(live); // calls never made end here, as those made do
+  }
+
   // Nothing is left to be done later: a closed client keeps nothing awake, nor its share of the page's timer worker, which
-  // it lets go of whatever a cancelling throws.
+  // it lets go of whatever a cancelling throws; nor, from now on, asks for any time, or dials.
   #letGo(): void {
+    this.#done = true;
     try {
       for (const cancel of [...this.#timers]) cancel();
     } finally {
@@ -1165,7 +1219,7 @@ export class Client {
 
   // Runs f later, unless the client is closed first, with nothing it wrote still to deliver; returns a way to cancel it.
   #after(ms: number, f: () => void): () => void {
-    if (this.#closed && this.#pending.length === 0) return () => {};
+    if (this.#done || (this.#closed && this.#pending.length === 0)) return () => {};
     let stop = (): void => {};
     const cancel = (): void => {
       if (this.#timers.delete(cancel)) stop();
@@ -1190,7 +1244,16 @@ export class Client {
   #later(): void {
     if (!this.#flushing) {
       this.#flushing = true;
-      this.#host.defer(() => this.#flush());
+      this.#host.defer(() => {
+        try {
+          this.#flush();
+        } catch (e) {
+          // What the pipe throws as what a client closing says is sent ends it, as it would were it sent there and then:
+          // closing it says so. (An open one's pipe that throws is its host's to see to, and thrown at.)
+          if (!this.#closed || this.#done) throw e;
+          handled(this.#broken(e as Error));
+        }
+      });
     }
   }
 
