@@ -76,8 +76,10 @@ Peer :: struct {
 	answer:     ^pipe.Link, // answered, not yet confirmed
 	session:    ^zsp.Session,
 	knocked:    u64, // the latest knock heard, by the knocker's clock
-	address:    pipe.Address, // where it was last heard from
-	local:      [16]byte, // and at which address of this machine's, by IPv6: answered from that, while it is bound
+	path:       pipe.Path, // where the link's packets go: where it was last heard from, once that is proven, and at
+	// which address of this machine's (path.via), by IPv6: answered from that, while it is bound
+	told:       [MAX_CANDIDATES + 2]pipe.Address, // where this host sent its handshake lately, which an answer from proves
+	told_at:    int,
 	far:        bool, // beyond a NAT
 	used:       time.Tick, // something was sent or heard, last
 	answered:   time.Tick, // something was heard, last
@@ -416,7 +418,9 @@ udp_input :: proc(h: ^Host, packet: []byte, from: pipe.Address, local: [16]byte 
 				}
 				session := p.session
 				if pipe.link_input(l, packet, now_us()) {
-					peer_heard(p, l, from, local)
+					peer_heard(p, l, from, local, len(packet))
+				} else if l == p.link && p.session != nil {
+					pipe.path_answered(&p.path, l) // an acknowledgement, though not of the newest
 				}
 				if p.session != nil && p.session != session {
 					report(.Debug, "linked directly ", net.endpoint_to_string(address_to(from), context.temp_allocator))
@@ -489,8 +493,7 @@ peer_answer :: proc(h: ^Host, packet: []byte, from: pipe.Address, local: [16]byt
 	for p in h.udp.links {
 		// The same knock, by another door.
 		if p.answer != nil && pipe.link_answers(p.answer, packet) {
-			buf: [pipe.PACKET]byte
-			udp_send(h, pipe.link_hello(p.answer, buf[:], now_us()), from, local)
+			peer_hello(h, p, p.answer, from, local)
 			return
 		}
 	}
@@ -514,16 +517,39 @@ peer_answer :: proc(h: ^Host, packet: []byte, from: pipe.Address, local: [16]byt
 		}
 		p.answer^ = l
 		peer_wire(p, p.answer)
-		buf: [pipe.PACKET]byte
-		udp_send(h, pipe.link_hello(p.answer, buf[:], now_us()), from, local)
+		peer_hello(h, p, p.answer, from, local)
 		return
 	}
 }
 
+// Sends a link's handshake to an address, and keeps that it was sent there: an answer from there is proven to reach the
+// peer, for only one who got it could answer it.
 @(private)
-peer_heard :: proc(p: ^Peer, l: ^pipe.Link, from: pipe.Address, local: [16]byte) {
-	p.address, p.local = from, local
-	p.far = !address_near(p.space.host, from)
+peer_hello :: proc(h: ^Host, p: ^Peer, l: ^pipe.Link, to: pipe.Address, local: [16]byte = {}) {
+	buf: [pipe.PACKET]byte
+	udp_send(h, pipe.link_hello(l, buf[:], now_us()), to, local)
+	peer_told(p, to)
+}
+
+@(private)
+peer_told :: proc(p: ^Peer, to: pipe.Address) {
+	if !slice.contains(p.told[:], to) {
+		p.told[p.told_at] = to
+		p.told_at = (p.told_at + 1) % len(p.told)
+	}
+}
+
+// A packet of `size` came for a link of the peer's from `from`, and is the newest it has had. A link not yet the peer's
+// session's is opening: where its handshake was answered from. Else the link goes on there only once that is proven.
+@(private)
+peer_heard :: proc(p: ^Peer, l: ^pipe.Link, from: pipe.Address, local: [16]byte, size: int) {
+	if p.session == nil || l != p.link {
+		pipe.path_open(&p.path, l, from, local, slice.contains(p.told[:], from), size)
+	} else {
+		pipe.path_heard(&p.path, l, from, local, size)
+	}
+	pipe.path_answered(&p.path, l)
+	p.far = !address_near(p.space.host, p.path.address)
 	p.used = time.tick_now()
 	p.answered = p.used
 	if l.state == .Closed {
@@ -667,6 +693,7 @@ peer_drop :: proc(p: ^Peer) {
 	}
 	p.link, p.answer = nil, nil
 	p.suspect, p.reknocks = {}, 0
+	p.told, p.told_at = {}, 0
 }
 
 // On this machine or this network, where nothing in between keeps state that could lapse.
@@ -972,7 +999,7 @@ links_run :: proc(h: ^Host) {
 			peer_send_candidates(p)
 		}
 		if p.link != nil && p.link.state == .Closed {
-			report(.Debug, "no longer linked to ", net.endpoint_to_string(address_to(p.address), context.temp_allocator))
+			report(.Debug, "no longer linked to ", net.endpoint_to_string(address_to(p.path.address), context.temp_allocator))
 			peer_drop(p)
 		}
 		if p.session != nil {
@@ -988,8 +1015,7 @@ links_run :: proc(h: ^Host) {
 				p.reknocks -= 1
 				p.next_reknock = time.tick_add(now, KNOCK_EVERY)
 				if p.answer != nil && p.answer.state != .Open {
-					buf: [pipe.PACKET]byte
-					udp_send(h, pipe.link_hello(p.answer, buf[:], now_us()), p.suspect_at)
+					peer_hello(h, p, p.answer, p.suspect_at)
 					if p.reknocks == 0 {
 						pipe.link_destroy(p.answer) // never answered: let go
 						free(p.answer)
@@ -1018,6 +1044,9 @@ links_run :: proc(h: ^Host) {
 			}
 			for a in p.candidates {
 				udp_send(h, packet, a)
+				if p.link != nil {
+					peer_told(p, a)
+				}
 			}
 			if p.knocks == 0 {
 				peer_drop(p)
@@ -1038,20 +1067,28 @@ links_flush :: proc(h: ^Host) {
 		if p.session == nil || p.link == nil {
 			continue
 		}
+		// To an address not yet proven, a check first, and no more than it has earned (pipe.Path).
+		if check := pipe.path_check(&p.path, p.link, b.packets[b.n][:], now); check != nil {
+			b.sizes[b.n] = len(check)
+			b.n += 1
+		}
 		for {
 			link_feed(p.session, p.link)
 			packet := pipe.link_output(p.link, b.packets[b.n][:], now)
 			if packet == nil {
 				break
 			}
+			if !pipe.path_send(&p.path, len(packet)) {
+				continue // dropped, as on the way: the link sends it again
+			}
 			b.sizes[b.n] = len(packet)
 			b.n += 1
 			p.used = time.tick_now()
 			if b.n == UDP_BATCH {
-				udp_send_batch(h, &b, p.address, p.local)
+				udp_send_batch(h, &b, p.path.address, p.path.via)
 			}
 		}
-		udp_send_batch(h, &b, p.address, p.local)
+		udp_send_batch(h, &b, p.path.address, p.path.via)
 		if p.link.state == .Closed {
 			peer_drop(p) // given up, or closed, as it sent: let go now, not when next looked at, nor a call put on it meanwhile
 		}
@@ -1082,6 +1119,7 @@ links_deadline :: proc(h: ^Host) -> (due: pipe.Time) {
 	for p in u.links {
 		if p.session != nil {
 			nearer(&due, pipe.link_deadline(p.link))
+			nearer(&due, pipe.path_deadline(&p.path, p.link))
 			if zsp.node_calling(&p.space.node, p.session) && pipe.link_pokeable(p.link) {
 				nearer(&due, at(p.used, CALL_ALIVE)) // else its own deadline is what comes next: a poke would do nothing
 			}

@@ -128,8 +128,8 @@ a_device_started_again_is_found_again :: proc(t: ^testing.T) {
 					turned = true
 					for pair in ([2][2]int{{here, there}, {there, here}}) {
 						for x in w.hosts[pair[0]].udp.links {
-							if x.device == w.keys[pair[1]].device && x.address != address_from(gone) {
-								x.address = address_from(gone)
+							if x.device == w.keys[pair[1]].device && x.path.address != address_from(gone) {
+								x.path = {address = address_from(gone), proven = address_from(gone), trusted = true}
 								turned = false
 							}
 						}
