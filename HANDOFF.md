@@ -15,7 +15,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
-  - Neon: #115 (async PR 1) at ec53c4f; #56's next head; the tab-leadership design.
+  - Neon: #114 (the tab-leadership design); #115's and #56's next heads when they're up.
   - Neon 2: post-merge audits of #82 (65fb723), #109 (789577f) and #117 (e79b84f).
   - Claude reviewer: client hunt round 2 (mirror, editors, calls/Flow parity); ws-mask when it's up.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
@@ -36,7 +36,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | — | client-fixes | cloexec | 2 | client hunt: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes |
-| — | tab-leadership | ask | 3 | option 2 SCHEDULED: design doc first (Neon); option 3 tests; option 1 dropped (Chrome stops a closing tab's worker within about 1 ms) |
+| #114 | tab-leadership-design | ask | 3 | design doc 85f95e0 with Neon; under load a hidden leader stalls the visible tab up to 10.6 s; option 3 tests on tab-load (12dc841) |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
