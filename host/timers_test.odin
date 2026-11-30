@@ -138,16 +138,18 @@ loop_with_nothing_due_is_woken_by_nothing :: proc(t: ^testing.T) {
 	testing.expectf(t, w.woke == 1, "a loop with nothing due woke %d times in 300 ms for one datagram", w.woke)
 }
 
-// A loop waiting for a timeout 10 s away is given one of 5 ms, by what it was waiting for: it fires on time, not
-// with the first, nor on the next tick of the system's clock.
+// A loop waiting for a timeout a second away is given one of 5 ms, by what it was waiting for: it fires on time, not
+// with the first, nor on the next tick of the system's clock, and the tick it fires in returns.
 @(test)
 loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 	Owner :: struct {
 		at:            net.Endpoint,
 		ready, failed: bool,
 		heard:         int,
-		due, fired:    time.Time,
-		late:          [20]time.Duration,
+		due:           time.Time,
+		fired:         bool,
+		far:           ^nbio.Operation, // nil once it fires
+		late:          [20]time.Duration, // of the tick that fired it returning
 	}
 	o: Owner
 	owner := thread.create_and_start_with_poly_data(&o, proc(o: ^Owner) {
@@ -163,27 +165,31 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 		}
 		defer net.close(socket)
 		o.at, _ = net.bound_endpoint(socket)
-		far := nbio.timeout(10 * time.Second, proc(_: ^nbio.Operation) {})
-		defer nbio.remove(far)
+		defer if o.far != nil {
+			nbio.remove(o.far)
+			_ = nbio.tick(0)
+		}
 		sync.atomic_store(&o.ready, true)
 		buf: [16]byte
 		for &late in o.late {
+			if o.far == nil {
+				o.far = nbio.timeout_poly(time.Second, o, proc(_: ^nbio.Operation, o: ^Owner) {o.far = nil})
+			}
 			// Each datagram, once the loop waits for its far timeout again, makes one of 5 ms.
-			o.fired = {}
+			o.fired = false
 			nbio.recv_poly2(socket, {buf[:]}, o, &buf, proc(_: ^nbio.Operation, o: ^Owner, _: ^[16]byte) {
 				o.due = time.time_add(nbio.now(), 5 * time.Millisecond)
-				nbio.timeout_poly(5 * time.Millisecond, o, proc(_: ^nbio.Operation, o: ^Owner) {o.fired = time.now()})
+				nbio.timeout_poly(5 * time.Millisecond, o, proc(_: ^nbio.Operation, o: ^Owner) {o.fired = true})
 				sync.atomic_add(&o.heard, 1)
 			})
-			for o.fired == {} {
+			for !o.fired {
 				if nbio.tick() != nil {
 					sync.atomic_store(&o.failed, true)
 					return
 				}
 			}
-			late = time.diff(o.due, o.fired)
+			late = time.diff(o.due, time.now())
 		}
-		_ = nbio.tick(0)
 	}, init_context = context)
 	sender, serr := net.make_unbound_udp_socket(.IP4)
 	testing.expect(t, serr == nil)
@@ -201,7 +207,7 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 	thread.join(owner)
 	thread.destroy(owner)
 	testing.expect(t, !o.failed)
-	testing.expectf(t, median(o.late[:]) < 3 * time.Millisecond, "a timeout of 5 ms, made sooner than the loop's 10 s, fired %v late at the median (%v)", median(o.late[:]), o.late)
+	testing.expectf(t, median(o.late[:]) < 3 * time.Millisecond, "a timeout of 5 ms, made sooner than the loop's second, was fired by a tick that returned %v late at the median (%v)", median(o.late[:]), o.late)
 }
 
 // Timeouts that remove others, and make others, as they fire, and are made again at once: each removed fires never,
