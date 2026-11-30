@@ -1,5 +1,6 @@
 package host
 
+import "base:runtime"
 import "core:os"
 import "core:testing"
 
@@ -22,4 +23,25 @@ durable_file_and_directory :: proc(t: ^testing.T) {
 	testing.expect(t, dir_durable(dir))
 	testing.expect(t, dir_durable(base))
 	testing.expect(t, dir_removed_durable(dir)) // on Windows, a flush of the directory's own handle
+}
+
+// What the host's disk thread syncs takes nothing of any allocator: the thread's temporary one is never freed, so that
+// what each directory's sync took of it would be kept for good, more with each.
+@(test)
+durable_syncs_take_nothing :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-nothing-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	f, ferr := os.open(file_in(dir, "file"), {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User})
+	testing.expect(t, ferr == nil)
+	defer os.close(f)
+	{
+		context.allocator = runtime.panic_allocator()
+		context.temp_allocator = runtime.panic_allocator()
+		testing.expect(t, file_durable(f))
+		testing.expect(t, dir_durable(dir))
+		testing.expect(t, dir_removed_durable(dir))
+	}
 }
