@@ -244,38 +244,55 @@ link_gives_up_though_acknowledgements_are_held_back :: proc(t: ^testing.T) {
 }
 
 // A proven link on a path slower than two of PROBE_MOST, that carries PACKET_MAX: it is not narrowed for its slowness,
-// as when two timeouts running narrowed a link, and on such a path every exchange came to two.
+// as when two timeouts running narrowed a link, and on such a path every exchange came to two. Nor one proven on a fast
+// path that comes to be that slow; or if it is narrowed, as for big packets given up before their answers came while it
+// thought the path fast, it proves the size again, in time.
 @(test)
 link_keeps_its_size_on_a_slow_path :: proc(t: ^testing.T) {
-	state := rand.create(42)
-	context.random_generator = rand.default_random_generator(&state)
-	n: Net
-	net_init(t, &n)
-	defer net_destroy(&n)
-	n.delay = 3000 * MS
-	l := &n.links[0]
-	net_proven(t, &n)
-	sent: [dynamic]byte
-	defer delete(sent)
-	start := n.now
-	for i := 0; n.now - start < 300_000 * MS; i += 1 {
-		chunk: [2000]byte
-		for &c, j in chunk {
-			c = byte(i + j)
+	for slowed in ([]bool{false, true}) {
+		state := rand.create(42)
+		context.random_generator = rand.default_random_generator(&state)
+		n: Net
+		net_init(t, &n)
+		defer net_destroy(&n)
+		n.delay = 25 * MS if slowed else 3000 * MS
+		l := &n.links[0]
+		net_proven(t, &n)
+		n.delay = 3000 * MS
+		sent: [dynamic]byte
+		defer delete(sent)
+		before := len(n.got[1])
+		start := n.now
+		narrow := Time(0) // how long it was narrowed, in all
+		for i := 0; n.now - start < 300_000 * MS; i += 1 {
+			chunk: [2000]byte
+			for &c, j in chunk {
+				c = byte(i + j)
+			}
+			link_write(l, 0, chunk[:])
+			append(&sent, ..chunk[:])
+			until := n.now + 9000 * MS
+			for n.now < until {
+				was, at := l.mtu, n.now
+				if !net_step(&n) {
+					n.now = until
+				}
+				if was != PACKET_MAX {
+					narrow += n.now - at
+				}
+			}
 		}
-		link_write(l, 0, chunk[:])
-		append(&sent, ..chunk[:])
-		until := n.now + 9000 * MS
-		for n.now < until && net_step(&n) {
+		for n.now - start < 600_000 * MS && net_step(&n) {
 		}
-		testing.expectf(t, l.mtu == PACKET_MAX, "narrowed at %v s, for nothing but its slowness", (n.now - start) / 1000 / MS)
-		if l.mtu != PACKET_MAX {
-			break
+		testing.expect(t, string(n.got[1][before:]) == string(sent[:]))
+		testing.expectf(t, l.mtu == PACKET_MAX, "slowed %v: at %d after %v s", slowed, l.mtu, (n.now - start) / 1000 / MS)
+		if slowed {
+			// Narrowed at most for a while, once, until it is next idle and probes: not for good.
+			testing.expectf(t, narrow <= 90_000 * MS, "slowed: narrowed %v s of 300, for nothing but its slowness", narrow / 1000 / MS)
+		} else {
+			testing.expectf(t, narrow == 0, "narrowed %v s of 300, for nothing but its slowness", narrow / 1000 / MS)
 		}
 	}
-	for n.now - start < 600_000 * MS && net_step(&n) {
-	}
-	testing.expect(t, string(n.got[1][len(n.got[1]) - len(sent):]) == string(sent[:]))
 }
 
 // A proven link on a slow path that comes to drop PACKET_MAX, spoken to now and then: it narrows, and goes on, and falls
