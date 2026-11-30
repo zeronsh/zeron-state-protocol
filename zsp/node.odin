@@ -305,6 +305,10 @@ node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 // said, and the host stops. Called by the host as it settles, never from within a session's input: taking what was held
 // is a frame's work of its own, and within another's step, which storage may have undone and done again, would not be.
 node_saved :: proc(n: ^Node, token: u64, ok: bool) -> bool {
+	assert(n.current == nil, "node_saved within a step of storage: the host is to call it as it settles")
+	for s in n.sessions {
+		assert(!s.busy, "node_saved within a session's input: the host is to call it as it settles")
+	}
 	if !ok {
 		n.failed = true
 		return false

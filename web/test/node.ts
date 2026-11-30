@@ -412,14 +412,17 @@ for (const when of ["in the background", "as it is asked"] as const) {
   client.close();
 }
 
-// A change to the space whose keys could not be kept is not done at all: not kept, roster and all, to be found done at the
-// next start though it was said to have failed.
-{
+// What a change to the space is kept as is kept in order, its roster and then its keys, and nothing after what could not
+// be. A roster that could not be kept is a change not done at all: its keys are not kept either, the change is said to
+// have failed, and the next start does not find it done. Keys that could not be kept, after the roster was, lose
+// nothing: the next start makes them again of the roster and the keys kept before; the change is done, and said so,
+// though storage failed after it and the node stops.
+for (const which of ["roster", "keys"]) {
   let failing = false;
   class Failing extends MemoryVolume {
     override async open(name: string, create: boolean): Promise<File | undefined> {
       const f = await super.open(name, create);
-      if (!f || !/^keys\./.test(name)) return f;
+      if (!f || !name.startsWith(which + ".")) return f;
       const write = f.write.bind(f);
       f.write = (b, at) => {
         if (failing) throw new Error("the disk is full");
@@ -433,10 +436,15 @@ for (const when of ["in the background", "as it is asked"] as const) {
   const node = await Node.open({ volume, module, log: () => {} });
   node.create();
   failing = true;
-  assert.throws(() => node.scope(), /storage has failed/);
+  if (which === "roster") {
+    assert.throws(() => node.scope(), /storage has failed/);
+  } else {
+    assert.equal(node.scope(), 2, "a change whose roster was kept, its keys not, was not said to be done");
+    assert.throws(() => node.scope(), /storage/, "a node whose storage failed went on");
+  }
   failing = false;
   const again = await Node.open({ volume, module, log: () => {} });
-  assert.equal(again.scope(), 2, "the scope said not to have been made was made, its keys never kept");
+  assert.equal(again.scope(), which === "roster" ? 2 : 3, which === "roster" ? "the scope said not to have been made was made" : "the scope said made was not found made");
   await again.close();
 }
 

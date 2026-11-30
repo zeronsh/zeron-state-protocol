@@ -1,6 +1,7 @@
 #+build !js
 package zsp
 
+import "core:math/rand"
 import "core:slice"
 import "core:testing"
 
@@ -665,4 +666,70 @@ adopt_lazy_relay_does_not_retry_held :: proc(t: ^testing.T) {
 	answer(relay)
 	sim_settle(&s)
 	testing.expect(t, relay.node.staged == nil && relay.node.roster.serial == a.node.roster.serial)
+}
+
+@(private = "file", thread_local)
+miss_at_switch: ^Slow_Disk
+
+// A relay whose storage may answer "not yet" takes a roster within a frame's step, which is undone, and done again,
+// should storage answer so anywhere within it. Kept at once, as a relay's roster is, nothing was held meanwhile, and
+// taking it takes nobody's input with it: a session that waited for storage, its frame now at hand, is not taken within
+// that step, where it would be undone with it and its frame lost. Every peer is passed the roster all the same.
+@(test)
+adopt_lazy_step_undone_takes_nobody_else :: proc(t: ^testing.T) {
+	state := seeded(1966)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	s.lazy = .Slow
+	sim_init(t, &s, full = 3, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	a, c, d, relay := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3]
+	sim_link(&s, 0, 3)
+	sim_link(&s, 1, 3)
+	sim_link(&s, 2, 3)
+	sim_settle(&s)
+	relay_from_a, relay_from_c := s.links[0].b, s.links[1].b
+	pass :: proc(from, to: ^Session) {
+		out := session_output(from)
+		copied := slice.clone(out, context.temp_allocator)
+		session_sent(from, len(out))
+		_ = session_input(to, copied)
+	}
+	// What the relay holds, in trees of their own pages.
+	for _ in 0 ..< 200 {
+		sim_write(&s, a)
+	}
+	sim_settle(&s)
+	// c writes, and what the relay reads of it is not at hand: it waits. Then it is at hand, and not yet retried.
+	relay.slow.all = true
+	testing.expect(t, node_sync(&relay.node) && store_checkpoint(&relay.node.store)) // its trees on disk, and off its hands
+	relay.slow.all = false
+	clear(&relay.slow.pages)
+	clear(&relay.slow.blocks)
+	id := node_id(&c.node, 1)
+	place: [24]byte
+	put_u64(place[:], 1 << 32 | 5)
+	put_u64(place[8:], 5)
+	testing.expect(t, node_write(&c.node, {{id, PLACE, .Place, node_stamp(&c.node), place[:]}}))
+	pass(s.links[1].a, relay_from_c)
+	testing.expect(t, relay_from_c.stalled && len(relay_from_c.input) > 0, "what c wrote did not wait for the relay's storage")
+	waiting := len(relay_from_c.input)
+	relay.slow.all = true // all at hand now: taken, it would be taken whole
+	// a passes a roster on; storage answers "not yet" within the step that takes it, which is undone.
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, with_scope)))
+	miss_at_switch = relay.slow
+	relay.node.host.adopted = proc(_: rawptr) {
+		if miss_at_switch != nil {
+			slow_miss(miss_at_switch)
+			miss_at_switch = nil
+		}
+	}
+	pass(s.links[0].a, relay_from_a)
+	testing.expect(t, miss_at_switch == nil && relay_from_a.stalled, "the step that took the roster was not undone")
+	testing.expectf(t, len(relay_from_c.input) == waiting, "what waited was taken within the step that took the roster, which was undone: %d bytes of %d left", len(relay_from_c.input), waiting)
+	sim_settle(&s)
+	serial := a.node.roster.serial
+	testing.expect(t, relay.node.roster.serial == serial && c.node.roster.serial == serial && d.node.roster.serial == serial, "a peer was not passed the roster")
+	relay.slow.all = true
+	testing.expect(t, row_places(&relay.node.store, id).count > 0, "what c wrote was lost at the relay")
 }
