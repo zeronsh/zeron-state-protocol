@@ -120,7 +120,10 @@ export const LOCK = ".lock";
 // alone. Node 24 has no other lock, nor any way to see one let go of; Node 26's node:ffi could take zspd's own, but is
 // experimental, and cannot call fcntl as declared (see docs/web.md). So, on Linux, nothing else in the process may open a
 // running device's lock file: copy a device's directory only once it is closed. Windows' locks are the handle's and
-// macOS' are the open file's, so there they hold whatever else is opened.
+// macOS' are the open file's, so there they hold whatever else is opened. And macOS' is let go of only once nobody has the
+// opening: a child another thread of this process starts as the device closes has it until it has exec'd, and a device
+// opened on the directory in that moment is told the store is in use (docs/web.md). zspd lets go of the lock itself, as
+// Node cannot, having no flock.
 //
 // A lock on a file system shared with other machines may not hold, and a store on one is refused, where that can be
 // told, before anything is made there. Returns where the directory is, as held, and what lets go of it.
