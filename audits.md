@@ -96,6 +96,7 @@ Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and 
 | 11-30 | #87 (post-merge) | cf2b2b7 | Claude reviewer 2 | — | clean; notes to the make-before-break follow-up |
 | 11-30 | #83 (post-merge) | b65a100 | Neon 2 | LOW | wall-clock dialer deadlines after a clock step; a test gap |
 | 11-30 | #97 | c39e506 | Neon 3 | HIGH | a standby's peek runs before frame validation (a signed cast causes OOB or a WASM trap, and false admission); an auto-pong kills the standby; backoff not pulled forward |
+| 11-30 | #97 | 1b837a0 | Neon 3 | MEDIUM | dialer_answered's ready check still drops the standby for a returning device (cached roster); LOW: a MAX_ROSTER Roster plus a trailing Presence is Malformed on a standby |
 | 11-30 | #66 (post-merge) | 688a82a | Neon 3 | HIGH | dial storm on an unchanged credential (a regression); two sessions to one relay during pong_wait break relayed calls and stall windows; duplicate uploads and echo; a missing kick; twin dialers. Fix-forward: credential-fixes |
 | 11-30 | #31 (post-merge) | 40b721c | Neon 2 | MEDIUM | close() throwing with writes pending leaves a zombie that respawns the timer worker; LOW: timer order inverted across start-up and fallback; LOW: constructor share leak; LOW: dist/ race in the harness; the footprint is 5.1 MB, not 1. Fix-forward: own-timers-fixes |
 
@@ -105,7 +106,7 @@ Mode: every PR. No audits since the takeover.
 ## Luau client and mirror
 Mode: every PR. No audits since the takeover.
 
-## relay
+## relay and zspd
 Mode: every PR.
 
 | Date | PR | Head | Reviewer | Highest | Findings |

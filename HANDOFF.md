@@ -17,7 +17,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Review queues (updated 11:00 UTC):**
   - Neon: #56's next head; async adoption PR 1; #108 (path validation) is a candidate.
   - Neon 2: #82 post-merge (65fb723).
-  - Claude reviewer: free; next is #108 (path validation, Tier 3) once it's tested.
+  - Claude reviewer: #111 at 30e5096.
   - Neon 3: #97 at 1b837a0; #73's rebased head.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: #104, then the find/ deep hunt.
@@ -49,10 +49,11 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
 | — | find-budget | sweep | 2 | find/ DoS: budget pred_rows, cap Has/Prefix work |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
-| #97 | credential-standby | timers | 3 | 1b837a0 with Neon 3 (HIGH, MEDIUM, LOW-MEDIUM fixed) |
+| #97 | credential-standby | timers | 3 | Neon 3 at 1b837a0: earlier findings fixed; a new MEDIUM (returning device) and a LOW being fixed |
 | #104 | echo-by-peer | timers | 3 | 14b1ea7 with Claude reviewer 3 |
 | — | adopt PR 1 + adopt-bench | adopt | 3 / 2 | staging plus holds (Tier 3); the bench tooling with the ticks_woke fix (Tier 2) |
-| — | ws-close-fail | e2e | 3 (wire) | Close 1002/1007/1009 before dropping a malformed connection; 1007 for a non-UTF-8 Close reason |
+| #111 | ws-fail-close | e2e | 3 (wire) | 30e5096 with the Claude reviewer |
+| — | temp-leaks | e2e | 1 | tests remove the /tmp folders they make; ./x test checks |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |
