@@ -200,7 +200,7 @@ const TRACER = (who: string) => `(() => {
     bc.postMessage(line);
     if (away) { try { const x = new XMLHttpRequest(); x.open("GET", "/trace?l=" + encodeURIComponent(line.slice(0, 160)), false); x.send(); } catch {} }
   };
-  self.addEventListener("message", (e) => { if (e.data && e.data.away) away = true; }, true);
+  self.addEventListener("message", (e) => { if (e.data && e.data.away) { away = true; if ("${who}" === "leader" && ${process.env.SWALLOW ? "true" : "false"}) { log("away swallowed"); e.stopImmediatePropagation(); } } }, true);
   for (const m of ["close", "flush"]) {
     const f = FileSystemSyncAccessHandle.prototype[m];
     FileSystemSyncAccessHandle.prototype[m] = function (...a) { const t = performance.now(); try { return f.apply(this, a); } finally { if (away) log("file " + m, (performance.now() - t).toFixed(1) + " ms"); } };
