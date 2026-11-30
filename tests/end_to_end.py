@@ -167,6 +167,14 @@ def eventually(what, f, timeout=10):
     raise AssertionError("never: " + what)
 
 
+def serve(client, scope, method, handler):
+    """Offers a method, and returns once the client's node has taken the offer. Nothing orders a client's Serve before a
+    call that another device sends meanwhile: its node may read the call first, from another socket, and find nobody
+    serving it (unserved). But a node takes a client's frames in order, so what it answers a later one comes after."""
+    client.serve(scope, method, handler)
+    client.fetch(scope, limit=1)
+
+
 def space(*names, udp=(), relay=None, options=(), partial={}):
     """A relay and devices that share scope 1; some partial replicas from the first, and perhaps keeping what they say."""
     relay = relay or Node(names[0] + "-relay", "serve", "--no-udp").start()
@@ -292,11 +300,13 @@ def test_lan_without_relay():
     ca.put(1, "x", 1, [b"no servers"])
     cb.until(lambda: len(cb.list(1, "x")) == 1)
     # Whoever was called dies without a word, and the link has nothing to say: the call is known to be lost.
-    cb.serve(1, "wait", lambda device, body: None)
+    serve(cb, 1, "wait", lambda device, body: None)
     ca.until(lambda: len(ca.devices) == 2)
     threading.Timer(0.7, b.stop).start()
-    # Known after some 9 s (the link, gone quiet, given up on): time enough for a machine with much else to do.
-    assert ca.call(ca.devices[1][0], 1, "wait", timeout=30)["fault"] == 4
+    # Known after some 11 s (the link quiet for a second while a call waits on it, then 10 s and more given no answer to
+    # what asks after the other end, and given up on): time enough for a machine with much else to do.
+    called = ca.call(ca.devices[1][0], 1, "wait", timeout=30)
+    assert called["fault"] == 4, called
 
 
 def refused(*args):
@@ -412,7 +422,7 @@ def test_partial_keeps():
 def test_calls():
     relay, (a, b) = space("n", "o")
     ca, cb = a.client(), b.client()
-    cb.serve(1, "add", lambda device, body: str(sum(map(int, body.split()))).encode())
+    serve(cb, 1, "add", lambda device, body: str(sum(map(int, body.split()))).encode())
     stop = threading.Event()
 
     def answer():
@@ -774,7 +784,7 @@ def test_durable_object():
     cb.until(lambda: cb.lives)
     # The call is answered whenever it comes, as test_calls answers: not only within a second, which a busy machine
     # may take to carry it, as it does here, the answering device held up.
-    cb.serve(1, "add", lambda device, body: body + b"!")
+    serve(cb, 1, "add", lambda device, body: body + b"!")
     stop = threading.Event()
 
     def answer():
@@ -1285,7 +1295,7 @@ def test_call_outlasts_a_pause():
     the devices waits before it gives up, however fast the path was."""
     relay, (a, b) = space("pa", "pb")
     ca, cb = a.client(), b.client()
-    cb.serve(1, "echo", lambda device, body: body)
+    serve(cb, 1, "echo", lambda device, body: body)
     stop = threading.Event()
 
     def answer():
