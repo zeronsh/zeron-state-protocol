@@ -372,3 +372,18 @@ dir_unlock :: proc(lock: Dir_Lock) {
 	}
 	posix.close(lock.fd)
 }
+
+// Descriptors kept for what is not a stream: each space's segments, its tree, its locks, and the host's own sockets.
+DESCRIPTORS_KEPT :: 128
+
+// Streams at once, at most: as many as the process may have descriptors open (RLIMIT_NOFILE), less DESCRIPTORS_KEPT, so
+// that a flood of connections never leaves a space unable to open its files.
+@(private)
+streams_most :: proc() -> int {
+	limit: posix.rlimit
+	if posix.getrlimit(.NOFILE, &limit) != .OK || limit.rlim_cur == posix.RLIM_INFINITY || limit.rlim_cur > 1 << 20 {
+		return 1 << 20
+	}
+	n := int(limit.rlim_cur)
+	return max(n - DESCRIPTORS_KEPT, n / 2)
+}

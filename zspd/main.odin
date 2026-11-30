@@ -686,7 +686,7 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 			listen = value
 		case "--udp":
 			port, ok := strconv.parse_int(value)
-			if !ok {
+			if !ok || port < 0 || port > 65535 { // not one, rather than another bound in its place
 				os.write_string(os.stderr, USAGE)
 				return 2
 			}
@@ -712,6 +712,10 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 		case "--credential":
 			config.credential = value
 		case "--allow":
+			if value == "" { // which would allow every space: none is said so
+				os.write_string(os.stderr, USAGE)
+				return 2
+			}
 			list := value
 			for hexed in strings.split_iterator(&list, ",") {
 				bytes, ok := parse_hex(hexed, 32)

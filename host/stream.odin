@@ -61,7 +61,24 @@ Stream :: struct {
 	shut:      bool, // the other end said it closes, and was answered, or this end failed it: nothing more is heard
 	failing:   time.Tick, // this end failed the WebSocket connection, and lets go of it by then at the latest: see stream_fail
 	half_shut: bool, // and has said all it will, its Close last, and shut its half of the socket
+	source:    net.Address, // whom it was accepted from, if it was: see stream_admit
 }
+
+// Of the streams accepted and not yet in a session (handshaking, as HANDSHAKE_WAIT times them), so many at most in all,
+// and so many from one address: beyond, the oldest is let go of for the newest, so that nobody keeps others out by
+// opening connections and saying nothing on them, from one address or from many, and one that says what it should
+// within moments is let in however many do not.
+HANDSHAKING_MOST :: 256
+HANDSHAKING_FROM_ONE :: 16
+// How long accepting waits, when the system has no descriptor to give a connection, before it is tried again, unless a
+// stream closes first: tried again at once, it would fail again at once, for ever, at full CPU.
+ACCEPT_PAUSE :: 100 * time.Millisecond
+
+// As those, but for a test.
+@(private)
+handshaking_most := HANDSHAKING_MOST
+@(private)
+handshaking_from_one := HANDSHAKING_FROM_ONE
 
 @(private)
 stream_new :: proc(h: ^Host, socket: net.TCP_Socket) -> ^Stream {
@@ -80,12 +97,71 @@ stream_new :: proc(h: ^Host, socket: net.TCP_Socket) -> ^Stream {
 
 @(private)
 stream_accepted :: proc(op: ^nbio.Operation, h: ^Host) {
+	h.accepting = nil
+	if op.accept.err == .Insufficient_Resources {
+		// No descriptor to give it (EMFILE, ENFILE), or no buffer: said once until a connection is accepted again.
+		if !h.accept_said {
+			h.accept_said = true
+			report(.Warning, "the system has no room for another connection: accepting none for now")
+		}
+		h.accept_paused = true
+		h.accept_resume = time.tick_add(time.tick_now(), ACCEPT_PAUSE)
+		return
+	}
 	h.accepting = nbio.accept_poly(op.accept.socket, h, stream_accepted)
 	if op.accept.err != nil {
 		report(.Warning, "could not accept a connection")
 		return
 	}
-	stream_new(h, op.accept.client)
+	h.accept_said = false
+	stream_admit(h, op.accept.client, op.accept.client_endpoint.address)
+}
+
+// Accepts again, if it waited for room: once ACCEPT_PAUSE is up, or at once, should a stream have closed meanwhile.
+@(private)
+accept_resume :: proc(h: ^Host, now: time.Tick, closed := false) {
+	if !h.accept_paused || h.listener == {} || (!closed && time.tick_diff(now, h.accept_resume) > 0) {
+		return
+	}
+	h.accept_paused = false
+	h.accepting = nbio.accept_poly(h.listener, h, stream_accepted)
+}
+
+// A connection accepted, given a stream if there is room for one (see HANDSHAKING_MOST): else the oldest handshaking,
+// from its address if that has as many as one may, else of all, is let go of for it. And of all streams, so many at most
+// as leave descriptors for the spaces' own files (Host.streams_most): beyond, if there is no handshaking one to let go
+// of, it is refused.
+@(private)
+stream_admit :: proc(h: ^Host, socket: net.TCP_Socket, source: net.Address) {
+	from, all := 0, 0
+	oldest, oldest_from: ^Stream
+	for x in h.streams {
+		if x.dialer != nil || x.due == {} {
+			continue // dialled, or in a session
+		}
+		all += 1
+		if oldest == nil || time.tick_diff(x.due, oldest.due) > 0 {
+			oldest = x
+		}
+		if x.source == source {
+			from += 1
+			if oldest_from == nil || time.tick_diff(x.due, oldest_from.due) > 0 {
+				oldest_from = x
+			}
+		}
+	}
+	switch {
+	case from >= handshaking_from_one:
+		stream_close(oldest_from)
+	case all >= handshaking_most || len(h.streams) >= h.streams_most:
+		if oldest == nil {
+			net.close(socket) // no room, and none to make
+			return
+		}
+		stream_close(oldest)
+	}
+	s := stream_new(h, socket)
+	s.source = source
 }
 
 // Whether a stream still handshaking may go on: it has a session ready by now, and is no longer timed, or it has time.
@@ -210,6 +286,7 @@ stream_close :: proc(s: ^Stream) {
 	}
 	free(s.handshake)
 	net.close(s.socket)
+	accept_resume(h, time.tick_now(), closed = true) // a descriptor is free now
 	delete(s.in_buf)
 	delete(s.pieces)
 	delete(s.out)
@@ -383,7 +460,7 @@ stream_greeted :: proc(s: ^Stream, head: ^pipe.Http) -> bool {
 	h := s.host
 	if d := s.dialer; d != nil {
 		if !strings.contains(head.first, " 101 ") {
-			report(.Warning, d.url.host, ": ", head.first)
+			report(.Warning, d.url.host, ": ", printable(head.first)) // the relay's words, not the log's
 			return false
 		}
 		s.handshake = new(zsp.Handshake)

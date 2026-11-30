@@ -55,6 +55,10 @@ Host :: struct {
 	more:         bool, // a stream had more to send than one turn's worth: the loop does not wait
 	methods:      map[string]Host_Method, // that the host answers itself, in-process: see host_serve
 	accepting:    ^nbio.Operation,
+	accept_paused: bool, // the system had no room for another connection: accepting waits (see stream_accepted)
+	accept_resume: time.Tick,
+	accept_said:  bool, // and said so, once until one is accepted again
+	streams_most: int, // streams at once, at most, leaving descriptors for the spaces' files: see stream_admit
 	lock:         Dir_Lock, // of dir, held from host_init until host_destroy: see hold.odin
 	disk:         Disk_Queue, // what the disk is doing that the loop does not wait for: see disk_queue.odin
 }
@@ -398,6 +402,7 @@ host_init :: proc(h: ^Host, config: Config) -> (started: bool) {
 			return false
 		}
 		h.listener = listener
+		h.streams_most = streams_most()
 		h.accepting = nbio.accept_poly(listener, h, stream_accepted)
 	}
 	if port, ok := h.udp_port.?; ok {
@@ -547,6 +552,7 @@ host_settle :: proc(h: ^Host) {
 	}
 	ticks_mark(.Relayed_Flush)
 	// Last, so that what links had to say through relays goes out at once.
+	accept_resume(h, now)
 	#reverse for s in h.streams {
 		if s.due != {} && !stream_due(s, now) {
 			stream_close(s)
@@ -631,6 +637,9 @@ host_deadline :: proc(h: ^Host) -> (due: time.Tick, ok: bool) {
 			wait := min(at - min(at, ms), 24 * 3600 * 1000) // and looked at again in a day, which is soon enough
 			earliest(&due, &ok, time.tick_add(time.tick_now(), time.Duration(wait) * time.Millisecond))
 		}
+	}
+	if h.accept_paused {
+		earliest(&due, &ok, h.accept_resume)
 	}
 	if h.handshaking > 0 || h.failing > 0 {
 		for s in h.streams {

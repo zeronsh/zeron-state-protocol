@@ -749,6 +749,65 @@ def test_strangers_are_let_go():
     k.close()
 
 
+def test_flood_leaves_room():
+    """Connections opened and never spoken on, from one address and from many, as anyone may open them: a relay that may
+    have 96 descriptors open keeps room for one who says what it should, answering it at once, and neither spins nor
+    fills its log for want of descriptors (Claude reviewer 3: with 400 idle, a legitimate upgrade got nothing in 5 s, and
+    the relay used 593 of 600 CPU ticks and wrote 20 MB of log in 6 s)."""
+    if os.name == "nt":
+        return  # Windows gives a process sockets until memory runs out, not by a count of descriptors
+    import resource
+
+    d = os.path.join(TMP, "flood-relay")
+    log = open(os.path.join(TMP, "flood-relay.log"), "w")
+    limit = lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (96, 96))
+    p = subprocess.Popen([BIN, "serve", d, "--listen=127.0.0.1:0", "--no-udp"], stdout=subprocess.PIPE, stderr=log, text=True, preexec_fn=limit)
+    procs.append(p)
+    port = int(re.match(r"\w{64} listening on ws://\S+:(\d+)", p.stdout.readline()).group(1))
+    many = sys.platform.startswith("linux")  # 127.0.0.2 and on are this machine's only where the system says so
+    flood = []
+    try:
+        for i in range(400):
+            k = socket.socket()
+            if many:
+                k.bind(("127.0.%d.%d" % (1 + i // 200, 2 + i % 200), 0))  # from 400 addresses, one each
+            elif i >= 200:
+                break
+            k.connect(("127.0.0.1", port))
+            flood.append(k)
+        if many:
+            for _ in range(200):  # and from one, as many again
+                flood.append(socket.create_connection(("127.0.0.1", port)))
+        time.sleep(1)
+        start = time.monotonic()
+        k = knock("127.0.0.1:%d" % port, "/" + os.urandom(32).hex())
+        took = time.monotonic() - start
+        k.close()
+        assert took < 2, "a legitimate upgrade answered %.1f s on" % took
+        with open("/proc/%d/stat" % p.pid) if os.path.exists("/proc") else open(os.devnull) as f:
+            fields = f.read().split()
+        if fields:
+            ticks = int(fields[13]) + int(fields[14])
+            assert ticks < 200, "%d CPU ticks while flooded" % ticks
+    finally:
+        for k in flood:
+            k.close()
+    log.close()
+    assert os.path.getsize(os.path.join(TMP, "flood-relay.log")) < 64 << 10, "the log filled while flooded"
+
+
+def test_arguments_out_of_range_refused():
+    """What would serve every space, or bind a port other than the one named, is refused as any argument not understood
+    is: `--allow=` with no space, and a UDP port that is not one."""
+    for args in (["serve", "--allow="], ["serve", "--allow"], ["run", "--udp=99999"], ["run", "--udp=-1"]):
+        d = os.path.join(TMP, "args-" + str(len(os.listdir(TMP))))
+        try:
+            p = subprocess.run([BIN, args[0], d, "--listen=127.0.0.1:0", *args[1:]], capture_output=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("%s was taken, and the node ran" % " ".join(args))
+        assert p.returncode == 2, (args, p.returncode)
+
+
 def test_appointed_keep_their_rights():
     """Made an admin, or an owner, a device may read, write and call in every scope, and still do whatever else it might:
     vouch, where it could."""
