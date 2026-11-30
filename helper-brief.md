@@ -120,9 +120,14 @@ The token's 5,000 calls an hour are shared by every agent, and polling CI used t
 - **State that matters is pushed, never left only on this machine.** That means your progress notes, reports, the reasoning behind
   a design, and measurements: put them in your PR body, or commit them to your branch. A local scratch file is a working copy only.
   The owner's own state is on the orphan branch `audit-log` (HANDOFF.md, audits.md, helper-brief.md).
-- **home-laptop has no `lune` and no Chrome,** so the Lune and browser suites fail or are skipped there. For a complete macOS run, download lune
-  0.11.1 (lune-0.11.1-macos-aarch64.zip, the same URL as CI) into YOUR temp folder and put it on PATH for that run. Say in your report
-  which suites the platform run actually covered.
+- **home-laptop needs the FULL suite before pushes (from the coordinator).** It has no lune on PATH, and the browser tests don't find
+  its Chrome by default. For each run, put lune 0.11.1 (lune-0.11.1-macos-aarch64.zip, the same URL as CI) into YOUR temp folder and
+  on PATH. There is NO Chrome in /Applications there (checked). So download Chrome for Testing into your temp folder, e.g.
+  `npx -y @puppeteer/browsers install chrome@stable --path <tmp>/cft`, and set `CHROME=<path to its Google Chrome for Testing binary>`,
+  which web/test/chrome.ts honours. Then the whole of ./x test runs there. Remove all of it
+  with your temp folder afterwards. Say in your report exactly which suites ran.
+- **Never write a shell heredoc unquoted when its text has backticks or $:** use <<'EOF'. The owner's unquoted one once ran ./x test by
+  accident.
 - **Never kill by a broad pattern** (`pkill -f "build/.*-test"`, `killall odin`, and so on): other agents' runs match it too. One agent's pkill
   did kill others' test runs once. Kill only the PIDs you started, or match on your own worktree's path.
 - **A gh 401 ("bad credentials") is transient:** the token rotates. Wait a few minutes and try once again; don't loop.
