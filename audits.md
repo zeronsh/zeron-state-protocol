@@ -112,6 +112,7 @@ Mode: every PR. Deep hunt by Claude reviewer 3 on 90f2546 (leadership excluded):
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
+| 11-30 | #133 | d50efcd | Neon | — | signed off (the PR 1 and PR 2 split accepted; a JSDoc nit) |
 | 11-30 | #114 (design) | 50e8ed6 | Neon | — | signed off |
 | 11-30 | #114 (design) | 06b0138 | Neon | HIGH | B1–B3 and G1–G3 fixed; new: B4 contending stuck on an aborted request; B5 the grace defeated by the {want} deferral, with repeated wants able to strand hidden tabs; 2 minors |
 | 11-30 | #114 (design) | 85f95e0 | Neon | HIGH | B1 step-aside can leave the store with no leader (StoreLocked); B2 the want gate breaks after 3 s idle; B3 yield breaks Invariant 3, plus 4 worker traps; G1–G3 (bound unstated, client cost, doc errors). Invariants 1 and 2 hold |

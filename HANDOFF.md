@@ -15,7 +15,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
-  - Neon: #133 (tab PR 1); #56's next head; link-heard-by-send once fixed.
+  - Neon: #56's next head; link-heard-by-send once fixed; tab PR 2.
   - Neon 2: hunt done (5 HIGH); next: HIGH 1's PR (pre-merge), then HIGH 3 and HIGH 5 reviews.
   - Claude reviewer: audits of the client-fix PRs and of #125 and #126 as they merge.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
@@ -37,7 +37,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | #120 | luau-dial-epoch | cloexec | 2 | rebase onto d95ed26 (conflicts with #124/#129), then merge |
 | — | presence-crash + flow-bounds | cloexec | 3 / 2 | Neon 2 HIGH 1 (a Presence frame crashes a node; non-relay spoofing), its own PR first; HIGH 4; the rpc LOWs |
-| #133 | tab-visibility | ask | 3 | PR 1 at d50efcd with Neon; hand-over 123–349 ms (Linux), so TENURE is only 14× at 20k rows; WING-PC bench next |
+| — | tab-leadership PR 2 | ask | 3 | after the WING-PC bench and the TENURE decision; brings follower holderVisible, holder cleared on {left}, and the timestamps |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | read-fail | hold | 3 | TOP: PR 1 = the log fix plus its sim mode. Then the "error taken as absent" audit across every backend (native Disk, OPFS store and volume, volume-node/sqlite, the DO's storage.js, remote.odin R2, roster/keys/address loads (keys first), find pages); table first, then PRs by backend |
 | — | (remote byte loss) | hold | 3? | seed 70200021, paused for read-fail |
@@ -125,6 +125,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #130 (7db363f): find joins bounded per turn (the #112 audit HIGHs); post-merge audit: Claude reviewer 3;
 - #127 (2b27c1b): words_renewed test at any DEAD (tests);
 - #131 (dc8e13f): the live-text echo guard test plus a SPEC line;
+- #133 (8dbee26), Tier 3, signed off by Neon: tab-leadership PR 1 (visibility plumbing, hand-over bench);
 - #124 (5a2f1fa) and #129 (d95ed26): client hunt batches 1 and 2 (write after close, MAX_FRAME, Uncertain; serve cap, handlers, calls around close); post-merge audit: the Claude reviewer.
 
 ## Open items, deferred but not dropped
