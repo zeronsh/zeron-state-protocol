@@ -15,7 +15,8 @@ What a call gives a service:
 - **A lane of its own.** Over a link, direct or carried by a relay, each call is a stream of its own, so a packet lost from
   one holds up no other. Its **urgency**, 0 to 7, is the caller's to say: the link sends what is most urgent first, and of
   its window keeps 64 KiB for urgency 3 and below. What someone types into wants 1; a bulk copy 6; what may be either, 3,
-  where what has lately said little goes first.
+  where what has lately said little goes first. Whatever calls say, the session's own traffic (sync, the roster,
+  acknowledgements) keeps an eighth of the link while it has something to send, so no call can hold the space up.
 - **Whoever is on the other end, proven.** The callee's node has checked that both devices hold Call in the scope, and
   says which device is calling and, if its host vouches for someone, for whom. What that caller may do beyond calling is the
   service's to decide; refuse with *denied*.

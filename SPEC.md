@@ -478,6 +478,7 @@ said by then, its Roster among it, so that the other end is ready to take them a
 finished by each side once its call is over for it; one given up (Reset) loses its call. Lanes are opened with an urgency, 0 most urgent to 7 least:
 what a local client said in its Call, or a host for a call of its own, and 4 for the nodes' own (§15). The link serves the most urgent first (§14):
 what someone types into wants 1, a bulk copy 6, and what may be either 3, where what has lately said little goes first. An urgency above 7 is malformed.
+No urgency holds the session's own stream back past its share (§14).
 
 **Building on calls.** Whatever a device offers others beyond the store (files, commands, terminals, its ports) is a method, each use of it a
 call. Whoever answers reads only as much as it has credit to send, and credits only what it has written on, to a socket, a process or a disk:
