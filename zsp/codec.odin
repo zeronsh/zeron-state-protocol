@@ -202,6 +202,13 @@ read_count :: proc(r: ^Reader, each := 1) -> int {
 	return int(v)
 }
 
+// A count said as a varint, to 31 bits: what an int holds on every target, a 32-bit one's too, where 32 would be less than
+// none. Counts are compared as so many bits of what they are, and nothing counts 2^31 rows.
+@(require_results)
+read_count31 :: proc(r: ^Reader) -> int {
+	return int(read_varint(r) & 0x7fff_ffff)
+}
+
 @(require_results)
 read_bytes :: proc(r: ^Reader) -> []byte {
 	return read_take(r, read_count(r))

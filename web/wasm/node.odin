@@ -452,9 +452,14 @@ credential_set :: proc "c" (size: int) {
 			d.due = min(d.due, max(t, d.dialed + REDIAL_SOONEST)) // waiting after the one before failed
 		case c.session == nil:
 			// dialled, and to present this once its handshake ends
-		case c.session.closing || c.gen == credential_gen || d.renewing:
-			// going, presenting this already, or standing by for already, with what presents this, or one before it, which
-			// presents this as well once its handshake ends
+		case c.session.closing || c.gen == credential_gen:
+			// going, or presenting this already
+		case d.renewing:
+			// Stood by for already, with what presents this, or one before it, which presents this as well once its
+			// handshake ends: or to be, once a wait after what stood by failed, which is no longer than this allows.
+			if d.standby == nil {
+				d.due = min(d.due, max(t, d.dialed + REDIAL_SOONEST))
+			}
 		case:
 			// Let in, or yet to hear its verdict, presenting one before this: asked whether it is still there, and stood by
 			// for, with this. (One whose verdict is yet to come is dialled again with this should the relay refuse it.)
@@ -602,6 +607,8 @@ input :: proc "c" (id: u32, size: int) {
 		conn_drop(c)
 	} else if d := c.dialer; ok && d != nil && d.standby == c && c.session != nil && c.session.admitted {
 		dialer_hand_over(d) // let in, before what it stands by for answered
+	} else if ok {
+		dialer_answered(c) // let in as it says this, or before
 	}
 	// What was committed goes to the files now, rather than at the end of the burst: the store holds no more of it in
 	// memory than one input's worth, however much comes at once; and nor do its trees hold more than a checkpoint's.
@@ -626,13 +633,7 @@ heard :: proc "c" (id: u32) {
 conn_heard :: proc(c: ^Conn) {
 	c.quiet_at = mono()
 	c.pinged = false
-	// Asked whether it is still there as the credential changed, and answering: what stood by for it is let go of.
-	if d := c.dialer; d != nil && d.conn == c && d.renewing {
-		d.renewing = false
-		if x := d.standby; x != nil {
-			conn_drop(x)
-		}
-	}
+	dialer_answered(c)
 }
 
 // A relay's WebSocket is open: the handshake begins.
@@ -904,11 +905,30 @@ dialers_run :: proc(t: f64) {
 	}
 }
 
+// A session asked whether it is still there as the credential changed that is there, and let in, answering: what stood by
+// for it is let go of. One yet to be let in is not taken to answer by anything it hears, as a relay answers pings and says
+// its hello before it judges what it is presented: so what stands by for it goes on standing by, to be let in first.
+@(private)
+dialer_answered :: proc(c: ^Conn) {
+	d := c.dialer
+	if d == nil || d.conn != c || !d.renewing || c.session == nil || !c.session.ready {
+		return
+	}
+	d.renewing = false
+	if x := d.standby; x != nil {
+		conn_drop(x)
+	}
+}
+
 // What stood by for a dialer's session takes its place, and that session is let go of, in the same step: so a relay is
 // reached by one session at a time, which carries all, and by the one presenting the newest credential once the relay has
 // let it in. One still shaking hands takes its place as one dialled anew would.
 @(private)
 dialer_hand_over :: proc(d: ^Dialer) {
+	if d.dropped {
+		dialer_let_go(d) // no longer in the roster: nothing takes the place of what goes
+		return
+	}
 	x := d.standby
 	was := d.conn
 	d.conn, d.standby, d.renewing = x, nil, false

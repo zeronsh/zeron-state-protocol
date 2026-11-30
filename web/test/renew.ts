@@ -29,9 +29,12 @@ const relay = (accessToken: string, judgeMs = 0) =>
 async function way(address: string) {
   let to = address;
   let allLag = 0; // of every connection, from now on, as of a relay whose loop has stalled
+  let refusing = false, accepted = 0; // new connections let go of at once, as by nothing listening; and how many came
   const conns: { device: boolean; hush: () => void; slow: (ms: number) => void; closed: () => boolean; texts: () => number }[] = [];
   const sockets = new Set<Socket>();
   const server = tcp((from: Socket) => {
+    accepted++;
+    if (refusing) return void from.destroy();
     const at = to.lastIndexOf(":");
     const relay = dial(Number(to.slice(at + 1)), to.slice(0, at));
     for (const s of [from, relay]) sockets.add(s), s.on("close", () => sockets.delete(s));
@@ -87,6 +90,8 @@ async function way(address: string) {
     url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}`,
     to: (address: string) => (to = address),
     slowAll: (ms: number) => (allLag = ms),
+    refuse: (yes: boolean) => (refusing = yes),
+    accepted: () => accepted,
     device: () => conns.filter((c) => c.device),
     close: () => {
       server.close();
@@ -97,13 +102,13 @@ async function way(address: string) {
 
 // A space of zspd's, with a relay through such a way, and a device of this process in it, writing: and a client of zspd's
 // that sees what reaches it through the relay.
-async function space(name: string, accessToken: string, credential: string, judgeMs = 0) {
+async function space(name: string, accessToken: string, credential: string, judgeMs = 0, zspdCredential = credential) {
   let r = await relay(accessToken, judgeMs);
   const w = await way(r.address);
   const owner = join(TMP, name);
   const sid = zspd("create", owner);
   zspd("relay", owner, r.key, w.url);
-  let o = await zspdNode("run", owner, `--credential=${credential}`);
+  let o = await zspdNode("run", owner, `--credential=${zspdCredential}`);
   let titles = "";
   const watch = (o: Started) => {
     const c = new Client({ connect: zspdConnect(o.address), credential: token(owner) });
@@ -282,6 +287,47 @@ await test(async () => {
   await sampled(s.device, () => s.titles() === "one", 10000);
   assert.equal(s.way.device().length, 2, "the device's connections to the relays, standing by for one yet to hear its verdict");
   console.log(`ok   a session yet to hear its verdict, its relay gone: what stood by delivered what was written ${(performance.now() - t).toFixed(0)} ms after the credential was set`);
+  await s.close();
+});
+
+// A session yet to hear its verdict, its relay judging slowly, and to refuse it: the relay answers its pings and says its
+// hello before it judges, which says nothing of being let in, so what stands by with the new credential goes on standing
+// by, and is let in, in the session's place, once judged: two connections, not three, and in the time a verdict takes.
+await test(async () => {
+  const s = await space("renew-slow-judge", "second", "first", 6000, "second");
+  await sleep(1200);
+  const t = performance.now();
+  s.device.setCredential("second");
+  await sampled(s.device, () => s.device.relaySessions().ready === 1, 15000);
+  const took = performance.now() - t;
+  assert.equal(s.way.device().length, 2, "the device's connections to a relay judging slowly");
+  assert(took < 9000, `let in ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s`);
+  console.log(`ok   a session yet to be judged, as its relay answers pings: what stood by was let in ${took.toFixed(0)} ms after the credential was set, 2 connections`);
+  await s.close();
+});
+
+// What stands by failing again and again, as nothing listening at the relay's address, while the session it stands by
+// for is silent: another credential then dials again a second after the last dial, not once the wait after so many
+// failures is up.
+await test(async () => {
+  const s = await space("renew-backoff", "", "first");
+  await s.put("one");
+  await sampled(s.device, () => s.titles() === "one", 20000);
+  for (const c of s.way.device()) c.hush(); // the session is silent, and not closed
+  s.way.refuse(true);
+  const start = s.way.accepted();
+  s.device.setCredential("second");
+  for (let i = 0; i < 600 && s.way.accepted() < start + 5; i++) await sleep(10); // what stood by refused five times
+  const failed = s.way.accepted() - start;
+  await sleep(1100);
+  const before = s.way.accepted();
+  const t = performance.now();
+  s.device.setCredential("third");
+  for (let i = 0; i < 100 && s.way.accepted() === before; i++) await sleep(10);
+  const took = performance.now() - t;
+  assert(s.way.accepted() > before, `no dial in 1 s for a credential given more than a second after the last, of ${failed} refused`);
+  console.log(`ok   what stood by refused ${failed} times: another credential dialled for ${took.toFixed(0)} ms after it was given`);
+  s.way.refuse(false);
   await s.close();
 });
 
