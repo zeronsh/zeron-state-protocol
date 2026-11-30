@@ -326,6 +326,9 @@ b:serve(1, "count", function(call, data)
 	end
 	call.finish()
 end)
+-- Served once b's node has answered what was asked after the offer: it takes a client's frames in order, and nothing
+-- else orders the offer before a's call, which may otherwise find nobody serving it.
+b:fetch({ scope = 1, table = Message, limit = 1 })
 eventually("b is reachable", function()
 	return #a.devices == 2 and #b.devices == 2
 end)
