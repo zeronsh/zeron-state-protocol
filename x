@@ -163,6 +163,9 @@ test)
 	# process it was forked from until it execs, the stores of the host's tests beside it among them.
 	(odin test host/inherit -out:build/host-inherit-test$EXE $STRICT >build/host-inherit.log 2>&1 || echo host-inherit >>build/failed; cat build/host-inherit.log) &
 	pids="$pids $!:host-inherit"
+	# And what the loop's own timing keeps of each tick, built in only with ZSP_TICKS, as the benches build it.
+	(odin test host -out:build/host-ticks-test$EXE $STRICT -define:ZSP_TICKS=true -define:ODIN_TEST_NAMES=host.ticks_keep_what_callbacks_did >build/host-ticks.log 2>&1 || echo host-ticks >>build/failed; cat build/host-ticks.log) &
+	pids="$pids $!:host-ticks"
 	# And what shows only at the sizes a relay runs with, where CHECKPOINT_TAIL is larger than an extent.
 	(odin test zsp -out:build/zsp-sized-test$EXE $STRICT -define:ODIN_TEST_NAMES=$SIZED >build/zsp-sized.log 2>&1 || echo zsp-sized >>build/failed; cat build/zsp-sized.log) &
 	pids="$pids $!:zsp-sized"
