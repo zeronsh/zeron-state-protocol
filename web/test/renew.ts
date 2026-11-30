@@ -29,11 +29,11 @@ const relay = (accessToken: string, judgeMs = 0) =>
 async function way(address: string) {
   let to = address;
   let allLag = 0; // of every connection, from now on, as of a relay whose loop has stalled
-  let refusing = false, accepted = 0; // new connections let go of at once, as by nothing listening; and how many came
+  let refusing = false, accepted = 0, acceptedAt = 0; // new connections let go of at once, as by nothing listening; how many came, and when the last did
   const conns: { device: boolean; hush: () => void; slow: (ms: number) => void; closed: () => boolean; texts: () => number }[] = [];
   const sockets = new Set<Socket>();
   const server = tcp((from: Socket) => {
-    accepted++;
+    accepted++, (acceptedAt = performance.now());
     if (refusing) return void from.destroy();
     const at = to.lastIndexOf(":");
     const relay = dial(Number(to.slice(at + 1)), to.slice(0, at));
@@ -92,6 +92,7 @@ async function way(address: string) {
     slowAll: (ms: number) => (allLag = ms),
     refuse: (yes: boolean) => (refusing = yes),
     accepted: () => accepted,
+    acceptedAt: () => acceptedAt,
     device: () => conns.filter((c) => c.device),
     close: () => {
       server.close();
@@ -116,29 +117,41 @@ async function space(name: string, accessToken: string, credential: string, judg
     return c;
   };
   let reader = watch(o);
-  const device = await Node.open({ volume: new MemoryVolume(), module, credential, log: () => {} });
+  const volume = new MemoryVolume(); // kept, as a device's store is, however often it is opened
+  let device = await Node.open({ volume, module, credential, log: () => {} });
   zspd("admit", owner, device.key, "1");
   device.join(sid, { key: r.key, url: w.url });
-  const writer = new Client({ connect: device.connect });
+  let writer = new Client({ connect: device.connect });
   const put = async (title: string) => {
     for (let i = 0; i < 500 && !writer.may(1, "write"); i++) await sleep(10);
     void writer.write(1, (change) => change.insert({ title: columns.string(16) }, "notes", Date.now() * 1000, { title }));
   };
   return {
-    device,
+    get device() {
+      return device;
+    },
     way: w,
     put,
     titles: () => titles,
     // The relay goes without a word, and another comes elsewhere, letting in only `accessToken`, as zspd is started again
     // to present it.
-    replace: async (accessToken: string) => {
+    replace: async (accessToken: string, judgeMs = 0) => {
       for (const c of w.device()) c.hush();
       reader.close();
       await stopAllOf([o, r]);
-      r = await relay(accessToken);
+      r = await relay(accessToken, judgeMs);
       w.to(r.address);
       o = await zspdNode("run", owner, `--credential=${accessToken}`);
       reader = watch(o);
+    },
+    // The device closed, and opened again from what it keeps, presenting `credential`.
+    closeDevice: async () => {
+      writer.close();
+      await device.close();
+    },
+    reopen: async (credential: string) => {
+      device = await Node.open({ volume, module, credential, log: () => {} });
+      writer = new Client({ connect: device.connect });
     },
     close: async () => {
       writer.close();
@@ -306,6 +319,32 @@ await test(async () => {
   await s.close();
 });
 
+// A device coming back, which holds the roster already and so is ready as soon as the relay's hello comes, presenting
+// a credential the relay, judging slowly, is to refuse: it is not taken to be let in for being ready, nor for answering a
+// ping, so what stands by with the new one goes on standing by, and is let in, in its place, in the time a verdict
+// takes: two connections, not three.
+await test(async () => {
+  const s = await space("renew-returning", "first", "first");
+  await s.put("one");
+  await sampled(s.device, () => s.titles() === "one", 20000);
+  await s.closeDevice();
+  await s.replace("second", 6000);
+  const made = s.way.device().length;
+  await s.reopen("first");
+  await sleep(1200);
+  const before = s.device.relaySessions();
+  const t = performance.now();
+  s.device.setCredential("second");
+  await s.put("two");
+  await sampled(s.device, () => s.titles() === "one,two", 20000);
+  const took = performance.now() - t;
+  const dialled = s.way.device().length - made;
+  assert.equal(dialled, 2, `a device coming back, ready as the relay said hello (${JSON.stringify(before)}), dialled ${dialled} times`);
+  assert(took < 9000, `what it wrote after delivered ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s`);
+  console.log(`ok   a device coming back, ready before it was judged: delivered ${took.toFixed(0)} ms after the credential was set, 2 connections`);
+  await s.close();
+});
+
 // What stands by failing again and again, as nothing listening at the relay's address, while the session it stands by
 // for is silent: another credential then dials again a second after the last dial, not once the wait after so many
 // failures is up.
@@ -319,7 +358,8 @@ await test(async () => {
   s.device.setCredential("second");
   for (let i = 0; i < 600 && s.way.accepted() < start + 5; i++) await sleep(10); // what stood by refused five times
   const failed = s.way.accepted() - start;
-  await sleep(1100);
+  // A second and a little more after the last dial, the wait after five failures being three seconds or more.
+  while (performance.now() - s.way.acceptedAt() < 1100) await sleep(10);
   const before = s.way.accepted();
   const t = performance.now();
   s.device.setCredential("third");
