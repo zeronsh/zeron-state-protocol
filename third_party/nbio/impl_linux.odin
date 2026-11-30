@@ -204,13 +204,14 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 }
 
 @(private="package")
-_destroy :: proc(l: ^Event_Loop) {
+_destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 	linux.close(l.wake.read.handle)
 	free(l.wake, l.allocator)
 
 	queue.destroy(&l.unqueued)
 	queue.destroy(&l.completed)
 	uring.destroy(&l.ring)
+	return
 }
 
 @(private="package")

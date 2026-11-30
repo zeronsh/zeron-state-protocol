@@ -147,13 +147,14 @@ _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error)
 }
 
 @(private="package")
-_destroy :: proc(l: ^Event_Loop) {
+_destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 	delete(l.results, l.allocator)
 	delete(l.submitted)
 	delete(l.retired)
 	queue.destroy(&l.overflow)
 	queue.destroy(&l.completed)
 	posix.close(l.kqueue)
+	return
 }
 
 @(private="package")

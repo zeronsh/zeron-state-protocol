@@ -354,7 +354,7 @@ foreign ntdll {
 foreign import ntdll "system:ntdll.lib"
 
 @(private="package")
-_destroy :: proc(l: ^Event_Loop) {
+_destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 	// ZSP: called while what the loop's operations are made of is still had (see _release_thread_event_loop).
 	// Everything of this loop's that the system has under way is removed (as those it was given are), and waited out:
 	// until its completion is taken, the system may still write into its OVERLAPPED, and into what it reads into,
@@ -370,7 +370,16 @@ _destroy :: proc(l: ^Event_Loop) {
 		_remove(op)
 		handle_completed(op)
 	}
+	waiting_since := time.tick_now()
 	for l.under != nil {
+		// ZSP: not for ever. What this loop has under way on a handle tied to another loop's port, gone already, is
+		// never handed here: its completion went to that port. Kept, then, as the system may still write into it; and
+		// said, loudly, rather than this release hanging for ever (doc.odin: a handle is its loop's).
+		left := RELEASE_WAIT - time.tick_since(waiting_since)
+		if left <= 0 {
+			release_stuck(l)
+			return true
+		}
 		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
 		// One of this loop's on a handle tied to another's port is handed here by that loop, which wakes this one.
 		for {
@@ -383,9 +392,9 @@ _destroy :: proc(l: ^Event_Loop) {
 		}
 		events: [64]win.OVERLAPPED_ENTRY
 		removed: win.ULONG
-		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &removed, win.INFINITE, true) {
+		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &removed, wait_ms(left), true) {
 			winerr := win.GetLastError()
-			ensure(winerr == win.WAIT_IO_COMPLETION, "the completion port failed while its loop was let go of")
+			ensure(winerr == win.WAIT_IO_COMPLETION || winerr == win.WAIT_TIMEOUT, "the completion port failed while its loop was let go of")
 			removed = 0
 		}
 		sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
@@ -436,6 +445,57 @@ _destroy :: proc(l: ^Event_Loop) {
 	queue.destroy(&l.completed)
 	mpsc_destroy(&l.completed_oob, l.allocator)
 	win.CloseHandle(l.thread)
+	return false
+}
+
+// ZSP: how long a loop let go of waits for what it has under way to complete (see _destroy): a removal's completes at
+// once, unless its handle is tied to a loop let go of before this one.
+RELEASE_WAIT :: 10 * time.Second
+
+// ZSP: what a loop let go of still has under way once RELEASE_WAIT is over, said, as an error; and the loop's memory
+// kept, its port and handles open, for good, so that nothing the system still writes is written into what has another
+// use by then. Nothing of it is called back.
+release_stuck :: proc(l: ^Event_Loop) {
+	counts: [Operation_Type]int
+	for op := l.under; op != nil; op = op._impl.under.next {
+		counts[op.type] += 1
+	}
+	b: strings.Builder
+	b.buf.allocator = context.temp_allocator
+	strings.write_string(&b, "an event loop let go of still has under way, after ")
+	strings.write_i64(&b, i64(RELEASE_WAIT / time.Second))
+	strings.write_string(&b, " s:")
+	for n, type in counts {
+		if n > 0 {
+			strings.write_byte(&b, ' ')
+			strings.write_int(&b, n)
+			strings.write_byte(&b, ' ')
+			strings.write_string(&b, OPERATION_NAMES[type])
+		}
+	}
+	strings.write_string(&b, ". Each is on a handle tied to another loop, let go of first, which never hands it its completion (a handle is the loop's it was made on, or tied to, and is done with before that loop is let go of). This loop's memory is kept, for the system to write into.")
+	if context.logger.procedure != nil && .Error >= context.logger.lowest_level {
+		context.logger.procedure(context.logger.data, .Error, strings.to_string(b), context.logger.options, #location())
+	}
+}
+
+OPERATION_NAMES := [Operation_Type]string {
+	.None          = "none",
+	.Accept        = "accept",
+	.Close         = "close",
+	.Dial          = "dial",
+	.Read          = "read",
+	.Recv          = "recv",
+	.Send          = "send",
+	.Write         = "write",
+	.Timeout       = "timeout",
+	.Poll          = "poll",
+	.Send_File     = "send_file",
+	.Open          = "open",
+	.Stat          = "stat",
+	._Link_Timeout = "link_timeout",
+	._Remove       = "remove",
+	._Splice       = "splice",
 }
 
 // ZSP: a completion of a handle tied to this loop's port, for an operation another loop made on it, is handed to that

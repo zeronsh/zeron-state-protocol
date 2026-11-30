@@ -5,6 +5,7 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "../tests/testlog"
 import "../third_party/nbio"
 
 // Event loops of several threads at once, each its own: as an embedder has with a host on each of two threads, and as
@@ -232,4 +233,85 @@ expect_left_alone :: proc(t: ^testing.T, socket: net.UDP_Socket, at: net.Endpoin
 	n, _, rerr := net.recv_udp(socket, got[:])
 	testing.expectf(t, rerr == nil && n == 3 && got[0] == 1, "removed %v: the socket's own read found %v (%d bytes, %v), as what was under way had the first", removed, got[:3], n, rerr, loc = loc)
 	testing.expectf(t, buf^ == {}, "removed %v: written into after its loop was let go of: %v", removed, buf[:4], loc = loc)
+}
+
+// A loop's read, on a socket tied to another loop let go of first, and removed: let go of, the loop does not wait for
+// ever for what never comes. On Windows the read's cancellation completes by the port of the loop the socket is tied to,
+// closed by then, and nothing hands it on: the release waited for it for ever, saying nothing. It now waits a while
+// (nbio's RELEASE_WAIT), says what it still has under way, as an error, and keeps its memory for the system to write
+// into. Elsewhere a socket is no loop's, and the release is at once.
+@(test)
+review_op_on_released_loops_handle :: proc(t: ^testing.T) {
+	Shared :: struct {
+		socket:                          net.UDP_Socket,
+		made, reading, a_gone, b_done:   bool,
+		failed:                          bool,
+		took:                            time.Duration,
+	}
+	s := new(Shared)
+	defer free(s)
+	a := thread.create_and_start_with_poly_data(s, proc(s: ^Shared) {
+		if nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&s.failed, true)
+			return
+		}
+		socket, err := nbio.create_udp_socket(.IP4) // tied to this loop
+		if err != nil || net.bind(socket, {net.IP4_Loopback, 0}) != nil {
+			sync.atomic_store(&s.failed, true)
+			nbio.release_thread_event_loop()
+			return
+		}
+		s.socket = socket
+		sync.atomic_store(&s.made, true)
+		for !sync.atomic_load(&s.reading) && !sync.atomic_load(&s.failed) {
+			time.sleep(time.Millisecond)
+		}
+		nbio.release_thread_event_loop()
+		sync.atomic_store(&s.a_gone, true)
+	}, init_context = context)
+	// What the loop let go of says, kept, rather than failing the test as the error it is meant to say does.
+	heard: testlog.Quiet
+	defer testlog.destroy(&heard)
+	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
+	b := thread.create_and_start_with_poly_data(s, proc(s: ^Shared) {
+		for !sync.atomic_load(&s.made) && !sync.atomic_load(&s.failed) {
+			time.sleep(time.Millisecond)
+		}
+		if sync.atomic_load(&s.failed) || nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&s.failed, true)
+			return
+		}
+		buf: [16]byte
+		read := nbio.recv_poly(s.socket, {buf[:]}, s, proc(_: ^nbio.Operation, s: ^Shared) {})
+		_ = nbio.tick(0)
+		sync.atomic_store(&s.reading, true)
+		for !sync.atomic_load(&s.a_gone) {
+			time.sleep(time.Millisecond)
+		}
+		nbio.remove(read)
+		start := time.tick_now()
+		nbio.release_thread_event_loop()
+		s.took = time.tick_since(start)
+		sync.atomic_store(&s.b_done, true)
+	}, init_context = context)
+	thread.join(a)
+	thread.destroy(a)
+	for start := time.tick_now(); !sync.atomic_load(&s.b_done) && time.tick_since(start) < 30 * time.Second; {
+		time.sleep(10 * time.Millisecond)
+	}
+	done := sync.atomic_load(&s.b_done)
+	if !testing.expectf(t, done, "a loop let go of, with a read removed on a socket of a loop let go of first, was still being let go of after 30 s") {
+		return // its thread is left as it is: it may never end
+	}
+	thread.join(b)
+	thread.destroy(b)
+	net.close(s.socket)
+	testing.expect(t, !s.failed)
+	said := testlog.kept(&heard)
+	when ODIN_OS == .Windows {
+		testing.expectf(t, testlog.heard(&heard, "still has under way, after 10 s: 1 recv."), "the release said: %s", said)
+		testing.expectf(t, s.took >= 9 * time.Second, "the release took %v", s.took)
+	} else {
+		testing.expectf(t, said == "" && s.took < time.Second, "the release took %v, and said: %s", s.took, said)
+	}
 }
