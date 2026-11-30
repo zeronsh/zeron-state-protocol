@@ -406,7 +406,7 @@ replay :: proc(s: ^Store) -> bool {
 		s.disk.log_truncate(s.disk.data, tail)
 	}
 	ring_clear(&s.events)
-	s.buf_base = tail
+	s.buf_base, s.replay_tail = tail, tail
 	// What was only found there may be in the system's keeping rather than the disk's: whoever wrote it died. It is
 	// counted on only once a sync has made it durable, every segment of it.
 	s.synced = s.checkpoint

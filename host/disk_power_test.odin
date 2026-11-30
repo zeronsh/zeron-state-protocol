@@ -645,7 +645,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 					st = &sp.node.store
 					// What it wrote and had not made durable stands as far as it is found again: past that, a write
 					// failed, as the disk was made to, and nothing after it was made (see disk_give), nor counted on.
-					lost(&wrote, zsp.store_tail(st))
+					lost(&wrote, st.replay_tail)
 				case r < 92:
 					if len(power.given) > 0 && (!slow || rand.int_max(8) == 0) {
 						power_do(h, rand.int_max(len(power.given)))
@@ -733,8 +733,9 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 				break
 			}
 			testing.expectf(t, sp != nil && !sp.node.failed, "seed %d: the space opens again after it was killed; the host said:\n%s", seed, testlog.kept(&q) if sp == nil || sp.node.failed else "")
-			// Where it found the log to end, as it replayed it: before anything it does next writes there too.
-			replayed := zsp.store_tail(&sp.node.store) if sp != nil else 0
+			// Where it found the log to end, as it replayed it: before anything it wrote as it opened, as the living
+			// it moves on from a segment mostly dead at its first checkpoint, which may reach past what was lost.
+			replayed := sp.node.store.replay_tail if sp != nil else 0
 			if sp != nil {
 				delete(space_dir)
 				space_dir = strings.clone(sp.dir)
