@@ -60,10 +60,17 @@ file_disk_open :: proc(d: ^File_Disk, dir: string, hold := false) -> bool {
 	d.read_no = max(u64)
 	d.hold = hold
 	d.id = sync.atomic_add(&file_disks, 1) + 1
-	if os.exists(dir) && !file_disk_make(d) {
+	if !os.exists(dir) {
+		return true
+	}
+	if !file_disk_make(d) {
 		file_disk_close(d)
 		return false
 	}
+	// What a disk before this one removed here, it may have stopped or been let go of before it kept removed: so the
+	// first sync keeps them, as it keeps any removed since (disk_names). On Windows, a flush of the directory, there
+	// the only one a removal needs; elsewhere the sync of it that the tree's name needs anyway.
+	d.named, d.removed = !d.look, !d.look
 	return true
 }
 
