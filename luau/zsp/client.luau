@@ -441,6 +441,7 @@ local function new_client(host: Host)
 		shapes = (setmetatable({}, { __mode = "k" }) :: any) :: { [Table]: number },
 		next_shape = 0,
 		seq = 0,
+		resync = {} :: { [number]: boolean }, -- scopes something written in failed, or may have, since: had again from the node
 		framed = 0, -- the latest of what is pending framed for the pipe there is, in order
 		handed = 0, -- and of it handed to a pipe, this one or one before: what the node may have taken, and not acknowledged
 		pending = {} :: { Pending },
@@ -844,6 +845,7 @@ end
 -- was done.
 function Client._fail(self: Client, p: Pending, why: string)
 	table.remove(self.pending, table.find(self.pending, p) :: number)
+	self:_unwrite(p)
 	self:_settle(p)
 	local told = false
 	for _, b in self.barriers do
@@ -932,6 +934,9 @@ function Client._flush(self: Client)
 		if row.dirty and next(row.dirty) ~= nil then
 			self:_send_live(row)
 		end
+	end
+	if next(self.resync) then
+		self:_resynced()
 	end
 	local out = self.out
 	if self.abandoned then
@@ -1158,6 +1163,7 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 	if self.closed then
 		return -- and nothing more
 	end
+	table.clear(self.resync) -- all is had again, here
 	for _, window in self.windows do
 		if #window.pages == 0 then
 			self:_open(window)
@@ -3355,6 +3361,88 @@ function Client._on_ack(self: Client, r: codec.Reader)
 	if #self.barriers > 0 then
 		self:_unbar()
 	end
+end
+
+-- What was written, and never will be durable, or may or may not be, is taken back from what is shown, cell by cell: its
+-- rows as they were but for it, as far as they are known here. As far as they are not, what it wrote over, or a row it
+-- killed, they are had again as the node has them, as are all the windows and questions of its scope. What else is
+-- pending stays, whoever wrote it, and whatever is had again of what it touched merges under it.
+function Client._unwrite(self: Client, p: Pending)
+	local r = codec.reader(p.body)
+	local id = ""
+	local touched: { [Stored]: boolean } = {}
+	while r.pos < r.len do
+		local tag = codec.u8(r)
+		if tag < 128 then
+			id = codec.take(r, 16)
+		end
+		local slot, stamp = codec.u8(r), codec.take(r, 16)
+		codec.bytes(r)
+		local row = self.rows[id]
+		if not row then
+			continue
+		end
+		touched[row] = true
+		if tag % 128 == GRAVE then
+			row.dead = nil -- what it killed is had again
+			continue
+		end
+		local v = row[slot]
+		if type(v) == "string" then
+			if stamp_of(v) ~= stamp then
+				continue
+			end
+			row[slot] = nil
+		elseif type(v) == "table" and v[stamp] then
+			v[stamp] = nil
+			compact(row, slot)
+		else
+			continue
+		end
+		forget_author(row, slot, stamp)
+		if row.texts and row.texts[slot] then
+			self:_rebuild(row, slot)
+		end
+	end
+	for row in touched do
+		unview(row)
+		self:_place(row)
+	end
+	self.resync[p.scope] = true
+	self:_later()
+end
+
+-- Each window and question of a scope something written in was taken back from is had again, as the node has it: what
+-- the node did not say is let go of, as it is when a pipe comes up again, and what it says merges under what is pending.
+function Client._resynced(self: Client)
+	if self.ready and not self.closed then
+		for scope in self.resync do
+			for _, window in self.windows do
+				if window.scope ~= scope or window.denied then
+					continue
+				end
+				if #window.pages == 0 then
+					self:_open(window)
+				else
+					for _, page in window.pages do
+						self:_watch(page)
+					end
+				end
+			end
+			for _, a in table.clone(self.asked) do
+				if a.stopped or a.question.scope ~= scope then
+					continue
+				end
+				local said: Said = {}
+				for _, id in a.ids do
+					said[id] = {}
+				end
+				a.said = said
+				self:_ask(a, nil, true)
+			end
+		end
+	end
+	table.clear(self.resync)
 end
 
 -- What was written is pending no more: its rows are let go of, unless something else holds them.
