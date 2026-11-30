@@ -36,6 +36,8 @@ _Event_Loop :: struct {
 	// those still held (see queued), so that no count of them can run ahead of the other.
 	retired:   [dynamic]^Operation,
 	given:     u64,
+	// ZSP: on macOS, whether the timer that ends a tick's wait for a time (IDENT_TICK) is set (see __tick).
+	tick_timer: bool,
 }
 
 @(private="package")
@@ -169,8 +171,23 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 	ts_backing: posix.timespec
 	ts_pointer: ^posix.timespec // nil means forever.
+	tick_timer := false
 	if queue.len(l.completed) == 0 && len(l.submitted) > 0 {
-		if timeout >= 0 {
+		if timeout > 0 && ODIN_OS == .Darwin && len(l.pending) < cap(l.pending) {
+			// ZSP: on macOS the wait for a time is a timer's, one that fires when due (TIMER_PRECISE), set with the
+			// changes this kevent call gives: kevent's own timeout is coalesced with others' as the system likes,
+			// with no way to ask otherwise. Set again each tick that waits for a time; deleted by the first that
+			// does not, so that it never wakes a loop that has nothing due.
+			debug("timeout", timeout, "by a timer")
+			append(&l.pending, kq.KEvent{
+				ident  = IDENT_TICK,
+				filter = .Timer,
+				flags  = {.Add, .Enable, .One_Shot},
+				fflags = {timer = kq.TIMER_FLAGS_NSECONDS + TIMER_PRECISE},
+				data   = c.long(timeout),
+			})
+			tick_timer = true
+		} else if timeout >= 0 {
 			debug("timeout", timeout)
 			ts_backing = {tv_sec=posix.time_t(timeout/time.Second), tv_nsec=c.long(timeout%time.Second)}
 			ts_pointer = &ts_backing
@@ -180,6 +197,15 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	} else {
 		debug("timeout 0, there is completed work pending")
 		ts_pointer = &ts_backing
+	}
+	if l.tick_timer && !tick_timer && len(l.pending) < cap(l.pending) {
+		// ZSP: the last tick's timer, if it did not fire, deleted: nothing of it is to wake this loop later. Where
+		// there is no room for that this call, its firing later wakes the loop once, for nothing.
+		append(&l.pending, kq.KEvent{ident = IDENT_TICK, filter = .Timer, flags = {.Delete}})
+		l.tick_timer = false
+	}
+	if tick_timer {
+		l.tick_timer = true
 	}
 
 	for {
@@ -256,6 +282,14 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			}
 
 			if event.filter == .User && event.ident == IDENT_WAKE_UP {
+				continue
+			}
+
+			if event.filter == .Timer && event.ident == IDENT_TICK { // ZSP: see __tick
+				if .Delete not_in event.flags {
+					l.tick_timer = false
+				}
+				event.filter = kq.Filter(FILTER_IGNORE)
 				continue
 			}
 
@@ -576,6 +610,16 @@ QUEUE_SIZE :: #config(ODIN_NBIO_QUEUE_SIZE, 256)
 FILTER_IGNORE :: kq.Filter(max(kq._Filter_Backing))
 
 IDENT_WAKE_UP :: 69
+
+// ZSP: the timer that ends a tick's wait for a time, on macOS (see __tick); an ident no operation's timer has, as
+// theirs are the operations' addresses.
+IDENT_TICK :: 70
+
+// ZSP: on macOS a timer fires when it is due, not when the system finds it convenient to: without NOTE_CRITICAL,
+// macOS coalesces a process's timers, and kevent's own timeouts, with others', firing them up to about a tenth of their
+// time late, more on a busy machine (measured: a 20 ms one 2 ms late on an idle M5; on CI's runners 5 ms ones 8 to 15
+// ms late). Nothing else of the system's is changed by it, and no timer is set that would not be.
+TIMER_PRECISE :: transmute(kq.Timer_Flags)u32(0x20 when ODIN_OS == .Darwin else 0) // NOTE_CRITICAL
 
 Op_Result :: enum {
 	Done,
@@ -1211,7 +1255,7 @@ timeout_exec :: proc(op: ^Operation) -> Op_Result {
 		filter = .Timer,
 		flags  = {.Add, .Enable, .One_Shot},
 		fflags = {
-			timer = kq.TIMER_FLAGS_NSECONDS + {.Absolute},
+			timer = kq.TIMER_FLAGS_NSECONDS + {.Absolute} + TIMER_PRECISE,
 		},
 		data  = op.l.now._nsec + i64(op.timeout.duration),
 		udata = op,
@@ -1323,7 +1367,7 @@ link_timeout :: proc(op: ^Operation, expires: time.Time) {
 		filter = .Timer,
 		flags  = {.Add, .Enable, .One_Shot},
 		fflags = {
-			timer = kq.TIMER_FLAGS_NSECONDS + {.Absolute},
+			timer = kq.TIMER_FLAGS_NSECONDS + {.Absolute} + TIMER_PRECISE,
 		},
 		data  = expires._nsec,
 		udata = op,

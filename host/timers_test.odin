@@ -15,12 +15,11 @@ import "../third_party/nbio"
 // of ZSP's own timers (an acknowledgement's delay, a probe). Each loop there now has a high-resolution timer for it
 // (third_party/nbio/README.md).
 
-// How late at the median timeouts may fire here. On Windows a loop now has a timer of its own, which fires on the half
-// millisecond, and the bound is to hold on a busy machine too; it was some 8 ms, half the clock's tick. macOS coalesces
-// the timers of a loop's kqueue with others' as it likes (measured on CI's runners: 8 to 15 ms late): elsewhere than
-// Windows the bound is only that a tick that waited for a timeout returned with it, rather than waiting on for more.
+// How late at the median timeouts may fire: within 4 ms, on a busy machine too. On Windows a loop now has a timer of its
+// own, which fires on the half millisecond; it was some 8 ms, half the clock's tick. On macOS its timers are critical
+// (NOTE_CRITICAL), not coalesced with others': they were some 10% late, and on CI's runners 5 ms ones 8 to 15 ms late.
 @(private = "file")
-LATE_BY_MEDIAN :: 4 * time.Millisecond when ODIN_OS == .Windows else 50 * time.Millisecond
+LATE_BY_MEDIAN :: 4 * time.Millisecond
 
 // The median of how late each fired, in a test's own terms.
 @(private = "file")
