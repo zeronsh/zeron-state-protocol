@@ -16,7 +16,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
   - Neon: #56's next head; async adoption PR 1; #108 (path validation) is a candidate.
-  - Neon 2: #82 post-merge (65fb723).
+  - Neon 2: #82 post-merge (65fb723), then #109 post-merge (789577f).
   - Claude reviewer: #108 when it's up; then ws-mask.
   - Neon 3: #97 at 1b837a0; #73's rebased head.
   - Claude reviewer 2 (still active): free; will audit #82.
@@ -51,7 +51,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #97 | credential-standby | timers | 3 | Neon 3 at 1b837a0: earlier findings fixed; a new MEDIUM (returning device) and a LOW being fixed |
 | #104 | echo-by-peer | timers | 3 | 14b1ea7 with Claude reviewer 3 |
-| — | adopt PR 1 + adopt-bench | adopt | 3 / 2 | staging plus holds (Tier 3); the bench tooling with the ticks_woke fix (Tier 2) |
+| — | adopt-stage-1 | adopt | 3 | 4cb541c: staging plus every hold (480 product lines, 600 test lines); checks running, then a PR for Neon |
 | — | ws-mask | e2e | 3 (wire) | §5.1: fail unmasked client frames and masked server frames with 1002; ws_fault ordering |
 | — | temp-leaks | e2e | 1 | tests remove the /tmp folders they make; ./x test checks |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
@@ -103,7 +103,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #58 (63ee77e), Tier 3, signed off by Claude reviewer 2;
 - #93 (ca3dba5), Tier 3 (wire), signed off by the Claude reviewer;
 - #82 (65fb723), Tier 2, merged by the coordinator's go; post-merge audit: Neon 2;
-- #111 (2187efc), Tier 3 (wire), signed off by the Claude reviewer.
+- #111 (2187efc), Tier 3 (wire), signed off by the Claude reviewer;
+- #109 (789577f): the ticks fix and the multi-space relay bench; post-merge audit: Neon 2.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
