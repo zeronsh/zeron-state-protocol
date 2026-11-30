@@ -42,7 +42,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (remote byte loss) | hold | 3? | seed 70200021, paused for read-fail |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | mirror-fixes | core | 2 | mirror hunt: a refused-then-accepted write deletes derived rows for good (MEDIUM); emptied growth; garbage leak |
-| — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); after mirror-fixes |
 | #56 | path-mtu | pmtu | 3 | Neon HOLD at 451f847: P56-7, P56-8, 2 test gaps; being fixed; then #47 |
 | — | link-heard-by-send | lan | 2 (+ Neon pre-merge) | coded; the strict 14 s cap doubles lossless cost at 6–9 s; grids pending, then the coordinator picks the bound; spacing experiment dropped |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
@@ -50,7 +49,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
 | — | find-match | sweep | 2 | resumable Match (the #112 LOW); then sweep-cache on main if it can stand alone |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
-| — | live-echo-guard | timers | 1 | bd3004b: the zero-frames guard test plus a SPEC line; PR after #104 |
+| — | clock-step + stale Recon | timers | 2 | #83 LOW: monotonic dialer deadlines; then the pre-existing stale-Recon MEDIUM |
 | #115 | adopt-stage-1 | adopt | 3 | Neon at e33fccb: P115-9/10/11 in call_finish, then ready to sign off |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
 | — | tls-fixes | e2e | 3 | after tmp-clean: answer a CertificateRequest; refuse messages spanning a key change; constant-time relay token |
@@ -122,7 +121,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #114 (bfc689d): the tab-leadership design, signed off by Neon after three rounds;
 - #104 (d4d1795), Tier 3, signed off by Claude reviewer 3; SPEC §13: a relay's key names one store;
 - #130 (7db363f): find joins bounded per turn (the #112 audit HIGHs); post-merge audit: Claude reviewer 3;
-- #127 (2b27c1b): words_renewed test at any DEAD (tests).
+- #127 (2b27c1b): words_renewed test at any DEAD (tests);
+- #131 (dc8e13f): the live-text echo guard test plus a SPEC line.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption, PR 2 note (Claude reviewer 3):** when host saves move off the loop, no acknowledgement of a cell lawful only under the staged roster may go out before that roster is kept; otherwise the old roster at the next start would sweep it.
