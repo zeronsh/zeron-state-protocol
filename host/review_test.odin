@@ -666,6 +666,67 @@ links_take_turns_within_a_tick :: proc(t: ^testing.T) {
 	testing.expect(t, h.more, "a link with more to send was not given another tick at once")
 }
 
+// What came by UDP while a tick went on for long is taken between what the tick does, as the loop would had it not been
+// busy: a tick of many milliseconds left it in the socket all that while, its buffer filling, and what came beyond lost.
+@(test)
+udp_taken_within_a_long_tick :: proc(t: ^testing.T) {
+	w: World
+	testing.expect(t, world_init(t, &w))
+	defer world_destroy(&w)
+	testing.expect(t, world_ready(&w, direct = true))
+	h := &w.hosts[1]
+	to_b: ^Peer
+	for p in h.udp.links {
+		if p.session != nil && p.session.ready && p.device == w.keys[2].device && p.link != nil && p.link.state == .Open {
+			to_b = p
+		}
+	}
+	testing.expect(t, to_b != nil)
+	if to_b == nil {
+		return
+	}
+	// Once nothing is in flight either way, whatever the handshakes left: so the link has room for what follows.
+	testing.expect(t, world_run(&w, proc(w: ^World, _: rawptr) -> bool {
+		for i in 1 ..= 2 {
+			for p in w.hosts[i].udp.links {
+				if p.link != nil && p.link.in_flight > 0 {
+					return false
+				}
+			}
+		}
+		return true
+	}))
+	// B writes, and sends it A over their link; and A's loop, busy, does not look: only its settling, its tick having
+	// gone on for RECEIVE_EVERY, may.
+	b := world_space(&w, 2)
+	place: [24]byte
+	zsp.put_u64(place[:], 1 << 32 | 5)
+	zsp.put_u64(place[8:], 5)
+	id := zsp.node_id(&b.node, 1)
+	_ = zsp.node_write(&b.node, {{id, zsp.PLACE, .Place, zsp.node_stamp(&b.node), place[:]}})
+	sent: u64
+	for p in w.hosts[2].udp.links {
+		if p.link != nil {
+			sent -= p.link.sent_packets
+		}
+	}
+	links_flush(&w.hosts[2])
+	for p in w.hosts[2].udp.links {
+		if p.link != nil {
+			sent += p.link.sent_packets
+		}
+	}
+	testing.expect(t, sent > 0, "B sent A nothing")
+	heard := to_b.answered
+	start := time.tick_now()
+	for to_b.answered == heard && time.tick_since(start) < 2 * time.Second {
+		h.udp.looked = time.tick_add(time.tick_now(), -2 * RECEIVE_EVERY)
+		host_settle(h)
+		free_all(context.temp_allocator)
+	}
+	testing.expect(t, to_b.answered != heard, "what came by UDP waited for the loop though its tick went on for long")
+}
+
 // A relay named two ways, both at hand, is reached one way: through two, all that came in by one would go back by the
 // other.
 @(test)

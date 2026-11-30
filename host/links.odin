@@ -48,6 +48,7 @@ Udp :: struct {
 	stun:     net.Endpoint,
 	have_stun: bool,
 	flushes:  u64, // ticks links had turns in: see links_flush
+	looked:   time.Tick, // for what came, last: see udp_catch_up
 }
 
 // What this host knows of reaching one device. Survives the link itself.
@@ -163,6 +164,28 @@ udp_close :: proc(h: ^Host) {
 	if u.have_beacon {
 		net.close(u.beacon)
 	}
+}
+
+// How long what comes by UDP waits for the loop at most, while the loop has other work: a socket's buffer, as Linux
+// grants it without CAP_NET_ADMIN (some 185 datagrams), holds some 1.5 ms of a link at 1.7 Gbit/s, and what comes
+// beyond it is lost and sent again. So a tick that has worked for longer than this since the host last looked looks
+// again between what it does, and takes what came: see host_settle.
+RECEIVE_EVERY :: time.Millisecond
+
+// Takes what came by UDP meanwhile, if the host last looked RECEIVE_EVERY ago or more: as the loop would, had it not been
+// busy, which costs one call to the system that finds nothing, at most, a millisecond. Only between what host_settle
+// does, where nothing it holds is let go of by what comes.
+@(private)
+udp_catch_up :: proc(h: ^Host) {
+	u := &h.udp
+	if !u.open || time.tick_diff(u.looked, time.tick_now()) < RECEIVE_EVERY {
+		return
+	}
+	udp_receive(h, u.socket)
+	if u.have6 {
+		udp_receive(h, u.socket6)
+	}
+	ticks_mark(.Caught_Up)
 }
 
 @(private)

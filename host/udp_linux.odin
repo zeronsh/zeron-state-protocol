@@ -3,6 +3,7 @@ package host
 
 import "core:net"
 import "core:sys/linux"
+import "core:time"
 import "../pipe"
 
 // On Linux a link's packets go out many to a system call, and, when they are all of a size as a bulk transfer's are,
@@ -79,6 +80,9 @@ udp_receive :: proc(h: ^Host, socket: net.UDP_Socket) {
 	SLOT :: 2048 // a datagram, at most, of what links send
 	COUNT :: SHARED_BUFFER / SLOT
 	fd := linux.Fd(socket)
+	found := false
+	h.udp.looked = time.tick_now()
+	defer ticks_looked(found)
 	for _ in 0 ..< 256 / COUNT {
 		msgs: [COUNT]linux.MMsg_Hdr
 		iov: [COUNT]linux.IO_Vec
@@ -93,6 +97,7 @@ udp_receive :: proc(h: ^Host, socket: net.UDP_Socket) {
 		if ret < 0 || n <= 0 {
 			return // nothing more now, or an unreachable peer reported late, which the link will notice
 		}
+		found = true
 		for i in 0 ..< n {
 			a: pipe.Address
 			if from[i].family == .INET {

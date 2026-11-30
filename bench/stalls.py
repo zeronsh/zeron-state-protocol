@@ -247,6 +247,9 @@ def show(r, bulk):
             top = ", ".join(f"{k} {v:.1f}" for k, v in sorted((own.get("phases") or {}).items(), key=lambda kv: -kv[1])[:2] if v >= 0.05) or "-"
             lc = loop["long_cpu"]
             print(f"     on the CPU {lc[0]:>6}{lc[1]:>6}{lc[2]:>6}{lc[3]:>6} {own.get('cpu_ms', 0):>7.1f}  of {own.get('ms', 0):.1f} ms: {top[:40]}; {loop.get('preempted', 0)} long put off it")
+        if loop.get("looks"):
+            g = loop["gaps"]
+            print(f"     UDP under load looked at {loop['looks']} times: after over 1 ms {g[0]}, 2 ms {g[1]}, 5 ms {g[2]}, 10 ms {g[3]}; at most {loop['gap_most_ms']:.1f} ms")
 
 
 def acks(args):

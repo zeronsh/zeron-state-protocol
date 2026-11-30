@@ -457,10 +457,14 @@ host_settle :: proc(h: ^Host) {
 		}
 	}
 	ticks_mark(.Sync)
+	// And between each of what follows, what came by UDP while it went on, should it have gone on for long: see
+	// RECEIVE_EVERY.
+	udp_catch_up(h)
 	dialers_run(h, now)
 	ticks_mark(.Dialers)
 	links_run(h)
 	ticks_mark(.Links)
+	udp_catch_up(h)
 	for s in h.spaces {
 		s.node.now = ms
 		s.retaining = false
@@ -473,12 +477,14 @@ host_settle :: proc(h: ^Host) {
 		relayed_run(s, now)
 		ticks_mark(.Relayed)
 	}
+	udp_catch_up(h)
 	// Retaining or saving an index may have found storage failed: nothing goes out after that.
 	if host_failed(h) {
 		return
 	}
 	links_flush(h)
 	ticks_mark(.Links_Flush)
+	udp_catch_up(h)
 	for s in h.spaces {
 		#reverse for r, i in s.relayed {
 			relayed_flush(r)
@@ -489,9 +495,11 @@ host_settle :: proc(h: ^Host) {
 		}
 	}
 	ticks_mark(.Relayed_Flush)
+	udp_catch_up(h)
 	// Last, so that what links had to say through relays goes out at once.
 	streams_flush(h)
 	ticks_mark(.Streams)
+	udp_catch_up(h)
 	// And again, for what failed meanwhile, as keeping a roster a link or a relay brought: the host stops now, not when
 	// something next wakes it, and before a relay closes a space nobody is in, which would leave nothing to say so.
 	if host_failed(h) {

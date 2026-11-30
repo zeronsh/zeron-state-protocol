@@ -33,6 +33,7 @@ Tick_Phase :: enum u8 {
 	Streams,
 	Spaces, // a relay's letting go of spaces nobody is in
 	Store_Flush, // the log's write
+	Caught_Up, // taking what came by UDP between the others, the loop having been busy: see udp_catch_up
 }
 
 Tick_Disk :: enum u8 {
@@ -75,6 +76,13 @@ Ticks :: struct {
 	worst_n:     int,
 	worst_cpu:   [TICK_WORST]Tick_Record, // the longest on the CPU, first
 	worst_cpu_n: int,
+	// How long what came by UDP waited for the loop to look, under load: the time between two looks that each found
+	// something, which, the socket's buffer filling meanwhile, is what loses what comes.
+	looked:      time.Tick, // last
+	found:       bool, // something, then
+	looks:       u64, // that found something after one that did
+	gaps:        [4]u64, // of them, after over 1, 2, 5 and 10 ms
+	gap_most:    time.Duration,
 }
 
 @(private, thread_local)
@@ -162,6 +170,25 @@ ticks_end :: proc() {
 	}
 }
 
+// The host has looked for what came by UDP, and found something or not.
+@(private)
+ticks_looked :: #force_inline proc(found: bool) {
+	when TICKS {
+		now := time.tick_now()
+		if found && ticks.found {
+			gap := time.tick_diff(ticks.looked, now)
+			ticks.looks += 1
+			ticks.gap_most = max(ticks.gap_most, gap)
+			for limit, i in ([4]time.Duration{1, 2, 5, 10}) {
+				if gap > limit * time.Millisecond {
+					ticks.gaps[i] += 1
+				}
+			}
+		}
+		ticks.looked, ticks.found = now, found
+	}
+}
+
 // Times what the disk is asked, from `since`, the tick it was asked at.
 @(private)
 ticks_disk :: #force_inline proc(kind: Tick_Disk, since: time.Tick) {
@@ -193,6 +220,7 @@ host_ticks_json :: proc(allocator := context.allocator) -> string {
 		b := strings.builder_make(allocator)
 		fmt.sbprintf(&b, `{{"ticks":%d,"busy_ms":%.3f,"long":[%d,%d,%d,%d],"span_ms":%.3f`, ticks.count, ms(ticks.busy), ticks.long[0], ticks.long[1], ticks.long[2], ticks.long[3], ms(time.tick_diff(ticks.first, ticks.mark)))
 		fmt.sbprintf(&b, `,"long_cpu":[%d,%d,%d,%d],"preempted":%d`, ticks.long_cpu[0], ticks.long_cpu[1], ticks.long_cpu[2], ticks.long_cpu[3], ticks.preempted)
+		fmt.sbprintf(&b, `,"looks":%d,"gaps":[%d,%d,%d,%d],"gap_most_ms":%.3f`, ticks.looks, ticks.gaps[0], ticks.gaps[1], ticks.gaps[2], ticks.gaps[3], ms(ticks.gap_most))
 		phases :: proc(b: ^strings.Builder, name: string, of: [Tick_Phase]time.Duration) {
 			fmt.sbprintf(b, `,"%s":{{`, name)
 			first := true
