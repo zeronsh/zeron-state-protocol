@@ -26,6 +26,11 @@ execFileSync(process.execPath, [join(WEB, "build.ts"), "--test"], { stdio: "inhe
 const TYPES: Record<string, string> = { ".js": "text/javascript", ".wasm": "application/wasm", ".html": "text/html" };
 const site = http((req, res) => {
   const path = new URL(req.url!, "http://x").pathname;
+  if (path === "/trace") {
+    console.log("     SYNC " + (Date.now() % 1000000) + " " + new URL(req.url!, "http://x").searchParams.get("l"));
+    res.writeHead(204).end();
+    return;
+  }
   if (process.env.TRACE) console.log("     GET", path, performance.now().toFixed(0));
   if (path === "/" || path === "/again") {
     res.writeHead(200, { "content-type": "text/html" });
@@ -188,7 +193,18 @@ async function stop(p: ChildProcess): Promise<void> {
 
 const TRACER = (who: string) => `(() => {
   const bc = new BroadcastChannel("zsp-trace");
-  const log = (...a) => { const line = ["TR", "${who}", Date.now() % 1000000, ...a].join(" "); console.log(line); bc.postMessage(line); };
+  let away = false; // from then on, each line said to the test's server and waited for, as nothing else is sure to be heard
+  const log = (...a) => {
+    const line = ["TR", "${who}", Date.now() % 1000000, ...a].join(" ");
+    console.log(line);
+    bc.postMessage(line);
+    if (away) { try { const x = new XMLHttpRequest(); x.open("GET", "/trace?l=" + encodeURIComponent(line.slice(0, 160)), false); x.send(); } catch {} }
+  };
+  self.addEventListener("message", (e) => { if (e.data && e.data.away) away = true; }, true);
+  for (const m of ["close", "flush"]) {
+    const f = FileSystemSyncAccessHandle.prototype[m];
+    FileSystemSyncAccessHandle.prototype[m] = function (...a) { const t = performance.now(); try { return f.apply(this, a); } finally { if (away) log("file " + m, (performance.now() - t).toFixed(1) + " ms"); } };
+  }
   const req = navigator.locks.request.bind(navigator.locks);
   navigator.locks.request = (name, o, f) => { const fn = typeof o === "function" ? o : f; log("lock ask", name.slice(-8)); const w = async (l) => { log("lock got", name.slice(-8)); navigator.locks.query().then((q) => log("held as", q.held.filter((h) => h.name === name).map((h) => h.clientId.slice(0, 8)).join())); try { return await fn(l); } finally { log("lock let go", name.slice(-8)); } }; return typeof o === "function" ? req(name, w) : req(name, o, w); };
   const pm = BroadcastChannel.prototype.postMessage;
