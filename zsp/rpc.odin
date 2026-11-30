@@ -60,6 +60,7 @@ Call :: struct {
 	scope:   Scope,
 	own:     bool, // between the nodes themselves
 	urgency: u8, // of the lanes it takes
+	ending:  bool, // over, its last said kept with what it held: let go of once that is said (calls_unheld), or ended
 }
 
 @(private)
@@ -256,7 +257,7 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 		to.session = server.id
 		append(&n.calls, c)
 		at := &n.calls[len(n.calls) - 1]
-		doomed := call_doomed(n, at)
+		doomed := call_doomed(n, at) || server.narrowed
 		n.holding ||= doomed
 		call_put(&at.ends[CALLEE].held if doomed else &server.out, server, to.id, caller, scope, method, who, body)
 		return
@@ -306,7 +307,7 @@ call_out :: proc(n: ^Node, c: ^Call, device: Key32, method: string, who, body: [
 		w = lane_out(p, l)
 	}
 	append(&n.calls, c^)
-	if at := &n.calls[len(n.calls) - 1]; call_doomed(n, at) {
+	if at := &n.calls[len(n.calls) - 1]; call_doomed(n, at) || p.narrowed {
 		w = &at.ends[CALLEE].held
 		n.holding = true
 	}
@@ -487,6 +488,9 @@ on_flow :: proc(s: ^Session, r: ^Reader) {
 flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 	payload := payload
 	c := &n.calls[i]
+	if c.ending {
+		return // over: what it said last waits to be said, with what it held
+	}
 	from, to := &c.ends[side], &c.ends[1 - side]
 	over := false
 	switch kind {
@@ -516,6 +520,13 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 		write_varint(&w, u64(max(to.granted - was, 0)))
 		payload = w[:]
 	case:
+		return
+	}
+	// What ends a call whose end is kept what it is said, until a roster taken is kept, is kept with the rest: said after
+	// it, once that is kept, and the call let go of then; or never, should the roster end the call (calls_unheld).
+	if over && call_held(n, to) != nil {
+		c.ending = true
+		call_flow(n, to, side, kind, payload)
 		return
 	}
 	// Whoever is told may at once say more, in this call or another, and end calls: so the call is done with first.
@@ -605,7 +616,7 @@ call_held :: proc(n: ^Node, to: ^End) -> ^[dynamic]byte {
 	for &c in n.calls {
 		for &e in c.ends {
 			if e.session == to.session && e.id == to.id && e.lane == to.lane && !e.host {
-				if len(e.held) == 0 && !call_doomed(n, &c) {
+				if len(e.held) == 0 && !call_doomed(n, &c) && !session_narrowed(n, e.session) {
 					return nil
 				}
 				n.holding = true
@@ -627,6 +638,7 @@ calls_unheld :: proc(n: ^Node) {
 				continue
 			}
 			if s := node_session(n, e.session); s != nil && !s.closing {
+				flush_changes(s) // what was committed before the call said it goes before, as call_out has it
 				w := calls_out(s) if e.lane == 0 || s.role == .Open else nil
 				if e.lane != 0 && s.role != .Open {
 					if l := lane_find(s, e.lane); l != nil && !l.ended {
@@ -641,6 +653,19 @@ calls_unheld :: proc(n: ^Node) {
 			e.held = {}
 		}
 	}
+	// Those whose last was said with it are over now.
+	#reverse for c, i in n.calls {
+		if c.ending {
+			call_end_now(n, i)
+		}
+	}
+}
+
+// Whether a session is said nothing more until a roster taken is kept: see Session.narrowed.
+@(private)
+session_narrowed :: proc(n: ^Node, id: u32) -> bool {
+	s := node_session(n, id)
+	return s != nil && s.narrowed
 }
 
 // What a device may do in a scope, by a roster.
@@ -826,6 +851,9 @@ session_backlog :: proc(s: ^Session) -> int {
 
 @(private)
 post :: proc(s: ^Session, to: Key32, kind: Post, blob: []byte) {
+	if s.narrowed {
+		return // dropped, as a router would: what matters is sent again, once the roster taken is kept
+	}
 	to := to
 	flush_changes(s)
 	cells_close(s)

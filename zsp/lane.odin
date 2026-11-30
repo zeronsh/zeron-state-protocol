@@ -206,9 +206,12 @@ lane_keep :: proc(s: ^Session, l: ^Lane, bytes: []byte) {
 	if len(bytes) == 0 {
 		return
 	}
-	most := MAX_LANE_HELD if s.ready else MAX_FRAME + 16
+	// While a roster is kept, as much as a ready session's may wait, whether this one is ready yet or not: what is past
+	// that is more than could be kept up with, not nonsense.
+	held := session_held(s)
+	most := MAX_LANE_HELD if s.ready || held else MAX_FRAME + 16
 	if s.lane_held + len(bytes) > most {
-		session_fail(s, .Malformed)
+		session_fail(s, .Failed if held else .Malformed)
 		return
 	}
 	append(&l.input, ..bytes)
@@ -251,6 +254,9 @@ lane_frames :: proc(s: ^Session, l: ^Lane, bytes: []byte) -> (used: int) {
 		}
 		if int(n) > len(r.buf) - r.pos {
 			break
+		}
+		if session_held(s) {
+			break // as a call taken here may have its host take a roster: the rest waits for it to be kept
 		}
 		frame := r.buf[r.pos:][:n]
 		used += r.pos + int(n)
