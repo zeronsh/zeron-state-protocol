@@ -178,11 +178,13 @@ Link :: struct {
 	waiting:     Time, // since when, for word of what is in flight: since the peer was last heard, or since the first sent
 	probes:      int,
 	gave_up:     int, // of the probes since the peer was last heard, those that gave the oldest packet up for lost
-	heard_sent:  Time, // when the newest packet the peer is known to have had was sent, at the latest
-	heard_at:    Time, // and when that came to be known
+	heard_sent:  Time, // when the newest packet the peer is known to have had was sent, or before: never after
+	heard_at:    Time, // when, of what heard the peer (link_acked), the newest packet it had was last known: !HEARD_STRICT
+	life_sent:   Time, // and when that packet was sent, or before
 	busy_since:  Time, // when something was sent, nothing being owed an answer before it
+	probed:      u64, // timeouts that asked after the peer, in all: for tests
+	sent_since:  bool, // something to be acknowledged was sent since the peer was last heard
 	owed:        bool, // something sent is owed an answer: none has come since, of all in flight (a loss is none)
-	last_sent:   Time, // when something to be acknowledged was last sent
 	stamps:      [STAMPS]Stamp, // when packets were sent, now and then (link_sent_at)
 	stamps_at:   int,
 	stamps_n:    int,
@@ -293,7 +295,8 @@ Sent :: struct {
 }
 
 // A packet's number and when it was sent: of one every STAMP_EVERY at most, kept STAMPS deep, so that the link knows when
-// any packet it may yet hear of was sent, at the latest; no older than that, and with nothing allocated as it sends.
+// any packet it may yet hear of was sent, at the earliest: never later than it was, which would say the peer was there
+// later than it is known to have been. Nothing is allocated as it sends.
 @(private)
 Stamp :: struct {
 	number: u64,
@@ -1428,9 +1431,13 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 	if newest != 0 {
 		link_rtt(l, now - newest, delay, now)
 	}
-	// What the peer is known to have had, by when it was sent: the peer was there then, however late the word of it.
-	if sent := newest if newest != 0 else link_sent_at(l, largest); sent > l.heard_sent {
-		l.heard_sent, l.heard_at = sent, now
+	// What the peer is known to have had, by when it was sent: the peer was there then, however late the word of it. Under
+	// the bound as of when the peer was heard (!HEARD_STRICT), the give-up time goes by word that hears it (below) alone,
+	// life_sent: else word held back and let go one by one would put it off by each.
+	sent := newest if newest != 0 else link_sent_at(l, largest)
+	l.heard_sent = max(l.heard_sent, sent)
+	if largest >= l.heard_from && sent > l.life_sent {
+		l.life_sent, l.heard_at = sent, now
 	}
 	// The peer is heard only by word of something sent since it was last heard: that says it is there now. What it
 	// says of older packets, in flight or given up, it may have said long ago, and been held up on the way, as by
@@ -1438,22 +1445,30 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 	// silence, nor puts off the next probe. Of each silence, an acknowledgement held back so ends it once at the most.
 	if largest >= l.heard_from {
 		l.heard_from = link_next(l)
-		l.probes, l.gave_up, l.waiting = 0, 0, now
+		l.probes, l.gave_up, l.waiting, l.sent_since = 0, 0, now, false
 		link_heard(l)
 	}
 	l.largest_acked = max(l.largest_acked, largest)
 	l.acked_most = max(l.acked_most, largest + 1)
-	if l.in_flight == 0 {
-		l.owed = false // all answered, before anything is given up for it
-	}
 	if !any {
+		link_idle(l)
 		link_settle(l)
 		return
 	}
 	l.acked_any = true
 	link_detect_loss(l, now)
+	link_idle(l)
 	link_model(l, now)
 	link_settle(l)
+}
+
+// Nothing is owed an answer once nothing is in flight, or wanted to be: what was lost and is not sent again (a datagram,
+// a probe of the path's size, a stream reset) is owed none, and the next sent after a while starts the link's clock anew.
+@(private)
+link_idle :: proc(l: ^Link) {
+	if l.in_flight == 0 && !l.want_probe {
+		l.owed = false
+	}
 }
 
 // The peer is heard: Pings in flight, if nothing else is, are waited for no more. Each asked only after what else was in
@@ -1690,7 +1705,17 @@ link_sending :: proc(l: ^Link, number: u64, now: Time) {
 		l.busy_since = now
 		l.owed = true
 	}
-	l.last_sent = now
+	// What can next hear the peer is what is sent from now: its timeout runs from when the first of it was sent.
+	if !l.sent_since {
+		l.sent_since = true
+		l.waiting = max(l.waiting, now)
+	}
+	link_stamp(l, number, now)
+}
+
+// A packet is sealed, numbered so, now: stamped, if none was for STAMP_EVERY.
+@(private)
+link_stamp :: proc(l: ^Link, number: u64, now: Time) {
 	newest := &l.stamps[(l.stamps_at + STAMPS - 1) % STAMPS]
 	if l.stamps_n == 0 || now - newest.time >= STAMP_EVERY {
 		l.stamps[l.stamps_at] = {number, now}
@@ -1699,8 +1724,8 @@ link_sending :: proc(l: ^Link, number: u64, now: Time) {
 	}
 }
 
-// When a packet was sent, at the latest: the time of the newest stamp at or before it, never of one after. One older than
-// any stamp kept was sent before them all, as long ago as can be said: zero.
+// When a packet was sent, at the earliest: the time of the newest stamp at or before it, never of one after, so no later
+// than it was. One older than any stamp kept was sent before them all, as long ago as can be said: zero.
 @(private)
 link_sent_at :: proc(l: ^Link, number: u64) -> Time {
 	lo, hi := 0, l.stamps_n // stamps by age, the oldest first; the answer is before hi
@@ -1861,6 +1886,7 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 		}
 	}
 	if w.pos == HEAD {
+		link_idle(l) // as when what was lost is not sent again
 		return nil
 	}
 	out := link_seal(l, into, w.pos)
@@ -1875,7 +1901,9 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	number := link_next(l)
 	append(&l.sent, p)
 	if !eliciting {
+		link_stamp(l, number, now)
 		link_settle(l) // nothing to wait for of it: forgotten at once, if nothing before it is waited for
+		link_idle(l)
 	}
 	if eliciting {
 		link_sending(l, number, now)
@@ -2098,7 +2126,7 @@ link_expire :: proc(l: ^Link, now: Time) {
 		return
 	}
 	// Given up by time, once enough probes have gone unanswered: however many more went, faster on a slow path.
-	if l.probes > MAX_PROBES && now - link_heard_base(l) >= link_limit(l) {
+	if l.probes > MAX_PROBES && now >= link_death_at(l) {
 		l.state = .Closed
 		return
 	}
@@ -2106,7 +2134,8 @@ link_expire :: proc(l: ^Link, now: Time) {
 		return
 	}
 	l.probes += 1
-	if l.probes > MAX_PROBES && now - link_heard_base(l) >= link_limit(l) {
+	l.probed += 1
+	if l.probes > MAX_PROBES && now >= link_death_at(l) {
 		l.state = .Closed
 		return
 	}
@@ -2174,23 +2203,26 @@ link_timeout :: proc(l: ^Link) -> Time {
 	pto := link_pto(l)
 	// What can answer in time: what is sent in the link's give-up time less the round trip, after the newest packet the
 	// peer is known to have had was sent (on a path never yet measured, as of one as slow as LINK_DEAD).
-	room := link_limit(l) - (Time(l.srtt) if l.sampled else LINK_DEAD)
+	base := link_heard_base(l)
+	room := link_death_at(l) - (Time(l.srtt) if l.sampled else LINK_DEAD) - base
 	// The first probe waits for the answer to what it would ask after, as long as what is left of that room still holds
 	// ANSWERS less one more: on a path that loses nothing, nothing is sent but what is answered.
-	first := min(pto, max(room - (ANSWERS - 1) * PROBE_FAST, PROBE_FAST))
-	base := link_heard_base(l)
-	if l.probes == 0 && l.last_sent < base + first {
-		return base + first + 1
+	if l.probes == 0 {
+		// From when the first packet since the peer was last heard was sent (or it was heard, if none has been), the path's
+		// timeout: each packet sent after it is no reason to wait longer, so a peer gone while it is spoken to is asked
+		// after in time. And no later than leaves the rest of the room for ANSWERS less one.
+		return min(l.waiting + pto, base + max(room - (ANSWERS - 1) * PROBE_FAST, PROBE_FAST)) + 1
 	}
+	first := min(pto, max(room - (ANSWERS - 1) * PROBE_FAST, PROBE_FAST))
 	// Then the rest, spread through what is left of it; and after it, at most PROBE_MOST apart, which find out a path that
 	// came to be faster, and keep count until the give-up time.
 	// (Under HEARD_STRICT, every packet sent may be the newest the peer is next known to have had, and what is sent after it
 	// what answers in time then: so the spacing holds while anything is in flight.)
-	if !HEARD_STRICT && l.last_sent >= base + room {
-		return l.last_sent + min(pto << uint(min(l.probes, 20)), PROBE_MOST) + 1
+	if !HEARD_STRICT && l.waiting >= base + room {
+		return l.waiting + min(pto << uint(min(l.probes, 20)), PROBE_MOST) + 1
 	}
 	spacing := clamp((room - first) / (ANSWERS - 1), PROBE_FAST, PROBE_MOST)
-	return l.last_sent + min(pto << uint(min(l.probes, 20)), spacing) + 1
+	return l.waiting + min(pto << uint(min(l.probes, 20)), spacing) + 1
 }
 
 // Since when the link has gone unheard: when the newest packet the peer is known to have had was sent, or when it was
@@ -2200,23 +2232,24 @@ link_heard_base :: proc(l: ^Link) -> Time {
 	return max(l.heard_sent, l.busy_since)
 }
 
-// How long, since then, the link waits before it gives up, with enough probes unanswered: its give-up time (as of the
-// peer last heard) and the round trip that the word takes to come, but never more than LINK_GIVE_UP from the last
-// packet the peer could have had; on a path never yet measured, LINK_GIVE_UP.
+// When the link gives up, with enough probes unanswered. (i) HEARD_STRICT: from when the newest packet the peer is known
+// to have had was sent, or when the link began to be owed an answer, its give-up time (as of the peer last heard) and the
+// round trip the word takes to come, never more than LINK_GIVE_UP; on a path never yet measured, LINK_GIVE_UP. (ii) else:
+// from when what last heard the peer was known (heard_at), its give-up time, as SPEC says; or from when the link began to be
+// owed an answer, if later. Someone holding word back gains nothing by it: only word that hears the peer counts, and of
+// each silence one at the most (link_acked).
 @(private)
-link_limit :: proc(l: ^Link) -> Time {
+link_death_at :: proc(l: ^Link) -> Time {
 	if !l.sampled {
-		return LINK_GIVE_UP
+		return link_heard_base(l) + LINK_GIVE_UP
 	}
 	when HEARD_STRICT {
-		return min(Time(l.srtt) + link_give_up(l), LINK_GIVE_UP)
+		return link_heard_base(l) + min(Time(l.srtt) + link_give_up(l), LINK_GIVE_UP)
 	} else {
-		// As long after the newest packet known had was sent as it took to know it (LINK_GIVE_UP at most, however long
-		// someone held the word up), and then the give-up time: never more than that after it was known.
-		if l.heard_sent >= l.busy_since {
-			return min(l.heard_at - l.heard_sent, LINK_GIVE_UP) + link_give_up(l)
+		if l.life_sent >= l.busy_since {
+			return l.life_sent + min(l.heard_at - l.life_sent, LINK_GIVE_UP) + link_give_up(l)
 		}
-		return link_give_up(l)
+		return l.busy_since + link_give_up(l)
 	}
 }
 
@@ -2252,7 +2285,7 @@ link_deadline :: proc(l: ^Link) -> (t: Time) {
 	if l.in_flight > 0 {
 		out := link_timeout(l)
 		if l.probes > MAX_PROBES {
-			out = min(out, link_heard_base(l) + link_limit(l))
+			out = min(out, link_death_at(l))
 		}
 		if l.acked_any && l.largest_acked > l.sent_base {
 			for &p, i in link_sent(l) {
