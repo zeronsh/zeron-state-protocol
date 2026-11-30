@@ -160,6 +160,8 @@ export function spaceUrl(url: string, space: string): string {
 export class Node {
   #id = "";
   #key = "";
+  // Set in #begin, before Node.open gives the node to anyone: nothing outside that, and nothing the node is told or calls,
+  // can reach it unset, so it is read plainly. (Only Node.open's own clean-up of a node that failed to open looks first.)
   #store!: Store;
   #options: NodeOptions;
   #keep: { age: number; bytes: number };
@@ -310,7 +312,7 @@ export class Node {
   // A node that has stopped of itself answers nothing: what it would say is not so. Nor one whose store has failed, though
   // it has not yet had the turn in which it would stop of itself: it stops now, as that turn would have it.
   #working(): void {
-    if (!this.#failure && !this.#ticking && this.#store?.failure !== undefined) this.#storeFailed();
+    if (!this.#failure && !this.#ticking && this.#store.failure !== undefined) this.#storeFailed();
     if (this.#failure) throw this.#failure;
     if (this.#stopped) throw new Error("the node is closed");
   }
