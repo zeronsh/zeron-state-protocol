@@ -70,13 +70,18 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 		}
 	}, init_context = context)
 
+	for begun := time.tick_now(); sync.atomic_load(&b.went) == 0 && !sync.atomic_load(&b.failed) && time.tick_since(begun) < 5 * time.Second; {
+		time.sleep(time.Millisecond)
+	}
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	went := sync.atomic_load(&b.went)
 	fine := late_by(t, 250 * time.Microsecond)
+	went = sync.atomic_load(&b.went) - went
 	nbio.release_thread_event_loop()
 	sync.atomic_store(&b.stop, true)
 	thread.join(other)
 	thread.destroy(other)
-	testing.expectf(t, !b.failed && b.went > 0, "the other loop was not busy: %d reads", b.went)
+	testing.expectf(t, !b.failed && went > 0, "the other loop was not busy meanwhile: %d reads", went)
 
 	Coarse :: struct {
 		t:      ^testing.T,
