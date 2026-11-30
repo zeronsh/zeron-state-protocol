@@ -120,3 +120,6 @@ The token's 5,000 calls an hour are shared by every agent, and polling CI used t
 - **State that matters is pushed, never left only on this machine.** That means your progress notes, reports, the reasoning behind
   a design, and measurements: put them in your PR body, or commit them to your branch. A local scratch file is a working copy only.
   The owner's own state is on the orphan branch `audit-log` (HANDOFF.md, audits.md, helper-brief.md).
+- **home-laptop has no `lune` and no Chrome,** so the Lune and browser suites fail or are skipped there. For a complete macOS run, download lune
+  0.11.1 (lune-0.11.1-macos-aarch64.zip, the same URL as CI) into YOUR temp folder and put it on PATH for that run. Say in your report
+  which suites the platform run actually covered.
