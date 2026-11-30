@@ -410,6 +410,60 @@ for (const when of ["in the background", "as it is asked"] as const) {
   await again.close();
 }
 
+// And so too after a segment being opened in the background has failed, though the node has yet to have the turn in which
+// it would stop: a change asked for then is refused before it is begun, as the node stops at once, or, made, its roster
+// written and its flush failing, may be found done at the next start, and is Uncertain: never said plainly to have failed
+// and then found done. That storage had failed before does not by itself mean a change was refused.
+{
+  let failingOpen = false;
+  let failingFlush = false;
+  let refused = 0;
+  class Failing extends MemoryVolume {
+    override async open(name: string, create: boolean): Promise<File | undefined> {
+      const f = await super.open(name, create);
+      if (failingOpen && /\.log$/.test(name)) {
+        refused++;
+        f?.close();
+        throw new Error("the disk is full");
+      }
+      if (!f || name !== "roster.0") return f;
+      const flush = f.flush.bind(f);
+      f.flush = () => {
+        if (failingFlush) throw new Error("the disk is full");
+        flush();
+      };
+      return f;
+    }
+  }
+  const volume = new Failing({ slow: true });
+  const settling = setInterval(() => volume.settle(), 1);
+  const node = await Node.open({ volume, module, log: () => {} });
+  node.create(); // which writes, and so opens segments ahead, in the volume's own time
+  while (volume.waiting === 0) await new Promise((done) => setTimeout(done, 1));
+  clearInterval(settling);
+  failingOpen = true;
+  volume.settle(); // and opening one fails, in the background
+  for (let i = 0; i < 10; i++) await Promise.resolve(); // heard by the store, before the node's next turn
+  assert(refused > 0, "no segment failed to open");
+  failingFlush = true;
+  const told = (() => {
+    try {
+      return node.scope();
+    } catch (e) {
+      return e as Error;
+    }
+  })();
+  failingOpen = failingFlush = false;
+  const letting = setInterval(() => volume.settle(), 1);
+  await node.close().catch(() => {});
+  const again = await Node.open({ volume, module, log: () => {} });
+  const next = again.scope();
+  await again.close();
+  clearInterval(letting);
+  assert(told instanceof Error, `a change storage failed as it made was said to be done: ${told}`);
+  assert(told instanceof Uncertain || next === 2, `said plainly to have failed (${told.message}), and found done at the next start: the next scope is ${next}`);
+}
+
 // A volume whose files of the given name have their flush fail, what was written to them standing, while `failing.on`.
 function flushFailing(names: RegExp) {
   const failing = { on: false };

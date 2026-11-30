@@ -99,7 +99,18 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   const fail = (error: Error) => {
     failed = true;
     quitting?.abort(); // what the device's clients deliver, as it closes, may never be: they give up on it, saying so
-    options.onFailure?.(error);
+    told(() => options.onFailure?.(error));
+  };
+  // Tells a client or the application something: what it throws is thrown, but after, so that nothing of the device's own
+  // is left undone by it.
+  const told = (f: () => void) => {
+    try {
+      f();
+    } catch (e) {
+      queueMicrotask(() => {
+        throw e;
+      });
+    }
   };
   // A worker that threw is gone, and answers nothing: it is stopped, as any is, told to go first, so that it closes the
   // store's files itself rather than leave them held, for ever as Chromium has held them, for whoever has the store next;
@@ -108,9 +119,12 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   // unless it may be asked again, when it is asked of the next, once: should that one throw too, it fails, so that nothing
   // waits on workers that throw, one after another, for ever. And a next is started, at once the first time, and then
   // later and later while each throws in turn, until one answers something: 2 s, 4 s and so on, to 30 s, and 30 s after
-  // that, never none for good (a second, the first time, after one that threw before its module ran). What is asked as there is none waits for it, and is asked of it as it starts: within 30 s,
-  // and settled as what that one was asked is. Until one has said its module ran, there is none to ask, nor dial, and what
-  // is asked, or dialled, fails rather than wait.
+  // that, never none for good (a second, the first time, after one that threw before its module ran). What is asked as
+  // there is none waits for it, and is asked of it as it starts: within 30 s, and settled as what that one was asked is.
+  // Until one has said its module ran, there is none to ask, nor dial, and what is asked, or dialled, fails rather than
+  // wait. All of that is so before any client is told its pipe broke, or the application that the worker failed: what
+  // they do as they are told, dialling again or asking, finds the device as it is now; and whatever they throw, the rest
+  // is done all the same, the next worker started.
   let restarts = 0; // workers in a row that threw, none having answered anything since
   let restart: ReturnType<typeof setTimeout> | undefined;
   const threw = (w: Worker, error: Error, ran: boolean) => {
@@ -126,17 +140,18 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
       if (a.op === "close" || (ran && a.op === "credential")) a.resolve(undefined); // stopped, as a closed tab's is; given anew by the next
       else a.reject(again.has(a.op) ? error : uncertain);
     }
-    for (const breakOff of [...pipes.keys()]) breakOff();
     if (!ran) {
       unstarted = error;
       for (const port of ports.splice(0)) port.close(); // dialled for a worker that never was
     }
+    if (state === "running") {
+      const wait = restarts === 0 && ran ? 0 : Math.min(1000 * 2 ** restarts, 30000);
+      restarts++;
+      clearTimeout(restart);
+      restart = setTimeout(() => ((restart = undefined), state === "running" && !worker && start()), wait);
+    }
+    for (const breakOff of [...pipes.keys()]) told(breakOff);
     fail(error);
-    if (state !== "running") return;
-    const wait = restarts === 0 && ran ? 0 : Math.min(1000 * 2 ** restarts, 30000);
-    restarts++;
-    clearTimeout(restart);
-    restart = setTimeout(() => ((restart = undefined), state === "running" && !worker && start()), wait);
   };
   const start = () => {
     const w = (worker = new Worker(options.worker ?? new URL("./worker.js", import.meta.url), { type: "module", name: "zsp" }));
