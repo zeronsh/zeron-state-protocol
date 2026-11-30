@@ -85,6 +85,22 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 		a := c.answers[2]
 		testing.expectf(t, a.flags & 4 == 0 && a.total == want, "%d rows: answered %d (flags %x), not %d", rows, a.total, a.flags, want)
 		fmt.printfln("%d rows: %d turns, the slowest %v", rows, turns, slowest)
+		// Two asked at once each have their turns: neither waits for the other to be found whole.
+		client_ask(t, &c, 4, ask(MAX_SCANS, '%'))
+		client_ask(t, &c, 5, ask(MAX_SCANS, '&'))
+		finder_run(&f, 1 << 16)
+		finder_run(&f, 1 << 16)
+		begun := 0
+		for l in f.live {
+			if l.id == 4 || l.id == 5 {
+				begun += 1 if l.job != nil && l.job.asked > 0 else 0
+			}
+		}
+		testing.expectf(t, begun == 2, "%d rows: of two questions asked at once, %d were begun on in two turns", rows, begun)
+		for !finder_run(&f, 1 << 16) {
+		}
+		client_hear(t, &c)
+		testing.expectf(t, c.answers[4].total == want && c.answers[5].total == want, "%d rows: answered %d and %d, not %d", rows, c.answers[4].total, c.answers[5].total, want)
 		// One more such, and it is refused.
 		client_ask(t, &c, 3, ask(MAX_SCANS + 1, '?'))
 		finder_run(&f, 1 << 16)
