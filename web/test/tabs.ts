@@ -1014,6 +1014,12 @@ const tests: Record<string, () => Promise<void>> = {
     await eventually(() => titles === "one,two", "what the device wrote after", 20000);
     await eventually(() => way.browsers().open === 1, "what was dialled meanwhile let go of, if anything was", 20000);
     expectEqual(way.browsers().first, true, "the session the relay admitted first, which answered, still open");
+    // Tabs opening the device with the credential it has, as every tab that opens it gives its own: nothing is dialled
+    // for it, however many.
+    const made = way.browsers().made;
+    for (let i = 0; i < 3; i++) await call(await page(), "device", "ca", "second");
+    await sleep(3000);
+    expectEqual(way.browsers(), { made, open: 1, first: true }, "the device's sessions with the relay, three tabs opened with the credential it has");
     watching.close();
   },
   // A tab that opens the device after a credential was given, and gives none, presents the newest given though it heard
