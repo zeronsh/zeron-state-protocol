@@ -38,7 +38,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | client-fixes | cloexec | 2 | client hunt batch 1: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes. Batch 2: 257th serve (HIGH), throwing and yielding handlers, calls around close, parity |
 | #114 | tab-leadership-design | ask | 3 | Neon HOLD at 06b0138: B4, B5, 2 minors (then ready); option 3 as its own tests PR with outer caps |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
-| — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
+| — | read-fail | hold | 3 | TOP: a failed log read at open is taken as the end (acked writes lost); a failing-read mode in the sims; audit every read-like Disk call |
+| — | (remote byte loss) | hold | 3? | seed 70200021, paused for read-fail |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | mirror-fixes | core | 2 | mirror hunt: a refused-then-accepted write deletes derived rows for good (MEDIUM); emptied growth; garbage leak |
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); after mirror-fixes |
@@ -50,7 +51,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | find-joins | sweep | 2 | TOP: #112 audit HIGHs (exponential nested joins, new and pre-existing); Match LOW; then words_renewed at default sizes |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #104 | echo-by-peer | timers | 3 | 0db65fd with Claude reviewer 3: a peer tag only among this node's own dials to one relay key; live-text echo follow-up next |
-| #115 | adopt-stage-1 | adopt | 3 | Neon HOLD at 52770b1: P115-4..8 (more H3 bypasses, one through the scan); gates at every writer, re-audited |
+| #115 | adopt-stage-1 | adopt | 3 | e33fccb with Neon (P115-4..8 fixed, writers re-audited); checks and mutations running |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
 | — | tls-fixes | e2e | 3 | after tmp-clean: answer a CertificateRequest; refuse messages spanning a key change; constant-time relay token |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
