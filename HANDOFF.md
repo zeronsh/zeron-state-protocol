@@ -17,7 +17,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Review queues (updated 11:00 UTC):**
   - Neon: the #106 post-merge audit; #56's next head; async adoption PR 1; the tab-leadership design.
   - Neon 2: #82 post-merge (65fb723), then #109 post-merge (789577f).
-  - Claude reviewer: #108 when it's up; then ws-mask.
+  - Claude reviewer: #108 at 9b5a8da (Tier 3); then ws-mask.
   - Neon 3: #97 at 1b837a0; #73's rebased head.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: the #112 audit, the find/ hunt, then #104's next head.
@@ -106,7 +106,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #111 (2187efc), Tier 3 (wire), signed off by the Claude reviewer;
 - #109 (789577f): the ticks fix and the multi-space relay bench; post-merge audit: Neon 2;
 - #112 (c7a3d56): find-budget; post-merge audit: Claude reviewer 3;
-- #106 (6347d27): link-probe-cost; post-merge audit: Neon.
+- #106 (6347d27): link-probe-cost; post-merge audit: Neon;
+- #113 (ed765cc): web-tabs expects #48's Uncertain (main's red test), by the owner.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
