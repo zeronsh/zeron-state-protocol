@@ -16,8 +16,8 @@ Event-driven everywhere, with no polling where an event can be had. No shortcuts
 ## Rules
 - **Branches:** never push to main. Force-push your PR's branch after a rebase (`git push --force-with-lease`). Rebase onto
   origin/main before you report ready.
-- **Merge bar:** one full CI run on the exact head commit, green on Linux, macOS and Windows (the `test` workflow, both its push and
-  pull_request runs), plus a clean adversarial review by Neon. The owner routes reviews; don't message Neon yourself unless
+- **Merge bar:** one full CI run on the exact head commit, green on Linux, macOS and Windows (the `test` workflow's pull_request
+  run: since #70, a PR's branch gets no push run; main and `batch/**` still do), plus a clean adversarial review by Neon. The owner routes reviews; don't message Neon yourself unless
   told to.
 - **Flakes are bugs.** Root-cause them. Never lengthen a timeout or a wait to make a test pass. `gh run rerun` and workflow
   dispatch are forbidden. Never push just to re-trigger CI.

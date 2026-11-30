@@ -14,13 +14,12 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer, chat 7e4c66eb-f144-49c8-83a0-e9ab3c98a71a;
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
   - Claude reviewer 2, chat 3045f7ce-fc49-408a-b5b7-f20feac3fa1e (cloud).
-- **Review queues (2026-11-30):**
-  - Neon: #40, #56, #48.
-  - Neon 2: #16, #36, audits of #65 and #75.
-  - Claude reviewer: #57.
-  - Neon 3: #73, audit of #66.
-  - Claude reviewer 2: #58, audits of #69, #63 and #78.
-- **Chat ac2af044** owns zsp/window.odin, live text and #61.
+- **Review queues (updated 08:00 UTC):**
+  - Neon: #80, then #48's next delta, then #56.
+  - Neon 2: #82, then the #83 audit, then #85 and the stale-Recon fix.
+  - Claude reviewer: #81's delta, then the convergence fix.
+  - Neon 3: #73's re-check, then the #87 audit.
+  - Claude reviewer 2: errored (needs the user to sign in again). Pending: the audits of #63's last items and #78.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -72,6 +71,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #62 (hold-fix) and #49 (store-failures), Tier 3, signed off by the Claude reviewer;
 - #84 (a7a40e5): main's Windows vet fix, by the owner;
 - #83 (06776a6): #66's dial storm;
+- #36 (ea1b6f2), Tier 3, signed off by Neon 2;
+- #87 (922d8f3): #66 audit findings 2, 4 and 5;
+- #86 (bae54b1): a test waits on failures counted, not seconds;
 - #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict;
 - #16 (b4f30f0), Tier 3, signed off by Neon 2;
 - #57 (670fb41), Tier 3, signed off by the Claude reviewer;
