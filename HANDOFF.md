@@ -15,7 +15,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
-  - Neon: the #106 post-merge audit; #56's next head; async adoption PR 1; the tab-leadership design.
+  - Neon: #115 (async PR 1) at ec53c4f; #56's next head; the tab-leadership design.
   - Neon 2: #82 post-merge (65fb723), then #109 post-merge (789577f).
   - Claude reviewer: #108 at 9b5a8da (Tier 3); then ws-mask.
   - Neon 3: a second look at #111 (post-merge, adversarial); #73's rebased head.
@@ -50,7 +50,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | find-bound-rest | sweep | 2 | bound Match and the joins with no costly leaf; words_renewed_beneath_a_question at default sizes |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #104 | echo-by-peer | timers | 3 | Claude reviewer 3 MEDIUM at 14b1ea7: twins under one key lose live writes; fix after #97 |
-| — | adopt-stage-1 | adopt | 3 | 4cb541c: staging plus every hold (480 product lines, 600 test lines); checks running, then a PR for Neon |
+| #115 | adopt-stage-1 | adopt | 3 | ec53c4f with Neon; seed-1966 regression fixed with a deterministic test; full checks rerunning |
 | — | ws-mask | e2e | 3 (wire) | §5.1: fail unmasked client frames and masked server frames with 1002; ws_fault ordering |
 | — | temp-leaks | e2e | 1 | tests remove the /tmp folders they make; ./x test checks |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
