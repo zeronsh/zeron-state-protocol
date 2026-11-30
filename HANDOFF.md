@@ -37,9 +37,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | #33 | ownership-followup | cloexec | 2 | after #44 |
 | #36 | ask-uncertain | ask | 3 | Neon 2 at ba7cd6a: 1 HIGH, 4 MEDIUM being fixed; then tab-load |
-| — | (40 notes) | fsync | 3 | fix-forward of Neon's two #40 notes; then save() onto the disk thread |
+| #80 | truncate-errors | fsync | 3 | 5cefb0f; Neon signed ae18349; Claude reviewer 2's WING-PC check pending |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
-| #48 | scope-refusal | store | 3 | Neon: P48-1 HIGH (refused writes leave phantoms in windows), P48-2, P48-3; being fixed |
+| #48 | scope-refusal | store | 3 | Neon at 45d7d5d: P48-8 and P48-9 HIGH (interleaved re-asks; acked stamps turn unplace into prune); being fixed |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
@@ -81,6 +81,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #85 (6cbfe2f): control frames packed into the head stream packet;
 - #44 (b2a4057): close-on-exec everywhere;
 - #95 (eefa430): the fix-forward for #90's audit;
+- #92 (f6228bf): the power sim checks keys saves;
 - #81 (42e072f), Tier 3, signed off by the Claude reviewer;
 - #68 (b7561f2): high-resolution timers on Windows and NOTE_CRITICAL on macOS; post-merge audit: Neon 3;
 - #72: the local relay is warmed before the timed waits, and one_way's proxy counts only WebSockets;
@@ -90,7 +91,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #58 (63ee77e), Tier 3, signed off by Claude reviewer 2.
 
 ## Open items, deferred but not dropped
-- **Asynchronous roster adoption (zsp, Tier 3).** Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
+- **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
 - **The joined-vs-named relay address:** decided, no change (the owner, 2026-11-30). Either admitted address serves the device equally, and retrying the joined address would add idle dials. Written up in #72's body.
 
 ## Temp folders on the user's machines
