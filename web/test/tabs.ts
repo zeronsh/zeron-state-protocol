@@ -189,7 +189,7 @@ async function stop(p: ChildProcess): Promise<void> {
 const TRACER = (who: string) => `(() => {
   const log = (...a) => console.log("TR", "${who}", Date.now() % 1000000, ...a);
   const req = navigator.locks.request.bind(navigator.locks);
-  navigator.locks.request = (name, o, f) => { const fn = typeof o === "function" ? o : f; log("lock ask", name.slice(-8)); const w = async (l) => { log("lock got", name.slice(-8)); try { return await fn(l); } finally { log("lock let go", name.slice(-8)); } }; return typeof o === "function" ? req(name, w) : req(name, o, w); };
+  navigator.locks.request = (name, o, f) => { const fn = typeof o === "function" ? o : f; log("lock ask", name.slice(-8)); const w = async (l) => { log("lock got", name.slice(-8)); navigator.locks.query().then((q) => log("held as", q.held.filter((h) => h.name === name).map((h) => h.clientId.slice(0, 8)).join())); try { return await fn(l); } finally { log("lock let go", name.slice(-8)); } }; return typeof o === "function" ? req(name, w) : req(name, o, w); };
   const pm = BroadcastChannel.prototype.postMessage;
   BroadcastChannel.prototype.postMessage = function (m) { if (this.name !== "zsp-files") log("say", this.name.slice(-8), JSON.stringify(m).slice(0, 90)); return pm.call(this, m); };
   self.addEventListener("message", (e) => log("tab says", JSON.stringify(e.data).slice(0, 90)), true);
