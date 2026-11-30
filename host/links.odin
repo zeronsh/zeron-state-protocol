@@ -45,6 +45,8 @@ Udp :: struct {
 	announce: time.Tick, // when the next is due
 	beacon:   net.UDP_Socket,
 	have_beacon: bool,
+	listening: ^nbio.Operation, // what waits on socket for what comes to it, while one does: as Udp6.op
+	beacon_listening: ^nbio.Operation, // and on beacon
 	port:     int,
 	links:    [dynamic]^Peer,
 	ask:      [pipe.STUN_REQUEST]byte,
@@ -109,7 +111,7 @@ udp_open :: proc(h: ^Host, port: int) -> bool {
 	if at, e := net.bound_endpoint(u.socket); e == nil {
 		u.port = at.port
 	}
-	udp_listen(h, u.socket)
+	u.listening = udp_listen(h, u.socket)
 	// A relay's IPv6 socket hears at every address, a device's only at ::1: its others are bound as udp_v6 finds them.
 	// Where the machine has no IPv6 the bind fails, harmlessly.
 	if u.local6, u.have_local6 = udp6_open(h, {} if h.relay else {15 = 1}); !h.relay {
@@ -136,7 +138,7 @@ udp_open :: proc(h: ^Host, port: int) -> bool {
 				net.set_blocking(u.beacon, false)
 				nbio.set_socket_option(u.beacon, .Broadcast, true)
 				u.have_beacon = true
-				udp_listen(h, u.beacon) // and what comes to it is heard as any packet is
+				u.beacon_listening = udp_listen(h, u.beacon) // and what comes to it is heard as any packet is
 			}
 		}
 	}
@@ -167,6 +169,11 @@ udp_close :: proc(h: ^Host) {
 	}
 	delete(u.links)
 	pipe.stun_limit_destroy(&u.stun_limit)
+	// What waits on each socket is removed before it is closed, as udp6_close does: else it stays on the thread's loop,
+	// which may outlive the host, holding the socket and calling back to a host let go of.
+	if u.listening != nil {
+		nbio.remove(u.listening)
+	}
 	net.close(u.socket)
 	v6_watch_close(h)
 	for s in u.v6 {
@@ -178,6 +185,9 @@ udp_close :: proc(h: ^Host) {
 		udp6_close(u.local6)
 	}
 	if u.have_beacon {
+		if u.beacon_listening != nil {
+			nbio.remove(u.beacon_listening)
+		}
 		net.close(u.beacon)
 	}
 }
@@ -190,8 +200,14 @@ udp_listen :: proc(h: ^Host, socket: net.UDP_Socket) -> ^nbio.Operation {
 			udp_receive(h, socket)
 			again = udp_listen(h, socket)
 		}
-		// An IPv6 socket's listening, kept so that it can be let go of: none, where it ended.
+		// A socket's listening, kept so that it can be let go of: none, where it ended.
 		u := &h.udp
+		if u.socket == socket {
+			u.listening = again
+		}
+		if u.have_beacon && u.beacon == socket {
+			u.beacon_listening = again
+		}
 		if u.have_local6 && u.local6.socket == socket {
 			u.local6.op = again
 		}
