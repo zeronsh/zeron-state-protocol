@@ -441,6 +441,14 @@ If the operation is attached to another thread's event loop, it is queued to be 
 optionally waking that loop up (from a blocking `tick`) with `trigger_wake_up`.
 */
 exec :: proc(op: ^Operation, trigger_wake_up := true) {
+	// ZSP: a timeout's duration counts from now, as it is asked for, on whichever thread (see Timeout._from): not
+	// from the loop's now, which is that of its last tick, however long ago that began; and one executed again, as a
+	// detached one may be once done, from then, not from when it first was. Upstream counted from the loop's now:
+	// a timeout asked for between ticks, from the loop's thread or another, fired early by as long as since the
+	// last began.
+	if op.type == .Timeout {
+		op.timeout._from = time.now()
+	}
 	if op.l == _tls_event_loop {
 		_exec(op)
 	} else {
@@ -449,12 +457,6 @@ exec :: proc(op: ^Operation, trigger_wake_up := true) {
 		// operation pool before `op.l` is re-read below, and `l` is in a
 		// raw union with the pool's free-list link.
 		l := op.l
-		// ZSP: a timeout's duration counts from now, on this thread, not from the loop's now when it gets to it,
-		// which is that of the loop's last tick, however long ago that began (see Timeout._from). Upstream counted
-		// from that, and a timeout asked for while the loop was busy between ticks fired early by as much.
-		if op.type == .Timeout && op.timeout._from == {} {
-			op.timeout._from = time.now()
-		}
 		for !mpsc_enqueue(&l.queue, op) {
 			warn("operation queue on event loop filled up")
 			wake_up(l)
