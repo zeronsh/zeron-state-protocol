@@ -34,3 +34,14 @@ tab_away_back (4/6 main), tab_frozen_next, tab_hidden_durable, tab_discarded_dra
   priority class reads Normal (Chrome runs with --disable-renderer-backgrounding).
 - WING-PC is an i7-12700KF: 8 P-cores (16 threads) and 4 E-cores. Next: whether Windows throttles the dying renderer
   (EcoQoS, read by GetProcessInformation(ProcessPowerThrottling)), and its threads' priorities, sampled every 200 ms.
+
+## a86ccab under load (5 runs: 11.0, 2.1, 10.4, 1.5, 2.3 s)
+- The closed leader's worker is told {away} 1 ms after its page's pagehide, every time; and every time the store's lock
+  stays its until Chrome tears the worker down: 0.24 s at best, 9.5 s at worst, under load. Nothing the worker says
+  after it begins to leave reaches anyone (what it posts on a BroadcastChannel as it is terminated is lost).
+- Locally (6c5b375, each line of the leader's worker after {away} said to the test's server by synchronous XHR): the
+  worker gets as far as the first file flush of closeNow (1 ms), and is then terminated: browser.ts's away() posts {away}
+  and terminates the worker at once, as the page is closed and its document goes. So the node is never closed by the
+  worker, and the store's lock and files are let go of only as Chrome tears the worker down.
+- Next (a8ff5d6, SWALLOW=1): with the leader's worker never hearing {away}, so doing no synchronous file work as it is
+  killed, is the teardown under load as slow? If not, the product's own work as it is killed is what holds the store.
