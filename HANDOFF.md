@@ -49,7 +49,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | find-joins | sweep | 2 | TOP: #112 audit HIGHs (exponential nested joins, new and pre-existing); Match LOW; then words_renewed at default sizes |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #104 | echo-by-peer | timers | 3 | Claude reviewer 3 MEDIUM at 14b1ea7: twins under one key lose live writes; fix after #97 |
-| #115 | adopt-stage-1 | adopt | 3 | ec53c4f with Neon; seed-1966 regression fixed with a deterministic test; full checks rerunning |
+| #115 | adopt-stage-1 | adopt | 3 | Neon HOLD at ec53c4f: P115-1/2/3 (H3 bypasses) and 2 minors; being fixed, with a single s.out choke point considered |
 | — | ws-mask | e2e | 3 (wire) | §5.1: fail unmasked client frames and masked server frames with 1002; ws_fault ordering |
 | — | temp-leaks | e2e | 1 | tests remove the /tmp folders they make; ./x test checks |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |

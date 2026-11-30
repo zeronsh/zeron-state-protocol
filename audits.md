@@ -19,6 +19,7 @@ Mode: every PR. Last 3: found, found, clean.
 | 11-30 | #54 | d8096aa | Neon | — | clean |
 | 11-30 | #16 | 426440f | Neon 2 | MEDIUM | a Recon overtakes the restart barrier; LOW: a resumed row ignores fill_keeps |
 | 11-30 | #16 | 5b1d2fe | Neon 2 | — | clean; signed off; confirmed a pre-existing stale-Recon MEDIUM on main |
+| 11-30 | #115 | ec53c4f | Neon | HIGH | P115-1 flush_changes and find answers bypass H3 (revoked cells reach a revoked peer); P115-2 sessions greeted while staged bypass H3; P115-3 flow_pass leaks a Fault reason past H3 and drops held Data on a supersede. The invariant, Host.adopted and the seed-1966 fix are clean |
 | 11-30 | #88 | 5433fd0 | Claude reviewer | MEDIUM | a crash after the reveal loses the outbox entry (replay doesn't collect revealed rows) |
 | 11-30 | #91 | bd8f441 | Claude reviewer 3 | HIGH | hibernation loses comparison names, a regression |
 | 11-30 | #91 | bba4f8e | Claude reviewer 3 | — | signed off (one LOW folded in) |
