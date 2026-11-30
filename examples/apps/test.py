@@ -55,8 +55,10 @@ def main(dir):
         assert zoe.authors[0][1] == b"zoe"
         assert zoe.fetch(3, zsp.equals(zsp.column(zsp.OF, 16), "max"))["rows"] == [his]
         assert [(n, v) for n, v in max_.fetch(3, totals=[(zsp.FACET, zsp.column(zsp.OF, 16), 10)])["totals"][0][1]] == [(1, b"max"), (1, b"zoe")]
+        # Served once its node has answered what was asked after the offer: it takes a client's frames in order, and
+        # nothing else orders the offer before another's call.
         max_.serve(3, "whoami", lambda device, data: max_.caller)
-        max_.drain(0.2)
+        max_.fetch(3, limit=1)
         zoe.next_call += 1
         zoe.calls[zoe.next_call] = {"data": [], "ended": False, "fault": None}
         zoe.send(zsp.CALL, zsp.varint(zoe.next_call) + zoe.authors[0][0] + zsp.varint(3) + zsp.put_bytes(b"whoami") + zsp.put_bytes(b"the president") + bytes([zsp.URGENCY]))
