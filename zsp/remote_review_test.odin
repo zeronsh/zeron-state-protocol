@@ -1493,3 +1493,104 @@ review_broken_pack_fails :: proc(t: ^testing.T) {
 		testing.expectf(t, gets <= 4, "a pack %s: %d gets", "cut short" if cut else "damaged", gets)
 	}
 }
+
+// A session that owes a reply to a comparison it began as the owner is not saved: comparisons are not saved, and their
+// names begin again once it wakes, so the reply would be passed over, or taken for one to a comparison begun since. A
+// comparison asked for again without being compared still owes the reply to the one before. Once nothing is owed it
+// sleeps, and woken, compares afresh. (Claude reviewer 3's review of #91 at bd8f441, HIGH.)
+@(test)
+review_no_session_sleeps_owing_a_reply_to_a_comparison :: proc(t: ^testing.T) {
+	state := seeded(141)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 2, 0, 1, 64)
+	defer sim_destroy(&s)
+	sim_link(&s, 1, 2)
+	for i in 0 ..< 20 {
+		sim_put(&s, s.nodes[1], u64(i))
+	}
+	pass_all(&s)
+	at := s.links[0].b // the relay's end, which owns what it holds
+	drain :: proc(at: ^Session) -> []byte {
+		said := make([dynamic]byte, context.temp_allocator)
+		for out := session_output(at); len(out) > 0; out = session_output(at) {
+			append(&said, ..out)
+			session_sent(at, len(out))
+		}
+		return said[:]
+	}
+	_ = drain(at)
+	// Asks for scope 1 under `id`, saying it holds what it does not, or nothing at all: the comparison's name, if any.
+	watch :: proc(t: ^testing.T, at: ^Session, id: u64, known: bool, drain: proc(at: ^Session) -> []byte) -> (name: u64) {
+		f: [dynamic]byte
+		defer delete(f)
+		h := frame_begin(&f, .Watch)
+		write_varint(&f, id)
+		flags := Watch_Flags{data = true, known = known}
+		write_u8(&f, u8(flags))
+		write_key(&f, scope_lo(1))
+		write_key(&f, scope_hi(1))
+		write_varint(&f, 0)
+		if known {
+			write_varint(&f, 1)
+			write_pair(&f, Print{1, 2})
+		}
+		frame_end(&f, h)
+		testing.expect(t, session_input(at, f[:]))
+		r := Reader{buf = drain(at)}
+		for r.pos < len(r.buf) && !r.bad {
+			frame := read_bytes(&r)
+			if Message(frame[0]) == .Recon {
+				g := Reader{buf = frame[1:]}
+				name = read_varint(&g) >> 1
+			}
+		}
+		return
+	}
+	// The watcher's reply, agreeing with everything; whether watch `id` was then said to be level.
+	agree :: proc(t: ^testing.T, at: ^Session, name, id: u64, drain: proc(at: ^Session) -> []byte) -> (level: bool) {
+		f: [dynamic]byte
+		defer delete(f)
+		h := frame_begin(&f, .Recon)
+		write_varint(&f, name << 1)
+		write_key(&f, scope_lo(1))
+		frame_end(&f, h)
+		testing.expect(t, session_input(at, f[:]))
+		r := Reader{buf = drain(at)}
+		for r.pos < len(r.buf) && !r.bad {
+			frame := read_bytes(&r)
+			if Message(frame[0]) == .Synced {
+				g := Reader{buf = frame[1:]}
+				level ||= read_varint(&g) == id
+			}
+		}
+		return
+	}
+	saved := make([dynamic]byte, context.temp_allocator)
+	one := watch(t, at, 1, true, drain)
+	testing.expect(t, one != 0, "nothing was compared: the test does not test")
+	testing.expect(t, !session_save(at, &saved), "saved owing a reply to a comparison")
+	testing.expect(t, agree(t, at, one, 1, drain), "the reply was not taken")
+	clear(&saved)
+	testing.expect(t, session_save(at, &saved), "not saved, though it owed nothing")
+	// Asked for again, and so not compared: the reply to the comparison before is still owed.
+	two := watch(t, at, 2, true, drain)
+	testing.expect(t, watch(t, at, 2, false, drain) == 0)
+	clear(&saved)
+	testing.expect(t, !session_save(at, &saved), "saved owing a reply to a comparison asked for again since")
+	_ = agree(t, at, two, 2, drain)
+	clear(&saved)
+	testing.expect(t, session_save(at, &saved), "not saved, though it owed nothing")
+	// Asleep and woken: a comparison begun then is answered, whatever it is called.
+	relay := &s.nodes[2].node
+	session_close(s.links[0].b)
+	woken, ok := session_load(relay, saved[:])
+	testing.expect(t, ok)
+	if !ok {
+		return
+	}
+	s.links[0].b = woken
+	three := watch(t, woken, 3, true, drain)
+	testing.expect(t, three != 0, "nothing was compared once woken: the test does not test")
+	testing.expect(t, agree(t, woken, three, 3, drain), "the reply to a comparison begun once woken was not taken")
+}

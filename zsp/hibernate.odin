@@ -18,6 +18,11 @@ session_save :: proc(s: ^Session, w: ^[dynamic]byte) -> bool {
 	if s.cursor != n.events.next || s.counts_due || s.recompare || s.seq_in > s.acked_in || (s.greeted && !s.accepted) || !s.ready {
 		return false
 	}
+	// Nor a reply owed to what it said in a comparison, which would be taken, woken, for one to a comparison begun since,
+	// of a name begun again: comparisons are not saved, and their names begin again.
+	if s.replies > 0 {
+		return false
+	}
 	// Nor a call it carries, which is not saved: woken, the node would number its next call as one the other side still
 	// has open. It reconnects, and the other side hears that its calls are over.
 	if node_calling(n, s) {

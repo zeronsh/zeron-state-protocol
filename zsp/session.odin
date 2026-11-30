@@ -86,6 +86,7 @@ Session :: struct {
 	in_first:  bool, // a task of `first` is being run
 	hurried:   [dynamic]u64, // watches whose tasks go first, as the comparing of them goes on
 	compares:  u64, // comparisons this end has begun as the owner, each called by the next
+	replies:   int, // what this end has said as the owner of comparisons that the watcher has yet to reply to
 	queued:    map[Id]Queued, // where a row's task was queued, believed only while that task is there and still to do
 	fills:     [2][dynamic]int, // where Fill tasks were queued, in `tasks` and in `first`, likewise
 	fills_head: [2]int, // those before, done
@@ -1753,6 +1754,9 @@ recon_end :: proc(w: ^Recon_Writer) {
 	at := frame_begin(&w.s.out, .Recon)
 	append(&w.s.out, ..w.buf[:])
 	frame_end(&w.s.out, at)
+	if w.owner {
+		w.s.replies += 1 // which the watcher always does
+	}
 }
 
 // Describes a range where the sides may differ: by listing it, or by fingerprints of its sixteenths.
@@ -1824,6 +1828,9 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	scope := key_scope(lo)
 	if r.bad || .Read not_in session_rights(s, scope) {
 		return
+	}
+	if !owner_sent {
+		s.replies = max(s.replies - 1, 0)
 	}
 	// A reply to this end's comparison is of the watch that compares by that name: none, if the watch was asked for
 	// again since, or let go of, and then the reply is of what was asked before, and goes for nothing. (Of the other's,
