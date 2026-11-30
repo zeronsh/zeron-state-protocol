@@ -23,15 +23,18 @@ median :: proc(late: []time.Duration) -> time.Duration {
 	return sorted[len(sorted) / 2]
 }
 
-// Thousands of timeouts at once, of times from none to 40 ms: each fires once, none before its time, and the median of
-// how late they fire is under 4 ms. On Windows it was 6 to 8 ms, half the clock's tick; it is well under 1 ms now, and
+// Thousands of timeouts at once (hundreds on Linux, see N), of times from none to 40 ms: each fires once, none before
+// its time, and the median of how late they fire is under 4 ms. On Windows it was 6 to 8 ms, half the clock's tick; it is well under 1 ms now, and
 // the bound is to hold on a busy machine too.
 @(test)
 loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
-	N :: 2000
+	// As many as fit at once in io_uring's ring on Linux, which this suite makes small (ODIN_NBIO_QUEUE_SIZE): what
+	// does not fit waits for the next tick, warned of, one by one, which is what that would measure.
+	N :: 2000 when ODIN_OS != .Linux else min(2000, RING * 3 / 4)
+	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
 	Timer :: struct {
 		due:   time.Time, // as the loop has it: from its now
 		fired: time.Time,
