@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything there is to do here: ./x [check|test|selftest|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|stalls|aead]|nat|slow]
+# Everything there is to do here: ./x [check|test|selftest|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|stalls|aead]|nat|slow]
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
@@ -417,6 +417,10 @@ bench)
 		odin build host -build-mode:test -o:speed -out:build/bench-streams$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_BENCH_BYTES=${3:-268435456} -define:ODIN_TEST_NAMES=host.bench_streams
 		build/bench-streams$EXE >build/bench-streams.log 2>&1 || { sed '/^\[INFO/d' build/bench-streams.log; exit 1; }
 		sed '/^\[INFO/d' build/bench-streams.log
+	elif [ "${2:-}" = timers ]; then # how late the event loop's timers fire, what it costs to wait, and how soon a lone message is acknowledged: ./x bench timers
+		odin build host -build-mode:test -o:speed -out:build/bench-timers$EXE $STRICT -define:ZSP_BENCH=true -define:ODIN_TEST_NAMES=host.bench_timers
+		build/bench-timers$EXE >build/bench-timers.log 2>&1 || { sed '/^\[INFO/d' build/bench-timers.log; exit 1; }
+		sed '/^\[INFO/d' build/bench-timers.log
 	elif [ "${2:-}" = stalls ]; then # what holds each process's loop, and what that costs a link: ./x bench stalls [--help]
 		odin build zspd -o:speed -out:build/zspd-bench$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_TICKS=true
 		shift 2
