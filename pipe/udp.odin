@@ -60,7 +60,7 @@ LINK_GIVE_UP :: max((MAX_PROBES + 1) * PROBE_MOST, LINK_DEAD + PROBE_MOST)
 // link's give-up time less the round trip after it is heard: of a path of 9 s, the first 5 s.
 ANSWER_ROOM :: LINK_DEAD - PROBE_MOST
 // The probes sent, at the least, in what can answer in time, so that on a path that loses much one of them is answered
-// (link_spacing): of a path that loses a fifth each way, all 16 round trips fail in some 10^7 silences. A Ping each, only
+// (link_timeout): of a path that loses a fifth each way, all 16 round trips fail in some 10^7 silences. A Ping each, only
 // while something is in flight and nothing heard: an idle link sends nothing.
 ANSWERS :: 16
 // And never closer than this, however little a path can answer in time.
@@ -183,6 +183,8 @@ Link :: struct {
 	// The path, as measured. Rates are bytes per microsecond.
 	srtt, rttvar: f64,
 	sampled:     bool, // srtt is of a round trip measured, not the first guess
+	hellos:      int, // handshake messages sent: one only, and its answer measures the round trip
+	hello_at:    Time, // when the first was sent, if it was said
 	given_up:    [8]Given_Up, // the last packets given up for lost, whose acknowledgement may yet come and measure the path
 	given_up_at: int,
 	rtt_min:     f64,
@@ -375,9 +377,14 @@ link_destroy :: proc(l: ^Link) {
 	crypto.zero_explicit(l, size_of(Link))
 }
 
-// The handshake packet to (re)send while not open.
+// The handshake packet to (re)send while not open, at `now` if it is known: then the answer to it, if it was the only one
+// sent, measures the path before anything else does. (One of several measures nothing: its answer may be to any.)
 @(require_results)
-link_hello :: proc(l: ^Link, into: []byte) -> []byte {
+link_hello :: proc(l: ^Link, into: []byte, now: Time = 0) -> []byte {
+	if l.state == .Dialling || l.state == .Waiting {
+		l.hellos += 1
+		l.hello_at = now if l.hellos == 1 else 0
+	}
 	#partial switch l.state {
 	case .Dialling:
 		into[0] = byte(Type.First)
@@ -911,6 +918,7 @@ link_input :: proc(l: ^Link, packet: []byte, now: Time) -> bool {
 		l.remote = endian.unchecked_get_u32le(packet[1:])
 		l.state = .Open
 		l.want_probe = true // confirms the link to the other side
+		link_hello_answered(l, now)
 		return true
 	case .Data:
 		if len(packet) < HEAD + zsp.TAG || l.state == .Dialling {
@@ -920,6 +928,7 @@ link_input :: proc(l: ^Link, packet: []byte, now: Time) -> bool {
 		plain := zsp.channel_open_at(&l.channel, number, packet[HEAD:], packet[:HEAD]) or_return
 		if l.state == .Waiting {
 			l.state = .Open
+			link_hello_answered(l, now)
 		}
 		if number < l.seen_floor || number == max(u64) || range_contains(l.seen[:], number) {
 			return false
@@ -1430,6 +1439,16 @@ link_heard :: proc(l: ^Link) {
 			l.in_flight -= int(p.size)
 			p = {}
 		}
+	}
+}
+
+// The handshake message this link sent is answered: by the second message, or by the first data after it. If it sent only
+// the one, and said when, that is the path's round trip, as a first measure of it: else a link on a path slow as LINK_DEAD
+// is taken for one until its first acknowledgement, and asked after as one.
+@(private)
+link_hello_answered :: proc(l: ^Link, now: Time) {
+	if l.hellos == 1 && l.hello_at != 0 && now > l.hello_at && !l.sampled {
+		link_rtt(l, now - l.hello_at, 0, now)
 	}
 }
 
@@ -2081,15 +2100,23 @@ link_floor :: proc(l: ^Link) -> f64 {
 
 @(private)
 link_timeout :: proc(l: ^Link) -> Time {
-	return l.waiting + min(link_pto(l) << uint(min(l.probes, 20)), link_spacing(l)) + 1
-}
-
-// The most between probes: ANSWERS of them in what can be answered in time, the link's give-up time less the round
-// trip (on a path never yet measured, as of one as slow as LINK_DEAD), within PROBE_FAST and PROBE_MOST.
-@(private)
-link_spacing :: proc(l: ^Link) -> Time {
+	pto := link_pto(l)
+	// What can answer in time: what is sent in the link's give-up time less the round trip, after the peer was last
+	// heard (on a path never yet measured, as of one as slow as LINK_DEAD).
 	room := link_give_up(l) - Time(l.srtt) if l.sampled else LINK_GIVE_UP - LINK_DEAD
-	return clamp(room / ANSWERS, PROBE_FAST, PROBE_MOST)
+	// The first probe waits for the answer to what it would ask after, as long as what is left of that room still holds
+	// ANSWERS less one more: on a path that loses nothing, nothing is sent but what is answered.
+	first := min(pto, max(room - (ANSWERS - 1) * PROBE_FAST, PROBE_FAST))
+	if l.probes == 0 {
+		return l.waiting + first + 1
+	}
+	// Then the rest, in what is left, as long as what they ask can be answered in time; and after that, at most
+	// PROBE_MOST apart, which find out a path that came to be faster, and keep count until the give-up time.
+	if l.waiting - l.quiet_since >= room {
+		return l.waiting + min(pto << uint(min(l.probes, 20)), PROBE_MOST) + 1
+	}
+	spacing := clamp((room - first) / (ANSWERS - 1), PROBE_FAST, PROBE_MOST)
+	return l.waiting + min(pto << uint(min(l.probes, 20)), spacing) + 1
 }
 
 // How long a silence the link outlasts, with probes unanswered: LINK_DEAD, which a busy machine may be silent for, and on

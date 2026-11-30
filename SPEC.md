@@ -608,9 +608,13 @@ flight was sent, if nothing was in flight before it). The peer is heard only by 
 that packet is in flight or was given up for lost: that alone ends a silence and restarts the timeout. An acknowledgement of older packets settles
 them and measures the round trip but says nothing of the peer now, as it may have been held up on the way; so someone on the path who holds
 acknowledgements back gains at most one more 14 seconds. So what can answer in time is what is sent in the give-up time less the round trip after
-the peer was heard, and probes go, while nothing is heard, at most a sixteenth of that apart (never closer than 0.25 seconds, nor further than 2): a
-path of round trip R that loses p of what goes each way is given up on, alive, only if all of some 16 round trips fail, (1 − (1 − p)²)^16 of its
-silences: at R = 9 s and p = 20%, some 10^-7; and a path whose round trip is 14 seconds or more is never kept. A timeout gives the oldest packet up for
+the peer was heard. While nothing is heard, the first probe waits the path's probe timeout, as long as what is left of that room still holds 15
+more 0.25 seconds apart, and else goes as late as leaves them room; the 15 go spread through what is left (never closer than 0.25 seconds, nor
+further than 2), and after it at most 2 seconds apart. So a path that loses nothing is asked after only once an answer is due, where its round trip
+leaves room (up to some 4 seconds), and a path of round trip R that loses p of what goes each way is given up on, alive, only if all of some 16 round
+trips fail, (1 − (1 − p)²)^16 of its silences: at R = 9 s and p = 20%, some 10^-7; and a path whose round trip is 14 seconds or more is never kept.
+A handshake of which one message was sent, and said when, measures the round trip before anything else does: the dialler's by the second message,
+the other's by the first data after its own. A timeout gives the oldest packet up for
 lost only once it has waited the path's own probe timeout, doubled for each given up since the peer was last heard: until then a probe only asks
 after it. Every acknowledgement of a packet, in flight or given up for lost, measures the round trip. When the peer is heard and nothing is in
 flight but Pings, they are waited for no more, so an idle link falls quiet however slow its path.

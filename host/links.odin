@@ -474,7 +474,7 @@ peer_answer :: proc(h: ^Host, packet: []byte, from: pipe.Address, local: [16]byt
 		// The same knock, by another door.
 		if p.answer != nil && pipe.link_answers(p.answer, packet) {
 			buf: [pipe.PACKET]byte
-			udp_send(h, pipe.link_hello(p.answer, buf[:]), from, local)
+			udp_send(h, pipe.link_hello(p.answer, buf[:], now_us()), from, local)
 			return
 		}
 	}
@@ -499,7 +499,7 @@ peer_answer :: proc(h: ^Host, packet: []byte, from: pipe.Address, local: [16]byt
 		p.answer^ = l
 		peer_wire(p, p.answer)
 		buf: [pipe.PACKET]byte
-		udp_send(h, pipe.link_hello(p.answer, buf[:]), from, local)
+		udp_send(h, pipe.link_hello(p.answer, buf[:], now_us()), from, local)
 		return
 	}
 }
@@ -973,7 +973,7 @@ links_run :: proc(h: ^Host) {
 				p.next_reknock = time.tick_add(now, KNOCK_EVERY)
 				if p.answer != nil && p.answer.state != .Open {
 					buf: [pipe.PACKET]byte
-					udp_send(h, pipe.link_hello(p.answer, buf[:]), p.suspect_at)
+					udp_send(h, pipe.link_hello(p.answer, buf[:], now_us()), p.suspect_at)
 					if p.reknocks == 0 {
 						pipe.link_destroy(p.answer) // never answered: let go
 						free(p.answer)
@@ -998,7 +998,7 @@ links_run :: proc(h: ^Host) {
 			buf: [pipe.PACKET]byte
 			packet := []byte{byte(pipe.Type.Punch)}
 			if p.link != nil {
-				packet = pipe.link_hello(p.link, buf[:])
+				packet = pipe.link_hello(p.link, buf[:], now_us())
 			}
 			for a in p.candidates {
 				udp_send(h, packet, a)
