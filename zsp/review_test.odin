@@ -615,3 +615,114 @@ review_a_reply_to_a_comparison_begun_again_goes_for_nothing :: proc(t: ^testing.
 	testing.expect(t, !agree(t, ui, one, list_lo(list)), "the window was said to be level by a reply to what it was before")
 	testing.expect(t, agree(t, ui, two, list_lo(list)), "the window was not said to be level by a reply to what it is")
 }
+
+// Cells a partial replica holds of a row it has no placement of are seen by nobody, and compared by nobody; once the
+// placement comes, and they are seen, they may be what no full replica holds (who gave them lost them since). Told to
+// its full peers only as a change, they are lost should that change be missed, as by a session that fell off a ring of
+// changes it took more of at once than it holds: the outbox names the row, and offers it until it is acknowledged.
+// (The crash sweep's network_converges seed 2800023 and network_converges_through_slow_relays seed 70200093.)
+@(test)
+review_cells_seen_once_placed_reach_a_full_replica :: proc(t: ^testing.T) {
+	state := seeded(138)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 8)
+	defer sim_destroy(&s)
+	f, gone, p := s.nodes[0], s.nodes[1], s.nodes[2]
+	// A row on the full replica, among more than the partial one's ring holds changes of.
+	row := node_id(&f.node, 1)
+	body: [24]byte
+	put_u64(body[:], 1 << 32 | 5)
+	put_u64(body[8:], 5)
+	testing.expect(t, node_write(&f.node, {{row, PLACE, .Place, node_stamp(&f.node), body[:]}, {row, DATA, .Value, node_stamp(&f.node), transmute([]byte)string("v")}}))
+	for i in 1 ..< 40 {
+		sim_put(&s, f, u64(i))
+	}
+	// A piece of it, written elsewhere, that the partial one was given alone, and that whoever wrote it no longer holds.
+	stamp := node_stamp(&gone.node)
+	testing.expect(t, node_write(&gone.node, {{row, DATA + 9, .Piece, stamp, transmute([]byte)string("p")}}))
+	piece, ok := store_cell(&gone.node.store, row, DATA + 9, .Piece, stamp)
+	testing.expect(t, ok)
+	testing.expect_value(t, store_commit(&p.node.store, {piece}, origin = 99), 1)
+	testing.expect_value(t, row_places(&p.node.store, row).count, 0)
+	// The partial one looks at the list: the row comes to it, and with it, what it held of it is seen.
+	sim_link(&s, 2, 0)
+	sim_settle(&s)
+	ui := sim_client(&s, p)
+	defer session_close(ui)
+	list := List{1 << 32 | 5, 5}
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true})
+	sim_settle(&s)
+	sim_drain(ui)
+	sim_settle(&s)
+	testing.expect(t, row_places(&p.node.store, row).count > 0, "the row never came to the partial replica: the test does not test")
+	_, held := tree_get(&f.node, f.node.cells, cell_key(row, DATA + 9, .Piece, stamp))
+	testing.expect(t, held, "the full replica never had what the partial one came to see")
+	testing.expect(t, p.node.outbox.root == 0, "what the full replica took is still offered")
+}
+
+// However many rows are seen at once so, each is named in the outbox once, and let go of as soon as a full replica
+// acknowledges it: the outbox holds no more than the rows seen, and nothing once they are taken.
+@(test)
+review_rows_seen_at_once_are_let_go_of_once_taken :: proc(t: ^testing.T) {
+	state := seeded(139)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 8)
+	defer sim_destroy(&s)
+	f, gone, p := s.nodes[0], s.nodes[1], s.nodes[2]
+	ROWS :: 500
+	rows := make([]Id, ROWS, context.temp_allocator)
+	stamps := make([]Stamp, ROWS, context.temp_allocator)
+	for i in 0 ..< ROWS {
+		rows[i] = node_id(&f.node, 1)
+		body: [24]byte
+		put_u64(body[:], 1 << 32 | 5)
+		put_u64(body[8:], 5)
+		put_u64(body[16:], u64(i))
+		testing.expect(t, node_write(&f.node, {{rows[i], PLACE, .Place, node_stamp(&f.node), body[:]}}))
+		stamps[i] = node_stamp(&gone.node)
+		testing.expect(t, node_write(&gone.node, {{rows[i], DATA + 9, .Piece, stamps[i], transmute([]byte)string("p")}}))
+		piece, _ := store_cell(&gone.node.store, rows[i], DATA + 9, .Piece, stamps[i])
+		testing.expect_value(t, store_commit(&p.node.store, {piece}, origin = 99), 1)
+	}
+	held :: proc(x: ^Sim_Node) -> int {
+		return tree_prefix(&x.node, x.node.outbox, KEY_MAX).count
+	}
+	testing.expect_value(t, held(p), 0)
+	sim_link(&s, 2, 0)
+	sim_settle(&s)
+	ui := sim_client(&s, p)
+	defer session_close(ui)
+	list := List{1 << 32 | 5, 5}
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true})
+	most := 0
+	for round in 0 ..< 10_000 {
+		busy := false
+		for l in s.links {
+			busy |= sim_pass(&s, l.a, l.b, l.lanes, 0)
+			most = max(most, held(p))
+			busy |= sim_pass(&s, l.b, l.a, l.lanes, 1)
+			most = max(most, held(p))
+		}
+		sim_drain(ui)
+		if store_unsynced(&p.node.store) || store_unsynced(&f.node.store) {
+			node_sync(&p.node)
+			node_sync(&f.node)
+			busy = true
+		}
+		if !busy {
+			break
+		}
+		testing.expect(t, round < 9_999, "it never settles")
+	}
+	testing.expectf(t, most > 0 && most <= ROWS, "the outbox came to name %d rows, of %d seen", most, ROWS)
+	testing.expect_value(t, held(p), 0)
+	for i in 0 ..< ROWS {
+		_, ok := tree_get(&f.node, f.node.cells, cell_key(rows[i], DATA + 9, .Piece, stamps[i]))
+		testing.expectf(t, ok, "row %d's piece never reached the full replica", i)
+		if !ok {
+			break
+		}
+	}
+}

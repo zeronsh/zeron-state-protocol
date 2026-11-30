@@ -651,7 +651,20 @@ node_may_write :: proc(n: ^Node, scope: Scope) -> bool {
 @(private)
 node_commit :: proc(n: ^Node, cells: []Cell, from: ^Session) -> int {
 	local := from == nil || from.role == .Open
+	revealed: [dynamic]Id // not in temporary memory, which merging gives back
+	defer delete(revealed)
+	n.store.revealed = &revealed if node_tracks(n) else nil
 	accepted := store_commit(&n.store, cells, from.id if from != nil else 0, own = node_tracks(n) && local)
+	n.store.revealed = nil
+	// A row placed now whose cells this held before is named in the outbox, as what no full replica is known to hold:
+	// it is told of as a change, but a change can be missed, by a session that falls behind or is gone before it is
+	// said, and the outbox is offered until a full replica acknowledges it. Only where it can be offered (outbox_send):
+	// else it would be kept for nothing, and the row with it.
+	for row in revealed {
+		if info := roster_scope(&n.roster, row_scope(row)); info != nil && (.Signed in info.flags || node_may_write(n, info.id)) {
+			tree_put(n, &n.outbox, {row[0], row[1], 0, 0, 0}, {})
+		}
+	}
 	if len(n.typing) > 0 {
 		typing_committed(n, cells)
 	}
