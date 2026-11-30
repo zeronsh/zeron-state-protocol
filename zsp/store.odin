@@ -20,7 +20,8 @@ RECORD_HEAD :: 8
 ROLLED :: 0xffff_ffff_7a73_7021 // where a record would begin, says that the segment ends with this
 MAX_RECORD :: SEGMENT / 2
 CHECKPOINT_TAIL :: SEGMENT / 4 // log bytes replayed at worst on open
-CHECKPOINT_DIRTY :: 1024 // pages held in memory at worst
+CHECKPOINT_DIRTY :: #config(ZSP_CHECKPOINT_DIRTY, 1024) // pages changed past which there is a checkpoint: what memory holds at worst
+#assert(CHECKPOINT_DIRTY >= 4, "ZSP_CHECKPOINT_DIRTY: fewer than 4 pages leaves GC_WORTH none, which would want a checkpoint always")
 BUFFER_KEEP :: 64 << 10
 
 Store :: struct {

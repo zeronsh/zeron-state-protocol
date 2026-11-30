@@ -43,28 +43,39 @@ jobs:
   # Each a set of sizes (see ./x crash), its seeds as many as fill some fifteen minutes there, with room to spare:
   # - ci: what ./x test runs with, on seeds it never reaches;
   # - roll: segments of 64 KiB and the rest as they follow from them, which roll four times as often as ci's;
-  # - edge: one extent a segment and one block an extent, a checkpoint whenever writing stops, and packs reclaimed at once;
+  # - edge: one extent a segment and one block an extent, a checkpoint whenever writing stops, packs reclaimed at once,
+  #   and a checkpoint for every few pages changed, the fewest ZSP_CHECKPOINT_DIRTY may be;
   # - fine: segments no power of two, extents and blocks of one page, the host keeping only one, no checkpoint before the
-  #   most the log may be replayed;
-  # - mid: 1 MiB segments, the largest the host power sim is quick at;
+  #   most the log may be replayed, and one for every 100 pages changed;
+  # - mid: 1 MiB segments, the largest the host power sim is quick at, and 8192 pages changed before a checkpoint, so
+  #   that it is the log's length, not memory, that has one made;
   # - full: the sizes a relay runs with.
   # macOS and Windows have files, and fsyncs, of their own, and macOS an arm64: there, ci's and roll's, fewer of them.
+  #
+  # Each entry runs `./x <run> <first> <seeds> <sizes>`: which, as ./x crash does, fails if any seed did, having put in
+  # build/reruns each that failed as the one command that runs it alone, and its logs in build/<run>-*.log. Another
+  # seeded fuzz that keeps to that is one entry more, given Node and lld as any run but crash is; as #36's web tabs and
+  # workers will be, once `./x tabs <first> <seeds>` is on main:
+  #
+  #   - { id: 10, os: ubuntu-latest, name: tabs, run: tabs, seeds: 400, sizes: "" }
+  #
+  # Every id its own, below 16, as its seeds follow from it.
   crash:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: 0, os: ubuntu-latest, name: ci, seeds: 4000, sizes: "-define:ZSP_SEGMENT=262144 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3" }
-          - { id: 1, os: ubuntu-latest, name: roll, seeds: 5000, sizes: "-define:ZSP_SEGMENT=65536" }
-          - { id: 2, os: ubuntu-latest, name: edge, seeds: 3000, sizes: "-define:ZSP_SEGMENT=65536 -define:ZSP_EXTENT=65536 -define:ZSP_LOG_BLOCK=65536 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_QUIET_TAIL=0 -define:ZSP_GC_HOT=0 -define:ZSP_GC_DEAD=0" }
-          - { id: 3, os: ubuntu-latest, name: fine, seeds: 1800, sizes: "-define:ZSP_SEGMENT=196608 -define:ZSP_EXTENT=4096 -define:ZSP_LOG_BLOCK=4096 -define:ZSP_LOCAL_KEEP=4096 -define:ZSP_QUIET_TAIL=49152 -define:ZSP_GC_HOT=1 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3" }
-          - { id: 4, os: ubuntu-latest, name: mid, seeds: 3000, sizes: "-define:ZSP_SEGMENT=1048576" }
-          - { id: 5, os: ubuntu-latest, name: full, seeds: 150, sizes: "" }
-          - { id: 6, os: macos-latest, name: ci, seeds: 1500, sizes: "-define:ZSP_SEGMENT=262144 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3" }
-          - { id: 7, os: macos-latest, name: roll, seeds: 1500, sizes: "-define:ZSP_SEGMENT=65536" }
-          - { id: 8, os: windows-latest, name: ci, seeds: 1500, sizes: "-define:ZSP_SEGMENT=262144 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3" }
-          - { id: 9, os: windows-latest, name: roll, seeds: 1500, sizes: "-define:ZSP_SEGMENT=65536" }
-    name: crash (${{ matrix.name }}, ${{ matrix.os }})
+          - { id: 0, os: ubuntu-latest, name: ci, run: crash, seeds: 4000, sizes: "-define:ZSP_SEGMENT=262144 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3" }
+          - { id: 1, os: ubuntu-latest, name: roll, run: crash, seeds: 5000, sizes: "-define:ZSP_SEGMENT=65536" }
+          - { id: 2, os: ubuntu-latest, name: edge, run: crash, seeds: 3000, sizes: "-define:ZSP_SEGMENT=65536 -define:ZSP_EXTENT=65536 -define:ZSP_LOG_BLOCK=65536 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_QUIET_TAIL=0 -define:ZSP_GC_HOT=0 -define:ZSP_GC_DEAD=0 -define:ZSP_CHECKPOINT_DIRTY=4" }
+          - { id: 3, os: ubuntu-latest, name: fine, run: crash, seeds: 1800, sizes: "-define:ZSP_SEGMENT=196608 -define:ZSP_EXTENT=4096 -define:ZSP_LOG_BLOCK=4096 -define:ZSP_LOCAL_KEEP=4096 -define:ZSP_QUIET_TAIL=49152 -define:ZSP_GC_HOT=1 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3 -define:ZSP_CHECKPOINT_DIRTY=100" }
+          - { id: 4, os: ubuntu-latest, name: mid, run: crash, seeds: 3000, sizes: "-define:ZSP_SEGMENT=1048576 -define:ZSP_CHECKPOINT_DIRTY=8192" }
+          - { id: 5, os: ubuntu-latest, name: full, run: crash, seeds: 150, sizes: "" }
+          - { id: 6, os: macos-latest, name: ci, run: crash, seeds: 1500, sizes: "-define:ZSP_SEGMENT=262144 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3" }
+          - { id: 7, os: macos-latest, name: roll, run: crash, seeds: 1500, sizes: "-define:ZSP_SEGMENT=65536" }
+          - { id: 8, os: windows-latest, name: ci, run: crash, seeds: 1500, sizes: "-define:ZSP_SEGMENT=262144 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3" }
+          - { id: 9, os: windows-latest, name: roll, run: crash, seeds: 1500, sizes: "-define:ZSP_SEGMENT=65536" }
+    name: ${{ matrix.run }} (${{ matrix.name }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -81,39 +92,51 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # What a fuzz of the web client runs in, and builds its WebAssembly with: ./x crash wants neither.
+      - if: matrix.run != 'crash'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: matrix.run != 'crash' && runner.os == 'Linux'
+        run: sudo apt-get install -y -q lld
       - name: seeds
+        # Its own bound, short of the job's: so that, should it be reached, the logs are kept all the same.
+        timeout-minutes: 50
         env:
+          RUN: ${{ matrix.run }}
+          SEEDS: ${{ matrix.seeds }}
           SIZES: ${{ matrix.sizes }}
-          NAME: ${{ matrix.name }} on ${{ matrix.os }}
+          NAME: ${{ matrix.run }} ${{ matrix.name }} on ${{ matrix.os }}
+          RUN_NUMBER: ${{ github.run_number }}
+          ID: ${{ matrix.id }}
         run: |
           # Each night, and each set of sizes, seeds of its own: 100000 apart, more than any sim's share of them.
-          first=$(( (${{ github.run_number }} * 16 + ${{ matrix.id }}) * 100000 + 1000000 ))
-          echo "$NAME: ${{ matrix.seeds }} from $first, at ${SIZES:-full size}"
+          first=$(( (RUN_NUMBER * 16 + ID) * 100000 + 1000000 ))
+          echo "$NAME: $SEEDS from $first, at ${SIZES:-full size}"
           # Unquoted, SIZES is the -define:s it holds.
           # shellcheck disable=SC2086
-          if ./x crash "$first" ${{ matrix.seeds }} $SIZES; then
-            echo "ok   $NAME: ${{ matrix.seeds }} from $first" >>"$GITHUB_STEP_SUMMARY"
+          if ./x "$RUN" "$first" "$SEEDS" $SIZES; then
+            echo "ok   $NAME: $SEEDS from $first" >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           {
             echo "### $NAME failed"
             echo "Seeds from $first. Each line runs one that failed alone, built as it was:"
             echo '```sh'
-            cat build/reruns 2>/dev/null || echo "# none named: see the log"
+            if [ -s build/reruns ]; then cat build/reruns; else echo "# none named: see the log"; fi
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
-          if [ -f build/reruns ]; then
+          if [ -s build/reruns ]; then
             while IFS= read -r line; do
               echo "::error title=$NAME::$line"
             done <build/reruns
+          else
+            echo "::error title=$NAME::failed, naming no seed: see the log"
           fi
           exit 1
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: crash-${{ matrix.name }}-${{ runner.os }}
-          path: build/crash-*.log
+          name: ${{ matrix.run }}-${{ matrix.name }}-${{ runner.os }}
+          path: build/${{ matrix.run }}-*.log
           retention-days: 14
-
-  # #36's web interleaving fuzz goes here once #36 is on main: a job of its own, its seeds from github.run_number as above,
-  # and each seed that fails said as the one command that runs it alone, in the log and in $GITHUB_STEP_SUMMARY.
