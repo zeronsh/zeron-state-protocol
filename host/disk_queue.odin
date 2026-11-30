@@ -26,13 +26,15 @@ import "../zsp"
 // that one (Disk_Op.wait): else it could be said done before the names made or removed before it were kept. One that
 // failed fails its disk for good, as a file's does.
 //
-// A write is made by os.write_at, as the loop made it before, of its own copy of what it writes, or of a page the
-// store has let go of to it (page_take); what fails of it fails its file and its disk for good, as an fsync's failure
-// does, so that no sync after it is said to be done. It is made before any fsync of its file asked after it, as all
-// asked of a file is done in order: so a sync keeps every write asked before it. Until it is done, what reads the file
-// on the loop's thread reads what it writes as though it were (see File_Disk.pages, log_read): none is waited for to
-// be read. What is asked to be written and not yet is held in memory, WRITES_HELD of it at most: past that, a write
-// waits for those before it.
+// A write of the log is made by the loop itself, as before, while nothing of its file is under way; else, as one of
+// the pages always is, by the writer, a thread of its own, by os.write_at, the same call, of its own copy of what it
+// writes or of a page the store has let go of to it (page_take). The writer makes writes one at a time in the order
+// given, each given once every write asked of its file before it is (disk_next), not waiting for an fsync under way;
+// the fsyncs are another thread's. What fails of a write fails its file and its disk for good, as an fsync's failure
+// does, so that no sync after it is said to be done. An fsync is given only once all asked of its file before it is
+// done: so it keeps every write asked before it. Until a write is done, what reads the file on the loop's thread reads
+// what it writes as though it were (see File_Disk.pages, log_read): none is waited for to be read. What is asked to be
+// written and not yet is held in memory, WRITES_HELD of it at most: past that, the loop waits, as when it wrote.
 //
 // The log is written in the order asked, whatever the files: a write of a segment the log went on in is made only once
 // every write of the one before is (Disk_File.after), and nothing of a disk is made once anything of it failed
