@@ -18,6 +18,8 @@ import "../zsp"
 // per link, and each window grows while it is what limits the other side. Streams are served by urgency,
 // and within an urgency by deficit round robin in which a stream that has lately had nothing to send goes
 // first (after fq_codel): keystrokes overtake a bulk transfer without anyone having to say which is which.
+// Stream 0, the session's own, has its share whatever the rest say of themselves: while it has something to send,
+// an eighth of what is sent at least, and a packet a round trip.
 //
 // Stream 0 is open from the start. Each other stream's first bytes, each way, say how urgent it is and how
 // much of stream 0 its sender had written before it, and it is delivered no earlier than that much of
@@ -37,6 +39,7 @@ SEND_BUFFER :: 16 << 20 // at most, written and unacknowledged: twice the conges
 STREAMS :: 256 // that the peer may have open at once
 URGENT :: 3 // an urgency this or lower is interactive: bulk never keeps it waiting for the link's window
 RESERVE :: 64 << 10 // of the link's window, which bulk may not take
+SHARE :: 8 // stream 0, while it has something to send, has at least one byte in this many sent, however urgent the rest
 QUANTUM :: PACKET
 ACK_DELAY :: 5 * MS
 MAX_ACK_DELAY :: 25 * MS // that a peer's word is believed about
@@ -126,6 +129,7 @@ Link :: struct {
 	limit_due:   bool,
 	due:         [dynamic]^Stream, // with something to say about themselves
 	classes:     [8]Class,
+	zero_owed:   int, // what stream 0 is owed of its share, while it has something to send: once a packet, it goes first
 	held:        int, // bytes written and not yet acknowledged, all streams together
 
 	// Flow control of the link as a whole.
@@ -413,7 +417,8 @@ link_urgency :: proc(l: ^Link, id: u64) -> u8 {
 }
 
 // How many more bytes are worth handing a stream now: what the peer permits, of what the link is willing to
-// hold. An interactive stream always has some, however much bulk is queued.
+// hold. An interactive stream always has some, however much bulk is queued; and stream 0 as much as its share of the
+// link takes, whatever was handed the rest first.
 @(require_results)
 link_room :: proc(l: ^Link, id: u64 = 0) -> int {
 	s := stream_find(l, id)
@@ -425,7 +430,9 @@ link_room :: proc(l: ^Link, id: u64 = 0) -> int {
 	permitted := int(min(s.out_limit - min(s.out_limit, stream_end(s)), 1 << 30))
 	held := int(stream_end(s) - s.out_base)
 	room := min(total - l.held, permitted)
-	if s.urgency <= URGENT || s.id == 0 {
+	if s.id == 0 {
+		room = max(room, min(max(16 << 10, total / SHARE) - held, permitted))
+	} else if s.urgency <= URGENT {
 		room = max(room, min(16 << 10 - held, permitted))
 	}
 	return max(room, 0)
@@ -1767,9 +1774,30 @@ link_put_control :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 }
 
 // Fills the rest of a packet from streams, the most urgent first, and within an urgency those that have lately
-// had nothing to say before those that never stop. True if anything was.
+// had nothing to say before those that never stop; but stream 0 first, whatever else is more urgent, once its share
+// has come to a packet. True if anything was.
 @(private)
 link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
+	zero := l.streams[0]
+	waits := zero.list != .None && stream_sendable(l, zero)
+	own, others: int
+	if !waits {
+		l.zero_owed = 0 // nothing is put by for it while it has nothing to send
+	} else if space := len(w.buf) - w.pos - 32; space > 0 && l.zero_owed >= space && p.chunks < max(u16) {
+		r, fin := stream_take(l, zero, space)
+		if r.lo < r.hi || fin {
+			stream_put(l, w, p, zero, r, fin)
+			own += int(r.hi - r.lo)
+			said = true
+		}
+	}
+	defer if waits {
+		// Of every SHARE bytes, one; and a packet a round trip, should that be more, as it is while the window is less
+		// than SHARE packets. Never more than a packet is put by, which its next turn takes: it is owed a share as it
+		// goes, not a burst for having been held back.
+		rest := clamp(int(l.window) / l.mtu - 1, 1, SHARE - 1)
+		l.zero_owed = clamp(l.zero_owed + others / rest - own, 0, l.mtu)
+	}
 	for &c in l.classes {
 		for len(c.fresh) + len(c.old) > 0 {
 			space := len(w.buf) - w.pos - 32 // frame type, id, offset, length
@@ -1800,6 +1828,11 @@ link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 			}
 			stream_put(l, w, p, s, r, fin)
 			s.deficit -= int(r.hi - r.lo) + 8
+			if s == zero {
+				own += int(r.hi - r.lo)
+			} else {
+				others += int(r.hi - r.lo)
+			}
 			said = true
 		}
 	}

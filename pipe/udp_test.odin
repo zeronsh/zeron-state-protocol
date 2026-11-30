@@ -1130,6 +1130,97 @@ interactive_is_not_held_by_bulk :: proc(t: ^testing.T) {
 	}
 }
 
+// Stream 0, the session's own, is never held back for long by streams said to be more urgent, or as urgent, that never
+// run dry, as a call's may, and that were handed all the link would hold before it: while it has something to send, it
+// has an eighth of what is sent at least. What a session writes to it, as the link has room, is delivered within a
+// quarter more than it would take at an eighth of the bottleneck, and four round trips; and the streams beside it keep
+// most of the rest.
+@(test)
+stream_0_has_its_share :: proc(t: ^testing.T) {
+	Case :: struct {
+		urgency: u8,
+		streams: int,
+		loss:    f32,
+		rate:    f64,
+		delay:   Time,
+		rest:    f64, // of the bottleneck, that the rest have at least meanwhile
+		size:    int, // written to stream 0, if not 256 KiB
+		share:   int, // stream 0 has one byte in this many at least, if not SHARE: where a window is as many packets
+	}
+	cases := []Case {
+		{urgency = 0, streams = 1, rate = 12.5, delay = 5 * MS, rest = 0.75}, // 100 Mbit/s
+		{urgency = 0, streams = 1, rate = 12.5, delay = 5 * MS, loss = 0.02}, // where loss, not stream 0, holds the rest back
+		{urgency = 1, streams = 4, rate = 12.5, delay = 5 * MS, rest = 0.75},
+		{urgency = 3, streams = 40, rate = 12.5, delay = 5 * MS, rest = 0.75},
+		// Where the link's room for what it holds, not its turns, is what stream 0 would want: so much is in flight.
+		{urgency = 0, streams = 1, rate = 12.5, delay = 40 * MS, rest = 0.75},
+		{urgency = 0, streams = 1, rate = 2.5, delay = 20 * MS, rest = 0.75}, // 20 Mbit/s
+		// And where the window is so few packets that a packet a round trip is more than an eighth.
+		{urgency = 0, streams = 1, rate = 0.0625, delay = 1 * MS, rest = 0.6, size = 16 << 10, share = 6}, // 500 kbit/s
+	}
+	for c, i in cases {
+		state := rand.create(u64(41 + i))
+		context.random_generator = rand.default_random_generator(&state)
+		n: Net
+		net_init(t, &n)
+		defer net_destroy(&n)
+		n.rate = c.rate
+		n.delay = c.delay
+		n.loss = c.loss
+		for net_step(&n) && n.now < 50 * MS {}
+		a, b := &n.links[0], &n.links[1]
+		ids := make([]u64, c.streams, context.temp_allocator)
+		for &id in ids {
+			ok: bool
+			id, ok = link_open(a, c.urgency, 0)
+			testing.expect(t, ok)
+		}
+		chunk: [16 << 10]byte
+		app :: proc(b: ^Link, ids: []u64) -> (got: u64) {
+			for id in ids {
+				if s := stream_find(b, id); s != nil {
+					got += s.in_next
+				}
+			}
+			return
+		}
+		Z := c.size if c.size > 0 else 256 << 10
+		written, begun, before := 0, Time(0), u64(0)
+		for steps := 0; steps < 4_000_000 && len(n.got[1]) < Z && n.now < 20_000 * MS; steps += 1 {
+			for id in ids {
+				for {
+					k := min(len(chunk), link_room(a, id)) // all there is room for, as a host hands a call's
+					if k <= 0 {
+						break
+					}
+					link_write(a, id, chunk[:k])
+				}
+			}
+			if begun == 0 && n.now >= 500 * MS + 40 * c.delay { // once they fill the pipe
+				begun, before = n.now, app(b, ids)
+			}
+			for begun != 0 && written < Z {
+				k := min(Z - written, len(chunk), link_room(a, 0))
+				if k <= 0 {
+					break
+				}
+				link_write(a, 0, chunk[:k])
+				written += k
+			}
+			if !net_step(&n) {
+				break
+			}
+		}
+		took := n.now - begun
+		bound := Time(f64(c.share if c.share > 0 else SHARE) * f64(Z) / c.rate * 1.25) + 8 * c.delay
+		testing.expectf(t, len(n.got[1]) == Z && took <= bound, "%v: stream 0 had %d of %d delivered in %v ms, beyond %v ms",
+			c, len(n.got[1]), Z, took / MS, bound / MS)
+		rest := f64(app(b, ids) - before) / (c.rate * f64(took))
+		testing.expectf(t, rest >= c.rest, "%v: the rest had %.2f of the bottleneck meanwhile", c, rest)
+		testing.expect_value(t, a.state, Link_State.Open)
+	}
+}
+
 // One stream alone fills a long fat pipe: its window, and the link's, grow until they are not what limits it; and
 // what the sender holds, and the receiver, stays bounded all the while.
 @(test)
