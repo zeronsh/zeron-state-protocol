@@ -253,8 +253,10 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 	// What the host says of a disk failing, as here it is made to, is meant: only what the test says is passed on.
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
-	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	// Kept, a seed's, so that a failure it explains is said with it.
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test, keep = true)
 	for seed in first ..< first + runs {
+		testlog.forget(&q)
 		sweep_seed(t, defined ? "ZSP_HOST_POWER_FIRST" : "", defined ? "ZSP_HOST_POWER_SEEDS" : "", seed, loc)
 		// What a seed read back, as each segment and file it reads whole, let go of with it: else the run holds every
 		// seed's, some 2.5 MB each, and the thousands the sweep runs come to more than the machine has.
@@ -397,7 +399,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 						testing.expectf(t, x.owner != owner, "seed %d: a file of a disk closed is still the host's thread's", seed)
 					}
 					sp = space_open(h, space)
-					testing.expectf(t, sp != nil, "seed %d: the space opens again where it was", seed)
+					testing.expectf(t, sp != nil, "seed %d: the space opens again where it was; the host said:\n%s", seed, testlog.kept(&q) if sp == nil else "")
 					if sp == nil {
 						break life_loop
 					}
@@ -482,7 +484,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 			testing.expect(t, host_init(h, {dir = dir, full = true}))
 			power_hooks(h)
 			sp = space_open(h, space)
-			testing.expectf(t, sp != nil && !sp.node.failed, "seed %d: the space opens again after it was killed", seed)
+			testing.expectf(t, sp != nil && !sp.node.failed, "seed %d: the space opens again after it was killed; the host said:\n%s", seed, testlog.kept(&q) if sp == nil || sp.node.failed else "")
 			// Where it found the log to end, as it replayed it: before anything it does next writes there too.
 			replayed := zsp.store_tail(&sp.node.store) if sp != nil else 0
 			if sp != nil {

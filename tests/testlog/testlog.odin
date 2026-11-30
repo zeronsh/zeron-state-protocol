@@ -75,6 +75,22 @@ destroy :: proc(q: ^Quiet) {
 	q.said = nil
 }
 
+// Lets go of what was kept so far, and goes on keeping: as a test of many runs does between them, so that what it keeps
+// is only a run's.
+forget :: proc(q: ^Quiet) {
+	sync.guard(&q.lock)
+	for s in q.said {
+		delete(s, q.allocator)
+	}
+	clear(&q.said)
+}
+
+// All that was quieted and kept, a line each, as said: to say with a failure that what was quieted explains.
+kept :: proc(q: ^Quiet, allocator := context.temp_allocator) -> string {
+	sync.guard(&q.lock)
+	return strings.join(q.said[:], "\n", allocator)
+}
+
 // Whether anything quieted and kept said what.
 heard :: proc(q: ^Quiet, what: string) -> bool {
 	sync.guard(&q.lock)
