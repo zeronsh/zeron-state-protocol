@@ -263,6 +263,7 @@ export class Node {
     let d: Node | undefined;
     try {
       d = new Node(options);
+      (globalThis as { __zspPhase?: (p: string) => void }).__zspPhase?.("wasm instance");
       return await d.#begin();
     } catch (e) {
       // What it was given to own, and what it opened, are let go of: a file left open would hold the store against the next
@@ -282,6 +283,7 @@ export class Node {
     const options = this.#options;
     const wasm = d.#wasm!;
     const store = (d.#store = await Store.open(options.volume, wasm.segment()));
+    (globalThis as { __zspPhase?: (p: string) => void }).__zspPhase?.("store open");
     let secret = store.kept("device").latest;
     if (secret?.length !== 32) {
       secret = crypto.getRandomValues(new Uint8Array(32));
@@ -297,6 +299,7 @@ export class Node {
     store.onSettled = () => d.#kick();
     const space = store.kept("space").latest;
     if (space && space.length >= 32) d.#start(space);
+    (globalThis as { __zspPhase?: (p: string) => void }).__zspPhase?.("node start");
     return d;
   }
 

@@ -1282,27 +1282,41 @@ const tests: Record<string, () => Promise<void>> = {
   // p50 and max of three, and how many files the next opened.
   async measure_handover() {
     if (!process.env.MEASURE) return;
-    for (const rows of [0, 2000, 20000]) {
+    const sizes = (process.env.ROWS ?? "0,2000,20000").split(",").map(Number);
+    for (const rows of sizes) {
+      const phases = new Map<string, number[]>();
       const letGo: number[] = [];
       const done: number[] = [];
       const opened: number[] = [];
-      for (let k = 0; k < 3; k++) {
+      for (let k = 0; k < Number(process.env.TIMES ?? 3); k++) {
         const store = `mh-${rows}-${k}`;
         const leader = await page();
         const next = await page();
-        await next.preamble(files({ who: `next ${store}` }));
+        await next.preamble(files({ who: `next ${store}` }) + `;(() => { const c = new BroadcastChannel("zsp-phase"); globalThis.__zspPhase = (p) => c.postMessage({ p, t: Date.now() }); let opens = 0, took = 0; const create = FileSystemFileHandle.prototype.createSyncAccessHandle; FileSystemFileHandle.prototype.createSyncAccessHandle = async function () { const t = performance.now(); try { return await create.call(this); } finally { opens++; took += performance.now() - t; c.postMessage({ p: "opens " + opens + " took " + took.toFixed(1), t: Date.now() }); } }; })()`);
         await call(leader, "device", store);
         await call(leader, "create", store);
         if (rows > 0) await call(leader, "putRows", store, "rows", rows);
         await call(next, "device", store);
         await call(next, "put", store, "notes", ["one"]); // carried to the leader
         const held = await holderOf(next, store);
+        await next.evaluate(`window.__phases = []; new BroadcastChannel("zsp-phase").onmessage = (e) => window.__phases.push(e.data); 1`);
+        const t0 = Date.now();
         const t = performance.now();
         await leader.cdp("Page.setWebLifecycleState", { state: "frozen" });
-        const writing = call(next, "put", store, "notes", ["two"]).then(() => performance.now());
         letGo.push((await letGoBy(next, store, held, "the frozen leader")) - t);
-        done.push((await writing) - t);
+        // Written only once the store is let go of, so that it is the next leader's write, not one the frozen tab's worker
+        // took as it went.
+        done.push((await call(next, "put", store, "notes", ["two"]).then(() => performance.now())) - t);
+        await eventually(async () => (await next.evaluate<{ p: string }[]>("window.__phases")).some((x) => x.p === "leader"), "the next says it leads");
         opened.push((await filesSaid(next, `next ${store}`)).reduce((n, f) => n + f.opened, 0));
+        const said = await next.evaluate<{ p: string; t: number }[]>("window.__phases");
+        let lastOpens = "";
+        for (const { p, t } of said) {
+          if (p.startsWith("opens")) lastOpens = p;
+          else (phases.get(p) ?? (phases.set(p, []), phases.get(p)!)).push(t - t0);
+        }
+        (phases.get("written") ?? (phases.set("written", []), phases.get("written")!)).push(done[done.length - 1]);
+        console.log(`     PHASES ${rows} rows #${k}: ${said.filter((x) => !x.p.startsWith("opens")).map((x) => `${x.p} ${x.t - t0}`).join(", ")}; ${lastOpens} ms; written ${done[done.length - 1].toFixed(0)}`);
         await leader.cdp("Page.setWebLifecycleState", { state: "active" });
         for (const p of [next, leader]) await gone(p);
       }
@@ -1311,6 +1325,7 @@ const tests: Record<string, () => Promise<void>> = {
         return `p50 ${s[Math.floor(s.length / 2)].toFixed(0)} ms, max ${s[s.length - 1].toFixed(0)} ms`;
       };
       console.log(`     MEASURE hand-over, ${rows} rows: lock let go of ${q(letGo)}; written ${q(done)}; files opened by the next ${opened.join(", ")}`);
+      console.log(`     MEASURE phases, ${rows} rows (ms from the freeze, p50): ${[...phases].map(([p, xs]) => `${p} ${[...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)].toFixed(0)}`).join(", ")}`);
     }
   },
   // The tab running the device frozen: its worker, told to go and stopped, runs what it was told to the end first, as

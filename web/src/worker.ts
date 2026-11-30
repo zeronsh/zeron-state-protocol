@@ -110,6 +110,7 @@ type Given = { credential: string | Uint8Array; at: number; by: string; old?: bo
 let newest: Given | undefined;
 let mine: Given | undefined; // what this worker's tab gave anew, while it is the newest given
 const me = crypto.randomUUID();
+const phase = (p: string) => (globalThis as { __zspPhase?: (p: string) => void }).__zspPhase?.(p); // diagnosis only
 
 /** How long a pipe carried to the leader waits to hear from it, before it is broken off and its client dials again. */
 const HEARD_WITHIN = 3000;
@@ -296,6 +297,7 @@ function contend(): void {
   const giveUp = (line = new AbortController());
   const request = navigator.locks.request("zsp:" + o.name, { signal: giveUp.signal }, async () => {
     if (line === giveUp) line = undefined; // had: nothing to give up now but the store itself
+    phase("lock");
     if (leaving) return;
     holding = true;
     holderChanged(); // what waited on whoever held the store waits on this worker now, which answers it or says it failed
@@ -326,15 +328,18 @@ async function hold(o: Options): Promise<void> {
   let stopped: Error | undefined;
   try {
     const volume = (opening = await OpfsVolume.at("zsp/" + o.name));
+    phase("directory");
     volume.onStep = gotOn;
     stage++, gotOn();
     if (leaving) return volume.close();
     const module = await loadModule(o.wasm ? new URL(o.wasm, tab.location.href) : undefined);
+    phase("module");
     stage++, gotOn();
     if (leaving) return volume.close();
     // Partial unless told otherwise: a browser holds what its tabs watch and ask about, not the whole space.
     const given = newest;
     node = await Node.open({ volume, module, full: o.full === true, keep: o.keep, credential: given?.credential });
+    phase("node open");
     stage++, gotOn();
     ended = new Promise((done) => {
       letGo = () => done(undefined);
@@ -352,6 +357,7 @@ async function hold(o: Options): Promise<void> {
     holderChanged(); // what waited on this worker has it here now
     leading = epoch;
     channel.postMessage({ leader: true, from: epoch, visible } satisfies Shout);
+    phase("leader");
     gotOn(); // and so there, for whatever asked whether it is as it got nowhere
     tellSpace();
     // What this worker itself was waiting to hear, it now answers: but what the one before may have done already, it says
