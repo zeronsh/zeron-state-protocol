@@ -127,6 +127,7 @@ Job :: struct {
 	it:      Set_Iterator, // over check
 	changed: Set, // that changed meanwhile, to be asked again at the end
 	cost:    int, // of asking a row, as EVAL_STEP counts
+	asked:   int, // rows, so far
 }
 
 // What is asked of rows' cells, at most, each finder_run: so many rows, a question of k costly leaves counting as 1 + k.
@@ -164,6 +165,7 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 		row := set_next(&j.it) or_break
 		work^ -= j.cost
 		l.f.asked += 1
+		j.asked += 1
 		if pred_holds(s, &l.q.where_, row) {
 			set_add(&j.rows, row)
 		}
@@ -881,7 +883,8 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 		near_check(l)
 	}
 	now := time.tick_now()
-	work, more := EVAL_STEP, false
+	work, more, starved := EVAL_STEP, false, false
+	worked := make([dynamic]^Live, context.temp_allocator) // asked of rows this turn
 	for l in f.live {
 		if l.far.have || (l.once && l.far.call != 0) {
 			continue // another answers
@@ -906,8 +909,14 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 				}
 				continue
 			}
-			if !live_evaluate(l, &work) {
+			before := work
+			found := live_evaluate(l, &work)
+			if work != before {
+				append(&worked, l)
+			}
+			if !found {
 				more = true // and the old answer stands until then
+				starved ||= work == before
 				continue
 			}
 			l.ready, l.renew, l.stale, l.moved = true, false, true, true
@@ -920,6 +929,19 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 				l.due = time.tick_add(then, min(PACE * took, PACE_MOST))
 			}
 			now = then
+		}
+	}
+	if starved {
+		// Those that left others nothing this turn go after them in the next, so that each question, whoever asks it,
+		// has its turn: one asker's many cannot keep another's waiting.
+		for l in worked {
+			for x, i in f.live {
+				if x == l {
+					ordered_remove(&f.live, i)
+					break
+				}
+			}
+			append(&f.live, l)
 		}
 	}
 	#reverse for l in f.live {
