@@ -218,6 +218,8 @@ test)
 	step relay_settle node tests/relay_settle.mjs
 	step relay_checkpoints node tests/relay_checkpoints.mjs
 	step relay_keep node tests/relay_keep.mjs
+	step relay_token node tests/relay_token.mjs
+	step tls_client node tests/tls_client.mjs
 	step aead node bench/aead_wasm/run.mjs simd check # zsp's ChaCha20-Poly1305 held to core's in WebAssembly, as the relay runs it
 	step apps $PYTHON examples/apps/test.py
 	step forward $PYTHON examples/forward/test.py

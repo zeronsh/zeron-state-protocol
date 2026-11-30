@@ -4,6 +4,7 @@ package pipe
 import "core:crypto"
 import "core:math/rand"
 import "core:testing"
+import "../zsp"
 
 @(test)
 websocket_round_trip :: proc(t: ^testing.T) {
@@ -318,4 +319,44 @@ websocket_masked_as_it_must_be :: proc(t: ^testing.T) {
 	_, _, _, _, result := ws_take(top_bit[:], masked = true)
 	testing.expect_value(t, result, Ws_Result.Broken)
 	testing.expect_value(t, ws_fault(top_bit[:], masked = true), WS_PROTOCOL_ERROR)
+}
+
+// A handshake message may not span a change of keys (RFC 8446 5.1): what comes in the ServerHello's record after it
+// came in the clear, though it should have come sealed, and is refused, not taken as though it had been.
+@(test)
+tls_nothing_after_the_keys_change_in_their_record :: proc(t: ^testing.T) {
+	tls: Tls
+	defer tls_destroy(&tls)
+	w := make([dynamic]byte, context.temp_allocator)
+	tls_start(&tls, "", &w)
+	theirs: zsp.Key32
+	crypto.rand_bytes(theirs[:])
+	public := zsp.x25519_public(theirs)
+	hello := make([dynamic]byte, context.temp_allocator)
+	append(&hello, 2, 0, 0, 0, 3, 3)
+	random: [32]byte
+	append(&hello, ..random[:])
+	append(&hello, 32)
+	append(&hello, ..random[:]) // the session, said again
+	append(&hello, 0x13, 0x03, 0) // TLS_CHACHA20_POLY1305_SHA256, no compression
+	append(&hello, 0, 46, 0, 43, 0, 2, 3, 4, 0, 51, 0, 36, 0, 29, 0, 32) // supported_versions, key_share
+	append(&hello, ..public[:])
+	put_u24(hello[1:], len(hello) - 4)
+	record := make([dynamic]byte, context.temp_allocator)
+	append(&record, 22, 3, 3, 0, 0)
+	append(&record, ..hello[:])
+	append(&record, 8, 0, 0, 2, 0, 0) // encrypted_extensions, in the clear
+	put_u16(record[3:], len(record) - 5)
+	plain := make([dynamic]byte, context.temp_allocator)
+	testing.expect(t, !tls_input(&tls, record[:], &plain, &w), "a message that came in the clear, in the ServerHello's record, was taken")
+
+	// And the ServerHello alone is taken.
+	alone: Tls
+	defer tls_destroy(&alone)
+	tls_start(&alone, "", &w)
+	clear(&record)
+	append(&record, 22, 3, 3, 0, 0)
+	append(&record, ..hello[:])
+	put_u16(record[3:], len(record) - 5)
+	testing.expect(t, tls_input(&alone, record[:], &plain, &w) && alone.state == .Flight)
 }
