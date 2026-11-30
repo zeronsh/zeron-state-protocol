@@ -36,7 +36,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | — | client-fixes | cloexec | 2 | client hunt batch 1: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes. Batch 2: 257th serve (HIGH), throwing and yielding handlers, calls around close, parity |
-| #114 | tab-leadership-design | ask | 3 | 50e8ed6 with Neon for sign-off (B4, B5, minors fixed); then option 2 PR 1 |
+| — | tab-leadership PR 1 | ask | 3 | the visibility plumbing plus the hand-over bench, from the merged design (#114) |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | read-fail | hold | 3 | TOP: PR 1 = the log fix plus its sim mode. Then the "error taken as absent" audit across every backend (native Disk, OPFS store and volume, volume-node/sqlite, the DO's storage.js, remote.odin R2, roster/keys/address loads (keys first), find pages); table first, then PRs by backend |
 | — | (remote byte loss) | hold | 3? | seed 70200021, paused for read-fail |
@@ -118,13 +118,14 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #119 (78bc3ae): SPEC, why probes go no closer than 0.25 s (docs);
 - #122 (90f2546): main's selftest expects web-renew, by the owner;
 - #121 (86a005d), Tier 3 (wire), signed off by the Claude reviewer: #111's fix-forward plus §5.1 masking;
-- #128 (2e4dcaf): tab tests hold to the browser's real bound, with a 90 s outer cap (option 3; tests only).
+- #128 (2e4dcaf): tab tests hold to the browser's real bound, with a 90 s outer cap (option 3; tests only);
+- #114 (bfc689d): the tab-leadership design, signed off by Neon after three rounds.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption, PR 2 note (Claude reviewer 3):** when host saves move off the loop, no acknowledgement of a cell lawful only under the staged roster may go out before that roster is kept; otherwise the old roster at the next start would sweep it.
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
 - **The joined-vs-named relay address:** decided, no change (the owner, 2026-11-30). Either admitted address serves the device equally, and retrying the joined address would add idle dials. Written up in #72's body.
-- **Tab hand-over under load: option 2 SCHEDULED (2026-11-30).** The idle measurement met the rule: hidden-leader write-ack p95 at 6–17× and live text at 21×. Option 1 is dropped, as Chrome stops a closing tab's worker within about 1 ms of pagehide. A closed leader's renderer is starved by Chrome under CPU load, so the next tab waits about 5–10 s for the store. **Decision rule** (the coordinator): if, with the leader in a hidden tab in real Chrome under all-core load, the visible tab's p95 write-ack, live-text or window-open latency is more than 2× the visible-leader case, or anything stalls over 1 s, option 2 (leadership follows visibility) is scheduled as Tier 3 with a design review first. Otherwise it stays open here. A SharedWorker can't stand in, since OPFS sync handles need a dedicated worker.
+- **Tab hand-over under load: option 2 SCHEDULED (2026-11-30); design #114 merged; PR 1 in progress.** The idle measurement met the rule: hidden-leader write-ack p95 at 6–17× and live text at 21×. Option 1 is dropped, as Chrome stops a closing tab's worker within about 1 ms of pagehide. A closed leader's renderer is starved by Chrome under CPU load, so the next tab waits about 5–10 s for the store. **Decision rule** (the coordinator): if, with the leader in a hidden tab in real Chrome under all-core load, the visible tab's p95 write-ack, live-text or window-open latency is more than 2× the visible-leader case, or anything stalls over 1 s, option 2 (leadership follows visibility) is scheduled as Tier 3 with a design review first. Otherwise it stays open here. A SharedWorker can't stand in, since OPFS sync handles need a dedicated worker.
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.
