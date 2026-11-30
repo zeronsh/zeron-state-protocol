@@ -446,6 +446,88 @@ review_failing_ends_its_session :: proc(t: ^testing.T) {
 	}
 }
 
+// A system with no descriptor to give a connection fails an accept at once, again and again: accepting waits then, until a
+// stream closes or ACCEPT_PAUSE is up, rather than spin at full CPU and fill the log (Claude reviewer 3: 593 of 600 CPU
+// ticks, and 20 MB of log, in 6 s under ulimit -n 128).
+@(test)
+review_accept_waits_for_room :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-accept-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	defer os.remove_all(dir)
+	h: Host
+	testing.expect(t, host_init(&h, {dir = dir, relay = true, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}}))
+	defer host_destroy(&h)
+	nbio.remove(h.accepting) // the accept under way, as though it had failed thus
+	h.accepting = nil
+	op: nbio.Operation
+	op.accept.socket = h.listener
+	op.accept.err = .Insufficient_Resources
+	stream_accepted(&op, &h)
+	testing.expect(t, h.accepting == nil && h.accept_paused && h.accept_said, "accepted again at once, with no room")
+	accept_resume(&h, time.tick_now())
+	testing.expect(t, h.accepting == nil, "accepted again before ACCEPT_PAUSE")
+	due, set := host_deadline(&h)
+	testing.expect(t, set && time.tick_diff(due, h.accept_resume) >= 0, "the loop would sleep past ACCEPT_PAUSE")
+	accept_resume(&h, time.tick_add(time.tick_now(), ACCEPT_PAUSE))
+	testing.expect(t, h.accepting != nil && !h.accept_paused, "not accepting again ACCEPT_PAUSE on")
+}
+
+// Connections opened and never spoken on hold no more than so many streams from one address: the oldest is let go of for
+// the newest, which is answered. (From many addresses, and in all: test_flood_leaves_room.)
+@(test)
+review_handshaking_bounded :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-bounded-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	defer os.remove_all(dir)
+	h: Host
+	testing.expect(t, host_init(&h, {dir = dir, relay = true, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}}))
+	defer host_destroy(&h)
+	at, _ := net.bound_endpoint(h.listener)
+	sockets := make([dynamic]net.TCP_Socket, context.temp_allocator)
+	defer for x in sockets {
+		net.close(x)
+	}
+	settle :: proc(h: ^Host) {
+		for _ in 0 ..< 40 {
+			host_settle(h)
+			_ = nbio.tick(2 * time.Millisecond)
+		}
+	}
+	for _ in 0 ..< HANDSHAKING_FROM_ONE + 10 {
+		x, _ := net.dial_tcp(at)
+		append(&sockets, x)
+		settle(&h)
+	}
+	testing.expectf(t, len(h.streams) == HANDSHAKING_FROM_ONE, "%d streams from one address", len(h.streams))
+	// And the newest of them is answered.
+	x, _ := net.dial_tcp(at)
+	append(&sockets, x)
+	net.set_blocking(x, false)
+	request := pipe.ws_request("x", strings.concatenate({"/", strings.repeat("ab", 32, context.temp_allocator)}, context.temp_allocator))
+	net.send_tcp(x, transmute([]byte)request)
+	buf: [512]byte
+	answered := false
+	for start := time.tick_now(); !answered && time.tick_since(start) < 5 * time.Second; {
+		host_settle(&h)
+		_ = nbio.tick(5 * time.Millisecond)
+		n, _ := net.recv_tcp(x, buf[:])
+		answered = n > 0 && strings.contains(string(buf[:n]), " 101 ")
+	}
+	testing.expect(t, answered, "the newest, flooded, was not answered")
+}
+
+// What a relay says in its status line is logged as words of its, not lines or terminal sequences of its own (Claude
+// reviewer 3: a line's end and an escape sequence in it forged log lines).
+@(test)
+review_relay_words_logged_as_words :: proc(t: ^testing.T) {
+	said := printable("HTTP/1.1 500 Nope\n12:00:00.000 admitted by the relay at ws://evil\x1b[2K\\")
+	testing.expect_value(t, said, "HTTP/1.1 500 Nope\\x0a12:00:00.000 admitted by the relay at ws://evil\\x1b[2K\\x5c")
+	long := printable(strings.repeat("a", 1000, context.temp_allocator))
+	testing.expect_value(t, len(long), 203)
+}
+
 // Keys a node could not keep are storage failed: it keeps no roster that needs them, writes no checkpoint, and its host
 // stops before anything more is said. A roster it could not keep is the same.
 @(test)

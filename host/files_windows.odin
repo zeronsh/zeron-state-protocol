@@ -414,3 +414,9 @@ file_unlock :: proc(lock: File_Lock) {
 	win32.UnlockFileEx(win32.HANDLE(lock), 0, 1, 0, &over)
 	win32.CloseHandle(win32.HANDLE(lock))
 }
+
+// Streams at once, at most. Windows gives a process sockets until memory runs out, not by a count of descriptors.
+@(private)
+streams_most :: proc() -> int {
+	return 1 << 20
+}
