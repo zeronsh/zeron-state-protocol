@@ -53,3 +53,20 @@ tab_away_back (4/6 main), tab_frozen_next, tab_hidden_durable, tab_discarded_dra
 - Bimodal, nothing or 4.6-6.8 s: as if the dying tab's renderer ran only when Windows boosts a thread that has been ready
   and not run for about 4 s (the balance set manager), i.e. as if it ran below the spinners' priority. Next: spinners at
   BelowNormal, and the test Chrome's threads' priorities sampled.
+
+## Root cause (a8ff5d6 under load, spinners at BelowNormal and at Normal, the test Chrome's renderers' threads sampled)
+- Spinners at BelowNormal, so below every Normal thread of Chrome's: hand-over 7906, 4772, 8, 4824 ms. At Normal: 5479,
+  (failed, > 10 s), 5484, 5692 ms. So it is not that Chrome's Normal threads lose a fair share to the spinners.
+- In every slow run, one renderer of the test Chrome has every thread drop to base priority 4 (IDLE_PRIORITY_CLASS) within
+  50-170 ms of the leader's page being closed, lives on 5-5.5 s, and exits; and the next tab's worker has the store's lock
+  within 100-230 ms of that exit, and never before:
+    run 1: closed 373693; renderer 26036 at base 4 from 373860, gone after 378949; lock had 379172.
+    run 3: closed 438999; renderer 33296 at base 4 from 439073, gone after 444335; lock had 444483.
+    run 4: closed 462550; renderer 12340 at base 4 from 462594, gone after 468142; lock had 468242.
+- So: Chrome drops the renderer of a tab being closed to idle priority (whatever --disable-renderer-backgrounding says);
+  with every core busy at any higher priority, that process runs only as Windows boosts a thread starved for about 4 s,
+  and it takes one or two of those to exit; the store's Web Lock (and its files) are the closed tab's worker's until then.
+  The worker never lets go of them itself: browser.ts posts {away} and terminates it at once, so it is cut off a
+  millisecond in (after its first flush, seen locally by synchronous XHR), and with SWALLOW=1, doing nothing at all, the
+  hand-over is as slow. Unloaded, the same exit takes tens of milliseconds, which is why nothing shows without load.
+- It is the product's hand-over, not the test: the next tab cannot have the store until a closed tab's process exits.
