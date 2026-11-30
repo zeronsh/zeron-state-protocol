@@ -95,7 +95,13 @@ Frame :: enum u8 {
 	Stop     = 8, // id: the receiver wants no more of it
 	Window   = 9, // id, the highest offset permitted
 	Limit    = 10, // the highest sum of offsets permitted, the most streams the peer may have opened
+	Probe    = 11, // nonce (8): of the path's size, in a packet padded to the size it asks after
+	Probed   = 12, // nonce (8): a Probe came, its packet whole
 }
+
+// A probe's nonce: drawn at random, and inside the packet, sealed, so that only who got it can say it again.
+@(private)
+Nonce :: [8]byte
 
 Time :: distinct i64 // microseconds; zero is never
 
@@ -126,9 +132,11 @@ Link :: struct {
 	remote:      u32,
 	dialler:     bool,
 	mtu:         int,
-	path_probes: int,
+	path_probes: int, // sent since the path's size was last probed anew: MAX_PATH_PROBES at most, every PROBE_AGAIN
 	proven:      bool, // mtu is what a probe proved the path carries, beyond PACKET
-	probe_again: Time, // when the path's size may be probed anew, having been found narrower; zero for never
+	probe_again: Time, // when the path's size may be probed anew, once in use; zero for at once, path_probes allowing
+	probing:     [MAX_PATH_PROBES]Nonce, // of the last probes sent since the path was found narrower, whose Probed proves it
+	probed:      Maybe(Nonce), // of the last Probe that came, to be said again in Probed
 	now:         Time, // as of the last input or output
 
 	// Streams, by id; stream 0 first, always. The dialler opens even ids, the other odd ones.
@@ -967,7 +975,7 @@ link_frames :: proc(l: ^Link, plain: []byte, now: Time) -> (eliciting: bool, kep
 	datagrams := 0
 	for r.pos < len(r.buf) && !r.bad && l.state != .Closed {
 		frame := Frame(zsp.read_u8(&r))
-		eliciting ||= frame != .Ack && frame != .Pad
+		eliciting ||= frame != .Ack && frame != .Pad && frame != .Probed
 		switch frame {
 		case .Pad:
 			r.pos = len(r.buf)
@@ -1023,6 +1031,14 @@ link_frames :: proc(l: ^Link, plain: []byte, now: Time) -> (eliciting: bool, kep
 						stream_wake(l, s)
 					}
 				}
+			}
+		case .Probe:
+			if nonce := zsp.read_take(&r, size_of(Nonce)); nonce != nil {
+				l.probed = (^Nonce)(raw_data(nonce))^ // said again with the acknowledgement
+			}
+		case .Probed:
+			if nonce := zsp.read_take(&r, size_of(Nonce)); nonce != nil {
+				link_probed(l, (^Nonce)(raw_data(nonce))^)
 			}
 		case:
 			return false, false // not understood: not acknowledged, and nothing of it told
@@ -1367,10 +1383,9 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 				newest = p.time
 			}
 			l.in_flight -= int(p.size)
-			if p.probe {
-				l.mtu = max(l.mtu, PACKET_MAX)
-				l.proven = true
-			} else {
+			// A probe's acknowledgement proves nothing of the path: anyone can tell which number never came, and the
+			// peer say it came. Its Probed does (link_probed).
+			if !p.probe {
 				link_measure(l, p, now)
 			}
 			for c in link_chunks(l, p) {
@@ -1415,7 +1430,7 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 		link_settle(l)
 		return
 	}
-	// Probed again once the link is in use again, as when it first was: an idle link sends nothing.
+	// Probed anew once in use again, as when it first was: an idle link sends nothing.
 	if l.probe_again != 0 && now >= l.probe_again {
 		l.probe_again, l.path_probes = 0, 0
 	}
@@ -1727,6 +1742,13 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	acking := l.ack_due != 0 && (now >= l.ack_due || link_sendable(l))
 	if acking {
 		link_put_ack(l, &w, now)
+		// Its probe was acknowledgement-eliciting, so the word that it came whole goes with the first acknowledgement
+		// after it, once: lost, the probe goes unproved, as one lost on the way, and another proves it.
+		if nonce, ok := l.probed.?; ok {
+			l.probed = nil
+			put(&w, byte(Frame.Probed))
+			put_bytes(&w, nonce[:])
+		}
 	}
 	// What a probe sends again goes first, whatever is more urgent, and alone: what else there is may be what the peer
 	// cannot take until it has this, as the probe before it, unanswered, was, and a packet it refuses any of it refuses
@@ -1769,11 +1791,21 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 		l.want_probe = false
 	}
 	if !eliciting && l.path_probes < MAX_PATH_PROBES && l.mtu < PACKET_MAX && l.acked_any && l.in_flight == 0 && len(into) >= PACKET_MAX && w.pos == HEAD {
-		// While otherwise idle: does the path carry full-size packets?
+		// While otherwise idle: does the path carry full-size packets? Asked MAX_PATH_PROBES times at most, and then,
+		// none proving it, not again until PROBE_AGAIN (link_acked): a path that never carries them costs no more.
+		nonce: Nonce
+		for nonce == (Nonce{}) {
+			crypto.rand_bytes(nonce[:])
+		}
+		l.probing[l.path_probes] = nonce
 		l.path_probes += 1
+		if l.path_probes == MAX_PATH_PROBES {
+			l.probe_again = now + PROBE_AGAIN
+		}
 		p.probe = true
 		eliciting = true
-		put(&w, byte(Frame.Ping))
+		put(&w, byte(Frame.Probe))
+		put_bytes(&w, nonce[:])
 		w.buf = into[:PACKET_MAX - zsp.TAG]
 		for w.pos < len(w.buf) {
 			put(&w, byte(Frame.Pad))
@@ -2039,7 +2071,7 @@ link_expire :: proc(l: ^Link, now: Time) {
 	// lost much costs no more than a while of smaller packets.
 	if l.probes == 2 && l.proven {
 		link_narrow(l, now)
-		l.path_probes = 0
+		l.path_probes, l.probe_again = 0, 0
 	}
 	// What is in flight is given up only once the oldest of it has waited as long as the path is known to take, backed off
 	// by each given up since the peer was last heard, as RFC 9002's timeouts are: probes go at most PROBE_MOST apart, and
@@ -2121,12 +2153,14 @@ link_too_big :: proc(l: ^Link, packet: []byte, now: Time) {
 }
 
 // The path is narrower than the link took it to be: packets of PACKET from now, until a probe proves more, which is
-// tried once the link is in use after PROBE_AGAIN.
+// tried once the link is in use after PROBE_AGAIN. No probe sent before proves anything now, whenever its Probed comes:
+// it went, if at all, by the path as it was; and one refused here never went, whatever the peer says of it.
 @(private)
 link_narrow :: proc(l: ^Link, now: Time) {
 	l.mtu, l.proven = PACKET, false
 	l.path_probes = MAX_PATH_PROBES
 	l.probe_again = now + PROBE_AGAIN
+	l.probing = {}
 	// A datagram too large to go now never would, and would hold up those after it: dropped, as any datagram may be.
 	kept := 0
 	for d in l.datagrams {
@@ -2138,6 +2172,20 @@ link_narrow :: proc(l: ^Link, now: Time) {
 		}
 	}
 	resize(&l.datagrams, kept)
+}
+
+// The peer says a Probe came, its packet whole: if it is one of the probes sent since the path was last found narrower,
+// the path carries PACKET_MAX, however late the word, even after its probe was given up for lost. No other can say so:
+// the nonce was sealed in the probe, so that only who got it knows it.
+@(private)
+link_probed :: proc(l: ^Link, nonce: Nonce) {
+	for n in l.probing {
+		if n == nonce && n != (Nonce{}) {
+			l.mtu, l.proven = max(l.mtu, PACKET_MAX), true
+			l.probe_again, l.probing = 0, {}
+			return
+		}
+	}
 }
 
 // A packet of this link's, as large as its path takes: what its window is never let fall below a few of.
