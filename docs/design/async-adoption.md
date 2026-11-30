@@ -124,7 +124,11 @@ checkpoint begun (`store_checkpoint_start`) and not waited for.
 - **"Newer" is against the newest this node has.** That is `max(n.roster.serial, n.staged.serial)`: in
   `node_adopt` (node.odin:175), in `on_roster`'s test (session.odin:737), in the forward's test, and as the roster
   `roster_parse` is given as `held` (the charter need not be proven twice). The same roster coming back, as a relay
-  echoing it, or zspd's `announce` asking again (zspd/main.odin:470), is not staged twice. But it still sets the
+  echoing it, or zspd's `announce` asking again (zspd/main.odin:470), is not staged twice. "The same" is judged by
+  its bytes, `string(bytes) == string(n.staged.bytes)`, not by its serial: `roster_claims` reads the serial without
+  checking a signature. A forged roster, or a fork, with the staged serial is not the staged one. It is parsed and
+  checked as any is, and refused as not newer, without stalling the session or keeping `send_roster` from it as
+  though its peer held the staged one. But it still sets the
   bringing session's `peer_serial` (on_roster sets it now only within `serial > n.roster.serial`, 737-742), and a
   local client that brought it waits like the first.
 
@@ -140,6 +144,12 @@ What the stage holds, until the switch:
     brought the roster is taken, and what follows it in the same read is held, since it may depend on it.
   - `lanes_take` (session.odin:462; lane.odin:273), `session_lane_input` (lane.odin:169, which takes frames where
     they lie at 186 when the session is ready) and `lane_take` (lane.odin:217).
+  - `lane_heard_done` (lane.odin:309), which takes what is left on a lane the other end has ended as cut short
+    unless `!s.ready || s.busy`: held, it waits too (`|| session_held(s)`). Else a held session's one-shot call,
+    buffered with its Fin, is dropped as cut short, and the call lost.
+  - `session_datagram` (session.odin:2538): a live frame that came by the lossy way is taken only when
+    `s.ready && !session_held(s)`. Else a peer over UDP could have live text taken while its stream is held. A
+    datagram held is dropped, as any live frame may be.
 
   A held frame **stalls**, as a frame a lazy store has not yet fetched does (lazy.odin:237): it stays in `s.input`,
   or the lane's input, and is taken at the switch. It is never refused. session.odin:540, which refuses a not-ready
@@ -148,13 +158,20 @@ What the stage holds, until the switch:
   its frames after R2, and would be refused here.
 
   Held input is capped as a stall is, at MAX_STALLED for the session's own stream and MAX_LANE_HELD across its lanes,
-  and the session fails as `.Failed` past that. The cap is a backstop: the host stops feeding a held session. For a
-  stream, the socket's receive is not armed again until the session is woken, so TCP's window holds the peer. For a
-  link, what comes is not taken from the link, so the link's window (pipe/udp.odin:156) is not given back. (Took frames count
-  bytes as they come, session.odin:409, so zsp's own send window does not bound it.)
+  and the session fails as `.Failed` past that. The cap is a backstop: the host stops feeding a held session. (Took
+  frames count bytes as they come, session.odin:409, so zsp's own send window does not bound it.)
+  - **A stream.** `stream_readable` (host/stream.odin:159) leaves its `0 ..< 16` receive loop as soon as the session
+    is held, and its receive is not armed again until the session is woken, so TCP's window holds the peer.
+  - **A link.** Today there is no way to stop reading a `pipe.Link`: `link_input` (pipe/udp.odin:1222-1232) always
+    credits the peer's window (`stream_consumed`) and hands the bytes on (`on_stream`), and one UDP socket serves
+    every link (host/links.odin:402), so the socket cannot be left unread. PR 2 adds `pipe.link_hold(l, held)`.
+    While held, `stream_deliver` keeps what comes by `stream_hold` without `stream_consumed`: coalesced into one
+    piece per stream, `in_limit` and `in_max` frozen, so the peer's window is not given back and it stops.
+    Acknowledgements and pings go on, so the link stays alive. `link_hold(l, false)` delivers what was kept and
+    credits it.
 - **H2. A local client that brought the staged roster is told nothing until the switch.** That is an `.Open` session
   with `s.wait_serial > n.roster.serial`, where `wait_serial` is set to the serial of a roster the client brought
-  that is newer than the kept one and was staged, or is the staged one again. Both its input and its output are
+  that is newer than the kept one and was staged, or is the staged one again, byte for byte. Both its input and its output are
   held. Holding the input alone is not enough (B1):
   - zspd's `speak` (zspd/main.odin:498) sends Hello and the Roster in one message, and returns on the first Roster
     frame it is answered with.
@@ -167,9 +184,21 @@ What the stage holds, until the switch:
   follows what it was queued behind, as today. A roster the node rejects at once (unsound, older, or not sound
   against the kept one) sets no `wait_serial`, and is answered at once, as today.
 - **H3. Nothing new is said to a session whose rights the staged roster narrows.** A peer's grants under the staged
-  roster are fewer than under the kept one, or, for a local client, this device's are. Its `session_output` is held
-  at what was queued when the hold began (an absolute mark, as `session_produced` counts), and its lanes' output is
-  held. Without it:
+  roster are fewer than under the kept one, or, for a local client, this device's are. What it is sent is held at a
+  mark: what was queued when the hold began, an absolute count, as `session_produced` counts. The mark is taken
+  after the forward, so that R2 itself, sent to that peer by the forward, goes. Then:
+  - `session_output` and `session_queued` (session.odin:495, 507) both give nothing past the mark, and
+    `session_output` does not run `pump` for it. Its lanes' output is held.
+  - Nothing that could carry what the peer may no longer have is put past the mark meanwhile, for at the switch it
+    would go to a peer still connected but no longer allowed it. `pump` does not run. `send_live` is skipped: it sends
+    through `s.datagram` (session.odin:2531), which bypasses `s.out` altogether. A call's output in a scope the
+    staged roster narrows for it is kept off `s.out`, as calls said before the session was ready are kept in
+    `calls_held` (rpc.odin:557), and goes at the switch only if the switched roster still allows it
+    (`rpc_roster_changed` ends it if not).
+  - What is put past the mark is only what carries no scope's content: Roster frames, Signal frames passed on by a
+    relay (sealed end to end), Presence, Error.
+
+  Without it:
   - a forwarder would go on serving a peer it already knows is revoked, for as long as its save takes;
   - a local change revoking a peer would, at its originator, serve that peer until it is kept.
 
@@ -239,7 +268,9 @@ this node, B, commit or send anything under R2 or its keys before B's switch:
   C's stream to B, or after C learnt that B has R2, which only B's forward could tell it. Either way it reaches a
   held session.
 - **Through a call.** A call frame is input on the caller's session, or on a `.Calls` session, which H1 covers, as
-  it does the call's lanes. Calls B makes meanwhile are judged by the kept roster (`node_call`).
+  it does the call's lanes, a one-shot call ended with its Fin among them (`lane_heard_done`).
+- **Through a datagram.** Live text that comes by the lossy way (`session_datagram`) is dropped while the session
+  is held. Calls B makes meanwhile are judged by the kept roster (`node_call`).
 - **Through a relay.** B forwards R2 to every greeted peer that is behind, relays among them, so every greeted peer
   session of the space is held while R2 is staged. A relay that echoes R2 back is not newer than the staged one, so
   it is not staged twice, and the relay's session is held anyway. What a relay carries from a device only R2 admits
@@ -350,7 +381,7 @@ switch, early forwarding is dropped, not patched around.
    returns. The structure is in place, and zsp's tests drive the asynchronous path with a test host that answers
    later.
 2. **host: the saves on the disk thread, answered through `node_saved`**, roster first. Reads of held sessions
-   stopped and armed again. The relay's eviction counting stages and saves as busy. Saves tagged by owner.
+   stopped and armed again: `stream_readable` leaving its loop, and `pipe.link_hold`. The relay's eviction counting stages and saves as busy. Saves tagged by owner.
    relay/wasm's `save_roster` saying whether it kept.
 
 ## Test plan
@@ -367,8 +398,13 @@ switch, early forwarding is dropped, not patched around.
    - H2: a local client that sends Hello and a Roster in one read, as zspd's `speak` does, gets no frame at all,
      the hello's Scopes included, until the switch. The same roster sent again while staged waits too. A rejected
      one is answered at once.
+   - H1's edges: a held ready session's one-shot call, buffered with its Fin, is taken at the switch, not dropped as
+     cut short; a live datagram on a held session is not taken; a roster with the staged serial but other bytes
+     (forged, or a fork) does not stall the session or count as its peer holding the staged one.
    - H3: a peer the staged roster revokes is sent nothing produced after the stage began, and is sent what was
-     queued before it.
+     queued before it, the forwarded roster included. `session_queued` holds as `session_output` does. No live text
+     goes to it by datagram. A call in a narrowed scope says nothing to it, and nothing of it reaches it after the
+     switch.
    - The tail: a fresh device (kept serial 0) that stages its first roster from its relay does not refuse the
      relay.
    - Superseding: R2 then R3 staged, only R3 switched to, and cells sealed under R1 reopened by the sweep at the
@@ -384,6 +420,10 @@ switch, early forwarding is dropped, not patched around.
      of it, a crash or a power cut.
    - **What it checks**, in what the device starts again from: the peer holds no roster serial beyond the one
      kept; every cell the peer was given opens under the keys kept; every list key the client was given is kept.
+     "The keys kept" are what a start makes of them, not the raw file. They are `keyring_load` of the keys file,
+     then `node_init` and `node_resume` of `roster.old` and `roster` onto that keyring, as `space_open` does (the
+     test does exactly this, host/disk_power_test.odin). So with the roster saved first, a cut between the two saves
+     is judged by the keys the start unwraps from the new roster onto the old keys.
    - **Today it passes**, the saves being synchronous. Run with the node's saves made later and nothing else
      changed, as saves-thread did, it fails on each of the three checks, each alone. With the saves on the thread
      (PR 2), the saves are disk ops like the syncs, and the cut falls anywhere among them: before either save,
