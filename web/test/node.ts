@@ -5,7 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Node, spaceUrl } from "../src/node.ts";
+import { Node, spaceUrl, type Connect } from "../src/node.ts";
 import { Client, columns } from "../src/client.ts";
 import { MemoryVolume, Uncertain, type File } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
@@ -1604,8 +1604,9 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
 }
 
 // And so is it taken back from what a question shows: asked again, as the node has it, the rows it was shown already are
-// sent again, not taken to be held as they were, so that they come to show what the node holds rather than nothing.
-{
+// sent again, not taken to be held as they were, so that they come to show what the node holds rather than nothing: by
+// one question, or two that show the same rows, each of which is ended before either is asked again.
+for (const questions of [1, 2]) {
   const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.create();
   const one = owner.scope(true);
@@ -1613,7 +1614,28 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
   owner.admit(node.key, one);
   const roster = () => owner.store.kept("roster").latest!;
   assert(node.adopt(roster()));
-  const client = new Client({ connect: node.connect });
+  // What the client says comes to the node a frame at a time, the node having a turn between each, as frames that come
+  // apart over a network may: else all it said at once would be taken in at once.
+  const apart: Connect = (receive, closed) => {
+    const wire = node.connect(receive, closed);
+    if (!wire) return undefined;
+    let line = Promise.resolve();
+    return {
+      send: (data) => {
+        const copy = data.slice();
+        for (let at = 0; at < copy.length; ) {
+          let n = 0, shift = 0, p = at;
+          while (copy[p] & 128) n += (copy[p++] & 127) * 2 ** shift, (shift += 7);
+          n += copy[p++] * 2 ** shift;
+          const frame = copy.subarray(at, p + n);
+          at = p + n;
+          line = line.then(() => new Promise<void>((done) => setImmediate(() => (wire.send(frame), done()))));
+        }
+      },
+      close: () => void line.then(() => wire.close()),
+    };
+  };
+  const client = new Client({ connect: apart });
   while (!client.may(one, "write")) await new Promise((done) => setTimeout(done, 1));
   const Item = { title: columns.string(16) };
   let r1 = "", r2 = "";
@@ -1621,18 +1643,18 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
     r1 = change.insert(Item, "x", 1, { title: "real-1" });
     r2 = change.insert(Item, "x", 2, { title: "alive-2" });
   });
-  let shown = "";
+  const shown: string[] = [];
   let changed = () => {};
-  const told: string[] = []; // all it was shown, in turn
-  client.ask({ scope: one, table: Item, where: where.inList("x") }, (a) => {
-    if (a.status !== "ready") return;
-    told.push((shown = a.rows.map((r) => String(r.title)).sort().join(",")));
-    changed();
-  });
-  const showing = async (want: string) => {
-    while (shown !== want) await new Promise<void>((done) => (changed = done));
-  };
-  await showing("alive-2,real-1");
+  const told: string[] = []; // all they were shown, in turn
+  for (let q = 0; q < questions; q++) {
+    client.ask({ scope: one, table: Item, where: where.inList("x"), limit: 10 + q }, (a) => {
+      if (a.status !== "ready") return;
+      told.push((shown[q] = a.rows.map((r) => String(r.title)).sort().join(",")));
+      changed();
+    });
+  }
+  const all = (want: string) => shown.length === questions && shown.every((x) => x === want);
+  while (!all("alive-2,real-1")) await new Promise<void>((done) => (changed = done));
   void client.write(one, (change) => {
     change.set(r1, Item, { title: "GHOST-MUTATION" });
     change.delete(r2);
@@ -1640,8 +1662,8 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
   owner.admit(node.key, one, { write: false, call: true }); // before the client says them: the node refuses them
   assert(node.adopt(roster()));
   const from = told.length;
-  const deadline = setTimeout(() => assert.fail(`the question was shown ${JSON.stringify(told.slice(from))}`), 5000);
-  while (told.length === from || shown !== "alive-2,real-1") await new Promise<void>((done) => (changed = done));
+  const deadline = setTimeout(() => assert.fail(`${questions}: the questions were shown ${JSON.stringify(told.slice(from))}`), 5000);
+  while (told.length < from + questions || !all("alive-2,real-1")) await new Promise<void>((done) => (changed = done));
   clearTimeout(deadline);
   await assert.rejects(client.close(), /no longer write/);
   await Promise.all([node.close(), owner.close()]);

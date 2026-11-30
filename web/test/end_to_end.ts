@@ -437,6 +437,48 @@ const tests: Record<string, () => Promise<void>> = {
     for (const c of [writer, viewer, reader]) c.close();
     await stopAll();
   },
+  // And a row of such a window moved out of it while its client was away, which the client writes to and has
+  // acknowledged as the window is had again: it leaves the window, and nothing else of it is lost, what an editor of it
+  // has least of all.
+  async acked_in_a_row_gone_from_a_window_had_again() {
+    const owner = join(TMP, "ag-owner");
+    zspd("create", owner);
+    const n = await node("run", owner);
+    const credential = token(owner);
+    const Big = { title: columns.string(16), blob: columns.bytes(17), body: columns.text(18), note: columns.string(19) };
+    const writer = new Client({ connect: zspdConnect(n.address), credential });
+    await eventually("it may write", () => writer.may(1, "write"));
+    let r0 = "";
+    await writer.write(1, (change) => void (r0 = change.insert(Big, "big", 0, { title: "KEEP-ME" })));
+    const blob = new Uint8Array(16 << 10).fill(7);
+    for (let i = 1; i <= ROWS; i++) void writer.write(1, (change) => change.insert(Big, "big", i, { title: `row ${i}`, blob }));
+    await writer.write(1, () => {});
+    const slow = await proxy(n.url, { bytesPerSecond: 4 << 20, latency: 2.5 });
+    let dials = 0, away = false;
+    const pipes = new Pipes();
+    const viewer = new Client({
+      connect: pipes.wrap((receive, closed) => (away ? undefined : zspdConnect(dials++ === 0 ? n.address : slow.url.slice("ws://".length))(receive, closed))),
+      credential,
+    });
+    let st: State<typeof Big> | undefined;
+    viewer.window({ scope: 1, list: "big", table: Big, size: ROWS + 1 }, (x) => (st = x));
+    await eventually("it is all shown", () => st?.status === "ready" && st.rows.length === ROWS + 1, 60000);
+    const editor = viewer.text(r0, Big.body);
+    editor.append("base text");
+    await editor.commit();
+    away = true;
+    pipes.break();
+    await writer.write(1, (change) => change.place(r0, "archive", 1)); // moved out of the window as the viewer is away
+    away = false; // and the window is had again, without it, through the slow way
+    await eventually("the pipe is up again", () => viewer.ready, 20000);
+    await new Promise((done) => setTimeout(done, 200));
+    await viewer.write(1, (change) => change.set(r0, Big, { note: "ACKED" }));
+    if (st!.status === "ready") throw new Error("the window was had again before what was written was acknowledged: no race to see");
+    await eventually("the window is had again, without it", () => st?.status === "ready" && st.rows.length === ROWS, 60000);
+    expectEqual(editor.read(), "base text"); // what was in the row was let go of with its place in the window
+    for (const c of [writer, viewer]) c.close();
+    await stopAll();
+  },
   // A relay named two ways is reached one way: the one the device was joined through, though the roster names another.
   // Through two, all that came in by one would go back by the other.
   async one_way_to_a_relay() {
