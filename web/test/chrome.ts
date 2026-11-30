@@ -1,9 +1,30 @@
 // Headless Chrome, driven over the DevTools protocol with nothing but Node: pages opened, closed, and asked to evaluate.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
+
+// Profiles this checkout's tests made and could not remove as their Chrome closed, held still: each removed as soon as it
+// can be, as a Chrome is launched after; none but these, for others' are others' to remove.
+export const LEFT = new URL("../../build/chrome-left.txt", import.meta.url);
+function removeLeft(): void {
+  let left: string[];
+  try {
+    left = readFileSync(LEFT, "utf8").split("\n").filter(Boolean);
+  } catch {
+    return; // none
+  }
+  const still = left.filter((profile) => {
+    try {
+      rmSync(profile, { recursive: true, force: true });
+      return false;
+    } catch {
+      return true; // held still: next time
+    }
+  });
+  writeFileSync(LEFT, still.map((p) => p + "\n").join(""));
+}
 
 const CANDIDATES: Record<string, string[]> = {
   linux: ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"],
@@ -120,6 +141,7 @@ export class Chrome {
   }
 
   static async #launch(bin: string, more: string[], throttled: boolean): Promise<Chrome> {
+    removeLeft();
     const profile = mkdtempSync(join(tmpdir(), "zsp-chrome-"));
     // Every page here is a tab of one window, so all but the last opened are hidden; and the first, hidden as soon as a
     // second opens, is most often the one whose worker runs the node. A hidden tab's timers are held back, and on macOS
@@ -274,7 +296,14 @@ export class Chrome {
         const code = (e as NodeJS.ErrnoException).code ?? String(e);
         if (tries === 0 && process.platform === "win32") killWhatHolds(this.#profile);
         if (Date.now() > until) {
-          console.error(`     Chrome's profile ${this.#profile} is held still, and is left: ${code}`);
+          // Left for now, as a browser's processes may outlive it a long while on a busy machine (Windows runs a closed
+          // tab's renderer at the least priority there is): tried again as each Chrome is launched after.
+          console.error(`     Chrome's profile ${this.#profile} is held still, and is left for later: ${code}`);
+          try {
+            appendFileSync(LEFT, this.#profile + "\n");
+          } catch {
+            // no build directory: left, then, as before
+          }
           return;
         }
         await new Promise((done) => setTimeout(done, 200));
