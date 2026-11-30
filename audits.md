@@ -24,6 +24,7 @@ Mode: every PR. Last 3: found, found, clean.
 | 11-30 | #88 | 5433fd0 | Claude reviewer | MEDIUM | a crash after the reveal loses the outbox entry (replay doesn't collect revealed rows) |
 | 11-30 | #91 | bd8f441 | Claude reviewer 3 | HIGH | hibernation loses comparison names, a regression |
 | 11-30 | #91 | bba4f8e | Claude reviewer 3 | — | signed off (one LOW folded in) |
+| 11-30 | #104 | 0db65fd | Claude reviewer 3 | LOW | signed off, given relay twins under one key (two deployments) are handled by a same-URL tag or a SPEC sentence |
 | 11-30 | #104 | 14b1ea7 | Claude reviewer 3 | MEDIUM | twins under one device key: the relay withholds one's writes from the other (a peer-wide tag); fixing; the live-text echo is a follow-up |
 | 11-30 | #88 | 792dfe5 | Claude reviewer | — | signed off |
 
