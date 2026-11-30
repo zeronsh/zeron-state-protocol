@@ -14,12 +14,13 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer, chat 7e4c66eb-f144-49c8-83a0-e9ab3c98a71a;
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
   - Claude reviewer 2, chat 3045f7ce-fc49-408a-b5b7-f20feac3fa1e (cloud).
-- **Review queues (updated 08:00 UTC):**
-  - Neon: #80, then #48's next delta, then #56.
+- **Review queues (updated 08:40 UTC):**
+  - Neon: #48's next delta, then #56.
   - Neon 2: #82, then the #83 audit, then #85 and the stale-Recon fix.
   - Claude reviewer: #81's delta, then the convergence fix.
-  - Neon 3: #73's re-check, then the #87 audit.
-  - Claude reviewer 3 (bda6db37, the replacement for 3045f7ce): the audits of #63 (fefc386) and #78.
+  - Neon 3: #73's re-check at 73111ae.
+  - Claude reviewer 2 (back after a sign-in error): #80 (with Windows), then the #87 audit.
+  - Claude reviewer 3 (bda6db37): the audits of #63 (fefc386), #78 and #90.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
