@@ -1438,11 +1438,11 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   for (const w of [b, a]) await w.tell({ ask: 9, op: "close", args: [] });
 }
 
-// A pipe carried to a holder that goes is broken off, and its client dials again later, as ever; but one broken off as the
-// next holder comes to run the node says so, and its client dials again at once, rather than wait for its timer to find
-// a node that has been there all along.
+// As a node comes to run the store anew, every worker whose tab may dial it tells its tab so, once, that clients waiting
+// to dial again do so at once, rather than on their timers: the worker that runs it, and every other, as it hears the
+// next runs it; not while the next is opening the store.
 {
-  const store = "dial-again";
+  const store = "leading";
   const a = await worker();
   await a.tell({ open: { name: store } });
   await a.tell({ ask: 1, op: "create", args: [] });
@@ -1452,27 +1452,19 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   const f = await worker();
   await f.tell({ open: { name: store } });
   await f.tell({ ask: 1, op: "identity", args: [] });
-  const said = (port: MessagePort) => {
-    const heard: unknown[] = [];
-    port.onmessage = (e) => void heard.push(e.data);
-    return heard;
-  };
-  const tree = pause(store, "tree"); // the next holder opening the store, a while
-  const first = new MessageChannel();
-  const firstSaid = said(first.port1);
-  await f.tell({ connect: first.port2 });
-  await until("the pipe is carried", () => firstSaid.length > 0); // the leader's credit
+  const leadings = (w: Awaited<ReturnType<typeof worker>>) => w.said.filter((r) => "leading" in r).length;
+  const before = { b: leadings(b), f: leadings(f) };
+  const tree = pause(store, "tree"); // the next opening the store, a while
   await a.tell({ ask: 9, op: "close", args: [] });
-  await until("broken off as the holder went", () => firstSaid.some((x) => (x as { close?: true }).close));
-  assert(!firstSaid.some((x) => (x as { again?: true }).again), "told to dial again at once with no node there");
   await tree.reached;
-  const second = new MessageChannel(); // dialled again as the next opens the store
-  const secondSaid = said(second.port1);
-  await f.tell({ connect: second.port2 });
+  await sleep(50);
+  assert.deepEqual({ b: leadings(b), f: leadings(f) }, before, "told a node runs while the next was still opening the store");
   tree.release();
-  await until("broken off as the next came to run the node", () => secondSaid.some((x) => (x as { close?: true }).close));
-  assert(secondSaid.some((x) => (x as { again?: true }).again), `not told to dial again at once, the next running the node: ${JSON.stringify(secondSaid)}`);
-  for (const p of [first.port1, second.port1]) p.close();
+  await until("the next runs the node, and says so to its tab", () => leadings(b) === before.b + 1);
+  await until("and another, which hears it, to its own", () => leadings(f) === before.f + 1, 3000);
+  await f.tell({ ask: 2, op: "identity", args: [] });
+  await sleep(50);
+  assert.equal(leadings(f), before.f + 1, "told more than once that one node runs");
   for (const w of [f, b]) await w.tell({ ask: 9, op: "close", args: [] });
 }
 
@@ -2514,6 +2506,22 @@ for (const how of ["answered since", "back since"] as const) {
     assert.deepEqual(told[0], { visible: state === "visible" }, `${state}: its worker was told ${JSON.stringify(told)}`);
   }
   Object.defineProperty(tabDocument, "visibilityState", { value: "visible", writable: true });
+  await device.close();
+}
+
+// Told by its worker that a node runs anew, the tab has every client waiting to dial again dial at once, rather than on
+// its timer.
+{
+  refusePipes = keepTimes = true; // every pipe refused, and every time asked for kept, never up
+  const device = await openDevice({ name: "tab-leading" });
+  const client = device.client();
+  await until("its client waits to dial again", () => afters.length > 0);
+  const dialled = dials;
+  tabSide!.onmessage!({ data: { leading: true } });
+  await sleep(10);
+  assert(dials > dialled, "a client waiting to dial again did not, told a node runs now");
+  refusePipes = keepTimes = false;
+  void client.close();
   await device.close();
 }
 
