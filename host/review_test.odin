@@ -672,6 +672,52 @@ streams_take_turns_within_a_tick :: proc(t: ^testing.T) {
 	testing.expectf(t, again[left] > 0, "a stream left out of a tick was left out of the next: %v, then %v", given, again)
 }
 
+// What a peer says is not read while its session has more than a turn made for it and not yet sent, its socket taking
+// what is sent: it is what more is made of, which would otherwise pile up ahead of the turns the stream is given. And it
+// is read again once the turns have taken that.
+@(test)
+a_stream_behind_is_not_read :: proc(t: ^testing.T) {
+	w: World
+	testing.expect(t, world_init(t, &w, udp = false))
+	defer world_destroy(&w)
+	testing.expect(t, world_ready(&w, direct = false))
+	h := &w.hosts[0]
+	to_a: ^Stream
+	for s in h.streams {
+		if s.session != nil && s.session.ready && s.session.peer == w.keys[1].device {
+			to_a = s
+		}
+	}
+	testing.expect(t, to_a != nil)
+	if to_a == nil {
+		return
+	}
+	// More than a turn made for A, not yet sent; and A writes, which the relay is to hear.
+	sent := len(to_a.session.out)
+	resize(&to_a.session.out, sent + 2 * FLUSH_TURN)
+	a := world_space(&w, 1)
+	place: [24]byte
+	zsp.put_u64(place[:], 1 << 32 | 5)
+	zsp.put_u64(place[8:], 5)
+	id := zsp.node_id(&a.node, 1)
+	_ = zsp.node_write(&a.node, {{id, zsp.PLACE, .Place, zsp.node_stamp(&a.node), place[:]}})
+	heard :: proc(w: ^World) -> bool {
+		return zsp.store_range(&world_space(w, 0).node.store, zsp.scope_lo(1), zsp.scope_hi(1)).count > 0
+	}
+	start := time.tick_now()
+	for !to_a.held && time.tick_since(start) < 2 * time.Second {
+		host_settle(&w.hosts[1]) // A, not the relay, whose turns would send what is made for A
+		nbio.tick(10 * time.Millisecond)
+	}
+	testing.expect(t, to_a.held, "a stream whose session has more than a turn made and not sent is read")
+	testing.expect(t, !heard(&w), "what A said was read while the relay had more than a turn made for it")
+	// Sent, as the turns that come at once would: read again.
+	resize(&to_a.session.out, sent)
+	stream_flush(to_a)
+	testing.expect(t, !to_a.held && to_a.recv_op != nil, "a stream caught up is not read again")
+	testing.expect(t, world_run(&w, proc(w: ^World, _: rawptr) -> bool {return heard(w)}), "what A said is not heard once the relay caught up")
+}
+
 // A link with much to send, its window open wide, is given what one tick may send, and no more: it filled all of its
 // window in one tick, 5 to 10 ms under a bulk call, what came in meanwhile waiting in the kernel for all of it.
 @(test)

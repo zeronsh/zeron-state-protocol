@@ -58,6 +58,7 @@ Stream :: struct {
 	due:       time.Tick, // to have a session ready by, until it has: see HANDSHAKE_WAIT
 	pinged:    bool,
 	closing:   bool,
+	held:      bool, // not listened to, for what the session has to say: see stream_behind
 	turn:      Turn, // at sending: see streams_flush
 }
 
@@ -159,6 +160,10 @@ stream_close :: proc(s: ^Stream) {
 @(private)
 stream_readable :: proc(s: ^Stream) {
 	for _ in 0 ..< 16 { // then let others have a turn
+		if stream_behind(s) {
+			s.held = true // and read again once it has caught up: see stream_flush
+			return
+		}
 		n, err := net.recv_tcp(s.socket, s.host.shared)
 		if err == .Would_Block {
 			break
@@ -456,6 +461,26 @@ take_turns :: proc(all: ^[dynamic]^$T, tick: u64, left: int, turn: int, give: pr
 	}
 }
 
+// Whether what the session has made for the peer, not yet sent, is more than a turn: then nothing more is read of what the
+// peer says, which is what it makes more of, until the turns that come at once have taken it. Its answers to a peer
+// that asks of it faster than the stream is given turns would otherwise only pile up, all held, ahead of what it may
+// send: a relay bringing six level at once, each a turn in a tick, held 8 to 23 MiB of them, not 3 to 5. Not while the
+// socket is full, the peer not taking what is sent: it may be waiting, as this end would be, for what it says to be
+// read, and neither would ever go on.
+@(private)
+stream_behind :: proc(s: ^Stream) -> bool {
+	return s.session != nil && s.send_op == nil && len(s.session.out) - s.session.sent > FLUSH_TURN
+}
+
+// What was not read for stream_behind, read again once it is not: listened for, as any stream is.
+@(private)
+stream_catch_up :: proc(s: ^Stream) {
+	if s.held && !s.dead && !stream_behind(s) {
+		s.held = false
+		stream_listen(s)
+	}
+}
+
 // Draws what the session has to say into the socket, for as long as the socket takes it, a turn's worth at most: as
 // much as `upto`, and a frame over. Says how much it gave, and whether it stopped there with more to say (or more it
 // may have), which has the loop give it another turn at once.
@@ -469,6 +494,7 @@ stream_flush :: proc(s: ^Stream, upto := FLUSH_TURN) -> (given: int, cut: bool) 
 		stream_answer(s)
 		if given >= upto {
 			s.host.more = true // another turn, at once
+			stream_catch_up(s)
 			return given, true
 		}
 		stream_fill(s, true, upto - given)
@@ -483,7 +509,9 @@ stream_flush :: proc(s: ^Stream, upto := FLUSH_TURN) -> (given: int, cut: bool) 
 	}
 	if s.closing && s.send_op == nil && len(s.out) == s.sent {
 		stream_close(s)
+		return
 	}
+	stream_catch_up(s)
 	return
 }
 
