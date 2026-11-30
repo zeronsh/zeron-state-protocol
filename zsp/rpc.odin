@@ -256,7 +256,9 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 		to.session = server.id
 		append(&n.calls, c)
 		at := &n.calls[len(n.calls) - 1]
-		call_put(&at.ends[CALLEE].held if call_doomed(n, at) else &server.out, server, to.id, caller, scope, method, who, body)
+		doomed := call_doomed(n, at)
+		n.holding ||= doomed
+		call_put(&at.ends[CALLEE].held if doomed else &server.out, server, to.id, caller, scope, method, who, body)
 		return
 	}
 	if f, ok := call_out(n, &c, device, method, who, body).?; ok {
@@ -306,6 +308,7 @@ call_out :: proc(n: ^Node, c: ^Call, device: Key32, method: string, who, body: [
 	append(&n.calls, c^)
 	if at := &n.calls[len(n.calls) - 1]; call_doomed(n, at) {
 		w = &at.ends[CALLEE].held
+		n.holding = true
 	}
 	call_put(w, nil, to.id, device, c.scope, method, who, body)
 	return nil
@@ -596,10 +599,17 @@ call_doomed :: proc(n: ^Node, c: ^Call) -> bool {
 // may be said now: once anything is kept so, all after it is, in order.
 @(private)
 call_held :: proc(n: ^Node, to: ^End) -> ^[dynamic]byte {
+	if n.staged == nil && !n.holding {
+		return nil // nothing is kept: not before a roster is taken, nor once what was is said (calls_unheld)
+	}
 	for &c in n.calls {
 		for &e in c.ends {
 			if e.session == to.session && e.id == to.id && e.lane == to.lane && !e.host {
-				return &e.held if len(e.held) > 0 || call_doomed(n, &c) else nil
+				if len(e.held) == 0 && !call_doomed(n, &c) {
+					return nil
+				}
+				n.holding = true
+				return &e.held
 			}
 		}
 	}
@@ -610,6 +620,7 @@ call_held :: proc(n: ^Node, to: ^End) -> ^[dynamic]byte {
 // have been.
 @(private)
 calls_unheld :: proc(n: ^Node) {
+	defer n.holding = false
 	for &c in n.calls {
 		for &e in c.ends {
 			if len(e.held) == 0 {

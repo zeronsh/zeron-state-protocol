@@ -38,6 +38,7 @@ Node :: struct {
 	retain:      Retain,
 	staged:      ^Staged, // a roster taken and not yet kept, if any: see node_take
 	next_save:   u64,
+	holding:     bool, // some call's end has what was said to it kept, until the roster taken is: see call_held
 }
 
 // A roster taken, and its keys, until the host has kept them: the node goes on by the one it kept last until then, and
