@@ -68,7 +68,7 @@ interfaces :: proc() -> []Interface {
 // This machine's IPv6 addresses on interfaces that are up, each with what the system says of it, and its cards' hardware
 // addresses: for pipe.v6_choose; not ok if the system would not say.
 // What the system says is had from netlink (RTM_GETADDR), as getifaddrs has it but drops: IFA_F_TEMPORARY,
-// IFA_F_DEPRECATED, IFA_F_TENTATIVE, IFA_F_DADFAILED. Where netlink says nothing of an address, it is not .Told.
+// IFA_F_DEPRECATED, IFA_F_TENTATIVE and IFA_F_OPTIMISTIC, IFA_F_DADFAILED. Where netlink says nothing of an address, it is not .Told.
 // Temporary memory.
 @(private, require_results)
 v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
@@ -127,7 +127,7 @@ v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok
 			if f.flags & IFA_F_DEPRECATED != 0 {
 				v.flags += {.Deprecated}
 			}
-			if f.flags & IFA_F_TENTATIVE != 0 {
+			if f.flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC) != 0 { // Linux sends from an optimistic one meanwhile
 				v.flags += {.Tentative}
 			}
 			if f.flags & IFA_F_DADFAILED != 0 {
@@ -143,6 +143,8 @@ v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok
 
 @(private)
 IFA_F_TEMPORARY :: 0x01
+@(private)
+IFA_F_OPTIMISTIC :: 0x04
 @(private)
 IFA_F_DADFAILED :: 0x08
 @(private)

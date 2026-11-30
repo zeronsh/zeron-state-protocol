@@ -35,6 +35,7 @@ a 2001:db8:1::21b:21ff:fe3a:4b5c/64 nodad mngtmpaddr # EUI-64, and the temporary
 ip -n zv6a -6 addr add 2001:db8:1::21b:21ff:fe3a:4b5d/64 dev a1 nodad # EUI-64, in the same /64, on another interface
 a 2001:db8:2::8d3c:12a7:44e0:9b1f/64 nodad # stable
 a 2001:db8:3::1111:2222:3333:4444/64 nodad preferred_lft 0 # deprecated
+a 2001:db8:7::7 peer 2001:db8:7::8 nodad # a point-to-point link's: netlink's IFA_ADDRESS is the other end's
 ip -n zv6b -6 addr add 2001:db8:5::5/64 dev b0 nodad
 # The sink: on both of the other end's interfaces, whichever the system sends by.
 ip -n zv6b -6 addr add 2001:db8:1::99/64 dev b0 nodad
