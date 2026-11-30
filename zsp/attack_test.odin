@@ -2786,3 +2786,55 @@ a_watch_asked_for_again_at_the_most_is_taken :: proc(t: ^testing.T) {
 	sim_watch(ui, MAX_WATCHES + 1, list_lo(list), list_hi(list), 0, {data = true})
 	testing.expect(t, ui.closing, "one more than may stand was taken")
 }
+
+// A peer is let go no more than was sent it, however much it says it took, and says nothing taken, or more after the
+// count, only as one not to be believed: else, as Neon 2 found, Took(1 << 60) left the window wide open and its rate
+// reckoned past what a u64 holds, and a second Took wrapped what was taken back to nought. (Of Neon 2's review.)
+@(test)
+took_is_held_to_what_was_sent :: proc(t: ^testing.T) {
+	Case :: struct {
+		n:     u64, // what the peer says it took, beyond what is in flight
+		zero:  bool, // or nothing
+		extra: bool, // and a byte after
+		bad:   bool,
+	}
+	cases := []Case{{n = 0}, {n = 1}, {n = 1 << 60}, {n = max(u64) / 2}, {zero = true, bad = true}, {extra = true, bad = true}}
+	for c in cases {
+		state := seeded(117)
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+		defer sim_destroy(&s)
+		for i in 0 ..< 200 {
+			sim_put_big(&s, s.nodes[0], 5, u64(i), 2000)
+		}
+		sim_link(&s, 1, 0)
+		l := s.links[0] // l.b, the one with all of it, sends; l.a takes in nothing, and says so
+		for _ in 0 ..< 20 {
+			if out := session_output(l.a); len(out) > 0 {
+				testing.expect(t, session_input(l.b, out))
+				session_sent(l.a, len(out))
+			}
+			if out := session_output(l.b); len(out) > 0 {
+				session_sent(l.b, len(out))
+			}
+		}
+		flight := window_in_flight(l.b)
+		testing.expectf(t, window_held(l.b) && flight > 0, "nothing in flight to say was taken: %d", flight)
+		for _ in 0 ..< 2 { // and again: what was taken wraps not
+			w := make([dynamic]byte, context.temp_allocator)
+			at := frame_begin(&w, .Took)
+			write_varint(&w, 0 if c.zero else flight + c.n)
+			if c.extra {
+				append(&w, 0)
+			}
+			frame_end(&w, at)
+			_ = session_input(l.b, w[:])
+		}
+		testing.expectf(t, (l.b.fault == .Malformed) == c.bad, "Took of %v (nothing %v, a byte after %v): fault %v", c.n, c.zero, c.extra, l.b.fault)
+		if !c.bad {
+			testing.expectf(t, l.b.acked == window_made(l.b) && window_in_flight(l.b) == 0, "Took of %v: %d taken of %d sent", c.n, l.b.acked, window_made(l.b))
+			testing.expectf(t, l.b.window.rate < 1 << 40, "Took of %v: a rate of %d", c.n, l.b.window.rate)
+		}
+	}
+}

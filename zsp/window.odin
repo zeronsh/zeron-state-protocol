@@ -116,7 +116,17 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 	if r.bad {
 		return
 	}
-	s.acked += n
+	if n == 0 || r.pos != len(r.buf) {
+		r.bad = true // nothing taken, or more than the count: no peer says so
+		return
+	}
+	if !window_held(s) {
+		return // nothing is held to a window here, and nothing is counted against one
+	}
+	// No more than is in flight: the peer counts what it took as it was said, and may count a little more than is
+	// counted here, but no more is let go than was sent. Else, of a peer not to be believed, what was taken would be
+	// reckoned past what was sent, the rate past what a u64 holds, and in a second Took wrapped back to nought.
+	s.acked += min(n, window_in_flight(s))
 	w := &s.window
 	now := s.node.now
 	for w.held > 0 && w.samples[w.head].at <= s.acked {
