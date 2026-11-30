@@ -75,13 +75,20 @@ Windows, `impl_windows.odin`:
 - `check_timeouts`: the first timeout due is taken out of the tree before it is completed. The release walked the tree
   with an iterator holding the next node, which a callback removing that timeout freed under it.
 - `_Event_Loop.iocp`, `_Event_Loop.afd`, `_init`, `_destroy`, `__tick`: each event loop has a completion port, and a
-  handle on the socket driver for polls, of its own; `_destroy` closes the driver's handle, takes what its port still
-  holds, and closes it. The release had every loop of the process share one of each (`g`), and whichever loop waited
-  took what came. What a loop let go of had left under way (as a host, which removes what it has under way, closes its
-  sockets and lets go of its loop at once) came to another, which read the operation from the pool let go of with the
-  first loop, and died; and each completion of any loop woke every other, so that one asked to wait went round
-  instead. A full `odin test host` on a 20-thread Windows machine, its tests on as many threads, crashed in four or
-  five each run. No upstream issue yet. Tests: `host/loops_test.odin`.
+  handle on the socket driver for polls, of its own. The release had every loop of the process share one of each
+  (`g`), and whichever loop waited took what came. What a loop let go of had left under way (as a host, which removes
+  what it has under way, closes its sockets and lets go of its loop at once) came to another, which read the operation
+  from the pool let go of with the first loop, and died, or found the memory another's operation by then and completed
+  that one with what it was not; and each completion of any loop woke every other, so that one asked to wait went
+  round instead. A full `odin test host` on a 20-thread Windows machine, its tests on as many threads, crashed in three
+  to six each run. No upstream issue yet. Tests: `host/loops_test.odin`.
+- `_Event_Loop.under`, `_Event_Loop.routing`, `_destroy`, `route_completed`: what the system has under way of a loop's
+  is kept (`_Operation.under`), and a loop let go of removes all of it and waits out each completion, by its own port or
+  handed on by another loop, and any thread still handing it one; only then are its port and driver handle closed and
+  its operations' memory let go of. The release (and a port of each loop's alone) left it under way, and the system
+  wrote, later, into the OVERLAPPED and the buffers of what had been let go of. A handle is the loop's it was made on,
+  or tied to: one loop's operation on another's handle completes by that other's port, which hands it on, and so is
+  to be done with before that other loop is let go of. Tests: `host/loops_test.odin`.
 - `_create_socket`, `_open_sync`, `_associate_handle`, `_associate_socket`: what cannot be tied to the loop's port is
   closed, and refused with an error (`Association_Error.No_Event_Loop`, new, where the thread has no loop). The release
   asserted it always could be: with no loop on the thread it was tied to the shared port, or, with no loop left in the

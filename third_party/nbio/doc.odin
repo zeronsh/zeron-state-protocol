@@ -153,6 +153,12 @@ For this reason, prefer `open` and `create_socket` from this package instead.
 `associate_handle`, `associate_file`, and `associate_socket` can be used for
 externally opened files/sockets.
 
+ZSP: on Windows a handle is tied to the completion port of the one loop it was
+made on, or associated with, and with no loop on the thread it is refused
+(`.No_Event_Loop`). An operation of another loop on it completes by that port,
+and is handed on by its loop: so that loop is to keep ticking, and to outlive
+it. A loop let go of removes, and waits out, everything it has under way.
+
 
 **Offsets and positional I/O**:
 
