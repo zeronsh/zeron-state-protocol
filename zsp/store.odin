@@ -40,6 +40,7 @@ Store :: struct {
 	whole:       bool, // the outbox names all that this replica wrote and no full one is known to hold
 	whole_kept:  bool, // as the last checkpoint says
 	stale:       ^[dynamic]Id, // when set, collects rows whose offered cells were dominated
+	revealed:    ^[dynamic]Id, // when set, collects rows placed now that held cells before: see apply
 	clock:       u64, // highest stamp time seen
 	generation:  u64,
 
@@ -679,11 +680,16 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 	for k in after.keys[:after.count] {
 		tree_put(s, &s.shelf, k, print)
 	}
+	// Cells that arrived ahead of their row's first placement were invisible until now, and whoever sent the placement
+	// may not have them; nor may anyone, for who gave them may have lost them since. All its peers are told of them; and
+	// whoever commits may be told of the row too (see node_commit).
+	unseen := before.count == 0 && print != cell_print(c)
+	if unseen && after.count > 0 && s.revealed != nil {
+		append(s.revealed, c.row)
+	}
 	if !replaying {
-		// Cells that arrived ahead of their row's first placement were invisible until now, and
-		// whoever sent the placement may not have them.
 		origin := origin
-		if before.count == 0 && print != cell_print(c) {
+		if unseen {
 			origin = 0
 		}
 		ring_push(&s.events, {c.row, c.slot, c.kind, c.stamp, origin}, &before, &after)
