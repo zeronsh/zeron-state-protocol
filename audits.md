@@ -86,6 +86,7 @@ Mode: every PR.
 | 11-30 | #101 (post-merge) | c11a1be | Claude reviewer | — | clean; a pre-existing LOW (a re-armed detached timeout fires at once) goes into the #68 fix-forward |
 | 11-30 | #68 (post-merge) | f226db8 | Neon 3 | MEDIUM | Windows: a stale IOCP wait packet (0 ms wake, timer armed while idle); macOS: IDENT_TICK left armed while idle; an i64 overflow |
 | 11-30 | #109 (post-merge) | 789577f | Neon 2 | — | clean: zero cost with timing off (no symbols, no calls); no stall with it on |
+| 11-30 | #82 (post-merge) | 65fb723 | Neon 2 | LOW | HIGH and MEDIUM fixed (WING-PC, plus 3 adversarial tests); LOW: _destroy's one non-waiting poll falsely declares stuck past a 64-entry batch or an APC; fix-forward |
 | 11-30 | #82 | 403f6c5 | Neon 2 | HIGH | a zeroed TLS loop after a stuck release: spin, UAF, or corruption of a new loop; MEDIUM: false stuck |
 | 11-30 | #57 | 9e3d96e | Claude reviewer | LOW | a handle used across loops hangs a release silently; fix-forward |
 | 11-30 | #73 | 73111ae | Neon 3 | HIGH | sendfile with 1 SQ slot left double-enqueues splice_op (UAF); an unqueued removal leaks the pipe |
