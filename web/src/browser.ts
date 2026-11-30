@@ -300,10 +300,10 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
       pipes.delete(breakOff);
       port1.close();
     };
-    const breakOff = () => {
+    const breakOff = (again = false) => {
       if (!open) return;
       end();
-      closed();
+      closed(again);
     };
     // Closed from this end, saying so to the worker behind all that was sent: its client told it is broken, all the same.
     const closeSaying = () => {
@@ -315,7 +315,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     port1.onmessage = (e: MessageEvent<Say>) => {
       const say = e.data;
       if (!open) return;
-      if ("close" in say) breakOff();
+      if ("close" in say) breakOff(say.again === true);
       else if ("data" in say) {
         try {
           receive(say.data);

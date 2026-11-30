@@ -115,11 +115,12 @@ const me = crypto.randomUUID();
 const HEARD_WITHIN = 3000;
 
 /** On a pipe: from its client's end, data and credit; from the node's, data. Either may close it. */
-export type Say = { data: Uint8Array } | { credit: number } | { close: true };
+export type Say = { data: Uint8Array } | { credit: number } | { close: true; again?: true }; // `again`: dial again at once, a node there
 
 let device: Node | undefined;
+let compiled: Promise<WebAssembly.Module> | undefined; // the node, once compiled
 let channel: BroadcastChannel;
-const carried = new Set<() => void>(); // pipes carried to the leader: how to break each
+const carried = new Set<(again?: boolean) => void>(); // pipes carried to the leader: how to break each, saying whether to dial again at once
 const waiting = new Map<string, (answer: { value?: unknown; error?: string; name?: string }) => void>();
 const unheard = new Map<string, Shout>(); // said to the leader, and not yet answered
 
@@ -329,7 +330,12 @@ async function hold(o: Options): Promise<void> {
     volume.onStep = gotOn;
     stage++, gotOn();
     if (leaving) return volume.close();
-    const module = await loadModule(o.wasm ? new URL(o.wasm, tab.location.href) : undefined);
+    // Compiled once, and kept for every time this worker holds the store again: under load, compiling the node was the
+    // longest step a worker coming to hold the store took itself (docs/design/tab-leadership.md, cost of a hand-over).
+    const module = await (compiled ??= loadModule(o.wasm ? new URL(o.wasm, tab.location.href) : undefined).catch((e) => {
+      compiled = undefined; // tried again, the next time
+      throw e;
+    }));
     stage++, gotOn();
     if (leaving) return volume.close();
     // Partial unless told otherwise: a browser holds what its tabs watch and ask about, not the whole space.
@@ -349,7 +355,7 @@ async function hold(o: Options): Promise<void> {
   if (leaving) stopNow(node), letGo!(); // closed or put away as it opened
   else if (!stopped) {
     device = node;
-    holderChanged(); // what waited on this worker has it here now
+    holderChanged(true); // what waited on this worker has it here now, and may dial it at once
     leading = epoch;
     channel.postMessage({ leader: true, from: epoch, visible } satisfies Shout);
     gotOn(); // and so there, for whatever asked whether it is as it got nowhere
@@ -446,8 +452,8 @@ function tellSpace(): void {
   tellAll({ space: device?.space });
 }
 
-function breakCarried(): void {
-  for (const breakOff of [...carried]) breakOff();
+function breakCarried(again = false): void {
+  for (const breakOff of [...carried]) breakOff(again);
 }
 
 // ---------------------------------------------------------------- the device, for any tab
@@ -652,8 +658,9 @@ function unlisten(): void {
 // Each ends all of waiting on the one before: the pipes carried to it, which it serves no more, what was sent it, the
 // silence, and that it was asked whether it is there and said nothing. What is still waiting waits on the next afresh,
 // asked whether it is there before it is given up on. (test/worker.ts goes through each of these.)
-function holderChanged(): void {
-  breakCarried();
+// With `again`, the node runs now, here or in the holder heard of: what was broken off dials again at once.
+function holderChanged(again = false): void {
+  breakCarried(again);
   unlisten();
   listen();
   // What was asked while the one before may have run the node, and is unanswered, it may have done as it went.
@@ -726,7 +733,7 @@ function heldBy(e: string, running: boolean): void {
   // What was carried to one that is gone, or to this one as it opened, which served none of it, is waited on no more, and
   // the holder is waited on afresh: as it changes, or comes to run the node. But the first heard of, as this worker has
   // just begun, running the node, is the one all that was carried went to, and was waited on.
-  if (holder === undefined ? !running : e !== holder || (running && leading !== e)) holderChanged();
+  if (holder === undefined ? !running : e !== holder || (running && leading !== e)) holderChanged(running);
   holder = e;
   leading = running ? e : undefined;
   if (!running || doubt) return;
@@ -871,7 +878,7 @@ function connect(port: MessagePort): void {
   let letGo!: () => void;
   const held = new Promise<void>((done) => (letGo = done));
   tabPipes.add(pipe);
-  const breakOff = () => {
+  const breakOff = (again = false) => {
     if (!open) return;
     open = false;
     tabPipeEnded(pipe);
@@ -882,7 +889,7 @@ function connect(port: MessagePort): void {
     echoing.delete(name);
     far.postMessage({ close: true } satisfies Say);
     far.close();
-    toTab({ close: true });
+    toTab(again ? { close: true, again: true } : { close: true });
     port.close();
     letGo();
   };

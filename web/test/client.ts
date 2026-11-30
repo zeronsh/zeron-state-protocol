@@ -1567,6 +1567,22 @@ for (const bad of [
   assert.equal(h.self.waits[h.self.waits.length - 1], 100, "and was slow to after a pipe that was well");
 }
 
+// A pipe that was well, broken off with word that a node is there to dial now, as a browser's tab's is as the store has
+// changed hands and the next runs it, is dialled again at once; one that never came up, later all the same.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  (h.self.closed as (again?: boolean) => void)(true);
+  h.run();
+  assert.equal(h.self.waits[h.self.waits.length - 1], 0, "a pipe that was well, a node there now, was not dialled again at once");
+  h.laters();
+  h.run();
+  (h.self.closed as (again?: boolean) => void)(true); // never came up
+  h.run();
+  assert(h.self.waits[h.self.waits.length - 1] > 0, "a pipe that never came up was dialled again at once");
+}
+
 // A change that throws in the middle of an edit leaves nothing of the edit to be sent later; and what an editor had typed
 // and not yet sealed, in a slot such a change touched, stands, here as at the node.
 {

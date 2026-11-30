@@ -1438,6 +1438,67 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   for (const w of [b, a]) await w.tell({ ask: 9, op: "close", args: [] });
 }
 
+// A pipe carried to a holder that goes is broken off, and its client dials again later, as ever; but one broken off as the
+// next holder comes to run the node says so, and its client dials again at once, rather than wait for its timer to find
+// a node that has been there all along.
+{
+  const store = "dial-again";
+  const a = await worker();
+  await a.tell({ open: { name: store } });
+  await a.tell({ ask: 1, op: "create", args: [] });
+  const b = await worker();
+  await b.tell({ open: { name: store } });
+  await b.tell({ ask: 1, op: "identity", args: [] }); // in line
+  const f = await worker();
+  await f.tell({ open: { name: store } });
+  await f.tell({ ask: 1, op: "identity", args: [] });
+  const said = (port: MessagePort) => {
+    const heard: unknown[] = [];
+    port.onmessage = (e) => void heard.push(e.data);
+    return heard;
+  };
+  const tree = pause(store, "tree"); // the next holder opening the store, a while
+  const first = new MessageChannel();
+  const firstSaid = said(first.port1);
+  await f.tell({ connect: first.port2 });
+  await until("the pipe is carried", () => firstSaid.length > 0); // the leader's credit
+  await a.tell({ ask: 9, op: "close", args: [] });
+  await until("broken off as the holder went", () => firstSaid.some((x) => (x as { close?: true }).close));
+  assert(!firstSaid.some((x) => (x as { again?: true }).again), "told to dial again at once with no node there");
+  await tree.reached;
+  const second = new MessageChannel(); // dialled again as the next opens the store
+  const secondSaid = said(second.port1);
+  await f.tell({ connect: second.port2 });
+  tree.release();
+  await until("broken off as the next came to run the node", () => secondSaid.some((x) => (x as { close?: true }).close));
+  assert(secondSaid.some((x) => (x as { again?: true }).again), `not told to dial again at once, the next running the node: ${JSON.stringify(secondSaid)}`);
+  for (const p of [first.port1, second.port1]) p.close();
+  for (const w of [f, b]) await w.tell({ ask: 9, op: "close", args: [] });
+}
+
+// A worker compiles the node once, however often it comes to hold the store.
+{
+  const compile = WebAssembly.compile;
+  let compiles = 0;
+  WebAssembly.compile = ((bytes: BufferSource) => (compiles++, compile(bytes))) as typeof WebAssembly.compile;
+  try {
+    const w = await worker();
+    await w.tell({ open: { name: "compiled-once" } });
+    await w.tell({ ask: 1, op: "create", args: [] });
+    failFlush = "*";
+    await w.tell({ ask: 2, op: "scope", args: [] }); // and so its node fails, and it lets go of the store
+    await until("its node fails", () => w.said.some((r) => "failed" in r));
+    failFlush = undefined;
+    await until("the store is let go of", () => !locks.has("zsp:compiled-once"));
+    await w.tell({ ask: 3, op: "identity", args: [] }); // holding it again
+    assert.equal(answered(w.said, 3)?.error, undefined, JSON.stringify(answered(w.said, 3)));
+    assert.equal(compiles, 1, `compiled ${compiles} times`);
+    await w.tell({ ask: 9, op: "close", args: [] });
+  } finally {
+    WebAssembly.compile = compile;
+  }
+}
+
 // A holder there answers whoever asks whether it is there, every one: asked again within the second it last answered in, it
 // answers at the end of it, all it was asked since. Else two asking within it would each hear the other ask, wait on that,
 // and give up on a holder there.

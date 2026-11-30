@@ -17,8 +17,11 @@ export interface FarWire extends Wire {
   credit(bytes: number): void;
 }
 
-/** Opens a pipe: `receive` is called for every message and `closed` once. */
-export type Connect = (receive: (data: Uint8Array) => void, closed: () => void) => Wire | undefined;
+/**
+ * Opens a pipe: `receive` is called for every message and `closed` once; with `again` true where a node is there to be
+ * dialled at once, as a browser's tab's is when the store has changed hands and the next runs it.
+ */
+export type Connect = (receive: (data: Uint8Array) => void, closed: (again?: boolean) => void) => Wire | undefined;
 
 export type Level = "debug" | "info" | "warning" | "error";
 

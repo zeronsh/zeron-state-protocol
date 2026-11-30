@@ -962,10 +962,10 @@ export class Client {
   #dial(): void {
     if (this.#done || this.#wire || this.#abandoned || (this.#closed && this.#pending.length === 0)) return; // a client closed dials only to deliver what it wrote
     let over = false;
-    const closed = () => {
+    const closed = (again?: boolean) => {
       if (over) return;
       over = true;
-      this.#lost();
+      this.#lost(again === true);
     };
     this.#hold();
     this.#out = codec.writer();
@@ -998,7 +998,7 @@ export class Client {
     this.#frame(HELLO, w);
   }
 
-  #lost(): void {
+  #lost(again = false): void {
     const well = this.#ready && !this.#faulted;
     this.#forgetHeard();
     this.#wire = undefined;
@@ -1022,10 +1022,10 @@ export class Client {
     }
     this.#sweep();
     if (!this.#closed || this.#pending.length > 0) {
-      // Soon after a pipe that was well; later and later after each that never came up, or that the node found fault
-      // with, since what this client says it would say again.
+      // Soon after a pipe that was well, and at once should a node be there now, as it is told; later and later after each
+      // that never came up, or that the node found fault with, since what this client says it would say again.
       if (well) this.#failures = 0;
-      const wait = Math.min(100 * 2 ** this.#failures, 10000);
+      const wait = well && again ? 0 : Math.min(100 * 2 ** this.#failures, 10000);
       this.#failures++;
       this.#after(wait, () => this.#dial());
     }
