@@ -45,6 +45,7 @@ WINDOW_SAMPLE :: 16 << 10 // a round trip is timed once for so many bytes
 WINDOW_GAIN :: 5 // halves: the window is so many halves of what is delivered in a round trip
 WINDOW_RTT_LEAST :: 20 // ms: the least round trip the window is reckoned for
 WINDOW_RATE_KEPT :: 2000 // ms: the most delivered is that of this long
+WINDOW_LUMP_LEAST :: 64 << 10 // what a lump must be more than: a host seals 60 KiB a message (MAX_PLAIN), and one message is no lump
 
 Window :: struct {
 	size:       u64, // zero until first reckoned: WINDOW_START
@@ -195,7 +196,7 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 	size := WINDOW_GAIN * w.rate * max(w.rtt, WINDOW_RTT_LEAST) / 2
 	extra := min(w.lump - min(w.foretold, w.lump), max(held, size))
 	w.lump_most = max(w.lump_most, extra)
-	if extra >= held - held / 8 && !w.full {
+	if extra >= held - held / 8 && extra > WINDOW_LUMP_LEAST && !w.full {
 		// It took all the window let come, and may take more: as BBR's startup doubles.
 		extra *= 2
 		w.grew = true
