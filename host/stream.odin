@@ -401,8 +401,11 @@ stream_put :: proc(s: ^Stream, op: pipe.Opcode, payload: []byte) {
 // The most a stream is given to send in one turn: the rest waits for the next, which comes at once, so that one
 // with much to say, to one that takes it as fast as it is said, does not keep every other waiting, nor what comes in.
 FLUSH_TURN :: OUT_HIGH / 2
-// And the most all streams together are given in one tick: as yet no less than every stream's turn.
-FLUSH_TICK :: max(int)
+// And the most all streams together are given in one tick, whatever their number: a relay bringing many level at once
+// gave each its turn in the same tick, seven of them 3.8 ms (each 0.5 ms, sealing and sending), and so many more
+// longer still, with what came in meanwhile waiting in the kernel for all of it. Of those it leaves out, each has its
+// turn before any other in the next, which comes at once: so none waits more ticks than there are others with as much to say.
+FLUSH_TICK :: FLUSH_TURN
 
 // Gives every stream a turn, as far as what one tick may send allows: see FLUSH_TICK.
 @(private)

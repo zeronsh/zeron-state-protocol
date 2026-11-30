@@ -611,6 +611,67 @@ stream_takes_turns :: proc(t: ^testing.T) {
 	testing.expect(t, h.more, "a stream with more to say was not given another turn at once")
 }
 
+// Many streams with much to say are given, all of them together, what one tick may send, and no more: a relay bringing
+// several level at once gave each its turn in the same tick, the next waiting in the kernel for all of them. Those left
+// out have their turn first in the next tick, which comes at once.
+@(test)
+streams_take_turns_within_a_tick :: proc(t: ^testing.T) {
+	w: World
+	testing.expect(t, world_init(t, &w, udp = false))
+	defer world_destroy(&w)
+	testing.expect(t, world_ready(&w, direct = false))
+	a := world_space(&w, 1)
+	body := make([]byte, 16000)
+	defer delete(body)
+	for i in 0 ..< 400 {
+		place: [24]byte
+		zsp.put_u64(place[:], 1 << 32 | 5)
+		zsp.put_u64(place[8:], 5)
+		zsp.put_u64(place[16:], u64(i))
+		id := zsp.node_id(&a.node, 1)
+		_ = zsp.node_write(&a.node, {{id, zsp.PLACE, .Place, zsp.node_stamp(&a.node), place[:]}, {id, zsp.DATA, .Value, zsp.node_stamp(&a.node), body}})
+		free_all(context.temp_allocator)
+	}
+	testing.expect(t, world_run(&w, proc(w: ^World, _: rawptr) -> bool {
+		return zsp.store_range(&world_space(w, 0).node.store, zsp.scope_lo(1), zsp.scope_hi(1)).count >= 400
+	}))
+	// The relay has all of it to say again, to A and to B both, as when it brings each level afresh.
+	h := &w.hosts[0]
+	busy: [dynamic]^Stream
+	defer delete(busy)
+	for s in h.streams {
+		if s.session != nil && s.session.ready && (s.session.peer == w.keys[1].device || s.session.peer == w.keys[2].device) {
+			append(&s.session.tasks, zsp.Task{kind = .Fill, lo = zsp.scope_lo(1), hi = zsp.scope_hi(1)})
+			s.session.peer_took = false // nor held to a window, as with a peer that says nothing of what it took
+			append(&busy, s)
+		}
+	}
+	testing.expect_value(t, len(busy), 2)
+	if len(busy) != 2 {
+		return
+	}
+	taken :: proc(busy: []^Stream) -> (each: [2]int) {
+		for s, i in busy {
+			each[i] = int(s.session.taken)
+		}
+		return
+	}
+	// One tick, with nobody reading the other ends meanwhile.
+	before := taken(busy[:])
+	h.more = false
+	streams_flush(h)
+	after := taken(busy[:])
+	given := after - before
+	testing.expectf(t, given[0] + given[1] <= FLUSH_TICK + MAX_PLAIN, "one tick gave its streams %v bytes", given)
+	testing.expect(t, h.more, "streams with more to say were not given another tick at once")
+	// The one left out goes first in the next tick, and is given its turn there.
+	left := 0 if given[0] < given[1] else 1
+	testing.expectf(t, busy[left].turn.waited, "a stream left out of a tick (given %v) does not go first in the next", given)
+	streams_flush(h)
+	again := taken(busy[:]) - after
+	testing.expectf(t, again[left] > 0, "a stream left out of a tick was left out of the next: %v, then %v", given, again)
+}
+
 // A link with much to send, its window open wide, is given what one tick may send, and no more: it filled all of its
 // window in one tick, 5 to 10 ms under a bulk call, what came in meanwhile waiting in the kernel for all of it.
 @(test)
