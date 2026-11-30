@@ -163,17 +163,6 @@ udp_open :: proc(h: ^Host, port: int) -> bool {
 	return true
 }
 
-// A link socket's datagrams go whole or not at all, never in fragments: so that a probe of the path's size that arrives
-// proves the path carries that size unbroken (pipe.link_output), and a packet larger than the path takes is refused, and
-// its link told (links_send), rather than cut up or, sent by GSO, whose segments cannot be cut, dropped (udp_linux.odin).
-// Where the system has no such option, as OpenBSD's IPv4, a probe may arrive in pieces, as it did everywhere before.
-@(private)
-whole :: proc(socket: net.UDP_Socket, option: nbio.Socket_Option) {
-	if err, code := nbio.set_socket_option(socket, option, true); err != nil {
-		report(.Debug, "datagrams may be fragmented: ", fmt.tprint(option, err, code))
-	}
-}
-
 @(private)
 udp_close :: proc(h: ^Host) {
 	u := &h.udp
@@ -295,17 +284,16 @@ address_to :: proc(a: pipe.Address) -> net.Endpoint {
 
 // Sends a datagram, which may be lost, as any may: by IPv6, from the address what is answered came to (local), where
 // that is still bound, else see udp_socket6. True if the system refused it as larger than the path takes, as it may a
-// link's packets, whose sockets fragment nothing (whole).
+// link's packets larger than PACKET, whose sockets fragment nothing (udp_whole.odin).
 @(private)
 udp_send :: proc(h: ^Host, packet: []byte, to: pipe.Address, local: [16]byte = {}) -> (too_big: bool) {
 	u := &h.udp
-	err: net.UDP_Send_Error
 	if pipe.address_is_v4(to) {
-		_, err = net.send_udp(u.socket, packet, address_to(to))
+		return udp_send_whole(u.socket, .IPv4_Dont_Fragment, packet, address_to(to))
 	} else if socket, ok := udp_socket6(h, to, local); ok {
-		_, err = net.send_udp(socket, packet, address_to(to))
+		return udp_send_whole(socket, .IPv6_Dont_Fragment, packet, address_to(to))
 	}
-	return err != nil && net.last_platform_error() == TOO_BIG_CODE
+	return false
 }
 
 // The socket to send to an IPv6 address by, and so the address sent from: ::1's to ::1; to others, the one bound to

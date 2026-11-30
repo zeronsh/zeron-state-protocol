@@ -18,11 +18,23 @@ name :: proc(option: Socket_Option) -> (level, opt: i32, ok: bool) {
 	case .Send_Buffer_Size:    return win.SOL_SOCKET, win.SO_SNDBUF, true
 	case .Receive_Timeout:     return win.SOL_SOCKET, win.SO_RCVTIMEO, true
 	case .IPv6_Only:           return win.IPPROTO_IPV6, win.IPV6_V6ONLY, true
-	case .IPv4_Dont_Fragment:  return win.IPPROTO_IP, 14, true // IP_DONTFRAGMENT
-	case .IPv6_Dont_Fragment:  return win.IPPROTO_IPV6, 14, true // IPV6_DONTFRAG
+	case .IPv4_Dont_Fragment:  return win.IPPROTO_IP, 14, true // IP_DONTFRAGMENT, where IP_MTU_DISCOVER is not had
+	case .IPv6_Dont_Fragment:  return win.IPPROTO_IPV6, 14, true // IPV6_DONTFRAG, likewise
 	}
 	return 0, 0, false
 }
+
+// IP_MTU_DISCOVER and IPV6_MTU_DISCOVER, from Windows 10 1809 (and Server 2019): a mode, as Linux's, of which
+// IP_PMTUDISC_PROBE sets DF and refuses only what is larger than the interface, heeding no ICMP of the path's size,
+// which anyone may forge; where they are not had, IP_DONTFRAGMENT and IPV6_DONTFRAG, which heed it.
+@(private="file")
+MTU_DISCOVER :: 71
+@(private="file")
+PMTUDISC_DO :: 1
+@(private="file")
+PMTUDISC_DONT :: 2
+@(private="file")
+PMTUDISC_PROBE :: 3
 
 // Windows wants a BOOL (an int) for each flag, an int for a size, and a DWORD of milliseconds for a timeout.
 @(private="package")
@@ -32,6 +44,12 @@ _set_socket_option :: proc(s: net.Socket, option: Socket_Option, value: Socket_O
 	res: i32
 	switch v in value {
 	case bool:
+		if option == .IPv4_Dont_Fragment || option == .IPv6_Dont_Fragment {
+			mode := i32(PMTUDISC_PROBE if v else PMTUDISC_DONT)
+			if win.setsockopt(win.SOCKET(s), level, MTU_DISCOVER, &mode, size_of(mode)) == 0 {
+				return .None, 0
+			}
+		}
 		x := win.BOOL(v)
 		res = win.setsockopt(win.SOCKET(s), level, opt, &x, size_of(x))
 	case int:
@@ -66,6 +84,12 @@ _socket_option :: proc(s: net.Socket, option: Socket_Option) -> (value: Socket_O
 	if !ok { return nil, .Unsupported, 0 }
 	x: i32
 	n := i32(size_of(x))
+	if option == .IPv4_Dont_Fragment || option == .IPv6_Dont_Fragment {
+		if win.getsockopt(win.SOCKET(s), level, MTU_DISCOVER, ([^]u8)(&x), &n) == 0 {
+			return x == PMTUDISC_DO || x == PMTUDISC_PROBE, .None, 0
+		}
+		n = size_of(x)
+	}
 	if win.getsockopt(win.SOCKET(s), level, opt, ([^]u8)(&x), &n) != 0 {
 		return nil, .System, int(win.WSAGetLastError())
 	}

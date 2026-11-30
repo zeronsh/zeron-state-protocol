@@ -4,6 +4,7 @@ package host
 import "core:net"
 import "core:sys/linux"
 import "../pipe"
+import "../nbio"
 
 // On Linux a link's packets go out many to a system call, and, when they are all of a size as a bulk transfer's are,
 // as one buffer the kernel cuts into datagrams itself (UDP_SEGMENT); and they come in many to a call.
@@ -74,9 +75,34 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = 
 	}
 	for sent := 0; sent < b.n; {
 		n, err := linux.sendmmsg(fd, msgs[sent:b.n], {.NOSIGNAL})
-		if err == .EMSGSIZE { // of the first of them, alone: those before it went
+		if err == .EMSGSIZE && b.sizes[sent] > pipe.PACKET { // of the first of them, alone: those before it went
 			b.too_big[sent] = true
 			sent += 1
+			continue
+		}
+		if err == .EMSGSIZE {
+			// No larger than every path carries, as by an interface narrower than PACKET and its header: it, and those
+			// after it no larger, go again in fragments (udp_whole.odin).
+			end := sent + 1
+			for end < b.n && b.sizes[end] <= pipe.PACKET {
+				end += 1
+			}
+			option := nbio.Socket_Option.IPv4_Dont_Fragment if v4 else .IPv6_Dont_Fragment
+			if !in_pieces(socket, option) {
+				sent += 1 // dropped, as any datagram may be
+				continue
+			}
+			for sent < end {
+				n, err = linux.sendmmsg(fd, msgs[sent:end], {.NOSIGNAL})
+				if err != .NONE || n <= 0 {
+					break
+				}
+				sent += n
+			}
+			whole(socket, option)
+			if sent < end {
+				return
+			}
 			continue
 		}
 		if err != .NONE || n <= 0 {
