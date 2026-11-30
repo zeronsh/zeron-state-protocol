@@ -70,6 +70,8 @@ export class OpfsVolume implements Volume {
   #files = new Set<OpfsFile>(); // open
   /** How many things have been done to its files, tries included: that whoever uses it is getting on, not stuck. */
   steps = 0;
+  /** Called as each of those is done. */
+  onStep?: () => void;
   /**
    * How often a file of it failed to be written, cut short or flushed: what was being made durable then may or may not be,
    * for what was written of it may be read back once the store is opened again, though its flush failed.
@@ -92,7 +94,7 @@ export class OpfsVolume implements Volume {
     for await (const [name, handle] of (this.#dir as unknown as AsyncIterable<[string, FileSystemHandle]>)) {
       if (handle.kind === "file") names.push(name);
     }
-    this.steps++;
+    this.#stepped();
     return names;
   }
 
@@ -117,7 +119,12 @@ export class OpfsVolume implements Volume {
 
   // Counts what is done, as it is done, however it went.
   #step<T>(p: Promise<T>): Promise<T> {
-    return p.finally(() => void this.steps++);
+    return p.finally(() => this.#stepped());
+  }
+
+  #stepped(): void {
+    this.steps++;
+    this.onStep?.();
   }
 
   #wait(ms: number): Promise<boolean> {
