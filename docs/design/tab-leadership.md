@@ -51,7 +51,7 @@ runs:
 
 | all cores busy | leader hidden, run 3 | leader hidden, run 4 | leader visible, run 3 | leader visible, run 4 |
 |---|---|---|---|---|
-| writes done in 15 s (of 60) | 8 | 24 | 60 | 60 |
+| writes acknowledged in 15 s (of 60) | 7 | 23 | 60 | 60 |
 | write acknowledged, p50 / p95 / max | 19.8 / never / never | 1.7 / 6646.7 / never | 1.0 / 5.6 / 8.8 | 0.9 / 1.7 / 5.1 |
 | the write left waiting: acknowledged after | 13817 ms | 5638 ms | | |
 | characters shown in 15 s (of 60) | 12 | 6 | 60 | 60 |
