@@ -241,10 +241,12 @@ credential gives it too. The same as it has changes nothing, however often it is
 dialled from then on, and by what was dialled already once its handshake ends, nothing dialled being cut short for it. A relay
 that refused the one before, or is yet to say, is dialled again with the new one soon after, a second after it was last
 dialled at the soonest, however often the credential changes. A session already let in is asked at once whether it is still
-there, and its relay dialled again with the new one meanwhile, as soon: one that answers goes on, and presents the new one when it is next dialled, rather than
-being let go of for a session the relay may yet refuse (a dialler is told only when it is refused); one that does not, as when
-its relay has gone without a word, a machine or a network gone, is had in its place already, rather than once the session is
-given up on, a minute on, and then dialled again. Every
+there, and has a round trip's time to answer, 3 s: one that answers goes on, and presents the new one when it is next dialled,
+rather than being let go of for a session the relay may yet refuse (a dialler is told only when it is refused); one that does
+not, as when its relay has gone without a word, a machine or a network gone, is let go of then, and its relay dialled again
+with the new one, rather than once the session is given up on, a minute on. A relay is reached one way at a time, by one
+session, never by a second beside the first, which relayed calls and new windows would wait on, and which all that came in by
+one would go back by. Every
 worker hears of every credential given, and one that begins asks the others for the newest they know, so whichever runs the
 node next presents the newest any tab gave. Newest by a clock of the machine's own and of what was given: what is given anew is
 counted later than anything its worker has heard of, though the machine's clock was set back since; what a tab gave before,

@@ -176,6 +176,8 @@ interface Silent {
   to(address: string): void;
   /** Of connections a browser made through it: how many, how many are still open, and whether the first is. */
   browsers(): { made: number; open: number; first: boolean };
+  /** The most a browser has had open through it at once. */
+  most(): number;
   close(): void;
 }
 const silents: Silent[] = [];
@@ -184,13 +186,14 @@ async function silent(address: string): Promise<Silent> {
   const hushes = new Set<() => void>();
   const sockets = new Set<Socket>();
   const browsers = { made: 0, open: 0, first: false };
+  let most = 0;
   const server: Server = tcp((from: Socket) => {
     // A browser's says what it is, as zspd's does not; and is let go of once the browser closes it, or says it is closing
     // it, as it does at once, whether anything answers or not.
     from.once("data", (d: Buffer) => {
       if (!/^user-agent:.*Chrome/im.test(d.toString("latin1"))) return;
       const first = ++browsers.made === 1;
-      browsers.open++, (browsers.first ||= first);
+      browsers.open++, (browsers.first ||= first), (most = Math.max(most, browsers.open));
       let open = true;
       const gone = () => {
         if (!open) return;
@@ -242,6 +245,7 @@ async function silent(address: string): Promise<Silent> {
     },
     to: (address) => (to = address),
     browsers: () => ({ ...browsers }),
+    most: () => most,
     close: () => {
       server.close();
       for (const s of sockets) s.destroy();
@@ -943,9 +947,11 @@ const tests: Record<string, () => Promise<void>> = {
   },
   // The relay a device's session is admitted by goes without a word, as a machine or a network may go: nothing more comes
   // of it, and nothing says it has gone, until a ping goes unanswered a minute on. Another comes in its place, which lets
-  // in only another credential, and the device is given that one just then, as the old expires: it is presented at once,
-  // to the relay come in its place, rather than once the old session is found gone. (As tab_credential once failed on
-  // CI's Windows, its relay killed just before, and its going not yet seen.)
+  // in only another credential, and the device is given that one just then, as the old expires: the session is asked
+  // whether it is there, given up on in a round trip's time (RENEW_WAIT, 3 s), not a minute, and the relay come in its
+  // place dialled with the new one. One relay is reached one way at a time: never by a second session beside the first,
+  // which relayed calls and windows would wait on, and which all that came in by one would go back by. (As tab_credential
+  // once failed on CI's Windows, its relay killed just before, and its going not yet seen.)
   async tab_credential_unseen() {
     let r = await relay("first");
     const way = await silent(r.address);
@@ -978,19 +984,19 @@ const tests: Record<string, () => Promise<void>> = {
     const t = Date.now();
     await call(a, "setCredential", "cu", "second");
     await call(a, "put", "cu", "notes", ["two"]);
-    // In less time than the session asked whether it is there has to answer, fifteen seconds: not once it is given up on.
+    // In a few seconds, not a minute, nor fifteen seconds, as long as a session pinged for being quiet has to answer.
     await eventually(() => titles === "one,two", "one set as the relay went without a word is presented, to the one in its place", 10000);
     console.log(`     presented, and what was written after delivered, ${Date.now() - t} ms after it was set`);
-    // And once the session before is given up on, unanswered fifteen seconds on, what took its place is the way to the
-    // relay: nothing is dialled again.
+    // One way to the relay at a time: the second dialled only once the first was let go of.
     await eventually(() => way.browsers().open === 1, "the session before given up on", 30000);
-    expectEqual(way.browsers(), { made: 2, open: 1, first: false }, "the device's sessions with the relays");
+    expectEqual({ ...way.browsers(), most: way.most() }, { made: 2, open: 1, first: false, most: 1 }, "the device's sessions with the relays");
     await call(a, "put", "cu", "notes", ["three"]);
     await eventually(() => titles === "one,two,three", "what is written after, through what took its place", 20000);
     watching.close();
   },
   // A credential set while the relay the device's session is admitted by is there: the session answers when asked
-  // whether it is, and goes on as it is, rather than being let go of for one that may yet be refused; nothing is lost.
+  // whether it is, and goes on as it is, rather than being let go of for one that may yet be refused; nothing else is
+  // dialled, and nothing is lost.
   async tab_credential_answered() {
     const r = await relay(""); // which lets in whatever is presented
     const way = await silent(r.address);
@@ -1013,7 +1019,8 @@ const tests: Record<string, () => Promise<void>> = {
     await call(a, "put", "ca", "notes", ["two"]);
     await eventually(() => titles === "one,two", "what the device wrote after", 20000);
     await eventually(() => way.browsers().open === 1, "what was dialled meanwhile let go of, if anything was", 20000);
-    expectEqual(way.browsers().first, true, "the session the relay admitted first, which answered, still open");
+    // Nothing dialled meanwhile: the session, which answered, still open, the only one there has been.
+    expectEqual({ ...way.browsers(), most: way.most() }, { made: 1, open: 1, first: true, most: 1 }, "the device's sessions with the relay, a credential set as it answers");
     // Tabs opening the device with the credential it has, as every tab that opens it gives its own: nothing is dialled
     // for it, however many.
     const made = way.browsers().made;
