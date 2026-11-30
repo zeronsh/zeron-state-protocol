@@ -564,7 +564,13 @@ acknowledged says nothing of their having been delivered; and a stream's own `af
 its header neither, until stream 0 has been written as far as its `after`, so that what is kept is only what stream 0 has to send anyway. Beyond
 that, 64 KiB is kept from streams of urgency above 3, for those of 3 or below. Else a window taken whole by what waits for stream 0 would never be
 raised again. A sender should serve streams most urgent first, and within an urgency give a turn of a packet to each, first to those that
-had lately nothing to send. Out-of-order data, held, is bounded by these windows.
+had lately nothing to send. But stream 0 is the session's own (sync, roster, acknowledgements of cells), and no urgency said of
+another stream may hold it back, for a session's liveness cannot hang on its applications behaving: while it has something
+it may send, a sender gives it, of each round trip's sending (a congestion window), one packet or an eighth of the stream data
+sent, whichever is more, however urgent the rest, and takes it first in a packet once it is owed a packet. Nothing is put by
+for it while it has nothing it may send, and no more than a packet while it waits. Nor is it kept from that share by what the
+sender will hold: of that, stream 0 may always have an eighth, and 16 KiB at the least, whatever was handed the rest first.
+The other streams keep strict priority among themselves. Out-of-order data, held, is bounded by these windows.
 
 The device with the lesser key dials. Devices that share a relay swap candidate addresses, 18 bytes each (IPv6 or mapped IPv4, then port, big-endian), in signals of kind 0, and
 both send to all of the other's at once. A device sends nothing to, and answers nothing from, an address that is not one peer's: port 0, 0/8, 224/4 and
