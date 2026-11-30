@@ -82,6 +82,7 @@ Mode: every PR.
 | 11-30 | #82 | 403f6c5 | Neon 2 | HIGH | a zeroed TLS loop after a stuck release: spin, UAF, or corruption of a new loop; MEDIUM: false stuck |
 | 11-30 | #57 | 9e3d96e | Claude reviewer | LOW | a handle used across loops hangs a release silently; fix-forward |
 | 11-30 | #73 | 73111ae | Neon 3 | HIGH | sendfile with 1 SQ slot left double-enqueues splice_op (UAF); an unqueued removal leaks the pipe |
+| 11-30 | #73 | cf7aa63 | Neon 3 | — | clean; signed off (5 HIGHs closed, revert-checked) |
 | 11-30 | #73 | 2875e00 | Neon 3 | HIGH | sendfile removal leaks and spins; removal ignored mid-sendfile; unsubmitted close not voided; unqueued removals leak |
 
 ## web runtime (node.ts, worker, browser, timers) and TS client
