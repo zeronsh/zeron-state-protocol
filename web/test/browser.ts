@@ -90,20 +90,22 @@ let pageNodeRows = 0;
 
 const zsp = {
   /** For a measurement: so many writes of one row each, in turn, and how long each took to be acknowledged, in ms. */
-  async measureWrites(name: string, n: number): Promise<number[]> {
+  async measureWrites(name: string, n: number, budget: number): Promise<number[]> {
+    const end = performance.now() + budget;
     const c = clientOf(name);
     for (let i = 0; i < 1000 && !c.may(1, "write"); i++) await sleep(10);
     const out: number[] = [];
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < n && performance.now() < end; i++) {
       const t = performance.now();
-      await c.write(1, (change) => change.insert(Note, "measure-w", Date.now() * 1000 + i, { title: "w" + i }));
-      out.push(performance.now() - t);
+      const done = await Promise.race([c.write(1, (change) => change.insert(Note, "measure-w", Date.now() * 1000 + i, { title: "w" + i })).then(() => true), sleep(Math.max(0, end - t)).then(() => false)]);
+      out.push(done ? performance.now() - t : -(performance.now() - t)); // below zero: not acknowledged in the budget
       await sleep(20);
     }
     return out;
   },
   /** And so many characters typed, one at a time, and how long each took to be shown live by another client, in ms. */
-  async measureText(name: string, n: number): Promise<number[]> {
+  async measureText(name: string, n: number, budget: number): Promise<number[]> {
+    const end = performance.now() + budget;
     const w = clientOf(name);
     const r = devices.get(name)!.client({ linger: 200 });
     for (let i = 0; i < 1000 && !(w.may(1, "write") && r.may(1, "read")); i++) await sleep(10);
@@ -114,11 +116,11 @@ const zsp = {
     const win = r.window({ scope: 1, list: "measure-t", table: Doc, size: 1 }, (st) => void (shown = st.rows[0]?.body.length ?? -1));
     for (let i = 0; i < 3000 && shown < 0; i++) await sleep(1);
     const out: number[] = [];
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < n && performance.now() < end; i++) {
       const t = performance.now();
       editor.append("x");
-      for (const end = performance.now() + 30000; performance.now() < end && shown < i + 1; ) await sleep(1);
-      out.push(performance.now() - t);
+      while (performance.now() < end && shown < i + 1) await sleep(1);
+      out.push(shown >= i + 1 ? performance.now() - t : -(performance.now() - t));
       await sleep(50);
     }
     win.stop();
@@ -126,21 +128,23 @@ const zsp = {
     return out;
   },
   /** And so many windows opened on 50 of 200 rows, each by a client of its own once it may read, until they show, in ms. */
-  async measureWindows(name: string, n: number): Promise<number[]> {
+  async measureWindows(name: string, n: number, budget: number): Promise<number[]> {
+    const end = performance.now() + budget;
     const c = clientOf(name);
     for (let i = 0; i < 1000 && !c.may(1, "write"); i++) await sleep(10);
     await c.write(1, (change) => {
       for (let i = 0; i < 200; i++) change.insert(Note, "measure-o", i + 1, { title: "r" + i });
     });
     const out: number[] = [];
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < n && performance.now() < end; i++) {
       const o = devices.get(name)!.client({ linger: 200 });
-      for (let k = 0; k < 3000 && !o.may(1, "read"); k++) await sleep(1);
+      while (performance.now() < end && !o.may(1, "read")) await sleep(1);
       const t = performance.now();
       let st: State<typeof Note> | undefined;
       const win = o.window({ scope: 1, list: "measure-o", table: Note, size: 50 }, (s) => (st = s));
-      for (const end = performance.now() + 30000; performance.now() < end && !(st && st.status !== "loading" && st.rows.length >= 50); ) await sleep(1);
-      out.push(performance.now() - t);
+      const shows = () => st !== undefined && st.status !== "loading" && st.rows.length >= 50;
+      while (performance.now() < end && !shows()) await sleep(1);
+      out.push(shows() ? performance.now() - t : -(performance.now() - t));
       win.stop();
       await o.close().catch(() => {});
       await sleep(50);

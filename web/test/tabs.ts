@@ -218,9 +218,12 @@ const pageTrace = (p: Page, who: string) => p.evaluate(`const bc = new Broadcast
   addEventListener("pagehide", () => log("TR ${who}-page " + Date.now() % 1000000 + " pagehide")); for (const ev of ["freeze", "resume", "visibilitychange"]) document.addEventListener(ev, () => log("TR ${who}-page " + Date.now() % 1000000 + " " + ev + " " + document.visibilityState)); 1`);
 
 const quantiles = (xs: number[]) => {
-  const s = [...xs].sort((a, b) => a - b);
-  const q = (f: number) => s[Math.min(s.length - 1, Math.floor(f * s.length))];
-  return { n: s.length, p50: +q(0.5).toFixed(1), p95: +q(0.95).toFixed(1), max: +s[s.length - 1].toFixed(1) };
+  // Any not done in its budget counts as never done: as long as it had been waited on, and more than any done.
+  const unfinished = xs.filter((x) => x < 0).length;
+  const s = xs.map((x) => (x < 0 ? Infinity : x)).sort((a, b) => a - b);
+  const q = (f: number) => (s.length ? s[Math.min(s.length - 1, Math.floor(f * s.length))] : NaN);
+  const r = (x: number) => (Number.isFinite(x) ? +x.toFixed(1) : String(x));
+  return { n: s.length, unfinished, waitedLongest: +Math.max(0, ...xs.map(Math.abs)).toFixed(1), p50: r(q(0.5)), p95: r(q(0.95)), max: r(s[s.length - 1] ?? NaN) };
 };
 const tests: Record<string, () => Promise<void>> = {
   // For a measurement, not a test (MEASURE=1): a visible tab writing, typing and opening windows, its device's leader in a
@@ -231,7 +234,7 @@ const tests: Record<string, () => Promise<void>> = {
     await chrome?.close();
     chrome = await Chrome.launch({ throttled: true, headed: !process.env.HEADLESS });
     try {
-      for (const where of ["hidden", "visible"] as const) {
+      for (const where of ["visible", "hidden"] as const) {
         const store = `ml-${where}`;
         // Hidden: a tab, the writer opened after it in the same window. Visible: each in a window of its own, side by side.
         const inWindow = async (left: number) => {
@@ -246,10 +249,10 @@ const tests: Record<string, () => Promise<void>> = {
         const writer = where === "hidden" ? await page() : await inWindow(0);
         await call(writer, "device", store);
         const seen = { leader: await call<string>(leader, "visibility"), writer: await call<string>(writer, "visibility") };
-        const writes = await call<number[]>(writer, "measureWrites", store, 60);
-        const text = await call<number[]>(writer, "measureText", store, 60);
-        const windows = await call<number[]>(writer, "measureWindows", store, 30);
-        console.log(`     MEASURE leader ${where} (leader ${seen.leader}, writer ${seen.writer}): ` + JSON.stringify({ writeAck: quantiles(writes), liveText: quantiles(text), windowOpen: quantiles(windows) }));
+        const say = (what: string, xs: number[]) => console.log(`     MEASURE leader ${where} (leader ${seen.leader}, writer ${seen.writer}) ${what}: ${JSON.stringify(quantiles(xs))}`);
+        say("writeAck", await call<number[]>(writer, "measureWrites", store, 60, 20000));
+        say("liveText", await call<number[]>(writer, "measureText", store, 60, 20000));
+        say("windowOpen", await call<number[]>(writer, "measureWindows", store, 30, 20000));
         for (const p of [writer, leader]) await gone(p);
       }
     } finally {
