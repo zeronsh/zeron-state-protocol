@@ -40,6 +40,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | handover-cost | ask | 2/3 | the coordinator: find why hand-over grows with store size (a phase breakdown at 2k/20k/100k, Linux and WING-PC); make store open lazy or incremental before tuning TENURE; coordinate with read-fail |
 | — | tab-leadership PR 2 | ask | 3 | after handover-cost; brings follower holderVisible, holder cleared on {left}, and the timestamps |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
+| — | identity-files | hold | 3 | after device-secret: the same rule for the keyring, roster, address and token file, relay secrets, volume-node identity and OPFS keys; a table first |
 | — | device-secret | hold | 3 | URGENT: device_secret replaces device.key on any read failure (EACCES, EIO, a Windows CreateFileW failure); a new secret only on Not_Exist, created exclusively; Claude reviewer 3 reviews it |
 | — | read-fail | hold | 3 | TOP: PR 1 = the log fix plus its sim mode. Then the "error taken as absent" audit across every backend (native Disk, OPFS store and volume, volume-node/sqlite, the DO's storage.js, remote.odin R2, roster/keys/address loads (keys first), find pages); table first, then PRs by backend |
 | — | (remote byte loss) | hold | 3? | seed 70200021, paused for read-fail |
