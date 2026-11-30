@@ -5,8 +5,10 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer as http } from "node:http";
 import { createServer as tcp, connect as dial, type AddressInfo, type Server, type Socket } from "node:net";
+import { appendFileSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Chrome, findChrome, type Page } from "./chrome.ts";
+import { Chrome, findChrome, LEFT, type Page } from "./chrome.ts";
 import { ready, testBundle } from "./bundle.ts";
 import { cleanUp, node, procs, relayKeeps, ROOT, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
 import { Client, columns } from "../src/client.ts";
@@ -1225,6 +1227,15 @@ const tests: Record<string, () => Promise<void>> = {
     await call(follower, "device", "cf");
     await call(follower, "put", "cf", "notes", ["one"]);
     expectEqual(await call<boolean>(follower, "closeDevice", "cf"), true, "a client of a closed device was not told");
+  },
+  // A profile a Chrome of these tests left, held still as it closed, is removed as the next Chrome is launched.
+  async tab_profile_left() {
+    const left = mkdtempSync(join(tmpdir(), "zsp-chrome-"));
+    writeFileSync(join(left, "Local State"), "{}");
+    appendFileSync(LEFT, left + "\n");
+    await chrome?.close();
+    chrome = await Chrome.launch();
+    if (existsSync(left)) throw new Error(`a profile left held was not removed as the next Chrome was launched: ${left}`);
   },
   // What a tab asked of another's node, which went as it did it, is said to have failed, for it may have been done: it is
   // not done again by the next to run the device.
