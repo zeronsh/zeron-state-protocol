@@ -16,7 +16,7 @@ local ANSWER, FETCH = 34, 35
 type Said = { kind: number, body: string }
 
 local function harness()
-	local self = { said = {} :: { Said }, receive = nil :: any, closed = nil :: any, deferred = {} :: { any }, later = {} :: { any }, waits = {} :: { number }, timers = 0, closes = 0, connects = 0, refuse = false, throws = false, sizes = {} :: { number }, partial = "", clock = function(): number
+	local self = { said = {} :: { Said }, receive = nil :: any, closed = nil :: any, deferred = {} :: { any }, later = {} :: { any }, waits = {} :: { number }, timers = 0, closes = 0, connects = 0, refuse = false, throws = false, close_throws = false, sizes = {} :: { number }, partial = "", clock = function(): number
 		return 1800000000
 	end }
 	local function run()
@@ -97,6 +97,9 @@ local function harness()
 				end,
 				close = function()
 					self.closes += 1
+					if self.close_throws then
+						error("the pipe threw as it closed", 0)
+					end
 				end,
 			}
 		end,
@@ -3975,6 +3978,61 @@ for _, why in { "no node", "no right" } do
 	h.run()
 	assert(flushed.done and flushed.ok == false and type(flushed.why) == "string", `{why}: flushed() did not say it failed`)
 	assert(h.self.timers == 0, `{why}: a client closed keeps something awake`)
+end
+
+-- A client closed with a write unacknowledged, whose pipe throws as it is let go of once that write is acknowledged:
+-- flushed() says so, rather than waiting for ever, and nothing is thrown into the host's turn.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	h.client:write(1, function(change)
+		change.insert(Note, "a", 1, { title = "t" })
+	end)
+	h.run()
+	h.client:close()
+	local flushed = waited(function()
+		return h.client:flushed()
+	end)
+	h.run()
+	h.self.close_throws = true
+	local fine, thrown = pcall(function()
+		local w = codec.writer()
+		codec.put_varint(w, 1000000)
+		h.tell(ACK, codec.string(w))
+		h.run()
+	end)
+	assert(fine, `letting go of the pipe of a client closed threw at nobody: {thrown}`)
+	assert(flushed.done and flushed.ok == false and string.find(tostring(flushed.why), "threw as it closed", 1, true), `flushed() was not told what the pipe threw: {flushed.why}`)
+	assert(h.self.timers == 0, "a client closed whose pipe threw as it was let go of keeps something awake")
+end
+
+-- And one whose pipe says nonsense, as a frame longer than any, and throws as it is let go of for it: flushed() says so,
+-- nothing is thrown into the pipe's own turn, and the client dials no more.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	h.client:write(1, function(change)
+		change.insert(Note, "a", 1, { title = "t" })
+	end)
+	h.run()
+	h.client:close()
+	local flushed = waited(function()
+		return h.client:flushed()
+	end)
+	h.run()
+	h.self.close_throws = true
+	local fine, thrown = pcall(function()
+		h.self.receive(string.rep("\128", 6))
+		h.run()
+		h.laters()
+		h.run()
+	end)
+	assert(fine, `nonsense from the pipe of a client closed threw at nobody: {thrown}`)
+	assert(flushed.done and flushed.ok == false and string.find(tostring(flushed.why), "threw as it closed", 1, true), `flushed() was not told what the pipe threw: {flushed.why}`)
+	assert(h.self.connects == 1, "a client closed whose pipe threw as it was let go of dialled again")
+	assert(h.self.timers == 0, "a client closed whose pipe threw as it was let go of keeps something awake")
 end
 
 -- A client closed with a write unacknowledged, whose pipe is lost, dials again for it as it would open: and should asking
