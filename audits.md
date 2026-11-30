@@ -74,6 +74,7 @@ Mode: every PR.
 |---|---|---|---|---|---|
 | 11-30 | #79 (post-merge) | 155fd11 | Neon 3 | — | clean |
 | 11-30 | #44 (post-merge) | b2a4057 | Claude reviewer 3 | LOW | the inherit lint misses 14 ways to make an inheritable fd (none in shipped code); fix-forward after #33 |
+| 11-30 | #101 (post-merge) | c11a1be | Claude reviewer | — | clean; a pre-existing LOW (a re-armed detached timeout fires at once) goes into the #68 fix-forward |
 | 11-30 | #68 (post-merge) | f226db8 | Neon 3 | MEDIUM | Windows: a stale IOCP wait packet (0 ms wake, timer armed while idle); macOS: IDENT_TICK left armed while idle; an i64 overflow |
 | 11-30 | #82 | 403f6c5 | Neon 2 | HIGH | a zeroed TLS loop after a stuck release: spin, UAF, or corruption of a new loop; MEDIUM: false stuck |
 | 11-30 | #57 | 9e3d96e | Claude reviewer | LOW | a handle used across loops hangs a release silently; fix-forward |
