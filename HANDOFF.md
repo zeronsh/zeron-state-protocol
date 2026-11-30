@@ -50,7 +50,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
 | — | find-joins | sweep | 2 | TOP: #112 audit HIGHs (exponential nested joins, new and pre-existing); Match LOW; then words_renewed at default sizes |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
-| #104 | echo-by-peer | timers | 3 | 0db65fd with Claude reviewer 3: a peer tag only among this node's own dials to one relay key; live-text echo follow-up next |
+| — | live-echo-guard | timers | 1 | bd3004b: the zero-frames guard test plus a SPEC line; PR after #104 |
 | #115 | adopt-stage-1 | adopt | 3 | Neon at e33fccb: P115-9/10/11 in call_finish, then ready to sign off |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
 | — | tls-fixes | e2e | 3 | after tmp-clean: answer a CertificateRequest; refuse messages spanning a key change; constant-time relay token |
@@ -119,7 +119,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #122 (90f2546): main's selftest expects web-renew, by the owner;
 - #121 (86a005d), Tier 3 (wire), signed off by the Claude reviewer: #111's fix-forward plus §5.1 masking;
 - #128 (2e4dcaf): tab tests hold to the browser's real bound, with a 90 s outer cap (option 3; tests only);
-- #114 (bfc689d): the tab-leadership design, signed off by Neon after three rounds.
+- #114 (bfc689d): the tab-leadership design, signed off by Neon after three rounds;
+- #104 (d4d1795), Tier 3, signed off by Claude reviewer 3; SPEC §13: a relay's key names one store.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption, PR 2 note (Claude reviewer 3):** when host saves move off the loop, no acknowledgement of a cell lawful only under the staged roster may go out before that roster is kept; otherwise the old roster at the next start would sweep it.
