@@ -26,21 +26,30 @@ Each change is its own command, so each is one `node_take`, one tick.
 | Linux (cloud box, ext4, heavily loaded) | single | 5.3 ms | 16.5 ms | 17.0 ms | 1 / 0 |
 | Linux | admit burst of 20 (0.31 s) | 12.4 ms | 64.5 ms | 64.7 ms | 9 / 3 |
 | Linux | revoke burst of 20 (0.15 s) | 5.6 ms (42 takes) | 38.6 ms | 38.8 ms | 2 / 2 |
-| macOS (home-laptop, APFS, F_FULLFSYNC) | | MACOS | | | |
+| macOS (home-laptop: M5 Max, APFS, F_FULLFSYNC), 2 runs | single | 35.2, 34.8 ms | 43.0, 37.1 ms | 43.2, 37.3 ms | 21 / 21, 21 / 21 |
+| macOS | admit burst of 20 (1.0 s) | 34.2, 33.3 ms | 37.6, 36.7 ms | 37.8, 36.9 ms | 22 / 22 |
+| macOS | revoke burst of 20 (0.94-0.97 s) | 34.4, 34.4 ms (42 takes) | 45.2, 47.5 ms | 45.3, 47.6 ms | 42 / 42 |
 | Windows (WING-PC, NTFS) | | WINDOWS | | | |
 
-Bursts do not chain within one tick: each admin command waits for the node's answer before the next, so a burst is
-back-to-back stalls, the loop free between them for as long as a command takes to connect again. On a relay that
+On macOS every roster change is a stall of 33-48 ms, about ten F_FULLFSYNCs at 3.5 ms each (the keys, `roster.old`
+and the roster, each file and directory; then the checkpoint's syncs), whatever else the node is doing: the spread is
+small because the drive's flush is the cost. Linux's numbers are lower and noisier, on a shared, loaded box.
+
+No single change reaches 100 ms. Bursts do not chain within one tick either: each admin command waits for the node's
+answer before the next, so a burst is back-to-back stalls, the loop free between them only for as long as a command
+takes to connect again. But they nearly chain: on macOS an admit burst of 20 held the loop for 731-753 ms of the 1.0 s
+it took, about three quarters of the time, and a revoke burst the same. On a relay that
 serves many spaces the stalls add up across spaces instead: each space's roster change is its own `node_take`, on the
 one loop, so N spaces whose rosters change at once (as an organisation re-keys, or a relay restarts and its peers pass
-it the rosters it missed) stall it for about N times the per-change worst, serially. At the Linux worst of 64 ms, two
-spaces at once pass 100 ms; at macOS's MACOS_WORST, RELAY_N spaces.
+it the rosters it missed) stall it for about N times the per-change worst, serially. This is computed from the per-change numbers, not measured
+on a relay: at the Linux worst of 64 ms, two spaces at once pass 100 ms; at macOS's 33-48 ms, three.
 
 What async adoption removes is all of it but the in-memory work: parsing and checking the roster's signatures, the
 sweep's plan, re-authorizing sessions. The saves' and checkpoint's syncs go to the disk thread.
 
 The once-per-store `dir_make` (#40: a store's directory, made where none was, synced with its parent and every new
-one above it) is on the loop too, at the first write or key save of a new space: DIRMAKE on macOS. It is not part of
+one above it) is on the loop too, at the first write or key save of a new space: 4.4-4.6 ms on macOS, worst 8.2-11.9 ms (20 stores, one and two levels new; 0.3-0.4 ms on
+Linux), once in a store's life. It is not part of
 this design, but the implementation can make it the thread's as one more save (see **The host**).
 
 ## What node_take does now
