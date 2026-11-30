@@ -267,7 +267,7 @@ peer_answer :: proc(packet: []byte, from: pipe.Address, local: [16]byte) {
 		// The same knock, by another door.
 		if p.answer != nil && pipe.link_answers(p.answer, packet) {
 			buf: [pipe.PACKET]byte
-			send_to(pipe.link_hello(p.answer, buf[:]), from, local)
+			send_to(pipe.link_hello(p.answer, buf[:], now_us()), from, local)
 			return
 		}
 	}
@@ -291,7 +291,7 @@ peer_answer :: proc(packet: []byte, from: pipe.Address, local: [16]byte) {
 	p.answer^ = l
 	peer_wire(p, p.answer)
 	buf: [pipe.PACKET]byte
-	send_to(pipe.link_hello(p.answer, buf[:]), from, local)
+	send_to(pipe.link_hello(p.answer, buf[:], now_us()), from, local)
 }
 
 @(private)
@@ -676,7 +676,7 @@ links_run :: proc() {
 			buf: [pipe.PACKET]byte
 			packet := []byte{byte(pipe.Type.Punch)}
 			if p.link != nil {
-				packet = pipe.link_hello(p.link, buf[:])
+				packet = pipe.link_hello(p.link, buf[:], now_us())
 			}
 			for a in p.candidates {
 				send_to(packet, a)

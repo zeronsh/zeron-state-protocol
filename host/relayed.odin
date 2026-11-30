@@ -189,7 +189,7 @@ relayed_supersede :: proc(sp: ^Space, r: ^Relayed) {
 @(private)
 relayed_hello :: proc(r: ^Relayed) {
 	buf: [pipe.SECOND_SIZE + pipe.FIRST_SIZE]byte
-	if hello := pipe.link_hello(r.link, buf[:]); hello != nil {
+	if hello := pipe.link_hello(r.link, buf[:], now_us()); hello != nil {
 		zsp.node_post_link(&r.space.node, r.via, r.device, hello)
 	}
 }
