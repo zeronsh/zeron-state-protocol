@@ -78,6 +78,29 @@ const call = <T>(p: Page, f: string, ...args: unknown[]) =>
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 // What a promise came to in so long, or "not in time".
 const within = <T>(ms: number, p: Promise<T>) => Promise.race([p.then((v) => v as T | string), sleep(ms).then(() => "not in time")]);
+// Which client holds a store's lock, as a page of the origin sees it; "" for none.
+const holderOf = (p: Page, store: string) => p.evaluate<string>(`navigator.locks.query().then((q) => (q.held.find((l) => l.name === "zsp:${store}") ?? { clientId: "" }).clientId)`);
+// Waits for a client to let go of a store's lock, for as long as the browser takes: a tab closed lets go of it only as the
+// browser tears it down (a closing tab's worker is stopped forcibly within a millisecond or so of pagehide, and its
+// renderer, run at the least priority there is, has been seen to take seconds to go on a busy machine). That is not the
+// test's bound, which is what follows it (LET_GO_TO_DONE); but a browser that never lets go is a finding, and fails here,
+// loudly, after LET_GO_WITHIN. Says when it was seen to.
+async function letGoBy(p: Page, store: string, client: string, who: string): Promise<number> {
+  const t = performance.now();
+  while ((await holderOf(p, store)) === client) {
+    if (performance.now() - t > LET_GO_WITHIN) throw new Error(`the browser never let go of the store's lock held by ${who} (client ${client}): waited ${((performance.now() - t) / 1000).toFixed(1)} s`);
+    await sleep(20);
+  }
+  if (performance.now() - t > 1000) console.log(`     the browser let go of the lock ${who} held ${((performance.now() - t) / 1000).toFixed(1)} s on`);
+  return performance.now();
+}
+// Twice the longest a test of these took in all under full load on WING-PC (tab_frozen_next 45 s, most of it its one
+// wait on a closed tab's lock; a closed tab's lock let go of 12 to 13 s after it was closed in tab_closed_bound): a margin
+// on what was seen, never the bound a test holds anything to.
+const LET_GO_WITHIN = 90000;
+// And from then: the next in line has the lock at once, waits up to HELD_WITHIN for a file the browser still holds, and
+// what was waiting on it is answered within a silence.
+const LET_GO_TO_DONE = 2000 + 3000;
 async function eventually(f: () => boolean | Promise<boolean>, what = "", ms = 10000): Promise<void> {
   for (const until = Date.now() + ms; Date.now() < until; await sleep(20)) if (await f()) return;
   throw new Error(`not in time: ${what}`);
@@ -306,7 +329,8 @@ const tests: Record<string, () => Promise<void>> = {
     await call(leader, "put", "bf", "notes", ["three"]);
     expectEqual((await call<string[]>(follower, "titles", "bf", "notes", 3)).join(), "one,two,three", "and by the leader, back");
   },
-  // A frozen tab next in line for the store does not come to hold it, frozen: the one after it has it.
+  // A frozen tab next in line for the store does not come to hold it, frozen: the one after it has it, as soon as the
+  // browser lets go of the closed leader's lock, however long that takes (see letGoBy).
   async tab_frozen_next() {
     const leader = await page();
     await call(leader, "device", "fn");
@@ -316,9 +340,12 @@ const tests: Record<string, () => Promise<void>> = {
     const last = await page();
     await call(last, "device", "fn");
     await call(last, "put", "fn", "notes", ["one"]);
+    const closed = await holderOf(last, "fn"); // the leader's worker
     await frozen.cdp("Page.setWebLifecycleState", { state: "frozen" });
     await gone(leader);
-    expectEqual(await within(10000, call(last, "put", "fn", "notes", ["two"]).then(() => "written")), "written", "written with the next in line frozen");
+    const writing = call(last, "put", "fn", "notes", ["two"]).then(() => "written");
+    await letGoBy(last, "fn", closed, "the closed leader");
+    expectEqual(await within(LET_GO_TO_DONE, writing), "written", "written with the next in line frozen, once the closed leader let go");
     await frozen.cdp("Page.setWebLifecycleState", { state: "active" });
     expectEqual((await call<string[]>(frozen, "titles", "fn", "notes", 2)).join(), "one,two", "and the frozen one has it all, thawed");
   },
@@ -367,12 +394,17 @@ const tests: Record<string, () => Promise<void>> = {
     await call(leader, "put", "ab", "notes", ["one"]);
     await follower.preamble(files({ who: "follower", lag: 150 }));
     await call(follower, "device", "ab");
+    const leaderHeld = await holderOf(follower, "ab");
     await leader.evaluate(`addEventListener('pagehide', (e) => localStorage.setItem('left', String(e.persisted)));
       window.__here = 1;
       1`);
     await navigate(leader, "/elsewhere");
     await eventually(async () => (await follower.evaluate("localStorage.getItem('left')")) !== null, "it left");
-    expectEqual(await within(10000, call(follower, "put", "ab", "notes", ["two"]).then(() => "written")), "written", "written while it is away");
+    // Let go of at once, its worker told to go and stopped as its page was kept, as most often; or, the page unloaded, only
+    // as the browser tears it down.
+    const writing = call(follower, "put", "ab", "notes", ["two"]).then(() => "written");
+    await letGoBy(follower, "ab", leaderHeld, "the leader that left");
+    expectEqual(await within(LET_GO_TO_DONE, writing), "written", "written while it is away");
     const closedAll = (f?: { opened: number; closed: number }) => f !== undefined && f.opened > 0 && f.closed === f.opened;
     await eventually(async () => closedAll((await filesSaid(follower, "leader"))[0])).catch(() => {}); // and else said so here
     const [had] = await filesSaid(follower, "leader");
@@ -387,11 +419,13 @@ const tests: Record<string, () => Promise<void>> = {
     if (!restored) await call(leader, "device", "ab");
     await call(leader, "put", "ab", "notes", ["three"]);
     await follower.evaluate("setTimeout(() => { for (const t = performance.now(); performance.now() - t < 500; ); }), 1");
+    const followerHeld = await holderOf(leader, "ab");
     await gone(follower);
+    await letGoBy(leader, "ab", followerHeld, "the closed follower");
     // Its worker has the store once it has opened a file of it, having found them held first: the first it opens, it finds
     // held, as its preamble has it.
     let again: { opened: number; held: number }[] = [];
-    await eventually(async () => (again = await filesSaid(leader, "leader again")).some((f) => f.opened > 0), "the leader has the store again");
+    await eventually(async () => (again = await filesSaid(leader, "leader again")).some((f) => f.opened > 0), "the leader has the store again", LET_GO_TO_DONE);
     if (!again.some((f) => f.held > 0)) throw new Error("the files were not held after the follower went, as the test meant them to be");
     await call(leader, "put", "ab", "notes", ["four"]);
     expectEqual((await call<string[]>(leader, "titles", "ab", "notes", 4)).join(), "one,two,three,four");
@@ -547,9 +581,11 @@ const tests: Record<string, () => Promise<void>> = {
     const other = await page(); // and so the writer is hidden
     await eventually(async () => (await call<number>(writer, "hiddenTook")) >= 0, "all it typed is acknowledged, the tab hidden");
     console.log(`     sealed, delivered and durable ${(await call<number>(writer, "hiddenTook")).toFixed(1)} ms after the tab was hidden`);
+    const writerHeld = await holderOf(other, "hd");
     await writer.cdp("Page.setWebLifecycleState", { state: "frozen" });
     await gone(writer); // thrown away, frozen
-    expectEqual(await within(15000, call<string>(other, "deviceOrError", "hd")), "ok", "the next tab has the store");
+    await letGoBy(other, "hd", writerHeld, "the thrown-away writer");
+    expectEqual(await within(LET_GO_TO_DONE, call<string>(other, "deviceOrError", "hd")), "ok", "the next tab has the store, once the thrown-away one let go");
     expectEqual(await call<string[]>(other, "bodies", "hd", "docs"), ["typed before the tab was hidden"], "what was typed before the tab was hidden, after it was thrown away");
   },
   // A tab frozen as its worker has yet to make durable what was typed after the tab was hidden, which is as late as it can
@@ -595,6 +631,7 @@ const tests: Record<string, () => Promise<void>> = {
     const follower = await page(); // and so the leader is hidden
     await call(follower, "device", "dd");
     await call(follower, "put", "dd", "notes", ["one"]);
+    const leaderHeld = await holderOf(follower, "dd");
     await call(leader, "type", "dd", "docs", ["typed after the tab was hidden"]);
     const worker = leader.workers[leader.workers.length - 1];
     await leader.cdp("Debugger.enable", {}, worker);
@@ -612,7 +649,8 @@ const tests: Record<string, () => Promise<void>> = {
     if (!locked && !["true", "false"].includes(said)) throw new Error(`another tab, its leader stuck as it drained: ${said}`);
     if (locked && performance.now() - t > 3 * 3000 + 3000) throw new Error(`told the store is locked only after ${(performance.now() - t).toFixed(0)} ms`);
     await gone(leader); // thrown away, never back
-    await eventually(async () => ["true", "false"].includes(await call<string>(follower, "memberOrError", "dd")), "answered once the leader was thrown away", 20000);
+    await letGoBy(follower, "dd", leaderHeld, "the thrown-away leader"); // at once, should it have let go before it was paused
+    await eventually(async () => ["true", "false"].includes(await call<string>(follower, "memberOrError", "dd")), "answered once the leader was thrown away", LET_GO_TO_DONE);
     expectEqual((await call<string[]>(follower, "titles", "dd", "notes", 2)).join(), "one,two", "what it wrote meanwhile, once the leader was thrown away");
   },
   // A tab's worker carries its pipe to the leader's, which never hears of it: the pipe is broken off, and the client
@@ -1236,6 +1274,63 @@ const tests: Record<string, () => Promise<void>> = {
     await chrome?.close();
     chrome = await Chrome.launch();
     if (existsSync(left)) throw new Error(`a profile left held was not removed as the next Chrome was launched: ${left}`);
+  },
+  // The tab running the device frozen: its worker, told to go and stopped, runs what it was told to the end first, as
+  // Chrome runs what was sent a worker before it stops it: every file closed by it, the store's lock let go of, and that
+  // it left said to every other tab's worker; and the next tab has the store within a silence (about 110 ms on Linux),
+  // rather than waiting for the browser to tear the frozen tab's worker down.
+  async tab_frozen_lets_go() {
+    const leader = await page();
+    const next = await page(); // which hears all the leader's worker says of its files, and on the store's channel
+    await leader.preamble(files({ who: "frozen" }));
+    await call(leader, "device", "fl");
+    await call(leader, "create", "fl");
+    await call(leader, "put", "fl", "notes", ["one"]);
+    await call(next, "device", "fl");
+    await call(next, "put", "fl", "notes", ["two"]); // carried to the leader
+    await next.evaluate(`window.__left = 0; new BroadcastChannel("zsp:fl").onmessage = (e) => e.data && e.data.left && window.__left++; 1`);
+    const t = performance.now();
+    await leader.cdp("Page.setWebLifecycleState", { state: "frozen" });
+    expectEqual(await within(3000, call(next, "put", "fl", "notes", ["three"]).then(() => "written")), "written", "written within a silence of the leader's tab frozen");
+    console.log(`     the next tab wrote ${(performance.now() - t).toFixed(0)} ms after the leader's tab was frozen`);
+    await eventually(async () => (await next.evaluate<number>("window.__left")) > 0, "the frozen tab's worker said it left", 3000);
+    const [had] = await filesSaid(next, "frozen");
+    if (!had || had.opened === 0 || had.closed !== had.opened) throw new Error(`the frozen tab's worker closed ${had?.closed} of the ${had?.opened} files it opened, itself`);
+    expectEqual((await call<string[]>(next, "titles", "fl", "notes", 3)).join(), "one,two,three", "everything written, the leader's tab frozen");
+    await leader.cdp("Page.setWebLifecycleState", { state: "active" });
+  },
+  // The tab running the device closed: Chrome stops its worker forcibly within a millisecond or so of pagehide, nothing it
+  // or its page does buying it time, and the store's lock and files are let go of only as the browser tears the closed tab
+  // down, which on a busy machine, the closed tab's renderer run at the least priority there is, has been seen to take
+  // seconds. That is the bound, the browser's, and nothing in time is: until then what the next tab asks is answered, or
+  // it is told the store is locked, within three silences, never left waiting; what it writes waits, never lost; and once
+  // the closed tab's lock is let go of, the next tab has the store, and what it wrote is acknowledged, within a silence and
+  // the time a file still held is waited for.
+  async tab_closed_bound() {
+    const leader = await page();
+    const next = await page();
+    await call(leader, "device", "cb");
+    await call(leader, "create", "cb");
+    await call(leader, "put", "cb", "notes", ["one"]);
+    await call(next, "device", "cb");
+    await call(next, "put", "cb", "notes", ["two"]); // carried to the leader
+    const closed = await holderOf(next, "cb"); // the leader's worker
+    if (!closed) throw new Error("nobody held the store before the leader's tab was closed");
+    const t = performance.now();
+    await gone(leader);
+    let wrote = -1;
+    let told = "";
+    let askedTook = -1;
+    void call(next, "put", "cb", "notes", ["three"]).then(() => (wrote = performance.now()));
+    void call<string>(next, "memberOrError", "cb").then((said) => ((told = said), (askedTook = performance.now() - t)));
+    const letGo = await letGoBy(next, "cb", closed, "the closed leader");
+    await eventually(() => wrote >= 0, "written once the closed tab's lock was let go of", LET_GO_TO_DONE);
+    await eventually(() => askedTook >= 0, "answered, or told the store is locked", 3 * 3000 + 3000);
+    console.log(`     the closed tab's lock let go of ${(letGo - t).toFixed(0)} ms after it was closed; written ${(wrote - letGo).toFixed(0)} ms after that; asked: ${told} in ${askedTook.toFixed(0)} ms`);
+    if (wrote < letGo) throw new Error("written while the closed tab's worker still held the store");
+    if (!["true", "false"].includes(told) && !told.startsWith("error: the store is held by something that does not answer")) throw new Error(`asked as the leader's tab closed: ${told}`);
+    if (askedTook > 3 * 3000 + 3000) throw new Error(`answered only after ${askedTook.toFixed(0)} ms`);
+    expectEqual((await call<string[]>(next, "titles", "cb", "notes", 3)).join(), "one,two,three", "everything written, the leader's tab closed");
   },
   // What a tab asked of another's node, which went as it did it, is said to have failed, for it may have been done: it is
   // not done again by the next to run the device.
