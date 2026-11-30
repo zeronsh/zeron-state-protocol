@@ -129,7 +129,7 @@ export async function proxy(
   const { connect: connectTls } = await import("node:tls");
   const dial = () =>
     secure ? connectTls({ host: target.hostname, port: Number(target.port || 443), servername: target.hostname }) : connect(Number(target.port), target.hostname);
-  const live = new Set<{ swallowed: boolean; end: () => void }>();
+  const live = new Set<{ swallowed: boolean; end: () => void; websocket: boolean }>();
   let count = 0;
   let down = false;
   // Each way of each connection is a line: what is sent goes once all before it has, at the rate allowed, and arrives later.
@@ -178,10 +178,12 @@ export async function proxy(
   };
   const server = createServer((from) => {
     if (down) return void from.destroy();
-    // Counted if it asks for a WebSocket: something on the machine may look at any port that opens, as some do.
-    from.once("data", (d) => /^GET [^\r]*\r\n(?:[^\r]*\r\n)*upgrade: *websocket/im.test(d.subarray(0, 2048).toString("latin1")) && count++);
+    // Counted, and counted while it lasts, only if it asks for a WebSocket: something on the machine may look at any port
+    // that opens, as some do. Here Zeron's engine asks each one for `HEAD /` some 3.5 s after it opens, and again 4 s
+    // later, as one_way_to_a_relay looked how many connections the device had through it, and once found two.
+    const state = { swallowed: false, end: () => {}, websocket: false };
+    from.once("data", (d) => /^GET [^\r]*\r\n(?:[^\r]*\r\n)*upgrade: *websocket/im.test(d.subarray(0, 2048).toString("latin1")) && (count++, (state.websocket = true)));
     const there = dial();
-    const state = { swallowed: false, end: () => {} };
     const end = () => (live.delete(state), from.destroy(), there.destroy());
     state.end = end;
     live.add(state);
@@ -206,7 +208,7 @@ export async function proxy(
   return {
     url: `ws://127.0.0.1:${port}`,
     connections: () => count,
-    live: () => live.size,
+    live: () => [...live].filter((s) => s.websocket).length,
     swallow: () => live.forEach((s) => (s.swallowed = true)),
     cut: () => ((down = true), [...live].forEach((s) => s.end())),
     mend: () => void (down = false),

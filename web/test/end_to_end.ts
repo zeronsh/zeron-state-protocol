@@ -415,6 +415,26 @@ const tests: Record<string, () => Promise<void>> = {
     await d.close();
     await stopAll();
   },
+  // What the tests' proxy says is live through it is what asked for a WebSocket: not whatever else looks at its port, as
+  // something on a machine may, and Zeron's engine does with `HEAD /` 3.5 s after any port opens. Counted, such a look
+  // once had one_way_to_a_relay find two connections where the device had one.
+  async proxy_counts_websockets() {
+    const relay = await node("serve", join(TMP, "pc-relay"));
+    const through = await proxy(relay.url);
+    const { connect } = await import("node:net");
+    const port = Number(new URL(through.url.replace(/^ws/, "http")).port);
+    const open = (said: string) =>
+      new Promise<import("node:net").Socket>((done) => {
+        const s = connect(port, "127.0.0.1", () => (s.write(said), done(s)));
+      });
+    const look = await open("HEAD / HTTP/1.1\r\nHost: localhost\r\n"); // and the rest of it yet to come, as a slow look's
+    const ws = await open("GET /x HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n");
+    await eventually("the WebSocket is counted", () => through.connections() === 1);
+    expectEqual(through.live(), 1);
+    look.destroy();
+    ws.destroy();
+    await stopAll();
+  },
   // The TypeScript client, of zspd, as the Luau client is: the same suite, the same answers.
   async zspd_clients() {
     const relay = await node("serve", join(TMP, "z-relay"));
