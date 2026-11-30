@@ -242,3 +242,73 @@ link_gives_up_though_acknowledgements_are_held_back :: proc(t: ^testing.T) {
 	testing.expectf(t, len(held) >= 5, "%v held back", len(held))
 	testing.expectf(t, a.state == .Closed && n.now - first <= LINK_GIVE_UP + MS, "closed %v %v ms after the first held back was let go (%v ms after it began), %v of %v let go", a.state == .Closed, (n.now - first) / MS, (n.now - start) / MS, released, len(held))
 }
+
+// A proven link on a path slower than two of PROBE_MOST, that carries PACKET_MAX: it is not narrowed for its slowness,
+// as when two timeouts running narrowed a link, and on such a path every exchange came to two.
+@(test)
+link_keeps_its_size_on_a_slow_path :: proc(t: ^testing.T) {
+	state := rand.create(42)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 3000 * MS
+	l := &n.links[0]
+	net_proven(t, &n)
+	sent: [dynamic]byte
+	defer delete(sent)
+	start := n.now
+	for i := 0; n.now - start < 300_000 * MS; i += 1 {
+		chunk: [2000]byte
+		for &c, j in chunk {
+			c = byte(i + j)
+		}
+		link_write(l, 0, chunk[:])
+		append(&sent, ..chunk[:])
+		until := n.now + 9000 * MS
+		for n.now < until && net_step(&n) {
+		}
+		testing.expectf(t, l.mtu == PACKET_MAX, "narrowed at %v s, for nothing but its slowness", (n.now - start) / 1000 / MS)
+		if l.mtu != PACKET_MAX {
+			break
+		}
+	}
+	for n.now - start < 600_000 * MS && net_step(&n) {
+	}
+	testing.expect(t, string(n.got[1][len(n.got[1]) - len(sent):]) == string(sent[:]))
+}
+
+// A proven link on a slow path that comes to drop PACKET_MAX, spoken to now and then: it narrows, and goes on, and falls
+// quiet once all is said; on #69 it did neither, at a round trip of 3 seconds.
+@(test)
+link_narrows_on_a_slow_path_and_falls_quiet :: proc(t: ^testing.T) {
+	for rtt in ([]Time{1500 * MS, 3000 * MS, 6000 * MS}) {
+		state := rand.create(43 + u64(rtt))
+		context.random_generator = rand.default_random_generator(&state)
+		n: Net
+		net_init(t, &n)
+		defer net_destroy(&n)
+		n.delay = rtt / 2
+		l := &n.links[0]
+		net_proven(t, &n)
+		n.mtu = 1420
+		sent: [dynamic]byte
+		defer delete(sent)
+		before := len(n.got[1])
+		start := n.now
+		for i := 0; n.now - start < 300_000 * MS && l.state == .Open; i += 1 {
+			chunk: [3]byte = {byte(i), byte(i >> 8), 9}
+			link_write(l, 0, chunk[:])
+			append(&sent, ..chunk[:])
+			until := n.now + 3 * rtt
+			for n.now < until && net_step(&n) {
+			}
+		}
+		spoken := n.packets
+		for n.now - start < 900_000 * MS && net_step(&n) {
+		}
+		testing.expectf(t, !net_step(&n) && n.packets - spoken <= 200, "a path of %v ms: never quiet, %d packets after all was said", rtt / MS, n.packets - spoken)
+		testing.expectf(t, l.state == .Open, "a path of %v ms given up on", rtt / MS)
+		testing.expectf(t, string(n.got[1][before:]) == string(sent[:]), "a path of %v ms: %d of %d bytes", rtt / MS, len(n.got[1]) - before, len(sent))
+	}
+}
