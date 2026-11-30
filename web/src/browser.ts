@@ -67,7 +67,8 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   let worker: Worker | undefined;
   let state: "running" | "away" | "closed" = "running";
   let asked = 0;
-  const answers = new Map<number, { op: Op; args: unknown[]; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  // What was asked, and is not answered yet; and of it, what was asked again of a worker started after one that threw.
+  const answers = new Map<number, { op: Op; args: unknown[]; resolve: (v: unknown) => void; reject: (e: Error) => void; again?: true }>();
   const pipes = new Map<() => void, () => void>(); // how to break each of this tab's pipes, and how to close it, saying so
   const ports: MessagePort[] = []; // pipes asked for while away
   let ticks = 0;
@@ -104,9 +105,12 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   // store's files itself rather than leave them held, for ever as Chromium has held them, for whoever has the store next;
   // every pipe it carried is broken, so that its clients dial again, and what it was asked is settled here. Whatever it
   // said, it may have passed on what it was asked, as a follower does to the leader, which may have done it: Uncertain,
-  // unless it may be asked again, when it is asked of the next. And a next is started, at once the first time, and then
-  // later and later while each throws in turn, until one answers something: never none for good. Until one has said its
-  // module ran, there is none to ask, nor dial, and what is asked, or dialled, fails rather than wait.
+  // unless it may be asked again, when it is asked of the next, once: should that one throw too, it fails, so that nothing
+  // waits on workers that throw, one after another, for ever. And a next is started, at once the first time, and then
+  // later and later while each throws in turn, until one answers something: 2 s, 4 s and so on, to 30 s, and 30 s after
+  // that, never none for good (a second, the first time, after one that threw before its module ran). What is asked as there is none waits for it, and is asked of it as it starts: within 30 s,
+  // and settled as what that one was asked is. Until one has said its module ran, there is none to ask, nor dial, and what
+  // is asked, or dialled, fails rather than wait.
   let restarts = 0; // workers in a row that threw, none having answered anything since
   let restart: ReturnType<typeof setTimeout> | undefined;
   const threw = (w: Worker, error: Error, ran: boolean) => {
@@ -114,7 +118,10 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     stop(w);
     const uncertain = new Uncertain(`${error.message}, as this was asked: it may or may not have been done`);
     for (const [id, a] of answers) {
-      if (ran && again.has(a.op)) continue; // asked of the next
+      if (ran && again.has(a.op) && !a.again) {
+        a.again = true; // asked of the next
+        continue;
+      }
       answers.delete(id);
       if (a.op === "close" || (ran && a.op === "credential")) a.resolve(undefined); // stopped, as a closed tab's is; given anew by the next
       else a.reject(again.has(a.op) ? error : uncertain);
