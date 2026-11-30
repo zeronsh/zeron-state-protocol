@@ -16,7 +16,7 @@ local ANSWER, FETCH = 34, 35
 type Said = { kind: number, body: string }
 
 local function harness()
-	local self = { said = {} :: { Said }, receive = nil :: any, closed = nil :: any, deferred = {} :: { any }, later = {} :: { any }, waits = {} :: { number }, timers = 0, closes = 0, connects = 0, refuse = false, sizes = {} :: { number }, partial = "", clock = function(): number
+	local self = { said = {} :: { Said }, receive = nil :: any, closed = nil :: any, deferred = {} :: { any }, later = {} :: { any }, waits = {} :: { number }, timers = 0, closes = 0, connects = 0, refuse = false, throws = false, sizes = {} :: { number }, partial = "", clock = function(): number
 		return 1800000000
 	end }
 	local function run()
@@ -61,6 +61,9 @@ local function harness()
 		connect = function(receive: any, closed: any)
 			if self.refuse then
 				return nil -- no pipe can be had, as with no node to dial
+			end
+			if self.throws then
+				error("no pipe here", 0) -- as a host's connect may
 			end
 			self.connects += 1
 			self.receive, self.closed = receive, closed
@@ -3972,6 +3975,34 @@ for _, why in { "no node", "no right" } do
 	h.run()
 	assert(flushed.done and flushed.ok == false and type(flushed.why) == "string", `{why}: flushed() did not say it failed`)
 	assert(h.self.timers == 0, `{why}: a client closed keeps something awake`)
+end
+
+-- A client closed with a write unacknowledged, whose pipe is lost, dials again for it as it would open: and should asking
+-- for the pipe throw then, as a host's connect may, flushed() says so, rather than the timer it was dialled by throwing it
+-- at nobody; and the client is ended, nothing kept awake.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	h.client:write(1, function(change)
+		change.insert(Note, "a", 1, { title = "t" })
+	end)
+	h.run()
+	h.client:close()
+	local flushed = waited(function()
+		return h.client:flushed()
+	end)
+	h.run()
+	h.self.closed()
+	h.run()
+	h.self.throws = true
+	local fine, thrown = pcall(function()
+		h.laters()
+		h.run()
+	end)
+	assert(fine, `dialling again for a client closed threw at nobody: {thrown}`)
+	assert(flushed.done and flushed.ok == false and string.find(tostring(flushed.why), "no pipe here", 1, true), `flushed() was not told what the pipe threw: {flushed.why}`)
+	assert(h.self.timers == 0, "a client closed, its pipe throwing as it dialled again, keeps something awake")
 end
 
 -- And what an editor typed before its row was here, the client closed at once after: it is typed in the row as it is

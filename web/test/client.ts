@@ -41,6 +41,8 @@ function harness() {
     partial: new Uint8Array(0),
     clock: () => 1800000000000, // what the host says the time is
     refuse: false, // no pipe can be had, as with no node to dial
+    throws: false, // asking for a pipe throws, as a host's connect may
+    closeThrows: false, // letting go of the pipe throws, as a host's may
   };
   const run = () => {
     while (self.deferred.length > 0) self.deferred.shift()!();
@@ -63,6 +65,7 @@ function harness() {
     },
     connect: (receive, closed) => {
       if (self.refuse) return undefined;
+      if (self.throws) throw new Error("no pipe here");
       self.connects++;
       self.receive = receive;
       self.closed = closed;
@@ -87,7 +90,10 @@ function harness() {
           }
           self.partial = all.slice(at);
         },
-        close: () => self.closes++,
+        close: () => {
+          self.closes++;
+          if (self.closeThrows) throw new Error("the pipe threw as it closed");
+        },
       };
     },
   });
@@ -2164,6 +2170,50 @@ for (const why of ["no node", "no right"] as const) {
   assert(closing.settled && closing.failed instanceof Error, `${why}: closing was not told it failed`);
   assert(!wrote.settled, `${why}: a write that was never durable was said to be, or rejected, as no write ever was`);
   assert.equal(h.self.timers, 0, `${why}: a client closed keeps something awake`);
+}
+
+// A client closed with a write unacknowledged, whose pipe is lost, dials again for it as it would open: and should asking
+// for the pipe throw then, as a host's connect may, closing it says so, rather than the timer it was dialled by throwing
+// it at nobody; and the client is ended, nothing kept awake.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  const wrote = state(h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "t" })));
+  h.run();
+  const closing = state(h.client.close());
+  h.run();
+  h.self.closed();
+  h.run();
+  h.self.throws = true;
+  let thrown: unknown;
+  try {
+    h.laters();
+    h.run();
+  } catch (e) {
+    thrown = e;
+  }
+  await tick();
+  assert.equal(thrown, undefined, `dialling again for a client closed threw at nobody: ${thrown}`);
+  assert(closing.settled && closing.failed instanceof Error && /no pipe here/.test(closing.failed.message), `closing was not told what the pipe threw: ${closing.failed}`);
+  assert(!wrote.settled, "a write that was never durable was said to be, or rejected, as no write ever was");
+  assert.equal(h.self.timers, 0, "a client closed, its pipe throwing as it dialled again, keeps something awake");
+}
+
+// A client given up on before it was closed, with a write unacknowledged, whose pipe throws as it is let go of: closing
+// it says how much was never delivered, Undelivered, which says more than what the pipe threw.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "t" }));
+  h.run();
+  h.self.closeThrows = true;
+  const closing = state(h.client.close({ signal: AbortSignal.abort() }));
+  h.run();
+  await tick();
+  assert(closing.settled && closing.failed instanceof Undelivered && closing.failed.cells > 0, `closing given up on said ${closing.failed}, not what was never delivered`);
+  assert.equal(h.self.timers, 0, "a client given up on keeps something awake");
 }
 
 // And what an editor typed before its row was here, the client closed at once after: it is typed in the row as it is looked
