@@ -833,6 +833,7 @@ words_renewed_beneath_a_question :: proc(t: ^testing.T) {
 	}
 	write :: proc(t: ^testing.T, w: ^World, id: zsp.Id, text: string) {
 		w.node.now += 10
+		w.node.mono += 10
 		testing.expect(t, zsp.node_write(&w.node, {{id, 20, .Value, zsp.node_stamp(&w.node), transmute([]byte)text}}))
 	}
 	for _ in 0 ..< 40 {
@@ -903,6 +904,7 @@ words_renewed_at_once :: proc(t: ^testing.T) {
 	}
 	write :: proc(t: ^testing.T, w: ^World, id: zsp.Id, text: string) {
 		w.node.now += 10
+		w.node.mono += 10
 		testing.expect(t, zsp.node_write(&w.node, {{id, 20, .Value, zsp.node_stamp(&w.node), transmute([]byte)text}}))
 	}
 	for i in 0 ..< 2 {
@@ -958,6 +960,7 @@ joined_words_renewed_at_once :: proc(t: ^testing.T) {
 	}
 	write :: proc(t: ^testing.T, w: ^World, id: zsp.Id, slot: zsp.Slot, body: []byte) {
 		w.node.now += 10
+		w.node.mono += 10
 		testing.expect(t, zsp.node_write(&w.node, {{id, slot, .Value, zsp.node_stamp(&w.node), body}}))
 	}
 	place :: proc(t: ^testing.T, w: ^World, scope: zsp.Scope) -> zsp.Id {
@@ -1140,6 +1143,7 @@ what_a_roster_takes_is_not_answered :: proc(t: ^testing.T) {
 			world_write(t, &w)
 		}
 		w.node.now += 60_000
+		w.node.mono += 60_000
 		before := w.node.now
 		p.node.now = before + 60_000
 		mine := make([dynamic]zsp.Id, context.temp_allocator)
@@ -1383,6 +1387,7 @@ a_fetch_given_up_on_asks_another :: proc(t: ^testing.T) {
 		testing.expect(t, zsp.node_adopt(&liar, good.roster))
 		for i in 0 ..< 3 {
 			good.node.now += 1000
+			good.node.mono += 1000
 			id := zsp.node_id(&good.node, scope)
 			b: [24]byte
 			l := list_of(scope, 0)
@@ -1948,6 +1953,7 @@ what_comes_while_merging_is_there :: proc(t: ^testing.T) {
 		defer world_destroy(&w)
 		put :: proc(t: ^testing.T, w: ^World) {
 			w.node.now += 1000
+			w.node.mono += 1000
 			id := zsp.node_id(&w.node, 1)
 			append(&w.rows, id)
 			b := make([]byte, 24, context.temp_allocator)
@@ -2005,6 +2011,7 @@ what_goes_while_merging_is_gone :: proc(t: ^testing.T) {
 		defer world_destroy(&w)
 		put :: proc(t: ^testing.T, w: ^World) {
 			w.node.now += 1000
+			w.node.mono += 1000
 			id := zsp.node_id(&w.node, 1)
 			append(&w.rows, id)
 			b := make([]byte, 24, context.temp_allocator)
@@ -2174,6 +2181,7 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 			many := 1 + rand.int_max(3)
 			for _ in 0 ..< many {
 				w.node.now += u64(rand.int_max(3000))
+				w.node.mono += u64(rand.int_max(3000))
 				d := &docs[rand.int_max(len(docs))]
 				edits_made := 1 + rand.int_max(3)
 				for _ in 0 ..< edits_made {

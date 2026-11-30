@@ -3086,7 +3086,7 @@ Typing :: struct {
 	slot:    Slot,
 	piece:   u64,
 	ops:     [dynamic]byte,
-	last:    u64, // when it was last typed in
+	last:    u64, // when it was last typed in, by Node.mono
 }
 
 // Keeps what was typed, from the start of its piece, as far as it goes on unbroken: a client's in the order it typed it,
@@ -3094,7 +3094,7 @@ Typing :: struct {
 @(private)
 typing_keep :: proc(n: ^Node, s: ^Session, l: ^Live, mine: bool) {
 	#reverse for &x, i in n.typing {
-		if n.now >= x.last + TYPING_MS {
+		if n.mono >= x.last + TYPING_MS {
 			delete(x.ops)
 			unordered_remove(&n.typing, i)
 		}
@@ -3137,7 +3137,7 @@ typing_keep :: proc(n: ^Node, s: ^Session, l: ^Live, mine: bool) {
 	if l.offset <= have && l.offset + u64(len(l.body)) > have {
 		append(&x.ops, ..l.body[have - l.offset:])
 	}
-	x.last = n.now // and what goes on from beyond the end, as a peer's frame may, waits for what comes between
+	x.last = n.mono // and what goes on from beyond the end, as a peer's frame may, waits for what comes between
 }
 
 // What is written puts an end to what was being typed there: a piece sealed is read whole from now on, a value written over
@@ -3208,7 +3208,7 @@ typing_give :: proc(to: ^Session) {
 	}
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	for &x in n.typing {
-		if x.session == to.id || len(x.ops) == 0 || n.now >= x.last + TYPING_MS || (to.role != .Open && !x.mine) {
+		if x.session == to.id || len(x.ops) == 0 || n.mono >= x.last + TYPING_MS || (to.role != .Open && !x.mine) {
 			continue
 		}
 		places := row_places(&n.store, x.row)

@@ -327,6 +327,7 @@ review_dropped_signal_leaves_frames_whole :: proc(t: ^testing.T) {
 	for i in u64(0) ..< 120 {
 		s.now += 3
 		a.node.now = sim_now(&s, a)
+		a.node.mono = a.node.now
 		row := node_id(&a.node, 1)
 		append(&rows, row)
 		body: [24]byte
@@ -371,6 +372,7 @@ review_dropped_signal_leaves_frames_whole :: proc(t: ^testing.T) {
 	// One small change, owed to b.
 	s.now += 3
 	a.node.now = sim_now(&s, a)
+	a.node.mono = a.node.now
 	small_row := node_id(&a.node, 1)
 	pbody: [24]byte
 	put_u64(pbody[:], 1 << 32 | 5)
@@ -1022,6 +1024,7 @@ cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of :: proc(t: ^testing.T)
 	testing.expect(t, store_sync(&p.node.store) && store_checkpoint(&p.node.store))
 	// The roster that ends the partial replica's grant in scope 1, which it stays a member by scope 2.
 	f.node.now = sim_now(&s, f)
+	f.node.mono = f.node.now
 	d := draft_from(&f.node.roster, max(f.node.clock, f.node.now << 16))
 	d.random = sim_random
 	draft_revoke(&d, p.keys.device, 1)

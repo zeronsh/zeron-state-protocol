@@ -438,6 +438,7 @@ async_sync_counts_only_what_it_began_with :: proc(t: ^testing.T) {
 @(private = "file")
 ack_write :: proc(x: ^Sim_Node, c: ^Reader_Client, seq: u64) {
 	x.node.now += 1000
+	x.node.mono += 1000
 	row := node_id(&x.node, 1)
 	body: [24]byte
 	list := list_tag(keyring_scope(&x.keys, 1), "a")
@@ -520,6 +521,7 @@ refused_each_by_the_ack_that_covers_it :: proc(t: ^testing.T) {
 	nowhere := Id{u64(Scope(77)) << 32, 1} // a scope this node may not write in
 	refused :: proc(x: ^Sim_Node, c: ^Reader_Client, row: Id) {
 		x.node.now += 1000
+		x.node.mono += 1000
 		c.seq += 1
 		w := make([dynamic]byte, context.temp_allocator)
 		at := frame_begin(&w, .Cells)
@@ -558,6 +560,7 @@ cells_numbered_out_of_turn_are_malformed :: proc(t: ^testing.T) {
 	nowhere := Id{u64(Scope(77)) << 32, 1} // a scope this node may not write in
 	refused :: proc(x: ^Sim_Node, c: ^Reader_Client, row: Id) {
 		x.node.now += 1000
+		x.node.mono += 1000
 		c.seq += 1
 		w := make([dynamic]byte, context.temp_allocator)
 		at := frame_begin(&w, .Cells)

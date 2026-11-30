@@ -212,10 +212,13 @@ typing_is_kept_whole_or_not_at_all :: proc(t: ^testing.T) {
 
 	// One that has lain still too long goes, wherever it is among them, and those after it are still found.
 	n.now = 1_000_000
+	n.mono = n.now
 	type(writer, a, 0, "a")
 	n.now += TYPING_MS / 2
+	n.mono += TYPING_MS / 2
 	type(writer, b, 0, "b")
 	n.now += TYPING_MS / 2 + 1
+	n.mono += TYPING_MS / 2 + 1
 	type(writer, b, 1, "c")
 	got, ok := kept(n, b)
 	testing.expectf(t, ok && got == "bc", "kept %q", got)
@@ -428,6 +431,7 @@ a_row_moved_into_view_brings_its_open_piece :: proc(t: ^testing.T) {
 		settle(&s, &seen, ..uis[:])
 		s.now += 3
 		w.node.now = sim_now(&s, w)
+		w.node.mono = w.node.now
 		place(w, row, LIST) // and now where the reader does
 		settle(&s, &seen, ..uis[:])
 		type(writer, row, 2, "cd")
@@ -697,7 +701,9 @@ live_text_never_starves_the_rest :: proc(t: ^testing.T) {
 	defer delete(back)
 	for _ in 0 ..< 200 {
 		w.node.now += 40
+		w.node.mono += 40
 		r.node.now += 40
+		r.node.mono += 40
 		testing.expect(t, session_input(full, back[:]))
 		clear(&back)
 		if !full.typing_due && len(full.out) - full.sent > OUT_LIVE {

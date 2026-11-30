@@ -116,6 +116,7 @@ list_of :: proc(scope: zsp.Scope, i: int) -> zsp.List {
 world_write :: proc(t: ^testing.T, w: ^World) {
 	n := &w.node
 	n.now += u64(rand.int_max(3000))
+	n.mono += u64(rand.int_max(3000))
 	cells := make([dynamic]zsp.Cell, context.temp_allocator)
 	put :: proc(cells: ^[dynamic]zsp.Cell, slot: int, kind: zsp.Kind, body: []byte) {
 		append(cells, zsp.Cell{slot = zsp.Slot(slot), kind = kind, body = body})
@@ -1167,6 +1168,7 @@ extremes_are_of_their_key_alone :: proc(t: ^testing.T) {
 	slice.fill(values[1], 0xff)
 	for v, i in values {
 		w.node.now += 1000
+		w.node.mono += 1000
 		id := zsp.node_id(&w.node, 2)
 		append(&w.rows, id)
 		b := make([]byte, 24, context.temp_allocator)

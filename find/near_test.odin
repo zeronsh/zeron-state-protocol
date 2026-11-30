@@ -94,6 +94,7 @@ near_settle :: proc(t: ^testing.T, n: ^Near) {
 @(private)
 near_put :: proc(t: ^testing.T, w: ^World, list: zsp.List, order: u64, value: []byte, ref: zsp.Id = {}) -> zsp.Id {
 	w.node.now += 1
+	w.node.mono += 1
 	id := zsp.node_id(&w.node, zsp.key_scope(zsp.list_lo(list)))
 	place := make([]byte, 24, context.temp_allocator)
 	zsp.put_u64(place, list[0])

@@ -183,7 +183,7 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 			zsp.keyring_load(keys, kept)
 		}
 	}
-	s.node.now = now_ms()
+	s.node.now, s.node.mono = now_ms(), mono_ms()
 	if !zsp.node_init(&s.node, file_disk(&s.disk), id, keys, h.full || h.relay) {
 		// What its store made of what it read is let go of, and the disk with it, and the directory, which a later try
 		// would find held: as when the store opened, then could not go on, as on a log it could not make durable.
@@ -333,6 +333,12 @@ space_close :: proc(s: ^Space) {
 @(require_results)
 now_ms :: proc() -> u64 {
 	return u64(time.time_to_unix_nano(time.now()) / 1_000_000)
+}
+
+// Milliseconds by a clock that only goes forward, for what is waited for: zsp's Node.mono.
+@(require_results)
+mono_ms :: proc() -> u64 {
+	return u64(time.tick_now()._nsec / 1_000_000)
 }
 
 @(private)
@@ -518,10 +524,11 @@ host_settle :: proc(h: ^Host) {
 	ticks_mark(.Dialers)
 	links_run(h)
 	ticks_mark(.Links)
+	mono := mono_ms()
 	for s in h.spaces {
-		s.node.now = ms
+		s.node.now, s.node.mono = ms, mono
 		s.retaining = false
-		if due := zsp.node_retain_due(&s.node); due != 0 && due <= ms {
+		if due := zsp.node_retain_due(&s.node); due != 0 && due <= mono {
 			s.retaining = zsp.node_retain(&s.node) // a step at a time, others' turns between
 		}
 		ticks_mark(.Retain)
@@ -627,8 +634,8 @@ host_deadline :: proc(h: ^Host) -> (due: time.Tick, ok: bool) {
 		if s.retaining {
 			earliest(&due, &ok, time.tick_now())
 		} else if at := zsp.node_retain_due(&s.node); at != 0 {
-			ms := now_ms()
-			wait := min(at - min(at, ms), 24 * 3600 * 1000) // and looked at again in a day, which is soon enough
+			mono := mono_ms()
+			wait := min(at - min(at, mono), 24 * 3600 * 1000) // and looked at again in a day, which is soon enough
 			earliest(&due, &ok, time.tick_add(time.tick_now(), time.Duration(wait) * time.Millisecond))
 		}
 	}

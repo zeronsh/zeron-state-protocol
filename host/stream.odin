@@ -464,7 +464,7 @@ stream_message :: proc(s: ^Stream, payload: []byte) -> bool {
 		return true
 	case .Open:
 		// Now, not when the loop last looked: what it says is timed by it (see zsp's window).
-		s.space.node.now = now_ms()
+		s.space.node.now, s.space.node.mono = now_ms(), mono_ms()
 		if s.role == .Open {
 			return zsp.session_input(s.session, payload)
 		}

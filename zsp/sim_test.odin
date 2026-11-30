@@ -228,6 +228,7 @@ sim_boot :: proc(s: ^Sim, x: ^Sim_Node) {
 		}
 	}
 	x.node.now = sim_now(s, x)
+	x.node.mono = x.node.now
 	if !x.full {
 		node_keep(&x.node, {age = 300, bytes = 3000}) // and so lets go of a great deal, often
 	}
@@ -300,6 +301,7 @@ sim_now :: proc(s: ^Sim, x: ^Sim_Node) -> u64 {
 sim_rotate :: proc(s: ^Sim, restore := false) {
 	x := s.nodes[0] if restore || len(s.nodes) < 2 || s.nodes[1].relay else s.nodes[rand.int_max(2)]
 	x.node.now = sim_now(s, x)
+	x.node.mono = x.node.now
 	d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
 	d.random = sim_random
 	who := s.nodes[1 + rand.int_max(len(s.nodes) - 1)]
@@ -572,6 +574,7 @@ sim_settle :: proc(s: ^Sim) {
 sim_write :: proc(s: ^Sim, x: ^Sim_Node) {
 	s.now += u64(rand.int_max(30))
 	x.node.now = sim_now(s, x) // clocks disagree
+	x.node.mono = x.node.now
 	body := make([]byte, 24 + rand.int_max(200), context.temp_allocator)
 	for &b in body {
 		b = byte(rand.uint32())
@@ -793,6 +796,7 @@ sim_chaos :: proc(s: ^Sim, steps: int) {
 				session_sent(x.ui, len(session_output(x.ui)))
 				s.now += u64(rand.int_max(1000))
 				x.node.now = sim_now(s, x)
+				x.node.mono = x.node.now
 				for node_retain(&x.node) {}
 			}
 		case r < 50:
@@ -1020,6 +1024,7 @@ reconcile_is_logarithmic :: proc(t: ^testing.T) {
 	for i in 0 ..< 20_000 {
 		s.now += 3
 		x.node.now = sim_now(&s, x)
+		x.node.mono = x.node.now
 		body: [24]byte
 		put_u64(body[:], 1 << 32 | u64(i % 10) + 1)
 		put_u64(body[16:], u64(i))
@@ -1508,6 +1513,7 @@ partial_lets_go :: proc(t: ^testing.T) {
 	put :: proc(s: ^Sim, x: ^Sim_Node, l: List, order: u64, size: int) {
 		s.now += 3
 		x.node.now = sim_now(s, x)
+		x.node.mono = x.node.now
 		place: [24]byte
 		put_u64(place[:], l[0])
 		put_u64(place[8:], l[1])
@@ -1524,6 +1530,7 @@ partial_lets_go :: proc(t: ^testing.T) {
 		s.now += after
 		for y in s.nodes {
 			y.node.now = sim_now(s, y)
+			y.node.mono = y.node.now
 		}
 		for _ in 0 ..< 10_000 {
 			if !node_retain(&x.node) {
@@ -1709,6 +1716,7 @@ review_letting_go_is_kept :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	s.now += 5000
 	phone.node.now = sim_now(&s, phone)
+	phone.node.mono = phone.node.now
 	for node_retain(&phone.node) {}
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 0)
 	// Stopped as a host stops it, with nothing written since but what letting go did.
@@ -1825,6 +1833,7 @@ review_settled_roster :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	session_sent(ui, len(session_output(ui)))
 	owner.node.now = sim_now(&s, owner)
+	owner.node.mono = owner.node.now
 	d := draft_from(&owner.node.roster, max(owner.node.clock, owner.node.now << 16))
 	d.random = sim_random
 	draft_revoke(&d, helper.keys.device, 1)
@@ -1859,6 +1868,7 @@ review_level_in_every_scope :: proc(t: ^testing.T) {
 	defer sim_destroy(&s)
 	owner, laptop, other := s.nodes[0], s.nodes[1], s.nodes[2]
 	owner.node.now = sim_now(&s, owner)
+	owner.node.mono = owner.node.now
 	d := draft_from(&owner.node.roster, max(owner.node.clock, owner.node.now << 16))
 	d.random = sim_random
 	draft_revoke(&d, other.keys.device, 2)
@@ -1913,6 +1923,7 @@ review_keep_bounds :: proc(t: ^testing.T) {
 	// What it wrote is written down a little after, as when lists were last used is; and then nothing for a long while.
 	s.now += 10_000
 	phone.node.now = sim_now(&s, phone)
+	phone.node.mono = phone.node.now
 	for node_retain(&phone.node) {}
 	due := node_retain_due(&phone.node)
 	testing.expectf(t, due == 0 || due > phone.node.now + 24 * 3600 * 1000, "due %v at %v", due, phone.node.now)
@@ -1944,6 +1955,7 @@ review_over_when_let_go :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	s.now += 2000
 	phone.node.now = sim_now(&s, phone)
+	phone.node.mono = phone.node.now
 	testing.expectf(t, node_retain_due(&phone.node) <= phone.node.now, "due %v, now %v", node_retain_due(&phone.node), phone.node.now)
 	for node_retain(&phone.node) {}
 	testing.expect(t, store_held(&phone.node.store) <= phone.node.keep.bytes)
@@ -2176,6 +2188,7 @@ review2_unstamped_list :: proc(t: ^testing.T) {
 	big, phone := s.nodes[0], s.nodes[1]
 	a, b := List{1 << 32 | 5, 5}, List{1 << 32 | 6, 6}
 	big.node.now = sim_now(&s, big)
+	big.node.mono = big.node.now
 	row := node_id(&big.node, 1)
 	place :: proc(l: List) -> []byte {
 		body := make([]byte, 24, context.temp_allocator)
@@ -2201,6 +2214,7 @@ review2_unstamped_list :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	s.now += 5000
 	phone.node.now = sim_now(&s, phone)
+	phone.node.mono = phone.node.now
 	for node_retain(&phone.node) {}
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(b), list_hi(b)).count, 1)
 }
@@ -2366,6 +2380,7 @@ review4_refused_early :: proc(t: ^testing.T) {
 		defer sim_destroy(&s)
 		dev := s.nodes[1]
 		dev.node.now = sim_now(&s, dev)
+		dev.node.mono = dev.node.now
 		big_value := make([]byte, 16 << 10)
 		defer delete(big_value)
 		for i in 0 ..< (6 if way == 0 else 1) {
@@ -2452,6 +2467,7 @@ review5_ages_are_kept :: proc(t: ^testing.T) {
 		s.now += after
 		for y in s.nodes {
 			y.node.now = sim_now(s, y)
+			y.node.mono = y.node.now
 		}
 		for node_retain(&x.node) {} // as a host does, when it is due
 	}
@@ -2508,6 +2524,7 @@ review5_let_go_once :: proc(t: ^testing.T) {
 	big, phone := s.nodes[0], s.nodes[1]
 	list := List{1 << 32 | 5, 5}
 	big.node.now = sim_now(&s, big)
+	big.node.mono = big.node.now
 	row := node_id(&big.node, 1)
 	cells := make([dynamic]Cell, context.temp_allocator)
 	for slot in PLACE ..< PLACE + 5 {
@@ -2532,6 +2549,7 @@ review5_let_go_once :: proc(t: ^testing.T) {
 	forgot := phone.node.forgot
 	s.now += 5000
 	phone.node.now = sim_now(&s, phone)
+	phone.node.mono = phone.node.now
 	for node_retain(&phone.node) {}
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 0)
 	testing.expectf(t, phone.node.forgot - forgot == 6, "forgot %d cells of 6", phone.node.forgot - forgot)
@@ -2587,6 +2605,7 @@ crash_tail_lets_go :: proc(t: ^testing.T) {
 	for node_retain(&phone.node) {} // as it starts: when it last watched the list was lost with the rest, and is now
 	s.now += 100_000
 	phone.node.now = sim_now(&s, phone)
+	phone.node.mono = phone.node.now
 	for node_retain(&phone.node) {}
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 1)
 	// And once it reaches a full replica, that is had there too.
@@ -2740,6 +2759,7 @@ window_goes_before_the_rest :: proc(t: ^testing.T) {
 sim_put_big :: proc(s: ^Sim, x: ^Sim_Node, tag, order: u64, size: int) {
 	s.now += 3
 	x.node.now = sim_now(s, x)
+	x.node.mono = x.node.now
 	place: [24]byte
 	put_u64(place[:], 1 << 32 | tag)
 	put_u64(place[8:], tag)
@@ -2825,6 +2845,7 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 	put :: proc(s: ^Sim, x: ^Sim_Node, order: u64, id: Id = {}) -> Id {
 		s.now += 3
 		x.node.now = sim_now(s, x)
+		x.node.mono = x.node.now
 		place: [24]byte
 		put_u64(place[:], 1 << 32 | 5)
 		put_u64(place[8:], 5)
@@ -2873,6 +2894,7 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 		for row in rows[:90] {
 			s.now += 3
 			owner.node.now = sim_now(&s, owner)
+			owner.node.mono = owner.node.now
 			_ = node_write(&owner.node, {{row, DATA, .Value, node_stamp(&owner.node), value[:]}})
 			free_all(context.temp_allocator)
 		}
@@ -3112,6 +3134,7 @@ review6_reoffer_goes_at_once :: proc(t: ^testing.T) {
 	sim_link(&s, 1, 0)
 	sim_settle(&s)
 	phone.node.now = sim_now(&s, phone)
+	phone.node.mono = phone.node.now
 	id := node_id(&phone.node, 1)
 	place: [24]byte
 	put_u64(place[:], 1 << 32 | 5)
@@ -3593,6 +3616,7 @@ a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
 	put_u64(place[16:], 1)
 	s.now += 3
 	dev.node.now = sim_now(&s, dev)
+	dev.node.mono = dev.node.now
 	testing.expect(t, node_write(&dev.node, {{row, PLACE, .Place, node_stamp(&dev.node), place[:]}}))
 	value := make([]byte, 4096, context.temp_allocator)
 	for i in 0 ..< 120 { // a write at a time, as no segment holds them all at once where segments are small
@@ -4544,7 +4568,9 @@ slow_way_run :: proc(t: ^testing.T, held: bool) -> (answered, whole: int) {
 	for round in 0 ..< 20_000 {
 		s.now += 10
 		big.node.now = sim_now(&s, big)
+		big.node.mono = big.node.now
 		fresh.node.now = sim_now(&s, fresh)
+		fresh.node.mono = fresh.node.now
 		if !held {
 			l.a.peer_took, l.b.peer_took = false, false // as with a peer that says nothing of what it took
 		}
@@ -4821,6 +4847,7 @@ behind_on_what_it_never_sees :: proc(t: ^testing.T) {
 	put :: proc(s: ^Sim, x: ^Sim_Node, l: List, order: u64, size: int) {
 		s.now += 3
 		x.node.now = sim_now(s, x)
+		x.node.mono = x.node.now
 		place: [24]byte
 		put_u64(place[:], l[0])
 		put_u64(place[8:], l[1])
@@ -4896,6 +4923,7 @@ dialled_outbox_survives_the_ring :: proc(t: ^testing.T) {
 		testing.expect(t, l.b.seq_out > 0, "not from the outbox")
 		s.now += 3
 		dev.node.now = sim_now(&s, dev)
+		dev.node.mono = dev.node.now
 		testing.expect(t, node_write(&dev.node, {{row, DATA, .Value, node_stamp(&dev.node), transmute([]byte)string("again")}}))
 		if overflow {
 			for i in 0 ..< 30 {
@@ -4995,13 +5023,16 @@ woken_times_only_what_is_sent_after :: proc(t: ^testing.T) {
 	}
 	// Something small goes once it wakes, before word of what went before.
 	relay.now = 2000
+	relay.mono = relay.now
 	session_post(revived, u8(Message.Presence), {})
 	small := len(session_output(revived))
 	session_sent(revived, small)
 	testing.expect_value(t, revived.window.held, 0)
 	relay.now = 2005
+	relay.mono = relay.now
 	took(t, revived, in_flight)
 	relay.now = 2020
+	relay.mono = relay.now
 	took(t, revived, u64(small))
 	testing.expect_value(t, revived.window.rate, 0)
 	testing.expect_value(t, revived.window.size, 0)
@@ -5109,6 +5140,7 @@ sim_restart :: proc(s: ^Sim, x: ^Sim_Node, full: bool, older := false) {
 sim_put :: proc(s: ^Sim, x: ^Sim_Node, order: u64) {
 	s.now += 3
 	x.node.now = sim_now(s, x)
+	x.node.mono = x.node.now
 	body: [24]byte
 	put_u64(body[:], 1 << 32 | 5)
 	put_u64(body[8:], 5)

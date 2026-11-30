@@ -234,6 +234,7 @@ review_hibernation_keeps_only_ready_sessions :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&n, memory_disk(&disk), x.space, nil, true))
 	defer node_destroy(&n)
 	n.now = 3000
+	n.mono = n.now
 	testing.expect(t, node_adopt(&n, x.r1))
 	saved := make([dynamic]byte, context.temp_allocator)
 
@@ -282,6 +283,7 @@ review_device_waits_for_its_peers_roster :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&n, memory_disk(&disk), x.space, &x.keys[1], true))
 	defer node_destroy(&n)
 	n.now = 3000
+	n.mono = n.now
 	testing.expect(t, node_adopt(&n, x.r1) && node_member(&n))
 	owner := session_open(&n, .Peer, false, x.keys[0].device)
 	peer := session_open(&n, .Peer, false, x.keys[2].device)
@@ -313,6 +315,7 @@ review_device_no_longer_a_member_has_no_peers :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&n, memory_disk(&disk), x.space, &x.keys[1], true))
 	defer node_destroy(&n)
 	n.now = 3000
+	n.mono = n.now
 	testing.expect(t, node_adopt(&n, x.r1) && node_member(&n))
 	peer := session_open(&n, .Peer, false, x.keys[2].device)
 	testing.expect(t, session_input(peer, hello_frame(x.space, r1.serial)))
@@ -380,6 +383,8 @@ review_calls_wait_for_a_roster_as_peers_do :: proc(t: ^testing.T) {
 	defer node_destroy(&a)
 	defer node_destroy(&b)
 	a.now, b.now = 3000, 3000
+	a.mono = a.now
+	b.mono = b.now
 	to_b := session_open(&a, .Calls, true, x.keys[1].device)
 	to_a := session_open(&b, .Calls, false, x.keys[0].device)
 	pump(to_b, to_a)
@@ -404,6 +409,7 @@ review_lane_held_while_waiting_is_taken :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&n, memory_disk(&disk), x.space, &x.keys[0], true))
 	defer node_destroy(&n)
 	n.now = 3000
+	n.mono = n.now
 	called := 0
 	n.host.questions.data = &called
 	n.host.questions.called = proc(data: rawptr, _: u64, _: Key32, _: Scope, _: []byte) {(^int)(data)^ += 1}
@@ -430,6 +436,7 @@ review_waited_only_for_a_roster_neither_has :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&n, memory_disk(&disk), x.space, &x.keys[1], true))
 	defer node_destroy(&n)
 	n.now = 3000
+	n.mono = n.now
 	neither := session_open(&n, .Peer, true, Key32{1 = 9}, relay = true)
 	session_sent(neither, len(session_output(neither)))
 	testing.expect(t, session_input(neither, hello_frame(x.space, 0, relay = true)))
@@ -462,6 +469,7 @@ review_a_woken_session_let_go_of_meanwhile_is_passed_over :: proc(t: ^testing.T)
 	testing.expect(t, node_init(&n, memory_disk(&disk), x.space, &x.keys[0], true))
 	defer node_destroy(&n)
 	n.now = 3000
+	n.mono = n.now
 	first := session_open(&n, .Peer, false, x.keys[1].device)
 	second := session_open(&n, .Peer, false, x.keys[2].device)
 	testing.expect(t, session_input(first, hello_frame(x.space, 0)) && session_input(second, hello_frame(x.space, 0)))
@@ -502,6 +510,9 @@ review_presence_told_as_a_session_fails :: proc(t: ^testing.T) {
 		defer node_destroy(&a)
 		defer node_destroy(&b)
 		r.now, a.now, b.now = 3000, 3000, 3000
+		r.mono = r.now
+		a.mono = a.now
+		b.mono = b.now
 		if revoked {
 			testing.expect(t, node_adopt(&r, x.r1) && node_adopt(&a, x.r1) && node_adopt(&b, x.r1))
 		}

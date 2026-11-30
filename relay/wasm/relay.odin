@@ -10,6 +10,7 @@ package relay
 
 import "base:runtime"
 import "core:crypto"
+import "core:time"
 import "../../zsp"
 
 foreign import host "host"
@@ -100,7 +101,9 @@ init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len
 			}
 			start(op.id, u8(op.kind), f64(op.number), f64(op.off), f64(op.len), ptr, size)
 		},
-		now = proc(_: rawptr) -> u64 {return u64(now())},
+		// What it waits for (what was deleted, to be deleted again) is timed by a clock that only goes forward, and is
+		// kept in memory alone.
+		now = proc(_: rawptr) -> u64 {return u64(time.tick_now()._nsec / 1_000_000)},
 	}
 	zsp.remote_open(&remote, h, page_budget, block_budget, u64(local_keep), u64(local_most)) or_return
 	if quiet_tail > 0 {
@@ -108,7 +111,7 @@ init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len
 	}
 	node.store.remote = &remote
 	disk := zsp.remote_disk(&remote)
-	node.now = u64(now())
+	node.now, node.mono = u64(now()), u64(time.tick_now()._nsec / 1_000_000)
 	zsp.node_init(&node, disk, space_ptr^, nil, true) or_return
 	remote.store = &node.store
 	if roster_len > 0 {
@@ -182,7 +185,7 @@ received :: proc "c" (id: u32, size: int) -> bool {
 	if size > (NOISE_MOST if c.open else zsp.HANDSHAKE_1) {
 		return false
 	}
-	node.now = u64(now())
+	node.now, node.mono = u64(now()), u64(time.tick_now()._nsec / 1_000_000)
 	bytes := message[:size]
 	if !c.open {
 		ok: bool
@@ -208,7 +211,7 @@ present :: proc "c" () {
 @(export)
 verdict :: proc "c" (id: u32, yes: bool) {
 	context = runtime.default_context()
-	node.now = u64(now()) // what it sends now is timed from now (see zsp's window)
+	node.now, node.mono = u64(now()), u64(time.tick_now()._nsec / 1_000_000) // what it sends now is timed from now (see zsp's window)
 	c, ok := conns[id]
 	if !ok || c.session == nil {
 		return
@@ -240,7 +243,7 @@ closed :: proc "c" (id: u32) {
 @(export)
 settle :: proc "c" () -> int {
 	context = runtime.default_context()
-	node.now = u64(now()) // what it sends now is timed from now (see zsp's window)
+	node.now, node.mono = u64(now()), u64(time.tick_now()._nsec / 1_000_000) // what it sends now is timed from now (see zsp's window)
 	defer free_all(context.temp_allocator)
 	if !node.store.replaying {
 		zsp.store_sync(&node.store)
@@ -277,7 +280,7 @@ ops :: proc "c" () {
 @(export)
 done :: proc "c" (id: u32, ok, absent: bool, size: int) {
 	context = runtime.default_context()
-	node.now = u64(now()) // what it sends now is timed from now (see zsp's window)
+	node.now, node.mono = u64(now()), u64(time.tick_now()._nsec / 1_000_000) // what it sends now is timed from now (see zsp's window)
 	zsp.remote_done(&remote, id, ok, absent, message[:size])
 	free_all(context.temp_allocator)
 }

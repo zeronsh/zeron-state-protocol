@@ -411,6 +411,7 @@ review_datagram_is_a_step :: proc(t: ^testing.T) {
 	s.greeted, s.accepted, s.ready = true, true, true
 	append(&s.grants, Grant{scope = sc, rights = {.Write}})
 	n.now = 1000
+	n.mono = n.now
 	d.all = false
 	clear(&d.pages)
 	dg: [dynamic]byte
@@ -474,6 +475,7 @@ review_writing_waits_for_object_storage :: proc(t: ^testing.T) {
 	for i in 0 ..< 200 {
 		s.now += 3
 		a.node.now = sim_now(&s, a)
+		a.node.mono = a.node.now
 		body: [24]byte
 		put_u64(body[:], 1 << 32 | 5)
 		put_u64(body[8:], 5)
@@ -597,6 +599,7 @@ review_waiting_is_never_for_ever :: proc(t: ^testing.T) {
 		for i in 0 ..< 120 {
 			s.now += 3
 			a.node.now = sim_now(&s, a)
+			a.node.mono = a.node.now
 			body: [24]byte
 			put_u64(body[:], 1 << 32 | 5)
 			put_u64(body[8:], 5)
@@ -669,6 +672,7 @@ review_counts_owed_stay_owed :: proc(t: ^testing.T) {
 	place :: proc(s: ^Sim, a: ^Sim_Node, v: u64) {
 		s.now += 3
 		a.node.now = sim_now(s, a)
+		a.node.mono = a.node.now
 		body: [24]byte
 		put_u64(body[:], 1 << 32 | 5)
 		put_u64(body[8:], 5)
@@ -790,6 +794,7 @@ review_counts_kept_through_sleep :: proc(t: ^testing.T) {
 	place :: proc(s: ^Sim, a: ^Sim_Node, row: Id, v: u64) {
 		s.now += 3
 		a.node.now = sim_now(s, a)
+		a.node.mono = a.node.now
 		body: [24]byte
 		put_u64(body[:], 1 << 32 | 5)
 		put_u64(body[8:], 5)

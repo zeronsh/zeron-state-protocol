@@ -18,7 +18,11 @@ Node :: struct {
 	full:        bool, // replicate everything, rather than what local clients watch
 	becoming:    bool, // asked to be partial, and full until the outbox is whole
 	rewant:      [dynamic]Id, // rows replay let go of cells of, to be wanted of the first full replica reached: see node_revealed
-	now:         u64, // milliseconds; the host advances this
+	now:         u64, // milliseconds since 1970, for stamps and ages; the host advances this
+	// Milliseconds by a clock that only goes forward, whatever the machine's is set to, from wherever the host's starts:
+	// what everything waited for is timed by. Never kept, nor carried across a start, as it starts again. The host
+	// advances it with now.
+	mono:        u64,
 	sessions:    [dynamic]^Session,
 	peers:       map[Key32]Peer_Tag, // the tag of the sessions to each relay this node dialled, while it has any: see Session.from
 	next_tag:    u32,
