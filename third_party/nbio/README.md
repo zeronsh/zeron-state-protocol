@@ -88,7 +88,12 @@ io_uring (Linux), `impl_linux.odin`:
   after each part. Its splice from the file is kept, idle, between parts (`_Splice.idle`), and, idle, is let go of
   directly as the sending ends, rather than removed, which asked the kernel for ever to cancel what it had nothing of; nor
   is it put back in the pool when the pipe is full, the sending still holding it, as the release did. All a sending holds
-  is let go of by one procedure, however it ends (`sendfile_let_go`).
+  is let go of by one procedure, however it ends (`sendfile_let_go`). Its two linked entries are taken together or not at
+  all: with room in the ring for both, and the link timeout's reserved after, or else the sending waits for room alone,
+  its splice idle still. The release took the splice's entry where there was room for it alone, the sending going to
+  wait, and on its next try took the splice's again, the first still under way, whose end freed the splice, and closed
+  its end of the pipe, under the second; and a sending removed while it waited left its splice, waiting as nothing, to be
+  cancelled for ever. It is the one operation of more than one entry, but for a link timeout, whose room is kept.
 
 kqueue, `__tick` (`_Event_Loop.results`): room for an event for every change given, and then for events: kqueue says of
 a change that fails (the deletion of a timer that has fired, say) by an event, where there is room, and otherwise fails
