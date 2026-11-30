@@ -25,6 +25,12 @@ V6_Watch :: struct {
 
 @(private)
 v6_watch_open :: proc(h: ^Host) {
+	v6_watch_open_as(h, false)
+}
+
+// With initial, Windows calls once at once, as though they changed: for tests, which can change none.
+@(private)
+v6_watch_open_as :: proc(h: ^Host, initial: bool) {
 	w := &h.udp.watch
 	AF_INET6 :: 23
 	changed :: proc "system" (ctx: rawptr, _: rawptr, _: i32) {
@@ -33,7 +39,7 @@ v6_watch_open :: proc(h: ^Host) {
 		sync.atomic_store(&h.udp.v6_changed, true)
 		waker_wake(h)
 	}
-	if NotifyUnicastIpAddressChange(AF_INET6, changed, h, false, &w.handle) == 0 {
+	if NotifyUnicastIpAddressChange(AF_INET6, changed, h, win32.BOOLEAN(initial), &w.handle) == 0 {
 		w.on = true
 	}
 }
