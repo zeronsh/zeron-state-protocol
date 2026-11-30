@@ -9,20 +9,14 @@ package zsp
 // lump, leaves the way idle now and then). (Ever: a round trip taken later may have waited behind what the window let
 // wait, and taken for the least, would let more wait, and so on.)
 //
-// But a way can become slower than any window makes it, as a peer that is busy says what it took later and later: then
-// the least it ever took is no round trip of the way now, and a window of what is delivered in it, a round trip that
-// is longer, shrinks to its least and stays there, whatever the way and the peer could take. What the window lets wait
-// makes a round trip at most WINDOW_GAIN halves of the least, as it holds no more than that many halves of what is
-// delivered in it: so once every round trip for as long as the most delivered is kept (WINDOW_RATE_KEPT) has been
-// longer than WINDOW_STALE times the least, none of that was the window's doing, and the least of them is the least
-// the way now takes. (And a shorter one, taken later, is the least again at once.)
-//
 // And a peer may say what it took in lumps, as one that a busy machine runs but now and then does: all it took while it
 // was kept from running, at once, and between, nothing; some of its round trips short, as of what it was sent just
 // before it woke. Then what the window let come is all that came while it slept, and the way idles until it wakes
 // again. So the window holds, beyond what is delivered in the least round trip, the most that was said to be taken in
 // a while beyond what the rate delivered had foretold, as BBR's extra_acked: reckoned from when what was said to be
-// taken last fell behind what the rate foretold, and never more than the window was. And while a lump is all the
+// taken last fell behind what the rate foretold, and never more than the window was; and only of what the window held
+// back, since the peer last said what it took: a lump that came whole while the window was open, as of a host that says
+// what it took a batch at a time, says nothing of how much more the peer could have taken. And while a lump is all the
 // window let come, the peer took all it could be given and may take more: as BBR's startup does, that is held twice
 // over, so that the window doubles at each, rather than grow by what is delivered in the least round trip, as little
 // as a few KB a wake. Of a peer that says what it took as it comes, all of it is little.
@@ -48,7 +42,6 @@ WINDOW_SAMPLE :: 16 << 10 // a round trip is timed once for so many bytes
 WINDOW_GAIN :: 5 // halves: the window is so many halves of what is delivered in a round trip
 WINDOW_RTT_LEAST :: 20 // ms: the least round trip the window is reckoned for
 WINDOW_RATE_KEPT :: 2000 // ms: the most delivered is that of this long
-WINDOW_STALE :: 3 // times the least round trip, more than WINDOW_GAIN halves: longer than the window makes it
 
 Window :: struct {
 	size:       u64, // zero until first reckoned: WINDOW_START
@@ -60,9 +53,8 @@ Window :: struct {
 	rate:       u64, // most delivered lately, bytes per ms
 	rate_at:    u64,
 	rtt:        u64, // least round trip, ms
-	recent:     u64, // least round trip since recent_at, ms
-	recent_at:  u64,
 	lump_at:    u64, // since when what is said to be taken has kept up with what the rate foretells, ms
+	shut:       bool, // since the peer last said what it took, the window has held back what was to be made
 	lump:       u64, // what has been said to be taken since
 	extra:      u64, // the most said to be taken beyond what the rate foretold, lately
 	extra_at:   u64,
@@ -103,7 +95,9 @@ window_open :: proc(s: ^Session, first := false) -> bool {
 	}
 	size := s.window.size if s.window.size > 0 else WINDOW_START
 	// And as far beyond it as live text given this turn: it overtakes the rest, and never takes its place (see pump).
-	return window_in_flight(s) < size + (WINDOW_HEADROOM if first else 0) + u64(s.bulk_more)
+	open := window_in_flight(s) < size + (WINDOW_HEADROOM if first else 0) + u64(s.bulk_more)
+	s.window.shut ||= !open // and so held back what was to be made: what is said in a lump may be held for (see on_took)
+	return open
 }
 
 // The host took bytes: a round trip is timed now and then, of the first byte taken now that the peer counts. (Not of
@@ -156,16 +150,6 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 		if w.rtt == 0 || rtt < w.rtt {
 			w.rtt = rtt
 		}
-		// Every round trip for so long longer than the window makes them: the way is slower now.
-		if w.recent == 0 || rtt < w.recent {
-			w.recent = rtt
-		}
-		if now - min(w.recent_at, now) > WINDOW_RATE_KEPT {
-			if w.recent_at != 0 && w.recent > WINDOW_STALE * max(w.rtt, WINDOW_RTT_LEAST) {
-				w.rtt = w.recent
-			}
-			w.recent, w.recent_at = rtt, now
-		}
 	}
 	if w.rate == 0 {
 		return // nothing reckoned yet: WINDOW_START
@@ -175,10 +159,16 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 	if w.lump_at == 0 || w.lump <= foretold {
 		w.lump_at, w.lump, foretold = now, 0, 0
 	}
+	// Whether what is said now was held back by the window as it came: since the peer last said what it took.
+	limited := w.shut
+	w.shut = false
 	w.lump += n
 	size := WINDOW_GAIN * w.rate * max(w.rtt, WINDOW_RTT_LEAST) / 2
-	extra := min(w.lump - min(foretold, w.lump), max(w.size, size))
-	if extra >= w.size - w.size / 8 {
+	held := w.size if w.size > 0 else WINDOW_START // the window as it is now
+	// Only what the window held back is held for: a lump that came whole while it was open, as of a host that says what
+	// it took a batch at a time, says nothing of how much more the peer could have taken.
+	extra := min(w.lump - min(foretold, w.lump), max(held, size)) if limited else 0
+	if extra >= held - held / 8 {
 		extra *= 2 // it took all the window let come, and may take more: as BBR's startup doubles
 	}
 	if extra >= w.extra || now - w.extra_at > WINDOW_RATE_KEPT {

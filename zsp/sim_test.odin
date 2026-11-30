@@ -3617,8 +3617,17 @@ window_follows_a_peer_that_wakes_now_and_then :: proc(t: ^testing.T) {
 	late_to_say(t, late = true, lumpy = true)
 }
 
+// And one that wakes only then, never sooner: each time it wakes, all the window let come is all it takes, and the
+// rate it is seen to take is no more than that. The window doubles at each, rather than growing at each by what that
+// rate delivers in the least round trip, and so 2 MB goes in some 340 rounds: with no more held for a lump than the lump,
+// some 530; on main, some 1,740.
+@(test)
+window_grows_for_a_peer_only_now_and_then_awake :: proc(t: ^testing.T) {
+	late_to_say(t, late = true, lumpy = true, only_then = true, rows = 1000, within = 450)
+}
+
 @(private)
-late_to_say :: proc(t: ^testing.T, late: bool, lumpy := false) {
+late_to_say :: proc(t: ^testing.T, late: bool, lumpy := false, only_then := false, rows := 5000, within := 800) {
 	state := seeded(113)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim
@@ -3626,7 +3635,7 @@ late_to_say :: proc(t: ^testing.T, late: bool, lumpy := false) {
 	defer sim_destroy(&s)
 	big, fresh := s.nodes[0], s.nodes[1]
 	list := List{1 << 32 | 5, 5}
-	ROWS :: 5000 // of 2000 bytes: 10 MB
+	ROWS := rows // of 2000 bytes: 10 MB, unless said otherwise
 	for i in 0 ..< ROWS {
 		sim_put_big(&s, big, 5, u64(i), 2000)
 	}
@@ -3670,7 +3679,7 @@ late_to_say :: proc(t: ^testing.T, late: bool, lumpy := false) {
 					h.bytes = rest
 				}
 			}
-			if round >= wake || rand.int_max(20) == 0 {
+			if round >= wake || (!only_then && rand.int_max(20) == 0) {
 				if len(held) > 0 {
 					testing.expect(t, session_input(l.a, held[:]))
 					clear(&held)
@@ -3692,14 +3701,14 @@ late_to_say :: proc(t: ^testing.T, late: bool, lumpy := false) {
 		}
 		free_all(context.temp_allocator)
 	}
-	// 10 MB at 16 KiB a round is some 640 rounds; with word of it 100 ms late, a window of what is delivered in that is
-	// some 400 KB; of a peer that wakes every 0.5 to 1.1 s, what is delivered in that, some 1.7 MB at most. Held to the
-	// least round trip it ever saw, the window is some 160 KiB, and it takes some 1,300 rounds, or 1,700.
-	fmt.printfln("     10 MB brought level in %d rounds; the window at most %d KiB (rtt %d, rate %d)%s", whole, most >> 10, l.b.window.rtt, l.b.window.rate, " of a peer that wakes now and then" if lumpy else " once word came late" if late else "")
-	testing.expectf(t, whole >= 0 && whole <= 800, "brought level in %d rounds", whole)
-	if late {
-		testing.expectf(t, most >= 256 << 10, "the window grew to no more than %d KiB", most >> 10)
-	} else {
+	// 10 MB at 16 KiB a round is some 640 rounds; with word of it 100 ms late, some 750, the window holding what was said
+	// late in a lump; of a peer that wakes every 0.5 to 1.1 s, holding what is delivered in that, some 1.7 MB at most.
+	// Held to the least round trip it ever saw, the window is some 100 or 160 KiB, and it takes some 1,300 rounds, or 1,700.
+	fmt.printfln("     %d MB brought level in %d rounds; the window at most %d KiB (rtt %d, rate %d)%s", ROWS / 500, whole, most >> 10, l.b.window.rtt, l.b.window.rate, " of a peer only now and then awake" if only_then else " of a peer that wakes now and then" if lumpy else " once word came late" if late else "")
+	testing.expectf(t, whole >= 0 && whole <= within, "brought level in %d rounds", whole)
+	if late && !only_then {
+		testing.expectf(t, most >= 128 << 10, "the window grew to no more than %d KiB", most >> 10)
+	} else if !late {
 		// What keeps 1.6 MB/s busy over 20 ms is some 32 KB, and the window is its least, 64 KiB, or 2.5 times what is
 		// delivered in the least round trip there is (30 ms here: the round a Took waits to be sent in counts).
 		testing.expectf(t, l.b.window.rtt <= 30, "the window took a round trip of %d ms, of its own wait, for the way's", l.b.window.rtt)
