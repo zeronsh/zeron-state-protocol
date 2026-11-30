@@ -58,6 +58,7 @@ Stream :: struct {
 	due:       time.Tick, // to have a session ready by, until it has: see HANDSHAKE_WAIT
 	pinged:    bool,
 	closing:   bool,
+	turn:      Turn, // at sending: see streams_flush
 }
 
 @(private)
@@ -398,22 +399,74 @@ stream_put :: proc(s: ^Stream, op: pipe.Opcode, payload: []byte) {
 // The most a stream is given to send in one turn: the rest waits for the next, which comes at once, so that one
 // with much to say, to one that takes it as fast as it is said, does not keep every other waiting, nor what comes in.
 FLUSH_TURN :: OUT_HIGH / 2
+// And the most all streams together are given in one tick: as yet no less than every stream's turn.
+FLUSH_TICK :: max(int)
 
-// Draws what the session has to say into the socket, for as long as the socket takes it, a turn's worth at most.
+// Gives every stream a turn, as far as what one tick may send allows: see FLUSH_TICK.
 @(private)
-stream_flush :: proc(s: ^Stream) {
+streams_flush :: proc(h: ^Host) {
+	h.flushes += 1
+	take_turns(&h.streams, h.flushes, FLUSH_TICK, FLUSH_TURN, proc(s: ^Stream, upto: int) -> (given: int, cut: bool) {
+		if s.due != {} && !stream_due(s, time.tick_now()) {
+			stream_close(s)
+			return
+		}
+		return stream_flush(s, upto)
+	})
+}
+
+// What each of those that take turns at sending, streams or links, keeps of them.
+@(private)
+Turn :: struct {
+	tick:   u64, // the last it had one in
+	waited: bool, // for one, as the tick before had nothing left to give it: it goes first in the next
+}
+
+// Gives each of `all` a turn at sending, of `turn` at most, while what one tick may send, `left`, lasts: those that waited
+// for one in the tick before first, and then the rest. `give` gives one its turn, of `upto` at most, says how much it
+// gave and whether it stopped there with more to say; and may let it go, saying it stopped only of one it kept. So one
+// cut short by the tick, rather than by its own turn, goes first in the next: none waits more ticks for its turn than
+// there are others with as much to say.
+@(private)
+take_turns :: proc(all: ^[dynamic]^$T, tick: u64, left: int, turn: int, give: proc(x: ^T, upto: int) -> (given: int, cut: bool)) {
+	left := left
+	for first in ([]bool{true, false}) {
+		// From the last, as a turn may let its own go, and the last take its place.
+		for i := len(all) - 1; i >= 0; i -= 1 {
+			if i >= len(all) {
+				continue // others were let go of with it
+			}
+			x := all[i]
+			if x.turn.tick == tick || (first && !x.turn.waited) {
+				continue // had its turn in this tick, or has it after those that waited for one
+			}
+			x.turn = {tick = tick}
+			upto := min(turn, left)
+			given, cut := give(x, upto)
+			left -= min(given, left)
+			if cut {
+				x.turn.waited = upto < turn
+			}
+		}
+	}
+}
+
+// Draws what the session has to say into the socket, for as long as the socket takes it, a turn's worth at most: as
+// much as `upto`, and a frame over. Says how much it gave, and whether it stopped there with more to say (or more it
+// may have), which has the loop give it another turn at once.
+@(private)
+stream_flush :: proc(s: ^Stream, upto := FLUSH_TURN) -> (given: int, cut: bool) {
 	if s.dead {
 		stream_close(s)
 		return
 	}
-	given := 0
 	for s.send_op == nil {
 		stream_answer(s)
-		if given >= FLUSH_TURN {
+		if given >= upto {
 			s.host.more = true // another turn, at once
-			return
+			return given, true
 		}
-		stream_fill(s, true, FLUSH_TURN - given)
+		stream_fill(s, true, upto - given)
 		if len(s.out) == s.sent {
 			break
 		}
@@ -426,6 +479,7 @@ stream_flush :: proc(s: ^Stream) {
 	if s.closing && s.send_op == nil && len(s.out) == s.sent {
 		stream_close(s)
 	}
+	return
 }
 
 // What is owed the peer's pings, once all before it has gone.

@@ -52,6 +52,7 @@ Host :: struct {
 	loop:         ^nbio.Event_Loop,
 	waker:        Waker, // what host_stop wakes the loop by
 	more:         bool, // a stream had more to send than one turn's worth: the loop does not wait
+	flushes:      u64, // ticks streams had turns in: see streams_flush
 	methods:      map[string]Host_Method, // that the host answers itself, in-process: see host_serve
 	accepting:    ^nbio.Operation,
 	lock:         Dir_Lock, // of dir, held from host_init until host_destroy: see hold.odin
@@ -489,13 +490,7 @@ host_settle :: proc(h: ^Host) {
 	}
 	ticks_mark(.Relayed_Flush)
 	// Last, so that what links had to say through relays goes out at once.
-	#reverse for s in h.streams {
-		if s.due != {} && !stream_due(s, now) {
-			stream_close(s)
-			continue
-		}
-		stream_flush(s)
-	}
+	streams_flush(h)
 	ticks_mark(.Streams)
 	// And again, for what failed meanwhile, as keeping a roster a link or a relay brought: the host stops now, not when
 	// something next wakes it, and before a relay closes a space nobody is in, which would leave nothing to say so.
