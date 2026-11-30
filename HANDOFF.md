@@ -36,7 +36,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
 | #33 | ownership-followup | cloexec | 2 | after #44 |
 | #36 | ask-uncertain | ask | 3 | Neon 2 at ba7cd6a: 1 HIGH, 4 MEDIUM being fixed; then tab-load |
-| #80 | truncate-errors | fsync | 3 | 5cefb0f; Neon signed ae18349; Claude reviewer 2's WING-PC check pending |
+| #80 | truncate-errors | fsync | 3 | 5cefb0f; Neon signed ae18349; Claude reviewer 3's WING-PC check pending |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | #48 | scope-refusal | store | 3 | Neon at 45d7d5d: P48-8 and P48-9 HIGH (interleaved re-asks; acked stamps turn unplace into prune); being fixed |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
