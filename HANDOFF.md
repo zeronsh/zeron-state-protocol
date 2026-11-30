@@ -23,6 +23,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer 3: the mirror JSON differential; read-fail when it's up; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
+- **Ready means merged (the coordinator, 2026-11-30):** sweep `gh pr list` every time you act, and merge any PR that's ready; don't wait for a helper's report.
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
   suite lock described in helper-brief.md.
 - Tier 3 (wire format; crypto, keys, rosters or rights; on-disk format or durability) needs one pool reviewer's sign-off before merging.
@@ -35,8 +36,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | PR | Branch | Helper | Tier | State |
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
-| #120 | luau-dial-epoch | cloexec | 2 | rebase onto d95ed26 (conflicts with #124/#129), then merge |
-| — | presence-crash + flow-bounds | cloexec | 3 / 2 | Neon 2 HIGH 1 (a Presence frame crashes a node; non-relay spoofing), its own PR first; HIGH 4; the rpc LOWs |
+| #135 | presence-bounds | cloexec | 3 | Neon 2 HIGH 1, with Neon 2 at 489a7d5 |
+| — | early-data + flow-bounds | cloexec | 2 | the #129 audit MEDIUM (early Data and End held until callbacks are set); HIGH 4; the rpc LOWs |
 | — | handover-cost | ask | 2/3 | the coordinator: find why hand-over grows with store size (a phase breakdown at 2k/20k/100k, Linux and WING-PC); make store open lazy or incremental before tuning TENURE; coordinate with read-fail |
 | — | tab-leadership PR 2 | ask | 3 | after handover-cost; brings follower holderVisible, holder cleared on {left}, and the timestamps |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
@@ -48,7 +49,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | link-heard-by-send | lan | 2 (+ Neon pre-merge) | Neon's early read: 4 bugs (2 skew the grid); fix, rerun the grid, then the coordinator picks the bound |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
-| — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
+| — | ring-overflow | windows | 2 | measure Linux ring overflow under heavy load |
 | — | find-live | sweep | 2 | #130 audit MEDIUMs: the changing-hub livelock, sets held per part; then find JSON strict (JSON.parse reference); then resumable Match; then sweep-cache |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | — | mono-clock | timers | 2 | Node.mono for TYPING_MS, RETAIN_SAVE, window samples, browser.ts and relay deadlines |
@@ -129,6 +130,10 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #127 (2b27c1b): words_renewed test at any DEAD (tests);
 - #131 (dc8e13f): the live-text echo guard test plus a SPEC line;
 - #133 (8dbee26), Tier 3, signed off by Neon: tab-leadership PR 1 (visibility plumbing, hand-over bench);
+- #116 (44c2247): timer-audit (the #68 findings, #101's LOW, the Windows timer hangs); post-merge audit: Neon 3;
+- #134 (4962b3c): the #82 audit LOW (release-stuck poll); post-merge audit: Neon 2;
+- #120 (f346257): the Luau dial epoch (client hunt HIGH); post-merge audit: the Claude reviewer;
+- #123 (db1fa5b): O(1) task compaction (#100's audit LOW).
 - #124 (5a2f1fa) and #129 (d95ed26): client hunt batches 1 and 2 (write after close, MAX_FRAME, Uncertain; serve cap, handlers, calls around close); post-merge audit: the Claude reviewer.
 
 ## Open items, deferred but not dropped
