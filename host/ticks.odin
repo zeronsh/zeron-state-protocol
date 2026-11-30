@@ -20,7 +20,9 @@ TICK_LONG :: time.Duration(#config(ZSP_TICK_LONG_US, 2000)) * time.Microsecond /
 TICK_WORST :: 24 // of the long, the longest, kept whole
 
 Tick_Phase :: enum u8 {
-	Events, // the callbacks of nbio.tick: packets, reads and writes of streams, timers
+	Events, // the callbacks of nbio.tick: packets, reads and writes of streams, timers; but for these two
+	Udp_In, // of Events, what came by UDP, taken and seen to
+	Stream_In, // of Events, what came on streams, read and seen to
 	Free, // the temporary allocator's
 	Sync, // node_sync, on a sync that is due: the log's fsync, and a checkpoint if one is due
 	Dialers,
@@ -76,6 +78,7 @@ Ticks :: struct {
 	worst_n:     int,
 	worst_cpu:   [TICK_WORST]Tick_Record, // the longest on the CPU, first
 	worst_cpu_n: int,
+	inbound:     [Tick_Phase]time.Duration, // of the callbacks of the tick under way, as they come: see ticks_in
 	// How long what came by UDP waited for the loop to look, under load: the time between two looks that each found
 	// something, which, the socket's buffer filling meanwhile, is what loses what comes; or, where the loop slept
 	// between, from its waking, as what woke it came no sooner.
@@ -102,6 +105,12 @@ ticks_woke :: #force_inline proc() {
 		ticks.cur = {}
 		// nbio's clock is read as the kernel's wait returns: everything after it is the callbacks.
 		ticks.cur.phases[.Events] = max(time.since(nbio.now()), 0)
+		for d, p in ticks.inbound {
+			ticks.cur.phases[p] = d
+			ticks.cur.phases[.Events] -= d if p != .Events else 0
+		}
+		ticks.cur.phases[.Events] = max(ticks.cur.phases[.Events], 0)
+		ticks.inbound = {}
 		ticks.mark = now
 		if woke := time.tick_add(now, -ticks.cur.phases[.Events]); time.tick_diff(ticks.waited, woke) > 100 * time.Microsecond {
 			ticks.awake = woke // it slept in the kernel until then
@@ -174,6 +183,14 @@ ticks_end :: proc() {
 			ticks.worst_cpu[at] = r^
 			ticks.worst_cpu_n = min(ticks.worst_cpu_n + 1, TICK_WORST)
 		}
+	}
+}
+
+// A callback of the loop's, which `since` began, was this part of Events.
+@(private)
+ticks_in :: #force_inline proc(phase: Tick_Phase, since: time.Tick) {
+	when TICKS {
+		ticks.inbound[phase] += time.tick_since(since)
 	}
 }
 

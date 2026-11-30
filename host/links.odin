@@ -194,7 +194,9 @@ udp_listen :: proc(h: ^Host, socket: net.UDP_Socket) {
 		if op.poll.result != .Ready {
 			return
 		}
+		since := ticks_now()
 		udp_receive(h, socket)
+		ticks_in(.Udp_In, since)
 		udp_listen(h, socket)
 	})
 }

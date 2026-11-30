@@ -111,7 +111,9 @@ stream_listen :: proc(s: ^Stream) {
 				s.send_op = nil // what is yet to be sent is tried again
 			}
 		}
+		since := ticks_now()
 		stream_readable(s)
+		ticks_in(.Stream_In, since)
 	})
 }
 
