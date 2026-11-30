@@ -427,6 +427,7 @@ log_scan :: proc(disk: Disk, from: u64, data: rawptr, each: proc(data: rawptr, p
 				break
 			}
 		}
+		last := 0 // where the last sound record here ends
 		for pos := 0; pos < int(size); {
 			n := record_at(part[pos:size])
 			if n == 0 {
@@ -435,10 +436,21 @@ log_scan :: proc(disk: Disk, from: u64, data: rawptr, each: proc(data: rawptr, p
 			}
 			each(data, at + u64(pos), part[pos + RECORD_HEAD:][:n])
 			pos += RECORD_HEAD + n
+			last = pos
 			tail = at + u64(pos)
+		}
+		if rolled(part[last:size]) {
+			// Whole, and gone on from: the log goes on in the next segment, whatever it holds, and never here again.
+			tail = (at / SEGMENT + 1) * SEGMENT
 		}
 	}
 	return
+}
+
+// Whether what follows a segment's last record is just the mark log_roll ends it with, and so it is whole.
+@(private)
+rolled :: proc(rest: []byte) -> bool {
+	return len(rest) == RECORD_HEAD && get_u64(rest) == ROLLED
 }
 
 // The most that can be read from an offset, at most `size`.
