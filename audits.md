@@ -114,6 +114,7 @@ Mode: every PR.
 | 11-30 | #78 (post-merge) | a0b7db8 | Claude reviewer 3 | LOW | zspd echoes reserved or invalid close codes; fix-forward ws-close-codes |
 | 11-30 | #67 | a8464d4 | Claude reviewer | LOW | test environment only: local workerd's one-time SQLite and R2 creation stalls; follow-up durable-warm |
 | 11-30 | #93 | ef35ba8 | Claude reviewer | — | clean; signed off. A pre-existing note: a Close reason that isn't valid UTF-8 should get 1007; into the e2e fix-forward |
+| 11-30 | #111 | 30e5096 | Claude reviewer | — | clean; signed off (hostile peers bounded at about 2.1 s). Notes: §5.1 masking not enforced (pre-existing); 1009 given before other faults; fix-forward ws-mask |
 
 ## Pending
 - #36 pre-merge review (Tier 3): Neon 2.
