@@ -523,6 +523,10 @@ class Client:
         self.send(FLOW, varint(call << 1 | side) + bytes([kind]) + payload)
 
     def serve(self, scope, method, handler):
+        """Answers a method within a scope with handler(device, body). The node takes the offer in order with what this
+        client says after it: what this client writes or asks after serve() is had there after the offer, so a device
+        that calls once it has seen that finds the method served. A call from another device that nothing orders so may
+        come first, and fault unserved."""
         self.handlers[(scope, method)] = handler
         self.send(SERVE, varint(scope) + b"\1" + varint(len(method)) + method.encode())
 

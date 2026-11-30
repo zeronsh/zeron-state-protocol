@@ -327,8 +327,10 @@ b:serve(1, "count", function(call, data)
 	call.finish()
 end)
 -- Served once b's node has answered what was asked after the offer: it takes a client's frames in order, and nothing
--- else orders the offer before a's call, which may otherwise find nobody serving it.
-b:fetch({ scope = 1, table = Message, limit = 1 })
+-- else orders the offer before a's call, which may otherwise find nobody serving it. A fetch answered here, unsent
+-- (denied or closed), would prove nothing: only the node's answer is ready or stale.
+local heard = b:fetch({ scope = 1, table = Message, limit = 1 })
+assert(heard.status == "ready" or heard.status == "stale", `b's node did not answer: {heard.status}`)
 eventually("b is reachable", function()
 	return #a.devices == 2 and #b.devices == 2
 end)

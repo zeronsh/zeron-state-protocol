@@ -148,7 +148,10 @@ const zsp = {
     const c = clientOf(name);
     for (let i = 0; i < 1000 && !c.may(1, "call"); i++) await sleep(10);
     c.serve(1, method, (call) => (call.send(word), call.finish()));
-    await sleep(100); // said to the node
+    // Served once the node has answered what was asked after the offer, which it takes in the order said. A fetch
+    // answered here, unsent (denied or closed), would prove nothing: only the node's answer is ready or stale.
+    const heard = await c.fetch({ scope: 1, table: Note, limit: 1 });
+    if (heard.status !== "ready" && heard.status !== "stale") throw new Error(`the node did not answer: ${heard.status}`);
   },
   /** Calls a method of scope 1 on this very device: its answer, "fault …", or "nothing" if there was none in time. */
   async request(name: string, method: string, ms: number): Promise<string> {

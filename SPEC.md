@@ -459,7 +459,9 @@ other has credited, and may be credited ahead of what it has sent up to 4 MiB, a
 whose payload is not what its kind says, as a credit that is not one varint or a fault without its code, is the sender's session's fault. One message is at most 256 KiB, and a method's name from 1 to 255 bytes (§15 has the use of none).
 What answers a call at a device is the device's affair: a local client that serves the method, or the host itself in its stead; to the caller
 they are alike. (Here a local client serves at most 256 methods at once, and whether it may answer is asked as a call comes: of those that serve
-a method, one that may not call in the scope is passed over.)
+a method, one that may not call in the scope is passed over.) A node takes a client's Serve in order with the client's other frames: what the
+client writes or asks after it, the node has after the offer, so a device that calls once it has seen what was written after finds the method
+served. A call that nothing orders after the offer, from another device, may come first, and fault *unserved*.
 
 What a node committed before a call it sends on its way before it, and so does a relay: whoever is called has what the call is about, unless so much was committed at once that one of them has to
 compare afresh (§9). Both devices need the Call right in the scope, and both check. A call takes a direct session with the device if there is one, one that

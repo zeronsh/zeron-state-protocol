@@ -170,7 +170,8 @@ def eventually(what, f, timeout=10):
 def serve(client, scope, method, handler):
     """Offers a method, and returns once the client's node has taken the offer. Nothing orders a client's Serve before a
     call that another device sends meanwhile: its node may read the call first, from another socket, and find nobody
-    serving it (unserved). But a node takes a client's frames in order, so what it answers a later one comes after."""
+    serving it (unserved). But a node takes a client's frames in order, so what it answers a later one comes after. (This
+    client's fetch is always sent, and waits for the node's answer, whatever it is.)"""
     client.serve(scope, method, handler)
     client.fetch(scope, limit=1)
 

@@ -3172,7 +3172,11 @@ export class Client {
     });
   }
 
-  /** Answers a method within a scope. The handler gets the call and its first message. Returns a way to stop. */
+  /** Answers a method within a scope. The handler gets the call and its first message. Returns a way to stop.
+   *
+   * The node takes the offer in order with what this client says after it: what this client writes or asks after
+   * serve() is had there after the offer, so a device that calls once it has seen that finds the method served. A call
+   * from another device that nothing orders so may come first, and fault "unserved". */
   serve(scope: number, method: string, handler: (call: Call, data: Uint8Array) => void): () => void {
     whole(scope);
     // A node refuses a method of no name, or of a longer one, for good: so here, at once.

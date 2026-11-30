@@ -170,8 +170,10 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
     call.finish();
   });
   // Served once b's node has answered what was asked after the offer: it takes a client's frames in order, and nothing
-  // else orders the offer before a's call, which may otherwise find nobody serving it.
-  await b.fetch({ scope: 1, table: Message, limit: 1 });
+  // else orders the offer before a's call, which may otherwise find nobody serving it. A fetch answered here, unsent
+  // (denied or closed), would prove nothing: only the node's answer is ready or stale.
+  const heard = await b.fetch({ scope: 1, table: Message, limit: 1 });
+  check(heard.status === "ready" || heard.status === "stale", `b's node did not answer: ${heard.status}`);
   // Whoever else is there, each reaches the other.
   await eventually("b is reachable", () => a.me() !== undefined && b.me() !== undefined && a.devices.some((d) => d.id === b.me()!.id) && b.devices.some((d) => d.id === a.me()!.id));
   const there = b.me()!.id, here = b.devices[0].id;
