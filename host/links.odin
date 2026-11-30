@@ -512,6 +512,9 @@ peer_answer :: proc(h: ^Host, packet: []byte, from: pipe.Address, local: [16]byt
 
 @(private)
 peer_heard :: proc(p: ^Peer, l: ^pipe.Link, from: pipe.Address, local: [16]byte) {
+	if l == p.link && (from != p.address || local != p.local) {
+		pipe.link_moved(l, l.now) // another path, whose size nothing has proven
+	}
 	p.address, p.local = from, local
 	p.far = !address_near(p.space.host, from)
 	p.used = time.tick_now()

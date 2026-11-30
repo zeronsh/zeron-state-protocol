@@ -590,19 +590,21 @@ lost only once it has waited the path's own probe timeout, doubled for each give
 after it. Every acknowledgement of a packet, in flight or given up for lost, measures the round trip. When the peer is heard and nothing is in
 flight but Pings, they are waited for no more, so an idle link falls quiet however slow its path.
 
-**Path size.** A link over UDP sends packets (UDP payloads) of at most 1200 bytes until a probe proves its path carries 1452, and
-lets none of its datagrams be fragmented: a fragmented probe would prove nothing, and a packet the path does not carry whole is lost
-whole, or refused before it leaves. A probe goes while nothing else is in flight: a packet of 1452 that is a Probe, of 8 random bytes,
-and Pad. Its receiver says the nonce again in a Probed, with the first Ack it sends after it, once; Probed is not acknowledgement-eliciting,
-and lost, the probe is as unanswered. Only a Probed of the same nonce proves the path, however late, even after the probe was given up for
-lost. An Ack of the probe's number proves nothing: anyone who sees the numbers either side of it come knows which never did, and the peer
-may say it came; the nonce, sealed in the probe, only who got it knows. A link sends at most three probes, then none until it is in use 60
-seconds later, and so on; an idle link sends none. When its path is found narrower than proven, by a packet refused as too large before it
-left, or by two loss-recovery timeouts running, the link sends 1200 from then, and no probe sent before proves anything after: it went by
-the path as it was, or never went. What a refused packet carried goes again at once, in packets that fit, taken neither for loss nor for
-congestion. A sender heeds no word of the path's size that anyone may forge, as ICMP's Fragmentation Needed or Packet Too Big: where its
-system would refuse datagrams of 1200 or less for one (for IPv4 it may be told as little as 576 bytes), it sends them again, fragments allowed, so that the
-link goes on; a probe, never.
+**Path size.** A link over UDP sends packets (UDP payloads) of at most 1200 bytes until a probe proves its path carries 1452, and lets none
+of its datagrams be fragmented: a fragmented probe would prove nothing, and a packet the path does not carry whole is lost whole, or refused
+before it leaves. A probe goes while nothing else is in flight: a packet of 1452 that is a Probe, of 8 random bytes, and Pad. Its receiver
+says the nonce again in a Probed, with the first Ack it sends after it, once, if it takes the packet; Probed is not
+acknowledgement-eliciting, and lost, the probe is as unanswered. Only a Probed of the same nonce proves the path, even after the probe was
+given up for lost, but not once 14 seconds have passed since the probe went, nor once another round of probes has begun. An Ack of the
+probe's number proves nothing: anyone who sees the numbers either side of it come knows which never did, and the peer may say it came; the
+nonce, sealed in the probe, only who got it knows. A link sends at most three probes, then none until it is in use 60 seconds later, and so
+on; an idle link sends none. When its path is found narrower than proven, by a packet refused as too large before it left, by two
+loss-recovery timeouts running, or by three packets larger than 1200 lost that went after the last such acknowledged (smaller ones getting
+through say nothing of the size), the link sends 1200 from then, and no probe sent before proves anything after: it went by the path as it
+was, or never went. What a refused packet carried goes again at once, in packets that fit, taken neither for loss nor for congestion. A link
+whose peer is heard from another address is on another path: it sends 1200, and probes anew. A sender heeds no word of the path's size that
+anyone may forge, as ICMP's Fragmentation Needed or Packet Too Big: where its system would refuse datagrams of 1200 or less for one (for
+IPv4 it may be told as little as 576 bytes), it sends them again, fragments allowed, so that the link goes on; a probe, never.
 
 Streams are numbered: 0 is open from the start, and the dialler opens 2, 4, 6 … and the other 1, 3, 5 …, each the next of its own, implicitly by its
 first frame. Each other stream's first bytes, each way, are a header: urgency (1) ‖ after varint: it is delivered no earlier than `after` bytes of
