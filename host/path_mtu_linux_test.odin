@@ -85,6 +85,32 @@ links_narrow_with_their_path :: proc(t: ^testing.T) {
 	})
 }
 
+// A path narrower than PACKET and its header by IPv4, which some are, and which a forged ICMP Fragmentation Needed can
+// make the system take any path for where it heeds one (macOS's, BSD's, older Windows'): every packet of a link was
+// refused, the link given up for dead, and its calls with it. Its packets of PACKET go now in fragments, and its probes
+// never: the link takes PACKET, and loses nothing for it.
+@(test)
+links_go_on_by_an_ipv4_path_narrower_than_their_packets :: proc(t: ^testing.T) {
+	narrow_run(t, "host.links_go_on_by_an_ipv4_path_narrower_than_their_packets", "narrower", proc(t: ^testing.T) {
+		ip(t, "link", "set", "lo", "up", "mtu", "1100")
+		ip(t, "addr", "add", "10.77.0.1/24", "dev", "lo")
+		w: World
+		testing.expect(t, world_init(t, &w))
+		defer world_destroy(&w)
+		testing.expect(t, world_ready(&w, direct = true), "a direct link by a path of 1100")
+		most, sent, lost, whole := narrow_pump(t, &w)
+		testing.expect(t, whole, "a megabyte there and back")
+		testing.expectf(t, most == pipe.PACKET, "a link took packets of %d", most)
+		for l in direct_links(&w) {
+			testing.expectf(t, l.state == .Open && l.mtu == pipe.PACKET, "a link %v at %d", l.state, l.mtu)
+		}
+		testing.expectf(t, lost * 50 <= sent, "%d of %d packets lost", lost, sent)
+		// Only probes were refused, as too large: never what every path carries.
+		refused := w.hosts[1].udp.too_big + w.hosts[2].udp.too_big
+		testing.expectf(t, refused <= 2 * pipe.MAX_PATH_PROBES, "%d packets refused as too large: probes alone should be", refused)
+	})
+}
+
 // Runs `inside` in a network namespace of this test's own, by running this test alone again in one; or is it. The
 // namespace is a user's own where the system allows it, else root's, by sudo where that asks no password (as in CI).
 @(private = "file")

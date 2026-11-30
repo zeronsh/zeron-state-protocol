@@ -24,8 +24,9 @@ Socket_Option :: enum {
 	// this machine or on the way. One larger than the interface it goes by is refused (EMSGSIZE), and one larger than a
 	// router on the way takes is dropped there. On Linux, IP_MTU_DISCOVER and IPV6_MTU_DISCOVER of IP_PMTUDISC_PROBE
 	// (false sets IP_PMTUDISC_WANT, its default): which also ignores what ICMP has said of the path's size, so that
-	// nobody off the path can make the socket refuse what it may send; IP_DONTFRAG and IPV6_DONTFRAG on macOS and
-	// FreeBSD; IP_DONTFRAGMENT and IPV6_DONTFRAG on Windows. Unsupported elsewhere.
+	// nobody off the path can make the socket refuse what it may send; on Windows the same, IP_MTU_DISCOVER and
+	// IPV6_MTU_DISCOVER of IP_PMTUDISC_PROBE (false, IP_PMTUDISC_DONT), from 10 1809, else IP_DONTFRAGMENT and
+	// IPV6_DONTFRAG; IP_DONTFRAG and IPV6_DONTFRAG on macOS and FreeBSD. These last heed ICMP. Unsupported elsewhere.
 	IPv4_Dont_Fragment,
 	IPv6_Dont_Fragment,
 }
