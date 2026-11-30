@@ -3483,7 +3483,7 @@ tasks_done_let_go_of :: proc(t: ^testing.T) {
 	resize(&at.out, len(at.out) + OUT_HIGH + 1)
 	_ = session_output(at)
 	testing.expectf(t, len(at.tasks) == 51 && at.task_head == 0, "%d tasks held, %d of them done, of 51 still to do", len(at.tasks), at.task_head)
-	testing.expectf(t, len(at.queued) <= 50, "%d rows said to be queued, of 50 still to be sent", len(at.queued))
+	testing.expectf(t, len(at.queued[0]) <= 50, "%d rows said to be queued, of 50 still to be sent", len(at.queued[0]))
 	// What is still to do is found where it is now.
 	n := len(at.tasks)
 	push_row(at, row(170), false)
@@ -3493,10 +3493,50 @@ tasks_done_let_go_of :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(at.tasks), n + 1)
 	resize(&at.out, sent)
 	clear(&at.tasks)
-	clear(&at.queued)
+	clear(&at.queued[0])
 	clear(&at.fills[0])
 	at.task_head, at.fills_head[0] = 0, 0
-	at.fill_stale ||= at.fill_ready
+	at.fill_stale[0] ||= at.fill_ready
+}
+
+// Letting go of what was done of one queue costs what that queue holds, not what the other does: a big first sync's
+// rows in `tasks`, while windows asked meanwhile are hurried in `first`, each of whose compactions walked all of them
+// before, and had the other's index made again. Counted as work, not as time.
+@(test)
+tasks_compacted_alone :: proc(t: ^testing.T) {
+	state := seeded(110)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
+	defer sim_destroy(&s)
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	at := s.links[0].b
+	row :: proc(i: int) -> Id {return {1 << 32 | 5, u64(1000 + i)}}
+	for i in 0 ..< 5000 {
+		push_row(at, row(i), false) // still to do, in `tasks`
+	}
+	sent := len(at.out)
+	resize(&at.out, len(at.out) + OUT_HIGH + 1) // its pipe full: nothing more is done now
+	most := 0
+	for round in 0 ..< 10 {
+		for i in 0 ..< 128 {
+			push_row(at, row(100_000 + round * 128 + i), true)
+		}
+		at.first_head = len(at.first) // done, as if sent
+		at.task_head = 0
+		work := tasks_compact_work
+		_ = session_output(at)
+		most = max(most, tasks_compact_work - work)
+	}
+	testing.expectf(t, most <= 2 * 128, "letting go of 128 tasks done in `first` looked at %d, with 5000 in `tasks`", most)
+	testing.expect(t, !at.fill_stale[0], "the index of `tasks` is made again for what was let go of in `first`")
+	resize(&at.out, sent)
+	clear(&at.tasks)
+	clear(&at.first)
+	clear(&at.queued[0])
+	clear(&at.queued[1])
+	at.task_head, at.first_head = 0, 0
 }
 
 // A watch compared afresh is not compared where a Fill still to come will send all of it.
@@ -4023,14 +4063,14 @@ a_fill_is_listed_however_the_index_was_left :: proc(t: ^testing.T) {
 		return
 	}
 	// The index to be made again, as a step undone may leave it, and the window begun again.
-	ui.fill_stale = true
+	ui.fill_stale = {true, true}
 	resync(ui)
 	testing.expect(t, restart_pending(ui) >= 0, "nothing says the window begins again: the test does not test")
 	testing.expect_value(t, listed(ui, false), 1)
 	testing.expect(t, fill_covers(ui, list_lo(list), list_hi(list), false), "resync's Fill was not found to send the window")
 	// Then one that goes first, the index again to be made again: what goes first counts for nothing until the window
 	// has begun again, and is not looked at before it is queued.
-	ui.fill_stale = true
+	ui.fill_stale = {true, true}
 	queue(ui, true, {kind = .Fill, watch = 7, owed = true, lo = list_lo(list), hi = list_hi(list)})
 	testing.expect_value(t, listed(ui, true), 1)
 	testing.expect_value(t, owed(ui), 2)
@@ -4038,7 +4078,7 @@ a_fill_is_listed_however_the_index_was_left :: proc(t: ^testing.T) {
 	testing.expect_value(t, owed(ui), 0)
 	// And one listed as the index is made again with it there lets go of nothing: it does not lie within itself. (Taken
 	// to, it would have whatever step is undone next make the index again for nothing.)
-	ui.fill_stale = true
+	ui.fill_stale = {true, true}
 	append(&ui.tasks, Task{kind = .Fill, lo = key_next(list_lo(list)), hi = list_hi(list)})
 	gen := ui.fill_gen
 	fill_listed(ui, false, len(ui.tasks) - 1)
