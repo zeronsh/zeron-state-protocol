@@ -129,7 +129,7 @@ Link :: struct {
 	limit_due:   bool,
 	due:         [dynamic]^Stream, // with something to say about themselves
 	classes:     [8]Class,
-	zero_owed:   int, // what stream 0 is owed of its share, while it has something to send: once a packet, it goes first
+	zero_owed:   int, // what stream 0 is owed of its share, while it has anything unacknowledged: once a packet, it goes first
 	held:        int, // bytes written and not yet acknowledged, all streams together
 
 	// Flow control of the link as a whole.
@@ -1498,6 +1498,11 @@ chunk_lost :: proc(l: ^Link, c: Chunk) {
 			s.fin_lost = true
 		}
 		stream_wake(l, s)
+		if s.id == 0 {
+			// Its turn at once, before what the loss of this would have it wait behind: else, where the path drops
+			// what comes last of each burst, as a short queue does, the turn that follows would fall there again.
+			l.zero_owed = l.mtu
+		}
 	case .Reset:
 		if s.reset == .Sent {
 			s.reset = .Due
@@ -1779,19 +1784,28 @@ link_put_control :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 @(private)
 link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 	zero := l.streams[0]
-	waits := zero.list != .None && stream_sendable(l, zero)
+	// What it is owed is kept for as long as it has anything unacknowledged, whatever holds it back meanwhile: its window,
+	// the link's, or what is lost.
+	busy := len(zero.out) > zero.out_head
 	own, others: int
-	if !waits {
-		l.zero_owed = 0 // nothing is put by for it while it has nothing to send
-	} else if space := len(w.buf) - w.pos - 32; space > 0 && l.zero_owed >= space && p.chunks < max(u16) {
-		r, fin := stream_take(l, zero, space)
-		if r.lo < r.hi || fin {
+	if !busy {
+		l.zero_owed = 0 // nothing is put by for it while it has nothing to say
+	} else if space := len(w.buf) - w.pos - 32; space > 0 && l.zero_owed >= space {
+		// Its turn: all it may send, what was lost first, as much as there is room for.
+		for p.chunks < max(u16) && len(w.buf) - w.pos - 32 > 0 {
+			r, fin := stream_take(l, zero, len(w.buf) - w.pos - 32)
+			if r.lo == r.hi && !fin {
+				break
+			}
 			stream_put(l, w, p, zero, r, fin)
 			own += int(r.hi - r.lo)
 			said = true
 		}
+		if zero.list != .None && !stream_sendable(l, zero) {
+			stream_unlist(l, zero) // so that what is written to it next has it in line afresh
+		}
 	}
-	defer if waits {
+	defer if busy {
 		// Of every SHARE bytes, one; and a packet a round trip, should that be more, as it is while the window is less
 		// than SHARE packets. Never more than a packet is put by, which its next turn takes: it is owed a share as it
 		// goes, not a burst for having been held back.
