@@ -127,3 +127,38 @@ link_handshake_measures_the_path :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A handshake answered only after LINK_GIVE_UP or more, on either side (held up on the way, or by a stall), measures
+// nothing: a path so slow is never kept, and taken for its round trip that wait would leave the link no room to probe in.
+@(test)
+link_handshake_held_measures_nothing :: proc(t: ^testing.T) {
+	for held_side in 0 ..< 2 {
+		n: Net
+		net_init(t, &n)
+		defer net_destroy(&n)
+		for &l in n.links {
+			link_destroy(&l)
+		}
+		secrets: [2]zsp.Key32
+		for &s in secrets {
+			for &b in s {
+				b = byte(rand.uint32())
+			}
+		}
+		space: zsp.Key32
+		a, b := &n.links[0], &n.links[1]
+		testing.expect(t, link_dial(a, secrets[0], zsp.x25519_public(secrets[1]), space))
+		buf: [PACKET_MAX]byte
+		testing.expect(t, link_answer(b, secrets[1], space, link_hello(a, buf[:], n.now)))
+		n.now += 10 * MS
+		second := link_hello(b, buf[:], n.now)
+		n.now += 10 * MS if held_side == 1 else 60_000 * MS // the second message held up, or the first data after it
+		testing.expect(t, link_input(a, second, n.now))
+		out: [PACKET_MAX]byte
+		confirm := link_output(a, out[:], n.now)
+		n.now += 60_000 * MS if held_side == 1 else 10 * MS
+		link_input(b, confirm, n.now)
+		held := a if held_side == 0 else b
+		testing.expectf(t, !held.sampled && held.srtt < f64(LINK_GIVE_UP), "%s: measured %v, srtt %v ms", "dialler" if held_side == 0 else "answerer", held.sampled, held.srtt / 1000)
+	}
+}
