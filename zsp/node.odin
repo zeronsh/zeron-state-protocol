@@ -17,6 +17,7 @@ Node :: struct {
 	space:       Key32,
 	full:        bool, // replicate everything, rather than what local clients watch
 	becoming:    bool, // asked to be partial, and full until the outbox is whole
+	rewant:      [dynamic]Id, // rows replay let go of cells of, to be wanted of the first full replica reached: see node_revealed
 	now:         u64, // milliseconds; the host advances this
 	sessions:    [dynamic]^Session,
 	interests:   [dynamic]Interest,
@@ -163,6 +164,7 @@ node_destroy :: proc(n: ^Node) {
 		delete(x.ops)
 	}
 	delete(n.typing)
+	delete(n.rewant)
 	roster_destroy(&n.roster)
 	store_close(&n.store)
 	n^ = {}
@@ -714,13 +716,36 @@ node_revealed :: proc(n: ^Node, cells: []Key, given: []Cell = nil, held: []Key =
 		}
 	}
 	forget(&n.store, lost[:], read = true)
-	if from != nil && from.role == .Peer && from.peer_full && len(asked) > 0 {
+	if from == nil {
+		// Replayed: which of them came again with the placement is not known, nor is there anyone to ask. The first full
+		// replica reached is asked, as soon as it is (see node_rewant): until then the row lacks what it lacks of them.
+		for row in asked {
+			if !slice.contains(n.rewant[:], row) {
+				append(&n.rewant, row)
+			}
+		}
+	} else if from.role == .Peer && from.peer_full && len(asked) > 0 {
 		wants := want_begin(from, final = true) // nor is anything wanted back: it would not be taken from here
 		for row in asked {
 			want_row(&wants, row)
 		}
 		want_send(&wants)
 	}
+}
+
+// A full replica is reached: what replay let go of the cells of is wanted of it, as holding the rest (see node_revealed).
+@(private)
+node_rewant :: proc(s: ^Session) {
+	n := s.node
+	if len(n.rewant) == 0 || !s.peer_full || s.role != .Peer {
+		return
+	}
+	wants := want_begin(s, final = true)
+	for row in n.rewant {
+		want_row(&wants, row)
+	}
+	want_send(&wants)
+	clear(&n.rewant)
 }
 
 // Makes commits durable and releases the acknowledgements that were waiting for it.

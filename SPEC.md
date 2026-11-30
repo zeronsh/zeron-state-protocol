@@ -389,9 +389,10 @@ room, and the rest after, so its cells may come in more than one Cells frame, an
 of a row written a cell at a time. What a watch was owed has all come once Synced says so. A row that was nowhere comes into every range at once. A row that leaves is sent the cell that moved it. Cells that arrived ahead of their
 row's first place become visible with it, and the row is then sent whole to everyone, its sender included; a partial replica
 keeps such a row on record too, where it may offer it, as it does what it wrote, for whoever gave it those cells may no longer hold them
-(and so again after a crash, as its log is replayed). Where it may not, in a scope that is not signed and that it may not write, no peer would
-take them from it: it lets go of those cells, as though they had never come, but for any the placement came with, which its sender holds, and
-wants the row of its sender, a full replica, as holding the rest, so that what of them the sender holds comes again.
+(and so again after a crash, as its log is replayed). Where it may not, in a scope that is not signed and that it may not write (and so, a grant without Write being
+invalid there, may no longer read, as where the placement was sent before its grant ended), no peer would take them from it: it lets go of those cells, as though they had never come, but for any the placement came with, which its sender holds, and
+wants the row of its sender, a full replica, as holding the rest, so that what of them the sender holds comes again. Replaying its log it
+cannot tell which came with the placement: it lets go of them all, and wants the row of the first full replica it reaches.
 
 An owner that cannot keep up may drop what it owes a watch and instead reconcile it afresh; to a local client it says Synced with *restart*, resends
 the range, and says Synced again: rows not mentioned between are gone. *settled* says that a full replica has confirmed the range, and that none

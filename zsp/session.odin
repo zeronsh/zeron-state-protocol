@@ -829,6 +829,7 @@ session_authorize :: proc(s: ^Session) {
 	roots_send(s)
 	if node_tracks(n) && s.peer_full {
 		outbox_send(s)
+		node_rewant(s)
 	}
 	for &it in n.interests {
 		if interest_concerns(n, it.session, s) {
