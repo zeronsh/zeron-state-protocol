@@ -18,7 +18,7 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address) {
 	defer b.n = 0
 	u := &h.udp
 	v4 := pipe.address_is_v4(to)
-	if !v4 && !u.have6 {
+	if !v4 && !udp_may_send6(h, to) {
 		return
 	}
 	fd := linux.Fd(u.socket if v4 else u.socket6)

@@ -26,9 +26,23 @@ name :: proc(option: Socket_Option) -> (level: i32, opt: posix.Sock_Option, ok: 
 		}
 	case .Send_Buffer_Size:    return posix.SOL_SOCKET, .SNDBUF, true
 	case .Receive_Timeout:     return posix.SOL_SOCKET, .RCVTIMEO, true
+	case .IPv6_Prefer_Temporary:
+		when ODIN_OS == .Linux {
+			return posix.IPPROTO_IPV6, posix.Sock_Option(72), true // IPV6_ADDR_PREFERENCES
+		} else when ODIN_OS == .Darwin {
+			return posix.IPPROTO_IPV6, posix.Sock_Option(63), true // IPV6_PREFER_TEMPADDR
+		} else {
+			return 0, nil, false
+		}
 	}
 	return 0, nil, false
 }
+
+// Linux's IPV6_ADDR_PREFERENCES is flags, of which these two say which source address is preferred (RFC 5014).
+@(private="file")
+PREFER_SRC_TMP :: 0x0001
+@(private="file")
+PREFER_SRC_PUBLIC :: 0x0002
 
 // POSIX wants an int for each flag and for a size, and a timeval for a timeout.
 @(private="package")
@@ -39,6 +53,11 @@ _set_socket_option :: proc(s: net.Socket, option: Socket_Option, value: Socket_O
 	switch v in value {
 	case bool:
 		x := i32(1 if v else 0)
+		when ODIN_OS == .Linux {
+			if option == .IPv6_Prefer_Temporary {
+				x = PREFER_SRC_TMP if v else PREFER_SRC_PUBLIC
+			}
+		}
 		res = posix.setsockopt(posix.FD(s), level, opt, &x, size_of(x))
 	case int:
 		x := i32(v)
@@ -84,7 +103,7 @@ _socket_option :: proc(s: net.Socket, option: Socket_Option) -> (value: Socket_O
 		} else {
 			value = time.Duration(x.tv_sec) * time.Second + time.Duration(x.tv_usec) * time.Microsecond
 		}
-	case .Reuse_Address, .Reuse_Port, .Broadcast, .TCP_Nodelay, .Receive_Buffer_Size, .Receive_Buffer_Size_Forced, .Send_Buffer_Size:
+	case .Reuse_Address, .Reuse_Port, .Broadcast, .TCP_Nodelay, .IPv6_Prefer_Temporary, .Receive_Buffer_Size, .Receive_Buffer_Size_Forced, .Send_Buffer_Size:
 		if option == .Receive_Buffer_Size_Forced {
 			opt = .RCVBUF
 		}
@@ -93,6 +112,8 @@ _socket_option :: proc(s: net.Socket, option: Socket_Option) -> (value: Socket_O
 		if posix.getsockopt(posix.FD(s), level, opt, &x, &n) != .OK { return nil, .System, int(posix.errno()) }
 		if option == .Receive_Buffer_Size || option == .Receive_Buffer_Size_Forced || option == .Send_Buffer_Size {
 			value = int(x)
+		} else if ODIN_OS == .Linux && option == .IPv6_Prefer_Temporary {
+			value = x & PREFER_SRC_TMP != 0
 		} else {
 			value = x != 0
 		}

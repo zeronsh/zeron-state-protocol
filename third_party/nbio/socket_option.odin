@@ -18,6 +18,7 @@ Socket_Option :: enum {
 	Receive_Buffer_Size_Forced, // int, bytes: Linux only, SO_RCVBUFFORCE, beyond net.core.rmem_max; needs CAP_NET_ADMIN
 	Send_Buffer_Size,    // int, bytes
 	Receive_Timeout,     // time.Duration, of blocking reads
+	IPv6_Prefer_Temporary, // bool, of an IPv6 socket: send from a temporary address (RFC 4941) over any other the system would pick in its stead. Linux (IPV6_ADDR_PREFERENCES, false asking for public ones) and macOS (IPV6_PREFER_TEMPADDR)
 }
 
 Socket_Option_Value :: union {
@@ -36,7 +37,7 @@ Socket_Option_Error :: enum {
 @(private="file")
 kind :: proc(option: Socket_Option) -> typeid {
 	switch option {
-	case .Reuse_Address, .Reuse_Port, .Broadcast, .TCP_Nodelay: return bool
+	case .Reuse_Address, .Reuse_Port, .Broadcast, .TCP_Nodelay, .IPv6_Prefer_Temporary: return bool
 	case .Receive_Buffer_Size, .Receive_Buffer_Size_Forced, .Send_Buffer_Size: return int
 	case .Receive_Timeout:                                      return time.Duration
 	}
