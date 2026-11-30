@@ -104,6 +104,8 @@ async function space(
   return { a: clients[0], b: clients[1], breakPipes: () => pipes.break(), close: () => Promise.all(closers.map((f) => f())) };
 }
 
+const ROWS = 2000;
+
 // Rows of a list, as a zspd device's client sees them.
 function watched(client: Client, list: string): () => number {
   let rows = 0;
@@ -390,6 +392,50 @@ const tests: Record<string, () => Promise<void>> = {
       await b.close();
       await stopAll();
     }
+  },
+  // A window had again as its pipe comes up again, over a slow way, as its rows are being sent afresh: what its client
+  // writes to one of them meanwhile, acknowledged before the window is all sent again, is not let go of as the window ends
+  // as said, though the node never says back what its client wrote; and the window shows it, as anyone else reads it.
+  // 2000 rows of 16 KiB, 32 MB: more than the sockets between hold, else the Ack would come only after all of it.
+  async acked_as_a_window_is_had_again() {
+    const owner = join(TMP, "aw-owner");
+    zspd("create", owner);
+    const n = await node("run", owner);
+    const credential = token(owner);
+    const Big = { title: columns.string(16), blob: columns.bytes(17) };
+    const writer = new Client({ connect: zspdConnect(n.address), credential });
+    await eventually("it may write", () => writer.may(1, "write"));
+    let r0 = "";
+    const blob = new Uint8Array(16 << 10).fill(7);
+    for (let i = 1; i <= ROWS; i++) {
+      void writer.write(1, (change) => {
+        const id = change.insert(Big, "big", i, { title: `row ${i}`, blob });
+        if (i === 1) r0 = id;
+      });
+    }
+    await writer.write(1, () => {}); // all of it durable
+    // The first pipe straight to the node; the next through a way of 4 MiB/s, and 5 ms there and back.
+    const slow = await proxy(n.url, { bytesPerSecond: 4 << 20, latency: 2.5 });
+    let dials = 0;
+    const pipes = new Pipes();
+    const viewer = new Client({ connect: pipes.wrap((receive, closed) => zspdConnect(dials++ === 0 ? n.address : slow.url.slice("ws://".length))(receive, closed)), credential });
+    let st: State<typeof Big> | undefined;
+    viewer.window({ scope: 1, list: "big", table: Big, size: ROWS }, (x) => (st = x));
+    await eventually("it is all shown", () => st?.status === "ready" && st.rows.length === ROWS, 60000);
+    pipes.break(); // and the window is had again on the next pipe, all 32 MB of it, 8 s at that rate
+    await eventually("the pipe is up again", () => viewer.ready, 10000);
+    await new Promise((done) => setTimeout(done, 200));
+    await viewer.write(1, (change) => change.set(r0, Big, { title: "ACKED-DURABLE" }));
+    if (st!.status === "ready") throw new Error("the window was had again before what was written was acknowledged: no race to see");
+    await eventually("the window is had again", () => st?.status === "ready" && st.rows.length === ROWS, 60000);
+    const shown = st!.rows.find((r) => r.id === r0)?.title;
+    expectEqual(shown, "ACKED-DURABLE"); // what was acknowledged as durable was let go of as the window was said again
+    let theirs: string | undefined;
+    const reader = new Client({ connect: zspdConnect(n.address), credential });
+    reader.window({ scope: 1, list: "big", table: Big, size: ROWS }, (x) => (theirs = x.rows.find((r) => r.id === r0)?.title));
+    await eventually("and anyone else reads it so", () => theirs === "ACKED-DURABLE", 30000);
+    for (const c of [writer, viewer, reader]) c.close();
+    await stopAll();
   },
   // A relay named two ways is reached one way: the one the device was joined through, though the roster names another.
   // Through two, all that came in by one would go back by the other.
