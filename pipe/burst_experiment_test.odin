@@ -7,22 +7,62 @@ import "core:math/rand"
 import "core:testing"
 
 EXP_SEEDS :: #config(EXP_SEEDS, 300)
-EXP_MODEL :: #config(EXP_MODEL, 0) // 0 independent, 1 bursts of packets, 2 bursts in time
+EXP_MODEL :: #config(EXP_MODEL, 0) // 0 independent, 1 bursts of packets, 2 outages in time
+EXP_NEW :: #config(EXP_NEW, false) // the link has link_heard_base, else quiet_since (main)
 EXP_SECS :: 600
+
+// A spell of one direction's path: from start until the next, all is lost if bad.
+@(private = "file")
+Spell :: struct {
+	start: Time,
+	bad:   bool,
+}
+
+// A packet sent: when, which way, and whether it came.
+@(private = "file")
+Sent_Event :: struct {
+	at:   Time,
+	from: int,
+	lost: bool,
+}
 
 @(private = "file")
 Burst :: struct {
-	bad:   [2]bool,
-	until: [2]Time, // model 2: when the state ends
-	loss:  f64,
-	n:     ^Net,
+	bad:    [2]bool, // model 1
+	spells: [2][dynamic]Spell, // model 2: each way's, from the start, drawn as far as asked
+	gen:    [2]rand.Default_Random_State, // model 2's own, each way's: the timeline is the same however it is asked
+	loss:   f64,
+	events: [dynamic]Sent_Event,
 }
 
-// Gilbert-Elliott: in a bad state all is lost. Model 1 by packets, a mean burst of 4; model 2 in time, a mean outage of
-// 1 s (4 probes at 250 ms), the good spells as long as gives the mean loss.
+@(private = "file")
+BAD_MEAN :: 1_000_000.0 // model 2: a mean outage of 1 s, good spells as long as gives the mean loss
+
+// Model 2: whether the path from `from` drops all at `t`.
+@(private = "file")
+spell_bad :: proc(b: ^Burst, from: int, t: Time) -> bool {
+	spells := &b.spells[from]
+	if len(spells) == 0 {
+		append(spells, Spell{0, false})
+	}
+	gen := rand.default_random_generator(&b.gen[from])
+	for spells[len(spells) - 1].start <= t {
+		last := spells[len(spells) - 1]
+		mean := BAD_MEAN if last.bad else BAD_MEAN * (1 - b.loss) / b.loss
+		append(spells, Spell{last.start + Time(-mean * math.ln(max(rand.float64(gen), 1e-12))) + 1, !last.bad})
+	}
+	for i := len(spells) - 1; i >= 0; i -= 1 {
+		if spells[i].start <= t {
+			return spells[i].bad
+		}
+	}
+	return false
+}
+
 @(private = "file")
 burst_drop :: proc(n: ^Net, from: int) -> bool {
 	b := (^Burst)(n.drop_data)
+	lost: bool
 	if EXP_MODEL == 1 {
 		p_bg := 0.25
 		p_gb := b.loss * p_bg / (1 - b.loss)
@@ -31,23 +71,72 @@ burst_drop :: proc(n: ^Net, from: int) -> bool {
 		} else {
 			b.bad[from] = rand.float64() < p_gb
 		}
-		return b.bad[from]
+		lost = b.bad[from]
+	} else {
+		lost = spell_bad(b, from, n.now)
 	}
-	bad_mean := 1_000_000.0
-	good_mean := bad_mean * (1 - b.loss) / b.loss
-	for b.until[from] <= n.now {
-		b.bad[from] = !b.bad[from]
-		mean := bad_mean if b.bad[from] else good_mean
-		b.until[from] = max(b.until[from], n.now - Time(mean)) + Time(-mean * math.ln(max(rand.float64(), 1e-12)))
+	append(&b.events, Sent_Event{n.now, from, lost})
+	return lost
+}
+
+// Whether a give-up at `dead` by link `who`, which judged what was sent from `base`, missed an exchange that would have
+// succeeded: something sent from then that came, and an answer to it that came by `dead`. Model 2: had anything been
+// sent then, at any moment of a stretch of MISS_SPAN (two probes at the closest), each sure to come, its answer sure to
+// come too, however late either: so that a give-up no probing at all could have saved is not counted against the rule.
+// Model 1, of what was sent.
+@(private = "file")
+MISS_SPAN :: 500 * MS
+
+@(private = "file")
+missed :: proc(b: ^Burst, who: int, base, dead, delay, jitter: Time) -> bool {
+	other := 1 - who
+	if EXP_MODEL == 2 {
+		sure :: proc(b: ^Burst, from: int, lo, hi: Time) -> bool {
+			for t := lo; t <= hi; t += 10 * MS {
+				if spell_bad(b, from, t) {
+					return false
+				}
+			}
+			return !spell_bad(b, from, hi)
+		}
+		run: Time = -1 // since when every moment would have done
+		for t := base; t + 2 * (delay + jitter) + ACK_DELAY <= dead; t += 10 * MS {
+			if !spell_bad(b, who, t) && sure(b, other, t + delay, t + delay + jitter + ACK_DELAY) {
+				if run < 0 {
+					run = t
+				}
+				if t - run >= MISS_SPAN {
+					return true
+				}
+			} else {
+				run = -1
+			}
+		}
+		return false
 	}
-	return b.bad[from]
+	first: Time = -1 // the first sent from base that came: what it allows, any later one allows too
+	for e in b.events {
+		if e.from == who && !e.lost && e.at >= base {
+			first = e.at
+			break
+		}
+	}
+	if first < 0 {
+		return false
+	}
+	for f in b.events {
+		if f.from == other && !f.lost && f.at >= first + delay && f.at + delay + jitter <= dead {
+			return true
+		}
+	}
+	return false
 }
 
 @(test)
 burst_experiment :: proc(t: ^testing.T) {
 	for rtt_ms in ([]Time{600, 3000, 6000, 9000}) {
 		for loss in ([]f64{0.05, 0.1, 0.2}) {
-			deaths := 0
+			deaths, unjustified := 0, 0
 			for seed in 0 ..< EXP_SEEDS {
 				rtt := rtt_ms * MS
 				state := rand.create(u64(rtt) + u64(loss * 1000) + u64(seed) * 104729)
@@ -57,7 +146,12 @@ burst_experiment :: proc(t: ^testing.T) {
 				defer net_destroy(&n)
 				n.delay = rtt / 2
 				n.jitter = int(rtt / 20)
-				b := Burst{loss = loss, n = &n}
+				b := Burst{loss = loss, gen = {rand.create(u64(seed) * 7919 + u64(rtt)), rand.create(u64(seed) * 7907 + u64(rtt) + 1)}}
+				defer {
+					delete(b.spells[0])
+					delete(b.spells[1])
+					delete(b.events)
+				}
 				if EXP_MODEL == 0 {
 					n.loss = f32(loss)
 				} else {
@@ -68,14 +162,27 @@ burst_experiment :: proc(t: ^testing.T) {
 					chunk := [3]byte{byte(i), byte(i >> 8), 7}
 					link_write(&n.links[0], 0, chunk[:])
 					until := n.now + rtt / 2
-					for n.now < until && net_step(&n) {
+					for n.now < until && n.links[0].state != .Closed && n.links[1].state != .Closed && net_step(&n) {
 					}
 				}
-				if n.links[0].state == .Closed || n.links[1].state == .Closed {
+				for who in 0 ..< 2 {
+					l := &n.links[who]
+					if l.state != .Closed {
+						continue
+					}
 					deaths += 1
+					when EXP_NEW {
+						base := link_heard_base(l)
+					} else {
+						base := l.quiet_since
+					}
+					if EXP_MODEL != 0 && missed(&b, who, base, n.now, n.delay, Time(n.jitter)) {
+						unjustified += 1
+					}
+					break
 				}
 			}
-			fmt.printfln("RESULT floor %d model %d rtt %d loss %.0f%%: %d of %d given up on", 0, EXP_MODEL, rtt_ms, loss * 100, deaths, EXP_SEEDS)
+			fmt.printfln("RESULT model %d rtt %d loss %.0f%%: %d of %d given up on, %d of them unjustified", EXP_MODEL, rtt_ms, loss * 100, deaths, EXP_SEEDS, unjustified)
 		}
 	}
 }
