@@ -4324,6 +4324,8 @@ do
 	h.laters() -- thirty seconds on
 	h.run()
 	assert(flushed.done and flushed.ok == false and string.find(flushed.why, "2 cells of 1 rows", 1, true), tostring(flushed.why))
+	-- Said to a node, on both pipes, and never acknowledged: it may be durable, and so it is said, not that it was not done.
+	assert(zsp.uncertain(flushed.why) and not zsp.undelivered(flushed.why), `given up on, what was said was said to be {flushed.why}`)
 	assert(h.self.closes == 1, "the pipe was not let go of once it was given up on")
 	h.laters()
 	h.run()
@@ -5347,6 +5349,84 @@ do
 	assert(row.body == "hello", `the text is {row.body}`)
 	assert(row.by == "me" and #row.writers == 1 and row.writers[1] == "me", `what was sealed is {row.by}'s`)
 	local _ = sealed
+end
+
+-- A write once close() has been called throws: it would never be sent, and nothing would say so. A second close() is the
+-- first's.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	h.client:write(1, function(change)
+		change.insert(Note, "a", 1, { title = "before" })
+	end)
+	h.run()
+	local flushed = waited(function()
+		h.client:close()
+		return h.client:flushed()
+	end)
+	local fine, why = pcall(h.client.write, h.client, 1, function(change)
+		change.insert(Note, "a", 2, { title = "after" })
+	end)
+	assert(not fine and string.find(tostring(why), "closed", 1, true), `a write after close() was taken: {why}`)
+	h.run()
+	ack(h, 1)
+	h.run()
+	h.client:close()
+	assert(flushed.done and flushed.ok, `close() said {flushed.why}`)
+end
+
+-- What was written and never said to a node, given up on by whoever waits, is said to be undelivered, not uncertain.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	h.self.closed()
+	h.run()
+	h.self.refuse = true -- no pipe to say it on
+	h.client:write(1, function(change)
+		change.insert(Note, "a", 1, { title = "never said" })
+	end)
+	h.run()
+	local flushed = waited(function()
+		return h.client:flushed(5)
+	end)
+	h.run()
+	h.laters()
+	h.run()
+	assert(flushed.done and flushed.ok == false, "flushed() did not give up")
+	assert(zsp.undelivered(flushed.why) and not zsp.uncertain(flushed.why), `what was never said was said to be {flushed.why}`)
+end
+
+-- A frame announced longer than MAX_FRAME, which no node says, is nonsense: the pipe is let go of at once, nothing held
+-- for it.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	local closes = h.self.closes
+	h.self.receive("\x81\x80\x80\x02") -- 4 MiB and a byte
+	h.run()
+	assert(h.self.closes == closes + 1, "a pipe announcing a frame longer than any node says was read on")
+end
+
+-- A frame as large as a node says, 4 MiB, in pieces of 4 KiB, is joined once, when it is all there: not again with each
+-- piece, which took over a second for one frame.
+do
+	local h = harness()
+	h.run()
+	h.greet()
+	local body = string.rep("x", 4 * 1048576 - 16)
+	local w = codec.writer()
+	codec.put_bytes(w, string.char(ERROR) .. "\0" .. body) -- an Error of no consequence: what matters is its size
+	local frame = codec.string(w)
+	local began = os.clock()
+	for at = 1, #frame, 4096 do
+		h.self.receive(string.sub(frame, at, at + 4095))
+	end
+	local took = os.clock() - began
+	h.run()
+	assert(took < 0.25, `a 4 MiB frame in 4 KiB pieces took {took} s`)
 end
 
 print("ok")

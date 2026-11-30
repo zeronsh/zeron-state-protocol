@@ -385,7 +385,8 @@ for (const what of ["move", "delete"]) {
 
 // Frames come in whatever pieces the pipe gives, a byte of a length at a time even, and are taken whole once all of each
 // has come; and what has come of a large one is joined once, when it is all there, not each time another piece of it
-// comes: a frame of 8 MB, in pieces of a kilobyte, would otherwise be 32 GB joined.
+// comes: frames of 3 MB, as large as a node says (no more than MAX_FRAME), in pieces of a kilobyte, would otherwise be
+// gigabytes joined.
 {
   const h = harness();
   h.run();
@@ -414,8 +415,12 @@ for (const what of ["move", "delete"]) {
   // Of eight rows, each with a title of all but as much as a node keeps in a cell, 1 MiB (one longer it would pass over).
   const many = [3, 4, 5, 6, 7, 8, 9, 10].map((i) => "\0\0\0\x01" + rep(String.fromCharCode(64 + i), 12));
   const title = "x".repeat((1 << 20) - 64);
-  const big = frameOf(many.map((row, i) => cell(row, 2, 1, 1, h.client.tag(1, "a") + codec.u64(10 + i)) + cell(row, 3, 18, 2, title)).join(""));
-  assert(big.length > 8 << 20);
+  // Three rows a frame, as a node never says more than MAX_FRAME (4 MiB) in one.
+  const cells = many.map((row, i) => cell(row, 2, 1, 1, h.client.tag(1, "a") + codec.u64(10 + i)) + cell(row, 3, 18, 2, title));
+  const frames = [frameOf(cells.slice(0, 3).join("")), frameOf(cells.slice(3, 6).join("")), frameOf(cells.slice(6).join(""))];
+  const big = new Uint8Array(frames.reduce((n, f) => n + f.length, 0));
+  frames.reduce((at, f) => (big.set(f, at), at + f.length), 0);
+  assert(big.length > 8 << 20 && frames.every((f) => f.length <= 4 << 20));
   const began = performance.now();
   for (let i = 0; i < big.length; i += 1024) h.self.receive(big.subarray(i, i + 1024));
   h.run();
@@ -2546,8 +2551,10 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   assert(!closing.settled, "said to be closed while it was still trying");
   giveUp.abort();
   await tick();
+  // Both writes were said to a node, the second on the pipe dialled to deliver it, and neither acknowledged: either may be
+  // durable, and so it is said, Uncertain, with how much it gave up on, not that it was never done.
   const e = closing.failed;
-  assert(e instanceof Undelivered && e.cells === 4 && e.rows === 2, `not told what was never delivered: ${e}`);
+  assert(e instanceof Uncertain && /4 cells of 2 rows/.test(e.message), `not told what may or may not be durable: ${e}`);
   assert.equal(h.self.closes, 1, "the pipe was not let go of once it was given up on");
   h.laters();
   h.run();
@@ -2892,7 +2899,8 @@ for (const how of ["given up on", "refused"] as const) {
   h.run();
   await tick();
   h.run();
-  assert(closing.settled && closing.failed instanceof Undelivered, `its close said: ${closing.failed}`);
+  // Said on the pipe it lost, and never acknowledged: it may be durable, and so it is said.
+  assert(closing.settled && closing.failed instanceof Uncertain, `its close said: ${closing.failed}`);
   assert.equal(h.self.said.length, from, "a client given up on said more");
 }
 
@@ -3538,6 +3546,37 @@ for (const evil of ["future", "endless"]) {
   const row = seen.rows[0];
   assert.equal(row.body, "hello");
   assert(row.by === "me" && row.writers.length === 1 && row.writers[0] === "me", `what was sealed is ${row.by}'s`);
+}
+
+// A write once close() has been called throws, as one of a scope it may not write in does: it would never be sent, and
+// close() would say nothing of it. A second close() is the first's.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  void h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "before" }));
+  h.run();
+  const closing = state(h.client.close());
+  assert.throws(() => h.client.write(1, (change) => change.insert(Note, "a", 2, { title: "after" })), /closed/);
+  h.run();
+  ack(h, cellsSaid(h)[cellsSaid(h).length - 1].seq);
+  await tick();
+  const again = state(h.client.close());
+  await tick();
+  assert(closing.settled && closing.failed === undefined && again.settled && again.failed === undefined, `${closing.failed} ${again.failed}`);
+  assert.equal(cellsSaid(h).length, 1, "what was written after close() was sent");
+}
+
+// A frame announced longer than MAX_FRAME, which no node says, is nonsense: the pipe is let go of at once, nothing held
+// for it, however much is said to come.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  const closes = h.self.closes;
+  h.self.receive(new Uint8Array([0x81, 0x80, 0x80, 0x02])); // 4 MiB and a byte
+  h.run();
+  assert.equal(h.self.closes, closes + 1, "a pipe announcing a frame longer than any node says was read on");
 }
 
 console.log("ok");

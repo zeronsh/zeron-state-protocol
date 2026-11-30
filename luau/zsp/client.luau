@@ -34,6 +34,7 @@ local LEAP_SECONDS = 15 * 60 -- a node refuses a stamp further ahead of its cloc
 local NOWHERE = "no such position"
 -- Why what was written in a scope never will be durable: its right there ended, as the node said, before it took it.
 local NO_LONGER_WRITES = "this client may no longer write there"
+local CLOSED = "this client is closed: it writes nothing more"
 -- What was said on a pipe and not acknowledged, and is given up on for something else than its Ack: the node may have taken
 -- it, and it may be durable, or not. Never said to have failed: why begins so, as TypeScript's Uncertain says itself.
 local UNCERTAIN = "Uncertain: "
@@ -43,6 +44,12 @@ end
 -- Whether what flushed(), close() or an editor says of what was written is that it may or may not be durable.
 local function is_uncertain(why: string?): boolean
 	return why ~= nil and string.sub(why, 1, #UNCERTAIN) == UNCERTAIN
+end
+-- What was written and not yet acknowledged when whoever waited for it gave up, as TypeScript's Undelivered: of a client
+-- closed, never to be delivered. (Of what was said to a node, Uncertain says so first: it may have been taken.)
+local UNDELIVERED = "Undelivered: "
+local function is_undelivered(why: string?): boolean
+	return why ~= nil and string.sub(why, 1, #UNDELIVERED) == UNDELIVERED
 end
 -- Of two things to say of what was written, the first, unless only the second says it may have been done.
 local function worse(was: string?, why: string): string
@@ -439,7 +446,9 @@ local function new_client(host: Host)
 		closed = false,
 		failures = 0, -- pipes in a row that never came up, or that the node found fault with
 		faulted = false, -- this pipe has: the node said so, or said nonsense
-		input = "",
+		input = {} :: { string }, -- of a frame not yet whole, the pieces as they came (see _hold)
+		input_bytes = 0,
+		input_wants = 0, -- so many bytes at least, before a frame is whole
 		clock_ms = 0,
 		clock_n = 0,
 		heard = "", -- the latest stamp heard
@@ -513,7 +522,7 @@ function Client._dial(self: Client)
 		over = true
 		self:_lost()
 	end
-	self.input = ""
+	self:_hold()
 	self.out = codec.writer()
 	self.framed = 0
 	self.faulted = false
@@ -748,7 +757,9 @@ function Client.flushed(self: Client, timeout: number?): (boolean, string?)
 		end
 	end, timeout, function(): string
 		if self.closed then
-			return self:_abandon(nil, true) -- given up on: it dials no more
+			local why = self:_abandon(nil, true) -- given up on: it dials no more
+			-- What was said to the node and given up on may be durable: so said, rather than that it was not done.
+			return if is_uncertain(self.never_delivered) then self.never_delivered :: string else why
 		end
 		return self:_undelivered(false, up_to)
 	end)
@@ -781,7 +792,7 @@ function Client._undelivered(self: Client, closed: boolean, up_to: number): stri
 		cells += p.cells
 		bytes += #p.body
 	end
-	return `{if closed then "the client was closed and gave up on" else "gave up waiting for"} {cells} cells of {nrows} rows, {bytes} bytes, not yet acknowledged`
+	return `{UNDELIVERED}{if closed then "the client was closed and gave up on" else "gave up waiting for"} {cells} cells of {nrows} rows, {bytes} bytes, not yet acknowledged`
 end
 
 -- Yields the coroutine it is called from until `start` is told how it went, unless it is told at once; or until `timeout`
@@ -881,16 +892,12 @@ function Client._fail(self: Client, p: Pending, why: string)
 	self:_unbar()
 end
 
--- Given up on by whoever waits (counted), it is said to be undelivered, which is so: for anything else, it is lost, if never
--- said.
-function Client._give_up(self: Client, why: string, counted: boolean?)
+-- All it holds is given up on, for why: what was never said to a node, never to be done; what was, and never acknowledged,
+-- Uncertain, however it is given up on (by whoever waits, counted, as by anything else), for the node may have taken it.
+function Client._give_up(self: Client, why: string, _counted: boolean?)
 	for _, p in table.clone(self.pending) do
 		table.insert(self.given_up, p)
-		if counted then
-			self:_fail(p, why)
-		else
-			self:_lose(p, why)
-		end
+		self:_lose(p, why)
 	end
 end
 
@@ -996,10 +1003,27 @@ local function handle(self: Client, r: codec.Reader)
 	self:_handle(codec.u8(r), r)
 end
 
+-- What is held of a frame not yet whole: its pieces as they came, joined only once it is (or once it may be, its length
+-- not yet all there), so that a frame of many reads costs as much as its bytes, not their square.
+function Client._hold(self: Client, rest: string?, wants: number?)
+	table.clear(self.input)
+	if rest and rest ~= "" then
+		table.insert(self.input, rest)
+	end
+	self.input_bytes = if rest then #rest else 0
+	self.input_wants = wants or 0
+end
+
 function Client._receive(self: Client, data: buffer | string)
 	local s = if type(data) == "string" then data else buffer.tostring(data)
-	if self.input ~= "" then
-		s = self.input .. s
+	if #self.input > 0 then
+		table.insert(self.input, s)
+		self.input_bytes += #s
+		if self.input_bytes < self.input_wants then
+			return
+		end
+		s = table.concat(self.input)
+		self:_hold()
 	end
 	local at = 1
 	while at <= #s do
@@ -1008,12 +1032,12 @@ function Client._receive(self: Client, data: buffer | string)
 		while true do
 			local b = string.byte(s, p)
 			if not b then
-				self.input = string.sub(s, at)
+				self:_hold(string.sub(s, at), #s - at + 2)
 				return
 			end
 			p += 1
 			if p - at > 5 then -- no frame is so long
-				self.input = ""
+				self:_hold()
 				self.faulted = true
 				self:_closing_safely(self.hang_up)
 				return
@@ -1024,8 +1048,15 @@ function Client._receive(self: Client, data: buffer | string)
 			end
 			scale *= 128
 		end
+		if n > MAX_FRAME then
+			-- More than any node says in one frame: nonsense, and not to be held for, however much is announced.
+			self:_hold()
+			self.faulted = true
+			self:_closing_safely(self.hang_up)
+			return
+		end
 		if p + n - 1 > #s then
-			self.input = string.sub(s, at)
+			self:_hold(string.sub(s, at), p + n - at)
 			return
 		end
 		local r = codec.reader(string.sub(s, p, p + n - 1))
@@ -1038,7 +1069,7 @@ function Client._receive(self: Client, data: buffer | string)
 				-- read on from the frame after, on a turn of its own, rather than losing the rest and reading on from inside a
 				-- frame.
 				if self.wire == wire then
-					self.input = string.sub(s, at)
+					self:_hold(string.sub(s, at))
 					self.host.defer(function()
 						self:_closing_safely(function()
 							if self.wire == wire then
@@ -1051,7 +1082,7 @@ function Client._receive(self: Client, data: buffer | string)
 			end
 			-- Nonsense from the pipe ends the pipe and nothing else: should letting go of it throw, of a client closing, that
 			-- ends the client, as it would anywhere else.
-			self.input = ""
+			self:_hold()
 			self.faulted = true
 			self:_closing_safely(self.hang_up)
 			return
@@ -1060,7 +1091,7 @@ function Client._receive(self: Client, data: buffer | string)
 			return -- let go of, by what it said or by whoever was told of it: nothing more is read from it
 		end
 	end
-	self.input = ""
+	self:_hold()
 	self:_later()
 end
 
@@ -3562,8 +3593,12 @@ export type Change = {
 }
 
 -- Applies several changes as one: all visible in the same turn, all durable together or not at all.
--- `done` is called when they are durable on this device.
+-- `done` is called when they are durable on this device. Throws once close() has been called: a client closing, or
+-- closed, delivers what it wrote before, and writes nothing more.
 function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() -> ())?)
+	if self.closed then
+		error(CLOSED, 2)
+	end
 	local s = self.scopes[scope]
 	assert(s and bit32.btest(s.rights, 2), "this client may not write there")
 	local cells: { Written } = {}
@@ -4094,4 +4129,5 @@ return table.freeze({
 	same = same,
 	decode_number = decode_number,
 	uncertain = is_uncertain,
+	undelivered = is_undelivered,
 })
