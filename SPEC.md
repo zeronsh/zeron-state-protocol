@@ -551,7 +551,10 @@ call in a scope: what each caller may then do, by its device and for whom it cal
 ## 13 Relays
 
 A relay is a full replica without keys. It verifies rosters, enforces rights, merges, pages, reconciles and forwards; it serves each space separately. Which peer
-is a relay is never the peer's to say: it is one whose key was dialled as a relay's. A relay should store nothing for a space until someone its host accepts has something to store.
+is a relay is never the peer's to say: it is one whose key was dialled as a relay's. A relay's key names one store: a device reaching it two ways
+at once sends nothing it was sent by one back by the other, so two relays under one key with stores of their own (a space moving from one
+deployment to another, or staging and production sharing a secret) would hear of each other's changes through such a device only when it next
+compares with them. A space that moves to another relay takes a new key for it, or stops the old one first. A relay should store nothing for a space until someone its host accepts has something to store.
 Where it keeps what it holds is its own: no peer can tell, provided that what it has acknowledged survives it, and that it answers as a full
 replica would, if later. (The relay in relay/ keeps each space in object storage, with its object's own storage as a cache: see
 docs/relay-storage.md.)
