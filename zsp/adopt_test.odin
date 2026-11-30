@@ -612,3 +612,57 @@ adopt_finished_lane_waits_while_held :: proc(t: ^testing.T) {
 	answer(b)
 	testing.expect(t, lane_calls == 1, "a whole call on a lane finished while the session was held was lost")
 }
+
+// What a held peer says waits, as much as a stall may hold: past that, the session fails as one that could not be kept
+// up with, not as one that said nonsense.
+@(test)
+adopt_held_input_is_bounded :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	saves_later(b)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, with_scope)))
+	sim_settle(&s)
+	b_from_a := s.links[0].b
+	testing.expect(t, session_held(b_from_a))
+	// Whole frames, each as large as a frame may be, never read: past what a stall may hold.
+	frame := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&frame, .Watch)
+	resize(&frame, len(frame) + MAX_FRAME - 16)
+	frame_end(&frame, at)
+	for _ in 0 ..< MAX_STALLED / MAX_FRAME - 1 {
+		_ = session_input(b_from_a, frame[:])
+	}
+	testing.expectf(t, !b_from_a.closing, "a held session failed, as %v, holding less than a stall may", b_from_a.fault)
+	for i := 0; i < 2 && !b_from_a.closing; i += 1 {
+		_ = session_input(b_from_a, frame[:])
+	}
+	testing.expectf(t, b_from_a.fault == .Failed, "a held session past what may be held failed as %v", b_from_a.fault)
+}
+
+// A relay whose storage may answer "not yet" retries the sessions that wait for it: not those that wait for a roster to
+// be kept, which do not wait for storage, and would have it retry them again and again for nothing.
+@(test)
+adopt_lazy_relay_does_not_retry_held :: proc(t: ^testing.T) {
+	s: Sim
+	s.lazy = .Slow
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, relay := s.nodes[0], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+	saves_later(relay)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, with_scope)))
+	sim_settle(&s) // which retries the relay while anything says it waits, and fails if it never settles
+	testing.expect(t, relay.node.staged != nil && session_held(s.links[0].b))
+	testing.expect(t, !node_retry(&relay.node), "a relay said held sessions wait for storage")
+	answer(relay)
+	sim_settle(&s)
+	testing.expect(t, relay.node.staged == nil && relay.node.roster.serial == a.node.roster.serial)
+}
