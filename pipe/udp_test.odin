@@ -1155,6 +1155,8 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		size:    int, // written to stream 0, if not 256 KiB
 		share:   int, // stream 0 has one byte in this many at least, if not SHARE: where a window is as many packets
 		trickle: u64, // what of the link's window the peer gives back each round trip, if it is so mean
+		ahead:   enum u8 {None, Limit, Datagram}, // what goes first after each packet that comes in, before what streams send
+		within:  f64, // of the bound, what it must arrive within, if less than all of it
 	}
 	cases := []Case {
 		{urgency = 0, streams = 1, rate = 12.5, delay = 5 * MS, rest = 0.75}, // 100 Mbit/s
@@ -1180,6 +1182,16 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		// held back by the window, is not let off what it was ahead by.
 		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, size = 64 << 10, trickle = 6 << 10, rest = 0.82},
 		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, loss = 0.02, size = 64 << 10, trickle = 6 << 10, rest = 0.82},
+		// Where a packet of stream 0's is lost to the queue, it goes again in the next: so well within its bound, which,
+		// waiting for its turn to come round instead, it takes half as long again to reach.
+		{urgency = 0, streams = 1, rate = 0.0375, delay = 5 * MS, size = 8 << 10, share = 4, within = 0.55}, // 300 kbit/s
+		// The head of a burst is the first packet of what streams send in it, though a Limit or a datagram goes before.
+		{urgency = 0, streams = 1, rate = 0.0125, delay = 5 * MS, size = 32 << 10, share = 4, ahead = .Limit},
+		{urgency = 0, streams = 1, rate = 0.0125, delay = 5 * MS, size = 32 << 10, share = 4, ahead = .Datagram},
+		// And they go in it, not ahead of it alone: else, where 100 ms of queue holds a packet, what follows them, stream
+		// 0's turn, is what it drops.
+		{urgency = 0, streams = 1, rate = 0.025, delay = 5 * MS, size = 8 << 10, share = 4, ahead = .Limit}, // 200 kbit/s
+		{urgency = 0, streams = 1, rate = 0.025, delay = 5 * MS, size = 8 << 10, share = 4, ahead = .Datagram},
 	}
 	for c, i in cases {
 		state := rand.create(u64(41 + i))
@@ -1225,6 +1237,17 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 					link_write(a, id, chunk[:k])
 				}
 			}
+			if a.burst { // something came in, and nothing of what streams have to send has gone out since
+				switch c.ahead {
+				case .None:
+				case .Limit:
+					a.limit_due = true
+				case .Datagram:
+					if len(a.datagrams) == 0 {
+						link_datagram(a, chunk[:8])
+					}
+				}
+			}
 			if begun == 0 && n.now >= 500 * MS + 40 * c.delay { // once they fill the pipe
 				begun, before, round = n.now, app(b, ids), Time(a.srtt)
 				if c.trickle > 0 {
@@ -1258,7 +1281,7 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 			}
 		}
 		took := n.now - begun
-		bound := Time(f64(c.share if c.share > 0 else SHARE) * f64(max(Z, a.mtu)) / rate * 1.25) + 4 * round
+		bound := Time((f64(c.share if c.share > 0 else SHARE) * f64(max(Z, a.mtu)) / rate * 1.25 + f64(4 * round)) * (c.within if c.within > 0 else 1))
 		testing.expectf(t, len(n.got[1]) == Z && took <= bound, "%v: stream 0 had %d of %d delivered in %v ms, beyond %v ms",
 			c, len(n.got[1]), Z, took / MS, bound / MS)
 		rest := f64(app(b, ids) - before) / (rate * f64(took))
