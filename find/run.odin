@@ -236,63 +236,6 @@ word_span :: proc(w: ^Word) -> (lo, hi: Key) {
 
 // ---------------------------------------------------------------- which
 
-// How many of a predicate's leaves only rows' cells may say (leaf_unkeyed): what asking one row of it costs, beyond
-// the index.
-@(private)
-pred_cost :: proc(p: ^Pred) -> (n: int) {
-	if p.held != nil && leaf_unkeyed(p) {
-		n += 1
-	}
-	for &k in p.kids {
-		n += pred_cost(&k)
-	}
-	return
-}
-
-// What the index alone tells of the rows a predicate holds for: those it surely holds for, and those it may, the first
-// among them. What only rows' cells say, it leaves to them, a row at a time and a few each turn (see live_evaluate):
-// for every row, what a costly leaf says, and of what a join asks; what nothing costly is in, it says exactly.
-@(require_results)
-pred_bounds :: proc(s: ^Scope, p: ^Pred) -> (sure, maybe: Set) {
-	if pred_cost(p) == 0 {
-		sure = pred_rows(s, p)
-		return sure, set_clone(&sure)
-	}
-	#partial switch p.op {
-	case .Or:
-		for &k in p.kids {
-			a, b := pred_bounds(s, &k)
-			set_or(&sure, &a)
-			set_or(&maybe, &b)
-			set_destroy(&a)
-			set_destroy(&b)
-		}
-	case .And:
-		for &k, i in p.kids {
-			a, b := pred_bounds(s, &k)
-			if i == 0 {
-				sure, maybe = a, b
-				continue
-			}
-			set_and(&sure, &a)
-			set_and(&maybe, &b)
-			set_destroy(&a)
-			set_destroy(&b)
-		}
-	case .Not:
-		a, b := pred_bounds(s, &p.kids[0])
-		defer set_destroy(&a)
-		defer set_destroy(&b)
-		sure = set_clone(&s.all)
-		set_and_not(&sure, &b)
-		maybe = set_clone(&s.all)
-		set_and_not(&maybe, &a)
-	case:
-		maybe = set_clone(&s.all)
-	}
-	return
-}
-
 // The rows a predicate holds for.
 @(require_results)
 pred_rows :: proc(s: ^Scope, p: ^Pred) -> (out: Set) {
@@ -341,8 +284,9 @@ pred_rows :: proc(s: ^Scope, p: ^Pred) -> (out: Set) {
 				return
 			}
 			most := part.most if !part.not else pred_most(s, part.p)
-			// To ask it of each row that is left, or to find all that it holds for?
-			if most / ASK_COST > out.count {
+			// To ask it of each row that is left, or to find all that it holds for? Never the first where it joins: a
+			// join asked row by row asks again of every row that reaches the same ones, and joined again, again.
+			if most / ASK_COST > out.count && !pred_joins(part.p) {
 				gone: [dynamic]u32
 				defer delete(gone)
 				it := set_iterator(&out)
@@ -546,35 +490,94 @@ row_cells :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row = nil) -> bool {
 	return leaf_cells(p, r)
 }
 
-// Whether a predicate holds for one row: each of its cells read once, however many leaves ask of it. Temporary memory.
+// Whether a predicate holds for one row: each of its cells read once, however many leaves ask of it, and what a join
+// reaches asked once, however many ways it is reached. Temporary memory.
 @(require_results)
 pred_holds :: proc(s: ^Scope, p: ^Pred, row: u32) -> bool {
+	h := Holds{work = -1}
 	r: Row
-	return row_holds(s, p, row, &r)
+	return row_holds(s, p, row, &r, &h)
+}
+
+// The same, doing no more than `work` (each part asked, each referrer gone over, counting one): ok false if that was
+// not enough. Says how much it did.
+@(require_results)
+pred_holds_within :: proc(s: ^Scope, p: ^Pred, row: u32, work: int) -> (holds, ok: bool, used: int) {
+	h := Holds{work = work}
+	r: Row
+	holds = row_holds(s, p, row, &r, &h)
+	return holds && !h.over, !h.over, work - h.work
+}
+
+// Whether a predicate joins another scope, or this one again, anywhere in it.
+@(private)
+pred_joins :: proc(p: ^Pred) -> bool {
+	if p.op == .Ref || p.op == .Back {
+		return true
+	}
+	for &k in p.kids {
+		if pred_joins(&k) {
+			return true
+		}
+	}
+	return false
+}
+
+// What asking a row of a predicate has found of what its joins reach, and may yet do.
+@(private)
+Holds :: struct {
+	known: map[[2]uintptr]bool, // whether the part of a join holds, by the part and the row of its scope
+	work:  int, // left; -1: as much as it takes
+	over:  bool, // it ran out, and what was said means nothing
+}
+
+// Whether the inner part of a join holds for a row of its scope: asked once, however many ways it is reached.
+@(private)
+joined_holds :: proc(s: ^Scope, p: ^Pred, row: u32, h: ^Holds) -> bool {
+	key := [2]uintptr{uintptr(p), uintptr(row)}
+	if v, ok := h.known[key]; ok {
+		return v
+	}
+	if h.known == nil {
+		h.known = make(map[[2]uintptr]bool, context.temp_allocator)
+	}
+	r: Row
+	v := row_holds(s, p, row, &r, h)
+	if !h.over {
+		h.known[key] = v
+	}
+	return v
 }
 
 @(private)
-row_holds :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row) -> bool {
+row_holds :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row, h: ^Holds) -> bool {
+	if h != nil && h.work >= 0 {
+		if h.work == 0 {
+			h.over = true
+			return false
+		}
+		h.work -= 1
+	}
 	x := s.x
 	switch p.op {
 	case .All:
 		return true
 	case .And:
 		for &k in p.kids {
-			if !row_holds(s, &k, row, r) {
+			if !row_holds(s, &k, row, r, h) {
 				return false
 			}
 		}
 		return true
 	case .Or:
 		for &k in p.kids {
-			if row_holds(s, &k, row, r) {
+			if row_holds(s, &k, row, r, h) {
 				return true
 			}
 		}
 		return false
 	case .Not:
-		return !row_holds(s, &p.kids[0], row, r)
+		return !row_holds(s, &p.kids[0], row, r, h) && !(h != nil && h.over)
 	case .Range, .In, .Prefix, .Has, .Exists:
 		if p.held == nil {
 			return row_cells(s, p, row, r)
@@ -616,8 +619,11 @@ row_holds :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row) -> bool {
 	case .Ref:
 		other := index_scope(x, p.scope)
 		for v in held_values(p.held, row) {
-			if to, ok := row_number(other, {v.key.hi, v.key.lo}); ok && pred_holds(other, &p.kids[0], to) {
+			if to, ok := row_number(other, {v.key.hi, v.key.lo}); ok && joined_holds(other, &p.kids[0], to, h) {
 				return true
+			}
+			if h.over {
+				return false
 			}
 		}
 		return false
@@ -636,8 +642,15 @@ row_holds :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row) -> bool {
 			if e.key != key {
 				break
 			}
-			count += 1 if pred_holds(other, &p.kids[0], e.sub) else 0
-			if count > p.max {
+			if h.work >= 0 {
+				if h.work == 0 {
+					h.over = true
+					return false
+				}
+				h.work -= 1
+			}
+			count += 1 if joined_holds(other, &p.kids[0], e.sub, h) else 0
+			if h.over || count > p.max {
 				return false
 			}
 		}
