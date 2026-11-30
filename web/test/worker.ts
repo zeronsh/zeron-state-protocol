@@ -685,7 +685,9 @@ async function firstTurnWrites(store: string): Promise<void> {
 
   // And one put away as its node has just opened, before it runs it, lets go of the lock only once nothing of the store is
   // open or being opened, whatever stopping the node throws.
-  const segment = pause("opened-away", "00000001.log"); // opened ahead as the store opens
+  // Held as it opens the first segment of the log: what would be opened after it is not, once that open fails as the store
+  // is let go of.
+  const segment = pause("opened-away", "00000000.log");
   const u = await worker();
   const open = Node.open;
   Node.open = async (o) => {

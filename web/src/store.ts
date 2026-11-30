@@ -269,13 +269,16 @@ export class Store {
     this.#dropped.delete(n);
     if (this.#segments.has(n) || this.#opening.has(n)) return;
     const opening = this.#after(async () => {
+      // Nothing more is opened, made or written once storage has failed, as it may have before this one's turn came: as a
+      // crash would have left it.
+      if (this.failure !== undefined) return void this.#opening.delete(n);
       let f: File;
       try {
         f = (await this.volume.open(segmentName(n), true))!;
       } finally {
         this.#opening.delete(n); // opened or not: should it be wanted again, it is opened again
       }
-      if (this.#abandoned) {
+      if (this.#abandoned || this.failure !== undefined) {
         closing(f);
         return;
       }
@@ -361,7 +364,7 @@ export class Store {
       this.#removing.set(n, (this.#removing.get(n) ?? 0) + 1);
       this.#after(async () => {
         try {
-          await this.volume.remove(segmentName(n));
+          if (this.failure === undefined) await this.volume.remove(segmentName(n)); // else left, as a crash would leave it
         } finally {
           const k = this.#removing.get(n)! - 1;
           if (k > 0) this.#removing.set(n, k);
