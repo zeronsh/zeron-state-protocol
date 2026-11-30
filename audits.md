@@ -117,6 +117,7 @@ Mode: every PR. Deep hunt by Claude reviewer 3 on 90f2546 (leadership excluded):
 | 11-30 | #48 | 45d7d5d | Neon | HIGH | P48-8 interleaved re-asks; P48-9 acked stamps turn unplace into prune |
 | 11-30 | #48 | 44f85bd | Neon | — | signed off |
 | 11-30 | #48 | e9b4361 | Neon | HIGH | P48-4 a re-ask never re-sends shown rows; P48-5 a refused seal stays; P48-6 Uncertain overwritten; P48-7 a re-fetch prunes an acked write |
+| 11-30 | #128 (post-merge) | 2e4dcaf | Claude reviewer 3 | — | clean: the bound is still release + 5 s; the 90 s cap masks nothing of ours; cleanup is scoped to this checkout |
 | 11-30 | #90 (post-merge) | a4e8a00 | Claude reviewer 3 | MEDIUM | Luau flushed() wedges when the pipe's close throws after the last ack; LOW: receive-path hang-ups unguarded. Fixed in #95 |
 | 11-30 | #87 (post-merge) | cf2b2b7 | Claude reviewer 2 | — | clean; notes to the make-before-break follow-up |
 | 11-30 | #83 (post-merge) | b65a100 | Neon 2 | LOW | wall-clock dialer deadlines after a clock step; a test gap |
