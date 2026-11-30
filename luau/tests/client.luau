@@ -4032,6 +4032,7 @@ do
 	end)
 	assert(fine, `nonsense from the pipe of a client closed threw at nobody: {thrown}`)
 	assert(flushed.done and flushed.ok == false and string.find(tostring(flushed.why), "threw as it closed", 1, true), `flushed() was not told what the pipe threw: {flushed.why}`)
+	assert(zsp.uncertain(flushed.why), `what was said, and may be durable, was said to have failed: {flushed.why}`)
 	assert(h.self.connects == 1, "a client closed whose pipe threw as it was let go of dialled again")
 	assert(h.self.timers == 0, "a client closed whose pipe threw as it was let go of keeps something awake")
 end
@@ -4061,6 +4062,7 @@ do
 	end)
 	assert(fine, `dialling again for a client closed threw at nobody: {thrown}`)
 	assert(flushed.done and flushed.ok == false and string.find(tostring(flushed.why), "no pipe here", 1, true), `flushed() was not told what the pipe threw: {flushed.why}`)
+	assert(zsp.uncertain(flushed.why), `what was said, and may be durable, was said to have failed: {flushed.why}`)
 	assert(h.self.timers == 0, "a client closed, its pipe throwing as it dialled again, keeps something awake")
 end
 

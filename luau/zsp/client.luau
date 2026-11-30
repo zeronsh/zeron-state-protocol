@@ -692,12 +692,13 @@ function Client.close(self: Client)
 		end
 		self.done = true
 		self.out = codec.writer()
-		pcall(self._give_up, self, why)
+		pcall(self._give_up, self, why, false)
 		if self.wire then
 			pcall(self.hang_up) -- a pipe that threw again says no more than it did
 		end
 		pcall(after)
-		settle(false, why)
+		-- What it said before, and given up on with the rest, may be durable: so said, rather than that it never will be.
+		settle(false, if is_uncertain(self.never_delivered) then self.never_delivered else why)
 	end
 	local function safely()
 		local fine, why = pcall(deliver)
