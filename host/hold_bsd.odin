@@ -11,7 +11,7 @@ when ODIN_OS == .Darwin {
 }
 
 // flock's lock, which an open file holds: against another opening of the file in this process as in any other's, and
-// let go of when the file is closed or the process ends. It is what Node's O_EXLOCK takes, as it opens the file.
+// let go of by lock_let_go, or when the process ends. It is what Node's O_EXLOCK takes, as it opens the file.
 @(private)
 lock_held :: proc(fd: posix.FD) -> Hold {
 	for {
@@ -27,6 +27,13 @@ lock_held :: proc(fd: posix.FD) -> Hold {
 			return .Failed
 		}
 	}
+}
+
+// Lets go of what lock_held holds, at once, before its file is closed: closing it lets go only once nobody else has the
+// opening either, as a process forked has it until it execs; and a node let go of a moment ago would be refused the store.
+@(private)
+lock_let_go :: proc(fd: posix.FD) {
+	flock_let_go(fd)
 }
 
 // Whether what is at a path is on a file system shared with other machines, and what kind: one its system does not call

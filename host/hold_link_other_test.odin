@@ -36,3 +36,31 @@ read_only_still_for_test :: proc(path: string) -> bool {
 not_read_only_for_test :: proc(path: string) {
 	posix.chmod(strings.clone_to_cstring(path, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 }
+
+// What a lock is held by, for a test: its file's opening.
+@(private)
+Opening :: posix.FD
+
+// The opening a lock is held by, had again, for a test: as a process forked has it until it execs, and anything that
+// looks at what this process has open has it a moment.
+@(private)
+opening_for_test :: proc(o: Opening) -> (again: Opening, ok: bool) {
+	again = posix.dup(o)
+	return again, again >= 0
+}
+
+@(private)
+opening_close_for_test :: proc(o: Opening) {
+	posix.close(o)
+}
+
+// Whether no node is starting in a directory, nor any command holding it a while: without waiting for one that is.
+@(private)
+start_free_for_test :: proc(dir: string) -> bool {
+	fd := posix.open(strings.clone_to_cstring(file_in(dir, START_FILE), context.temp_allocator), {.RDWR, .CLOEXEC, .NOFOLLOW})
+	if fd < 0 {
+		return false
+	}
+	defer posix.close(fd)
+	return flock(fd, LOCK_EX | LOCK_NB) == 0
+}
