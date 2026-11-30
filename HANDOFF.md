@@ -49,7 +49,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | link-dead-fixes | lan | 2 | #69's audit: the !any rule (F1, F2, withheld acks); #56 rebases onto it |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | #81 | remote-bytes | sweep | 3 | the Claude reviewer's MEDIUM (a damaged record before the marker) being folded in |
-| — | credential-fixes | timers | 2 (+3 for the echo rule) | URGENT: #66 audit, dial storm first; revert #66 if not fixed within the hour of 06:50 UTC |
+| — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | — | (cross-loop hang) | windows | 3 | fix-forward of #57's LOW: bound _destroy's wait, fail loudly |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
@@ -70,6 +70,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #71 (52719da), docs;
 - #78 (227474a); post-merge audit: Claude reviewer 2;
 - #62 (hold-fix) and #49 (store-failures), Tier 3, signed off by the Claude reviewer;
+- #84 (a7a40e5): main's Windows vet fix, by the owner;
+- #83 (06776a6): #66's dial storm;
 - #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict;
 - #16 (b4f30f0), Tier 3, signed off by Neon 2;
 - #57 (670fb41), Tier 3, signed off by the Claude reviewer;
