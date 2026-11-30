@@ -611,6 +611,61 @@ stream_takes_turns :: proc(t: ^testing.T) {
 	testing.expect(t, h.more, "a stream with more to say was not given another turn at once")
 }
 
+// A link with much to send, its window open wide, is given what one tick may send, and no more: it filled all of its
+// window in one tick, 5 to 10 ms under a bulk call, what came in meanwhile waiting in the kernel for all of it.
+@(test)
+links_take_turns_within_a_tick :: proc(t: ^testing.T) {
+	w: World
+	testing.expect(t, world_init(t, &w))
+	defer world_destroy(&w)
+	testing.expect(t, world_ready(&w, direct = true))
+	a := world_space(&w, 1)
+	body := make([]byte, 16000)
+	defer delete(body)
+	for i in 0 ..< 200 {
+		place: [24]byte
+		zsp.put_u64(place[:], 1 << 32 | 5)
+		zsp.put_u64(place[8:], 5)
+		zsp.put_u64(place[16:], u64(i))
+		id := zsp.node_id(&a.node, 1)
+		_ = zsp.node_write(&a.node, {{id, zsp.PLACE, .Place, zsp.node_stamp(&a.node), place[:]}, {id, zsp.DATA, .Value, zsp.node_stamp(&a.node), body}})
+		free_all(context.temp_allocator)
+	}
+	testing.expect(t, world_run(&w, proc(w: ^World, _: rawptr) -> bool {
+		return zsp.store_range(&world_space(w, 2).node.store, zsp.scope_lo(1), zsp.scope_hi(1)).count >= 200
+	}))
+	// A has all of it to say again to B, as when it brings B level afresh, and a window to send it all at once.
+	h := &w.hosts[1]
+	to_b: ^Peer
+	for p in h.udp.links {
+		if p.session != nil && p.session.ready && p.device == w.keys[2].device && p.link != nil && p.link.state == .Open {
+			to_b = p
+		}
+	}
+	testing.expect(t, to_b != nil)
+	if to_b == nil {
+		return
+	}
+	append(&to_b.session.tasks, zsp.Task{kind = .Fill, lo = zsp.scope_lo(1), hi = zsp.scope_hi(1)})
+	to_b.session.peer_took = false // nor held to a window, as with a peer that says nothing of what it took
+	// And the peer's leave to send all of it, its window as a peer granting a long fast path's would be.
+	to_b.link.window = 16 << 20
+	to_b.link.out_max += 16 << 20
+	for st in to_b.link.streams {
+		if st.id == 0 {
+			st.out_limit += 16 << 20
+		}
+	}
+	// One tick, with nobody reading the other end meanwhile.
+	before := to_b.link.sent_packets
+	h.more = false
+	links_flush(h)
+	given := int(to_b.link.sent_packets - before)
+	testing.expectf(t, given <= LINKS_TICK, "one tick gave a link %d packets", given)
+	testing.expect(t, given > 0)
+	testing.expect(t, h.more, "a link with more to send was not given another tick at once")
+}
+
 // A relay named two ways, both at hand, is reached one way: through two, all that came in by one would go back by the
 // other.
 @(test)

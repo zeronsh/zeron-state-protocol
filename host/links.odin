@@ -47,6 +47,7 @@ Udp :: struct {
 	no_gso:   bool, // the kernel cannot cut a buffer into datagrams here
 	stun:     net.Endpoint,
 	have_stun: bool,
+	flushes:  u64, // ticks links had turns in: see links_flush
 }
 
 // What this host knows of reaching one device. Survives the link itself.
@@ -73,6 +74,7 @@ Peer :: struct {
 	suspect_at: pipe.Address, // where that beacon said the device is
 	reknocks:   int, // left, of knocking anew beside a link that did not answer
 	next_reknock: time.Tick,
+	turn:       Turn, // at sending: see links_flush
 }
 
 @(private)
@@ -829,36 +831,56 @@ links_run :: proc(h: ^Host) {
 	}
 }
 
+// The most packets all links together are given to send in one tick, and one link in its turn: a link whose window
+// opened wide filled it all in one tick, 750 packets of a 1 MiB window sealed and sent, 5 to 10 ms under a bulk call,
+// with what came in meanwhile waiting in the kernel for all of it, and the other links for their turn. Of those left
+// out, each has its turn before any other in the next tick, which comes at once.
+LINKS_TICK :: 4 * UDP_BATCH
+LINK_TURN :: LINKS_TICK
+
 @(private)
 links_flush :: proc(h: ^Host) {
 	u := &h.udp
 	if !u.open {
 		return
 	}
+	u.flushes += 1
+	take_turns(&u.links, u.flushes, LINKS_TICK, LINK_TURN, link_flush)
+}
+
+// Sends what a link has to send, as much as `upto` packets: how many it sent, and whether it stopped there with more to
+// send (or more it may have), which has the loop give it another turn at once.
+@(private)
+link_flush :: proc(p: ^Peer, upto: int) -> (given: int, cut: bool) {
+	if p.session == nil || p.link == nil {
+		return
+	}
+	h := p.space.host
 	now := now_us()
 	b: Batch
-	for p in u.links {
-		if p.session == nil || p.link == nil {
-			continue
+	for {
+		if given >= upto {
+			h.more, cut = true, true // another turn, at once
+			break
 		}
-		for {
-			link_feed(p.session, p.link)
-			packet := pipe.link_output(p.link, b.packets[b.n][:], now)
-			if packet == nil {
-				break
-			}
-			b.sizes[b.n] = len(packet)
-			b.n += 1
-			p.used = time.tick_now()
-			if b.n == UDP_BATCH {
-				udp_send_batch(h, &b, p.address)
-			}
+		link_feed(p.session, p.link)
+		packet := pipe.link_output(p.link, b.packets[b.n][:], now)
+		if packet == nil {
+			break
 		}
-		udp_send_batch(h, &b, p.address)
-		if p.link.state == .Closed {
-			peer_drop(p) // given up, or closed, as it sent: let go now, not when next looked at, nor a call put on it meanwhile
+		given += 1
+		b.sizes[b.n] = len(packet)
+		b.n += 1
+		p.used = time.tick_now()
+		if b.n == UDP_BATCH {
+			udp_send_batch(h, &b, p.address)
 		}
 	}
+	udp_send_batch(h, &b, p.address)
+	if p.link.state == .Closed {
+		peer_drop(p) // given up, or closed, as it sent: let go now, not when next looked at, nor a call put on it meanwhile
+	}
+	return
 }
 
 // In microseconds; zero for never.
