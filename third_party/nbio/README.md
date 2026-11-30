@@ -55,6 +55,13 @@ kqueue (macOS, the BSDs), `impl_posix.odin`:
 - `cleanup`: an operation with a timer kqueue may still fire goes back to the pool only once the timer's deletion has
   been given to kqueue (`_Event_Loop.retired`), and what kqueue says of it meanwhile is ignored. The release put it back
   at once, and a timer firing before a deletion held back in the overflow handed the loop an operation freed or reused.
+- `timeout_exec`, `link_timeout`, `__tick`, `TIMER_PRECISE`, `IDENT_TICK` (macOS): timers are critical (`NOTE_CRITICAL`), and
+  a tick's wait for a time is such a timer's (set with the changes of the kevent call that waits, deleted by the next
+  tick that does not wait for a time) rather than kevent's own timeout. The release left both to macOS's timer
+  coalescing, which fired them about a tenth of their time late on an idle M5 (a 20 ms one 2 ms late, a lone message
+  acknowledged after 6 to 12 ms instead of `ACK_DELAY`'s 5), and 8 to 15 ms late on CI's runners; now 0.02 ms, and 5.3.
+  Nothing of the system's is changed, and a loop with nothing due is still woken by nothing. Tests:
+  `host/timers_test.odin`; `./x bench timers` measures it.
 - `handle_results`: a removed operation whose timer fires keeps it, for `cleanup` to delete and to retire it, and what
   kqueue says of a retired operation later in the same results is ignored too. A removal sets the operation's timer
   again, to fire at once (`_remove`), and kqueue, which may have had it fire as first set without saying so yet, then
