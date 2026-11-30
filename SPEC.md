@@ -618,6 +618,10 @@ more 0.25 seconds apart, and else goes as late as leaves them room; the 15 go sp
 further than 2), and after it at most 2 seconds apart. So a path that loses nothing is asked after only once an answer is due, where its round trip
 leaves room (up to some 4 seconds), and a path of round trip R that loses p of what goes each way is given up on, alive, only if all of some 16 round
 trips fail, (1 − (1 − p)²)^16 of its silences: at R = 9 s and p = 20%, some 10^-7; and a path whose round trip is 14 seconds or more is never kept.
+On a path that loses nothing that costs an exchange some 23 packets at R = 6 s and 35 at 9 s, where the room leaves no wait. Probes closer than 0.25
+seconds would fit the 15 after the first answer is due, and cost such an exchange 2 at 6 s; but losses come together in time, and probes close together
+are lost together: with outages averaging a second, as much of the time as p, spacing of 0.15 and 0.10 seconds gave up 282 and 297 of 300 runs of a
+path of 9 s at p = 20%, where 0.25 gave up 209, and more at every round trip from 3 s; so the floor stays 0.25 seconds.
 A handshake of which one message was sent, and said when, measures the round trip before anything else does: the dialler's by the second message,
 the other's by the first data after its own; one answered 14 seconds or more after measures nothing. A dialler knocks again every 0.2 seconds (0.5
 through a relay), so this measures mostly fast paths, and a slower one is measured by its first acknowledgement. A timeout gives the oldest packet up for
