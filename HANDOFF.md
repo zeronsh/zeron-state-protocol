@@ -20,7 +20,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer: client hunt round 2 (mirror, editors, calls/Flow parity); ws-mask when it's up.
   - Neon 3: a second look at #111; then timer-audit (post-merge).
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: the store/durability deep hunt; #104's next head and the find-joins audit take priority.
+  - Claude reviewer 3: the #100 audit (small), then the store/durability deep hunt; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -55,7 +55,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |
-| #100 | tasks-compact | stalls | 2 | merging |
 | — | writes-off-loop | stalls | 3 | (a) chosen: a hybrid writer thread plus inline fast path, 1 MiB limit (memory ≤ main + 1 MiB, CPU level, stalls never worse than main); zero-copy was moot |
 
 **Merged since the takeover:**
@@ -111,7 +110,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #73 (72e74f2), Tier 3, signed off by Neon 3;
 - #117 (e79b84f): P106-1; post-merge audit: Neon 2;
 - #108 (114b244), Tier 3, signed off by the Claude reviewer;
-- #33 (fc86735): nbio is our own at nbio/, with PATCHES.md and repros; the owner verified the exact diff.
+- #33 (fc86735): nbio is our own at nbio/, with PATCHES.md and repros; the owner verified the exact diff;
+- #100 (03b7ddc): tasks_compact; post-merge audit: Claude reviewer 3.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
