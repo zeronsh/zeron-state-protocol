@@ -115,9 +115,13 @@ class Cloud:
             self.key = urllib.request.urlopen(request).read().decode().strip()
             self.url, self.token, self.p = live.replace("http", "ws", 1), os.environ["ZSP_CLOUD_TOKEN"], None
             return self
-        # A group of its own, ended whole: node starts workerd, which ending node alone leaves running for ever.
+        # A group of its own, ended whole: node starts workerd, which ending node alone leaves running for ever. And its
+        # storage in the test's folder, not the system's: Miniflare lets go of its own only when stopped politely, and
+        # this is killed.
+        kept = tempfile.mkdtemp(prefix="relay-", dir=TMP)
         self.p = subprocess.Popen(
-            ["node", os.path.join(ROOT, "relay", "dev.mjs")], stdout=subprocess.PIPE, text=True, env={**os.environ, **env},
+            ["node", os.path.join(ROOT, "relay", "dev.mjs")], stdout=subprocess.PIPE, text=True,
+            env={**os.environ, "TMPDIR": kept, "TMP": kept, "TEMP": kept, **env},
             stderr=open(os.path.join(TMP, "cloud.log"), "a"), **GROUP,
         )
         self.p.group = True
@@ -1452,7 +1456,7 @@ def one(name, tests, file):
         import traceback
 
         where = [f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename == file]
-        print(f"FAIL {name}: {type(e).__name__} {e} at {where}\nlogs in {TMP}")
+        print(f"FAIL {name}: {type(e).__name__} {e} at {where}" + (f"\nlogs in {TMP}" if KEEP else ""))
         for log in sorted(f for f in os.listdir(TMP) if f.endswith(".log")):
             with open(os.path.join(TMP, log), errors="replace") as f:
                 print("".join(f"     {log}: {line}" for line in f.readlines()[-40:]), end="")
@@ -1462,13 +1466,31 @@ def one(name, tests, file):
             end(p)
 
 
+# Whether a test that fails keeps what it made, to be looked at: else it is let go of, as when it passes, and its logs'
+# ends are said (one).
+KEEP = os.environ.get("ZSP_KEEP") == "1"
+
+
+def forget(path):
+    """Removes a test's folder once its processes have ended: on Windows, what they had open may be held a moment more."""
+    for _ in range(50):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.1)
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def main(tests=globals(), file=__file__):
     """Runs the tests named, or all of them: each in a process of its own, side by side. Others' tests use it too."""
     names = sys.argv[1:] or [n for n in tests if n.startswith("test_")]
     if len(names) == 1:
         code = one(names[0], tests, file)
-        if code == 0:
-            shutil.rmtree(TMP, ignore_errors=True)
+        if code == 0 or not KEEP:
+            forget(TMP)
         # Out at once, said and done: a test's servers run in threads that may yet be writing (a reset peer's
         # traceback, say), and an interpreter shutting down under them can fail for that alone.
         sys.stdout.flush()

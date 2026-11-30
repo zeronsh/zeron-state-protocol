@@ -1,9 +1,9 @@
 // Headless Chrome, driven over the DevTools protocol with nothing but Node: pages opened, closed, and asked to evaluate.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 
 // Profiles this checkout's tests made and could not remove as their Chrome closed, held still: each removed as soon as it
 // can be, as a Chrome is launched after; none but these, for others' are others' to remove.
@@ -158,7 +158,10 @@ export class Chrome {
         const m = /DevTools listening on (ws:\/\/\S+)/.exec(err);
         if (m) resolve(m[1]);
       });
-      p.on("exit", (code) => reject(new Error(`Chrome exited with ${code}: ${err}`)));
+      p.on("exit", (code) => {
+        letGoOf(profile); // nothing else will: there is no Chrome to close
+        reject(new Error(`Chrome exited with ${code}: ${err}`));
+      });
     });
     const ws = new WebSocket(url);
     await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
@@ -285,6 +288,7 @@ export class Chrome {
     // What it ran goes with it, as it does when it closes itself; and lets go of the profile soon after, but not at
     // once: the profile is let go of within 20 s, and said not to be if it is not, rather than fail what has passed.
     if (process.platform !== "win32") killWhatHolds(this.#profile);
+    forgetSingleton(this.#profile);
     const until = Date.now() + 20000;
     for (let tries = 0; ; tries++) {
       try {
@@ -310,4 +314,22 @@ export class Chrome {
       }
     }
   }
+}
+
+// Where Chrome on Linux and macOS keeps the socket that makes it one browser to a profile: a folder of its own in the
+// system's temporary folder, `org.chromium.Chromium.*`, which the profile names by a link. A Chrome that closes itself
+// lets go of it; one killed, or one that failed, does not: so it is let go of here with the profile, whatever became of
+// Chrome. (Not by moving Chrome's temporary folder into the profile: the socket's path would be too long on macOS.)
+function forgetSingleton(profile: string): void {
+  try {
+    const socket = readlinkSync(join(profile, "SingletonSocket"));
+    const folder = dirname(socket);
+    if (/^org\.chromium\.Chromium\./.test(basename(folder))) rmSync(folder, { recursive: true, force: true });
+  } catch {} // none, as on Windows, or gone with Chrome
+}
+
+// A profile Chrome never came up on, and what it made of it.
+function letGoOf(profile: string): void {
+  forgetSingleton(profile);
+  rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 }

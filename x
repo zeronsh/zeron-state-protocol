@@ -143,6 +143,19 @@ test)
 	# Side by side, since none needs another; each says what it has to say at its end. Whatever fails is said in
 	# build/failed and the rest goes on, so that one run says all that fails; and the run fails if anything did.
 	rm -f build/failed
+	# All the tests make in the system's temporary folder, made in one of the run's own, which is to be empty once they
+	# are done, passed or failed: what any leaves there is said, and fails the run (temp-left). Under /tmp, not a long
+	# TMPDIR as macOS's, for Chrome keeps a socket there whose path may be no longer than 104 bytes.
+	ZSP_TMP=$(mktemp -d /tmp/zsp-t.XXXXXX)
+	trap 'rm -rf "$ZSP_TMP"' EXIT
+	TMPDIR=$ZSP_TMP
+	TMP=$ZSP_TMP
+	TEMP=$ZSP_TMP
+	if [ -n "$EXE" ] && command -v cygpath >/dev/null; then # as Windows' own programs name it
+		TMP=$(cygpath -w "$ZSP_TMP")
+		TEMP=$TMP
+	fi
+	export TMPDIR TMP TEMP
 	pids=
 	for p in zsp pipe find host zspd; do
 		# Host tests each run whole hosts, each with an event loop of its own, side by side on every platform: on Windows
@@ -236,6 +249,14 @@ test)
 	# Tabs as browsers treat them, last and alone: they hold back a Chrome's tabs, restart relays and fill pages, and beside
 	# anything that times what it sees would make it late.
 	(cd web && node test/tabs.ts) || echo web-tabs >>build/failed
+	# Node's own cache of what it compiled is no test's, and is let go of with the rest; as are Chrome's profiles held still
+	# as their Chrome closed, which web/test/chrome.ts says it left (build/chrome-left.txt), for they are not forgotten.
+	held=$(sed 's|.*[/\\]||' build/chrome-left.txt 2>/dev/null || true)
+	left=$(ls -A "$ZSP_TMP" | grep -vx node-compile-cache | grep -vxF "${held:-node-compile-cache}" || true)
+	if [ -n "$left" ]; then
+		echo "left in the temporary folder by the tests:" $left
+		echo temp-left >>build/failed
+	fi
 	if [ -f build/failed ]; then
 		echo "failed:" $(cat build/failed)
 		exit 1
