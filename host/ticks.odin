@@ -11,7 +11,9 @@ import "core:time"
 //
 // A tick is all the loop does between two waits in the kernel: the callbacks of what the kernel said (Events), then
 // host_settle's phases, each timed by a mark at its end. What the disk was asked meanwhile is timed besides, as it is
-// asked, whichever phase asked it.
+// asked, whichever phase asked it. And, where the system says so (Linux), how much of each tick was the loop's own work
+// on the CPU, and whether the system put it off the CPU meanwhile for another: on a busy machine a tick is long as
+// often for that, which nothing the loop does would shorten.
 
 TICKS :: #config(ZSP_TICKS, false)
 TICK_LONG :: time.Duration(#config(ZSP_TICK_LONG_US, 2000)) * time.Microsecond // longer is said to be long
@@ -49,6 +51,8 @@ Tick_Record :: struct {
 	phases: [Tick_Phase]time.Duration,
 	disk:   [Tick_Disk]time.Duration,
 	asked:  [Tick_Disk]u32, // times
+	cpu:    time.Duration, // of took, on the CPU
+	preempted: bool, // put off it meanwhile, for another
 }
 
 Ticks :: struct {
@@ -58,6 +62,10 @@ Ticks :: struct {
 	count:       u64, // ticks: every one followed a wake
 	busy:        time.Duration, // in all of them
 	long:        [4]u64, // over 2, 5, 10 and 20 ms
+	long_cpu:    [4]u64, // of them, by the CPU they had
+	preempted:   u64, // of the long, those put off the CPU meanwhile
+	cpu_from:    time.Duration, // the thread's CPU, as the tick began
+	switches:    i64, // and the times it was put off it
 	long_time:   [Tick_Phase]time.Duration, // of the long ones, in each phase
 	long_disk:   [Tick_Disk]time.Duration,
 	disk:        [Tick_Disk]time.Duration, // of all
@@ -65,6 +73,8 @@ Ticks :: struct {
 	longest:     [Tick_Disk]time.Duration, // one ask
 	worst:       [TICK_WORST]Tick_Record, // longest first
 	worst_n:     int,
+	worst_cpu:   [TICK_WORST]Tick_Record, // the longest on the CPU, first
+	worst_cpu_n: int,
 }
 
 @(private, thread_local)
@@ -82,6 +92,7 @@ ticks_woke :: #force_inline proc() {
 		// nbio's clock is read as the kernel's wait returns: everything after it is the callbacks.
 		ticks.cur.phases[.Events] = max(time.since(nbio.now()), 0)
 		ticks.mark = now
+		ticks.cpu_from, ticks.switches = thread_usage()
 	}
 }
 
@@ -112,9 +123,15 @@ ticks_end :: proc() {
 		if r.took <= TICK_LONG {
 			return
 		}
+		cpu, switches := thread_usage()
+		r.cpu, r.preempted = cpu - ticks.cpu_from, switches > ticks.switches
+		ticks.preempted += 1 if r.preempted else 0
 		for limit, i in ([4]time.Duration{2, 5, 10, 20}) {
 			if r.took > limit * time.Millisecond {
 				ticks.long[i] += 1
+			}
+			if r.cpu > limit * time.Millisecond {
+				ticks.long_cpu[i] += 1
 			}
 		}
 		for d, p in r.phases {
@@ -132,6 +149,15 @@ ticks_end :: proc() {
 			copy(ticks.worst[at + 1:], ticks.worst[at:TICK_WORST - 1])
 			ticks.worst[at] = r^
 			ticks.worst_n = min(ticks.worst_n + 1, TICK_WORST)
+		}
+		at = ticks.worst_cpu_n
+		for at > 0 && ticks.worst_cpu[at - 1].cpu < r.cpu {
+			at -= 1
+		}
+		if at < TICK_WORST {
+			copy(ticks.worst_cpu[at + 1:], ticks.worst_cpu[at:TICK_WORST - 1])
+			ticks.worst_cpu[at] = r^
+			ticks.worst_cpu_n = min(ticks.worst_cpu_n + 1, TICK_WORST)
 		}
 	}
 }
@@ -166,6 +192,7 @@ host_ticks_json :: proc(allocator := context.allocator) -> string {
 		ms :: proc(d: time.Duration) -> f64 {return f64(d) / f64(time.Millisecond)}
 		b := strings.builder_make(allocator)
 		fmt.sbprintf(&b, `{{"ticks":%d,"busy_ms":%.3f,"long":[%d,%d,%d,%d],"span_ms":%.3f`, ticks.count, ms(ticks.busy), ticks.long[0], ticks.long[1], ticks.long[2], ticks.long[3], ms(time.tick_diff(ticks.first, ticks.mark)))
+		fmt.sbprintf(&b, `,"long_cpu":[%d,%d,%d,%d],"preempted":%d`, ticks.long_cpu[0], ticks.long_cpu[1], ticks.long_cpu[2], ticks.long_cpu[3], ticks.preempted)
 		phases :: proc(b: ^strings.Builder, name: string, of: [Tick_Phase]time.Duration) {
 			fmt.sbprintf(b, `,"%s":{{`, name)
 			first := true
@@ -196,14 +223,20 @@ host_ticks_json :: proc(allocator := context.allocator) -> string {
 		for n, k in ticks.asked {
 			fmt.sbprintf(&b, `%s"%v":%d`, "" if k == min(Tick_Disk) else ",", k, n)
 		}
-		strings.write_string(&b, `},"worst":[`)
-		for &r, i in ticks.worst[:ticks.worst_n] {
-			fmt.sbprintf(&b, `%s{{"ms":%.3f,"at_s":%.3f`, "" if i == 0 else ",", ms(r.took), time.duration_seconds(r.at))
-			phases(&b, "phases", r.phases)
-			disks(&b, "disk", r.disk)
-			strings.write_byte(&b, '}')
+		worst :: proc(b: ^strings.Builder, name: string, of: []Tick_Record) {
+			fmt.sbprintf(b, `,"%s":[`, name)
+			for &r, i in of {
+				fmt.sbprintf(b, `%s{{"ms":%.3f,"cpu_ms":%.3f,"preempted":%v,"at_s":%.3f`, "" if i == 0 else ",", ms(r.took), ms(r.cpu), r.preempted, time.duration_seconds(r.at))
+				phases(b, "phases", r.phases)
+				disks(b, "disk", r.disk)
+				strings.write_byte(b, '}')
+			}
+			strings.write_byte(b, ']')
 		}
-		strings.write_string(&b, "]}")
+		strings.write_byte(&b, '}')
+		worst(&b, "worst", ticks.worst[:ticks.worst_n])
+		worst(&b, "worst_cpu", ticks.worst_cpu[:ticks.worst_cpu_n])
+		strings.write_byte(&b, '}')
 		return strings.to_string(b)
 	}
 }

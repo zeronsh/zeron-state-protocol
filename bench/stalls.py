@@ -9,7 +9,7 @@ a tick that does that much work would (--stall ms,every ms, as many as wanted: o
 zspd is built with -define:ZSP_BENCH=true -define:ZSP_TICKS=true (see zspd/bench.odin, host/ticks.odin): each says, as
 it stops, how long its ticks were and what the longest were doing, and what its links sent and lost. This says, for
 each run and each process: ticks over 2, 5, 10 and 20 ms and the longest, of what the loop's time went to in the long
-ones; the bulk's throughput, and the packets the link from A lost and sent again; CPU, the most memory resident, and
+ones, and the same of the CPU they had (Linux), as on a busy machine a tick is long as often for another process; the bulk's throughput, and the packets the link from A lost and sent again; CPU, the most memory resident, and
 wakeups a second while idle; how long a write waited to be acknowledged, and B to be level.
 """
 
@@ -135,6 +135,12 @@ def run(args, stall):
         zspd("admit", a_dir, zspd("key", b_dir), "1")
         zspd("join", b_dir, sid, relay.key, url)
         b_key = zspd("key", b_dir)[:64]
+        peers = []
+        for i in range(args.peers):
+            c_dir = os.path.join(root, f"c{i + 1}")
+            zspd("admit", a_dir, zspd("key", c_dir), "1")
+            zspd("join", c_dir, sid, relay.key, url)
+            peers.append(Node(root, f"c{i + 1}", "run", "--no-udp"))
         a = Node(root, "a", "run", "--udp=0", env={"ZSP_BULK": f"{b_key},{args.bulk}"}).start()
         nodes.append(a)
 
@@ -147,6 +153,8 @@ def run(args, stall):
 
         b = Node(root, "b", "run", "--udp=0", env={"ZSP_STALL": stall} if stall else {}).start()
         nodes.append(b)
+        for c in peers:
+            nodes.append(c.start())
         began = time.monotonic()
         watched = threading.Event()
 
@@ -168,16 +176,21 @@ def run(args, stall):
         # Level: B holds what A does, as their logs' ends say once B's store is synced. Judged by B's client instead, a
         # window of every row would cost this process more than both nodes.
         expect = len(rows)
-        cb = b.client()
-        cb.until(lambda: 1 in cb.scopes, 60)
-        for window in range(2, 100000):
-            cb.watch(window, 1, "w", limit=1, back=True)
-            cb.until(lambda: window in cb.windows, 60)
-            if cb.windows[window]["before"] + 1 >= expect:
-                break
-            cb.send(zsp.UNWATCH, zsp.varint(window))
-            time.sleep(0.2)
-        level_s = time.monotonic() - began
+
+        def level(n):
+            cb = n.client()
+            cb.until(lambda: 1 in cb.scopes, 60)
+            for window in range(2, 100000):
+                cb.watch(window, 1, "w", limit=1, back=True)
+                cb.until(lambda: window in cb.windows, 60)
+                if cb.windows[window]["before"] + 1 >= expect:
+                    break
+                cb.send(zsp.UNWATCH, zsp.varint(window))
+                time.sleep(0.2)
+            return time.monotonic() - began
+
+        level_s = level(b)
+        peers_s = max([level(c) for c in peers] or [0])
         watched.set()
         watcher.join()
 
@@ -191,9 +204,9 @@ def run(args, stall):
             n.stop()
         nodes = []
         return dict(
-            stall=stall or "none", prefill_s=prefill_s, bulk_s=bulk_s, level_s=level_s, rows=expect,
+            stall=stall or "none", prefill_s=prefill_s, bulk_s=bulk_s, level_s=level_s, peers=len(peers), peers_s=peers_s, rows=expect,
             ack_p50=percentile(acks, 50), ack_p99=percentile(acks, 99), ack_max=max(acks or [0]),
-            procs={n.name: dict(report=n.report, usage=n.usage, idle=i) for n, i in zip((relay, a, b), idle)},
+            procs={n.name: dict(report=n.report, usage=n.usage, idle=i) for n, i in zip((relay, a, b, *peers), idle)},
         )
     finally:
         for n in nodes:
@@ -212,9 +225,9 @@ def show(r, bulk):
     pk = a["report"].get("packets", {})
     loss = 100 * pk.get("direct_lost", 0) / max(pk.get("direct", 0), 1)
     print(f"\n  B stalls {r['stall']} ms: bulk of {bulk} MiB A to B at {mbps:.0f} Mbit/s; A's link sent {pk.get('direct', 0)} packets, lost and sent again {pk.get('direct_lost', 0)} ({loss:.3f}%)")
-    print(f"    {r['rows']} rows; a write acknowledged in {r['ack_p50'] * 1e3:.0f} ms median, {r['ack_p99'] * 1e3:.0f} at the 99th, {r['ack_max'] * 1e3:.0f} at most; B level {r['level_s']:.1f} s after it began")
+    print(f"    {r['rows']} rows; a write acknowledged in {r['ack_p50'] * 1e3:.0f} ms median, {r['ack_p99'] * 1e3:.0f} at the 99th, {r['ack_max'] * 1e3:.0f} at most; B level {r['level_s']:.1f} s after it began" + (f", {r['peers']} more by the relay alone {r['peers_s']:.1f} s" if r["peers"] else ""))
     print("    proc  ticks   >2ms  >5ms >10ms >20ms longest  of the long, the time in                      CPU s   RSS MiB  idle wakeups/s")
-    for name in ("r", "a", "b"):
+    for name in r["procs"]:
         p = r["procs"][name]
         loop = p["report"].get("loop") or {}
         worst = loop.get("worst") or [{}]
@@ -229,6 +242,11 @@ def show(r, bulk):
             f"    {name:<5} {loop.get('ticks', 0):>6} {long[0]:>6}{long[1]:>6}{long[2]:>6}{long[3]:>6} {worst[0].get('ms', 0):>7.1f}  {where[:44]:<44} "
             f"{p['usage']['cpu']:>6.2f} {p['usage']['rss'] / (1 << 20):>8.0f}  {'-' if idle is None else f'{idle:.1f}':>8}"
         )
+        if "long_cpu" in loop:
+            own = (loop.get("worst_cpu") or [{}])[0]
+            top = ", ".join(f"{k} {v:.1f}" for k, v in sorted((own.get("phases") or {}).items(), key=lambda kv: -kv[1])[:2] if v >= 0.05) or "-"
+            lc = loop["long_cpu"]
+            print(f"     on the CPU {lc[0]:>6}{lc[1]:>6}{lc[2]:>6}{lc[3]:>6} {own.get('cpu_ms', 0):>7.1f}  of {own.get('ms', 0):.1f} ms: {top[:40]}; {loop.get('preempted', 0)} long put off it")
 
 
 def acks(args):
@@ -293,6 +311,7 @@ def main():
     ap.add_argument("--bulk", type=int, default=1024, help="MiB A calls B with")
     ap.add_argument("--prefill", type=int, default=32, help="MiB of rows A has before B starts")
     ap.add_argument("--write", type=int, default=4, help="MiB a second A's client writes meanwhile")
+    ap.add_argument("--peers", type=int, default=0, help="devices more, brought level by the relay alone as B is")
     ap.add_argument("--seconds", type=float, default=5, help="that it writes for, at least")
     ap.add_argument("--idle", type=float, default=5, help="seconds idle wakeups are counted over")
     ap.add_argument("--dir", default=None, help="where stores go: a real disk, as their fsyncs are what is measured")
