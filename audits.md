@@ -65,6 +65,7 @@ Mode: every PR.
 |---|---|---|---|---|---|
 | 11-30 | #79 (post-merge) | 155fd11 | Neon 3 | — | clean |
 | 11-30 | #57 | 9e3d96e | Claude reviewer | LOW | a handle used across loops hangs a release silently; fix-forward |
+| 11-30 | #73 | 73111ae | Neon 3 | HIGH | sendfile with 1 SQ slot left double-enqueues splice_op (UAF); an unqueued removal leaks the pipe |
 | 11-30 | #73 | 2875e00 | Neon 3 | HIGH | sendfile removal leaks and spins; removal ignored mid-sendfile; unsubmitted close not voided; unqueued removals leak |
 
 ## web runtime (node.ts, worker, browser, timers) and TS client
@@ -76,6 +77,7 @@ Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and 
 | 11-30 | #49 | b6a10c9 | Claude reviewer | LOW | queued jobs write after failure (folded in) |
 | 11-30 | #48 | 8f31187 | Neon | HIGH | P48-1 refused writes leave phantoms in windows; P48-2 seq; P48-3 rights advertised |
 | 11-30 | #48 | e9b4361 | Neon | HIGH | P48-4 a re-ask never re-sends shown rows; P48-5 a refused seal stays; P48-6 Uncertain overwritten; P48-7 a re-fetch prunes an acked write |
+| 11-30 | #90 (post-merge) | a4e8a00 | Claude reviewer 3 | MEDIUM | Luau flushed() wedges when the pipe's close throws after the last ack; LOW: receive-path hang-ups unguarded. Fixed in #95 |
 | 11-30 | #87 (post-merge) | cf2b2b7 | Claude reviewer 2 | — | clean; notes to the make-before-break follow-up |
 | 11-30 | #83 (post-merge) | b65a100 | Neon 2 | LOW | wall-clock dialer deadlines after a clock step; a test gap |
 | 11-30 | #66 (post-merge) | 688a82a | Neon 3 | HIGH | dial storm on an unchanged credential (a regression); two sessions to one relay during pong_wait break relayed calls and stall windows; duplicate uploads and echo; a missing kick; twin dialers. Fix-forward: credential-fixes |
