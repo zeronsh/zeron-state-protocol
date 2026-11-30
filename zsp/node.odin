@@ -209,6 +209,13 @@ node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 		keyring_forget(n.keys)
 	}
 	roster_destroy(&old)
+	// What replay found of cells held before their rows were placed, judged by the first roster there is to judge it by,
+	// and so kept on record before this is checkpointed.
+	if len(n.replayed) > 0 {
+		node_revealed(n, n.replayed[:])
+		delete(n.replayed)
+		n.replayed = {}
+	}
 	// No row made from here on is older than the end of any right, nor of any key, that has ended.
 	ended: u64
 	for info in n.roster.scopes {
@@ -649,22 +656,14 @@ node_may_write :: proc(n: ^Node, scope: Scope) -> bool {
 }
 
 @(private)
-node_commit :: proc(n: ^Node, cells: []Cell, from: ^Session) -> int {
+node_commit :: proc(n: ^Node, cells: []Cell, from: ^Session, held: []Key = nil) -> int {
 	local := from == nil || from.role == .Open
-	revealed: [dynamic]Id // not in temporary memory, which merging gives back
+	revealed: [dynamic]Key // not in temporary memory, which merging gives back
 	defer delete(revealed)
 	n.store.revealed = &revealed if node_tracks(n) else nil
 	accepted := store_commit(&n.store, cells, from.id if from != nil else 0, own = node_tracks(n) && local)
 	n.store.revealed = nil
-	// A row placed now whose cells this held before is named in the outbox, as what no full replica is known to hold:
-	// it is told of as a change, but a change can be missed, by a session that falls behind or is gone before it is
-	// said, and the outbox is offered until a full replica acknowledges it. Only where it can be offered (outbox_send):
-	// else it would be kept for nothing, and the row with it.
-	for row in revealed {
-		if info := roster_scope(&n.roster, row_scope(row)); info != nil && (.Signed in info.flags || node_may_write(n, info.id)) {
-			tree_put(n, &n.outbox, {row[0], row[1], 0, 0, 0}, {})
-		}
-	}
+	node_revealed(n, revealed[:], cells, held, from)
 	if len(n.typing) > 0 {
 		typing_committed(n, cells)
 	}
@@ -676,6 +675,52 @@ node_commit :: proc(n: ^Node, cells: []Cell, from: ^Session) -> int {
 		used_written(n, cells)
 	}
 	return accepted
+}
+
+// Of a replica that keeps an outbox: cells it held of rows before their first placements, which have come. A full
+// replica may not hold them, for whoever gave them may have lost them since: it is told of them as a change, but a
+// change can be missed, by a session that falls behind or is gone before it is said. So the row is named in the outbox,
+// as what no full replica is known to hold, and offered until one acknowledges it; and so again after a crash, by what
+// replay finds (see node_take). Where it cannot be offered, in a scope that is not signed and this replica may not
+// write, no peer would take them from it (cell_welcome): they are let go of, as though they had never come, rather
+// than held as what no full replica may ever come to hold; but not those given again with the placement (`given`, and
+// those of it `held` already), which whoever gave them holds; and what of the rest its sender holds, it is asked for
+// again, in case the placement came alone, as a change: told it holds the row, a full replica sends no more of it.
+@(private)
+node_revealed :: proc(n: ^Node, cells: []Key, given: []Cell = nil, held: []Key = nil, from: ^Session = nil) {
+	lost := make([dynamic]Leaf, context.temp_allocator)
+	asked := make([dynamic]Id, context.temp_allocator)
+	for k, i in cells {
+		row := Id{k[0], k[1]}
+		info := roster_scope(&n.roster, row_scope(row))
+		if info == nil {
+			continue // in no scope it knows of: what holds it is swept, once it is known
+		}
+		if .Signed in info.flags || node_may_write(n, info.id) {
+			if i == 0 || (Id{cells[i - 1][0], cells[i - 1][1]}) != row {
+				tree_put(n, &n.outbox, {row[0], row[1], 0, 0, 0}, {})
+			}
+		} else if v, still := tree_get(n, n.cells, k); still {
+			again := slice.contains(held, k)
+			for &c in given {
+				again ||= cell_key(c.row, c.slot, c.kind, c.stamp) == k
+			}
+			if !again {
+				append(&lost, Leaf{k, v})
+				if len(asked) == 0 || asked[len(asked) - 1] != row {
+					append(&asked, row)
+				}
+			}
+		}
+	}
+	forget(&n.store, lost[:], read = true)
+	if from != nil && from.role == .Peer && from.peer_full && len(asked) > 0 {
+		wants := want_begin(from, final = true) // nor is anything wanted back: it would not be taken from here
+		for row in asked {
+			want_row(&wants, row)
+		}
+		want_send(&wants)
+	}
 }
 
 // Makes commits durable and releases the acknowledgements that were waiting for it.
