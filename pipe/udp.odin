@@ -1447,7 +1447,9 @@ link_heard :: proc(l: ^Link) {
 // is taken for one until its first acknowledgement, and asked after as one.
 @(private)
 link_hello_answered :: proc(l: ^Link, now: Time) {
-	if l.hellos == 1 && l.hello_at != 0 && now > l.hello_at && !l.sampled {
+	// One answered LINK_GIVE_UP or more after measures nothing: a path so slow is never kept, and that long was a stall,
+	// or someone on the path holding it back, not the path; taken for its round trip, it would leave no room to probe in.
+	if l.hellos == 1 && l.hello_at != 0 && now > l.hello_at && now - l.hello_at < LINK_GIVE_UP && !l.sampled {
 		link_rtt(l, now - l.hello_at, 0, now)
 	}
 }
