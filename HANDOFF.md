@@ -114,7 +114,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #108 (114b244), Tier 3, signed off by the Claude reviewer;
 - #33 (fc86735): nbio is our own at nbio/, with PATCHES.md and repros; the owner verified the exact diff;
 - #100 (03b7ddc): tasks_compact; post-merge audit: Claude reviewer 3;
-- #118 (6907882): web peer_silent re-knock parity; post-merge audit: the Claude reviewer.
+- #118 (6907882): web peer_silent re-knock parity; post-merge audit: the Claude reviewer;
+- #119 (78bc3ae): SPEC, why probes go no closer than 0.25 s (docs);
+- #122 (90f2546): main's selftest expects web-renew, by the owner.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
