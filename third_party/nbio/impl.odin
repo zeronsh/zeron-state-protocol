@@ -89,6 +89,14 @@ _current_thread_event_loop :: #force_inline proc(loc := #caller_location) -> (^E
 	return l
 }
 
+// ZSP: from when a timeout's duration counts (see Timeout._from), set the first time it is executed.
+timeout_from :: proc(op: ^Operation) -> time.Time {
+	if op.timeout._from == {} {
+		op.timeout._from = op.l.now if op.l.now != {} else time.now()
+	}
+	return op.timeout._from
+}
+
 _tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	// Receive operations queued from other threads first.
 	for {

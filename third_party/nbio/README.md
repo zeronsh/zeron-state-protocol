@@ -36,6 +36,13 @@ within a second with the release's `core:nbio`, and passes with this copy.
 Each has a test in `host/nbio_test.odin` (or where it says) that fails without it, where the platform it is on runs it.
 
 All platforms:
+- `Timeout._from`, `exec`, `timeout_from`, each `timeout_exec`: a timeout's duration counts from when it was asked for,
+  on the thread that asked, if that is not its loop's, and else from its loop's now when it is first executed; once,
+  as one executed again keeps it. The release counted from the loop's now when it got to it, that of its last tick: a
+  timeout asked for from another thread while the loop was busy between ticks fired early by as long (31 ms of a 200
+  ms one, in `host/timers_test.odin`'s `loop_times_a_timeout_asked_for_from_another_thread_from_then`), and on Linux one
+  held for want of room in the ring counted again each time it was tried. `impl_others.odin` set no `expires` at all,
+  and its timeouts were due at once.
 - `nbio.odin`, `Operation.system_error`: the system's own code for the failure an operation ended with, taken where it
   failed. The error an operation gives keeps only a category, and the system's last error, read in the callback, may be
   another's by then: on Windows, what the loop's wait said (often 258, a timeout). In the padding after `detached`, so
@@ -45,6 +52,14 @@ All platforms:
 - `impl.odin`, `_release_thread_event_loop`: the platform's `_destroy` is called before the operations' pool is let go
   of, not after, so that what it takes from the system of them may still be read (on Windows, what its port still
   holds).
+
+io_uring (Linux), `impl_linux.odin`:
+- `__tick`, `drain_unqueued`, `enqueue`: what is held for want of room in the ring is given to the kernel before the
+  loop waits, all of it, the ring handed over as often as that takes, as the kernel bounds by the ring only what is
+  handed at once, not what it has under way; and that the ring was full is said once a time, not of each operation
+  each time it was tried again. The release gave it a ring's worth a tick, each once something completed: timeouts made
+  beside a ring's worth of others far off fired when those did (`loop_holds_no_timeout_for_want_of_room_in_the_ring`,
+  after the 100 ms its test ticks by), and 2000 timeouts said the ring was full 6867 times.
 
 kqueue (macOS, the BSDs), `impl_posix.odin`:
 - `add_pending` and `timeout_and_delete`: looked up, then assigned, rather than `map_entry` (#8642).

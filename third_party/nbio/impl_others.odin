@@ -145,6 +145,8 @@ _listen :: proc(socket: TCP_Socket, backlog := 1000) -> Listen_Error {
 _exec :: proc(op: ^Operation) {
 	switch op.type {
 	case .Timeout:
+		// ZSP: when it is due. Upstream left `expires` unset, and every timeout here was due at once.
+		op.timeout._impl.expires = time.time_add(timeout_from(op), op.timeout.duration)
 		_, _, err := avl.find_or_insert(&op.l.timeouts, op)
 		if err != nil {
 			panic("nbio: allocation failure")

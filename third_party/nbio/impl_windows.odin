@@ -2069,7 +2069,7 @@ timeout_exec :: proc(op: ^Operation) -> Op_Result {
 	if op.timeout.duration <= 0 {
 		return .Done
 	} else {
-		op.timeout._impl.expires = time.time_add(now(), op.timeout.duration)
+		op.timeout._impl.expires = time.time_add(timeout_from(op), op.timeout.duration) // ZSP: see Timeout._from
 		node, inserted, alloc_err := avl.find_or_insert(&op.l.timeouts, op)
 		assert(alloc_err == nil)
 		assert(inserted)
