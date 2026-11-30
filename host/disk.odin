@@ -34,6 +34,12 @@ File_Disk :: struct {
 	released: [dynamic]Released, // segments' files let go of, that the host's thread may still have something to do of
 	unremoved: [dynamic]u64, // segments dropped whose files could not yet be removed, as on Windows one open elsewhere
 	id:      u64, // what the host's thread knows its files' failures by: see disk_owner_failed
+	// Pages asked of the host's thread to be written, read from what it writes until the store may no longer count on
+	// what `page` gave it, at its next page sync, once each is written; and those a later write of the same page
+	// overtook, let go of once they are written.
+	pages:   map[zsp.Page_No]^Disk_Op,
+	writer:  u64, // the host's thread's file the log was last written to
+	overtaken: [dynamic]^Disk_Op,
 }
 
 @(private)
@@ -147,8 +153,8 @@ segment_number :: proc(name: string) -> (number: u64, ok: bool) {
 
 @(private)
 segment_file :: proc(d: ^File_Disk, number: u64) -> ^os.File {
-	if number == d.number {
-		return d.active
+	if number == d.number && d.host == nil {
+		return d.active // where the host's thread writes by it, another, as Windows makes each wait for the other
 	}
 	if number == d.read_no {
 		return d.reading
@@ -333,6 +339,45 @@ disk_dir_ask :: proc(d: ^File_Disk) -> (ask: Disk_Dir_Ask) {
 	return
 }
 
+// The host's thread's file of a segment's handle, which writes are asked of.
+@(private)
+segment_disk_file :: proc(d: ^File_Disk, f: ^os.File, number: u64) -> ^Disk_File {
+	x := disk_file(d.host, f, d.id)
+	x.segment = number + 1
+	return x
+}
+
+// A page asked to be written: read from what is written, until it is written and the store's next page sync.
+@(private)
+file_page_hold :: proc(d: ^File_Disk, no: zsp.Page_No, op: ^Disk_Op) {
+	if was, held := d.pages[no]; held {
+		append(&d.overtaken, was)
+	}
+	d.pages[no] = op
+}
+
+// Lets go of the pages written since they were asked, as the store's page sync does of what `page` gave it: read
+// from the mapping from now on, which must reach them (file_remap).
+@(private)
+file_pages_settle :: proc(d: ^File_Disk) {
+	done := make([dynamic]zsp.Page_No, context.temp_allocator)
+	for no, op in d.pages {
+		if op.done {
+			append(&done, no)
+		}
+	}
+	for no in done {
+		disk_op_free(d.pages[no])
+		delete_key(&d.pages, no)
+	}
+	#reverse for op, i in d.overtaken {
+		if op.done {
+			disk_op_free(op)
+			unordered_remove(&d.overtaken, i)
+		}
+	}
+}
+
 @(require_results)
 file_disk :: proc(d: ^File_Disk) -> zsp.Disk {
 	disk := file_disk_waiting(d)
@@ -372,12 +417,24 @@ file_disk :: proc(d: ^File_Disk) -> zsp.Disk {
 				disk_sync_ask(d.host, token, d.id, disk_dir_ask(d))
 				return true
 			}
-			// Read from the mapping from now on, durable or not: so it must reach every page written.
+			// Read from the mapping from now on, durable or not, of those written: so it must reach every one.
+			file_pages_settle(d)
 			size, err := os.file_size(d.tree)
 			if err != nil || (int(size) != len(d.mapped) && !file_remap(d)) {
 				return false
 			}
 			disk_sync_ask(d.host, token, d.id, disk_dir_ask(d), d.tree)
+			return true
+		}
+		disk.page_take = proc(data: rawptr, no: zsp.Page_No, page: ^zsp.Page) -> bool {
+			d := (^File_Disk)(data)
+			if !file_disk_make(d) || d.failed || disk_owner_failed(d.host, d.id) {
+				free(page)
+				return false
+			}
+			since := ticks_now()
+			defer ticks_disk(.Page_Write, since)
+			file_page_hold(d, no, disk_write(d.host, disk_file(d.host, d.tree, d.id), i64(no) * zsp.PAGE_SIZE, page = page, kept = true))
 			return true
 		}
 	}
@@ -409,19 +466,58 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 				d.active, d.number, d.named = f, number, true
 			}
 			since := ticks_now()
-			n, err := os.write_at(d.active, bytes, i64(off % zsp.SEGMENT))
-			ticks_disk(.Log_Write, since)
-			disk_noted(d.host, d.active, i64(off % zsp.SEGMENT), bytes[:max(n, 0)])
+			defer ticks_disk(.Log_Write, since)
 			d.dirty = true
+			if d.host != nil {
+				// Written by the host's thread, read meanwhile from what it writes (log_read); and what fails of it
+				// fails the next sync, and every one after, as a sync's failure does.
+				x := segment_disk_file(d, d.active, number)
+				if x.id != d.writer {
+					// Gone on in another segment: written only after all asked of the one before (disk_may).
+					x.after, d.writer = d.writer, x.id
+				}
+				disk_write(d.host, x, i64(off % zsp.SEGMENT), bytes)
+				disk_hold(d.host)
+				return true
+			}
+			n, err := os.write_at(d.active, bytes, i64(off % zsp.SEGMENT))
+			disk_noted(d.host, d.active, i64(off % zsp.SEGMENT), bytes[:max(n, 0)])
 			return err == nil && n == len(bytes)
 		},
 		log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
-			f := segment_file((^File_Disk)(data), off / zsp.SEGMENT)
+			d := (^File_Disk)(data)
+			number, at := off / zsp.SEGMENT, i64(off % zsp.SEGMENT)
+			f := segment_file(d, number)
 			if f == nil {
 				return false
 			}
-			n, _ := os.read_at(f, into, i64(off % zsp.SEGMENT))
-			return n == len(into)
+			n, _ := os.read_at(f, into, at)
+			if d.host == nil {
+				return n == len(into)
+			}
+			// And what the host's thread is to write there and has not yet been seen to have, as though it had, in the
+			// order asked: so far as all of it reaches on from what the file had.
+			end := i64(max(n, 0))
+			for x in d.host.disk.files {
+				if x.owner != d.id || x.segment != number + 1 {
+					continue
+				}
+				for op in x.queue {
+					if op.sync {
+						continue
+					}
+					lo, hi := op.at - at, op.at - at + i64(len(op.bytes))
+					if hi <= 0 || lo >= i64(len(into)) {
+						continue
+					}
+					from := max(lo, 0)
+					copy(into[from:min(hi, i64(len(into)))], op.bytes[from - lo:])
+					if lo <= end {
+						end = max(end, hi)
+					}
+				}
+			}
+			return end >= i64(len(into))
 		},
 		log_replayed = proc(data: rawptr, from: u64) -> bool {
 			d := (^File_Disk)(data)
@@ -445,6 +541,9 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 		},
 		log_end = proc(data: rawptr) -> (end: u64) {
 			d := (^File_Disk)(data)
+			if d.host != nil {
+				disk_owner_drain(d.host, d.id) // what is asked to be written, written: as a store opens, nothing is
+			}
 			files, _ := os.read_all_directory_by_path(d.dir, context.temp_allocator)
 			for f in files {
 				if number, ok := segment_number(f.name); ok && f.size > 0 {
@@ -460,6 +559,9 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 		},
 		log_truncate = proc(data: rawptr, off: u64) {
 			d := (^File_Disk)(data)
+			if d.host != nil {
+				disk_owner_drain(d.host, d.id) // what is asked to be written, written first: else cut, then written
+			}
 			last := off / zsp.SEGMENT
 			segments_close(d, last + 1)
 			// What is not done here is not kept, and fails the log's next sync and every one after: so with any segment
@@ -544,6 +646,9 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 		},
 		page = proc(data: rawptr, no: zsp.Page_No) -> ^zsp.Page {
 			d := (^File_Disk)(data)
+			if op, held := d.pages[no]; held {
+				return op.page if op.page != nil else (^zsp.Page)(raw_data(op.bytes))
+			}
 			if no >= u64(len(d.mapped) / zsp.PAGE_SIZE) {
 				return nil
 			}
@@ -557,6 +662,14 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			block: [zsp.PAGE_SIZE]byte
 			copy(block[:], bytes)
 			since := ticks_now()
+			if d.host != nil {
+				defer ticks_disk(.Page_Write, since)
+				if d.failed || disk_owner_failed(d.host, d.id) {
+					return false
+				}
+				file_page_hold(d, no, disk_write(d.host, disk_file(d.host, d.tree, d.id), i64(no) * zsp.PAGE_SIZE, block[:], kept = true))
+				return true
+			}
 			n, err := os.write_at(d.tree, block[:], i64(no) * zsp.PAGE_SIZE)
 			ticks_disk(.Page_Write, since)
 			disk_noted(d.host, d.tree, i64(no) * zsp.PAGE_SIZE, block[:max(n, 0)])
@@ -573,6 +686,7 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			if !file_drained(d, d.tree) || !disk_sync(d, d.tree, .Page_Sync) || !disk_names(d) {
 				return false
 			}
+			file_pages_settle(d)
 			size, err := os.file_size(d.tree)
 			return err == nil && (int(size) == len(d.mapped) || file_remap(d))
 		},
@@ -606,6 +720,15 @@ file_disk_close :: proc(d: ^File_Disk) {
 		disk_owner_drain(d.host, d.id)
 		delete_key(&d.host.disk.failed, d.id)
 	}
+	// Every write asked of the host's thread done, by now: what it wrote from is let go of, after.
+	for _, op in d.pages {
+		disk_op_free(op)
+	}
+	delete(d.pages)
+	for op in d.overtaken {
+		disk_op_free(op)
+	}
+	delete(d.overtaken)
 	file_disk_settle(d)
 	delete(d.unremoved)
 	if lock, held := d.lock.?; held {

@@ -6,8 +6,8 @@ import "core:sync"
 import "core:thread"
 import "../zsp"
 
-// The disk's work the loop does not wait for: the fsyncs of the log and of the page file (zsp.Disk.log_sync_start,
-// page_sync_start), and of the store's directory with them where names were made or removed in it since it was last
+// The disk's work the loop does not wait for: the writes of the log and of the page file (zsp.Disk.log_write,
+// page_write, page_take), the fsyncs of them (log_sync_start, page_sync_start), and of the store's directory with them where names were made or removed in it since it was last
 // synced (see disk_names). A thread of the host's makes each by file_durable, dir_durable or dir_removed_durable, the
 // same calls the loop makes of a sync it must have at once, so each is as strong as there: F_FULLFSYNC on macOS. Here
 // it is only not waited for.
@@ -26,19 +26,59 @@ import "../zsp"
 // that one (Disk_Op.wait): else it could be said done before the names made or removed before it were kept. One that
 // failed fails its disk for good, as a file's does.
 //
+// A write is made by os.write_at, as the loop made it before, of its own copy of what it writes, or of a page the
+// store has let go of to it (page_take); what fails of it fails its file and its disk for good, as an fsync's failure
+// does, so that no sync after it is said to be done. It is made before any fsync of its file asked after it, as all
+// asked of a file is done in order: so a sync keeps every write asked before it. Until it is done, what reads the file
+// on the loop's thread reads what it writes as though it were (see File_Disk.pages, log_read): none is waited for to
+// be read. What is asked to be written and not yet is held in memory, WRITES_HELD of it at most: past that, a write
+// waits for those before it.
+//
 // What waits (disk_drain) is only what must: a sync the store cannot go on without, or the host's end. It waits for
 // the thread, never for the loop, whose callbacks would be the store's own work again, under it.
 
 @(private)
 Disk_Op :: struct {
 	file:  ^Disk_File,
-	sync:  bool, // always, until writes are made here too
+	sync:  bool, // an fsync, of a file or a directory; else a write
 	removed: bool, // of a directory, names removed from it: as dir_removed_durable keeps them
 	wait:  bool, // of a directory, nothing made: done once what was asked of it before is
-	bytes: [dynamic]byte,
+	bytes: [dynamic]byte, // a write's own copy of what it writes
+	page:  ^zsp.Page, // or a page taken, which it writes in a block of zsp.PAGE_SIZE
+	at:    i64, // where the write goes
+	doomed: bool, // given once its file or disk had failed: not made, and failed (see disk_give)
+	kept:  bool, // the disk's still once done, which reads from it until it lets go of it (see File_Disk.pages)
+	done:  bool, // of one kept, done, and seen to
 	token: u64, // from the store
 	ok:    bool,
 	next:  ^Disk_Op, // of those done, not yet seen to
+}
+
+// What may be asked to be written and not yet be, at most: past it, a write waits for those before it (disk_hold).
+WRITES_HELD :: 8 << 20
+
+// What a write writes.
+@(private)
+disk_op_bytes :: proc(op: ^Disk_Op, block: ^[zsp.PAGE_SIZE]byte) -> []byte {
+	if op.page != nil {
+		copy(block[:], ([^]byte)(op.page)[:size_of(zsp.Page)])
+		return block[:]
+	}
+	return op.bytes[:]
+}
+
+// What a write holds of memory.
+@(private)
+disk_op_size :: proc(op: ^Disk_Op) -> int {
+	return size_of(zsp.Page) if op.page != nil else len(op.bytes)
+}
+
+// Lets go of a write the disk kept, once it is done.
+@(private)
+disk_op_free :: proc(op: ^Disk_Op) {
+	free(op.page)
+	delete(op.bytes)
+	free(op)
 }
 
 @(private)
@@ -48,6 +88,9 @@ Disk_File :: struct {
 	queue:   [dynamic]^Disk_Op, // in order; the first is the thread's
 	failed:  bool, // an fsync of it failed: none after is said to have succeeded
 	closing: bool, // let go of: closed once its queue is empty
+	segment: u64, // the log's segment it is the file of, plus one; or 0
+	after:   u64, // the file whose writes are all to be made before anything asked of this is: see disk_may
+	held:    bool, // what it is to do next waits for that, not yet given the thread
 	id:      u64, // never another's, as a handle's address may be once the handle is closed
 	owner:   u64, // the disk whose file it is (File_Disk.id), which a failure of it fails for good: see disk_owner_failed
 }
@@ -66,6 +109,7 @@ Disk_Queue :: struct {
 	failed:   map[u64]bool, // disks a write or fsync of a file of failed, whatever has become of the file since
 	groups:   map[u64]Disk_Group, // syncs asked of several files at once, by token
 	answers:  [dynamic]Disk_Answer, // what is to be handed to the stores
+	held:     int, // bytes asked to be written and not yet seen to: see WRITES_HELD
 	// Where set, what would be given the thread is given this instead, which does it whenever, and says so by
 	// disk_done: so that a test decides what is done when, and what power lost leaves (see disk_power_test.odin).
 	hook:     proc(h: ^Host, op: ^Disk_Op),
@@ -201,14 +245,52 @@ disk_sync_ask :: proc(h: ^Host, token: u64, owner: u64, dir: Disk_Dir_Ask, files
 disk_ask :: proc(h: ^Host, x: ^Disk_File, op: ^Disk_Op) {
 	append(&x.queue, op)
 	if len(x.queue) == 1 {
-		disk_give(h, op)
+		disk_next(h, x)
 	}
+}
+
+// Gives the thread what a file is to do next, unless it is to wait for another's writes (Disk_File.after): so that a
+// log written on in a segment after another is written in the order asked, whatever becomes of the process. Its writes
+// of one segment made after those of the next, killed between, it would leave the next with what follows a gap, which
+// it would read back as following on: commits without some made before them.
+@(private)
+disk_next :: proc(h: ^Host, x: ^Disk_File) {
+	if disk_may(h, x) {
+		x.held = false
+		disk_give(h, x.queue[0])
+	} else {
+		x.held = true
+	}
+}
+
+// Whether what a file is to do next may be done: whether every write asked of the file it waits for is done.
+@(private)
+disk_may :: proc(h: ^Host, x: ^Disk_File) -> bool {
+	if x.after == 0 {
+		return true
+	}
+	for y in h.disk.files {
+		if y.id != x.after {
+			continue
+		}
+		for op in y.queue {
+			if !op.sync {
+				return false
+			}
+		}
+	}
+	x.after = 0 // done with, or let go of and closed
+	return true
 }
 
 // Gives the thread what a file is to do next.
 @(private)
 disk_give :: proc(h: ^Host, op: ^Disk_Op) {
 	q := &h.disk
+	// Nothing more is made of a file, nor of its disk, once anything of either failed: a write made after one that was
+	// not would leave a gap in the log, which, killed before the failure was seen to, a process would read past as
+	// though it were whole, and so take later commits without some made before them.
+	op.doomed = op.file.failed || q.failed[op.file.owner]
 	if q.hook != nil {
 		q.hook(h, op)
 		return
@@ -244,10 +326,18 @@ disk_work :: proc(h: ^Host) {
 	sync.unlock(&q.lock)
 }
 
-// What the thread does: what the loop does of a sync it must have at once, the same calls.
+// What the thread does: what the loop does of a sync it must have at once, the same calls; and the writes the loop made
+// before, the same call.
 @(private)
 disk_do :: proc(op: ^Disk_Op) {
 	switch {
+	case op.doomed:
+		op.ok = false
+	case !op.sync:
+		block: [zsp.PAGE_SIZE]byte
+		bytes := disk_op_bytes(op, &block)
+		n, err := os.write_at(op.file.file, bytes, op.at)
+		op.ok = err == nil && n == len(bytes)
 	case op.wait:
 		op.ok = true // what came before it says, as it was done
 	case op.file.file != nil:
@@ -305,10 +395,17 @@ disk_advance :: proc(h: ^Host) {
 				append(&q.answers, Disk_Answer{op.token, ok})
 			}
 		}
-		delete(op.bytes)
-		free(op)
+		if !op.sync {
+			q.held -= disk_op_size(op)
+		}
+		if op.kept {
+			op.done = true // and let go of by the disk that keeps it
+		} else {
+			delete(op.bytes)
+			free(op)
+		}
 		if len(x.queue) > 0 {
-			disk_give(h, x.queue[0])
+			disk_next(h, x)
 		} else if x.closing || x.file == nil {
 			if x.file != nil {
 				os.close(x.file)
@@ -320,6 +417,14 @@ disk_advance :: proc(h: ^Host) {
 				}
 			}
 			disk_file_free(x)
+		}
+	}
+	// And what waited for the writes of a file now done with them.
+	if len(ordered) > 0 {
+		for x in q.files {
+			if x.held {
+				disk_next(h, x)
+			}
 		}
 	}
 }
@@ -393,6 +498,30 @@ disk_wait :: proc(h: ^Host, for_: ^Disk_File = nil) {
 	sync.guard(&q.lock)
 	for q.done == nil {
 		sync.cond_wait(&q.cond, &q.lock)
+	}
+}
+
+// Asks a write of a file, after all asked of it before: of `bytes`, copied, or of a page taken. Kept, it is the disk's to
+// let go of once done (disk_op_free); else the queue's.
+@(private)
+disk_write :: proc(h: ^Host, x: ^Disk_File, at: i64, bytes: []byte = nil, page: ^zsp.Page = nil, kept := false) -> ^Disk_Op {
+	op := new(Disk_Op)
+	op.file, op.at, op.page, op.kept = x, at, page, kept
+	if page == nil {
+		append(&op.bytes, ..bytes)
+	}
+	h.disk.held += disk_op_size(op)
+	disk_ask(h, x, op)
+	return op
+}
+
+// Waits while more than WRITES_HELD is asked to be written and not yet: so that a disk slower than what is written to
+// it holds the loop, at last, rather than all of it in memory.
+@(private)
+disk_hold :: proc(h: ^Host) {
+	for h.disk.held > WRITES_HELD {
+		disk_wait(h)
+		disk_advance(h)
 	}
 }
 

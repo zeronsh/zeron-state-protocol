@@ -1062,9 +1062,14 @@ point_write :: proc(s: ^Store, victims: []u64) -> bool {
 	f := &s.flight
 	nos := slice.map_keys(s.dirty, context.temp_allocator) or_else nil
 	slice.sort(nos)
+	taken := s.disk.page_take != nil
 	for no in nos {
 		pg := s.dirty[no]
-		if !s.disk.page_write(s.disk.data, no, ([^]byte)(pg)[:size_of(Page)]) {
+		ok := s.disk.page_take(s.disk.data, no, pg) if taken else s.disk.page_write(s.disk.data, no, ([^]byte)(pg)[:size_of(Page)])
+		if taken {
+			delete_key(&s.dirty, no) // the disk's now, whatever it said
+		}
+		if !ok {
 			s.failed = true
 			return false
 		}

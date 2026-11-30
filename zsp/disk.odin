@@ -31,6 +31,10 @@ Disk :: struct {
 	// system's keeping rather than the disk's, as when whoever wrote it was killed before its sync: whatever syncs the log
 	// next makes it durable too, all of it, before the store counts on any of it. Nil where log_sync does that anyway.
 	log_replayed: proc(data: rawptr, from: u64) -> bool, // false if it cannot be: the store fails to open
+	// A page written as page_write writes it, taken: the caller lets go of it, which the disk frees once it has no more
+	// need of it, as it may go on reading from it until it is written; so a page written without waiting is held once,
+	// not twice. Whether it could be written, as page_write says. Nil where pages are only had by page_write.
+	page_take:  proc(data: rawptr, no: Page_No, page: ^Page) -> bool,
 }
 
 // A disk in memory, which can also forget everything that was not synced.

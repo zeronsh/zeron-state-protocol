@@ -59,7 +59,7 @@ Power_File :: struct {
 
 @(private = "file")
 Power :: struct {
-	given:    [dynamic]^Disk_Op, // fsyncs given the test's thread, not yet made
+	given:    [dynamic]^Disk_Op, // writes and fsyncs given the test's thread, not yet made
 	noted:    [dynamic]Noted, // in the order made
 	files:    map[^os.File]Power_File, // what the loop opened to write is of
 	gens:     map[string]int, // the last made of each name
@@ -70,7 +70,8 @@ Power :: struct {
 	dead:     bool, // of a host killed: what it does as it is let go of is nobody's
 	syncs:    int, // made, as strong as they should be
 	dirs:     int, // of the store's directory, of them
-	failing:  bool, // an fsync fails now and then
+	failing:  bool, // a write or an fsync fails now and then
+	injected: int, // failures so made
 	twice:    int, // made of a file let go of meanwhile, and so closed only after
 	removals: int, // segments removed, found kept removed as a sync the store counted on was done
 	saves:    int, // keys saved, found kept as a sync the store counted on was done
@@ -243,18 +244,24 @@ power_give :: proc(h: ^Host, op: ^Disk_Op) {
 	append(&power.given, op)
 }
 
-// Makes the fsync given, as the thread would, now.
+// Makes the write or fsync given, as the thread would, now.
 @(private = "file")
 power_do :: proc(h: ^Host, i: int) {
 	op := power.given[i]
 	unordered_remove(&power.given, i)
 	power.twice += int(op.file.closing && !power.dead) // let go of before its fsync was made
 	if power.failing && !power.dead && rand.int_max(12) == 0 {
-		op.ok = false // as a disk that could not, which made nothing durable
+		power.injected += 1
+		op.ok = false // as a disk that could not, which made nothing durable, nor wrote anything
 		disk_done(h, op)
 		return
 	}
 	disk_do(op) // which says what it made durable, if anything, as it is made (power_seen)
+	if !op.sync && !power.dead {
+		// A write, made now, by the thread as the loop asked: what it wrote, as far as the disk got to, until a sync.
+		block: [zsp.PAGE_SIZE]byte
+		power_note(h, op.file.file, op.at, disk_op_bytes(op, &block), false)
+	}
 	disk_done(h, op)
 }
 
@@ -527,6 +534,16 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 				}
 			}
 		}
+		// Of what was written, what is gone with the log past where a store opened again found it to end.
+		lost :: proc(wrote: ^map[u64][dynamic]Wrote, end: u64) {
+			for _, &w in wrote {
+				#reverse for x, i in w {
+					if x.end > end {
+						ordered_remove(&w, i)
+					}
+				}
+			}
+		}
 		quick := false
 		life_loop: for life in 0 ..< lives {
 			st := &sp.node.store
@@ -614,13 +631,21 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 					for x in h.disk.files {
 						testing.expectf(t, x.owner != owner, "seed %d: a file of a disk closed is still the host's thread's", seed)
 					}
+					injected := power.injected
 					sp = space_open(h, space)
 					power_wrap(sp)
+					if sp == nil && power.injected > injected {
+						failures += 1 // a write or fsync it made as it opened failed, as it was made to: as a store fails
+						break life_loop
+					}
 					testing.expectf(t, sp != nil, "seed %d: the space opens again where it was; the host said:\n%s", seed, testlog.kept(&q) if sp == nil else "")
 					if sp == nil {
 						break life_loop
 					}
 					st = &sp.node.store
+					// What it wrote and had not made durable stands as far as it is found again: past that, a write
+					// failed, as the disk was made to, and nothing after it was made (see disk_give), nor counted on.
+					lost(&wrote, zsp.store_tail(st))
 				case r < 92:
 					if len(power.given) > 0 && (!slow || rand.int_max(8) == 0) {
 						power_do(h, rand.int_max(len(power.given)))
@@ -700,8 +725,13 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 			power_hooks(h)
 			testing.expect(t, host_init(h, {dir = dir, full = true}))
 			power_hooks(h)
+			injected := power.injected
 			sp = space_open(h, space)
 			power_wrap(sp)
+			if sp == nil && power.injected > injected {
+				failures += 1 // a write or fsync it made as it opened failed, as it was made to: as a store fails
+				break
+			}
 			testing.expectf(t, sp != nil && !sp.node.failed, "seed %d: the space opens again after it was killed; the host said:\n%s", seed, testlog.kept(&q) if sp == nil || sp.node.failed else "")
 			// Where it found the log to end, as it replayed it: before anything it does next writes there too.
 			replayed := zsp.store_tail(&sp.node.store) if sp != nil else 0
@@ -725,13 +755,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 			// What the killed one wrote and had not made durable is the new one's to count on once it has: its commits
 			// stand, as far as it replayed them, at the same places in the log; those past where it found the log end
 			// were lost with it, and were never counted on, though what it writes since may reach past where they ended.
-			for _, &w in wrote {
-				#reverse for x, i in w {
-					if x.end > replayed {
-						ordered_remove(&w, i)
-					}
-				}
-			}
+			lost(&wrote, replayed)
 		}
 		if sp != nil {
 			count(&wrote, &kept, sp.node.store.synced)
@@ -910,7 +934,13 @@ a_removal_put_off_is_kept_once_made :: proc(t: ^testing.T) {
 				return zsp.store_sync(st)
 			}
 			ok := zsp.store_sync_start(st)
-			h.disk.waiting(h, nil)
+			for {
+				h.disk.waiting(h, nil) // all given, and what each file was asked after: its writes before its fsync
+				disk_advance(h)
+				if len(power.given) == 0 {
+					break
+				}
+			}
 			power_collect(h)
 			return ok && !zsp.store_unsynced(st)
 		}
