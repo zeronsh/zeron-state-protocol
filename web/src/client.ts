@@ -462,6 +462,12 @@ export const sealNow = Symbol("seal now");
 export const unacknowledged = Symbol("unacknowledged");
 
 /**
+ * A node runs now, to be dialled: a client waiting to dial again, its pipe broken, dials at once rather than on its timer.
+ * For a browser's device, as the store changes hands and the next runs it. Not for applications.
+ */
+export const dialNow = Symbol("dial now");
+
+/**
  * On a host's connect: called with every client made on it, as a browser's device keeps those of its own, to seal what they
  * typed as its tab is put away and deliver what they wrote before it closes.
  */
@@ -863,6 +869,7 @@ export class Client {
   #ready = false;
   #closed = false;
   #failures = 0; // pipes in a row that never came up, or that the node found fault with
+  #redial: (() => void) | undefined; // cancels the dialling again it waits to do, its pipe broken
   #faulted = false; // this pipe has: the node said so, or said nonsense
   // Of a frame not yet all here, what has come: in the pieces it came in, joined once it has all come, and not each
   // time another comes, which, of a frame of a large text coming a little at a time, would be the text over and over.
@@ -1027,7 +1034,7 @@ export class Client {
       if (well) this.#failures = 0;
       const wait = well && again ? 0 : Math.min(100 * 2 ** this.#failures, 10000);
       this.#failures++;
-      this.#after(wait, () => this.#dial());
+      this.#redial = this.#after(wait, () => ((this.#redial = undefined), this.#dial()));
     }
     for (const live of [...this.#faults.keys()]) this.#fault(live);
     this.#tell("status", false);
@@ -1200,6 +1207,14 @@ export class Client {
 
   [unacknowledged](): boolean {
     return this.#pending.length > 0 || this.#early.size > 0;
+  }
+
+  [dialNow](): void {
+    const waiting = this.#redial;
+    if (!waiting) return; // dialled, or nothing to dial for
+    this.#redial = undefined;
+    waiting();
+    this.#dial();
   }
 
   [sealNow](): void {

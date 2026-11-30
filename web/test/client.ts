@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import * as codec from "../src/codec.ts";
-import { Client, sealNow, Undelivered, cells, slotsHeld, columns as c, type Answer, type State } from "../src/client.ts";
+import { Client, dialNow, sealNow, Undelivered, cells, slotsHeld, columns as c, type Answer, type State } from "../src/client.ts";
 import * as text from "../src/text.ts";
 import * as ask from "../src/ask.ts";
 import { where } from "../src/ask.ts";
@@ -1581,6 +1581,25 @@ for (const bad of [
   (h.self.closed as (again?: boolean) => void)(true); // never came up
   h.run();
   assert(h.self.waits[h.self.waits.length - 1] > 0, "a pipe that never came up was dialled again at once");
+}
+
+// And a client waiting to dial again, told a node runs now, dials at once; one not waiting is not made to.
+{
+  const h = harness();
+  h.run();
+  h.greet();
+  h.self.closed();
+  h.run();
+  const connects = h.self.connects;
+  (h.client as unknown as Record<symbol, () => void>)[dialNow]();
+  h.run();
+  assert.equal(h.self.connects, connects + 1, "a client waiting to dial again did not, told a node runs now");
+  (h.client as unknown as Record<symbol, () => void>)[dialNow]();
+  h.run();
+  assert.equal(h.self.connects, connects + 1, "a client with a pipe dialled again, told a node runs");
+  h.laters(); // its timer, cancelled: nothing
+  h.run();
+  assert.equal(h.self.connects, connects + 1, "dialled again as its cancelled timer came due");
 }
 
 // A change that throws in the middle of an edit leaves nothing of the edit to be sent later; and what an editor had typed

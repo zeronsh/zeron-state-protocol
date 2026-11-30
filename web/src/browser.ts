@@ -1,7 +1,7 @@
 // A device in a browser. Its node runs in a worker, where its store, a directory of the origin's private file system,
 // may be read and written synchronously; tabs of one origin share it, whichever of them happens to run it (./worker.ts).
 
-import { Client, keepsTime, madeOn, sealNow, unacknowledged, Undelivered } from "./client.ts";
+import { Client, dialNow, keepsTime, madeOn, sealNow, unacknowledged, Undelivered } from "./client.ts";
 
 // A device's close, settled however it goes: rejected, should anything its clients wrote never be delivered, but never
 // thrown at whoever does not wait for it.
@@ -72,6 +72,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   const pipes = new Map<() => void, () => void>(); // how to break each of this tab's pipes, and how to close it, saying so
   const ports: MessagePort[] = []; // pipes asked for while away
   let ticks = 0;
+  let leads = 0; // times this tab's worker has said a node runs the store anew
   const timers = new Map<number, { f: () => void; due: number }>(); // the tab's clients', kept by the worker
   let space: string | undefined;
   let closing: Promise<void> | undefined;
@@ -174,6 +175,13 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
       if ("failed" in r) return fail(errorOf(r.failed, r.name));
       if ("space" in r) return void (space = r.space);
       if ("credentialAt" in r) return void (taken && (credentialAt = r.credentialAt)); // what this tab gave, given again as newer
+      if ("leading" in r) {
+        // A node runs the store anew: every client of this tab waiting to dial again dials now, and any pipe broken after
+        // this, it having been dialled before, is dialled again at once (see connect), whichever of the two the tab hears
+        // first.
+        leads++;
+        return void each((c) => c[dialNow]());
+      }
       if ("due" in r) {
         const t = timers.get(r.due);
         timers.delete(r.due);
@@ -300,10 +308,11 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
       pipes.delete(breakOff);
       port1.close();
     };
-    const breakOff = (again = false) => {
+    const dialledAt = leads;
+    const breakOff = () => {
       if (!open) return;
       end();
-      closed(again);
+      closed(leads !== dialledAt); // a node has come to run the store since this was dialled: dialled again at once
     };
     // Closed from this end, saying so to the worker behind all that was sent: its client told it is broken, all the same.
     const closeSaying = () => {
@@ -315,7 +324,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     port1.onmessage = (e: MessageEvent<Say>) => {
       const say = e.data;
       if (!open) return;
-      if ("close" in say) breakOff(say.again === true);
+      if ("close" in say) breakOff();
       else if ("data" in say) {
         try {
           receive(say.data);
