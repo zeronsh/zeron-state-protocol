@@ -68,6 +68,13 @@ io_uring (Linux), `impl_linux.odin`:
   the release gave the kernel the entry all the same, by then of whatever had the number: a write landed in another file,
   a send went to another connection, a receive took what another connection was sent (`host/nbio_reuse_posix_test.odin`).
   One the kernel was given already holds its own file, whatever is closed, and is cancelled as before.
+- `sendfile_exec`, `sendfile_callback`, `_remove`: a file's sending acts only by its own copies of the socket and the file
+  (`F_DUPFD_CLOEXEC`, made as it begins, closed as it ends). The kernel looks up a splice's handle when the splice is
+  done, which for splice B is after A, and the sending goes on after a stat or a poll, ticks later: by the number its
+  owner gave, which the owner may have closed by then, removing the sending, and so of whatever had the number. A sending
+  removed while it waits on its stat or its poll is ended at once, as cancelled; the release went on with it once the
+  stat or poll was done, and one whose socket never took more never ended. And the end of its pipe it reads from is
+  closed as it ends, which the release left open once for every file sent.
 
 kqueue (macOS, the BSDs), `impl_posix.odin`:
 - `add_pending` and `timeout_and_delete`: looked up, then assigned, rather than `map_entry` (#8642).
