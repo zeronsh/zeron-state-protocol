@@ -17,7 +17,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Review queues (updated 11:00 UTC):**
   - Neon: #115 at 52770b1; #114's next head; #56's next head.
   - Neon 2: the zsp core deep hunt (hostile peer with valid keys).
-  - Claude reviewer: #121 (pre-merge); then the client-fix PRs' audits.
+  - Claude reviewer: audits of the client-fix PRs and of #125 and #126 as they merge.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: the web runtime deep hunt; the find-joins audit when it's merged; #104's next head and the find-joins audit take priority.
@@ -51,7 +51,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #104 | echo-by-peer | timers | 3 | 0db65fd with Claude reviewer 3: a peer tag only among this node's own dials to one relay key; live-text echo follow-up next |
 | #115 | adopt-stage-1 | adopt | 3 | Neon HOLD at 52770b1: P115-4..8 (more H3 bypasses, one through the scan); gates at every writer, re-audited |
-| #121 | ws-fail-fixes | e2e | 3 (wire) | 5c856e0 with the Claude reviewer: §5.1 masking, ws_fault order, #111's HIGH and MEDIUMs, failing streams capped |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
 | — | tls-fixes | e2e | 3 | after tmp-clean: answer a CertificateRequest; refuse messages spanning a key change; constant-time relay token |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
@@ -116,7 +115,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #100 (03b7ddc): tasks_compact; post-merge audit: Claude reviewer 3;
 - #118 (6907882): web peer_silent re-knock parity; post-merge audit: the Claude reviewer;
 - #119 (78bc3ae): SPEC, why probes go no closer than 0.25 s (docs);
-- #122 (90f2546): main's selftest expects web-renew, by the owner.
+- #122 (90f2546): main's selftest expects web-renew, by the owner;
+- #121 (86a005d), Tier 3 (wire), signed off by the Claude reviewer: #111's fix-forward plus §5.1 masking.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption, PR 2 note (Claude reviewer 3):** when host saves move off the loop, no acknowledgement of a cell lawful only under the staged roster may go out before that roster is kept; otherwise the old roster at the next start would sweep it.
