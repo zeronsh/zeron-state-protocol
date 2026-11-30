@@ -113,6 +113,12 @@ jobs:
       - run: ./x test
       - if: runner.os == 'Linux'
         run: ./x selftest
+      # Loudly: an annotation on the run, and a line in its summary, naming the toolchain that broke what.
+      - if: failure()
+        run: |
+          version=$(odin version | sed 's/.* version //')
+          echo "::error title=ZSP does not pass with Odin ${{ matrix.odin }} ($version) on $RUNNER_OS::./x check, ./x test or ./x selftest failed with it: see this job's log and its logs artifact. The pin is not to move to it until this passes (docs/odin.md)."
+          echo "- **FAILED**: the suite on $RUNNER_OS with ${{ matrix.odin }} ($version). The pin is not to move to it until it passes." >>"$GITHUB_STEP_SUMMARY"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

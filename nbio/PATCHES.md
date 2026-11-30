@@ -145,6 +145,39 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Ours:** checked, their failure the operation's; nothing closed that was never made.
 - **Test:** none that can make the system fail them; the code is read in review.
 
+### One completion port, and one socket-driver handle, for every loop of a process
+- **Platform:** Windows.
+- **Symptom:** every thread's loop shares one completion port, and whichever loop waits takes what comes.
+  - Something a loop left under way after it was let go of (as a host leaves it, removing what it has under way, closing its sockets and letting go of its loop at once) came to another loop. That loop read the operation from the pool freed with the first loop, and either died or completed another loop's operation with results that were not its own.
+  - Each completion of any loop woke every other, so a loop asked to wait went round instead.
+  - A full `odin test host` on a 20-thread Windows machine, its tests on as many threads, crashed in three to six tests each run.
+- **Upstream:** `g.iocp` and `g.afd` (impl_windows.odin:856–915), and `__tick`'s hand-off (:254–263).
+- **Status:** no issue.
+- **Ours (#57):** each loop has a completion port and a socket-driver handle of its own (`_Event_Loop.iocp`, `_Event_Loop.afd`, `_init`, `_destroy`, `__tick`). `./x test` now runs the host tests side by side on Windows too.
+- **Tests:** `host/loops_test.odin`. **Repro:** none in `tests/upstream` yet; to be written (#57's entries came in after the others).
+
+### What a loop has under way, written into after the loop is let go of
+- **Platform:** Windows.
+- **Symptom:** a loop let go of leaves the system's operations under way. The system writes into their OVERLAPPED and buffers later, after the memory is freed.
+- **Upstream:** `_destroy` and `_release_thread_event_loop` (impl.odin:62).
+- **Status:** no issue.
+- **Ours (#57):**
+  - What the system has under way of a loop's is kept (`_Operation.under`).
+  - A loop being let go of removes all of it, and waits out each completion, whether it comes by its own port or is handed on by another loop, and waits for any thread still handing it one (`_Event_Loop.under`, `_Event_Loop.routing`, `route_completed`). Only then are its port and driver handle closed and its operations' memory freed.
+  - A handle belongs to the loop it was made on or tied to.
+  - `_release_thread_event_loop` calls the platform's `_destroy` before it lets go of the operations' pool, not after.
+- **Tests:** `host/loops_test.odin`. **Repro:** none in `tests/upstream` yet; to be written (#57's entries came in after the others).
+
+### A handle that cannot be tied to the loop's port, asserted
+- **Platform:** Windows.
+- **Symptom:**
+  - With no loop on the thread, a socket or file was tied to the shared port. With no loop left in the process, it was tied to none, and the assertion failed.
+  - A socket of a layered service provider that cannot skip the port on success failed it too.
+- **Upstream:** `_create_socket`, `_open_sync`, `_associate_handle` and `_associate_socket` assert that the handle can always be tied.
+- **Status:** no issue.
+- **Ours (#57):** what cannot be tied is closed and refused, with `Association_Error.No_Event_Loop` (new) where the thread has no loop.
+- **Test:** `host/loops_windows_test.odin`. **Repro:** none in `tests/upstream` yet; to be written (#57's entries came in after the others).
+
 ## nbio/, all platforms: nbio.odin and every impl
 
 ### No system error code with an operation
@@ -154,6 +187,50 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Status:** no issue.
 - **Ours:** `Operation.system_error: u16`, the system's own code, taken where it failed. It lives in the padding after `detached`, so an operation is no larger. Async write and sendfile callbacks too.
 - **Tests:** `loop_keeps_what_the_system_said_of_a_refusal`, `loop_ends_reads_and_writes_of_a_reset_connection`. **Repro:** `nbio_error_code` (stock only: ours keeps the code with the operation rather than mending the last error).
+
+## nbio/, sockets, all platforms: impl.odin, impl_posix*.odin, impl_linux.odin, impl_windows.odin
+
+### Every socket handed to every process started
+- **Platform:** all. On Linux, every connection accepted. On macOS, the BSDs and Windows, every socket.
+- **Symptom:** a process started while a node runs (core:os's `process_start`, any fork and exec, or CreateProcess with inheritance) is handed the node's sockets. While it lives, a listener so handed keeps the port bound, and an accepted connection stays open: the peer never hears it end, and a new node cannot bind the port.
+- **Upstream:**
+  - kqueue: `_create_socket` (impl_posix.odin:353) makes a socket with core:net's `create_socket`, which sets no `FD_CLOEXEC` outside Linux. `accept_exec` (:654) accepts with core:net's `accept_tcp`, which sets none either.
+  - io_uring: `accept_exec` (impl_linux.odin:662–668) asks the ring's accept for no flags, so there is no `SOCK_CLOEXEC`. Sockets made on Linux are close-on-exec, as core:net makes them there.
+  - Windows: `_create_socket` (impl_windows.odin:709) makes a socket with core:net's, which calls `socket()`, and `socket()` makes it inheritable. AcceptEx's accept socket (`accept_exec`, :987) is made the same way.
+- **Status:** no issue.
+- **Ours:** every socket is made non-inheritable as it is made, never after, since a fork or a CreateProcess in another thread could come in between.
+  - The BSDs: `SOCK_CLOEXEC`, and `accept4(SOCK_CLOEXEC)` (`posix_socket`, `posix_accept`, `POSIX_SOCK_CLOEXEC`).
+  - Linux: the ring's accept is asked `{.CLOEXEC}`.
+  - Windows: `WSASocketW` with `WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT`.
+  - macOS has neither `SOCK_CLOEXEC` nor `accept4`, so `FD_CLOEXEC` is set at once after. A fork in another thread between the two calls is the one window left, and only the spawner can close it (`POSIX_SPAWN_CLOEXEC_DEFAULT`).
+  - `./x check` fails on any call that would make an inheritable descriptor or handle (`tests/odin_lint.py`).
+- **Test:** `host_hands_a_child_nothing` (`host/inherit/`, a test binary of its own, since a forked child shares every descriptor of the process until it execs). **Repro:** `nbio_sockets_inherited`.
+
+### A listener on Windows whose port another socket may bind
+- **Platform:** Windows.
+- **Symptom:** while nbio's listener holds its port, any other socket that sets `SO_REUSEADDR` may bind the same port, and take connections meant for the listener.
+- **Upstream:** `_listen_tcp` (impl.odin:115) sets `.Reuse_Address` on every platform. On POSIX that only lets a port in TIME_WAIT be had again. On Windows it lets the port be shared. core:net's own `listen_tcp` sets `SO_EXCLUSIVEADDRUSE` on Windows instead (core/net/socket_windows.odin:140), and the two options cannot be combined.
+- **Status:** no issue.
+- **Ours:** `SO_EXCLUSIVEADDRUSE` alone on Windows (the `Exclusive_Address` option), and `SO_REUSEADDR` alone elsewhere, as core:net's listener does. So the host can listen with nbio's listener, which is non-inheritable (see above), and keep its port exactly as before.
+- **Test:** `host_listener_keeps_its_port` (`host/listen_test.odin`). It checks that a second listener on the held port, nbio's or core:net's, is refused with `Address_In_Use` on every platform. On Windows it also checks that a socket setting `SO_REUSEADDR` itself is refused. **Repro:** `nbio_listener_shares_port`.
+
+### Socket options set to the bytes of a pointer
+- **Platform:** all.
+- **Symptom:** core:net's `set_option` sets every integer option, and every `bool` and `b8` one, to the low bytes of a pointer. TCP_NODELAY asked off stayed on, and the host's 1 MiB UDP receive buffer got whatever those bytes said. nbio's own listener set `.Reuse_Address` through it.
+- **Upstream:** core/net/socket_windows.odin:305–351, socket_posix.odin:294–329 and socket_linux.odin:368–402. Its type switch lists several types in one case, where the value stays an `any`, and it copies that any's data pointer, not the value. nbio's `_listen_tcp` calls it (impl.odin:115).
+- **Status:** no issue.
+- **Ours:** `socket_option.odin` (`set_socket_option`, `socket_option`) sets each option with the C type the system wants, and reads it back.
+  - A positive timeout is rounded up to the system's unit, never truncated to 0, which means no timeout. A timeout too long for the system's type is held to that type's maximum rather than wrapped.
+  - Every option here is set through it. `./x check` fails on `net.set_option` (`tests/odin_lint.py`).
+- **Test:** `socket_options_hold_what_was_asked` (`host/socket_option_test.odin`). **Repro:** `core_net_set_option` (stock core:net only: ours is not core:net).
+
+## nbio/, added: what upstream has no part of
+
+None of these changes upstream's behaviour, so none has a repro.
+- **`dial_tcp_blocking`** (nbio.odin, and `_dial_tcp_blocking` in each impl): a blocking connect by a socket that belongs to no event loop, made non-inheritable as above. zspd's commands dial the node with it. On Linux it is core:net's `dial_tcp`, whose socket is already `SOCK_CLOEXEC`. Test: `host_hands_a_child_nothing`, which dials as zspd does: with core:net's dial in its place, it fails on macOS.
+- **`Receive_Buffer_Size_Forced`** (socket_option*.odin): `SO_RCVBUFFORCE` on Linux, past `net.core.rmem_max`, where the process has CAP_NET_ADMIN. Where it is refused, the size asked before stands. Test: `socket_options_hold_what_was_asked`.
+- **`Exclusive_Address`** (socket_option*.odin): `SO_EXCLUSIVEADDRUSE`, Windows only. It is unsupported elsewhere.
+- **`IPv6_Only`** (socket_option*.odin, #47): `IPV6_V6ONLY`, set on an IPv6 socket before it is bound, so that it takes no IPv4 and an IPv4 socket may have the same port beside it. Test: `socket_options_hold_what_was_asked`.
 
 ## Not changed, but known
 
@@ -165,20 +242,13 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Ours:** unchanged.
 - **Test:** `loop_keeps_a_write_when_a_read_of_its_socket_is_removed` (a forwarder's case: a write waiting on a socket goes on when a read of that socket is removed; on Windows it fails if the loop cancels all of a socket's I/O, with `CancelIoEx(handle, nil)`). `loop_counts_every_change_it_gives_kqueue`, which removes one of two reads, runs only on kqueue for this reason.
 
-### One completion port for every loop of a process
-- **Platform:** Windows.
-- **Symptom:** every thread's loop shares one completion port, and a completion one loop dequeues for another is handed to it, even if that loop has been let go of meanwhile.
-- **Upstream:** `g.iocp` (impl_windows.odin:856–915) and `__tick`'s hand-off (:254–263).
-- **Status:** no issue.
-- **Ours:** unchanged. zspd runs one loop. `./x test` runs host tests one at a time on Windows (`x`, the comment at `one=`).
-
 ## Elsewhere in Odin
 
 ### base:runtime map_entry, and the pointer map_insert and map_upsert give back
 - **Platform:** all.
 - **Symptom:** the slot `map_entry` gives back can be another key's: when inserting meets a tombstone in a map with no empty slot, the backward shift moves the key just placed after its slot was taken. What is written through it lands on another key, and the new key is left with nothing. `map_insert`'s and `map_upsert`'s pointers come from the same path. `m[k] = v` is sound.
 - **Upstream:** `map_insert_hash_dynamic_with_key` (base/runtime/dynamic_map_internal.odin:337).
-- **Status:** fixed in b1acc19 (odin-lang/Odin#8643), not yet released. Verified with `gh api repos/odin-lang/Odin/commits/b1acc19`: the insert now follows the new entry through the shift, which covers `map_entry`, `map_insert` and `map_upsert` alike, with a test of all three. `tests/upstream/odin_8642` says FIXED against the newest nightly with b1acc19's runtime change applied.
+- **Status:** fixed in b1acc19 (odin-lang/Odin#8643, merged 2026-11-28), not yet released: the newest release, `dev-2026-11a`, is 868 commits behind it. Verified with `gh api repos/odin-lang/Odin/commits/b1acc19`: the insert now follows the new entry through the shift, which covers `map_entry`, `map_insert` and `map_upsert` alike, with a test of all three. The 2026-11-29 nightly (`e322b50`) has it: `tests/upstream/odin_8642` says FIXED UPSTREAM against it.
 - **Ours:** cannot be patched in the tree. `./x check` fails on any use of `map_entry`, of either pointer, or of what in core uses them (`tests/odin_lint.py`); `./x selftest` shows it finds each, however written. The guard stays while the pinned release predates b1acc19. When a release with it becomes our pin, the guard can go in that upgrade PR (docs/odin.md).
 - **Repro:** `odin_8642`.
 
@@ -197,6 +267,14 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Status:** open (#8646).
 - **Ours:** `./x check` fails on such flags in a file that imports core:os and is built for Windows. `host/files_test.odin` opens, then truncates (#28). nbio's own open (by `NtCreateFile`) truncates as asked.
 - **Repro:** `odin_8646`.
+
+### core:net's sockets handed to every process started, outside Linux
+- **Platform:** macOS, the BSDs and Windows.
+- **Symptom:** core:net's `create_socket`, `listen_tcp`, `dial_tcp`, `make_bound_udp_socket` and `make_unbound_udp_socket` make sockets that every process started is handed, and `accept_tcp` does on Linux too. zspd's commands dialled the node with `dial_tcp`.
+- **Upstream:** core/net/socket_posix.odin:52 (`_create_socket`) and :171 (`_accept_tcp`), which set no `FD_CLOEXEC`; core/net/socket_windows.odin:75, which uses `socket()`; core/net/socket_linux.odin:252 (`_accept_tcp`, `accept` without `SOCK_CLOEXEC`). Linux's `_create_socket` (:131) makes them close-on-exec.
+- **Status:** no issue.
+- **Ours:** nothing in `host/`, `nbio/`, `zspd/`, `examples/` or `bench/` makes a socket with core:net outside a Linux-only file, and nothing calls `accept_tcp`: `./x check` fails on it (`tests/odin_lint.py`). nbio's sockets are used instead, and `nbio.dial_tcp_blocking` for a blocking dial. Tests are exempt.
+- **Test:** `host_hands_a_child_nothing`.
 
 ### core:net set_option(.Linger) on macOS and the BSDs
 - **Platform:** macOS, the BSDs.
