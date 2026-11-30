@@ -144,7 +144,7 @@ store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 // What a step may change of its session, to be put back should the step be undone.
 @(private)
 Session_Mark :: struct {
-	out, tasks, task_head, refused, unacked, first, first_head, hurried: int,
+	out, tasks, task_head, refused, unacked, first, first_head, hurried, replies: int,
 	fills, fills_head:                        [2]int,
 	restart_at:                               int,
 	fill_gen:                                 u64,
@@ -167,6 +167,7 @@ session_mark :: proc(s: ^Session) -> (m: Session_Mark) {
 		first     = len(s.first),
 		first_head = s.first_head,
 		hurried   = len(s.hurried),
+		replies   = s.replies,
 		fills     = {len(s.fills[0]), len(s.fills[1])},
 		fills_head = s.fills_head,
 		restart_at = s.restart_at,
@@ -209,6 +210,7 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 		s.first[s.first_head] = m.first_task
 	}
 	resize(&s.hurried, m.hurried)
+	s.replies = m.replies
 	// Where Fills were queued, as they were; and their index, which may have let go of one for a Fill taken back, made
 	// again. (One it holds of a Fill taken back is let go of when come upon: see fill_entry_task.)
 	for which in 0 ..< 2 {
