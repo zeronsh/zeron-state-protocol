@@ -263,10 +263,11 @@ link_probes_again_every_while_in_use :: proc(t: ^testing.T) {
 	}
 }
 
-// The path narrows with no word of it, as before, but small packets still get through and are acknowledged: a
-// datagram's every tenth of a second. Every packet of PACKET_MAX was lost, and every one that carried it again, and the
-// link kept to its size for ever, for no timeout came twice running: 0 of 64 KiB arrived in 30 seconds. Packets larger
-// than PACKET lost BIG_LOST in a row, none acknowledged since, narrow it.
+// The path narrows with no word of it, as before, while a datagram is sent every tenth of a second: one that went alone,
+// as datagrams did, got through and was acknowledged, so that no timeout came twice running, every packet of
+// PACKET_MAX was lost, and every one that carried it again, and the link kept to its size for ever: 0 of 64 KiB arrived
+// in 30 seconds. (Datagrams now ride with what streams send, and are lost with it; the link then lived 12 seconds.)
+// Packets larger than PACKET lost BIG_LOST in a row, none acknowledged since, narrow it.
 @(test)
 link_narrows_when_only_small_packets_get_through :: proc(t: ^testing.T) {
 	state := rand.create(28)
@@ -301,7 +302,7 @@ link_narrows_when_only_small_packets_get_through :: proc(t: ^testing.T) {
 	testing.expectf(t, len(n.got[1]) - before == len(data), "%d of %d bytes in %v ms", len(n.got[1]) - before, len(data), (n.now - start) / MS)
 	testing.expect_value(t, l.mtu, PACKET)
 	testing.expect_value(t, l.state, Link_State.Open)
-	testing.expectf(t, n.now - start < 5_000 * MS, "%v ms", (n.now - start) / MS)
+	testing.expectf(t, n.now - start < 10_000 * MS, "%v ms", (n.now - start) / MS) // before LINK_GIVE_UP, by its third packet given up
 }
 
 // And so when the peer, to keep the link at a size the path does not carry, acknowledges packets the link gave up for
