@@ -16,6 +16,7 @@ import "core:time"
 TICKS :: #config(ZSP_TICKS, false)
 TICK_LONG :: time.Duration(#config(ZSP_TICK_LONG_US, 2000)) * time.Microsecond // longer is said to be long
 TICK_WORST :: 24 // of the long, the longest, kept whole
+TICK_ROSTERS :: 256 // of the ticks that took a roster, the first so many, each said
 
 Tick_Phase :: enum u8 {
 	Events, // the callbacks of nbio.tick: packets, reads and writes of streams, timers
@@ -42,6 +43,8 @@ Tick_Disk :: enum u8 {
 	Log_Sync_Start, // the log's fsync begun, not waited for
 	Page_Sync_Start, // the page file's, likewise
 	Dir_Sync, // the store's directory's, for names made or removed in it, with a sync had at once
+	Keys_Save, // a node's keys kept: written, synced, renamed, and their name synced
+	Roster_Save, // a node's roster kept, and the one before it as roster.old, each so
 }
 
 Tick_Record :: struct {
@@ -50,6 +53,7 @@ Tick_Record :: struct {
 	phases: [Tick_Phase]time.Duration,
 	disk:   [Tick_Disk]time.Duration,
 	asked:  [Tick_Disk]u32, // times
+	roster: bool, // a node took a roster in it, and asked that it be kept
 }
 
 Ticks :: struct {
@@ -66,6 +70,13 @@ Ticks :: struct {
 	longest:     [Tick_Disk]time.Duration, // one ask
 	worst:       [TICK_WORST]Tick_Record, // longest first
 	worst_n:     int,
+	// Of the ticks in which a node took a roster: as many, all they took, the longest, and how many were over 2, 5, 10
+	// and 20 ms. A roster change is one tick, and these are its stall.
+	rosters:     u64,
+	roster_busy: time.Duration,
+	roster_most: time.Duration,
+	roster_long: [4]u64,
+	roster_each: [TICK_ROSTERS][2]time.Duration, // in order: when each ended, since the first tick, and what it took
 }
 
 @(private, thread_local)
@@ -79,7 +90,8 @@ ticks_woke :: #force_inline proc() {
 		if !ticks.began {
 			ticks.began, ticks.first = true, now
 		}
-		ticks.cur = {}
+		// Not cleared here: what the callbacks did is this tick's, the disk they asked and a roster taken among it, and
+		// they ran before this (ticks_end clears it).
 		// nbio's clock is read as the kernel's wait returns: everything after it is the callbacks.
 		ticks.cur.phases[.Events] = max(time.since(nbio.now()), 0)
 		ticks.mark = now
@@ -96,6 +108,14 @@ ticks_mark :: #force_inline proc(phase: Tick_Phase) {
 	}
 }
 
+// A node took a roster in this tick, and asked that it be kept.
+@(private)
+ticks_roster :: #force_inline proc() {
+	when TICKS {
+		ticks.cur.roster = true
+	}
+}
+
 // The loop is about to wait again.
 @(private)
 ticks_end :: proc() {
@@ -103,6 +123,7 @@ ticks_end :: proc() {
 		if !ticks.began {
 			return
 		}
+		defer ticks.cur = {} // for the next tick, whose callbacks come before it wakes
 		r := &ticks.cur
 		for d in r.phases {
 			r.took += d
@@ -110,6 +131,19 @@ ticks_end :: proc() {
 		r.at = time.tick_diff(ticks.first, ticks.mark)
 		ticks.count += 1
 		ticks.busy += r.took
+		if r.roster {
+			ticks.rosters += 1
+			ticks.roster_busy += r.took
+			ticks.roster_most = max(ticks.roster_most, r.took)
+			if ticks.rosters <= TICK_ROSTERS {
+				ticks.roster_each[ticks.rosters - 1] = {r.at, r.took}
+			}
+			for limit, i in ([4]time.Duration{2, 5, 10, 20}) {
+				if r.took > limit * time.Millisecond {
+					ticks.roster_long[i] += 1
+				}
+			}
+		}
 		if r.took <= TICK_LONG {
 			return
 		}
@@ -193,13 +227,18 @@ host_ticks_json :: proc(allocator := context.allocator) -> string {
 		disks(&b, "long_disk", ticks.long_disk)
 		disks(&b, "disk", ticks.disk)
 		disks(&b, "longest_ask", ticks.longest)
+		fmt.sbprintf(&b, `,"rosters":{{"ticks":%d,"busy_ms":%.3f,"most_ms":%.3f,"long":[%d,%d,%d,%d],"each":[`, ticks.rosters, ms(ticks.roster_busy), ms(ticks.roster_most), ticks.roster_long[0], ticks.roster_long[1], ticks.roster_long[2], ticks.roster_long[3])
+		for e, i in ticks.roster_each[:min(ticks.rosters, TICK_ROSTERS)] {
+			fmt.sbprintf(&b, `%s[%.3f,%.3f]`, "" if i == 0 else ",", time.duration_seconds(e[0]), ms(e[1]))
+		}
+		strings.write_string(&b, "]}")
 		fmt.sbprintf(&b, `,"asked":{{`)
 		for n, k in ticks.asked {
 			fmt.sbprintf(&b, `%s"%v":%d`, "" if k == min(Tick_Disk) else ",", k, n)
 		}
 		strings.write_string(&b, `},"worst":[`)
 		for &r, i in ticks.worst[:ticks.worst_n] {
-			fmt.sbprintf(&b, `%s{{"ms":%.3f,"at_s":%.3f`, "" if i == 0 else ",", ms(r.took), time.duration_seconds(r.at))
+			fmt.sbprintf(&b, `%s{{"ms":%.3f,"at_s":%.3f,"roster":%v`, "" if i == 0 else ",", ms(r.took), time.duration_seconds(r.at), r.roster)
 			phases(&b, "phases", r.phases)
 			disks(&b, "disk", r.disk)
 			strings.write_byte(&b, '}')

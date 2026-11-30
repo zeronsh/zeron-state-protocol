@@ -169,6 +169,8 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 			// failed, as the node is told, so that it writes no checkpoint and the host stops before anything more is
 			// said, an acknowledgement least of all.
 			s := (^Space)(data)
+			since := ticks_now()
+			defer ticks_disk(.Keys_Save, since)
 			if !file_disk_make(&s.disk) || !save(file_in(s.dir, "keys"), bytes) {
 				report(.Error, "could not keep the keys; stopping rather than going on with what may be lost")
 				s.node.failed = true
@@ -176,11 +178,15 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 		},
 		roster       = proc(data: rawptr, bytes: []byte) {
 			s := (^Space)(data)
+			ticks_roster()
 			if s.node.failed {
 				return // nor a roster whose keys were not kept, which would be held to at the next start without them
 			}
+			since := ticks_now()
 			made := file_disk_make(&s.disk)
-			if _, ok := roster_keep(s.dir, s.node.space, bytes); !made || !ok {
+			_, kept := roster_keep(s.dir, s.node.space, bytes)
+			ticks_disk(.Roster_Save, since)
+			if !made || !kept {
 				report(.Error, "could not keep the roster; stopping rather than going on with what may be lost")
 				s.node.failed = true
 				return

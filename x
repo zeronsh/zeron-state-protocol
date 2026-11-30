@@ -430,6 +430,12 @@ bench)
 		odin build zspd -o:speed -out:build/zspd-bench$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_TICKS=true
 		shift 2
 		$PYTHON bench/stalls.py "$@"
+	elif [ "${2:-}" = rosters ]; then # how long a device's loop is held by roster changes: ./x bench rosters single|admit|revoke [n]
+		odin build zspd -o:speed -out:build/zspd-bench$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_TICKS=true
+		$PYTHON bench/rosters.py build/zspd-bench$EXE . ${3:-admit} ${4:-20}
+	elif [ "${2:-}" = relay-rosters ]; then # how long a relay's loop is held by many spaces' roster changes at once: ./x bench relay-rosters [spaces] [rounds]
+		odin build zspd -o:speed -out:build/zspd-bench$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_TICKS=true
+		$PYTHON bench/relay_rosters.py build/zspd-bench$EXE . ${3:-4} ${4:-10}
 	elif [ "${2:-}" = web ]; then # what a web device costs, in Node and in a browser: ./x bench web [rows]
 		[ -f build/zspd$EXE ] || odin build zspd -out:build/zspd$EXE -debug $STRICT
 		! stale web/src/node.wasm || web_wasm
