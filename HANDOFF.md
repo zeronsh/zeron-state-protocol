@@ -15,9 +15,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
-  - Neon: async adoption PR 1, when it's up.
+  - Neon: #56 at 451f847 (Tier 3 re-review); then async adoption PR 1.
   - Neon 2: #82's fix (post-merge audit).
-  - Claude reviewer: the #101 audit.
+  - Claude reviewer: #93 at ef35ba8 (pre-merge, wire bytes).
   - Neon 3: #73's rebased head, the #68 audit, #97's fixes.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: #104, then the find/ deep hunt.
@@ -42,7 +42,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | (stale Recon) | core | 3 | a stale Recon reply marks a widened watch level with 0 of 20 rows (main since #19); next after convergence |
 | #73 | nbio-close | hold | 3 | Neon 3: 3 HIGH (sendfile leak and spin, removal ignored, unsubmitted close), 1 MEDIUM; being fixed |
-| #56 | path-mtu | pmtu | 3 | Neon at 54db335: P56-4 HIGH (blackhole never narrows), P56-5, P56-6, link_keeps_a_slow_path takes 4 min; being fixed |
+| #56 | path-mtu | pmtu | 3 | 451f847 with Neon: P56-4/5/6 fixed, rebased on #89/#98; then #47 |
 | — | link-dead-fixes | lan | 2 | #69's audit: the !any rule (F1, F2, withheld acks); #56 rebases onto it |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
@@ -52,11 +52,12 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #97 | credential-standby | timers | 3 | c39e506 with Neon 3 |
 | #104 | echo-by-peer | timers | 3 | 14b1ea7 with Claude reviewer 3 |
 | — | adopt PR 1 + adopt-bench | adopt | 3 / 2 | staging plus holds (Tier 3); the bench tooling with the ticks_woke fix (Tier 2) |
-| — | ws-close-codes | e2e | 2 | #78 audit LOW: zspd echoes invalid close codes |
+| #93 | ws-close-codes | e2e | 3 (wire) | ef35ba8 with the Claude reviewer; next: Close 1002 before dropping a malformed connection |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |
-| — | loop-d / writes-off-loop | stalls | 2 / 3 | (d) to be backpressure in zsp; (f) waits for #40, plus ordering proofs and an ASan failure root cause |
+| #100 | tasks-compact | stalls | 2 | merging |
+| — | writes-off-loop | stalls | 3 | stalls fixed; zero-copy log writes approved, to bring peak memory and relay CPU to main's level; design note first |
 
 **Merged since the takeover:**
 - #54 (d8096aa);
