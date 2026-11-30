@@ -36,7 +36,6 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | PR | Branch | Helper | Tier | State |
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
-| #135 | presence-bounds | cloexec | 3 | Neon 2 HIGH 1, with Neon 2 at 489a7d5 |
 | — | early-data + flow-bounds | cloexec | 2 | the #129 audit MEDIUM (early Data and End held until callbacks are set); HIGH 4; the rpc LOWs |
 | — | handover-cost | ask | 2/3 | the coordinator: find why hand-over grows with store size (a phase breakdown at 2k/20k/100k, Linux and WING-PC); make store open lazy or incremental before tuning TENURE; coordinate with read-fail |
 | — | tab-leadership PR 2 | ask | 3 | after handover-cost; brings follower holderVisible, holder cleared on {left}, and the timestamps |
@@ -133,7 +132,9 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #116 (44c2247): timer-audit (the #68 findings, #101's LOW, the Windows timer hangs); post-merge audit: Neon 3;
 - #134 (4962b3c): the #82 audit LOW (release-stuck poll); post-merge audit: Neon 2;
 - #120 (f346257): the Luau dial epoch (client hunt HIGH); post-merge audit: the Claude reviewer;
-- #123 (db1fa5b): O(1) task compaction (#100's audit LOW).
+- #123 (db1fa5b): O(1) task compaction (#100's audit LOW);
+- #136 (6a8e9c2): hand-over cost by phase (docs): flat with store size; PR 2 redials on the new leader and compiles once;
+- #135: presence-bounds (Neon 2 HIGH 1, the presence crash), Tier 3, signed off by Neon 2; sim 1000 pending at merge.
 - #124 (5a2f1fa) and #129 (d95ed26): client hunt batches 1 and 2 (write after close, MAX_FRAME, Uncertain; serve cap, handlers, calls around close); post-merge audit: the Claude reviewer.
 
 ## Open items, deferred but not dropped
