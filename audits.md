@@ -64,6 +64,7 @@ Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and 
 |---|---|---|---|---|---|
 | 11-30 | #36 | ba7cd6a | Neon 2 | HIGH | #govern reports done as plain Error after a background store failure; a follower ask hangs when its probe is evicted; a zombie Wire on redial in closed(); a stale hereLater across epochs; the fuzz hides hangs and fails falsely |
 | 11-30 | #49 | b6a10c9 | Claude reviewer | LOW | queued jobs write after failure (folded in) |
+| 11-30 | #66 (post-merge) | 688a82a | Neon 3 | HIGH | dial storm on an unchanged credential (a regression); two sessions to one relay during pong_wait break relayed calls and stall windows; duplicate uploads and echo; a missing kick; twin dialers. Fix-forward: credential-fixes |
 | 11-30 | #31 (post-merge) | 40b721c | Neon 2 | MEDIUM | close() throwing with writes pending leaves a zombie that respawns the timer worker; LOW: timer order inverted across start-up and fallback; LOW: constructor share leak; LOW: dist/ race in the harness; the footprint is 5.1 MB, not 1. Fix-forward: own-timers-fixes |
 
 ## TS client
