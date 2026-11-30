@@ -434,6 +434,12 @@ exec :: proc(op: ^Operation, trigger_wake_up := true) {
 		// operation pool before `op.l` is re-read below, and `l` is in a
 		// raw union with the pool's free-list link.
 		l := op.l
+		// ZSP: a timeout's duration counts from now, on this thread, not from the loop's now when it gets to it,
+		// which is that of the loop's last tick, however long ago that began (see Timeout._from). Upstream counted
+		// from that, and a timeout asked for while the loop was busy between ticks fired early by as much.
+		if op.type == .Timeout && op.timeout._from == {} {
+			op.timeout._from = time.now()
+		}
 		for !mpsc_enqueue(&l.queue, op) {
 			warn("operation queue on event loop filled up")
 			wake_up(l)

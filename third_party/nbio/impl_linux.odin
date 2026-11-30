@@ -23,6 +23,9 @@ _Event_Loop :: struct {
 	// Ready to run callbacks, mainly next tick, some other ops that error outside the kernel.
 	completed: queue.Queue(^Operation),
 	wake:      ^Operation,
+	// ZSP: whether operations are held in `unqueued` since the ring was last found full, and that was said: once a
+	// time, rather than for each operation, each time it was tried again.
+	held:      bool,
 }
 
 @(private="package")
@@ -232,6 +235,13 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		}
 	}
 
+	// ZSP: what was held for want of room in the ring, given to the kernel before the wait, all of it: the ring is
+	// handed to the kernel, which frees all its room, as often as that takes (the kernel has no bound of the ring's on
+	// what it has under way). Upstream gave the ring's worth of it a tick, each only once something completed, and a
+	// timeout among the rest waited as long, and was due from when it was tried again; a test of 2000 timeouts on a ring
+	// of 256 had them fire 0.7 s late at the median.
+	drain_unqueued(l)
+
 	err := _flush_submissions(l, timeout)
 	if err != nil { return General_Error(err) }
 
@@ -302,6 +312,22 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		}
 
 		return nil
+	}
+
+	drain_unqueued :: proc(l: ^Event_Loop) {
+		for queue.len(l.unqueued) > 0 {
+			before := queue.len(l.unqueued)
+			if _, err := uring.submit(&l.ring, 0, nil); err != nil && err != .EINTR {
+				break // as the kernel has no room for what completes (EBUSY): the wait below takes what has
+			}
+			_flush_unqueued(l)
+			if queue.len(l.unqueued) >= before {
+				break
+			}
+		}
+		if queue.len(l.unqueued) == 0 {
+			l.held = false
+		}
 	}
 
 	_flush_unqueued :: proc(l: ^Event_Loop) {
@@ -590,7 +616,10 @@ enqueue :: proc(op: ^Operation, sqe: ^linux.IO_Uring_SQE, ok: bool) {
 	assert(uintptr(op) & LINK_TIMEOUT_MASK == 0)
 	debug("enqueue", op.type)
 	if !ok {
-		warn("queueing for next tick because the ring is full, queue size may need increasing")
+		if !op.l.held {
+			warn("the ring is full: operations are held until it has room again (ODIN_NBIO_QUEUE_SIZE is less than what is asked for at once)")
+			op.l.held = true
+		}
 		pok, _ := queue.push_back(&op.l.unqueued, op)
 		ensure(pok, "unqueued queue allocation failure")
 		return
@@ -763,7 +792,7 @@ timeout_exec :: proc(op: ^Operation) {
 		return
 	}
 
-	expires := time.time_add(op.l.now, op.timeout.duration)
+	expires := time.time_add(timeout_from(op), op.timeout.duration) // ZSP: see Timeout._from
 	op.timeout._impl.expires = ns_to_time_spec(expires._nsec)
 
 	enqueue(op, uring.timeout(

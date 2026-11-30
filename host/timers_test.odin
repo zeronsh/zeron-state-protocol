@@ -3,10 +3,12 @@ package host
 import "core:math/rand"
 import "core:net"
 import "core:slice"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "../tests/testlog"
 import "../third_party/nbio"
 
 // What an event loop's waits for a time give: each ends when its time is up, not some milliseconds after, and a loop
@@ -29,17 +31,20 @@ median :: proc(late: []time.Duration) -> time.Duration {
 	return sorted[len(sorted) / 2]
 }
 
-// Thousands of timeouts at once (hundreds on Linux, see N), of times from none to 40 ms: each fires once, none before
+// Thousands of timeouts at once, of times from none to 40 ms: each fires once, none before
 // its time, and the median of how late they fire is within LATE_BY_MEDIAN.
 @(test)
 loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
-	// As many as fit at once in io_uring's ring on Linux, which this suite makes small (ODIN_NBIO_QUEUE_SIZE): what
-	// does not fit waits for the next tick, warned of, one by one, which is what that would measure.
-	N :: 2000 when ODIN_OS != .Linux else min(2000, RING * 3 / 4)
-	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
+	// More than fit at once in io_uring's ring on Linux, as this suite makes it small (ODIN_NBIO_QUEUE_SIZE=256): what
+	// does not fit is held, said once, and given to the kernel before the loop waits. Upstream gave it the ring's worth
+	// a tick, each once something completed, from then, and said so of each, each time: these fired 0.7 s late.
+	N :: 2000
+	heard: testlog.Quiet
+	defer testlog.destroy(&heard)
+	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
 	Timer :: struct {
 		due:   time.Time, // as the loop has it: from its now
 		fired: time.Time,
@@ -78,6 +83,8 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, early == 0, "%d of %d timeouts fired before their time", early, N)
 	testing.expectf(t, median(late) < LATE_BY_MEDIAN, "timeouts fired %v late, at the median", median(late))
+	said := testlog.kept(&heard)
+	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
 
 // A loop whose timeout was removed, with nothing else due, waits for what it waits for and for nothing else: what timed
@@ -376,4 +383,100 @@ loop_left_with_nothing_is_woken_by_nothing_later :: proc(t: ^testing.T) {
 	thread.join(poke)
 	thread.destroy(poke)
 	testing.expectf(t, woke == 1, "a loop woke %d times for one datagram, after a timeout it no longer had", woke)
+}
+
+// A timeout asked for from another thread, while its loop is busy between ticks, is due its time after it was asked
+// for: not after the loop's now, which is that of its last tick, begun before. Upstream counted from that, and the
+// timeout fired early by as long as the loop had been busy (here 30 ms of a 200 ms one).
+@(test)
+loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing.T) {
+	Owner :: struct {
+		loop:                   ^nbio.Event_Loop,
+		ready, between, failed: bool,
+		fired:                  i64, // a time.Time's
+	}
+	o: Owner
+	owner := thread.create_and_start_with_poly_data(&o, proc(o: ^Owner) {
+		if nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&o.failed, true)
+			return
+		}
+		defer nbio.release_thread_event_loop()
+		o.loop = nbio.current_thread_event_loop()
+		far := nbio.timeout(time.Minute, proc(_: ^nbio.Operation) {}) // so that a tick waits
+		defer nbio.remove(far)
+		sync.atomic_store(&o.ready, true)
+		if nbio.tick() != nil { // ended by the other thread's wake
+			sync.atomic_store(&o.failed, true)
+			return
+		}
+		sync.atomic_store(&o.between, true)
+		time.sleep(100 * time.Millisecond) // busy between ticks
+		for start := time.tick_now(); sync.atomic_load(&o.fired) == 0 && time.tick_since(start) < 5 * time.Second; {
+			if nbio.tick() != nil {
+				sync.atomic_store(&o.failed, true)
+				return
+			}
+		}
+		_ = nbio.tick(0)
+	}, init_context = context)
+	for !sync.atomic_load(&o.ready) && !sync.atomic_load(&o.failed) {
+		time.sleep(time.Millisecond)
+	}
+	time.sleep(5 * time.Millisecond)
+	nbio.wake_up(o.loop)
+	for !sync.atomic_load(&o.between) && !sync.atomic_load(&o.failed) {
+		time.sleep(time.Millisecond)
+	}
+	time.sleep(30 * time.Millisecond)
+	asked := time.now()
+	nbio.timeout_poly(200 * time.Millisecond, &o, proc(_: ^nbio.Operation, o: ^Owner) {sync.atomic_store(&o.fired, time.now()._nsec)}, l = o.loop)
+	thread.join(owner)
+	thread.destroy(owner)
+	testing.expect(t, !o.failed)
+	took := time.diff(asked, time.Time{sync.atomic_load(&o.fired)})
+	testing.expectf(t, o.fired != 0 && took >= 200 * time.Millisecond && took < 200 * time.Millisecond + LATE_BY_MEDIAN, "a timeout of 200 ms asked for from another thread fired %v after it was asked for", took)
+}
+
+// Timeouts made once io_uring's ring on Linux is full, of others far off, fire on time: what does not fit in the ring is
+// given to the kernel before the loop waits, as often as that takes. Upstream gave it only once something completed,
+// here the far ones, 10 s on, and so the near ones fired 10 s late. (Elsewhere there is no ring to fill.)
+@(test)
+loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	heard: testlog.Quiet
+	defer testlog.destroy(&heard)
+	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
+	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
+	far := make([]^nbio.Operation, RING, context.temp_allocator)
+	for &op in far {
+		op = nbio.timeout(10 * time.Second, proc(_: ^nbio.Operation) {})
+	}
+	Near :: struct {
+		due, fired: time.Time,
+	}
+	near: [100]Near
+	left := len(near)
+	for &n in near {
+		n.due = time.time_add(nbio.now(), 10 * time.Millisecond)
+		nbio.timeout_poly2(10 * time.Millisecond, &n, &left, proc(_: ^nbio.Operation, n: ^Near, left: ^int) {
+			n.fired = time.now()
+			left^ -= 1
+		})
+	}
+	for start := time.tick_now(); left > 0 && time.tick_since(start) < 2 * time.Second; {
+		testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
+	}
+	said := testlog.kept(&heard)
+	for op in far {
+		nbio.remove(op)
+	}
+	late := make([]time.Duration, len(near), context.temp_allocator)
+	for n, i in near {
+		late[i] = time.diff(n.due, n.fired)
+	}
+	testing.expectf(t, left == 0 && median(late) < LATE_BY_MEDIAN, "%d timeouts of 10 ms, made beside %d of 10 s, %d never fired, the rest %v late at the median", len(near), RING, left, median(late))
+	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }

@@ -1257,7 +1257,7 @@ timeout_exec :: proc(op: ^Operation) -> Op_Result {
 		fflags = {
 			timer = kq.TIMER_FLAGS_NSECONDS + {.Absolute} + TIMER_PRECISE,
 		},
-		data  = op.l.now._nsec + i64(op.timeout.duration),
+		data  = timeout_from(op)._nsec + i64(op.timeout.duration), // ZSP: see Timeout._from
 		udata = op,
 	})
 	return .Pending
