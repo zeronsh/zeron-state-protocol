@@ -460,7 +460,7 @@ _listen :: proc(socket: TCP_Socket, backlog := 1000) -> Listen_Error {
 
 @(private="package")
 _exec :: proc(op: ^Operation) {
-	assert(op.l == &_tls_event_loop)
+	assert(op.l == _tls_event_loop)
 
 	debug("exec", op.type)
 

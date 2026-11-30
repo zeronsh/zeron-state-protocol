@@ -140,8 +140,8 @@ and calls any callbacks which are ready. You would typically call this in a loop
 Blocks for up-to timeout waiting for events if there is nothing to do.
 */
 tick :: proc(timeout: time.Duration = NO_TIMEOUT) -> General_Error {
-	l := &_tls_event_loop
-	if l.refs == 0 { return nil }
+	l := _tls_event_loop
+	if l == nil || l.refs == 0 { return nil }
 	return _tick(l, timeout)
 }
 
@@ -149,8 +149,8 @@ tick :: proc(timeout: time.Duration = NO_TIMEOUT) -> General_Error {
 Runs the event loop by ticking in a loop until there is no more work to be done.
 */
 run :: proc() -> General_Error {
-	l := &_tls_event_loop
-	if l.refs == 0 { return nil }
+	l := _tls_event_loop
+	if l == nil || l.refs == 0 { return nil }
 
 	acquire_thread_event_loop()
 	defer release_thread_event_loop()
@@ -167,8 +167,8 @@ run :: proc() -> General_Error {
 Runs the event loop by ticking in a loop until there is no more work to be done, or the flag `done` is `true`.
 */
 run_until :: proc(done: ^bool) -> General_Error {
-	l := &_tls_event_loop
-	if l.refs == 0 { return nil }
+	l := _tls_event_loop
+	if l == nil || l.refs == 0 { return nil }
 
 	acquire_thread_event_loop()
 	defer release_thread_event_loop()
@@ -185,8 +185,8 @@ run_until :: proc(done: ^bool) -> General_Error {
 Returns the number of in-progress operations to be completed on the event loop.
 */
 num_waiting :: proc(l: Maybe(^Event_Loop) = nil) -> int {
-	l_ := l.? or_else &_tls_event_loop
-	if l_.refs == 0 { return 0 }
+	l_ := l.? or_else _tls_event_loop
+	if l_ == nil || l_.refs == 0 { return 0 }
 	return pool.num_outstanding(&l_.operation_pool)
 }
 
@@ -194,7 +194,7 @@ num_waiting :: proc(l: Maybe(^Event_Loop) = nil) -> int {
 Returns the current time (cached at most at the beginning of the current tick).
 */
 now :: proc() -> time.Time {
-	if _tls_event_loop.now == {} {
+	if _tls_event_loop == nil || _tls_event_loop.now == {} {
 		return time.now()
 	}
 	return _tls_event_loop.now
@@ -230,7 +230,7 @@ remove :: proc(target: ^Operation) {
 
 	assert(target.type != .None)
 
-	if target.l != &_tls_event_loop {
+	if target.l != _tls_event_loop {
 		panic("nbio.remove called on different thread")
 	}
 
@@ -441,7 +441,7 @@ If the operation is attached to another thread's event loop, it is queued to be 
 optionally waking that loop up (from a blocking `tick`) with `trigger_wake_up`.
 */
 exec :: proc(op: ^Operation, trigger_wake_up := true) {
-	if op.l == &_tls_event_loop {
+	if op.l == _tls_event_loop {
 		_exec(op)
 	} else {
 		// Capture the loop pointer before the enqueue publishes `op`: the
@@ -473,7 +473,7 @@ Commonly used with `exec` from a worker thread to have the event loop pick up th
 Note that by default `exec` already calls this procedure.
 */
 wake_up :: proc(l: ^Event_Loop) {
-	if l == &_tls_event_loop {
+	if l == _tls_event_loop {
 		return
 	}
 	_wake_up(l)

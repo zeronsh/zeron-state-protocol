@@ -1,6 +1,7 @@
 package host
 
 import "core:net"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:thread"
@@ -309,9 +310,164 @@ review_op_on_released_loops_handle :: proc(t: ^testing.T) {
 	testing.expect(t, !s.failed)
 	said := testlog.kept(&heard)
 	when ODIN_OS == .Windows {
-		testing.expectf(t, testlog.heard(&heard, "still has under way, after 10 s: 1 recv."), "the release said: %s", said)
+		testing.expectf(t, testlog.heard(&heard, "still has under way, nothing of it taken for 10 s: 1 recv."), "the release said: %s", said)
 		testing.expectf(t, s.took >= 9 * time.Second, "the release took %v", s.took)
 	} else {
 		testing.expectf(t, said == "" && s.took < time.Second, "the release took %v, and said: %s", s.took, said)
+	}
+}
+
+// Neon 2's repro of the loop kept by a release that gave up (review of #82, HIGH): loop A holds a socket and does not
+// tick; loop B's read on it, removed, and B let go of, kept for good (RELEASE_WAIT); B's thread then makes a loop again,
+// lets it go, and ends; and then A is let go of, and hands on what its port has of B's. It is dropped. The kept loop was
+// zeroed in place, in the thread's own storage: A spun for ever on its zeroed queue ("oob queue filled up"), or, with
+// B's thread gone, wrote into what that thread's storage was (0xC0000005), or, with a new loop there, into the new one.
+@(test)
+review_completion_for_a_loop_kept_is_dropped :: proc(t: ^testing.T) {
+	Shared :: struct {
+		socket:                        net.UDP_Socket,
+		made, reading, b_done, failed: bool,
+	}
+	s := new(Shared)
+	defer free(s)
+	heard: testlog.Quiet
+	defer testlog.destroy(&heard)
+	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
+	b := thread.create_and_start_with_poly_data(s, proc(s: ^Shared) {
+		for !sync.atomic_load(&s.made) && !sync.atomic_load(&s.failed) {
+			time.sleep(time.Millisecond)
+		}
+		if sync.atomic_load(&s.failed) || nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&s.failed, true)
+			return
+		}
+		buf: [16]byte
+		read := nbio.recv_poly(s.socket, {buf[:]}, s, proc(_: ^nbio.Operation, s: ^Shared) {})
+		_ = nbio.tick(0)
+		nbio.remove(read)
+		nbio.release_thread_event_loop() // A does not tick: kept, after RELEASE_WAIT (on Windows)
+		// A loop again on the same thread, and let go of: nothing of the kept one is in it, nor it in the kept one.
+		if nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&s.failed, true)
+			return
+		}
+		nbio.timeout(time.Millisecond, proc(_: ^nbio.Operation) {})
+		for nbio.num_waiting() > 0 {
+			_ = nbio.tick()
+		}
+		nbio.release_thread_event_loop()
+		sync.atomic_store(&s.b_done, true)
+	}, init_context = context)
+	// A, on this thread: holds the socket, and does not tick until B's thread has ended.
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	socket, err := nbio.create_udp_socket(.IP4)
+	if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		sync.atomic_store(&s.failed, true)
+		nbio.release_thread_event_loop()
+		thread.join(b)
+		thread.destroy(b)
+		return
+	}
+	s.socket = socket
+	sync.atomic_store(&s.made, true)
+	thread.join(b)
+	thread.destroy(b)
+	testing.expect(t, sync.atomic_load(&s.b_done) && !sync.atomic_load(&s.failed))
+	start := time.tick_now()
+	nbio.release_thread_event_loop() // hands on B's read's cancellation, to the loop kept
+	took := time.tick_since(start)
+	net.close(socket)
+	testing.expectf(t, took < 2 * time.Second, "A's release took %v", took)
+	testing.expectf(t, !testlog.heard(&heard, "oob queue filled up"), "A spun on the kept loop's queue: %s", testlog.kept(&heard))
+}
+
+// Neon 2's repro of a release declared stuck that was not (review of #82, MEDIUM): B's reads on two sockets, each tied
+// to a loop of its own, A1 and A2, which tick only 6 s and 12 s on: B, let go of, takes the first's completion at 6 s
+// and the second's at 12 s, and is let go of then, saying nothing, as it was never RELEASE_WAIT without taking one. Its
+// release gave up at 10 s, counted from when it began, and kept the loop for good.
+@(test)
+review_slow_release_that_goes_on_is_not_stuck :: proc(t: ^testing.T) {
+	Shared :: struct {
+		sockets:         [2]net.UDP_Socket,
+		made:            [2]bool,
+		failed, b_done:  bool,
+		releasing:       bool,
+		took:            time.Duration,
+	}
+	s := new(Shared)
+	defer free(s)
+	heard: testlog.Quiet
+	defer testlog.destroy(&heard)
+	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
+	Holder :: struct {
+		s:     ^Shared,
+		i:     int,
+		after: time.Duration,
+	}
+	holders := [2]Holder{{s, 0, 6 * time.Second}, {s, 1, 12 * time.Second}}
+	as: [2]^thread.Thread
+	for &h, i in holders {
+		as[i] = thread.create_and_start_with_poly_data(&h, proc(h: ^Holder) {
+			s := h.s
+			if nbio.acquire_thread_event_loop() != nil {
+				sync.atomic_store(&s.failed, true)
+				return
+			}
+			defer nbio.release_thread_event_loop()
+			socket, err := nbio.create_udp_socket(.IP4)
+			if err != nil || net.bind(socket, {net.IP4_Loopback, 0}) != nil {
+				sync.atomic_store(&s.failed, true)
+				return
+			}
+			s.sockets[h.i] = socket
+			sync.atomic_store(&s.made[h.i], true)
+			for !sync.atomic_load(&s.releasing) && !sync.atomic_load(&s.failed) {
+				time.sleep(time.Millisecond)
+			}
+			time.sleep(h.after)
+			keep := nbio.timeout(time.Minute, proc(_: ^nbio.Operation) {}) // so that the tick looks at the port
+			_ = nbio.tick(0) // hands B its read's cancellation
+			nbio.remove(keep)
+			_ = nbio.tick(0)
+			for !sync.atomic_load(&s.b_done) && !sync.atomic_load(&s.failed) {
+				time.sleep(time.Millisecond)
+			}
+			net.close(socket)
+		}, init_context = context)
+	}
+	b := thread.create_and_start_with_poly_data(s, proc(s: ^Shared) {
+		for !(sync.atomic_load(&s.made[0]) && sync.atomic_load(&s.made[1])) && !sync.atomic_load(&s.failed) {
+			time.sleep(time.Millisecond)
+		}
+		if sync.atomic_load(&s.failed) || nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&s.failed, true)
+			return
+		}
+		bufs: [2][16]byte
+		reads: [2]^nbio.Operation
+		for i in 0 ..< 2 {
+			reads[i] = nbio.recv_poly(s.sockets[i], {bufs[i][:]}, s, proc(_: ^nbio.Operation, s: ^Shared) {})
+		}
+		_ = nbio.tick(0)
+		for r in reads {
+			nbio.remove(r)
+		}
+		sync.atomic_store(&s.releasing, true)
+		start := time.tick_now()
+		nbio.release_thread_event_loop()
+		s.took = time.tick_since(start)
+		sync.atomic_store(&s.b_done, true)
+	}, init_context = context)
+	thread.join(b)
+	thread.destroy(b)
+	for a in as {
+		thread.join(a)
+		thread.destroy(a)
+	}
+	testing.expect(t, !s.failed)
+	said := testlog.kept(&heard)
+	testing.expectf(t, !strings.contains(said, "still has under way"), "B's release, taking a completion at 6 s and at 12 s, said: %s", said)
+	when ODIN_OS == .Windows {
+		testing.expectf(t, s.took >= 11 * time.Second && s.took < 15 * time.Second, "B's release took %v, where its last completion came at 12 s", s.took)
 	}
 }

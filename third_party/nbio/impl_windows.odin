@@ -64,6 +64,8 @@ _Event_Loop :: struct {
 	under:         ^Operation,
 	// ZSP: how many threads are handing this loop a completion (route_completed) now, which _destroy waits out too.
 	routing:       int,
+	// ZSP: kept for good, by a release that gave up waiting (release_stuck): what is handed here after is dropped.
+	abandoned:     bool,
 	// ZSP: what a wait for a time is timed by: a high-resolution waitable timer, set only while a wait has a time, whose
 	// firing a wait completion packet puts on the port (its entry's `lpOverlapped` is `&l.timer`). The port's own
 	// timeout, in whole milliseconds, ends on the system's clock interrupt, every 15.6 ms unless some process has asked
@@ -370,29 +372,28 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 		_remove(op)
 		handle_completed(op)
 	}
+	// ZSP: not for ever. What this loop has under way on a handle tied to another loop's port is handed here only by
+	// that loop, as it ticks: one let go of first, or that does not tick, never hands it. Waited for, then, while
+	// what is under way goes on being taken, and RELEASE_WAIT after the last was; then kept, as the system may still
+	// write into it, and said, loudly, rather than this release hanging for ever (doc.odin: a handle is its loop's).
 	waiting_since := time.tick_now()
 	for l.under != nil {
-		// ZSP: not for ever. What this loop has under way on a handle tied to another loop's port, gone already, is
-		// never handed here: its completion went to that port. Kept, then, as the system may still write into it; and
-		// said, loudly, rather than this release hanging for ever (doc.odin: a handle is its loop's).
-		left := RELEASE_WAIT - time.tick_since(waiting_since)
-		if left <= 0 {
-			release_stuck(l)
-			return true
-		}
 		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
+		took := false
 		// One of this loop's on a handle tied to another's port is handed here by that loop, which wakes this one.
 		for {
 			op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 			if op == nil { break }
 			handle_taken(op)
+			took = true
 		}
 		if l.under == nil {
 			break
 		}
+		left := max(RELEASE_WAIT - time.tick_since(waiting_since), 0)
 		events: [64]win.OVERLAPPED_ENTRY
 		removed: win.ULONG
-		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &removed, wait_ms(left), true) {
+		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &removed, 0 if took else wait_ms(left), true) {
 			winerr := win.GetLastError()
 			ensure(winerr == win.WAIT_IO_COMPLETION || winerr == win.WAIT_TIMEOUT, "the completion port failed while its loop was let go of")
 			removed = 0
@@ -405,9 +406,18 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
 			if op.l == l {
 				handle_taken(op)
+				took = true
 			} else {
 				route_completed(op)
 			}
+		}
+		if took {
+			waiting_since = time.tick_now()
+		} else if left == 0 {
+			// Nothing taken by the port, waited for not at all, nor handed here: RELEASE_WAIT since the last.
+			release_stuck(l)
+			sync.atomic_store_explicit(&l.abandoned, true, .Release)
+			return true
 		}
 	}
 	sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
@@ -462,7 +472,7 @@ release_stuck :: proc(l: ^Event_Loop) {
 	}
 	b: strings.Builder
 	b.buf.allocator = context.temp_allocator
-	strings.write_string(&b, "an event loop let go of still has under way, after ")
+	strings.write_string(&b, "an event loop let go of still has under way, nothing of it taken for ")
 	strings.write_i64(&b, i64(RELEASE_WAIT / time.Second))
 	strings.write_string(&b, " s:")
 	for n, type in counts {
@@ -473,7 +483,7 @@ release_stuck :: proc(l: ^Event_Loop) {
 			strings.write_string(&b, OPERATION_NAMES[type])
 		}
 	}
-	strings.write_string(&b, ". Each is on a handle tied to another loop, let go of first, which never hands it its completion (a handle is the loop's it was made on, or tied to, and is done with before that loop is let go of). This loop's memory is kept, for the system to write into.")
+	strings.write_string(&b, ". Each is on a handle tied to another loop, which has not handed it its completion: that loop was let go of first, or does not tick (a handle is the loop's it was made on, or tied to, and is done with before that loop is let go of). This loop's memory is kept, for the system to write into.")
 	if context.logger.procedure != nil && .Error >= context.logger.lowest_level {
 		context.logger.procedure(context.logger.data, .Error, strings.to_string(b), context.logger.options, #location())
 	}
@@ -502,16 +512,23 @@ OPERATION_NAMES := [Operation_Type]string {
 // loop, as upstream handed one of the port every loop shared.
 // That loop, waiting for what it has under way while it is let go of, waits this out too (`routing`), so that nothing
 // here touches it once it is gone.
+// One for a loop kept for good (`abandoned`) is dropped: nothing takes it, and its memory is kept, as the loop is.
 route_completed :: proc(op: ^Operation) {
 	op_l := op.l
+	if sync.atomic_load_explicit(&op_l.abandoned, .Acquire) {
+		return
+	}
 	sync.atomic_add_explicit(&op_l.routing, 1, .Acquire)
+	defer sync.atomic_sub_explicit(&op_l.routing, 1, .Release)
 	for !mpsc_enqueue(&op_l.completed_oob, op) {
+		if sync.atomic_load_explicit(&op_l.abandoned, .Acquire) {
+			return
+		}
 		warn("oob queue filled up, QUEUE_SIZE may need increasing")
 		_wake_up(op_l)
 		win.SwitchToThread()
 	}
 	_wake_up(op_l)
-	sync.atomic_sub_explicit(&op_l.routing, 1, .Release)
 }
 
 // ZSP: what the system has under way of a loop's, kept so that the loop is let go of only once none is (see _destroy).
@@ -833,7 +850,7 @@ handle_completed :: proc(op: ^Operation) {
 
 @(private="package")
 _exec :: proc(op: ^Operation) {
-	assert(op.l == &_tls_event_loop)
+	assert(op.l == _tls_event_loop)
 
 	result: Op_Result
 	switch op.type {
