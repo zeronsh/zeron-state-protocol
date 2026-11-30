@@ -502,6 +502,69 @@ loop_sends_a_file_begun_with_room_for_half_of_it :: proc(t: ^testing.T) {
 	testing.expectf(t, sent.done && !sent.err && sent.sent == SIZE && got == SIZE, "the sending ended %v, with an error %v, having sent %d, of which %d arrived", sent.done, sent.err, sent.sent, got)
 }
 
+// A file's sending that waits for room behind more than its ring holds, and comes, as what waited is given room before
+// the wait (drain_unqueued), to where the ring has room for one entry more and no more: it waits again, for room for
+// both of its entries, and then sends it all. Upstream took its splice from the file into that room alone, and the
+// kernel was given it alone at the next submission, the sending waiting; whose next try took the splice again, the first
+// under way still.
+@(test)
+loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of what waits for room
+	SIZE :: 4096
+	file, path := file_for_test(t, SIZE)
+	defer os.remove_all(path)
+	defer posix.close(posix.FD(file))
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	socket, peer := connection_for_test(t, listener)
+	defer net.close(socket)
+	defer net.close(peer)
+	testing.expect(t, nbio.tick(0) == nil) // the ring empty
+	QUEUE :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
+	came := 0
+	timeout :: proc(came: ^int) {
+		nbio.timeout_poly(time.Millisecond, came, proc(_: ^nbio.Operation, came: ^int) {
+			came^ += 1
+		})
+	}
+	// The ring full, but for the entry kept for a link timeout; then, waiting, all but two of another ring's worth: so
+	// that once those waiting are given room, the sending, behind them, finds one entry more and the one kept.
+	for _ in 0 ..< QUEUE - 1 {
+		timeout(&came)
+	}
+	for _ in 0 ..< QUEUE - 2 {
+		timeout(&came)
+	}
+	Sent :: struct {
+		done: bool,
+		sent: int,
+		err:  bool,
+	}
+	sent: Sent
+	nbio.sendfile_poly(socket, file, &sent, proc(op: ^nbio.Operation, sent: ^Sent) {
+		sent^ = {true, op.sendfile.sent, op.sendfile.err != nil}
+	}, nbytes = SIZE)
+	net.set_blocking(peer, false)
+	got := 0
+	buf: [SIZE]byte
+	start := time.tick_now()
+	for (!sent.done || got < SIZE || came < 2 * QUEUE - 3) && time.tick_since(start) < 5 * time.Second {
+		testing.expect(t, nbio.tick(5 * time.Millisecond) == nil)
+		if n, _ := net.recv_tcp(peer, buf[:]); n > 0 {
+			got += n
+		}
+	}
+	testing.expectf(t, sent.done && !sent.err && sent.sent == SIZE && got == SIZE, "the sending ended %v, with an error %v, having sent %d, of which %d arrived", sent.done, sent.err, sent.sent, got)
+	testing.expectf(t, came == 2 * QUEUE - 3, "%d of %d timeouts came", came, 2 * QUEUE - 3)
+}
+
 // A file's sending removed at once, begun with no room in the loop's ring: ended, with nothing of its own left, its pipe
 // closed. Upstream put its splice from the file to wait for room as well, and let it go of there as nothing; then asked
 // the kernel to cancel it, which had nothing of it, and never ended it.
