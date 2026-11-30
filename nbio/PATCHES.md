@@ -65,7 +65,15 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Upstream:** `__tick` has room for 128 results (`results_buf`, impl_posix.odin:177–189). kqueue reports each change that failed among the results, and fails the call when there is no room for it, whether or not it applied the rest.
 - **Status:** no issue.
 - **Ours:** `_Event_Loop.results` has room for one entry per change given (QUEUE_SIZE at most), and as many events again.
-- **Test:** `loop_fires_thousands_of_timeouts_on_time` (`host/timers_test.odin`), which failed on macOS before this: timeouts fired 360 to 405 ms late at the median, 3 of 3 runs on home-laptop. **Repro:** none standalone yet. It takes a kqueue call with more than 128 changes that fail at once, which the test above reaches only together with the next entry.
+- **Tests:** `loop_ends_more_removed_at_once_than_one_call_takes` (`host/nbio_test.odin`, #73), and `loop_fires_thousands_of_timeouts_on_time` (`host/timers_test.odin`), which failed on macOS before this: timeouts fired 360 to 405 ms late at the median, 3 of 3 runs on home-laptop. **Repro:** `nbio_kqueue_more_removed_than_room`.
+
+### An operation back in the pool before kqueue is told to stop watching for it
+- **Platform:** macOS, the BSDs.
+- **Symptom:** an operation whose event's deletion was held back behind a full queue went back to the pool at once. kqueue could still say the event came, naming an operation that was freed or reused.
+- **Upstream:** `timeout_and_delete` and `cleanup` (impl_posix.odin).
+- **Status:** no issue.
+- **Ours (#73):** it goes back to the pool only once kqueue has been given the deletion (`.Deleted`, as `_Event_Loop.retired` does for a timer's).
+- **Test:** `loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits` (`host/nbio_reuse_posix_test.odin`). **Repro:** none of its own. The receive's event has to come in the few ticks between the removal and its deletion reaching kqueue, and then name an operation reused in between, which shows only as memory misread. `nbio_kqueue_timer_after_free` shows the same mechanism for a timer.
 
 ### Changes beyond one call's room, given only after the next wait
 - **Platform:** macOS, the BSDs.
@@ -122,6 +130,53 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Status:** no issue.
 - **Ours:** `__tick`, `drain_unqueued` and `enqueue` give the kernel everything held before the loop waits, handing the ring over as often as that takes. The kernel bounds by the ring only what is handed at once, not what it has under way. That the ring was full is said once a time, not once per operation per retry.
 - **Test:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` (`host/timers_test.odin`). **Repro:** `nbio_timeouts_held_for_room`.
+
+### A removed operation not yet submitted, done all the same of whatever has its number
+- **Platform:** Linux.
+- **Symptom:** an operation removed before its entry was submitted was given to the kernel at the next tick all the same, by its file's number. Whoever removes an operation may close its handle at once, so the operation was done of whatever had the number by then:
+  - a write landed in another file;
+  - a send went to another connection;
+  - a receive took what another connection was sent;
+  - a close closed another file.
+- **Upstream:** `_remove` (impl_linux.odin) leaves an entry not yet submitted in the ring.
+- **Status:** no issue.
+- **Ours (#73):** in `_remove`, such an entry is made a no-op in place (`UNMADE_MASK` in its user data), and completes as a removal that took. Every kind of operation is handled, a close and a timeout among them, and the switch is exhaustive. An entry already given to the kernel holds its own file, whatever is closed, and is cancelled as before.
+- **Tests:** `host/nbio_reuse_posix_test.odin`: `loop_writes_nothing_removed_into_a_file_in_its_place`, `loop_sends_nothing_removed_on_a_connection_in_its_place`, `loop_takes_nothing_removed_from_a_connection_in_its_place` and `loop_closes_nothing_removed_in_place_of_what_it_was_to`. **Repro:** `nbio_removed_close_in_place`.
+
+### A cancel the kernel finds nothing for, asked again for ever
+- **Platform:** Linux.
+- **Symptom:** a cancel the kernel answers `-ENOENT` (nothing to cancel) was asked again, every tick, for ever, for an operation the kernel would never hear of again.
+- **Upstream:** `remove_callback` (impl_linux.odin).
+- **Status:** no issue.
+- **Ours (#73):** it is not asked again. The operation is done already, its completion is still to come, and that completion is taken as a removal that took.
+- **Test:** `loop_ends_a_long_sending_removed_as_it_is_asked_for` (`host/nbio_reuse_posix_test.odin`). **Repro:** `nbio_sendfile_room_for_half` shows the sending case among others. There is none of its own: the kernel answers ENOENT only for an operation that is completing as the cancel is made, a race a standalone program cannot make happen at will.
+
+### What an operation removed while it waits for room holds, left for good
+- **Platform:** Linux (io_uring's ring), macOS and the BSDs (kqueue's changes).
+- **Symptom:** an operation removed while it waited for room was put back in the pool as it was. What it held was never let go of: a dial's socket, open for good, a path to open, a receive's or send's buffers, a sending's pipe and copies.
+- **Upstream:** `_flush_unqueued` and `__tick` (impl_linux.odin:256, :307), and the posix overflow.
+- **Status:** no issue.
+- **Ours (#73):** it ends as cancelled, through `handle_completed`, which lets go of what it holds. One done outside the kernel lets go of a receive's or send's buffers too, and, if removed, of what `let_go` lets go of.
+- **Test:** `loop_closes_the_socket_of_a_dial_removed_while_it_waits`. **Repro:** `nbio_removed_dial_socket_left_open`.
+
+### A file's sending: by the numbers its owner gave, and its two entries taken apart
+- **Platform:** Linux.
+- **Symptom:**
+  - A file's sending acted by the numbers of the socket and file its owner gave. The kernel looks up a splice's handle when the splice is done, and the sending goes on after a stat or a poll, ticks later, by which time the owner may have closed the socket and file and removed the sending: so it acted on whatever had the numbers.
+  - A sending removed while it waited on its stat or poll went on all the same once that was done, and one whose socket never took more never ended.
+  - A removed sending went on to the end of the file, calling back after each part.
+  - Its end of the pipe was left open once for every file sent.
+  - Its two linked entries could be taken one at a time. Where there was room for the first alone, it was taken and the sending went to wait; on its next try the first's entry was taken again, the first still under way, whose end freed the splice and closed its end of the pipe under the second. A sending removed while it waited left its splice waiting as nothing, to be cancelled for ever.
+- **Upstream:** `sendfile_exec`, `sendfile_callback` and `_remove` (impl_linux.odin).
+- **Status:** no issue.
+- **Ours (#73):**
+  - A sending acts only by its own copies of the socket and file (`F_DUPFD_CLOEXEC`), made as it begins and closed as it ends.
+  - One removed while it waits on its stat or poll ends at once, as cancelled.
+  - One removed stops at its next step, sending and telling nothing more.
+  - Its splice from the file is kept idle between parts (`_Splice.idle`), and let go of directly as it ends.
+  - All it holds is let go of by one procedure, however it ends (`sendfile_let_go`).
+  - Its two entries are taken together or not at all: only with room in the ring for both, and the link timeout's reserved after. Otherwise the sending waits for room alone, its splice idle still.
+- **Tests:** `host/nbio_reuse_posix_test.odin`: `loop_sends_a_file_whole`, `loop_ends_a_sending_removed_as_it_begins`, `loop_ends_a_long_sending_removed_as_it_is_asked_for`, `loop_tells_nothing_of_a_sending_removed`, `loop_sends_a_file_begun_with_room_for_half_of_it`, `loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others` and `loop_ends_a_sending_removed_while_it_waits_for_room`. **Repros:** `nbio_sendfile_room_for_half` and `nbio_sendfile_behind_a_ring`. Against stock, both crash: `panic: corrupted operation`, impl_linux.odin:541.
 
 ## nbio/, Windows: impl_windows.odin
 
