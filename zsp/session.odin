@@ -436,7 +436,8 @@ session_fail :: proc(s: ^Session, f: Fault) {
 // came while it stood by. False means close the pipe.
 session_promote :: proc(s: ^Session) -> bool {
 	s.standby = false
-	if s.held && !s.closing {
+	// One a roster taken and yet to be kept would allow less is let in once it is (node_switch), not by the one before.
+	if s.held && !s.closing && !s.narrowed {
 		s.held = false
 		session_authorize(s)
 	}
@@ -915,12 +916,16 @@ session_narrow :: proc(s: ^Session) {
 // of it (watches, and rows it wants), which says what this node wants and nothing of what it holds.
 @(private)
 narrowed_release :: proc(s: ^Session) {
+	cells_close(s) // cells being gathered are a frame like any: looked at whole
 	mark := s.sent + int(s.narrowed_at - s.taken)
 	r := Reader{buf = s.out[mark:]}
-	for r.pos < len(r.buf) && !r.bad {
+	for r.pos < len(r.buf) {
 		frame := read_bytes(&r)
 		if r.bad || len(frame) == 0 {
-			break
+			resize(&s.out, mark) // what is not a frame here is nothing to send
+			s.narrowed = false
+			session_fail(s, .Failed)
+			return
 		}
 		#partial switch Message(frame[0]) {
 		case .Roster:

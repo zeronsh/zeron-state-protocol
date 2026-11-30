@@ -500,10 +500,7 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 		}
 		from.granted -= len(payload)
 		if from.granted < 0 || len(payload) > CALL_WINDOW {
-			ends := c.ends
-			call_end_now(n, i)
-			call_flow(n, &ends[side], 1 - side, .Fault, {u8(Call_Fault.Overrun)})
-			call_flow(n, &ends[1 - side], side, .Fault, {u8(Call_Fault.Overrun)})
+			call_finish(n, i, {true, true}, .Fault, {u8(Call_Fault.Overrun)})
 			return
 		}
 	case .End:
@@ -536,6 +533,50 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 	}
 	call_flow(n, &told, side, kind, payload)
 }
+
+// Ends a call, and tells the ends in `tell` so, each as the other side would: at once; or, where what is said to an end
+// is kept while a roster taken is (call_held), kept as it is, with what it was told before, until that is kept. The call
+// is then kept too, as ending, and let go of once that is said (calls_unheld), or the roster ends it: its other ends are
+// let go of now, told at once or not at all, so that nothing more is said to them of it. Its last said to a kept end, if
+// it was ending already, stands, and nothing more is.
+@(private)
+call_finish :: proc(n: ^Node, i: int, tell: [2]bool, kind: Flow, payload: []byte) {
+	c := &n.calls[i]
+	kept := false
+	for side in 0 ..< 2 {
+		kept ||= tell[side] && call_held(n, &c.ends[side]) != nil
+	}
+	if !kept && !c.ending {
+		ends := c.ends
+		call_end_now(n, i)
+		for side in 0 ..< 2 {
+			if tell[side] {
+				call_flow(n, &ends[side], 1 - side, kind, payload)
+			}
+		}
+		return
+	}
+	for side in 0 ..< 2 {
+		e := &c.ends[side]
+		if tell[side] && call_held(n, e) != nil {
+			if !c.ending {
+				call_flow(n, e, 1 - side, kind, payload)
+			}
+			continue
+		}
+		if tell[side] {
+			call_flow(n, e, 1 - side, kind, payload)
+		}
+		// Let go of: its lane, and whose it was, but not its number, which names the call still.
+		end_release(n, e^)
+		e.session, e.lane, e.host = GONE, 0, false
+	}
+	c.ending = true
+}
+
+// The session of an end let go of while its call is kept: nobody's, and not this node's either.
+@(private)
+GONE :: SELF - 1
 
 // Lets a call go, its lanes with it, before anyone is told.
 @(private)
@@ -707,9 +748,9 @@ calls_lost :: proc(n: ^Node, session: u32, lane: u64 = 0) {
 		for c, i in n.calls {
 			for e, side in c.ends {
 				if e.session == session && (lane == 0 || e.lane == lane) {
-					other := c.ends[1 - side]
-					call_end_now(n, i)
-					call_flow(n, &other, side, .Fault, {u8(Call_Fault.Lost)})
+					tell: [2]bool
+					tell[1 - side] = true
+					call_finish(n, i, tell, .Fault, {u8(Call_Fault.Lost)})
 					continue outer
 				}
 			}

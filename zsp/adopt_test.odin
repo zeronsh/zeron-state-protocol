@@ -851,9 +851,9 @@ hears :: proc(x: ^Sim_Node) {
 adopt_what_ends_a_held_call_is_held_too :: proc(t: ^testing.T) {
 	s: Sim
 	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer told_reset() // last: closing the sessions tells hosts their calls are over
 	defer sim_destroy(&s)
 	defer asks_reset()
-	defer told_reset()
 	a, b := s.nodes[0], s.nodes[1]
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
@@ -984,9 +984,9 @@ adopt_nothing_made_meanwhile_goes_to_the_narrowed :: proc(t: ^testing.T) {
 adopt_call_to_a_narrowed_peer_waits :: proc(t: ^testing.T) {
 	s: Sim
 	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer told_reset() // last: closing the sessions tells hosts their calls are over
 	defer sim_destroy(&s)
 	defer asks_reset()
-	defer told_reset()
 	a, c := s.nodes[0], s.nodes[2]
 	sim_link(&s, 0, 2)
 	sim_settle(&s)
@@ -1029,4 +1029,135 @@ adopt_narrowed_peer_tasks_wait :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	testing.expectf(t, a_to_c.fault == .None, "a narrowed peer owed rows was ended at the switch: %v", a_to_c.fault)
 	testing.expect(t, row_places(&c.node.store, id).count == 0, "a row of a scope the roster kept takes from a peer went to it")
+}
+
+// Cells being gathered past the mark, their frame not yet closed, are looked at as the frame they are: not passed over
+// as nothing, and so not sent once closed. (P115-4)
+@(test)
+adopt_cells_gathered_past_the_mark_do_not_go :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, c := s.nodes[0], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_settle(&s)
+	saves_later(a)
+	id := place_row(t, a, 1)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, revoke_c_from_1)))
+	a_to_c := s.links[0].a
+	emit_row(a_to_c, id) // its frame left open, as a batch of cells is until it is full
+	testing.expect(t, a_to_c.cells.start != 0)
+	answer(a)
+	testing.expectf(t, a_to_c.fault == .Failed, "a narrowed session given cells meanwhile, in a frame not closed, was not ended: %v", a_to_c.fault)
+	_ = session_input(s.links[0].b, session_queued(a_to_c))
+	testing.expect(t, row_places(&c.node.store, id).count == 0, "cells gathered for a narrowed session meanwhile went once the roster was kept")
+}
+
+// One standing by, that a roster taken narrows, promoted while it is being kept, is let in by the roster kept, not by
+// the one before: not, so, ended at the switch for what it was given meanwhile. (P115-6)
+@(test)
+adopt_standby_promoted_meanwhile_waits :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, c := s.nodes[0], s.nodes[2]
+	a_to_c := session_open(&a.node, .Peer, true, x25519_public(c.secret))
+	a_to_c.standby = true
+	c_from_a := session_open(&c.node, .Peer, false, x25519_public(a.secret))
+	pass :: proc(from, to: ^Session) {
+		out := session_output(from)
+		copied := slice.clone(out, context.temp_allocator)
+		session_sent(from, len(out))
+		_ = session_input(to, copied)
+	}
+	pass(c_from_a, a_to_c) // c's hello: standing by, it would be ready but for that
+	testing.expect(t, a_to_c.greeted && a_to_c.held && !a_to_c.ready)
+	saves_later(a)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, revoke_c_from_1)))
+	testing.expect(t, a_to_c.narrowed)
+	testing.expect(t, session_promote(a_to_c))
+	testing.expect(t, !a_to_c.ready, "promoted while a roster narrowing it was kept, and let in by the one before")
+	answer(a)
+	for _ in 0 ..< 8 {
+		pass(a_to_c, c_from_a)
+		pass(c_from_a, a_to_c)
+	}
+	testing.expectf(t, a_to_c.ready && a_to_c.fault == .None, "the promoted one was not let in once the roster was kept: ready %v, %v", a_to_c.ready, a_to_c.fault)
+}
+
+// A call lost, or overrun, whose surviving end is kept what it is said, is told so with the rest, once the roster
+// taken is kept: not past what may be said to it now, for which its whole session would be ended at the switch. (P115-7)
+@(test)
+adopt_lost_and_overrun_calls_wait_with_the_rest :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer told_reset()
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	hears(b)
+	a_to_b := s.links[0].a
+	narrow_b :: proc(s: ^Sim, d: ^Draft) {
+		x := s.nodes[1]
+		draft_revoke(d, x.keys.device, 2) // b may still call in scope 1
+	}
+	// Overrun: a's host says more than it may, in a call to b, which a roster taken narrows.
+	saves_later(a)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, narrow_b)))
+	testing.expect(t, a_to_b.narrowed)
+	call := node_call_method(&a.node, b.keys.device, 1, "x", nil)
+	testing.expect(t, call != 0)
+	node_flow(&a.node, call, .Data, make([]byte, CALL_WINDOW + 1, context.temp_allocator))
+	answer(a)
+	testing.expectf(t, a_to_b.fault == .None, "the session of a narrowed peer whose call overran was ended at the switch: %v", a_to_b.fault)
+	sim_settle(&s)
+	testing.expect(t, len(told.faults) == 1 && len(told.faults[0]) == 1 && told.faults[0][0] == u8(Call_Fault.Overrun), "the overrun call was not said to be so once the roster was kept")
+	// Lost: a local client's call to b, the client gone while a roster narrowing b is kept.
+	told_reset()
+	hears(b)
+	ui := sim_client(&s, a)
+	_ = said(ui)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		x := s.nodes[1]
+		draft_grant(d, x.keys.device, x.keys.signer, 1, {.Write}) // b calls in scope 1 no longer: narrowed
+	})))
+	testing.expect(t, a_to_b.narrowed)
+	f := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&f, .Call)
+	write_varint(&f, 1)
+	device := b.keys.device
+	append(&f, ..device[:])
+	write_varint(&f, 1)
+	write_bytes(&f, transmute([]byte)string("x"))
+	write_bytes(&f, nil)
+	write_u8(&f, URGENCY)
+	frame_end(&f, at)
+	testing.expect(t, session_input(ui, f[:]))
+	session_close(ui)
+	answer(a)
+	testing.expectf(t, a_to_b.fault == .None, "the session of a narrowed peer whose caller went was ended at the switch: %v", a_to_b.fault)
+}
+
+// A relay that is no member, greeted while a roster that makes it one with less is kept, is judged by what it may do
+// now, which is carry everything: narrowed, as one let in by the roster before would be.
+@(test)
+adopt_relay_greeted_meanwhile_judged_as_trusted :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a := s.nodes[0]
+	saves_later(a)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		r := s.nodes[1]
+		draft_grant(d, r.keys.device, r.keys.signer, 2, {}) // a member now, reading the signed scope alone
+	})))
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	testing.expect(t, s.links[0].a.narrowed, "a relay greeted meanwhile, which the roster taken lets carry less, was let in by the one before")
+	answer(a)
 }
