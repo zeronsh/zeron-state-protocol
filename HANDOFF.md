@@ -19,7 +19,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon 2: #82, then the #83 audit, then #85 and the stale-Recon fix.
   - Claude reviewer: #81's delta, then the convergence fix.
   - Neon 3: #73's re-check, then the #87 audit.
-  - Claude reviewer 2: errored (needs the user to sign in again). Pending: the audits of #63's last items and #78.
+  - Claude reviewer 3 (bda6db37, the replacement for 3045f7ce): the audits of #63 (fefc386) and #78.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
