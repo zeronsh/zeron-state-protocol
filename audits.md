@@ -26,7 +26,7 @@ Mode: every PR. Last 3: found, found, clean.
 | 11-30 | #88 | 792dfe5 | Claude reviewer | — | signed off |
 
 ## store and disk (store, lazy, tree, disk, log, fsync, OPFS store)
-Mode: every PR.
+Mode: every PR. Deep hunt by Claude reviewer 3 started 2026-11-30 on 114b244.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
@@ -39,7 +39,7 @@ Mode: every PR.
 | 11-30 | #40 | 28f5cd3 | Neon | LOW | log_truncate discards errors; Windows dir_make accepts a file; fix-forward |
 
 ## find
-Mode: every PR. Deep hunt by Claude reviewer 3 started 2026-11-30. #112 (the HIGH's fix) merged; post-merge audit: Claude reviewer 3.
+Mode: every PR. Deep hunt by Claude reviewer 3, 2026-11-30, finished: 3 HIGH (1 fixed by #112, 2 joins with the sweep helper) and 1 LOW; rights, lifecycle, on-disk index and correctness found clean.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|

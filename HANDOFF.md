@@ -20,7 +20,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer: free; ws-mask when it's up.
   - Neon 3: a second look at #111; then timer-audit (post-merge).
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: the #112 audit, the find/ hunt, then #104's next head.
+  - Claude reviewer 3: the store/durability deep hunt; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
