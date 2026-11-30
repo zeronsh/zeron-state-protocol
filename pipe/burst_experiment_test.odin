@@ -4,6 +4,8 @@ package pipe
 import "core:fmt"
 import "core:math"
 import "core:math/rand"
+import "core:os"
+import "core:strconv"
 import "core:testing"
 
 EXP_SEEDS :: #config(EXP_SEEDS, 300)
@@ -145,8 +147,14 @@ last_heard :: proc(b: ^Burst, who: int, delay: Time) -> Time {
 
 @(test)
 burst_experiment :: proc(t: ^testing.T) {
+	// One cell, if EXP_RTT (ms) and EXP_LOSS (%) say so, so that a long grid runs a cell at a time.
+	only_rtt, _ := strconv.parse_int(os.get_env("EXP_RTT", context.temp_allocator))
+	only_loss, _ := strconv.parse_int(os.get_env("EXP_LOSS", context.temp_allocator))
 	for rtt_ms in ([]Time{600, 3000, 6000, 9000}) {
 		for loss in ([]f64{0.05, 0.1, 0.2}) {
+			if (only_rtt != 0 && Time(only_rtt) != rtt_ms) || (only_loss != 0 && only_loss != int(loss * 100 + 0.5)) {
+				continue
+			}
 			deaths, unjustified := 0, 0
 			for seed in 0 ..< EXP_SEEDS {
 				rtt := rtt_ms * MS
