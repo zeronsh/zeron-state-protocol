@@ -93,12 +93,25 @@ host_hands_a_child_nothing :: proc(t: ^testing.T) {
 		testing.expect(t, host.space_open(&b, space) != nil, "the space is held by the child after its node was done")
 		host.host_destroy(&b)
 	}
-	// Bound as nothing else is, without any option that would let it share a port: had by nothing still.
-	// By core:net's sockets, which need no event loop, this thread's being let go of with the node's.
-	if s, e := net.create_socket(.IP4, .TCP); testing.expect(t, e == nil) {
-		testing.expectf(t, net.bind(s, listening) == nil, "the port the node listened on, %d, is held by the child", listening.port)
-		net.close(s)
+	// Had by nothing still. By core:net's sockets, which need no event loop, this thread's being let go of with the
+	// node's. The listening port, as a new node would listen there: on Linux and macOS with SO_REUSEADDR, as nbio's and
+	// core:net's listeners ask, so that what is left of the connection the node had does not stand in the way. Closed
+	// by both ends, it may be in LAST_ACK a moment after the node is done, until the peer's last ACK is taken in (under
+	// load, later than this), and is no process's. A plain bind fails against it there (it did, once, in CI); a
+	// listener the child still held would fail this. On Windows bound plainly, without any option that would let it
+	// share a port: what the child would hold of it, listener or connection, fails that, and a connection closing
+	// does not.
+	when ODIN_OS == .Windows {
+		if s, e := net.create_socket(.IP4, .TCP); testing.expect(t, e == nil) {
+			testing.expectf(t, net.bind(s, listening) == nil, "the port the node listened on, %d, is held by the child", listening.port)
+			net.close(s)
+		}
+	} else {
+		if s, e := net.listen_tcp(listening); testing.expectf(t, e == nil, "the port the node listened on, %d, is held by the child: %v", listening.port, e) {
+			net.close(s)
+		}
 	}
+	// Bound plainly: UDP leaves nothing of the node's behind once it is done.
 	if s, e := net.create_socket(.IP4, .UDP); testing.expect(t, e == nil) {
 		testing.expectf(t, net.bind(s, {net.IP4_Any, udp}) == nil, "the node's UDP port, %d, is held by the child", udp)
 		net.close(s)
