@@ -387,7 +387,8 @@ A row that comes into a watched range is sent whole. So is one that moves while 
 slipped from a part not yet compared to one already passed. Whole is all of a row's cells, not all at once: a row is sent as far as there is
 room, and the rest after, so its cells may come in more than one Cells frame, and a watcher may hold a row's place before its values, as it may
 of a row written a cell at a time. What a watch was owed has all come once Synced says so. A row that was nowhere comes into every range at once. A row that leaves is sent the cell that moved it. Cells that arrived ahead of their
-row's first place become visible with it, and the row is then sent whole to everyone, its sender included.
+row's first place become visible with it, and the row is then sent whole to everyone, its sender included; a partial replica
+keeps such a row on record too, where it may offer it, as it does what it wrote, for whoever gave it those cells may no longer hold them.
 
 An owner that cannot keep up may drop what it owes a watch and instead reconcile it afresh; to a local client it says Synced with *restart*, resends
 the range, and says Synced again: rows not mentioned between are gone. *settled* says that a full replica has confirmed the range, and that none
