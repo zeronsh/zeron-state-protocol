@@ -348,8 +348,12 @@ export class Node {
   }
 
   /**
-   * Presents this to relays from now on, rather than what it was opened with: as when that has expired. A relay that has
-   * not let this device in yet, or that it is waiting to try again, is dialled again at once; one that has is not.
+   * Presents this to relays from now on, rather than what it was opened with: as when that has expired. The same as it
+   * has changes nothing. Another is presented by whatever is dialled from now on, and by what is dialled already once its
+   * handshake ends, nothing being cut short for it; a relay that refused the one before is dialled again with it soon, a
+   * second after it was last dialled at the soonest. A session one has let in is asked whether it is still there, and its
+   * relay dialled with this to stand by, carrying nothing: let go of should the session answer, or put in its place, in the
+   * same step, should the relay let it in first. See web/wasm/node.odin's credential_set.
    */
   setCredential(credential: string | Uint8Array): void {
     this.#working();

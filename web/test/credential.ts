@@ -104,4 +104,41 @@ await test(async () => {
   await node.close();
   console.log(`ok   a credential changed 10 times in 200 ms, its relay refusing it, dials ${dialled} more times`);
 });
+// The same credential given again, well into a wait longer than two seconds after refusals, and more than a second after
+// the last dial: still nothing, the wait being for a credential that has not changed. (Within a second of the last dial,
+// as above, a credential changed would not be dialled for either: this is what tells the same from another.)
+await test(async () => {
+  const { Socket, seen } = sockets("refused", 0);
+  const node = await device(Socket);
+  for (let i = 0; i < 300 && seen.made < 5; i++) await sleep(20); // refused five times: the wait now 3.2 s or more
+  const last = performance.now();
+  const before = seen.made;
+  await sleep(1200);
+  for (let i = 0; i < 10; i++) node.setCredential("first"), await sleep(20);
+  await sleep(500);
+  const dialled = seen.made - before;
+  assert.equal(dialled, 0, `the same credential given 10 times, ${(performance.now() - last).toFixed(0)} ms into a wait of 3 s or more, dialled ${dialled} times`);
+  await node.close();
+  console.log("ok   the same credential given 10 times well into a long wait after refusals dials nothing");
+});
+
+// The clock set back five minutes, as a machine's may be, while the device waits to dial a relay that refused it: another
+// credential is dialled for soon all the same, by a clock that only goes forward, not five minutes on.
+await test(async () => {
+  const { Socket, seen } = sockets("refused", 0);
+  const node = await device(Socket);
+  for (let i = 0; i < 100 && seen.made < 3; i++) await sleep(20);
+  const real = Date.now;
+  Date.now = () => real() - 300000;
+  try {
+    const before = seen.made;
+    node.setCredential("good");
+    for (let i = 0; i < 100 && seen.made === before; i++) await sleep(20);
+    assert(seen.made > before, "the clock set back, a credential given was not dialled for in 2 s");
+  } finally {
+    Date.now = real;
+  }
+  await node.close();
+  console.log("ok   a credential given as the clock is set back five minutes is dialled for at once");
+});
 process.exit(failed ? 1 : 0);
