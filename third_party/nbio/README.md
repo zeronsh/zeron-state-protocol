@@ -89,6 +89,20 @@ Windows, `impl_windows.odin`:
   wrote, later, into the OVERLAPPED and the buffers of what had been let go of. A handle is the loop's it was made on,
   or tied to: one loop's operation on another's handle completes by that other's port, which hands it on, and so is
   to be done with before that other loop is let go of. Tests: `host/loops_test.odin`.
+- `_Event_Loop.timer`, `timer_init`, `wait_for`, `timer_set`, `timer_fired`, `__tick`: a wait for a time is timed by a
+  high-resolution waitable timer of the loop's own (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`, Windows 10 1803 and
+  later), whose firing a wait completion packet (`NtAssociateWaitCompletionPacket`) puts on the loop's port, and the
+  port waits for as long as it takes. The timer is set only while a wait has a time, set again only when that time
+  moves by more than 50 µs, and cancelled when nothing is due: a loop with nothing due is woken by nothing, and nothing
+  of the process's clock is changed (no `timeBeginPeriod`). Where the system has no such timer, or `timer_fallback` is
+  set on the thread (for tests), the wait is the port's, as before. The release waited by the port's own timeout, in
+  whole milliseconds, which ends on the system's clock interrupt, every 15.6 ms: a timeout of 5 ms fired some 11 ms
+  late, a lone message was acknowledged after 15.7 ms instead of `ACK_DELAY`'s 5, and so on for every timer of ZSP's.
+  Tests: `host/timers_test.odin`, `host/timers_windows_test.odin`; `./x bench timers` measures it.
+- `__tick`: the timeouts due once the loop has waited are fired in the tick that waited, as on Linux and macOS. The
+  release fired them at the start of the next tick, which then waited again for whatever came next, so that a caller
+  ticking until a timeout fired waited for something else besides. Test: `host/timers_test.odin`
+  (`loop_fires_a_timeout_in_the_tick_that_waits_for_it`).
 - `_create_socket`, `_open_sync`, `_associate_handle`, `_associate_socket`: what cannot be tied to the loop's port is
   closed, and refused with an error (`Association_Error.No_Event_Loop`, new, where the thread has no loop). The release
   asserted it always could be: with no loop on the thread it was tied to the shared port, or, with no loop left in the
