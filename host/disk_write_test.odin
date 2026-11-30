@@ -191,3 +191,36 @@ writes_held_are_bounded :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, most <= WRITES_HELD + len(bytes), "%d bytes held, asked to be written and not yet, beyond %d", most, WRITES_HELD)
 }
+
+// A write waits for the writes asked of its file before it, not for an fsync: one under way that takes long, as on a
+// disk whose fsyncs do, does not hold every write asked meanwhile in memory, waiting for it. The fsync after them waits
+// for all before it.
+@(test)
+writes_are_not_held_behind_an_fsync :: proc(t: ^testing.T) {
+	dir := held_dir(t, "zsp-behind-*")
+	defer delete(dir)
+	defer os.remove_all(dir)
+	h: Host
+	d: File_Disk
+	disk := held_disk(t, &h, &d, file_in(dir, "a"))
+	defer held_end(&h, &d)
+	bytes := make([]byte, 100)
+	defer delete(bytes)
+	testing.expect(t, disk.log_write(disk.data, 0, bytes))
+	held_do(&h, 0)
+	testing.expect(t, disk.log_sync_start(disk.data, 9)) // under way, not done
+	testing.expect(t, disk.log_write(disk.data, 100, bytes))
+	writes, syncs := 0, 0
+	for op in held {
+		writes += int(!op.sync)
+		syncs += int(op.sync && op.file.file != nil)
+	}
+	testing.expectf(t, syncs == 1 && writes == 1, "a write asked while an fsync of its file is under way waits for it: %d writes and %d fsyncs given", writes, syncs)
+	// And an fsync asked after it waits for it.
+	testing.expect(t, disk.log_sync_start(disk.data, 10))
+	n := 0
+	for op in held {
+		n += int(op.sync && op.file.file != nil)
+	}
+	testing.expect_value(t, n, 1)
+}

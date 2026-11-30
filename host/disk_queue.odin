@@ -64,6 +64,7 @@ Disk_Op :: struct {
 	page:  ^zsp.Page, // or a page taken, which it writes in a block of zsp.PAGE_SIZE
 	at:    i64, // where the write goes
 	doomed: bool, // given once its file or disk had failed: not made, and failed (see disk_give)
+	given:  bool, // to a thread: see disk_next
 	kept:  bool, // the disk's still once done, which reads from it until it lets go of it (see File_Disk.pages)
 	done:  bool, // of one kept, done, and seen to
 	token: u64, // from the store
@@ -106,8 +107,7 @@ Disk_File :: struct {
 	failed:  bool, // an fsync of it failed: none after is said to have succeeded
 	closing: bool, // let go of: closed once its queue is empty
 	segment: u64, // the log's segment it is the file of, plus one; or 0
-	after:   u64, // the file whose writes are all to be made before anything asked of this is: see disk_may
-	held:    bool, // what it is to do next waits for that, not yet given the thread
+	after:   u64, // the file whose writes are all to be made before any write asked of this is: see disk_may
 	id:      u64, // never another's, as a handle's address may be once the handle is closed
 	owner:   u64, // the disk whose file it is (File_Disk.id), which a failure of it fails for good: see disk_owner_failed
 }
@@ -115,10 +115,12 @@ Disk_File :: struct {
 // What the thread is given, and gives back. Guarded by `lock`, but for `files` and `answers`, the loop's alone.
 @(private)
 Disk_Queue :: struct {
-	thread:   ^thread.Thread,
+	syncer:   ^thread.Thread, // of the fsyncs
+	writer:   ^thread.Thread, // and of the writes, which wait for no fsync before them
 	lock:     sync.Mutex,
 	cond:     sync.Cond,
-	todo:     [dynamic]^Disk_Op, // given the thread, in turn
+	todo:     [dynamic]^Disk_Op, // fsyncs given the thread, in turn
+	writes:   [dynamic]^Disk_Op, // writes given the writer, in turn
 	done:     ^Disk_Op,
 	stopping: bool,
 	files:    [dynamic]^Disk_File,
@@ -261,26 +263,41 @@ disk_sync_ask :: proc(h: ^Host, token: u64, owner: u64, dir: Disk_Dir_Ask, files
 @(private)
 disk_ask :: proc(h: ^Host, x: ^Disk_File, op: ^Disk_Op) {
 	append(&x.queue, op)
-	if len(x.queue) == 1 {
-		disk_next(h, x)
-	}
+	disk_next(h, x)
 }
 
-// Gives the thread what a file is to do next, unless it is to wait for another's writes (Disk_File.after): so that a
-// log written on in a segment after another is written in the order asked, whatever becomes of the process. Its writes
-// of one segment made after those of the next, killed between, it would leave the next with what follows a gap, which
-// it would read back as following on: commits without some made before them.
+// Gives the threads what of a file may be done now. An fsync, once all asked of the file before it is done: so it
+// keeps every write asked before it. A write, once every write asked of the file before it is done, whatever fsyncs
+// are under way: so a disk whose fsyncs take long does not hold writes in memory meanwhile, waiting for them, as one
+// thread for both did, a device brought level holding 8 MiB of them, not what a write takes. What an fsync under way
+// keeps of a write made meanwhile is nothing anyone counts on: the next one is asked for it. And no write of a
+// segment until every write of the one the log went on from is done (Disk_File.after): so that a log written on in
+// a segment after another is written in the order asked, whatever becomes of the process. Its writes of one segment
+// made after those of the next, killed between, it would leave the next with what follows a gap, which it would read
+// back as following on: commits without some made before them.
 @(private)
 disk_next :: proc(h: ^Host, x: ^Disk_File) {
-	if disk_may(h, x) {
-		x.held = false
-		disk_give(h, x.queue[0])
-	} else {
-		x.held = true
+	pending, writing := false, false // before, given and not yet done: anything, a write
+	for op in x.queue {
+		if op.given {
+			pending = true
+			writing ||= !op.sync
+			continue
+		}
+		if op.sync {
+			if pending {
+				return
+			}
+		} else if writing || !disk_may(h, x) {
+			return
+		}
+		disk_give(h, op)
+		pending = true
+		writing ||= !op.sync
 	}
 }
 
-// Whether what a file is to do next may be done: whether every write asked of the file it waits for is done.
+// Whether a write of a file may be made: whether every write asked of the file it waits for is done.
 @(private)
 disk_may :: proc(h: ^Host, x: ^Disk_File) -> bool {
 	if x.after == 0 {
@@ -308,31 +325,36 @@ disk_give :: proc(h: ^Host, op: ^Disk_Op) {
 	// not would leave a gap in the log, which, killed before the failure was seen to, a process would read past as
 	// though it were whole, and so take later commits without some made before them.
 	op.doomed = op.file.failed || q.failed[op.file.owner]
+	op.given = true
 	if q.hook != nil {
 		q.hook(h, op)
 		return
 	}
-	if q.thread == nil {
-		q.thread = thread.create_and_start_with_poly_data(h, disk_work)
+	if op.sync && q.syncer == nil {
+		q.syncer = thread.create_and_start_with_poly_data2(h, false, disk_work)
+	}
+	if !op.sync && q.writer == nil {
+		q.writer = thread.create_and_start_with_poly_data2(h, true, disk_work)
 	}
 	sync.guard(&q.lock)
-	append(&q.todo, op)
+	append(&q.writes if !op.sync else &q.todo, op)
 	sync.cond_broadcast(&q.cond)
 }
 
 @(private = "file")
-disk_work :: proc(h: ^Host) {
+disk_work :: proc(h: ^Host, writes: bool) {
 	q := &h.disk
+	todo := &q.writes if writes else &q.todo
 	sync.lock(&q.lock)
 	for {
-		for len(q.todo) == 0 && !q.stopping {
+		for len(todo) == 0 && !q.stopping {
 			sync.cond_wait(&q.cond, &q.lock)
 		}
-		if len(q.todo) == 0 {
+		if len(todo) == 0 {
 			break
 		}
-		op := q.todo[0]
-		ordered_remove(&q.todo, 0)
+		op := todo[0]
+		ordered_remove(todo, 0)
 		sync.unlock(&q.lock)
 		disk_do(op)
 		sync.lock(&q.lock)
@@ -385,7 +407,7 @@ disk_advance :: proc(h: ^Host) {
 		sync.guard(&q.lock)
 		done, q.done = q.done, nil
 	}
-	// In the order done, which is each file's own order.
+	// In the order done: of each file, its writes in their order, and each fsync after all before it.
 	ordered: [dynamic]^Disk_Op
 	defer delete(ordered)
 	for op := done; op != nil; op = op.next {
@@ -393,8 +415,15 @@ disk_advance :: proc(h: ^Host) {
 	}
 	#reverse for op in ordered {
 		x := op.file
-		assert(len(x.queue) > 0 && x.queue[0] == op)
-		ordered_remove(&x.queue, 0)
+		at := -1
+		for y, i in x.queue {
+			if y == op {
+				at = i
+				break
+			}
+		}
+		assert(at >= 0)
+		ordered_remove(&x.queue, at)
 		x.failed ||= !op.ok
 		if !op.ok && x.owner != 0 {
 			q.failed[x.owner] = true // and so is every sync of that disk's from now on, of whatever file
@@ -421,9 +450,7 @@ disk_advance :: proc(h: ^Host) {
 			delete(op.bytes)
 			free(op)
 		}
-		if len(x.queue) > 0 {
-			disk_next(h, x)
-		} else if x.closing || x.file == nil {
+		if len(x.queue) == 0 && (x.closing || x.file == nil) {
 			if x.file != nil {
 				os.close(x.file)
 			}
@@ -436,12 +463,10 @@ disk_advance :: proc(h: ^Host) {
 			disk_file_free(x)
 		}
 	}
-	// And what waited for the writes of a file now done with them.
+	// And what may be done now, of every file: as what waited for another's writes.
 	if len(ordered) > 0 {
 		for x in q.files {
-			if x.held {
-				disk_next(h, x)
-			}
+			disk_next(h, x)
 		}
 	}
 }
@@ -635,14 +660,17 @@ disk_end :: proc(h: ^Host) {
 	delete(q.failed)
 	delete(q.groups)
 	delete(q.answers)
-	if q.thread != nil {
-		sync.lock(&q.lock)
-		q.stopping = true
-		sync.cond_broadcast(&q.cond)
-		sync.unlock(&q.lock)
-		thread.join(q.thread)
-		thread.destroy(q.thread)
+	sync.lock(&q.lock)
+	q.stopping = true
+	sync.cond_broadcast(&q.cond)
+	sync.unlock(&q.lock)
+	for t in ([]^thread.Thread{q.syncer, q.writer}) {
+		if t != nil {
+			thread.join(t)
+			thread.destroy(t)
+		}
 	}
 	delete(q.todo)
+	delete(q.writes)
 	q^ = {}
 }
