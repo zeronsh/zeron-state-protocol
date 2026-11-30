@@ -126,6 +126,7 @@ Mode: every PR.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
+| 11-30 | #111 (post-merge, 2nd look) | 2187efc | Neon 3 | HIGH | stream_fail holds about 16 MiB of pieces and a live session or dialer for FAIL_WAIT (no cap on failing; a relay black hole); MEDIUM: TLS decrypts while shut; MEDIUM: close_notify goes deaf, and a half-shut with no Close; LOW: ws_fault ordering. Fix-forward: ws-fail-fixes |
 | 11-30 | #78 (post-merge) | a0b7db8 | Claude reviewer 3 | LOW | zspd echoes reserved or invalid close codes; fix-forward ws-close-codes |
 | 11-30 | #67 | a8464d4 | Claude reviewer | LOW | test environment only: local workerd's one-time SQLite and R2 creation stalls; follow-up durable-warm |
 | 11-30 | #93 | ef35ba8 | Claude reviewer | — | clean; signed off. A pre-existing note: a Close reason that isn't valid UTF-8 should get 1007; into the e2e fix-forward |
