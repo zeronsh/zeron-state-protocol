@@ -165,7 +165,10 @@ sync_file :: proc(fd: posix.FD) -> bool {
 // Holds a file's lock against every other that takes it, in another process or in another thread of this one, until let
 // go of: blocking until it is free. flock's, an open file's, which neither lets another thread of the process through,
 // as a process's own lock (lockf) would, nor is let go of when another file of the process on it is closed.
-File_Lock :: distinct posix.FD
+File_Lock :: struct {
+	fd:  posix.FD,
+	pid: posix.pid_t, // the process that took it: see file_unlock
+}
 
 @(private)
 file_lock :: proc(path: string, waiting: proc(path: string) = nil) -> (lock: File_Lock, ok: bool) {
@@ -182,19 +185,24 @@ file_lock :: proc(path: string, waiting: proc(path: string) = nil) -> (lock: Fil
 		}
 		waiting(path)
 	} else if waiting != nil {
-		return File_Lock(fd), true
+		return {fd, posix.getpid()}, true
 	}
 	if !lock_file(fd, LOCK_EX) {
 		posix.close(fd)
 		return
 	}
-	return File_Lock(fd), true
+	return {fd, posix.getpid()}, true
 }
 
+// Lets go of a file's lock: of the lock itself, by whoever took it, and then of the file. A process forked from the one
+// that took it shares the lock's opening, and only closes its copy, which leaves the lock to whoever took it: letting go
+// of the lock itself, as the child would by letting go of all as its parent does, would let it go for the parent too.
 @(private)
 file_unlock :: proc(lock: File_Lock) {
-	flock_let_go(posix.FD(lock))
-	posix.close(posix.FD(lock))
+	if lock.pid == posix.getpid() {
+		flock_let_go(lock.fd)
+	}
+	posix.close(lock.fd)
 }
 
 // Lets go of flock's lock of an open file at once: closing the file lets go of it only once nobody else has the opening
@@ -207,7 +215,10 @@ flock_let_go :: proc(fd: posix.FD) {
 }
 
 // A store's directory held: see hold.odin.
-Dir_Lock :: distinct posix.FD
+Dir_Lock :: struct {
+	fd:  posix.FD,
+	pid: posix.pid_t, // the process that took it: see dir_unlock
+}
 
 // Holds the lock file of a store's directory, made if there is none, without waiting; or says why not.
 @(private)
@@ -226,27 +237,27 @@ dir_lock :: proc(path: string) -> (lock: Dir_Lock, held: Hold) {
 				fd = open_file(name, {.RDWR, .CLOEXEC, .NOFOLLOW})
 			}
 			if fd < 0 {
-				return Dir_Lock(-1), .Unwritable
+				return {fd = -1}, .Unwritable
 			}
 		case .EROFS:
-			return Dir_Lock(-1), .Unwritable
+			return {fd = -1}, .Unwritable
 		case:
-			return Dir_Lock(-1), .Failed
+			return {fd = -1}, .Failed
 		}
 	}
 	st: posix.stat_t
 	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
 		posix.close(fd) // nor anything but a file
-		return Dir_Lock(-1), .Failed
+		return {fd = -1}, .Failed
 	}
 	if st.st_mode & {.IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH} != {} {
 		posix.fchmod(fd, {.IRUSR, .IWUSR}) // as made by another, readable by others, as it is kept from now on
 	}
 	if held = lock_held(fd); held != .Held {
 		posix.close(fd)
-		return Dir_Lock(-1), held
+		return {fd = -1}, held
 	}
-	return Dir_Lock(fd), .Held
+	return {fd, posix.getpid()}, .Held
 }
 
 // Where a directory is, as the system takes its path, for this turn: one there is, resolved as the system resolves it,
@@ -319,8 +330,12 @@ dir_names :: proc(dir: string) -> []string {
 	}
 }
 
-// Lets go of a store's directory, its files being closed already: at once, whoever else has its lock file's opening.
+// Lets go of a store's directory, its files being closed already: at once, whoever else has its lock file's opening. By a
+// process forked from the one that held it, only its copy of the file is closed, as file_unlock does, and the directory
+// stays held by whoever held it.
 dir_unlock :: proc(lock: Dir_Lock) {
-	lock_let_go(posix.FD(lock))
-	posix.close(posix.FD(lock))
+	if lock.pid == posix.getpid() {
+		lock_let_go(lock.fd)
+	}
+	posix.close(lock.fd)
 }

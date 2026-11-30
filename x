@@ -152,6 +152,12 @@ test)
 		(odin test $p -out:build/$p-test$EXE $STRICT $SMALL $one -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
 		pids="$pids $!:$p"
 	done
+	# And what a process forked from one holding a store does to it, in a binary of its own: its child shares every file
+	# the tests beside it have open. There is no fork on Windows.
+	if [ -z "$EXE" ]; then
+		(odin test host/forked -out:build/forked-test $STRICT >build/forked.log 2>&1 || echo forked >>build/failed; cat build/forked.log) &
+		pids="$pids $!:forked"
+	fi
 	# And quiet's, through which alone a test quiets what is said (tests/testlog): that it loses none of its failures.
 	(odin test tests/testlog -out:build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
 	pids="$pids $!:testlog"

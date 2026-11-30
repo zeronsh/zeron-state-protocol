@@ -135,7 +135,7 @@ hold_let_go_whoever_else_has_it :: proc(t: ^testing.T) {
 	if !testing.expectf(t, held == .Held, "not held: %v", held) {
 		return
 	}
-	other, had := opening_for_test(Opening(lock))
+	other, had := opening_for_test(lock)
 	testing.expect(t, had, "the lock file's opening could not be had again")
 	dir_unlock(lock)
 	again, free, _ := dir_try(dir)
@@ -150,7 +150,7 @@ hold_let_go_whoever_else_has_it :: proc(t: ^testing.T) {
 	if !testing.expect(t, starting) {
 		return
 	}
-	other, had = opening_for_test(Opening(start))
+	other, had = opening_for_test(start)
 	testing.expect(t, had, "the start's lock file's opening could not be had again")
 	dir_started(start)
 	testing.expect(t, start_free_for_test(dir), "a node's start let go of is held still, while another has its lock file's opening")

@@ -23,8 +23,9 @@ import "core:path/filepath"
 // after another let go would otherwise be told the store is in use.
 //
 // A process forked shares its parent's open files, and with them the lock, until it ends or execs, which lets go of every
-// file here, all being opened close-on-exec: an embedder that forks and does not exec closes them in the child, by
-// closing them alone, never by dir_unlock, which would let go of the parent's lock.
+// file here, all being opened close-on-exec. One that does not exec, and lets go of all as its parent would (by
+// host_destroy, say), only closes its copies: a lock is let go of itself only by the process that took it, as letting go
+// of it in the child would let it go for the parent too (Dir_Lock.pid).
 //
 // A lock on a file system shared with other machines may not hold: one machine's lock may not be seen by another, or may
 // be lost while it is held, when the server or the network is slow. So a store on one is refused, where that can be told,
