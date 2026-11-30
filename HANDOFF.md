@@ -16,7 +16,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
   - Neon: #115 at 52770b1; #114's next head; #56's next head.
-  - Neon 2: post-merge audits of #82 (65fb723), #109 (789577f) and #117 (e79b84f).
+  - Neon 2: the zsp core deep hunt (hostile peer with valid keys).
   - Claude reviewer: client hunt done; next: ws-fail-fixes (pre-merge), then the client-fix PRs' audits.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
@@ -50,7 +50,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | find-joins | sweep | 2 | TOP: #112 audit HIGHs (exponential nested joins, new and pre-existing); Match LOW; then words_renewed at default sizes |
 | — | (Linux timer leads) | windows | 2 | a cross-thread timeout early or late; ring overflow delays timeouts 0.7 s |
 | #104 | echo-by-peer | timers | 3 | 0db65fd with Claude reviewer 3: a peer tag only among this node's own dials to one relay key; live-text echo follow-up next |
-| #115 | adopt-stage-1 | adopt | 3 | Neon HOLD at ec53c4f: P115-1/2/3 (H3 bypasses) and 2 minors; being fixed, with a single s.out choke point considered |
+| #115 | adopt-stage-1 | adopt | 3 | Neon HOLD at 52770b1: P115-4..8 (more H3 bypasses, one through the scan); gates at every writer, re-audited |
 | — | ws-fail-fixes | e2e | 2 (+ pre-merge review) | TOP: #111 second-look HIGH (16 MiB and a live session held for FAIL_WAIT), 2 MEDIUM, 1 LOW; cap h.failing |
 | — | ws-mask | e2e | 3 (wire) | §5.1: fail unmasked client frames and masked server frames with 1002 |
 | — | temp-leaks | e2e | 1 | tests remove the /tmp folders they make; ./x test checks |

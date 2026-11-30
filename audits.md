@@ -11,7 +11,7 @@ Kept by chat a40288b5. Outside the repo so it adds no churn, and outside scratch
 Each audit is logged as: date, PR, the head it ran on, the reviewer, and the result. A dash means none found.
 
 ## zsp core (session, node, rpc, window)
-Mode: every PR. Last 3: found, found, clean.
+Mode: every PR. Deep hunt by Neon 2 started 2026-11-30 on 90f2546. Last 3: found, found, clean.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
@@ -20,6 +20,7 @@ Mode: every PR. Last 3: found, found, clean.
 | 11-30 | #16 | 426440f | Neon 2 | MEDIUM | a Recon overtakes the restart barrier; LOW: a resumed row ignores fill_keeps |
 | 11-30 | #16 | 5b1d2fe | Neon 2 | — | clean; signed off; confirmed a pre-existing stale-Recon MEDIUM on main |
 | 11-30 | #100 (post-merge) | 03b7ddc | Claude reviewer 3 | LOW | compaction is O(other queue), about 11 ms each at 1M rows, plus a fill-index rebuild; fix-forward |
+| 11-30 | #115 | 52770b1 | Neon | HIGH | P115-1/2/3 fixed; new: P115-4 unclosed Cells bypass the choke point; P115-5 far_say; P115-6 session_promote; P115-7 calls_lost and Overrun; P115-8 a test leak; a minor in staged_narrows |
 | 11-30 | #115 | ec53c4f | Neon | HIGH | P115-1 flush_changes and find answers bypass H3 (revoked cells reach a revoked peer); P115-2 sessions greeted while staged bypass H3; P115-3 flow_pass leaks a Fault reason past H3 and drops held Data on a supersede. The invariant, Host.adopted and the seed-1966 fix are clean |
 | 11-30 | #88 | 5433fd0 | Claude reviewer | MEDIUM | a crash after the reveal loses the outbox entry (replay doesn't collect revealed rows) |
 | 11-30 | #91 | bd8f441 | Claude reviewer 3 | HIGH | hibernation loses comparison names, a regression |
@@ -73,6 +74,7 @@ Mode: every PR, after HIGHs.
 | 11-30 | #118 (post-merge) | 6907882 | Claude reviewer | — | clean: exact parity with host; no redirect, no storm. Note: a replayed beacon aims about 25 hellos at a named address while a link is silent (zspd too) |
 | 11-30 | #108 | 0816789 | Claude reviewer | — | clean; signed off. Old gap noted: wasm has no peer_silent re-knock |
 | 11-30 | #108 | 9b5a8da | Claude reviewer | HIGH | `told` from a rewritten knock opens the link proven at a third party, uncapped; also stale told across handshakes |
+| 11-30 | #117 (post-merge) | e79b84f | Neon 2 | — | clean (the LINK_GIVE_UP ±1 edge tested) |
 | 11-30 | #106 (post-merge) | 6347d27 | Neon | LOW | P106-1: a delayed confirm on .Waiting is taken as srtt with no bound (60 s+ leaves 7 probes, not 16); fix-forward. Also: 6 s cost could drop to 2 with adaptive spacing (experiment) |
 | 11-30 | #56 | 451f847 | Neon | HIGH | P56-7 intermediate-size acks defeat BIG_LOST (never narrows on 1420 paths); P56-8 silent narrowing in bulk closes proven links on slow or stalled paths; 2 test gaps |
 
