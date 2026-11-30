@@ -10,7 +10,10 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "../tests/testlog"
+
 import "../zsp"
+
+_ :: mem // used only where a space can be kept from opening, which on Windows it is not
 
 // A store's directory is one node's: a second, as one in another process or in this one, is told it is in use, and
 // leaves everything there as it was; once the first is done, it may. Two at once would each write over what the other
