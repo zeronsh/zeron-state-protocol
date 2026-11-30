@@ -4064,6 +4064,88 @@ do
 	assert(h.self.timers == 0, "a client closed, its pipe throwing as it dialled again, keeps something awake")
 end
 
+-- What was written and failed, or may not have been durable, is taken back from what is shown, and what it wrote over or
+-- killed is had again as the node has it: a set over a row, a row inserted, and a row deleted, refused as the right to
+-- write ends before they are said, refused by the node's Ack, or Uncertain as the pipe goes before the Ack, leave the
+-- window as the node has it, not as they would have made it. What else is pending stays.
+for _, how in { "before said", "refused by its Ack", "uncertain" } do
+	local h = harness()
+	h.run()
+	h.greet()
+	local st: any = nil
+	h.client:window({ scope = 1, list = "a", table = Note }, function(x)
+		st = x
+	end)
+	h.run()
+	local r1, r2 = "\0\0\0\1" .. string.rep("1", 12), "\0\0\0\1" .. string.rep("2", 12)
+	local function titles(): string
+		local out = {}
+		for _, r in st.rows do
+			table.insert(out, tostring(r.title))
+		end
+		return table.concat(out, ",")
+	end
+	-- As the node has them, whenever it is asked.
+	local function truth()
+		local page, _, lo, hi = watch_of(h.last(WATCH))
+		local cells = ""
+		for i, row in { r1, r2 } do
+			cells ..= cell_of(row, 2, 1, 1, h.client:_tag(1, "a") .. codec.u64(i)) .. cell_of(row, 3, 16, 2, if i == 1 then "real-1" else "alive-2")
+		end
+		h.tell(CELLS, "\0" .. cells)
+		synced(h, page, 1, lo, hi)
+	end
+	truth()
+	assert(titles() == "real-1,alive-2", titles())
+	local function watches(): number
+		local n = 0
+		for _, x in h.self.said do
+			if x.kind == WATCH then
+				n += 1
+			end
+		end
+		return n
+	end
+	local before = watches()
+	h.client:write(1, function(change)
+		change.set(r1, Note, { title = "GHOST" })
+		change.insert(Note, "a", 3, { title = "PHANTOM" })
+		change.delete(r2)
+	end)
+	local kept = false
+	h.client:write(1, function(change)
+		change.insert(Note, "a", 4, { title = "kept" })
+	end, function()
+		kept = true
+	end)
+	if how == "before said" then
+		local w = codec.writer() -- the roster, heard before the writes are said
+		codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32))
+		h.self.receive(codec.string(w))
+		h.run()
+	else
+		h.run()
+		assert(#cells_said(h) == 2)
+		assert(titles() == "GHOST,PHANTOM,kept", `shown at once, as written: {titles()}`)
+		if how == "refused by its Ack" then
+			h.tell(ACK, "\1\1") -- the first refused, the second yet to be acknowledged
+		else
+			h.self.closed()
+			h.run()
+			h.laters()
+			h.run()
+			h.tell(ROSTER, string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32)) -- read and call, as the pipe comes up again
+		end
+	end
+	if how ~= "uncertain" then
+		assert(watches() > before, `{how}: the window was not had again`)
+	end
+	truth()
+	local want = if how == "refused by its Ack" then "real-1,alive-2,kept" else "real-1,alive-2"
+	assert(titles() == want, `{how}: shown as {titles()}, not as the node has it`)
+	assert(not kept)
+end
+
 -- What was said to a pipe that went before the node acknowledged it may be durable, the node having taken it: should it
 -- never be acknowledged, as the next pipe says the client may no longer write there, says the client is refused, or the
 -- roster narrows before it is said again, it is Uncertain, never said to have failed. What was never said to a pipe is

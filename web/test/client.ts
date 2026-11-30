@@ -2244,6 +2244,57 @@ for (const why of ["no node", "no right"] as const) {
   assert.equal(h.self.timers, 0, "a client given up on keeps something awake");
 }
 
+// What was written and failed, or may not have been durable, is taken back from what is shown, and what it wrote over or
+// killed is had again as the node has it: a set over a row, a row inserted, and a row deleted, refused as the right to
+// write ends before they are said, refused by the node's Ack, or Uncertain as the pipe goes before the Ack, leave the
+// window as the node has it, not as they would have made it. What else is pending stays.
+for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
+  const h = harness();
+  h.run();
+  h.greet();
+  let st!: State<typeof Note>;
+  h.client.window({ scope: 1, list: "a", table: Note }, (x) => (st = x));
+  h.run();
+  const r1 = "\0\0\0\x01" + rep("1", 12), r2 = "\0\0\0\x01" + rep("2", 12);
+  // As the node has them, whenever it is asked.
+  const truth = () => {
+    const [page, , lo, hi] = watchOf(h.last(WATCH)!);
+    h.tell(CELLS, "\0" + [r1, r2].map((row, i) => cellOf(row, 2, 1, 1, h.client.tag(1, "a") + codec.u64(i + 1)) + cellOf(row, 3, 16, 2, i === 0 ? "real-1" : "alive-2")).join(""));
+    synced(h, page, 1, lo, hi);
+  };
+  truth();
+  assert.deepEqual(st.rows.map((r) => r.title), ["real-1", "alive-2"]);
+  const watches = h.self.said.filter((x) => x.kind === WATCH).length;
+  void h.client.write(1, (change) => {
+    change.set(codec.hex(r1), Note, { title: "GHOST" });
+    change.insert(Note, "a", 3, { title: "PHANTOM" });
+    change.delete(codec.hex(r2));
+  });
+  const kept = state(h.client.write(1, (change) => change.insert(Note, "a", 4, { title: "kept" })));
+  const readOnly = () => h.tell(ROSTER, rep("\0", 8) + "\x01\x05" + rep("k", 32)); // read and call, and no more
+  if (how === "before said") {
+    const w = codec.writer(); // the roster, heard before the writes are said
+    codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x05" + rep("k", 32)));
+    h.self.receive(codec.written(w).slice());
+    h.run();
+  } else {
+    h.run();
+    assert.equal(cellsSaid(h).length, 2);
+    assert.deepEqual(st.rows.map((r) => r.title), ["GHOST", "PHANTOM", "kept"], "shown at once, as written");
+    if (how === "refused by its Ack") h.tell(ACK, ch(1, 1)); // the first refused, the second yet to be acknowledged
+    else {
+      h.self.closed(), h.run(), h.laters(), h.run();
+      readOnly(); // as the pipe comes up again
+    }
+  }
+  if (how !== "uncertain") assert(h.self.said.filter((x) => x.kind === WATCH).length > watches, `${how}: the window was not had again`);
+  truth();
+  const shown = st.rows.map((r) => r.title);
+  if (how === "refused by its Ack") assert.deepEqual(shown, ["real-1", "alive-2", "kept"], `${how}: shown as it would have been`);
+  else assert.deepEqual(shown, ["real-1", "alive-2"], `${how}: shown as it would have been`);
+  assert(!kept.settled);
+}
+
 // What was said to a pipe that went before the node acknowledged it may be durable, the node having taken it: should it
 // never be acknowledged, as the next pipe says the client may no longer write there, says the client is refused, or the
 // roster narrows before it is said again, it is Uncertain, never said to have failed. What was never said to a pipe is

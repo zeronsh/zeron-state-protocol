@@ -1556,6 +1556,52 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await Promise.all([node.close(), owner.close()]);
 }
 
+// What a client wrote that its node refused, its right having ended as it came, a set over a row, a row inserted and a row
+// deleted, is taken back from the window it shows, which comes to show what the node holds: whether the node refuses them
+// in its Ack, the roster changed before its turn took them, or the client hears of the change before it says them, and
+// says none of them. What it wrote elsewhere is delivered.
+for (const when of ["refused in the Ack", "heard before they are said"] as const) {
+  const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
+  owner.create();
+  const one = owner.scope(true), two = owner.scope();
+  const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
+  owner.admit(node.key, one);
+  owner.admit(node.key, two);
+  const roster = () => owner.store.kept("roster").latest!;
+  assert(node.adopt(roster()));
+  const client = new Client({ connect: node.connect });
+  while (!client.may(one, "write") || !client.may(two, "write")) await new Promise((done) => setTimeout(done, 1));
+  const Item = { title: columns.string(16) };
+  let r1 = "", r2 = "";
+  await client.write(one, (change) => {
+    r1 = change.insert(Item, "x", 1, { title: "real-1" });
+    r2 = change.insert(Item, "x", 2, { title: "alive-2" });
+  });
+  let shown: (string | undefined)[] = [];
+  let changed = () => {};
+  client.window({ scope: one, list: "x", table: Item }, (st) => ((shown = st.rows.map((r) => r.title)), changed()));
+  const showing = async (want: string[]) => {
+    while (JSON.stringify(shown) !== JSON.stringify(want)) await new Promise<void>((done) => (changed = done));
+  };
+  await showing(["real-1", "alive-2"]);
+  const downgrade = () => (owner.admit(node.key, one, { write: false, call: true }), assert(node.adopt(roster())));
+  if (when === "heard before they are said") downgrade(); // which the node tells the client in its turn, before the client's
+  void client.write(one, (change) => {
+    change.set(r1, Item, { title: "GHOST-MUTATION" });
+    change.insert(Item, "x", 3, { title: "PHANTOM-INSERT" });
+    change.delete(r2);
+  });
+  if (when === "refused in the Ack") downgrade(); // before the client's turn says them: the node refuses them as they come
+  const other = client.write(two, (change) => change.insert(Item, "y", 1, { title: "elsewhere" }));
+  await other;
+  const deadline = setTimeout(() => assert.fail(`${when}: the window shows ${JSON.stringify(shown)}`), 5000);
+  await showing(["real-1", "alive-2"]);
+  clearTimeout(deadline);
+  assert(client.ready && !client.may(one, "write"));
+  await assert.rejects(client.close(), /no longer write/);
+  await Promise.all([node.close(), owner.close()]);
+}
+
 // Where a relay keeps a space, a proxy's query staying at the end.
 assert.equal(spaceUrl("wss://relay.example/", "ab"), "wss://relay.example/ab");
 assert.equal(spaceUrl("wss://relay.example/zsp?key=1", "ab"), "wss://relay.example/zsp/ab?key=1");

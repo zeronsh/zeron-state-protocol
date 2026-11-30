@@ -16,6 +16,7 @@ Reader_Client :: struct {
 	refused: [dynamic]u64, // Cells Acks said were not taken, by their sequence
 	seq:     u64, // of the last Cells it sent
 	acked:   u64, // all up to which an Ack said was durable, or refused
+	rights:  map[Scope]Rights, // as the latest Roster said
 }
 
 @(private)
@@ -46,6 +47,7 @@ reader_close :: proc(c: ^Reader_Client) {
 	delete(c.by)
 	delete(c.body)
 	delete(c.refused)
+	delete(c.rights)
 	c^ = {}
 }
 
@@ -57,6 +59,15 @@ reader_hear :: proc(t: ^testing.T, c: ^Reader_Client) {
 		frame := read_bytes(&r)
 		f := Reader{buf = frame[1:]}
 		#partial switch Message(frame[0]) {
+		case .Roster:
+			clear(&c.rights)
+			_ = read_u64(&f)
+			for f.pos < len(f.buf) && !f.bad {
+				scope := Scope(read_varint(&f))
+				c.rights[scope] = transmute(Rights)(read_u8(&f) & ~u8(SAYS_WHOSE))
+				_ = read_key32(&f)
+			}
+			testing.expect(t, read_done(&f))
 		case .Author:
 			number := u32(read_varint(&f))
 			c.devices[number] = read_key32(&f)
@@ -186,6 +197,10 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	hear(t, &s, &me, &other, &plain, &gate)
 	testing.expect(t, me.authors[0] == "ann" && me.devices[0] == a.keys.device)
 	testing.expect_value(t, gate.authors[0], "zoe")
+	// And it is told so: it may not write, or call, where it would be believed about for whom, as it would not be.
+	testing.expectf(t, .Write not_in gate.rights[SHOWN] && .Call not_in gate.rights[SHOWN] && .Call not_in gate.rights[HOME], "told it may %v, %v", gate.rights[SHOWN], gate.rights[HOME])
+	testing.expectf(t, .Write in gate.rights[HOME] && .Read in gate.rights[SHOWN], "told it may %v, %v", gate.rights[SHOWN], gate.rights[HOME])
+	testing.expectf(t, .Write in me.rights[SHOWN], "its own told it may %v", me.rights[SHOWN])
 
 	// One's own device says so without a word.
 	first := reader_write(a, &me, SHOWN, "mine")
@@ -232,6 +247,7 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	hear(t, &s, &me, &other, &gate, &max)
 	testing.expect_value(t, other.authors[other.by[zoe]], "zoe")
 	testing.expect_value(t, other.authors[other.by[his]], "max")
+	testing.expectf(t, .Write in gate.rights[SHOWN], "let, and told it may %v", gate.rights[SHOWN])
 	testing.expect(t, other.devices[other.by[zoe]] == b.keys.device)
 	// Whom one may take the word of, one may take the word of whenever it was given: it could say now what it did then.
 	testing.expect_value(t, other.authors[other.by[forged]], "ann")
@@ -257,7 +273,9 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	reader_watch(&again, 1, SHOWN)
 	hear(t, &s, &again)
 	testing.expect_value(t, again.authors[again.by[zoe]], "zoe")
-	_ = reader_write(b, &gate, SHOWN, "no more")
+	hear(t, &s, &gate)
+	testing.expectf(t, .Write not_in gate.rights[SHOWN], "no longer, and told it may %v", gate.rights[SHOWN])
+	_ = reader_write(b, &gate, SHOWN, "no more") // as one would that had not heard
 	hear(t, &s, &gate)
 	testing.expect(t, !gate.s.closing && gate.refused[len(gate.refused) - 1] == gate.seq)
 	// So is what was put together since, of what was written then.

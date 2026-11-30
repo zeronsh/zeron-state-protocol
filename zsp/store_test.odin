@@ -545,6 +545,62 @@ refused_each_by_the_ack_that_covers_it :: proc(t: ^testing.T) {
 	testing.expect(t, !c.s.closing)
 }
 
+// A client's Cells are numbered each after the one before, from 1: one numbered otherwise is malformed, and ends its
+// session, rather than have an Ack say less than was taken, name what it refused twice, or what an Ack said already.
+@(test)
+cells_numbered_out_of_turn_are_malformed :: proc(t: ^testing.T) {
+	state := seeded(45)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	nowhere := Id{u64(Scope(77)) << 32, 1} // a scope this node may not write in
+	refused :: proc(x: ^Sim_Node, c: ^Reader_Client, row: Id) {
+		x.node.now += 1000
+		c.seq += 1
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Cells)
+		write_varint(&w, c.seq)
+		cell := Cell{row, 16, .Value, node_stamp(&x.node), nil}
+		write_cell(&w, &cell, false)
+		frame_end(&w, at)
+		session_input(c.s, w[:])
+	}
+	for how in ([]string{"lower, refused", "the same, refused", "the same, taken", "0", "lower after an Ack"}) {
+		c := reader_open(x, "as ann")
+		defer reader_close(&c)
+		reader_hear(t, &c)
+		switch how {
+		case "0":
+			c.seq = max(u64) // so that it is 0, as one more wraps
+			_ = reader_write(x, &c, 1, "zero")
+		case "lower, refused":
+			c.seq = 9
+			_ = reader_write(x, &c, 1, "ten")
+			c.seq = 4
+			refused(x, &c, nowhere) // 5
+		case "the same, refused":
+			refused(x, &c, nowhere)
+			c.seq -= 1
+			refused(x, &c, nowhere)
+		case "the same, taken":
+			_ = reader_write(x, &c, 1, "one")
+			c.seq -= 1
+			_ = reader_write(x, &c, 1, "one again")
+		case "lower after an Ack":
+			c.seq = 19
+			_ = reader_write(x, &c, 1, "twenty")
+			testing.expect(t, node_sync(&x.node))
+			reader_hear(t, &c)
+			testing.expect_value(t, c.acked, 20)
+			c.seq = 14
+			refused(x, &c, nowhere) // 15
+		}
+		testing.expectf(t, c.s.closing && c.s.fault == .Malformed, "%s: %v, %v", how, c.s.closing, c.s.fault)
+	}
+}
+
 // Once storage has failed, nothing more is said: no acknowledgement, of what was synced before or not, and nothing else,
 // whatever path asks, as what was written may be lost.
 @(test)

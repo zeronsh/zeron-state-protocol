@@ -862,6 +862,7 @@ export class Client {
   #shapes = new WeakMap<Table, number>();
   #nextShape = 0;
   #seq = 0;
+  #resync = new Set<number>(); // scopes something written in failed, or may have, since: shown as the node has them, next
   #framed = 0; // the latest of what is pending framed for the pipe there is, in order
   #handed = 0; // and of it handed to a pipe, this one or one before: what the node may have taken, and not yet acknowledged
   #pending: Pending[] = [];
@@ -1220,6 +1221,7 @@ export class Client {
   // was done.
   #fail(p: Pending, e: Error): void {
     this.#pending.splice(this.#pending.indexOf(p), 1);
+    this.#unwrite(p);
     this.#settle(p);
     let told = false;
     for (const b of this.#barriers) if (b.seq >= p.seq) (b.failed = worse(b.failed, e)), (told = true);
@@ -1290,6 +1292,7 @@ export class Client {
     const typing = this.#typing;
     this.#typing = new Set();
     for (const row of typing) if (row.dirty && row.dirty.size > 0) this.#sendLive(row);
+    if (this.#resync.size > 0) this.#resynced();
     const out = this.#out;
     if (this.#abandoned) out.pos = 0; // a client given up on, or refused for good, sends nothing more
     if (out.pos > 0 && this.#wire) {
@@ -1496,6 +1499,7 @@ export class Client {
       this.#framed = p.seq;
     }
     if (this.#closed) return; // and nothing more
+    this.#resync.clear(); // all is had again, here
     for (const window of this.#windows.values()) {
       if (window.pages.length === 0) this.#open(window);
       else for (const page of window.pages) this.#watch(page);
@@ -2992,6 +2996,61 @@ export class Client {
       p.done();
     }
     if (this.#barriers.length > 0) this.#unbar();
+  }
+
+  // What was written, and never will be durable, or may or may not be, is taken back from what is shown, cell by cell: its
+  // rows as they were but for it, as far as they are known here. As far as they are not, what it wrote over, or a row it
+  // killed, they are had again as the node has them, as are all the windows and questions of its scope. What else is
+  // pending stays, whoever wrote it, and whatever is had again of what it touched merges under it.
+  #unwrite(p: Pending): void {
+    const r = codec.reader(p.body);
+    let id = "";
+    const touched = new Set<Stored>();
+    while (r.pos < r.len) {
+      const tag = codec.u8(r);
+      if (!(tag & 128)) id = codec.takeBinary(r, 16);
+      const slot = codec.u8(r), stamp = codec.takeBinary(r, 16);
+      codec.bytes(r);
+      const row = this.#rows.get(id);
+      if (!row) continue;
+      touched.add(row);
+      if ((tag & 127) === GRAVE) {
+        row.dead = false; // what it killed is had again
+        continue;
+      }
+      const v = slotOf(row, slot);
+      if (typeof v === "string") {
+        if (stampOf(v) !== stamp) continue;
+        setSlot(row, slot, undefined);
+      } else if (v?.delete(stamp)) compact(row, slot);
+      else continue;
+      forgetAuthor(row, slot, stamp);
+      if (row.texts?.has(slot)) this.#rebuild(row, slot);
+    }
+    for (const row of touched) unview(row), this.#place(row);
+    this.#resync.add(p.scope);
+    this.#later();
+  }
+
+  // Each window and question of a scope something written in was taken back from is had again, as the node has it: what
+  // the node did not say is let go of, as it is when a pipe comes up again, and what it says merges under what is pending.
+  #resynced(): void {
+    if (!this.#ready || this.#closed) return this.#resync.clear();
+    for (const scope of this.#resync) {
+      for (const window of this.#windows.values()) {
+        if (window.scope !== scope || window.denied) continue;
+        if (window.pages.length === 0) this.#open(window);
+        else for (const page of window.pages) this.#watch(page);
+      }
+      for (const a of this.#asked.values()) {
+        if (a.stopped || a.question.scope !== scope) continue;
+        const said: Said = new Map();
+        for (const id of a.ids) said.set(id, new Set());
+        a.said = said;
+        this.#ask(a, a.question, true);
+      }
+    }
+    this.#resync.clear();
   }
 
   // What was written is pending no more: its rows are let go of, unless something else holds them.

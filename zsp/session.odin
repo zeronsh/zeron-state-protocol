@@ -715,6 +715,13 @@ send_scopes :: proc(s: ^Session) {
 	write_u64(&s.out, n.clock)
 	for &k in n.keys.scopes {
 		rights := session_rights(s, k.scope) & device_rights(n, n.keys.device, k.scope)
+		// What it may do as on_cells and on_call judge it: for whom it writes and calls is believed, where it must be.
+		if _, may := session_as(s, k.scope); !may {
+			rights -= {.Write}
+		}
+		if _, may := session_as(s, k.scope, call = true); !may {
+			rights -= {.Call}
+		}
 		if rights == {} {
 			continue
 		}
@@ -2338,6 +2345,13 @@ typing_owed :: proc(s: ^Session, row: Id) {
 @(private)
 on_cells :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
+	// Each Cells is numbered after the one before, from 1: else an Ack, which says all up to its number, would say less than
+	// was taken, or name what it refused twice, or what came before an Ack already said.
+	seq := read_varint(r)
+	if r.bad || seq <= s.seq_in {
+		r.bad = true
+		return
+	}
 	// What came before this frame is owed an acknowledgement as far as it is durable, or as far as a sync under way
 	// reaches, whatever this frame adds after it: so held, before this moves seq_in and ack_at on. One durable already is
 	// never given up for one that is not, which would be said only after the next sync, or never while every sync is
@@ -2351,7 +2365,6 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 			s.ack_prior = {s.seq_in, s.ack_at, len(s.refused), len(s.refused_cells)}
 		}
 	}
-	seq := read_varint(r)
 	cells := make([dynamic]Cell, context.temp_allocator)
 	row: Id
 	refused := false // a local client's frame with a cell where it may not write: refused whole, as frames are taken

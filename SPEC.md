@@ -287,7 +287,8 @@ waits, saying nothing, until a roster comes, from its peer or from anyone, and i
 ```
 2 Roster   the document                                                       between peers
            clock (8) ‖ n × { scope varint, rights (1, and 128 in a signed scope), list key (32) }
-                                                                              to a local client: what it may do, and what it needs to
+                                                                              to a local client: what it may do, and what it needs to;
+                                                                              Write and Call only where whom its host says it is for is believed
 17 Author  number varint ‖ device (32) ‖ subject bytes                        to a local client that asked: whom a number is for from now on
 18 Took    bytes varint                                                         how many more bytes have come, but those of Took
 ```
@@ -372,7 +373,18 @@ in the Ack, by its sequence, and the session goes on, and so does all the client
 all. Not by its rows: a frame taken before the roster changed, under the same Ack, may have written them, and is durable. A local client lets go of
 what an Ack names, never to be durable, and the rest of what it covers is durable; and as it hears that it may no longer write in a scope, it lets
 go at once of what it has yet to say there, and says none of it. What it said there already it holds until an Ack, which says whether the node
-took it before the roster changed: no roster can say so.
+took it before the roster changed: no roster can say so. Whatever it showed of what failed, it shows no more: it takes it back, and has again what
+it wrote over, or the row it killed, as the node holds them, as it does for what it says is Uncertain, which the node may or may not hold.
+
+A session's Cells are numbered from 1, each higher than the one before: a Cells numbered otherwise is malformed, so that an Ack, which says all up
+to its number, says no less than was taken, and names each it refused once. A local client numbers them once for its life, and says again what was
+never acknowledged in order, so that each session's are so. More than 4096 refused before an Ack can say them end the session with Error 4, to be
+dialled again: by then the client has heard where it may write.
+
+The roster a node sends a local client says it may write, or call, in a scope only where whom its host says it is for would be believed: always
+where that is its device's own subject; otherwise only where its device's grant there includes Vouch, for a write in a signed scope (in an unsigned
+one nobody is told for whom a write is) and for a call in any. What it says is what the node takes: a client told it may not write there writes
+nothing there, rather than have it refused.
 
 If an offered cell was refused because something had killed it, the receiver sends back the row as it has it: the sender held something
 old and would not otherwise hear.
