@@ -69,6 +69,7 @@ Mode: every PR, after HIGHs.
 | 11-30 | #85 (post-merge) | 4c1158c | Claude reviewer 3 | — | clean; grids reproduced |
 | 11-30 | #65 (post-merge) | 5dbcf76 | Neon 2 | LOW | l.burst cleared on non-stream packets; fix-forward |
 | 11-30 | #56 | 54db335 | Neon | HIGH | P56-4 mid-path blackhole never narrows; P56-5 stale nonce replay; P56-6 |
+| 11-30 | #118 (post-merge) | 6907882 | Claude reviewer | — | clean: exact parity with host; no redirect, no storm. Note: a replayed beacon aims about 25 hellos at a named address while a link is silent (zspd too) |
 | 11-30 | #108 | 0816789 | Claude reviewer | — | clean; signed off. Old gap noted: wasm has no peer_silent re-knock |
 | 11-30 | #108 | 9b5a8da | Claude reviewer | HIGH | `told` from a rewritten knock opens the link proven at a third party, uncapped; also stale told across handshakes |
 | 11-30 | #106 (post-merge) | 6347d27 | Neon | LOW | P106-1: a delayed confirm on .Waiting is taken as srtt with no bound (60 s+ leaves 7 probes, not 16); fix-forward. Also: 6 s cost could drop to 2 with adaptive spacing (experiment) |
