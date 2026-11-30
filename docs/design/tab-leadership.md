@@ -5,6 +5,14 @@ Status: design, not built; for review before any code. Written for whoever imple
 
 ## Why
 
+**A visible tab can be stalled for ten seconds at a time behind a hidden leader its machine starves.** On WING-PC with
+every core busy (20 spinning processes, Normal priority), in real Chrome as anyone runs it, the hidden leader's worker,
+which should beat every 100 ms, went 5.5 to 7.9 s at a time without running at all; and the visible tab, the one the
+user is typing in, waited 6.6 and 9.8 s for one write's acknowledgement, 6.8 and 10.6 s for one character to show live,
+and over 1.2 s for a window, nothing of it lost, all of it queued until the hidden worker next ran. With the leader
+visible, under the same load, its worker never went more than 117 ms between beats, and the same tab's p95 was 1.7 to
+5.6 ms throughout. (Figures below.)
+
 A browser device's store is run by one worker: whichever tab's dedicated worker holds the store's Web Lock
 (`zsp:<store>`, `web/src/worker.ts:274` `contend`) opens the store's files with OPFS sync access handles and runs the
 node; every other tab's worker carries its tab's pipes and asks to it over BroadcastChannel. Which tab that is, is an
@@ -34,10 +42,29 @@ beside it. `tabs.ts measure_leader`, MEASURE=1, on `tab-load-trace` (9ecd421, c3
 | window shown, run 1 (30) | 4.8 / 8.6 / 17.3 | 4.8 / 5.3 / 5.4 |
 | window shown, run 2 (30) | 4.8 / 5.7 / 13.2 | 4.9 / 5.6 / 5.6 |
 
-Idle, a hidden leader makes the visible tab's p95 6 to 21 times worse. With all 20 logical CPUs busy (20 spinning
-processes at Normal priority) neither of two runs finished its 60 writes, 60 characters and 30 windows per case in three
-minutes. **The loaded figures, each phase within a 20 s budget and what did not finish counted, are this design's
-target: to be filled in from the rerun of c345b71 before review ends.**
+Idle, a hidden leader makes the visible tab's p95 6 to 21 times worse.
+
+Loaded: all 20 logical CPUs busy (20 spinning processes at Normal priority), each phase given 15 s, what did not finish
+in it counted as never done (so a p95 or max of "never"), a write not acknowledged in its 15 s waited 15 s more for;
+and the leader's device worker beating every 100 ms by its own clock on a channel the visible tab hears (779b85b). Two
+runs:
+
+| all cores busy | leader hidden, run 3 | leader hidden, run 4 | leader visible, run 3 | leader visible, run 4 |
+|---|---|---|---|---|
+| writes done in 15 s (of 60) | 8 | 24 | 60 | 60 |
+| write acknowledged, p50 / p95 / max | 19.8 / never / never | 1.7 / 6646.7 / never | 1.0 / 5.6 / 8.8 | 0.9 / 1.7 / 5.1 |
+| the write left waiting: acknowledged after | 13817 ms | 5638 ms | | |
+| characters shown in 15 s (of 60) | 12 | 6 | 60 | 60 |
+| one character waited, unshown, for | 6836.9 ms | 10600.2 ms | | |
+| live text p50 / p95 | 5.5 / never | 6.0 / never | 4.7 / 5.6 | 4.8 / 5.4 |
+| windows shown in 15 s (of 30) | 13 | 5 | 30 | 30 |
+| a window waited, unshown, for | | 1191.2 ms | | |
+| leader's longest gap between 100 ms beats | 7944 ms | 6832 ms | 117 ms | 116 ms |
+| leader's gaps over 1 s, writes / text / windows | 2 / 3 / 1 | 2 / 3 / 2 | 0 / 0 / 0 | 0 / 0 / 0 |
+
+So the hidden leader's worker does not run at all for seconds at a time, and every ask of the visible tab waits for it:
+queued, never lost (the writes left waiting were acknowledged, 5.6 and 13.8 s after they were made). The target of this
+design: the loaded visible tab's figures with the leader hidden made what they are with it visible.
 
 ### Measured: what a tab's going costs the next
 
