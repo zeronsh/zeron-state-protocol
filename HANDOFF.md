@@ -17,7 +17,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Review queues (updated 11:00 UTC):**
   - Neon: #56 at 451f847 (Tier 3 re-review); then async adoption PR 1.
   - Neon 2: #82's fix (post-merge audit).
-  - Claude reviewer: #93 at ef35ba8 (pre-merge, wire bytes).
+  - Claude reviewer: free; next is #108 (path validation, Tier 3) once it's tested.
   - Neon 3: #73's rebased head, the #68 audit, #97's fixes.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: #104, then the find/ deep hunt.
@@ -52,7 +52,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #97 | credential-standby | timers | 3 | c39e506 with Neon 3 |
 | #104 | echo-by-peer | timers | 3 | 14b1ea7 with Claude reviewer 3 |
 | — | adopt PR 1 + adopt-bench | adopt | 3 / 2 | staging plus holds (Tier 3); the bench tooling with the ticks_woke fix (Tier 2) |
-| #93 | ws-close-codes | e2e | 3 (wire) | ef35ba8 with the Claude reviewer; next: Close 1002 before dropping a malformed connection |
+| — | ws-close-fail | e2e | 3 (wire) | Close 1002/1007/1009 before dropping a malformed connection; 1007 for a non-UTF-8 Close reason |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |
@@ -99,7 +99,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #40 (0e13a56), Tier 3, signed off by Neon; rebased by the owner, with one power-sim conflict;
 - #16 (b4f30f0), Tier 3, signed off by Neon 2;
 - #57 (670fb41), Tier 3, signed off by the Claude reviewer;
-- #58 (63ee77e), Tier 3, signed off by Claude reviewer 2.
+- #58 (63ee77e), Tier 3, signed off by Claude reviewer 2;
+- #93 (ca3dba5), Tier 3 (wire), signed off by the Claude reviewer.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption (zsp, Tier 3): SCHEDULED, 2026-11-30.** The burst and multi-space numbers met the trigger, and it's being built by the "adopt" helper from the design doc. Today a roster change holds the loop for its saves and immediate checkpoint: 15–36 ms max on Linux. The design goes in docs/design/async-adoption.md (branch adopt-async-design), with macOS F_FULLFSYNC and Windows measurements, bursts, and a relay serving many spaces. **Scheduled at once** if any worst case passes about 100 ms per change, or a burst chains past that (the coordinator, 2026-11-30).
