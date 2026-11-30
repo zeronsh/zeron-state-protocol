@@ -36,7 +36,7 @@ handle_durable :: proc(handle: win32.HANDLE) -> Synced {
 // write, and slow where the disk is (on CI's, after every save, it doubled what the end-to-end tests took): it is made
 // only for what no file's flush is sure to keep, names removed (dir_removed_durable).
 dir_durable :: proc(dir: string) -> bool {
-	return os.is_dir(dir) // nothing kept of a file in its place, which POSIX's O_DIRECTORY fails on as this does
+	return os.is_dir(dir if dir != "" else ".") // nothing kept of a file in its place, which POSIX's O_DIRECTORY fails on as this does
 }
 
 // A directory's names removed, kept removed: by a flush of the directory itself, which on NTFS "ensures that the
@@ -48,15 +48,18 @@ dir_removed_durable :: proc(dir: string) -> bool {
 	// Taking nothing of any allocator: the host's disk thread makes it too, whose temporary allocator nothing frees.
 	path: [32768]u16 // as long as any path there, and its NUL
 	name := win32.utf8_to_wstring(path[:], dir if dir != "" else ".")
-	if !os.is_dir(dir if dir != "" else ".") {
-		return durable_told({dir = dir, fd = uintptr(win32.INVALID_HANDLE_VALUE), how = .Failed}) != .Failed // a file in its place, which the handle would open, and flush
-	}
 	share := u32(win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE | win32.FILE_SHARE_DELETE)
 	handle := win32.CreateFileW(name, win32.GENERIC_WRITE, share, nil, win32.OPEN_EXISTING, win32.FILE_FLAG_BACKUP_SEMANTICS, nil)
 	if handle == win32.INVALID_HANDLE_VALUE {
 		return durable_told({dir = dir, fd = uintptr(handle), how = .Failed}) != .Failed
 	}
 	defer win32.CloseHandle(handle)
+	// The handle opens a file as readily as a directory, and would flush it: what it opened is asked, as POSIX's
+	// O_DIRECTORY asks as it opens, so that nothing in a directory's place is taken for it.
+	info: win32.BY_HANDLE_FILE_INFORMATION
+	if !win32.GetFileInformationByHandle(handle, &info) || info.dwFileAttributes & win32.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return durable_told({dir = dir, fd = uintptr(handle), how = .Failed}) != .Failed
+	}
 	return durable_told({dir = dir, fd = uintptr(handle), how = handle_durable(handle)}) != .Failed
 }
 

@@ -1,6 +1,7 @@
 package host
 
 import "base:runtime"
+import "core:math/rand"
 import "core:os"
 import "core:testing"
 
@@ -61,4 +62,19 @@ durable_a_file_is_no_directory :: proc(t: ^testing.T) {
 	testing.expect(t, !dir_make(file_in(file, "below")), "a directory made in a file")
 	testing.expect(t, !dir_durable(file), "a file kept as a directory")
 	testing.expect(t, !dir_removed_durable(file), "a file's names kept removed")
+}
+
+// A file saved by a bare name, relative to where the process is, is kept in the directory that is, as one saved by a
+// path is in its own: a directory named "" is taken for ".", on every system.
+@(test)
+durable_a_bare_name_saves :: proc(t: ^testing.T) {
+	name: [24]byte
+	copy(name[:], "zsp-bare-")
+	for &b in name[9:] {
+		b = 'a' + byte(rand.int_max(26))
+	}
+	path := string(name[:])
+	defer os.remove(path)
+	testing.expect(t, save(path, transmute([]byte)string("kept")), "a file saved by a bare name not kept")
+	testing.expect(t, dir_durable(""), "the directory the process is in, named \"\", not kept")
 }
