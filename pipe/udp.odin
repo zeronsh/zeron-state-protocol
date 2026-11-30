@@ -170,6 +170,7 @@ Link :: struct {
 	chunk_base:  u64,
 	in_flight:   int,
 	largest_acked: u64,
+	acked_most:  u64, // one more than the largest number the peer ever acknowledged, of whatever: zero if none
 	acked_any:   bool,
 	heard_from:  u64, // the first packet sent since the peer was last heard: only an acknowledgement of it or later is
 	waiting:     Time, // since when, for word of what is in flight: since the peer was last heard, or since the first sent
@@ -1414,6 +1415,7 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 		link_heard(l)
 	}
 	l.largest_acked = max(l.largest_acked, largest)
+	l.acked_most = max(l.acked_most, largest + 1)
 	if !any {
 		link_settle(l)
 		return

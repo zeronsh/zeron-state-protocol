@@ -624,6 +624,13 @@ lost only once it has waited the path's own probe timeout, doubled for each give
 after it. Every acknowledgement of a packet, in flight or given up for lost, measures the round trip. When the peer is heard and nothing is in
 flight but Pings, they are waited for no more, so an idle link falls quiet however slow its path.
 
+**Where a link's packets go.** A link opens at the address its handshake was answered from, proven if that is where it sent its own handshake.
+Its peer may later be heard from elsewhere (a NAT on the way mapping it anew), and so may anyone on the path make it seem, by rewriting where a
+genuine packet came from. So a sender goes on to a new address only once it is proven: once a packet sent there since is acknowledged. Until then
+it sends there, first, a check (a packet of a Ping alone), and in all no more than three times what came from there, dropping the rest as lost on
+the way; and it goes back to an address proven before at once when heard from there, or when a check goes unanswered for the path's probe
+timeout. So rewriting where packets come from sends a third party at most three times what was rewritten.
+
 Streams are numbered: 0 is open from the start, and the dialler opens 2, 4, 6 … and the other 1, 3, 5 …, each the next of its own, implicitly by its
 first frame. Each other stream's first bytes, each way, are a header: urgency (1) ‖ after varint: it is delivered no earlier than `after` bytes of
 stream 0 have been, from the same sender. Offsets count the header. A stream is over for its sender once its Fin or Reset is acknowledged, and for
