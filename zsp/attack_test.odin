@@ -115,10 +115,23 @@ a_list_stays_in_its_window :: proc(t: ^testing.T) {
 	clear(&at_a.grants)
 	append(&at_a.grants, Grant{1, {.Read, .Write}, 0})
 	pass_all(&s)
+	// The peer asks for scope 1 again, holding something of it: it is compared, and the peer replies.
+	watch := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&watch, .Watch)
+	write_varint(&watch, 1)
+	flags := Watch_Flags{data = true, known = true}
+	append(&watch, u8(flags))
+	write_key(&watch, scope_lo(1))
+	write_key(&watch, scope_hi(1))
+	write_varint(&watch, 0)
+	write_varint(&watch, 1)
+	write_pair(&watch, Print{})
+	frame_end(&watch, at)
+	testing.expect(t, session_input(at_a, watch[:]))
 	session_sent(at_a, len(session_output(at_a)))
 	w := make([dynamic]byte, context.temp_allocator)
-	at := frame_begin(&w, .Recon)
-	write_varint(&w, 1 << 1)
+	at = frame_begin(&w, .Recon)
+	write_varint(&w, sim_compared(t, at_a, 1) << 1) // a reply to its comparison of scope 1
 	write_key(&w, scope_lo(1))
 	write_key(&w, scope_hi(1))
 	write_u8(&w, u8(Part.List))
@@ -2338,15 +2351,19 @@ asking_queues_no_more_than_was_said :: proc(t: ^testing.T) {
 	watch := make([dynamic]byte, context.temp_allocator)
 	at = frame_begin(&watch, .Watch)
 	write_varint(&watch, 1)
-	append(&watch, 1)
+	flags := Watch_Flags{data = true, known = true} // holding something: compared
+	append(&watch, u8(flags))
 	write_key(&watch, scope_lo(1))
 	write_key(&watch, scope_hi(1))
 	write_varint(&watch, 0)
+	write_varint(&watch, 1)
+	write_pair(&watch, Print{})
 	frame_end(&watch, at)
 	testing.expect(t, session_input(at_a, watch[:]))
+	name := sim_compared(t, at_a, 1)
 	recon := make([dynamic]byte, context.temp_allocator)
 	at = frame_begin(&recon, .Recon)
-	write_varint(&recon, 0)
+	write_varint(&recon, name << 1)
 	write_key(&recon, scope_lo(1))
 	write_key(&recon, scope_hi(1))
 	append(&recon, u8(Part.Print))
@@ -2362,7 +2379,7 @@ asking_queues_no_more_than_was_said :: proc(t: ^testing.T) {
 	// Nor when it lists what it holds, listing nothing: what it lacks between what it named is one range.
 	list := make([dynamic]byte, context.temp_allocator)
 	at = frame_begin(&list, .Recon)
-	write_varint(&list, 0)
+	write_varint(&list, name << 1)
 	write_key(&list, scope_lo(1))
 	write_key(&list, scope_hi(1))
 	append(&list, u8(Part.List))
@@ -2533,4 +2550,17 @@ a_row_refused_twice_is_said_twice :: proc(t: ^testing.T) {
 	}
 	second, seq2 := acks(at_a)
 	testing.expectf(t, seq2 == 2 && len(second) == 1 && second[0] == row, "the second says the row too: %v %v", seq2, second)
+}
+
+// What this end calls its comparison of a watch on a scope that it answers, as a watcher's reply says it again; the test
+// fails if there is none.
+@(private)
+sim_compared :: proc(t: ^testing.T, s: ^Session, scope: Scope) -> u64 {
+	for w in s.watches {
+		if w.data && w.compare != 0 && !key_less(scope_lo(scope), w.lo) && key_less(scope_lo(scope), w.hi) {
+			return w.compare
+		}
+	}
+	testing.expect(t, false, "nothing of the scope is compared: the test does not test")
+	return 0
 }

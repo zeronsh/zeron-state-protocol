@@ -545,3 +545,73 @@ review_calls_said_before_ready_wait_for_it :: proc(t: ^testing.T) {
 		testing.expectf(t, lane_called == calls, "lanes %v: %d of %d calls taken", lanes, lane_called, calls)
 	}
 }
+
+// A watch asked for again while its comparison is on its way begins another, under another name: the watcher's reply to
+// the one before, still to come, says nothing of the one now. Taken for it, it would have the window, as asked for
+// now, said to be level with none of what it now covers sent. (Neon 2's review, on main since #19.)
+@(test)
+review_a_reply_to_a_comparison_begun_again_goes_for_nothing :: proc(t: ^testing.T) {
+	state := seeded(140)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	for i in 0 ..< 20 {
+		sim_put(&s, x, u64(i))
+	}
+	list := List{1 << 32 | 5, 5}
+	ui := sim_client(&s, x)
+	defer session_close(ui)
+	sim_drain(ui)
+	// The client says it holds something of the window, not what this end holds: they compare.
+	watch :: proc(t: ^testing.T, ui: ^Session, lo, hi: Key) -> (name: u64) {
+		f: [dynamic]byte
+		defer delete(f)
+		at := frame_begin(&f, .Watch)
+		write_varint(&f, 7)
+		flags := Watch_Flags{data = true, known = true}
+		write_u8(&f, u8(flags))
+		write_key(&f, lo)
+		write_key(&f, hi)
+		write_varint(&f, 0)
+		write_varint(&f, 1)
+		write_pair(&f, Print{1, 2})
+		frame_end(&f, at)
+		testing.expect(t, session_input(ui, f[:]))
+		r := Reader{buf = sim_said(ui)}
+		for r.pos < len(r.buf) && !r.bad {
+			frame := read_bytes(&r)
+			if Message(frame[0]) == .Recon {
+				g := Reader{buf = frame[1:]}
+				name = read_varint(&g) >> 1
+			}
+		}
+		testing.expect(t, name != 0, "nothing was compared: the test does not test")
+		return
+	}
+	// A reply that agrees with everything; and whether the window was then said to be level.
+	agree :: proc(t: ^testing.T, ui: ^Session, name: u64, lo: Key) -> (level: bool) {
+		f: [dynamic]byte
+		defer delete(f)
+		at := frame_begin(&f, .Recon)
+		write_varint(&f, name << 1)
+		write_key(&f, lo)
+		frame_end(&f, at)
+		testing.expect(t, session_input(ui, f[:]))
+		r := Reader{buf = sim_said(ui)}
+		for r.pos < len(r.buf) && !r.bad {
+			frame := read_bytes(&r)
+			if Message(frame[0]) == .Synced {
+				g := Reader{buf = frame[1:]}
+				level ||= read_varint(&g) == 7 && !Synced_Flags(read_u8(&g)).restart
+			}
+		}
+		return
+	}
+	one := watch(t, ui, list_lo(list), {list[0], list[1], 10, 0, 0})
+	two := watch(t, ui, list_lo(list), list_hi(list)) // before the client has replied to the first
+	testing.expect(t, one != two, "the comparison begun again is called as the one before")
+	testing.expect(t, !agree(t, ui, one, list_lo(list)), "the window was said to be level by a reply to what it was before")
+	testing.expect(t, agree(t, ui, two, list_lo(list)), "the window was not said to be level by a reply to what it is")
+}
