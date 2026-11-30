@@ -35,7 +35,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | PR | Branch | Helper | Tier | State |
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
-| — | client-fixes | cloexec | 2 | client hunt: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes |
+| — | client-fixes | cloexec | 2 | client hunt batch 1: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes. Batch 2: 257th serve (HIGH), throwing and yielding handlers, calls around close, parity |
 | #114 | tab-leadership-design | ask | 3 | design doc 85f95e0 with Neon; under load a hidden leader stalls the visible tab up to 10.6 s; option 3 tests on tab-load (12dc841) |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | (remote byte loss) | sweep | 3? | investigating seed 70200021, a live cell past an uploaded extent's end |
