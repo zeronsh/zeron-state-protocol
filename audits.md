@@ -1,0 +1,58 @@
+# ZSP audit yield, by area
+
+Kept by chat a40288b5. Outside the repo so it adds no churn, and outside scratch so it lasts.
+
+**How the modes work:**
+- **Every PR:** audit every product PR in the area. Tier 3 is always reviewed before merging.
+- **1 in 3:** once an area's last 3 audits are clean, audit one PR in three at random, plus a periodic deep hunt by a pool reviewer.
+- **A HIGH** puts the area back on every PR.
+- **Not audited:** PRs that touch only tests, CI, docs, x or scripts.
+
+Each audit is logged as: date, PR, the head it ran on, the reviewer, and the result. A dash means none found.
+
+## zsp core (session, node, rpc, window)
+Mode: every PR. Last 3: found, found, clean.
+
+| Date | PR | Head | Reviewer | Highest | Findings |
+|---|---|---|---|---|---|
+| 11-28 | #16 | 75115dd | Neon | MEDIUM | P16R3-1 |
+| 11-30 | #54 | d8096aa | Neon | — | clean |
+| 11-30 | #16 | 426440f | Neon 2 | MEDIUM | a Recon overtakes the restart barrier; LOW: a resumed row ignores fill_keeps |
+
+## store and disk (store, lazy, tree, disk, log, fsync, OPFS store)
+Mode: every PR. No audits since the takeover.
+
+## find
+Mode: every PR. No audits since the takeover.
+
+## host and pipe (links, udp, stun, candidates, interfaces)
+Mode: every PR, after HIGHs.
+
+| Date | PR | Head | Reviewer | Highest | Findings |
+|---|---|---|---|---|---|
+| 11-28 | #56 | 5c27a98 | Neon | MEDIUM | P56-1 forged or stale probe ACK; P56-2; P56-3 (analysis) |
+| 11-30 | #64 | edd90a6 | Neon | HIGH | P64-1 stale v6_may leaks EUI-64; P64-2 dual-homed leak; P64-3; P64-4 |
+| 11-30 | #65 | 66d16ae | Neon | HIGH | P65-1 hostile starvation; P65-2 tail-drop phase lock; P65-3 |
+| 11-30 | #63 | 0cdba44 | Neon | — | clean (tests and clients); found the link-death bound, fixed by #69 |
+| 11-30 | #64 | 153a4e2 | Neon | HIGH | P64-5 bind6 race leak (web); P64-6; P64-7 |
+| 11-30 | #65 | f7ce361 | Neon | LOW | micro-Frame.Limit truncation; a test gap |
+
+## nbio
+Mode: every PR. No audits since the takeover.
+
+## web runtime (node.ts, worker, browser, timers)
+Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and pipe.
+
+## TS client
+Mode: every PR. No audits since the takeover.
+
+## Luau client and mirror
+Mode: every PR. No audits since the takeover.
+
+## relay
+Mode: every PR. No audits since the takeover.
+
+## Pending
+- #31 post-merge audit: Neon 2.
+- #63 audit of the fefc386 delta, and #69 post-merge audit: Claude reviewer.
+- #67 pre-merge review (Tier 3): Claude reviewer.
