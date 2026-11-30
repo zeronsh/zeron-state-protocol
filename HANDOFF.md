@@ -38,7 +38,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | client-fixes | cloexec | 2 | client hunt batch 1: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes. Batch 2: 257th serve (HIGH), throwing and yielding handlers, calls around close, parity |
 | #114 | tab-leadership-design | ask | 3 | Neon HOLD at 06b0138: B4, B5, 2 minors (then ready); option 3 as its own tests PR with outer caps |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
-| — | read-fail | hold | 3 | TOP: a failed log read at open is taken as the end (acked writes lost); a failing-read mode in the sims; audit every read-like Disk call |
+| — | read-fail | hold | 3 | TOP: PR 1 = the log fix plus its sim mode. Then the "error taken as absent" audit across every backend (native Disk, OPFS store and volume, volume-node/sqlite, the DO's storage.js, remote.odin R2, roster/keys/address loads (keys first), find pages); table first, then PRs by backend |
 | — | (remote byte loss) | hold | 3? | seed 70200021, paused for read-fail |
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | mirror-fixes | core | 2 | mirror hunt: a refused-then-accepted write deletes derived rows for good (MEDIUM); emptied growth; garbage leak |
