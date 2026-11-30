@@ -92,9 +92,10 @@ _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error)
 	}
 }
 
-_destroy :: proc(l: ^Event_Loop) {
+_destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 	queue.destroy(&l.completed)
 	avl.destroy(&l.timeouts, false)
+	return
 }
 
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
