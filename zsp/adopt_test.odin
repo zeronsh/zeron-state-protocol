@@ -273,6 +273,16 @@ adopt_narrowed_peer_told_nothing_more :: proc(t: ^testing.T) {
 	testing.expect(t, node_write(&a.node, {{id, PLACE, .Place, node_stamp(&a.node), place[:]}}))
 	sim_settle(&s)
 	testing.expect(t, row_places(&c.node.store, id).count == 0, "a peer the roster taken revokes was sent what was written meanwhile")
+	// Nor live text, which goes by its own way, as a datagram, or past what was made for it before.
+	before := len(a_to_c.out)
+	l := Live{row = id, slot = DATA, piece = 7, stamp = node_stamp(&a.node), body = transmute([]byte)string("typed")}
+	_ = send_live(a_to_c, &l, true)
+	testing.expect(t, len(a_to_c.out) == before, "live text was made for a peer the roster taken revokes")
+	// And whatever else is made for it meanwhile, by whatever way, waits: only what was made before goes.
+	may := len(session_queued(a_to_c))
+	at := frame_begin(&a_to_c.out, .Presence)
+	frame_end(&a_to_c.out, at)
+	testing.expect(t, len(session_queued(a_to_c)) == may && len(session_output(a_to_c)) == may, "what was made for a narrowed peer after the roster was taken would go before it was kept")
 	answer(a)
 	testing.expect(t, a_to_c.fault == .Denied && a_to_c.closing, "the revoked peer was not let go of once the roster was kept")
 	// What is said to it now, its last: nothing of what was written meanwhile.
