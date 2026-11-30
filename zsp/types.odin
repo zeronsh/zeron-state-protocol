@@ -164,6 +164,19 @@ key_next :: proc "contextless" (key: Key) -> (next: Key) {
 	return
 }
 
+// The key key_next was of: any but the least.
+@(require_results)
+key_prev :: proc "contextless" (key: Key) -> (prev: Key) {
+	prev = key
+	#reverse for &v in prev {
+		v -= 1
+		if v != max(u64) {
+			break
+		}
+	}
+	return
+}
+
 @(require_results)
 key_list :: proc "contextless" (key: Key) -> List {
 	return {key[0], key[1]}
