@@ -6,5 +6,9 @@ import { relay, Space } from "./index.js";
 export { Space };
 
 export default relay({
-  authenticate: ({ credential, env }) => !env.ACCESS_TOKEN || new TextDecoder().decode(credential) === env.ACCESS_TOKEN,
+  // With JUDGE_MS, as tests set it, a verdict that takes so long, as a policy asking an account's service may.
+  authenticate: async ({ credential, env }) => {
+    if (env.JUDGE_MS) await new Promise((done) => setTimeout(done, Number(env.JUDGE_MS)));
+    return !env.ACCESS_TOKEN || new TextDecoder().decode(credential) === env.ACCESS_TOKEN;
+  },
 });
