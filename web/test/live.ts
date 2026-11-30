@@ -169,6 +169,9 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
     for (let i = 1; i <= n; i++) call.send(String(i % 10).repeat(1000));
     call.finish();
   });
+  // Served once b's node has answered what was asked after the offer: it takes a client's frames in order, and nothing
+  // else orders the offer before a's call, which may otherwise find nobody serving it.
+  await b.fetch({ scope: 1, table: Message, limit: 1 });
   // Whoever else is there, each reaches the other.
   await eventually("b is reachable", () => a.me() !== undefined && b.me() !== undefined && a.devices.some((d) => d.id === b.me()!.id) && b.devices.some((d) => d.id === a.me()!.id));
   const there = b.me()!.id, here = b.devices[0].id;
