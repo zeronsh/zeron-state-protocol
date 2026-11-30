@@ -307,8 +307,10 @@ export class Node {
     return this.#space;
   }
 
-  // A node that has stopped of itself answers nothing: what it would say is not so.
+  // A node that has stopped of itself answers nothing: what it would say is not so. Nor one whose store has failed, though
+  // it has not yet had the turn in which it would stop of itself: it stops now, as that turn would have it.
   #working(): void {
+    if (!this.#failure && !this.#ticking && this.#store?.failure !== undefined) this.#storeFailed();
     if (this.#failure) throw this.#failure;
     if (this.#stopped) throw new Error("the node is closed");
   }
@@ -524,7 +526,10 @@ export class Node {
     return r;
   }
 
-  /** Opens a pipe to the node for a client. Undefined until the device is of a space. */
+  /**
+   * Opens a pipe to the node for a client. Undefined until the device is of a space, and once the node has stopped, as when
+   * its store has failed: a client then has no node to dial, rather than one that is thrown at as it dials.
+   */
   readonly connect: Connect = (receive, closed) => this.#open(receive, closed, false);
 
   /**
@@ -537,14 +542,15 @@ export class Node {
 
   #open(receive: (data: Uint8Array) => void, closed: () => void, far: boolean): FarWire | undefined {
     const wasm = this.#wasm;
-    if (!wasm || this.#space === undefined || this.#stopped) return undefined;
+    if (!wasm || this.#space === undefined || this.#stopped || this.#store.failure !== undefined) return undefined; // as a node closed gives none
     const id = wasm.client();
     const c: Conn & { kind: "client" } = { kind: "client", receive, closed, inflight: 0, open: true, far };
     this.#conns.set(id, c);
     this.#kick();
     return {
       send: (data) => {
-        if (!c.open || this.#stopped) return;
+        // Nor is anything heard once the store has failed: the node stops at its next turn, as onSettled has asked for.
+        if (!c.open || this.#stopped || this.#store.failure !== undefined) return;
         // A piece at a time, so that the node never holds more than a piece of what was said at once.
         for (let at = 0; at < data.length && c.open; at += PIECE) {
           const piece = data.subarray(at, at + PIECE);
@@ -557,7 +563,7 @@ export class Node {
         if (!c.open) return;
         c.open = false;
         this.#conns.delete(id);
-        if (!this.#stopped) wasm.closed(id), this.#kick();
+        if (!this.#stopped && this.#store.failure === undefined) wasm.closed(id), this.#kick();
       },
       credit: (bytes) => {
         const before = c.inflight;
@@ -635,7 +641,8 @@ export class Node {
       }
     };
     for (const [, c] of this.#conns) {
-      if (c.kind === "socket") step(() => c.ws.close());
+      // Nothing a socket says reaches the node after, nor that it closed: its handlers are let go of first.
+      if (c.kind === "socket") (c.ws.onclose = c.ws.onerror = c.ws.onmessage = c.ws.onopen = null), step(() => c.ws.close());
       else if (c.open) (c.open = false), step(c.closed);
     }
     this.#conns.clear();
@@ -894,9 +901,7 @@ export class Node {
     }
     this.#ticking = false;
     if (wait === -2 || this.#store.failure !== undefined) {
-      // Said as what it was, should the store have found a file of its held by another as it opened one in its own time.
-      const cause = this.#store.failure;
-      this.#fail(cause instanceof StoreLocked ? cause : new Error("storage failed: the node has stopped rather than lose what it said was durable", { cause }));
+      this.#storeFailed();
       return;
     }
     // More to do at once, but others first: the same turn as a pipe waiting for room, never a timer of no time, which a
@@ -927,6 +932,12 @@ export class Node {
     if (this.#later || this.#scheduled || this.#stopped) return;
     this.#later = true;
     this.#turn();
+  }
+
+  // Said as what it was, should the store have found a file of its held by another as it opened one in its own time.
+  #storeFailed(): void {
+    const cause = this.#store.failure;
+    this.#fail(cause instanceof StoreLocked ? cause : new Error("storage failed: the node has stopped rather than lose what it said was durable", { cause }));
   }
 
   // Said once the files it has open are let go of, and at once, for nothing more is made durable: so whoever is told need
