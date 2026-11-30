@@ -1165,7 +1165,7 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		{urgency = 0, streams = 1, rate = 12.5, delay = 40 * MS, rest = 0.75},
 		{urgency = 0, streams = 1, rate = 2.5, delay = 20 * MS, rest = 0.75}, // 20 Mbit/s
 		// And where the window is so few packets that a packet a round trip is more than an eighth.
-		{urgency = 0, streams = 1, rate = 0.0625, delay = 1 * MS, rest = 0.6, size = 16 << 10, share = 6}, // 500 kbit/s
+		{urgency = 0, streams = 1, rate = 0.0625, delay = 1 * MS, rest = 0.6, size = 64 << 10, share = 6}, // 500 kbit/s
 		// Where 100 ms of queue is fewer packets than a window's least, so that the last of each burst is dropped: were
 		// stream 0's turn to fall there, and its turn again once that was found lost, it would never arrive.
 		{urgency = 0, streams = 1, rate = 0.0125, delay = 5 * MS, size = 32 << 10, share = 4}, // 100 kbit/s
