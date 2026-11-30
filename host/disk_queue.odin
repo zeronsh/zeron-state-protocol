@@ -339,6 +339,27 @@ disk_may :: proc(h: ^Host, x: ^Disk_File) -> bool {
 	return true
 }
 
+// Whether every write asked of the file a file's writes wait for (Disk_File.after) is made, and none is to be: so that
+// a write made now, by the loop, follows all before it.
+@(private)
+disk_writes_done :: proc(h: ^Host, x: ^Disk_File) -> bool {
+	if x.after == 0 {
+		return true
+	}
+	for y in h.disk.files {
+		if y.id != x.after {
+			continue
+		}
+		for op in y.queue {
+			if !op.sync {
+				return false
+			}
+		}
+	}
+	x.after = 0
+	return true
+}
+
 // Gives the thread what a file is to do next.
 @(private)
 disk_give :: proc(h: ^Host, op: ^Disk_Op) {

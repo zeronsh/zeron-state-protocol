@@ -469,16 +469,21 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			defer ticks_disk(.Log_Write, since)
 			d.dirty = true
 			if d.host != nil {
-				// Written by the host's thread, read meanwhile from what it writes (log_read); and what fails of it
-				// fails the next sync, and every one after, as a sync's failure does.
 				x := segment_disk_file(d, d.active, number)
 				if x.id != d.writer {
 					// Gone on in another segment: written only after all asked of the one before (disk_may).
 					x.after, d.writer = d.writer, x.id
 				}
-				disk_write(d.host, x, i64(off % zsp.SEGMENT), bytes)
-				disk_hold(d.host)
-				return true
+				// Written now, as a loop's write to a file nothing else is doing anything of takes no time to speak
+				// of: held in memory and handed to a thread only while something of the file is under way, an
+				// fsync above all, behind which a write waited for as long as it took, the loop with it.
+				if !(len(x.queue) == 0 && disk_writes_done(d.host, x) && !disk_owner_failed(d.host, d.id)) {
+					// Written by the host's thread, read meanwhile from what it writes (log_read); and what fails of
+					// it fails the next sync, and every one after, as a sync's failure does.
+					disk_write(d.host, x, i64(off % zsp.SEGMENT), bytes)
+					disk_hold(d.host)
+					return true
+				}
 			}
 			n, err := os.write_at(d.active, bytes, i64(off % zsp.SEGMENT))
 			disk_noted(d.host, d.active, i64(off % zsp.SEGMENT), bytes[:max(n, 0)])

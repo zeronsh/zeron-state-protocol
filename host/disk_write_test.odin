@@ -78,15 +78,21 @@ a_write_not_yet_made_reads_back_as_made :: proc(t: ^testing.T) {
 	for &b, i in first {
 		b = byte(i * 7 + 1)
 	}
-	testing.expect(t, disk.log_write(disk.data, 0, first[:1000]))
-	testing.expect(t, disk.log_write(disk.data, 1000, first[1000:]))
-	// Both given at once, to be made one after the other in the order given, as the writer makes them.
-	testing.expect(t, len(held) == 2 && held[0].seq < held[1].seq && held[0].at == 0)
+	testing.expect(t, disk.log_write(disk.data, 0, first[:1000])) // made now, nothing being done of the file
+	testing.expect(t, len(held) == 0)
+	testing.expect(t, disk.log_sync_start(disk.data, 1)) // which is under way while what follows is asked
+	testing.expect(t, disk.log_write(disk.data, 1000, first[1000:2000]))
+	testing.expect(t, disk.log_write(disk.data, 2000, first[2000:]))
+	writes := 0
+	for op in held {
+		writes += int(!op.sync)
+	}
+	testing.expect_value(t, writes, 2) // given at once, to be made in the order given, as the writer makes them
 	back := make([]byte, 2000)
 	defer delete(back)
 	testing.expect(t, disk.log_read(disk.data, 500, back), "what is asked to be written and not yet is not read back")
 	testing.expect(t, string(back) == string(first[500:2500]), "what is asked to be written reads back otherwise")
-	held_do(&h, 0) // the first made, the second not yet
+	held_do(&h, 0) // the fsync made, the writes not yet
 	for &b in back {
 		b = 0
 	}
@@ -126,20 +132,24 @@ a_log_is_written_in_order_across_segments :: proc(t: ^testing.T) {
 	defer held_end(&h, &d)
 	bytes := make([]byte, 100)
 	defer delete(bytes)
-	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT - 300, bytes))
+	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT - 400, bytes)) // made now
+	testing.expect(t, disk.log_sync_start(disk.data, 10)) // under way
+	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT - 300, bytes)) // given, not yet made
 	testing.expect(t, disk.log_sync_start(disk.data, 11)) // which waits for that write
 	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT - 200, bytes)) // and this for it, not to pass it
-	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, bytes)) // on in segment 1
+	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, bytes)) // on in segment 1, neither made now nor given
 	for op in held {
 		testing.expect(t, op.file.segment != 2, "a write of the next segment is given before every write of the one before")
 	}
+	early, _ := os.read_entire_file(segment_path(&d, 1), context.temp_allocator)
+	testing.expect(t, len(early) == 0, "a write of the next segment is made before every write of the one before")
 	for len(held) > 0 {
 		held_do(&h, 0)
 	}
 	// Each given once all before it was, and made in that order.
 	data0, _ := os.read_entire_file(segment_path(&d, 0), context.temp_allocator)
 	data1, _ := os.read_entire_file(segment_path(&d, 1), context.temp_allocator)
-	testing.expect(t, len(data0) == zsp.SEGMENT - 100 && len(data1) == 100, "the log was not written whole")
+	testing.expectf(t, len(data0) == zsp.SEGMENT - 100 && len(data1) == 100, "the log was not written whole: %d and %d", len(data0), len(data1))
 }
 
 // Once a write of a file has failed, nothing more is made of it, nor of its disk: else the log would have a gap, which a
@@ -158,17 +168,25 @@ nothing_is_written_after_a_write_failed :: proc(t: ^testing.T) {
 	for &b in bytes {
 		b = 0xaa
 	}
-	testing.expect(t, disk.log_write(disk.data, 0, bytes))
-	testing.expect(t, disk.log_write(disk.data, 100, bytes))
+	testing.expect(t, disk.log_write(disk.data, 0, bytes[:1])) // made now
+	testing.expect(t, disk.log_sync_start(disk.data, 3)) // under way, so that what follows is the thread's
+	testing.expect(t, disk.log_write(disk.data, 1, bytes))
+	testing.expect(t, disk.log_write(disk.data, 101, bytes))
 	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, bytes))
-	held_do(&h, 0, fail = true)
+	for op, i in held {
+		if !op.sync {
+			held_do(&h, i, fail = true) // the first of them
+			break
+		}
+	}
 	for len(held) > 0 {
 		held_do(&h, 0)
 	}
 	for number in ([]u64{0, 1}) {
 		data, _ := os.read_entire_file(segment_path(&d, number), context.temp_allocator)
-		testing.expectf(t, len(data) == 0, "segment %d was written after a write before it failed: %d bytes", number, len(data))
+		testing.expectf(t, len(data) == (1 if number == 0 else 0), "segment %d was written after a write before it failed: %d bytes", number, len(data))
 	}
+	testing.expect(t, !disk.log_write(disk.data, zsp.SEGMENT + 100, bytes) || len(held) > 0, "a write is made now of a disk a write of failed")
 	testing.expect(t, !disk.log_sync(disk.data), "a sync is had after a write failed")
 }
 
@@ -185,7 +203,9 @@ writes_held_are_bounded :: proc(t: ^testing.T) {
 	bytes := make([]byte, 64 << 10)
 	defer delete(bytes)
 	most := 0
-	for at := 0; at < 2 * WRITES_HELD; at += len(bytes) {
+	testing.expect(t, disk.log_write(disk.data, 0, bytes)) // made now
+	testing.expect(t, disk.log_sync_start(disk.data, 3)) // under way, so that what follows is the thread's
+	for at := len(bytes); at < 2 * WRITES_HELD; at += len(bytes) {
 		testing.expect(t, disk.log_write(disk.data, u64(at), bytes))
 		most = max(most, h.disk.held)
 	}
@@ -206,8 +226,7 @@ writes_are_not_held_behind_an_fsync :: proc(t: ^testing.T) {
 	defer held_end(&h, &d)
 	bytes := make([]byte, 100)
 	defer delete(bytes)
-	testing.expect(t, disk.log_write(disk.data, 0, bytes))
-	held_do(&h, 0)
+	testing.expect(t, disk.log_write(disk.data, 0, bytes)) // made now, nothing being done of the file
 	testing.expect(t, disk.log_sync_start(disk.data, 9)) // under way, not done
 	testing.expect(t, disk.log_write(disk.data, 100, bytes))
 	writes, syncs := 0, 0
