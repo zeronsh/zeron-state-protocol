@@ -16,7 +16,7 @@ import "../third_party/nbio"
 // temporary address alone, though a second interface has an EUI-64 address in the same /64, which the system would send
 // from by its own choice (RFC 6724's rule 5); and nothing at all where there is only that.
 //   1: on a0, an EUI-64 address and the temporary one beside it (ZSP_V6_TEMP), a stable one, a deprecated one, a
-//      tentative one and a duplicate one; on a1, an EUI-64 one in the temporary one's /64. An address made meanwhile is
+//      tentative one, a duplicate one, and a point-to-point link's own; on a1, an EUI-64 one in the temporary one's /64. An address made meanwhile is
 //      bound as Linux says so, and let go of as it says that.
 //   2: an EUI-64 address on each, alone: nothing bound but ::1, nothing sent but to ::1.
 @(test)
@@ -77,11 +77,13 @@ v6_on_a_made_network :: proc(t: ^testing.T) {
 		expect_flags(t, all, ip6("2001:db8:3::1111:2222:3333:4444"), {.Told, .Deprecated})
 		expect_flags(t, all, ip6("2001:db8:4::4"), {.Told, .Tentative})
 		expect_flags(t, all, ip6("2001:db8:5::5"), {.Told, .Tentative, .Duplicate}) // Linux keeps it tentative, having failed
+		ptp := ip6("2001:db8:7::7")
+		expect_flags(t, all, ptp, {.Told})
 		slice.sort_by(bound, proc(a, b: [16]byte) -> bool {
 			a, b := a, b
 			return string(a[:]) < string(b[:])
 		})
-		testing.expectf(t, slice.equal(bound, [][16]byte{temp, stable}), "bound %v", bound)
+		testing.expectf(t, slice.equal(bound, [][16]byte{temp, stable, ptp}), "bound %v", bound)
 		// To the sink: a knock, and an answer to a STUN request that came from it, which nobody asked for.
 		udp_send(&h, []byte{byte(pipe.Type.Punch)}, sink)
 		udp_input(&h, ask[:], sink)
