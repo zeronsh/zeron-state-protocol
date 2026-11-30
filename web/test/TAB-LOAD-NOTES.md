@@ -16,3 +16,11 @@ tab_away_back (4/6 main), tab_frozen_next, tab_hidden_durable, tab_discarded_dra
 ## Next
 - Trace pagehide on the closed page (07babcc), and sample the test Chrome's processes (priority, CPU, exit time) during a
   loaded run, to see what holds the lock: the worker thread, the renderer process, or the browser's teardown.
+
+## Status when #36's review findings took precedence (paused)
+- Not yet root-caused. The one loaded trace says the closed leader's Web Lock outlives its page by > 10 s while the visible
+  tab is responsive; whether the worker thread, the renderer or the browser's teardown holds it is the next question.
+- Plan for the next WING-PC turn (queue, then lock, one run, release): run tab_frozen_next at 07babcc under the same load,
+  with pagehide traced and the test Chrome's processes sampled (pid, type, priority, CPU, exit time) every 300 ms.
+- Linux cannot show it so far (taskset 2 CPUs + 4 spinners: 1.6 s, passes); Windows' scheduling of a closing renderer is
+  the suspect, but that is a guess until the sample says.
