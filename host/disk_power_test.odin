@@ -37,6 +37,7 @@ Noted_Kind :: enum u8 {
 	Cut, // cut short there
 	Made, // the file made, by its name
 	Removed,
+	Saved, // a save of the store's keys asked (Node_Host.keep), durable once found made
 }
 
 @(private = "file")
@@ -72,6 +73,7 @@ Power :: struct {
 	failing:  bool, // an fsync fails now and then
 	twice:    int, // made of a file let go of meanwhile, and so closed only after
 	removals: int, // segments removed, found kept removed as a sync the store counted on was done
+	saves:    int, // keys saved, found kept as a sync the store counted on was done
 	t:        ^testing.T,
 	seed:     u64,
 }
@@ -154,15 +156,35 @@ power_check :: proc(upto: int) {
 		return
 	}
 	for w in power.noted[:upto] {
-		if w.kind != .Removed {
-			continue
+		#partial switch w.kind {
+		case .Removed:
+			if !w.durable {
+				testing.expectf(power.t, false, "seed %d: %s, removed before a sync the store counts on was asked, may come back", power.seed, w.path)
+				return
+			}
+			power.removals += 1
+		case .Saved:
+			if !w.durable {
+				testing.expectf(power.t, false, "seed %d: keys saved before a sync the store counts on was asked, not yet kept", power.seed)
+				return
+			}
+			power.saves += 1
 		}
-		if !w.durable {
-			testing.expectf(power.t, false, "seed %d: %s, removed before a sync the store counts on was asked, may come back", power.seed, w.path)
-			return
-		}
-		power.removals += 1
 	}
+}
+
+// The store's keys saved, as a node saves keys it learns (Node_Host.keep), with bytes of no meaning: so that each sync
+// the store counts on is seen to come after what was saved before it was asked (power_check). Kept as the call
+// returns, as save keeps them, if they are there then: written, synced, renamed and their name synced.
+@(private = "file")
+power_keep :: proc(sp: ^Space) {
+	keys: [64]byte
+	crypto.rand_bytes(keys[:])
+	append(&power.noted, Noted{path = strings.clone("keys"), kind = .Saved})
+	at := len(power.noted) - 1
+	sp.node.host.keep(sp, keys[:])
+	kept, read := read_file(file_in(sp.dir, "keys"), context.temp_allocator)
+	power.noted[at].durable = read && !sp.node.failed && string(kept) == string(keys[:])
 }
 
 // What the store asks of its disk, seen: as each sync is asked, and each made at once is had.
@@ -263,7 +285,9 @@ power_image :: proc(dir, into: string) {
 	os.make_directory_all(into)
 	noted := make(map[string]bool, context.temp_allocator)
 	for w in power.noted {
-		noted[w.path] = true
+		if w.kind != .Saved { // a save's file is kept by the save, as it is: its name and all
+			noted[w.path] = true
+		}
 	}
 	files, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
 	for f in files {
@@ -400,7 +424,7 @@ power_cuts_lose_nothing_the_host_counted_on :: proc(t: ^testing.T) {
 	SEEDS :: #config(ZSP_HOST_POWER_SEEDS, POWER_RUNS)
 	c := power_runs(t, #config(ZSP_HOST_POWER_FIRST, 0), SEEDS)
 	if t.error_count == 0 && SEEDS > 1 { // one seed, run again on its own, need not cover everything
-		testing.expectf(t, c.kills > 0 && c.rolled > 0 && c.twice > 0 && c.syncs > 0 && c.dirs > 0 && c.removals > 0 && c.live_reads > 0 && c.failures > 0 && c.closes > 0, "killed %d times, %d with a segment gone on from not yet durable; fsyncs of a file let go of meanwhile %d, %d made, %d of them of the store's directory; %d segments removed found kept removed as a sync was counted on; %d values read back live; %d stores failed; %d spaces closed and opened again", c.kills, c.rolled, c.twice, c.syncs, c.dirs, c.removals, c.live_reads, c.failures, c.closes)
+		testing.expectf(t, c.kills > 0 && c.rolled > 0 && c.twice > 0 && c.syncs > 0 && c.dirs > 0 && c.removals > 0 && c.saves > 0 && c.live_reads > 0 && c.failures > 0 && c.closes > 0, "killed %d times, %d with a segment gone on from not yet durable; fsyncs of a file let go of meanwhile %d, %d made, %d of them of the store's directory; %d segments removed found kept removed as a sync was counted on; %d keys saved found kept so; %d values read back live; %d stores failed; %d spaces closed and opened again", c.kills, c.rolled, c.twice, c.syncs, c.dirs, c.removals, c.saves, c.live_reads, c.failures, c.closes)
 	}
 }
 
@@ -430,14 +454,14 @@ a_power_run_is_its_seeds_alone :: proc(t: ^testing.T) {
 
 @(private = "file")
 Power_Counts :: struct {
-	kills, rolled, twice, syncs, dirs, removals, live_reads, failures, closes: int,
+	kills, rolled, twice, syncs, dirs, removals, saves, live_reads, failures, closes: int,
 }
 
 // Runs the seeds from first on, and says what they came to. A seed that fails is said as the one command that reruns it
 // alone: by ZSP_HOST_POWER_FIRST where the seeds are those defined, by the test's name where they are its own.
 @(private = "file")
 power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #caller_location) -> Power_Counts {
-	kills, twice, syncs, dirs, removals, rolled, live_reads, failures, closes := 0, 0, 0, 0, 0, 0, 0, 0, 0
+	kills, twice, syncs, dirs, removals, saves, rolled, live_reads, failures, closes := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	// What the host says of a disk failing, as here it is made to, is meant: only what the test says is passed on.
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
@@ -510,6 +534,8 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 			quick = false
 			steps_loop: for step in 0 ..< steps {
 				switch r := rand.int_max(100); {
+				case r < 1:
+					power_keep(sp)
 				case r < 45:
 					n := u64(rand.int_max(ROWS)) + 1
 					c := zsp.Cell{row = {1 << 32, n}, slot = 16, kind = .Value, stamp = {stamp, 0}, body = power_body(stamp, size)}
@@ -714,6 +740,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 		syncs += power.syncs
 		dirs += power.dirs
 		removals += power.removals
+		saves += power.saves
 		image := file_in(root, "image")
 		power_image(space_dir, image)
 		power_bury(h)
@@ -740,7 +767,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 			break
 		}
 	}
-	return {kills, rolled, twice, syncs, dirs, removals, live_reads, failures, closes}
+	return {kills, rolled, twice, syncs, dirs, removals, saves, live_reads, failures, closes}
 }
 
 // A file is closed only once nothing asked of it is left, however many fsyncs of it were asked, and whoever let go of it
@@ -998,4 +1025,46 @@ a_replayed_segment_that_cannot_be_had_fails_the_open :: proc(t: ^testing.T) {
 		zsp.store_close(&s) // and its disk
 		disk_end(&h)
 	}
+}
+
+// Keys that could not be kept stop the node, and a roster that comes after them is not kept: it would be held to at the
+// next start without the keys.
+@(test)
+a_roster_after_keys_not_kept_is_not_kept :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	// What the host says of keys it could not keep, as here it is made not to, is meant.
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	dir, err := os.make_directory_temp(base, "zsp-unkept-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	secret, root: zsp.Key32
+	secret[0], root[0] = 3, 4
+	keys: zsp.Keyring
+	zsp.keyring_init(&keys, secret)
+	defer zsp.keyring_destroy(&keys)
+	space := zsp.ed25519_public(root)
+	none: zsp.Roster
+	draft := zsp.draft_from(&none, 1 << 16)
+	zsp.draft_grant(&draft, keys.device, keys.signer, zsp.draft_scope(&draft), {.Write}).owner = true
+	roster, signed := zsp.roster_sign(&keys, root, &draft, context.temp_allocator)
+	testing.expect(t, signed)
+
+	h: Host
+	testing.expect(t, host_init(&h, {dir = dir, full = true}))
+	defer host_destroy(&h)
+	sp := space_open(&h, space)
+	testing.expect(t, sp != nil)
+	testing.expect(t, file_disk_make(&sp.disk))
+	// A directory, with something in it, where the keys are to be: so that they cannot be renamed into place.
+	keys_path := file_in(sp.dir, "keys")
+	testing.expect(t, os.make_directory(keys_path) == nil)
+	body := [1]byte{1}
+	testing.expect(t, os.write_entire_file(file_in(keys_path, "in"), body[:]) == nil)
+	sp.node.host.keep(sp, transmute([]byte)string("keys"))
+	testing.expect(t, sp.node.failed, "the node goes on with keys not kept")
+	sp.node.host.roster(sp, roster)
+	testing.expect(t, !os.exists(file_in(sp.dir, "roster")), "a roster kept after keys that were not")
 }
