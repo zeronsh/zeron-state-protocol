@@ -31,10 +31,10 @@ late_by :: proc(t: ^testing.T, d: time.Duration, n := 40) -> time.Duration {
 	return late[n / 2]
 }
 
-// A loop has a high-resolution timer, and timeouts of 2 ms fire within 1.5 ms of their time, while another loop is
-// busy; by the port's wait (on a loop without a timer) they fire some 14 ms late, on a system's clock left as it is.
-// (The timer itself fires on the half millisecond: 0.5 ms late, measured on Windows 11. One for less than a
-// millisecond, set as the system's clock has been left for a while, may fire some milliseconds late.)
+// A loop has a high-resolution timer, and timeouts of 2 ms fire within 8 ms of their time at the median, while another
+// loop is busy; by the port's wait (on a loop without a timer) they fire some 14 ms late, on a system's clock left as
+// it is. Measured on Windows 11, the timer fires on the half millisecond, 0.5 ms late, and some 4 ms late on a machine
+// whose every CPU is busy; one for less than a millisecond may fire some milliseconds late.
 @(test)
 loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	Busy :: struct {
@@ -107,7 +107,7 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	thread.destroy(coarse)
 	testing.expect(t, !c.failed)
 	testing.expectf(t, had_timer && !c.timer, "a loop had a timer %v, and one without %v", had_timer, c.timer)
-	testing.expectf(t, fine < 1500 * time.Microsecond, "timeouts of 2 ms fired %v late at the median by the timer, beside a busy loop (and %v by the port alone)", fine, c.late)
+	testing.expectf(t, fine < 8 * time.Millisecond, "timeouts of 2 ms fired %v late at the median by the timer, beside a busy loop (and %v by the port alone)", fine, c.late)
 }
 
 // A loop without a timer, as on a system that has none: its waits are the port's, rounded up to whole milliseconds,

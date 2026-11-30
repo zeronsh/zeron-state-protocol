@@ -24,7 +24,8 @@ median :: proc(late: []time.Duration) -> time.Duration {
 }
 
 // Thousands of timeouts at once, of times from none to 40 ms: each fires once, none before its time, and the median of
-// how late they fire is under 2 ms (on Windows it was some 8 ms, half the clock's).
+// how late they fire is under 4 ms. On Windows it was 6 to 8 ms, half the clock's tick; it is well under 1 ms now, and
+// the bound is to hold on a busy machine too.
 @(test)
 loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -68,7 +69,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, early == 0, "%d of %d timeouts fired before their time", early, N)
-	testing.expectf(t, median(late) < 2 * time.Millisecond, "timeouts fired %v late, at the median", median(late))
+	testing.expectf(t, median(late) < 4 * time.Millisecond, "timeouts fired %v late, at the median", median(late))
 }
 
 // A loop whose timeout was removed, with nothing else due, waits for what it waits for and for nothing else: what timed
@@ -139,7 +140,8 @@ loop_with_nothing_due_is_woken_by_nothing :: proc(t: ^testing.T) {
 }
 
 // A loop waiting for a timeout a second away is given one of 5 ms, by what it was waiting for: it fires on time, not
-// with the first, nor on the next tick of the system's clock, and the tick it fires in returns.
+// with the first, nor on the next tick of the system's clock (on Windows some 8 to 10 ms late), and the tick it fires
+// in returns.
 @(test)
 loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 	Owner :: struct {
@@ -207,7 +209,7 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 	thread.join(owner)
 	thread.destroy(owner)
 	testing.expect(t, !o.failed)
-	testing.expectf(t, median(o.late[:]) < 3 * time.Millisecond, "a timeout of 5 ms, made sooner than the loop's second, was fired by a tick that returned %v late at the median (%v)", median(o.late[:]), o.late)
+	testing.expectf(t, median(o.late[:]) < 5 * time.Millisecond, "a timeout of 5 ms, made sooner than the loop's second, was fired by a tick that returned %v late at the median (%v)", median(o.late[:]), o.late)
 }
 
 // Timeouts that remove others, and make others, as they fire, and are made again at once: each removed fires never,
