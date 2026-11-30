@@ -38,6 +38,10 @@ _Event_Loop :: struct {
 	given:     u64,
 	// ZSP: on macOS, whether the timer that ends a tick's wait for a time (IDENT_TICK) is set (see __tick).
 	tick_timer: bool,
+	// ZSP: what a kevent call returns: room for a word of each change given (QUEUE_SIZE at most), as kqueue says of a
+	// change that failed (a timer's deletion once it fired: ENOENT) in what it returns, and fails the call, applying the
+	// rest of the changes or not, where there is no room for that; and for as many events again.
+	results:    []kq.KEvent,
 }
 
 @(private="package")
@@ -118,8 +122,15 @@ _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error)
 	l.completed.data.allocator = allocator
 	l.retired.allocator = allocator
 
+	results, aerr := make([]kq.KEvent, QUEUE_SIZE + 128, allocator)
+	if aerr != nil {
+		return .Allocation_Failed
+	}
+	l.results = results
+
 	kqueue, err := kq.kqueue()
 	if err != nil {
+		delete(l.results, allocator)
 		return General_Error(posix.errno())
 	}
 
@@ -137,6 +148,7 @@ _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error)
 
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) {
+	delete(l.results, l.allocator)
 	delete(l.submitted)
 	delete(l.retired)
 	queue.destroy(&l.overflow)
@@ -209,8 +221,10 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	}
 
 	for {
-		results_buf: [128]kq.KEvent
-		results := kevent(l, results_buf[:], ts_pointer) or_return
+		// ZSP: room for a word of every change given, and for events (see _Event_Loop.results). Upstream had room for
+		// 128 in all: a tick that gave more changes than that which failed, as deleting the timers of a ring's worth of
+		// timeouts removed at once, failed itself, and every tick after it again, for ever, with the same changes.
+		results := kevent(l, l.results, ts_pointer) or_return
 
 		l.given += u64(len(l.pending)) // ZSP: see _Event_Loop.retired
 		clear(&l.pending)
@@ -225,7 +239,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		handle_results(l, results)
 		release_retired(l)
 
-		if len(results) < len(results_buf) {
+		if len(results) < len(l.results) {
 			break
 		}
 
