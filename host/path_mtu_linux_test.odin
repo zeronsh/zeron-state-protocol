@@ -17,10 +17,17 @@ import "../pipe"
 // 331 packets; by IPv6 at 1470, 457 ms and 353.
 //
 // Each test runs itself again in a namespace (unshare), and there sets loopback up (ip): where that cannot be done, it
-// says so, and passes. pipe/path_test.odin tests what a link does when told a packet is too large, everywhere.
+// says so, and passes. They start processes, so they run only in a test binary of their own (NARROW_TESTS).
+// pipe/path_test.odin tests what a link does when told a packet is too large, everywhere.
 
 @(private = "file")
 NARROW :: "ZSP_NARROW_PATH" // set, in the namespace, to which test runs there
+
+// Whether this is the binary these run in, which runs nothing else (./x test builds it so): each starts a process, and
+// a process started by fork shares every descriptor of this one until it execs, the store locks of tests beside it
+// among them, which one that closes its store and opens it again then finds held.
+@(private = "file")
+NARROW_TESTS :: #config(ZSP_NARROW_TESTS, false)
 
 // A path of 1420 by IPv4: no link takes a size the path does not carry, and nothing is lost for it.
 @(test)
@@ -117,6 +124,10 @@ links_go_on_by_an_ipv4_path_narrower_than_their_packets :: proc(t: ^testing.T) {
 narrow_run :: proc(t: ^testing.T, name, kind: string, inside: proc(t: ^testing.T)) {
 	if os.get_env(NARROW, context.temp_allocator) == kind {
 		inside(t)
+		return
+	}
+	when !NARROW_TESTS {
+		log.info("skipped: run by ./x test in a binary of its own (-define:ZSP_NARROW_TESTS=true), which starts processes")
 		return
 	}
 	// Which way this machine can make one, and set its loopback up there.
