@@ -18,7 +18,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon: #115 (async PR 1) at ec53c4f; #56's next head; the tab-leadership design.
   - Neon 2: post-merge audits of #82 (65fb723), #109 (789577f) and #117 (e79b84f).
   - Claude reviewer: client hunt round 2 (mirror, editors, calls/Flow parity); ws-mask when it's up.
-  - Neon 3: timer-audit (post-merge) when it lands; free until then.
+  - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
   - Claude reviewer 3: the #100 audit (small), then the store/durability deep hunt; #104's next head and the find-joins audit take priority.
 
