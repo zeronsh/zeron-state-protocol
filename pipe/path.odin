@@ -12,8 +12,8 @@ import "../zsp"
 // timeout; and a check answered later still proves where it went, however late (as when the peer moved to a much slower
 // path than the one the timeout is of), and the link goes there.
 //
-// (For #56: wherever `address` changes, here, the link's path may be another, and link_moved is to be told. Each such
-// place says so.)
+// Wherever `address` changes once the link is open, the link's path may be another, whose size nothing has proven:
+// link_moved is told, and the link sends PACKET until a probe proves more. Each such place says so.
 Path :: struct {
 	address:    Address, // where the link's packets go
 	via:        [16]byte, // and this side's address they came to, for the host to answer from
@@ -68,9 +68,11 @@ path_heard :: proc(p: ^Path, l: ^Link, at: Address, via: [16]byte, size: int) {
 		}
 	case p.proven != {} && at == p.proven:
 		// The address changes: link_moved.
+		link_moved(l, l.now)
 		p.address, p.via, p.proven_via, p.trusted, p.checked = at, via, via, true, 0
 	case:
 		// The address changes: link_moved. A check still unanswered there stands (path_check).
+		link_moved(l, l.now)
 		p.address, p.via, p.trusted, p.from, p.credit = at, via, false, link_next(l), 3 * size
 	}
 }
@@ -81,6 +83,9 @@ path_answered :: proc(p: ^Path, l: ^Link) {
 	if p.check != 0 && l.check == p.check && l.check_acked {
 		// The check is answered, though the link went back meanwhile: where it went is proven, and the link goes there.
 		// The address changes, if it went back: link_moved.
+		if p.address != p.tried {
+			link_moved(l, l.now)
+		}
 		p.address, p.via, p.proven, p.proven_via, p.trusted, p.check, p.tries = p.tried, p.tried_via, p.tried, p.tried_via, true, 0, 0
 		return
 	}
@@ -116,6 +121,7 @@ path_check :: proc(p: ^Path, l: ^Link, into: []byte, now: Time) -> []byte {
 	}
 	if again && p.proven != {} && !p.went_back {
 		// The address changes: link_moved.
+		link_moved(l, l.now)
 		p.address, p.via, p.trusted, p.went_back = p.proven, p.proven_via, true, true
 		return nil
 	}

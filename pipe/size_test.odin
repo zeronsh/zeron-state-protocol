@@ -3,6 +3,7 @@ package pipe
 
 import "core:math/rand"
 import "core:testing"
+import "../zsp"
 
 // A link's packets are no larger than a probe proved its path carries; and when the path comes to carry less, as when
 // a route comes to go by a VPN, they are soon as small as every path carries again, rather than lost for good.
@@ -200,7 +201,7 @@ link_probe_acknowledged_unseen_proves_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, !l.proven)
 	// Nor does a Probed of a nonce the link never sent.
 	nonce: Nonce = {1, 2, 3, 4, 5, 6, 7, 8}
-	link_probed(l, nonce)
+	link_probed(l, nonce, n.now)
 	testing.expect_value(t, l.mtu, PACKET)
 }
 
@@ -260,4 +261,173 @@ link_probes_again_every_while_in_use :: proc(t: ^testing.T) {
 			n.now += PROBE_AGAIN
 		}
 	}
+}
+
+// The path narrows with no word of it, as before, but small packets still get through and are acknowledged: a
+// datagram's every tenth of a second. Every packet of PACKET_MAX was lost, and every one that carried it again, and the
+// link kept to its size for ever, for no timeout came twice running: 0 of 64 KiB arrived in 30 seconds. Packets larger
+// than PACKET lost BIG_LOST in a row, none acknowledged since, narrow it.
+@(test)
+link_narrows_when_only_small_packets_get_through :: proc(t: ^testing.T) {
+	state := rand.create(28)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 50 * MS
+	n.rate = 12.5
+	net_proven(t, &n)
+	l := &n.links[0]
+	before := len(n.got[1])
+	n.mtu = 1420
+	data: [64 << 10]byte
+	for &b, i in data {
+		b = byte(i * 7)
+	}
+	link_write(l, 0, data[:])
+	start := n.now
+	small := [32]byte{}
+	next := n.now
+	for n.now - start < 30_000 * MS && len(n.got[1]) - before < len(data) {
+		if n.now >= next {
+			link_datagram(l, small[:])
+			next += 100 * MS
+		}
+		if !net_step(&n) {
+			break
+		}
+		n.now = min(n.now, next) // and at each tenth of a second, whatever else is due
+	}
+	testing.expectf(t, len(n.got[1]) - before == len(data), "%d of %d bytes in %v ms", len(n.got[1]) - before, len(data), (n.now - start) / MS)
+	testing.expect_value(t, l.mtu, PACKET)
+	testing.expect_value(t, l.state, Link_State.Open)
+	testing.expectf(t, n.now - start < 5_000 * MS, "%v ms", (n.now - start) / MS)
+}
+
+// And so when the peer, to keep the link at a size the path does not carry, acknowledges packets the link gave up for
+// lost, as anyone can name who sees the numbers either side of them come: each says the peer is there (#69), and no
+// timeout came twice running. Only a packet larger than PACKET acknowledged in flight says the path still carries it.
+@(test)
+link_narrows_however_the_peer_acknowledges_what_was_lost :: proc(t: ^testing.T) {
+	state := rand.create(29)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 5 * MS // its word comes before the next timeout
+	n.rate = 12.5
+	net_proven(t, &n)
+	l := &n.links[0]
+	before := len(n.got[1])
+	n.mtu = 1420
+	data: [4 << 10]byte // all of it in flight at once: each timeout gives up the oldest
+	link_write(l, 0, data[:])
+	small := [32]byte{}
+	link_datagram(l, small[:]) // which gets through, so that what is larger has waited longest when the timeout comes
+	start := n.now
+	forged := 0
+	flying := make([dynamic]u64, context.temp_allocator)
+	for n.now - start < 15_000 * MS && len(n.got[1]) - before < len(data) {
+		clear(&flying)
+		for p, i in link_sent(l) {
+			if p.time != 0 {
+				append(&flying, l.sent_base + u64(i))
+			}
+		}
+		net_push(&n, 0)
+		// The peer says at once it has what the link gave up on.
+		for number in flying {
+			if (number < l.sent_base || link_sent(l)[number - l.sent_base].time == 0) && !range_contains(n.links[1].seen[:], number) {
+				range_add(&n.links[1].seen, number)
+				n.links[1].ack_due = n.now
+				forged += 1
+			}
+		}
+		if !net_step(&n) {
+			break
+		}
+	}
+	testing.expectf(t, forged > 0, "the peer had nothing given up to acknowledge")
+	testing.expectf(t, len(n.got[1]) - before == len(data), "%d of %d bytes in %v ms, %d acknowledgements forged", len(n.got[1]) - before, len(data), (n.now - start) / MS, forged)
+	testing.expect_value(t, l.mtu, PACKET)
+}
+
+// A Probed withheld from one round of probes proves nothing in another: the path may have narrowed between, as here,
+// ten minutes later, and once proved again PACKET_MAX of a path that drops it. Nor one too late, in its own round.
+@(test)
+link_probe_from_another_round_proves_nothing :: proc(t: ^testing.T) {
+	state := rand.create(30)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 5 * MS
+	n.mtu = 1420 // the probes are lost, and the peer keeps the second's nonce, as though it came
+	l := &n.links[0]
+	link_write(l, 0, {1, 2, 3})
+	for net_step(&n) {}
+	testing.expect_value(t, l.path_probes, MAX_PATH_PROBES)
+	kept := l.probing[1]
+	// Ten minutes later, in use: a new round, its first probe sent; then the old nonce.
+	n.now += 10 * 60_000 * MS
+	link_write(l, 0, {4, 5, 6})
+	for l.path_probes != 1 && net_step(&n) {}
+	testing.expect_value(t, l.path_probes, 1)
+	link_probed(l, kept, n.now)
+	testing.expect_value(t, l.mtu, PACKET)
+	// Its own round's, later than PROBED_WITHIN after it went.
+	late := l.probing[0]
+	link_probed(l, late, n.now + PROBED_WITHIN + 1)
+	testing.expect_value(t, l.mtu, PACKET)
+	// And in time, it proves.
+	link_probed(l, late, n.now)
+	testing.expect_value(t, l.mtu, PACKET_MAX)
+}
+
+// A link heard from another address is on another path: what was proven of the last says nothing of it.
+@(test)
+link_moved_probes_its_new_path :: proc(t: ^testing.T) {
+	state := rand.create(31)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 5 * MS
+	net_proven(t, &n)
+	l := &n.links[0]
+	link_moved(l, n.now)
+	testing.expect_value(t, l.mtu, PACKET)
+	testing.expect(t, !l.proven)
+	// Probed again at once, in use, and proven if it carries PACKET_MAX.
+	probed := n.probed[0]
+	link_write(l, 0, {1})
+	for net_step(&n) {}
+	testing.expect_value(t, n.probed[0], probed + 1)
+	testing.expect_value(t, l.mtu, PACKET_MAX)
+}
+
+// A probe that comes whole, but in a packet not taken, as one with a frame the link does not know, is as one that
+// never came: no Probed is said of it.
+@(test)
+link_probe_in_a_packet_not_taken_is_not_answered :: proc(t: ^testing.T) {
+	state := rand.create(32)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 5 * MS
+	link_write(&n.links[0], 0, {1})
+	for net_step(&n) {}
+	l := &n.links[0]
+	buf: [PACKET_MAX]byte
+	w := zsp_writer(buf[:PACKET_MAX - zsp.TAG])
+	w.pos = HEAD
+	put(&w, byte(Frame.Probe))
+	put_bytes(&w, []byte{1, 2, 3, 4, 5, 6, 7, 8})
+	put(&w, 99)
+	out := link_seal(l, buf[:], w.pos)
+	append(&l.sent, Sent{}) // its number, used
+	link_input(&n.links[1], out, n.now)
+	_, echoing := n.links[1].probed.?
+	testing.expect(t, !echoing, "a Probe in a packet not taken is to be answered")
 }

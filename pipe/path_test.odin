@@ -220,3 +220,31 @@ link_follows_a_peer_onto_a_slower_path :: proc(t: ^testing.T) {
 	testing.expect(t, a.state == .Open && m.path.address == moved && m.path.proven == moved)
 	testing.expectf(t, string(m.n.got[1][len(m.n.got[1]) - len(sent):]) == string(sent[:]), "%v of %v", len(m.n.got[1]), len(sent))
 }
+
+// The peer moves, and with it the path, whose size nothing has proven: a link proven at PACKET_MAX before sends PACKET
+// once it goes there, and proves the new path's size anew, rather than sending the old path's size by the new one.
+@(test)
+link_follows_a_peer_onto_a_path_of_its_own_size :: proc(t: ^testing.T) {
+	m: Moving
+	moving_init(t, &m, 4)
+	defer moving_destroy(&m)
+	a := &m.links[0]
+	testing.expect_value(t, a.mtu, PACKET_MAX)
+	moved := address_v4(198, 51, 100, 7, 51000)
+	m.at, m.seen_as = moved, moved
+	least := a.mtu
+	start := m.now
+	for i := 0; m.now - start < 3000 * MS; i += 1 {
+		link_write(&m.links[1], 0, {byte(i)}) // the peer says something, from where it is now
+		link_write(a, 0, {byte(i)})
+		until := m.now + 50 * MS
+		for m.now < until && moving_step(&m) {
+			least = min(least, a.mtu)
+		}
+	}
+	for moving_step(&m) {
+	}
+	testing.expect(t, m.path.address == moved && m.path.trusted)
+	testing.expectf(t, least == PACKET, "the link sent %d by the new path before it was proven", least)
+	testing.expect_value(t, a.mtu, PACKET_MAX) // proven again, by a probe that went by it
+}
