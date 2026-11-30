@@ -1325,3 +1325,65 @@ adopt_ending_call_lost_is_over :: proc(t: ^testing.T) {
 	testing.expect(t, len(a.node.calls) == 0, "a call ending, its kept end lost, was left")
 	answer(a)
 }
+
+@(private = "file", thread_local)
+asked_faults: int
+
+// Nothing is kept for an end that is this node itself, as the questions a node asks another: it is told at once, and
+// only once, outside anything kept, whatever roster is being kept. A call of its own that a roster taken would end,
+// overrun meanwhile, tells its questions so once, and not again once the roster is kept. (P115-12)
+@(test)
+adopt_own_call_ended_meanwhile_told_once :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	asked_faults = 0
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	b.node.host.questions.called = proc(_: rawptr, _: u64, _: Key32, _: Scope, _: []byte) {}
+	a.node.host.questions.flow = proc(_: rawptr, _: u64, kind: Flow, _: []byte) {
+		asked_faults += int(kind == .Fault)
+	}
+	call := node_call(&a.node, b.keys.device, 1, transmute([]byte)string("asked"))
+	testing.expect(t, call != 0)
+	sim_settle(&s)
+	saves_later(a)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		draft_revoke(d, s.nodes[1].keys.device, 1) // b reads scope 1 no longer: the call is to end
+	})))
+	node_flow(&a.node, call, .Data, make([]byte, CALL_WINDOW + 1, context.temp_allocator)) // overrun, meanwhile
+	testing.expect_value(t, asked_faults, 1)
+	answer(a)
+	sim_settle(&s)
+	testing.expect_value(t, asked_faults, 1)
+}
+
+// A call a roster taken would end, by what this device may do, both its ends lost in turn while it is being kept, is
+// over: nothing is kept for an end let go of, and nothing is left of the call. (P115-12)
+@(test)
+adopt_ended_call_both_ends_lost_leaves_nothing :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, c := s.nodes[0], s.nodes[2]
+	sim_link(&s, 2, 0)
+	sim_settle(&s)
+	a.node.host.method = proc(_: rawptr, _: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {return nil}
+	ui := sim_client(&s, c)
+	_ = said(ui)
+	local_call(t, ui, 1, a.keys.device, 1) // c's local client calls a in scope 1
+	testing.expect_value(t, len(c.node.calls), 1)
+	saves_later(c)
+	// c, not a, calls in scope 1 no longer, by the roster it takes from its embedder: the call is to end once it is kept.
+	testing.expect(t, node_adopt(&c.node, next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		x := s.nodes[2]
+		draft_grant(d, x.keys.device, x.keys.signer, 1, {.Write})
+	})))
+	session_close(ui) // one end lost: the other is kept what it is told
+	sim_cut(&s, 0) // and then the other
+	testing.expect(t, len(c.node.calls) == 0, "a call both of whose ends were lost was left")
+	answer(c)
+}
