@@ -50,9 +50,12 @@ Mode: every PR. No audits since the takeover.
 Mode: every PR. No audits since the takeover.
 
 ## relay
-Mode: every PR. No audits since the takeover.
+Mode: every PR. Last 3: clean (only 1 audit).
+
+| Date | PR | Head | Reviewer | Highest | Findings |
+|---|---|---|---|---|---|
+| 11-30 | #67 | a8464d4 | Claude reviewer | LOW | test environment only: local workerd's one-time SQLite and R2 creation stalls; follow-up durable-warm |
 
 ## Pending
 - #31 post-merge audit: Neon 2.
 - #63 audit of the fefc386 delta, and #69 post-merge audit: Claude reviewer.
-- #67 pre-merge review (Tier 3): Claude reviewer.

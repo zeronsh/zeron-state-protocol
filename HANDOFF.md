@@ -41,14 +41,15 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #64 | candidate-privacy | privacy | 3 | fixes for P64-5, 6 and 7 at ceb6164+; then Neon re-checks |
 | #65 | stream0-share | share | 2 | Neon is clean on P65-1/2/3; the LOW truncation, a test gap and the 500 kbit/s p95 being closed |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
-| #67 | durable-roster-quiet | e2e | 3 | Claude reviewer, pre-merge |
+| — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #68 | win-hires-timer | windows | 2 (platform) | after #57 |
 | — | loop-followups | stalls | 2, or 3 for (f) and group commit | (d), (e), the receive cadence and the docs note first; then (f) and group commit on #40 |
 
 **Merged since the takeover:**
 - #54 (d8096aa);
 - #31 and #63 (b4c6fc7);
-- #69 (430b5ea).
+- #69 (430b5ea);
+- #67 (6296535), Tier 3, signed off by the Claude reviewer.
 
 ## Temp folders on the user's machines
 - `/tmp/zsp-window-XKdQND` on home-laptop belongs to chat ac2af044. Remove it only if #61 merges and ac2af044 hasn't.
