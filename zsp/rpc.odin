@@ -542,36 +542,51 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 @(private)
 call_finish :: proc(n: ^Node, i: int, tell: [2]bool, kind: Flow, payload: []byte) {
 	c := &n.calls[i]
+	was_ending := c.ending // its last said already, to whoever is kept what is said: nobody is told twice
 	kept := false
 	for side in 0 ..< 2 {
 		kept ||= tell[side] && call_held(n, &c.ends[side]) != nil
 	}
-	if !kept && !c.ending {
+	if !kept {
 		ends := c.ends
 		call_end_now(n, i)
-		for side in 0 ..< 2 {
-			if tell[side] {
-				call_flow(n, &ends[side], 1 - side, kind, payload)
+		if !was_ending {
+			for side in 0 ..< 2 {
+				if tell[side] {
+					call_flow(n, &ends[side], 1 - side, kind, payload)
+				}
 			}
 		}
 		return
 	}
+	// The call is settled first, whole: whoever is told may at once say more, in this call or another, and begin or end
+	// calls, as a host does from within being told, which moves what n.calls holds.
+	told: [2]End
+	telling: [2]bool
 	for side in 0 ..< 2 {
 		e := &c.ends[side]
 		if tell[side] && call_held(n, e) != nil {
-			if !c.ending {
-				call_flow(n, e, 1 - side, kind, payload)
+			if !was_ending {
+				call_flow(n, e, 1 - side, kind, payload) // kept with the rest: nobody is told now
 			}
 			continue
 		}
-		if tell[side] {
-			call_flow(n, e, 1 - side, kind, payload)
+		if tell[side] && !was_ending {
+			told[side], telling[side] = e^, true
+			told[side].held = {}
 		}
-		// Let go of: its lane, and whose it was, but not its number, which names the call still.
+		// Let go of: its lane, whose it was, and what it was kept, but not its number, which names the call still.
 		end_release(n, e^)
+		delete(e.held)
+		e.held = {}
 		e.session, e.lane, e.host = GONE, 0, false
 	}
 	c.ending = true
+	for side in 0 ..< 2 {
+		if telling[side] {
+			call_flow(n, &told[side], 1 - side, kind, payload)
+		}
+	}
 }
 
 // The session of an end let go of while its call is kept: nobody's, and not this node's either.
@@ -801,14 +816,12 @@ rpc_roster_changed :: proc(n: ^Node) {
 		return
 	}
 	// One at a time, looking afresh: whoever is told may end other calls, or begin them.
-	Caller_Key :: struct {
-		session: u32,
-		id:      u64,
-	}
-	still := make([dynamic]Caller_Key, context.temp_allocator) // looked at, and still allowed
+	// By the callee's number, which is this node's own (n.next_call), and so one call's alone: a caller's is its session's
+	// alone, and an end let go of while its call is kept has no session (call_finish).
+	still := make([dynamic]u64, context.temp_allocator) // looked at, and still allowed
 	outer: for {
 		for &c, i in n.calls {
-			key := Caller_Key{c.ends[CALLER].session, c.ends[CALLER].id}
+			key := c.ends[CALLEE].id
 			if slice.contains(still[:], key) {
 				continue // looked at already
 			}
