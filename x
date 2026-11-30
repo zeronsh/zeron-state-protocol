@@ -253,6 +253,34 @@ selftest) # that ./x test says every kind of test that fails: with one made to f
 		exit 1
 	fi
 	echo "ok   ./x test says every failure put in it, and nothing else, a test's quieted through testlog among them"
+	# And that ./x crash, as the nightly sweep runs it, fails, saying each seed that fails as the one command that runs it
+	# alone, and one that hangs: seed 5 of each sim, and of the kill loop, made to fail, and the host's sixth to hang.
+	hang=host.power_cuts_lose_nothing_the_host_counted_on
+	if ZSP_SWEEP_FAIL=5 ZSP_SWEEP_HANG=$hang:6 ZSP_SIM_DEADLINE=10 ./x crash 5 1 $SMALL >build/selftest-crash.log 2>&1; then
+		echo "FAIL ./x crash passed with seed 5 of each sim made to fail: see build/selftest-crash.log"
+		exit 1
+	fi
+	missed=
+	for sim in zsp.power_cuts_lose_nothing_acknowledged:ZSP_POWER_FIRST zsp.remote_store_matches_quick:ZSP_REMOTE_FIRST \
+		zsp.slow_store_matches_quick:ZSP_SLOW_FIRST zsp.store_survives_damage:ZSP_DAMAGE_FIRST zsp.store_survives_crashes:ZSP_CRASHES_FIRST \
+		zsp.network_converges:ZSP_FIRST_SEED zsp.network_converges_through_slow_relays:ZSP_FIRST_SEED \
+		zsp.network_converges_through_remote_relays:ZSP_FIRST_SEED $hang:ZSP_HOST_POWER_FIRST; do
+		grep -q "^odin test ${sim%%.*} .* -define:ODIN_TEST_NAMES=${sim%:*} -define:${sim#*:}=5 -define:[A-Z_]*=1 -define:ZSP_SEGMENT=262144 " build/reruns ||
+			missed="$missed ${sim%:*}"
+	done
+	grep -q "^odin test host .* -define:ODIN_TEST_NAMES=$hang -define:ZSP_HOST_POWER_FIRST=6 -define:ZSP_HOST_POWER_SEEDS=1 " build/reruns ||
+		missed="$missed $hang(hung)"
+	grep -q "^odin build zspd .* && ZSPD_SMALL=build/zspd-crash$EXE ZSP_SEED=5 $PYTHON tests/kill_loop.py$" build/reruns ||
+		missed="$missed kill_loop"
+	if [ -n "$missed" ]; then
+		echo "FAIL ./x crash did not say, as the one command that reruns it alone, the seed made to fail or hang of:$missed"
+		echo "--- build/reruns"
+		cat build/reruns 2>/dev/null || true
+		echo "--- the end of build/selftest-crash.log"
+		tail -n 80 build/selftest-crash.log
+		exit 1
+	fi
+	echo "ok   ./x crash fails, saying each seed that fails or hangs as the one command that reruns it alone"
 	;;
 crash) # every sim that kills, cuts power or fails a disk, over many seeds, at the sizes given: ./x crash <first> <seeds> [-define:...]
 	# Each sim runs its share of <seeds>, as much as one of its seeds costs, from <first> on; and tests/kill_loop.py once

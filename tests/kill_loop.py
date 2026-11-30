@@ -37,6 +37,9 @@ def start(d, log):
 
 
 def main():
+    # As ./x selftest asks, that ./x crash says a kill loop's seed that fails.
+    if os.environ.get("ZSP_SWEEP_FAIL", "") == os.environ.get("ZSP_SEED"):
+        raise SystemExit("seed %s failing, as ZSP_SWEEP_FAIL asks" % os.environ["ZSP_SEED"])
     random.seed(int(os.environ.get("ZSP_SEED", "0")) or None)
     tmp = tempfile.mkdtemp(prefix="zsp-kill-")
     d = os.path.join(tmp, "a")
