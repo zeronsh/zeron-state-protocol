@@ -20,12 +20,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: lune
-        run: |
-          mkdir -p ~/tools && cd ~/tools
-          curl -fsSLo lune.zip https://github.com/lune-org/lune/releases/download/v0.11.1/lune-0.11.1-linux-x86_64.zip
-          unzip -qo lune.zip
-          echo "$HOME/tools" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/tools
       - name: seeds
         run: |
           # Each night its own seeds: 2000 with shortcuts and 500 without, in each of four shards.
@@ -54,8 +49,8 @@ jobs:
   #
   # Each entry runs `./x <run> <first> <seeds> <sizes>`: which, as ./x crash does, fails if any seed did, having put in
   # build/reruns each that failed as the one command that runs it alone, and its logs in build/<run>-*.log. Another
-  # seeded fuzz that keeps to that is one entry more, given Node and lld as any run but crash is; as #36's web tabs and
-  # workers will be, once `./x tabs <first> <seeds>` is on main:
+  # seeded fuzz that keeps to that is one entry more, as #36's web tabs and workers will be, once
+  # `./x tabs <first> <seeds>` is on main:
   #
   #   - { id: 10, os: ubuntu-latest, name: tabs, run: tabs, seeds: 400, sizes: "" }
   #
@@ -83,22 +78,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: laytan/setup-odin@v2
-        with:
-          release: dev-2026-11
-        env:
-          # Odin's vendor libraries are kept in LFS, which fails often and which nothing here uses.
-          GIT_LFS_SKIP_SMUDGE: "1"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      # What a fuzz of the web client runs in, and builds its WebAssembly with: ./x crash wants neither.
-      - if: matrix.run != 'crash'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - if: matrix.run != 'crash' && runner.os == 'Linux'
-        run: sudo apt-get install -y -q lld
+      # What ./x needs, each kept between runs where it can be, as the test workflow has it: Odin, Node, Python, lld,
+      # lune and luau, enough for any run here, crash's or a web fuzz's.
+      - uses: ./.github/actions/tools
       - name: seeds
         # Its own bound, short of the job's: so that, should it be reached, the logs are kept all the same.
         timeout-minutes: 50
