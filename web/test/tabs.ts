@@ -187,7 +187,8 @@ async function stop(p: ChildProcess): Promise<void> {
 
 
 const TRACER = (who: string) => `(() => {
-  const log = (...a) => console.log("TR", "${who}", Date.now() % 1000000, ...a);
+  const bc = new BroadcastChannel("zsp-trace");
+  const log = (...a) => { const line = ["TR", "${who}", Date.now() % 1000000, ...a].join(" "); console.log(line); bc.postMessage(line); };
   const req = navigator.locks.request.bind(navigator.locks);
   navigator.locks.request = (name, o, f) => { const fn = typeof o === "function" ? o : f; log("lock ask", name.slice(-8)); const w = async (l) => { log("lock got", name.slice(-8)); navigator.locks.query().then((q) => log("held as", q.held.filter((h) => h.name === name).map((h) => h.clientId.slice(0, 8)).join())); try { return await fn(l); } finally { log("lock let go", name.slice(-8)); } }; return typeof o === "function" ? req(name, w) : req(name, o, w); };
   const pm = BroadcastChannel.prototype.postMessage;
@@ -196,7 +197,9 @@ const TRACER = (who: string) => `(() => {
   const ae = BroadcastChannel.prototype.addEventListener;
   Object.defineProperty(BroadcastChannel.prototype, "onmessage", { set(f) { ae.call(this, "message", (e) => { log("heard", this.name.slice(-8), JSON.stringify(e.data).slice(0, 90)); f.call(this, e); }); }, configurable: true });
 })()`;
-const pageTrace = (p: Page, who: string) => p.evaluate(`addEventListener("pagehide", () => console.log("TR", "${who}-page", Date.now() % 1000000, "pagehide")); for (const ev of ["freeze", "resume", "visibilitychange"]) document.addEventListener(ev, () => console.log("TR", "${who}-page", Date.now() % 1000000, ev, document.visibilityState)); 1`);
+const pageTrace = (p: Page, who: string) => p.evaluate(`const bc = new BroadcastChannel("zsp-trace"); const log = (line) => (console.log(line), bc.postMessage(line));
+  if ("${who}" === "last") bc.onmessage = (e) => String(e.data).includes(" leader") && console.log("RELAYED " + Date.now() % 1000000 + " " + e.data);
+  addEventListener("pagehide", () => log("TR ${who}-page " + Date.now() % 1000000 + " pagehide")); for (const ev of ["freeze", "resume", "visibilitychange"]) document.addEventListener(ev, () => log("TR ${who}-page " + Date.now() % 1000000 + " " + ev + " " + document.visibilityState)); 1`);
 
 const tests: Record<string, () => Promise<void>> = {
   // The tab running the device is frozen, as Chrome freezes a tab hidden for long: another tab goes on, and so does the
