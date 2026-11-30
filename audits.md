@@ -11,7 +11,7 @@ Kept by chat a40288b5. Outside the repo so it adds no churn, and outside scratch
 Each audit is logged as: date, PR, the head it ran on, the reviewer, and the result. A dash means none found.
 
 ## zsp core (session, node, rpc, window)
-Mode: every PR. Deep hunt by Neon 2 started 2026-11-30 on 90f2546. Last 3: found, found, clean.
+Mode: every PR. Deep hunt by Neon 2 on 90f2546: 5 HIGH (a Presence crash and spoofing; lazy rollback keeps a revoked peer; 1,054× Want/Recon amplification and task floods; flow output growth; Watch floods and a relay-wide interest DoS), 2 MEDIUM (on_took unbounded; Error edges), LOW (Recon replies, scope truncation, fault codes, watch at cap). Assigned: cloexec (1, 4, rpc LOWs), adopt (2, 7), stalls (3), core (5, session LOWs), ac2af044 (6). Last 3: found, found, clean.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
@@ -78,6 +78,7 @@ Mode: every PR, after HIGHs.
 | 11-30 | #108 | 0816789 | Claude reviewer | — | clean; signed off. Old gap noted: wasm has no peer_silent re-knock |
 | 11-30 | #108 | 9b5a8da | Claude reviewer | HIGH | `told` from a rewritten knock opens the link proven at a third party, uncapped; also stale told across handshakes |
 | 11-30 | #117 (post-merge) | e79b84f | Neon 2 | — | clean (the LINK_GIVE_UP ±1 edge tested) |
+| 11-30 | link-heard-by-send (WIP early read) | 7042865 | Neon | HIGH | last_sent anchor breaks the 14 s bound under trickle traffic; base+first fires a full RTT early; owed stuck across idle; ring stamps and the held-ack bound |
 | 11-30 | #106 (post-merge) | 6347d27 | Neon | LOW | P106-1: a delayed confirm on .Waiting is taken as srtt with no bound (60 s+ leaves 7 probes, not 16); fix-forward. Also: 6 s cost could drop to 2 with adaptive spacing (experiment) |
 | 11-30 | #56 | 451f847 | Neon | HIGH | P56-7 intermediate-size acks defeat BIG_LOST (never narrows on 1420 paths); P56-8 silent narrowing in bulk closes proven links on slow or stalled paths; 2 test gaps |
 

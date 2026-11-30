@@ -16,7 +16,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
 - **Review queues (updated 11:00 UTC):**
   - Neon: #115 at 52770b1; #114's next head; #56's next head.
-  - Neon 2: the zsp core deep hunt (hostile peer with valid keys).
+  - Neon 2: hunt done (5 HIGH); next: HIGH 1's PR (pre-merge), then HIGH 3 and HIGH 5 reviews.
   - Claude reviewer: audits of the client-fix PRs and of #125 and #126 as they merge.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
@@ -35,7 +35,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | PR | Branch | Helper | Tier | State |
 |---|---|---|---|---|
 | — | ci-fast | ci | 1 | being written: CI split into parallel jobs, caches, selftest only on change |
-| — | client-fixes | cloexec | 2 | client hunt batch 1: Luau dial epoch (HIGH); write after close throws; MAX_FRAME; Uncertain for sent writes. Batch 2: 257th serve (HIGH), throwing and yielding handlers, calls around close, parity |
+| #120 | luau-dial-epoch | cloexec | 2 | rebase onto d95ed26 (conflicts with #124/#129), then merge |
+| — | presence-crash + flow-bounds | cloexec | 3 / 2 | Neon 2 HIGH 1 (a Presence frame crashes a node; non-relay spoofing), its own PR first; HIGH 4; the rpc LOWs |
 | — | tab-leadership PR 1 | ask | 3 | the visibility plumbing plus the hand-over bench, from the merged design (#114) |
 | #47 | ipv6-rcvbuf | — | 2 | waits for #56 and #64; rebase then |
 | — | read-fail | hold | 3 | TOP: PR 1 = the log fix plus its sim mode. Then the "error taken as absent" audit across every backend (native Disk, OPFS store and volume, volume-node/sqlite, the DO's storage.js, remote.odin R2, roster/keys/address loads (keys first), find pages); table first, then PRs by backend |
@@ -43,7 +44,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | — | converge-revealed | core | 3 | 892af39: revealed cells named in the outbox; measuring outbox growth before review |
 | — | mirror-fixes | core | 2 | mirror hunt: a refused-then-accepted write deletes derived rows for good (MEDIUM); emptied growth; garbage leak |
 | #56 | path-mtu | pmtu | 3 | Neon HOLD at 451f847: P56-7, P56-8, 2 test gaps; being fixed; then #47 |
-| — | link-heard-by-send | lan | 2 (+ Neon pre-merge) | coded; the strict 14 s cap doubles lossless cost at 6–9 s; grids pending, then the coordinator picks the bound; spacing experiment dropped |
+| — | link-heard-by-send | lan | 2 (+ Neon pre-merge) | Neon's early read: 4 bugs (2 skew the grid); fix, rerun the grid, then the coordinator picks the bound |
 | — | (burst fix) | share | 2 | #65's audit LOW: l.burst cleared on non-stream packets |
 | — | credential-fixes 2 | timers | 2 (+3 for the echo rule) | #66 audit findings 2–5; the dial storm is fixed in #83 (merged) |
 | — | (#68 fix-forward) | windows | 2 | stale IOCP packet, macOS IDENT_TICK idle, i64 overflow, #101 LOW; and macOS loop_fires_thousands_of_timeouts_on_time 604 ms late |
@@ -122,7 +123,8 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #104 (d4d1795), Tier 3, signed off by Claude reviewer 3; SPEC §13: a relay's key names one store;
 - #130 (7db363f): find joins bounded per turn (the #112 audit HIGHs); post-merge audit: Claude reviewer 3;
 - #127 (2b27c1b): words_renewed test at any DEAD (tests);
-- #131 (dc8e13f): the live-text echo guard test plus a SPEC line.
+- #131 (dc8e13f): the live-text echo guard test plus a SPEC line;
+- #124 (5a2f1fa) and #129 (d95ed26): client hunt batches 1 and 2 (write after close, MAX_FRAME, Uncertain; serve cap, handlers, calls around close); post-merge audit: the Claude reviewer.
 
 ## Open items, deferred but not dropped
 - **Asynchronous roster adoption, PR 2 note (Claude reviewer 3):** when host saves move off the loop, no acknowledgement of a cell lawful only under the staged roster may go out before that roster is kept; otherwise the old roster at the next start would sweep it.
