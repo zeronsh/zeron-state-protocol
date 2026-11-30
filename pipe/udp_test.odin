@@ -35,6 +35,9 @@ Net :: struct {
 	mtu:      int,
 	refuse:   bool, // what is larger than mtu is refused as it is sent, as by a narrow interface, not lost on the way
 	refused:  int,
+	late:     Time, // what a link sends first after a packet of PACKET_MAX came, it sends so much later, as a busy peer may
+	late_due: [2]bool,
+	probed:   [2]int, // packets of PACKET_MAX sent by a link then smaller: probes of the path
 	packets:  int,
 	got:      [2][dynamic]byte,
 	gotten:   [2]int, // datagrams
@@ -95,6 +98,13 @@ net_push_one :: proc(n: ^Net, from: int) -> bool {
 		return false
 	}
 	n.packets += 1
+	if len(out) == PACKET_MAX && n.links[from].mtu < PACKET_MAX {
+		n.probed[from] += 1
+	}
+	late := Time(0)
+	if n.late_due[from] {
+		late, n.late_due[from] = n.late, false
+	}
 	if len(out) + 28 > n.mtu && n.refuse {
 		n.refused += 1
 		link_too_big(&n.links[from], out, n.now)
@@ -116,7 +126,7 @@ net_push_one :: proc(n: ^Net, from: int) -> bool {
 	for _ in 0 ..< many {
 		f := new(Flight)
 		n.order += 1
-		f.at, f.order, f.to, f.size = Time(at) + n.delay + Time(rand.int_max(n.jitter + 1)), n.order, 1 - from, len(out)
+		f.at, f.order, f.to, f.size = Time(at) + n.delay + late + Time(rand.int_max(n.jitter + 1)), n.order, 1 - from, len(out)
 		copy(f.bytes[:], out)
 		priority_queue.push(&n.flights, f)
 	}
@@ -143,7 +153,9 @@ net_step :: proc(n: ^Net) -> bool {
 	n.now = max(n.now, next)
 	for priority_queue.len(n.flights) > 0 && priority_queue.peek(n.flights).at <= n.now {
 		f := priority_queue.pop(&n.flights)
-		link_input(&n.links[f.to], f.bytes[:f.size], n.now)
+		if link_input(&n.links[f.to], f.bytes[:f.size], n.now) && f.size == PACKET_MAX && n.late > 0 {
+			n.late_due[f.to] = true
+		}
 		free(f)
 	}
 	return true

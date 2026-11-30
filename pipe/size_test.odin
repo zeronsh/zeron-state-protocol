@@ -156,3 +156,108 @@ link_too_big_drops_datagrams_that_no_longer_fit :: proc(t: ^testing.T) {
 	// And none larger than now fits is taken.
 	testing.expect(t, !link_datagram(&n.links[0], big[:]))
 }
+
+// A probe answered later than its timeout, as by a peer whose loop was busy just then, proves the path all the same: it
+// was given up for lost, and its answer, coming after, was once ignored. Three of them so, and the link kept to PACKET
+// for good.
+@(test)
+link_probe_answered_late_proves_the_path :: proc(t: ^testing.T) {
+	state := rand.create(24)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 5 * MS
+	n.late = 300 * MS
+	net_proven(t, &n)
+	testing.expectf(t, n.probed[0] >= 1 && n.probed[0] <= MAX_PATH_PROBES, "%d probes sent", n.probed[0])
+}
+
+// The peer acknowledges the probe's number, which it never got, as anyone may who sees the numbers either side of it
+// come and not it: that proves nothing, as only the probe's Probed does, which only who got it can say.
+@(test)
+link_probe_acknowledged_unseen_proves_nothing :: proc(t: ^testing.T) {
+	state := rand.create(25)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 5 * MS
+	n.mtu = 1420 // what goes by it larger is lost on the way
+	l := &n.links[0]
+	link_write(l, 0, {1, 2, 3})
+	for !(l.acked_any && l.in_flight == 0) && net_step(&n) {}
+	// What it sends next, idle, is a probe, which is lost on the way; and the peer says it came, as it goes.
+	testing.expect_value(t, l.path_probes, 0)
+	probe := link_next(l)
+	range_add(&n.links[1].seen, probe)
+	n.links[1].ack_due = n.now
+	net_step(&n)
+	testing.expect_value(t, l.path_probes, 1)
+	testing.expect_value(t, link_next(l), probe + 1)
+	for net_step(&n) {}
+	testing.expect_value(t, l.mtu, PACKET)
+	testing.expect(t, !l.proven)
+	// Nor does a Probed of a nonce the link never sent.
+	nonce: Nonce = {1, 2, 3, 4, 5, 6, 7, 8}
+	link_probed(l, nonce)
+	testing.expect_value(t, l.mtu, PACKET)
+}
+
+// A probe that went before the link found its path narrower proves nothing, whenever its Probed comes: it went by the
+// path as it was. Here its answer is late, and meanwhile the route goes by an interface of 1420, which refuses the next.
+@(test)
+link_probe_from_before_the_path_narrowed_proves_nothing :: proc(t: ^testing.T) {
+	state := rand.create(26)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	n.delay = 5 * MS
+	n.late = 300 * MS
+	l := &n.links[0]
+	link_write(l, 0, {1, 2, 3})
+	for l.path_probes == 0 && net_step(&n) {}
+	start := n.now
+	n.mtu, n.refuse = 1420, true
+	for net_step(&n) {}
+	testing.expectf(t, n.refused >= 1, "no probe was refused")
+	testing.expectf(t, n.now - start > n.late, "the first probe's answer did not come late")
+	testing.expect_value(t, l.mtu, PACKET)
+	testing.expect(t, !l.proven)
+}
+
+// A path that never carries PACKET_MAX is probed again every PROBE_AGAIN while in use, MAX_PATH_PROBES times at most,
+// however its link came to be at PACKET: as it always was, or by falling back from a size proved (link_expire), as once
+// it was probed no more after a minute.
+@(test)
+link_probes_again_every_while_in_use :: proc(t: ^testing.T) {
+	for proven_first in ([]bool{false, true}) {
+		state := rand.create(27)
+		context.random_generator = rand.default_random_generator(&state)
+		n: Net
+		net_init(t, &n)
+		defer net_destroy(&n)
+		n.delay = 5 * MS
+		n.rate = 12.5
+		l := &n.links[0]
+		if proven_first {
+			net_proven(t, &n)
+		}
+		n.mtu = 1420 // what is larger is lost on the way, with no word of it
+		for round in 0 ..< 5 {
+			before := n.probed[0]
+			_, whole := net_bulk(&n, 256 << 10)
+			testing.expect(t, whole)
+			for net_step(&n) {}
+			// In use again within PROBE_AGAIN: no probe more.
+			net_bulk(&n, 64 << 10)
+			for net_step(&n) {}
+			sent := n.probed[0] - before
+			testing.expectf(t, sent >= 1 && sent <= MAX_PATH_PROBES, "proven first %v, round %d: %d probes", proven_first, round, sent)
+			testing.expect_value(t, l.mtu, PACKET)
+			testing.expect_value(t, l.state, Link_State.Open)
+			n.now += PROBE_AGAIN
+		}
+	}
+}
