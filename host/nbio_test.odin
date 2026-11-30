@@ -464,8 +464,12 @@ loop_keeps_a_write_when_a_read_of_its_socket_is_removed :: proc(t: ^testing.T) {
 	socket, _, aerr := net.accept_tcp(listener)
 	testing.expect(t, aerr == nil)
 	defer net.close(socket)
-	// Little room of its own to send from, so that a write waits on the peer reading.
-	testing.expectf(t, set_send_buffer(socket, LEAST_SEND_BUFFER), "the system refused a send buffer of %d", LEAST_SEND_BUFFER)
+	// Little room of its own to send from, so that a write waits on the peer reading. On Windows none: with any at all,
+	// Winsock completes a write as soon as it has taken it in, however much more than that room it is (2 MiB with
+	// 4 KiB). Elsewhere 4 KiB, as macOS refuses none, and Linux makes either its least.
+	LEAST_SEND_BUFFER :: 0 when ODIN_OS == .Windows else 4096
+	serr, scode := nbio.set_socket_option(socket, .Send_Buffer_Size, LEAST_SEND_BUFFER)
+	testing.expectf(t, serr == .None, "the system refused a send buffer of %d: %v (%d)", LEAST_SEND_BUFFER, serr, scode)
 	testing.expect(t, nbio.associate_socket(socket) == nil)
 
 	read_called := false
