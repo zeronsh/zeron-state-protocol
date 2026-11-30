@@ -48,6 +48,9 @@ dir_removed_durable :: proc(dir: string) -> bool {
 	// Taking nothing of any allocator: the host's disk thread makes it too, whose temporary allocator nothing frees.
 	path: [32768]u16 // as long as any path there, and its NUL
 	name := win32.utf8_to_wstring(path[:], dir if dir != "" else ".")
+	if !os.is_dir(dir if dir != "" else ".") {
+		return durable_told({dir = dir, fd = uintptr(win32.INVALID_HANDLE_VALUE), how = .Failed}) != .Failed // a file in its place, which the handle would open, and flush
+	}
 	share := u32(win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE | win32.FILE_SHARE_DELETE)
 	handle := win32.CreateFileW(name, win32.GENERIC_WRITE, share, nil, win32.OPEN_EXISTING, win32.FILE_FLAG_BACKUP_SEMANTICS, nil)
 	if handle == win32.INVALID_HANDLE_VALUE {
