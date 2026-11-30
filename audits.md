@@ -36,7 +36,7 @@ Mode: every PR.
 | 11-30 | #40 | 28f5cd3 | Neon | LOW | log_truncate discards errors; Windows dir_make accepts a file; fix-forward |
 
 ## find
-Mode: every PR. No audits since the takeover.
+Mode: every PR. Deep hunt by Claude reviewer 3 started 2026-11-30.
 
 ## host and pipe (links, udp, stun, candidates, interfaces)
 Mode: every PR, after HIGHs.
@@ -54,6 +54,7 @@ Mode: every PR, after HIGHs.
 | 11-30 | #89 (post-merge) | 2709440 | Claude reviewer 2 | MEDIUM | slow, lossy, live paths given up on far more often (17 of 120 runs, against 2 at #69); fix-forward |
 | 11-30 | #80 | ae18349 | Neon + Claude reviewer 2 | LOW | Windows dir_durable("") lacks the "." mapping; folding in |
 | 11-30 | #69 (post-merge) | 28b3173 | Claude reviewer + Claude reviewer 2 | MEDIUM | the !any reset: an idle slow-path link never goes quiet (F1); a path that slows keeps a stale srtt and probes every 8–130 ms (F2); LOW: withheld acks extend a dead link. Fix-forward: link-dead-fixes |
+| 11-30 | #95 (post-merge) | a63a2c8 | Claude reviewer 3 | — | clean; the #90 repros now settle |
 | 11-30 | #85 (post-merge) | 4c1158c | Claude reviewer 3 | — | clean; grids reproduced |
 | 11-30 | #65 (post-merge) | 5dbcf76 | Neon 2 | LOW | l.burst cleared on non-stream packets; fix-forward |
 | 11-30 | #56 | 54db335 | Neon | HIGH | P56-4 mid-path blackhole never narrows; P56-5 stale nonce replay; P56-6 |
