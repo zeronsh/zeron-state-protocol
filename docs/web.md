@@ -280,16 +280,17 @@ through SQLite too, and is refused. The file is hidden, `.lock`, so that what re
 leaves it alone. Copy a device's directory only once it is closed. On Windows the lock is the handle's, and on macOS the open file's,
 and they hold whatever else is opened.
 
-**On macOS and the BSDs, a device closed while another thread of its process starts a child keeps its store a moment longer.**
-A process started shares the opening of every file of its parent's until it has replaced itself with its program, and the lock
-taken with `O_EXLOCK` is the opening's: closing the file lets go of it only once that child has too. zspd lets go of its lock
-itself before it closes the file (host/hold.odin), which Node cannot, having no `flock`. So a device opened on the same directory
-in that moment, by this process or another, is told the store is in use, and may simply be opened again: nothing is ever shared,
-as the lock holds until it is let go of. On home-laptop (Node 26.13, libuv 1.52.1, macOS), with a worker thread spawning children
-without pause, about 1 in 2,700 reopens made at once after a close was refused (202 of 528,015), whatever `spawn` was asked
-(`cwd`, `detached`); with nothing spawning, none was, nor beside `lsof -p` reading the process's files without pause, as macOS's
-`close` waits for whoever is looking at the file. A child started by the thread that closes the device cannot overlap the
-close. On Linux and Windows the lock is SQLite's, which SQLite lets go of itself, and a child has no share of a record lock.
+**A store held is waited for a while before it is said to be in use,** as a browser's store waits for its files: tried again a
+millisecond later, then two, then four, and so on, for up to two seconds. On macOS and the BSDs a process another thread of a
+device's process starts shares the opening of every file of its parent's until it has replaced itself with its program, and
+the lock taken with `O_EXLOCK` is the opening's: closing the file lets go of it only once that child has too. zspd lets go of
+its lock itself before it closes the file (host/hold.odin), which Node cannot, having no `flock`. Measured on home-laptop (Node
+26.13, libuv 1.52.1, macOS), with a worker thread spawning children without pause, about 1 in 2,700 reopens made at once after a
+close found it held still (202 of 528,015), whatever `spawn` was asked (`cwd`, `detached`); with nothing spawning, none did, nor
+beside `lsof -p` reading the process's files without pause, as macOS's `close` waits for whoever is looking at the file. The
+wait absorbs it: such a hold lasts only until the child has exec'd. A store another holds for good is said to be in use once the
+wait is up. On Linux and Windows the lock is SQLite's, which SQLite lets go of itself, and a child has no share of a record
+lock.
 
 Node 24 offers no other lock: `node:fs` has no `flock` nor `fcntl`, the SQLite it is built with has no `unix-flock` file system, and
 `node:wasi` is WASI preview1, which has no locks. Node 26.1 has `node:ffi`, through which `fcntl(F_OFD_SETLK)` takes the very lock zspd

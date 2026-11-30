@@ -4,6 +4,7 @@ import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, fsy
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { File, Volume } from "./volume.ts";
+import { HELD_WITHIN } from "./volume-opfs.ts";
 
 /**
  * A directory, as a device's store: held by this volume alone, from its first use until it is closed, against every other
@@ -16,6 +17,7 @@ export class NodeVolume implements Volume {
   #at: string; // where the directory is as the system takes it, once held: what is made and held, and kept in
   #release?: () => void; // while the directory is held
   #closed = false;
+  #closes = 0; // how many times it has been let go of: whether it was while a hold waited
 
   constructor(path: string) {
     this.path = this.#at = path;
@@ -28,8 +30,35 @@ export class NodeVolume implements Volume {
     this.#closed = false;
   }
 
+  /**
+   * Holds the directory, waiting a while for whoever holds it to let go: tried again a millisecond later, then two, then
+   * four, and so on, up to HELD_WITHIN, as a browser's store waits for its files, and then it is said to be in use. On
+   * macOS and the BSDs a process another thread of this one starts shares the opening of the lock file of a device let go
+   * of a moment before, until it has exec'd: and the lock is let go of only then, as Node cannot let go of it itself (see
+   * holdDirectory). A device opened in that moment would otherwise be told the store is in use; whoever holds it for good
+   * holds it still once the wait is up. Let go of meanwhile, it holds nothing.
+   */
+  async #holdWaiting(): Promise<void> {
+    if (this.#release) return;
+    const closes = this.#closes;
+    let since: number | undefined; // when it was first found held
+    for (let delay = 1; ; delay = Math.min(delay * 2, LONGEST_WAIT)) {
+      try {
+        this.#hold(true);
+        return;
+      } catch (e) {
+        if (!(e instanceof InUse)) throw e;
+        const now = performance.now();
+        const until = (since ??= now) + HELD_WITHIN;
+        if (now >= until) throw e;
+        await new Promise((done) => setTimeout(done, Math.min(delay, until - now)));
+        if (this.#closes !== closes) throw e;
+      }
+    }
+  }
+
   async list(): Promise<string[]> {
-    this.#hold(true);
+    await this.#holdWaiting();
     let names: string[];
     try {
       names = readdirSync(this.#at);
@@ -82,9 +111,15 @@ export class NodeVolume implements Volume {
     const release = this.#release;
     this.#release = undefined;
     this.#closed = true;
+    this.#closes++;
     release?.();
   }
 }
+
+const LONGEST_WAIT = 250; // between tries of a directory held, as a browser's store waits for its files
+
+/** A store's directory held by another process, or by another device of this one. */
+class InUse extends Error {}
 
 /**
  * Where zspd and Node take flock's lock on a store's lock file, and not a lock on its bytes: as host/hold_bsd.odin is
@@ -121,9 +156,9 @@ export const LOCK = ".lock";
 // experimental, and cannot call fcntl as declared (see docs/web.md). So, on Linux, nothing else in the process may open a
 // running device's lock file: copy a device's directory only once it is closed. Windows' locks are the handle's and
 // macOS' are the open file's, so there they hold whatever else is opened. And macOS' is let go of only once nobody has the
-// opening: a child another thread of this process starts as the device closes has it until it has exec'd, and a device
-// opened on the directory in that moment is told the store is in use (docs/web.md). zspd lets go of the lock itself, as
-// Node cannot, having no flock.
+// opening: a child another thread of this process starts as the device closes has it until it has exec'd, which a device
+// opened on the directory in that moment waits for (NodeVolume.#holdWaiting, docs/web.md). zspd lets go of the lock
+// itself, as Node cannot, having no flock.
 //
 // A lock on a file system shared with other machines may not hold, and a store on one is refused, where that can be
 // told, before anything is made there. Returns where the directory is, as held, and what lets go of it.
@@ -140,7 +175,7 @@ function holdDirectory(dir: string): [string, () => void] {
   if (kind) throw new Error(`${dir} is on a file system shared with other machines (${kind}), where its lock may not hold: keep the store on a disk of this machine's own`);
   if (!there) mkdirSync(at, { recursive: true, mode: 0o700 });
   const path = join(at, LOCK);
-  const inUse = () => new Error(`this store is in use by another process: ${dir}`);
+  const inUse = () => new InUse(`this store is in use by another process: ${dir}`);
   const notFile = () => new Error(`${path} is not a file: a store's lock file is never a link, nor anything but a file`);
   const unwritable = () => new Error(`${path} cannot be written by this process, and so not held: it is to be its owner's to read and write, and nobody else's`);
   // Nothing but a file, never a link followed to wherever it leads; readable and writable by its owner alone, as zspd
