@@ -90,6 +90,12 @@ io_uring (Linux), `impl_linux.odin`:
   is it put back in the pool when the pipe is full, the sending still holding it, as the release did. All a sending holds
   is let go of by one procedure, however it ends (`sendfile_let_go`).
 
+kqueue, `__tick` (`_Event_Loop.results`): room for an event for every change given, and then for events: kqueue says of
+a change that fails (the deletion of a timer that has fired, say) by an event, where there is room, and otherwise fails
+the whole call, giving it none of the changes. The release's room for 128 failed every call once more than 128 of a
+call's 256 changes failed, as when as many operations were removed at once, and the loop was stuck for good
+(`loop_ends_more_removed_at_once_than_one_call_takes`).
+
 kqueue, `timeout_and_delete`, `cleanup`: an operation whose event's deletion is queued goes back to the pool only once
 kqueue has been given the deletion (`.Deleted`, as `_Event_Loop.retired` does for a timer's): held back behind a full
 queue, kqueue could say the event came, naming an operation freed or reused.
