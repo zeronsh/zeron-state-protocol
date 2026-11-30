@@ -54,7 +54,7 @@ loop_let_go_of_leaves_nothing_to_another :: proc(t: ^testing.T) {
 			net.close(received)
 			net.close(polled)
 			nbio.release_thread_event_loop()
-		})
+		}, init_context = context)
 		thread.join(other)
 		thread.destroy(other)
 		if !testing.expect(t, !o.failed && o.began == 3, "the other loop could not begin") {
@@ -111,7 +111,7 @@ loop_waits_for_nothing_of_another :: proc(t: ^testing.T) {
 			}
 			sync.atomic_add(&b.went, 1)
 		}
-	})
+	}, init_context = context)
 	defer {
 		sync.atomic_store(&b.stop, true)
 		thread.join(other)
@@ -137,4 +137,99 @@ loop_waits_for_nothing_of_another :: proc(t: ^testing.T) {
 	testing.expectf(t, !failed && went > 10, "the other loop was not busy: %d reads, failed %v", went, failed)
 	// Waiting, 6 or 7 (a wait ends a little early at times, and the next makes it up); woken by the other, hundreds.
 	testing.expectf(t, ticks <= 12, "ticks of 50 ms went round %d times in 300 ms, while another loop read %d times", ticks, went)
+}
+
+// A loop let go of with an operation the system still has under way, removed or not: nothing of it is written into
+// once the loop is let go of. On Windows the system writes into an operation's OVERLAPPED, and into what it reads into,
+// as it completes; a loop let go of took back none of what it had under way, nor waited out what it removed, and the
+// system wrote, later, into memory let go of with the loop (or into what had it by then). Here the read of a datagram,
+// left under way: had it still been when the loop was let go of, the first datagram sent after would be read into its
+// buffer, and the socket's own blocking read would find the second.
+@(test)
+loop_let_go_of_leaves_nothing_under_way :: proc(t: ^testing.T) {
+	for removed in ([]bool{false, true}) {
+		testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+		socket, err := nbio.create_udp_socket(.IP4)
+		if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+			nbio.release_thread_event_loop()
+			return
+		}
+		defer net.close(socket)
+		at, _ := net.bound_endpoint(socket)
+		buf := new([16]byte)
+		defer free(buf)
+		heard := false
+		recv := nbio.recv_poly(socket, {buf[:]}, &heard, proc(_: ^nbio.Operation, heard: ^bool) {heard^ = true})
+		testing.expect(t, nbio.tick(0) == nil)
+		if removed {
+			nbio.remove(recv)
+		}
+		nbio.release_thread_event_loop()
+		testing.expect(t, !heard)
+
+		expect_left_alone(t, socket, at, buf, removed)
+	}
+}
+
+// As above, of an operation of one loop on a socket tied to another, whose completions come by that other's port:
+// the first loop, let go of, waits for that other to hand it on (as one that ticks does), and is let go of only then.
+@(test)
+loop_let_go_of_waits_for_what_another_hands_it :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	waiting := nbio.timeout(time.Minute, proc(_: ^nbio.Operation) {}) // so that each tick waits on the system
+	defer nbio.remove(waiting)
+
+	socket, err := nbio.create_udp_socket(.IP4) // tied to this loop
+	if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
+	}
+	defer net.close(socket)
+	at, _ := net.bound_endpoint(socket)
+	Other :: struct {
+		socket:       net.UDP_Socket,
+		buf:          ^[16]byte,
+		failed, done: bool,
+		heard:        bool,
+	}
+	o := Other{socket = socket, buf = new([16]byte)}
+	defer free(o.buf)
+	other := thread.create_and_start_with_poly_data(&o, proc(o: ^Other) {
+		if nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&o.failed, true)
+			return
+		}
+		nbio.recv_poly(o.socket, {o.buf[:]}, o, proc(_: ^nbio.Operation, o: ^Other) {o.heard = true})
+		_ = nbio.tick(0)
+		nbio.release_thread_event_loop()
+		sync.atomic_store(&o.done, true)
+	}, init_context = context)
+	for start := time.tick_now(); !sync.atomic_load(&o.done) && !sync.atomic_load(&o.failed) && time.tick_since(start) < 5 * time.Second; {
+		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
+	}
+	thread.join(other)
+	thread.destroy(other)
+	testing.expect(t, !o.failed && o.done && !o.heard)
+	expect_left_alone(t, socket, at, o.buf, false)
+}
+
+// That what was read into `buf` is untouched, and nothing the system had under way on `socket` is any longer: of two
+// datagrams sent to it, its blocking read finds the first.
+@(private = "file")
+expect_left_alone :: proc(t: ^testing.T, socket: net.UDP_Socket, at: net.Endpoint, buf: ^[16]byte, removed: bool, loc := #caller_location) {
+	sender, serr := net.make_unbound_udp_socket(.IP4)
+	if !testing.expect(t, serr == nil, loc = loc) {
+		return
+	}
+	defer net.close(sender)
+	net.send_udp(sender, {1, 1, 1}, at)
+	net.send_udp(sender, {2, 2, 2}, at)
+	testing.expect(t, net.set_blocking(socket, true) == nil, loc = loc)
+	serr2, _ := nbio.set_socket_option(socket, .Receive_Timeout, time.Duration(5 * time.Second))
+	testing.expect(t, serr2 == nil, loc = loc)
+	got: [16]byte
+	n, _, rerr := net.recv_udp(socket, got[:])
+	testing.expectf(t, rerr == nil && n == 3 && got[0] == 1, "removed %v: the socket's own read found %v (%d bytes, %v), as what was under way had the first", removed, got[:3], n, rerr, loc = loc)
+	testing.expectf(t, buf^ == {}, "removed %v: written into after its loop was let go of: %v", removed, buf[:4], loc = loc)
 }

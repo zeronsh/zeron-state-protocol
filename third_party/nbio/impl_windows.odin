@@ -59,6 +59,11 @@ _Event_Loop :: struct {
 	// and every completion of any loop woke every other, so that one asked to wait did not.
 	iocp:          win.HANDLE,
 	afd:           win.HANDLE,
+	// ZSP: what the system has under way of this loop's, each to complete by a port: what _destroy takes back and
+	// waits out, so that the system writes into none of it (its OVERLAPPED, its buffers) once it is let go of.
+	under:         ^Operation,
+	// ZSP: how many threads are handing this loop a completion (route_completed) now, which _destroy waits out too.
+	routing:       int,
 	timeouts:      avl.Tree(^Operation),
 	thread:        win.HANDLE,
 	completed:     queue.Queue(^Operation),
@@ -83,6 +88,11 @@ MAX_RW :: mem.Gigabyte
 _Operation :: struct {
 	over:    win.OVERLAPPED,
 	timeout: ^Operation,
+	// ZSP: its place among what the system has under way of its loop's (_Event_Loop.under), while it has.
+	under:   struct {
+		prev, next: ^Operation,
+		held:       bool,
+	},
 }
 
 @(private="package")
@@ -214,11 +224,59 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) {
-	// ZSP: called while what the loop's operations are made of is still had (see _release_thread_event_loop). Closing
-	// the socket driver's handle ends the polls under way on it; what completed and was never taken is taken now, and
-	// let be, and only then is the port closed. Nothing of this loop's is left for another, and the system writes into
-	// none of it once it is let go of. What came of a handle tied to this loop for an operation of another's is that
-	// other's, still, as in __tick.
+	// ZSP: called while what the loop's operations are made of is still had (see _release_thread_event_loop).
+	// Everything of this loop's that the system has under way is removed (as those it was given are), and waited out:
+	// until its completion is taken, the system may still write into its OVERLAPPED, and into what it reads into,
+	// which are let go of with the loop. Upstream left them under way, and its completion, or a removal's, came later,
+	// to another loop by the port they shared, which read it from the memory let go of and died, or, with that port
+	// gone, the system wrote into whatever had the memory by then. What was done already is let go of as removed.
+	// Neither calls back: as on Linux and macOS, nothing of a loop let go of is called back.
+	for op := l.under; op != nil; op = op._impl.under.next {
+		_remove(op) // nothing if removed already: its cancel was asked for then
+	}
+	for queue.len(l.completed) > 0 {
+		op := queue.pop_front(&l.completed)
+		_remove(op)
+		handle_completed(op)
+	}
+	for l.under != nil {
+		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
+		// One of this loop's on a handle tied to another's port is handed here by that loop, which wakes this one.
+		for {
+			op := (^Operation)(mpsc_dequeue(&l.completed_oob))
+			if op == nil { break }
+			handle_taken(op)
+		}
+		if l.under == nil {
+			break
+		}
+		events: [64]win.OVERLAPPED_ENTRY
+		removed: win.ULONG
+		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &removed, win.INFINITE, true) {
+			winerr := win.GetLastError()
+			ensure(winerr == win.WAIT_IO_COMPLETION, "the completion port failed while its loop was let go of")
+			removed = 0
+		}
+		sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
+		for event in events[:removed] {
+			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
+			if op.l == l {
+				handle_taken(op)
+			} else {
+				route_completed(op)
+			}
+		}
+	}
+	sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
+	// A thread that handed this loop the last of its own may still be waking it, which reads this loop's state and
+	// thread: some instructions, after which nothing is handed here, as nothing of this loop's is under way.
+	for sync.atomic_load_explicit(&l.routing, .Acquire) > 0 {
+		win.SwitchToThread()
+	}
+
+	// What came of a handle tied to this loop, for an operation of another's, is that other's, as in __tick: what the
+	// port has of those now is handed on. One of those that completes once the port is closed reaches no loop: a
+	// handle is the loop's it was made on, or tied to, and is to be done with before that loop is let go of.
 	if l.afd != nil {
 		win.CloseHandle(l.afd)
 	}
@@ -229,13 +287,9 @@ _destroy :: proc(l: ^Event_Loop) {
 			break
 		}
 		for event in events[:removed] {
-			if event.lpOverlapped == nil {
-				continue
-			}
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
-			if op.l != l {
-				route_completed(op)
-			}
+			assert(op.l != l)
+			route_completed(op)
 		}
 	}
 	win.CloseHandle(l.iocp)
@@ -248,14 +302,51 @@ _destroy :: proc(l: ^Event_Loop) {
 
 // ZSP: a completion of a handle tied to this loop's port, for an operation another loop made on it, is handed to that
 // loop, as upstream handed one of the port every loop shared.
+// That loop, waiting for what it has under way while it is let go of, waits this out too (`routing`), so that nothing
+// here touches it once it is gone.
 route_completed :: proc(op: ^Operation) {
 	op_l := op.l
+	sync.atomic_add_explicit(&op_l.routing, 1, .Acquire)
 	for !mpsc_enqueue(&op_l.completed_oob, op) {
 		warn("oob queue filled up, QUEUE_SIZE may need increasing")
 		_wake_up(op_l)
 		win.SwitchToThread()
 	}
 	_wake_up(op_l)
+	sync.atomic_sub_explicit(&op_l.routing, 1, .Release)
+}
+
+// ZSP: what the system has under way of a loop's, kept so that the loop is let go of only once none is (see _destroy).
+// Each is put here as the system is given it, and taken as its completion is.
+under_add :: proc(op: ^Operation) {
+	assert(!op._impl.under.held)
+	l := op.l
+	op._impl.under = {next = l.under, held = true}
+	if l.under != nil {
+		l.under._impl.under.prev = op
+	}
+	l.under = op
+}
+
+under_take :: proc(op: ^Operation) {
+	assert(op._impl.under.held)
+	l := op.l
+	u := &op._impl.under
+	if u.prev != nil {
+		u.prev._impl.under.next = u.next
+	} else {
+		l.under = u.next
+	}
+	if u.next != nil {
+		u.next._impl.under.prev = u.prev
+	}
+	u^ = {}
+}
+
+// ZSP: an operation of this loop's whose completion the system has given, by a port.
+handle_taken :: proc(op: ^Operation) {
+	under_take(op)
+	handle_completed(op)
 }
 
 @(private="package")
@@ -277,7 +368,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	for {
 		op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 		if op == nil { break }
-		handle_completed(op)
+		handle_taken(op)
 	}
 
 	if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
@@ -299,7 +390,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		for {
 			op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 			if op == nil { break }
-			handle_completed(op)
+			handle_taken(op)
 		}
 
 		// The drains can add timeouts, and `timeout_exec` only puts those in
@@ -337,7 +428,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
 
 			if op.l == l {
-				handle_completed(op)
+				handle_taken(op)
 			} else {
 				route_completed(op)
 			}
@@ -363,7 +454,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	for {
 		op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 		if op == nil { break }
-		handle_completed(op)
+		handle_taken(op)
 	}
 
 	return nil
@@ -444,99 +535,99 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		}
 		return
 	}
+}
 
-	handle_completed :: proc(op: ^Operation) {
-		debug("handling", op.type)
+handle_completed :: proc(op: ^Operation) {
+	debug("handling", op.type)
 
-		if op._impl.timeout == (^Operation)(REMOVED) {
-			debug(op.type, "was removed")
+	if op._impl.timeout == (^Operation)(REMOVED) {
+		debug(op.type, "was removed")
 
-			// Set an error, and call the internal callback.
-			// This way resources are cleaned up properly, for example the result socket for dial.
-			// If we just do nothing it will be leaked.
+		// Set an error, and call the internal callback.
+		// This way resources are cleaned up properly, for example the result socket for dial.
+		// If we just do nothing it will be leaked.
 
-			if op._impl.over.Internal == nil {
-				// There is no error from the kernel, set one ourselves.
-				// This needs to be an NTSTATUS code, not a win32 error number.
-				STATUS_REQUEST_ABORTED :: 0xC023000C
-				op._impl.over.Internal = (^win.c_ulong)(uintptr(STATUS_REQUEST_ABORTED))
-			}
+		if op._impl.over.Internal == nil {
+			// There is no error from the kernel, set one ourselves.
+			// This needs to be an NTSTATUS code, not a win32 error number.
+			STATUS_REQUEST_ABORTED :: 0xC023000C
+			op._impl.over.Internal = (^win.c_ulong)(uintptr(STATUS_REQUEST_ABORTED))
 		}
+	}
 
-		result := Op_Result.Done
-		switch op.type {
-		case .Read:
-			result = read_callback(op)
-		case .Recv:
-			result = recv_callback(op)
-			if result == .Done {
-				maybe_callback(op)
-				bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-				cleanup(op)
-				return
-			}
-		case .Write:
-			result = write_callback(op)
-		case .Send:
-			result = send_callback(op)
-			if result == .Done {
-				maybe_callback(op)
-				bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-				cleanup(op)
-				return
-			}
-		case .Send_File:
-			result = sendfile_callback(op)
-		case .Accept:
-			accept_callback(op)
-		case .Dial:
-			dial_callback(op)
-		case .Poll:
-			poll_callback(op)
-		case .Timeout, .Open, .Stat, .Close:
-			// no-op.
-		case .None, ._Link_Timeout, ._Remove, ._Splice:
-			fallthrough
-		case:
-			unreachable()
-		}
-
-		if result == .Pending {
-			assert(op._impl.timeout != (^Operation)(REMOVED))
-			debug(op.type, "pending")
+	result := Op_Result.Done
+	switch op.type {
+	case .Read:
+		result = read_callback(op)
+	case .Recv:
+		result = recv_callback(op)
+		if result == .Done {
+			maybe_callback(op)
+			bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
+			cleanup(op)
 			return
 		}
-
-		maybe_callback(op)
-		cleanup(op)
-
-		maybe_callback :: proc(op: ^Operation) {
-			if op._impl.timeout == (^Operation)(REMOVED) {
-				debug(op.type, "done but removed")
-				// ZSP: a file opened for an open removed meanwhile is closed, as nobody is handed it to close (as
-				// let_go does on Linux and macOS). Upstream left it open, and the file held so.
-				if op.type == .Open && op.open.err == nil && op.open.handle != INVALID_HANDLE {
-					win.CloseHandle(win.HANDLE(op.open.handle))
-				}
-			} else {
-				debug(op.type, "done")
-				op.cb(op)
-
-				if op._impl.timeout != nil {
-					debug("cancelling timeout of", op.type)
-					op._impl.timeout.timeout._impl.target = nil
-					_remove(op._impl.timeout)
-				}
-			}
+	case .Write:
+		result = write_callback(op)
+	case .Send:
+		result = send_callback(op)
+		if result == .Done {
+			maybe_callback(op)
+			bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
+			cleanup(op)
+			return
 		}
+	case .Send_File:
+		result = sendfile_callback(op)
+	case .Accept:
+		accept_callback(op)
+	case .Dial:
+		dial_callback(op)
+	case .Poll:
+		poll_callback(op)
+	case .Timeout, .Open, .Stat, .Close:
+		// no-op.
+	case .None, ._Link_Timeout, ._Remove, ._Splice:
+		fallthrough
+	case:
+		unreachable()
+	}
 
-		cleanup :: proc(op: ^Operation) {
-			if !op.detached {
-				pool.put(&op.l.operation_pool, op)
+	if result == .Pending {
+		assert(op._impl.timeout != (^Operation)(REMOVED))
+		debug(op.type, "pending")
+		under_add(op) // ZSP: executed again, the rest of it (see _Event_Loop.under)
+		return
+	}
+
+	maybe_callback(op)
+	cleanup(op)
+
+	maybe_callback :: proc(op: ^Operation) {
+		if op._impl.timeout == (^Operation)(REMOVED) {
+			debug(op.type, "done but removed")
+			// ZSP: a file opened for an open removed meanwhile is closed, as nobody is handed it to close (as
+			// let_go does on Linux and macOS). Upstream left it open, and the file held so.
+			if op.type == .Open && op.open.err == nil && op.open.handle != INVALID_HANDLE {
+				win.CloseHandle(win.HANDLE(op.open.handle))
+			}
+		} else {
+			debug(op.type, "done")
+			op.cb(op)
+
+			if op._impl.timeout != nil {
+				debug("cancelling timeout of", op.type)
+				op._impl.timeout.timeout._impl.target = nil
+				_remove(op._impl.timeout)
 			}
 		}
 	}
 
+	cleanup :: proc(op: ^Operation) {
+		if !op.detached {
+			pool.put(&op.l.operation_pool, op)
+		}
+	}
 }
 
 @(private="package")
@@ -565,6 +656,10 @@ _exec :: proc(op: ^Operation) {
 	case .Pending:
 		// no-op, in kernel.
 		debug("exec", op.type, "pending")
+		// ZSP: what the system has under way, to complete by a port (a timeout is the loop's own, in `l.timeouts`).
+		if op.type != .Timeout {
+			under_add(op)
+		}
 	case .Done:
 		debug("exec", op.type, "done immediately")
 		_, err := queue.append(&op.l.completed, op) // Got result, handle it next tick.
