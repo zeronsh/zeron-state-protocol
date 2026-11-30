@@ -266,20 +266,52 @@ before the first sample), and reports the hand-over itself separately.
 
 What a hand-over does, and what it costs.
 
-**Measured** (PR 1, `tabs.ts measure_handover`, MEASURE=1): the leader's tab frozen, whose worker, told to go, makes
-durable what it holds, closes every file and lets go of the lock, as a yield will; the next tab's worker has the lock,
-opens the store and acknowledges a write. Linux, headless Chrome, the cloud box loaded by other work; three of each, p50 /
-max:
+**Measured** (`tabs.ts measure_handover`, MEASURE=1): the leader's tab frozen, whose worker, told to go, makes durable
+what it holds, closes every file and lets go of the lock, as a yield will; the next tab's worker has the lock, opens the
+store and runs the node; then a write is made in the next tab and acknowledged. p50 / max, ms, times from the freeze.
 
-| store | lock let go of | next tab's write acknowledged | files the next opened |
+First runs (PR 1, three of each, the write made at once as the leader froze):
+
+| store | Linux, loaded box: lock / written | WING-PC idle: lock / written | WING-PC all cores busy: lock / written |
 |---|---|---|---|
-| empty (a space just made) | 32 / 36 ms | 123 / 129 ms | 16, 16, 16 |
-| 2,000 rows of 64 bytes | 31 / 36 ms | 117 / 128 ms | 15, 16, 16 |
-| 20,000 rows of 64 bytes | 53 / 88 ms | 349 / 355 ms | 16, 16, 16 |
+| empty | 32 / 36, 123 / 129 | 28 / 31, 116 / 121 | 36 / 38, 356 / 392 |
+| 2,000 rows | 31 / 36, 117 / 128 | 26 / 36, 117 / 120 | 40 / 54, 345 / 442 |
+| 20,000 rows | 53 / 88, 349 / 355 | 23 / 23, 112 / 113 | 45 / 53, 362 / 486 |
 
-So `TENURE` of 5 s is 14 to 40 times a hand-over here, near the 20 times this design asks for at 20,000 rows; WING-PC's
-figures, idle and loaded, are to be added before PR 2 sets the three.
+The 349 ms at 20,000 rows on Linux was the cloud box's load, not the store's size: on WING-PC idle a hand-over costs the
+same at every size, and loaded the same again, only more.
 
+**By phase** (branch `handover-phases`, 246ba64, diagnosis only: each step of the next worker's taking the store marked
+by its own clock; five of each, the write made once the store is let go of; p50, ms from the freeze):
+
+| WING-PC | lock had | module | store open (16-17 files) | node started | leading | written |
+|---|---|---|---|---|---|---|
+| idle, 2,000 rows | 8 | 15 | 42 | 49 | 50 | 116 |
+| idle, 20,000 rows | 21 | 27 | 58 | 65 | 66 | 111 |
+| idle, 100,000 rows | 28 | 34 | 63 | 71 | 72 | 111 |
+| loaded, 2,000 rows | 14 | 112 | 160 | 170 | 171 | 390 |
+| loaded, 20,000 rows | 24 | 95 | 162 | 173 | 174 | 389 |
+| loaded, 100,000 rows | 30 | 82 | 127 | 138 | 139 | 348 |
+
+- **Nothing grows with the store.** Opening it (every file by OPFS sync access handle, 16 or 17, `Store.open`) takes 27 to
+  31 ms idle at 2,000, 20,000 and 100,000 rows; starting the node (the tree's header, the log from the checkpoint) 7 to 8
+  ms. Linux, its box loaded by others, said the same, noisier.
+- **Compiling the node again** (`loadModule`, worker.ts, done each time a worker holds the store): 5 to 6 ms idle, but 50
+  to 96 ms loaded, the largest step a new leader takes itself.
+- **The client's dialling again** is most of the rest: a client whose pipe broke dials again 100 ms later, and 200 ms after
+  that should the first find no node yet (client.ts:1017-1023). Idle, the next leads at 50 to 72 ms and the write waits for
+  the dial at 100 ms (written 111 to 116, whatever the store). Loaded, it leads at 139 to 174 ms, after the first dial, and
+  the write waits for the second (348 to 390). Dialling at once instead (tried: `well ? 0 : ...`) is worse idle (231 ms):
+  it dials before there is a node, and then waits 200 ms.
+
+**Settled: the hand-over is made cheaper, and `TENURE` stays 5 s.** In PR 2, a client whose pipe broke as the store
+changed hands dials again as the next leader says it leads (a worker hears `{leader}` and tells its tab's clients to dial
+now), rather than on its timer; and a worker compiles the node once, keeping it for every time it holds the store. Both
+change neither what is on disk nor the order anything is made durable. From the table, the write would then be
+acknowledged at about the leading time plus a dial: some 55 to 80 ms idle, and 90 to 120 ms loaded once the second
+compile is gone, so that 5 s is 40 to 90 times a hand-over, past the 20 asked for, idle and loaded. Raising `TENURE`
+instead would double the longest a quick switch back may wait on a hidden leader (5 to 10 s), the stall this design is
+for; so it is not done. PR 2 measures both changes, and states them here.
 
 - **Latency**, from the holder deciding to yield to the next answering its first ask: closeNow on the holder (making
   durable what it holds: 6 to 25 ms for a store of up to 20,000 rows, docs/web.md) + the lock passing (one browser hop)
