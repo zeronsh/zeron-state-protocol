@@ -670,7 +670,9 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 	case .Signal:
 		on_signal(s, &r)
 	case .Presence:
-		on_presence(s, &r)
+		if fault := on_presence(s, &r); fault != .None {
+			return fault
+		}
 	case .Error:
 		s.closing = true
 		if code := read_u8(&r); s.fault == .None && code <= u8(max(Fault)) {
@@ -3256,41 +3258,73 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 }
 
 // Tells every device on a relay who else is there. The node does so itself, but when sessions are lost without
-// its knowing, as while it slept.
+// its knowing, as while it slept. Each member once, however many sessions it has here: so a frame never holds more than
+// the roster does, which is held to MAX_ROSTER, short of MAX_FRAME (and is not let past it, should it be otherwise).
 presence_send :: proc(n: ^Node) {
+	members := members_active(n)
 	for to in n.sessions {
 		if !to.ready || to.role != .Peer {
 			continue
 		}
 		cells_close(to)
 		at := frame_begin(&to.out, .Presence)
+		told := make(map[Key32]struct{}, context.temp_allocator)
 		for s in n.sessions {
-			if s.ready && s.role == .Peer && s.peer != to.peer {
-				append(&to.out, ..s.peer[:])
+			if !s.ready || s.role != .Peer || s.peer == to.peer || s.peer not_in members || s.peer in told {
+				continue
 			}
+			if len(to.out) - at + 32 > MAX_FRAME - 16 {
+				break
+			}
+			told[s.peer] = {}
+			append(&to.out, ..s.peer[:])
 		}
 		frame_end(&to.out, at)
 	}
 }
 
+// The devices the roster has as members, and not let go of: the only ones a relay speaks for.
 @(private)
-on_presence :: proc(s: ^Session, r: ^Reader) {
-	n := s.node
-	clear(&s.online)
-	for r.pos < len(r.buf) && !r.bad {
-		device := read_key32(r)
-		if !slice.contains(s.online[:], device) {
-			append(&s.online, device)
+members_active :: proc(n: ^Node) -> map[Key32]struct{} {
+	members := make(map[Key32]struct{}, len(n.roster.members), context.temp_allocator)
+	for &m in n.roster.members {
+		if member_active(&m) {
+			members[m.device] = {}
 		}
 	}
-	if r.bad {
-		return
+	return members
+}
+
+// Who else a relay has: said only by a relay this device dialled (presence_send), and only of members. From any other
+// peer it is a lie about who can be reached, and the session's fault, Malformed, as a frame of a kind its role never
+// sends is. What a relay says of a device that is not a member, or of one twice, is passed over: so what is kept, told
+// clients, and gone through again is never more than the roster's members, however long the frame, in a pass of its
+// length.
+@(private)
+on_presence :: proc(s: ^Session, r: ^Reader) -> Fault {
+	n := s.node
+	if !s.peer_relay {
+		return .Malformed
+	}
+	if (len(r.buf) - r.pos) % 32 != 0 {
+		return .Malformed
+	}
+	members := members_active(n)
+	seen := make(map[Key32]struct{}, context.temp_allocator)
+	clear(&s.online)
+	for r.pos < len(r.buf) {
+		device := read_key32(r)
+		if device in members && device not_in seen {
+			seen[device] = {}
+			append(&s.online, device)
+		}
 	}
 	node_balance(n)
 	reach_tell(n)
 	if n.host.presence != nil {
 		n.host.presence(n.host.data, s.online[:])
 	}
+	return .None
 }
 
 // While every other online device is linked directly, a relay has nothing to say that they do not

@@ -737,7 +737,9 @@ post :: proc(s: ^Session, to: Key32, kind: Post, blob: []byte) {
 }
 
 // Tells local clients which devices can be reached: this one first, then the rest, each with whom
-// the roster says it belongs to.
+// the roster says it belongs to. Each once: what a relay says is of members alone (on_presence), and so is every other
+// peer, so a frame never says more than the roster does, which is held short of MAX_FRAME; and it is not let past it,
+// should that ever be otherwise.
 @(private)
 reach_tell :: proc(n: ^Node, only: ^Session = nil) {
 	if n.keys == nil {
@@ -749,29 +751,38 @@ reach_tell :: proc(n: ^Node, only: ^Session = nil) {
 		}
 		cells_close(to)
 		at := frame_begin(&to.out, .Presence)
-		put :: proc(n: ^Node, w: ^[dynamic]byte, device: Key32) {
+		put :: proc(n: ^Node, w: ^[dynamic]byte, at: int, device: Key32) -> bool {
 			device := device
-			append(w, ..device[:])
 			m := roster_member(&n.roster, device)
-			write_bytes(w, m.subject if m != nil else nil)
+			subject := m.subject if m != nil else nil
+			if len(w) - at + 32 + 9 + len(subject) > MAX_FRAME - 16 {
+				return false
+			}
+			append(w, ..device[:])
+			write_bytes(w, subject)
+			return true
 		}
-		put(n, &to.out, n.keys.device)
-		seen := make([dynamic]Key32, context.temp_allocator)
-		for s in n.sessions {
+		put(n, &to.out, at, n.keys.device)
+		seen := make(map[Key32]struct{}, context.temp_allocator)
+		seen[n.keys.device] = {}
+		reach: for s in n.sessions {
 			if !s.ready || s.role != .Peer {
 				continue
 			}
-			if !s.peer_relay && !slice.contains(seen[:], s.peer) {
-				append(&seen, s.peer)
-			}
-			for device in s.online {
-				if !slice.contains(seen[:], device) {
-					append(&seen, device)
+			if !s.peer_relay && s.peer not_in seen {
+				seen[s.peer] = {}
+				if !put(n, &to.out, at, s.peer) {
+					break reach
 				}
 			}
-		}
-		for device in seen {
-			put(n, &to.out, device)
+			for device in s.online {
+				if device not_in seen {
+					seen[device] = {}
+					if !put(n, &to.out, at, device) {
+						break reach
+					}
+				}
+			}
 		}
 		frame_end(&to.out, at)
 	}
