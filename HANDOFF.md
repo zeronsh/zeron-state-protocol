@@ -20,7 +20,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Claude reviewer: #121 (pre-merge); then the client-fix PRs' audits.
   - Neon 3: the relay deep hunt; timer-audit (post-merge) takes priority when it lands.
   - Claude reviewer 2 (still active): free; will audit #82.
-  - Claude reviewer 3: the TLS 1.3 and crypto deep hunt; the find-joins audit when it's merged; #104's next head and the find-joins audit take priority.
+  - Claude reviewer 3: the web runtime deep hunt; the find-joins audit when it's merged; #104's next head and the find-joins audit take priority.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -53,6 +53,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 | #115 | adopt-stage-1 | adopt | 3 | Neon HOLD at 52770b1: P115-4..8 (more H3 bypasses, one through the scan); gates at every writer, re-audited |
 | #121 | ws-fail-fixes | e2e | 3 (wire) | 5c856e0 with the Claude reviewer: §5.1 masking, ws_fault order, #111's HIGH and MEDIUMs, failing streams capped |
 | — | test-tmp-clean | e2e | 1 | 7a230b5: fixes written; full test and selftest to run |
+| — | tls-fixes | e2e | 3 | after tmp-clean: answer a CertificateRequest; refuse messages spanning a key change; constant-time relay token |
 | #66 | tab-credential | timers | 2 | macOS run on home-laptop |
 | — | durable-warm | e2e | 1 | tests-only follow-up to #67: warm workerd's R2 and the object before timed waits |
 | #76/#77 | loop-e / loop-recv | stalls | 2 | being re-measured for a quiet-round loss doubt |

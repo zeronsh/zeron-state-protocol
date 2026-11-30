@@ -95,8 +95,15 @@ Mode: every PR.
 | 11-30 | #73 | cf7aa63 | Neon 3 | — | clean; signed off (5 HIGHs closed, revert-checked) |
 | 11-30 | #73 | 2875e00 | Neon 3 | HIGH | sendfile removal leaks and spins; removal ignored mid-sendfile; unsubmitted close not voided; unqueued removals leak |
 
+## crypto and TLS (pipe/tls, Noise, AEAD)
+Mode: every PR (Tier 3).
+
+| Date | PR | Head | Reviewer | Highest | Findings |
+|---|---|---|---|---|---|
+| 11-30 | (deep hunt) | 90f2546 | Claude reviewer 3 | LOW | no security findings; LOW: a CertificateRequest is unanswered (optional-mTLS servers unreachable); a nit: handshake messages may span a key change; hardening: relay token compare not constant-time |
+
 ## web runtime (node.ts, worker, browser, timers) and TS client
-Mode: every PR. #64's web half had HIGHs (P64-5, P64-6), counted under host and pipe.
+Mode: every PR. Deep hunt by Claude reviewer 3 started 2026-11-30 on 90f2546 (leadership excluded). #64's web half had HIGHs (P64-5, P64-6), counted under host and pipe.
 
 | Date | PR | Head | Reviewer | Highest | Findings |
 |---|---|---|---|---|---|
