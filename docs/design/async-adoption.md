@@ -29,11 +29,15 @@ Each change is its own command, so each is one `node_take`, one tick.
 | macOS (home-laptop: M5 Max, APFS, F_FULLFSYNC), 2 runs | single | 35.2, 34.8 ms | 43.0, 37.1 ms | 43.2, 37.3 ms | 21 / 21, 21 / 21 |
 | macOS | admit burst of 20 (1.0 s) | 34.2, 33.3 ms | 37.6, 36.7 ms | 37.8, 36.9 ms | 22 / 22 |
 | macOS | revoke burst of 20 (0.94-0.97 s) | 34.4, 34.4 ms (42 takes) | 45.2, 47.5 ms | 45.3, 47.6 ms | 42 / 42 |
-| Windows (WING-PC, NTFS) | | WINDOWS | | | |
+| Windows (WING-PC, NTFS; killed, so no ticks) | single | 5.0 ms | 5.8 ms | | |
+| Windows | admit burst of 20 (0.75 s) | 5.3 ms | 10.0 ms | | |
+| Windows | revoke burst of 20 (0.66 s) | 4.8 ms (42 takes) | 6.3 ms | | |
 
 On macOS every roster change is a stall of 33-48 ms, about ten F_FULLFSYNCs at 3.5 ms each (the keys, `roster.old`
 and the roster, each file and directory; then the checkpoint's syncs), whatever else the node is doing: the spread is
-small because the drive's flush is the cost. Linux's numbers are lower and noisier, on a shared, loaded box.
+small because the drive's flush is the cost. Linux's numbers are lower and noisier, on a shared, loaded box. Windows'
+are the lowest: its saves flush the file before and after the rename but sync no directory, and FlushFileBuffers on
+WING-PC's drive is fast. (Windows' ticks are not said: the bench cannot stop a node politely there.)
 
 No single change reaches 100 ms. Bursts do not chain within one tick either: each admin command waits for the node's
 answer before the next, so a burst is back-to-back stalls, the loop free between them only for as long as a command
