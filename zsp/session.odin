@@ -3412,14 +3412,19 @@ run_task :: proc(s: ^Session, t: ^Task) {
 	case .Fill:
 		// A row, too, as far as there is room for, and the rest after.
 		if task.at != {} {
-			if next, more := emit_run(s, task.row, task.at, {task.row[0], task.row[1], 256 << 8, 0, 0}); more {
+			// Unless the peer has let go of it meanwhile: then not the rest of it either. (It lies just before what is left
+			// of the range, where the row was reached.)
+			if !fill_keeps(s, key_prev(task.lo)) {
+				t.at = {}
+			} else if next, more := emit_run(s, task.row, task.at, {task.row[0], task.row[1], 256 << 8, 0, 0}); more {
 				t.at = next
 				return
-			}
-			t.at = {}
-			typing_owed(s, task.row)
-			if len(s.out) - s.sent >= OUT_HIGH + s.bulk_more {
-				return // no row begun where there is no room, as between rows: it would go out without its cells
+			} else {
+				t.at = {}
+				typing_owed(s, task.row)
+				if len(s.out) - s.sent >= OUT_HIGH + s.bulk_more {
+					return // no row begun where there is no room, as between rows: it would go out without its cells
+				}
 			}
 		}
 		scan := tree_scan(n, n.shelf, task.lo, task.hi)

@@ -4153,6 +4153,49 @@ a_row_gone_on_with_begins_no_other :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// A row a Fill left off in the midst of is gone on with only while the peer would still keep it, as any row it reaches
+// is: once a client lets go of the window, not the rest of it. (Neon 2's review of #16 at 426440f, 2.)
+@(test)
+a_row_let_go_of_is_not_gone_on_with :: proc(t: ^testing.T) {
+	state := seeded(137)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	list := List{1 << 32 | 5, 5}
+	big := node_id(&x.node, 1)
+	body: [24]byte
+	put_u64(body[:], list[0])
+	put_u64(body[8:], list[1])
+	testing.expect(t, node_write(&x.node, {{big, PLACE, .Place, node_stamp(&x.node), body[:]}}))
+	value := make([]byte, 4096, context.temp_allocator)
+	for i in 0 ..< 120 {
+		testing.expect(t, node_write(&x.node, {{big, DATA + Slot(i), .Value, node_stamp(&x.node), value}}))
+	}
+	ui := sim_client(&s, x)
+	defer session_close(ui)
+	sim_drain(ui)
+	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true})
+	first := session_output(ui) // the row, as far as there is room for it
+	testing.expectf(t, len(first) < 120 * len(value), "%d bytes at once: the row was not left off in its midst, and the test does not test", len(first))
+	session_sent(ui, len(first))
+	f: [dynamic]byte
+	defer delete(f)
+	at := frame_begin(&f, .Unwatch)
+	write_varint(&f, 7)
+	frame_end(&f, at)
+	testing.expect(t, session_input(ui, f[:]))
+	cells := 0
+	r := Reader{buf = sim_said(ui)}
+	for r.pos < len(r.buf) && !r.bad {
+		frame := read_bytes(&r)
+		cells += len(frame) if Message(frame[0]) == .Cells else 0
+	}
+	testing.expectf(t, cells == 0, "%d bytes of the row sent after the window was let go of", cells)
+	free_all(context.temp_allocator)
+}
+
 // A row sent as there is room for it has for it the room live text given this turn took, as all else made beside live
 // text has (see pump): whether it is left off in its midst, and whether a row is begun after one gone on with. Else live
 // text would take the place of the rows, which it only overtakes. (So with a window that shuts as a task begins, for
