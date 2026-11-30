@@ -3946,6 +3946,88 @@ after_sleeping :: proc(t: ^testing.T, rows, slower_at, ask: int) {
 	testing.expectf(t, most <= 256 << 10, "the window was %d KiB 2 s after the peer woke", most >> 10)
 }
 
+// A host seals what a session says 60 KiB a message, and its peer's host takes in, and its session says what it took,
+// a message at a time: one message is all a window of 64 KiB lets come, and it is no lump, nor makes the window larger,
+// against a peer that takes in each message as it comes, however slow the way. (Of Neon's review: on 324d90d, the window
+// 120 KiB, a window asked for answered up to 74% later.)
+@(test)
+window_takes_no_message_for_a_lump :: proc(t: ^testing.T) {
+	for rate in ([]int{200, 500, 800}) { // bytes a ms, a round being 1 ms
+		state := seeded(113)
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+		defer sim_destroy(&s)
+		big, fresh := s.nodes[0], s.nodes[1]
+		list := List{1 << 32 | 5, 5}
+		sim_put_big(&s, big, 5, 0, 500)
+		sim_link(&s, 1, 0)
+		l := s.links[0] // fresh dials: l.a is its, l.b the big one's
+		Message :: struct {
+			bytes: []byte,
+			got:   int,
+			due:   int,
+		}
+		up, down: [dynamic]Message
+		defer {
+			for m in up {
+				delete(m.bytes)
+			}
+			for m in down {
+				delete(m.bytes)
+			}
+			delete(up)
+			delete(down)
+		}
+		// Sealed 60 KiB a message, arriving 10 ms after it went, at the way's rate, taken in whole.
+		send :: proc(from: ^Session, way: ^[dynamic]Message, ms: int) {
+			for out := session_output(from); len(out) > 0; out = session_output(from) {
+				n := min(len(out), 60 << 10)
+				append(way, Message{bytes = slice.clone(out[:n]), due = ms + 10})
+				session_sent(from, n)
+			}
+		}
+		deliver :: proc(t: ^testing.T, way: ^[dynamic]Message, to: ^Session, ms, rate: int) {
+			budget := rate
+			for budget > 0 && len(way) > 0 && way[0].due <= ms {
+				m := &way[0]
+				n := min(budget, len(m.bytes) - m.got)
+				m.got += n
+				budget -= n
+				if m.got == len(m.bytes) {
+					testing.expect(t, session_input(to, m.bytes))
+					delete(m.bytes)
+					ordered_remove(way, 0)
+				}
+			}
+		}
+		most: u64
+		for ms in 0 ..< 60_000 {
+			s.now += 1
+			big.node.now = sim_now(&s, big)
+			fresh.node.now = sim_now(&s, fresh)
+			if ms == 500 {
+				// Something small first, so that the least round trip is the way's; then much.
+				for i in 1 ..< 3000 {
+					sim_put_big(&s, big, 5, u64(i), 2000)
+				}
+			}
+			send(l.a, &up, ms)
+			deliver(t, &down, l.a, ms, rate)
+			send(l.b, &down, ms)
+			deliver(t, &up, l.b, ms, rate)
+			if ms > 2000 {
+				most = max(most, l.b.window.size)
+			}
+			if ms > 500 && store_range(&fresh.node.store, list_lo(list), list_hi(list)).count == 3000 {
+				break
+			}
+			free_all(context.temp_allocator)
+		}
+		testing.expectf(t, most <= 70 << 10, "at %d KB/s the window grew to %d KiB, a message taken for a lump", rate, most >> 10)
+	}
+}
+
 // A clock set back says nothing of how long ago what was said in a lump was: it is not let go of for it.
 @(test)
 window_keeps_a_lump_as_the_clock_goes_back :: proc(t: ^testing.T) {
