@@ -30,14 +30,22 @@ export interface Datagrams {
   readonly stun?: { ip: Uint8Array; port: number };
   /** Every packet that comes, from an address as 16 bytes, IPv4 mapped, and a port. */
   listen(receive: (ip: Uint8Array, port: number, data: Uint8Array) => void): void;
-  send(ip: Uint8Array, port: number, data: Uint8Array): void;
+  /**
+   * By IPv6, `from` is the address of this machine's to send from, as given to `bind6`: a packet with none, or one not
+   * bound, goes nowhere, but to ::1 (from ::1). By IPv4 there is none.
+   */
+  send(ip: Uint8Array, port: number, data: Uint8Array, from?: Uint8Array): void;
+  /**
+   * The only addresses of this machine's to send from by IPv6, and hear at, each by a socket bound to it, so that the
+   * system picks no other, as one made from the network card's hardware address (SPEC.md §14): those not given are let
+   * go of. Without it, nothing is sent by IPv6 but to ::1.
+   */
+  bind6?(sources: Uint8Array[]): void;
   /** The same to everyone on a network, by a socket that may broadcast, which `send`'s should not: `send` if not said. */
   announce?(ip: Uint8Array, port: number, data: Uint8Array): void;
   /**
    * This machine's addresses, each with its network's broadcast address if it is IPv4, and of an IPv6 one what the
-   * system says of it. An IPv6 address it says nothing of is told to no peer, and while the machine has any but its own
-   * (::1) and its links' (fe80::/10), the device sends by IPv6 to nobody else: it may be the source the system picks,
-   * and made from the network card's hardware address (SPEC.md §14).
+   * system says of it: one it says nothing of is told to no peer, nor sent from (SPEC.md §14).
    */
   interfaces(): { ip: Uint8Array; broadcast?: Uint8Array; v6?: V6State }[];
   close(): void;
@@ -49,12 +57,10 @@ export interface V6State {
   temporary: boolean;
   /** To be used no longer. */
   deprecated: boolean;
-  /** Not yet known to be this machine's alone. */
+  /** Not yet known to be this machine's alone (or optimistic, sent from meanwhile). */
   tentative: boolean;
   /** Found not to be. */
   duplicate: boolean;
-  /** Temporary, and picked by the system as a source over any other address of its /64 (Linux: use_tempaddr 2). */
-  preferred: boolean;
 }
 
 export interface NodeOptions {
@@ -719,25 +725,35 @@ export class Node {
         if (c?.kind === "socket") c.ws.close();
         else if (c?.kind === "client" && c.open) (c.open = false), this.#deliveries.push([c, new Uint8Array(0)]);
       },
-      udp_send: (ip: number, port: number, ptr: number, len: number) => guard(() => this.#options.datagrams?.send(view(ip, 16).slice(), port, view(ptr, len).slice()), undefined),
+      udp_send: (ip: number, port: number, ptr: number, len: number, from: number) =>
+        guard(() => this.#options.datagrams?.send(view(ip, 16).slice(), port, view(ptr, len).slice(), from ? view(from, 16).slice() : undefined), undefined),
+      // n addresses of 16 bytes: whether the host binds them (Datagrams.bind6), else nothing is sent by IPv6 but to ::1.
+      udp_bind6: (ptr: number, n: number) =>
+        guard(() => {
+          const d = this.#options.datagrams;
+          if (!d?.bind6) return 0;
+          d.bind6(Array.from({ length: n }, (_, k) => view(ptr + 16 * k, 16).slice()));
+          return 1;
+        }, 0),
       udp_announce: (ip: number, port: number, ptr: number, len: number) =>
         guard(() => {
           const d = this.#options.datagrams;
           (d?.announce ?? d?.send)?.call(d, view(ip, 16).slice(), port, view(ptr, len).slice());
         }, undefined),
       // 24 bytes each: the address, its broadcast address or 0 (4), what the system says of it (1, as
-      // web/wasm/links.odin's interfaces reads it), and 0 (3).
+      // web/wasm/links.odin's interfaces reads it), and 0 (3). As many as there is room for; how many there are.
       udp_interfaces: (into: number, most: number) => {
-        const list = (this.#options.datagrams?.interfaces() ?? []).slice(0, most);
+        const all = this.#options.datagrams?.interfaces() ?? [];
+        const list = all.slice(0, most);
         const b = view(into, 24 * list.length);
         list.forEach((i, k) => {
           b.set(i.ip, 24 * k);
           b.fill(0, 24 * k + 16, 24 * k + 24);
           if (i.broadcast) b.set(i.broadcast, 24 * k + 16);
           const v = i.v6;
-          if (v) b[24 * k + 20] = 1 | (+v.temporary << 1) | (+v.deprecated << 2) | (+v.tentative << 3) | (+v.duplicate << 4) | (+(v.preferred && v.temporary) << 5);
+          if (v) b[24 * k + 20] = 1 | (+v.temporary << 1) | (+v.deprecated << 2) | (+v.tentative << 3) | (+v.duplicate << 4);
         });
-        return list.length;
+        return all.length;
       },
       say: (level: number, ptr: number, len: number) => log(LEVELS[Math.min(4, Math.floor(level / 10))], decoder.decode(view(ptr, len))),
     };

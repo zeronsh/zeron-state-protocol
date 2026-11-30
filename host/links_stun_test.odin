@@ -126,7 +126,7 @@ stun_flood_held_by_a_host :: proc(t: ^testing.T) {
 
 	// Another sender is answered meanwhile: by IPv6, where this machine has it, whose ::1 is another sender than
 	// 127.0.0.1.
-	if !h.udp.have6 {
+	if !h.udp.have_local6 {
 		return
 	}
 	other, oerr := net.make_bound_udp_socket(net.IP6_Loopback, 0)

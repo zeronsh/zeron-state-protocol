@@ -692,9 +692,10 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert.equal(udp(), before, "UDP that refused what it was told left sockets bound");
 }
 
-// A STUN request is answered only if it is as large as the answer, and each sender only so often; and by IPv6 only where
-// none of this machine's IPv6 addresses the system could send from is made from a card's hardware address, or one the
-// system says nothing of (SPEC.md §14): as Datagrams.interfaces says of each, which the node is told byte by byte.
+// A STUN request is answered only if it is as large as the answer, and each sender only so often; and by IPv6 only from
+// an address told of (SPEC.md §14), which the node has bound (bind6) and names as the source of each packet: never one
+// made from a card's hardware address, nor one the system says nothing of, nor any where Datagrams cannot bind. Every
+// interface is looked at, however many there are.
 {
   const v6 = (s: string) => {
     const out = new Uint8Array(16);
@@ -713,21 +714,25 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     return b;
   };
   const loopback = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
-  const state = (temporary: boolean) => ({ temporary, deprecated: false, tentative: false, duplicate: false, preferred: temporary });
+  const state = (temporary: boolean) => ({ temporary, deprecated: false, tentative: false, duplicate: false });
   const eui = v6("2001:db8:1:2:21b:21ff:fe3a:4b5c");
   const temp = v6("2001:db8:1:2:5a1e:77c2:d00b:3e41");
   const peer = v6("2001:db8:9:9::7");
+  const hex = (b?: Uint8Array) => (b ? Buffer.from(b).toString("hex") : "none");
   type Interface = { ip: Uint8Array; broadcast?: Uint8Array; v6?: ReturnType<typeof state> };
-  const answers = async (interfaces: Interface[], from: Uint8Array, requests: Uint8Array[]) => {
+  // The answers sent back, each as its size and the address it was sent from; and what was bound, last.
+  const answers = async (interfaces: Interface[], from: Uint8Array, requests: Uint8Array[], binds = true) => {
     let hear: ((ip: Uint8Array, port: number, data: Uint8Array) => void) | undefined;
-    const sent: number[] = [];
+    const sent: string[] = [];
+    let bound: string[] = [];
     const node = await Node.open({
       module,
       volume: new MemoryVolume(),
       datagrams: {
         port: 40031,
         listen: (f) => void (hear = f),
-        send: (ip, _to, data) => void (ip.every((b, i) => b === from[i]) && data[0] === 1 && data[1] === 1 && sent.push(data.length)),
+        send: (ip, _to, data, source) => void (ip.every((b, i) => b === from[i]) && data[0] === 1 && data[1] === 1 && sent.push(`${data.length} ${hex(source)}`)),
+        ...(binds ? { bind6: (list: Uint8Array[]) => void (bound = list.map(hex)) } : {}),
         interfaces: () => interfaces,
         close: () => {},
       },
@@ -740,19 +745,23 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     took = performance.now() - began;
     await new Promise((done) => setTimeout(done, 50));
     await node.close();
-    return sent;
+    return { sent, bound };
   };
   let took = 0; // ms, that the requests took to hear
   const v4 = [{ ip: loopback, broadcast: Uint8Array.of(127, 0, 0, 1) }];
-  assert.deepEqual(await answers(v4, loopback, [ask(20), ask(31)]), [], "a request smaller than its answer was answered");
-  assert.deepEqual(await answers(v4, loopback, [ask(44)]), [32]);
+  assert.deepEqual((await answers(v4, loopback, [ask(20), ask(31)])).sent, [], "a request smaller than its answer was answered");
+  assert.deepEqual((await answers(v4, loopback, [ask(44)])).sent, ["32 none"]);
   // 32 at once, and one more each 31.25 ms they took.
-  const flood = (await answers(v4, loopback, Array.from({ length: 200 }, () => ask(44)))).length;
+  const flood = (await answers(v4, loopback, Array.from({ length: 200 }, () => ask(44)))).sent.length;
   assert(flood >= 32 && flood <= 33 + took / 31.25, `a flood from one sender, not held: ${flood} answered in ${took} ms`);
-  assert.deepEqual(await answers([...v4, { ip: temp, v6: state(true) }, { ip: eui, v6: state(false) }], peer, [ask(43), ask(44)]), [44]);
-  assert.deepEqual(await answers([...v4, { ip: eui, v6: state(false) }], peer, [ask(44)]), [], "sent by IPv6 from a hardware address");
-  assert.deepEqual(await answers([...v4, { ip: temp }], peer, [ask(44)]), [], "sent by IPv6 where the system said nothing of its address");
-  assert.deepEqual(await answers([...v4, { ip: temp, v6: { ...state(true), preferred: false } }, { ip: eui, v6: state(false) }], peer, [ask(44)]), [], "sent by IPv6 from where the system prefers a hardware address");
+  const both = await answers([...v4, { ip: temp, v6: state(true) }, { ip: eui, v6: state(false) }], peer, [ask(43), ask(44)]);
+  assert.deepEqual(both, { sent: [`44 ${hex(temp)}`], bound: [hex(temp)] }, "not answered from the temporary address alone");
+  assert.deepEqual(await answers([...v4, { ip: eui, v6: state(false) }], peer, [ask(44)]), { sent: [], bound: [] }, "sent by IPv6 from a hardware address");
+  assert.deepEqual(await answers([...v4, { ip: temp }], peer, [ask(44)]), { sent: [], bound: [] }, "sent by IPv6 where the system said nothing of its address");
+  assert.deepEqual((await answers([...v4, { ip: temp, v6: state(true) }], peer, [ask(44)], false)).sent, [], "sent by IPv6 where nothing could be bound");
+  // Past the 64 a first look has room for: the temporary address is still found, and bound.
+  const many = Array.from({ length: 70 }, (_, k) => ({ ip: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 0, 0, k + 1) }));
+  assert.deepEqual(await answers([...many, { ip: eui, v6: state(false) }, { ip: temp, v6: state(true) }], peer, [ask(44)]), { sent: [`44 ${hex(temp)}`], bound: [hex(temp)] }, "an interface past the 64th was not looked at");
 }
 
 // A device in Node whose node could not be compiled tries again the next time, rather than failing for ever; and one that

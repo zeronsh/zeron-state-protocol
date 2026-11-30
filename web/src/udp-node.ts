@@ -37,9 +37,8 @@ function stringOf(ip: Uint8Array): { address: string; v4: boolean } {
 }
 
 // What Linux says of each of this machine's IPv6 addresses, by address as 32 hex digits, from /proc/net/if_inet6: its
-// IFA_F_* flags (temporary 0x01, dadfailed 0x08, deprecated 0x20, tentative 0x40), and whether the system picks a
-// temporary address of its interface as a source first (/proc/sys/net/ipv6/conf/<name>/use_tempaddr 2), which a socket
-// in Node cannot ask it to. Elsewhere Node is told none of it: so there no IPv6 address is told of (see Datagrams).
+// IFA_F_* flags (temporary 0x01, dadfailed 0x08, deprecated 0x20, tentative 0x40, optimistic 0x04). Elsewhere Node is
+// told none of it: so there no IPv6 address is told of, nor sent from (see Datagrams).
 export function v6States(): Map<string, V6State> {
   const out = new Map<string, V6State>();
   if (process.platform !== "linux") return out;
@@ -49,30 +48,19 @@ export function v6States(): Map<string, V6State> {
   } catch {
     return out;
   }
-  const prefers = new Map<string, boolean>();
   for (const line of table.split("\n")) {
-    const [hex, , , , flagsHex, name] = line.trim().split(/\s+/);
-    if (!hex || hex.length !== 32 || !name || /[^\w.-]/.test(name)) continue;
+    const [hex, , , , flagsHex] = line.trim().split(/\s+/);
+    if (!hex || hex.length !== 32 || !flagsHex) continue;
     const flags = parseInt(flagsHex, 16);
-    if (!prefers.has(name)) {
-      let p = false;
-      try {
-        p = Number(readFileSync(`/proc/sys/net/ipv6/conf/${name}/use_tempaddr`, "latin1").trim()) >= 2;
-      } catch {
-        // as not
-      }
-      prefers.set(name, p);
-    }
     const old = out.get(hex);
     const v: V6State = {
       temporary: (flags & 0x01) !== 0,
       duplicate: (flags & 0x08) !== 0,
       deprecated: (flags & 0x20) !== 0,
-      tentative: (flags & 0x40) !== 0,
-      preferred: (flags & 0x01) !== 0 && prefers.get(name) === true,
+      tentative: (flags & 0x44) !== 0,
     };
     // On two interfaces at once: what either says against it stands.
-    out.set(hex, old ? { temporary: old.temporary && v.temporary, duplicate: old.duplicate || v.duplicate, deprecated: old.deprecated || v.deprecated, tentative: old.tentative || v.tentative, preferred: old.preferred && v.preferred } : v);
+    out.set(hex, old ? { temporary: old.temporary && v.temporary, duplicate: old.duplicate || v.duplicate, deprecated: old.deprecated || v.deprecated, tentative: old.tentative || v.tentative } : v);
   }
   return out;
 }
@@ -116,10 +104,13 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
   }
   v4.on("message", hear);
   const port = v4.address().port;
-  // Where one socket covers both families this bind fails, harmlessly.
-  let v6: Socket | undefined = createSocket({ type: "udp6", ipv6Only: true });
-  if (await bind(v6, port)) v6.on("message", hear);
-  else v6.close(), (v6 = undefined);
+  // IPv6 by sockets each bound to one address, and so sending from no other (SPEC.md §14): ::1's, to this machine, and
+  // those the node asks for (bind6), each bound as it asks, by address as 32 hex digits. Where the machine has no IPv6
+  // ::1's bind fails, harmlessly.
+  let loop6: Socket | undefined = createSocket({ type: "udp6", ipv6Only: true });
+  if (await bind(loop6, port, "::1")) loop6.on("message", hear);
+  else loop6.close(), (loop6 = undefined);
+  const bound6 = new Map<string, Socket>();
   // Beacons go out by a socket of their own, the only one that may broadcast: so that nothing sent where a peer says
   // reaches everyone on a network, as its own broadcast address would, which only the system knows to refuse. It hears
   // those nearby, at BEACON_PORT, which others here share; or where it cannot, it has a port of its own, and only says.
@@ -145,15 +136,31 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
     port,
     stun,
     listen: (f) => (receive = f),
-    send: (ip, to, data) => {
+    send: (ip, to, data, from) => {
       // Nowhere, as a peer may say it is, is not sent to: a packet that cannot go is the link's to notice, as one lost is.
       if (!isPort(to)) return;
       const { address, v4: four } = stringOf(ip);
-      const s = four ? v4 : v6;
+      // By IPv6 only from where the node says, by a socket bound there; to ::1, from ::1.
+      const s = four ? v4 : address === "0:0:0:0:0:0:0:1" ? loop6 : from && bound6.get(hexOf(from));
       try {
         s?.send(data, to, address, () => {}); // an unreachable peer is the link's to notice
       } catch {
         // as unreachable
+      }
+    },
+    bind6: (sources) => {
+      const want = new Set(sources.map(hexOf));
+      for (const [hex, s] of bound6) if (!want.has(hex)) bound6.delete(hex), s.close();
+      for (const ip of sources) {
+        const hex = hexOf(ip);
+        if (bound6.has(hex)) continue;
+        // What is sent by it before it is bound waits in Node until it is; where it cannot be bound, it is let go of.
+        const s = createSocket({ type: "udp6", ipv6Only: true });
+        bound6.set(hex, s);
+        s.on("message", hear);
+        void bind(s, port, stringOf(ip).address).then((ok) => {
+          if (!ok && bound6.get(hex) === s) bound6.delete(hex), s.close();
+        });
       }
     },
     announce: (ip, to, data) => {
@@ -183,7 +190,9 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
     },
     close: () => {
       v4.close();
-      v6?.close();
+      loop6?.close();
+      for (const s of bound6.values()) s.close();
+      bound6.clear();
       beacon?.close();
     },
   };

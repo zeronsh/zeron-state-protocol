@@ -71,12 +71,13 @@ interfaces :: proc() -> []Interface {
 }
 
 // This machine's IPv6 addresses on interfaces that are up, each with what the system says of it, and its cards' hardware
-// addresses: for pipe.v6_choose; not ok if the system would not say. Temporary ones are .Preferred where sockets are asked to prefer them (preferred).
+// addresses: for pipe.v6_choose; not ok if the system would not say.
 // On macOS what the system says is had by SIOCGIFAFLAG_IN6, of each address: IN6_IFF_TEMPORARY, and IN6_IFF_DEPRECATED
-// and IN6_IFF_DETACHED (on a link it may have left), IN6_IFF_TENTATIVE, IN6_IFF_DUPLICATED. OpenBSD and NetBSD say it
+// and IN6_IFF_DETACHED (on a link it may have left), IN6_IFF_TENTATIVE and IN6_IFF_OPTIMISTIC (DAD not done, though
+// XNU sends from an optimistic one meanwhile), IN6_IFF_DUPLICATED. OpenBSD and NetBSD say it
 // by the same, in an in6_ifreq of their own size, not had here: there no address is .Told. Temporary memory.
 @(private, require_results)
-v6_addresses :: proc(preferred: bool) -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
+v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
 	UP_AND_RUNNING :: 0x1 | 0x40
 	out := make([dynamic]pipe.V6_Address, context.temp_allocator)
 	cards := make([dynamic]pipe.Hardware, context.temp_allocator)
@@ -87,6 +88,9 @@ v6_addresses :: proc(preferred: bool) -> (all: []pipe.V6_Address, hardware: []pi
 	defer freeifaddrs(head)
 	when ODIN_OS == .Darwin {
 		fd := posix.socket(.INET6, .DGRAM)
+		if fd >= 0 {
+			posix.fcntl(fd, .SETFD, posix.FD_CLOEXEC) // macOS makes none so: as every other of the host's
+		}
 		defer if fd >= 0 {
 			posix.close(fd)
 		}
@@ -105,12 +109,12 @@ v6_addresses :: proc(preferred: bool) -> (all: []pipe.V6_Address, hardware: []pi
 				if flags, said := darwin_v6_flags(fd, a.name, (^posix.sockaddr_in6)(a.addr)); said {
 					v.flags += {.Told}
 					if flags & IN6_IFF_TEMPORARY != 0 {
-						v.flags += {.Temporary, .Preferred} if preferred else {.Temporary}
+						v.flags += {.Temporary}
 					}
 					if flags & (IN6_IFF_DEPRECATED | IN6_IFF_DETACHED) != 0 {
 						v.flags += {.Deprecated}
 					}
-					if flags & IN6_IFF_TENTATIVE != 0 {
+					if flags & (IN6_IFF_TENTATIVE | IN6_IFF_OPTIMISTIC) != 0 {
 						v.flags += {.Tentative}
 					}
 					if flags & IN6_IFF_DUPLICATED != 0 {
@@ -144,6 +148,8 @@ when ODIN_OS == .Darwin {
 	IN6_IFF_DEPRECATED :: 0x0010
 	@(private)
 	IN6_IFF_TEMPORARY :: 0x0080
+	@(private)
+	IN6_IFF_OPTIMISTIC :: 0x0200
 
 	// struct in6_ifreq (netinet6/in6_var.h): the interface's name, and a union of 272 bytes that holds the address
 	// asked of and then its flags (ifru_flags6, an int), both at 16. SIOCGIFAFLAG_IN6 is _IOWR('i', 73, in6_ifreq), as
