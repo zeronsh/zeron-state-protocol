@@ -68,8 +68,12 @@ Peer :: struct {
 	knocked:    u64, // the latest knock heard, by the knocker's clock
 	path:       pipe.Path, // where the link's packets go: where it was last heard from, once that is proven, and at
 	// which address of this machine's (path.via), by IPv6: answered from that, while it is bound
-	told:       [MAX_CANDIDATES + 2]pipe.Address, // where this device sent its handshake lately, which an answer from proves
-	told_at:    int,
+	// Where this device sent the handshake under way, if to one address alone: an answer from there proves it, for only
+	// who got it could answer. One sent to many (each candidate, or a knock answered by another door) proves none of
+	// them: whichever got it, the answer may seem to come from any; nor does a knock's source, which anyone may rewrite.
+	told:       pipe.Address,
+	told_many:  bool,
+	told_link:  ^pipe.Link, // the link whose handshake it is: an answered one was told of nothing
 	far:        bool, // beyond a NAT
 	used:       time.Tick,
 	knocks:     int, // left
@@ -270,7 +274,8 @@ peer_answer :: proc(packet: []byte, from: pipe.Address, local: [16]byte) {
 	for p in udp.links {
 		// The same knock, by another door.
 		if p.answer != nil && pipe.link_answers(p.answer, packet) {
-			peer_hello(p, p.answer, from, local)
+			buf: [pipe.PACKET]byte
+			send_to(pipe.link_hello(p.answer, buf[:], now_us()), from, local) // told of nothing: see Peer.told
 			return
 		}
 	}
@@ -293,24 +298,30 @@ peer_answer :: proc(packet: []byte, from: pipe.Address, local: [16]byte) {
 	}
 	p.answer^ = l
 	peer_wire(p, p.answer)
-	peer_hello(p, p.answer, from, local)
-}
-
-// Sends a link's handshake to an address, and keeps that it was sent there: an answer from there is proven to reach the
-// peer, for only one who got it could answer it.
-@(private)
-peer_hello :: proc(p: ^Peer, l: ^pipe.Link, to: pipe.Address, local: [16]byte = {}) {
-	buf: [pipe.PACKET]byte
-	send_to(pipe.link_hello(l, buf[:], now_us()), to, local)
-	peer_told(p, to)
-}
-
-@(private)
-peer_told :: proc(p: ^Peer, to: pipe.Address) {
-	if !slice.contains(p.told[:], to) {
-		p.told[p.told_at] = to
-		p.told_at = (p.told_at + 1) % len(p.told)
+	if p.told_link == p.answer {
+		peer_untold(p) // a handshake that was this one's, before it was let go of and the memory had again
 	}
+	buf: [pipe.PACKET]byte
+	send_to(pipe.link_hello(p.answer, buf[:], now_us()), from, local) // told of nothing: see Peer.told
+}
+
+@(private)
+peer_told :: proc(p: ^Peer, l: ^pipe.Link, to: pipe.Address) {
+	if p.told_link != l {
+		peer_untold(p)
+		p.told_link = l
+	}
+	if p.told == {} {
+		p.told = to
+	} else if p.told != to {
+		p.told_many = true
+	}
+}
+
+// A handshake begins: where one before was sent proves nothing of it.
+@(private)
+peer_untold :: proc(p: ^Peer) {
+	p.told, p.told_many, p.told_link = {}, false, nil
 }
 
 // A packet of `size` came for a link of the peer's from `from`, and is the newest it has had. A link not yet the peer's
@@ -319,7 +330,7 @@ peer_told :: proc(p: ^Peer, to: pipe.Address) {
 @(private)
 peer_heard :: proc(p: ^Peer, l: ^pipe.Link, from: pipe.Address, local: [16]byte, size: int) {
 	if p.session == nil || l != p.link {
-		pipe.path_open(&p.path, l, from, local, slice.contains(p.told[:], from), size)
+		pipe.path_open(&p.path, l, from, local, l == p.told_link && !p.told_many && p.told != {} && from == p.told, size)
 	} else {
 		pipe.path_heard(&p.path, l, from, local, size)
 	}
@@ -392,7 +403,7 @@ peer_drop :: proc(p: ^Peer) {
 		}
 	}
 	p.link, p.answer = nil, nil
-	p.told, p.told_at = {}, 0
+	peer_untold(p)
 }
 
 // On this machine or this network, where nothing in between keeps state that could lapse.
@@ -575,6 +586,7 @@ peer_knock :: proc(p: ^Peer) {
 			return
 		}
 		peer_wire(p, p.link)
+		peer_untold(p)
 	}
 	p.knocks = KNOCKS
 	p.next_knock = time.tick_now()
@@ -708,7 +720,7 @@ links_run :: proc() {
 			for a in p.candidates {
 				send_to(packet, a)
 				if p.link != nil {
-					peer_told(p, a)
+					peer_told(p, p.link, a)
 				}
 			}
 			if p.knocks == 0 {

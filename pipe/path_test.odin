@@ -184,3 +184,39 @@ link_sends_an_unproven_address_little :: proc(t: ^testing.T) {
 	testing.expect(t, a.state == .Open && m.path.address == real && m.path.trusted)
 	testing.expect(t, string(m.n.got[1][len(m.n.got[1]) - len(sent):]) == string(sent[:]))
 }
+
+// The peer moves onto a far slower path, as from a network nearby to one through a satellite: the check takes longer to
+// be answered than the path's timeout, of the path before, and the link goes back meanwhile; but the answer, when it
+// comes, proves where the check went, and the link goes there, losing nothing it was given.
+@(test)
+link_follows_a_peer_onto_a_slower_path :: proc(t: ^testing.T) {
+	m: Moving
+	moving_init(t, &m, 3)
+	defer moving_destroy(&m)
+	a := &m.links[0]
+	sent: [dynamic]byte
+	defer delete(sent)
+	moved := address_v4(198, 51, 100, 8, 52000)
+	m.at, m.seen_as = moved, moved
+	m.delay = 750 * MS // a round trip of 1.5 s, where it was 40 ms
+	start := m.now
+	proven := Time(0)
+	for i := 0; m.now - start < 30_000 * MS; i += 1 {
+		chunk: [1000]byte
+		chunk[0] = byte(i)
+		link_write(a, 0, chunk[:])
+		link_write(&m.links[1], 0, {byte(i)})
+		append(&sent, ..chunk[:])
+		until := m.now + 100 * MS
+		for m.now < until && moving_step(&m) {
+		}
+		if proven == 0 && m.path.trusted && m.path.address == moved {
+			proven = m.now - start
+		}
+	}
+	for moving_step(&m) {
+	}
+	testing.expectf(t, proven != 0 && proven <= 3 * 1500 * MS, "proven after %v ms", proven / MS)
+	testing.expect(t, a.state == .Open && m.path.address == moved && m.path.proven == moved)
+	testing.expectf(t, string(m.n.got[1][len(m.n.got[1]) - len(sent):]) == string(sent[:]), "%v of %v", len(m.n.got[1]), len(sent))
+}

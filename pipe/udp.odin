@@ -171,6 +171,8 @@ Link :: struct {
 	in_flight:   int,
 	largest_acked: u64,
 	acked_most:  u64, // one more than the largest number the peer ever acknowledged, of whatever: zero if none
+	check:       u64, // one more than the number of the last check sent (link_check); zero for none
+	check_acked: bool, // and the peer has acknowledged it, however late
 	acked_any:   bool,
 	heard_from:  u64, // the first packet sent since the peer was last heard: only an acknowledgement of it or later is
 	waiting:     Time, // since when, for word of what is in flight: since the peer was last heard, or since the first sent
@@ -1361,6 +1363,9 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 		if r.bad || run > hi {
 			r.bad = true
 			return
+		}
+		if l.check != 0 && l.check - 1 >= hi - run && l.check - 1 < hi {
+			l.check_acked = true // however long after it was given up for lost: it says where the peer got it
 		}
 		for number in max(hi - run, l.sent_base) ..< min(hi, link_next(l)) {
 			p := &link_sent(l)[number - l.sent_base]

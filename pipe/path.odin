@@ -9,7 +9,11 @@ import "../zsp"
 // than three times what came from there (as QUIC does, RFC 9000 §8 and §9), and first a check, a Ping alone, asking for
 // that acknowledgement; what else it would send is dropped, as lost on the way, and sent again once there is room. An
 // address proven before is gone back to at once, when heard from again, or when a check goes unanswered for the path's
-// timeout.
+// timeout; and a check answered later still proves where it went, however late (as when the peer moved to a much slower
+// path than the one the timeout is of), and the link goes there.
+//
+// (For #56: wherever `address` changes, here, the link's path may be another, and link_moved is to be told. Each such
+// place says so.)
 Path :: struct {
 	address:    Address, // where the link's packets go
 	via:        [16]byte, // and this side's address they came to, for the host to answer from
@@ -19,15 +23,32 @@ Path :: struct {
 	from:       u64, // the first packet number sent to address since it was taken, unproven
 	credit:     int, // what may yet be sent there, in bytes, until it is proven
 	checked:    Time, // when a check last went there; zero for not yet
+	tried:      Address, // where the last check went
+	tried_via:  [16]byte,
+	check:      u64, // the link's check (Link.check) that went there; zero for none
+	tries:      int, // checks that went there in a row, each waited for twice as long as the one before
+	went_back:  bool, // the last of them went unanswered, and the link back to where it was proven
 }
 
 // What a check is: a Ping alone, sealed.
 CHECK_SIZE :: HEAD + 1 + zsp.TAG
 
+// How long a first check is waited for, at the least, before the link goes back to where it was proven, or checks again:
+// the path's timeout is of the path before, and the peer may have moved to a far slower one. Each check again to the same
+// address is waited for twice as long, so that one is waited for as long as the new path takes; and one answered later
+// still proves where it went (path_answered).
+CHECK_WAIT :: 1000 * MS
+
+@(private)
+path_wait :: proc(l: ^Link, tries: int) -> Time {
+	return min(max(link_pto(l), CHECK_WAIT) << uint(clamp(tries - 1, 0, 20)), LINK_GIVE_UP)
+}
+
 // A link has opened, its handshake answered from `at`, by a packet of `size`: proven if that is where this side sent its
 // own handshake, which the answer could only be to; else as any address newly heard from.
 path_open :: proc(p: ^Path, l: ^Link, at: Address, via: [16]byte, told: bool, size: int) {
 	p^ = {}
+	// The address changes: link_moved.
 	if told {
 		p.address, p.via, p.proven, p.proven_via, p.trusted = at, via, at, via, true
 		return
@@ -46,15 +67,23 @@ path_heard :: proc(p: ^Path, l: ^Link, at: Address, via: [16]byte, size: int) {
 			p.credit += 3 * size
 		}
 	case p.proven != {} && at == p.proven:
+		// The address changes: link_moved.
 		p.address, p.via, p.proven_via, p.trusted, p.checked = at, via, via, true, 0
 	case:
-		p.address, p.via, p.trusted, p.from, p.credit, p.checked = at, via, false, link_next(l), 3 * size, 0
+		// The address changes: link_moved. A check still unanswered there stands (path_check).
+		p.address, p.via, p.trusted, p.from, p.credit = at, via, false, link_next(l), 3 * size
 	}
 }
 
 // After what the link was given is taken in: an acknowledgement of something sent to the address since it was taken
 // proves it.
 path_answered :: proc(p: ^Path, l: ^Link) {
+	if p.check != 0 && l.check == p.check && l.check_acked {
+		// The check is answered, though the link went back meanwhile: where it went is proven, and the link goes there.
+		// The address changes, if it went back: link_moved.
+		p.address, p.via, p.proven, p.proven_via, p.trusted, p.check, p.tries = p.tried, p.tried_via, p.tried, p.tried_via, true, 0, 0
+		return
+	}
 	if !p.trusted && l.acked_most > p.from {
 		p.proven, p.proven_via, p.trusted = p.address, p.via, true
 	}
@@ -73,18 +102,21 @@ path_send :: proc(p: ^Path, size: int) -> bool {
 	return true
 }
 
-// To an address not yet proven: the check to send, if one is due (none sent yet, or the last unanswered for the path's
-// timeout, and there is credit for it). One unanswered so long, with an address proven before, sends the link back there.
+// To an address not yet proven: the check to send, if one is due, and there is credit for it. None is while one sent
+// there waits for its answer. One unanswered so long, with an address proven before, sends the link back there, once; and
+// if the peer is heard from there again, it is checked again, waited for twice as long.
 @(require_results)
 path_check :: proc(p: ^Path, l: ^Link, into: []byte, now: Time) -> []byte {
 	if p.trusted {
 		return nil
 	}
-	if p.checked != 0 && now - p.checked < link_pto(l) {
+	again := p.check != 0 && p.address == p.tried && l.check == p.check
+	if again && now - p.checked < path_wait(l, p.tries) {
 		return nil
 	}
-	if p.checked != 0 && p.proven != {} {
-		p.address, p.via, p.trusted, p.checked = p.proven, p.proven_via, true, 0
+	if again && p.proven != {} && !p.went_back {
+		// The address changes: link_moved.
+		p.address, p.via, p.trusted, p.went_back = p.proven, p.proven_via, true, true
 		return nil
 	}
 	if p.credit < CHECK_SIZE {
@@ -92,8 +124,10 @@ path_check :: proc(p: ^Path, l: ^Link, into: []byte, now: Time) -> []byte {
 	}
 	out := link_check(l, into, now)
 	if out != nil {
-		p.checked = now
+		p.tries = p.tries + 1 if again else 1
+		p.checked, p.went_back = now, false
 		p.credit -= len(out)
+		p.tried, p.tried_via, p.check = p.address, p.via, l.check
 	}
 	return out
 }
@@ -104,8 +138,8 @@ path_deadline :: proc(p: ^Path, l: ^Link) -> Time {
 	if p.trusted || l.state != .Open {
 		return 0
 	}
-	if p.checked != 0 {
-		return p.checked + link_pto(l)
+	if p.check != 0 && p.address == p.tried && l.check == p.check {
+		return p.checked + path_wait(l, p.tries)
 	}
 	return l.now + 1 if p.credit >= CHECK_SIZE else 0
 }
@@ -117,6 +151,7 @@ link_check :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 		return nil
 	}
 	into[HEAD] = byte(Frame.Ping)
+	l.check, l.check_acked = link_next(l) + 1, false
 	out := link_seal(l, into, HEAD + 1)
 	p: Sent
 	p.chunk = l.chunk_base + u64(len(l.chunks) - l.chunk_head)
