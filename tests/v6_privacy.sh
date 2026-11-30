@@ -15,13 +15,24 @@ s() { ip netns exec zv6a sysctl -qw "$@"; }
 # Temporary addresses made, and not preferred as sources unless a socket asks (use_tempaddr 1); no DAD for now, so that
 # all but the one meant to be is soon settled.
 s net.ipv6.conf.a0.use_tempaddr=1 net.ipv6.conf.a0.dad_transmits=0
-ip -n zv6a link set a0 address 00:1b:21:3a:4b:5c up
+ip -n zv6a link set a0 address 00:1b:21:3a:4b:5c
 ip -n zv6b link set b0 up
+ip -n zv6a link set a0 up
+# Carrier first: its coming restarts DAD on every address a0 has, which must not be once DAD is made long below.
+i=0
+until ip -n zv6a link show a0 | grep -q LOWER_UP && ! ip -n zv6a -6 addr show dev a0 | grep -q tentative; do
+	i=$((i + 1)); [ $i -lt 100 ] || { echo "a0 never came up"; ip -n zv6a addr show dev a0; exit 1; }; sleep 0.1
+done
 a() { ip -n zv6a -6 addr add "$@" dev a0; }
-a 2001:db8:1::21b:21ff:fe3a:4b5c/64 mngtmpaddr # EUI-64, and the temporary made from its /64
+a 2001:db8:1::21b:21ff:fe3a:4b5c/64 nodad mngtmpaddr # EUI-64, and the temporary made from its /64
 a 2001:db8:2::8d3c:12a7:44e0:9b1f/64 nodad # stable
 a 2001:db8:3::1111:2222:3333:4444/64 nodad preferred_lft 0 # deprecated
 ip -n zv6b -6 addr add 2001:db8:5::5/64 dev b0 nodad
+# The temporary address is made, and its DAD run, by the kernel's work queue, later: settled before DAD is made long.
+i=0
+until ip -n zv6a -6 addr show dev a0 temporary | grep -q 2001:db8:1: && ! ip -n zv6a -6 addr show dev a0 | grep -q tentative; do
+	i=$((i + 1)); [ $i -lt 100 ] || { echo "the temporary address never settled"; ip -n zv6a -6 addr show dev a0; exit 1; }; sleep 0.1
+done
 # Now with DAD, long: one that stays tentative, and one the other end already has.
 s net.ipv6.conf.a0.dad_transmits=50 net.ipv6.neigh.a0.retrans_time_ms=5000
 a 2001:db8:4::4/64 # tentative
