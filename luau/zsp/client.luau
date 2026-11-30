@@ -444,6 +444,8 @@ local function new_client(host: Host)
 	local self = setmetatable({
 		host = host,
 		wire = nil :: Wire?,
+		dialling = false, -- a dial in flight, its connect yielding: no other is made meanwhile
+		epoch = 0, -- of the latest dial: a pipe of an earlier one is nothing of the client's
 		hang_up = function() end,
 		ready = false,
 		closed = false,
@@ -514,9 +516,15 @@ export type Client = typeof(new_client(nil :: any))
 -- ---------------------------------------------------------------- the pipe
 
 function Client._dial(self: Client)
-	if self.done or self.wire or self.abandoned or (self.closed and #self.pending == 0) then
-		return -- a client closed dials only to deliver what it wrote
+	if self.done or self.wire or self.dialling or self.abandoned or (self.closed and #self.pending == 0) then
+		return -- a client closed dials only to deliver what it wrote; and one pipe at a time, a dial in flight one
 	end
+	-- Each dial is of its own: connect may yield, and what it gives back, or tells of, once the client has gone on without
+	-- it (closed, given up, or dialling again) is nothing of the client's. Only the pipe this dial made, while it is the
+	-- client's, is read from, or lost.
+	self.epoch += 1
+	local epoch = self.epoch
+	self.dialling = true
 	local wire: Wire? = nil
 	local over = false
 	local function closed()
@@ -524,17 +532,28 @@ function Client._dial(self: Client)
 			return
 		end
 		over = true
+		if self.epoch ~= epoch or (self.wire ~= nil and self.wire ~= wire) then
+			return -- a pipe the client went on without: its end is nothing of the client's
+		end
 		self:_lost()
 	end
-	self:_hold()
-	self.out = codec.writer()
-	self.framed = 0
-	self.faulted = false
-	wire = self.host.connect(function(data)
-		if not over then
+	local fine, got = pcall(self.host.connect, function(data)
+		if not over and self.epoch == epoch and wire ~= nil and self.wire == wire then
 			self:_receive(data)
 		end
 	end, closed)
+	self.dialling = false
+	if not fine then
+		error(got, 0) -- as connect threw it: the dial is over, and another may be made
+	end
+	wire = got
+	if wire and (over or self.epoch ~= epoch or self.done or self.abandoned or self.wire) then
+		-- Had once the client no longer wanted it, closed or given up meanwhile, or told closed as it was had: let go of
+		-- at once, saying nothing on it.
+		over = true
+		pcall((wire :: Wire).close)
+		return
+	end
 	if not wire then
 		-- No node to hand it to: what a client closed wrote can never be delivered, and it is told so, not dropped unsaid.
 		if self.closed then
@@ -543,13 +562,18 @@ function Client._dial(self: Client)
 		closed()
 		return
 	end
+	-- This pipe's own: nothing framed or read of another, nor while it was being had.
+	self:_hold()
+	self.out = codec.writer()
+	self.framed = 0
+	self.faulted = false
 	self.wire = wire
 	-- A pipe let go of from this end is as lost as one that broke: nothing says so but this.
 	local let_go: Wire = wire
 	self.hang_up = function()
-		local fine, why = pcall(let_go.close)
+		local ok, why = pcall(let_go.close)
 		closed() -- lost all the same, whatever closing it threw
-		if not fine then
+		if not ok then
 			error(why, 0)
 		end
 	end
