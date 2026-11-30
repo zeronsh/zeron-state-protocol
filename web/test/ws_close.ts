@@ -3,7 +3,7 @@
 // browser holds the socket until it gives up waiting, ten seconds in Chrome, and sees it closed as broken.
 // `node test/ws_close.ts`; needs build/zspd and relay/src/relay.wasm.
 
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { cleanUp, cloud, node, stopAll, TMP, zspd } from "./procs.ts";
 
@@ -151,14 +151,64 @@ async function checkFailing(what: string, url: string, open: boolean): Promise<v
     ["text that is not UTF-8", frame(0x81, new Uint8Array([0x70, 0xff, 0x6e])), 1007],
     ["text that is not a ping", frame(0x81, text("hello")), 1003],
     ["a Close whose reason is not UTF-8", frame(0x88, new Uint8Array([0x03, 0xe8, 0x6f, 0xff, 0x6b])), 1007],
-    // Before a session, nothing longer than a handshake's message is taken; after, nothing longer than 8 MiB.
+    // A client masks all it sends (RFC 6455 5.1).
+    ["a frame not masked", new Uint8Array([0x82, 0x03, 1, 2, 3]), 1002],
+    // Before a session, nothing longer than a handshake's message is taken; after, nothing longer than 8 MiB: too big
+    // only of a frame as it must be in all else.
     open ? ["a message too big, by its head", frame(0x82, new Uint8Array(), 9 << 20), 1009] : ["a handshake too big", frame(0x82, new Uint8Array(200)), 1009],
+    ["a message too big, with a reserved bit", frame(0xc2, new Uint8Array(), open ? 9 << 20 : 200), 1002],
+    ["a message too big, not masked", new Uint8Array([0x82, 127, 0, 0, 0, 0, 0, 0x90, 0, 0]), 1002],
+    ["a length with its most significant bit set", new Uint8Array([0x82, 0x80 | 127, 0x80, 0, 0, 0, 0, 0, 0, 1, 1, 2, 3, 4]), 1002],
   ];
   for (const [name, f, want] of cases) {
     const r = await failing(url, f);
     if (r.code !== want || !r.ended) throw new Error(`${what}, sent ${name}: answered with ${r.code ?? "no Close"}, not ${want}, and ${r.ended ? "ended" : "not ended in 10 s"}`);
   }
   console.log(`ok   ${what} fails each of ${cases.length} frames it cannot take with a Close that says why, then ends`);
+}
+
+// A relay that masks what it says to zspd, as a server must not (RFC 6455 5.1): zspd, which dialled it, fails the
+// connection with a Close of 1002, masked as a client's is, then ends it.
+async function checkDialled(): Promise<void> {
+  let answered: (r: { code: number | undefined; ended: boolean }) => void = () => {};
+  const result = new Promise<{ code: number | undefined; ended: boolean }>((done) => (answered = done));
+  const server = createServer((sock) => {
+    let got = Buffer.alloc(0), upgraded = false, code: number | undefined;
+    const timer = setTimeout(() => (sock.destroy(), answered({ code, ended: false })), 10000);
+    sock.on("data", (d: Buffer) => {
+      got = Buffer.concat([got, d]);
+      if (!upgraded) {
+        const end = got.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        upgraded = true;
+        got = got.subarray(end + 4);
+        const mask = [9, 8, 7, 6];
+        sock.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+        sock.write(Buffer.from([0x82, 0x80 | 3, ...mask, 1 ^ 9, 2 ^ 8, 3 ^ 7]));
+      }
+      // What zspd says, masked as a client's: its handshake's first message, then the Close.
+      while (code === undefined && got.length >= 6) {
+        let n = got[1] & 0x7f, at = 2;
+        if (n === 126) (n = got.readUInt16BE(2)), (at = 4);
+        if (got.length < at + 4 + n) return;
+        const mask = got.subarray(at, at + 4), payload = Buffer.from(got.subarray(at + 4, at + 4 + n).map((b, i) => b ^ mask[i % 4]));
+        if ((got[0] & 15) === 8) code = n >= 2 ? payload.readUInt16BE(0) : 1005;
+        got = got.subarray(at + 4 + n);
+      }
+    });
+    sock.on("end", () => (clearTimeout(timer), sock.destroy(), answered({ code, ended: true })));
+    sock.on("error", () => {});
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const port = (server.address() as import("node:net").AddressInfo).port;
+  const dir = join(TMP, "ws-dialled");
+  zspd("create", dir);
+  zspd("relay", dir, "ab".repeat(32), `ws://127.0.0.1:${port}`);
+  await node("run", dir);
+  const r = await result;
+  server.close();
+  if (r.code !== 1002 || !r.ended) throw new Error(`zspd, sent a masked frame by the relay it dialled: answered with ${r.code ?? "no Close"}, not 1002, and ${r.ended ? "ended" : "not ended in 10 s"}`);
+  console.log("ok   zspd fails a connection it dialled whose relay masks what it says with a Close of 1002, then ends it");
 }
 
 let failed = false;
@@ -174,6 +224,7 @@ try {
   await checkCodes("a peer's WebSocket to zspd", `${device.url}/${space}`);
   await checkFailing("a local client's WebSocket to zspd", `${device.url}/`, true);
   await checkFailing("a peer's WebSocket to zspd", `${device.url}/${space}`, false);
+  await checkDialled();
 } catch (e) {
   failed = true;
   console.log(`FAIL ${e instanceof Error ? e.message : e}`);

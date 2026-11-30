@@ -246,12 +246,12 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 		// Before a session, nothing larger than a handshake's message is said; nor held, however long a frame says it
 		// is. Asked of each frame, for the one that ends the handshake may come with the first of the session.
 		most := pipe.MAX_MESSAGE if s.phase == .Open else pipe.CONTROL_MAX
-		op, payload, n, fin, result := pipe.ws_take(s.in_buf[used:], most)
+		op, payload, n, fin, result := pipe.ws_take(s.in_buf[used:], masked = s.dialer == nil, most = most)
 		switch result {
 		case .More:
 			return true
 		case .Broken:
-			stream_fail(s, pipe.ws_fault(s.in_buf[used:], most))
+			stream_fail(s, pipe.ws_fault(s.in_buf[used:], masked = s.dialer == nil, most = most))
 			continue
 		case .Message:
 		}

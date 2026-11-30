@@ -113,21 +113,21 @@ http_path :: proc(h: ^Http) -> (path: string, ok: bool) {
 	return parts[1], true
 }
 
-// Takes one frame off the front of a buffer, unmasking it in place. One whose payload would be larger than `most` is
-// broken, known so from its head alone, before any of it need be held.
+// Takes one frame off the front of a buffer, unmasking it in place. `masked`: whether this end is a server, to which a
+// client masks all it sends, as a server masks nothing (RFC 6455 5.1): what a client sends is masked so that no proxy on
+// the way takes it for a request of its own, and caches what it is answered with; a frame that is not as it must be is
+// broken. One whose payload would be larger than `most` is broken, known so from its head alone, before any of it need
+// be held.
 @(require_results)
-ws_take :: proc(buf: []byte, most := MAX_MESSAGE) -> (op: Opcode, payload: []byte, used: int, fin: bool, result: Ws_Result) {
+ws_take :: proc(buf: []byte, masked: bool, most := MAX_MESSAGE) -> (op: Opcode, payload: []byte, used: int, fin: bool, result: Ws_Result) {
 	if len(buf) < 2 {
 		return
 	}
-	op = Opcode(buf[0] & 15)
-	switch op {
-	case .Continue, .Text, .Binary, .Close, .Ping, .Pong:
-	case:
-		result = .Broken // reserved, for extensions never negotiated
+	if ws_head_broken(buf, masked) {
+		result = .Broken
 		return
 	}
-	masked := buf[1] & 0x80 != 0
+	op = Opcode(buf[0] & 15)
 	n := int(buf[1] & 0x7f)
 	at := 2
 	if n == 126 {
@@ -141,16 +141,16 @@ ws_take :: proc(buf: []byte, most := MAX_MESSAGE) -> (op: Opcode, payload: []byt
 			return
 		}
 		long := endian.unchecked_get_u64be(buf[2:])
-		if long > u64(most) {
-			result = .Broken
+		if long >> 63 != 0 || long > u64(most) {
+			result = .Broken // its most significant bit is never set (5.2)
 			return
 		}
 		n = int(long)
 		at = 10
 	}
 	fin = buf[0] & 0x80 != 0
-	// Reserved bits are never negotiated, and control frames are never in pieces, nor long.
-	if n > most || buf[0] & 0x70 != 0 || (op >= .Close && (!fin || n > CONTROL_MAX)) {
+	// Control frames are never in pieces, nor long.
+	if n > most || (op >= .Close && (!fin || n > CONTROL_MAX)) {
 		result = .Broken
 		return
 	}
@@ -170,6 +170,18 @@ ws_take :: proc(buf: []byte, most := MAX_MESSAGE) -> (op: Opcode, payload: []byt
 		ws_mask(payload, mask)
 	}
 	return op, payload, at + n, fin, .Message
+}
+
+// Whether a frame's first two bytes alone make it broken: an opcode or a bit no extension negotiated, or masked as it must
+// not be, or not as it must be.
+@(private)
+ws_head_broken :: proc(buf: []byte, masked: bool) -> bool {
+	switch Opcode(buf[0] & 15) {
+	case .Continue, .Text, .Binary, .Close, .Ping, .Pong:
+	case:
+		return true
+	}
+	return buf[0] & 0x70 != 0 || (buf[1] & 0x80 != 0) != masked
 }
 
 // What of a Close's payload an answer to it may give again: its status code, if it has one that may be said in a Close
@@ -195,21 +207,25 @@ WS_UNSUPPORTED :: 1003 // a kind of message this end does not take
 WS_NOT_UTF8 :: 1007 // text that is not UTF-8
 WS_TOO_BIG :: 1009
 
-// Why ws_take found a frame broken: too big, for a message frame longer than `most`; else a frame RFC 6455 does not allow.
+// Why ws_take found a frame broken: too big, only for a message frame as it must be in all else but longer than `most`;
+// else a frame RFC 6455 does not allow.
 @(require_results)
-ws_fault :: proc(buf: []byte, most := MAX_MESSAGE) -> u16 {
-	if len(buf) < 2 {
+ws_fault :: proc(buf: []byte, masked: bool, most := MAX_MESSAGE) -> u16 {
+	if len(buf) < 2 || ws_head_broken(buf, masked) {
 		return WS_PROTOCOL_ERROR
 	}
 	op := Opcode(buf[0] & 15)
 	if op != .Continue && op != .Text && op != .Binary {
-		return WS_PROTOCOL_ERROR // a control frame long or in pieces, or one never negotiated
+		return WS_PROTOCOL_ERROR // a control frame long or in pieces
 	}
 	n := u64(buf[1] & 0x7f)
 	if n == 126 && len(buf) >= 4 {
 		n = u64(endian.unchecked_get_u16be(buf[2:]))
 	} else if n == 127 && len(buf) >= 10 {
 		n = endian.unchecked_get_u64be(buf[2:])
+		if n >> 63 != 0 {
+			return WS_PROTOCOL_ERROR
+		}
 	}
 	return WS_TOO_BIG if n > u64(most) else WS_PROTOCOL_ERROR
 }
