@@ -87,10 +87,7 @@ v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok
 	}
 	defer freeifaddrs(head)
 	when ODIN_OS == .Darwin {
-		fd := posix.socket(.INET6, .DGRAM)
-		if fd >= 0 {
-			posix.fcntl(fd, .SETFD, posix.FD_CLOEXEC) // macOS makes none so: as every other of the host's
-		}
+		fd := socket_cloexec(.INET6, .DGRAM)
 		defer if fd >= 0 {
 			posix.close(fd)
 		}
