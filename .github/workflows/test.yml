@@ -44,6 +44,28 @@ jobs:
           name: logs-${{ runner.os }}-${{ matrix.suite }}-${{ strategy.job-index }}-${{ github.event_name }}
           path: build/*.log
           retention-days: 14
+  # The web suite, Node's heaviest, on Windows on the newest Node there is: to see a new Node's failures, the libuv
+  # assertion of nodejs/node#56645 among them, before taking it. It blocks nothing; what it says is for reading.
+  newest-node:
+    name: web (windows-latest, newest Node, not blocking)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          node-version: latest
+      - run: node --version && ./x test web
+      - if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-newest-node-${{ github.event_name }}
+          path: build/*.log
+          retention-days: 14
   # That ./x test says every failure: with one put in each kind of test, it must fail, naming each; and that ./x crash says
   # each seed that fails or hangs, on Linux as part of that, and on its own where the nightly sweep also runs. Run when
   # what holds them to that may have changed (x, tests/, .github/, or a file that puts a failure or a hang in for them)

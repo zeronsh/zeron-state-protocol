@@ -1,5 +1,11 @@
 name: tools
 description: What ./x needs, each kept between runs where it can be
+inputs:
+  node-version:
+    description: The Node to set up, exactly, or latest
+    # Exact, so that each run has the same: 24.20.0 is the first 24 with nodejs/node#61999, which ends the libuv
+    # assertion on Windows of nodejs/node#56645 (`!(handle->flags & UV_HANDLE_CLOSING)`), and no 22 has it.
+    default: 24.22.3
 runs:
   using: composite
   steps:
@@ -30,7 +36,8 @@ runs:
         esac >>"$GITHUB_PATH"
     - uses: actions/setup-node@v4
       with:
-        node-version: 24
+        node-version: ${{ inputs.node-version }}
+        check-latest: ${{ inputs.node-version == 'latest' }}
         cache: npm
         cache-dependency-path: |
           web/package-lock.json
