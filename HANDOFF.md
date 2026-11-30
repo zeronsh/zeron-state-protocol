@@ -13,14 +13,13 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
   - Neon 2, chat c2a6d2f1-bb48-4c8f-ae66-e3764467adf6;
   - Claude reviewer, chat 7e4c66eb-f144-49c8-83a0-e9ab3c98a71a;
   - Neon 3, chat f4b9d909-6744-4531-a585-f24c129bb772 (on dev);
-  - Claude reviewer 2, chat 3045f7ce-fc49-408a-b5b7-f20feac3fa1e (cloud).
-- **Review queues (updated 08:40 UTC):**
-  - Neon: #48's next delta, then #56.
-  - Neon 2: #82, then the #83 audit, then #85 and the stale-Recon fix.
-  - Claude reviewer: #81's delta, then the convergence fix.
-  - Neon 3: #73's re-check at 73111ae.
-  - Claude reviewer 2 (back after a sign-in error): #80 (with Windows), then the #87 audit.
-  - Claude reviewer 3 (bda6db37): the audits of #63 (fefc386), #78 and #90.
+  - Claude reviewer 3, chat bda6db37-7c5c-464f-ac61-fa010cf7610f (it replaced Claude reviewer 2, 3045f7ce, which was archived after losing its sign-in).
+- **Review queues (updated 10:00 UTC):**
+  - Neon: #48 (614b6c0), then the revised async-adoption design.
+  - Neon 2: #82 (403f6c5).
+  - Claude reviewer: #88 (792dfe5).
+  - Neon 3: #97 (credential standby), then the #68 audit, then #73's next head.
+  - Claude reviewer 3: #91 (bba4f8e), #80 on WING-PC (5cefb0f), the #98 audit, then the find/ deep hunt.
 
 ## The merge model (the user's choice, 2026-11-30)
 - `gh pr merge --rebase` as soon as a PR's own tests pass locally. Platform code also needs runs on WING-PC or home-laptop, through the
@@ -82,6 +81,7 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - #44 (b2a4057): close-on-exec everywhere;
 - #95 (eefa430): the fix-forward for #90's audit;
 - #92 (f6228bf): the power sim checks keys saves;
+- #98 (8f269e2): slow lossy links are kept within the 14 s bound;
 - #96 (185850d): the async-adoption design doc and bench/rosters.py; Neon reviews the design before any code;
 - #81 (42e072f), Tier 3, signed off by the Claude reviewer;
 - #68 (b7561f2): high-resolution timers on Windows and NOTE_CRITICAL on macOS; post-merge audit: Neon 3;
