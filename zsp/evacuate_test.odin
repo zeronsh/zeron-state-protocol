@@ -1,6 +1,7 @@
 #+build !js
 package zsp
 
+import "core:slice"
 import "core:testing"
 
 // A segment is evacuated once it is at least half dead, as the store counts what is dead in it: each dead cell's body
@@ -97,5 +98,41 @@ evacuated_once_half_dead :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, !s.failed)
 		store_close(&s)
+	}
+}
+
+// What the store says is dead in each segment is exactly what is: each cell of its records that the cells tree does not
+// place there, counted as the store counts it, its body and 36 bytes more; but in a segment evacuated and not yet
+// dropped, whose cells moved on are not counted again. Too little, and a segment past half dead would be kept for
+// good; too much, and one copied on before it is. The log must be flushed, and all of it at hand.
+check_waste :: proc(t: ^testing.T, s: ^Store, m: ^Memory_Disk, loc := #caller_location) {
+	for seg, buf in m.log {
+		if slice.contains(s.evacuated[:], seg) || (s.evac.active && s.evac.seg == seg) {
+			continue
+		}
+		dead := u64(0)
+		pos := 0
+		for pos < len(buf) {
+			n := record_at(buf[pos:])
+			if n == 0 {
+				break
+			}
+			r := Reader{buf = buf[pos + RECORD_HEAD:][:n]}
+			row: Id
+			for r.pos < len(r.buf) {
+				if r.pos == len(r.buf) - 1 && r.buf[r.pos] == OWN_MARK {
+					break
+				}
+				c := read_cell(&r, row) or_break
+				row = c.row
+				off := seg * SEGMENT + u64(pos + RECORD_HEAD + r.pos - len(c.body))
+				if v, ok := tree_get(s, s.cells, cell_key(c.row, c.slot, c.kind, c.stamp)); !ok || place_unpack(v).off != off {
+					dead += u64(len(c.body) + 36)
+				}
+			}
+			pos += RECORD_HEAD + n
+		}
+		said, _ := tree_get(s, s.waste, {0, 0, 0, 0, seg})
+		testing.expectf(t, said[0] == dead, "segment %d is said to be %d dead, and is %d", seg, said[0], dead, loc = loc)
 	}
 }
