@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import dgram, { type Socket } from "node:dgram";
+import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
 // Every socket made, that an error can be said on it as the system would.
@@ -14,7 +15,16 @@ dgram.createSocket = ((...args: Parameters<typeof create>) => {
   return s;
 }) as typeof create;
 syncBuiltinESMExports();
-const { nodeDatagrams } = await import("../src/udp-node.ts");
+const { nodeDatagrams, v6States } = await import("../src/udp-node.ts");
+
+// What the system says of each IPv6 address, where Node can read it, on Linux: of ::1, wherever the machine has IPv6,
+// that it is none of temporary, deprecated, tentative or duplicate. Elsewhere Node is told nothing of any.
+{
+  const states = v6States();
+  if (process.platform !== "linux") assert.equal(states.size, 0);
+  else if (/^0{31}1 /m.test(readFileSync("/proc/net/if_inet6", "latin1")))
+    assert.deepEqual(states.get("0".repeat(31) + "1"), { temporary: false, duplicate: false, deprecated: false, tentative: false, preferred: false });
+}
 
 const udp = await nodeDatagrams();
 assert(made.length > 0);

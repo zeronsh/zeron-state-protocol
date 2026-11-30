@@ -692,6 +692,69 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert.equal(udp(), before, "UDP that refused what it was told left sockets bound");
 }
 
+// A STUN request is answered only if it is as large as the answer, and each sender only so often; and by IPv6 only where
+// none of this machine's IPv6 addresses the system could send from is made from a card's hardware address, or one the
+// system says nothing of (SPEC.md §14): as Datagrams.interfaces says of each, which the node is told byte by byte.
+{
+  const v6 = (s: string) => {
+    const out = new Uint8Array(16);
+    const [h, t = ""] = s.split("::");
+    const g = (x: string) => (x ? x.split(":").map((y) => parseInt(y, 16)) : []);
+    const all = [...g(h), ...Array(8 - g(h).length - g(t).length).fill(0), ...g(t)];
+    all.forEach((x, i) => ((out[2 * i] = x >> 8), (out[2 * i + 1] = x & 255)));
+    return out;
+  };
+  const ask = (size: number) => {
+    const b = new Uint8Array(size);
+    b[1] = 1;
+    b.set([0x21, 0x12, 0xa4, 0x42], 4);
+    crypto.getRandomValues(b.subarray(8, 20));
+    if (size >= 44) b.set([0, 24], 2), b.set([0x80, 0x22, 0, 20], 20), b.fill(32, 24, 44);
+    return b;
+  };
+  const loopback = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
+  const state = (temporary: boolean) => ({ temporary, deprecated: false, tentative: false, duplicate: false, preferred: temporary });
+  const eui = v6("2001:db8:1:2:21b:21ff:fe3a:4b5c");
+  const temp = v6("2001:db8:1:2:5a1e:77c2:d00b:3e41");
+  const peer = v6("2001:db8:9:9::7");
+  type Interface = { ip: Uint8Array; broadcast?: Uint8Array; v6?: ReturnType<typeof state> };
+  const answers = async (interfaces: Interface[], from: Uint8Array, requests: Uint8Array[]) => {
+    let hear: ((ip: Uint8Array, port: number, data: Uint8Array) => void) | undefined;
+    const sent: number[] = [];
+    const node = await Node.open({
+      module,
+      volume: new MemoryVolume(),
+      datagrams: {
+        port: 40031,
+        listen: (f) => void (hear = f),
+        send: (ip, _to, data) => void (ip.every((b, i) => b === from[i]) && data[0] === 1 && data[1] === 1 && sent.push(data.length)),
+        interfaces: () => interfaces,
+        close: () => {},
+      },
+      log: () => {},
+    });
+    node.create();
+    for (let i = 0; i < 100 && !hear; i++) await new Promise((done) => setTimeout(done, 5));
+    const began = performance.now();
+    for (const r of requests) hear!(from, 5000, r);
+    took = performance.now() - began;
+    await new Promise((done) => setTimeout(done, 50));
+    await node.close();
+    return sent;
+  };
+  let took = 0; // ms, that the requests took to hear
+  const v4 = [{ ip: loopback, broadcast: Uint8Array.of(127, 0, 0, 1) }];
+  assert.deepEqual(await answers(v4, loopback, [ask(20), ask(31)]), [], "a request smaller than its answer was answered");
+  assert.deepEqual(await answers(v4, loopback, [ask(44)]), [32]);
+  // 32 at once, and one more each 31.25 ms they took.
+  const flood = (await answers(v4, loopback, Array.from({ length: 200 }, () => ask(44)))).length;
+  assert(flood >= 32 && flood <= 33 + took / 31.25, `a flood from one sender, not held: ${flood} answered in ${took} ms`);
+  assert.deepEqual(await answers([...v4, { ip: temp, v6: state(true) }, { ip: eui, v6: state(false) }], peer, [ask(43), ask(44)]), [44]);
+  assert.deepEqual(await answers([...v4, { ip: eui, v6: state(false) }], peer, [ask(44)]), [], "sent by IPv6 from a hardware address");
+  assert.deepEqual(await answers([...v4, { ip: temp }], peer, [ask(44)]), [], "sent by IPv6 where the system said nothing of its address");
+  assert.deepEqual(await answers([...v4, { ip: temp, v6: { ...state(true), preferred: false } }, { ip: eui, v6: state(false) }], peer, [ask(44)]), [], "sent by IPv6 from where the system prefers a hardware address");
+}
+
 // A device in Node whose node could not be compiled tries again the next time, rather than failing for ever; and one that
 // cannot be opened leaves no socket open.
 {
@@ -1017,9 +1080,11 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await wait(300);
   assert(!out.some((p) => p.to === 50000 || p.to === 0), `answered where a beacon came from, not where it said: ${out.map((p) => p.to)}`);
   assert(out.some((p) => p.to === sayerPort && p.type === 0x44), "a beacon went unanswered");
-  const ask = new Uint8Array(20);
-  ask[1] = 1;
-  ask.set([0x21, 0x12, 0xa4, 0x42], 4);
+  // As large as the answer, as a device's own are (SPEC.md §14): the header, and a SOFTWARE attribute of 20 spaces.
+  const ask = new Uint8Array(44);
+  ask.set([0, 1, 0, 24, 0x21, 0x12, 0xa4, 0x42], 0);
+  ask.set([0x80, 0x22, 0, 20], 20);
+  ask.fill(32, 24);
   out.length = 0;
   answer(nobody, 0, ask);
   answer(nobody, 50001, ask);
