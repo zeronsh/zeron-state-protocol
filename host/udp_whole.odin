@@ -34,7 +34,7 @@ in_pieces :: proc(socket: net.UDP_Socket, option: nbio.Socket_Option) -> bool {
 // only one larger than PACKET is.
 @(private)
 udp_send_whole :: proc(socket: net.UDP_Socket, option: nbio.Socket_Option, packet: []byte, to: net.Endpoint) -> (too_big: bool) {
-	if _, err := net.send_udp(socket, packet, to); err == nil || net.last_platform_error() != TOO_BIG_CODE {
+	if !udp_refused(socket, packet, to) {
 		return false
 	}
 	if len(packet) > pipe.PACKET {
@@ -45,4 +45,44 @@ udp_send_whole :: proc(socket: net.UDP_Socket, option: nbio.Socket_Option, packe
 		whole(socket, option)
 	}
 	return false
+}
+
+// Whether the system refused a datagram as larger than the path takes.
+@(private)
+udp_refused :: proc(socket: net.UDP_Socket, packet: []byte, to: net.Endpoint) -> bool {
+	_, err := net.send_udp(socket, packet, to)
+	return err != nil && net.last_platform_error() == TOO_BIG_CODE
+}
+
+// What sends a batch's datagrams one at a time: the system, or a test's stand-in for it.
+@(private)
+Sends :: struct {
+	data:   rawptr,
+	send:   proc(data: rawptr, packet: []byte) -> (too_big: bool),
+	pieces: proc(data: rawptr, let: bool) -> bool, // fragments let be, or not: true if the system took it
+}
+
+// A batch, one datagram at a time, each refused as too large said in b.too_big, as udp_send_whole would: but fragments
+// let be at most once for each run of those of PACKET or less after one refused whole, not once for each.
+@(private)
+send_whole :: proc(b: ^Batch, s: Sends) {
+	pieces := false
+	for i in 0 ..< b.n {
+		packet := b.packets[i][:b.sizes[i]]
+		if pieces && len(packet) > pipe.PACKET {
+			s.pieces(s.data, false)
+			pieces = false
+		}
+		if !s.send(s.data, packet) || pieces {
+			continue
+		}
+		if len(packet) > pipe.PACKET {
+			b.too_big[i] = true
+		} else if pieces = s.pieces(s.data, true); pieces {
+			s.send(s.data, packet)
+		}
+	}
+	if pieces {
+		s.pieces(s.data, false)
+	}
 }
