@@ -1,0 +1,67 @@
+name: tools
+description: What ./x needs, each kept between runs where it can be
+runs:
+  using: composite
+  steps:
+    # Odin's release, as laytan/setup-odin unpacks it into ~/odin, kept: its download is most of a minute.
+    - id: odin
+      uses: actions/cache@v4
+      with:
+        path: ~/odin
+        key: odin-dev-2026-11-${{ runner.os }}-${{ runner.arch }}
+    - if: steps.odin.outputs.cache-hit != 'true'
+      uses: laytan/setup-odin@v2
+      with:
+        release: dev-2026-11
+      env:
+        # Odin's vendor libraries are kept in LFS, which fails often and which nothing here uses.
+        GIT_LFS_SKIP_SMUDGE: "1"
+    - if: steps.odin.outputs.cache-hit == 'true'
+      name: odin, kept
+      shell: bash
+      run: |
+        # On the PATH as setup-odin puts it, with the LLVM it puts before it: each line goes before those above it.
+        odin=$HOME/odin
+        [ "$RUNNER_OS" = Windows ] && odin=$(cygpath -w "$odin")
+        echo "$odin" >>"$GITHUB_PATH"
+        case "$RUNNER_OS" in
+          Linux) printf '%s\n' /usr/lib/llvm-18/bin /usr/lib/llvm-14/bin ;;
+          macOS) printf '%s\n' /opt/homebrew/opt/llvm@15/bin /usr/local/opt/llvm@15/bin ;;
+        esac >>"$GITHUB_PATH"
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: |
+          web/package-lock.json
+          relay/package-lock.json
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - id: luau
+      uses: actions/cache@v4
+      with:
+        path: ~/tools
+        key: lune-0.11.1-luau-0.748-${{ runner.os }}-${{ runner.arch }}
+    - name: lld, lune and luau
+      shell: bash
+      env:
+        KEPT: ${{ steps.luau.outputs.cache-hit }}
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      run: |
+        case "$RUNNER_OS" in
+          Linux) sudo apt-get install -y -q lld; lune=linux-x86_64; luau=ubuntu ;;
+          macOS) brew install -q lld; lune=macos-aarch64; luau=macos ;;
+          Windows) lune=windows-x86_64; luau=windows ;;
+        esac
+        mkdir -p ~/tools && cd ~/tools
+        if [ "$KEPT" != true ]; then
+          # Each on its own line, and failing on an HTTP error: bash -e stops at no command of an `a && b` that fails but its last.
+          curl -fsSLo lune.zip https://github.com/lune-org/lune/releases/download/v0.11.1/lune-0.11.1-$lune.zip
+          unzip -qo lune.zip
+          curl -fsSLo luau.zip https://github.com/luau-lang/luau/releases/download/0.748/luau-$luau.zip
+          unzip -qo luau.zip
+          rm lune.zip luau.zip
+        fi
+        echo "$HOME/tools" >>"$GITHUB_PATH"

@@ -1464,7 +1464,12 @@ def one(name, tests, file):
 
 def main(tests=globals(), file=__file__):
     """Runs the tests named, or all of them: each in a process of its own, side by side. Others' tests use it too."""
-    names = sys.argv[1:] or [n for n in tests if n.startswith("test_")]
+    names = sys.argv[1:]
+    if not names:
+        # All of them, or with ZSP_SHARD=k/n (as ./x test e2e passes it on) the kth of n parts: every nth from the kth.
+        k, n = map(int, (os.environ.get("ZSP_SHARD") or "1/1").split("/"))
+        assert 1 <= k <= n, f"ZSP_SHARD is k/n with 1 <= k <= n, not {k}/{n}"
+        names = [t for t in tests if t.startswith("test_")][k - 1 :: n]
     if len(names) == 1:
         code = one(names[0], tests, file)
         if code == 0:

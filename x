@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything there is to do here: ./x [check|test|selftest|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|stalls|aead]|nat|slow]
+# Everything there is to do here: ./x [check|test [odin|web|tabs|e2e|other]...|selftest|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|stalls|aead]|nat|slow]
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
@@ -142,41 +142,57 @@ check) # every platform, no code generated
 test)
 	# Side by side, since none needs another; each says what it has to say at its end. Whatever fails is said in
 	# build/failed and the rest goes on, so that one run says all that fails; and the run fails if anything did.
+	# The suites named, or all of them: odin (Odin's tests and every build), web (the web client and node, and in a
+	# browser), tabs (web/test/tabs.ts), e2e (zspd devices end to end, ZSP_SHARD=k/n running a kth of end_to_end.py's
+	# and, for k=1, the rest), other (vectors, Luau, the relay). Each builds what any test needs, so that each runs
+	# alone, as CI runs them.
+	[ $# = 0 ] || shift
+	suites=${*:-odin web tabs e2e other}
+	for s in $suites; do
+		case $s in odin | web | tabs | e2e | other) ;; *) sed -n 2p "$0" && exit 2 ;; esac
+	done
+	has() { case " $suites " in *" $1 "*) ;; *) return 1 ;; esac; }
+	shard=${ZSP_SHARD:-1/1}
+	case $shard in [1-9]/[1-9] | [1-9]/[1-9][0-9]) ;; *) echo "ZSP_SHARD is k/n, not $shard" && exit 2 ;; esac
+	first=
+	[ "${shard%/*}" = 1 ] && first=1
 	rm -f build/failed
 	pids=
-	for p in zsp pipe find host zspd; do
-		# Host tests each run whole hosts, each with an event loop of its own, side by side on every platform: on Windows
-		# too, where each loop has a completion port of its own (nbio/PATCHES.md, host/loops_test.odin).
-		(odin test $p -out:build/$p-test$EXE $STRICT $SMALL -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
-		pids="$pids $!:$p"
-	done
-	# And what a process forked from one holding a store does to it, in a binary of its own: its child shares every file
-	# the tests beside it have open. There is no fork on Windows.
-	if [ -z "$EXE" ]; then
-		(odin test host/forked -out:build/forked-test $STRICT >build/forked.log 2>&1 || echo forked >>build/failed; cat build/forked.log) &
-		pids="$pids $!:forked"
+	if has odin; then
+		for p in zsp pipe find host zspd; do
+			# Host tests each run whole hosts, each with an event loop of its own, side by side on every platform: on
+			# Windows too, where each loop has a completion port of its own (nbio/PATCHES.md, host/loops_test.odin).
+			(odin test $p -out:build/$p-test$EXE $STRICT $SMALL -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
+			pids="$pids $!:$p"
+		done
+		# And what a process forked from one holding a store does to it, in a binary of its own: its child shares every
+		# file the tests beside it have open. There is no fork on Windows.
+		if [ -z "$EXE" ]; then
+			(odin test host/forked -out:build/forked-test $STRICT >build/forked.log 2>&1 || echo forked >>build/failed; cat build/forked.log) &
+			pids="$pids $!:forked"
+		fi
+		# And quiet's, through which alone a test quiets what is said (tests/testlog): that it loses none of its failures.
+		(odin test tests/testlog -out:build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
+		pids="$pids $!:testlog"
+		# What a process a node's embedder starts is handed: alone, for it starts one, which shares every descriptor of
+		# the process it was forked from until it execs, the stores of the host's tests beside it among them.
+		(odin test host/inherit -out:build/host-inherit-test$EXE $STRICT >build/host-inherit.log 2>&1 || echo host-inherit >>build/failed; cat build/host-inherit.log) &
+		pids="$pids $!:host-inherit"
+		# And what the loop's own timing keeps of each tick, built in only with ZSP_TICKS, as the benches build it.
+		(odin test host -out:build/host-ticks-test$EXE $STRICT -define:ZSP_TICKS=true -define:ODIN_TEST_NAMES=host.ticks_keep_what_callbacks_did >build/host-ticks.log 2>&1 || echo host-ticks >>build/failed; cat build/host-ticks.log) &
+		pids="$pids $!:host-ticks"
+		# And what shows only at the sizes a relay runs with, where CHECKPOINT_TAIL is larger than an extent.
+		(odin test zsp -out:build/zsp-sized-test$EXE $STRICT -define:ODIN_TEST_NAMES=$SIZED >build/zsp-sized.log 2>&1 || echo zsp-sized >>build/failed; cat build/zsp-sized.log) &
+		pids="$pids $!:zsp-sized"
+		# And the power-cut sims at segments a quarter the size, rolling four times as often: one size alone once hid a
+		# window in which a host lost what it had counted on. More sizes, and seeds, each night: ./x crash.
+		for p in host zsp; do
+			sim=host.power_cuts_lose_nothing_the_host_counted_on
+			[ $p = zsp ] && sim=zsp.power_cuts_lose_nothing_acknowledged
+			(odin test $p -out:build/$p-roll-test$EXE $STRICT $ROLL -define:ODIN_TEST_NAMES=$sim >build/$p-roll.log 2>&1 || echo $p-roll >>build/failed; cat build/$p-roll.log) &
+			pids="$pids $!:$p-roll"
+		done
 	fi
-	# And quiet's, through which alone a test quiets what is said (tests/testlog): that it loses none of its failures.
-	(odin test tests/testlog -out:build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
-	pids="$pids $!:testlog"
-	# What a process a node's embedder starts is handed: alone, for it starts one, which shares every descriptor of the
-	# process it was forked from until it execs, the stores of the host's tests beside it among them.
-	(odin test host/inherit -out:build/host-inherit-test$EXE $STRICT >build/host-inherit.log 2>&1 || echo host-inherit >>build/failed; cat build/host-inherit.log) &
-	pids="$pids $!:host-inherit"
-	# And what the loop's own timing keeps of each tick, built in only with ZSP_TICKS, as the benches build it.
-	(odin test host -out:build/host-ticks-test$EXE $STRICT -define:ZSP_TICKS=true -define:ODIN_TEST_NAMES=host.ticks_keep_what_callbacks_did >build/host-ticks.log 2>&1 || echo host-ticks >>build/failed; cat build/host-ticks.log) &
-	pids="$pids $!:host-ticks"
-	# And what shows only at the sizes a relay runs with, where CHECKPOINT_TAIL is larger than an extent.
-	(odin test zsp -out:build/zsp-sized-test$EXE $STRICT -define:ODIN_TEST_NAMES=$SIZED >build/zsp-sized.log 2>&1 || echo zsp-sized >>build/failed; cat build/zsp-sized.log) &
-	pids="$pids $!:zsp-sized"
-	# And the power-cut sims at segments a quarter the size, rolling four times as often: one size alone once hid a window
-	# in which a host lost what it had counted on. More sizes, and seeds, each night: ./x crash.
-	for p in host zsp; do
-		sim=host.power_cuts_lose_nothing_the_host_counted_on
-		[ $p = zsp ] && sim=zsp.power_cuts_lose_nothing_acknowledged
-		(odin test $p -out:build/$p-roll-test$EXE $STRICT $ROLL -define:ODIN_TEST_NAMES=$sim >build/$p-roll.log 2>&1 || echo $p-roll >>build/failed; cat build/$p-roll.log) &
-		pids="$pids $!:$p-roll"
-	done
 	(odin build zspd -out:build/zspd$EXE -debug $STRICT $TESTING || echo zspd >>build/failed) &
 	pids="$pids $!:zspd"
 	# And one whose segments are small, so that tests/kill_loop.py meets rolls and checkpoints many times a second.
@@ -200,42 +216,52 @@ test)
 		echo "failed:" $(cat build/failed)
 		exit 1
 	fi
-	(web_test >build/web.log 2>&1 || echo web >>build/failed) &
-	web=$!
-	# Not piped: sh says only how the last of a pipe ended.
-	step vectors-made eval 'build/vectors$EXE >build/vectors.json'
-	step vectors cmp build/vectors.json vectors/vectors.json
-	step vectors-js node tests/vectors.mjs vectors/vectors.json
-	step vectors-luau lune run luau/tests/vectors.luau vectors/vectors.json
-	step luau-client lune run luau/tests/client.luau
-	step luau-arriving lune run luau/tests/arriving_test.luau
-	# Structured state held to a model, with its shortcuts and without: side by side, as each is a minute or so.
-	lune run luau/tests/mirror_model.luau 300 & quick=$!
-	lune run luau/tests/mirror_model.luau 300 plain & long=$!
-	joined build/failed $quick:mirror_model $long:mirror_model-plain
-	step relay-example node examples/relay/test.mjs
-	step relay_storage node tests/relay_storage.mjs
-	step relay_settle node tests/relay_settle.mjs
-	step relay_checkpoints node tests/relay_checkpoints.mjs
-	step relay_keep node tests/relay_keep.mjs
-	step aead node bench/aead_wasm/run.mjs simd check # zsp's ChaCha20-Poly1305 held to core's in WebAssembly, as the relay runs it
-	step apps $PYTHON examples/apps/test.py
-	step forward $PYTHON examples/forward/test.py
-	step organization $PYTHON examples/organization.py
-	step kill_loop $PYTHON tests/kill_loop.py
-	step end_to_end end_to_end
+	if has web; then
+		(web_test >build/web.log 2>&1 || echo web >>build/failed) &
+		web=$!
+	fi
+	if has other; then
+		# Not piped: sh says only how the last of a pipe ended.
+		step vectors-made eval 'build/vectors$EXE >build/vectors.json'
+		step vectors cmp build/vectors.json vectors/vectors.json
+		step vectors-js node tests/vectors.mjs vectors/vectors.json
+		step vectors-luau lune run luau/tests/vectors.luau vectors/vectors.json
+		step luau-client lune run luau/tests/client.luau
+		step luau-arriving lune run luau/tests/arriving_test.luau
+		# Structured state held to a model, with its shortcuts and without: side by side, as each is a minute or so.
+		lune run luau/tests/mirror_model.luau 300 & quick=$!
+		lune run luau/tests/mirror_model.luau 300 plain & long=$!
+		joined build/failed $quick:mirror_model $long:mirror_model-plain
+		step relay-example node examples/relay/test.mjs
+		step relay_storage node tests/relay_storage.mjs
+		step relay_settle node tests/relay_settle.mjs
+		step relay_checkpoints node tests/relay_checkpoints.mjs
+		step relay_keep node tests/relay_keep.mjs
+		step aead node bench/aead_wasm/run.mjs simd check # zsp's ChaCha20-Poly1305 held to core's in WebAssembly, as the relay runs it
+	fi
+	if has e2e && [ -n "$first" ]; then
+		step apps $PYTHON examples/apps/test.py
+		step forward $PYTHON examples/forward/test.py
+		step organization $PYTHON examples/organization.py
+		step kill_loop $PYTHON tests/kill_loop.py
+	fi
+	has e2e && step end_to_end end_to_end
 	if [ "$(uname)" = Linux ]; then
 		# Calls and links again, under AddressSanitizer: what glibc forgives, it does not.
-		step zspd-asan odin build zspd -out:build/zspd-asan -debug -sanitize:address $STRICT $TESTING
+		has e2e && [ -n "$first" ] && step zspd-asan odin build zspd -out:build/zspd-asan -debug -sanitize:address $STRICT $TESTING
 		# And what reads what it let go of, which only a sanitizer sees: see the test.
-		step zsp-asan odin test zsp -out:build/zsp-asan-test -debug -sanitize:address $STRICT $SMALL -define:ODIN_TEST_NAMES=zsp.review_a_woken_session_let_go_of_meanwhile_is_passed_over
-		step end_to_end-asan env ZSPD=build/zspd-asan $PYTHON tests/end_to_end.py test_calls test_direct_links test_sync_through_relay test_call_outlasts_a_pause
+		has odin && step zsp-asan odin test zsp -out:build/zsp-asan-test -debug -sanitize:address $STRICT $SMALL -define:ODIN_TEST_NAMES=zsp.review_a_woken_session_let_go_of_meanwhile_is_passed_over
+		has e2e && [ -n "$first" ] && step end_to_end-asan env ZSPD=build/zspd-asan $PYTHON tests/end_to_end.py test_calls test_direct_links test_sync_through_relay test_call_outlasts_a_pause
 	fi
-	joined build/failed $web:web # one killed says nothing of itself
-	cat build/web.log
-	# Tabs as browsers treat them, last and alone: they hold back a Chrome's tabs, restart relays and fill pages, and beside
-	# anything that times what it sees would make it late.
-	(cd web && node test/tabs.ts) || echo web-tabs >>build/failed
+	if has web; then
+		joined build/failed $web:web # one killed says nothing of itself
+		cat build/web.log
+	fi
+	# Tabs as browsers treat them, last and alone: they hold back a Chrome's tabs, restart relays and fill pages, and
+	# beside anything that times what it sees would make it late.
+	if has tabs; then
+		(cd web && node test/tabs.ts) || echo web-tabs >>build/failed
+	fi
 	if [ -f build/failed ]; then
 		echo "failed:" $(cat build/failed)
 		exit 1
