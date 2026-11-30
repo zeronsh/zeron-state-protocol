@@ -172,6 +172,23 @@ ws_take :: proc(buf: []byte, most := MAX_MESSAGE) -> (op: Opcode, payload: []byt
 	return op, payload, at + n, fin, .Message
 }
 
+// What of a Close's payload an answer to it may give again: its status code, if it has one that may be said in a Close
+// (RFC 6455 7.4.1, and IANA's registry for 1012 to 1014), else nothing, and a Close with no code. Never 1005, 1006 or
+// 1015, which stand for no code, a connection lost and TLS failing and are never sent; nor one below 1000, nor 1004 or
+// 1016 to 2999, reserved; nor a lone byte, which is no code at all (5.5.1). Answered with one of those, a strict client
+// fails the connection with 1002.
+@(require_results)
+ws_close_code :: proc(payload: []byte) -> []byte {
+	if len(payload) < 2 {
+		return nil
+	}
+	switch endian.unchecked_get_u16be(payload) {
+	case 1000 ..= 1003, 1007 ..= 1014, 3000 ..= 4999:
+		return payload[:2]
+	}
+	return nil
+}
+
 ws_put :: proc(w: ^[dynamic]byte, op: Opcode, payload: []byte, client: bool) {
 	at := ws_begin(w, op, len(payload), client)
 	append(w, ..payload)
