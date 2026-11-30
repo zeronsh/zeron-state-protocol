@@ -88,6 +88,9 @@ const texts = new Map<string, { c: Client; id: string; editor: Editor }>(); // a
 let pageNodeOf: Node | undefined;
 let pageNodeRows = 0;
 
+const pendingWrites: { at: number; settled: number; failed: string }[] = []; // of a measurement, not acknowledged in its budget
+const beats = new Map<string, number[]>(); // by worker, when it beat, by its own clock
+let beatChannel: BroadcastChannel | undefined;
 const zsp = {
   /** For a measurement: so many writes of one row each, in turn, and how long each took to be acknowledged, in ms. */
   async measureWrites(name: string, n: number, budget: number): Promise<number[]> {
@@ -97,7 +100,11 @@ const zsp = {
     const out: number[] = [];
     for (let i = 0; i < n && performance.now() < end; i++) {
       const t = performance.now();
-      const done = await Promise.race([c.write(1, (change) => change.insert(Note, "measure-w", Date.now() * 1000 + i, { title: "w" + i })).then(() => true), sleep(Math.max(0, end - t)).then(() => false)]);
+      const writing = c.write(1, (change) => change.insert(Note, "measure-w", Date.now() * 1000 + i, { title: "w" + i }));
+      const p = { at: t, settled: -1, failed: "" };
+      writing.then(() => (p.settled = performance.now() - t), (e: Error) => ((p.settled = performance.now() - t), (p.failed = e.name)));
+      const done = await Promise.race([writing.then(() => true, () => true), sleep(Math.max(0, end - t)).then(() => false)]);
+      if (!done) pendingWrites.push(p);
       out.push(done ? performance.now() - t : -(performance.now() - t)); // below zero: not acknowledged in the budget
       await sleep(20);
     }
@@ -148,6 +155,33 @@ const zsp = {
       win.stop();
       await o.close().catch(() => {});
       await sleep(50);
+    }
+    return out;
+  },
+  /** Waits so long at most for every write not acknowledged in its budget: when each was, or -1, and how it failed. */
+  async measureSettle(ms: number): Promise<{ settled: number; failed: string }[]> {
+    const end = performance.now() + ms;
+    while (performance.now() < end && pendingWrites.some((p) => p.settled < 0)) await sleep(10);
+    const out = pendingWrites.map((p) => ({ settled: Math.round(p.settled), failed: p.failed }));
+    pendingWrites.length = 0;
+    return out;
+  },
+  /** Starts hearing the heartbeat of every device worker of the origin that beats (see tabs.ts's BEAT), afresh. */
+  async beatsHear(): Promise<void> {
+    beats.clear();
+    beatChannel ??= new BroadcastChannel("zsp-beat");
+    beatChannel.onmessage = (e) => {
+      const { who, at } = e.data as { who: string; at: number };
+      const b = beats.get(who) ?? (beats.set(who, []), beats.get(who)!);
+      b.push(at);
+    };
+  },
+  /** Each beating worker's beats since, by its own clock: how many, the longest gap between two, and gaps over 500 ms. */
+  async beatsHeard(): Promise<Record<string, { beats: number; longest: number; over500: number; over1000: number }>> {
+    const out: Record<string, { beats: number; longest: number; over500: number; over1000: number }> = {};
+    for (const [who, at] of beats) {
+      const gaps = at.slice(1).map((t, i) => t - at[i]);
+      out[who] = { beats: at.length, longest: Math.max(0, ...gaps), over500: gaps.filter((g) => g > 500).length, over1000: gaps.filter((g) => g > 1000).length };
     }
     return out;
   },

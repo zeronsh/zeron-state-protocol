@@ -244,15 +244,27 @@ const tests: Record<string, () => Promise<void>> = {
           return p;
         };
         const leader = where === "hidden" ? await page() : await inWindow(820);
+        // Its device's worker beats every 100 ms, by its own clock, on a channel the writer hears: so that whether it ran,
+        // and its gaps, are known, starved or not.
+        await leader.preamble(`self.name === "zsp" && setInterval(() => new BroadcastChannel("zsp-beat").postMessage({ who: "leader", at: Date.now() }), 100)`);
         await call(leader, "device", store);
         await call(leader, "create", store);
         const writer = where === "hidden" ? await page() : await inWindow(0);
         await call(writer, "device", store);
         const seen = { leader: await call<string>(leader, "visibility"), writer: await call<string>(writer, "visibility") };
-        const say = (what: string, xs: number[]) => console.log(`     MEASURE leader ${where} (leader ${seen.leader}, writer ${seen.writer}) ${what}: ${JSON.stringify(quantiles(xs))}`);
-        say("writeAck", await call<number[]>(writer, "measureWrites", store, 60, 20000));
-        say("liveText", await call<number[]>(writer, "measureText", store, 60, 20000));
-        say("windowOpen", await call<number[]>(writer, "measureWindows", store, 30, 20000));
+        const say = (what: string, xs: unknown) => console.log(`     MEASURE leader ${where} (leader ${seen.leader}, writer ${seen.writer}) ${what}: ${JSON.stringify(Array.isArray(xs) && typeof xs[0] === "number" ? quantiles(xs as number[]) : xs)}`);
+        await call(writer, "beatsHear");
+        const t0 = performance.now();
+        say("writeAck", await call<number[]>(writer, "measureWrites", store, 60, 15000));
+        say("leader's beats during writes", await call(writer, "beatsHeard"));
+        await call(writer, "beatsHear");
+        say("liveText", await call<number[]>(writer, "measureText", store, 60, 15000));
+        say("leader's beats during live text", await call(writer, "beatsHeard"));
+        await call(writer, "beatsHear");
+        say("windowOpen", await call<number[]>(writer, "measureWindows", store, 30, 15000));
+        say("leader's beats during windows", await call(writer, "beatsHeard"));
+        say("writes not acknowledged in their budget, waited 15 s more for (ms from each's start, or -1)", await call(writer, "measureSettle", 15000));
+        console.log(`     MEASURE leader ${where}: ${((performance.now() - t0) / 1000).toFixed(1)} s in all`);
         for (const p of [writer, leader]) await gone(p);
       }
     } finally {
