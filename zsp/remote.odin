@@ -858,7 +858,7 @@ remote_work :: proc(r: ^Remote) -> (waiting: bool) {
 	if remote_full(r) && min(r.uploaded, tail - min(tail, r.local_keep)) > r.local_from {
 		r.want_checkpoint = true
 	}
-	if r.inflight == nil && (r.want_checkpoint || store_wants_checkpoint(s) || len(r.dead) > 0) {
+	if r.inflight == nil && (r.want_checkpoint || remote_wants_checkpoint(s) || len(r.dead) > 0) {
 		if !store_sync(s) {
 			return false
 		}
@@ -876,11 +876,23 @@ remote_work :: proc(r: ^Remote) -> (waiting: bool) {
 	return
 }
 
-// Whether, should writing stop now, a checkpoint would be worth one: call when nothing has happened for a while.
+// Whether a checkpoint is due at once: as store_wants_checkpoint says, but for a roster alone. The host keeps a roster
+// itself, and trees last held against an older one are held against it at the next start, so a roster is no reason for
+// a put while anything goes on: it waits for quiet (remote_quiet_due), as a little to replay does. Put at once, it held
+// up more than R2: under workerd, which flushes the disk its R2 is kept on with the one thread everything runs on, a
+// device that reached the relay as the roster did was not heard until the put was kept (test_durable_object on CI's
+// Windows, whose joining device had its roster 13 s after it reached the relay).
+@(private)
+remote_wants_checkpoint :: proc(s: ^Store) -> bool {
+	return store_tail(s) - s.checkpoint > CHECKPOINT_TAIL || len(s.dirty) > CHECKPOINT_DIRTY || s.whole != s.whole_kept
+}
+
+// Whether, should writing stop now, a checkpoint would be worth one: call when nothing has happened for a while. One
+// is, for a roster taken since the last, whatever there is to replay: else each waking would look it over again.
 @(require_results)
 remote_quiet_due :: proc(r: ^Remote) -> bool {
 	s := r.store
-	return !s.replaying && !s.failed && r.inflight == nil && !r.want_checkpoint && store_tail(s) - s.checkpoint > r.quiet_tail
+	return !s.replaying && !s.failed && r.inflight == nil && !r.want_checkpoint && (store_tail(s) - s.checkpoint > r.quiet_tail || s.serial != s.serial_kept)
 }
 
 // Writing has stopped: a checkpoint, if one is worth it, begun by the next remote_work.
