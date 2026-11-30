@@ -8,7 +8,6 @@ import "core:testing"
 
 EXP_SEEDS :: #config(EXP_SEEDS, 300)
 EXP_MODEL :: #config(EXP_MODEL, 0) // 0 independent, 1 bursts of packets, 2 outages in time
-EXP_NEW :: #config(EXP_NEW, false) // the link has link_heard_base, else quiet_since (main)
 EXP_SECS :: 600
 
 // A spell of one direction's path: from start until the next, all is lost if bad.
@@ -79,17 +78,18 @@ burst_drop :: proc(n: ^Net, from: int) -> bool {
 	return lost
 }
 
-// Whether a give-up at `dead` by link `who`, which judged what was sent from `base`, missed an exchange that would have
-// succeeded: something sent from then that came, and an answer to it that came by `dead`. Model 2: had anything been
-// sent then, at any moment of a stretch of MISS_SPAN (two probes at the closest), each sure to come, its answer sure to
-// come too, however late either: so that a give-up no probing at all could have saved is not counted against the rule.
-// Model 1, of what was sent.
+// Whether a give-up by link `who` missed an exchange that could have kept the link, judged the same for every rule: in
+// the widest window SPEC allows, from when the peer was last heard (`heard`, the last packet that came from it) until
+// LINK_GIVE_UP after that. Model 2: some stretch of MISS_SPAN (two probes at the closest) when anything sent would surely
+// have come, and its answer surely come back, by the end of that window, whatever the rule itself was waiting for, and
+// whenever it gave up. Model 1, which says what became of a packet only as it is sent, of what was sent.
 @(private = "file")
 MISS_SPAN :: 500 * MS
 
 @(private = "file")
-missed :: proc(b: ^Burst, who: int, base, dead, delay, jitter: Time) -> bool {
+missed :: proc(b: ^Burst, who: int, heard, delay, jitter: Time) -> bool {
 	other := 1 - who
+	end := heard + LINK_GIVE_UP
 	if EXP_MODEL == 2 {
 		sure :: proc(b: ^Burst, from: int, lo, hi: Time) -> bool {
 			for t := lo; t <= hi; t += 10 * MS {
@@ -100,7 +100,7 @@ missed :: proc(b: ^Burst, who: int, base, dead, delay, jitter: Time) -> bool {
 			return !spell_bad(b, from, hi)
 		}
 		run: Time = -1 // since when every moment would have done
-		for t := base; t + 2 * (delay + jitter) + ACK_DELAY <= dead; t += 10 * MS {
+		for t := heard; t + 2 * (delay + jitter) + ACK_DELAY <= end; t += 10 * MS {
 			if !spell_bad(b, who, t) && sure(b, other, t + delay, t + delay + jitter + ACK_DELAY) {
 				if run < 0 {
 					run = t
@@ -114,9 +114,9 @@ missed :: proc(b: ^Burst, who: int, base, dead, delay, jitter: Time) -> bool {
 		}
 		return false
 	}
-	first: Time = -1 // the first sent from base that came: what it allows, any later one allows too
+	first: Time = -1 // the first sent from then that came: what it allows, any later one allows too
 	for e in b.events {
-		if e.from == who && !e.lost && e.at >= base {
+		if e.from == who && !e.lost && e.at >= heard {
 			first = e.at
 			break
 		}
@@ -125,11 +125,22 @@ missed :: proc(b: ^Burst, who: int, base, dead, delay, jitter: Time) -> bool {
 		return false
 	}
 	for f in b.events {
-		if f.from == other && !f.lost && f.at >= first + delay && f.at + delay + jitter <= dead {
+		if f.from == other && !f.lost && f.at >= first + delay && f.at + delay + jitter <= end {
 			return true
 		}
 	}
 	return false
+}
+
+// When the peer of link `who` was last heard there: the last packet from it that came, as soon as it could have.
+@(private = "file")
+last_heard :: proc(b: ^Burst, who: int, delay: Time) -> Time {
+	#reverse for e in b.events {
+		if e.from == 1 - who && !e.lost {
+			return e.at + delay
+		}
+	}
+	return 0
 }
 
 @(test)
@@ -171,12 +182,7 @@ burst_experiment :: proc(t: ^testing.T) {
 						continue
 					}
 					deaths += 1
-					when EXP_NEW {
-						base := link_heard_base(l)
-					} else {
-						base := l.quiet_since
-					}
-					if EXP_MODEL != 0 && missed(&b, who, base, n.now, n.delay, Time(n.jitter)) {
+					if EXP_MODEL != 0 && missed(&b, who, last_heard(&b, who, n.delay), n.delay, Time(n.jitter)) {
 						unjustified += 1
 					}
 					break
