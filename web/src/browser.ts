@@ -95,10 +95,10 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   // what it had after, as it crossed what it said on the way, done by whoever holds the store next, or not. So nothing is
   // told it failed here but by a worker that is dead, which answers nothing: told so here, what was crossing would be done
   // after all, by the worker that had it.
-  const fail = (error: Error, dead = false) => {
+  const fail = (error: Error, answersNothing = false) => {
     failed = true;
     quitting?.abort(); // what the device's clients deliver, as it closes, may never be: they give up on it, saying so
-    if (dead) {
+    if (answersNothing) {
       for (const a of answers.values()) a.reject(error);
       answers.clear();
     }

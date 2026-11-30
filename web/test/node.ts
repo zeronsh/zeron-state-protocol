@@ -718,7 +718,7 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   class Failing {
     onmessage: ((e: { data: unknown }) => void) | null = null;
     onerror: unknown = null;
-    // As a worker does: what it was asked answered, and then that it failed.
+    // As a worker does: what it was asked answered, as well as that it failed (a real one says the second first).
     postMessage(msg: { ask?: number }) {
       const failed = "the origin's file system is not there";
       if (msg.ask !== undefined) queueMicrotask(() => (this.onmessage?.({ data: { answer: msg.ask, error: failed } }), this.onmessage?.({ data: { failed } })));
