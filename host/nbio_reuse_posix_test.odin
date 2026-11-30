@@ -7,6 +7,7 @@ import "core:os"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import "../tests/testlog"
 import "../third_party/nbio"
 
 // What an operation removed is never done of whatever has its handle's number once its handle is closed: as a file the
@@ -186,9 +187,11 @@ loop_sends_a_file_whole :: proc(t: ^testing.T) {
 		err:  bool,
 	}
 	sent: Sent
+	pipes := pipes_for_test()
 	nbio.sendfile_poly(socket, file, &sent, proc(op: ^nbio.Operation, sent: ^Sent) {
 		sent^ = {true, op.sendfile.sent, op.sendfile.err != nil}
-	})
+	}, nbytes = SIZE)
+	made := pipes_made_for_test(pipes) // its pipe, made as it begins, its size being given
 	net.set_blocking(peer, false)
 	got := make([dynamic]byte)
 	defer delete(got)
@@ -209,6 +212,7 @@ loop_sends_a_file_whole :: proc(t: ^testing.T) {
 	testing.expectf(t, len(got) == SIZE && string(got[:]) == string(content), "%d of %d bytes arrived, as sent: %v", len(got), SIZE, string(got[:]) == string(content))
 	net.close(socket)
 	testing.expect(t, ended_for_test(peer), "the connection a sending ended on is held open still, as by a copy of its socket the sending kept")
+	testing.expectf(t, still_open_for_test(made) == 0, "%d ends of the pipe a sending made are open still once it ended", still_open_for_test(made))
 }
 
 // A file's sending removed as soon as it is asked for: ended, never called back, and with nothing of its own left open. On
@@ -253,6 +257,256 @@ loop_ends_a_sending_removed_as_it_begins :: proc(t: ^testing.T) {
 	testing.expectf(t, ODIN_OS != .Linux || n <= 0, "a sending removed before it began sent %q", string(buf[:max(n, 0)]))
 	net.close(socket)
 	testing.expect(t, ended_for_test(peer), "the connection a removed sending was of is held open still, as by a copy of its socket the sending kept")
+}
+
+// A file's sending of more than its pipe holds at once, removed as it is asked for: ended, never called back, and with
+// nothing of its own left, nothing waiting: its pipe closed, and its splice from the file, done with a first part of it,
+// not asked to cancel what the kernel has nothing of (which it was asked again for ever).
+@(test)
+loop_ends_a_long_sending_removed_as_it_is_asked_for :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	file, path := file_for_test(t, 256 << 10)
+	defer os.remove_all(path)
+	defer posix.close(posix.FD(file))
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	socket, peer := connection_for_test(t, listener)
+	defer net.close(socket)
+	defer net.close(peer)
+	pipes := pipes_for_test()
+	called := false
+	s := nbio.sendfile_poly(socket, file, &called, proc(_: ^nbio.Operation, called: ^bool) {
+		called^ = true
+	}, nbytes = 256 << 10)
+	made := pipes_made_for_test(pipes)
+	nbio.remove(s)
+	settle(t)
+	testing.expect(t, !called, "a removed sending of a file called back")
+	testing.expectf(t, still_open_for_test(made) == 0, "%d ends of the pipe a removed sending made are open still", still_open_for_test(made))
+}
+
+// A file's sending, telling of its progress, removed after its first turn: it tells nothing more, and sends nothing more.
+// Upstream went on to the end of the file, and called back after each part, to an owner who had let go of what it gave.
+@(test)
+loop_tells_nothing_of_a_sending_removed :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	SIZE :: 512 << 10
+	file, path := file_for_test(t, SIZE)
+	defer os.remove_all(path)
+	defer posix.close(posix.FD(file))
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	socket, peer := connection_for_test(t, listener)
+	defer net.close(socket)
+	defer net.close(peer)
+	Told :: struct {
+		removed: bool,
+		after:   int, // calls once removed
+	}
+	told: Told
+	s := nbio.sendfile_poly(socket, file, &told, proc(_: ^nbio.Operation, told: ^Told) {
+		if told.removed {
+			told.after += 1
+		}
+	}, nbytes = SIZE, progress_updates = true)
+	testing.expect(t, nbio.tick(0) == nil)
+	nbio.remove(s)
+	told.removed = true
+	settle(t)
+	testing.expectf(t, told.after == 0, "a sending removed told of its progress %d times after", told.after)
+}
+
+// A close removed before the loop has given it the system, and another file at its number: that one is not closed.
+@(test)
+loop_closes_nothing_removed_in_place_of_what_it_was_to :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	first, second: [2]posix.FD
+	if !testing.expect(t, posix.pipe(&first) == .OK && posix.pipe(&second) == .OK) {
+		return
+	}
+	defer posix.close(first[0])
+	defer posix.close(second[0])
+	c := nbio.close(nbio.Handle(first[1]))
+	nbio.remove(c)
+	in_place := in_place_for_test(t, second[1], first[1])
+	defer posix.close(in_place)
+	for _ in 0 ..< 3 {
+		testing.expect(t, nbio.tick(0) == nil)
+	}
+	said := "still open"
+	n := posix.write(in_place, raw_data(said), len(said))
+	testing.expectf(t, n == len(said), "the file at a removed close's number was closed: %v", posix.errno())
+}
+
+// A dial removed while it waits for room in the loop's queue, behind more than the queue holds: the socket made for it
+// is closed, as nobody is handed it. Upstream put the operation back in the pool, its socket open for good.
+@(test)
+loop_closes_the_socket_of_a_dial_removed_while_it_waits :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of each it holds back
+	came := 0
+	for _ in 0 ..< #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 8 {
+		nbio.timeout_poly(time.Millisecond, &came, proc(_: ^nbio.Operation, came: ^int) {
+			came^ += 1
+		})
+	}
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	at, _ := net.bound_endpoint(listener)
+	called := false
+	d := nbio.dial_poly(at, &called, proc(_: ^nbio.Operation, called: ^bool) {
+		called^ = true
+	})
+	socket := posix.FD(d.dial.socket)
+	held: posix.stat_t
+	made := socket > 0 && posix.fstat(socket, &held) == .OK
+	nbio.remove(d)
+	settle(t)
+	testing.expect(t, !called, "a removed dial called back")
+	now: posix.stat_t
+	testing.expect(t, !made || posix.fstat(socket, &now) != .OK || now.st_ino != held.st_ino, "the socket of a dial removed while it waited is open still")
+}
+
+// A receive removed while more changes wait for the system than it is given in one call: kqueue is told to stop watching
+// its socket only ticks later, and until then may say the socket can be read, naming the receive, done with by then.
+// Upstream put it back in the pool at once, and kqueue handed the loop an operation freed or reused. Meaningful where
+// the loop is kqueue's; elsewhere it is only many timeouts, removed.
+@(test)
+loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of each change it holds back
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	socket, peer := connection_for_test(t, listener)
+	defer net.close(socket)
+	defer net.close(peer)
+	buf: [64]byte
+	called := false
+	r := nbio.recv_poly(socket, {buf[:]}, &called, proc(_: ^nbio.Operation, called: ^bool) {
+		called^ = true
+	})
+	testing.expect(t, nbio.tick(0) == nil) // kqueue watches the socket
+	QUEUE :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
+	waiting := make([dynamic]^nbio.Operation, context.temp_allocator)
+	wait :: proc(waiting: ^[dynamic]^nbio.Operation, n: int) {
+		for _ in 0 ..< n {
+			append(waiting, nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {}))
+		}
+	}
+	// More changes than a call gives, then the removal's, then more than a call again: so that when the removal is given,
+	// and done with, the changes are as many again, and the deletion of the receive's watch waits behind them.
+	wait(&waiting, QUEUE + 5)
+	nbio.remove(r)
+	wait(&waiting, 2 * QUEUE + 5)
+	for _ in 0 ..< 2 {
+		testing.expect(t, nbio.tick(0) == nil)
+	}
+	net.send_tcp(peer, transmute([]byte)string("readable"))
+	time.sleep(20 * time.Millisecond)
+	for _ in 0 ..< 4 {
+		testing.expect(t, nbio.tick(0) == nil)
+	}
+	testing.expect(t, !called, "a removed receive called back")
+	for op in waiting {
+		nbio.remove(op)
+	}
+}
+
+// A file of so many bytes, opened to be read, and its directory.
+@(private = "file")
+file_for_test :: proc(t: ^testing.T, size: int) -> (file: nbio.Handle, dir: string) {
+	err: os.Error
+	dir, err = os.make_directory_temp("", "zsp-nbio-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	content := make([]byte, size)
+	defer delete(content)
+	for &b, i in content {
+		b = byte(i)
+	}
+	path := fmt.tprintf("%s/sent", dir)
+	testing.expect(t, os.write_entire_file(path, content) == nil)
+	oerr: nbio.FS_Error
+	file, oerr = nbio.open_sync(path)
+	testing.expectf(t, oerr == nil, "could not open: %v", oerr)
+	return
+}
+
+// The pipes this process has open, by number and what each is: a number may be another file's later.
+@(private = "file")
+Pipe_End :: struct {
+	fd:  posix.FD,
+	ino: posix.ino_t,
+}
+
+@(private = "file")
+pipes_for_test :: proc() -> [dynamic]Pipe_End {
+	ends := make([dynamic]Pipe_End, context.temp_allocator)
+	for name in dir_names("/dev/fd") {
+		fd := posix.FD(0)
+		for c in name {
+			if c < '0' || c > '9' {
+				fd = -1
+				break
+			}
+			fd = fd * 10 + posix.FD(c - '0')
+		}
+		st: posix.stat_t
+		if fd >= 0 && name != "" && posix.fstat(fd, &st) == .OK && posix.S_ISFIFO(st.st_mode) {
+			append(&ends, Pipe_End{fd, st.st_ino})
+		}
+	}
+	return ends
+}
+
+// Those open now that were not before.
+@(private = "file")
+pipes_made_for_test :: proc(before: [dynamic]Pipe_End) -> [dynamic]Pipe_End {
+	made := make([dynamic]Pipe_End, context.temp_allocator)
+	outer: for end in pipes_for_test() {
+		for b in before {
+			if b == end {
+				continue outer
+			}
+		}
+		append(&made, end)
+	}
+	return made
+}
+
+// How many of these are open still, as they were.
+@(private = "file")
+still_open_for_test :: proc(ends: [dynamic]Pipe_End) -> (open: int) {
+	for end in ends {
+		st: posix.stat_t
+		if posix.fstat(end.fd, &st) == .OK && posix.S_ISFIFO(st.st_mode) && st.st_ino == end.ino {
+			open += 1
+		}
+	}
+	return
 }
 
 // Whether a connection's other end has closed it: what it said read, and then its end, within a second.
