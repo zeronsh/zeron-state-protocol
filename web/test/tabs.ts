@@ -262,6 +262,8 @@ const tests: Record<string, () => Promise<void>> = {
           const r = await Promise.race([q.evaluate("1").then(() => "ok", () => "gone"), sleep(3000).then(() => "3s+")]);
           if (r !== "gone") console.log("     TR rt", w, t % 1000000, r, Date.now() - t);
         }
+        const locks = await Promise.race([last.evaluate<string>("navigator.locks.query().then((q) => JSON.stringify({ held: q.held.map((l) => l.name.slice(-6) + '@' + l.clientId.slice(0, 8)), pending: q.pending.map((l) => l.name.slice(-6) + '@' + l.clientId.slice(0, 8)) }))"), sleep(3000).then(() => "3s+")]);
+        console.log("     TR locks", Date.now() % 1000000, locks);
       }
     })();
     console.log("     TR test", Date.now() % 1000000, "freezing");
