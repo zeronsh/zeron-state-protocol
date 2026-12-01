@@ -877,7 +877,7 @@ pred_matches :: proc(p: ^Pred, out: ^[dynamic]^Pred) {
 // How well rows answer (BM25): words count for more the rarer they are and the shorter the text, and for less
 // the more often they are said.
 @(private)
-rows_scores :: proc(s: ^Scope, q: ^Query, rows: ^Set, scores: ^map[u32]f32) {
+rows_scores :: proc(s: ^Scope, q: ^Query, rows: ^Set, scores: ^map[u32]f32, match_keys: ^map[^Pred]Match_Keys = nil) {
 	matches := make([dynamic]^Pred, context.temp_allocator)
 	pred_matches(&q.where_, &matches)
 	for p in matches {
@@ -886,10 +886,25 @@ rows_scores :: proc(s: ^Scope, q: ^Query, rows: ^Set, scores: ^map[u32]f32) {
 		mean := max(f64(h.length) / docs, 1)
 		keys := make([dynamic]Key, context.temp_allocator)
 		postings := 0
-		for i in 0 ..< len(p.words.words) {
-			for k in word_keys(h, &p.words, i) {
+		use_cached := false
+		cached: []Key
+		if match_keys != nil {
+			if mk, ok := match_keys[p]; ok && mk.ver != 0 && mk.ver == h.lexicon_ver {
+				use_cached = true
+				cached = mk.keys[:]
+			}
+		}
+		if use_cached {
+			for k in cached {
 				append(&keys, k)
 				postings += tree_between(s.x, h.by_key, k, k, through = true).count
+			}
+		} else {
+			for i in 0 ..< len(p.words.words) {
+				for k in word_keys(h, &p.words, i) {
+					append(&keys, k)
+					postings += tree_between(s.x, h.by_key, k, k, through = true).count
+				}
 			}
 		}
 		// A word asked for twice counts twice; one that answers two ways, once for each.
@@ -1066,7 +1081,7 @@ WALK :: #config(ZSP_FIND_WALK, 64)
 
 // A stretch of the rows, in order. Temporary memory.
 @(require_results)
-query_page :: proc(s: ^Scope, q: ^Query, rows: ^Set) -> []Hit {
+query_page :: proc(s: ^Scope, q: ^Query, rows: ^Set, match_keys: ^map[^Pred]Match_Keys = nil) -> []Hit {
 	out := make([dynamic]Hit, context.temp_allocator)
 	first := q.offset
 	if q.from_end {
@@ -1090,7 +1105,7 @@ query_page :: proc(s: ^Scope, q: ^Query, rows: ^Set) -> []Hit {
 	scores := make(map[u32]f32)
 	defer delete(scores)
 	if relevance {
-		rows_scores(s, q, rows, &scores)
+		rows_scores(s, q, rows, &scores, match_keys)
 	}
 
 	lead := q.order[0] if len(q.order) > 0 else Sort{by = .Created}

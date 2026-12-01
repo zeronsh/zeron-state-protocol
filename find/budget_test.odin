@@ -272,3 +272,160 @@ eval_holds_one_set_per_level :: proc(t: ^testing.T) {
 	}
 }
 
+// A Match that scans a large lexicon (inside, fuzzy edits, or prefix) is spread across turns like joins: no turn
+// does more than EVAL_STEP's worth of work, two concurrent Match queries interleave, and answers equal pred_rows.
+@(test)
+a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
+	w: World
+	world_make(t, &w)
+	defer world_destroy(&w)
+	f: Finder
+	pages: Memory_Disk
+	finder_open(&f, &w.node, memory_disk(&pages), w.secret)
+	f.settled, f.pace = true, true
+	c := client_open(&w, &f)
+	defer {
+		zsp.session_close(c.session)
+		finder_close(&f)
+		client_free(&c)
+		memory_disk_destroy(&pages)
+	}
+
+	// Build a lexicon of ~20,000 distinct words across 200 rows (100 unique words each), plus known targets.
+	ROWS :: 200
+	WORDS_PER_ROW :: 100
+	for i in 0 ..< ROWS {
+		b := strings.builder_make(context.temp_allocator)
+		for j in 0 ..< WORDS_PER_ROW {
+			fmt.sbprintf(&b, "w%05d ", i * WORDS_PER_ROW + j)
+		}
+		switch i {
+		case 0:
+			strings.write_string(&b, "needleword alpha beta")
+		case 1:
+			strings.write_string(&b, "needleworb beta alpha")
+		case 2:
+			strings.write_string(&b, "xxneedlexx")
+		case 3:
+			strings.write_string(&b, "needlepref")
+		}
+		id := zsp.node_id(&w.node, 1)
+		place := make([]byte, 24, context.temp_allocator)
+		l := list_of(1, 0)
+		zsp.put_u64(place, l[0])
+		zsp.put_u64(place[8:], l[1])
+		zsp.put_u64(place[16:], u64(i))
+		testing.expect(t, zsp.node_write(&w.node, {
+			{row = id, slot = 1, kind = .Place, stamp = zsp.node_stamp(&w.node), body = place},
+			{row = id, slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)strings.to_string(b)},
+		}))
+	}
+
+	make_match :: proc(mode: Word_Mode, flags: Word_Flags, text: string, relevance: bool) -> []byte {
+		q := make([dynamic]byte, context.temp_allocator)
+		zsp.write_varint(&q, 1)
+		append(&q, u8(Op.Match), u8(Kind.Words), 16, 0, u8(mode), transmute(u8)flags)
+		zsp.write_bytes(&q, transmute([]byte)text)
+		if relevance {
+			append(&q, 1, 1, 1) // 1 sort: Relevance (1), desc (1)
+		} else {
+			append(&q, 0)
+		}
+		append(&q, 0, 0) // from_end=0, offset=0
+		zsp.write_varint(&q, 20)
+		append(&q, 0) // 0 totals
+		return q[:]
+	}
+
+	// Warm the Words column first.
+	client_ask(t, &c, 1, make_match(.Every, {}, "needleword", false))
+	for !finder_run(&f, 1 << 16) {
+	}
+	client_hear(t, &c)
+	testing.expectf(t, c.answers[1].total == 1, "warm match answered %d, want 1", c.answers[1].total)
+
+	check_spread :: proc(t: ^testing.T, f: ^Finder, c: ^Client, qid: u64, q: []byte, name: string, want_total: int, min_turns: int) {
+		client_ask(t, c, qid, q)
+		most_work, turns := 0, 0
+		for {
+			before := f.worked
+			done := finder_run(f, 1 << 16)
+			most_work = max(most_work, f.worked - before)
+			turns += 1
+			client_hear(t, c)
+			if done || turns > 10_000 {
+				break
+			}
+		}
+		a := c.answers[qid]
+		testing.expectf(t, a.flags & 4 == 0 && a.total == want_total, "%s: answered %d (flags %x), want %d", name, a.total, a.flags, want_total)
+		testing.expectf(t, turns >= min_turns, "%s: finished in %d turns, want >= %d (spread across turns)", name, turns, min_turns)
+		testing.expectf(t, most_work > 0 && most_work <= EVAL_STEP + 64, "%s: max work in one turn = %d, want in (0, %d]", name, most_work, EVAL_STEP + 64)
+	}
+
+	// 1) inside match with Relevance sort: matches rows 0, 1, 2, 3 (4 rows) across ~20,000 lexicon words.
+	check_spread(t, &f, &c, 2, make_match(.Every, {inside = true}, "needle", true), "inside+relevance", 4, 8)
+	// 2) fuzzy edits=1 match with Relevance sort: matches needleword (row 0) and needleworb (row 1).
+	check_spread(t, &f, &c, 3, make_match(.Every, {edits = 1}, "needleword", true), "edits=1+relevance", 2, 8)
+	// 3) wide prefix match ("w") hitting all 20,000 lexicon words and all 200 rows.
+	check_spread(t, &f, &c, 4, make_match(.Every, {prefix = true}, "w", false), "wide prefix", ROWS, 8)
+	// 4) phrase match: "alpha beta" matches only row 0 (row 1 has "beta alpha").
+	check_spread(t, &f, &c, 5, make_match(.Phrase, {}, "alpha beta", false), "phrase", 1, 1)
+
+	// 5) Two distinct Match queries asked at once interleave: both start progressing within 2 turns.
+	client_ask(t, &c, 6, make_match(.Every, {inside = true}, "needl", true))
+	client_ask(t, &c, 7, make_match(.Every, {edits = 1}, "needleworx", true))
+	finder_run(&f, 1 << 16)
+	finder_run(&f, 1 << 16)
+	begun := 0
+	for l in f.live {
+		if l.id == 6 || l.id == 7 {
+			begun += 1 if l.job != nil && l.job.eval_work > 0 else 0
+		}
+	}
+	testing.expectf(t, begun == 2, "two concurrent Match queries: only %d made progress in 2 turns", begun)
+	for !finder_run(&f, 1 << 16) {
+	}
+	client_hear(t, &c)
+	testing.expectf(t, c.answers[6].total == 4 && c.answers[7].total == 2, "concurrent Match totals: %d and %d, want 4 and 2", c.answers[6].total, c.answers[7].total)
+
+	// 6) Cached match_keys match the all-at-once evaluator's relevance order and are cloned by live_start.
+	s := index_scope(&f.x, 1)
+	for l in f.live {
+		if l.id == 2 {
+			testing.expect(t, len(l.match_keys) == 1)
+			want_rows := pred_rows(s, &l.q.where_)
+			defer set_destroy(&want_rows)
+			want_page := query_page(s, &l.q, &want_rows)
+			got_page := query_page(s, &l.q, &l.rows, &l.match_keys)
+			testing.expectf(t, len(got_page) == len(want_page), "relevance page len %d, want %d", len(got_page), len(want_page))
+			for i in 0 ..< min(len(got_page), len(want_page)) {
+				testing.expectf(t, got_page[i].id == want_page[i].id && got_page[i].score == want_page[i].score, "relevance hit %d mismatch", i)
+			}
+		}
+	}
+	client_ask(t, &c, 8, make_match(.Every, {inside = true}, "needle", true))
+	testing.expect(t, finder_run(&f, 1 << 16))
+	client_hear(t, &c)
+	testing.expectf(t, c.answers[8].total == 4, "cloned Match total = %d, want 4", c.answers[8].total)
+
+	// 7) Mutations arriving mid-Match-eval are reflected accurately in the final answer.
+	client_ask(t, &c, 9, make_match(.Every, {inside = true}, "edle", true))
+	testing.expect(t, !finder_run(&f, 1 << 16)) // mid-lexicon scan
+	// Add a brand-new row containing a new word "aaazedle" (lexicographically before cursor) while eval is in progress.
+	new_id := zsp.node_id(&w.node, 1)
+	place := make([]byte, 24, context.temp_allocator)
+	l := list_of(1, 0)
+	zsp.put_u64(place, l[0])
+	zsp.put_u64(place[8:], l[1])
+	zsp.put_u64(place[16:], u64(ROWS))
+	testing.expect(t, zsp.node_write(&w.node, {
+		{row = new_id, slot = 1, kind = .Place, stamp = zsp.node_stamp(&w.node), body = place},
+		{row = new_id, slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)string("aaazedle")},
+	}))
+	for !finder_run(&f, 1 << 16) {
+	}
+	client_hear(t, &c)
+	testing.expectf(t, c.answers[9].total == 5, "mid-eval mutation Match total = %d, want 5", c.answers[9].total)
+}
+
