@@ -44,7 +44,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - LOW 8 (fd leaks): Neon 2.
 
 - Neon 3 (networking, on b91e489):
-  - HIGH 1: #148 SIGNED OFF (a1f17cf). HIGH 2: #149 SIGNED OFF (ffc4c7d). Both merge once the lan helper folds in the reviewer's gap tests (the nonce and from checks; the opening flag).
+  - HIGH 1: #148 MERGED (86d0eeb). HIGH 2: #149 MERGED (42df0bb). The lan helper is done (worktrees /home/user/wt/lan-pc and lan-ps are to remove at cleanup).
   - Burst loss: closed by #150 (docs; SPEC's bound kept; branch link-heard-by-send at 9fff000 kept for reference).
   - HIGH 3: inbound streams hang under backpressure on Close or revocation. e2e helper.
   - MEDIUM 4 and 5 (Ack and stream commit before validation): lan helper.
