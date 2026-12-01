@@ -894,11 +894,12 @@ dialer_twin :: proc(d: ^Dialer, t: f64) -> bool {
 }
 
 // Whether a way to a relay is admitted, and still to be had: not dropped, nor closing, nor unanswered for too long,
-// though that is yet to be seen to in its turn.
+// though that is yet to be seen to in its turn. Let in, not merely ready, as a device that holds the roster is at the
+// relay's hello, before it is judged.
 @(private)
 dialer_alive :: proc(x: ^Dialer, t: f64) -> bool {
 	c := x.conn
-	if x.dropped || c == nil || c.session == nil || !c.session.ready || c.session.closing {
+	if x.dropped || c == nil || c.session == nil || !c.session.ready || !c.session.admitted || c.session.closing {
 		return false
 	}
 	return !c.pinged || t - c.quiet_at < pong_wait
