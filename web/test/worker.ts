@@ -2510,9 +2510,10 @@ for (const how of ["answered since", "back since"] as const) {
 // its timer.
 {
   refusePipes = keepTimes = true; // every pipe refused, and every time asked for kept, never up
+  const timed = afters.length; // of tests before
   const device = await openDevice({ name: "tab-leading" });
   const client = device.client();
-  await until("its client waits to dial again", () => afters.length > 0);
+  await until("its client waits to dial again", () => afters.length > timed);
   const dialled = dials;
   tabSide!.onmessage!({ data: { leading: true } });
   await sleep(10);
