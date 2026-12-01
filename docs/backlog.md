@@ -107,10 +107,6 @@ callers distinguish transient backpressure from permanent refusal.
 - **Monotonic deadlines** (branch `mono-deadlines`, 5d9b831; a later rebase with a fix to find's tests on `mono-deadlines-wip`): everything a node waits for timed by a clock that only
   goes forward (live text kept, list ages, retention, the send window's round trips, a relay's handshake and storage
   waits, a tab's worker-kept timers). Needs a rebase and a full run.
-- **Bare wall-clock bounds in tests** (branches `wall-clock-sweep-wip`, `-web-wip` and `-scripts-wip`, WIP, untested; Neon is sweeping them into one PR at the close-out): host and zsp tests that bound a time
-  against a sleeping control thread or by what was done, rather than a bare number of ms, as #146 and #175 did. One PR
-  sweeping every such bound is what's wanted. host.loop_fires_thousands_of_timeouts_on_time still fails at a load of
-  20 or more and passes alone.
 - **nbio MEDIUMs 6–9 and LOWs 10–11** (#160, reverted by #195): sendfile and detached-op timeouts, buffer trim, an open
   retry's leak, timer edges. Merged on Linux and Windows runs, then failed two of its own tests on macOS (a positional
   read of a pipe answered ESPIPE by kqueue's pread; impl_posix's assert that a poll re-executed in its callback is
@@ -144,3 +140,18 @@ callers distinguish transient backpressure from permanent refusal.
     sending it again.
 - **Others:** #106 beacon replay; #116's Windows TIMER_SLACK; relay hunt #9 (parity); find's Match in one turn
   (367 ms at about 100k words), unless the find fixer's PR lands.
+
+## Branches kept, with work not in main (as of the close-out)
+
+- `e2e-flakes` (a8464d4): a relay's roster checkpointed on object storage once quiet, not as it takes it. Never merged.
+- `loop-d`, `loop-e`, `loop-followups`, `loop-recv`: the stalls helper's loop work (a peer read no more while its
+  session holds a turn's worth; what one tick may send shared among links and streams; a long tick's UDP share said).
+  Superseded in part by what merged; to be compared against main before any of it is taken up.
+- `ask-uncertain-on-seal`: an earlier form of the Uncertain answer for a worker that threw (#113 merged the rest).
+- `hold-test-windows`: core:mem kept in the host's tests on Windows.
+- `node-pin`: CI's Node pinned to 24.22.3 exactly.
+- `ring-overflow`: a measurement of what a burst of readiness from many sockets costs a loop.
+- `sweep-cache`: the nightly sweep's tools set up as ci-fast's workflow would.
+- `pmtu-wip`: path-mtu's head carried to the test machines (see #56).
+- Diagnostics, never to merge: `diag/win-typed`, `e2e-windows`, `e2e-windows-fixed`, `handover-phases`,
+  `tab-load-trace`.
