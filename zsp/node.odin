@@ -3,6 +3,7 @@ package zsp
 import "base:runtime"
 import "core:crypto"
 import "core:slice"
+import "core:unicode/utf8"
 
 // A node is a store, perhaps a keyring, and the sessions that feed on them. A node without a
 // keyring is a relay: it merges, pages and forwards exactly like any other node, and can read nothing.
@@ -1010,7 +1011,7 @@ node_id :: proc(n: ^Node, scope: Scope) -> Id {
 
 // Writes open cells on behalf of this node itself, or of someone it may vouch for. False, and nothing written, if it may not.
 node_write :: proc(n: ^Node, cells: []Cell, as: []byte = nil) -> bool {
-	if len(as) > MAX_AS {
+	if len(as) > MAX_AS || !utf8.valid_string(string(as)) {
 		return false
 	}
 	for &c in cells {

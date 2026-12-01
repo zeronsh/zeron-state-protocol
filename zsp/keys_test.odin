@@ -539,3 +539,70 @@ an_admin_holds_every_scope :: proc(t: ^testing.T) {
 	testing.expect(t, !m.admin && !slice.contains(r2.admins, b.signer) && member_rights(m, home) != {})
 	testing.expect(t, roster_member(&r2, c.device).admin)
 }
+
+// Roster member subjects are UTF-8: invalid sequences (like 616cff or 616cfe) are refused both when signing and when
+// parsing, so a client decoding strictly never collapses distinct bytes to U+FFFD, while U+FFFD itself (616cefbfbd)
+// is valid UTF-8 and accepted.
+@(test)
+roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
+	root, space := test_root()
+	a, b := test_keyring(), test_keyring()
+	defer keyring_destroy(&a)
+	defer keyring_destroy(&b)
+	none: Roster
+
+	// Valid UTF-8 containing U+FFFD ("al\uFFFD" = 616cefbfbd) is accepted.
+	d := draft_from(&none, 100)
+	scope := draft_scope(&d, {.Signed})
+	draft_grant(&d, a.device, a.signer, scope, {.Write}).owner = true
+	mb := draft_grant(&d, b.device, b.signer, scope, {.Write})
+	mb.subject = []byte{0x61, 0x6c, 0xef, 0xbf, 0xbd}
+	valid_bytes, signed := roster_sign(&a, root, &d, context.temp_allocator)
+	testing.expect(t, signed)
+	r, sound := roster_parse(valid_bytes, space)
+	testing.expect(t, sound)
+	if sound {
+		testing.expect_value(t, string(roster_member(&r, b.device).subject), "al\uFFFD")
+		roster_destroy(&r)
+	}
+
+	// Signing refuses invalid UTF-8 subjects.
+	for bad in ([][]byte{{0x61, 0x6c, 0xff}, {0x61, 0x6c, 0xfe}, {0x61, 0xc3, 0x20}}) {
+		d2 := draft_from(&none, 100)
+		s2 := draft_scope(&d2, {.Signed})
+		draft_grant(&d2, a.device, a.signer, s2, {.Write}).owner = true
+		draft_grant(&d2, b.device, b.signer, s2, {.Write}).subject = bad
+		_, ok := roster_sign(&a, root, &d2, context.temp_allocator)
+		testing.expectf(t, !ok, "roster_sign accepted invalid UTF-8 subject %x", bad)
+	}
+
+	// Parsing refuses a re-signed roster whose member subject was altered to invalid UTF-8.
+	d3 := draft_from(&none, 100)
+	s3 := draft_scope(&d3, {.Signed})
+	draft_grant(&d3, a.device, a.signer, s3, {.Write}).owner = true
+	draft_grant(&d3, b.device, b.signer, s3, {.Write}).subject = transmute([]byte)string("alx")
+	base, ok := roster_sign(&a, root, &d3, context.temp_allocator)
+	testing.expect(t, ok)
+	needle := []byte{0x03, 'a', 'l', 'x'}
+	at := -1
+	for i in 0 ..= len(base) - len(needle) {
+		if slice.equal(base[i:i + len(needle)], needle) {
+			at = i
+			break
+		}
+	}
+	testing.expect(t, at >= 0)
+	sk: ed25519.Private_Key
+	_ = ed25519.private_key_set_bytes(&sk, root[:])
+	for bad in ([][]byte{{0x61, 0x6c, 0xff}, {0x61, 0x6c, 0xfe}, {0x61, 0xc3, 0x20}}) {
+		mut := slice.clone(base, context.temp_allocator)
+		copy(mut[at + 1:at + 4], bad)
+		ed25519.sign(&sk, mut[:len(mut) - 64], mut[len(mut) - 64:])
+		parsed, ok2 := roster_parse(mut, space)
+		if ok2 {
+			roster_destroy(&parsed)
+		}
+		testing.expectf(t, !ok2, "roster_parse accepted invalid UTF-8 subject %x", bad)
+	}
+}
+

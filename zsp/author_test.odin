@@ -504,3 +504,86 @@ a_row_written_across_the_end_of_a_right_refuses_only_what_came_after :: proc(t: 
 	testing.expect(t, !writer.s.closing)
 	testing.expectf(t, writer.acked == late && len(writer.refused) == 1 && writer.refused[0] == late, "acknowledged %v, refused %v of %v, %v", writer.acked, writer.refused[:], taken, late)
 }
+
+// Vouch's `as` is UTF-8: invalid sequences (like 616cff or 616cfe) are refused at session_accept, node_write, cell_seal,
+// and cell_open (including cells arriving from a peer with Vouch), while valid UTF-8 (including U+FFFD) is accepted.
+@(test)
+vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
+	state := seeded(47)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	SHOWN :: Scope(2)
+	a, b := s.nodes[0], s.nodes[1]
+	// Grant b Write and Vouch in SHOWN.
+	{
+		a.node.now = sim_now(&s, a)
+		d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+		d.random = sim_random
+		draft_grant(&d, b.keys.device, b.keys.signer, SHOWN, {.Write, .Vouch})
+		bytes, ok := roster_sign(&a.keys, s.root, &d)
+		defer delete(bytes)
+		testing.expect(t, ok && node_adopt(&a.node, bytes) && node_adopt(&b.node, bytes))
+	}
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+
+	bad_as := []byte{0x61, 0x6c, 0xff}
+	bad_str := string(bad_as)
+	good_as := []byte{0x61, 0x6c, 0xef, 0xbf, 0xbd} // "al\uFFFD"
+
+	// 1. session_accept refuses invalid UTF-8 `as`.
+	bad_s := session_open(&b.node, .Open, false)
+	defer session_close(bad_s)
+	session_accept(bad_s, {{SHOWN, {.Read, .Write, .Call}, 0}}, bad_str)
+	testing.expect_value(t, bad_s.fault, Fault.Denied)
+
+	// 2. node_write refuses invalid UTF-8 `as`.
+	row := node_id(&b.node, SHOWN)
+	body: [24]byte
+	list := list_tag(keyring_scope(&b.keys, SHOWN), "a")
+	put_u64(body[:], list[0])
+	put_u64(body[8:], list[1])
+	testing.expect(t, !node_write(&b.node, {{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("hi")}}, bad_as))
+
+	// 3. cell_seal refuses invalid UTF-8 `as`.
+	c_seal := Cell{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("hi")}
+	testing.expect(t, !cell_seal(&b.keys, &b.node.roster, &c_seal, 0, bad_as))
+
+	// 4. Forging a sealed+signed cell with invalid UTF-8 `as` directly on the wire is refused by cell_open and by a peer.
+	forge_as :: proc(k: ^Keyring, r: ^Roster, c: Cell, as_bytes: []byte) -> (out: Cell, ok: bool) {
+		out = c
+		scope := row_scope(c.row)
+		keys := keyring_scope(k, scope)
+		author := author_index(k, r) or_return
+		iv := aead_nonce(c.stamp, c.slot, u8(c.kind))
+		w := make([dynamic]byte, context.temp_allocator)
+		write_varint(&w, author)
+		plain := make([dynamic]byte, context.temp_allocator)
+		write_bytes(&plain, as_bytes)
+		append(&plain, ..c.body)
+		seal_append(&w, keys, &iv, cell_bind(&out), plain[:], 0)
+		sign_append(&w, k, cell_signed(&out, w[:])) or_return
+		out.body = w[:]
+		return out, true
+	}
+	for bad in ([][]byte{{0x61, 0x6c, 0xff}, {0x61, 0x6c, 0xfe}}) {
+		raw := Cell{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("forged")}
+		forged, ok := forge_as(&b.keys, &b.node.roster, raw, bad)
+		testing.expect(t, ok)
+		testing.expect(t, cell_authentic(&a.node.roster, &forged))
+		opened := forged
+		testing.expectf(t, !cell_open(&a.keys, &a.node.roster, &opened), "cell_open accepted invalid UTF-8 as %x", bad)
+	}
+
+	// Valid UTF-8 `as` ("al\uFFFD") opens and writes cleanly.
+	raw_ok := Cell{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("ok")}
+	sealed_ok, ok := forge_as(&b.keys, &b.node.roster, raw_ok, good_as)
+	testing.expect(t, ok)
+	by: By
+	testing.expect(t, cell_open(&a.keys, &a.node.roster, &sealed_ok, &by))
+	testing.expect_value(t, string(by.as), "al\uFFFD")
+}
+

@@ -196,7 +196,7 @@ world_write :: proc(t: ^testing.T, w: ^World) {
 		c.row = id
 		c.stamp = zsp.node_stamp(n)
 	}
-	as := rand.choice(NAMES[2:]) if rand.int_max(2) == 0 else ""
+	as := rand.choice(NAMES[4:]) if rand.int_max(2) == 0 else ""
 	testing.expect(t, zsp.node_write(n, cells[:n_cells], transmute([]byte)as))
 }
 
@@ -207,7 +207,7 @@ world_rename :: proc(t: ^testing.T, w: ^World) {
 	if rand.int_max(2) == 0 {
 		for &m in d.members {
 			if m.device == w.keys.device {
-				m.subject = transmute([]byte)rand.choice(NAMES)
+				m.subject = transmute([]byte)rand.choice(NAMES[4:])
 			}
 		}
 	} else {

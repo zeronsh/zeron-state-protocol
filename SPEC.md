@@ -67,7 +67,7 @@ Every stamp a bundle names is less than its own, and none is older than its row.
 
 ## 2 Encoding
 
-Integers are big-endian unless said otherwise. `varint` is unsigned LEB128, at most ten bytes; redundant padding is legal.
+Integers are big-endian unless said otherwise. `varint` is unsigned LEB128, at most ten bytes, the tenth at most 1 (values up to 2⁶⁴ − 1; anything past it is malformed, never wrapped); redundant padding is legal. Every varint a local client decodes — including every varint in a cell body (piece and bundle operations, bounded at 2³⁰ by §5; lengths, bounded by cell size) and every frame field a node sends a local client — is bounded below 2⁵³ − 1, so IEEE 754 doubles represent it exactly without big integers.
 `bytes` is a varint length and that many bytes.
 
 `key` is one byte *n* ≤ 40 and the first *n* bytes of the key, the rest being zero; *n* = 255 means 40 bytes of 0xff, an upper
@@ -134,7 +134,7 @@ invalid in a scope that is not signed. `until` is zero for a grant in force, and
 a member has at most one in force per scope. Taking Write away ends the grant and adds another, so that what it allowed stays allowed; and so does taking Vouch away in a signed scope. Anything else is
 taken away in place, nothing written hanging on it. `closed`
 says when each earlier epoch ended. Both should be no less than any stamp the signer has seen. No device appears twice.
-`subject` is the consumer's name for whomever the device belongs to, opaque here. A roster that does not begin `"zsp-r1"` is none. A roster is at most 2²² − 64 bytes. Members are never removed, only their grants
+`subject` is the consumer's name for whomever the device belongs to, valid UTF-8 and otherwise opaque here. A roster that does not begin `"zsp-r1"` is none. A roster is at most 2²² − 64 bytes. Members are never removed, only their grants
 ended, so that a member's index is for ever.
 
 **Scope keys.** Each scope has a 32-byte sealing key per epoch. For each member in order, for each grant in force in order,
@@ -162,7 +162,7 @@ clear prefix ‖ [author varint] ‖ key id (4) ‖ ciphertext ‖ tag (16) ‖ 
 XChaCha20-Poly1305 under one of the scope's keys, the id being the first 4 bytes of its commitment, with nonce = stamp (16) ‖ slot ‖ kind ‖ 0 (6), and associated data =
 row ‖ slot ‖ kind ‖ clear prefix. The bracketed parts exist in signed scopes: author is an index into the roster's members, and
 the signature, by that member's signer, covers row ‖ slot ‖ kind ‖ stamp ‖ body short of the signature. In a signed scope the plaintext is
-`as` (bytes, at most 64) ‖ what was written: for whom its author wrote it, if for another than its device belongs to, and otherwise nothing.
+`as` (bytes, valid UTF-8, at most 64) ‖ what was written: for whom its author wrote it, if for another than its device belongs to, and otherwise nothing.
 
 **Whose a cell is**, in a signed scope: that of whom `as` names, if the author's current grant there (`until` zero) includes Vouch and `as` is not empty; otherwise its author's `subject`. Every reader re-checks this against its current roster on read (and renews authors when a roster changes Vouch), so attribution never depends on local arrival order and a member whose Vouch was revoked cannot impersonate another subject by backdating new rows. Nothing is refused over `as` on ingestion, and a keyless relay sees none of it, so all replicas converge to the same cells. In an unsigned scope a cell is nobody's. A host says for whom a local client is as it accepts it, and a node writes nothing there for
 anybody else without Vouch: that is *denied*. What is sealed again keeps its `as`.
@@ -223,7 +223,7 @@ element, other than `left`, that hangs beneath `left`, however far down (everyth
 Each further element hangs on the right of the one before it. The text is the tree read in order: for each element, what hangs on its left, then itself,
 then what hangs on its right; what hangs on one side, each with all beneath it, in order of piece id and then of number. Whatever anyone says of
 neighbours, then, the text is a function of the set of pieces alone, and where they were honest the insertion is where it was typed. Operations apply in
-order within a piece; one that refers to what is not yet present waits, with the rest of its piece, until it is. What is no operation, or refers to what its own
+order within a piece; one that refers to what is not yet present waits, with the rest of its piece, until it is. Reference offsets and delete counts are at most 2³⁰. What is no operation, or refers to what its own
 piece has yet to make, never will be, and nor will the rest of its piece. (Two open pieces may refer to each
 other, so pieces are never applied all-or-nothing.)
 
@@ -496,7 +496,7 @@ wants the row in turn, with *final* set, which is not answered so. Wants are sen
 Operations of a piece still being written, from a byte offset in its operation stream, always whole. They are hints: never
 stored, never acknowledged, droppable at any point. A gap is ignored; the piece itself will follow. Between peers the body is
 [author varint] ‖ key id ‖ ciphertext ‖ tag ‖ [signature], the brackets in signed scopes, sealed as in §4 under a fresh stamp with kind 0x40 and associated
-data *a* = row ‖ slot ‖ piece ‖ offset (8); the signature covers *a* ‖ 0x40 ‖ stamp ‖ the body short of it. Outgoing frames are stamped from the sender's own wall clock, never from cells it has received. Only the current key is accepted, only an author whose right to write is in force, and freshness is judged against the receiver's own wall clock: no stamp more than fifteen minutes ahead of it, nor sixteen behind. From a local client the stamp is zero, and the body at most 2¹⁶ − 128 bytes; between peers it is at most 2¹⁶.
+data *a* = row ‖ slot ‖ piece ‖ offset (8); the signature covers *a* ‖ 0x40 ‖ stamp ‖ the body short of it. Outgoing frames are stamped from the sender's own wall clock, never from cells it has received. Only the current key is accepted, only an author whose right to write is in force, and freshness is judged against the receiver's own wall clock: no stamp more than fifteen minutes ahead of it, nor sixteen behind. `offset` is at most 2²⁰ − 192. From a local client the stamp is zero, and the body at most 2¹⁶ − 128 bytes; between peers it is at most 2¹⁶.
 
 Live frames go only to watches with **live** that cover the row. A node forwards its clients' live watches to its peers, and a relay
 forwards each device's to the others, so a frame nobody will see is never sent: each only to a peer that may read its scope, and

@@ -523,3 +523,54 @@ piece_colliding_with_open_rebuilds :: proc(t: ^testing.T) {
 	testing.expect_value(t, text_apply(&c, &evil2), Text_Result.Rebuild)
 	testing.expect_value(t, c.pieces[c.numbers[77]].stamp, Stamp{})
 }
+
+// A varint is ten bytes at most, its tenth 0 or 1: anything past 2^64 - 1 is refused rather than wrapped, so a text
+// operation with a 2^64 (or 2^53) reference offset is refused as nonsense rather than reading as offset 0.
+@(test)
+varints_beyond_u64_are_refused :: proc(t: ^testing.T) {
+	bad := [][]byte {
+		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}, // 2^64
+		{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f}, // 2^70 - 1
+		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01}, // 11 bytes
+	}
+	for wire in bad {
+		r := Reader{buf = wire}
+		v := read_varint(&r)
+		testing.expectf(t, r.bad && v == 0, "read_varint accepted %x as %d", wire, v)
+	}
+	max_r := Reader{buf = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}}
+	testing.expect(t, read_varint(&max_r) == max(u64) && read_done(&max_r))
+	zero_r := Reader{buf = {0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00}}
+	testing.expect(t, read_varint(&zero_r) == 0 && read_done(&zero_r))
+
+	// A text op whose reference offset is 2^64 or 2^53 is refused rather than wrapped to 0.
+	row := Id{1 << 32, 1}
+	base: Text
+	defer text_destroy(&base)
+	text_insert(&base, 0, transmute([]byte)string("ab"), 1)
+	b1, _ := text_close(&base, {1 << 16, 1})
+	c1 := Cell{row, DATA, .Piece, {1 << 16, 1}, b1}
+
+	offsets := [][]byte {
+		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}, // 2^64
+		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10}, // 2^53
+	}
+	for off in offsets {
+		x: Text
+		defer text_destroy(&x)
+		testing.expect_value(t, text_apply(&x, &c1), Text_Result.Changed)
+		body: [dynamic]byte
+		defer delete(body)
+		write_u64(&body, 2)
+		append(&body, 1, 2) // Insert, left = other piece
+		write_u64(&body, 1)
+		append(&body, ..off)
+		append(&body, 0) // right = edge
+		write_bytes(&body, transmute([]byte)string("X"))
+		c2 := Cell{row, DATA, .Piece, {2 << 16, 2}, body[:]}
+		_ = text_apply(&x, &c2)
+		testing.expect_value(t, text_string(&x), "ab")
+		testing.expect_value(t, len(x.waiting), 0)
+	}
+}
+
