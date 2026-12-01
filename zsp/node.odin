@@ -1208,7 +1208,9 @@ node_level :: proc(s: ^Session) {
 		return
 	}
 	n.whole = true // and, if it is becoming partial, it is one from its next start
-	store_checkpoint(&n.store) // so said before anything it takes from now on is counted on
+	if !store_checkpoint(&n.store) { // so said before anything it takes from now on is counted on
+		n.whole = n.whole_kept
+	}
 }
 
 // Rows awaiting their first full replica go out again on every new connection to one.

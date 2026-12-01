@@ -359,11 +359,10 @@ space_close :: proc(s: ^Space) {
 	}
 	if !zsp.store_sync(&s.node.store) {
 		report(.Error, "could not sync the log")
-	}
-	// Leaving a short tail to replay is cheaper than writing pages for it, for a relay; a device's, however little was
-	// written since, for what it let go of, and when lists were last watched, are written down only so.
-	if s.node.keys != nil || zsp.store_tail(&s.node.store) - s.node.checkpoint > 1 << 20 {
-		zsp.store_checkpoint(&s.node.store)
+	} else if s.node.keys != nil || zsp.store_tail(&s.node.store) - s.node.checkpoint > 1 << 20 {
+		if !zsp.store_checkpoint(&s.node.store) {
+			report(.Error, "could not write a checkpoint")
+		}
 	}
 	zsp.node_destroy(&s.node)
 	zsp.keyring_destroy(&s.keys)

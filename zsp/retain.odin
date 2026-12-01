@@ -86,7 +86,7 @@ node_retain_due :: proc(n: ^Node) -> u64 {
 
 @(private)
 retaining :: proc(n: ^Node) -> bool {
-	return !n.full && n.own && !store_lazy(&n.store) && (n.keep.age > 0 || n.keep.bytes > 0)
+	return !n.failed && !n.full && n.own && !store_lazy(&n.store) && (n.keep.age > 0 || n.keep.bytes > 0)
 }
 
 // When a client here begins or ceases to watch a range: the lists in it were watched just now.
@@ -146,7 +146,10 @@ node_retain :: proc(n: ^Node) -> (more: bool) {
 	}
 	if !r.running && r.unsaved != 0 && n.now >= r.unsaved + RETAIN_SAVE {
 		r.unsaved = 0
-		store_checkpoint(&n.store)
+		if !store_checkpoint(&n.store) {
+			retain_reset(r)
+			return false
+		}
 	}
 	if !r.running {
 		if r.due == 0 || n.now < r.due {
@@ -212,7 +215,11 @@ retain_done :: proc(n: ^Node) {
 	r := &n.retain
 	if n.forgot != r.forgot {
 		// Written down at once, so that what went stays gone however the node stops, and its room is had again.
-		store_checkpoint(&n.store)
+		if !store_checkpoint(&n.store) {
+			retain_reset(r)
+			r.due = 0
+			return
+		}
 	}
 	retain_reset(r)
 	r.due, r.left, r.ended = 0, store_held(&n.store), n.now

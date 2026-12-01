@@ -1091,3 +1091,105 @@ review_file_disk_make_closes_tree_on_remap_fail :: proc(t: ^testing.T) {
 	testing.expect(t, !file_disk_make(&d), "second file_disk_make succeeded with unmapped tree")
 }
 
+
+// On close, a space must not attempt store_checkpoint after store_sync fails, and must report a failed checkpoint.
+@(test)
+space_close_checks_sync_and_checkpoint_errors :: proc(t: ^testing.T) {
+	Close_Disk :: struct {
+		m:              zsp.Memory_Disk,
+		fail_log_sync:  bool,
+		fail_page_sync: bool,
+		page_writes:    int,
+	}
+	make_disk :: proc(cd: ^Close_Disk) -> zsp.Disk {
+		d := zsp.memory_disk(&cd.m)
+		d.data = cd
+		d.log_write = proc(data: rawptr, off: u64, bytes: []byte) -> bool {
+			c := (^Close_Disk)(data)
+			return zsp.memory_disk(&c.m).log_write(&c.m, off, bytes)
+		}
+		d.log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
+			c := (^Close_Disk)(data)
+			return zsp.memory_disk(&c.m).log_read(&c.m, off, into)
+		}
+		d.log_end = proc(data: rawptr) -> u64 {
+			c := (^Close_Disk)(data)
+			return zsp.memory_disk(&c.m).log_end(&c.m)
+		}
+		d.log_drop = proc(data: rawptr, seg: u64) {
+			c := (^Close_Disk)(data)
+			zsp.memory_disk(&c.m).log_drop(&c.m, seg)
+		}
+		d.log_truncate = proc(data: rawptr, off: u64) {
+			c := (^Close_Disk)(data)
+			zsp.memory_disk(&c.m).log_truncate(&c.m, off)
+		}
+		d.log_sync = proc(data: rawptr) -> bool {
+			c := (^Close_Disk)(data)
+			if c.fail_log_sync {
+				return false
+			}
+			return zsp.memory_disk(&c.m).log_sync(&c.m)
+		}
+		d.page = proc(data: rawptr, no: zsp.Page_No) -> ^zsp.Page {
+			return (^Close_Disk)(data).m.pages[no]
+		}
+		d.page_write = proc(data: rawptr, no: zsp.Page_No, bytes: []byte) -> bool {
+			c := (^Close_Disk)(data)
+			c.page_writes += 1
+			return zsp.memory_disk(&c.m).page_write(&c.m, no, bytes)
+		}
+		d.page_sync = proc(data: rawptr) -> bool {
+			c := (^Close_Disk)(data)
+			if c.fail_page_sync {
+				return false
+			}
+			return zsp.memory_disk(&c.m).page_sync(&c.m)
+		}
+		return d
+	}
+
+	// 1. store_sync fails: report sync error and do NOT attempt store_checkpoint.
+	{
+		cd: Close_Disk
+		defer zsp.memory_disk_destroy(&cd.m)
+		sp := new(Space)
+		testing.expect(t, zsp.node_init(&sp.node, make_disk(&cd), {}, &sp.keys, true))
+		cell := zsp.Cell{{1, 1}, 16, .Value, {10, 1}, transmute([]byte)string("val")}
+		testing.expect_value(t, zsp.store_commit(&sp.node.store, {cell}), 1)
+
+		cd.fail_log_sync = true
+		q: testlog.Quiet
+		defer testlog.destroy(&q)
+		{
+			context.logger = testlog.quiet(t, &q, .Code_Under_Test, keep = true)
+			space_close(sp)
+		}
+
+		testing.expect(t, testlog.heard(&q, "could not sync the log"), "expected sync error to be reported")
+		testing.expect(t, !testlog.heard(&q, "checkpoint"), "should not attempt checkpoint after sync failure")
+		testing.expect_value(t, cd.page_writes, 0)
+	}
+
+	// 2. store_sync succeeds, store_checkpoint fails: report checkpoint error.
+	{
+		cd: Close_Disk
+		defer zsp.memory_disk_destroy(&cd.m)
+		sp := new(Space)
+		testing.expect(t, zsp.node_init(&sp.node, make_disk(&cd), {}, &sp.keys, true))
+		cell := zsp.Cell{{1, 1}, 16, .Value, {10, 1}, transmute([]byte)string("val")}
+		testing.expect_value(t, zsp.store_commit(&sp.node.store, {cell}), 1)
+
+		cd.fail_page_sync = true
+		q: testlog.Quiet
+		defer testlog.destroy(&q)
+		{
+			context.logger = testlog.quiet(t, &q, .Code_Under_Test, keep = true)
+			space_close(sp)
+		}
+
+		testing.expect(t, !testlog.heard(&q, "could not sync the log"))
+		testing.expect(t, testlog.heard(&q, "checkpoint"), "expected checkpoint error to be reported")
+	}
+}
+

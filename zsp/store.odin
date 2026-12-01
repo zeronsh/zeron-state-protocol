@@ -568,6 +568,9 @@ record_size :: proc(cells: []Cell) -> int {
 // Merges cells into the store and returns how many were news. The accepted ones become one atomic
 // log record; stale ones cost nothing.
 store_commit :: proc(s: ^Store, cells: []Cell, origin: u32 = 0, own := false) -> (accepted: int) {
+	if s.failed {
+		return 0
+	}
 	if s.flight.step != .None && len(s.dirty) > FLIGHT_DIRTY {
 		// What changed while a checkpoint is under way has come to as much as may be held: this waits for it.
 		if !flight_land(s) {
@@ -887,12 +890,16 @@ waste_gone :: proc(s: ^Store, seg: u64) {
 @(private)
 log_roll :: proc(s: ^Store) -> bool {
 	tail := store_tail(s)
+	before := len(s.buf)
 	if SEGMENT - tail % SEGMENT >= RECORD_HEAD {
 		mark: [RECORD_HEAD]byte
 		put_u64(mark[:], ROLLED)
 		append(&s.buf, ..mark[:])
 	}
-	store_flush(s) or_return
+	if !store_flush(s) {
+		resize(&s.buf, before)
+		return false
+	}
 	s.buf_base = (tail / SEGMENT + 1) * SEGMENT
 	clear(&s.buf)
 	s.flushed = 0
@@ -901,6 +908,9 @@ log_roll :: proc(s: ^Store) -> bool {
 
 // Hands buffered records to the disk. Cheap; call once per burst of work.
 store_flush :: proc(s: ^Store) -> bool {
+	if s.failed {
+		return false
+	}
 	if s.flushed < len(s.buf) {
 		if !s.disk.log_write(s.disk.data, s.buf_base + u64(s.flushed), s.buf[s.flushed:]) {
 			s.failed = true
@@ -985,6 +995,9 @@ store_flying :: proc(s: ^Store) -> bool {
 
 // Makes every commit so far durable.
 store_sync :: proc(s: ^Store) -> bool {
+	if s.failed {
+		return false
+	}
 	store_flush(s) or_return
 	if s.synced != store_tail(s) {
 		if !s.disk.log_sync(s.disk.data) {
