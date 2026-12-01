@@ -3162,6 +3162,39 @@ reoffered_is_queued_once :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// Nor is what awaits its first full replica, offered on a connection where it is still to be sent.
+@(test)
+outbox_is_queued_once :: proc(t: ^testing.T) {
+	state := seeded(153)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 1, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	phone := s.nodes[1]
+	sim_link(&s, 1, 0)
+	sim_settle(&s)
+	phone.node.now = sim_now(&s, phone)
+	id := node_id(&phone.node, 1)
+	place: [24]byte
+	put_u64(place[:], 1 << 32 | 5)
+	put_u64(place[8:], 5)
+	_ = node_write(&phone.node, {{id, PLACE, .Place, node_stamp(&phone.node), place[:]}})
+	sim_settle(&s)
+	ps := s.links[0].a
+	tree_put(&phone.node, &phone.node.outbox, {id[0], id[1], 0, 0, 0}, {})
+	rows :: proc(s: ^Session, id: Id) -> (n: int) {
+		for task in s.tasks[s.task_head:] {
+			n += int(task.kind == .Row && task.row == id)
+		}
+		return
+	}
+	outbox_send(ps)
+	outbox_send(ps)
+	testing.expect_value(t, rows(ps, id), 1)
+	sim_settle(&s)
+	free_all(context.temp_allocator)
+}
+
 // A window that its client has gone on from below is not cut short there; and what a full replica said of less than it,
 // is not taken for the whole of it: the whole is asked for, and kept up, before it is said to be settled.
 @(test)

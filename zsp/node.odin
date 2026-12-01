@@ -1228,7 +1228,7 @@ outbox_send :: proc(s: ^Session) {
 		}
 		info := roster_scope(&s.node.roster, row_scope(row))
 		if info != nil && (.Signed in info.flags || node_may_write(s.node, info.id)) {
-			append(&s.tasks, Task{kind = .Row, row = row})
+			push_row(s, row, false) // where queue says it is, and once
 		}
 	}
 	for k in gone {
