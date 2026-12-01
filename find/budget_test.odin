@@ -108,3 +108,167 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 		testing.expectf(t, c.answers[3].flags & 4 != 0, "%d rows: an Or of %d Has, more than MAX_SCANS, is not refused (flags %x)", rows, MAX_SCANS + 1, c.answers[3].flags)
 	}
 }
+
+// Each child of an And or Or is folded into its parent's running accumulator as soon as it is found, so Eval holds
+// about one Set per level of the question rather than one per part (before: Or(Has, Exists x 4094) held 4095 sets).
+@(test)
+eval_holds_one_set_per_level :: proc(t: ^testing.T) {
+	w: World
+	world_make(t, &w)
+	defer world_destroy(&w)
+	f: Finder
+	pages: Memory_Disk
+	finder_open(&f, &w.node, memory_disk(&pages), w.secret)
+	f.settled, f.pace = true, false
+	c := client_open(&w, &f)
+	defer {
+		zsp.session_close(c.session)
+		finder_close(&f)
+		client_free(&c)
+		memory_disk_destroy(&pages)
+	}
+	ROWS :: 200
+	hub: zsp.Id
+	for i in 0 ..< ROWS {
+		id := zsp.node_id(&w.node, 1)
+		if i == 0 {
+			hub = id
+		}
+		place := make([]byte, 24, context.temp_allocator)
+		l := list_of(1, 0)
+		zsp.put_u64(place, l[0])
+		zsp.put_u64(place[8:], l[1])
+		zsp.put_u64(place[16:], u64(i))
+		ref := make([]byte, 16, context.temp_allocator)
+		zsp.put_u64(ref, hub[0])
+		zsp.put_u64(ref[8:], hub[1])
+		text := fmt.tprintf("a text longer than a key, row %d%s", i, ", zz" if i % 10 == 0 else "")
+		testing.expect(t, zsp.node_write(&w.node, {
+			{row = id, slot = 1, kind = .Place, stamp = zsp.node_stamp(&w.node), body = place},
+			{row = id, slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)text},
+			{row = id, slot = 19, kind = .Value, stamp = zsp.node_stamp(&w.node), body = ref},
+		}))
+	}
+	// Warm the scope and columns first.
+	warm := make([dynamic]byte, context.temp_allocator)
+	zsp.write_varint(&warm, 1)
+	append(&warm, u8(Op.And), 2, u8(Op.Exists), u8(Kind.Bytes), 16, 0, u8(Op.Exists), u8(Kind.Id), 19, 0, 0, 0, 0)
+	zsp.write_varint(&warm, 1)
+	append(&warm, 0)
+	client_ask(t, &c, 1, warm[:])
+	for !finder_run(&f, 1 << 16) {
+	}
+	client_hear(t, &c)
+
+	run_eval :: proc(t: ^testing.T, f: ^Finder, src: []byte, name: string, max_sets: int) {
+		arena: Arena
+		defer arena_destroy(&arena)
+		q, ok := query_parse(src, arena_allocator(&arena))
+		testing.expectf(t, ok, "%s: query_parse failed", name)
+		if !ok {
+			return
+		}
+		query_prepare(&f.x, &q)
+		query_uses(&q, 1)
+		defer query_uses(&q, -1)
+		for !index_step(&f.x, 1 << 16) {
+		}
+		s := index_scope(&f.x, q.scope)
+		e: Eval
+		eval_begin(&e, s, &q.where_)
+		defer eval_destroy(&e)
+		peak, asked := 0, 0
+		for {
+			work := 64
+			done := eval_step(&e, &work, &asked)
+			peak = max(peak, len(e.done))
+			if done {
+				break
+			}
+		}
+		want := pred_rows(s, &q.where_)
+		defer set_destroy(&want)
+		got := &e.done[&q.where_]
+		testing.expectf(t, got.count == want.count, "%s: eval gave %d rows, pred_rows gave %d", name, got.count, want.count)
+		it := set_iterator(&want)
+		for row in set_next(&it) {
+			testing.expectf(t, set_has(got, row), "%s: missing row %d", name, row)
+		}
+		testing.expectf(t, peak <= max_sets, "%s: held %d sets in e.done at once, want <= %d", name, peak, max_sets)
+	}
+
+	// 1) The exact repro shape: Or(Has(", zz"), Exists(slot 16) x 4094) — 4096 preds total, depth 2.
+	{
+		q := make([dynamic]byte, context.temp_allocator)
+		zsp.write_varint(&q, 1)
+		append(&q, u8(Op.Or))
+		zsp.write_varint(&q, 4095)
+		append(&q, u8(Op.Has), u8(Kind.Bytes), 16, 0)
+		zsp.write_bytes(&q, transmute([]byte)string(", zz"))
+		for _ in 0 ..< 4094 {
+			append(&q, u8(Op.Exists), u8(Kind.Bytes), 16, 0)
+		}
+		append(&q, 0, 0, 0)
+		zsp.write_varint(&q, 10)
+		append(&q, 0)
+		run_eval(t, &f, q[:], "Or(Has, Exists x 4094)", 2)
+	}
+
+	// 2) And(Has(", zz"), Exists(slot 16) x 200) — depth 2.
+	{
+		q := make([dynamic]byte, context.temp_allocator)
+		zsp.write_varint(&q, 1)
+		append(&q, u8(Op.And))
+		zsp.write_varint(&q, 201)
+		append(&q, u8(Op.Has), u8(Kind.Bytes), 16, 0)
+		zsp.write_bytes(&q, transmute([]byte)string(", zz"))
+		for _ in 0 ..< 200 {
+			append(&q, u8(Op.Exists), u8(Kind.Bytes), 16, 0)
+		}
+		append(&q, 0, 0, 0)
+		zsp.write_varint(&q, 10)
+		append(&q, 0)
+		run_eval(t, &f, q[:], "And(Has, Exists x 200)", 2)
+	}
+
+	// 3) Nested multi-level tree with wide Or/And, Not, Ref, Back, and costly leaf.
+	{
+		q := make([dynamic]byte, context.temp_allocator)
+		zsp.write_varint(&q, 1)
+		append(&q, u8(Op.Or))
+		zsp.write_varint(&q, 21)
+		for _ in 0 ..< 20 {
+			append(&q, u8(Op.Exists), u8(Kind.Bytes), 18, 0) // empty
+		}
+		append(&q, u8(Op.And))
+		zsp.write_varint(&q, 21)
+		for _ in 0 ..< 20 {
+			append(&q, u8(Op.Exists), u8(Kind.Bytes), 16, 0)
+		}
+		append(&q, u8(Op.Not), u8(Op.Back), u8(Kind.Id), 19, 0)
+		zsp.write_varint(&q, 1)
+		zsp.write_varint(&q, 1)
+		zsp.write_varint(&q, 1 << 40)
+		append(&q, u8(Op.Ref), u8(Kind.Id), 19, 0)
+		zsp.write_varint(&q, 1)
+		append(&q, u8(Op.Has), u8(Kind.Bytes), 16, 0)
+		zsp.write_bytes(&q, transmute([]byte)string(", zz"))
+		append(&q, 0, 0, 0)
+		zsp.write_varint(&q, 10)
+		append(&q, 0)
+		run_eval(t, &f, q[:], "nested Or/And/Not/Back/Ref/Has", 6)
+	}
+
+	// 4) Costly leaf directly at root.
+	{
+		q := make([dynamic]byte, context.temp_allocator)
+		zsp.write_varint(&q, 1)
+		append(&q, u8(Op.Has), u8(Kind.Bytes), 16, 0)
+		zsp.write_bytes(&q, transmute([]byte)string(", zz"))
+		append(&q, 0, 0, 0)
+		zsp.write_varint(&q, 10)
+		append(&q, 0)
+		run_eval(t, &f, q[:], "root Has", 1)
+	}
+}
+
