@@ -289,7 +289,7 @@ export class Node {
       secret = crypto.getRandomValues(new Uint8Array(32));
       store.keep("device", secret);
     } else if (secret.length !== 32) {
-      throw new Error(`the device's secret kept here is ${secret.length} bytes, not 32: it is left as it is, and the node does not start`);
+      throw new Error(`the device's secret kept here is ${secret.length} bytes, not 32: it is left as it is, and the node does not start (see docs/web.md, on a store that will not open)`);
     }
     d.#secret = secret;
     const at = wasm.buffer(96);

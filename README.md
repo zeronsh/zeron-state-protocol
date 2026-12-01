@@ -147,6 +147,14 @@ node there keeps, fail while one runs. Keep the directory on a disk of the machi
 zspd and Node refuse one they can tell is (NFS, SMB, AFS, 9p, cluster file systems, shared folders of virtual machines, network
 drives on Windows, and on macOS whatever the system does not call local). See host/hold.odin.
 
+A store that will not open: a node, or a zspd command, that cannot read what it keeps does not go on without it. That is the
+device's key (`device.key`), a space's `keys`, `roster` or `roster.old`, the `token` or `relay` file, or a store's log or
+pages. It says which file, and leaves it as it is. None is made anew in its place: the device's key is the device, which every
+space's roster names, and a space's keys are all that open what was sealed under them. Make the file readable again (its
+owner and mode, the disk, on Windows whatever holds it open) and start again. Only to abandon the device for good, remove
+`device.key`, and the spaces' directories with it: the next start makes a new device, a stranger to every space, to be
+admitted again as any other is. The same holds of a Node device's directory; in a browser, see [docs/web.md](docs/web.md).
+
 On Linux, a node asks for a 2 MiB receive buffer for its direct links' UDP socket. Unprivileged, the kernel holds it
 to `net.core.rmem_max` (212992 by default, granted as twice that), and everything works as it is: what a full buffer
 drops is sent again. Optionally, so that a fast link loses less while the node is busy, let it have the whole 2 MiB,

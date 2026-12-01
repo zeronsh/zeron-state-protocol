@@ -149,12 +149,12 @@ device_secret_read :: proc(path: string) -> (secret: zsp.Key32, read: Read) {
 	switch read {
 	case .Read:
 		if len(data) != len(secret) {
-			report(.Error, path, " is not a device's secret, not being 32 bytes: it is left as it is, and nothing starts")
+			report(.Error, path, " is not a device's secret, not being 32 bytes: it is left as it is, and nothing starts (see README.md, on a store that will not open)")
 			return {}, .Failed
 		}
 		copy(secret[:], data)
 	case .Failed:
-		report(.Error, path, " could not be read: it is left as it is, as no other secret may stand in for this device's, and nothing starts")
+		report(.Error, path, " could not be read: it is left as it is, as no other secret may stand in for this device's, and nothing starts (see README.md, on a store that will not open)")
 	case .Absent:
 	}
 	return
@@ -179,13 +179,41 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 	}
 	s.disk.host = h
 	staging_clear(s.dir)
+	// What the space keeps beside its store, read before anything else: the keys learnt, without which all sealed under
+	// them is lost, and the roster, and the one before it. One that could not be read, or is not sound, is none of them
+	// all the same: taken for none, as it was, the space went on without it, and kept what it learnt next in its place,
+	// the keys learnt before and every roster's changes since lost for good. So the space does not open, and it is all
+	// left as it is. Only one certainly not there is none.
+	kept_read := Read.Absent
+	keys_kept: []byte
+	if !h.relay {
+		keys_kept, kept_read = read_file_said(file_in(s.dir, "keys"), context.temp_allocator)
+	}
+	roster, roster_read := read_file_said(file_in(s.dir, "roster"), context.temp_allocator)
+	before, before_read := read_file_said(file_in(s.dir, "roster.old"), context.temp_allocator)
 	keys: ^zsp.Keyring
 	if !h.relay {
 		zsp.keyring_init(&s.keys, h.secret)
 		keys = &s.keys
-		if kept, read := read_file(file_in(s.dir, "keys"), context.temp_allocator); read {
-			zsp.keyring_load(keys, kept)
-		}
+	}
+	unread := ""
+	switch {
+	case kept_read == .Failed:
+		unread = "keys"
+	case kept_read == .Read && !zsp.keyring_load(keys, keys_kept):
+		unread = "keys, not being sound,"
+	case roster_read == .Failed:
+		unread = "roster"
+	case before_read == .Failed:
+		unread = "roster.old"
+	}
+	if unread != "" {
+		report(.Error, "the space's ", unread, " could not be read in ", s.dir, ": it is left as it is, and the space does not open (see README.md, on a store that will not open)")
+		file_disk_close(&s.disk)
+		zsp.keyring_destroy(&s.keys)
+		delete(s.dir)
+		free(s)
+		return nil
 	}
 	s.node.now = now_ms()
 	if !zsp.node_init(&s.node, file_disk(&s.disk), id, keys, h.full || h.relay) {
@@ -205,10 +233,14 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 		report(.Info, "this store was a full replica's: it is one until it is level with another, and partial from then on")
 	}
 	zsp.node_keep(&s.node, h.keep)
-	if bytes, read := read_file(file_in(s.dir, "roster"), context.temp_allocator); read {
-		before, _ := read_file(file_in(s.dir, "roster.old"), context.temp_allocator)
-		if !zsp.node_resume(&s.node, before, bytes) {
-			report(.Warning, "the saved roster is not sound")
+	if roster_read == .Read {
+		if !zsp.node_resume(&s.node, before, roster) {
+			report(.Error, "the space's roster in ", s.dir, " is not sound: it is left as it is, and the space does not open (see README.md, on a store that will not open)")
+			zsp.node_destroy(&s.node)
+			zsp.keyring_destroy(&s.keys)
+			delete(s.dir)
+			free(s)
+			return nil
 		} else if !h.relay && !zsp.node_member(&s.node) {
 			report(.Warning, "this device does not belong to the space")
 		}
@@ -277,7 +309,13 @@ roster_keep :: proc(dir: string, space: zsp.Key32, bytes: []byte, after: []byte 
 	lock := file_lock(file_in(dir, "roster.lock")) or_return
 	defer file_unlock(lock)
 	path := file_in(dir, "roster")
-	old, read := read_file(path, context.temp_allocator)
+	old, said := read_file_said(path, context.temp_allocator)
+	if said == .Failed {
+		// Which may be newer than this one: replaced, a roster's changes since, as who was let go of, would be undone.
+		report(.Error, path, " could not be read: it is left as it is, and no roster is kept in its place (see README.md, on a store that will not open)")
+		return false, false
+	}
+	read := said == .Read
 	if after != nil && (!read || string(old) != string(after)) {
 		return string(old) == string(bytes), true
 	}
