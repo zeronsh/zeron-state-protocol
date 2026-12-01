@@ -4511,7 +4511,7 @@ a_comparison_said_over_and_over_queues_little :: proc(t: ^testing.T) {
 	clear(&b.at.fills[1])
 	clear(&b.at.queued[0])
 	clear(&b.at.queued[1])
-	b.at.task_head, b.at.first_head, b.at.fills_head = 0, 0, {}
+	b.at.task_head, b.at.first_head, b.at.fills_head, b.at.peer_tasks = 0, 0, {}, 0
 	b.at.fill_stale = {b.at.fill_ready, b.at.fill_ready}
 }
 
@@ -4550,7 +4550,7 @@ the_stale_are_told_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, tasks_pending(at_a) - before, 1)
 }
 
-// However it came to be owed so much, a peer owed more than it could be for all it may watch is ended.
+// However it came to be owed so much by peer frames, a peer past TASKS_MAX is ended; own tasks do not count toward it.
 @(test)
 owed_too_much_ends :: proc(t: ^testing.T) {
 	state := seeded(150)
@@ -4558,10 +4558,69 @@ owed_too_much_ends :: proc(t: ^testing.T) {
 	b: Bounded
 	bounded_init(t, &b)
 	defer sim_destroy(&b.s)
-	row := bounded_row(t, &b, 1)
-	resize(&b.at.tasks, len(b.at.tasks) + TASKS_MAX)
-	testing.expect(t, !session_input(b.at, bounded_want({row}, 1)))
+	row1 := bounded_row(t, &b, 1)
+	row2 := bounded_row(t, &b, 1)
+	// Own (non-peer) tasks above TASKS_MAX do not trip the backstop.
+	base := len(b.at.tasks)
+	resize(&b.at.tasks, base + TASKS_MAX)
+	testing.expect(t, session_input(b.at, bounded_want({row1}, 1)))
+	testing.expect_value(t, b.at.fault, Fault.None)
+	// Peer-queued tasks past TASKS_MAX still end the session with Fault.Failed.
+	b.at.peer_tasks = TASKS_MAX
+	testing.expect(t, !session_input(b.at, bounded_want({row2}, 1)))
 	testing.expect_value(t, b.at.fault, Fault.Failed)
 	clear(&b.at.tasks)
-	b.at.task_head = 0
+	b.at.task_head, b.at.peer_tasks = 0, 0
+}
+
+// A device with more than TASKS_MAX of its own offline rows still syncs all of them when it reaches a full replica:
+// TASKS_MAX counts only tasks queued by peer frames, never the node's own outbox or its pushes.
+@(test)
+big_outbox_syncs_past_tasks_max :: proc(t: ^testing.T) {
+	state := seeded(154)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 1, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	server, phone := s.nodes[0], s.nodes[1]
+	list := List{1 << 32 | 5, 5}
+	N :: 140_000
+	#assert(N > TASKS_MAX)
+	batch := make([dynamic]Cell, 0, 500)
+	defer delete(batch)
+	places := make([][24]byte, 500)
+	defer delete(places)
+	for base := 0; base < N; base += 500 {
+		clear(&batch)
+		count := min(500, N - base)
+		for i in 0 ..< count {
+			idx := u64(base + i + 1)
+			row := Id{1 << 32 | 1, idx}
+			put_u64(places[i][0:], list[0])
+			put_u64(places[i][8:], list[1])
+			put_u64(places[i][16:], idx)
+			append(&batch, Cell{row, PLACE, .Place, node_stamp(&phone.node), places[i][:]})
+		}
+		testing.expect(t, node_write(&phone.node, batch[:]))
+		free_all(context.temp_allocator)
+	}
+	sim_link(&s, 1, 0)
+	ps, ss := s.links[0].a, s.links[0].b
+	// Complete the Hello exchange: phone's on_hello calls outbox_send, queueing all N > TASKS_MAX rows at once.
+	_ = sim_pass(&s, ps, ss)
+	_ = sim_pass(&s, ss, ps)
+	testing.expect_value(t, ps.fault, Fault.None)
+	testing.expect(t, !ps.closing)
+	testing.expectf(t, tasks_pending(ps) >= N, "expected outbox_send to queue at least %d tasks, got %d", N, tasks_pending(ps))
+	testing.expect_value(t, ps.peer_tasks, 0)
+	sim_settle(&s)
+	testing.expect_value(t, ps.fault, Fault.None)
+	testing.expect(t, !ps.closing)
+	testing.expect_value(t, ps.peer_tasks, 0)
+	testing.expect_value(t, ss.peer_tasks, 0)
+	got := store_range(&server.node.store, list_lo(list), list_hi(list)).count
+	testing.expect_value(t, got, N)
+	scan := tree_scan(&phone.node, phone.node.outbox, KEY_MIN, KEY_MAX)
+	_, remaining := tree_next(&scan)
+	testing.expect(t, !remaining, "outbox should be empty once all rows are acknowledged")
 }
