@@ -62,6 +62,7 @@ Stream :: struct {
 	failing:   time.Tick, // this end failed the WebSocket connection, and lets go of it by then at the latest: see stream_fail
 	half_shut: bool, // and has said all it will, its Close last, and shut its half of the socket
 	source:    net.Address, // whom it was accepted from, if it was: see stream_admit
+	linger:    bool, // its Close is its own, failing the connection: once it has gone, the peer is waited for to hang up
 }
 
 // Of the streams accepted and not yet in a session (handshaking, as HANDSHAKE_WAIT times them), so many at most in all:
@@ -230,13 +231,12 @@ FAIL_QUEUED_MOST :: 64 << 10
 @(private)
 stream_fail :: proc(s: ^Stream, code: u16) {
 	s.shut = true
-	queued := false
 	if !s.closing {
 		s.pong_owed, s.text_owed = false, false
 		why := [2]byte{byte(code >> 8), byte(code)}
 		stream_put(s, .Close, why[:]) // sealed, by TLS too, and masked if this end dialled: before either is let go of
 		s.closing = true
-		queued = true
+		s.linger = true
 	}
 	delete(s.pieces)
 	s.pieces = nil
@@ -251,8 +251,17 @@ stream_fail :: proc(s: ^Stream, code: u16) {
 		s.tls = nil
 	}
 	stream_detach(s)
-	if !queued {
-		return // its last words were said already, or are being said: let go of once they have gone, as ever
+	stream_bound(s) // its own Close, or last words said already: either way, not waited for for ever
+}
+
+// A stream that is closing, all it will say queued, is let go of once that has gone (and, after a Close of its own, once
+// the peer hangs up), or FAIL_WAIT on, whichever is first; or at once, as one whose peer reads nothing would never take
+// it anyway, beyond FAILING_MOST such streams or with more than FAIL_QUEUED_MOST queued. So no peer that stops reading
+// holds a closing stream, its descriptor, what is queued for it and its session, for ever.
+@(private)
+stream_bound :: proc(s: ^Stream) {
+	if s.failing != {} || s.dead {
+		return
 	}
 	if s.host.failing >= FAILING_MOST || len(s.out) - s.sent > FAIL_QUEUED_MOST {
 		s.dead = true // let go of at once
@@ -480,6 +489,10 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 			}
 			s.shut = true
 			used = len(s.in_buf)
+			// Its session ends now, its peers told, not once the answer has gone, which a peer that reads nothing never
+			// lets it; and it is let go of then, or FAIL_WAIT on.
+			stream_detach(s)
+			stream_bound(s)
 			return true
 		}
 	}
@@ -639,7 +652,7 @@ stream_flush :: proc(s: ^Stream) {
 		}
 	}
 	if s.closing && s.send_op == nil && len(s.out) == s.sent {
-		if s.failing == {} {
+		if !s.linger {
 			stream_close(s)
 		} else if !s.half_shut {
 			// All said, the Close last: what the peer says now is not read, and closing with it unread would reset the
@@ -715,6 +728,8 @@ stream_fill :: proc(s: ^Stream, more: bool, upto := OUT_HIGH) {
 	}
 	if more && s.session.closing && len(zsp.session_output(s.session)) == 0 {
 		s.closing = true // all has been said, the reason last
+		stream_detach(s) // and the session is done with: let go of now, as its last words wait to go
+		stream_bound(s)
 	}
 }
 
@@ -897,7 +912,7 @@ dialers_run :: proc(h: ^Host, now: time.Tick) {
 					continue
 				}
 			}
-			if !d.stream.pinged && quiet >= PING_IDLE && d.admitted {
+			if !d.stream.pinged && quiet >= PING_IDLE && d.admitted && !d.stream.closing { // nothing after a Close (5.5.1)
 				d.stream.pinged = true
 				d.stream.quiet_at = now
 				stream_put(d.stream, .Ping, nil)
