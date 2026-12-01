@@ -459,3 +459,65 @@ nonsense_does_not_wait :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(x.waiting), 0)
 	testing.expect_value(t, strings.count(text_string(&x), "!"), 1)
 }
+
+// A sealed piece whose id (or re-keyed salt on collision) names the piece being typed here must rebuild rather than
+// take over the open piece or be silently dropped: the caller seals what was typed and rebuilds in stamp order so
+// every replica converges.
+@(test)
+piece_colliding_with_open_rebuilds :: proc(t: ^testing.T) {
+	row := Id{1 << 32, 1}
+	// Make an attacker piece using the same piece id (77) as Alice's open piece.
+	make_piece :: proc(row: Id, id: u64, stamp: Stamp, s: string) -> Cell {
+		e: Text
+		defer text_destroy(&e)
+		text_insert(&e, 0, transmute([]byte)s, id)
+		body, _ := text_close(&e, stamp)
+		return Cell{row, DATA, .Piece, stamp, body}
+	}
+	evil := make_piece(row, 77, {10 << 16, 999}, "evil")
+
+	// Case 1: direct id == t.open collision.
+	a: Text
+	defer text_destroy(&a)
+	text_insert(&a, 0, transmute([]byte)string("alice"), 77)
+	testing.expect_value(t, a.open, u64(77))
+	testing.expect_value(t, text_apply(&a, &evil), Text_Result.Rebuild)
+	// Alice's open piece was not overwritten or stamped by the incoming cell.
+	testing.expect_value(t, a.open, u64(77))
+	testing.expect_value(t, a.pieces[a.numbers[77]].stamp, Stamp{})
+	testing.expect_value(t, text_string(&a), "alice")
+
+	// Case 2: same collision inside a bundle.
+	bundle := text_bundle({evil})
+	defer delete(bundle.body)
+	bundle.stamp = {11 << 16, 998}
+	testing.expect_value(t, text_apply(&a, &bundle), Text_Result.Rebuild)
+	testing.expect_value(t, a.pieces[a.numbers[77]].stamp, Stamp{})
+	testing.expect_value(t, text_string(&a), "alice")
+
+	// Sealing Alice's open piece and rebuilding in stamp order converges with another replica.
+	alice_body, ok := text_close(&a, {20 << 16, 888})
+	testing.expect(t, ok)
+	alice_cell := Cell{row, DATA, .Piece, {20 << 16, 888}, alice_body}
+	r1, r2: Text
+	defer text_destroy(&r1)
+	defer text_destroy(&r2)
+	testing.expect(t, text_apply(&r1, &evil) == .Changed && text_apply(&r1, &alice_cell) == .Changed)
+	testing.expect(t, text_apply(&r2, &alice_cell) == .Changed && text_apply(&r2, &evil) == .Rebuild)
+	text_destroy(&r2)
+	r2 = {}
+	testing.expect(t, text_apply(&r2, &evil) == .Changed && text_apply(&r2, &alice_cell) == .Changed)
+	testing.expect_value(t, text_string(&r1), text_string(&r2))
+	testing.expect(t, strings.contains(text_string(&r1), "alice") && strings.contains(text_string(&r1), "evil"))
+
+	// Case 3: collision on an already-sealed piece whose re-keyed stamp.salt equals t.open.
+	base := make_piece(row, 50, {5 << 16, 500}, "base")
+	evil2 := make_piece(row, 50, {10 << 16, 77}, "evil2")
+	c: Text
+	defer text_destroy(&c)
+	testing.expect_value(t, text_apply(&c, &base), Text_Result.Changed)
+	text_insert(&c, text_len(&c), transmute([]byte)string("alice"), 77)
+	testing.expect_value(t, c.open, u64(77))
+	testing.expect_value(t, text_apply(&c, &evil2), Text_Result.Rebuild)
+	testing.expect_value(t, c.pieces[c.numbers[77]].stamp, Stamp{})
+}

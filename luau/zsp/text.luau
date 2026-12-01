@@ -730,6 +730,9 @@ local function apply_piece(t: Text, name: string, stamp: string, ops: string): R
 	if id == NOBODY then
 		return "same" -- the edge of the document is nobody's piece
 	end
+	if id == t.open then
+		return "rebuild" -- a sealed piece cannot claim the writer's own open piece
+	end
 	local p = t.pieces[id]
 	if p and p.stamp == stamp then
 		return "same"
@@ -739,7 +742,13 @@ local function apply_piece(t: Text, name: string, stamp: string, ops: string): R
 			return "rebuild"
 		end
 		id = string.sub(stamp, 9)
-		if id == NOBODY or t.pieces[id] then
+		if id == NOBODY then
+			return "same"
+		end
+		if id == t.open then
+			return "rebuild"
+		end
+		if t.pieces[id] then
 			return "same"
 		end
 	end

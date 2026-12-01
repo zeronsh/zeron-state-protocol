@@ -721,12 +721,15 @@ function shownIs(p: Piece, ops: Uint8Array): boolean {
 function applyPiece(t: Text, name: string, stamp: string, ops: Uint8Array): Result {
   let id = name;
   if (id === NOBODY) return "same"; // the edge of the document is nobody's piece
+  if (id === t.open) return "rebuild"; // a sealed piece cannot claim the writer's own open piece
   const p = t.pieces.get(id);
   if (p !== undefined && p.stamp === stamp) return "same";
   if (p !== undefined && p.stamp !== "") {
     if (stamp < p.stamp) return "rebuild";
     id = stamp.slice(8);
-    if (id === NOBODY || t.pieces.has(id)) return "same";
+    if (id === NOBODY) return "same";
+    if (id === t.open) return "rebuild";
+    if (t.pieces.has(id)) return "same";
   }
   const piece = pieceOf(t, id);
   if (piece.fed > ops.length || !shownIs(piece, ops)) return "rebuild";
