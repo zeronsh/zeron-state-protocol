@@ -1,0 +1,258 @@
+diff --git a/zsp/rpc.odin b/zsp/rpc.odin
+index 7cfe9b8..319b4fa 100644
+--- a/zsp/rpc.odin
++++ b/zsp/rpc.odin
+@@ -1,5 +1,6 @@
+ package zsp
+ 
++import "base:runtime"
+ import "core:slice"
+ import "core:strings"
+ 
+@@ -13,6 +14,11 @@ import "core:strings"
+ 
+ CALL_WINDOW :: 256 << 10 // bytes a side may send before the other grants more
+ MAX_CALLS :: 4096
++// Of those, at most so many begun by any one session, so that no one peer or client takes every place.
++MAX_CALLS_EACH :: MAX_CALLS / 4
++// No call is put to a session with more than this waiting for it already: what one ended at once (Cancel) left of its
++// first message stays queued, so calls begun and ended over and over would otherwise grow it without bound.
++CALLS_QUEUE :: 16 * CALL_WINDOW
+ MAX_METHOD :: 255
+ MAX_SERVED :: 256 // methods a local client serves at once
+ MAX_FLOW :: 1024 // of anything but data
+@@ -89,7 +95,9 @@ rpc_destroy :: proc(n: ^Node) {
+ @(private)
+ on_serve :: proc(s: ^Session, r: ^Reader) {
+ 	n := s.node
+-	scope := Scope(read_varint(r))
++	scope_said := read_varint(r)
++	scope := Scope(scope_said)
++	r.bad ||= scope_said > u64(max(Scope)) // not a scope: never cut down to one
+ 	on := read_u8(r) == 1
+ 	method := string(read_bytes(r))
+ 	// Whether it may is asked when a call comes: rights come and go.
+@@ -126,7 +134,9 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
+ 	n := s.node
+ 	id := read_varint(r)
+ 	device := read_key32(r)
+-	scope := Scope(read_varint(r))
++	scope_said := read_varint(r)
++	scope := Scope(scope_said)
++	r.bad ||= scope_said > u64(max(Scope)) // not a scope: never cut down to one
+ 	method := string(read_bytes(r))
+ 	who := read_bytes(r)
+ 	local := s.role == .Open
+@@ -146,10 +156,14 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
+ 		call_flow(n, &to, CALLEE, .Fault, {u8(f)})
+ 		end_release(n, from)
+ 	}
++	begun := 0 // by this session, of those not over
+ 	for c in n.calls {
+-		if c.ends[CALLER].session == from.session && c.ends[CALLER].id == id {
+-			r.bad = true // an id may be used again only once its call is over
+-			return
++		if c.ends[CALLER].session == from.session {
++			if c.ends[CALLER].id == id {
++				r.bad = true // an id may be used again only once its call is over
++				return
++			}
++			begun += 1
+ 		}
+ 	}
+ 	caller := s.peer
+@@ -169,7 +183,7 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
+ 	case !allowed:
+ 		refuse(n, from, .Denied)
+ 		return
+-	case len(n.calls) >= MAX_CALLS:
++	case len(n.calls) >= MAX_CALLS || begun >= MAX_CALLS_EACH:
+ 		refuse(n, from, .Busy)
+ 		return
+ 	case len(body) > CALL_WINDOW || len(method) > MAX_METHOD:
+@@ -198,8 +212,9 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
+ 	if !local || device == n.keys.device {
+ 		// Answered here: by the host, if it serves the method, and otherwise by a local client that does.
+ 		if caller = caller if !local else n.keys.device; len(who) == 0 || !device_vouches(n, caller, scope) {
++			// For whom is at most MAX_AS (SPEC §12): a subject longer, which nothing here caps, is said as none.
+ 			m := roster_member(&n.roster, caller)
+-			who = m.subject if m != nil else nil
++			who = m.subject if m != nil && len(m.subject) <= MAX_AS else nil
+ 		}
+ 		if n.host.method != nil {
+ 			to.session, to.host = SELF, true
+@@ -240,6 +255,10 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
+ 			refuse(n, from, .Unserved)
+ 			return
+ 		}
++		if session_backlog_beyond(server, len(body) + 512, CALLS_QUEUE) {
++			refuse(n, from, .Busy)
++			return
++		}
+ 		to.session = server.id
+ 		append(&n.calls, c)
+ 		call_put(&server.out, server, to.id, caller, scope, method, who, body)
+@@ -280,6 +299,9 @@ call_out :: proc(n: ^Node, c: ^Call, device: Key32, method: string, who, body: [
+ 	if p == nil || p.closing {
+ 		return .Unreachable
+ 	}
++	if session_backlog_beyond(p, len(body) + 512, CALLS_QUEUE) {
++		return .Busy
++	}
+ 	to.session = p.id
+ 	flush_changes(p) // it may be about them
+ 	cells_close(p)
+@@ -440,14 +462,21 @@ on_flow :: proc(s: ^Session, r: ^Reader) {
+ 		r.bad = true
+ 		return
+ 	}
+-	// What is passed on is taken as said by whoever it is told to: what cannot be is the fault of who said it.
++	// What is passed on is taken as said by whoever it is told to: what cannot be is the fault of who said it. A Fault is
++	// its code alone, one of those there are to send (Cancelled is never sent as one); End and Cancel are nothing more.
+ 	#partial switch kind {
+ 	case .Credit:
+ 		credit := Reader{buf = payload}
+ 		_ = read_varint(&credit)
+ 		r.bad = credit.bad || credit.pos != len(payload)
+ 	case .Fault:
+-		r.bad = len(payload) == 0
++		r.bad = len(payload) != 1 || payload[0] < u8(Call_Fault.Denied) || payload[0] > u8(max(Call_Fault))
++	case .End, .Cancel:
++		r.bad = len(payload) != 0
++	case .Data:
++		if len(payload) == 0 {
++			return // a message of nothing: nothing to pass on
++		}
+ 	}
+ 	if r.bad {
+ 		return
+@@ -483,6 +512,9 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
+ 			return
+ 		}
+ 	case .End:
++		if from.ended {
++			return // said once: passed on once
++		}
+ 		from.ended = true
+ 		over = to.ended
+ 	case .Fault, .Cancel:
+@@ -492,8 +524,11 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
+ 		credit := Reader{buf = payload}
+ 		was := to.granted
+ 		to.granted = min(to.granted + int(min(read_varint(&credit), 16 * CALL_WINDOW)), 16 * CALL_WINDOW)
++		if to.granted <= was {
++			return // credit of nothing more: nothing to pass on
++		}
+ 		w := make([dynamic]byte, 0, 10, context.temp_allocator)
+-		write_varint(&w, u64(max(to.granted - was, 0)))
++		write_varint(&w, u64(to.granted - was))
+ 		payload = w[:]
+ 	case:
+ 		return
+@@ -745,16 +780,24 @@ reach_tell :: proc(n: ^Node, only: ^Session = nil) {
+ 	if n.keys == nil {
+ 		return
+ 	}
++	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
++	// Who may be told of, once, and for whom each is: the roster's active members, so that one let go of since a relay last
++	// said who is there is no longer told of, and none is looked for in the roster again and again.
++	subjects := make(map[Key32][]byte, len(n.roster.members), context.temp_allocator)
++	for &m in n.roster.members {
++		if member_active(&m) {
++			subjects[m.device] = m.subject
++		}
++	}
+ 	for to in n.sessions {
+ 		if to.role != .Open || !to.ready || (only != nil && to != only) {
+ 			continue
+ 		}
+ 		cells_close(to)
+ 		at := frame_begin(&to.out, .Presence)
+-		put :: proc(n: ^Node, w: ^[dynamic]byte, at: int, device: Key32) -> bool {
++		put :: proc(subjects: map[Key32][]byte, w: ^[dynamic]byte, at: int, device: Key32) -> bool {
+ 			device := device
+-			m := roster_member(&n.roster, device)
+-			subject := m.subject if m != nil else nil
++			subject := subjects[device]
+ 			if len(w) - at + 32 + 9 + len(subject) > MAX_FRAME - 16 {
+ 				return false
+ 			}
+@@ -762,23 +805,23 @@ reach_tell :: proc(n: ^Node, only: ^Session = nil) {
+ 			write_bytes(w, subject)
+ 			return true
+ 		}
+-		put(n, &to.out, at, n.keys.device)
++		put(subjects, &to.out, at, n.keys.device)
+ 		seen := make(map[Key32]struct{}, context.temp_allocator)
+ 		seen[n.keys.device] = {}
+ 		reach: for s in n.sessions {
+ 			if !s.ready || s.role != .Peer {
+ 				continue
+ 			}
+-			if !s.peer_relay && s.peer not_in seen {
++			if !s.peer_relay && s.peer not_in seen && s.peer in subjects {
+ 				seen[s.peer] = {}
+-				if !put(n, &to.out, at, s.peer) {
++				if !put(subjects, &to.out, at, s.peer) {
+ 					break reach
+ 				}
+ 			}
+ 			for device in s.online {
+-				if device not_in seen {
++				if device not_in seen && device in subjects {
+ 					seen[device] = {}
+-					if !put(n, &to.out, at, device) {
++					if !put(subjects, &to.out, at, device) {
+ 						break reach
+ 					}
+ 				}
+diff --git a/zsp/session.odin b/zsp/session.odin
+index e26ede6..2fbcb15 100644
+--- a/zsp/session.odin
++++ b/zsp/session.odin
+@@ -3261,23 +3261,32 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
+ // its knowing, as while it slept. Each member once, however many sessions it has here: so a frame never holds more than
+ // the roster does, which is held to MAX_ROSTER, short of MAX_FRAME (and is not let past it, should it be otherwise).
+ presence_send :: proc(n: ^Node) {
++	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
++	// Who is here, once: each member once, gathered before anyone is told.
+ 	members := members_active(n)
++	here := make([dynamic]Key32, context.temp_allocator)
++	seen := make(map[Key32]struct{}, context.temp_allocator)
++	for s in n.sessions {
++		if s.ready && s.role == .Peer && s.peer in members && s.peer not_in seen {
++			seen[s.peer] = {}
++			append(&here, s.peer)
++		}
++	}
+ 	for to in n.sessions {
+ 		if !to.ready || to.role != .Peer {
+ 			continue
+ 		}
+ 		cells_close(to)
+ 		at := frame_begin(&to.out, .Presence)
+-		told := make(map[Key32]struct{}, context.temp_allocator)
+-		for s in n.sessions {
+-			if !s.ready || s.role != .Peer || s.peer == to.peer || s.peer not_in members || s.peer in told {
++		for device in here {
++			if device == to.peer {
+ 				continue
+ 			}
+ 			if len(to.out) - at + 32 > MAX_FRAME - 16 {
+ 				break
+ 			}
+-			told[s.peer] = {}
+-			append(&to.out, ..s.peer[:])
++			d := device
++			append(&to.out, ..d[:])
+ 		}
+ 		frame_end(&to.out, at)
+ 	}
+@@ -3309,6 +3318,7 @@ on_presence :: proc(s: ^Session, r: ^Reader) -> Fault {
+ 	if (len(r.buf) - r.pos) % 32 != 0 {
+ 		return .Malformed
+ 	}
++	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+ 	members := members_active(n)
+ 	seen := make(map[Key32]struct{}, context.temp_allocator)
+ 	clear(&s.online)

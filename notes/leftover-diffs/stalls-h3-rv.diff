@@ -1,0 +1,57 @@
+diff --git a/zsp/sim_test.odin b/zsp/sim_test.odin
+index 92bc06e..9d38d61 100644
+--- a/zsp/sim_test.odin
++++ b/zsp/sim_test.odin
+@@ -3162,6 +3162,52 @@ reoffered_is_queued_once :: proc(t: ^testing.T) {
+ 	free_all(context.temp_allocator)
+ }
+ 
++// A device that wrote many rows before reaching any full replica, offline or by an import, sends them all on its first
++// connection to one: what it queues of itself is not what a peer had it queue, and ends nothing. (Claude reviewer 3's
++// probe of #168, whose backstop counted it.)
++@(test)
++a_large_outbox_goes_whole :: proc(t: ^testing.T) {
++	ROWS :: 140_000
++	state := seeded(154)
++	context.random_generator = rand.default_random_generator(&state)
++	s: Sim
++	sim_init(t, &s, full = 1, partial = 1, relays = 0, ring = 256)
++	defer sim_destroy(&s)
++	full, part := s.nodes[0], s.nodes[1]
++	body: [24]byte
++	put_u64(body[:], 1 << 32 | 5)
++	put_u64(body[8:], 5)
++	batch := make([dynamic]Cell, context.temp_allocator)
++	for i in 0 ..< ROWS {
++		s.now += 3
++		part.node.now = sim_now(&s, part)
++		put_u64(body[16:], u64(i))
++		b := make([]byte, 24, context.temp_allocator)
++		copy(b, body[:])
++		append(&batch, Cell{node_id(&part.node, 1), PLACE, .Place, node_stamp(&part.node), b})
++		if len(batch) == 1000 {
++			testing.expect(t, node_write(&part.node, batch[:]))
++			free_all(context.temp_allocator)
++			batch = make([dynamic]Cell, context.temp_allocator)
++		}
++	}
++	sim_link(&s, 1, 0)
++	l := s.links[0]
++	for round in 0 ..< 400 {
++		busy := sim_pass(&s, l.a, l.b) | sim_pass(&s, l.b, l.a)
++		if l.a.fault != .None || l.b.fault != .None || l.a.closing || l.b.closing {
++			testing.expectf(t, false, "the session ended at round %d, the device's fault %v, the full replica's %v, %d tasks pending", round, l.a.fault, l.b.fault, tasks_pending(l.a))
++			break
++		}
++		if !busy {
++			break
++		}
++	}
++	held := store_range(&full.node.store, KEY_MIN, KEY_MAX).count
++	testing.expectf(t, held >= ROWS, "the full replica holds %d of %d", held, ROWS)
++	free_all(context.temp_allocator)
++}
++
+ // Nor is what awaits its first full replica, offered on a connection where it is still to be sent.
+ @(test)
+ outbox_is_queued_once :: proc(t: ^testing.T) {

@@ -1,0 +1,64 @@
+diff --git a/zsp/node.odin b/zsp/node.odin
+index 2ffdb79..31eb33d 100644
+--- a/zsp/node.odin
++++ b/zsp/node.odin
+@@ -663,6 +663,7 @@ node_commit :: proc(n: ^Node, cells: []Cell, from: ^Session) -> int {
+ 	for row in revealed {
+ 		if info := roster_scope(&n.roster, row_scope(row)); info != nil && (.Signed in info.flags || node_may_write(n, info.id)) {
+ 			tree_put(n, &n.outbox, {row[0], row[1], 0, 0, 0}, {})
++			m_named += 1
+ 		}
+ 	}
+ 	if len(n.typing) > 0 {
+@@ -926,3 +927,5 @@ beacon_open :: proc(n: ^Node, packet: []byte) -> (device: Key32, port: int, ok:
+ 	copy(device[:], w[:32])
+ 	return device, int(w[32]) << 8 | int(w[33]), true
+ }
++
++m_named: int
+diff --git a/zsp/sim_test.odin b/zsp/sim_test.odin
+index 9526a47..94d1e3e 100644
+--- a/zsp/sim_test.odin
++++ b/zsp/sim_test.odin
+@@ -505,6 +505,11 @@ sim_pass :: proc(s: ^Sim, from, to: ^Session, lanes: ^Sim_Lanes = nil, way := 0)
+ @(private)
+ sim_settle :: proc(s: ^Sim) {
+ 	for round := 0; ; round += 1 {
++		for x in s.nodes {
++			if !x.full && x.slow == nil && x.remote == nil && !x.node.failed {
++				m_outbox = max(m_outbox, tree_prefix(&x.node, x.node.outbox, KEY_MAX).count)
++			}
++		}
+ 		busy := false
+ 		// What was fetched has come, and what waited for it goes on, before bytes move: what it says moves with them.
+ 		for x in s.nodes {
+@@ -940,12 +945,20 @@ network_converges_seeds_3136_and_3951 :: proc(t: ^testing.T) {
+ 	sim_worlds(t, .Remote, 3951, 1)
+ }
+ 
++@(private)
++m_outbox: int
++
+ @(private)
+ sim_worlds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_SEED, 0), seeds := #config(ZSP_SEEDS, 6), loc := #caller_location) {
+ 	defined := first == #config(ZSP_FIRST_SEED, 0) && seeds == #config(ZSP_SEEDS, 6)
+ 	missed, writes, reads := 0, 0, 0
+ 	defer testing.expectf(t, lazy == .Quick || seeds < 6 || (missed > 100 && writes > 10 && reads > 10), "the relays missed %d reads, wrote %d times and read %d times", missed, writes, reads)
++	defer fmt.println("MEASURE outbox most", m_outbox, "named", m_named)
+ 	for seed in first ..< first + seeds {
++		errs_before := t.error_count
++		defer if t.error_count > errs_before {
++			fmt.println("FAILSEED", seed)
++		}
+ 		sweep_seed(t, "ZSP_FIRST_SEED" if defined else "", "ZSP_SEEDS", u64(seed), loc)
+ 		state := seeded(u64(seed) + 100 + 200 * u64(lazy))
+ 		context.random_generator = rand.default_random_generator(&state)
+@@ -1000,7 +1013,7 @@ sim_worlds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_
+ 				reads += x.remote.host.class_b
+ 			}
+ 		}
+-		if testing.failed(t) {
++		if testing.failed(t) && false {
+ 			fmt.println("seed", seed)
+ 			return
+ 		}

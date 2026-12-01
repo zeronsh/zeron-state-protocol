@@ -1,0 +1,12 @@
+diff --git a/find/find_test.odin b/find/find_test.odin
+index a861c06..3f6ca18 100644
+--- a/find/find_test.odin
++++ b/find/find_test.odin
+@@ -116,6 +116,7 @@ list_of :: proc(scope: zsp.Scope, i: int) -> zsp.List {
+ world_write :: proc(t: ^testing.T, w: ^World) {
+ 	n := &w.node
+ 	n.now += u64(rand.int_max(3000))
++	_ = rand.int_max(3000) // as mono-deadlines' world_write draws
+ 	cells := make([dynamic]zsp.Cell, context.temp_allocator)
+ 	put :: proc(cells: ^[dynamic]zsp.Cell, slot: int, kind: zsp.Kind, body: []byte) {
+ 		append(cells, zsp.Cell{slot = zsp.Slot(slot), kind = kind, body = body})
