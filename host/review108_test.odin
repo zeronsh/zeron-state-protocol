@@ -132,3 +132,72 @@ a_link_opens_unproven_where_only_another_handshake_was_sent :: proc(t: ^testing.
 	udp_input(&h, first, there)
 	testing.expectf(t, p.path.address == there && !p.path.trusted, "the link's path is %v, trusted %v", p.path.address, p.path.trusted)
 }
+
+// A link to B proven at old_A was let go of. B knocks again from where it is now, is answered, and its first packet, which
+// carries its first bytes and so makes the link the peer's as it is taken in, seems to come from old_A: rewritten, or
+// old_A someone else's now. The link opens unproven there, with a check, as any link opens: what was proven of the one
+// before is nothing to it. It opened trusted at old_A with no check: the path was the old link's, kept through peer_drop,
+// and peer_heard took the link for open already, the packet having made it the peer's.
+@(test)
+a_link_opens_unproven_where_the_one_before_was_proven :: proc(t: ^testing.T) {
+	mine, theirs, root: zsp.Key32
+	for i in 0 ..< 32 {
+		mine[i], theirs[i], root[i] = byte(i + 1), byte(i * 3 + 7), byte(i * 5 + 2)
+	}
+	ours, other: zsp.Keyring
+	zsp.keyring_init(&ours, mine)
+	zsp.keyring_init(&other, theirs)
+	defer zsp.keyring_destroy(&ours)
+	defer zsp.keyring_destroy(&other)
+	none: zsp.Roster
+	d := zsp.draft_from(&none, 1)
+	home := zsp.draft_scope(&d)
+	zsp.draft_grant(&d, ours.device, ours.signer, home, {.Write}).owner = true
+	zsp.draft_grant(&d, other.device, other.signer, home, {.Write})
+	roster, ok := zsp.roster_sign(&ours, root, &d, context.temp_allocator)
+	testing.expect(t, ok)
+	h: Host
+	h.secret = mine
+	s: Space
+	s.host = &h
+	m: zsp.Memory_Disk
+	defer zsp.memory_disk_destroy(&m)
+	testing.expect(t, zsp.node_init(&s.node, zsp.memory_disk(&m), zsp.ed25519_public(root), &ours, true))
+	defer zsp.node_destroy(&s.node)
+	testing.expect(t, zsp.node_adopt(&s.node, roster))
+	append(&h.spaces, &s)
+	defer delete(h.spaces)
+	defer {
+		for p in h.udp.links {
+			peer_drop(p)
+			delete(p.candidates)
+			free(p)
+		}
+		delete(h.udp.links)
+	}
+	old := pipe.address_v4(192, 0, 2, 66, 4000)
+	now_at := pipe.address_v4(198, 51, 100, 7, 5000)
+	p := peer_for(&s, other.device)
+	if !testing.expect(t, p != nil) {
+		return
+	}
+	p.path = {address = old, proven = old, trusted = true} // of a link to B that was, now let go of
+	peer_drop(p)
+	b: pipe.Link
+	testing.expect(t, pipe.link_dial(&b, theirs, zsp.x25519_public(h.secret), s.node.space, 100))
+	defer pipe.link_destroy(&b)
+	knock_buf: [pipe.PACKET]byte
+	peer_answer(&h, pipe.link_hello(&b, knock_buf[:]), now_at)
+	if !testing.expect(t, p.answer != nil) {
+		return
+	}
+	answer_buf: [pipe.PACKET]byte
+	testing.expect(t, pipe.link_input(&b, pipe.link_hello(p.answer, answer_buf[:], now_us()), now_us()))
+	pipe.link_write(&b, 0, {1, 2, 3}) // its first bytes, with what proves the link
+	first_buf: [pipe.PACKET_MAX]byte
+	first := pipe.link_output(&b, first_buf[:], now_us())
+	testing.expect(t, len(first) > 0)
+	udp_input(&h, first, old)
+	testing.expect(t, p.session != nil, "the link opened")
+	testing.expectf(t, !(p.path.address == old && p.path.trusted), "the link opened at %v, trusted %v, with no check", p.path.address, p.path.trusted)
+}
