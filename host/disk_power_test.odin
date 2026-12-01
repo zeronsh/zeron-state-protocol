@@ -1316,10 +1316,10 @@ told_run :: proc(t: ^testing.T, seed: u64, c: ^Told_Counts) {
 	}
 	disk: File_Disk
 	testing.expect(t, file_disk_open(&disk, image))
-	n: zsp.Node
-	testing.expectf(t, zsp.node_init(&n, file_disk(&disk), space, &again, true), "seed %d: the store opens", seed)
-	defer zsp.node_destroy(&n)
 	roster, read := read_file(file_in(image, "roster"), context.temp_allocator)
+	n: zsp.Node
+	testing.expectf(t, zsp.node_init(&n, file_disk(&disk), space, &again, true, roster = roster if read else nil), "seed %d: the store opens", seed)
+	defer zsp.node_destroy(&n)
 	if read {
 		before, _ := read_file(file_in(image, "roster.old"), context.temp_allocator)
 		testing.expectf(t, zsp.node_resume(&n, before, roster), "seed %d: the roster kept is not sound", seed)

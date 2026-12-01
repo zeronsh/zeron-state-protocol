@@ -206,7 +206,7 @@ sim_boot :: proc(s: ^Sim, x: ^Sim_Node) {
 		x.node.store.remote = &x.remote.remote
 		disk = remote_disk(&x.remote.remote)
 	}
-	assert(node_init(&x.node, disk, s.space, nil if x.relay else &x.keys, x.full, s.ring))
+	assert(node_init(&x.node, disk, s.space, nil if x.relay else &x.keys, x.full, s.ring, x.roster))
 	if x.slow != nil {
 		x.slow.store = &x.node.store
 	}

@@ -57,6 +57,7 @@ Store :: struct {
 
 	// Recent changes, for tailing. See events.odin.
 	events:      Ring,
+	scope_roster: ^Roster, // set by Node so bundle kills/refusals enforce same-author in signed scopes
 
 	// Where reads may answer "not yet", the log past the checkpoint is replayed a record at a time: see lazy.odin.
 	replaying:   bool,
@@ -647,26 +648,57 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 	switch c.kind {
 	case .Piece:
 	case .Bundle:
+		signed := scope_signed(s, row_scope(c.row))
+		c_author, c_ok := u64(0), false
+		if signed {
+			c_author, c_ok = cell_signed_author(.Bundle, c.body)
+		}
 		for i in 0 ..< int(get_u32(c.body)) {
-			for kind in ([]Kind{.Piece, .Bundle}) {
-				k := cell_key(c.row, c.slot, kind, bundle_at(c.body, i))
-				if v, ok := tree_get(s, s.cells, k); ok && place_unpack(v).kind == kind {
-					append(&dead, Leaf{k, v})
+			k := cell_key(c.row, c.slot, .Piece, bundle_at(c.body, i))
+			if v, ok := tree_get(s, s.cells, k); ok {
+				at := place_unpack(v)
+				if at.kind != .Piece {
+					continue
 				}
+				if signed {
+					old_head := log_bytes(s, at.off, min(at.len, 10))
+					if old_head == nil {
+						continue
+					}
+					old_author, old_ok := cell_signed_author(.Piece, old_head)
+					if !c_ok || !old_ok || old_author != c_author {
+						continue
+					}
+				}
+				append(&dead, Leaf{k, v})
 			}
 		}
 		scan := tree_scan(s, s.cells, {c.row[0], c.row[1], u64(c.slot) << 8, 0, 0}, {c.row[0], c.row[1], u64(c.slot) << 8 | 1, 0, 0})
 		for leaf in tree_next(&scan) {
 			old, at := cell_unkey(leaf)
-			if old.kind != .Bundle || !stamp_less(old.stamp, c.stamp) || bundle_has(c.body, old.stamp) {
+			if old.kind != .Bundle || !stamp_less(old.stamp, c.stamp) {
 				continue
 			}
 			head := log_bytes(s, at.off, 4)
 			if head == nil {
 				continue
 			}
-			old.body = log_bytes(s, at.off, clear_size(.Bundle, head))
-			if old.body != nil && bundle_subset(old.body, c.body) {
+			clear := clear_size(.Bundle, head)
+			if clear > at.len {
+				continue
+			}
+			need := min(at.len, clear + 10) if signed else clear
+			old.body = log_bytes(s, at.off, need)
+			if old.body == nil {
+				continue
+			}
+			if signed {
+				old_author, old_ok := cell_signed_author(.Bundle, old.body)
+				if !c_ok || !old_ok || old_author != c_author {
+					continue
+				}
+			}
+			if bundle_subset(old.body, c.body) {
 				append(&dead, leaf)
 			}
 		}
@@ -742,6 +774,27 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 	return true
 }
 
+@(private, require_results)
+scope_signed :: proc(s: ^Store, scope: Scope) -> bool {
+	if s.scope_roster == nil {
+		return false
+	}
+	info := roster_scope(s.scope_roster, scope)
+	return info != nil && .Signed in info.flags
+}
+
+// Reads the cleartext author varint immediately following the clear prefix in a signed scope.
+@(private, require_results)
+cell_signed_author :: proc(kind: Kind, body: []byte) -> (author: u64, ok: bool) {
+	n := clear_size(kind, body)
+	if n > len(body) {
+		return 0, false
+	}
+	rd := Reader{buf = body, pos = n}
+	author = read_varint(&rd)
+	return author, !rd.bad
+}
+
 @(private)
 stale_add :: proc(s: ^Store, row: Id) {
 	if s.stale != nil {
@@ -764,6 +817,11 @@ store_news :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp, bod
 // Whether what a slot holds has already killed a stamp.
 @(private)
 slot_refuses :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp, body: []byte = nil) -> bool {
+	signed := scope_signed(s, row_scope(row))
+	in_author, has_author := u64(0), false
+	if signed && body != nil && (kind == .Piece || kind == .Bundle) {
+		in_author, has_author = cell_signed_author(kind, body)
+	}
 	scan := tree_scan(s, s.cells, {row[0], row[1], u64(slot) << 8, 0, 0}, {row[0], row[1], u64(slot) << 8 | 1, 0, 0})
 	for leaf in tree_next(&scan) {
 		c, at := cell_unkey(leaf)
@@ -771,15 +829,29 @@ slot_refuses :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp, b
 			if kind != .Piece && kind != .Bundle {
 				continue // a bundle absorbs nothing else, whenever it comes
 			}
+			if signed && !has_author {
+				continue // without body (e.g. Offer) we cannot tell if same author
+			}
 			head := log_bytes(s, at.off, 4)
 			if head == nil {
 				continue
 			}
-			c.body = log_bytes(s, at.off, clear_size(.Bundle, head))
+			clear := clear_size(.Bundle, head)
+			if clear > at.len {
+				continue
+			}
+			need := min(at.len, clear + 10) if signed else clear
+			c.body = log_bytes(s, at.off, need)
 			if c.body == nil {
 				continue
 			}
-			if bundle_has(c.body, stamp) {
+			if signed {
+				c_author, c_ok := cell_signed_author(.Bundle, c.body)
+				if !c_ok || c_author != in_author {
+					continue
+				}
+			}
+			if kind == .Piece && bundle_has(c.body, stamp) {
 				return true
 			}
 			if kind == .Bundle && body != nil && stamp_less(stamp, c.stamp) && bundle_subset(body, c.body) {
