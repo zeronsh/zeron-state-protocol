@@ -23,6 +23,10 @@ LIST_MAX :: 32 // reconcile ranges this small by listing them
 FANOUT :: 16
 MAX_REFUSED :: 4096
 MAX_STALLED :: 4 * MAX_FRAME // input held while storage fetches what a frame needs
+// What a session holds of its peer's input, and the longest frame it takes, before the peer's Hello: the Hello, credential
+// and all, and no more. Anyone may finish a handshake with a key of their own, and what each held, up to a frame of
+// MAX_FRAME, a relay's Durable Object, whose memory never shrinks, held for good: 17 such sockets were past its 128 MiB.
+MAX_HELLO :: 8 << 10
 
 Role :: enum u8 {
 	Peer, // sealed cells over an authenticated channel
@@ -508,7 +512,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			}
 			break
 		}
-		if n == 0 || n > MAX_FRAME {
+		if n == 0 || n > MAX_FRAME || (!s.greeted && n > MAX_HELLO) {
 			session_fail(s, .Malformed)
 			break
 		}
@@ -556,7 +560,9 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	if !s.closing {
 		s.took_held = took_held(rest)
 	}
-	if len(rest) > (MAX_STALLED if stalled || held else MAX_FRAME + 16) {
+	// What may be held: a Hello, before one has come; then a frame, or what waits for storage or a roster kept.
+	most := MAX_STALLED if stalled || held else MAX_FRAME + 16 if s.greeted else MAX_HELLO
+	if len(rest) > most {
 		session_fail(s, .Failed if stalled || held else .Malformed)
 	}
 	if len(s.input) > 0 {

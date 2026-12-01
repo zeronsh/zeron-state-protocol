@@ -308,22 +308,76 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
   } finally { await r.close(); }
 }
 
-// Bug hunt. A connection whose attachment cannot be let go of when another connects is let go of itself: and the others
-// hear that it went at once, not when something next happens, and so are kept again once quiet.
+// A connection opening changes nothing of the others, so what they were kept as stands: a raw fetch lets go of no
+// attachment, as an event would, which cost every connection's for each that opened, though it said nothing (Neon 3).
+// And a connection whose attachment cannot be let go of is let go of itself at the next event, which is one, and the
+// others hear that it went at once, not when something next happens, and so are kept again once quiet.
 {
   const r = await relayWith(2);
   try {
     const [wsA, wsB] = r.serverSockets;
     await new Promise((go) => setTimeout(go, 300));
     assert(kept(wsA) && kept(wsB), "both kept while quiet");
+    const attachments = wsA.attachments.length + wsB.attachments.length;
+    r.doSpace.fetch(new Request(`http://relay.local/${r.spaceId}`)); // another connects, and says nothing
+    const newest = nextPair.server;
+    assert.equal(wsA.attachments.length + wsB.attachments.length, attachments, "what the others were kept as was let go of for a connection that said nothing");
+    assert(kept(wsA) && kept(wsB), "and they are kept still");
     wsA.serializeAttachment = () => { throw new Error("socket already closed"); };
     wsA._onClose = () => {}; // nor does its device hear of it, and reconnect: nothing else happens
     const sentB = wsB.sent.length;
-    r.doSpace.fetch(new Request(`http://relay.local/${r.spaceId}`)); // another connects
+    r.doSpace.webSocketMessage(newest, new Uint8Array(32)); // the next event: the newest's first words, which are no handshake
     assert.equal(wsA.closed?.code, 1008, "the one that could not be let go of was");
     assert(wsB.sent.length > sentB, "the other heard nothing of it");
     await new Promise((go) => setTimeout(go, 300));
     assert(kept(wsB), "and was not kept again once quiet");
-    console.log("ok   a relay that lets a connection go as another connects tells the rest at once");
+    console.log("ok   a relay lets go of no attachment for a connection that opens, and of one that cannot be at the next event");
   } finally { await r.close(); }
 }
+
+// Of connections whose session is not ready, no more than UNREADY_MOST: the oldest is let go of for the newest, and those
+// in a session are not touched (Neon 3: each holds memory of the object's, which never shrinks).
+{
+  const r = await relayWith(2, { UNREADY_MOST: "3" });
+  try {
+    const [wsA, wsB] = r.serverSockets;
+    await new Promise((go) => setTimeout(go, 300));
+    const raw = [];
+    for (let i = 0; i < 5; i++) {
+      r.doSpace.fetch(new Request(`http://relay.local/${r.spaceId}`));
+      raw.push(nextPair.server);
+    }
+    assert.deepEqual(raw.map((ws) => ws.closed?.code ?? 0), [1008, 1008, 0, 0, 0], "the oldest not ready let go of for the newest");
+    assert(wsA.closed === null && wsB.closed === null, "a connection in a session was let go of for one not");
+    console.log("ok   a relay keeps no more than UNREADY_MOST connections not ready, the oldest let go of for the newest");
+  } finally { await r.close(); }
+}
+
+// What a connection has to say is sent DRAIN_TURN (128 KiB) at a time, the rest in the next turn, which comes at once: so
+// that a device that comes back to megabytes does not keep every other connection, nor what comes in, waiting for all of
+// it to be sealed and sent in one turn (Neon 3). All of it comes.
+{
+  const r = await relayWith(2);
+  try {
+    const [wsA, wsB] = r.serverSockets, [clientA] = r.clients;
+    await new Promise((go) => setTimeout(go, 300));
+    // B goes, and while it is away A writes some 3 MB.
+    r.doSpace.webSocketClose(wsB);
+    wsB.close(1012, "");
+    await clientA.write(1, (ch) => { for (let i = 0; i < 200; i++) ch.insert(schema, "items", 1000 + i, { body: new Uint8Array(16000).fill(i) }); });
+    // What each event sends, at most, to any one connection.
+    let most = 0;
+    const handle = r.doSpace.webSocketMessage.bind(r.doSpace);
+    r.doSpace.webSocketMessage = (ws, message) => {
+      const before = r.serverSockets.map((x) => x.sent.reduce((n, b) => n + b.length, 0));
+      handle(ws, message);
+      r.serverSockets.forEach((x, i) => (most = Math.max(most, x.sent.reduce((n, b) => n + b.length, 0) - (before[i] ?? 0))));
+    };
+    for (let i = 0; i < 300 && r.states[1].rows.length < 200; i++) await new Promise((go) => setTimeout(go, 20));
+    assert.equal(r.states[1].rows.length, 200, "not all of what was written while it was away came");
+    assert(r.serverSockets.length > 2, "it never came back");
+    assert(most <= (128 << 10) + (64 << 10), `${most} bytes sent to one connection in one turn`);
+    console.log(`ok   a relay sends a connection at most a turn's worth at once: ${most} bytes, of some 3 MB`);
+  } finally { await r.close(); }
+}
+
