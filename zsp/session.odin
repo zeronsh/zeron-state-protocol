@@ -3804,23 +3804,32 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 // its knowing, as while it slept. Each member once, however many sessions it has here: so a frame never holds more than
 // the roster does, which is held to MAX_ROSTER, short of MAX_FRAME (and is not let past it, should it be otherwise).
 presence_send :: proc(n: ^Node) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	members := members_active(n)
+	// Who is here, each once however many sessions it has: made out once, for every peer told.
+	here := make([dynamic]Key32, 0, len(members), context.temp_allocator)
+	told := make(map[Key32]struct{}, len(members), context.temp_allocator)
+	for s in n.sessions {
+		if s.ready && s.role == .Peer && s.peer in members && s.peer not_in told {
+			told[s.peer] = {}
+			append(&here, s.peer)
+		}
+	}
 	for to in n.sessions {
 		if !to.ready || to.role != .Peer {
 			continue
 		}
 		cells_close(to)
 		at := frame_begin(&to.out, .Presence)
-		told := make(map[Key32]struct{}, context.temp_allocator)
-		for s in n.sessions {
-			if !s.ready || s.role != .Peer || s.peer == to.peer || s.peer not_in members || s.peer in told {
+		for device in here {
+			device := device
+			if device == to.peer {
 				continue
 			}
 			if len(to.out) - at + 32 > MAX_FRAME - 16 {
 				break
 			}
-			told[s.peer] = {}
-			append(&to.out, ..s.peer[:])
+			append(&to.out, ..device[:])
 		}
 		frame_end(&to.out, at)
 	}
