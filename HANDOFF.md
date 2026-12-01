@@ -31,7 +31,10 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 
 **CRITICAL / HIGH (fixing tonight):**
 - device_secret replaces device.key on a read failure: #138, with Claude reviewer 3.
-- The other identity files (keyring, roster, address and token, relay secrets, volume-node and OPFS keys), under the same rule.
+- The other identity files, as tabled by the hold helper on main b91e489:
+  - HIGH: an unreadable keyring starts empty, and the next keep renames over it (all keys lost); an unreadable roster runs with none, or roster_keep skips the serial compare (an older roster can undo revocations); web Store slots both corrupt or short give a NEW device secret.
+  - MEDIUM: the zspd token is made again over an unreadable one; an unreadable relay file starts silently without its relay.
+  - LOW: messages in zspd amend and read_space.
 - A failed log read or listing taken for the end: branch read-fail (WIP 4bfe188).
 - Neon 2 core hunt: HIGH 2 (lazy rollback keeps a revoked peer); HIGH 3 (Want/Recon amplification, task floods; with #123 audit's MEDIUM, s.queued per queue never cleared); HIGH 4 (flow output growth, call churn); HIGH 5 (Watch floods, Unwatch across scopes, the interest cap).
 - Neon 3 relay hunt: #1 pre-auth memory exhaustion (s.input up to 4 MiB before Hello; DO sockets uncapped; #unkeep per fetch); #4 the DO's #drain uncapped per turn, and on_signal flushes unwindowed; #5 signals forwarded across disjoint scopes with no .Call right.
