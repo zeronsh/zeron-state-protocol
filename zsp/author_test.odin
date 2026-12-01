@@ -264,21 +264,22 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	testing.expect_value(t, other.authors[other.by[first]], "ann smith")
 	testing.expect_value(t, me.authors[0], "ann") // whom its host says
 
-	// It may no longer. What it was believed about then, it is still.
+	// It may no longer vouch. Attribution falls back to its own subject until Vouch is granted again; content stays intact.
 	change(t, &s, proc(s: ^Sim, d: ^Draft) {
 		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, SHOWN, {.Write})
 	})
 	reader_close(&again)
 	again = reader_open(e, "let me in")
 	reader_watch(&again, 1, SHOWN)
-	hear(t, &s, &again)
-	testing.expect_value(t, again.authors[again.by[zoe]], "zoe")
+	hear(t, &s, &again, &other)
+	testing.expect_value(t, again.authors[again.by[zoe]], "server")
+	testing.expect_value(t, other.authors[other.by[zoe]], "server")
 	hear(t, &s, &gate)
 	testing.expectf(t, .Write not_in gate.rights[SHOWN], "no longer, and told it may %v", gate.rights[SHOWN])
 	_ = reader_write(b, &gate, SHOWN, "no more") // as one would that had not heard
 	hear(t, &s, &gate)
 	testing.expect(t, !gate.s.closing && gate.refused[len(gate.refused) - 1] == gate.seq)
-	// So is what was put together since, of what was written then.
+	// Neither a backdated bundle nor a later one is attributed to another while Vouch is revoked.
 	{
 		m := roster_member(&e.node.roster, b.keys.device)
 		until: u64
@@ -292,10 +293,10 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 			put_u64(c.body[4:], until + 1 - u64(before))
 			no, _ := author_index(&b.keys, &e.node.roster)
 			_, subject, vouched, _ := cell_author(&e.node.roster, &c, {u32(no) + 1, transmute([]byte)string("zoe")})
-			testing.expect(t, vouched == (before == 1) && string(subject) == ("zoe" if before == 1 else "server"))
+			testing.expect(t, !vouched && string(subject) == "server")
 		}
 	}
-	// And under a new key it is what it was.
+	// Under a new key it stays intact (attributed to server while Vouch is revoked), and re-granting Vouch restores it.
 	change(t, &s, proc(s: ^Sim, d: ^Draft) {
 		d.scopes[1].rotate = true
 	})
@@ -303,7 +304,12 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	again = reader_open(e, "let me in")
 	reader_watch(&again, 1, SHOWN)
 	hear(t, &s, &again)
-	testing.expect(t, again.authors[again.by[his]] == "max" && again.body[his] == "hello too")
+	testing.expect(t, again.authors[again.by[his]] == "server" && again.body[his] == "hello too")
+	change(t, &s, proc(s: ^Sim, d: ^Draft) {
+		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, SHOWN, {.Write, .Vouch})
+	})
+	hear(t, &s, &again)
+	testing.expect(t, again.authors[again.by[his]] == "max" && again.authors[again.by[zoe]] == "zoe")
 	reader_close(&again)
 	reader_close(&gate)
 	reader_close(&max)

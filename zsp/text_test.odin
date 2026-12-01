@@ -365,7 +365,7 @@ text_is_written_as_it_should_be :: proc(t: ^testing.T) {
 	}
 }
 
-// A piece too short to name itself is no piece of the text, and is bundled away with nothing in its place.
+// A piece too short to name itself is no piece of the text, and is not named in a bundle.
 @(test)
 short_pieces_are_bundled_away :: proc(t: ^testing.T) {
 	row := Id{1 << 32, 1}
@@ -376,7 +376,8 @@ short_pieces_are_bundled_away :: proc(t: ^testing.T) {
 	cells := []Cell{{row, DATA, .Piece, {1 << 16, 1}, nil}, {row, DATA, .Piece, {2 << 16, 2}, body}, {row, DATA, .Piece, {3 << 16, 3}, {1, 2, 3}}}
 	b := text_bundle(cells)
 	defer delete(b.body)
-	testing.expect_value(t, get_u32(b.body), 3)
+	testing.expect_value(t, get_u32(b.body), 1)
+	testing.expect(t, bundle_body_valid(b.body))
 	y: Text
 	defer text_destroy(&y)
 	b.stamp = {4 << 16, 4}
@@ -394,15 +395,16 @@ short_pieces_are_bundled_away :: proc(t: ^testing.T) {
 	again.stamp = {6 << 16, 6}
 	testing.expect(t, cell_valid(&again) && text_apply(&z, &again) == .Changed)
 	testing.expect_value(t, text_string(&z), "hello")
-	// And one that names nothing, or is too short to say, as no bundle is, is gone with nothing in its place.
+	// And one that names nothing, or is too short to say, as no bundle is, contributes nothing to a bundle.
 	for none in ([][]byte{{}, {0, 0}, {0, 0, 0, 0}, {0, 0, 0, 9}}) {
 		nothing := text_bundle({{row, DATA, .Bundle, {7 << 16, 7}, none}, cells[1]})
 		defer delete(nothing.body)
-		testing.expect_value(t, get_u32(nothing.body), 2)
+		testing.expect_value(t, get_u32(nothing.body), 1)
+		testing.expect(t, bundle_body_valid(nothing.body))
 		// Of its row and slot, alone as with others.
 		alone := text_bundle({{row, DATA, .Bundle, {7 << 16, 7}, none}})
 		defer delete(alone.body)
-		testing.expect(t, alone.row == row && alone.slot == DATA && get_u32(alone.body) == 1)
+		testing.expect(t, alone.row == row && alone.slot == DATA && get_u32(alone.body) == 0 && !bundle_body_valid(alone.body))
 	}
 }
 

@@ -1822,10 +1822,10 @@ a_bundle_names_nothing_later_than_its_right :: proc(t: ^testing.T) {
 	_, kept := store_cell(&a.node.store, row, DATA, .Piece, since.stamp)
 	_, taken := store_cell(&a.node.store, row, DATA, .Bundle, evil.stamp)
 	testing.expect(t, kept && !taken)
-	// Its own node, sealing that, names only what c may still kill.
+	// A bundle stamped after c's Write right ended is rejected by both cell_seal and cell_lawful.
 	trimmed := Cell{row, DATA, .Bundle, evil.stamp, names[:]}
-	testing.expect(t, cell_seal(&c.keys, &c.node.roster, &trimmed) && get_u32(trimmed.body) == 1)
-	testing.expect(t, cell_lawful(&a.node.roster, &trimmed))
+	testing.expect(t, !cell_seal(&c.keys, &c.node.roster, &trimmed))
+	testing.expect(t, !cell_lawful(&a.node.roster, &evil))
 
 	// c may write and vouch again, then only write; and holds in a bundle, under an early name, what it wrote since.
 	later(&s)
@@ -1849,20 +1849,21 @@ a_bundle_names_nothing_later_than_its_right :: proc(t: ^testing.T) {
 	write_bytes(&ops, transmute([]byte)string("forged"))
 	write_bytes(&held, ops[:])
 	forged := Cell{row, DATA, .Bundle, node_stamp(&c.node), held[:]}
+	testing.expect(t, !bundle_body_valid(forged.body))
 	testing.expect(t, cell_valid(&forged) && cell_seal(&c.keys, &c.node.roster, &forged, 0, transmute([]byte)string("ceo")))
 	testing.expect(t, cell_authentic(&a.node.roster, &forged))
 	by: By
-	// It may write, but what it holds is later than all it names, as nothing put together of what it names is: and so it
-	// would be taken for written before it was, by whoever looks again only at what came after a right ended. It is
-	// nothing of the text, nor of a bundle put together of it.
+	// It may write, but what it holds does not match its clear prefix (and is later than all it names):
+	// bundle_body_valid rejects it on open, and text_apply / text_bundle ignore it.
 	testing.expect(t, cell_open(&a.keys, &a.node.roster, &forged, &by))
+	testing.expect(t, !bundle_body_valid(forged.body))
 	nothing: Text
 	defer text_destroy(&nothing)
 	testing.expect_value(t, text_apply(&nothing, &forged), Text_Result.Same)
 	again := text_bundle({forged})
 	defer delete(again.body)
 	testing.expect_value(t, len(again.body), clear_size(.Bundle, again.body))
-	// What it holds from while it could vouch, it is believed about, as it would be had it written it then.
+	// With .Vouch revoked, even an early-stamped bundle is NOT attributed to "ceo" (falls back to c's own subject).
 	honest := make([dynamic]byte, context.temp_allocator)
 	write_u32(&honest, 1)
 	early := Stamp{vouched_until, 3}
@@ -1871,9 +1872,15 @@ a_bundle_names_nothing_later_than_its_right :: proc(t: ^testing.T) {
 	write_u64(&honest, 78)
 	write_bytes(&honest, ops[:])
 	early_one := Cell{row, DATA, .Bundle, node_stamp(&c.node), honest[:]}
+	testing.expect(t, bundle_body_valid(early_one.body))
 	testing.expect(t, cell_valid(&early_one) && cell_seal(&c.keys, &c.node.roster, &early_one, 0, transmute([]byte)string("ceo")))
 	testing.expect(t, cell_open(&a.keys, &a.node.roster, &early_one, &by))
 	_, subject, vouched, known := cell_author(&a.node.roster, &early_one, by)
+	testing.expect(t, known && !vouched && string(subject) == string(roster_member(&a.node.roster, c.keys.device).subject))
+	// Re-granting .Vouch restores attribution to "ceo".
+	later(&s)
+	testing.expect(t, regrant(&s, {.Write, .Vouch}))
+	_, subject, vouched, known = cell_author(&a.node.roster, &early_one, by)
 	testing.expect(t, known && vouched && string(subject) == "ceo")
 }
 
@@ -3026,6 +3033,7 @@ cell_lawful_rejects_short_bodies :: proc(t: ^testing.T) {
 	val1 := Cell{row1, DATA, .Value, node_stamp(&mal.node), short_unsigned[:]}
 	testing.expect(t, !cell_lawful(&relay.node.roster, &val1), "unsigned cell missing AEAD tag must be unlawful")
 }
+
 
 @(private)
 raw_synced :: proc(id: u64, flags: Synced_Flags, lo, hi: Key, before, after: u64) -> []byte {
@@ -4624,3 +4632,339 @@ big_outbox_syncs_past_tasks_max :: proc(t: ^testing.T) {
 	_, remaining := tree_next(&scan)
 	testing.expect(t, !remaining, "outbox should be empty once all rows are acknowledged")
 }
+
+// Neon core sweep HIGH 2b: a revoked writer (or any writer) with a closed epoch key cannot erase
+// another author's .Piece by sending an empty .Bundle naming that piece's stamp, nor stamp a .Bundle
+// past its grant end. Honest single-level and nested bundles still work and replicas converge
+// identically regardless of arrival order.
+@(test)
+sweep_2b_cross_author_bundle_erases_others_pieces :: proc(t: ^testing.T) {
+	state := seeded(202)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 4, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	alice, bob, carol, dave, relay := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3], s.nodes[4]
+	sim_level(&s)
+	for i in 0 ..< 3 {
+		sim_link(&s, i, 4)
+	}
+	sim_settle(&s)
+
+	// 1. Alice writes "alice-precious-text" as a .Piece in Scope 2 (.Signed, epoch 1).
+	row := node_id(&alice.node, 2)
+	place: [24]byte
+	tag := list_tag(keyring_scope(&alice.keys, 2), "docs")
+	put_u64(place[:], tag[0])
+	put_u64(place[8:], tag[1])
+	text: Text
+	defer text_destroy(&text)
+	text_insert(&text, 0, transmute([]byte)string("alice-precious-text"), 101)
+	piece_stamp := node_stamp(&alice.node)
+	piece_body, _ := text_close(&text, piece_stamp)
+	alice_piece := Cell{row, DATA, .Piece, piece_stamp, piece_body}
+	testing.expect(t, node_write(&alice.node, {{row, PLACE, .Place, node_stamp(&alice.node), place[:]}, alice_piece}))
+	sim_settle(&s)
+
+	// Bob saves his closed epoch-1 keyring and pre-revocation roster.
+	bob_old_keys_bytes := keyring_save(&bob.keys)
+	bob_old_keys: Keyring
+	keyring_init(&bob_old_keys, bob.secret)
+	testing.expect(t, keyring_load(&bob_old_keys, bob_old_keys_bytes))
+	defer keyring_destroy(&bob_old_keys)
+	bob_old_roster, rok := roster_parse(bob.node.roster.bytes, s.space)
+	testing.expect(t, rok)
+	defer roster_destroy(&bob_old_roster)
+
+	// 2. Owner revokes Bob from Scope 2 (keeping Scope 1) and rotates Scope 2 to epoch 2; advance +60 s.
+	s.now += 1000
+	sim_level(&s)
+	testing.expect(t, test_amend(&s, alice, proc(s: ^Sim, d: ^Draft) {
+		draft_revoke(d, s.nodes[1].keys.device, 2)
+	}))
+	sim_settle(&s)
+
+	bob_until: u64
+	for g in roster_member(&alice.node.roster, bob.keys.device).grants {
+		if g.scope == 2 && .Write in g.rights {
+			bob_until = max(bob_until, g.until)
+		}
+	}
+	testing.expect(t, bob_until > 0)
+
+	s.now += 60_000
+	sim_level(&s)
+
+	inject_cells :: proc(link: ^Sim_Link, from_a: bool, cells: []Cell) -> bool {
+		sender := link.a if from_a else link.b
+		receiver := link.b if from_a else link.a
+		sender.seq_out += 1
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Cells)
+		write_varint(&w, sender.seq_out)
+		for &c, i in cells {
+			write_cell(&w, &c, i > 0 && cells[i - 1].row == c.row)
+		}
+		frame_end(&w, at)
+		return session_input(receiver, w[:])
+	}
+
+	// Find Relay's link from Bob (links[1] connects nodes[1]=bob to nodes[3]=relay; b is relay's end).
+	bob_relay := &s.links[1]
+	testing.expect(t, bob_relay.b.peer == bob.keys.device)
+
+	// 3. Exact repro: Bob seals an empty .Bundle stamped at now (>> g.until) naming [alice_piece.stamp]
+	// under his closed epoch-1 key, and sends it through the relay.
+	empty_clear := make([dynamic]byte, context.temp_allocator)
+	write_u32(&empty_clear, 1)
+	write_stamp(&empty_clear, alice_piece.stamp)
+	evil_now := Cell{row, DATA, .Bundle, node_stamp(&bob.node), empty_clear[:]}
+	testing.expect(t, evil_now.stamp.time > bob_until)
+	testing.expect(t, cell_valid(&evil_now) && cell_seal(&bob_old_keys, &bob_old_roster, &evil_now, 1))
+	testing.expect(t, inject_cells(bob_relay, true, {evil_now}))
+	sim_settle(&s)
+
+	// Expected: Alice's piece survives on Alice, Carol, and Relay; rebuilt text is intact; not refused.
+	for x in ([]^Sim_Node{alice, carol, relay}) {
+		_, present := store_cell(&x.node.store, row, DATA, .Piece, alice_piece.stamp)
+		testing.expectf(t, present, "alice_piece erased on node (relay=%v)", x.relay)
+		_, evil_taken := store_cell(&x.node.store, row, DATA, .Bundle, evil_now.stamp)
+		testing.expectf(t, !evil_taken, "empty post-revocation bundle stored (relay=%v)", x.relay)
+		testing.expectf(t, !slot_refuses(&x.node.store, row, DATA, .Piece, alice_piece.stamp), "slot_refuses(alice_piece) on node (relay=%v)", x.relay)
+	}
+	for x in ([]^Sim_Node{alice, carol}) {
+		rebuilt, _ := tidy_read(x, row)
+		testing.expect_value(t, rebuilt, "alice-precious-text")
+	}
+
+	// 4. Backdated empty .Bundle (c.stamp == g.until, empty `as`): refused by Relay and key-holding replicas.
+	evil_back := Cell{row, DATA, .Bundle, {bob_until, 0xbad1}, empty_clear[:]}
+	testing.expect(t, cell_valid(&evil_back) && cell_seal(&bob_old_keys, &bob_old_roster, &evil_back, 1))
+	testing.expect(t, inject_cells(bob_relay, true, {evil_back}))
+	sim_settle(&s)
+	for x in ([]^Sim_Node{alice, carol, relay}) {
+		_, present := store_cell(&x.node.store, row, DATA, .Piece, alice_piece.stamp)
+		testing.expect(t, present)
+		_, taken := store_cell(&x.node.store, row, DATA, .Bundle, evil_back.stamp)
+		testing.expect(t, !taken)
+	}
+
+	// 5. Backdated 2-name cover .Bundle naming [alice_piece.stamp, bob_piece.stamp] with ONLY bob_piece in payload:
+	// rejected on open (and by length on relay) because alice_piece.stamp is missing from the opened body.
+	cover_body := make([dynamic]byte, context.temp_allocator)
+	write_u32(&cover_body, 2)
+	bob_cover_stamp := Stamp{alice_piece.stamp.time + 1, 0xbad3}
+	write_stamp(&cover_body, alice_piece.stamp)
+	write_stamp(&cover_body, bob_cover_stamp)
+	write_stamp(&cover_body, bob_cover_stamp)
+	write_u64(&cover_body, 99)
+	write_bytes(&cover_body, transmute([]byte)string(""))
+	evil_cover := Cell{row, DATA, .Bundle, {bob_until, 0xbad4}, cover_body[:]}
+	testing.expect(t, !bundle_body_valid(evil_cover.body))
+	testing.expect(t, cell_valid(&evil_cover) && cell_seal(&bob_old_keys, &bob_old_roster, &evil_cover, 1))
+	testing.expect(t, inject_cells(bob_relay, true, {evil_cover}))
+	sim_settle(&s)
+	for x in ([]^Sim_Node{alice, carol, relay}) {
+		_, present := store_cell(&x.node.store, row, DATA, .Piece, alice_piece.stamp)
+		testing.expect(t, present)
+		_, taken := store_cell(&x.node.store, row, DATA, .Bundle, evil_cover.stamp)
+		testing.expect(t, !taken)
+	}
+
+	// 6. Backdated empty .Bundle with 64-byte padded `as` (cannot be rejected by length alone on keyless relay):
+	// key-holding replicas still refuse it on open, and converge identically in BOTH arrival orders.
+	pad_as := make([]byte, MAX_AS, context.temp_allocator)
+	for &b in pad_as {
+		b = 'x'
+	}
+	evil_padded := Cell{row, DATA, .Bundle, {bob_until, 0xbad2}, empty_clear[:]}
+	testing.expect(t, cell_valid(&evil_padded) && cell_seal(&bob_old_keys, &bob_old_roster, &evil_padded, 1, pad_as))
+	// Send directly to Alice (who already holds alice_piece):
+	sim_link(&s, 1, 0)
+	bob_alice := &s.links[len(s.links) - 1]
+	sim_settle(&s)
+	testing.expect(t, inject_cells(bob_alice, true, {evil_padded}))
+	sim_settle(&s)
+	_, alice_present := store_cell(&alice.node.store, row, DATA, .Piece, alice_piece.stamp)
+	_, alice_evil := store_cell(&alice.node.store, row, DATA, .Bundle, evil_padded.stamp)
+	testing.expect(t, alice_present && !alice_evil)
+	rebuilt_a, _ := tidy_read(alice, row)
+	testing.expect_value(t, rebuilt_a, "alice-precious-text")
+
+	// Send evil_padded to dave FIRST (before dave has ever seen alice_piece): dave adopts the revoking roster,
+	// refuses evil_padded on open, and then receives alice_piece from alice and converges identically.
+	testing.expect(t, node_adopt(&dave.node, alice.node.roster.bytes))
+	sim_link(&s, 1, 3)
+	bob_dave := &s.links[len(s.links) - 1]
+	sim_settle(&s)
+	testing.expect(t, inject_cells(bob_dave, true, {evil_padded}))
+	sim_settle(&s)
+	_, dave_evil := store_cell(&dave.node.store, row, DATA, .Bundle, evil_padded.stamp)
+	testing.expect(t, !dave_evil)
+	testing.expect(t, !slot_refuses(&dave.node.store, row, DATA, .Piece, alice_piece.stamp))
+	sim_link(&s, 0, 3)
+	sim_settle(&s)
+	_, dave_present := store_cell(&dave.node.store, row, DATA, .Piece, alice_piece.stamp)
+	testing.expect(t, dave_present)
+	rebuilt_d, _ := tidy_read(dave, row)
+	testing.expect_value(t, rebuilt_d, "alice-precious-text")
+
+	// Send evil_padded to relay (keyless: cannot open padded ciphertext), then settle; Alice, Carol, and Dave
+	// all refuse evil_padded and keep alice_piece, and new honest writes still replicate through Relay.
+	testing.expect(t, inject_cells(&s.links[1], true, {evil_padded}))
+	sim_settle(&s)
+	for x in ([]^Sim_Node{alice, carol, dave}) {
+		_, present := store_cell(&x.node.store, row, DATA, .Piece, alice_piece.stamp)
+		_, taken := store_cell(&x.node.store, row, DATA, .Bundle, evil_padded.stamp)
+		testing.expect(t, present && !taken)
+		rebuilt, _ := tidy_read(x, row)
+		testing.expect_value(t, rebuilt, "alice-precious-text")
+	}
+
+	// 7. Honest 1-level and nested 2-level bundles still work and compact cleanly across all replicas & Relay.
+	row2 := node_id(&alice.node, 2)
+	t2: Text
+	defer text_destroy(&t2)
+	text_insert(&t2, 0, transmute([]byte)string("hello"), 201)
+	s1 := node_stamp(&alice.node)
+	b1, _ := text_close(&t2, s1)
+	p1 := Cell{row2, DATA, .Piece, s1, b1}
+	text_insert(&t2, 5, transmute([]byte)string(" world"), 202)
+	s2 := node_stamp(&alice.node)
+	b2, _ := text_close(&t2, s2)
+	p2 := Cell{row2, DATA, .Piece, s2, b2}
+	text_insert(&t2, 11, transmute([]byte)string("!"), 203)
+	s3 := node_stamp(&alice.node)
+	b3, _ := text_close(&t2, s3)
+	p3 := Cell{row2, DATA, .Piece, s3, b3}
+	testing.expect(t, node_write(&alice.node, {{row2, PLACE, .Place, node_stamp(&alice.node), place[:]}, p1, p2, p3}))
+	sim_settle(&s)
+
+	bundle1 := text_bundle({p1, p2}, context.temp_allocator)
+	bundle1.stamp = node_stamp(&alice.node)
+	testing.expect(t, node_write(&alice.node, {bundle1}))
+	sim_settle(&s)
+	bundle2 := text_bundle({bundle1, p3}, context.temp_allocator)
+	bundle2.stamp = node_stamp(&alice.node)
+	testing.expect(t, node_write(&alice.node, {bundle2}))
+	sim_settle(&s)
+	for x in ([]^Sim_Node{alice, carol}) {
+		rebuilt, cells := tidy_read(x, row2)
+		testing.expect_value(t, rebuilt, "hello world!")
+		testing.expect_value(t, cells, 1) // bundle2 absorbed bundle1 + p3
+	}
+	_, b1_on_relay := store_cell(&relay.node.store, row2, DATA, .Bundle, bundle1.stamp)
+	_, b2_on_relay := store_cell(&relay.node.store, row2, DATA, .Bundle, bundle2.stamp)
+	testing.expect(t, !b1_on_relay && b2_on_relay)
+}
+
+// Neon core sweep HIGH 2c: after .Vouch is revoked from a member (even while it retains .Write),
+// it cannot impersonate arbitrary subjects (e.g. "ceo-ann") by backdating new rows to <= vouch_until.
+// Every replica decides identically regardless of arrival order; honest vouched rows work while .Vouch is held.
+@(test)
+sweep_2c_revoked_vouch_impersonates_forever :: proc(t: ^testing.T) {
+	state := seeded(203)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	owner, srv, reader_node := s.nodes[0], s.nodes[1], s.nodes[2]
+	sim_level(&s)
+	for i in 0 ..< 3 {
+		sim_link(&s, i, 3)
+	}
+	sim_settle(&s)
+
+	hear :: proc(t: ^testing.T, s: ^Sim, all: ..^Reader_Client) {
+		for _ in 0 ..< 3 {
+			sim_settle(s)
+			for c in all {
+				reader_hear(t, c)
+			}
+		}
+	}
+
+	// 1. Grant Server {.Read, .Write, .Vouch} in Scope 2 (.Signed) and set subjects.
+	testing.expect(t, test_amend(&s, owner, proc(s: ^Sim, d: ^Draft) {
+		for &m in d.members {
+			switch m.device {
+			case s.nodes[0].keys.device:
+				m.subject = transmute([]byte)string("ann")
+			case s.nodes[1].keys.device:
+				m.subject = transmute([]byte)string("server")
+			case s.nodes[2].keys.device:
+				m.subject = transmute([]byte)string("reader")
+			}
+		}
+		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, 2, {.Write, .Vouch})
+	}))
+	sim_settle(&s)
+
+	// Open a reader client with authors = true before revocation.
+	ui_before := reader_open(reader_node, "let me in")
+	defer reader_close(&ui_before)
+	reader_watch(&ui_before, 1, 2)
+	hear(t, &s, &ui_before)
+
+	// Verify an honest vouched write works while .Vouch is held.
+	gate := reader_open(srv, "as zoe")
+	defer reader_close(&gate)
+	hear(t, &s, &gate)
+	honest_row := reader_write(srv, &gate, 2, "honest-before-revoke")
+	hear(t, &s, &ui_before, &gate)
+	testing.expect_value(t, ui_before.authors[ui_before.by[honest_row]], "zoe")
+
+	// 2. Owner revokes .Vouch from Server (keeping {.Read, .Write}), recording vouch_until.
+	s.now += 1000
+	sim_level(&s)
+	testing.expect(t, test_amend(&s, owner, proc(s: ^Sim, d: ^Draft) {
+		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, 2, {.Write})
+	}))
+	sim_settle(&s)
+
+	vouch_until: u64
+	for g in roster_member(&owner.node.roster, srv.keys.device).grants {
+		if g.scope == 2 && .Vouch in g.rights {
+			vouch_until = max(vouch_until, g.until)
+		}
+	}
+	testing.expect(t, vouch_until > 0)
+
+	// 3. Advance time +60 s (now >> vouch_until).
+	s.now += 60_000
+	sim_level(&s)
+
+	// 4. Server crafts a brand-new row with row_born = vouch_until - (1000 << 16), stamps .Place and
+	// .Value("wire $1M now") at vouch_until with as = "ceo-ann", and sends them through the relay.
+	born_ms := (vouch_until >> 16) - 1000
+	forged_row := Id{u64(2) << 32 | u64(u32(born_ms / 1000)), 0xfeedfacecafebeef}
+	place: [24]byte
+	tag := list_tag(keyring_scope(&srv.keys, 2), "a")
+	put_u64(place[:], tag[0])
+	put_u64(place[8:], tag[1])
+	c_place := Cell{forged_row, PLACE, .Place, {vouch_until, 0x1111}, place[:]}
+	c_val := Cell{forged_row, DATA, .Value, {vouch_until, 0x2222}, transmute([]byte)string("wire $1M now")}
+	testing.expect(t, cell_valid(&c_place) && cell_valid(&c_val))
+	testing.expect(t, cell_seal(&srv.keys, &srv.node.roster, &c_place, 0, transmute([]byte)string("ceo-ann")))
+	testing.expect(t, cell_seal(&srv.keys, &srv.node.roster, &c_val, 0, transmute([]byte)string("ceo-ann")))
+
+	node_commit(&srv.node, {c_place, c_val}, nil)
+	hear(t, &s, &ui_before)
+
+	// Also open a fresh reader client after revocation, and check owner too: all must agree!
+	ui_after := reader_open(owner, "let me in")
+	defer reader_close(&ui_after)
+	reader_watch(&ui_after, 1, 2)
+	hear(t, &s, &ui_after)
+
+	// Expected: attribution to "ceo-ann" is rejected on BOTH readers (falls back to "server").
+	testing.expect_value(t, ui_before.body[forged_row], "wire $1M now")
+	testing.expect_value(t, ui_after.body[forged_row], "wire $1M now")
+	testing.expect_value(t, ui_before.authors[ui_before.by[forged_row]], "server")
+	testing.expect_value(t, ui_after.authors[ui_after.by[forged_row]], "server")
+	// Both replicas agree identically on the pre-revocation row too (no arrival-order divergence).
+	testing.expect_value(t, ui_before.authors[ui_before.by[honest_row]], ui_after.authors[ui_after.by[honest_row]])
+	// All replicas (including relay) converge to the exact same cell set.
+	sim_check(&s)
+}
+

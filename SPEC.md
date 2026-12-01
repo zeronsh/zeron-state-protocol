@@ -63,8 +63,7 @@ cannot touch any row made since by one who had heard. A row with a well-known id
 | 4 | Piece | 16–255 | none |
 | 5 | Bundle | 16–255 | n (4, ≥ 1) ‖ n stamps (16 each), strictly ascending |
 
-Every stamp a bundle names is less than its own, and none is older than its row. A bundle that names a bundle must also name everything that one names. It kills, and
-refuses, pieces and bundles only. A sealed body is at most 2²⁰ bytes; before sealing, clear prefix included, at most 2²⁰ − 192.
+Every stamp a bundle names is less than its own, and none is older than its row. A bundle kills and refuses every piece and bundle whose stamp it names, and also every earlier bundle in the same slot whose named stamps are a subset of its own; it kills and refuses pieces and bundles only. A sealed body is at most 2²⁰ bytes; before sealing, clear prefix included, at most 2²⁰ − 192.
 
 ## 2 Encoding
 
@@ -165,28 +164,27 @@ row ‖ slot ‖ kind ‖ clear prefix. The bracketed parts exist in signed scop
 the signature, by that member's signer, covers row ‖ slot ‖ kind ‖ stamp ‖ body short of the signature. In a signed scope the plaintext is
 `as` (bytes, at most 64) ‖ what was written: for whom its author wrote it, if for another than its device belongs to, and otherwise nothing.
 
-**Whose a cell is**, in a signed scope: that of whom `as` names, if a grant of the author's there includes Vouch, with `until` zero or no less than when it was written
-(of a bundle, when the last of what it names was), and `as` is not empty; otherwise its author's `subject`. Nothing is refused over it, and a relay sees none of it. In an unsigned scope a cell is nobody's. A host says for whom a local client is as it accepts it, and a node writes nothing there for
+**Whose a cell is**, in a signed scope: that of whom `as` names, if the author's current grant there (`until` zero) includes Vouch, a grant of the author's there includes Vouch with `until` zero or no less than `cell_reach` (the cell's stamp time, or of a bundle the last of what it names), and `as` is not empty; otherwise its author's `subject`. Every reader re-checks this against its current roster on read (and renews authors when a roster changes Vouch), so attribution never depends on local arrival order and a member whose Vouch was revoked cannot impersonate another subject by backdating new rows. Nothing is refused over `as` on ingestion, and a keyless relay sees none of it, so all replicas converge to the same cells. In an unsigned scope a cell is nobody's. A host says for whom a local client is as it accepts it, and a node writes nothing there for
 anybody else without Vouch: that is *denied*. What is sealed again keeps its `as`.
 
 A replica accepts a cell from a peer only if
 
 - its scope is in the roster, and its key is one of the scope's and not void; and
-- in a signed scope, some grant of the author's there includes Write, with `until` zero or no less than the time it was written, and the
+- in a signed scope, some grant of the author's there includes Write, with `until` zero or no less than the cell's stamp time, and the
   signature verifies; in an unsigned one, the *sending session* has Write there (a relay one dialled counts as having it), and the key is the
   current one, or the stamp time no greater than its epoch's `closed`; and
-- where the replica holds the scope's key, the seal opens. Otherwise garbage could win by claiming a late stamp.
+- if the cell is a `Bundle` naming *n* stamps, the sealed remainder after the clear prefix (and author varint, if signed) is at least 4 + 16 + 25*n* bytes (plus 1 + 64 in a signed scope), enough for *n* piece entries; and
+- where the replica holds the scope's key, the seal opens, and if the cell is a `Bundle`, its opened body contains one well-formed entry `stamp ‖ id ‖ operations` for each stamp named in its clear prefix, in the same strictly ascending order, with no missing, extra, or trailing bytes. Otherwise garbage could win by claiming a late stamp, or an empty or mismatched bundle could erase pieces it does not contain. A keyless relay cannot open the ciphertext: it enforces the stamp-time bound, signature, and minimum sealed length, and keeps any bundle that passes them. If a malicious writer with a key pads `as` on a small empty or mismatched bundle stamped within its grant, a keyless relay may keep it, while every key-holding replica deterministically refuses it on open before applying clear-prefix kills (naming the row in `Ack` so the relay does not re-offer it); key-holding replicas converge identically regardless of local arrival order.
 
-A cell was **written** at its stamp time, but a bundle when the first of what it names was: its author may put together what it had a right to write after that right has ended,
-as may well be before it hears. Yet a bundle kills all it names, and so in a signed scope its author's grant must also stand at the time of the last of them, or
-it is not acceptable: whoever may no longer write cannot, by naming first something from before, kill what was written since. Whoever opens a bundle in a signed scope passes over what its author had no right to write at that stamp's time, or has none now.
+A cell was **written** at its stamp time, bundles included: in a signed scope, a bundle's author must hold Write at the bundle's own stamp time (which also bounds every stamp it names, since each is less than its own). Whoever opens a bundle in a signed scope passes over what its author had no right to write at that stamp's time, or has none now.
 
 In a signed scope authority travels with the cell, so anyone may carry it. In an unsigned scope, to hold the key is to be a writer.
 
 On adopting a roster, and on starting with one it has not yet held its cells against, a replica looks again at cells later than any epoch or grant
 it ends. In an unsigned scope, one that is no longer acceptable is sealed again, with the same stamp, under the key in force at that stamp's
-time, by a replica that can open it, since someone may merely not have heard; in a signed scope, by its author alone, for a void key, or for a bundle that names more than its author may still kill, which it puts together again, with
-the same stamp, of only what it may name and had the right to write; otherwise it is dropped.
+time, by a replica that can open it, since someone may merely not have heard; in a signed scope, by its author alone, for a void key; or, for a
+bundle stamped after its author's Write ended that still contains earlier pieces its author had the right to write, the author drops the bundle
+and unpacks those surviving pieces under their own stamps and epochs; otherwise it is dropped.
 A roster that does not extend the one held (a prefix of whose members, grants, keys and times it keeps, the grants with all their rights but Call, and
 Vouch where a scope is not signed) won over it: then everything held is looked at, and so it is by one that starts with its cells held against a roster it no longer has to compare with. A partial replica that may have written there offers again
 all it holds in that scope, for who took it may be gone. Then, whatever the roster changed, each device watches afresh, partial ones under new ids. A device's clock moves past

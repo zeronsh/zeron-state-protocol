@@ -154,8 +154,8 @@ cell_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = ni
 	author: u64
 	if .Signed in info.flags {
 		author = author_index(k, r) or_return
-		if c.kind == .Bundle {
-			bundle_trim(r, c, author) or_return
+		if c.kind == .Bundle && !author_allowed(r, author, scope, c.stamp.time) {
+			return false
 		}
 	}
 	n := clear_size(c.kind, c.body)
@@ -230,27 +230,6 @@ cell_open :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, by: ^By = nil) -> bool {
 	return true
 }
 
-// Names in an open bundle nothing its author can no longer kill: what it had no right to write when it was written. So
-// a bundle that came to name more than that, put together by a device that had not heard, is put together again of
-// what it may, as it is sealed again. False if that is nothing.
-@(private)
-bundle_trim :: proc(r: ^Roster, c: ^Cell, author: u64) -> bool {
-	scope := row_scope(c.row)
-	names := int(get_u32(c.body))
-	keep := names
-	for keep > 0 && !author_allowed(r, author, scope, bundle_at(c.body, keep - 1).time) {
-		keep -= 1 // a right allows all up to some time, if not all there is: so those it may kill come first
-	}
-	if keep < names && keep > 0 {
-		body := make([]byte, len(c.body) - (names - keep) * 16, context.temp_allocator)
-		put_u32(body, u32(keep))
-		copy(body[4:], c.body[4:][:keep * 16])
-		copy(body[4 + keep * 16:], c.body[4 + names * 16:])
-		c.body = body
-	}
-	return keep > 0
-}
-
 // Leaves out of an open bundle what its author had no right to write when it did, which would not have been taken
 // had it come by itself.
 @(private)
@@ -278,15 +257,16 @@ bundle_cut :: proc(r: ^Roster, c: ^Cell, author: u64) {
 }
 
 // Who wrote an open cell: a device, and whose name it goes by. Only a signed scope says; and for another than the
-// roster has it belong to, only a device that may vouch for them.
+// roster has it belong to, only a device that may vouch for them both at cell_reach and in its current grant.
 @(require_results)
 cell_author :: proc(r: ^Roster, c: ^Cell, by: By) -> (device: Key32, subject: []byte, vouched, ok: bool) {
 	if by.member == 0 || int(by.member) > len(r.members) {
 		return
 	}
 	m := &r.members[by.member - 1]
+	scope := row_scope(c.row)
 	subject = m.subject
-	if len(by.as) > 0 && member_vouches(m, row_scope(c.row), cell_reach(c)) {
+	if len(by.as) > 0 && member_vouches(m, scope, cell_reach(c)) && .Vouch in member_rights(m, scope) {
 		subject, vouched = by.as, true
 	}
 	return m.device, subject, vouched, true
@@ -329,12 +309,19 @@ cell_lawful :: proc(r: ^Roster, c: ^Cell) -> bool {
 	signed := .Signed in info.flags
 	if signed {
 		author := read_varint(&rd)
-		if rd.bad || !author_allowed(r, author, scope, cell_reach(c)) {
+		if rd.bad || !author_allowed(r, author, scope, c.stamp.time) {
 			return false
 		}
 	}
 	if len(c.body) - rd.pos < 4 + TAG + (SIGNATURE if signed else 0) {
 		return false
+	}
+	if c.kind == .Bundle {
+		n := get_u32(c.body) if len(c.body) >= 4 else 0
+		min_sealed := u64(4 + TAG) + 25 * u64(n) + u64(1 + SIGNATURE if signed else 0)
+		if n == 0 || rd.pos > len(c.body) || u64(len(c.body) - rd.pos) < min_sealed {
+			return false
+		}
 	}
 	epoch := key_epoch(info, read_u32(&rd))
 	if rd.bad || epoch == 0 || epoch_void(info, epoch) {

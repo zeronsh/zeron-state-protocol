@@ -270,15 +270,14 @@ cell_floor :: proc(c: ^Cell) -> Stamp {
 	return {}
 }
 
-// When what a cell says was first written: of a bundle, what it absorbed. Whoever was to write that may have it absorbed
-// when they no longer are to write.
+// When what a cell says was written. A bundle is stamped when it is made, and its author must still be allowed to
+// write then.
 @(require_results)
 cell_written :: proc(c: ^Cell) -> u64 {
-	return bundle_at(c.body, 0).time if c.kind == .Bundle else c.stamp.time
+	return c.stamp.time
 }
 
-// When the latest of what a cell writes or kills was: of a bundle, the last of what it names, for it kills them all. Its
-// author must have had the right to write then, however much later it put them together.
+// When the latest of what a cell writes or kills was: of a bundle, the last of what it names, for it kills them all.
 @(require_results)
 cell_reach :: proc(c: ^Cell) -> u64 {
 	return bundle_at(c.body, int(get_u32(c.body)) - 1).time if c.kind == .Bundle else c.stamp.time
@@ -302,6 +301,54 @@ bundle_has :: proc "contextless" (body: []byte, stamp: Stamp) -> bool {
 		}
 	}
 	return lo < int(get_u32(body)) && bundle_at(body, lo) == stamp
+}
+
+// Whether every stamp named in bundle a's clear prefix is also named in bundle b's.
+@(require_results)
+bundle_subset :: proc "contextless" (a, b: []byte) -> bool {
+	if len(a) < 4 || len(b) < 4 {
+		return false
+	}
+	na, nb := int(get_u32(a)), int(get_u32(b))
+	if na <= 0 || nb <= 0 || na > nb || na > (len(a) - 4) / 16 || nb > (len(b) - 4) / 16 {
+		return false
+	}
+	i, j := 0, 0
+	for i < na && j < nb {
+		sa, sb := bundle_at(a, i), bundle_at(b, j)
+		if sa == sb {
+			i += 1
+			j += 1
+		} else if stamp_less(sb, sa) {
+			j += 1
+		} else {
+			return false
+		}
+	}
+	return i == na
+}
+
+// Whether an open bundle's payload contains an entry for every stamp named in its clear prefix,
+// in the same strictly ascending order, with no missing, extra, or malformed entries.
+@(require_results)
+bundle_body_valid :: proc(body: []byte) -> bool {
+	if len(body) < 4 {
+		return false
+	}
+	n := int(get_u32(body))
+	if n <= 0 || n > (len(body) - 4) / 16 {
+		return false
+	}
+	r := Reader{buf = body, pos = 4 + n * 16}
+	for i in 0 ..< n {
+		stamp := read_stamp(&r)
+		_ = read_u64(&r)
+		_ = read_bytes(&r)
+		if r.bad || stamp != bundle_at(body, i) {
+			return false
+		}
+	}
+	return r.pos == len(r.buf)
 }
 
 @(require_results)
