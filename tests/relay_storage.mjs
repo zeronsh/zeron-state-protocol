@@ -708,6 +708,144 @@ async function log_cut_full_and_log_write_atomic(seed) {
   }
 }
 
+// Seeded atomicity model under SQLITE_FULL thrown at random statements (both with ctx.storage.transactionSync and
+// without): a failed write changes nothing; a failed cut throws Full and loses or alters no byte outside [lo, hi);
+// and every readable stretch matches what was written.
+async function log_atomic_under_full(seed) {
+  // Sparse byte model stored as sorted disjoint runs { off, data: Uint8Array } so full-log verification is fast.
+  const runsCut = (runs, lo, hi) => {
+    const out = [];
+    for (const r of runs) {
+      const rEnd = r.off + r.data.length;
+      if (rEnd <= lo || r.off >= hi) {
+        out.push(r);
+        continue;
+      }
+      if (r.off < lo) out.push({ off: r.off, data: r.data.subarray(0, lo - r.off) });
+      if (rEnd > hi) out.push({ off: hi, data: r.data.subarray(hi - r.off) });
+    }
+    return out;
+  };
+  const runsCovered = (runs, off, len) => {
+    let at = off;
+    const stop = off + len;
+    for (const r of runs) {
+      const rEnd = r.off + r.data.length;
+      if (rEnd <= at) continue;
+      if (r.off > at) return false;
+      at = Math.min(stop, rEnd);
+      if (at === stop) return true;
+    }
+    return false;
+  };
+  const runsCheckBytes = (runs, off, len, buf, label) => {
+    let at = off;
+    const stop = off + len;
+    for (const r of runs) {
+      const rEnd = r.off + r.data.length;
+      if (rEnd <= at) continue;
+      assert.ok(r.off <= at, `${label}: read back ${at}, never written or cut`);
+      const upto = Math.min(stop, rEnd);
+      const srcOff = at - r.off;
+      const dstOff = at - off;
+      const n = upto - at;
+      for (let i = 0; i < n; i++) {
+        assert.equal(buf[dstOff + i], r.data[srcOff + i], `${label}: wrong byte at ${at + i}`);
+      }
+      at = upto;
+      if (at === stop) return;
+    }
+    assert.fail(`${label}: read back ${at}, never written or cut`);
+  };
+
+  for (const withTx of [true, false]) {
+    const rand = random(seed * 104729 + (withTx ? 7 : 3));
+    const sql = new Sql();
+    const storage = { sql, sync: async () => {} };
+    if (withTx) {
+      let depth = 0;
+      storage.transactionSync = (fn) => {
+        const sp = `sp_${++depth}`;
+        sql.db.exec(`SAVEPOINT ${sp}`);
+        try {
+          const out = fn();
+          sql.db.exec(`RELEASE SAVEPOINT ${sp}`);
+          return out;
+        } catch (e) {
+          sql.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+          sql.db.exec(`RELEASE SAVEPOINT ${sp}`);
+          throw e;
+        } finally {
+          depth--;
+        }
+      };
+    }
+    const s = new Storage(
+      { storage, waitUntil() {} },
+      { STORE: { get: async () => null, put: async () => {}, delete: async () => {} } },
+    );
+    const space = new Uint8Array(32).fill(seed & 255);
+    s.open(space);
+    const memory = new Uint8Array(1 << 22);
+    const host = s.imports((p, l) => memory.subarray(p, p + l), space);
+    let runs = [];
+    let end = 0;
+    const failing = (p) => (q) => !/^\s*(SELECT|PRAGMA|SAVEPOINT|RELEASE|ROLLBACK|CREATE)/i.test(q) && rand(p) === 0;
+
+    for (let round = 0; round < 300; round++) {
+      const r = rand(100);
+      sql.full = rand(4) === 0 ? failing(1 + rand(4)) : null;
+      if (r < 55) {
+        const len = 1 + rand(rand(6) === 0 ? 200000 : 3000);
+        const off = rand(20) === 0 ? end + rand(5000) : end;
+        for (let i = 0; i < len; i++) memory[i] = rand(256);
+        const ok = host.log_write(off, 0, len);
+        if (ok) {
+          runs.push({ off, data: memory.slice(0, len) });
+          end = off + len;
+        }
+      } else if (r < 80 && end > 0) {
+        sql.full = null;
+        const off = rand(end), len = 1 + rand(Math.min(70000, end - off));
+        const covered = runsCovered(runs, off, len);
+        const got = host.log_read(off, 1 << 21, len);
+        const label = `seed ${seed} tx ${withTx} round ${round}`;
+        if (covered) assert.equal(got, 1, `${label}: lost ${off}+${len}`);
+        if (got) runsCheckBytes(runs, off, len, memory.subarray(1 << 21, (1 << 21) + len), label);
+      } else if (end > 0) {
+        const tailcut = r < 88;
+        const lo = tailcut ? Math.max(0, end - rand(4000)) : rand(end);
+        const hi = tailcut ? 2 ** 53 : lo + rand(end - lo + 1);
+        const label = `seed ${seed} tx ${withTx} round ${round}`;
+        try {
+          host.log_cut(lo, hi);
+          runs = runsCut(runs, lo, hi);
+        } catch (e) {
+          assert.ok(e instanceof Full, `${label}: a cut threw ${e}`);
+          // Everything outside [lo, hi) must still be readable and unchanged before retrying the cut.
+          sql.full = null;
+          for (const keep of runsCut(runs, lo, hi)) {
+            for (let at = 0; at < keep.data.length; ) {
+              const n = Math.min(1 << 20, keep.data.length - at);
+              const got = host.log_read(keep.off + at, 1 << 21, n);
+              assert.equal(got, 1, `${label}: a failed cut lost ${keep.off + at}+${n}`);
+              for (let i = 0; i < n; i++) {
+                assert.equal(memory[(1 << 21) + i], keep.data[at + i], `${label}: a failed cut changed ${keep.off + at + i}`);
+              }
+              at += n;
+            }
+          }
+          // Retry with room, as a woken node does.
+          host.log_cut(lo, hi);
+          runs = runsCut(runs, lo, hi);
+        }
+        if (tailcut) end = Math.min(end, lo);
+      }
+      sql.full = null;
+    }
+  }
+}
+
 for (let seed = first; seed < first + seeds; seed++) {
   await log_matches(seed);
   await cache_is_sound(seed);
@@ -729,5 +867,6 @@ for (let seed = first; seed < first + seeds; seed++) {
   if (seed === first) await cached_runs_overlap_once(seed);
   if (seed === first) await the_next_waits_for_no_backoff(seed);
   if (seed === first) await log_cut_full_and_log_write_atomic(seed);
+  for (const sub of [seed, seed + seeds]) await log_atomic_under_full(sub);
 }
 console.log(`ok   relay storage held to its model over ${seeds} seeds`);
