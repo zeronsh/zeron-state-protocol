@@ -72,6 +72,7 @@ LOWs go to docs/backlog.md.
 - review_handshaking_bounded on Windows (after #141): e2e helper; revert that part of #141 if it's not a test-rule change within the hour.
 - host temp-left (Chrome files): #161 (chrome-tmp, its CI failing), taken over by the ci helper.
 - loop_times… cross-thread: #146 (control-based timer tests) merges on its Linux run.
+- macOS zsp.made_up_rosters_cost_little (2.19 s against a bare 2 s): windows helper, converting it to work counts. Then one PR sweeping every bare wall-clock bound in the tests.
 - A zspd test failure was taken for the zspd build: FIXED by #164 (210be4f, selftest-all).
 
 **CI:** #144 MERGED (ff37482). Main's commits each run to the end (a group per sha); PRs run on Linux only; pushes only of main and batch/**. selftest-all and the rest of #70: ci helper.
