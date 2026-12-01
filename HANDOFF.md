@@ -37,6 +37,16 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - **Rules reminders:** a fixer ran `gh run rerun` and was told it's not allowed. Reviewers don't push; the owner rebases when the merge is mechanical.
 - **Notes:** notes/relay_storage_full_model.mjs (folded in by #178) and notes/web_store_resurrect.ts (reviewer 3's probe; backlog: make it a store_cases regression).
 
+## DECISIONS made on the coordinator's behalf (close-out, after usage ran low)
+- **#190, UTF-8 in subjects, `as` and names: refuse on write, tolerate on read** (2026-12-01 ~06:40Z).
+  - Neon 3 found that refusing non-UTF-8 in roster_parse and cell_open would brick any existing space with a legacy member subject, and make old and new nodes diverge on cells with legacy `as`.
+  - Decision: nodes refuse to create non-UTF-8 (roster_sign, session_accept, node_write, cell_seal, call method names). Readers accept legacy bytes in signed rosters and cells as opaque. Clients decode roster- and cell-derived strings non-fatally (U+FFFD), and stay fatal only where the node validates on every path.
+  - Reasoning: this is safe whether or not such data exists in the field, so it needs no deployment knowledge from the user. Bricking is unrecoverable, while tolerating costs only a replacement character on display.
+  - Revisit (user's call) if a hard cut-over is ever wanted; that needs a roster format or protocol version bump.
+- **#183: a peer's fault code 0 is read as Lost, not Cancel.** A node can't tell an old host's deliberate cancel from a bad 0, and Lost ("may have happened") is the honest reading. Claude reviewer 3 agreed.
+- **#172's test fix:** made by the owner, not the author, after checking production can't write during replay (frame_step and unit_step wait on replaying).
+- **Earlier decisions** (2a design doc, #167 narrowed, the #165 counts, #168 TASKS_MAX, burst loss, #104, twins) are recorded in the CLOSE-OUT section below.
+
 ## IF CLAUDE STOPS (prepared 2026-12-01 ~03:45Z): hand-over to the Gemini agents
 HANDOFF.md is the source of truth, and the CLOSE-OUT section below has each item's branch, head and state. Rules:
 - Test-first. Tier 3 needs a pre-merge review by a Gemini agent that didn't write it. Tier 1–2 merge when local tests pass.
