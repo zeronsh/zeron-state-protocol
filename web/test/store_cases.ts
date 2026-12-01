@@ -568,6 +568,56 @@ class Tearing extends MemoryVolume {
 // A store's directory made, and each above it made with it, is kept in the one it was made in as it is made: each synced,
 // deepest first, and so is the one they were made in. Windows flushes no directory, and NTFS keeps one with the first file
 // flushed in it.
+// What is kept read short, as a disk may give less than a file holds: a failure, not a slot of nothing, and the store
+// does not open; nor is anything kept anew over what is there.
+{
+  class Short extends MemoryVolume {
+    short = false;
+    override async open(name: string, create: boolean): Promise<File | undefined> {
+      const f = await super.open(name, create);
+      if (f && /^device\./.test(name)) {
+        const read = f.read.bind(f);
+        f.read = (into, at) => (this.short ? Math.max(0, read(into, at) - 1) : read(into, at));
+      }
+      return f;
+    }
+  }
+  const volume = new Short();
+  let s = await opened(volume);
+  s.keep("device", bytes("k", 32));
+  await s.close();
+  volume.short = true;
+  await assert.rejects(opened(volume), /could not be read/);
+  volume.short = false;
+  s = await opened(volume);
+  assert.deepEqual(s.kept("device").latest, bytes("k", 32), "what was kept of the device was lost");
+  await s.close();
+}
+
+// And on a disk, what is kept that this process may not read, or a directory in its place: the store does not open, and
+// what is there is left as it is.
+if (process.platform !== "win32") {
+  for (const how of ["mode", "directory"]) {
+    if (how === "mode" && process.getuid?.() === 0) continue; // root may read what its mode says it may not
+    const dir = mkdtempSync(join(tmpdir(), "zsp-kept-"));
+    let s = await opened(new NodeVolume(dir));
+    s.keep("device", bytes("k", 32));
+    await s.close();
+    const path = join(dir, "device.0");
+    const was = fs.readFileSync(path);
+    if (how === "mode") fs.chmodSync(path, 0);
+    else fs.renameSync(path, path + ".aside"), fs.mkdirSync(path);
+    await assert.rejects(opened(new NodeVolume(dir)), `the store opened, what was kept of the device unreadable (${how})`);
+    if (how === "mode") fs.chmodSync(path, 0o600);
+    else fs.rmdirSync(path), fs.renameSync(path + ".aside", path);
+    assert.deepEqual(fs.readFileSync(path), was, `what was kept of the device was replaced (${how})`);
+    s = await opened(new NodeVolume(dir));
+    assert.deepEqual(s.kept("device").latest, bytes("k", 32));
+    await s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 if (process.platform !== "win32") {
   const base = mkdtempSync(join(tmpdir(), "zsp-store-"));
   const dir = join(base, "a", "b", "c");
