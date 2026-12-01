@@ -633,6 +633,81 @@ async function space_kept_first(seed) {
   }
 }
 
+// Relay #6: #log_cut shrinks tail-only slices in place without INSERT and converts SQLITE_FULL to Full;
+// multi-row #log_write rolls back completely on Full (both with ctx.storage.transactionSync and without).
+async function log_cut_full_and_log_write_atomic(seed) {
+  // 1. Prefix cut on a 64 KiB row shrinks in place without INSERT; middle-row split and failing UPDATE convert SQLITE_FULL to Full.
+  {
+    const { sql, host, memory } = harness(seed);
+    for (let i = 0; i < 65536; i++) memory[i] = (i * 13 + 7) & 255;
+    assert.equal(host.log_write(0, 0, 65536), 1);
+
+    sql.full = (query) => /^\s*INSERT/i.test(query);
+    host.log_cut(0, 1000);
+    assert.equal(host.log_end(), 65536);
+    assert.equal(host.log_read(0, 1 << 20, 1000), 0);
+    assert.equal(host.log_read(1000, 1 << 20, 64536), 1);
+    for (let i = 0; i < 64536; i += 257) assert.equal(memory[(1 << 20) + i], ((1000 + i) * 13 + 7) & 255);
+
+    // Middle cut requires splitting into two rows (INSERT), which hits SQLITE_FULL and must throw Full.
+    assert.throws(() => host.log_cut(2000, 3000), (e) => e instanceof Full, "middle cut INSERT SQLITE_FULL did not throw Full");
+
+    // Failing UPDATE during cut must also convert SQLITE_FULL to Full.
+    sql.full = (query) => /^\s*UPDATE/i.test(query);
+    assert.throws(() => host.log_cut(1000, 1500), (e) => e instanceof Full, "tail cut UPDATE SQLITE_FULL did not throw Full");
+  }
+
+  // 2. Multi-row #log_write failing on row 2 rolls back row 1 cleanly, both via transactionSync and via SQLite SAVEPOINT fallback.
+  for (const withTx of [true, false]) {
+    const sql = new Sql();
+    const storage = { sql, sync: async () => {} };
+    if (withTx) {
+      let depth = 0;
+      storage.transactionSync = (fn) => {
+        const sp = `sp_${++depth}`;
+        sql.db.exec(`SAVEPOINT ${sp}`);
+        try {
+          const out = fn();
+          sql.db.exec(`RELEASE SAVEPOINT ${sp}`);
+          return out;
+        } catch (e) {
+          sql.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+          sql.db.exec(`RELEASE SAVEPOINT ${sp}`);
+          throw e;
+        } finally {
+          depth--;
+        }
+      };
+    }
+    const ctx = { storage, waitUntil() {} };
+    const s = new Storage(ctx, { STORE: new Bucket(random(seed), 0) });
+    const space = new Uint8Array(32).fill((seed + 1) & 255);
+    s.open(space);
+    const memory = new Uint8Array(1 << 20);
+    for (let i = 0; i < 100000; i++) memory[i] = (i * 3 + 1) & 255;
+    const host = s.imports((ptr, len) => memory.subarray(ptr, ptr + len), space);
+
+    // Commit an initial 1000-byte tail first.
+    assert.equal(host.log_write(0, 0, 1000), 1);
+    assert.equal(host.log_end(), 1000);
+
+    // Fail the 2nd INSERT into log (off = 1000 + 65536).
+    let inserts = 0;
+    sql.full = (query) => /INSERT INTO log/i.test(query) && ++inserts === 2;
+    assert.equal(host.log_write(1000, 0, 100000), 0, `withTx=${withTx}: expected log_write failure`);
+    assert.equal(host.log_end(), 1000, `withTx=${withTx}: partial first row remained committed`);
+    assert.equal(host.log_read(1000, 1 << 19, 65536), 0, `withTx=${withTx}: rolled-back row still readable`);
+
+    // Subsequent write at 1000 succeeds and reads back intact.
+    sql.full = null;
+    assert.equal(host.log_write(1000, 0, 500), 1);
+    assert.equal(host.log_end(), 1500);
+    assert.equal(host.log_read(0, 1 << 19, 1500), 1);
+    for (let i = 0; i < 1000; i += 73) assert.equal(memory[(1 << 19) + i], (i * 3 + 1) & 255);
+    for (let i = 0; i < 500; i += 73) assert.equal(memory[(1 << 19) + 1000 + i], (i * 3 + 1) & 255);
+  }
+}
+
 for (let seed = first; seed < first + seeds; seed++) {
   await log_matches(seed);
   await cache_is_sound(seed);
@@ -653,5 +728,6 @@ for (let seed = first; seed < first + seeds; seed++) {
   if (seed === first) await space_kept_first(seed);
   if (seed === first) await cached_runs_overlap_once(seed);
   if (seed === first) await the_next_waits_for_no_backoff(seed);
+  if (seed === first) await log_cut_full_and_log_write_atomic(seed);
 }
 console.log(`ok   relay storage held to its model over ${seeds} seeds`);

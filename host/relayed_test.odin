@@ -300,3 +300,50 @@ waiting_for_a_roster_is_no_failure :: proc(t: ^testing.T) {
 	wait := time.tick_diff(time.tick_now(), d.due)
 	testing.expectf(t, wait <= WAITED_REDIAL * 3 / 2, "b dials again in %v, not soon", wait)
 }
+
+// Relay #7: revoking a peer drops its relayed link at once, whether open (without waiting RELAY_IDLE for an
+// acknowledgement from a peer the relay already dropped) or still dialling (without knocking for RELAY_KNOCKS).
+@(test)
+revoked_relayed_peer_drops_at_once :: proc(t: ^testing.T) {
+	// 1. Open relayed link: revoking b drops a's relayed link immediately.
+	{
+		w: World
+		testing.expect(t, world_init(t, &w, udp = false))
+		defer world_destroy(&w)
+		testing.expect(t, world_ready(&w, direct = false))
+		echo_serve(&w.hosts[2])
+		p: Pump
+		testing.expect(t, pump_start(&p, &w, 4096))
+		testing.expect(t, world_run(&w, pump_done, &p))
+		testing.expect(t, pump_whole(&p))
+		a := world_space(&w, 1)
+		testing.expect_value(t, len(a.relayed), 1)
+		if len(a.relayed) != 1 {
+			return
+		}
+		d := zsp.draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+		zsp.draft_revoke(&d, w.keys[2].device, 0)
+		revoked, signed := zsp.roster_sign(a.node.keys, a.node.keys.root, &d, context.temp_allocator)
+		testing.expect(t, signed && zsp.node_adopt(&a.node, revoked))
+		dropped := world_run(&w, proc(w: ^World, _: rawptr) -> bool {
+			return len(world_space(w, 1).relayed) == 0
+		}, nil, 1 * time.Second)
+		testing.expectf(t, dropped, "open relayed link lingered after revocation: %d left", len(a.relayed))
+	}
+	// 2. Dialling relayed link: revoking b stops knocks and drops it at once.
+	{
+		w: World
+		testing.expect(t, world_init(t, &w, udp = false))
+		defer world_destroy(&w)
+		testing.expect(t, world_ready(&w, direct = false))
+		a := world_space(&w, 1)
+		s := relayed_reach(a, w.keys[2].device)
+		testing.expect(t, s != nil && len(a.relayed) == 1 && a.relayed[0].link.state == .Dialling)
+		d := zsp.draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+		zsp.draft_revoke(&d, w.keys[2].device, 0)
+		revoked, signed := zsp.roster_sign(a.node.keys, a.node.keys.root, &d, context.temp_allocator)
+		testing.expect(t, signed && zsp.node_adopt(&a.node, revoked))
+		host_settle(&w.hosts[1])
+		testing.expectf(t, len(a.relayed) == 0, "dialling relayed link lingered after revocation: %d left", len(a.relayed))
+	}
+}

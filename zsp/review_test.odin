@@ -1379,3 +1379,72 @@ review_headers_hold_no_room :: proc(t: ^testing.T) {
 		testing.expectf(t, cap(x.input) < 64 << 10, "5 bytes given room of %d", cap(x.input))
 	}
 }
+
+// Relay #7: a revoked device whose unready session promised a serial higher than the revoking roster ends at once
+// with .Denied and is not sent the new roster; a newly admitted/unknown device with a higher promised serial still
+// waits for the roster it is bringing.
+@(test)
+review_revoked_unready_high_promised_ends_at_once :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	a, b, relay := s.nodes[0], s.nodes[2], s.nodes[3]
+	sim_link(&s, 0, 3)
+	sim_link(&s, 2, 3)
+	sim_settle(&s)
+
+	// Open two unready peer sessions at the relay, each promising a huge serial:
+	// - rb: member b (soon to be revoked)
+	// - rc: unknown device c (not in the roster, simulating a newly admitted peer bringing a newer roster)
+	make_hello :: proc(space: Key32, promised: u64) -> []byte {
+		space := space
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Hello)
+		write_u8(&w, VERSION)
+		write_u8(&w, transmute(u8)Hello_Flags{full = true, took = true})
+		append(&w, ..space[:])
+		write_varint(&w, promised)
+		write_bytes(&w, nil)
+		frame_end(&w, at)
+		return w[:]
+	}
+	rb := session_open(&relay.node, .Peer, false, b.keys.device)
+	testing.expect(t, session_input(rb, make_hello(s.space, max(u64) - 1)))
+	testing.expect(t, rb.greeted && rb.accepted && !rb.ready && !rb.closing)
+	clear(&rb.out)
+
+	unknown := Key32{0 = 0x42, 1 = 0x99}
+	rc := session_open(&relay.node, .Peer, false, unknown)
+	testing.expect(t, session_input(rc, make_hello(s.space, max(u64) - 1)))
+	testing.expect(t, rc.greeted && rc.accepted && !rc.ready && !rc.closing)
+	clear(&rc.out)
+
+	// Revoke b in a new roster and adopt it at the relay.
+	a.node.now = sim_now(&s, a)
+	d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+	d.random = sim_random
+	draft_revoke(&d, b.keys.device, 0)
+	roster, signed := roster_sign(&a.keys, s.root, &d)
+	defer delete(roster)
+	testing.expect(t, signed)
+	testing.expect(t, node_adopt(&relay.node, roster))
+
+	testing.expectf(t, rb.closing && rb.fault == .Denied && !rb.ready, "revoked unready session lingered: closing=%v fault=%v ready=%v", rb.closing, rb.fault, rb.ready)
+	// Check that rb.out did not get the new Roster frame (only Error(.Denied)).
+	has_roster := false
+	r := Reader{buf = rb.out[:]}
+	for r.pos < len(r.buf) && !r.bad {
+		n := read_varint(&r)
+		if r.bad || n == 0 || r.pos + int(n) > len(r.buf) {
+			break
+		}
+		if Message(r.buf[r.pos]) == .Roster {
+			has_roster = true
+		}
+		r.pos += int(n)
+	}
+	testing.expectf(t, !has_roster, "revoked unready session was sent the new roster")
+
+	// Unknown device c (not in roster at all) still waits for the newer roster it promised.
+	testing.expectf(t, !rc.closing && rc.fault == .None && !rc.ready, "unknown peer bringing a newer roster was denied prematurely: closing=%v fault=%v", rc.closing, rc.fault)
+}

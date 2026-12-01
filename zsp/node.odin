@@ -269,6 +269,10 @@ node_take :: proc(n: ^Node, r: Roster, passed := false) -> bool {
 	// have gone anywhere, as whoever made it is told.
 	for s in n.sessions {
 		if passed && s.role != .Open && s.greeted && s.accepted && !s.closing && s.peer_serial < st.roster.serial {
+			m := roster_member(&st.roster, s.peer)
+			if !s.ready && ((n.keys != nil && !st.member) || (m != nil && !member_active(m))) {
+				continue
+			}
 			send_roster_of(s, &st.roster)
 			if n.host.flush != nil {
 				n.host.flush(n.host.data, s)
@@ -397,15 +401,18 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 	ok := n.serial == n.serial_kept || store_lazy(&n.store) || store_checkpoint(&n.store)
 	woken := make([dynamic]u32, context.temp_allocator)
 	for s in n.sessions {
-		if s.greeted && s.accepted {
+		m := roster_member(&n.roster, s.peer)
+		revoked := s.role != .Open && ((n.keys != nil && !node_member(n)) || (m != nil && !member_active(m)))
+		if s.greeted && s.accepted && (s.ready || !revoked) {
 			send_roster(s) // and to one whose own, older, is still on its way
 		}
 		if !s.ready {
 			// One that waits for a roster, as where this end knew none, has it now, whoever brought it, if it is as new as
 			// the one the peer said it has: judged by it, both the peer and, at a device, whether this one still belongs.
 			// Calls' sessions as peers': each end of one is ready as the other is.
+			// One the new roster revokes ends at once regardless of what newer serial it claimed to hold.
 			// And a local client let in only now.
-			let_in := s.role != .Open && s.promised <= n.roster.serial || s.role == .Open && slice.contains(deferred[:], s.id)
+			let_in := s.role != .Open && (s.promised <= n.roster.serial || revoked) || s.role == .Open && slice.contains(deferred[:], s.id)
 			if s.greeted && s.accepted && !s.closing && let_in {
 				session_authorize(s)
 				if s.ready {

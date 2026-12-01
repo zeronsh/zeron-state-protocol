@@ -16,6 +16,8 @@ const FULL = "this relay can keep no more of this space";
 // What SQLite throws when it can keep no more; and what is thrown here for STORAGE_LIMIT, the same way.
 export class Full extends Error {}
 
+const asFull = (e) => (/SQLITE_FULL|is full|exceeded|quota/i.test(String(e?.message ?? e)) ? new Full(String(e?.message ?? e)) : e);
+
 export class Storage {
   #ctx;
   #env;
@@ -102,15 +104,43 @@ export class Storage {
       this.stats.rowsWritten += cursor.rowsWritten;
       return cursor;
     } catch (e) {
-      throw /SQLITE_FULL|is full|exceeded|quota/i.test(String(e?.message ?? e)) ? new Full(String(e?.message ?? e)) : e;
+      throw asFull(e);
     }
   }
 
   // Writes that leave less than there was: past any limit, which they are the way back under.
   #shrink(query, ...args) {
-    const cursor = this.#sql.exec(query, ...args);
-    cursor.toArray();
-    this.stats.rowsWritten += cursor.rowsWritten;
+    try {
+      const cursor = this.#sql.exec(query, ...args);
+      cursor.toArray();
+      this.stats.rowsWritten += cursor.rowsWritten;
+    } catch (e) {
+      throw asFull(e);
+    }
+  }
+
+  // Runs a multi-statement SQLite update atomically, rolling back on error. Uses the Durable Object's transactionSync
+  // where present (Cloudflare forbids raw SQL transaction statements there) and a SAVEPOINT otherwise.
+  #atomic(fn) {
+    if (typeof this.#ctx.storage.transactionSync === "function") {
+      return this.#ctx.storage.transactionSync(fn);
+    }
+    try {
+      this.#sql.exec("SAVEPOINT zsp_write");
+    } catch (e) {
+      throw asFull(e);
+    }
+    try {
+      const out = fn();
+      this.#sql.exec("RELEASE SAVEPOINT zsp_write");
+      return out;
+    } catch (e) {
+      try {
+        this.#sql.exec("ROLLBACK TO SAVEPOINT zsp_write");
+        this.#sql.exec("RELEASE SAVEPOINT zsp_write");
+      } catch {}
+      throw asFull(e);
+    }
   }
 
   // For objects kept here.
@@ -184,8 +214,10 @@ export class Storage {
     };
   }
 
-  // What is not kept is not remembered either: the tail row changes only once SQLite has it.
+  // What is not kept is not remembered either: the tail row changes only once SQLite has it, and a multi-row write
+  // rolls back whole if a later row finds no room.
   #log_write(off, bytes) {
+    if (bytes.length === 0) return;
     const t = this.#tail;
     if (t && off === t.off + t.len && t.len + bytes.length <= LOG_ROW) {
       t.bytes.set(bytes, t.len); // past t.len, where nothing is believed until it is kept
@@ -193,11 +225,20 @@ export class Storage {
       t.len += bytes.length;
       return;
     }
-    for (let at = 0; at < bytes.length; at += LOG_ROW) {
-      const part = bytes.subarray(at, Math.min(bytes.length, at + LOG_ROW));
-      this.#put_log_row(off + at, part);
-      this.#tail = { off: off + at, bytes: grow(part, LOG_ROW), len: part.length };
+    if (bytes.length <= LOG_ROW) {
+      this.#put_log_row(off, bytes);
+      this.#tail = { off, bytes: grow(bytes, LOG_ROW), len: bytes.length };
+      return;
     }
+    let next;
+    this.#atomic(() => {
+      for (let at = 0; at < bytes.length; at += LOG_ROW) {
+        const part = bytes.subarray(at, Math.min(bytes.length, at + LOG_ROW));
+        this.#put_log_row(off + at, part);
+        next = { off: off + at, bytes: grow(part, LOG_ROW), len: part.length };
+      }
+    });
+    this.#tail = next;
   }
 
   #put_log_row(off, bytes) {
@@ -230,19 +271,24 @@ export class Storage {
   }
 
   // Forgets lo <= offset < hi: the end of the log, or a stretch of it now in R2, or a segment dropped.
-  // In an order that loses nothing it keeps, wherever it stops: what lies past the cut is written anew before the row
-  // it was in is cut short or goes.
+  // In an order that loses nothing it keeps, wherever it stops: where only the tail past `hi` survives, it is
+  // shrunk in place so cutting needs no extra row; where both ends of one row survive, the tail is written anew
+  // before the row is cut short.
   #log_cut(lo, hi) {
     this.#rows = [];
     const rows = this.#read("SELECT off, length(data) AS n FROM log WHERE off < ? AND off + length(data) > ?", hi, lo);
     for (const { off, n } of rows) {
       const end = off + n;
-      if (end > hi) {
-        const [{ data }] = this.#read("SELECT data FROM log WHERE off = ?", off);
-        this.#shrink("INSERT INTO log VALUES (?, ?) ON CONFLICT (off) DO UPDATE SET data = excluded.data", hi, new Uint8Array(data).subarray(hi - off));
+      if (off >= lo && end > hi) {
+        this.#shrink("UPDATE OR REPLACE log SET off = ?, data = substr(data, ?) WHERE off = ?", hi, hi - off + 1, off);
+      } else {
+        if (end > hi) {
+          const [{ data }] = this.#read("SELECT data FROM log WHERE off = ?", off);
+          this.#shrink("INSERT INTO log VALUES (?, ?) ON CONFLICT (off) DO UPDATE SET data = excluded.data", hi, new Uint8Array(data).subarray(hi - off));
+        }
+        if (off < lo) this.#shrink("UPDATE log SET data = substr(data, 1, ?) WHERE off = ?", lo - off, off);
+        else this.#shrink("DELETE FROM log WHERE off = ?", off);
       }
-      if (off < lo) this.#shrink("UPDATE log SET data = substr(data, 1, ?) WHERE off = ?", lo - off, off);
-      else this.#shrink("DELETE FROM log WHERE off = ?", off);
     }
     const t = this.#tail;
     if (t && t.off + t.len > lo && t.off < hi) {
