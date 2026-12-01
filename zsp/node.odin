@@ -118,20 +118,23 @@ INTEREST :: u64(1) << 62
 
 // A range some session watches that this node asks others about in turn.
 Interest :: struct {
-	id:      u64,
-	session: u32,
-	watch:   Watch,
-	limit:   u64,
-	limited: bool, // asked for, by its name now, with a limit
-	back:    bool,
-	waiting: int, // upstreams yet to settle
-	reports: [dynamic]Report, // what full replicas last said of it
+	id:          u64,
+	session:     u32,
+	watch:       Watch,
+	asked_lo:    Key, // range asked for under `id`
+	asked_hi:    Key,
+	limit:       u64,
+	asked_limit: u64, // limit asked for under `id` (preserved once `limit` is cleared)
+	back:        bool,
+	waiting:     int, // upstreams yet to settle
+	reports:     [dynamic]Report, // what full replicas last said of it
 }
 
 @(private)
 Report :: struct {
-	session: u32,
-	lo, hi:  Key,
+	session:       u32,
+	relay:         bool,
+	lo, hi:        Key,
 	before, after: int,
 }
 
@@ -1054,7 +1057,7 @@ interest_add :: proc(s: ^Session, w: Watch, limit: u64, back: bool) -> ^Interest
 		}
 	}
 	n.next_watch += 1
-	append(&n.interests, Interest{id = INTEREST | n.next_watch, session = s.id, watch = w, limit = limit, limited = limit > 0, back = back})
+	append(&n.interests, Interest{id = INTEREST | n.next_watch, session = s.id, watch = w, asked_lo = w.lo, asked_hi = w.hi, limit = limit, asked_limit = limit, back = back})
 	it := &n.interests[len(n.interests) - 1]
 	if w.data {
 		used_stamp(n, w.lo, w.hi)
@@ -1093,7 +1096,8 @@ interest_renew :: proc(n: ^Node, it: ^Interest) {
 	old := it.id
 	n.next_watch += 1
 	it.id = INTEREST | n.next_watch
-	it.limited = it.limit > 0
+	it.asked_lo, it.asked_hi = it.watch.lo, it.watch.hi
+	it.asked_limit = it.limit
 	it.waiting = 0
 	clear(&it.reports)
 	for to in n.sessions {

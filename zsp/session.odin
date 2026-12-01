@@ -1833,9 +1833,65 @@ extended :: proc(s: ^Session, w: Watch) -> (below, above: bool) {
 	return
 }
 
-// A full replica has said what a client's window really spans and what lies beyond it. What this one
-// happens to hold outside that span has gaps in it, so the window closes to it. Replicas may lag one
-// another: the window is what all have vouched for, and what lies beyond is the most any of them knows of.
+// Whether a peer's report of a limited window is backed by the relay, covers the whole asked range, matches the already
+// bounded range (for a peer asked with limit == 0), or is confirmed by at least the asked number of rows held locally.
+@(private)
+report_confirmed :: proc(n: ^Node, it: ^Interest, r: Report, repeated: bool) -> bool {
+	if r.relay || repeated || it.asked_limit == 0 || (r.lo == it.asked_lo && r.hi == it.asked_hi) || (it.limit == 0 && r.lo == it.watch.lo && r.hi == it.watch.hi) {
+		return true
+	}
+	return store_range(&n.store, r.lo, r.hi).count >= int(it.asked_limit)
+}
+
+// The span confirmed by reports: relay reports when any exist, otherwise the widest confirmed span.
+@(private)
+interest_span :: proc(it: ^Interest) -> (lo, hi: Key, ok: bool) {
+	if len(it.reports) == 0 {
+		return
+	}
+	has_relay := false
+	for r in it.reports {
+		has_relay ||= r.relay
+	}
+	for r in it.reports {
+		if has_relay && !r.relay {
+			continue
+		}
+		if !ok {
+			lo, hi, ok = r.lo, r.hi, true
+		} else {
+			if key_less(r.lo, lo) {
+				lo = r.lo
+			}
+			if key_less(hi, r.hi) {
+				hi = r.hi
+			}
+		}
+	}
+	return
+}
+
+// Applies confirmed peer reports to a client's watch once no upstreams are still owed: narrowing a limited watch to the
+// relay's or widest confirmed bound, and updating what lies beyond it.
+@(private)
+interest_apply :: proc(n: ^Node, it: ^Interest, to: ^Session, w: ^Watch) {
+	if it.limit > 0 {
+		if lo, hi, ok := interest_span(it); ok {
+			below, above := extended(to, w^)
+			new_lo := lo if (!below && key_less(w.lo, lo)) else w.lo
+			new_hi := hi if (!above && key_less(hi, w.hi)) else w.hi
+			if key_less(new_lo, new_hi) {
+				w.lo, w.hi = new_lo, new_hi
+				it.watch.lo, it.watch.hi, it.limit = w.lo, w.hi, 0
+			}
+		}
+	}
+	interest_beyond(n, it, w)
+}
+
+// A full replica has said what a client's window spans and what lies beyond it. A watch asked without a limit is never
+// narrowed below what was asked; a limited one requires the relay or local rows to confirm any narrowing, and waits for
+// every owed replica before fixing its bound (preferring the relay, else the widest confirmed bound).
 @(private)
 interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 	n := s.node
@@ -1846,6 +1902,21 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 		to := node_session(n, it.session)
 		if to == nil {
 			return
+		}
+		// Asked without a limit, no peer may narrow or shift the range. Asked with one, only the moving edge may move
+		// inward, within the range asked for.
+		if it.asked_limit == 0 {
+			if lo != it.asked_lo || hi != it.asked_hi {
+				return
+			}
+		} else if it.back {
+			if hi != it.asked_hi || key_less(lo, it.asked_lo) {
+				return
+			}
+		} else {
+			if lo != it.asked_lo || key_less(it.asked_hi, hi) {
+				return
+			}
 		}
 		// Whatever it says, a window closes only to where it meets what was said: if that would leave nothing, it says
 		// nothing of this window, and is not believed.
@@ -1858,6 +1929,24 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 				}
 			}
 		}
+		mine: ^Report
+		for &r in it.reports {
+			if r.session == s.id {
+				mine = &r
+			}
+		}
+		// Once a peer has reported its span, it does not narrow or shift that span on later count updates. A peer asked
+		// after the window was already bounded was asked without a limit, and must match that bound.
+		if mine != nil && (lo != mine.lo || hi != mine.hi) {
+			return
+		}
+		if mine == nil && it.limit == 0 && (lo != it.watch.lo || hi != it.watch.hi) {
+			return
+		}
+		said := Report{s.id, s.peer_relay, lo, hi, before, after}
+		if !report_confirmed(n, &it, said, mine != nil) {
+			return
+		}
 		// On a side its client has gone on from, a window is not cut short: an answer of less than it, to its asking with
 		// a limit, is not taken for it, and it is asked for again, once, whole, as a range; and any other of less than it,
 		// which nobody asked as it was asked would say, is not believed.
@@ -1867,7 +1956,7 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 			}
 			below, above := extended(to, w)
 			if (below && key_less(w.lo, lo)) || (above && key_less(hi, w.hi)) {
-				if it.limited && slice.contains(s.owed[:], id) {
+				if it.asked_limit > 0 && slice.contains(s.owed[:], id) {
 					it.watch.lo, it.watch.hi, it.limit = w.lo, w.hi, 0
 					interest_renew(n, &it)
 					append(&to.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi}) // not settled
@@ -1875,49 +1964,71 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 				return
 			}
 		}
-		mine: ^Report
-		for &r in it.reports {
-			if r.session == s.id {
-				mine = &r
-			}
-		}
-		// Said again just as it was, it changes nothing, and nothing is said again of it: a peer saying it over and over
-		// would have as many said to the client.
-		said := Report{s.id, lo, hi, before, after}
-		again := mine != nil && mine^ == said
 		if mine == nil {
 			append(&it.reports, Report{session = s.id})
 			mine = &it.reports[len(it.reports) - 1]
 		}
 		mine^ = said
+		if it.waiting > 0 {
+			return // wait for remaining owed upstreams before fixing the bound (interest_settled applies it)
+		}
 		for &w in to.watches {
 			if w.id != it.watch.id || !w.data {
 				continue
 			}
 			was := w
-			w.lo = lo if key_less(w.lo, lo) else w.lo
-			w.hi = hi if key_less(hi, w.hi) else w.hi
-			it.watch.lo, it.watch.hi, it.limit = w.lo, w.hi, 0
-			interest_beyond(n, &it, &w)
-			unchanged := again && w.lo == was.lo && w.hi == was.hi && w.far == was.far && w.far_before == was.far_before && w.far_after == was.far_after
-			if it.waiting == 0 && w.settled && !unchanged {
+			interest_apply(n, &it, to, &w)
+			// If nothing visible changed (including ignored count updates from a non-relay peer), say nothing again.
+			unchanged := w.lo == was.lo && w.hi == was.hi && w.far == was.far && w.far_before == was.far_before && w.far_after == was.far_after
+			if w.settled && !unchanged {
 				append(&to.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, settled = true})
 			}
 		}
 	}
 }
 
-// What lies beyond a window, from all that has been reported of it.
+// What lies beyond a window, from all that has been reported of it. Relay reports are preferred when present; otherwise
+// non-relay reports are combined by min (never max from an unverified peer), clamped to list edges and local rows.
 @(private)
 interest_beyond :: proc(n: ^Node, it: ^Interest, w: ^Watch) {
 	w.far, w.far_before, w.far_after = len(it.reports) > 0, 0, 0
-	for r in it.reports {
-		// Of what it said lay beyond, what the window shows is not; and what lies between is.
-		before := r.before - store_range(&n.store, w.lo, r.lo).count if key_less(w.lo, r.lo) else r.before + store_range(&n.store, r.lo, w.lo).count
-		after := r.after - store_range(&n.store, r.hi, w.hi).count if key_less(r.hi, w.hi) else r.after + store_range(&n.store, w.hi, r.hi).count
-		w.far_before = max(w.far_before, before)
-		w.far_after = max(w.far_after, after)
+	if len(it.reports) == 0 {
+		return
 	}
+	list := key_list(w.lo)
+	local_before := store_range(&n.store, list_lo(list), w.lo).count
+	local_after := store_range(&n.store, w.hi, list_hi(list)).count
+	has_relay := false
+	for r in it.reports {
+		has_relay ||= r.relay
+	}
+	if has_relay {
+		for r in it.reports {
+			if !r.relay {
+				continue
+			}
+			// Of what it said lay beyond, what the window shows is not; and what lies between is.
+			before := r.before - store_range(&n.store, w.lo, r.lo).count if key_less(w.lo, r.lo) else r.before + store_range(&n.store, r.lo, w.lo).count
+			after := r.after - store_range(&n.store, r.hi, w.hi).count if key_less(r.hi, w.hi) else r.after + store_range(&n.store, w.hi, r.hi).count
+			w.far_before = max(w.far_before, before)
+			w.far_after = max(w.far_after, after)
+		}
+	} else {
+		first := true
+		for r in it.reports {
+			before := r.before - store_range(&n.store, w.lo, r.lo).count if key_less(w.lo, r.lo) else r.before + store_range(&n.store, r.lo, w.lo).count
+			after := r.after - store_range(&n.store, r.hi, w.hi).count if key_less(r.hi, w.hi) else r.after + store_range(&n.store, w.hi, r.hi).count
+			before, after = max(before, 0), max(after, 0)
+			if first {
+				w.far_before, w.far_after, first = before, after, false
+			} else {
+				w.far_before = min(w.far_before, before)
+				w.far_after = min(w.far_after, after)
+			}
+		}
+	}
+	w.far_before = 0 if !key_less(list_lo(list), w.lo) else max(w.far_before, local_before)
+	w.far_after = 0 if !key_less(w.hi, list_hi(list)) else max(w.far_after, local_after)
 }
 
 // Entries of the list before and after a watched range.
@@ -2029,6 +2140,11 @@ interest_settled :: proc(n: ^Node, id: u64) {
 		to := node_session(n, it.session)
 		if it.waiting > 0 || to == nil {
 			return
+		}
+		for &w in to.watches {
+			if w.id == it.watch.id && w.data {
+				interest_apply(n, &it, to, &w)
+			}
 		}
 		wanted_tell(n, &it)
 		// Settled if a full replica has said so; otherwise none can be reached, and what is here is all there is, as
