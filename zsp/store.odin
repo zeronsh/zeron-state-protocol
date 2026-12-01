@@ -321,7 +321,7 @@ store_header :: proc(disk: Disk) -> (best: Header, tail: Header_Tail, sound: boo
 		return best, tail, false
 	}
 	if end == 0 {
-		return best, tail, there == 0 || older == there
+		return best, tail, there < HEADER_PAGES || older == there
 	}
 	first: [1]byte
 	return best, tail, disk.log_read(disk.data, 0, first[:]) == .Read
