@@ -215,7 +215,7 @@ udp_input :: proc(packet: []byte, from: pipe.Address, local: [16]byte = {}) {
 				if pipe.link_input(l, packet, now_us()) {
 					peer_heard(p, l, from, local, len(packet))
 				} else if l == p.link && p.session != nil {
-					pipe.path_answered(&p.path, l) // an acknowledgement, though not of the newest
+					pipe.path_answered(&p.path, l, from) // an answer to a check, though not in the newest packet
 				}
 				if p.session != nil && p.session != session {
 					report(.Debug, "linked directly")
@@ -350,7 +350,7 @@ peer_heard :: proc(p: ^Peer, l: ^pipe.Link, from: pipe.Address, local: [16]byte,
 	} else {
 		pipe.path_heard(&p.path, l, from, local, size)
 	}
-	pipe.path_answered(&p.path, l)
+	pipe.path_answered(&p.path, l, from)
 	p.far = !address_near(p.path.address)
 	p.used = time.tick_now()
 	p.answered = p.used

@@ -609,6 +609,8 @@ Data frames:
 8 Stop      id varint                                           its receiver wants no more of it: the sender resets it
 9 Window    id varint ‖ highest offset permitted varint
 10 Limit    highest sum of offsets permitted varint ‖ streams the peer may have opened varint
+13 Path_Check   nonce (8)                                       random: is the peer where this went?
+14 Path_Answer  nonce (8)                                       a Path_Check's nonce, said back at once; not acknowledgement-eliciting
 ```
 
 Runs count downward from the largest. Loss recovery is RFC 9002's, less the delay a peer says it held an acknowledgement for, up to 25 ms; congestion
@@ -640,9 +642,10 @@ flight but Pings, they are waited for no more, so an idle link falls quiet howev
 its own handshake to, as a dialler knocking at a single address: a handshake sent to several (each candidate, or a knock answered by another door)
 proves none of them, whichever answered, and a knock's source, which anyone on the path may rewrite, proves nothing; nor does where another handshake
 went. Its peer may later be heard from elsewhere (a NAT on the way mapping it anew), and so may anyone on the path make it seem, by rewriting where a
-genuine packet came from. So a sender goes on to an address not proven, as a link opened unproven, only once it is proven: once a packet sent there
-since is acknowledged. Until then it sends there, first, a check (a packet of a Ping alone), and in all no more than three times what came from
-there, dropping the rest as lost on the way. It goes back to an address proven before at once when heard from there, or once when a check goes
+genuine packet came from. So a sender goes on to an address not proven, as a link opened unproven, only once it is proven: once a check sent there,
+a packet of a Path_Check alone with 8 bytes drawn at random, is said back in a Path_Answer that comes from there. An acknowledgement proves nothing
+of where: a peer may say it had any packet, and packet numbers are sequential, so one sent to someone else is known in advance. Until then it sends
+there, first, the check, and in all no more than three times what came from there, dropping the rest as lost on the way. It goes back to an address proven before at once when heard from there, or once when a check goes
 unanswered for the path's probe timeout or a second, whichever is longer; heard from the new address again, it checks again, waiting twice as long
 each time, and a check answered however late proves where it went. So rewriting where packets come from sends a third party at most three times what
 was rewritten, a link opening included.

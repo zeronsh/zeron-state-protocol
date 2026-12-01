@@ -1,13 +1,16 @@
 package pipe
 
+import "core:crypto"
 import "../zsp"
 
 // Where a link's packets go. The peer may come to be heard from another address, as when a NAT on the way forgets it and
 // maps it anew; and so may anyone on the path make it seem, by rewriting where a packet of the peer's came from, to have
 // the link send all it has to someone else, who never asked for it. So a link goes on to an address only once it is
-// proven: once a packet sent there is acknowledged, which only one who got it can do. Until then it sends there no more
-// than three times what came from there (as QUIC does, RFC 9000 §8 and §9), and first a check, a Ping alone, asking for
-// that acknowledgement; what else it would send is dropped, as lost on the way, and sent again once there is room. An
+// proven: once a check sent there (Path_Check, 8 random bytes) is said back (Path_Answer) from there, which only one who
+// got it can do. An acknowledgement proves nothing of where: the peer may say it had any number, and numbers come in
+// order, so one sent to someone else is known to it in advance. Until then it sends there no more than three times what
+// came from there (as QUIC does, RFC 9000 §8 and §9), the check first; what else it would send is dropped, as lost on the
+// way, and sent again once there is room. An
 // address proven before is gone back to at once, when heard from again, or when a check goes unanswered for the path's
 // timeout; and a check answered later still proves where it went, however late (as when the peer moved to a much slower
 // path than the one the timeout is of), and the link goes there.
@@ -20,7 +23,6 @@ Path :: struct {
 	proven:     Address, // the last address proven to reach the peer
 	proven_via: [16]byte,
 	trusted:    bool, // address is that
-	from:       u64, // the first packet number sent to address since it was taken, unproven
 	credit:     int, // what may yet be sent there, in bytes, until it is proven
 	checked:    Time, // when a check last went there; zero for not yet
 	tried:      Address, // where the last check went
@@ -30,8 +32,8 @@ Path :: struct {
 	went_back:  bool, // the last of them went unanswered, and the link back to where it was proven
 }
 
-// What a check is: a Ping alone, sealed.
-CHECK_SIZE :: HEAD + 1 + zsp.TAG
+// What a check is: a Path_Check alone, sealed.
+CHECK_SIZE :: HEAD + 1 + 8 + zsp.TAG
 
 // How long a first check is waited for, at the least, before the link goes back to where it was proven, or checks again:
 // the path's timeout is of the path before, and the peer may have moved to a far slower one. Each check again to the same
@@ -53,7 +55,7 @@ path_open :: proc(p: ^Path, l: ^Link, at: Address, via: [16]byte, told: bool, si
 		p.address, p.via, p.proven, p.proven_via, p.trusted = at, via, at, via, true
 		return
 	}
-	p.address, p.via, p.from, p.credit = at, via, link_next(l), 3 * size
+	p.address, p.via, p.credit = at, via, 3 * size
 }
 
 // A packet of `size`, the newest the link has had, came from `at` to `via`, once the link was open.
@@ -71,21 +73,19 @@ path_heard :: proc(p: ^Path, l: ^Link, at: Address, via: [16]byte, size: int) {
 		p.address, p.via, p.proven_via, p.trusted, p.checked = at, via, via, true, 0
 	case:
 		// The address changes: link_moved. A check still unanswered there stands (path_check).
-		p.address, p.via, p.trusted, p.from, p.credit = at, via, false, link_next(l), 3 * size
+		p.address, p.via, p.trusted, p.credit = at, via, false, 3 * size
 	}
 }
 
-// After what the link was given is taken in: an acknowledgement of something sent to the address since it was taken
-// proves it.
-path_answered :: proc(p: ^Path, l: ^Link) {
-	if p.check != 0 && l.check == p.check && l.check_acked {
-		// The check is answered, though the link went back meanwhile: where it went is proven, and the link goes there.
+// After a packet that came from `from` is taken in: if it said back the last check, and came from where the check went,
+// that is proven, though the link went back meanwhile, and the link goes there. Said back from anywhere else, it proves
+// nothing: the answer is to come from where the check went, as only one there could have it.
+path_answered :: proc(p: ^Path, l: ^Link, from: Address) {
+	answered := l.check_answered
+	l.check_answered = false
+	if answered && p.check != 0 && l.check == p.check && from == p.tried {
 		// The address changes, if it went back: link_moved.
 		p.address, p.via, p.proven, p.proven_via, p.trusted, p.check, p.tries = p.tried, p.tried_via, p.tried, p.tried_via, true, 0, 0
-		return
-	}
-	if !p.trusted && l.acked_most > p.from {
-		p.proven, p.proven_via, p.trusted = p.address, p.via, true
 	}
 }
 
@@ -144,15 +144,18 @@ path_deadline :: proc(p: ^Path, l: ^Link) -> Time {
 	return l.now + 1 if p.credit >= CHECK_SIZE else 0
 }
 
-// A packet asking only for an acknowledgement: a Ping alone, waited for as any Ping is.
+// A packet asking only for its nonce said back: a Path_Check alone, of 8 random bytes, waited for as a Ping is.
 @(require_results)
 link_check :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	if l.state != .Open || l.closing || len(into) < CHECK_SIZE {
 		return nil
 	}
-	into[HEAD] = byte(Frame.Ping)
-	l.check, l.check_acked = link_next(l) + 1, false
-	out := link_seal(l, into, HEAD + 1)
+	l.check += 1
+	l.check_answered = false
+	crypto.rand_bytes(l.check_nonce[:])
+	into[HEAD] = byte(Frame.Path_Check)
+	copy(into[HEAD + 1:], l.check_nonce[:])
+	out := link_seal(l, into, HEAD + 1 + 8)
 	p: Sent
 	p.chunk = l.chunk_base + u64(len(l.chunks) - l.chunk_head)
 	p.time, p.size, p.ping = now, i32(len(out)), true
