@@ -18,7 +18,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 - Identity files, then read-fail (branch read-fail, WIP 4bfe188): hold helper.
 - #115 (a760eaa) is rerunning sim 1000 and web. HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
 - HIGH 3, plus #123's MEDIUM and LOW: stalls helper. (f) and #76/#77 are dropped.
-- #125 (f905a21) and #126 (49b3de9) are rebased, with their scale runs rerunning: core helper. HIGH 5 plus LOW 8's session parts = #139 (7978331), with Neon 2 (pre-merge).
+- #125 (f905a21) and #126 (49b3de9) are rebased, with their scale runs rerunning: core helper. HIGH 5 plus LOW 8's session parts: #139 MERGED (28beca8), signed off by Neon 2. Its LOW (s.said_names unbounded) is being capped if trivial, otherwise it goes to backlog.
 - Waiting for capacity (the cloexec helper is out until Dec 6):
   - #137 (TS half and docs left) and HIGH 4 (flow bounds, the rpc LOWs, #135's LOWs);
   - mono-deadlines (5d9b831, PR to open) and codec-agree: timers;
@@ -36,7 +36,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - MEDIUM: the zspd token is made again over an unreadable one; an unreadable relay file starts silently without its relay.
   - LOW: messages in zspd amend and read_space.
 - A failed log read or listing taken for the end: branch read-fail (WIP 4bfe188).
-- Neon 2 core hunt: HIGH 2 (lazy rollback keeps a revoked peer); HIGH 3 (Want/Recon amplification, task floods; with #123 audit's MEDIUM, s.queued per queue never cleared); HIGH 4 (flow output growth, call churn); HIGH 5 (Watch floods, Unwatch across scopes, the interest cap).
+- Neon 2 core hunt: HIGH 2 (lazy rollback keeps a revoked peer); HIGH 3 (Want/Recon amplification, task floods; with #123 audit's MEDIUM, s.queued per queue never cleared); HIGH 4 (flow output growth, call churn); HIGH 5 FIXED by #139.
 - Neon 3 relay hunt: #1 pre-auth memory exhaustion (s.input up to 4 MiB before Hello; DO sockets uncapped; #unkeep per fetch); #4 the DO's #drain uncapped per turn, and on_signal flushes unwindowed; #5 signals forwarded across disjoint scopes with no .Call right.
 - Neon web/wasm hunt: #1 unbounded WS frames and unchecked export lengths (an OOM trap kills the node); #2 re-entrancy use-after-free in conn_flush and conn_push, and packet()'s message clobber; #3 unguarded host imports kill the node; #4 packet() never updates node.now (a .Clock partition after 15 min idle); #5 no HANDSHAKE_WAIT, and pings before admission.
 
