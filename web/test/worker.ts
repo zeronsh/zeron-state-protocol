@@ -2519,8 +2519,9 @@ for (const how of ["answered since", "back since"] as const) {
   await until("its client waits to dial again", () => afters.length > timed);
   const dialled = dials;
   tabSide!.onmessage!({ data: { leading: true } });
-  await sleep(10);
-  assert(dials > dialled, "a client waiting to dial again did not, told a node runs now");
+  // Every time asked for is kept, never up: so any dial now is the one the message made, however long a busy machine
+  // takes to get to it.
+  await until("a client waiting to dial again dials, told a node runs now", () => dials > dialled);
   refusePipes = keepTimes = false;
   void client.close();
   await device.close();
