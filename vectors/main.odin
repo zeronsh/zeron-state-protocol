@@ -8,6 +8,7 @@ import "core:encoding/endian"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:math/rand"
+import "core:os"
 import "../zsp"
 
 h :: proc(b: []byte) -> string {
@@ -22,6 +23,11 @@ key_of :: proc(n: byte) -> (k: zsp.Key32) {
 }
 
 main :: proc() {
+	// `./x selftest` sets ZSP_FAIL, to see that ./x test says what it made failed.
+	if os.get_env("ZSP_FAIL", context.temp_allocator) != "" {
+		fmt.eprintln("failing, as ZSP_FAIL asks")
+		os.exit(1)
+	}
 	state := rand.create(42)
 	context.random_generator = rand.default_random_generator(&state)
 	fmt.println("{")

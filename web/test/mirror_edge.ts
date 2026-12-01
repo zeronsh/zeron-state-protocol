@@ -8,6 +8,9 @@ import * as m from "../src/mirror.ts";
 import * as codec from "../src/codec.ts";
 import { admit, drain, hear, KEY, peer, run, type Peer } from "./peers.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 let clock = 1800000000000;
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 const now = () => clock;

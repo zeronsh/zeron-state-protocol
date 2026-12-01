@@ -9,6 +9,9 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert";
 import { Storage, Full } from "../relay/src/storage.js";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const seeds = Number(process.argv[2] ?? 10);
 const first = Number(process.argv[3] ?? 0);
 

@@ -5,6 +5,9 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivate
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const v = JSON.parse(readFileSync(process.argv[2]));
 const bytes = (h) => Buffer.from(h, "hex");
 const sha = (...p) => createHash("sha256").update(Buffer.concat(p)).digest();

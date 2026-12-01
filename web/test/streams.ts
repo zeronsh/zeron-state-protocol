@@ -6,6 +6,9 @@ import assert from "node:assert/strict";
 import * as codec from "../src/codec.ts";
 import { CallFault, Client, columns, type Call, type Fault } from "../src/client.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const ROSTER = 2, CALL = 15, FLOW = 16;
 const F_DATA = 0, F_END = 1, F_FAULT = 2, F_CANCEL = 3, F_CREDIT = 4;
 const WINDOW = 262144;

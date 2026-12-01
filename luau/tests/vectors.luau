@@ -10,6 +10,11 @@ local sha256 = require("../zsp/sha256")
 local text = require("../zsp/text")
 local zsp = require("../zsp")
 
+-- `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if process.env.ZSP_FAIL then
+	error("failing, as ZSP_FAIL asks")
+end
+
 local vectors = serde.decode("json", fs.readFile(process.args[1]))
 
 local function bytes(hex: string): string

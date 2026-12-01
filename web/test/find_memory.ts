@@ -15,6 +15,9 @@ import { MemoryVolume } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
 import { BIN } from "./procs.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const TMP = mkdtempSync(join(tmpdir(), "zsp-find-"));
 const owner = join(TMP, "owner");
 const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();

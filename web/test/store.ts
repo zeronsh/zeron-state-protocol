@@ -13,6 +13,9 @@ import { Store } from "../src/store.ts";
 import { MemoryVolume } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const BIN = process.env.ZSPD ?? join(ROOT, "build", process.platform === "win32" ? "zspd.exe" : "zspd");
 const module = await loadModule(pathToFileURL(resolve(process.argv[2])));

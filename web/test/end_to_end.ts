@@ -14,6 +14,9 @@ import { live } from "./live.ts";
 import { mirrorSuite } from "./mirror.ts";
 import { cloud, eventually, exists, expectEqual, node, relayKeeps, stopAll, cleanUp, proxy, TMP, token, zspd, zspdConnect } from "./procs.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 // Pipes that can be broken, as a crash of the pipe breaks them.
 class Pipes {
   #open = new Set<{ wire: Wire; closed: () => void }>();

@@ -19,6 +19,9 @@ import { board, derive, document, hostile, latest, mutate, rows, words } from ".
 import { admit, drain, evaluate, hear, peer, rowsOf, run, sendCells, store, type Peer } from "./peers.ts";
 import { random, type Random } from "./random.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const SEEDS = Number(process.argv[2] ?? 40);
 const MODE = process.argv[3] ?? "both";
 const FIRST = Number(process.argv[4] ?? 1);

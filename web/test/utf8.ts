@@ -3,6 +3,9 @@
 import assert from "node:assert/strict";
 import { utf8Offset } from "../src/codec.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 let seed = 7;
 const random = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000);
