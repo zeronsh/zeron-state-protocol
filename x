@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything there is to do here: ./x [check|test|selftest|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|stalls|aead]|nat|slow]
+# Everything there is to do here: ./x [check|test|selftest|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|ring|stalls|aead]|nat|slow]
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
@@ -425,6 +425,10 @@ bench)
 		odin build host -build-mode:test -o:speed -out:build/bench-streams$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_BENCH_BYTES=${3:-268435456} -define:ODIN_TEST_NAMES=host.bench_streams
 		build/bench-streams$EXE >build/bench-streams.log 2>&1 || { sed '/^\[INFO/d' build/bench-streams.log; exit 1; }
 		sed '/^\[INFO/d' build/bench-streams.log
+	elif [ "${2:-}" = ring ]; then # what a burst of readiness from many sockets costs a loop, about the size of its ring (io_uring's on Linux): ./x bench ring
+		odin build host -build-mode:test -o:speed -out:build/bench-ring$EXE -vet -strict-style -define:ZSP_BENCH=true -define:ODIN_TEST_NAMES=host.bench_ring
+		build/bench-ring$EXE >build/bench-ring.log 2>&1 || { sed '/^\[INFO/d' build/bench-ring.log; exit 1; }
+		sed '/^\[INFO/d' build/bench-ring.log
 	elif [ "${2:-}" = timers ]; then # how late the event loop's timers fire, what it costs to wait, and how soon a lone message is acknowledged: ./x bench timers
 		odin build host -build-mode:test -o:speed -out:build/bench-timers$EXE $STRICT -define:ZSP_BENCH=true -define:ODIN_TEST_NAMES=host.bench_timers
 		build/bench-timers$EXE >build/bench-timers.log 2>&1 || { sed '/^\[INFO/d' build/bench-timers.log; exit 1; }
