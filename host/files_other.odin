@@ -60,10 +60,10 @@ save_new :: proc(path: string, bytes: []byte) -> (made: bool, there: bool) {
 		return
 	}
 	name := strings.clone_to_cstring(path, context.temp_allocator)
-	if save_new_links && posix.link(s.name, name) == .OK {
+	if !save_new_unlinked && posix.link(s.name, name) == .OK {
 		return dir_durable(filepath.dir(path)), false
 	}
-	if save_new_links && posix.errno() == .EEXIST {
+	if !save_new_unlinked && posix.errno() == .EEXIST {
 		return false, true
 	}
 	fd := open_file(name, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW})
@@ -79,10 +79,10 @@ save_new :: proc(path: string, bytes: []byte) -> (made: bool, there: bool) {
 	return dir_durable(filepath.dir(path)), false
 }
 
-// Whether save_new links, as it does wherever the file system has links: false for a test, as of one that has none;
-// the test's thread's alone, so no other test running beside it is changed.
+// Whether save_new is to do without links, as on a file system that has none: for a test, and the test's thread's alone,
+// so no other test running beside it is changed.
 @(private, thread_local)
-save_new_links := true
+save_new_unlinked: bool
 
 // Saves bytes as a file, whole or not at all: written to a staging file of its own (see staging.odin), synced, and put
 // in its place, which a rename does here whoever has either open; so that a save beside it, by another process or this
