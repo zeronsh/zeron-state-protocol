@@ -517,8 +517,13 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	s.took += u64(len(bytes))
 	bytes := bytes
 	if len(s.input) > 0 {
-		// As much room as it needs, not double: what is held is had to the byte (see below).
-		reserve(&s.input, len(s.input) + len(bytes))
+		// Room grows by doubling, so a frame come in many pieces is copied O(log n) times, not once a piece;
+		// but never past what the session may hold, so what it holds is never twice that.
+		need := len(s.input) + len(bytes)
+		if need > cap(s.input) {
+			most := MAX_STALLED if s.stalled || session_held(s) else session_held_most(s)
+			reserve(&s.input, need if need > most else min(max(cap(s.input) * 2, need), most))
+		}
 		append(&s.input, ..bytes)
 		bytes = s.input[:]
 	}
@@ -606,7 +611,9 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			session_fail(s, .Failed)
 		}
 	}
-	if len(s.input) > 0 {
+	if s.closing {
+		clear(&s.input) // nothing more is read: what is left is never kept
+	} else if len(s.input) > 0 {
 		copy(s.input[:], rest)
 		resize(&s.input, len(rest))
 	} else {
@@ -614,12 +621,6 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	}
 	if len(s.input) == 0 && cap(s.input) > 4096 {
 		shrink(&s.input)
-	} else if !s.closing && len(s.input) > 0 {
-		// A frame begun: room for the rest of it, exactly, so that holding it never takes twice its length.
-		r := Reader{buf = s.input[:]}
-		if n := read_varint(&r); !r.bad && n <= MAX_FRAME && r.pos + int(n) <= most {
-			reserve(&s.input, r.pos + int(n))
-		}
 	}
 	s.busy = false
 	if s.ready && len(s.lanes) > 0 {

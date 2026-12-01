@@ -1288,3 +1288,94 @@ review_strangers_hold_little_in_all :: proc(t: ^testing.T) {
 	// Taken, and the stranger then turned away as one the roster does not name: not refused as too long.
 	testing.expectf(t, x.greeted && x.fault != .Malformed, "a Hello of exactly MAX_HELLO was not taken: %v", x.fault)
 }
+
+// A frame come in many pieces is copied as its room doubles, O(log n) times, not once a piece: one stranger whose
+// credential is being judged says a Hello, a roster of nothing, and then 4000 pieces of a KiB, and its room had been
+// grown, and all it held copied, at each of them (Neon 3).
+@(test)
+review_held_grows_by_doubling :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	relay := s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	relay.node.host.authenticate = proc(_: rawptr, _: ^Session, _: []byte) {} // judged, and no verdict yet
+	defer relay.node.host.authenticate = nil
+	key: Key32
+	crypto.rand_bytes(key[:])
+	x := session_open(&relay.node, .Peer, false, key)
+	defer session_close(x)
+	w := make([dynamic]byte, context.temp_allocator)
+	space := relay.node.space
+	at := frame_begin(&w, .Hello)
+	write_u8(&w, VERSION)
+	write_u8(&w, 0)
+	append(&w, ..space[:])
+	write_varint(&w, 1 << 60)
+	write_bytes(&w, nil)
+	frame_end(&w, at)
+	write_varint(&w, 1)
+	append(&w, u8(Message.Roster))
+	session_input(x, w[:])
+	piece := make([]byte, 1 << 10, context.temp_allocator)
+	grown := 0
+	for _ in 0 ..< 4000 {
+		was := cap(x.input)
+		if !session_input(x, piece) {
+			break
+		}
+		grown += int(cap(x.input) != was)
+	}
+	testing.expectf(t, !x.closing, "a stranger saying 4000 KiB while judged was closed: %v", x.fault)
+	testing.expectf(t, len(x.input) >= 4000 << 10, "%d bytes held, not the 4000 KiB said", len(x.input))
+	testing.expectf(t, grown <= 40, "room grown %d times for 4000 pieces", grown)
+	testing.expectf(t, cap(x.input) <= MAX_STALLED, "room of %d held", cap(x.input))
+}
+
+// A frame's head is no claim on room for all of it: three strangers saying, after a Hello, the 5 bytes that begin a
+// roster of 4 MiB were each given 4 MiB of room, which filled MAX_UNREADY_HELD, and every roster uploaded after them
+// was refused (Neon 3).
+@(test)
+review_headers_hold_no_room :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	relay := s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	begin :: proc(n: ^Node, length: int) -> ^Session {
+		key: Key32
+		crypto.rand_bytes(key[:])
+		x := session_open(n, .Peer, false, key)
+		w := make([dynamic]byte, context.temp_allocator)
+		space := n.space
+		at := frame_begin(&w, .Hello)
+		write_u8(&w, VERSION)
+		write_u8(&w, 0)
+		append(&w, ..space[:])
+		write_varint(&w, 1 << 60)
+		write_bytes(&w, nil)
+		frame_end(&w, at)
+		write_varint(&w, u64(length))
+		append(&w, u8(Message.Roster))
+		session_input(x, w[:])
+		return x
+	}
+	strangers: [3]^Session
+	for &x in strangers {
+		x = begin(&relay.node, MAX_FRAME - 1)
+		testing.expectf(t, !x.closing, "a stranger's 5 bytes refused: %v", x.fault)
+	}
+	defer for x in strangers {
+		session_close(x)
+	}
+	// A roster of a MiB, half of it come, is still waited for.
+	up := begin(&relay.node, 1 << 20)
+	defer session_close(up)
+	session_input(up, make([]byte, 512 << 10, context.temp_allocator))
+	testing.expectf(t, !up.closing, "a roster upload after three strangers' 5 bytes refused: %v", up.fault)
+	for x in strangers {
+		testing.expectf(t, cap(x.input) < 64 << 10, "5 bytes given room of %d", cap(x.input))
+	}
+}
