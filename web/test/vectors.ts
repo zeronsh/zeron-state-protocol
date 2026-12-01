@@ -13,12 +13,18 @@ import { random } from "./random.ts";
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 type Cell = { kind: number; stamp: string; body: string };
+type JsonValue =
+  | { kind: "string"; value: string }
+  | { kind: "number"; value: string }
+  | { kind: "bool"; value: boolean }
+  | { kind: "null" };
 type Vectors = {
   keys: { key: string; wire: string }[];
   lists: { scope: number; list_key: string; name: string; tag: string }[];
   texts: { cells: Cell[]; text: string }[];
   local_call: { id: number; device: string; scope: number; method: string; for: string; urgency: number; first: string; frame: string };
   credit: { id: number; callee: boolean; bytes: number; frame: string };
+  json: { name: string; path: string; input: string; values: JsonValue[] }[];
 };
 
 const vectors = JSON.parse(readFileSync(process.argv[2], "utf8")) as Vectors;
@@ -196,6 +202,66 @@ for (let seed = 1; seed <= 60; seed++) {
     ids.push(id);
   }
   assert.ok(took[1] < 3 * took[0], `the last took ${took[1]} steps, the first ${took[0]}`);
+}
+
+// Strict RFC 8259 JSON path extraction, held to JSON.parse.
+{
+  const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const hasLoneSurrogate = (s: string): boolean => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) return true;
+        i++;
+      } else if (c >= 0xdc00 && c <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const f64Hex = (n: number): string => {
+    const buf = new Uint8Array(8);
+    new DataView(buf.buffer).setFloat64(0, n === 0 ? 0 : n, false);
+    return codec.hex(buf);
+  };
+  const walk = (val: unknown, path: string, out: JsonValue[]): void => {
+    if (Array.isArray(val)) {
+      for (const el of val) walk(el, path, out);
+      return;
+    }
+    if (val !== null && typeof val === "object") {
+      if (path === "") return;
+      const dot = path.indexOf(".");
+      const name = dot < 0 ? path : path.slice(0, dot);
+      const rest = dot < 0 ? "" : path.slice(dot + 1);
+      if (Object.prototype.hasOwnProperty.call(val, name)) {
+        walk((val as Record<string, unknown>)[name], rest, out);
+      }
+      return;
+    }
+    if (path !== "") return;
+    if (typeof val === "string") {
+      if (!hasLoneSurrogate(val)) out.push({ kind: "string", value: codec.hex(utf8.encode(val)) });
+    } else if (typeof val === "number") {
+      out.push({ kind: "number", value: f64Hex(val) });
+    } else if (typeof val === "boolean") {
+      out.push({ kind: "bool", value: val });
+    } else if (val === null) {
+      out.push({ kind: "null" });
+    }
+  };
+  assert.ok(vectors.json.length > 0, "json vectors present");
+  for (const v of vectors.json) {
+    const got: JsonValue[] = [];
+    try {
+      const parsed: unknown = JSON.parse(strictUtf8.decode(codec.unhex(v.input)));
+      walk(parsed, v.path, got);
+    } catch {
+      // Invalid UTF-8 or invalid JSON matches nothing.
+    }
+    assert.deepEqual(got, v.values, `json: ${v.name}`);
+  }
 }
 
 console.log("ok");

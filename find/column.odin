@@ -1,5 +1,6 @@
 package find
 
+import "core:math"
 import "core:slice"
 import "core:strconv"
 import "core:unicode/utf8"
@@ -259,17 +260,33 @@ Json :: enum u8 {
 	Array,
 }
 
-// Calls `each` for every value a path reaches. What is not JSON reaches nothing.
+// Calls `each` for every value a path reaches. What is not valid RFC 8259 JSON reaches nothing; where an object has
+// duplicate keys, the last wins; a string containing a lone surrogate matches nothing at its path.
 json_each :: proc(s: []byte, path: string, each: proc(data: rawptr, kind: Json, raw: []byte, c: ^Column), data: rawptr, c: ^Column) {
-	j := Json_Reader{s = s}
-	json_walk(&j, path, each, data, c, 0)
+	j := Json_Reader{
+		s    = s,
+		hits = make([dynamic]Json_Hit, context.temp_allocator),
+	}
+	json_walk(&j, path, false, 0)
+	if !j.bad && json_space(&j) == 0 {
+		for hit in j.hits {
+			each(data, hit.kind, hit.raw, c)
+		}
+	}
+}
+
+@(private)
+Json_Hit :: struct {
+	kind: Json,
+	raw:  []byte,
 }
 
 @(private)
 Json_Reader :: struct {
-	s:   []byte,
-	pos: int,
-	bad: bool,
+	s:    []byte,
+	pos:  int,
+	bad:  bool,
+	hits: [dynamic]Json_Hit,
 }
 
 @(private)
@@ -286,25 +303,182 @@ json_space :: proc(j: ^Json_Reader) -> byte {
 }
 
 @(private)
-json_string :: proc(j: ^Json_Reader) -> []byte {
-	j.pos += 1
-	from := j.pos
-	for j.pos < len(j.s) {
-		switch j.s[j.pos] {
-		case '"':
-			j.pos += 1
-			return j.s[from:j.pos - 1]
-		case '\\':
-			j.pos += 1
-		}
-		j.pos += 1
+json_hex4 :: proc(s: []byte) -> (r: rune, ok: bool) {
+	if len(s) < 4 {
+		return
 	}
-	j.bad = true
-	return nil
+	v: rune
+	for i in 0 ..< 4 {
+		d: rune
+		switch s[i] {
+		case '0' ..= '9':
+			d = rune(s[i] - '0')
+		case 'a' ..= 'f':
+			d = rune(s[i] - 'a' + 10)
+		case 'A' ..= 'F':
+			d = rune(s[i] - 'A' + 10)
+		case:
+			return 0, false
+		}
+		v = v << 4 | d
+	}
+	return v, true
 }
 
 @(private)
-json_walk :: proc(j: ^Json_Reader, path: string, each: proc(data: rawptr, kind: Json, raw: []byte, c: ^Column), data: rawptr, c: ^Column, depth: int) {
+utf8_valid_len :: proc(s: []byte) -> int {
+	if len(s) == 0 {
+		return 0
+	}
+	b0 := s[0]
+	switch {
+	case b0 < 0x80:
+		return 1
+	case b0 >= 0xc2 && b0 <= 0xdf:
+		if len(s) >= 2 && s[1] >= 0x80 && s[1] <= 0xbf {
+			return 2
+		}
+	case b0 == 0xe0:
+		if len(s) >= 3 && s[1] >= 0xa0 && s[1] <= 0xbf && s[2] >= 0x80 && s[2] <= 0xbf {
+			return 3
+		}
+	case (b0 >= 0xe1 && b0 <= 0xec) || b0 == 0xee || b0 == 0xef:
+		if len(s) >= 3 && s[1] >= 0x80 && s[1] <= 0xbf && s[2] >= 0x80 && s[2] <= 0xbf {
+			return 3
+		}
+	case b0 == 0xed:
+		if len(s) >= 3 && s[1] >= 0x80 && s[1] <= 0x9f && s[2] >= 0x80 && s[2] <= 0xbf {
+			return 3
+		}
+	case b0 == 0xf0:
+		if len(s) >= 4 && s[1] >= 0x90 && s[1] <= 0xbf && s[2] >= 0x80 && s[2] <= 0xbf && s[3] >= 0x80 && s[3] <= 0xbf {
+			return 4
+		}
+	case b0 >= 0xf1 && b0 <= 0xf3:
+		if len(s) >= 4 && s[1] >= 0x80 && s[1] <= 0xbf && s[2] >= 0x80 && s[2] <= 0xbf && s[3] >= 0x80 && s[3] <= 0xbf {
+			return 4
+		}
+	case b0 == 0xf4:
+		if len(s) >= 4 && s[1] >= 0x80 && s[1] <= 0x8f && s[2] >= 0x80 && s[2] <= 0xbf && s[3] >= 0x80 && s[3] <= 0xbf {
+			return 4
+		}
+	}
+	return 0
+}
+
+@(private)
+json_string :: proc(j: ^Json_Reader) -> (raw: []byte, lone: bool) {
+	j.pos += 1
+	from := j.pos
+	for j.pos < len(j.s) {
+		b := j.s[j.pos]
+		switch b {
+		case '"':
+			raw = j.s[from:j.pos]
+			j.pos += 1
+			return
+		case '\\':
+			j.pos += 1
+			if j.pos >= len(j.s) {
+				j.bad = true
+				return
+			}
+			switch j.s[j.pos] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				j.pos += 1
+			case 'u':
+				j.pos += 1
+				r, ok := json_hex4(j.s[j.pos:])
+				if !ok {
+					j.bad = true
+					return
+				}
+				j.pos += 4
+				if r >= 0xd800 && r < 0xdc00 {
+					if j.pos + 6 <= len(j.s) && j.s[j.pos] == '\\' && j.s[j.pos + 1] == 'u' {
+						if low, paired := json_hex4(j.s[j.pos + 2:]); paired && low >= 0xdc00 && low < 0xe000 {
+							j.pos += 6
+							continue
+						}
+					}
+					lone = true
+				} else if r >= 0xdc00 && r < 0xe000 {
+					lone = true
+				}
+			case:
+				j.bad = true
+				return
+			}
+		case 0x00 ..< 0x20:
+			j.bad = true
+			return
+		case 0x20 ..= 0x7f:
+			j.pos += 1
+		case:
+			n := utf8_valid_len(j.s[j.pos:])
+			if n == 0 {
+				j.bad = true
+				return
+			}
+			j.pos += n
+		}
+	}
+	j.bad = true
+	return
+}
+
+@(private)
+json_number :: proc(j: ^Json_Reader) -> []byte {
+	from := j.pos
+	if j.pos < len(j.s) && j.s[j.pos] == '-' {
+		j.pos += 1
+	}
+	if j.pos >= len(j.s) {
+		j.bad = true
+		return nil
+	}
+	switch j.s[j.pos] {
+	case '0':
+		j.pos += 1
+	case '1' ..= '9':
+		j.pos += 1
+		for j.pos < len(j.s) && j.s[j.pos] >= '0' && j.s[j.pos] <= '9' {
+			j.pos += 1
+		}
+	case:
+		j.bad = true
+		return nil
+	}
+	if j.pos < len(j.s) && j.s[j.pos] == '.' {
+		j.pos += 1
+		start := j.pos
+		for j.pos < len(j.s) && j.s[j.pos] >= '0' && j.s[j.pos] <= '9' {
+			j.pos += 1
+		}
+		if j.pos == start {
+			j.bad = true
+			return nil
+		}
+	}
+	if j.pos < len(j.s) && (j.s[j.pos] == 'e' || j.s[j.pos] == 'E') {
+		j.pos += 1
+		if j.pos < len(j.s) && (j.s[j.pos] == '+' || j.s[j.pos] == '-') {
+			j.pos += 1
+		}
+		start := j.pos
+		for j.pos < len(j.s) && j.s[j.pos] >= '0' && j.s[j.pos] <= '9' {
+			j.pos += 1
+		}
+		if j.pos == start {
+			j.bad = true
+			return nil
+		}
+	}
+	return j.s[from:j.pos]
+}
+
+@(private)
+json_walk :: proc(j: ^Json_Reader, path: string, skip: bool, depth: int) {
 	if depth > 64 {
 		j.bad = true
 	}
@@ -312,8 +486,6 @@ json_walk :: proc(j: ^Json_Reader, path: string, each: proc(data: rawptr, kind: 
 	if j.bad {
 		return
 	}
-	// `path` is what remains to be reached, or a NUL when this is only being stepped over.
-	skip := path == "\x00"
 	switch first {
 	case '{':
 		j.pos += 1
@@ -324,76 +496,117 @@ json_walk :: proc(j: ^Json_Reader, path: string, each: proc(data: rawptr, kind: 
 				break
 			}
 		}
+		if json_space(j) == '}' {
+			j.pos += 1
+			return
+		}
+		mark := len(j.hits)
 		for !j.bad {
+			if json_space(j) != '"' {
+				j.bad = true
+				return
+			}
+			key, key_lone := json_string(j)
+			if j.bad || json_space(j) != ':' {
+				j.bad = true
+				return
+			}
+			j.pos += 1
+			hit := !skip && path != "" && !key_lone && string(json_unescape(key)) == name
+			if hit {
+				// Last duplicate key wins: drop hits collected from any earlier occurrence of `name`.
+				resize(&j.hits, mark)
+			}
+			json_walk(j, rest if hit else "", !hit, depth + 1)
+			if j.bad {
+				return
+			}
 			switch json_space(j) {
+			case ',':
+				j.pos += 1
 			case '}':
 				j.pos += 1
 				return
-			case ',':
-				j.pos += 1
-				continue
-			case '"':
 			case:
 				j.bad = true
 				return
 			}
-			key := json_string(j)
-			if json_space(j) != ':' {
-				j.bad = true
-				return
-			}
-			j.pos += 1
-			hit := !skip && path != "" && string(json_unescape(key)) == name
-			json_walk(j, rest if hit else "\x00", each, data, c, depth + 1)
 		}
 	case '[':
 		j.pos += 1
+		if json_space(j) == ']' {
+			j.pos += 1
+			return
+		}
 		for !j.bad {
+			json_walk(j, path, skip, depth + 1)
+			if j.bad {
+				return
+			}
 			switch json_space(j) {
+			case ',':
+				j.pos += 1
 			case ']':
 				j.pos += 1
 				return
-			case ',':
-				j.pos += 1
-				continue
+			case:
+				j.bad = true
+				return
 			}
-			json_walk(j, path, each, data, c, depth + 1)
 		}
 	case '"':
-		raw := json_string(j)
-		if !j.bad && path == "" {
-			each(data, .String, raw, c)
+		raw, lone := json_string(j)
+		if !j.bad && !skip && path == "" && !lone {
+			append(&j.hits, Json_Hit{.String, raw})
 		}
-	case 0:
-		j.bad = true
-	case:
-		from := j.pos
-		for j.pos < len(j.s) {
-			b := j.s[j.pos]
-			if b == ',' || b == '}' || b == ']' || b == ' ' || b == '\n' || b == '\r' || b == '\t' {
-				break
-			}
-			j.pos += 1
-		}
-		raw := j.s[from:j.pos]
-		if len(raw) == 0 {
+	case 't':
+		if j.pos + 4 > len(j.s) || string(j.s[j.pos:j.pos + 4]) != "true" {
 			j.bad = true
 			return
 		}
-		if path != "" {
+		raw := j.s[j.pos:j.pos + 4]
+		j.pos += 4
+		if !skip && path == "" {
+			append(&j.hits, Json_Hit{.True, raw})
+		}
+	case 'f':
+		if j.pos + 5 > len(j.s) || string(j.s[j.pos:j.pos + 5]) != "false" {
+			j.bad = true
 			return
 		}
-		switch string(raw) {
-		case "true":
-			each(data, .True, raw, c)
-		case "false":
-			each(data, .False, raw, c)
-		case "null":
-			each(data, .Null, raw, c)
-		case:
-			each(data, .Number, raw, c)
+		raw := j.s[j.pos:j.pos + 5]
+		j.pos += 5
+		if !skip && path == "" {
+			append(&j.hits, Json_Hit{.False, raw})
 		}
+	case 'n':
+		if j.pos + 4 > len(j.s) || string(j.s[j.pos:j.pos + 4]) != "null" {
+			j.bad = true
+			return
+		}
+		raw := j.s[j.pos:j.pos + 4]
+		j.pos += 4
+		if !skip && path == "" {
+			append(&j.hits, Json_Hit{.Null, raw})
+		}
+	case '-', '0' ..= '9':
+		raw := json_number(j)
+		if !j.bad && !skip && path == "" {
+			append(&j.hits, Json_Hit{.Number, raw})
+		}
+	case:
+		j.bad = true
 	}
+}
+
+// Parses a validated RFC 8259 JSON number token to f64, matching JSON.parse (including overflow to ±Inf).
+json_number_f64 :: proc(raw: []byte) -> (v: f64, ok: bool) {
+	nr: int
+	v, nr, ok = strconv.parse_f64_prefix(string(raw))
+	if nr != len(raw) {
+		return 0, false
+	}
+	return v, ok || math.is_inf(v, 0)
 }
 
 @(private)
@@ -405,7 +618,7 @@ json_value :: proc(out: ^[dynamic]Value, kind: Kind, is: Json, raw: []byte) {
 			value_add(out, kind, text)
 		}
 	case .Number:
-		if v, ok := strconv.parse_f64(string(raw)); ok && kind == .Number {
+		if v, ok := json_number_f64(raw); ok && kind == .Number {
 			append(out, Value{key = number_key(v)})
 		}
 	case .True, .False:
@@ -416,19 +629,11 @@ json_value :: proc(out: ^[dynamic]Value, kind: Kind, is: Json, raw: []byte) {
 }
 
 // Temporary memory, when there was anything to unescape.
-@(private)
 json_unescape :: proc(raw: []byte) -> []byte {
 	if !slice.contains(raw, '\\') {
 		return raw
 	}
 	out := make([dynamic]byte, 0, len(raw), context.temp_allocator)
-	hex4 :: proc(s: []byte) -> (r: rune, ok: bool) {
-		if len(s) < 4 {
-			return
-		}
-		v := strconv.parse_u64_of_base(string(s[:4]), 16) or_return
-		return rune(v), true
-	}
 	for i := 0; i < len(raw); i += 1 {
 		if raw[i] != '\\' || i + 1 >= len(raw) {
 			append(&out, raw[i])
@@ -447,13 +652,13 @@ json_unescape :: proc(raw: []byte) -> []byte {
 		case 'f':
 			append(&out, '\f')
 		case 'u':
-			r, ok := hex4(raw[i + 1:])
+			r, ok := json_hex4(raw[i + 1:])
 			if !ok {
 				continue
 			}
 			i += 4
 			if r >= 0xd800 && r < 0xdc00 && i + 6 < len(raw) && raw[i + 1] == '\\' && raw[i + 2] == 'u' {
-				if low, paired := hex4(raw[i + 3:]); paired && low >= 0xdc00 && low < 0xe000 {
+				if low, paired := json_hex4(raw[i + 3:]); paired && low >= 0xdc00 && low < 0xe000 {
 					r = 0x10000 + (r - 0xd800) << 10 + (low - 0xdc00)
 					i += 6
 				}
