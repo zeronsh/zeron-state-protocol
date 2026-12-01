@@ -114,7 +114,9 @@ callers distinguish transient backpressure from permanent refusal.
 - **nbio MEDIUMs 6–9 and LOWs 10–11** (#160, reverted by #195): sendfile and detached-op timeouts, buffer trim, an open
   retry's leak, timer edges. Merged on Linux and Windows runs, then failed two of its own tests on macOS (a positional
   read of a pipe answered ESPIPE by kqueue's pread; impl_posix's assert that a poll re-executed in its callback is
-  pending). To land again from a `batch/**` branch whose macOS run has passed.
+  pending). To land again from a `batch/**` branch whose macOS run has passed (`batch/nbio-160`: the poll was a real
+  kqueue bug, `_exec` not resetting `op._impl`). Follow-up: assert at `_exec`'s entry that the op is in no kernel or
+  list (no `.For_Kernel` or `.Retired`, no `next` or `prev`), with the next nbio change that has a macOS run.
 - **Path MTU, then IPv6 receive buffers:** #56 (path-mtu) and #47 (ipv6-rcvbuf), both Tier 3, both needing a rebase.
 - **CI per suite:** the rest of #70 (branch `ci-fast`), each suite of ./x test as a job of its own.
 - **Tab leadership, PR 2** (Tier 3): not started.
