@@ -3128,6 +3128,40 @@ review6_reoffer_goes_at_once :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// A row offered again is queued where queue says it is: so that, still to be sent, it is not queued again. (Neon 2, on
+// HIGH 3: what bypassed queue.)
+@(test)
+reoffered_is_queued_once :: proc(t: ^testing.T) {
+	state := seeded(152)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 1, relays = 0, ring = 256)
+	defer sim_destroy(&s)
+	phone := s.nodes[1]
+	sim_link(&s, 1, 0)
+	sim_settle(&s)
+	phone.node.now = sim_now(&s, phone)
+	id := node_id(&phone.node, 1)
+	place: [24]byte
+	put_u64(place[:], 1 << 32 | 5)
+	put_u64(place[8:], 5)
+	_ = node_write(&phone.node, {{id, PLACE, .Place, node_stamp(&phone.node), place[:]}})
+	value := make([]byte, 4096, context.temp_allocator)
+	for i in 0 ..< 120 { // more than goes at once
+		_ = node_write(&phone.node, {{id, DATA + Slot(i), .Value, node_stamp(&phone.node), value}})
+	}
+	sim_settle(&s)
+	ps := s.links[0].a
+	testing.expect(t, len(session_output(ps)) == 0)
+	tree_put(&phone.node, &phone.node.outbox, {id[0], id[1], 0, 0, 0}, {})
+	append(&ps.tasks, Task{kind = .Cell, row = id, lo = {id[0], id[1], u64(DATA) << 8, 0, 1}})
+	append(&ps.reoffer, id)
+	testing.expect(t, len(session_output(ps)) > 0)
+	_, found := ps.queued[0][id]
+	testing.expect(t, found, "a row offered again, still to be sent, is not where queue would find it")
+	free_all(context.temp_allocator)
+}
+
 // A window that its client has gone on from below is not cut short there; and what a full replica said of less than it,
 // is not taken for the whole of it: the whole is asked for, and kept up, before it is said to be settled.
 @(test)

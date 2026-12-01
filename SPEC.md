@@ -476,14 +476,17 @@ The id is the owner's name for the comparison, and the watcher's replies give it
 not by the watch it compares, so that a reply still on its way to one begun again since, as the watch is asked for again, or to one of a
 watch let go of, is known for what it is, and passed over. (An older owner named it by the watch; a watcher need only give it back.)
 Parts are consecutive ranges from `lo`, within one scope; keys in a list ascend strictly within their part; the unmentioned remainder is level. A
-reply is kept short, about 128 KiB: what it has no room for it returns as one part of type 1, to be gone into next time. The owner begins; the sides alternate; the watcher
+reply is kept short, about 128 KiB: what it has no room for it returns as one part of type 1, to be gone into next time. So, too, the rest of what it is asked to
+compare while much is already queued for the other side. A watcher answers a comparison of what it did not ask that owner for, as of a
+watch let go of, with no parts, and goes into no part that reaches beyond it. The owner begins; the sides alternate; the watcher
 always replies; the owner, on a reply with no parts, says Synced. A receiver answers each part of type
 
 - **1** that equals its own with 0; that counts zero with 0, after sending all it has there; otherwise with a list if it has no more
   than 32 entries, the same type 1 if the other has that few, or type 1 for each sixteenth of its own entries;
 - **2** with 0, after sending each row the other lacks (if the other would keep it), and wanting each row it lacks or that differs.
 
-Want means: here is what I hold of these rows; send the rest. (A row of very many cells may be given as holding none.) If the sender of Want holds what the receiver would accept, the receiver
+Want means: here is what I hold of these rows; send the rest. (A row of very many cells may be given as holding none, as may any while much
+is waiting to be sent. A row given twice in one Want is answered once.) If the sender of Want holds what the receiver would accept, the receiver
 wants the row in turn, with *final* set, which is not answered so. Wants are sent before the Recon they arise from.
 
 ## 11 Live

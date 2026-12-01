@@ -4049,7 +4049,6 @@ on_live_and_tell_counts_enforce_read_right :: proc(t: ^testing.T) {
 	testing.expectf(t, len(out) == 0, "expected typing_give to emit nothing for ungranted scope 1, got %d bytes: %x", len(out), out[:])
 }
 
-
 // MEDIUM 7: an Unwatch for an unknown watch id must not trigger flush_changes, and flushing for a known
 // Unwatch or a ring-overflow resync must respect OUT_HIGH and the session's send window.
 @(test)
@@ -4304,3 +4303,265 @@ store_end_rollback_trims_ring_gone :: proc(t: ^testing.T) {
 }
 
 
+// What one frame from a peer has this end say, or queue, is bounded by the frame, however it is made: a row named over
+// and over in a Want, rows of many cells, a comparison of what this end never asked for, and what is said over and
+// over of a comparison. (Neon 2's hunt of 90f2546, HIGH 3.)
+@(private)
+Bounded :: struct {
+	s:    Sim,
+	a:    ^Sim_Node,
+	at:   ^Session,
+	list: List,
+	body: [24]byte,
+}
+
+@(private)
+bounded_init :: proc(t: ^testing.T, b: ^Bounded) {
+	sim_init(t, &b.s, 1, 1, 0, 64)
+	sim_level(&b.s)
+	b.a = b.s.nodes[0]
+	sim_link(&b.s, 1, 0)
+	sim_settle(&b.s)
+	b.at = b.s.links[0].b // the full replica's end; its peer, partial, is asked for nothing
+	testing.expect(t, !b.at.peer_full)
+	b.list = {1 << 32 | 5, 5}
+	put_u64(b.body[:], b.list[0])
+	put_u64(b.body[8:], b.list[1])
+}
+
+// A row of so many cells: listed, each is 18 bytes.
+@(private)
+bounded_row :: proc(t: ^testing.T, b: ^Bounded, cells: int) -> Id {
+	a := b.a
+	row := node_id(&a.node, 1)
+	put := make([dynamic]Cell, context.temp_allocator)
+	append(&put, Cell{row, PLACE, .Place, node_stamp(&a.node), b.body[:]})
+	for i in 0 ..< cells {
+		append(&put, Cell{row, DATA + Slot(i), .Value, node_stamp(&a.node), transmute([]byte)string("x")})
+	}
+	testing.expect(t, node_write(&a.node, put[:]))
+	return row
+}
+
+// A Want of each row, `times` over, saying it holds one cell newer than any there: so that it is to be sent what it
+// lacks, and the row wanted back, listed.
+@(private)
+bounded_want :: proc(rows: []Id, times: int) -> []byte {
+	w := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&w, .Want)
+	write_u8(&w, 0)
+	write_varint(&w, u64(len(rows) * times))
+	for _ in 0 ..< times {
+		for row in rows {
+			write_pair(&w, row)
+			write_varint(&w, 1)
+			append(&w, u8(Kind.Value), u8(DATA))
+			write_stamp(&w, {1 << 60, 999})
+		}
+	}
+	frame_end(&w, at)
+	return w[:]
+}
+
+@(private)
+bounded_tasks :: proc(s: ^Session, kind: type_of(Task{}.kind)) -> (n: int) {
+	for t in s.tasks[s.task_head:] {
+		n += int(t.kind == kind)
+	}
+	for t in s.first[s.first_head:] {
+		n += int(t.kind == kind)
+	}
+	return
+}
+
+@(test)
+a_row_wanted_over_and_over_is_said_of_once :: proc(t: ^testing.T) {
+	state := seeded(145)
+	context.random_generator = rand.default_random_generator(&state)
+	b: Bounded
+	bounded_init(t, &b)
+	defer sim_destroy(&b.s)
+	row := bounded_row(t, &b, 200)
+	want := bounded_want({row}, 1000)
+	out, cells := len(b.at.out), bounded_tasks(b.at, .Cell)
+	testing.expect(t, session_input(b.at, want))
+	// Once: its cells but the one it says it holds, sent; and the row wanted back, listed, once.
+	testing.expectf(t, bounded_tasks(b.at, .Cell) - cells <= 1, "%d runs of cells queued, of one row", bounded_tasks(b.at, .Cell) - cells)
+	testing.expectf(t, len(b.at.out) - out <= 201 * CELL_LISTED + 64, "%d bytes said of a Want of %d, of one row", len(b.at.out) - out, len(want))
+	sim_settle(&b.s)
+}
+
+@(test)
+rows_of_many_cells_are_wanted_whole :: proc(t: ^testing.T) {
+	state := seeded(146)
+	context.random_generator = rand.default_random_generator(&state)
+	b: Bounded
+	bounded_init(t, &b)
+	defer sim_destroy(&b.s)
+	rows: [64]Id
+	for &row in rows {
+		row = bounded_row(t, &b, 200)
+	}
+	// Listed, they would be 64 times 200 cells; past OUT_HIGH waiting, each is wanted whole, at a few bytes.
+	want := bounded_want(rows[:], 1)
+	out := len(b.at.out)
+	testing.expect(t, session_input(b.at, want))
+	grown := len(b.at.out) - out
+	testing.expectf(t, grown <= OUT_HIGH + len(want), "%d bytes said of a Want of %d", grown, len(want))
+	// And once that much waits, what any more says is no more than it.
+	out = len(b.at.out)
+	testing.expect(t, session_input(b.at, want))
+	testing.expectf(t, len(b.at.out) - out <= len(want), "%d bytes said of a Want of %d", len(b.at.out) - out, len(want))
+	sim_settle(&b.s)
+}
+
+// A comparison said to be of data this end owns, of what it never asked for: answered as level, at once, and nothing
+// wanted, nor sent.
+@(test)
+what_was_not_asked_for_is_not_compared :: proc(t: ^testing.T) {
+	state := seeded(147)
+	context.random_generator = rand.default_random_generator(&state)
+	b: Bounded
+	bounded_init(t, &b)
+	defer sim_destroy(&b.s)
+	row := bounded_row(t, &b, 200)
+	recon := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&recon, .Recon)
+	write_varint(&recon, 99999 << 1 | 1)
+	write_key(&recon, scope_lo(1))
+	write_key(&recon, scope_hi(1))
+	append(&recon, u8(Part.List))
+	write_varint(&recon, 1)
+	write_key_delta(&recon, {}, place_key(b.list, 0, row))
+	write_u64(&recon, 12345) // not as it is
+	frame_end(&recon, at)
+	out, tasks := len(b.at.out), tasks_pending(b.at)
+	testing.expect(t, session_input(b.at, recon[:]))
+	said := b.at.out[out:]
+	testing.expectf(t, len(said) <= len(recon), "%d bytes said of a Recon of %d", len(said), len(recon))
+	testing.expect_value(t, tasks_pending(b.at), tasks)
+	for len(said) > 0 {
+		r := Reader{buf = said}
+		n := int(read_varint(&r))
+		testing.expectf(t, Message(said[r.pos]) == .Recon, "%v said", Message(said[r.pos]))
+		said = said[r.pos + n:]
+	}
+	sim_settle(&b.s)
+}
+
+// What says, over and over, that a comparison is over, or what this end has none of, has it queue no more than so much.
+@(test)
+a_comparison_said_over_and_over_queues_little :: proc(t: ^testing.T) {
+	state := seeded(148)
+	context.random_generator = rand.default_random_generator(&state)
+	b: Bounded
+	bounded_init(t, &b)
+	defer sim_destroy(&b.s)
+	row := bounded_row(t, &b, 1)
+	watch := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&watch, .Watch)
+	write_varint(&watch, 1)
+	flags := Watch_Flags{data = true, known = true} // holding something: compared
+	append(&watch, u8(flags))
+	write_key(&watch, scope_lo(1))
+	write_key(&watch, scope_hi(1))
+	write_varint(&watch, 0)
+	write_varint(&watch, 1)
+	write_pair(&watch, Print{})
+	frame_end(&watch, at)
+	testing.expect(t, session_input(b.at, watch[:]))
+	name := sim_compared(t, b.at, 1)
+
+	// That it is level, 5000 times: said to be once.
+	level := make([dynamic]byte, context.temp_allocator)
+	at = frame_begin(&level, .Recon)
+	write_varint(&level, name << 1)
+	write_key(&level, scope_lo(1))
+	frame_end(&level, at)
+	synced := bounded_tasks(b.at, .Synced)
+	for _ in 0 ..< 5000 {
+		testing.expect(t, session_input(b.at, level[:]))
+	}
+	testing.expectf(t, bounded_tasks(b.at, .Synced) - synced <= 1, "%d said to be level, of one comparison", bounded_tasks(b.at, .Synced) - synced)
+	testing.expect(t, session_input(b.at, watch[:])) // compared afresh, by another name
+	name = sim_compared(t, b.at, 1)
+
+	// That it holds nothing of ranges about the row, each shifted a little from the last, so that none sends all of the next.
+	tasks := tasks_pending(b.at)
+	lo, hi := scope_lo(1), key_next(place_key(b.list, 0, row))
+	for _ in 0 ..< TASKS_HELD + 1000 {
+		lo, hi = key_next(lo), key_next(hi)
+		f := make([dynamic]byte, context.temp_allocator)
+		at = frame_begin(&f, .Recon)
+		write_varint(&f, name << 1)
+		write_key(&f, lo)
+		write_key(&f, hi)
+		append(&f, u8(Part.Print))
+		write_varint(&f, 0)
+		write_pair(&f, Print{})
+		frame_end(&f, at)
+		testing.expect(t, session_input(b.at, f[:]))
+		free_all(context.temp_allocator)
+	}
+	testing.expectf(t, tasks_pending(b.at) - tasks <= TASKS_HELD + 1, "%d queued of ranges it holds nothing of", tasks_pending(b.at) - tasks)
+	testing.expectf(t, tasks_pending(b.at) - tasks >= TASKS_HELD, "%d queued of ranges it holds nothing of: the test does not test", tasks_pending(b.at) - tasks)
+	clear(&b.at.tasks)
+	clear(&b.at.first)
+	clear(&b.at.fills[0])
+	clear(&b.at.fills[1])
+	clear(&b.at.queued[0])
+	clear(&b.at.queued[1])
+	b.at.task_head, b.at.first_head, b.at.fills_head = 0, 0, {}
+	b.at.fill_stale = {b.at.fill_ready, b.at.fill_ready}
+}
+
+// A row offered as older than it is, over and over, is sent back once while it is still to be.
+@(test)
+the_stale_are_told_once :: proc(t: ^testing.T) {
+	state := seeded(149)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 2, 0, 0, 64)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 1, 0)
+	sim_settle(&s)
+	row := node_id(&b.node, 1)
+	olds: [1000]Cell
+	for &old in olds {
+		old = {row, DATA, .Value, node_stamp(&b.node), nil}
+		testing.expect(t, cell_seal(&b.keys, &b.node.roster, &old))
+	}
+	c := Cell{row, DATA, .Value, node_stamp(&a.node), nil}
+	c.stamp.time += 1 << 20
+	testing.expect(t, cell_seal(&a.keys, &a.node.roster, &c))
+	store_commit(&a.node.store, {c})
+	at_a := s.links[0].b
+	before := tasks_pending(at_a)
+	for &old, i in olds {
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Cells)
+		write_varint(&w, at_a.seq_in + 1) // each frame its own
+		write_cell(&w, &old, false)
+		frame_end(&w, at)
+		testing.expectf(t, session_input(at_a, w[:]), "frame %d refused", i)
+	}
+	testing.expect_value(t, tasks_pending(at_a) - before, 1)
+}
+
+// However it came to be owed so much, a peer owed more than it could be for all it may watch is ended.
+@(test)
+owed_too_much_ends :: proc(t: ^testing.T) {
+	state := seeded(150)
+	context.random_generator = rand.default_random_generator(&state)
+	b: Bounded
+	bounded_init(t, &b)
+	defer sim_destroy(&b.s)
+	row := bounded_row(t, &b, 1)
+	resize(&b.at.tasks, len(b.at.tasks) + TASKS_MAX)
+	testing.expect(t, !session_input(b.at, bounded_want({row}, 1)))
+	testing.expect_value(t, b.at.fault, Fault.Failed)
+	clear(&b.at.tasks)
+	b.at.task_head = 0
+}
