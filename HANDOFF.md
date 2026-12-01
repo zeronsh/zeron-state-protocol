@@ -53,7 +53,8 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 **Scope rule (the coordinator):** Claude helpers do HIGHs and Tier 3 only, and stop when theirs merge. MEDIUMs go to Gemini:
 - Neon 2: storage MEDIUMs 4–7, LOW 8, and HIGH 1.
 - Neon 3: networking and nbio MEDIUMs 4–9, its #116 MEDIUM, relay MEDIUMs 6–8, and web/wasm MEDIUMs 6–7.
-- Two new Gemini fix agents (requested): codec-agree, and the find MEDIUMs, JSON and Match.
+- Gemini codec-agree, chat d76cd361-e3f5-4959-b034-78532e6c88b8: briefed.
+- Gemini find, chat b81bdec7-b4bb-4dc0-98df-3c6fd98a0908: briefed on the hub livelock, sets per part, JSON, then Match.
 
 LOWs go to docs/backlog.md.
 
