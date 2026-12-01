@@ -249,6 +249,55 @@ for (const length of [31, 33]) {
   assert.deepEqual(await sizes(), before, "and is whole when it can be");
 }
 
+// And its pages whose read fails as it starts, its headers among them: storage has failed, and the node does not start,
+// nor write anything over what is there. Taken for pages not there, as they were, the node started as one never written
+// down, its serial 0, and its next checkpoint written over the pages the last one named.
+{
+  let failing = false;
+  class Unreadable extends MemoryVolume {
+    override async open(name: string, create: boolean): Promise<File | undefined> {
+      const f = await super.open(name, create);
+      if (!f || name !== "tree") return f;
+      const read = f.read.bind(f);
+      f.read = (into, at) => {
+        if (failing) throw new Error("NotReadableError: the file could not be read");
+        return read(into, at);
+      };
+      return f;
+    }
+  }
+  const volume = new Unreadable();
+  volume.openNow = undefined; // through open, which is watched
+  const first = await Node.open({ volume, module, log: () => {} });
+  first.create();
+  await first.close(); // which writes its pages down, and their header
+  const tree = async () => {
+    const f = (await volume.open("tree", false))!;
+    const bytes = new Uint8Array(f.size());
+    const was = failing;
+    failing = false;
+    f.read(bytes, 0);
+    failing = was;
+    f.close();
+    return bytes;
+  };
+  const before = await tree();
+  assert(before.length > 0, "nothing was written down");
+  failing = true;
+  let failure: unknown;
+  try {
+    const node = await Node.open({ volume, module, log: () => {} });
+    node.onFailure = (e) => (failure = e);
+    for (let i = 0; i < 100 && !failure; i++) await new Promise((done) => setTimeout(done, 5));
+    await node.close();
+  } catch (e) {
+    failure = e;
+  }
+  assert(failure, "the node started though its pages could not be read");
+  failing = false;
+  assert.deepEqual(await tree(), before, "its pages were written over while they could not be read");
+}
+
 // A segment the node drops, whose file then cannot be removed in the background: storage has failed, and the node stops
 // at once, though it is idle, with nothing to make durable that would have found it so: woken by the store, within a turn
 // or two, not by whatever timer it had set.

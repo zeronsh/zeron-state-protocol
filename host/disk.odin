@@ -60,8 +60,15 @@ file_disk_open :: proc(d: ^File_Disk, dir: string, hold := false) -> bool {
 	d.read_no = max(u64)
 	d.hold = hold
 	d.id = sync.atomic_add(&file_disks, 1) + 1
-	if !os.exists(dir) {
+	switch file_there(dir) {
+	case .Absent:
 		return true
+	case .Failed:
+		// Which says nothing of whether a store is there: taken for none, as it was, it was opened as one, unheld.
+		report(.Error, "could not tell whether there is a store in ", dir)
+		file_disk_close(d)
+		return false
+	case .Read:
 	}
 	if !file_disk_make(d) {
 		file_disk_close(d)
@@ -81,8 +88,12 @@ file_disk_make :: proc(d: ^File_Disk) -> bool {
 	path, _ := filepath.join({d.dir, "tree"}, context.temp_allocator)
 	err: os.Error
 	if d.look {
-		if !os.exists(path) {
+		switch file_there(path) {
+		case .Absent:
 			return true // no pages, and perhaps a log
+		case .Failed:
+			return false // which may be there: not taken for no pages, as a store of nothing but a log
+		case .Read:
 		}
 		d.tree, err = os.open(path, {.Read})
 		if err != nil {
@@ -98,8 +109,14 @@ file_disk_make :: proc(d: ^File_Disk) -> bool {
 	}
 	if d.hold && d.lock == nil {
 		d.lock = dir_hold(d.dir) or_return // which makes it, as dir_make does
-	} else if !os.exists(d.dir) && !dir_make(d.dir) {
-		return false
+	} else {
+		switch file_there(d.dir) {
+		case .Failed:
+			return false
+		case .Absent:
+			dir_make(d.dir) or_return
+		case .Read:
+		}
 	}
 	there := disk_named_there(d.host, path)
 	d.tree, err = os.open(path, {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User})
@@ -281,7 +298,7 @@ segment_remove :: proc(d: ^File_Disk, number: u64) -> bool {
 			unordered_remove(&d.released, i)
 		}
 	}
-	if os.remove(path) != nil && os.exists(path) {
+	if os.remove(path) != nil && file_there(path) != .Absent { // gone only if certainly not there
 		append(&d.unremoved, number)
 		return false
 	}
@@ -301,7 +318,7 @@ segment_removed :: proc(d: ^File_Disk, path: string) {
 file_disk_settle :: proc(d: ^File_Disk) {
 	#reverse for number, i in d.unremoved {
 		path := segment_path(d, number)
-		if os.remove(path) == nil || !os.exists(path) {
+		if os.remove(path) == nil || file_there(path) == .Absent {
 			unordered_remove(&d.unremoved, i)
 			segment_removed(d, path)
 		}
@@ -531,7 +548,7 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			path := segment_path(d, last)
 			f, err := os.open(path, {.Read, .Write})
 			if err != nil {
-				d.failed ||= os.exists(path) // one not there has nothing to cut, as when the cut is at the start of a segment
+				d.failed ||= file_there(path) != .Absent // one certainly not there has nothing to cut, as at a segment's start
 			} else {
 				disk_named(d.host, f, path)
 				if os.truncate(f, i64(off % zsp.SEGMENT)) != nil {
@@ -650,11 +667,20 @@ file_disk_close :: proc(d: ^File_Disk) {
 }
 
 // The latest stamp time a store nobody is running has seen, as its pages and log say: only looked at, nothing made.
-clock_of :: proc(dir: string) -> u64 {
+// Or false, if it could not be told: never 0 for a store there that could not be looked at, behind whose time whatever is
+// signed by it would be.
+clock_of :: proc(dir: string) -> (clock: u64, ok: bool) {
 	d: File_Disk
 	d.look = true
-	if !os.exists(dir) || !file_disk_open(&d, dir) {
-		return 0
+	switch file_there(dir) {
+	case .Absent:
+		return 0, true
+	case .Failed:
+		return 0, false
+	case .Read:
+	}
+	if !file_disk_open(&d, dir) {
+		return 0, false
 	}
 	disk := file_disk(&d)
 	defer disk.close(disk.data)

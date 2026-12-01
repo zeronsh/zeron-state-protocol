@@ -298,9 +298,14 @@ create :: proc(dir: string) -> bool {
 	held := hold(dir) or_return
 	defer let_go(held)
 	secret := host.device_secret(dir, true) or_return
-	if os.exists(in_dir(dir, "space")) {
+	switch host.file_there(in_dir(dir, "space")) {
+	case .Read:
 		say(os.stderr, "there is a space here already\n")
 		return false
+	case .Failed:
+		say(os.stderr, "could not tell whether there is a space here\n")
+		return false
+	case .Absent:
 	}
 	root: zsp.Key32
 	crypto.rand_bytes(root[:])
@@ -433,7 +438,17 @@ amend :: proc(dir: string, args: []string, change: proc(a: ^Admin, args: []strin
 	}
 	// No earlier than anything the store has seen: as the node running here says, whose store is its alone; or as the
 	// store says, nobody running it.
-	a.draft = zsp.draft_from(&a.roster, max(host.now_ms() << 16, running_clock(dir) if running else host.clock_of(space_dir)))
+	clock := u64(0)
+	if running {
+		clock = running_clock(dir)
+	} else if kept, told := host.clock_of(space_dir); told {
+		clock = kept
+	} else {
+		// Signed behind what the store has committed, a change would be taken for older than what it changes.
+		say(os.stderr, "how late the store here is could not be told\n")
+		return false
+	}
+	a.draft = zsp.draft_from(&a.roster, max(host.now_ms() << 16, clock))
 	change(&a, args) or_return
 	bytes, signed := zsp.roster_sign(&a.keys, a.keys.root, &a.draft, context.temp_allocator)
 	if !signed {

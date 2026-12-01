@@ -741,7 +741,9 @@ starting_is_hearing :: proc(t: ^testing.T) {
 	s.now += 10_000
 	sim_put(&s, b, 1) // has not heard
 	store_sync(&b.node.store)
-	testing.expect_value(t, store_clock(memory_disk(&b.disk)), b.node.clock)
+	clock, told := store_clock(memory_disk(&b.disk))
+	testing.expect(t, told)
+	testing.expect_value(t, clock, b.node.clock)
 	node_destroy(&b.node)
 	delete(b.roster)
 	b.roster = make([]byte, len(a.node.roster.bytes))

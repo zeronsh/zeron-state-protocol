@@ -549,8 +549,10 @@ export class Store {
 
   // ---------------------------------------------------------------- pages
 
+  // Whether the page is there, whole; a read that fails throws, and fails the store, as a write that fails does: never
+  // taken for a page that is not there, which the node would take for a store never written down.
   pageRead(no: number, into: Uint8Array): boolean {
-    return this.#tree.read(into, no * PAGE) === into.length;
+    return this.#failing(() => this.#tree.read(into, no * PAGE) === into.length);
   }
 
   pageWrite(no: number, bytes: Uint8Array): boolean {

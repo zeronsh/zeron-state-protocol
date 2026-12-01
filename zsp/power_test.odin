@@ -525,7 +525,7 @@ a_header_read_is_made_durable_before_its_last_pages_are_reused :: proc(t: ^testi
 		}
 	}
 	power_fold(&p, true, p.seq)
-	best, _ := store_header(memory_disk(&p.kept))
+	best, _, _ := store_header(memory_disk(&p.kept))
 	snap := &snaps[best.generation % HEADER_PAGES]
 	testing.expect(t, best.generation > 0)
 	walk :: proc(t: ^testing.T, snap: ^Memory_Disk, now: ^Memory_Disk, no: Page_No) {
@@ -540,7 +540,7 @@ a_header_read_is_made_durable_before_its_last_pages_are_reused :: proc(t: ^testi
 			}
 		}
 	}
-	h, tail := store_header(memory_disk(snap))
+	h, tail, _ := store_header(memory_disk(snap))
 	testing.expect(t, h.generation == best.generation)
 	for root in ([]Page_No{h.shelf, h.cells, h.waste, h.outbox, h.repair, tail.used}) {
 		walk(t, snap, &p.kept, root)

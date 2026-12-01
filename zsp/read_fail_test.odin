@@ -88,3 +88,89 @@ store_refuses_to_open_on_an_unreadable_middle_segment :: proc(t: ^testing.T) {
 	held := read_fail_held(t, &r)
 	testing.expectf(t, held == r.cells, "%d of %d cells held after a segment in the middle could not be read once", held, r.cells)
 }
+
+// A store whose headers are both there and neither sound, as damage leaves them, is not one never written down: taken so,
+// as it was, it opened as new, its roster's serial 0 (and so any roster taken again), replayed from where the log was
+// dropped since, and its pages written over by the next checkpoint. It does not open, and nothing is written.
+@(test)
+store_refuses_to_open_on_damaged_headers :: proc(t: ^testing.T) {
+	m: Memory_Disk
+	defer memory_disk_destroy(&m)
+	state := seeded(9)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Store
+	testing.expect(t, store_open(&s, memory_disk(&m)))
+	for round in 0 ..< 2 {
+		cells := make([]Cell, 8, context.temp_allocator)
+		for &c in cells {
+			c = random_cell(1_000, 1_000)
+		}
+		store_commit(&s, cells)
+		s.serial = 42
+		testing.expectf(t, store_checkpoint(&s), "checkpoint %d", round)
+	}
+	cells := census(&s).cells.count
+	store_close(&s)
+	testing.expect(t, m.pages[0] != nil && m.pages[1] != nil, "both headers written")
+	for i in Page_No(0) ..< HEADER_PAGES {
+		([^]byte)(m.pages[i])[17] ~= 0xff
+	}
+	writes := m.writes
+	opened := store_open(&s, memory_disk(&m))
+	testing.expectf(t, !opened, "the store opened on damaged headers, its serial %d of 42, generation %d", s.serial, s.generation)
+	store_close(&s)
+	testing.expect_value(t, m.writes, writes)
+	_, told := store_clock(memory_disk(&m))
+	testing.expect(t, !told, "a store's time was told from damaged headers")
+	// A single-bit flip in the magic's version digit, without a matching sum, is still damage, not an earlier format.
+	for i in Page_No(0) ..< HEADER_PAGES {
+		([^]byte)(m.pages[i])[17] ~= 0xff
+		([^]byte)(m.pages[i])[7] = '2'
+	}
+	opened = store_open(&s, memory_disk(&m))
+	testing.expect(t, !opened, "a bit flip in magic[7] was taken for an earlier format")
+	store_close(&s)
+	for i in Page_No(0) ..< HEADER_PAGES {
+		([^]byte)(m.pages[i])[7] = MAGIC[7]
+	}
+	testing.expect(t, store_open(&s, memory_disk(&m)))
+	testing.expect_value(t, s.serial, 42)
+	testing.expect_value(t, census(&s).cells.count, cells)
+	store_close(&s)
+}
+
+// But the first header torn as it was written down, the other never written, and the log there from its start: nothing
+// was dropped yet, and the store opens on the log alone, holding all of it. With the log's start gone, it refuses.
+@(test)
+store_opens_on_a_first_header_torn :: proc(t: ^testing.T) {
+	m: Memory_Disk
+	defer memory_disk_destroy(&m)
+	state := seeded(10)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Store
+	testing.expect(t, store_open(&s, memory_disk(&m)))
+	cells := make([]Cell, 8, context.temp_allocator)
+	for &c in cells {
+		c = random_cell(1_000, 1_000)
+	}
+	store_commit(&s, cells)
+	testing.expect(t, store_sync(&s))
+	testing.expect(t, store_checkpoint(&s))
+	held := census(&s).cells.count
+	store_close(&s)
+	written := Page_No(1) if m.pages[0] == nil else Page_No(0)
+	if !testing.expect(t, m.pages[1 - written] == nil, "one header written") {
+		return
+	}
+	([^]byte)(m.pages[written])[17] ~= 0xff
+	testing.expect(t, store_open(&s, memory_disk(&m)), "the store did not open on its log, its first header torn")
+	testing.expect_value(t, census(&s).cells.count, held)
+	store_close(&s)
+	// Without the log's start, a torn single header is not taken for an empty store.
+	if seg0, ok := m.log[0]; ok {
+		delete(seg0)
+		delete_key(&m.log, 0)
+	}
+	testing.expect(t, !store_open(&s, memory_disk(&m)), "the store opened with its only header torn and no log start")
+	store_close(&s)
+}
