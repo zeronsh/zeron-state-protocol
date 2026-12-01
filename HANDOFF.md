@@ -96,14 +96,14 @@ LOWs go to docs/backlog.md.
 
 - Neon (core, on b91e489):
   - HIGH 1: the global clock is poisoned by +LEAP cells. Gemini 'ZSP fixer: clock', 01a963dc-1c35-4959-a46a-b165fa7e83fc.
-  - HIGH 2a/b/c: Signed-scope backdating by revoked writers (Grave wipes, empty Bundles erase others' Pieces, a revoked Vouch impersonates). Decided (the coordinator): 2b and 2c mitigations tonight, Gemini 'ZSP fixer: signed-scope mitigations', 2c8beaab-1b00-43b5-a884-d14fdac1d365. 2a and the general rule: docs/design/closed-epoch-bounds.md from tomorrow, the first open HIGH in backlog. The rule must evaluate identically on every replica (signed into the revoking roster), never local arrival time.
+  - HIGH 2a/b/c: Signed-scope backdating by revoked writers (Grave wipes, empty Bundles erase others' Pieces, a revoked Vouch impersonates). Decided (the coordinator): 2b and 2c mitigations tonight: #166 (68068b1), with Neon 2 (Tier 3). 2a and the general rule: docs/design/closed-epoch-bounds.md from tomorrow, the first open HIGH in backlog. The rule must evaluate identically on every replica (signed into the revoking roster), never local arrival time.
   - HIGH 3: peer_full Synced narrows client windows.
   - HIGH 4: text_piece is missing the open-piece guard (divergence).
   - HIGH 5: roster fork, cell_reopen uses the wrong roster (deletes own cells).
   - MEDIUM 6 (session_load keeps revoked watches), MEDIUM 7 (Unwatch flushes unwindowed), LOW 8 (store_end rollback leaves r.gone), LOW 9 (cell_lawful's minimum length).
-  - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9: #155 MERGED (c64bbd6). HIGH 4: #157 MERGED (617ed53). HIGH 3: #165 (dd403f93), with Claude reviewer 3. Next from Neon: MEDIUM 6 and 7, then LOW 8.
+  - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9: #155 MERGED (c64bbd6). HIGH 4: #157 MERGED (617ed53). HIGH 3: #165 HELD by Claude reviewer 3: a MEDIUM (one silent full peer keeps a limited window open; apply the widest confirmed span on each report) and a LOW (counts shrunk to the floor). DECISION (owner): with no relay, take counts only from .Write holders, by max; read-only peers' counts are ignored; a relay's win. Next from Neon: MEDIUM 6 and 7, then LOW 8.
 
-**MAIN RED (ff37482 run 46563565516):**
+**MAIN RED (ff37482 run 46563565516):** MERGED fixes #146 (timer controls), #162 (handshaking test on Windows), #163 (console control), #164 (selftest-all). Open: #161 (Chrome temp, ci helper) and made_up_rosters (windows helper).
 - Windows console_signals_stop_then_end: windows helper.
 - review_handshaking_bounded on Windows (after #141): e2e helper; revert that part of #141 if it's not a test-rule change within the hour.
 - host temp-left (Chrome files): #161 (chrome-tmp, its CI failing), taken over by the ci helper.
