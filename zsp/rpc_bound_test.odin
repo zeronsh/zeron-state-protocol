@@ -49,6 +49,13 @@ nothing_is_passed_on_that_says_nothing :: proc(t: ^testing.T) {
 	settle(&s, &ca, &cb)
 	testing.expectf(t, cb.ends == 1, "an End again was passed on: %d told", cb.ends)
 	testing.expectf(t, cb.credits == 1, "a credit of one was passed on %d times, not once", cb.credits)
+	// Crediting up to the 16*CALL_WINDOW cap passes once; crediting further once capped says nothing and is dropped.
+	cap_credit := make([dynamic]byte, context.temp_allocator)
+	write_varint(&cap_credit, 16 * CALL_WINDOW)
+	caller_flow(&ca, 1, CALLER, .Credit, string(cap_credit[:]))
+	caller_flow(&ca, 1, CALLER, .Credit, "\x01")
+	settle(&s, &ca, &cb)
+	testing.expectf(t, cb.credits == 2, "a credit past the cap was passed on: %d credits told", cb.credits)
 	testing.expect(t, !ca.s.closing && !cb.s.closing)
 	session_close(ca.s)
 	session_close(cb.s)
@@ -80,6 +87,43 @@ calls_cancelled_add_nothing_without_bound :: proc(t: ^testing.T) {
 	testing.expectf(t, busy >= 64 - CALL_BACKLOG / CALL_WINDOW, "%d of 64 were Busy", busy)
 	session_close(ca.s)
 	session_close(cb.s)
+}
+
+// The same over a remote peer session (call_out), both on the session's own stream and on per-call lanes.
+@(test)
+remote_calls_cancelled_add_nothing_without_bound :: proc(t: ^testing.T) {
+	for with_lanes in ([]bool{false, true}) {
+		state := seeded(408 + u64(int(with_lanes)))
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+		s.lanes = with_lanes
+		defer sim_destroy(&s)
+		a, b := s.nodes[0], s.nodes[1]
+		sim_link(&s, 0, 1)
+		sim_settle(&s)
+		to_b := s.links[0].a
+		ca := Caller{s = sim_client(&s, a)}
+		defer caller_destroy(&ca)
+		settle(&s, &ca)
+		body := make([]byte, CALL_WINDOW, context.temp_allocator)
+		for i in 0 ..< 64 {
+			caller_call(&ca, u64(i + 1), b.keys.device, 1, "echo", string(body))
+			caller_flow(&ca, u64(i + 1), CALLER, .Cancel, "")
+			caller_read(&ca) // caller reads; peer link to b is not drained
+		}
+		waiting := len(session_output(to_b))
+		for l in session_lanes(to_b) {
+			waiting += len(session_lane_output(to_b, l))
+		}
+		testing.expectf(t, waiting <= CALL_BACKLOG + 4096, "lanes=%v: %d bytes wait on peer session, beyond %d", with_lanes, waiting, CALL_BACKLOG)
+		busy := 0
+		for f in ca.faults {
+			busy += int(f == .Busy)
+		}
+		testing.expectf(t, busy >= 64 - CALL_BACKLOG / CALL_WINDOW, "lanes=%v: %d of 64 were Busy", with_lanes, busy)
+		session_close(ca.s)
+	}
 }
 
 // One session begins no more than MAX_SESSION_CALLS at once, and another may call still. (One could begin all of
@@ -138,13 +182,13 @@ a_scope_beyond_a_u32_is_malformed :: proc(t: ^testing.T) {
 	testing.expect(t, !session_input(ca.s, call[:]) && ca.s.fault == .Malformed, "a Call in scope 2^32 + 1 was taken")
 }
 
-// A fault is one code, of those there are: Cancelled (0), one beyond Busy, or a code with more, is the sender's
+// A fault is one code, of those there are: empty, Cancelled (0), one beyond Busy, or a code with more, is the sender's
 // session's fault, and nothing is passed on.
 @(test)
 a_fault_is_one_code_there_is :: proc(t: ^testing.T) {
 	state := seeded(405)
 	context.random_generator = rand.default_random_generator(&state)
-	for bad in ([]string{"\x00", "\x07", "\xff", "\x05x"}) {
+	for bad in ([]string{"", "\x00", "\x07", "\xff", "\x05x"}) {
 		s: Sim
 		a, ca, cb := one_node(t, &s)
 		caller_call(&ca, 1, a.keys.device, 1, "echo", "hi")
