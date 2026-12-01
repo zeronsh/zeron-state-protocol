@@ -4050,3 +4050,207 @@ on_live_and_tell_counts_enforce_read_right :: proc(t: ^testing.T) {
 }
 
 
+// MEDIUM 7: an Unwatch for an unknown watch id must not trigger flush_changes, and flushing for a known
+// Unwatch or a ring-overflow resync must respect OUT_HIGH and the session's send window.
+@(test)
+unwatch_unknown_id_does_not_flush_and_known_unwatch_respects_bounds :: proc(t: ^testing.T) {
+	state := seeded(907)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	alice, relay := s.nodes[0], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+
+	bob_at_relay := s.links[1].b
+	testing.expect(t, window_held(bob_at_relay) && window_open(bob_at_relay))
+	testing.expect(t, len(bob_at_relay.watches) > 0)
+	session_sent(bob_at_relay, len(session_output(bob_at_relay)))
+
+	// Stage 160 KiB of sealed Scope 1 cells directly into the relay (from Alice's session) without pumping Bob.
+	list := List{1 << 32 | 9, 9}
+	place: [24]byte
+	put_u64(place[:], list[0])
+	put_u64(place[8:], list[1])
+	put_u64(place[16:], 1)
+	big := make([]byte, 16 << 10, context.temp_allocator)
+	for &b, i in big {
+		b = byte(i)
+	}
+	stage_cells :: proc(t: ^testing.T, alice, relay: ^Sim_Node, from: ^Session, place, big: []byte, count: int) {
+		for _ in 0 ..< count {
+			alice.node.now += 10
+			row := node_id(&alice.node, 1)
+			c_place := Cell{row, PLACE, .Place, node_stamp(&alice.node), place}
+			c_val := Cell{row, DATA, .Value, node_stamp(&alice.node), big}
+			testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_place))
+			testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_val))
+			testing.expect_value(t, node_commit(&relay.node, {c_place, c_val}, from), 2)
+		}
+	}
+	stage_cells(t, alice, relay, s.links[0].b, place[:], big, 10)
+	cursor_before := bob_at_relay.cursor
+	testing.expect(t, cursor_before < relay.node.events.next)
+
+	send_unwatch :: proc(t: ^testing.T, sess: ^Session, id: u64) {
+		f := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&f, .Unwatch)
+		write_varint(&f, id)
+		frame_end(&f, at)
+		testing.expect(t, session_input(sess, f[:]))
+	}
+
+	// 1. Unknown-id Unwatch must not flush pending changes even when the window is open and out is empty.
+	send_unwatch(t, bob_at_relay, 999_999)
+	testing.expect_value(t, bob_at_relay.cursor, cursor_before)
+	testing.expect_value(t, len(bob_at_relay.out), 0)
+
+	// 2. Known-id Unwatch with a shut send window must not flush past the window, while still removing the watch.
+	bob_at_relay.taken = bob_at_relay.acked + WINDOW_START
+	testing.expect(t, !window_open(bob_at_relay))
+	scope1_id, scope2_id: u64
+	for w in bob_at_relay.watches {
+		if key_scope(w.lo) == 1 {
+			scope1_id = w.id
+		} else if key_scope(w.lo) == 2 {
+			scope2_id = w.id
+		}
+	}
+	testing.expect(t, scope1_id != 0 && scope2_id != 0)
+	watches_before := len(bob_at_relay.watches)
+	send_unwatch(t, bob_at_relay, scope2_id)
+	testing.expect_value(t, len(bob_at_relay.watches), watches_before - 1)
+	testing.expect_value(t, bob_at_relay.cursor, cursor_before)
+	testing.expect_value(t, len(bob_at_relay.out), 0)
+
+	// 3. Even when the session fell off the event ring (missed watched Scope 1 events), flush_changes must not
+	// emit resync Recon past a shut window.
+	stage_cells(t, alice, relay, s.links[0].b, place[:], big[:64], 40)
+	testing.expect(t, bob_at_relay.cursor < relay.node.events.first && bob_at_relay.missed)
+	testing.expect(t, flush_changes(bob_at_relay))
+	testing.expect_value(t, len(bob_at_relay.out), 0)
+	testing.expect(t, bob_at_relay.cursor < relay.node.events.first)
+
+	// 4. With the window open and 160 KiB pending, a known-id Unwatch still stops at OUT_HIGH rather than
+	// flushing the entire ring into s.out at once.
+	bob_at_relay.acked = bob_at_relay.taken
+	bob_at_relay.cursor = relay.node.events.next
+	bob_at_relay.missed = false
+	stage_cells(t, alice, relay, s.links[0].b, place[:], big, 10)
+	send_unwatch(t, bob_at_relay, scope1_id)
+	testing.expect(t, len(bob_at_relay.out) >= OUT_HIGH)
+	testing.expectf(t, len(bob_at_relay.out) < OUT_HIGH + 32 << 10, "known Unwatch flushed %d bytes beyond OUT_HIGH", len(bob_at_relay.out))
+	testing.expect(t, bob_at_relay.cursor < relay.node.events.next)
+}
+
+// MEDIUM 7: on_signal, session_recompare, call_out, and post must respect OUT_HIGH and the send window
+// when flushing pending changes, and a deferred recompare must complete once the window reopens.
+@(test)
+flush_changes_callers_respect_out_high_and_window :: proc(t: ^testing.T) {
+	state := seeded(908)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 128)
+	defer sim_destroy(&s)
+	alice, bob, relay := s.nodes[0], s.nodes[1], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+
+	bob_at_relay := s.links[1].b
+	alice_at_relay := s.links[0].b
+	session_sent(bob_at_relay, len(session_output(bob_at_relay)))
+
+	list := List{1 << 32 | 10, 10}
+	place: [24]byte
+	put_u64(place[:], list[0])
+	put_u64(place[8:], list[1])
+	put_u64(place[16:], 1)
+	big := make([]byte, 16 << 10, context.temp_allocator)
+	for _ in 0 ..< 10 {
+		alice.node.now += 10
+		row := node_id(&alice.node, 1)
+		c_place := Cell{row, PLACE, .Place, node_stamp(&alice.node), place[:]}
+		c_val := Cell{row, DATA, .Value, node_stamp(&alice.node), big}
+		testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_place))
+		testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_val))
+		testing.expect_value(t, node_commit(&relay.node, {c_place, c_val}, alice_at_relay), 2)
+	}
+
+	// Shut Bob's send window at the relay.
+	bob_at_relay.taken = bob_at_relay.acked + WINDOW_START
+	testing.expect(t, !window_open(bob_at_relay))
+	cursor_before := bob_at_relay.cursor
+	testing.expect(t, cursor_before < relay.node.events.next)
+
+	// 1. on_signal forwarding at the relay must not flush 160 KiB of pending changes past Bob's shut window.
+	sig := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&sig, .Signal)
+	append(&sig, ..bob.keys.device[:])
+	write_u8(&sig, u8(Post.Plain))
+	append(&sig, ..transmute([]byte)string("ping"))
+	frame_end(&sig, at)
+	testing.expect(t, session_input(alice_at_relay, sig[:]))
+	testing.expect_value(t, bob_at_relay.cursor, cursor_before)
+	testing.expectf(t, len(bob_at_relay.out) < 256, "on_signal flushed %d bytes past shut window", len(bob_at_relay.out))
+	clear(&bob_at_relay.out)
+	bob_at_relay.sent = 0
+
+	// 2. session_recompare (both direct and via pump) must defer when the window is shut, then complete once open.
+	bob_at_relay.recompare = true
+	session_recompare(bob_at_relay)
+	testing.expect_value(t, bob_at_relay.cursor, cursor_before)
+	testing.expect_value(t, len(bob_at_relay.out), 0)
+	testing.expect(t, bob_at_relay.recompare)
+
+	out := session_output(bob_at_relay)
+	testing.expect_value(t, len(out), 0)
+	testing.expect_value(t, bob_at_relay.cursor, cursor_before)
+	testing.expect(t, bob_at_relay.recompare)
+
+	// Reopen the window: pumping must drain changes in OUT_HIGH chunks and complete recompare.
+	bob_at_relay.acked = bob_at_relay.taken
+	for _ in 0 ..< 16 {
+		chunk := session_output(bob_at_relay)
+		if len(chunk) == 0 && !bob_at_relay.recompare {
+			break
+		}
+		session_sent(bob_at_relay, len(chunk))
+		bob_at_relay.acked = bob_at_relay.taken
+	}
+	testing.expect(t, !bob_at_relay.recompare)
+	testing.expect_value(t, bob_at_relay.cursor, relay.node.events.next)
+
+	// 3. Direct peer session: call_out and post must also respect OUT_HIGH / shut window.
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	to_bob := s.links[2].a
+	testing.expect(t, to_bob.peer == bob.keys.device && window_held(to_bob))
+	session_sent(to_bob, len(session_output(to_bob)))
+
+	for _ in 0 ..< 10 {
+		alice.node.now += 10
+		row := node_id(&alice.node, 1)
+		testing.expect(t, node_write(&alice.node, {
+			{row, PLACE, .Place, node_stamp(&alice.node), place[:]},
+			{row, DATA, .Value, node_stamp(&alice.node), big},
+		}))
+	}
+	to_bob.taken = to_bob.acked + WINDOW_START
+	testing.expect(t, !window_open(to_bob))
+	direct_cursor := to_bob.cursor
+	testing.expect(t, direct_cursor < alice.node.events.next)
+
+	call_id := node_call(&alice.node, bob.keys.device, 1, transmute([]byte)string("hello"))
+	testing.expect(t, call_id != 0)
+	testing.expect_value(t, to_bob.cursor, direct_cursor)
+	testing.expectf(t, len(to_bob.out) < 512, "call_out flushed %d bytes past shut window", len(to_bob.out))
+
+	post(to_bob, bob.keys.device, .Plain, transmute([]byte)string("hello"))
+	testing.expect_value(t, to_bob.cursor, direct_cursor)
+	testing.expectf(t, len(to_bob.out) < 1024, "post flushed %d bytes past shut window", len(to_bob.out))
+}
+
+
