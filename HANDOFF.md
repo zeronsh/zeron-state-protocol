@@ -44,8 +44,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - LOW 8 (fd leaks): Neon 2.
 
 - Neon 3 (networking, on b91e489):
-  - HIGH 1: path validation is predictable. #148 (a1f17cf, Path_Check and Path_Answer frames 13 and 14), with the Claude reviewer.
-  - HIGH 2: the stale p.path. #149 (ffc4c7d), with the Claude reviewer.
+  - HIGH 1: #148 SIGNED OFF (a1f17cf). HIGH 2: #149 SIGNED OFF (ffc4c7d). Both merge once the lan helper folds in the reviewer's gap tests (the nonce and from checks; the opening flag).
   - Burst loss: closed by #150 (docs; SPEC's bound kept; branch link-heard-by-send at 9fff000 kept for reference).
   - HIGH 3: inbound streams hang under backpressure on Close or revocation. e2e helper.
   - MEDIUM 4 and 5 (Ack and stream commit before validation): lan helper.
