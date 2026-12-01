@@ -177,10 +177,15 @@ read_stamp :: proc(r: ^Reader) -> Stamp {
 	return {time, salt}
 }
 
+// A varint of ten bytes at most, the tenth 0 or 1: what one beyond 2^64 - 1 would be is no varint, rather than one that
+// comes out as some other number, as TypeScript, Luau and Python refuse it too.
 @(require_results)
 read_varint :: proc(r: ^Reader) -> (v: u64) {
 	for shift := uint(0); shift < 64; shift += 7 {
 		b := read_u8(r)
+		if shift == 63 && b > 1 {
+			break
+		}
 		v |= u64(b & 0x7f) << shift
 		if b < 0x80 {
 			return v

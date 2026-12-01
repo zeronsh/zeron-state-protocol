@@ -37,6 +37,7 @@ main :: proc() {
 	lists()
 	handshake()
 	texts()
+	refused()
 	links()
 	calls()
 	json_cases()
@@ -272,6 +273,9 @@ texts :: proc() {
 			remove_range(&all, 0, n)
 			append(&all, bundle)
 		}
+		if doc == 0 {
+			first_text = all[:] // kept, for what is refused
+		}
 		result: zsp.Text
 		for &c in all {
 			zsp.text_apply(&result, &c)
@@ -288,6 +292,46 @@ texts :: proc() {
 		fmt.printfln(`], "text": "%s"}}%s`, string(w[:]), "," if doc + 1 < DOCS else "")
 	}
 	fmt.println("  ],")
+}
+
+first_text: []zsp.Cell // the first text's cells
+
+// What every implementation refuses: varints beyond 2^64 - 1, or of more than ten bytes, and keys of more than 40 bytes,
+// rather than taking each for something else; and so a text's operation that says such a varint, which every one takes
+// for nonsense, and its piece as waiting, rather than any reading it as a number it is not.
+refused :: proc() {
+	fmt.println(`  "varints_refused": ["80808080808080808002", "ffffffffffffffffff7f", "8080808080808080808001"],`)
+	key: [42]byte
+	key[0] = 41
+	for &b in key[1:] {
+		b = 0x11
+	}
+	fmt.printfln(`  "keys_refused": ["%s"],`, h(key[:]))
+	// The first text, its first cell's first reference's offset, 0, said as a varint of ten bytes that is 2^64.
+	cells := make([]zsp.Cell, len(first_text))
+	copy(cells, first_text)
+	body := cells[0].body
+	assert(body[8] == 1 && body[9] == 2 && body[18] == 0, "the first text's first cell begins otherwise than it did")
+	big := []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}
+	w: [dynamic]byte
+	append(&w, ..body[:18])
+	append(&w, ..big)
+	append(&w, ..body[19:])
+	cells[0].body = w[:]
+	result: zsp.Text
+	for &c in cells {
+		zsp.text_apply(&result, &c)
+	}
+	read: [dynamic]byte
+	zsp.text_read(&result, &read)
+	fmt.print(`  "texts_refused_op": [{"cells": [`)
+	for c, i in cells {
+		st: [16]byte
+		zsp.put_u64(st[:], c.stamp.time)
+		zsp.put_u64(st[8:], c.stamp.salt)
+		fmt.printf(`%s{{"kind": %d, "stamp": "%s", "body": "%s"}}`, ", " if i > 0 else "", int(c.kind), h(st[:]), h(c.body))
+	}
+	fmt.printfln(`], "text": "%s", "waiting": %d}],`, string(read[:]), len(result.waiting))
 }
 
 // A link's data frames, each with what it encodes (§14), one sealed packet carrying them, and the header that begins a stream.

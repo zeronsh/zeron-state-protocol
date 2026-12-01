@@ -49,20 +49,27 @@ class Reader:
         return struct.unpack(">Q", self.take(8))[0]
 
     def varint(self):
-        v = shift = 0
-        while True:
+        # Ten bytes at most, the tenth 0 or 1: what would be more than 2^64 - 1 is refused, as every implementation refuses it.
+        v = 0
+        for shift in range(0, 70, 7):
             b = self.u8()
+            if shift == 63 and b > 1:
+                raise ValueError("a varint beyond 2^64 - 1")
             v |= (b & 0x7F) << shift
             if b < 0x80:
                 return v
-            shift += 7
+        raise ValueError("a varint of more than ten bytes")
 
     def bytes(self):
         return self.take(self.varint())
 
     def key(self):
         n = self.u8()
-        return KEY_MAX if n == 0xFF else self.take(n).ljust(40, b"\0")
+        if n == 0xFF:
+            return KEY_MAX
+        if n > 40:
+            raise ValueError("a key of more than 40 bytes")
+        return self.take(n).ljust(40, b"\0")
 
     def done(self):
         return self.pos == len(self.buf)
