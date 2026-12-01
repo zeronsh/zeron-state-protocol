@@ -639,7 +639,7 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 		return false
 	}
 
-	if slot_refuses(s, c.row, c.slot, c.kind, c.stamp) {
+	if slot_refuses(s, c.row, c.slot, c.kind, c.stamp, c.body) {
 		stale_add(s, c.row)
 		return false
 	}
@@ -653,6 +653,21 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 				if v, ok := tree_get(s, s.cells, k); ok && place_unpack(v).kind == kind {
 					append(&dead, Leaf{k, v})
 				}
+			}
+		}
+		scan := tree_scan(s, s.cells, {c.row[0], c.row[1], u64(c.slot) << 8, 0, 0}, {c.row[0], c.row[1], u64(c.slot) << 8 | 1, 0, 0})
+		for leaf in tree_next(&scan) {
+			old, at := cell_unkey(leaf)
+			if old.kind != .Bundle || !stamp_less(old.stamp, c.stamp) || bundle_has(c.body, old.stamp) {
+				continue
+			}
+			head := log_bytes(s, at.off, 4)
+			if head == nil {
+				continue
+			}
+			old.body = log_bytes(s, at.off, clear_size(.Bundle, head))
+			if old.body != nil && bundle_subset(old.body, c.body) {
+				append(&dead, leaf)
 			}
 		}
 	case .Grave, .Place, .Value:
@@ -734,21 +749,21 @@ stale_add :: proc(s: ^Store, row: Id) {
 	}
 }
 
-// Whether a cell would be accepted, judged from its identity alone.
+// Whether a cell would be accepted, judged from its identity alone (and clear prefix when given).
 @(require_results)
-store_news :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp) -> bool {
+store_news :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp, body: []byte = nil) -> bool {
 	if _, ok := tree_get(s, s.cells, cell_key(row, slot, kind, stamp)); ok {
 		return false
 	}
 	if grave, ok := row_grave(s, row); ok && (kind != .Grave || !stamp_less(grave, stamp)) {
 		return false
 	}
-	return !slot_refuses(s, row, slot, kind, stamp)
+	return !slot_refuses(s, row, slot, kind, stamp, body)
 }
 
 // Whether what a slot holds has already killed a stamp.
 @(private)
-slot_refuses :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp) -> bool {
+slot_refuses :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp, body: []byte = nil) -> bool {
 	scan := tree_scan(s, s.cells, {row[0], row[1], u64(slot) << 8, 0, 0}, {row[0], row[1], u64(slot) << 8 | 1, 0, 0})
 	for leaf in tree_next(&scan) {
 		c, at := cell_unkey(leaf)
@@ -761,7 +776,13 @@ slot_refuses :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp) -
 				continue
 			}
 			c.body = log_bytes(s, at.off, clear_size(.Bundle, head))
-			if c.body != nil && bundle_has(c.body, stamp) {
+			if c.body == nil {
+				continue
+			}
+			if bundle_has(c.body, stamp) {
+				return true
+			}
+			if kind == .Bundle && body != nil && stamp_less(stamp, c.stamp) && bundle_subset(body, c.body) {
 				return true
 			}
 		} else if !stamp_less(cell_floor(&c), stamp) {

@@ -1138,22 +1138,16 @@ text_bundle :: proc(cells: []Cell, allocator := context.allocator) -> (out: Cell
 		ops:   []byte,
 	}
 	inner := make([dynamic]Inner, context.temp_allocator)
-	names := make([dynamic]Stamp, context.temp_allocator)
 	for &c in cells {
 		out.row, out.slot = c.row, c.slot
 		#partial switch c.kind {
 		case .Piece:
-			append(&names, c.stamp)
-			if len(c.body) >= 8 { // else it is no piece of any text, and is gone with nothing in its place
+			if len(c.body) >= 8 { // else it is no piece of any text
 				append(&inner, Inner{c.stamp, get_u64(c.body), c.body[8:]})
 			}
 		case .Bundle:
-			append(&names, c.stamp)
 			if len(c.body) < clear_size(.Bundle, c.body) || get_u32(c.body) == 0 {
-				continue // no bundle, and nothing of the text: gone with nothing in its place, as a piece too short is
-			}
-			for i in 0 ..< int(get_u32(c.body)) {
-				append(&names, bundle_at(c.body, i))
+				continue // no bundle, and nothing of the text
 			}
 			r := Reader{buf = c.body, pos = clear_size(.Bundle, c.body)}
 			last := bundle_at(c.body, int(get_u32(c.body)) - 1)
@@ -1170,24 +1164,24 @@ text_bundle :: proc(cells: []Cell, allocator := context.allocator) -> (out: Cell
 			}
 		}
 	}
-	slice.sort_by(names[:], proc(a, b: Stamp) -> bool {return stamp_less(a, b)})
 	slice.sort_by(inner[:], proc(a, b: Inner) -> bool {return stamp_less(a.stamp, b.stamp)})
-	unique := slice.unique(names[:])
+	unique := make([dynamic]Inner, 0, len(inner), context.temp_allocator)
+	for item in inner {
+		if len(unique) > 0 && unique[len(unique) - 1].stamp == item.stamp {
+			continue
+		}
+		append(&unique, item)
+	}
 	w := make([dynamic]byte, allocator)
 	resize(&w, 4)
 	put_u32(w[:], u32(len(unique)))
-	for n in unique {
-		write_stamp(&w, n)
+	for item in unique {
+		write_stamp(&w, item.stamp)
 	}
-	last: Stamp
-	for i in inner {
-		if i.stamp == last {
-			continue
-		}
-		last = i.stamp
-		write_stamp(&w, i.stamp)
-		write_u64(&w, i.id)
-		write_bytes(&w, i.ops)
+	for item in unique {
+		write_stamp(&w, item.stamp)
+		write_u64(&w, item.id)
+		write_bytes(&w, item.ops)
 	}
 	out.kind = .Bundle
 	out.body = w[:]

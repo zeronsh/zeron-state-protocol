@@ -466,10 +466,13 @@ plain_values :: proc(w: ^World, id: zsp.Id, c: ^Column) -> []Plain {
 				continue
 			}
 			m := n.roster.members[by.member - 1]
+			scope := zsp.row_scope(id)
 			name := string(m.subject)
-			for g in m.grants {
-				if len(by.as) > 0 && .Vouch in g.rights && g.scope == zsp.row_scope(id) && (g.until == 0 || cell.stamp.time <= g.until) {
-					name = string(by.as)
+			if len(by.as) > 0 && .Vouch in zsp.member_rights(&m, scope) {
+				for g in m.grants {
+					if .Vouch in g.rights && g.scope == scope && (g.until == 0 || zsp.cell_reach(&cell) <= g.until) {
+						name = string(by.as)
+					}
 				}
 			}
 			if name != "" {

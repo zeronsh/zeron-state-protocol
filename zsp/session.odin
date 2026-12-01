@@ -3044,7 +3044,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		if s.role == .Open {
 			scope := row_scope(c.row)
 			as, may := session_as(s, scope)
-			if !refused && (!may || .Write not_in session_rights(s, scope) || !node_may_write(n, scope) || !cell_seal(n.keys, &n.roster, &c, 0, as)) {
+			if !refused && (!may || .Write not_in session_rights(s, scope) || !node_may_write(n, scope) || (c.kind == .Bundle && !bundle_body_valid(c.body)) || !cell_seal(n.keys, &n.roster, &c, 0, as)) {
 				refused = true
 			}
 		} else if _, held := tree_get(&n.store, n.cells, cell_key(c.row, c.slot, c.kind, c.stamp)); held {
@@ -3120,8 +3120,13 @@ cell_welcome :: proc(s: ^Session, c: Cell) -> bool {
 	c := c
 	cell_lawful(&n.roster, &c) or_return
 	cell_authentic(&n.roster, &c) or_return
-	// Where this node holds the key, garbage cannot win by claiming a late stamp.
-	return n.keys == nil || cell_open(n.keys, &n.roster, &c)
+	// Where this node holds the key, garbage cannot win by claiming a late stamp,
+	// and a bundle may absorb only pieces whose stamps its opened body really contains.
+	if n.keys == nil {
+		return true
+	}
+	cell_open(n.keys, &n.roster, &c) or_return
+	return c.kind != .Bundle || bundle_body_valid(c.body)
 }
 
 @(private)

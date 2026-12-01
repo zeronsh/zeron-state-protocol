@@ -786,6 +786,13 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 	late := make([dynamic]Leaf, context.temp_allocator)
 	lost: [dynamic]Leaf // not in temporary memory, which is given back below
 	defer delete(lost)
+	restored: [dynamic]Cell // surviving pre-revocation pieces unpacked from our own unlawful signed bundles
+	defer {
+		for c in restored {
+			delete(c.body)
+		}
+		delete(restored)
+	}
 	scan := tree_scan(n, n.cells, w.cursor, scope_hi(max(plan.scope, plan.last)))
 	finished := true
 	seen := 0
@@ -836,16 +843,76 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 				tree_put(n, &n.outbox, {c.row[0], c.row[1], 0, 0, 0}, {})
 			}
 		} else {
+			if .Signed in info.flags && c.kind == .Bundle && !mine {
+				bundle_unpack(n, old, info, &c, &restored)
+			}
 			append(&lost, leaf)
 		}
 	}
 	w.swept ||= len(lost) > 0
 	forget(&n.store, lost[:], read = true) // as they were, just now
+	if len(restored) > 0 {
+		for i := 0; i < len(restored); {
+			j := i + 1
+			for j < len(restored) && record_size(restored[i:j + 1]) <= MAX_RECORD {
+				j += 1
+			}
+			node_commit(n, restored[i:j], nil)
+			i = j
+		}
+	}
 	if finished {
 		w.at += 1
 		w.started = false
 	}
 	return w.at >= len(w.plans)
+}
+
+// Unpacks surviving pre-revocation pieces from a signed bundle this device authored before hearing its
+// write right ended, so lawful pieces are not lost when the bundle itself is forgotten.
+@(private)
+bundle_unpack :: proc(n: ^Node, old: ^Roster, info: ^Scope_Info, c: ^Cell, restored: ^[dynamic]Cell) {
+	if n.keys == nil || len(c.body) < 4 || get_u32(c.body) == 0 {
+		return
+	}
+	old_r := old if old != nil && old.serial != 0 else &n.roster
+	then, had := author_index(n.keys, old_r)
+	now, have := author_index(n.keys, &n.roster)
+	r := Reader{buf = c.body, pos = clear_size(.Bundle, c.body)}
+	author := read_varint(&r)
+	scope := row_scope(c.row)
+	if !had || !have || r.bad || author != then || !author_allowed(&n.roster, now, scope, bundle_at(c.body, 0).time) {
+		return
+	}
+	open := c^
+	by: By
+	if !cell_reopen(n, old, &open, &by) {
+		return
+	}
+	rd := Reader{buf = open.body, pos = clear_size(.Bundle, open.body)}
+	for rd.pos < len(rd.buf) {
+		stamp := read_stamp(&rd)
+		id := read_u64(&rd)
+		ops := read_bytes(&rd)
+		if rd.bad {
+			break
+		}
+		if stamp.time < row_born(c.row) || !author_allowed(&n.roster, now, scope, stamp.time) {
+			continue
+		}
+		pbody := make([]byte, 8 + len(ops), context.temp_allocator)
+		put_u64(pbody, id)
+		copy(pbody[8:], ops)
+		p := Cell{c.row, c.slot, .Piece, stamp, pbody}
+		pe := 1
+		for pe < int(info.epoch) && (p.stamp.time > info.closed[pe - 1] || epoch_void(info, pe)) {
+			pe += 1
+		}
+		if cell_valid(&p) && cell_seal(n.keys, &n.roster, &p, pe, by.as) {
+			p.body = slice.clone(p.body)
+			append(restored, p)
+		}
+	}
 }
 
 // Whether this device signed a cell, and so can sign it again.
@@ -935,7 +1002,7 @@ node_write :: proc(n: ^Node, cells: []Cell, as: []byte = nil) -> bool {
 		if c.stamp.time > n.clock && !stamp_timely(c.stamp, n.now) {
 			return false // not from node_stamp
 		}
-		if len(c.body) > MAX_OPEN || !cell_valid(&c) || !node_may_write(n, row_scope(c.row)) || !cell_seal(n.keys, &n.roster, &c, 0, as) {
+		if len(c.body) > MAX_OPEN || !cell_valid(&c) || (c.kind == .Bundle && !bundle_body_valid(c.body)) || !node_may_write(n, row_scope(c.row)) || !cell_seal(n.keys, &n.roster, &c, 0, as) {
 			return false
 		}
 	}

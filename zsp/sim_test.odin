@@ -611,31 +611,39 @@ sim_write :: proc(s: ^Sim, x: ^Sim_Node) {
 		case r < 12:
 			append(&cells, value)
 		case r == 12:
-			// Bundle whatever pieces this node can see.
-			stamps := make([dynamic]Stamp, context.temp_allocator)
+			// Bundle whatever valid pieces/bundles this node can see (its own in a signed scope).
+			info := roster_scope(&x.node.roster, row_scope(row))
+			signed := info != nil && .Signed in info.flags
+			me, has_me := author_index(&x.keys, &x.node.roster)
+			some := make([dynamic]Cell, context.temp_allocator)
 			scan := row_scan(&x.node.store, row, DATA + 9, DATA + 9)
 			for old in row_next(&x.node.store, &scan) {
-				if old.kind == .Bundle {
-					for i in 0 ..< int(get_u32(old.body)) {
-						append(&stamps, bundle_at(old.body, i))
+				if old.kind != .Piece && old.kind != .Bundle {
+					continue
+				}
+				if signed {
+					if !has_me {
+						continue
+					}
+					rd := Reader{buf = old.body, pos = clear_size(old.kind, old.body)}
+					if read_varint(&rd) != me {
+						continue
 					}
 				}
-				if old.kind != .Value {
-					append(&stamps, old.stamp)
+				open := old
+				by: By
+				if cell_open(&x.keys, &x.node.roster, &open, &by) && (!signed || len(by.as) == 0) {
+					append(&some, open)
 				}
 			}
-			if len(stamps) == 0 {
+			if len(some) == 0 {
 				return
 			}
-			slice.sort_by(stamps[:], proc(a, b: Stamp) -> bool {return stamp_less(a, b)})
-			unique := slice.unique(stamps[:])
-			bundle := make([]byte, 4 + 16 * len(unique) + 20, context.temp_allocator)
-			put_u32(bundle, u32(len(unique)))
-			for p, i in unique {
-				put_u64(bundle[4 + i * 16:], p.time)
-				put_u64(bundle[12 + i * 16:], p.salt)
+			bundled := text_bundle(some[:], context.temp_allocator)
+			if len(bundled.body) > MAX_OPEN || !bundle_body_valid(bundled.body) {
+				return
 			}
-			append(&cells, Cell{kind = .Bundle, slot = DATA + 9, body = bundle})
+			append(&cells, Cell{kind = .Bundle, slot = DATA + 9, body = bundled.body})
 		case:
 			append(&cells, piece)
 		}
@@ -698,15 +706,17 @@ sim_check :: proc(s: ^Sim, looked := false) {
 			c.body = log_bytes(&x.node.store, at.off, at.len)
 			// Signatures are checked once: the others hold the very same bytes, as will be seen.
 			sound := cell_valid(&c) && (cell_authentic(&x.node.roster, &c) if i == 0 else cell_lawful(&x.node.roster, &c))
-			sound &&= (x.relay || cell_open(&x.keys, &x.node.roster, &c))
+			sound &&= (x.relay || (cell_open(&x.keys, &x.node.roster, &c) && (c.kind != .Bundle || bundle_body_valid(c.body))))
 			testing.expectf(s.t, sound, "node %d holds what nobody may", i)
 		}
 		if !x.full && !looked {
 			// A partial replica may lag a full one, but never knows better.
 			scan = tree_scan(&x.node, x.node.cells, KEY_MIN, KEY_MAX)
 			for leaf in tree_next(&scan) {
-				c, _ := cell_unkey(leaf)
-				news := store_news(&s.nodes[0].node.store, c.row, c.slot, c.kind, c.stamp)
+				runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+				c, at := cell_unkey(leaf)
+				c.body = log_bytes(&x.node.store, at.off, at.len)
+				news := store_news(&s.nodes[0].node.store, c.row, c.slot, c.kind, c.stamp, c.body)
 				testing.expectf(s.t, !news, "node %d kept %v to itself", i, c)
 			}
 			continue
