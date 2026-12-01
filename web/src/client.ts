@@ -41,6 +41,14 @@ const LEAP_MS = 15 * 60 * 1000; // a node refuses a stamp further ahead of its c
 
 const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder("utf-8", { ignoreBOM: true }); // a byte order mark, if one was written, is read
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function decodeStrictUtf8(b: Uint8Array): string {
+  try {
+    return strictUtf8.decode(b);
+  } catch {
+    throw new codec.Malformed("not UTF-8");
+  }
+}
 const ROW_ID = /^[0-9a-fA-F]{32}$/, DEVICE_ID = /^[0-9a-fA-F]{64}$/;
 
 // A row's id, as the protocol keeps it.
@@ -155,7 +163,7 @@ export const columns = Object.freeze({
   json: <T = unknown>(slot: number): Column<T> =>
     column(slot, "string", (v: T) => utf8.encode(JSON.stringify(v)), (b) => JSON.parse(fromUtf8.decode(b)) as T),
   /** Whose what is in a slot is: whom the last to write there goes by, where the scope says. */
-  author: (slot: number): Column<string> => column(slot, "author", unwritable, (b) => fromUtf8.decode(b), "last"),
+  author: (slot: number): Column<string> => column(slot, "author", unwritable, decodeStrictUtf8, "last"),
   /** And everyone who has written there, in order of their names, for texts. */
   authors: (slot: number): AuthorsColumn => column<readonly string[]>(slot, "author", unwritable, () => [], "all") as unknown as AuthorsColumn,
   /** Collaborative, streamable text. */
@@ -1473,7 +1481,7 @@ export class Client {
       case AUTHOR: {
         const number = codec.varint(r);
         const id = codec.hex(codec.take(r, 32));
-        const who: Device = Object.freeze({ id, subject: fromUtf8.decode(codec.bytes(r)) });
+        const who: Device = Object.freeze({ id, subject: decodeStrictUtf8(codec.bytes(r)) });
         const was = this.#authors.get(number);
         this.#authors.set(number, who);
         if (number === 0 && !(was && was.id === id && was.subject === who.subject)) this.#tell("self", who);
@@ -1485,7 +1493,7 @@ export class Client {
         const devices: Device[] = [];
         while (r.pos < r.len) {
           const id = codec.hex(codec.take(r, 32));
-          devices.push(Object.freeze({ id, subject: fromUtf8.decode(codec.bytes(r)) }));
+          devices.push(Object.freeze({ id, subject: decodeStrictUtf8(codec.bytes(r)) }));
         }
         this.#devices = Object.freeze(devices);
         this.#tell("devices", this.#devices);
@@ -3522,8 +3530,8 @@ export class Client {
     const id = codec.varint(r);
     const device = codec.hex(codec.take(r, 32));
     const scope = codec.varint(r);
-    const method = fromUtf8.decode(codec.bytes(r));
-    const subject = fromUtf8.decode(codec.bytes(r));
+    const method = decodeStrictUtf8(codec.bytes(r));
+    const subject = decodeStrictUtf8(codec.bytes(r));
     const handler = this.#handlers.get(`${scope}/${method}`);
     if (!handler || this.#closed) {
       this.#flow(id, 1, F_FAULT, Uint8Array.of(3)); // unserved: and by a client closing, which answers nothing more

@@ -772,3 +772,62 @@ a_relay_keeps_so_much_live_text_at_most :: proc(t: ^testing.T) {
 	at.sent = 0
 	free_all(context.temp_allocator)
 }
+
+// A live frame whose offset is past MAX_OPEN (for instance 2^53, which JavaScript and Luau refuse as Malformed) can
+// never be part of any piece cell and is dropped rather than forwarded to local clients.
+@(test)
+live_offset_beyond_open_is_dropped :: proc(t: ^testing.T) {
+	state := seeded(71)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+
+	a, b := s.nodes[0], s.nodes[1]
+	row := put(a, 1)
+	ui_a := sim_client(&s, a)
+	ui_b := sim_client(&s, b)
+	defer session_close(ui_a)
+	defer session_close(ui_b)
+	sim_watch(ui_b, 1, list_lo(LIST), list_hi(LIST), 50, {data = true, live = true, known = true})
+	seen: Seen
+	defer seen_destroy(&seen)
+	settle(&s, &seen, ui_a, ui_b)
+
+	// Record how many bytes ui_b has already received (which includes the row's Cells frame so read() knows it's held).
+	mark := len(seen[ui_b])
+	// A peer with Write crafts a sealed Live frame with offset 2^53 and one with MAX_OPEN + 1.
+	for bad_offset in ([]u64{1 << 53, MAX_OPEN + 1}) {
+		a.node.now = sim_now(&s, a)
+		l := Live{row = row, slot = DATA, piece = 99, offset = bad_offset, stamp = node_live_stamp(&a.node), body = transmute([]byte)string("x")}
+		keys := keyring_scope(&a.keys, 1)
+		testing.expect(t, live_seal(&a.node, keys, false, &l))
+		f: [dynamic]byte
+		defer delete(f)
+		at := frame_begin(&f, .Live)
+		write_pair(&f, l.row)
+		write_u8(&f, u8(l.slot))
+		write_u64(&f, l.piece)
+		write_varint(&f, l.offset)
+		write_stamp(&f, l.stamp)
+		append(&f, ..l.body)
+		frame_end(&f, at)
+		// Deliver directly to b's peer session from the relay.
+		testing.expect(t, session_input(s.links[1].a, f[:]))
+		settle(&s, &seen, ui_b)
+		r := Reader{buf = seen[ui_b][mark:]}
+		for r.pos < len(r.buf) {
+			frame := read_bytes(&r)
+			testing.expectf(t, len(frame) == 0 || Message(frame[0]) != .Live, "forwarded Live with offset %d to local client", bad_offset)
+		}
+		mark = len(seen[ui_b])
+	}
+	// A valid offset (0) still arrives.
+	type(ui_a, row, 0, "ok")
+	settle(&s, &seen, ui_a, ui_b)
+	testing.expect_value(t, read(&seen, ui_b, row), "ok")
+}
+

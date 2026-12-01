@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:container/avl"
 import "core:slice"
 import "core:strings"
+import "core:unicode/utf8"
 
 VERSION :: 1
 OUT_HIGH :: 64 << 10 // stop producing bulk when this much is waiting
@@ -281,7 +282,7 @@ session_accept :: proc(s: ^Session, grants: []Grant = nil, as: string = "") {
 	if s.accepted || s.closing {
 		return
 	}
-	if len(as) > MAX_AS {
+	if len(as) > MAX_AS || !utf8.valid_string(as) {
 		session_refuse(s)
 		return
 	}
@@ -3295,7 +3296,7 @@ on_live :: proc(s: ^Session, r: ^Reader) {
 	}
 	scope := row_scope(l.row)
 	info := roster_scope(&n.roster, scope)
-	if info == nil || len(l.body) > (MAX_LIVE_OPEN if s.role == .Open else MAX_LIVE) {
+	if info == nil || l.offset > MAX_OPEN || len(l.body) > (MAX_LIVE_OPEN if s.role == .Open else MAX_LIVE) {
 		return
 	}
 	signed := .Signed in info.flags

@@ -307,31 +307,39 @@ refused :: proc() {
 		b = 0x11
 	}
 	fmt.printfln(`  "keys_refused": ["%s"],`, h(key[:]))
-	// The first text, its first cell's first reference's offset, 0, said as a varint of ten bytes that is 2^64.
-	cells := make([]zsp.Cell, len(first_text))
-	copy(cells, first_text)
-	body := cells[0].body
-	assert(body[8] == 1 && body[9] == 2 && body[18] == 0, "the first text's first cell begins otherwise than it did")
-	big := []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}
-	w: [dynamic]byte
-	append(&w, ..body[:18])
-	append(&w, ..big)
-	append(&w, ..body[19:])
-	cells[0].body = w[:]
-	result: zsp.Text
-	for &c in cells {
-		zsp.text_apply(&result, &c)
+	// The first text, its first cell's first reference's offset, 0, said as varints every implementation must refuse in a
+	// text op: 2^64 (ten bytes with tenth byte > 1) and 2^53 (above both JS/Luau safe integers and text's 2^30 bound).
+	bad_offsets := [][]byte {
+		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}, // 2^64
+		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10},             // 2^53
 	}
-	read: [dynamic]byte
-	zsp.text_read(&result, &read)
-	fmt.print(`  "texts_refused_op": [{"cells": [`)
-	for c, i in cells {
-		st: [16]byte
-		zsp.put_u64(st[:], c.stamp.time)
-		zsp.put_u64(st[8:], c.stamp.salt)
-		fmt.printf(`%s{{"kind": %d, "stamp": "%s", "body": "%s"}}`, ", " if i > 0 else "", int(c.kind), h(st[:]), h(c.body))
+	fmt.print(`  "texts_refused_op": [`)
+	for big, case_i in bad_offsets {
+		cells := make([]zsp.Cell, len(first_text))
+		copy(cells, first_text)
+		body := cells[0].body
+		assert(body[8] == 1 && body[9] == 2 && body[18] == 0, "the first text's first cell begins otherwise than it did")
+		w: [dynamic]byte
+		append(&w, ..body[:18])
+		append(&w, ..big)
+		append(&w, ..body[19:])
+		cells[0].body = w[:]
+		result: zsp.Text
+		for &c in cells {
+			zsp.text_apply(&result, &c)
+		}
+		read: [dynamic]byte
+		zsp.text_read(&result, &read)
+		fmt.printf(`%s{{"cells": [`, ", " if case_i > 0 else "")
+		for c, i in cells {
+			st: [16]byte
+			zsp.put_u64(st[:], c.stamp.time)
+			zsp.put_u64(st[8:], c.stamp.salt)
+			fmt.printf(`%s{{"kind": %d, "stamp": "%s", "body": "%s"}}`, ", " if i > 0 else "", int(c.kind), h(st[:]), h(c.body))
+		}
+		fmt.printf(`], "text": "%s", "waiting": %d}}`, string(read[:]), len(result.waiting))
 	}
-	fmt.printfln(`], "text": "%s", "waiting": %d}],`, string(read[:]), len(result.waiting))
+	fmt.println("],")
 }
 
 // A link's data frames, each with what it encodes (§14), one sealed packet carrying them, and the header that begins a stream.

@@ -546,7 +546,7 @@ export class Node {
     const b = this.#bytes(wasm.data(), n).slice();
     const v = new DataView(b.buffer);
     const out: Member[] = [];
-    const decoder = new TextDecoder();
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
     for (let at = 0; at < n; ) {
       const key = hex(b.subarray(at, at + 64));
       const flags = b[at + 64];

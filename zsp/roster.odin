@@ -5,6 +5,7 @@ import "core:crypto"
 import "core:crypto/ed25519"
 import "core:hash"
 import "core:slice"
+import "core:unicode/utf8"
 
 // Who may do what, as a document.
 //
@@ -307,6 +308,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 			m.owner ||= o.device == m.device
 		}
 		m.subject = read_bytes(&rd)
+		if !utf8.valid_string(string(m.subject)) {
+			return
+		}
 		m.grants = make([]Grant, read_count(&rd, 3))
 		for &g in m.grants {
 			when ODIN_TEST {
@@ -865,6 +869,9 @@ roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := con
 	}
 	write_varint(&w, u64(len(d.members)))
 	for m in d.members {
+		if !utf8.valid_string(string(m.subject)) {
+			return
+		}
 		device, theirs := m.device, m.signer
 		append(&w, ..device[:])
 		append(&w, ..theirs[:])
