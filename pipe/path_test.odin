@@ -14,6 +14,7 @@ Moving :: struct {
 	seen_as:   Address, // where its packets seem to come from; `at` unless rewritten
 	elsewhere: int, // bytes the first sent anywhere but `at`
 	from_there: int, // bytes that seemed to come from somewhere it was not, to the first
+	mute:      bool, // what the second sends goes nowhere
 	queue:     [dynamic]Moved,
 }
 
@@ -57,7 +58,9 @@ moving_step :: proc(m: ^Moving) -> bool {
 		if out == nil {
 			break
 		}
-		moving_send(m, 0, m.seen_as, out)
+		if !m.mute {
+			moving_send(m, 0, m.seen_as, out)
+		}
 	}
 	next: Time
 	if len(m.queue) > 0 {
@@ -89,7 +92,7 @@ moving_step :: proc(m: ^Moving) -> bool {
 		if link_input(a, x.bytes[:], m.now) {
 			path_heard(&m.path, a, x.from, {}, len(x.bytes))
 		}
-		path_answered(&m.path, a)
+		path_answered(&m.path, a, x.from)
 	}
 	return true
 }
@@ -219,4 +222,45 @@ link_follows_a_peer_onto_a_slower_path :: proc(t: ^testing.T) {
 	testing.expectf(t, proven != 0 && proven <= 3 * 1500 * MS, "proven after %v ms", proven / MS)
 	testing.expect(t, a.state == .Open && m.path.address == moved && m.path.proven == moved)
 	testing.expectf(t, string(m.n.got[1][len(m.n.got[1]) - len(sent):]) == string(sent[:]), "%v of %v", len(m.n.got[1]), len(sent))
+}
+
+// A peer that would have the link turn on someone else: it has one packet of its own seem to come from a third party's
+// address, and then says, from its own, that it had all the link ever sent, the check that went to the third party among
+// it, whose number it can tell in advance. That proves nothing: only the check's nonce, said back from where it went,
+// proves where. The third party is sent no more than the packet earned, and the link stays where the peer is.
+@(test)
+link_is_not_turned_by_acknowledging_a_check_it_never_had :: proc(t: ^testing.T) {
+	m: Moving
+	moving_init(t, &m, 4)
+	defer moving_destroy(&m)
+	a, b := &m.links[0], &m.links[1]
+	real := m.at
+	victim := address_v4(203, 0, 113, 66, 80)
+	m.seen_as = victim // one packet of the peer's, from the victim
+	b.want_probe = true
+	for moving_step(&m) && m.path.address != victim {
+	}
+	m.seen_as = real
+	from_victim := m.from_there
+	for m.path.checked == 0 && moving_step(&m) {
+	}
+	// The peer says, from its own address, that it had every packet the link ever sent, the check among them.
+	for n in a.sent_base ..< link_next(a) {
+		range_add(&b.seen, n)
+	}
+	b.ack_due = m.now
+	buf: [PACKET_MAX]byte
+	if forged := link_output(b, buf[:], m.now); testing.expect(t, forged != nil) {
+		moving_send(&m, 0, real, forged)
+	}
+	// And then says nothing more, while the link has much to send: to wherever it takes the peer to be.
+	m.mute = true
+	for _ in 0 ..< 20 {
+		link_write(a, 0, make([]byte, 4000, context.temp_allocator))
+		until := m.now + 50 * MS
+		for m.now < until && moving_step(&m) {
+		}
+	}
+	testing.expectf(t, !(m.path.address == victim && m.path.trusted), "the link turned on the victim, trusted")
+	testing.expectf(t, m.elsewhere <= 3 * from_victim, "%v bytes sent to the victim, where %v seemed to come from", m.elsewhere, from_victim)
 }

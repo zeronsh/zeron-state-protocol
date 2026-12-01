@@ -92,6 +92,9 @@ Frame :: enum u8 {
 	Stop     = 8, // id: the receiver wants no more of it
 	Window   = 9, // id, the highest offset permitted
 	Limit    = 10, // the highest sum of offsets permitted, the most streams the peer may have opened
+	// (11 and 12 are kept for the path's size: Probe and Probed.)
+	Path_Check  = 13, // nonce (8): is the peer where this went? Answered by Path_Answer, from where it came to
+	Path_Answer = 14, // nonce (8): the nonce of the Path_Check that came, said back
 }
 
 Time :: distinct i64 // microseconds; zero is never
@@ -170,9 +173,10 @@ Link :: struct {
 	chunk_base:  u64,
 	in_flight:   int,
 	largest_acked: u64,
-	acked_most:  u64, // one more than the largest number the peer ever acknowledged, of whatever: zero if none
-	check:       u64, // one more than the number of the last check sent (link_check); zero for none
-	check_acked: bool, // and the peer has acknowledged it, however late
+	check:       u64, // how many checks of the path were sent (link_check): the last is the one answered, if any
+	check_nonce: [8]byte, // the last one's, drawn at random: only who got it can say it back
+	check_answered: bool, // its Path_Answer came, in what link_input was last given; taken by path_answered
+	answer_due:  Maybe([8]byte), // the nonce of a Path_Check that came, to say back
 	acked_any:   bool,
 	heard_from:  u64, // the first packet sent since the peer was last heard: only an acknowledgement of it or later is
 	waiting:     Time, // since when, for word of what is in flight: since the peer was last heard, or since the first sent
@@ -907,6 +911,7 @@ link_sweep :: proc(l: ^Link) {
 // Processes one packet, decrypting it in place. True when it was genuine and the newest yet: only then is
 // its sender's address the one to answer, for anyone can send an old packet again from anywhere.
 link_input :: proc(l: ^Link, packet: []byte, now: Time) -> bool {
+	l.check_answered = false // of this packet alone, as path_answered asks
 	if l.state == .Closed || len(packet) < 1 {
 		return false
 	}
@@ -974,11 +979,19 @@ link_frames :: proc(l: ^Link, plain: []byte, now: Time) -> (eliciting: bool, kep
 	datagrams := 0
 	for r.pos < len(r.buf) && !r.bad && l.state != .Closed {
 		frame := Frame(zsp.read_u8(&r))
-		eliciting ||= frame != .Ack && frame != .Pad
+		eliciting ||= frame != .Ack && frame != .Pad && frame != .Path_Answer
 		switch frame {
 		case .Pad:
 			r.pos = len(r.buf)
 		case .Ping:
+		case .Path_Check:
+			if nonce := zsp.read_take(&r, 8); nonce != nil {
+				l.answer_due = (^[8]byte)(raw_data(nonce))^ // said back with the acknowledgement it is owed
+			}
+		case .Path_Answer:
+			if nonce := zsp.read_take(&r, 8); nonce != nil && l.check != 0 && string(nonce) == string(l.check_nonce[:]) {
+				l.check_answered = true
+			}
 		case .Ack:
 			link_acked(l, &r, now)
 		case .Stream, .Fin:
@@ -1364,9 +1377,6 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 			r.bad = true
 			return
 		}
-		if l.check != 0 && l.check - 1 >= hi - run && l.check - 1 < hi {
-			l.check_acked = true // however long after it was given up for lost: it says where the peer got it
-		}
 		for number in max(hi - run, l.sent_base) ..< min(hi, link_next(l)) {
 			p := &link_sent(l)[number - l.sent_base]
 			if p.time == 0 {
@@ -1420,7 +1430,6 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 		link_heard(l)
 	}
 	l.largest_acked = max(l.largest_acked, largest)
-	l.acked_most = max(l.acked_most, largest + 1)
 	if !any {
 		link_settle(l)
 		return
@@ -1745,6 +1754,12 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	acking := l.ack_due != 0 && (now >= l.ack_due || link_sendable(l))
 	if acking {
 		link_put_ack(l, &w, now)
+	}
+	// A path's check is said back at once, where this packet goes, which is where its sender is now taken to be.
+	if nonce, ok := l.answer_due.?; ok && w.pos + 9 <= len(w.buf) {
+		l.answer_due = nil
+		put(&w, byte(Frame.Path_Answer))
+		put_bytes(&w, nonce[:])
 	}
 	// What a probe sends again goes first, whatever is more urgent, and alone: what else there is may be what the peer
 	// cannot take until it has this, as the probe before it, unanswered, was, and a packet it refuses any of it refuses
