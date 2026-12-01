@@ -213,7 +213,7 @@ review_crash_after_commit_lets_log_go :: proc(t: ^testing.T) {
 	remote_store_open(t, &x)
 	for remote_store_turn(&x, 8) {}
 	probe: [16]byte
-	leaked := memory_disk(&x.host.local).log_read(&x.host.local, 0, probe[:]) && probe[0] != 0xee
+	leaked := memory_disk(&x.host.local).log_read(&x.host.local, 0, probe[:]) == .Read && probe[0] != 0xee
 	testing.expect(t, !leaked, "the host still holds log before where it begins")
 	remote_store_close(&x)
 }

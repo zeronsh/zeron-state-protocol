@@ -676,11 +676,11 @@ mapped_disk :: proc(d: ^Mapped_Disk, async: bool) -> Disk {
 		d := (^Mapped_Disk)(data)
 		return memory_disk(&d.m).log_write(&d.m, off, bytes)
 	}
-	disk.log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
+	disk.log_read = proc(data: rawptr, off: u64, into: []byte) -> Log_Read {
 		d := (^Mapped_Disk)(data)
 		return memory_disk(&d.m).log_read(&d.m, off, into)
 	}
-	disk.log_end = proc(data: rawptr) -> u64 {
+	disk.log_end = proc(data: rawptr) -> (u64, bool) {
 		d := (^Mapped_Disk)(data)
 		return memory_disk(&d.m).log_end(&d.m)
 	}
@@ -975,11 +975,11 @@ log_roll_flush_failure_leaves_no_dangling_rolled :: proc(t: ^testing.T) {
 		}
 		return memory_disk(&d.m).log_write(&d.m, off, bytes)
 	}
-	disk.log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
+	disk.log_read = proc(data: rawptr, off: u64, into: []byte) -> Log_Read {
 		d := (^Roll_Disk)(data)
 		return memory_disk(&d.m).log_read(&d.m, off, into)
 	}
-	disk.log_end = proc(data: rawptr) -> u64 {
+	disk.log_end = proc(data: rawptr) -> (u64, bool) {
 		d := (^Roll_Disk)(data)
 		return memory_disk(&d.m).log_end(&d.m)
 	}

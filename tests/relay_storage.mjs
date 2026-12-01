@@ -894,6 +894,25 @@ async function range_error_not_taken_for_past_end(seed) {
   }
 }
 
+// A read of the log that fails, as SQLite's may, is said to have failed: never taken for nothing there, nor the log's end
+// for an empty log, which would have the store open short and cut the log where the failure began.
+async function log_read_failure_is_said(seed) {
+  const { sql, host, memory, space } = harness(seed);
+  const size = (64 << 10) + 8192; // more than a row of the log holds, so that its first is not the tail kept at hand
+  memory.fill(0x5a, 0, size);
+  assert.equal(host.log_write(0, 0, size), 1);
+  // Opened again, as a relay opens a space it let go of: nothing of the log at hand but what it reads.
+  const s = new Storage({ storage: { sql, sync: async () => {} }, waitUntil() {} }, { STORE: new Bucket(random(seed), 0) });
+  s.open(space);
+  const again = s.imports((ptr, len) => memory.subarray(ptr, ptr + len), space);
+  sql.full = (query) => /^\s*SELECT/i.test(query) && /FROM log/.test(query); // as SQLITE_IOERR would
+  assert.equal(again.log_read(0, 1 << 16, 4096), -1, "a read that failed is said to have");
+  assert.equal(again.log_end(), -1, "where the log ends, when it could not be told, is said to be unknown");
+  sql.full = null;
+  assert.equal(again.log_read(0, 1 << 16, 4096), 1);
+  assert.equal(again.log_end(), size);
+}
+
 for (let seed = first; seed < first + seeds; seed++) {
   await log_matches(seed);
   await cache_is_sound(seed);
@@ -917,6 +936,7 @@ for (let seed = first; seed < first + seeds; seed++) {
   if (seed === first) await log_cut_full_and_log_write_atomic(seed);
   for (const sub of [seed, seed + seeds]) await log_atomic_under_full(sub);
   if (seed === first) await range_error_not_taken_for_past_end(seed);
+  if (seed === first) await log_read_failure_is_said(seed);
 }
 console.log(`ok   relay storage held to its model over ${seeds} seeds`);
 

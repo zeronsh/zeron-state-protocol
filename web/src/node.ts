@@ -782,8 +782,10 @@ export class Node {
     };
     const host = {
       log_write: (off: number, ptr: number, len: number) => guard(() => this.#store.logWrite(off, view(ptr, len)), false),
-      log_read: (off: number, ptr: number, len: number) => guard(() => this.#store.logRead(off, view(ptr, len)), false),
-      log_end: () => this.#store.logEnd(),
+      // 1 read whole, 0 not all there, -1 failed: a failure is never taken for nothing there (zsp.Log_Read), and the store
+      // does not open, nor cut the log, on one; the store's failure, set as it threw, stops the node.
+      log_read: (off: number, ptr: number, len: number) => guard(() => (this.#store.logRead(off, view(ptr, len)) ? 1 : 0), -1),
+      log_end: () => guard(() => this.#store.logEnd(), -1), // -1 if it could not be told, as log_read's failure is
       log_drop: (segment: number) => guard(() => this.#store.logDrop(segment), undefined),
       log_truncate: (off: number) => guard(() => this.#store.logTruncate(off), undefined),
       log_sync: () => this.#store.logSync(),

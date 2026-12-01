@@ -505,20 +505,32 @@ evac_victim :: proc(s: ^Store) -> (seg: u64, ok: bool, gone: bool) {
 evac_step :: proc(s: ^Store) -> bool {
 	e := &s.evac
 	base := e.seg * SEGMENT
-	size := int(log_size(s.disk, base, SEGMENT))
+	sized, failed := log_size(s.disk, base, SEGMENT)
+	if failed {
+		s.failed = true // what could not be read is not the end of the segment
+		return false
+	}
+	size := int(sized)
 	if e.pos >= size {
 		return evac_end(s, size)
 	}
 	window := min(size - e.pos, EVAC_STEP)
 	head: [RECORD_HEAD]byte
-	if size - e.pos >= RECORD_HEAD && s.disk.log_read(s.disk.data, base + u64(e.pos), head[:]) {
-		if want := int(get_u32(head[:])); want > 0 && want <= MAX_RECORD && RECORD_HEAD + want <= size - e.pos {
-			window = max(window, RECORD_HEAD + want)
+	if size - e.pos >= RECORD_HEAD {
+		switch s.disk.log_read(s.disk.data, base + u64(e.pos), head[:]) {
+		case .Read:
+			if want := int(get_u32(head[:])); want > 0 && want <= MAX_RECORD && RECORD_HEAD + want <= size - e.pos {
+				window = max(window, RECORD_HEAD + want)
+			}
+		case .Absent:
+		case .Failed:
+			s.failed = true
+			return false
 		}
 	}
 	part := make([]byte, window, context.temp_allocator)
-	if !s.disk.log_read(s.disk.data, base + u64(e.pos), part) {
-		if !step_doubtful(s) {
+	if read := s.disk.log_read(s.disk.data, base + u64(e.pos), part); read != .Read {
+		if read == .Failed || !step_doubtful(s) {
 			s.failed = true // not "not yet", but never
 		}
 		return false
@@ -563,8 +575,17 @@ evac_end :: proc(s: ^Store, size: int) -> bool {
 	if !e.damaged && size >= RECORD_HEAD {
 		// Whole only if it ends with the mark; a segment cut short lost what followed.
 		mark: [RECORD_HEAD]byte
-		if e.pos == size && s.disk.log_read(s.disk.data, e.seg * SEGMENT + u64(size - RECORD_HEAD), mark[:]) && get_u64(mark[:]) == ROLLED {
-			return true
+		if e.pos == size {
+			switch s.disk.log_read(s.disk.data, e.seg * SEGMENT + u64(size - RECORD_HEAD), mark[:]) {
+			case .Read:
+				if get_u64(mark[:]) == ROLLED {
+					return true
+				}
+			case .Absent:
+			case .Failed:
+				s.failed = true // not "cut short", but unknown
+				return false
+			}
 		}
 	}
 	if s.remote != nil {
@@ -667,11 +688,20 @@ REPLAY_AHEAD :: 256 // records replayed past one that missed, to find what else 
 @(private)
 replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 	WINDOW :: 1 << 20
-	end := s.disk.log_end(s.disk.data)
+	end, known := s.disk.log_end(s.disk.data)
+	if !known {
+		s.failed = true // nor is where the log ends, should it not be known
+		return false
+	}
 	for s.replay_at < end {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		next_seg := (s.replay_at / SEGMENT + 1) * SEGMENT
-		limit := int(log_size(s.disk, s.replay_at, min(end, next_seg) - s.replay_at)) // only the last segment reaches the end
+		sized, failed := log_size(s.disk, s.replay_at, min(end, next_seg) - s.replay_at) // only the last segment reaches the end
+		if failed {
+			s.failed = true // what could not be read is not where the log ends: the store does not open, and nothing is cut
+			return false
+		}
+		limit := int(sized)
 		if limit == 0 {
 			s.replay_at = next_seg
 			continue
@@ -679,13 +709,20 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 		// A window, grown to hold whole the record that seems to begin it.
 		size := min(limit, WINDOW)
 		head: [RECORD_HEAD]byte
-		if limit >= RECORD_HEAD && s.disk.log_read(s.disk.data, s.replay_at, head[:]) {
-			if want := int(get_u32(head[:])); want > 0 && want <= MAX_RECORD && RECORD_HEAD + want <= limit {
-				size = max(size, RECORD_HEAD + want)
+		if limit >= RECORD_HEAD {
+			switch s.disk.log_read(s.disk.data, s.replay_at, head[:]) {
+			case .Read:
+				if want := int(get_u32(head[:])); want > 0 && want <= MAX_RECORD && RECORD_HEAD + want <= limit {
+					size = max(size, RECORD_HEAD + want)
+				}
+			case .Absent:
+			case .Failed:
+				s.failed = true
+				return false
 			}
 		}
 		part := make([]byte, size, context.temp_allocator)
-		if !s.disk.log_read(s.disk.data, s.replay_at, part) {
+		if s.disk.log_read(s.disk.data, s.replay_at, part) != .Read {
 			s.failed = true
 			return false
 		}

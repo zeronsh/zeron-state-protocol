@@ -43,12 +43,12 @@ model_host :: proc(h: ^Model_Host) -> Remote_Host {
 			h.rows += 1
 			return memory_disk(&h.local).log_write(&h.local, off, bytes)
 		},
-		log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
+		log_read = proc(data: rawptr, off: u64, into: []byte) -> Log_Read {
 			h := (^Model_Host)(data)
 			return memory_disk(&h.local).log_read(&h.local, off, into)
 		},
-		log_end = proc(data: rawptr) -> u64 {
-			return memory_disk_end(&(^Model_Host)(data).local)
+		log_end = proc(data: rawptr) -> (u64, bool) {
+			return memory_disk_end(&(^Model_Host)(data).local), true
 		},
 		log_cut = proc(data: rawptr, lo, hi: u64) {
 			h := (^Model_Host)(data)
@@ -138,7 +138,7 @@ model_host :: proc(h: ^Model_Host) -> Remote_Host {
 			c.objects = slice.clone(op.objects)
 			if op.kind == .Put_Extent {
 				c.body = make([]byte, op.len)
-				if !memory_disk(&h.local).log_read(&h.local, op.off, c.body) {
+				if memory_disk(&h.local).log_read(&h.local, op.off, c.body) != .Read {
 					delete(c.body)
 					c.body = nil // it cannot be read: the put fails
 				}
@@ -937,7 +937,7 @@ remote_keeps_the_latest_log_at_hand :: proc(t: ^testing.T) {
 	testing.expectf(t, tail > 4 * KEEP, "only %d of log", tail)
 	testing.expectf(t, x.remote.local_from > 0 && x.remote.local_from <= tail - KEEP, "the host holds the log from %d of %d", x.remote.local_from, tail)
 	recent: [1000]byte
-	testing.expect(t, memory_disk(&x.host.local).log_read(&x.host.local, tail - 2000, recent[:]))
+	testing.expect(t, memory_disk(&x.host.local).log_read(&x.host.local, tail - 2000, recent[:]) == .Read)
 }
 
 // A relay woken from eviction, with nothing cached, revives its sessions without reading what it does not have: what

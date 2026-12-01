@@ -36,13 +36,13 @@ slow_disk :: proc(d: ^Slow_Disk) -> Disk {
 			d := (^Slow_Disk)(data)
 			return memory_disk(&d.m).log_write(&d.m, off, bytes)
 		},
-		log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
+		log_read = proc(data: rawptr, off: u64, into: []byte) -> Log_Read {
 			d := (^Slow_Disk)(data)
-			if !memory_disk(&d.m).log_read(&d.m, off, into) {
-				return false // never: not "not yet"
+			if read := memory_disk(&d.m).log_read(&d.m, off, into); read != .Read {
+				return read // never: not "not yet"
 			}
 			if d.all || len(into) == 0 || d.store == nil || off >= d.store.checkpoint {
-				return true
+				return .Read
 			}
 			here := true
 			for b in off / SLOW_BLOCK ..= (off + u64(len(into)) - 1) / SLOW_BLOCK {
@@ -54,7 +54,7 @@ slow_disk :: proc(d: ^Slow_Disk) -> Disk {
 			if !here {
 				slow_miss(d)
 			}
-			return here
+			return .Read if here else .Absent
 		},
 		log_end = inner.log_end,
 		log_drop = proc(data: rawptr, segment: u64) {

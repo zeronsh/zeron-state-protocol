@@ -184,6 +184,71 @@ for (const length of [31, 33]) {
   await node.close();
 }
 
+// A segment of the log whose read fails as the node starts: storage has failed, and the node does not start, nor cut the
+// log where the failure began. Taken for one of nothing there, as it was, the node started short and cut the log for good.
+{
+  let failing = false;
+  class Unreadable extends MemoryVolume {
+    override async open(name: string, create: boolean): Promise<File | undefined> {
+      const f = await super.open(name, create);
+      if (!f || !name.endsWith(".log")) return f;
+      const read = f.read.bind(f);
+      f.read = (into, at) => {
+        if (failing) throw new Error("NotReadableError: the file could not be read");
+        return read(into, at);
+      };
+      return f;
+    }
+  }
+  const running = new MemoryVolume();
+  const first = await Node.open({ volume: running, module, log: () => {} });
+  first.create();
+  const client = new Client({ connect: first.connect });
+  while (!client.may(1, "write")) await new Promise((done) => setTimeout(done, 1));
+  await client.write(1, (change) => change.insert({}, "x", 1, {})); // durable, in the log past the last checkpoint
+  // What is on the disk now, as a process killed leaves it: copied as it is, with nothing checkpointed at a close.
+  const volume = new Unreadable();
+  volume.openNow = undefined; // through open, which is watched
+  for (const name of await running.list()) {
+    const from = (await running.open(name, false))!;
+    const bytes = new Uint8Array(from.size());
+    from.read(bytes, 0);
+    from.close();
+    const to = (await volume.open(name, true))!;
+    to.write(bytes, 0);
+    to.close();
+  }
+  await client.close();
+  await first.close();
+  const sizes = async () => {
+    const all: Record<string, number> = {};
+    for (const name of (await volume.list()).filter((name) => name.endsWith(".log")).sort()) {
+      const f = (await volume.open(name, false))!;
+      if (f.size() > 0) all[name] = f.size(); // and not those made ahead of need, empty
+      f.close();
+    }
+    return all;
+  };
+  const before = await sizes();
+  assert(Object.values(before).some((n) => n > 0), "nothing was written to the log");
+  failing = true;
+  let failure: unknown;
+  try {
+    const node = await Node.open({ volume, module, log: () => {} });
+    node.onFailure = (e) => (failure = e);
+    for (let i = 0; i < 100 && !failure; i++) await new Promise((done) => setTimeout(done, 5));
+    await node.close();
+  } catch (e) {
+    failure = e;
+  }
+  assert(failure, "the node started though its log could not be read");
+  failing = false;
+  assert.deepEqual(await sizes(), before, "the log was cut where it could not be read");
+  const again = await Node.open({ volume, module, log: () => {} });
+  await again.close();
+  assert.deepEqual(await sizes(), before, "and is whole when it can be");
+}
+
 // A segment the node drops, whose file then cannot be removed in the background: storage has failed, and the node stops
 // at once, though it is idle, with nothing to make durable that would have found it so: woken by the store, within a turn
 // or two, not by whatever timer it had set.

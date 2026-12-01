@@ -47,12 +47,13 @@ power_disk :: proc(p: ^Power_Disk) -> Disk {
 			power_note(p, false, off, bytes)
 			return memory_disk(&p.seen).log_write(&p.seen, off, bytes)
 		},
-		log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
+		log_read = proc(data: rawptr, off: u64, into: []byte) -> Log_Read {
 			p := (^Power_Disk)(data)
 			return memory_disk(&p.seen).log_read(&p.seen, off, into)
 		},
-		log_end = proc(data: rawptr) -> u64 {
-			return memory_disk_end(&(^Power_Disk)(data).seen)
+		log_end = proc(data: rawptr) -> (u64, bool) {
+			p := (^Power_Disk)(data)
+			return memory_disk(&p.seen).log_end(&p.seen)
 		},
 		// Taken as durable at once: so whatever the store forgets, it forgets for good, however soon after power goes.
 		log_drop = proc(data: rawptr, segment: u64) {
@@ -241,6 +242,7 @@ Power_Point :: enum {
 power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 	hit: [Power_Point]int
 	cuts := 0
+	refused, stopped := 0, 0 // opens refused as reads failed, and stores that failed on one as they ran
 	for seed in u64(POWER_FIRST) ..< u64(POWER_FIRST + POWER_SEEDS) {
 		sweep_seed(t, "ZSP_POWER_FIRST", "ZSP_POWER_SEEDS", seed)
 		state := seeded(seed + 7000)
@@ -265,8 +267,28 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 			delete(wrote)
 		}
 		dropped := false
+		// Of odd seeds, reads that fail, at random: a stretch at a time while it runs, and as it opens again after a cut.
+		// The store goes on with all it held, or fails, and opens again with all that was acknowledged, or not at all:
+		// never short, a read that failed taken for the log's end.
+		flaky := seed % 2 == 1
+		failing := 0 // rounds of reads that fail, from now
 		for round in 0 ..< 3000 {
-			switch r := rand.int_max(100); {
+			if flaky && failing == 0 && rand.int_max(200) == 0 {
+				failing = 1 + rand.int_max(20)
+				p.seen.read_fails = 2 + rand.int_max(50)
+			}
+			if failing > 0 {
+				failing -= 1
+				if failing == 0 {
+					p.seen.read_fails = 0
+				}
+			}
+			r := rand.int_max(100)
+			if s.failed {
+				r = 99 // a read failed, and the store with it: as a process that stops, and is started again
+				stopped += 1
+			}
+			switch {
 			case r < 45:
 				n := u64(rand.int_max(ROWS)) + 1
 				cells := make([dynamic]Cell, context.temp_allocator)
@@ -289,17 +311,22 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 			case r < 52:
 				store_flush(&s)
 			case r < 62:
-				testing.expect(t, store_sync_start(&s))
+				ok := store_sync_start(&s)
+				testing.expect(t, ok || s.failed)
 			case r < 70:
-				testing.expect(t, store_checkpoint_start(&s))
+				ok := store_checkpoint_start(&s)
+				testing.expect(t, ok || s.failed)
 			case r < 71:
-				testing.expect(t, store_checkpoint(&s))
+				ok := store_checkpoint(&s)
+				testing.expect(t, ok || s.failed)
 			case r < 72:
-				testing.expect(t, store_sync(&s))
+				ok := store_sync(&s)
+				testing.expect(t, ok || s.failed)
 			case r < 96:
 				if len(p.asks) > 0 {
 					victims := len(s.flight.victims) > 0 && s.flight.step == .Header
-					testing.expect(t, power_answer(&p, &s, rand.int_max(len(p.asks))))
+					ok := power_answer(&p, &s, rand.int_max(len(p.asks)))
+					testing.expect(t, ok || s.failed)
 					dropped ||= victims && s.flight.step == .None
 				}
 			case:
@@ -314,6 +341,32 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 				synced := s.synced
 				store_close(&s)
 				power_cut(&p)
+				failing = 0
+				if flaky && rand.int_max(2) == 0 {
+					// Reads that fail as it opens: opened, it holds all that was acknowledged; or it does not open, and
+					// cuts nothing of the log where a read failed, for the next to find.
+					p.seen.read_fails = 2 + rand.int_max(300)
+					if !store_open(&s, power_disk(&p)) || s.failed {
+						refused += 1
+					} else {
+						for n, w in wrote {
+							want := u64(0)
+							for x in w {
+								if x.end <= synced {
+									want = x.stamp
+								}
+							}
+							scan := row_scan(&s, {1 << 32, n}, 16, 16)
+							got := u64(0)
+							for c in row_next(&s, &scan) {
+								got = max(got, c.stamp.time)
+							}
+							testing.expectf(t, got >= want || s.failed, "seed %d round %d: opened as reads failed, row %d holds %d, not %d, which was acknowledged", seed, round, n, got, want)
+						}
+					}
+					p.seen.read_fails = 0
+					store_close(&s)
+				}
 				testing.expect(t, store_open(&s, power_disk(&p)))
 				testing.expectf(t, !s.failed, "seed %d round %d: the store opens again", seed, round)
 				check_shelf(t, &s)
@@ -352,6 +405,7 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 		testing.expectf(t, POWER_SEEDS == 1 || n > 0, "power never went with %v: %v", point, hit)
 	}
 	testing.expect(t, POWER_SEEDS == 1 || cuts > 0)
+	testing.expectf(t, POWER_SEEDS < 20 || (refused > 0 && stopped > 0), "reads never failed as the store opened (%d) or ran (%d)", refused, stopped)
 }
 
 // What is changed while a checkpoint is under way is changed in copies, and so held in memory: never more than so much,
