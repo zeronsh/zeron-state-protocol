@@ -1759,3 +1759,307 @@ review_replies_owed_are_bounded :: proc(t: ^testing.T) {
 	_ = session_input(at, f[:])
 	testing.expect(t, at.closing, "owed more replies than a peer may have watches")
 }
+
+// A log extent that was uploaded and comes back absent, empty, or cut short fails the store (unless deleted), never
+// caches a zero-byte block, and never lets evacuation proceed to scan and forget live cells.
+@(test)
+review_broken_log_extent_fails :: proc(t: ^testing.T) {
+	Mode :: enum {
+		Absent_First,
+		Empty_First,
+		Short_First,
+		Absent_Second,
+	}
+	for mode in Mode {
+		x: Remote_Store
+		defer model_host_destroy(&x.host)
+		remote_store_open(t, &x)
+		remote_limits(&x.remote, 0, LOCAL_MOST)
+		for store_work(&x.store) {}
+
+		body := make([]byte, SEGMENT / 64)
+		defer delete(body)
+		// Fill segment 0 and roll into segment 1 with zero waste so it uploads and leaves local storage without evac.
+		rows := u64(0)
+		canary_first, canary_second: u64
+		for store_tail(&x.store) < SEGMENT {
+			rows += 1
+			before := store_tail(&x.store)
+			body[0] = byte(rows)
+			review_commit(&x.store, {review_cell(rows, DATA, 100 + rows, body)})
+			if canary_first == 0 && before < EXTENT {
+				canary_first = rows
+			}
+			if canary_second == 0 && before >= EXTENT && before < SEGMENT {
+				canary_second = rows
+			}
+		}
+		testing.expect(t, canary_first > 0 && canary_second > 0)
+		testing.expect(t, store_sync(&x.store))
+		for x.remote.uploaded < SEGMENT || x.remote.local_from < SEGMENT {
+			x.remote.want_checkpoint = true
+			remote_store_settle(t, &x)
+		}
+		testing.expectf(t, x.remote.uploaded >= SEGMENT && x.remote.local_from >= SEGMENT, "%v: uploaded %d local_from %d", mode, x.remote.uploaded, x.remote.local_from)
+		testing.expect(t, Remote_Object{0, false} in x.host.objects)
+		testing.expect(t, Remote_Object{1, false} in x.host.objects)
+
+		// Now make segment 0 mostly dead while keeping both canaries live, then close before evac runs.
+		for r in u64(1) ..= rows {
+			if r == canary_first || r == canary_second {
+				continue
+			}
+			for {
+				st := store_begin(&x.store)
+				store_commit(&x.store, {review_cell(r, DATA, 900 + r, {1})})
+				if !store_missed(&x.store, &st) {
+					store_end(&x.store, &st, true)
+					break
+				}
+				store_end(&x.store, &st, false)
+				remote_ops(&x.remote)
+				model_tick(&x.host, &x.remote, 1 << 20)
+			}
+		}
+		testing.expect(t, store_sync(&x.store))
+		remote_store_close(&x)
+		for op in x.host.ops {
+			model_free(op)
+		}
+		clear(&x.host.ops)
+		for kind in Cached {
+			for _, b in x.host.cache[kind] {
+				delete(b)
+			}
+			clear(&x.host.cache[kind])
+		}
+
+		// Break the uploaded extent in object storage.
+		switch mode {
+		case .Absent_First:
+			o := Remote_Object{0, false}
+			delete(x.host.objects[o])
+			delete_key(&x.host.objects, o)
+		case .Empty_First:
+			o := Remote_Object{0, false}
+			delete(x.host.objects[o])
+			x.host.objects[o] = make([]byte, 0)
+		case .Short_First:
+			o := Remote_Object{0, false}
+			short := slice.clone(x.host.objects[o][:LOG_BLOCK / 2])
+			delete(x.host.objects[o])
+			x.host.objects[o] = short
+		case .Absent_Second:
+			o := Remote_Object{1, false}
+			delete(x.host.objects[o])
+			delete_key(&x.host.objects, o)
+		}
+
+		remote_store_open(t, &x)
+		remote_limits(&x.remote, 0, LOCAL_MOST)
+		defer remote_store_close(&x)
+		for _ in 0 ..< 200 {
+			store_work(&x.store)
+			remote_work(&x.remote)
+			remote_ops(&x.remote)
+			if len(x.host.ops) > 0 {
+				model_tick(&x.host, &x.remote, 1 << 20)
+			}
+			free_all(context.temp_allocator)
+			if x.store.failed {
+				break
+			}
+		}
+		// Even if store_work is called again after failure, evac must never proceed.
+		store_work(&x.store)
+
+		testing.expectf(t, x.store.failed, "%v: store did not fail on broken uploaded extent", mode)
+		for b, blk in x.remote.blocks {
+			testing.expectf(t, len(blk.bytes) > 0, "%v: cached a 0-byte log block at %d", mode, b)
+		}
+		testing.expectf(t, !x.store.evac.scanning, "%v: evac entered scanning on broken uploaded extent", mode)
+		testing.expectf(t, !slice.contains(x.store.evacuated[:], u64(0)), "%v: segment 0 was evacuated on broken extent", mode)
+
+		// Both live canaries must still be indexed in s.cells (not forgotten by evac_scan_step).
+		st := store_begin(&x.store)
+		_, ok1 := tree_get(&x.store, x.store.cells, cell_key({u64(1) << 48, canary_first}, DATA, .Value, {100 + canary_first, canary_first + 1}))
+		_, ok2 := tree_get(&x.store, x.store.cells, cell_key({u64(1) << 48, canary_second}, DATA, .Value, {100 + canary_second, canary_second + 1}))
+		missed := store_missed(&x.store, &st)
+		store_end(&x.store, &st, !missed)
+		for missed {
+			remote_ops(&x.remote)
+			model_tick(&x.host, &x.remote, 1 << 20)
+			st = store_begin(&x.store)
+			_, ok1 = tree_get(&x.store, x.store.cells, cell_key({u64(1) << 48, canary_first}, DATA, .Value, {100 + canary_first, canary_first + 1}))
+			_, ok2 = tree_get(&x.store, x.store.cells, cell_key({u64(1) << 48, canary_second}, DATA, .Value, {100 + canary_second, canary_second + 1}))
+			missed = store_missed(&x.store, &st)
+			store_end(&x.store, &st, !missed)
+		}
+		testing.expectf(t, ok1 && ok2, "%v: live canary cell was lost (ok1=%v ok2=%v)", mode, ok1, ok2)
+	}
+}
+
+// An extent already marked for deletion answering absent or empty does not fail the store and caches no 0-byte block.
+@(test)
+review_deleted_log_extent_does_not_fail :: proc(t: ^testing.T) {
+	x: Remote_Store
+	defer model_host_destroy(&x.host)
+	remote_store_open(t, &x)
+	defer remote_store_close(&x)
+	for store_work(&x.store) {}
+	x.remote.uploaded = SEGMENT
+	append(&x.remote.deletes, Remote_Object{number = 0, pack = false})
+	op := remote_op(&x.remote, .Get_Log)
+	op.number = 0
+	op.off = 0
+	op.len = LOG_BLOCK
+	x.remote.getting_blocks[0] = op.id
+	remote_done(&x.remote, op.id, true, absent = true)
+	testing.expect(t, !x.store.failed, "deleted log extent failed the store")
+	testing.expect(t, 0 not_in x.remote.blocks, "deleted log extent cached a 0-byte block")
+}
+
+// A legitimate ROLLED mark that straddles an extent boundary (written at k*EXTENT - m with 1 <= m <= 7) leaves a
+// non-first extent of 1..7 bytes. Reading that tail extent during evacuation after a reopen must succeed rather than
+// failing a healthy store.
+@(test)
+review_straddling_rolled_mark_evacuates :: proc(t: ^testing.T) {
+	x: Remote_Store
+	defer model_host_destroy(&x.host)
+	remote_store_open(t, &x)
+	remote_limits(&x.remote, 0, LOCAL_MOST)
+	for store_work(&x.store) {}
+
+	// Segment 0: one large live record whose relocate check (len(body)*2 + RECORD_HEAD > EXTENT + 4) will force a roll
+	// when segment 1 sits at SEGMENT - EXTENT - 4, plus deadable filler to roll segment 0 into segment 1.
+	big_row := u64(1)
+	big_body := make([]byte, EXTENT / 2 + 1024)
+	defer delete(big_body)
+	big_body[0] = 0xAB
+	review_commit(&x.store, {review_cell(big_row, DATA, 100, big_body)})
+
+	fill_body := make([]byte, SEGMENT / 64)
+	defer delete(fill_body)
+	rows := big_row
+	for store_tail(&x.store) < SEGMENT {
+		rows += 1
+		fill_body[0] = byte(rows)
+		review_commit(&x.store, {review_cell(rows, DATA, 100 + rows, fill_body)})
+	}
+	seg0_last := rows
+
+	// Overwrite segment 0's filler (making segment 0 >= half dead), then pad segment 1 to SEGMENT - EXTENT - 4 using
+	// small cells so overwriting them later makes segment 1 >= half dead too.
+	for r in big_row + 1 ..= seg0_last {
+		review_commit(&x.store, {review_cell(r, DATA, 900 + r, {1})})
+	}
+
+	target := u64(SEGMENT - EXTENT - 4)
+	seg1_first := rows + 1
+	batch := make([dynamic]Cell)
+	defer delete(batch)
+	small := [1]byte{0x42}
+	for store_tail(&x.store) < SEGMENT + target - 2000 {
+		clear(&batch)
+		for _ in 0 ..< 32 {
+			rows += 1
+			append(&batch, review_cell(rows, DATA, 100 + rows, small[:]))
+		}
+		review_commit(&x.store, batch[:])
+	}
+
+	// Measure the exact fixed overhead of a single cell with a 2-byte body-length varint (128..16383) and land
+	// store_tail right on SEGMENT + target so relocate's log_roll writes ROLLED across the extent boundary.
+	rows += 1
+	pad_row := rows
+	probe_buf := make([dynamic]byte)
+	defer delete(probe_buf)
+	probe_body := make([]byte, 200)
+	defer delete(probe_body)
+	probe_cell := review_cell(pad_row, DATA, 100 + pad_row, probe_body)
+	write_cell(&probe_buf, &probe_cell, false)
+	overhead := RECORD_HEAD + len(probe_buf) - len(probe_body)
+
+	rem := int(SEGMENT + target - store_tail(&x.store))
+	pad_len := rem - overhead
+	testing.expectf(t, pad_len >= 128 && pad_len < 16384, "unexpected pad_len %d (rem %d, overhead %d)", pad_len, rem, overhead)
+	pad_body := make([]byte, pad_len)
+	defer delete(pad_body)
+	review_commit(&x.store, {review_cell(pad_row, DATA, 100 + pad_row, pad_body)})
+	testing.expect_value(t, store_tail(&x.store), SEGMENT + target)
+	seg1_last := rows
+
+	// Settle so segment 0 uploads and evacuates; relocating big_row rolls segment 1 at SEGMENT + target.
+	testing.expect(t, store_sync(&x.store))
+	for x.remote.uploaded < 2 * SEGMENT || x.remote.local_from < 2 * SEGMENT || store_tail(&x.store) < 2 * SEGMENT {
+		x.remote.want_checkpoint = true
+		remote_store_settle(t, &x)
+	}
+	tail_extent := Remote_Object{number = 2 * SEGMENT / EXTENT - 1, pack = false}
+	tail_bytes, has_tail := x.host.objects[tail_extent]
+	testing.expectf(t, has_tail && len(tail_bytes) == 4, "expected 4-byte straddling ROLLED tail extent, got has=%v len=%d", has_tail, len(tail_bytes))
+
+	// Overwrite segment 1's cells (keeping seg1_first live as a canary) so segment 1 becomes eligible for evacuation,
+	// then close and reopen with cold caches.
+	for r in seg1_first + 1 ..= seg1_last {
+		for {
+			st := store_begin(&x.store)
+			store_commit(&x.store, {review_cell(r, DATA, 900 + r, {2})})
+			if !store_missed(&x.store, &st) {
+				store_end(&x.store, &st, true)
+				break
+			}
+			store_end(&x.store, &st, false)
+			remote_ops(&x.remote)
+			model_tick(&x.host, &x.remote, 1 << 20)
+		}
+	}
+	testing.expect(t, store_sync(&x.store))
+	remote_store_close(&x)
+	for op in x.host.ops {
+		model_free(op)
+	}
+	clear(&x.host.ops)
+	for kind in Cached {
+		for _, b in x.host.cache[kind] {
+			delete(b)
+		}
+		clear(&x.host.cache[kind])
+	}
+
+	// Reopen and evacuate segment 1 from object storage; the 4-byte tail extent must not fail the store.
+	remote_store_open(t, &x)
+	remote_limits(&x.remote, 0, LOCAL_MOST)
+	defer remote_store_close(&x)
+	for _ in 0 ..< 500 {
+		store_work(&x.store)
+		remote_work(&x.remote)
+		remote_ops(&x.remote)
+		if len(x.host.ops) > 0 {
+			model_tick(&x.host, &x.remote, 1 << 20)
+		}
+		free_all(context.temp_allocator)
+		if x.store.failed || slice.contains(x.store.evacuated[:], u64(1)) || (tail_extent not_in x.host.objects) {
+			break
+		}
+	}
+	testing.expect(t, !x.store.failed, "store failed on legitimate straddling ROLLED tail extent")
+	testing.expect(t, slice.contains(x.store.evacuated[:], u64(1)) || (tail_extent not_in x.host.objects), "segment 1 did not finish evacuating")
+
+	// The live canary cell from segment 1 must remain readable.
+	st := store_begin(&x.store)
+	_, ok := tree_get(&x.store, x.store.cells, cell_key({u64(1) << 48, seg1_first}, DATA, .Value, {100 + seg1_first, seg1_first + 1}))
+	missed := store_missed(&x.store, &st)
+	store_end(&x.store, &st, !missed)
+	for missed {
+		remote_ops(&x.remote)
+		model_tick(&x.host, &x.remote, 1 << 20)
+		st = store_begin(&x.store)
+		_, ok = tree_get(&x.store, x.store.cells, cell_key({u64(1) << 48, seg1_first}, DATA, .Value, {100 + seg1_first, seg1_first + 1}))
+		missed = store_missed(&x.store, &st)
+		store_end(&x.store, &st, !missed)
+	}
+	testing.expect(t, ok, "live canary cell from segment 1 was lost")
+}
+
+

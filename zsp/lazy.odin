@@ -428,6 +428,9 @@ Evacuation :: struct {
 @(private)
 evac_steps :: proc(s: ^Store) -> (waiting: bool) {
 	for {
+		if s.failed {
+			return false
+		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		e := &s.evac
 		if !e.active {
@@ -563,6 +566,12 @@ evac_end :: proc(s: ^Store, size: int) -> bool {
 		if e.pos == size && s.disk.log_read(s.disk.data, e.seg * SEGMENT + u64(size - RECORD_HEAD), mark[:]) && get_u64(mark[:]) == ROLLED {
 			return true
 		}
+	}
+	if s.remote != nil {
+		if !step_doubtful(s) {
+			s.failed = true
+		}
+		return false
 	}
 	e.scanning, e.cursor = true, KEY_MIN
 	return false
