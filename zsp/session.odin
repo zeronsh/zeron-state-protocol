@@ -2134,7 +2134,7 @@ tell_counts :: proc(s: ^Session) {
 	missed := store_misses(&s.node.store)
 	beyond := make([][2]int, len(s.watches), context.temp_allocator)
 	for &w, i in s.watches {
-		if w.counts && w.level && !w.far {
+		if w.counts && w.level && !w.far && .Read in session_rights(s, key_scope(w.lo)) {
 			beyond[i][0], beyond[i][1] = watch_beyond(s.node, &w)
 		}
 	}
@@ -2142,7 +2142,7 @@ tell_counts :: proc(s: ^Session) {
 		return // read before anything is done: to be done again
 	}
 	for &w, i in s.watches {
-		if !w.counts || !w.level || w.far {
+		if !w.counts || !w.level || w.far || .Read not_in session_rights(s, key_scope(w.lo)) {
 			continue
 		}
 		before, after := beyond[i][0], beyond[i][1]
@@ -3225,7 +3225,7 @@ on_live :: proc(s: ^Session, r: ^Reader) {
 		typing_keep(n, s, &l, true)
 	}
 	for to in n.sessions {
-		if to == s || !to.ready || !(live_watched(to, &places) || session_shows(to, l.row)) {
+		if to == s || !to.ready || .Read not_in session_rights(to, scope) || !(live_watched(to, &places) || session_shows(to, l.row)) {
 			continue
 		}
 		// What a full pipe cannot take now it is given whole once it can, as far as this node keeps it.
@@ -3534,7 +3534,7 @@ typing_give :: proc(to: ^Session) {
 	}
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	for &x in n.typing {
-		if x.session == to.id || len(x.ops) == 0 || n.now >= x.last + TYPING_MS || (to.role != .Open && !x.mine) {
+		if x.session == to.id || len(x.ops) == 0 || n.now >= x.last + TYPING_MS || (to.role != .Open && !x.mine) || .Read not_in session_rights(to, row_scope(x.row)) {
 			continue
 		}
 		places := row_places(&n.store, x.row)

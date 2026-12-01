@@ -121,16 +121,27 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 		x.data, x.live, x.level = f & 1 != 0, f & 2 != 0, f & 4 != 0
 		x.lo, x.hi = read_key(&r), read_key(&r)
 		x.counts, x.settled = f & 16 != 0, f & 32 != 0
+		interest_id: u64
 		if f & 8 != 0 {
-			id := read_varint(&r)
-			w := x
-			w.data = false
-			append(&n.interests, Interest{id = id, session = s.id, watch = w})
-			n.next_watch = max(n.next_watch, id & ~INTEREST)
+			interest_id = read_varint(&r)
 		}
 		if f & 64 != 0 {
 			x.before, x.after = int(read_varint(&r)), int(read_varint(&r))
-		} else if x.counts {
+		}
+		if r.bad {
+			break
+		}
+		if .Read not_in grants_rights(m.grants, key_scope(x.lo)) {
+			append(&s.tasks, Task{kind = .Synced, watch = x.id, lo = x.lo, hi = x.hi, denied = true})
+			continue
+		}
+		if f & 8 != 0 {
+			w := x
+			w.data = false
+			append(&n.interests, Interest{id = interest_id, session = s.id, watch = w})
+			n.next_watch = max(n.next_watch, interest_id & ~INTEREST)
+		}
+		if f & 64 == 0 && x.counts {
 			// Saved by a relay that kept no counts. Where storage may answer "not yet" nothing may be read here, and
 			// counted later, a change since would be counted in as though told: better it reconnects.
 			if store_lazy(&n.store) {
@@ -148,6 +159,7 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 		}
 		resize(&n.interests, interests)
 		n.next_watch = next_watch
+		delete(s.tasks)
 		delete(s.watches)
 		free(s)
 		return nil, false
@@ -158,5 +170,6 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	n.next_id = max(n.next_id, s.id + 1)
 	session_tag(s)
 	append(&n.sessions, s)
+	send_roster(s)
 	return s, true
 }

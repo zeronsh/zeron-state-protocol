@@ -3765,3 +3765,288 @@ future_cell_does_not_silence_live_text :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	testing.expect_value(t, count_live(carol_ui, row2, 10), 0)
 }
+// MEDIUM 6: A hibernated session revived after its .Read right on a scope was revoked must drop watches and interests
+// in that scope, deny the revoked watch, and send the newer roster so it cannot receive live frames or count updates
+// for the revoked scope.
+@(test)
+hibernated_session_load_prunes_revoked_watches_and_sends_newer_roster :: proc(t: ^testing.T) {
+	state := seeded(910)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	alice, bob, relay := s.nodes[0], s.nodes[1], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+
+	// Place a row in scope 1 and a row in scope 2 so live frames and list counts apply to both.
+	list1 := List{1 << 32 | 5, 5}
+	list2 := List{2 << 32 | 5, 5}
+	row1 := node_id(&alice.node, 1)
+	row2 := node_id(&alice.node, 2)
+	p1, p2: [24]byte
+	put_u64(p1[:], list1[0]); put_u64(p1[8:], list1[1]); put_u64(p1[16:], 10)
+	put_u64(p2[:], list2[0]); put_u64(p2[8:], list2[1]); put_u64(p2[16:], 10)
+	testing.expect(t, node_write(&alice.node, {{row1, PLACE, .Place, node_stamp(&alice.node), p1[:]}}))
+	testing.expect(t, node_write(&alice.node, {{row2, PLACE, .Place, node_stamp(&alice.node), p2[:]}}))
+	sim_settle(&s)
+
+	// Bob watches a narrow window inside list1 (scope 1, id=101) and list2 (scope 2, id=102) on the relay,
+	// with data, live, and counts enabled so the relay records both s.watches and n.interests.
+	lo1, hi1 := Key{list1[0], list1[1], 5, 0, 0}, Key{list1[0], list1[1], 20, 0, 0}
+	lo2, hi2 := Key{list2[0], list2[1], 5, 0, 0}, Key{list2[0], list2[1], 20, 0, 0}
+	bob_to_relay := s.links[1].a
+	bob_at_relay := s.links[1].b
+	send_watch(bob_to_relay, 101, lo1, hi1, {live = true, data = true, counts = true}, 0)
+	send_watch(bob_to_relay, 102, lo2, hi2, {live = true, data = true, counts = true}, 0)
+	sim_settle(&s)
+
+	// Save Bob's relay session while Bob holds .Read in both scopes 1 and 2.
+	saved := make([dynamic]byte, context.temp_allocator)
+	testing.expect(t, session_save(bob_at_relay, &saved), "bob's idle relay session should save")
+
+	// Close Bob's relay session (simulating hibernation) and adopt a newer roster on the relay revoking Bob's scope 1.
+	session_close(bob_at_relay)
+	s.links[1].b = nil
+	s.now += 1000
+	sim_level(&s)
+	d := draft_from(&alice.node.roster, max(alice.node.clock, s.now << 16))
+	d.random = sim_random
+	draft_revoke(&d, bob.keys.device, 1)
+	r2_bytes, ok_r := roster_sign(&alice.keys, s.root, &d, context.temp_allocator)
+	testing.expect(t, ok_r)
+	testing.expect(t, node_adopt(&alice.node, r2_bytes))
+	testing.expect(t, node_adopt(&relay.node, r2_bytes))
+	testing.expect(t, relay.node.roster.serial > 1)
+
+	// Revive Bob on the relay under the newer roster.
+	revived, ok_load := session_load(&relay.node, saved[:])
+	testing.expect(t, ok_load, "bob is still active in scope 2, so session_load must succeed")
+	if !ok_load {
+		return
+	}
+	s.links[1].b = revived
+
+	// 1. Revoked scope-1 watch and interest must be filtered out; scope-2 watch and interest must remain.
+	has_w1, has_w2 := false, false
+	for w in revived.watches {
+		if key_scope(w.lo) == 1 {
+			has_w1 = true
+		}
+		if key_scope(w.lo) == 2 {
+			has_w2 = true
+		}
+	}
+	testing.expect(t, !has_w1, "revoked scope-1 watch must be pruned by session_load")
+	testing.expect(t, has_w2, "allowed scope-2 watch must be preserved by session_load")
+
+	has_it1, has_it2 := false, false
+	for &it in relay.node.interests {
+		if it.session != revived.id {
+			continue
+		}
+		if key_scope(it.watch.lo) == 1 {
+			has_it1 = true
+		}
+		if key_scope(it.watch.lo) == 2 {
+			has_it2 = true
+		}
+	}
+	testing.expect(t, !has_it1, "revoked scope-1 interest must be pruned by session_load")
+	testing.expect(t, has_it2, "allowed scope-2 interest must be preserved by session_load")
+
+	// 2. session_load must queue the newer roster and a denied Synced frame for the revoked watch.
+	testing.expect_value(t, revived.peer_serial, relay.node.roster.serial)
+	out := make([dynamic]byte, context.temp_allocator)
+	for _ in 0 ..< 10 {
+		chunk := session_output(revived)
+		if len(chunk) == 0 {
+			break
+		}
+		append(&out, ..chunk)
+		session_sent(revived, len(chunk))
+	}
+	saw_roster, saw_denied_101 := false, false
+	rd := Reader{buf = out[:]}
+	for rd.pos < len(rd.buf) && !rd.bad {
+		frame := read_bytes(&rd)
+		if len(frame) == 0 {
+			break
+		}
+		f := Reader{buf = frame[1:]}
+		#partial switch Message(frame[0]) {
+		case .Roster:
+			serial, ok_s := roster_claims(f.buf, s.space)
+			if ok_s && serial == relay.node.roster.serial {
+				saw_roster = true
+			}
+		case .Synced:
+			wid := read_varint(&f)
+			fl := Synced_Flags(read_u8(&f))
+			if wid == 101 && fl.denied {
+				saw_denied_101 = true
+			}
+		}
+	}
+	testing.expect(t, saw_roster, "session_load must send the newer roster")
+	testing.expect(t, saw_denied_101, "session_load must send Synced(denied) for revoked scope-1 watch")
+
+	// 3. Subsequent live frames and list count updates in revoked scope 1 must NOT reach Bob, while scope 2 live does.
+	// Send sealed live frames from Alice to the relay for both row1 (scope 1) and row2 (scope 2).
+	make_sealed_live :: proc(n: ^Node, row: Id, body: string) -> []byte {
+		l := Live{row = row, slot = DATA, piece = 7, offset = 0, stamp = node_stamp(n), body = transmute([]byte)body}
+		scope := row_scope(row)
+		info := roster_scope(&n.roster, scope)
+		_ = live_seal(n, keyring_scope(n.keys, scope), .Signed in info.flags, &l)
+		buf := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&buf, .Live)
+		write_pair(&buf, l.row)
+		write_u8(&buf, u8(l.slot))
+		write_u64(&buf, l.piece)
+		write_varint(&buf, l.offset)
+		write_stamp(&buf, l.stamp)
+		append(&buf, ..l.body)
+		frame_end(&buf, at)
+		return buf[:]
+	}
+	alice_at_relay := s.links[0].b
+	session_input(alice_at_relay, make_sealed_live(&alice.node, row1, "secret-scope-1"))
+	session_input(alice_at_relay, make_sealed_live(&alice.node, row2, "allowed-scope-2"))
+
+	// Also add a new row in list1 outside [lo1, hi1) so scope-1 counts change on the relay.
+	row1_extra := node_id(&alice.node, 1)
+	p1_extra: [24]byte
+	put_u64(p1_extra[:], list1[0]); put_u64(p1_extra[8:], list1[1]); put_u64(p1_extra[16:], 100)
+	c_extra := Cell{row1_extra, PLACE, .Place, node_stamp(&alice.node), p1_extra[:]}
+	testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_extra))
+	session_input(alice_at_relay, raw_cells({c_extra}))
+
+	after_out := make([dynamic]byte, context.temp_allocator)
+	for _ in 0 ..< 10 {
+		chunk := session_output(revived)
+		if len(chunk) == 0 {
+			break
+		}
+		append(&after_out, ..chunk)
+		session_sent(revived, len(chunk))
+	}
+	got_live_1, got_live_2, got_synced_101 := false, false, false
+	rd2 := Reader{buf = after_out[:]}
+	for rd2.pos < len(rd2.buf) && !rd2.bad {
+		frame := read_bytes(&rd2)
+		if len(frame) == 0 {
+			break
+		}
+		f := Reader{buf = frame[1:]}
+		#partial switch Message(frame[0]) {
+		case .Live:
+			r_id := read_pair(&f, Id)
+			if row_scope(r_id) == 1 {
+				got_live_1 = true
+			}
+			if row_scope(r_id) == 2 {
+				got_live_2 = true
+			}
+		case .Synced:
+			if read_varint(&f) == 101 {
+				got_synced_101 = true
+			}
+		}
+	}
+	testing.expect(t, !got_live_1, "revived session must not receive live frames for revoked scope 1")
+	testing.expect(t, !got_synced_101, "revived session must not receive count updates for revoked scope 1")
+	testing.expect(t, got_live_2, "revived session should still receive live frames for allowed scope 2")
+}
+
+// MEDIUM 6 (defense in depth): on_live and tell_counts must enforce .Read directly on the target session even if a
+// watch for a revoked scope somehow remains present.
+@(test)
+on_live_and_tell_counts_enforce_read_right :: proc(t: ^testing.T) {
+	state := seeded(911)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	alice := s.nodes[0]
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+
+	list1 := List{1 << 32 | 5, 5}
+	row1 := node_id(&alice.node, 1)
+	p1: [24]byte
+	put_u64(p1[:], list1[0]); put_u64(p1[8:], list1[1]); put_u64(p1[16:], 10)
+	testing.expect(t, node_write(&alice.node, {{row1, PLACE, .Place, node_stamp(&alice.node), p1[:]}}))
+	sim_settle(&s)
+
+	lo1, hi1 := Key{list1[0], list1[1], 5, 0, 0}, Key{list1[0], list1[1], 20, 0, 0}
+	send_watch(s.links[1].a, 201, lo1, hi1, {live = true, data = true, counts = true}, 0)
+	sim_settle(&s)
+
+	// Strip scope-1 .Read directly from Bob's session grants on the relay while leaving the watch in place.
+	bob_at_relay := s.links[1].b
+	clear(&bob_at_relay.grants)
+	append(&bob_at_relay.grants, Grant{scope = 2, rights = {.Read}, until = 0})
+
+	// 1. Live frame in scope 1 must NOT be forwarded by on_live.
+	l := Live{row = row1, slot = DATA, piece = 9, offset = 0, stamp = node_stamp(&alice.node), body = transmute([]byte)string("secret")}
+	info1 := roster_scope(&alice.node.roster, 1)
+	testing.expect(t, live_seal(&alice.node, keyring_scope(&alice.keys, 1), .Signed in info1.flags, &l))
+	live_frame := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&live_frame, .Live)
+	write_pair(&live_frame, l.row)
+	write_u8(&live_frame, u8(l.slot))
+	write_u64(&live_frame, l.piece)
+	write_varint(&live_frame, l.offset)
+	write_stamp(&live_frame, l.stamp)
+	append(&live_frame, ..l.body)
+	frame_end(&live_frame, at)
+	session_input(s.links[0].b, live_frame[:])
+
+	// 2. Adding a row outside [lo1, hi1) and running tell_counts must NOT queue a Synced count update.
+	relay := s.nodes[2]
+	row_extra := node_id(&alice.node, 1)
+	p_extra: [24]byte
+	put_u64(p_extra[:], list1[0]); put_u64(p_extra[8:], list1[1]); put_u64(p_extra[16:], 100)
+	c_extra := Cell{row_extra, PLACE, .Place, node_stamp(&alice.node), p_extra[:]}
+	testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_extra))
+	node_commit(&relay.node, {c_extra}, s.links[0].b)
+	tell_counts(bob_at_relay)
+
+	out := make([dynamic]byte, context.temp_allocator)
+	for _ in 0 ..< 10 {
+		chunk := session_output(bob_at_relay)
+		if len(chunk) == 0 {
+			break
+		}
+		append(&out, ..chunk)
+		session_sent(bob_at_relay, len(chunk))
+	}
+	testing.expectf(t, len(out) == 0, "expected no live or count frames for ungranted scope 1, got %d bytes: %x", len(out), out[:])
+
+	// 3. typing_give on a key-holding node must also NOT leak a typed piece in scope 1 to a peer lacking .Read.
+	sim_link(&s, 0, 1) // alice <-> bob directly
+	sim_settle(&s)
+	bob_at_alice := s.links[len(s.links) - 1].a
+	send_watch(s.links[len(s.links) - 1].b, 202, lo1, hi1, {live = true, data = true}, 0)
+	sim_settle(&s)
+	clear(&bob_at_alice.grants)
+	append(&bob_at_alice.grants, Grant{scope = 2, rights = {.Read}, until = 0})
+	ops := make([dynamic]byte)
+	append(&ops, ..transmute([]byte)string("secret-typing"))
+	append(&alice.node.typing, Typing{session = 0, mine = true, row = row1, slot = DATA, piece = 11, ops = ops, last = alice.node.now})
+	typing_give(bob_at_alice)
+	clear(&out)
+	for _ in 0 ..< 10 {
+		chunk := session_output(bob_at_alice)
+		if len(chunk) == 0 {
+			break
+		}
+		append(&out, ..chunk)
+		session_sent(bob_at_alice, len(chunk))
+	}
+	testing.expectf(t, len(out) == 0, "expected typing_give to emit nothing for ungranted scope 1, got %d bytes: %x", len(out), out[:])
+}
+
+
