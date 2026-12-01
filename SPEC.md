@@ -450,7 +450,11 @@ roster changes, all of these are asked for afresh: either end may have dropped o
 
 With *counts* the owner says Synced again whenever, after a burst of changes, how much lies before or after differs from what it last said. A
 replica that asked relays to its client the bounds and counts a full replica gives it, closing the window to those bounds, for what it holds
-beyond them may have gaps. A client whose window so closes on what it showed asks for what lay beyond again.
+beyond them may have gaps. A watch asked without a limit is never narrowed below what was asked; a limited watch accepts a non-relay peer's
+narrowing only once confirmed by at least the asked number of local rows, taking a relay's bound over any other peer's and otherwise the widest
+confirmed bound as each peer answers (widening again if a later peer confirms a wider span). Beyond-window counts come from a relay when one has
+answered, and otherwise only from peers holding *Write* in the scope (combined by maximum, with read-only peers' counts ignored and local rows as a
+floor, clamped to zero at the ends of a list). A client whose window so closes on what it showed asks for what lay beyond again.
 
 **Keeping.** A partial replica may let go of what it holds, as though it had never come, but not of what it has yet to see acknowledged, of a row any
 watch or question of its own covers, nor of one being typed in; what it lets go of it has again by watching it. Here it keeps, by list, when each
