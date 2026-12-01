@@ -145,3 +145,7 @@ The token's 5,000 calls an hour are shared by every agent, and polling CI used t
   entries only if they're yours. Don't hold a lock across several runs: take it per run, and release it in between.
 - **Holding a machine's lock means the machine is reserved: nothing else runs there, not even a single package's tests.** Measurements
   (e.g. chat ac2af044's loaded-macOS window runs on home-laptop) take the lock for their whole duration.
+
+
+## Priority slot (close-out, 2026-12-01)
+`SLOT_PRIO=1 slot CMD` may also take a reserved slot "p". Use it ONLY when the owner says so, for a CRITICAL or HIGH fix's test run. Everything else uses plain `slot`.
