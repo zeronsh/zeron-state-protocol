@@ -123,6 +123,8 @@ Interest :: struct {
 	watch:       Watch,
 	asked_lo:    Key, // range asked for under `id`
 	asked_hi:    Key,
+	base_lo:     Key, // initial local bound of the client's watch under `id`
+	base_hi:     Key,
 	limit:       u64,
 	asked_limit: u64, // limit asked for under `id` (preserved once `limit` is cleared)
 	back:        bool,
@@ -1050,7 +1052,7 @@ interest_add :: proc(s: ^Session, w: Watch, limit: u64, back: bool) -> ^Interest
 		}
 	}
 	n.next_watch += 1
-	append(&n.interests, Interest{id = INTEREST | n.next_watch, session = s.id, watch = w, asked_lo = w.lo, asked_hi = w.hi, limit = limit, asked_limit = limit, back = back})
+	append(&n.interests, Interest{id = INTEREST | n.next_watch, session = s.id, watch = w, asked_lo = w.lo, asked_hi = w.hi, base_lo = w.lo, base_hi = w.hi, limit = limit, asked_limit = limit, back = back})
 	it := &n.interests[len(n.interests) - 1]
 	if w.data {
 		used_stamp(n, w.lo, w.hi)
@@ -1090,6 +1092,7 @@ interest_renew :: proc(n: ^Node, it: ^Interest) {
 	n.next_watch += 1
 	it.id = INTEREST | n.next_watch
 	it.asked_lo, it.asked_hi = it.watch.lo, it.watch.hi
+	it.base_lo, it.base_hi = it.watch.lo, it.watch.hi
 	it.asked_limit = it.limit
 	it.waiting = 0
 	clear(&it.reports)

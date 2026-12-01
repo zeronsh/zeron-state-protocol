@@ -3219,25 +3219,43 @@ peer_full_synced_prefers_relay_and_widest_over_narrow_peer :: proc(t: ^testing.T
 		testing.expect_value(t, after, 0)
 	}
 
-	// Part B: LAN-only (no relay): mal has 100 rows ([keys[80], hi)) and answers first with forged counts;
-	// honest has 90 rows ([keys[70], hi), before = 70) and answers second. Widest bound and min counts must win.
+	// Part B: LAN-only (no relay), scope 2 (.Signed): mal (read-only) holds 100 rows ([keys[80], hi)) and answers
+	// first with forged counts; honest (writer) holds 90 rows ([keys[70], hi), before = 70) and answers second.
+	// mal's confirmed bound applies immediately (unsettled, read-only counts ignored), and honest's wider bound wins
+	// on arrival, widening the watch and filling rows 70..79 to the client.
 	{
 		state := seeded(913)
 		context.random_generator = rand.default_random_generator(&state)
 		s: Sim
-		sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 64)
+		sim_init(t, &s, full = 3, partial = 1, relays = 0, ring = 64)
 		defer sim_destroy(&s)
-		honest, mal, victim := s.nodes[0], s.nodes[1], s.nodes[2]
-		list := List{1 << 32 | 5, 5}
-		for i in 0 ..< 90 {
-			sim_put(&s, honest, u64(i))
+		honest, writer2, mal, victim := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3]
+		list := List{2 << 32 | 5, 5}
+		put2 :: proc(s: ^Sim, x: ^Sim_Node, list: List, order: u64) {
+			s.now += 3
+			x.node.now = sim_now(s, x)
+			body: [24]byte
+			put_u64(body[:], list[0])
+			put_u64(body[8:], list[1])
+			put_u64(body[16:], order)
+			_ = node_write(&x.node, {{node_id(&x.node, 2), PLACE, .Place, node_stamp(&x.node), body[:]}})
+			free_all(context.temp_allocator)
 		}
-		sim_link(&s, 0, 1) // honest <-> mal (both have 0..89)
+		for i in 0 ..< 90 {
+			put2(&s, honest, list, u64(i))
+		}
+		sim_link(&s, 0, 1) // honest <-> writer2
+		sim_link(&s, 0, 2) // honest <-> mal (all three have 0..89)
+		sim_settle(&s)
+		sim_cut(&s, 0) // disconnect honest <-> writer2
+		sim_cut(&s, 0) // disconnect honest <-> mal
+		for i in 90 ..< 100 {
+			put2(&s, writer2, list, u64(i))
+		}
+		sim_link(&s, 1, 2) // writer2 <-> mal (mal now has 0..99, honest still has 0..89)
 		sim_settle(&s)
 		sim_cut(&s, 0)
-		for i in 90 ..< 100 {
-			sim_put(&s, mal, u64(i)) // mal has 0..99, honest has 0..89
-		}
+
 		keys := make([dynamic]Key, context.temp_allocator)
 		scan := tree_scan(&mal.node, mal.node.shelf, list_lo(list), list_hi(list))
 		for leaf in tree_next(&scan) {
@@ -3245,8 +3263,8 @@ peer_full_synced_prefers_relay_and_widest_over_narrow_peer :: proc(t: ^testing.T
 		}
 		testing.expect_value(t, len(keys), 100)
 
-		sim_link(&s, 2, 1) // victim <-> mal
-		sim_link(&s, 2, 0) // victim <-> honest
+		sim_link(&s, 3, 2) // victim <-> mal (read-only)
+		sim_link(&s, 3, 0) // victim <-> honest (writer)
 		sim_settle(&s)
 		ui := sim_client(&s, victim)
 		defer session_close(ui)
@@ -3254,9 +3272,9 @@ peer_full_synced_prefers_relay_and_widest_over_narrow_peer :: proc(t: ^testing.T
 
 		link_mal, link_honest: Sim_Link
 		for l in s.links {
-			if l.an == 2 && l.bn == 1 {
+			if l.an == 3 && l.bn == 2 {
 				link_mal = l
-			} else if l.an == 2 && l.bn == 0 {
+			} else if l.an == 3 && l.bn == 0 {
 				link_honest = l
 			}
 		}
@@ -3266,13 +3284,54 @@ peer_full_synced_prefers_relay_and_widest_over_narrow_peer :: proc(t: ^testing.T
 		}
 		it := &victim.node.interests[0]
 		testing.expect(t, session_input(link_mal.a, raw_synced(it.id, {settled = true}, keys[80], list_hi(list), 777_777, 666_666)))
+		// Drain client output now to collect rows delivered under mal's narrower bound and verify read-only counts were ignored.
+		rows := make(map[Id]bool, 32, context.temp_allocator)
+		collect :: proc(ui: ^Session, rows: ^map[Id]bool) {
+			buf := make([dynamic]byte, context.temp_allocator)
+			for _ in 0 ..< 10 {
+				chunk := session_output(ui)
+				if len(chunk) == 0 {
+					break
+				}
+				append(&buf, ..chunk)
+				session_sent(ui, len(chunk))
+			}
+			rd := Reader{buf = buf[:]}
+			for rd.pos < len(rd.buf) && !rd.bad {
+				frame := read_bytes(&rd)
+				if len(frame) == 0 || Message(frame[0]) != .Cells {
+					continue
+				}
+				f := Reader{buf = frame[1:]}
+				_ = read_varint(&f)
+				prev: Id
+				for f.pos < len(f.buf) && !f.bad {
+					c, ok := read_cell(&f, prev)
+					if !ok {
+						break
+					}
+					prev = c.row
+					rows[c.row] = true
+				}
+			}
+		}
+		collect(ui, &rows)
+		testing.expect(t, !ui.watches[0].settled)
+		testing.expect(t, ui.watches[0].lo == keys[80])
+		testing.expect_value(t, len(rows), 20)
+		b_mid, a_mid := watch_beyond(&victim.node, &ui.watches[0])
+		testing.expect_value(t, b_mid, 0)
+		testing.expect_value(t, a_mid, 0)
+
+		// Now let honest answer ([keys[70], hi), before = 70); watch must widen and deliver rows 70..79.
 		for _ in 0 ..< 40 {
 			sim_pass(&s, link_honest.a, link_honest.b)
 			sim_pass(&s, link_honest.b, link_honest.a)
 		}
-		sim_drain(ui)
+		collect(ui, &rows)
 		testing.expect(t, ui.watches[0].settled)
 		testing.expect(t, ui.watches[0].lo == keys[70], "narrower peer overrode widest confirmed bound")
+		testing.expect_value(t, len(rows), 30)
 		before, after := watch_beyond(&victim.node, &ui.watches[0])
 		testing.expect_value(t, before, 70)
 		testing.expect_value(t, after, 0)
@@ -3346,3 +3405,195 @@ peer_full_synced_cannot_forge_before_after_counts :: proc(t: ^testing.T) {
 	testing.expect_value(t, a2, 0)
 	_ = relay
 }
+
+// One silent/stalled full peer must not keep a limited window open over the whole list while another confirmed full
+// peer has already answered; the confirmed bound applies immediately, keeping settled=false until all upstreams answer.
+@(test)
+peer_full_synced_one_upstream_silent_still_bounds :: proc(t: ^testing.T) {
+	state := seeded(915)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	f0, partial := s.nodes[0], s.nodes[2]
+	list := List{1 << 32 | 5, 5}
+	for i in 0 ..< 100 {
+		sim_put(&s, f0, u64(i))
+	}
+	sim_link(&s, 0, 1) // f0 <-> f1
+	sim_settle(&s)
+	sim_cut(&s, 0)
+
+	keys := make([dynamic]Key, context.temp_allocator)
+	scan := tree_scan(&f0.node, f0.node.shelf, list_lo(list), list_hi(list))
+	for leaf in tree_next(&scan) {
+		append(&keys, leaf.key)
+	}
+	testing.expect_value(t, len(keys), 100)
+
+	// Partial already holds rows 0..4 locally before opening the limited back-watch.
+	sim_link(&s, 2, 0)
+	sim_settle(&s)
+	seed_ui := sim_client(&s, partial)
+	sim_watch(seed_ui, 1, list_lo(list), keys[5], 0, {data = true})
+	sim_settle(&s)
+	sim_drain(seed_ui)
+	session_close(seed_ui)
+	testing.expect_value(t, store_range(&partial.node.store, list_lo(list), list_hi(list)).count, 5)
+
+	// Connect partial to f1 too; both f0 and f1 are full peers.
+	sim_link(&s, 2, 1)
+	sim_settle(&s)
+
+	link_f0, link_f1: Sim_Link
+	for l in s.links {
+		if l.an == 2 && l.bn == 0 {
+			link_f0 = l
+		} else if l.an == 2 && l.bn == 1 {
+			link_f1 = l
+		}
+	}
+
+	ui := sim_client(&s, partial)
+	defer session_close(ui)
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 20, {data = true, back = true, counts = true})
+
+	// f1 hears the ask, and its output is dropped; f0 answers normally.
+	_ = sim_pass(&s, link_f1.a, link_f1.b)
+	_ = session_output(link_f1.b)
+	for _ in 0 ..< 40 {
+		sim_pass(&s, link_f0.a, link_f0.b)
+		sim_pass(&s, link_f0.b, link_f0.a)
+	}
+
+	// Count distinct rows delivered to the local client.
+	client_out := make([dynamic]byte, context.temp_allocator)
+	for _ in 0 ..< 10 {
+		chunk := session_output(ui)
+		if len(chunk) == 0 {
+			break
+		}
+		append(&client_out, ..chunk)
+		session_sent(ui, len(chunk))
+	}
+	rows := make(map[Id]bool, 32, context.temp_allocator)
+	rd := Reader{buf = client_out[:]}
+	for rd.pos < len(rd.buf) && !rd.bad {
+		frame := read_bytes(&rd)
+		if len(frame) == 0 || Message(frame[0]) != .Cells {
+			continue
+		}
+		f := Reader{buf = frame[1:]}
+		_ = read_varint(&f)
+		prev: Id
+		for f.pos < len(f.buf) && !f.bad {
+			c, ok := read_cell(&f, prev)
+			if !ok {
+				break
+			}
+			prev = c.row
+			rows[c.row] = true
+		}
+	}
+
+	testing.expect(t, ui.watches[0].lo == keys[80], "confirmed bound must apply immediately even while f1 is silent")
+	testing.expect_value(t, len(rows), 20)
+	testing.expect_value(t, partial.node.interests[0].waiting, 1)
+	testing.expect(t, !ui.watches[0].settled, "watch must stay unsettled until f1 answers or disconnects")
+}
+
+// With no relay, a read-only full peer cannot deflate (0, 0) or inflate before/after counts against a writer peer,
+// nor inflate counts when it is the only full peer.
+@(test)
+peer_full_synced_read_only_peer_cannot_deflate_or_inflate_counts :: proc(t: ^testing.T) {
+	state := seeded(916)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 1, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	// In sim_init, scope 2 is .Signed: nodes[0] has {.Read, .Write}, while nodes[2] has {.Read} only.
+	f0, partial := s.nodes[0], s.nodes[3]
+	list := List{2 << 32 | 5, 5}
+	for i in 0 ..< 100 {
+		s.now += 3
+		f0.node.now = sim_now(&s, f0)
+		body: [24]byte
+		put_u64(body[:], list[0])
+		put_u64(body[8:], list[1])
+		put_u64(body[16:], u64(i))
+		_ = node_write(&f0.node, {{node_id(&f0.node, 2), PLACE, .Place, node_stamp(&f0.node), body[:]}})
+		free_all(context.temp_allocator)
+	}
+	sim_link(&s, 0, 2) // f0 <-> ro (both hold 0..99)
+	sim_settle(&s)
+	sim_cut(&s, 0)
+
+	keys := make([dynamic]Key, context.temp_allocator)
+	scan := tree_scan(&f0.node, f0.node.shelf, list_lo(list), list_hi(list))
+	for leaf in tree_next(&scan) {
+		append(&keys, leaf.key)
+	}
+	testing.expect_value(t, len(keys), 100)
+
+	sim_link(&s, 3, 0) // partial <-> f0 (writer)
+	sim_link(&s, 3, 2) // partial <-> ro (read-only)
+	sim_settle(&s)
+
+	ui := sim_client(&s, partial)
+	defer session_close(ui)
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 20, {data = true, back = true, counts = true})
+	sim_settle(&s)
+	sim_drain(ui)
+	testing.expect(t, ui.watches[0].settled)
+	testing.expect(t, ui.watches[0].lo == keys[80])
+	before, after := watch_beyond(&partial.node, &ui.watches[0])
+	testing.expect_value(t, before, 80)
+	testing.expect_value(t, after, 0)
+
+	to_ro: ^Session
+	for l in s.links {
+		if l.an == 3 && l.bn == 2 {
+			to_ro = l.a
+		}
+	}
+	it := &partial.node.interests[0]
+
+	// Deflation attack: read-only peer sends before=0, after=0 on the settled span.
+	testing.expect(t, session_input(to_ro, raw_synced(it.id, {settled = true}, keys[80], list_hi(list), 0, 0)))
+	sim_drain(ui)
+	before, after = watch_beyond(&partial.node, &ui.watches[0])
+	testing.expect_value(t, before, 80)
+	testing.expect_value(t, after, 0)
+
+	// Inflation attack: read-only peer sends huge counts.
+	testing.expect(t, session_input(to_ro, raw_synced(it.id, {settled = true}, keys[80], list_hi(list), 999_999, 888_888)))
+	sim_drain(ui)
+	before, after = watch_beyond(&partial.node, &ui.watches[0])
+	testing.expect_value(t, before, 80)
+	testing.expect_value(t, after, 0)
+
+	// Solo read-only peer: when no writer or relay is connected, read-only peer counts are ignored (local floor stands).
+	for len(s.links) > 0 {
+		sim_cut(&s, 0)
+	}
+	sim_link(&s, 3, 2) // partial <-> ro only
+	sim_settle(&s)
+	sim_watch(ui, 2, list_lo(list), list_hi(list), 20, {data = true, back = true, counts = true})
+	sim_settle(&s)
+	sim_drain(ui)
+	to_ro = s.links[0].a
+	it2: ^Interest
+	for &x in partial.node.interests {
+		if x.watch.id == 2 {
+			it2 = &x
+		}
+	}
+	testing.expect(t, it2 != nil)
+	testing.expect(t, session_input(to_ro, raw_synced(it2.id, {settled = true}, keys[80], list_hi(list), 555_555, 444_444)))
+	sim_drain(ui)
+	b2, a2 := watch_beyond(&partial.node, &ui.watches[1])
+	testing.expect_value(t, b2, 0)
+	testing.expect_value(t, a2, 0)
+}
+
+
