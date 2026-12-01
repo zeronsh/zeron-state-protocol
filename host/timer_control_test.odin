@@ -20,7 +20,10 @@ import "core:time"
 // It bounds what a busy machine costs as far as one thread's waking says what another's is. Where the machine has
 // much more to run than cores (Windows, 40 busy processes on 20 CPUs), which thread is woken late is luck, by tens of
 // milliseconds either way: a loop's 2 ms timeouts were 0.5 ms late at the median one run and 65 ms the next, a control
-// beside them 25 ms; and the bounds may fail there.
+// beside them 25 ms; and the bounds may fail there. Nor does it count how much slower the loop's own work runs on a
+// machine that busy (on Linux at load 11 to 22 on 8 cores, the thousands test's loop took 12 to 25 ms of CPU, some 5
+// quiet). So under two to three times as much to run as cores, a residual failure of some 1 in 100 runs is accepted
+// (one, 63 ms late at the median with the loop put off 36 ms); on runners as they are, and quiet, they hold.
 @(private)
 Control :: struct {
 	step:   time.Duration,
