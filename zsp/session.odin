@@ -582,6 +582,8 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 		used += r.pos + int(n)
 	}
 	s.stalled = stalled
+	// What waits for the roster taken to be kept waits so though it is not yet whole: it is held as the frame will be.
+	held ||= session_held(s)
 	rest := bytes[used:]
 	if !s.closing {
 		s.took_held = took_held(rest)
