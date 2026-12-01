@@ -48,6 +48,7 @@ Pager :: struct {
 	free:    [dynamic]Page_No, // reusable now
 	pending: [dynamic]Page_No, // reusable once the checkpoint that abandoned them is durable
 	next:    Page_No, // first page number never used
+	failed:  bool,
 	// Within a step that may be undone (see lazy.odin), pages dirty before it are copied rather than changed, and
 	// none is dropped until the step is kept.
 	step:    bool,
@@ -68,6 +69,35 @@ page :: #force_inline proc(p: ^Pager, no: Page_No) -> ^Page {
 		}
 	}
 	return p.disk.page(p.disk.data, no)
+}
+
+// Whether a page read from storage is well-formed (and, when descending from a parent, at the expected level).
+// EMPTY_PAGE is what lazy storage returns on a cache miss (level 0, count 0): allowed without failing the pager.
+@(private, require_results)
+page_ok :: #force_inline proc(p: ^Pager, pg: ^Page, expected_level := -1) -> bool {
+	if pg == &EMPTY_PAGE {
+		return true
+	}
+	if pg == nil {
+		p.failed = true
+		return false
+	}
+	if expected_level >= 0 && int(pg.level) != expected_level {
+		p.failed = true
+		return false
+	}
+	if pg.level == 0 {
+		if int(pg.count) > LEAF_CAP {
+			p.failed = true
+			return false
+		}
+		return true
+	}
+	if int(pg.level) >= MAX_DEPTH || pg.count == 0 || int(pg.count) > BRANCH_CAP {
+		p.failed = true
+		return false
+	}
+	return true
 }
 
 @(private)
@@ -110,8 +140,11 @@ page_drop :: proc(p: ^Pager, no: Page_No) {
 
 // A writable version of the page, which may live under a new number.
 @(private)
-page_own :: proc(p: ^Pager, no: Page_No) -> (Page_No, ^Page) {
+page_own :: proc(p: ^Pager, no: Page_No, expected_level := -1) -> (Page_No, ^Page) {
 	if pg, ok := p.dirty[no]; ok {
+		if !page_ok(p, pg, expected_level) {
+			return no, nil
+		}
 		if !p.step || no in p.fresh {
 			return no, pg
 		}
@@ -121,6 +154,9 @@ page_own :: proc(p: ^Pager, no: Page_No) -> (Page_No, ^Page) {
 		return fresh, copy
 	}
 	old := p.disk.page(p.disk.data, no)
+	if !page_ok(p, old, expected_level) {
+		return no, nil
+	}
 	fresh, pg := page_new(p, 0)
 	pg^ = old^
 	append(&p.pending, no)
@@ -186,8 +222,15 @@ tree_get :: proc(p: ^Pager, t: Tree, key: Key) -> (val: Print, ok: bool) #no_bou
 		return
 	}
 	pg := page(p, t.root)
+	if !page_ok(p, pg) {
+		return
+	}
 	for pg.level > 0 {
-		pg = page(p, pg.branch[branch_find(pg, &key)].child)
+		child := page(p, pg.branch[branch_find(pg, &key)].child)
+		if !page_ok(p, child, int(pg.level) - 1) {
+			return
+		}
+		pg = child
 	}
 	i := leaf_find(pg, &key)
 	if i < int(pg.count) && pg.leaf[i].key == key {
@@ -207,12 +250,20 @@ tree_put :: proc(p: ^Pager, t: ^Tree, key: Key, val: Print) {
 		t.last = key
 		return
 	}
-	left, split, right, _ := put(p, t.root, &key, val, t.last)
+	left, split, right, _, ok := put(p, t.root, &key, val, t.last)
+	if !ok {
+		return
+	}
 	t.last = key
 	t.root = left
 	if right.child != 0 {
-		no, pg := page_new(p, page(p, left).level + 1)
-		pg.branch[0] = branch_of({}, left, page(p, left))
+		lp := page(p, left)
+		if !page_ok(p, lp) || int(lp.level) + 1 >= MAX_DEPTH {
+			p.failed = true
+			return
+		}
+		no, pg := page_new(p, lp.level + 1)
+		pg.branch[0] = branch_of({}, left, lp)
 		pg.branch[1] = right
 		pg.branch[1].key = split
 		pg.count = 2
@@ -225,21 +276,26 @@ tree_put :: proc(p: ^Pager, t: ^Tree, key: Key, val: Print) {
 // (the end of a list, had first, and then all that comes before it), it splits there, and the run goes on in the left
 // page until it is full, and then in pages of its own, each left full: in halves, every one would stay half empty.
 @(private)
-put :: proc(p: ^Pager, no: Page_No, key: ^Key, val: Print, last: Key) -> (left: Page_No, split: Key, right: Branch, run: bool) {
+put :: proc(p: ^Pager, no: Page_No, key: ^Key, val: Print, last: Key, expected_level := -1) -> (left: Page_No, split: Key, right: Branch, run: bool, ok: bool) {
 	pg: ^Page
-	left, pg = page_own(p, no)
+	left, pg = page_own(p, no, expected_level)
+	if pg == nil {
+		return
+	}
 
 	if pg.level == 0 {
 		i := leaf_find(pg, key)
 		n := int(pg.count)
 		if i < n && pg.leaf[i].key == key^ {
 			pg.leaf[i].val = val
+			ok = true
 			return
 		}
 		if n < LEAF_CAP {
 			copy(pg.leaf[i + 1:n + 1], pg.leaf[i:n])
 			pg.leaf[i] = {key^, val}
 			pg.count += 1
+			ok = true
 			return
 		}
 		// A run, though at the right edge: so that the branches above it, before what comes after, fill too.
@@ -258,13 +314,23 @@ put :: proc(p: ^Pager, no: Page_No, key: ^Key, val: Print, last: Key) -> (left: 
 		into.count += 1
 		split = r.leaf[0].key
 		right = branch_of(split, r_no, r)
+		ok = true
 		return
 	}
 
 	i := branch_find(pg, key)
-	child, child_split, child_right, child_run := put(p, pg.branch[i].child, key, val, last)
-	pg.branch[i] = branch_of(pg.branch[i].key, child, page(p, child))
+	child, child_split, child_right, child_run, child_ok := put(p, pg.branch[i].child, key, val, last, int(pg.level) - 1)
+	if !child_ok {
+		return
+	}
+	cp := page(p, child)
+	if cp == nil {
+		p.failed = true
+		return
+	}
+	pg.branch[i] = branch_of(pg.branch[i].key, child, cp)
 	if child_right.child == 0 {
+		ok = true
 		return
 	}
 	child_right.key = child_split
@@ -274,6 +340,7 @@ put :: proc(p: ^Pager, no: Page_No, key: ^Key, val: Print, last: Key) -> (left: 
 		copy(pg.branch[i + 1:n + 1], pg.branch[i:n])
 		pg.branch[i] = child_right
 		pg.count += 1
+		ok = true
 		return
 	}
 	run = child_run
@@ -291,6 +358,7 @@ put :: proc(p: ^Pager, no: Page_No, key: ^Key, val: Print, last: Key) -> (left: 
 	into.count += 1
 	split = r.branch[0].key
 	right = branch_of(split, r_no, r)
+	ok = true
 	return
 }
 
@@ -299,12 +367,24 @@ tree_delete :: proc(p: ^Pager, t: ^Tree, key: Key) -> bool {
 	if _, ok := tree_get(p, t^, key); !ok {
 		return false
 	}
-	t.root = del(p, t.root, &key)
+	root, ok := del(p, t.root, &key)
+	if !ok {
+		return false
+	}
+	t.root = root
 	for t.root != 0 {
 		pg := page(p, t.root)
+		if pg == nil || pg == &EMPTY_PAGE {
+			if pg == nil {
+				p.failed = true
+			}
+			break
+		}
 		if pg.count == 0 {
 			page_drop(p, t.root)
 			t.root = 0
+		} else if !page_ok(p, pg) {
+			break
 		} else if pg.level > 0 && pg.count == 1 {
 			child := pg.branch[0].child
 			page_drop(p, t.root)
@@ -317,41 +397,67 @@ tree_delete :: proc(p: ^Pager, t: ^Tree, key: Key) -> bool {
 }
 
 @(private)
-del :: proc(p: ^Pager, old: Page_No, key: ^Key) -> Page_No {
-	no, pg := page_own(p, old)
+del :: proc(p: ^Pager, old: Page_No, key: ^Key, expected_level := -1) -> (Page_No, bool) {
+	no, pg := page_own(p, old, expected_level)
+	if pg == nil {
+		return old, false
+	}
 	if pg.level == 0 {
 		i := leaf_find(pg, key)
 		n := int(pg.count)
+		if i >= n || pg.leaf[i].key != key^ {
+			return no, true
+		}
 		copy(pg.leaf[i:n - 1], pg.leaf[i + 1:n])
 		pg.count -= 1
-		return no
+		return no, true
 	}
 
 	i := branch_find(pg, key)
-	child := del(p, pg.branch[i].child, key)
+	child, ok := del(p, pg.branch[i].child, key, int(pg.level) - 1)
+	if !ok {
+		return no, false
+	}
 	cp := page(p, child)
+	if cp == nil {
+		p.failed = true
+		return no, false
+	}
 	pg.branch[i] = branch_of(pg.branch[i].key, child, cp)
 
 	cap := LEAF_CAP if cp.level == 0 else BRANCH_CAP
 	if int(cp.count) >= cap / 4 {
-		return no
+		return no, true
 	}
 	if cp.count == 0 {
 		page_drop(p, child)
 		branch_remove(pg, i)
-		return no
+		return no, true
 	}
 	// Merge with a neighbour when both fit with room to spare.
 	l := i - 1 if i > 0 else i
 	if l + 1 >= int(pg.count) {
-		return no
+		return no, true
 	}
 	a, b := pg.branch[l].child, pg.branch[l + 1].child
-	if int(page(p, a).count) + int(page(p, b).count) > cap * 3 / 4 {
-		return no
+	ap0, bp0 := page(p, a), page(p, b)
+	if !page_ok(p, ap0, int(pg.level) - 1) || !page_ok(p, bp0, int(pg.level) - 1) {
+		return no, false
 	}
-	a_no, ap := page_own(p, a)
+	if ap0 == &EMPTY_PAGE || bp0 == &EMPTY_PAGE {
+		return no, true
+	}
+	if int(ap0.count) + int(bp0.count) > cap * 3 / 4 {
+		return no, true
+	}
+	a_no, ap := page_own(p, a, int(pg.level) - 1)
+	if ap == nil {
+		return no, false
+	}
 	bp := page(p, b)
+	if !page_ok(p, bp, int(pg.level) - 1) || bp == &EMPTY_PAGE {
+		return no, bp == &EMPTY_PAGE
+	}
 	n := int(ap.count)
 	if ap.level == 0 {
 		copy(ap.leaf[n:], bp.leaf[:bp.count])
@@ -363,7 +469,7 @@ del :: proc(p: ^Pager, old: Page_No, key: ^Key) -> Page_No {
 	page_drop(p, b)
 	pg.branch[l] = branch_of(pg.branch[l].key, a_no, ap)
 	branch_remove(pg, l + 1)
-	return no
+	return no, true
 }
 
 @(private)
@@ -381,13 +487,20 @@ tree_prefix :: proc(p: ^Pager, t: Tree, key: Key) -> (s: Sum) #no_bounds_check {
 		return
 	}
 	pg := page(p, t.root)
+	if !page_ok(p, pg) {
+		return
+	}
 	for pg.level > 0 {
 		i := branch_find(pg, &key)
 		for &e in pg.branch[:i] {
 			s.count += int(e.count)
 			s.print += e.sum
 		}
-		pg = page(p, pg.branch[i].child)
+		child := page(p, pg.branch[i].child)
+		if !page_ok(p, child, int(pg.level) - 1) {
+			return {}
+		}
+		pg = child
 	}
 	i := leaf_find(pg, &key)
 	for &e in pg.leaf[:i] {
@@ -415,6 +528,9 @@ tree_select :: proc(p: ^Pager, t: Tree, rank: int) -> (key: Key, ok: bool) {
 	}
 	rank := rank
 	pg := page(p, t.root)
+	if !page_ok(p, pg) {
+		return
+	}
 	for pg.level > 0 {
 		i := 0
 		for ; i < int(pg.count) && rank >= int(pg.branch[i].count); i += 1 {
@@ -423,7 +539,11 @@ tree_select :: proc(p: ^Pager, t: Tree, rank: int) -> (key: Key, ok: bool) {
 		if i == int(pg.count) {
 			return
 		}
-		pg = page(p, pg.branch[i].child)
+		child := page(p, pg.branch[i].child)
+		if !page_ok(p, child, int(pg.level) - 1) {
+			return
+		}
+		pg = child
 	}
 	if rank >= int(pg.count) {
 		return
@@ -453,11 +573,19 @@ tree_scan :: proc(p: ^Pager, t: Tree, lo, hi: Key) -> (c: Cursor) {
 		return
 	}
 	pg := page(p, t.root)
+	if !page_ok(p, pg) {
+		return
+	}
 	for pg.level > 0 {
 		i := branch_find(pg, &lo)
 		c.path[c.depth] = {pg, i}
 		c.depth += 1
-		pg = page(p, pg.branch[i].child)
+		child := page(p, pg.branch[i].child)
+		if !page_ok(p, child, int(pg.level) - 1) {
+			c.depth = 0
+			return
+		}
+		pg = child
 	}
 	c.path[c.depth] = {pg, leaf_find(pg, &lo)}
 	c.depth += 1
@@ -480,7 +608,12 @@ tree_next :: proc(c: ^Cursor) -> (leaf: Leaf, ok: bool) {
 				c.depth = 0
 				return
 			}
-			c.path[c.depth] = {page(c.pager, top.pg.branch[top.i].child), 0}
+			child := page(c.pager, top.pg.branch[top.i].child)
+			if !page_ok(c.pager, child, int(top.pg.level) - 1) {
+				c.depth = 0
+				return
+			}
+			c.path[c.depth] = {child, 0}
 			c.depth += 1
 			continue
 		}
