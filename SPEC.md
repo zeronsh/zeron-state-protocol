@@ -574,7 +574,9 @@ docs/relay-storage.md.)
 | 7 | a link's packet (§14), as over UDP |
 
 Others are passed over, as is a signal of any kind from a device that is not a member, or that comes other than through a relay the receiver
-dialled. Devices with no direct link reach each other by a **link through a relay**: the same link as over UDP, its packets in signals
+dialled. And a signal passes only between members who share a scope in which both hold what its kind needs: for kind 7, whose links carry
+calls, Call of both in one scope; for kind 0, which asks for a direct link, any right of both in one scope. A relay passes on no other, nor any
+kind it does not know, and a device takes no other, whichever relay passed it on. Devices with no direct link reach each other by a **link through a relay**: the same link as over UDP, its packets in signals
 of kind 7. Whoever has a call to make and no session for it dials; the other
 answers. Over it runs a calls session (§8). Its packets are at most 8192 bytes; it needs no probing of its path's size, and no NAT keeps it. A
 packet that comes newest yet by another relay both are present at moves the link there, and an end whose relay has gone, or whose peer has gone
