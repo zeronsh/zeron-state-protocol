@@ -212,8 +212,11 @@ udp_input :: proc(packet: []byte, from: pipe.Address, local: [16]byte = {}) {
 					continue
 				}
 				session := p.session
+				// Whether this link is opening, as it was before what it was given is taken in: the packet that proves a
+				// new link may carry its first bytes, which make it the peer's (peer_opened) before peer_heard.
+				opening := p.session == nil || l != p.link
 				if pipe.link_input(l, packet, now_us()) {
-					peer_heard(p, l, from, local, len(packet))
+					peer_heard(p, l, from, local, len(packet), opening)
 				} else if l == p.link && p.session != nil {
 					pipe.path_answered(&p.path, l) // an acknowledgement, though not of the newest
 				}
@@ -344,8 +347,8 @@ peer_untold :: proc(p: ^Peer) {
 // session's is opening: where its handshake was answered from. Else the link goes on there only once that is proven
 // (pipe.Path).
 @(private)
-peer_heard :: proc(p: ^Peer, l: ^pipe.Link, from: pipe.Address, local: [16]byte, size: int) {
-	if p.session == nil || l != p.link {
+peer_heard :: proc(p: ^Peer, l: ^pipe.Link, from: pipe.Address, local: [16]byte, size: int, opening: bool) {
+	if opening {
 		pipe.path_open(&p.path, l, from, local, l == p.told_link && !p.told_many && p.told != {} && from == p.told, size)
 	} else {
 		pipe.path_heard(&p.path, l, from, local, size)
@@ -421,6 +424,7 @@ peer_drop :: proc(p: ^Peer) {
 	}
 	p.link, p.answer = nil, nil
 	p.suspect, p.reknocks = {}, 0
+	p.path = {} // what was proven of a link let go of is nothing to the next
 	peer_untold(p)
 }
 
