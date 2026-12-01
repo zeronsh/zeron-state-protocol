@@ -3573,6 +3573,52 @@ tasks_compacted_alone :: proc(t: ^testing.T) {
 	at.task_head, at.first_head = 0, 0
 }
 
+// A queue drained a few at a time, never enough to be compacted, while the other stays busy, keeps no more of where its
+// tasks were than it holds; and what says where a queue's Fills are is made again only of the queue looked at. (Neon 2's
+// audit of #123: a MEDIUM and a LOW.)
+@(test)
+a_queue_emptied_keeps_nothing :: proc(t: ^testing.T) {
+	state := seeded(151)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
+	defer sim_destroy(&s)
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	at := s.links[0].b
+	row :: proc(i: int) -> Id {return {1 << 32 | 5, u64(1000 + i)}}
+	push_row(at, row(0), false) // still to do, in `tasks`
+	sent := len(at.out)
+	resize(&at.out, len(at.out) + OUT_HIGH + 1) // its pipe full: nothing more is done now
+	for round in 0 ..< 200 {
+		for i in 0 ..< 10 {
+			push_row(at, row(1 + round * 10 + i), true)
+		}
+		at.first_head = len(at.first) // done, as if sent
+		_ = session_output(at)
+	}
+	testing.expectf(t, len(at.queued[1]) <= 10, "%d rows said to be queued in `first`, which is empty", len(at.queued[1]))
+
+	// Both queues' Fills to be indexed again: looking at one makes its own index again, not the other's.
+	list := List{1 << 32 | 5, 5}
+	queue(at, false, {kind = .Fill, lo = list_lo(list), hi = list_hi(list)})
+	queue(at, true, {kind = .Fill, lo = list_lo(list), hi = list_hi(list)})
+	at.fill_stale = {true, true}
+	testing.expect(t, fill_covers(at, list_lo(list), list_hi(list), true))
+	testing.expect(t, at.fill_stale[0], "the index of `tasks` made again for a look at `first`")
+	_ = fill_index(at, false)
+	testing.expect(t, !at.fill_stale[0])
+	resize(&at.out, sent)
+	clear(&at.tasks)
+	clear(&at.first)
+	clear(&at.queued[0])
+	clear(&at.queued[1])
+	clear(&at.fills[0])
+	clear(&at.fills[1])
+	at.task_head, at.first_head, at.fills_head = 0, 0, {}
+	at.fill_stale = {at.fill_ready, at.fill_ready}
+}
+
 // A watch compared afresh is not compared where a Fill still to come will send all of it.
 @(test)
 unfilled_only_compared :: proc(t: ^testing.T) {

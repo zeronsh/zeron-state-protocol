@@ -1579,25 +1579,22 @@ fill_index :: proc(s: ^Session, first: bool) -> ^avl.Tree(Fill_Entry) {
 		}
 		s.fill_ready = true
 	}
-	if s.fill_stale[0] || s.fill_stale[1] {
+	// Made again only of the queue looked at: the other's, when it is (so that looking at one costs what it holds).
+	which := int(first)
+	if s.fill_stale[which] {
 		barrier := restart_pending(s)
-		for which in 0 ..< 2 {
-			if !s.fill_stale[which] {
-				continue // only what was let go of in its queue (tasks_compact), not the other's
+		s.fill_stale[which] = false
+		avl.destroy(&s.fill_index[which], false)
+		for at in fills_pending(s, first) {
+			if barrier >= 0 && (first || at <= barrier) {
+				continue // before what says a window begins again: see restart_pending
 			}
-			s.fill_stale[which] = false
-			avl.destroy(&s.fill_index[which], false)
-			for at in fills_pending(s, which == 1) {
-				if barrier >= 0 && (which == 1 || at <= barrier) {
-					continue // before what says a window begins again: see restart_pending
-				}
-				if t := queued_task(s, {which == 1, at}); t != nil && t.kind == .Fill {
-					fill_index_put(s, which == 1, at, t.lo, t.hi)
-				}
+			if t := queued_task(s, {first, at}); t != nil && t.kind == .Fill {
+				fill_index_put(s, first, at, t.lo, t.hi)
 			}
 		}
 	}
-	return &s.fill_index[int(first)]
+	return &s.fill_index[which]
 }
 
 // An entry's Fill, if it is still to be done and is the one it was: as queued, or, under way, gone on from there.
@@ -4019,6 +4016,11 @@ pump :: proc(s: ^Session) {
 		if s.fill_ready {
 			avl.destroy(&s.fill_index[0], false)
 		}
+		// And what said where its tasks were, as soon as it is emptied, whatever the other holds: a queue drained a few
+		// at a time, too few to be compacted, would otherwise keep a row for every task it ever held.
+		clear(&s.queued[0])
+		s.fill_stale[0] = false
+		s.restart_at = -1
 	}
 	if s.first_head == len(s.first) && len(s.first) > 0 {
 		clear(&s.first)
@@ -4031,10 +4033,8 @@ pump :: proc(s: ^Session) {
 		if s.fill_ready {
 			avl.destroy(&s.fill_index[1], false)
 		}
-	}
-	if tasks_idle(s) {
-		clear(&s.queued[0])
 		clear(&s.queued[1])
+		s.fill_stale[1] = false
 	}
 	cells_close(s)
 	if n.failed {
