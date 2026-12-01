@@ -107,12 +107,14 @@ callers distinguish transient backpressure from permanent refusal.
 - **Monotonic deadlines** (branch `mono-deadlines`, 5d9b831; a later rebase with a fix to find's tests on `mono-deadlines-wip`): everything a node waits for timed by a clock that only
   goes forward (live text kept, list ages, retention, the send window's round trips, a relay's handshake and storage
   waits, a tab's worker-kept timers). Needs a rebase and a full run.
-- **nbio MEDIUMs 6–9 and LOWs 10–11** (#160, reverted by #195): sendfile and detached-op timeouts, buffer trim, an open
-  retry's leak, timer edges. Merged on Linux and Windows runs, then failed two of its own tests on macOS (a positional
-  read of a pipe answered ESPIPE by kqueue's pread; impl_posix's assert that a poll re-executed in its callback is
-  pending). To land again from a `batch/**` branch whose macOS run has passed (`batch/nbio-160`: the poll was a real
-  kqueue bug, `_exec` not resetting `op._impl`). Follow-up: assert at `_exec`'s entry that the op is in no kernel or
-  list (no `.For_Kernel` or `.Retired`, no `next` or `prev`), with the next nbio change that has a macOS run.
+- **nbio, after #160's re-land (#197):**
+  - Assert at impl_posix `_exec`'s entry that the op is in no kernel or list (no `.For_Kernel` or `.Retired`, no
+    `next` or `prev`), with the next nbio change that has a macOS run.
+  - LOW, older than #197 (Claude reviewer 3): when `l.pending` is full and changes spill to `l.overflow` across several
+    kevent calls in one tick, a detached op executed again before its old event's or timer's Delete is given can be
+    handed that old event (timing out or completing the new run early). Pooled ops avoid it by `.Retired` and
+    `given_at`; detached ones don't. Only tests detach ops today. Fix if wanted: hold a detached op's exec until
+    `queued(l)` has passed its `given_at`, as for retired ones.
 - **Path MTU, then IPv6 receive buffers:** #56 (branch `path-mtu`) and #47 (branch `ipv6-rcvbuf`), both Tier 3, closed
   at the close-out unmerged; each needs a rebase and a review.
 - **CI per suite:** #70 (branch `ci-fast`), closed at the close-out unmerged: each suite of ./x test as a job of its
