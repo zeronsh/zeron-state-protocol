@@ -2552,6 +2552,31 @@ a_row_refused_twice_is_said_twice :: proc(t: ^testing.T) {
 	testing.expectf(t, seq2 == 2 && len(second) == 1 && second[0] == row, "the second says the row too: %v %v", seq2, second)
 }
 
+// Has the peer ask again for the watch on a scope this end answers, holding what this end does not: a comparison of it
+// begins, which a reply crafted by the test may then answer.
+@(private)
+sim_compare_again :: proc(t: ^testing.T, s: ^Session, scope: Scope) {
+	for w in s.watches {
+		if w.data && !key_less(scope_lo(scope), w.lo) && key_less(scope_lo(scope), w.hi) {
+			f: [dynamic]byte
+			defer delete(f)
+			at := frame_begin(&f, .Watch)
+			write_varint(&f, w.id)
+			flags := Watch_Flags{data = true, known = true}
+			write_u8(&f, u8(flags))
+			write_key(&f, w.lo)
+			write_key(&f, w.hi)
+			write_varint(&f, 0)
+			write_varint(&f, 1)
+			write_pair(&f, Print{1, 2})
+			frame_end(&f, at)
+			testing.expect(t, session_input(s, f[:]))
+			return
+		}
+	}
+	testing.expect(t, false, "nothing of the scope is watched: the test does not test")
+}
+
 // What this end calls its comparison of a watch on a scope that it answers, as a watcher's reply says it again; the test
 // fails if there is none.
 @(private)
@@ -2563,4 +2588,201 @@ sim_compared :: proc(t: ^testing.T, s: ^Session, scope: Scope) -> u64 {
 	}
 	testing.expect(t, false, "nothing of the scope is compared: the test does not test")
 	return 0
+}
+
+// A relay and three full peers, the third of which may read scope 2 alone: and what each is said, by kind of frame.
+@(private)
+Watch_Flood :: struct {
+	s:          Sim,
+	attacker:   ^Session, // the relay's end of the first peer's session, fed what that peer says
+	same, other: ^Session, // of the second, which reads scope 1 as the first does, and of the third, which does not
+}
+
+@(private)
+watch_flood_init :: proc(t: ^testing.T, f: ^Watch_Flood, seed: u64) {
+	state := seeded(seed)
+	context.random_generator = rand.default_random_generator(&state)
+	sim_init(t, &f.s, 3, 0, 1, 64)
+	x := f.s.nodes[0]
+	x.node.now = sim_now(&f.s, x)
+	d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
+	d.random = sim_random
+	draft_revoke(&d, f.s.nodes[2].keys.device, 1)
+	bytes, ok := roster_sign(&x.keys, f.s.root, &d)
+	defer delete(bytes)
+	testing.expect(t, ok)
+	for y in f.s.nodes {
+		testing.expect(t, node_adopt(&y.node, bytes))
+	}
+	for i in 0 ..< 3 {
+		sim_link(&f.s, i, 3)
+	}
+	pass_all(&f.s)
+	f.attacker, f.same, f.other = f.s.links[0].b, f.s.links[1].b, f.s.links[2].b
+	testing.expect(t, .Read not_in session_rights(f.other, 1) && .Read in session_rights(f.same, 1), "the roster is not as it was to be: the test does not test")
+	for x in ([]^Session{f.attacker, f.same, f.other}) {
+		session_sent(x, len(session_output(x)))
+	}
+}
+
+// Frames of each kind said since last asked.
+@(private)
+watch_flood_said :: proc(at: ^Session) -> (watches, unwatches, bytes: int) {
+	out := session_output(at)
+	bytes = len(out)
+	r := Reader{buf = out}
+	for r.pos < len(r.buf) && !r.bad {
+		frame := read_bytes(&r)
+		watches += int(Message(frame[0]) == .Watch)
+		unwatches += int(Message(frame[0]) == .Unwatch)
+	}
+	session_sent(at, len(out))
+	return
+}
+
+@(private)
+watch_flood_frame :: proc(f: ^[dynamic]byte, id: u64, unwatch := false) {
+	clear(f)
+	at := frame_begin(f, .Unwatch if unwatch else .Watch)
+	write_varint(f, id)
+	if !unwatch {
+		flags := Watch_Flags{live = true}
+		write_u8(f, u8(flags))
+		write_key(f, scope_lo(1))
+		write_key(f, scope_hi(1))
+		write_varint(f, 0)
+	}
+	frame_end(f, at)
+}
+
+// A peer's watch, let go of, is let go of at only those it was said to: not at one that may not read its scope, which is
+// told nothing of it, nor anything of a scope it may not read. (Neon 2's zsp core hunt, 5.)
+@(test)
+watches_let_go_of_are_said_only_where_they_were :: proc(t: ^testing.T) {
+	f: Watch_Flood
+	watch_flood_init(t, &f, 147)
+	defer sim_destroy(&f.s)
+	frame: [dynamic]byte
+	defer delete(frame)
+	for _ in 0 ..< 100 {
+		watch_flood_frame(&frame, 1)
+		testing.expect(t, session_input(f.attacker, frame[:]))
+		watch_flood_frame(&frame, 1, unwatch = true)
+		testing.expect(t, session_input(f.attacker, frame[:]))
+	}
+	watches, unwatches, _ := watch_flood_said(f.same)
+	testing.expect(t, watches == 100 && unwatches == 100, "the peer that reads the scope was not told: the test does not test")
+	watches, unwatches, _ = watch_flood_said(f.other)
+	testing.expectf(t, watches == 0 && unwatches == 0, "a peer that may not read the scope was said %d Watch and %d Unwatch", watches, unwatches)
+}
+
+// A peer's watch asked for again just as it stands is said again to nobody: else, asked for over and over, it would fill
+// every peer's pipe with Unwatch and Watch. (Neon 2's zsp core hunt, 5.)
+@(test)
+a_watch_asked_for_again_as_it_stands_is_said_once :: proc(t: ^testing.T) {
+	f: Watch_Flood
+	watch_flood_init(t, &f, 148)
+	defer sim_destroy(&f.s)
+	frame: [dynamic]byte
+	defer delete(frame)
+	for _ in 0 ..< 1000 {
+		watch_flood_frame(&frame, 1)
+		testing.expect(t, session_input(f.attacker, frame[:]))
+	}
+	watches, unwatches, bytes := watch_flood_said(f.same)
+	testing.expectf(t, watches == 1 && unwatches == 0, "a peer was said %d Watch and %d Unwatch, %d bytes, of one watch asked for 1000 times", watches, unwatches, bytes)
+}
+
+// No peer has a relay ask for more than its share of what the relay may ask for all at once, so that what another asks
+// for is never dropped for want of room. (Neon 2's zsp core hunt, 5.)
+@(test)
+no_peer_asks_for_all_a_relay_may_ask :: proc(t: ^testing.T) {
+	f: Watch_Flood
+	watch_flood_init(t, &f, 149)
+	defer sim_destroy(&f.s)
+	frame: [dynamic]byte
+	defer delete(frame)
+	relay := &f.s.nodes[3].node
+	for id in 1 ..= u64(MAX_SESSION_INTERESTS + 100) {
+		watch_flood_frame(&frame, id)
+		testing.expect(t, session_input(f.attacker, frame[:]))
+	}
+	theirs := 0
+	for it in relay.interests {
+		theirs += int(it.session == f.attacker.id)
+	}
+	testing.expectf(t, theirs == MAX_SESSION_INTERESTS, "one peer has the relay ask for %d", theirs)
+	// And another peer's watch is still asked for.
+	before := len(relay.interests)
+	watch_flood_frame(&frame, 1)
+	testing.expect(t, session_input(f.same, frame[:]))
+	testing.expect_value(t, len(relay.interests), before + 1)
+}
+
+// What a full replica says of a client's window again just as it said it changes nothing, and the client is told nothing
+// again: said over and over, it would have the client sent as many. (Neon 2's zsp core hunt, 5.)
+@(test)
+a_window_said_again_as_it_was_is_told_once :: proc(t: ^testing.T) {
+	state := seeded(150)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 1, 1, 0, 64)
+	defer sim_destroy(&s)
+	for i in 0 ..< 20 {
+		sim_put(&s, s.nodes[0], u64(i))
+	}
+	sim_link(&s, 1, 0)
+	sim_settle(&s)
+	p := &s.nodes[1].node
+	ui := sim_client(&s, s.nodes[1])
+	defer session_close(ui)
+	list := List{1 << 32 | 5, 5}
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 5, {data = true})
+	sim_settle(&s)
+	sim_drain(ui)
+	testing.expect(t, len(p.interests) == 1 && len(p.interests[0].reports) == 1, "the window was never answered: the test does not test")
+	if len(p.interests) != 1 || len(p.interests[0].reports) != 1 {
+		return
+	}
+	it := p.interests[0]
+	r := it.reports[0]
+	f: [dynamic]byte
+	defer delete(f)
+	at := frame_begin(&f, .Synced)
+	write_varint(&f, it.id)
+	settled := Synced_Flags{settled = true}
+	write_u8(&f, u8(settled))
+	write_key(&f, r.lo)
+	write_key(&f, r.hi)
+	write_varint(&f, u64(r.before))
+	write_varint(&f, u64(r.after))
+	frame_end(&f, at)
+	from := s.links[0].a // the partial replica's end of its session with the full one
+	queued := len(ui.tasks) - ui.task_head
+	for _ in 0 ..< 1000 {
+		testing.expect(t, session_input(from, f[:]))
+	}
+	testing.expectf(t, len(ui.tasks) - ui.task_head == queued, "the client is to be told %d times what it was told already", len(ui.tasks) - ui.task_head - queued)
+}
+
+// A watch asked for again, with as many standing as may, replaces the one it was: it is not one more, and is taken.
+// (Neon 2's zsp core hunt, 8.)
+@(test)
+a_watch_asked_for_again_at_the_most_is_taken :: proc(t: ^testing.T) {
+	state := seeded(151)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 1, 0, 0, 64)
+	defer sim_destroy(&s)
+	ui := sim_client(&s, s.nodes[0])
+	defer session_close(ui)
+	list := List{1 << 32 | 5, 5}
+	for id in 1 ..= u64(MAX_WATCHES) {
+		sim_watch(ui, id, list_lo(list), list_hi(list), 0, {data = true})
+	}
+	testing.expect(t, !ui.closing && len(ui.watches) == MAX_WATCHES, "fewer watches stand than may: the test does not test")
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true, live = true})
+	testing.expect(t, !ui.closing, "a watch asked for again, with as many standing as may, was refused")
+	sim_watch(ui, MAX_WATCHES + 1, list_lo(list), list_hi(list), 0, {data = true})
+	testing.expect(t, ui.closing, "one more than may stand was taken")
 }

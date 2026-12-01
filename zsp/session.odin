@@ -100,7 +100,10 @@ Session :: struct {
 	in_first:  bool, // a task of `first` is being run
 	hurried:   [dynamic]u64, // watches whose tasks go first, as the comparing of them goes on
 	compares:  u64, // comparisons this end has begun as the owner, each called by the next
-	replies:   int, // what this end has said as the owner of comparisons that the watcher has yet to reply to
+	// What this end has said as the owner of comparisons, by name, each a Recon the watcher always replies to; and what
+	// replies it had: those it has yet to have are the one less the other. Each only grows within a step, so that a step
+	// undone takes back what it added; and both are made over, as they come to be the same, between steps (replies_owed).
+	said_names, heard_names: [dynamic]u64,
 	queued:    [2]map[Id]Queued, // where a row's task was queued, in `tasks` and in `first`, believed only while that task is there and still to do
 	fills:     [2][dynamic]int, // where Fill tasks were queued, in `tasks` and in `first`, likewise
 	fills_head: [2]int, // those before, done
@@ -375,6 +378,8 @@ session_close :: proc(s: ^Session) {
 	delete(s.reoffer)
 	delete(s.first)
 	delete(s.hurried)
+	delete(s.said_names)
+	delete(s.heard_names)
 	delete(s.queued[0])
 	delete(s.queued[1])
 	delete(s.fills[0])
@@ -587,6 +592,23 @@ live_give :: proc(s: ^Session) {
 	}
 }
 
+// How many replies this end has yet to have to what it said as the owner of comparisons: and, between steps, what is
+// kept of them made over to only those.
+@(private)
+replies_owed :: proc(s: ^Session, between_steps := false) -> int {
+	owed := len(s.said_names) - len(s.heard_names)
+	if between_steps && len(s.heard_names) > 0 {
+		#reverse for name, i in s.said_names {
+			if j, found := slice.linear_search(s.heard_names[:], name); found {
+				unordered_remove(&s.heard_names, j)
+				ordered_remove(&s.said_names, i)
+			}
+		}
+		clear(&s.heard_names)
+	}
+	return owed
+}
+
 // Bytes ready for the pipe. Producing them is when work happens: an idle or blocked pipe costs nothing.
 @(require_results)
 session_output :: proc(s: ^Session) -> []byte {
@@ -594,6 +616,7 @@ session_output :: proc(s: ^Session) -> []byte {
 	if s.node.failed {
 		return nil // storage failed: nothing more is said, whoever asks, of what may be lost
 	}
+	_ = replies_owed(s, between_steps = true)
 	if s.ready && !s.closing {
 		pump(s)
 	}
@@ -1041,7 +1064,12 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 		theirs.print = read_pair(r, Print)
 	}
 	scope := key_scope(lo)
-	if r.bad || !key_less(lo, hi) || key_less(scope_hi(scope), hi) || len(s.watches) >= (1024 if s.role == .Open else MAX_INTERESTS) {
+	// Of as many as may stand, one it replaces is not one more.
+	standing := len(s.watches)
+	for w in s.watches {
+		standing -= int(w.id == id)
+	}
+	if r.bad || !key_less(lo, hi) || key_less(scope_hi(scope), hi) || standing >= (MAX_WATCHES if s.role == .Open else MAX_INTERESTS) {
 		r.bad = true
 		return
 	}
@@ -1091,7 +1119,26 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	for t in s.first[s.first_head:] {
 		first &&= t.kind != .Synced || t.watch != id
 	}
-	on_unwatch(s, id)
+	// What this asks its own peers for, as an interest. One asked for again just as it stands stays as it is, told to
+	// nobody again: else a watch asked for over and over, as anyone may, would say Unwatch and Watch to every peer each time.
+	interested := s.role == .Open || n.keys == nil
+	up := Watch{id = id, lo = asked[0], hi = asked[1], data = flags.data, live = flags.live, counts = flags.counts}
+	// What a relay asks for is live text: data it has, as it is given it. And what a full replica is brought level by is
+	// sent anyway, and a window that is all of a range has no bounds to learn: asked for, it would be sent twice.
+	up.data &&= n.keys != nil && !(n.full && limit == 0)
+	kept: ^Interest
+	if interested {
+		for &it in n.interests {
+			if it.session == s.id && it.watch.id == id {
+				alike := it.watch.lo == up.lo && it.watch.hi == up.hi && it.watch.data == up.data && it.watch.live == up.live
+				if alike && it.watch.counts == up.counts && it.limit == limit && it.back == flags.back {
+					kept = &it
+				}
+				break
+			}
+		}
+	}
+	on_unwatch(s, id, kept)
 	if first {
 		append(&s.hurried, id)
 	}
@@ -1105,17 +1152,9 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 
 	// Data interests spread outward from clients, and live ones through relays.
 	settled := true
-	if s.role == .Open || n.keys == nil {
-		up := w
-		up.lo, up.hi = asked[0], asked[1]
-		if n.keys == nil {
-			up.data = false
-		}
-		if n.full && limit == 0 {
-			// What a full replica is brought level by it is sent anyway, and a window that is all of a range has no
-			// bounds to learn: asked for, it would be sent twice.
-			up.data = false
-		}
+	if kept != nil {
+		settled = interest_sure(n, kept)
+	} else if interested {
 		if it := interest_add(s, up, limit, flags.back); it != nil {
 			settled = interest_sure(n, it)
 		}
@@ -1489,7 +1528,7 @@ hurried :: proc(s: ^Session, id: u64) -> bool {
 }
 
 @(private)
-on_unwatch :: proc(s: ^Session, id: u64) {
+on_unwatch :: proc(s: ^Session, id: u64, kept: ^Interest = nil) {
 	for w, i in s.watches {
 		if w.id == id {
 			unordered_remove(&s.watches, i)
@@ -1512,9 +1551,11 @@ on_unwatch :: proc(s: ^Session, id: u64) {
 		ordered_remove(&s.hurried, i)
 	}
 	if (s.role == .Open && id != SHOWN) || s.node.keys == nil {
-		for it, i in s.node.interests {
+		for &it, i in s.node.interests {
 			if it.session == s.id && it.watch.id == id {
-				interest_remove(s.node, i)
+				if &it != kept {
+					interest_remove(s.node, i)
+				}
 				break
 			}
 		}
@@ -1649,20 +1690,26 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 				mine = &r
 			}
 		}
+		// Said again just as it was, it changes nothing, and nothing is said again of it: a peer saying it over and over
+		// would have as many said to the client.
+		said := Report{s.id, lo, hi, before, after}
+		again := mine != nil && mine^ == said
 		if mine == nil {
 			append(&it.reports, Report{session = s.id})
 			mine = &it.reports[len(it.reports) - 1]
 		}
-		mine^ = {s.id, lo, hi, before, after}
+		mine^ = said
 		for &w in to.watches {
 			if w.id != it.watch.id || !w.data {
 				continue
 			}
+			was := w
 			w.lo = lo if key_less(w.lo, lo) else w.lo
 			w.hi = hi if key_less(hi, w.hi) else w.hi
 			it.watch.lo, it.watch.hi, it.limit = w.lo, w.hi, 0
 			interest_beyond(n, &it, &w)
-			if it.waiting == 0 && w.settled {
+			unchanged := again && w.lo == was.lo && w.hi == was.hi && w.far == was.far && w.far_before == was.far_before && w.far_after == was.far_after
+			if it.waiting == 0 && w.settled && !unchanged {
 				append(&to.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, settled = true})
 			}
 		}
@@ -1915,7 +1962,7 @@ recon_end :: proc(w: ^Recon_Writer) {
 	append(&w.s.out, ..w.buf[:])
 	frame_end(&w.s.out, at)
 	if w.owner {
-		w.s.replies += 1 // which the watcher always does
+		append(&w.s.said_names, w.id) // which the watcher always replies to
 	}
 }
 
@@ -1986,9 +2033,20 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	name, owner_sent := tag >> 1, tag & 1 == 1
 	lo := read_key(r)
 	scope := key_scope(lo)
-	// A reply is had, whatever becomes of it: one owed no longer, though what it says may not be heeded.
+	// A reply is had, whatever becomes of it: one owed no longer, though what it says may not be heeded. Only of a name
+	// this end said and has yet to have a reply to: anything else is nobody's, and goes for nothing.
 	if !r.bad && !owner_sent {
-		s.replies = max(s.replies - 1, 0)
+		said, heard := 0, 0
+		for x in s.said_names {
+			said += int(x == name)
+		}
+		for x in s.heard_names {
+			heard += int(x == name)
+		}
+		if heard >= said {
+			return
+		}
+		append(&s.heard_names, name)
 	}
 	if r.bad || .Read not_in session_rights(s, scope) {
 		return

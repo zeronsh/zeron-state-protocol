@@ -1641,7 +1641,7 @@ review_a_reply_unheeded_is_owed_no_longer :: proc(t: ^testing.T) {
 			name = read_varint(&g) >> 1
 		}
 	}
-	testing.expect(t, name != 0 && at.replies == 1, "nothing was compared: the test does not test")
+	testing.expect(t, name != 0 && replies_owed(at) == 1, "nothing was compared: the test does not test")
 	// The watcher may read scope 1 no longer; its reply comes; and then it may again.
 	relay := &s.nodes[2].node
 	rights :: proc(n: ^Node, device: Key32, read: bool) {
@@ -1668,7 +1668,56 @@ review_a_reply_unheeded_is_owed_no_longer :: proc(t: ^testing.T) {
 	rights(relay, at.peer, true)
 	session_authorize(at)
 	_ = drain(at)
-	testing.expect_value(t, at.replies, 0)
+	testing.expect_value(t, replies_owed(at), 0)
 	saved := make([dynamic]byte, context.temp_allocator)
 	testing.expect(t, session_save(at, &saved), "not saved, though it owed nothing")
+}
+
+// A reply to a comparison this end never said, or had a reply to already, is nobody's: it goes for nothing, and owes
+// nothing less, so that a session is not saved while a comparison is still owed a reply. (Neon 2's zsp core hunt, 8.)
+@(test)
+review_a_reply_to_nothing_said_is_owed_nothing :: proc(t: ^testing.T) {
+	state := seeded(146)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 2, 0, 1, 64)
+	defer sim_destroy(&s)
+	sim_link(&s, 1, 2)
+	for i in 0 ..< 20 {
+		sim_put(&s, s.nodes[1], u64(i))
+	}
+	pass_all(&s)
+	at := s.links[0].b // the relay's end, which owns what it holds
+	for out := session_output(at); len(out) > 0; out = session_output(at) {
+		session_sent(at, len(out))
+	}
+	f: [dynamic]byte
+	defer delete(f)
+	h := frame_begin(&f, .Watch)
+	write_varint(&f, 1)
+	flags := Watch_Flags{data = true, known = true}
+	write_u8(&f, u8(flags))
+	write_key(&f, scope_lo(1))
+	write_key(&f, scope_hi(1))
+	write_varint(&f, 0)
+	write_varint(&f, 1)
+	write_pair(&f, Print{1, 2})
+	frame_end(&f, h)
+	testing.expect(t, session_input(at, f[:]))
+	for out := session_output(at); len(out) > 0; out = session_output(at) {
+		session_sent(at, len(out))
+	}
+	testing.expect_value(t, replies_owed(at), 1)
+	// Replies to names never said, over and over.
+	for name in ([]u64{0, 7, 999, 1 << 40}) {
+		clear(&f)
+		h = frame_begin(&f, .Recon)
+		write_varint(&f, name << 1)
+		write_key(&f, scope_lo(1))
+		frame_end(&f, h)
+		testing.expect(t, session_input(at, f[:]))
+	}
+	testing.expect_value(t, replies_owed(at), 1)
+	saved := make([dynamic]byte, context.temp_allocator)
+	testing.expect(t, !session_save(at, &saved), "saved while a comparison is owed a reply")
 }
