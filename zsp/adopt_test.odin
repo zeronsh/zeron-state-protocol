@@ -1387,3 +1387,34 @@ adopt_ended_call_both_ends_lost_leaves_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, len(c.node.calls) == 0, "a call both of whose ends were lost was left")
 	answer(c)
 }
+
+// An error said by a peer held while a roster is kept is heard at once: it ends the session, and counts on nothing.
+@(test)
+adopt_error_heard_while_held :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	defer asks_reset()
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	saves_later(b)
+	testing.expect(t, node_adopt(&a.node, next_roster(&s, with_scope)))
+	// a's roster alone, and nothing after it: b holds a from then on, with nothing yet to hold.
+	out := session_output(s.links[0].a)
+	r := Reader{buf = out}
+	_ = read_take(&r, int(read_varint(&r)))
+	first := make([]byte, r.pos, context.temp_allocator)
+	copy(first, out[:r.pos])
+	session_sent(s.links[0].a, r.pos)
+	b_from_a := s.links[0].b
+	testing.expect(t, session_input(b_from_a, first))
+	testing.expect(t, session_held(b_from_a) && len(b_from_a.input) == 0)
+	w := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&w, .Error)
+	write_u8(&w, u8(Fault.Failed))
+	frame_end(&w, at)
+	_ = session_input(b_from_a, w[:])
+	testing.expectf(t, b_from_a.fault == .Failed && b_from_a.closing, "an error from a held peer waited: %v", b_from_a.fault)
+	answer(b)
+}
