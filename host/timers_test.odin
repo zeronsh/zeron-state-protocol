@@ -17,9 +17,13 @@ import "../nbio"
 // of ZSP's own timers (an acknowledgement's delay, a probe). Each loop there now has a high-resolution timer for it
 // (nbio/PATCHES.md).
 
-// How late at the median timeouts may fire: within 4 ms, on a busy machine too. On Windows a loop now has a timer of its
-// own, which fires on the half millisecond; it was some 8 ms, half the clock's tick. On macOS its timers are critical
-// (NOTE_CRITICAL), not coalesced with others': they were some 10% late, and on CI's runners 5 ms ones 8 to 15 ms late.
+// How much later than the system wakes a thread that sleeps, and puts off the loop's for others' (a Control, run beside
+// each test), timeouts may fire, at the median: 4 ms. What a busy machine costs is the control's, not counted against
+// the loop; what is the loop's own is. On Windows a loop now has a timer of its own, which fires on the half millisecond; it was some 8 ms
+// late, half the clock's tick. On macOS its timers are critical (NOTE_CRITICAL), not coalesced with others': they were
+// some 10% late, and on CI's runners 5 ms ones 8 to 15 ms late. (Measured bare, on runners and machines loaded by the
+// rest of the suite, the timeouts of the test of thousands were 40 to 75 ms late at the median, and a 200 ms one 94 ms
+// late: the machine's, not the loop's.)
 @(private = "file")
 LATE_BY_MEDIAN :: 4 * time.Millisecond
 
@@ -59,6 +63,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	defer delete(s.order)
 	r := rand.create(t.seed)
 	gen := rand.default_random_generator(&r)
+	control := control_start()
 	start := time.tick_now()
 	for i in 0 ..< N {
 		d := time.Duration(rand.int_max(40_000, gen)) * time.Microsecond
@@ -82,7 +87,8 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, early == 0, "%d of %d timeouts fired before their time", early, N)
-	testing.expectf(t, median(late) < LATE_BY_MEDIAN, "timeouts fired %v late, at the median", median(late))
+	saw := control_stop(control)
+	testing.expectf(t, median(late) < saw.median + saw.queued + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v", median(late), saw.median, saw.worst, saw.queued)
 	said := testlog.kept(&heard)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
@@ -217,6 +223,7 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 	for !sync.atomic_load(&o.ready) && !sync.atomic_load(&o.failed) {
 		time.sleep(time.Millisecond)
 	}
+	control := control_start()
 	for i in 0 ..< len(o.late) {
 		time.sleep(20 * time.Millisecond) // the owner waiting again for its far timeout
 		net.send_udp(sender, {byte(i)}, o.at)
@@ -227,7 +234,8 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 	thread.join(owner)
 	thread.destroy(owner)
 	testing.expect(t, !o.failed)
-	testing.expectf(t, median(o.late[:]) < LATE_BY_MEDIAN + time.Millisecond, "a timeout of 5 ms, made sooner than the loop's second, was fired by a tick that returned %v late at the median (%v)", median(o.late[:]), o.late)
+	saw := control_stop(control)
+	testing.expectf(t, median(o.late[:]) < saw.median + LATE_BY_MEDIAN + time.Millisecond, "a timeout of 5 ms, made sooner than the loop's second, was fired by a tick that returned %v late at the median (%v), where a thread sleeping meanwhile woke %v late (%v at worst)", median(o.late[:]), o.late, saw.median, saw.worst)
 }
 
 // Timeouts that remove others, and make others, as they fire, and are made again at once: each removed fires never,
@@ -423,6 +431,7 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 	for !sync.atomic_load(&o.ready) && !sync.atomic_load(&o.failed) {
 		time.sleep(time.Millisecond)
 	}
+	control := control_start()
 	time.sleep(5 * time.Millisecond)
 	nbio.wake_up(o.loop)
 	for !sync.atomic_load(&o.between) && !sync.atomic_load(&o.failed) {
@@ -433,9 +442,11 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 	nbio.timeout_poly(200 * time.Millisecond, &o, proc(_: ^nbio.Operation, o: ^Owner) {sync.atomic_store(&o.fired, time.now()._nsec)}, l = o.loop)
 	thread.join(owner)
 	thread.destroy(owner)
+	saw := control_stop(control)
 	testing.expect(t, !o.failed)
 	took := time.diff(asked, time.Time{sync.atomic_load(&o.fired)})
-	testing.expectf(t, o.fired != 0 && took >= 200 * time.Millisecond && took < 200 * time.Millisecond + LATE_BY_MEDIAN, "a timeout of 200 ms asked for from another thread fired %v after it was asked for", took)
+	// Never before its time; and late by no more than a thread sleeping meanwhile woke at its latest, and a little.
+	testing.expectf(t, o.fired != 0 && took >= 200 * time.Millisecond && took < 200 * time.Millisecond + saw.worst + LATE_BY_MEDIAN, "a timeout of 200 ms asked for from another thread fired %v after it was asked for, where a thread sleeping meanwhile woke at most %v late", took, saw.worst)
 }
 
 // Timeouts made once io_uring's ring on Linux is full, of others far off, fire on time: what does not fit in the ring is
@@ -466,6 +477,7 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 			left^ -= 1
 		})
 	}
+	control := control_start()
 	for start := time.tick_now(); left > 0 && time.tick_since(start) < 2 * time.Second; {
 		testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
 	}
@@ -477,7 +489,8 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	for n, i in near {
 		late[i] = time.diff(n.due, n.fired)
 	}
-	testing.expectf(t, left == 0 && median(late) < LATE_BY_MEDIAN, "%d timeouts of 10 ms, made beside %d of 10 s, %d never fired, the rest %v late at the median", len(near), RING, left, median(late))
+	saw := control_stop(control)
+	testing.expectf(t, left == 0 && median(late) < saw.median + saw.queued + LATE_BY_MEDIAN, "%d timeouts of 10 ms, made beside %d of 10 s, %d never fired, the rest %v late at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v", len(near), RING, left, median(late), saw.median, saw.worst, saw.queued)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
 

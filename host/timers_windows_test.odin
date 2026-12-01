@@ -78,8 +78,10 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	went := sync.atomic_load(&b.went)
 	had_timer := nbio.waits_timed_finely()
+	control := control_start()
 	fine := late_by(t, 2 * time.Millisecond)
 	went = sync.atomic_load(&b.went) - went
+	saw := control_stop(control)
 	nbio.release_thread_event_loop()
 	sync.atomic_store(&b.stop, true)
 	thread.join(other)
@@ -107,7 +109,7 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	thread.destroy(coarse)
 	testing.expect(t, !c.failed)
 	testing.expectf(t, had_timer && !c.timer, "a loop had a timer %v, and one without %v", had_timer, c.timer)
-	testing.expectf(t, fine < 8 * time.Millisecond, "timeouts of 2 ms fired %v late at the median by the timer, beside a busy loop (and %v by the port alone)", fine, c.late)
+	testing.expectf(t, fine < saw.median + 8 * time.Millisecond, "timeouts of 2 ms fired %v late at the median by the timer, beside a busy loop, where a thread sleeping meanwhile woke %v late (%v at worst; and %v by the port alone)", fine, saw.median, saw.worst, c.late)
 }
 
 // A loop without a timer, as on a system that has none: its waits are the port's, rounded up to whole milliseconds,

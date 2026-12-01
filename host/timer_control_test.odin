@@ -1,0 +1,86 @@
+package host
+
+import "core:slice"
+import "core:sync"
+import "core:thread"
+import "core:time"
+
+// What the system itself gives a thread that sleeps until a time, as the timer tests run: a control, so that what
+// they bound is how much later the loop is than the system wakes anything, not how busy the machine is. A thread of its
+// own sleeps, by the system's finest sleep (control_sleep: nanosleep; a high-resolution waitable timer on Windows,
+// whose Sleep is the clock's tick), `step` at a time, and keeps how late each wake was, until stopped.
+//
+// And how long the thread that started it, the loop's in a test that times one, was ready to run and not run, as the
+// system gives others its time (Linux says, in schedstat; other systems do not, and it is none there): a sleeper is
+// run promptly when it wakes, but a thread that works a while, as a loop does that hands the kernel thousands of
+// timeouts at once, is put off for others' as long as the machine has more to run than it has cores. On a runner, or a
+// machine with the suite's other tests on it, a loop put off some 20 ms fired its timeouts that much late, with a
+// sleeper beside it waking well within 0.1 ms.
+//
+// It bounds what a busy machine costs as far as one thread's waking says what another's is. Where the machine has
+// much more to run than cores (Windows, 40 busy processes on 20 CPUs), which thread is woken late is luck, by tens of
+// milliseconds either way: a loop's 2 ms timeouts were 0.5 ms late at the median one run and 65 ms the next, a control
+// beside them 25 ms; and the bounds may fail there.
+@(private)
+Control :: struct {
+	step:   time.Duration,
+	stop:   bool,
+	late:   [dynamic]time.Duration,
+	sleep:  Control_Sleep,
+	th:     ^thread.Thread,
+	queued: time.Duration, // of the thread that started it, when it did
+	begun:  time.Tick,
+}
+
+// What the control saw: how late it woke, at the median and at the worst, and how long the thread that started it and
+// stopped it was put off.
+@(private)
+Control_Saw :: struct {
+	median, worst, queued: time.Duration,
+}
+
+@(private)
+control_start :: proc(step := 2 * time.Millisecond) -> ^Control {
+	c := new(Control)
+	c.step = step
+	c.queued = queued_for_cores()
+	c.begun = time.tick_now()
+	c.th = thread.create_and_start_with_poly_data(c, proc(c: ^Control) {
+		control_sleep_init(&c.sleep)
+		defer control_sleep_destroy(&c.sleep)
+		// The first from when it was started: a thread first run late, as the machine was busy, woke that late.
+		for start := c.begun; ; start = time.tick_now() {
+			control_sleep(&c.sleep, c.step)
+			append(&c.late, time.tick_since(start) - c.step)
+			if sync.atomic_load(&c.stop) {
+				break
+			}
+		}
+	})
+	return c
+}
+
+// Stops the control, on the thread that started it, and says what it saw.
+@(private)
+control_stop :: proc(c: ^Control) -> (saw: Control_Saw) {
+	saw.queued = queued_for_cores() - c.queued
+	sync.atomic_store(&c.stop, true)
+	thread.join(c.th)
+	thread.destroy(c.th)
+	if len(c.late) > 0 {
+		slice.sort(c.late[:])
+		saw.median, saw.worst = c.late[len(c.late) / 2], c.late[len(c.late) - 1]
+	}
+	delete(c.late)
+	free(c)
+	return
+}
+
+// How long the calling thread has been ready to run and not run, in all: none where the system does not say (see
+// timer_control_linux_test.odin).
+when ODIN_OS != .Linux {
+	@(private)
+	queued_for_cores :: proc() -> time.Duration {
+		return 0
+	}
+}
