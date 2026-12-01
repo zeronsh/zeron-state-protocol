@@ -18,6 +18,7 @@ if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const module = await loadModule();
 const TMP = mkdtempSync(join(tmpdir(), "zsp-given-"));
+process.on("exit", () => rmSync(TMP, { recursive: true, force: true }));
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const MiB = 1 << 20;
 
@@ -328,8 +329,8 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   await node.close();
 }
 
-// A log whose length cannot be had is storage failed, as any file that cannot be read: said so, and never thrown through
-// the node, which would be told nothing of the log's end, and go on.
+// A log whose length cannot be had is storage failed, as any file that cannot be read: said so, and never taken for an
+// empty log, as returning 0 would (the node calls logEnd through guard, which turns the throw into -1).
 {
   class Sizeless extends MemoryVolume {
     failing = false;
@@ -351,7 +352,7 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   node.onFailure = (e) => (failed = e);
   node.create();
   volume.failing = true;
-  assert.equal(node.store.logEnd(), 0);
+  assert.throws(() => node.store.logEnd());
   assert(node.store.failure !== undefined, "storage was not said to have failed");
   await until("the node went on", () => failed !== undefined);
   assert.match(failed!.message, /storage failed/);

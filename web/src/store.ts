@@ -242,6 +242,19 @@ export class Store {
   #logWrite(off: number, bytes: Uint8Array): boolean {
     const n = Math.floor(off / this.segment);
     const at = off % this.segment;
+    if (n === 1) {
+      // Make segment 0 durable before segment 1 receives any bytes (on Node POSIX openNow already synced the directory
+      // when segment 0 was made; on Windows flush persists both file and NTFS entry; on OPFS it flushes segment 0's
+      // handle before segment 1 is written). Otherwise a crash before the first checkpoint can leave segment 0 empty or
+      // absent while segment 1 has bytes, which store_header cannot distinguish from a damaged store whose tree and
+      // earliest segment were lost. Only 0 -> 1 needs this: once segment 0 is durable, any later roll either still has
+      // segment 0 on disk or has a checkpoint header past it.
+      const seg0 = this.#segments.get(0);
+      if (seg0 && this.#dirty.has(seg0)) {
+        seg0.flush();
+        this.#dirty.delete(seg0);
+      }
+    }
     let f = this.#segments.get(n);
     // Opened at once where it can be, unless its file is yet to be removed: then held, and opened after, in order.
     if (!f && !this.#held.has(n) && this.volume.openNow && !this.#removing.has(n)) {

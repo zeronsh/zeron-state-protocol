@@ -445,6 +445,40 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 					return false
 				}
 				path := segment_path(d, number)
+				if number == 1 {
+					// Make segment 0 and its directory entry durable before segment 1 exists on disk (on POSIX,
+					// disk_sync + dir_durable; on Windows, FlushFileBuffers in disk_sync persists both the file and
+					// its NTFS directory entry). Otherwise a power cut before the first checkpoint can drop segment 0
+					// while keeping segment 1, which store_header cannot distinguish from a damaged store whose tree
+					// and earliest segment were lost. Only 0 -> 1 needs this: once segment 0 is durable, every later
+					// roll either still has segment 0 on disk or has a checkpoint header past it, so later rolls stay
+					// asynchronous.
+					switch file_there(path) {
+					case .Failed:
+						return false
+					case .Absent:
+						#reverse for r, i in d.rolled {
+							if r.number == 0 {
+								if !file_drained(d, r.file) || !disk_sync(d, r.file, .Roll_Sync) {
+									return false
+								}
+								file_let_go(d, r.file)
+								ordered_remove(&d.rolled, i)
+							}
+						}
+						#reverse for r, i in d.released {
+							if r.number == 0 {
+								disk_drain_closing(d.host, r.id)
+								unordered_remove(&d.released, i)
+							}
+						}
+						d.named = true
+						if !disk_names(d) {
+							return false
+						}
+					case .Read:
+					}
+				}
 				there := disk_named_there(d.host, path)
 				f, err := os.open(path, {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User})
 				if err != nil {

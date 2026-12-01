@@ -926,4 +926,45 @@ if (process.platform !== "win32") {
   rmSync(dir, { recursive: true, force: true });
 }
 
+// Rolling from segment 0 to segment 1 flushes segment 0 before segment 1 receives any bytes, so a crash before the first
+// checkpoint cannot leave segment 0 empty while segment 1 has bytes; later rolls (1 -> 2) do not flush eagerly.
+{
+  const events: string[] = [];
+  const wrap = (name: string, f: File | undefined) => {
+    if (!f || !/\.log$/.test(name)) return f;
+    const write = f.write.bind(f), flush = f.flush.bind(f);
+    f.write = (b: Uint8Array, at: number) => (events.push(`write ${name}`), write(b, at));
+    f.flush = () => (events.push(`flush ${name}`), flush());
+    return f;
+  };
+  const volume = new MemoryVolume();
+  const baseOpenNow = volume.openNow!.bind(volume);
+  volume.openNow = (name: string, create: boolean) => wrap(name, baseOpenNow(name, create));
+  const s = await opened(volume);
+  assert(s.logWrite(0, bytes("a", 32)));
+  assert(s.logWrite(SEGMENT, bytes("b", 32)));
+  assert.deepEqual(events, ["write 00000000.log", "flush 00000000.log", "write 00000001.log"]);
+  events.length = 0;
+  assert(s.logWrite(2 * SEGMENT, bytes("c", 32)));
+  assert.deepEqual(events, ["write 00000002.log"]);
+  await s.close();
+
+  // Same when segments are pre-opened asynchronously (as in OPFS, without openNow).
+  events.length = 0;
+  const opfs = new MemoryVolume();
+  opfs.openNow = undefined;
+  const baseOpen = opfs.open.bind(opfs);
+  opfs.open = async (name: string, create: boolean) => wrap(name, await baseOpen(name, create));
+  const s2 = await opened(opfs);
+  await turn();
+  assert(s2.logWrite(0, bytes("a", 32)));
+  assert(s2.logWrite(SEGMENT, bytes("b", 32)));
+  assert.deepEqual(events, ["write 00000000.log", "flush 00000000.log", "write 00000001.log"]);
+  await turn();
+  events.length = 0;
+  assert(s2.logWrite(2 * SEGMENT, bytes("c", 32)));
+  assert.deepEqual(events, ["write 00000002.log"]);
+  await s2.close();
+}
+
 console.log("ok");

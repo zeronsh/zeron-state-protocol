@@ -174,3 +174,41 @@ store_opens_on_a_first_header_torn :: proc(t: ^testing.T) {
 	testing.expect(t, !store_open(&s, memory_disk(&m)), "the store opened with its only header torn and no log start")
 	store_close(&s)
 }
+
+// A store whose headers are gone (e.g. a deleted or empty tree file) while its log has already dropped segment 0
+// is damaged, never a new store: opening it as new would replay only the surviving segments with generation 0.
+@(test)
+store_refuses_to_open_when_headers_and_log_start_are_gone :: proc(t: ^testing.T) {
+	state := seeded(7)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Memory_Disk
+	defer memory_disk_destroy(&m)
+	s: Store
+	testing.expect(t, store_open(&s, memory_disk(&m)))
+	for store_tail(&s) < 3 * SEGMENT + SEGMENT / 2 {
+		cells := make([]Cell, 8, context.temp_allocator)
+		for &c in cells {
+			c = random_cell(1_000_000, 1_000_000)
+		}
+		store_commit(&s, cells)
+	}
+	testing.expect(t, store_sync(&s))
+	testing.expect(t, store_checkpoint(&s))
+	store_close(&s)
+	for no in Page_No(0) ..< HEADER_PAGES {
+		if pg, ok := m.pages[no]; ok {
+			free(pg)
+			delete_key(&m.pages, no)
+		}
+	}
+	if b, ok := m.log[0]; ok {
+		delete(b)
+		delete_key(&m.log, 0)
+	}
+	again: Store
+	opened := store_open(&again, memory_disk(&m))
+	testing.expect(t, !opened, "a store whose headers are gone and whose log no longer starts at 0 opened as new")
+	store_close(&again)
+	_, told := store_clock(memory_disk(&m))
+	testing.expect(t, !told, "a store's time was told though its headers and log start are gone")
+}
