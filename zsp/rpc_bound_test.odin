@@ -182,13 +182,13 @@ a_scope_beyond_a_u32_is_malformed :: proc(t: ^testing.T) {
 	testing.expect(t, !session_input(ca.s, call[:]) && ca.s.fault == .Malformed, "a Call in scope 2^32 + 1 was taken")
 }
 
-// A fault is one code, of those there are: empty, Cancelled (0), one beyond Busy, or a code with more, is the sender's
-// session's fault, and nothing is passed on.
+// A fault that is not one byte (empty or multi-byte) is the sender's session's fault, and nothing is passed on.
+// A one-byte fault whose code is not in 1..max(Call_Fault) is normalised to Lost without failing the session.
 @(test)
 a_fault_is_one_code_there_is :: proc(t: ^testing.T) {
 	state := seeded(405)
 	context.random_generator = rand.default_random_generator(&state)
-	for bad in ([]string{"", "\x00", "\x07", "\xff", "\x05x"}) {
+	for bad in ([]string{"", "\x05x"}) {
 		s: Sim
 		a, ca, cb := one_node(t, &s)
 		caller_call(&ca, 1, a.keys.device, 1, "echo", "hi")
@@ -207,6 +207,82 @@ a_fault_is_one_code_there_is :: proc(t: ^testing.T) {
 		caller_destroy(&ca)
 		caller_destroy(&cb)
 		sim_destroy(&s)
+	}
+	for unknown in ([]string{"\x00", "\x07", "\xff"}) {
+		s: Sim
+		a, ca, cb := one_node(t, &s)
+		caller_call(&ca, 1, a.keys.device, 1, "echo", "hi")
+		settle(&s, &ca, &cb)
+		testing.expect_value(t, len(cb.calls), 1)
+		caller_flow(&ca, 1, CALLER, .Fault, unknown)
+		settle(&s, &ca, &cb)
+		testing.expectf(t, !ca.s.closing && !cb.s.closing, "unknown one-byte fault %q closed the session (%v)", unknown, ca.s.fault)
+		testing.expectf(t, len(cb.faults) == 1 && cb.faults[0] == .Lost, "unknown one-byte fault %q was passed as %v, not Lost", unknown, cb.faults)
+		session_close(cb.s)
+		session_close(ca.s)
+		caller_destroy(&ca)
+		caller_destroy(&cb)
+		sim_destroy(&s)
+	}
+}
+
+@(private = "file", thread_local)
+probe_call: u64
+@(private = "file", thread_local)
+probe_heard_kind: Flow
+@(private = "file", thread_local)
+probe_heard_fault: Call_Fault
+
+// A local host ending a call through node_flow with Cancelled maps to Cancel, and any other invalid fault payload
+// is clamped to Lost: neither ever fails the peer session between the two devices.
+@(test)
+probe_local_fault_code_fails_peer_session :: proc(t: ^testing.T) {
+	Case :: struct {
+		payload:    string,
+		want_kind:  Flow,
+		want_fault: Call_Fault,
+	}
+	cases := []Case{
+		{"\x00", .Cancel, .Cancelled},
+		{"\x06", .Fault, .Busy},
+		{"", .Fault, .Lost},
+		{"\x07", .Fault, .Lost},
+		{"\x01extra", .Fault, .Lost},
+	}
+	for tc in cases {
+		s: Sim
+		sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+		defer sim_destroy(&s)
+		a, b := s.nodes[0], s.nodes[1]
+		sim_link(&s, 0, 1)
+		sim_settle(&s)
+		probe_call = 0
+		probe_heard_kind = .Data
+		probe_heard_fault = .Cancelled
+		a.node.host.flow = proc(_: rawptr, _: u64, kind: Flow, payload: []byte) {
+			probe_heard_kind = kind
+			if kind == .Fault && len(payload) == 1 {
+				probe_heard_fault = Call_Fault(payload[0])
+			}
+		}
+		b.node.host.method = proc(_: rawptr, call: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {
+			probe_call = call
+			return nil
+		}
+		call := node_call_method(&a.node, b.keys.device, 1, "x", nil)
+		testing.expect(t, call != 0)
+		sim_settle(&s)
+		node_flow(&b.node, probe_call, .Fault, transmute([]byte)tc.payload)
+		l := s.links[0]
+		for _ in 0 ..< 10 {
+			_ = sim_pass(&s, l.a, l.b)
+			_ = sim_pass(&s, l.b, l.a)
+		}
+		testing.expectf(t, l.a.fault == .None && l.b.fault == .None, "a fault %q from a host ended the session (%v / %v)", tc.payload, l.a.fault, l.b.fault)
+		testing.expectf(t, probe_heard_kind == tc.want_kind, "a fault %q from a host arrived as %v, not %v", tc.payload, probe_heard_kind, tc.want_kind)
+		if tc.want_kind == .Fault {
+			testing.expectf(t, probe_heard_fault == tc.want_fault, "a fault %q from a host arrived as %v, not %v", tc.payload, probe_heard_fault, tc.want_fault)
+		}
 	}
 }
 

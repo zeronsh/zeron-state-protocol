@@ -164,7 +164,8 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 	}
 	refuse :: proc(n: ^Node, from: End, f: Call_Fault) {
 		to := from
-		call_flow(n, &to, CALLEE, .Fault, {u8(f)})
+		code := f if f != .Cancelled && u8(f) <= u8(max(Call_Fault)) else .Denied
+		call_flow(n, &to, CALLEE, .Fault, {u8(code)})
 		end_release(n, from)
 	}
 	begun := 0 // by way of this session
@@ -381,7 +382,18 @@ Caller_Info :: struct {
 }
 
 // Says something in a call this node is an end of.
+// A Fault of Cancelled is sent as Cancel; any other Fault payload that is not one valid code is clamped to Lost.
 node_flow :: proc(n: ^Node, call: u64, kind: Flow, payload: []byte = nil) {
+	kind, payload := kind, payload
+	fault_byte: [1]byte
+	if kind == .Fault {
+		if len(payload) == 1 && payload[0] == u8(Call_Fault.Cancelled) {
+			kind, payload = .Cancel, nil
+		} else if len(payload) != 1 || payload[0] > u8(max(Call_Fault)) {
+			fault_byte[0] = u8(Call_Fault.Lost)
+			payload = fault_byte[:]
+		}
+	}
 	for &c, i in n.calls {
 		for e, side in c.ends {
 			if e.session == SELF && e.id == call {
@@ -495,14 +507,20 @@ on_flow :: proc(s: ^Session, r: ^Reader) {
 		return
 	}
 	// What is passed on is taken as said by whoever it is told to: what cannot be is the fault of who said it.
+	fault_byte: [1]byte
 	#partial switch kind {
 	case .Credit:
 		credit := Reader{buf = payload}
 		_ = read_varint(&credit)
 		r.bad = credit.bad || credit.pos != len(payload)
 	case .Fault:
-		// One code, of those there are: Cancelled is never sent as a fault.
-		r.bad = len(payload) != 1 || payload[0] == u8(Call_Fault.Cancelled) || payload[0] > u8(max(Call_Fault))
+		// One byte: empty or more than one is Malformed; an unknown one-byte code is normalised to Lost.
+		if len(payload) != 1 {
+			r.bad = true
+		} else if payload[0] == u8(Call_Fault.Cancelled) || payload[0] > u8(max(Call_Fault)) {
+			fault_byte[0] = u8(Call_Fault.Lost)
+			payload = fault_byte[:]
+		}
 	}
 	if r.bad {
 		return
