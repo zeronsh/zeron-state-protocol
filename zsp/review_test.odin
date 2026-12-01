@@ -1208,3 +1208,83 @@ review_nothing_held_before_hello :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, hello.greeted, "a Hello with a credential of 4 KiB was not taken")
 }
+
+// What sixteen strangers' sessions hold, between them, at a relay: each finishes a handshake with a key of its own, as
+// anyone may, and says a Hello; then either a roster it says is newer than the relay's, 4 MiB less a byte of it, which
+// never comes whole (A), or, its credential being judged meanwhile, 4 MiB of whatever (B). Held, each 8 MiB, they took a
+// relay's Durable Object from 4.56 to 131.81 MiB of its 128 (Neon 3). And a Hello of exactly MAX_HELLO is taken.
+@(test)
+review_strangers_hold_little_in_all :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	a, relay := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	testing.expect(t, relay.node.roster.serial != 0, "the relay has no roster")
+	hello :: proc(w: ^[dynamic]byte, space: Key32, promised: u64, credential: int) {
+		space := space
+		at := frame_begin(w, .Hello)
+		write_u8(w, VERSION)
+		write_u8(w, 0)
+		append(w, ..space[:])
+		write_varint(w, promised)
+		write_bytes(w, make([]byte, credential, context.temp_allocator))
+		frame_end(w, at)
+	}
+	held :: proc(n: ^Node) -> (all: int) {
+		for x in n.sessions {
+			all += cap(x.input)
+		}
+		return
+	}
+	for path in ([]string{"A", "B"}) {
+		strangers := make([dynamic]^Session, context.temp_allocator)
+		if path == "B" {
+			relay.node.host.authenticate = proc(_: rawptr, _: ^Session, _: []byte) {} // judged, and no verdict yet
+		}
+		before := held(&relay.node)
+		for _ in 0 ..< 16 {
+			key: Key32
+			crypto.rand_bytes(key[:])
+			x := session_open(&relay.node, .Peer, false, key)
+			append(&strangers, x)
+			w := make([dynamic]byte, context.temp_allocator)
+			hello(&w, relay.node.space, 1 << 60 if path == "A" else relay.node.roster.serial, 0)
+			write_varint(&w, MAX_FRAME - 1)
+			append(&w, u8(Message.Roster) if path == "A" else u8(Message.Watch))
+			session_input(x, w[:])
+			piece := make([]byte, 60 << 10, context.temp_allocator)
+			for sent := 0; sent < MAX_FRAME - (60 << 10) && !x.closing; sent += len(piece) {
+				session_input(x, piece)
+			}
+		}
+		took := held(&relay.node) - before
+		testing.expectf(t, took <= MAX_UNREADY_HELD + MAX_FRAME, "path %s: 16 strangers held %d MiB at the relay", path, took >> 20)
+		for x in strangers {
+			session_close(x)
+		}
+	}
+	relay.node.host.authenticate = nil
+
+	// A Hello of exactly MAX_HELLO, in pieces as a WebSocket's messages may be, is taken.
+	key: Key32
+	crypto.rand_bytes(key[:])
+	x := session_open(&relay.node, .Peer, false, key)
+	defer session_close(x)
+	w := make([dynamic]byte, context.temp_allocator)
+	hello(&w, relay.node.space, a.node.roster.serial, 0)
+	extra := MAX_HELLO - (len(w) - 2) // to its length's two bytes, and its credential's own
+	clear(&w)
+	hello(&w, relay.node.space, a.node.roster.serial, extra - 2)
+	r := Reader{buf = w[:]}
+	n := read_varint(&r)
+	testing.expectf(t, n == MAX_HELLO, "a Hello of %d, not MAX_HELLO", n)
+	// All of it but its last byte, and then that: what is held meanwhile is longer than MAX_HELLO, by its head.
+	session_input(x, w[:len(w) - 1])
+	if !x.closing {
+		session_input(x, w[len(w) - 1:])
+	}
+	// Taken, and the stranger then turned away as one the roster does not name: not refused as too long.
+	testing.expectf(t, x.greeted && x.fault != .Malformed, "a Hello of exactly MAX_HELLO was not taken: %v", x.fault)
+}
