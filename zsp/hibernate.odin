@@ -167,6 +167,7 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	if m != nil {
 		append(&s.grants, ..m.grants)
 	}
+	s.judged = n.roster.serial // its grants are this roster's, as session_authorize would make them
 	n.next_id = max(n.next_id, s.id + 1)
 	session_tag(s)
 	append(&n.sessions, s)

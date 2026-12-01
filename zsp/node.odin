@@ -40,6 +40,7 @@ Node :: struct {
 	staged:      ^Staged, // a roster taken and not yet kept, if any: see node_take
 	next_save:   u64,
 	holding:     bool, // some call's end has what was said to it kept, until the roster taken is: see call_held
+	wake:        [dynamic]u32, // sessions let in within another's step, whose input is taken once it is over: node_wake
 }
 
 // A roster taken, and its keys, until the host has kept them: the node goes on by the one it kept last until then, and
@@ -201,6 +202,7 @@ node_destroy :: proc(n: ^Node) {
 	delete(n.rewant)
 	staged_free(n.staged)
 	n.staged = nil
+	delete(n.wake)
 	roster_destroy(&n.roster)
 	store_close(&n.store)
 	n^ = {}
@@ -448,9 +450,15 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 	// What came on a lane of one that waited, as a call, held until it was ready, is taken now: not when it next hears
 	// something, which may be never; and what each held while this was being kept. (Not within the loop above: taking it
 	// may say anything, a roster included.)
-	for id in woken {
-		if s := node_session(n, id); s != nil && !s.busy && !s.closing {
-			session_input(s, nil)
+	// Not within another's step, which storage may undo and do again, its own with it, the roster staying taken: once
+	// that is over, kept or not (node_wake).
+	if n.current != nil {
+		append(&n.wake, ..woken[:])
+	} else {
+		for id in woken {
+			if s := node_session(n, id); s != nil && !s.busy && !s.closing {
+				session_input(s, nil)
+			}
 		}
 	}
 	for id in held {
@@ -462,6 +470,20 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 		}
 	}
 	return ok
+}
+
+// Takes the input of the sessions let in within a step that is over now: each a step of its own.
+@(private)
+node_wake :: proc(n: ^Node) {
+	for len(n.wake) > 0 {
+		ids := slice.clone(n.wake[:], context.temp_allocator)
+		clear(&n.wake)
+		for id in ids {
+			if s := node_session(n, id); s != nil && !s.busy && !s.closing {
+				session_input(s, nil)
+			}
+		}
+	}
 }
 
 // Lets go of a roster taken and not kept, and of its keys.

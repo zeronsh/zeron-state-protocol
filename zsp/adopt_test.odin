@@ -1448,3 +1448,107 @@ adopt_error_heard_while_held :: proc(t: ^testing.T) {
 	testing.expectf(t, b_from_a.fault == .Failed && b_from_a.closing, "an error from a held peer waited: %v", b_from_a.fault)
 	answer(b)
 }
+
+@(private = "file", thread_local)
+miss_once: ^Slow_Disk
+
+// A relay whose storage may answer "not yet" takes a roster within the step of the session that brought it, and judges
+// that session by it. Should the step be undone, the session's verdict with it while the roster stays taken, it is
+// judged again before anything more it says is taken: a peer the roster revokes stays revoked. (core hunt, HIGH 2)
+@(test)
+adopt_revocation_outlives_an_undone_step :: proc(t: ^testing.T) {
+	state := seeded(77)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	s.lazy = .Slow
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	relay := s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+	relay.slow.all = true // all at hand: nothing undoes a step but what is made to
+	relay_from_b := s.links[1].b
+	testing.expect(t, relay_from_b.ready)
+	// b passes on a roster that revokes b, and storage answers "not yet" within the step that takes it.
+	r2 := next_roster(&s, proc(s: ^Sim, d: ^Draft) {
+		draft_revoke(d, s.nodes[1].keys.device)
+	})
+	serial, _ := roster_claims(r2, s.space)
+	miss_once = relay.slow
+	relay.node.host.adopted = proc(_: rawptr) {
+		if miss_once != nil {
+			slow_miss(miss_once)
+			miss_once = nil
+		}
+	}
+	f := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&f, .Roster)
+	append(&f, ..r2)
+	frame_end(&f, at)
+	_ = session_input(relay_from_b, f[:])
+	testing.expect(t, miss_once == nil && relay.node.roster.serial == serial, "the relay did not take the roster")
+	testing.expect(t, relay_from_b.stalled, "the step that took the roster was not undone")
+	_ = node_retry(&relay.node) // the frame again
+	testing.expectf(t, relay_from_b.fault == .Denied && relay_from_b.closing, "a peer the roster revokes stays let in once the step that judged it was undone: %v, ready %v", relay_from_b.fault, relay_from_b.ready)
+}
+
+// One let in by a roster another brought, its frames waiting meanwhile, has them taken in steps of their own once the
+// step that took the roster is over: not within it, where its undoing, as storage answers "not yet" anywhere in it,
+// would undo what they did and leave them taken. (core hunt, HIGH 2)
+@(test)
+adopt_woken_taken_in_steps_of_their_own :: proc(t: ^testing.T) {
+	state := seeded(78)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	s.lazy = .Slow
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	a, b, relay := s.nodes[0], s.nodes[1], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_settle(&s)
+	relay.slow.all = true // all at hand: nothing undoes a step but what is made to
+	r2 := next_roster(&s, with_scope)
+	testing.expect(t, node_adopt(&b.node, r2)) // b holds it already, the relay not yet
+	pass :: proc(from, to: ^Session) -> int {
+		out := session_output(from)
+		copied := slice.clone(out, context.temp_allocator)
+		session_sent(from, len(out))
+		_ = session_input(to, copied)
+		return len(copied)
+	}
+	// b greets the relay saying it holds the roster, and is let in at its end at once; the relay takes its Hello.
+	b_to_relay := session_open(&b.node, .Peer, true, x25519_public(relay.secret), relay = true)
+	relay_from_b := session_open(&relay.node, .Peer, false, x25519_public(b.secret))
+	out := session_output(b_to_relay)
+	r := Reader{buf = out}
+	_ = read_take(&r, int(read_varint(&r)))
+	hello := slice.clone(out[:r.pos], context.temp_allocator)
+	session_sent(b_to_relay, r.pos)
+	testing.expect(t, session_input(relay_from_b, hello))
+	pass(relay_from_b, b_to_relay)
+	testing.expect(t, b_to_relay.ready && relay_from_b.greeted && !relay_from_b.ready)
+	// b writes, and what it says after its Hello waits at the relay, its store catching up meanwhile.
+	id := place_row(t, b, 1)
+	relay.node.store.replaying = true
+	testing.expect(t, pass(b_to_relay, relay_from_b) > 0)
+	relay.node.store.replaying = false
+	testing.expect(t, relay_from_b.stalled && len(relay_from_b.input) > 0 && !relay_from_b.ready)
+	// a brings the roster, which lets b in; storage answers "not yet" within the step that takes it.
+	testing.expect(t, node_adopt(&a.node, r2))
+	miss_once = relay.slow
+	relay.node.host.adopted = proc(_: rawptr) {
+		if miss_once != nil {
+			slow_miss(miss_once)
+			miss_once = nil
+		}
+	}
+	relay_from_a := s.links[0].b
+	pass(s.links[0].a, relay_from_a)
+	testing.expect(t, miss_once == nil && relay_from_b.ready, "the roster a brought did not let b in")
+	sim_settle(&s)
+	_ = node_retry(&relay.node)
+	testing.expect(t, row_places(&relay.node.store, id).count > 0, "what b said while it waited was lost: taken within the step that took the roster, which was undone")
+	session_close(b_to_relay)
+	session_close(relay_from_b)
+}
