@@ -3,6 +3,7 @@ package zsp
 import "base:runtime"
 import "core:slice"
 import "core:strings"
+import "core:unicode/utf8"
 
 // Calls between devices.
 //
@@ -114,7 +115,7 @@ on_serve :: proc(s: ^Session, r: ^Reader) {
 	on := read_u8(r) == 1
 	method := string(read_bytes(r))
 	// Whether it may is asked when a call comes: rights come and go.
-	if r.bad || !scoped || s.role != .Open || len(method) == 0 || len(method) > MAX_METHOD {
+	if r.bad || !scoped || s.role != .Open || len(method) == 0 || len(method) > MAX_METHOD || !utf8.valid_string(method) {
 		r.bad = true
 		return
 	}
@@ -154,7 +155,7 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 	// A local client says how urgent its call is; a peer's lane says so for it.
 	urgency := read_u8(r) if local else (lane.urgency if lane != nil else URGENCY)
 	body := read_take(r, len(r.buf) - r.pos)
-	if r.bad || !scoped || n.keys == nil || len(who) > MAX_AS || urgency > URGENCY_LEAST {
+	if r.bad || !scoped || n.keys == nil || len(who) > MAX_AS || urgency > URGENCY_LEAST || !utf8.valid_string(method) || !utf8.valid_string(string(who)) {
 		r.bad = true
 		return
 	}
@@ -358,7 +359,7 @@ node_call :: proc(n: ^Node, device: Key32, scope: Scope, body: []byte) -> u64 {
 // Calls another device by a method, as this node's host, on a lane of the urgency given (0 most urgent, 7 least). 0 if
 // it cannot be. What is said back goes to Host.flow.
 node_call_method :: proc(n: ^Node, device: Key32, scope: Scope, method: string, body: []byte, urgency: u8 = URGENCY) -> u64 {
-	if n.keys == nil || len(method) == 0 || len(method) > MAX_METHOD || len(n.calls) >= MAX_CALLS || len(body) > CALL_WINDOW || urgency > URGENCY_LEAST {
+	if n.keys == nil || len(method) == 0 || len(method) > MAX_METHOD || !utf8.valid_string(method) || len(n.calls) >= MAX_CALLS || len(body) > CALL_WINDOW || urgency > URGENCY_LEAST {
 		return 0
 	}
 	if device == n.keys.device || .Call not_in device_rights(n, n.keys.device, scope) || .Call not_in device_rights(n, device, scope) {

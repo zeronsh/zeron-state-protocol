@@ -557,3 +557,97 @@ hosts_speak_at_once :: proc(t: ^testing.T) {
 	testing.expect(t, len(a.node.calls) == 1 && a.node.calls[0].ends[CALLER].id == keep)
 	testing.expect_value(t, len(b.node.calls), 1)
 }
+
+// Serve and Call method names, and Call's `for whom`, must be valid UTF-8 so every client decodes them alike.
+@(test)
+rpc_refuses_invalid_utf8_method_and_who :: proc(t: ^testing.T) {
+	state := seeded(32)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	a, b := s.nodes[0], s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+
+	bad_cases := [][]byte{{0x61, 0x6c, 0xff}, {0x61, 0x6c, 0xfe}}
+	good_method := "al\xef\xbf\xbd" // "al\uFFFD"
+
+	// 1. Local Serve with invalid UTF-8 method fails session as Malformed.
+	for bad in bad_cases {
+		ui := sim_client(&s, a)
+		defer session_close(ui)
+		sim_settle(&s)
+		f: [dynamic]byte
+		defer delete(f)
+		at := frame_begin(&f, .Serve)
+		write_varint(&f, 1)
+		write_u8(&f, 1)
+		write_bytes(&f, bad)
+		frame_end(&f, at)
+		testing.expectf(t, !session_input(ui, f[:]) && ui.fault == .Malformed, "Serve accepted invalid UTF-8 method %x", bad)
+	}
+
+	// 2. Local Call with invalid UTF-8 method fails session as Malformed.
+	for bad in bad_cases {
+		ui := sim_client(&s, a)
+		defer session_close(ui)
+		sim_settle(&s)
+		f: [dynamic]byte
+		defer delete(f)
+		at := frame_begin(&f, .Call)
+		write_varint(&f, 1)
+		dev := b.keys.device
+		append(&f, ..dev[:])
+		write_varint(&f, 1)
+		write_bytes(&f, bad)
+		write_bytes(&f, nil)
+		write_u8(&f, URGENCY)
+		append(&f, "hi")
+		frame_end(&f, at)
+		testing.expectf(t, !session_input(ui, f[:]) && ui.fault == .Malformed, "local Call accepted invalid UTF-8 method %x", bad)
+	}
+
+	// 3. node_call_method refuses invalid UTF-8 method.
+	for bad in bad_cases {
+		testing.expectf(t, node_call_method(&a.node, b.keys.device, 1, string(bad), nil) == 0, "node_call_method accepted invalid UTF-8 %x", bad)
+	}
+
+	// 4. Peer Call with invalid UTF-8 method or invalid UTF-8 who fails session as Malformed.
+	for bad in bad_cases {
+		for bad_who in ([]bool{false, true}) {
+			s2: Sim
+			sim_init(t, &s2, full = 2, partial = 0, relays = 0, ring = 64)
+			defer sim_destroy(&s2)
+			sim_link(&s2, 0, 1)
+			sim_settle(&s2)
+			f: [dynamic]byte
+			defer delete(f)
+			at := frame_begin(&f, .Call)
+			write_varint(&f, 1)
+			dev := s2.nodes[1].keys.device
+			append(&f, ..dev[:])
+			write_varint(&f, 1)
+			write_bytes(&f, transmute([]byte)string("m") if bad_who else bad)
+			write_bytes(&f, bad if bad_who else nil)
+			append(&f, "hi")
+			frame_end(&f, at)
+			peer_b := s2.links[0].b
+			testing.expectf(t, !session_input(peer_b, f[:]) && peer_b.fault == .Malformed, "peer Call accepted invalid UTF-8 (who=%v) %x", bad_who, bad)
+		}
+	}
+
+	// 5. Valid UTF-8 containing U+FFFD ("al\uFFFD") works for Serve and Call.
+	ca, cb := Caller{s = sim_client(&s, a)}, Caller{s = sim_client(&s, b)}
+	defer caller_destroy(&ca)
+	defer caller_destroy(&cb)
+	defer session_close(ca.s)
+	defer session_close(cb.s)
+	caller_serve(&cb, 1, good_method)
+	settle(&s, &ca, &cb)
+	caller_call(&ca, 1, b.keys.device, 1, good_method, "ok")
+	settle(&s, &ca, &cb)
+	testing.expect_value(t, len(cb.calls), 1)
+	testing.expect_value(t, len(ca.faults), 0)
+}
+
