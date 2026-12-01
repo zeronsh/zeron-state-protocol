@@ -477,6 +477,11 @@ _exec :: proc(op: ^Operation) {
 
 	debug("exec", op.type)
 
+	// ZSP: clear per-execution state so a detached operation re-executed after completion
+	// (including inside its own callback) does not see stale result/flags from the previous run
+	// (e.g. poll_exec seeing a previous event's op._impl.result != 0 and returning .Done).
+	op._impl = {}
+
 	result: Op_Result
 	switch op.type {
 	case .Accept:
@@ -1627,6 +1632,10 @@ timeout_and_delete :: proc(target: ^Operation) {
 			}
 		}
 
+		target._impl.next = nil
+		target._impl.prev = nil
+		target._impl.flags -= {.For_Kernel}
+
 	} else if .For_Kernel in target._impl.flags {
 		debug("adding delete event")
 
@@ -1641,6 +1650,7 @@ timeout_and_delete :: proc(target: ^Operation) {
 		// ZSP: until kqueue is given the deletion, which may be ticks away when the queue is full, it may say the event
 		// came, naming this operation: so it goes back to the pool only then, as one with a timer does (cleanup).
 		// Upstream put it back at once, and kqueue handed the loop an operation freed or reused.
+		target._impl.flags -= {.For_Kernel}
 		target._impl.flags += {.Deleted}
 	} else {
 		debug("remove without delete event, because target is not in kernel")

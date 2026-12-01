@@ -975,13 +975,15 @@ loop_times_out_a_sending_whose_poll_waited_for_room :: proc(t: ^testing.T) {
 	testing.expectf(t, st.err == nbio.TCP_Send_Error.Timeout, "sendfile err = %v, want Timeout", st.err)
 }
 
-// Associating a blocking pipe descriptor on POSIX/kqueue sets O_NONBLOCK so reads do not block the loop.
+// Associating a blocking descriptor on POSIX/kqueue sets O_NONBLOCK so operations do not block the loop.
 @(test)
 loop_sets_nonblocking_on_an_associated_handle :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
 
+	// 1. Blocking pipe: associate_handle sets O_NONBLOCK (nbio.read uses pread on POSIX/kqueue,
+	// which returns ESPIPE on pipes, so check the flag and non-blocking posix.read directly).
 	ends: [2]posix.FD
 	if !testing.expect(t, posix.pipe(&ends) == .OK) {
 		return
@@ -989,33 +991,67 @@ loop_sets_nonblocking_on_an_associated_handle :: proc(t: ^testing.T) {
 	defer posix.close(ends[0])
 	defer posix.close(ends[1])
 
-	h, aerr := nbio.associate_handle(uintptr(ends[0]))
-	if !testing.expectf(t, aerr == nil, "associate_handle failed: %v", aerr) {
+	_, paerr := nbio.associate_handle(uintptr(ends[0]))
+	if !testing.expectf(t, paerr == nil, "associate_handle(pipe) failed: %v", paerr) {
 		return
 	}
 	when ODIN_OS != .Linux {
-		flags := transmute(posix.O_Flags)(posix.fcntl(ends[0], .GETFL))
-		testing.expect(t, .NONBLOCK in flags, "associate_handle did not set O_NONBLOCK")
+		pflags := transmute(posix.O_Flags)(posix.fcntl(ends[0], .GETFL))
+		testing.expect(t, .NONBLOCK in pflags, "associate_handle did not set O_NONBLOCK on pipe")
+		probe: [1]byte
+		r := posix.read(ends[0], raw_data(probe[:]), len(probe))
+		err := posix.errno()
+		testing.expectf(t, r == -1 && (err == .EAGAIN || err == .EWOULDBLOCK),
+			"read on empty associated pipe returned %d errno=%v, want -1 EAGAIN/EWOULDBLOCK", r, err)
+	}
+
+	// 2. Blocking TCP socket associated via associate_handle: recv_poly must not block before data arrives.
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	at, _ := net.bound_endpoint(listener)
+	peer, derr := net.dial_tcp(at)
+	if !testing.expect(t, derr == nil) {
+		return
+	}
+	defer net.close(peer)
+	socket, _, aerr := net.accept_tcp(listener)
+	if !testing.expect(t, aerr == nil) {
+		return
+	}
+	defer net.close(socket)
+	testing.expect(t, net.set_blocking(socket, true) == nil)
+
+	_, haerr := nbio.associate_handle(uintptr(socket))
+	if !testing.expectf(t, haerr == nil, "associate_handle(socket) failed: %v", haerr) {
+		return
+	}
+	when ODIN_OS != .Linux {
+		sflags := transmute(posix.O_Flags)(posix.fcntl(posix.FD(socket), .GETFL))
+		testing.expect(t, .NONBLOCK in sflags, "associate_handle did not set O_NONBLOCK on socket")
 	}
 
 	Got :: struct {
 		done: bool,
 		n:    int,
-		err:  nbio.FS_Error,
+		err:  nbio.Recv_Error,
 	}
 	buf: [8]byte
 	got: Got
-	nbio.read_poly(h, 0, buf[:], &got, proc(op: ^nbio.Operation, g: ^Got) {
-		g^ = {true, op.read.read, op.read.err}
+	nbio.recv_poly(socket, {buf[:]}, &got, proc(op: ^nbio.Operation, g: ^Got) {
+		g^ = {true, op.recv.received, op.recv.err}
 	})
-	msg := "ok"
-	testing.expect(t, posix.write(ends[1], raw_data(msg), len(msg)) == len(msg))
+	msg := transmute([]byte)string("ok")
+	sent, serr := net.send_tcp(peer, msg)
+	testing.expect(t, serr == nil && sent == len(msg))
 
 	start := time.tick_now()
 	for !got.done && time.tick_since(start) < 2 * time.Second {
 		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
 	}
 	testing.expectf(t, got.done && got.err == nil && string(buf[:got.n]) == "ok",
-		"read ended %v err=%v got=%q", got.done, got.err, string(buf[:got.n]))
+		"recv ended %v err=%v got=%q", got.done, got.err, string(buf[:got.n]))
 }
 

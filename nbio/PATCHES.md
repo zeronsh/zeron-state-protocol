@@ -335,10 +335,10 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 
 ### Callback reentrancy on `sendfile` progress and detached operations with timeouts
 - **Platform:** Windows, macOS, the BSDs, Linux.
-- **Symptom:** calling `remove(op)` from a `sendfile` `progress_updates` callback crashed on Windows (`assert(op._impl.timeout != REMOVED)` because `sendfile_exec` had already started the next `TransmitFile`) and re-queued the socket on kqueue. Re-executing a detached operation with a timeout inside `op.cb(op)` cancelled the newly armed timeout afterward on Windows and kqueue.
-- **Upstream:** `handle_completed`/`maybe_callback` and `sendfile_callback`/`sendfile_exec` (`impl_windows.odin`, `impl_posix.odin`, `impl_linux.odin`).
+- **Symptom:** calling `remove(op)` from a `sendfile` `progress_updates` callback crashed on Windows (`assert(op._impl.timeout != REMOVED)` because `sendfile_exec` had already started the next `TransmitFile`) and re-queued the socket on kqueue. Re-executing a detached operation with a timeout inside `op.cb(op)` cancelled the newly armed timeout afterward on Windows and kqueue, and on kqueue `_exec` left stale `op._impl` state (`result`, `flags`) from the previous completion (triggering `assert(result == .Pending)` in `_exec` on `.Poll`).
+- **Upstream:** `_exec`, `handle_completed`/`maybe_callback`, `timeout_and_delete`, and `sendfile_callback`/`sendfile_exec` (`impl_windows.odin`, `impl_posix.odin`, `impl_linux.odin`).
 - **Status:** no issue.
-- **Ours:** cancel any linked timeout and snapshot `op.detached` before calling `op.cb(op)`, and invoke `sendfile`'s `progress_updates` callback before issuing the next chunk (checking removal afterward).
+- **Ours:** reset `op._impl` at the start of `impl_posix._exec` (and clear `.For_Kernel`/links in `timeout_and_delete`), cancel any linked timeout and snapshot `op.detached` before calling `op.cb(op)`, and invoke `sendfile`'s `progress_updates` callback before issuing the next chunk (checking removal afterward).
 - **Tests:** `loop_lets_a_sending_remove_itself_on_progress`, `loop_keeps_the_timeout_of_a_detached_op_reexecuted_in_its_callback`.
 
 ### `sendfile` poll timeout dropped on full SQ ring, `open` path leaked on retry, and POSIX `sendfile` timeout / `O_NONBLOCK` bugs
