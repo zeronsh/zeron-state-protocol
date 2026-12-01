@@ -816,3 +816,206 @@ in_place_for_test :: proc(t: ^testing.T, fd, number: posix.FD) -> posix.FD {
 	posix.fcntl(number, .SETFD, i32(posix.FD_CLOEXEC))
 	return number
 }
+
+// A file's sending whose socket takes no more times out with TCP_Send_Error.Timeout. On kqueue
+// (macOS, the BSDs), timeout_and_delete wrote target.send.err instead of target.sendfile.err,
+// leaving op.sendfile.err nil when the sending timed out.
+@(test)
+loop_times_out_a_stalled_sending :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test)
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+
+	dir, derr := os.make_directory_temp("", "zsp-nbio-sfto-*", context.temp_allocator)
+	testing.expect(t, derr == nil)
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/sent", dir)
+	SIZE :: 4 << 20
+	content := make([]byte, SIZE)
+	defer delete(content)
+	testing.expect(t, os.write_entire_file(path, content) == nil)
+	file, oerr := nbio.open_sync(path)
+	if !testing.expectf(t, oerr == nil, "could not open: %v", oerr) {
+		return
+	}
+	defer posix.close(posix.FD(file))
+
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	socket, peer := connection_for_test(t, listener)
+	defer net.close(socket)
+	defer net.close(peer)
+
+	// Fill the socket's send buffer so sendfile blocks waiting for write readiness.
+	net.set_blocking(socket, false)
+	fill: [64 << 10]byte
+	for {
+		n, serr := net.send_tcp(socket, fill[:])
+		if n <= 0 || serr != nil {
+			break
+		}
+	}
+
+	Result :: struct {
+		done: bool,
+		err:  nbio.Send_File_Error,
+	}
+	r: Result
+	nbio.sendfile_poly(socket, file, &r, proc(op: ^nbio.Operation, r: ^Result) {
+		r^ = {true, op.sendfile.err}
+	}, nbytes = SIZE, timeout = 60 * time.Millisecond)
+
+	start := time.tick_now()
+	for !r.done && time.tick_since(start) < 2 * time.Second {
+		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
+	}
+	testing.expectf(t, r.done, "stalled sendfile never timed out")
+	testing.expectf(t, r.err == nbio.TCP_Send_Error.Timeout, "stalled sendfile err = %v, want Timeout", r.err)
+}
+
+// On Linux, when sendfile hits -EAGAIN while the io_uring SQ ring is full, its internal poll_op
+// waits in unqueued: its deadline must still be linked when poll_exec runs from _flush_unqueued.
+@(test)
+loop_times_out_a_sending_whose_poll_waited_for_room :: proc(t: ^testing.T) {
+	sync.guard(&sending_for_test)
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors)
+
+	dir, derr := os.make_directory_temp("", "zsp-nbio-sfpoll-*", context.temp_allocator)
+	testing.expect(t, derr == nil)
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/sent", dir)
+	SIZE :: 4 << 20
+	content := make([]byte, SIZE)
+	defer delete(content)
+	testing.expect(t, os.write_entire_file(path, content) == nil)
+	file, oerr := nbio.open_sync(path)
+	if !testing.expectf(t, oerr == nil, "could not open: %v", oerr) {
+		return
+	}
+	defer posix.close(posix.FD(file))
+
+	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	defer net.close(listener)
+	socket, peer := connection_for_test(t, listener)
+	defer net.close(socket)
+	defer net.close(peer)
+
+	net.set_blocking(socket, false)
+	fill: [64 << 10]byte
+	for {
+		n, serr := net.send_tcp(socket, fill[:])
+		if n <= 0 || serr != nil {
+			break
+		}
+	}
+
+	ends: [2]posix.FD
+	if !testing.expect(t, posix.pipe(&ends) == .OK) {
+		return
+	}
+	defer posix.close(ends[0])
+	defer posix.close(ends[1])
+	pipe_w, aerr := nbio.associate_handle(uintptr(ends[1]))
+	if !testing.expect(t, aerr == nil) {
+		return
+	}
+
+	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
+	BATCH :: 128 // matches _flush_completions's cqes buffer so the 128th write triggers a second copy_cqes pass
+	State :: struct {
+		far:    []^nbio.Operation,
+		writes: int,
+		done:   bool,
+		err:    nbio.Send_File_Error,
+	}
+	st: State
+	st.far = make([]^nbio.Operation, RING, context.temp_allocator)
+	one := [1]byte{'x'}
+	for _ in 0 ..< BATCH {
+		nbio.write_poly(pipe_w, 0, one[:], &st, proc(_: ^nbio.Operation, st: ^State) {
+			st.writes += 1
+			if st.writes == BATCH {
+				time.sleep(5 * time.Millisecond)
+				for &op in st.far {
+					op = nbio.timeout(10 * time.Second, proc(_: ^nbio.Operation) {})
+				}
+			}
+		})
+	}
+	sf := nbio.sendfile_poly(socket, file, &st, proc(op: ^nbio.Operation, st: ^State) {
+		st.done = true
+		st.err = op.sendfile.err
+	}, nbytes = SIZE, timeout = 80 * time.Millisecond)
+
+	start := time.tick_now()
+	for !st.done && time.tick_since(start) < 2 * time.Second {
+		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
+	}
+	if !st.done {
+		nbio.remove(sf)
+	}
+	for op in st.far {
+		if op != nil {
+			nbio.remove(op)
+		}
+	}
+	testing.expectf(t, st.done, "sendfile whose poll waited for ring room never timed out")
+	testing.expectf(t, st.err == nbio.TCP_Send_Error.Timeout, "sendfile err = %v, want Timeout", st.err)
+}
+
+// Associating a blocking pipe descriptor on POSIX/kqueue sets O_NONBLOCK so reads do not block the loop.
+@(test)
+loop_sets_nonblocking_on_an_associated_handle :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+
+	ends: [2]posix.FD
+	if !testing.expect(t, posix.pipe(&ends) == .OK) {
+		return
+	}
+	defer posix.close(ends[0])
+	defer posix.close(ends[1])
+
+	h, aerr := nbio.associate_handle(uintptr(ends[0]))
+	if !testing.expectf(t, aerr == nil, "associate_handle failed: %v", aerr) {
+		return
+	}
+	when ODIN_OS != .Linux {
+		flags := transmute(posix.O_Flags)(posix.fcntl(ends[0], .GETFL))
+		testing.expect(t, .NONBLOCK in flags, "associate_handle did not set O_NONBLOCK")
+	}
+
+	Got :: struct {
+		done: bool,
+		n:    int,
+		err:  nbio.FS_Error,
+	}
+	buf: [8]byte
+	got: Got
+	nbio.read_poly(h, 0, buf[:], &got, proc(op: ^nbio.Operation, g: ^Got) {
+		g^ = {true, op.read.read, op.read.err}
+	})
+	msg := "ok"
+	testing.expect(t, posix.write(ends[1], raw_data(msg), len(msg)) == len(msg))
+
+	start := time.tick_now()
+	for !got.done && time.tick_since(start) < 2 * time.Second {
+		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
+	}
+	testing.expectf(t, got.done && got.err == nil && string(buf[:got.n]) == "ok",
+		"read ended %v err=%v got=%q", got.done, got.err, string(buf[:got.n]))
+}
+
