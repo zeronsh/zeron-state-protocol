@@ -4968,3 +4968,321 @@ sweep_2c_revoked_vouch_impersonates_forever :: proc(t: ^testing.T) {
 	sim_check(&s)
 }
 
+// Neon 2 review HIGH 1: keyless relay poisoning in a .Signed scope.
+// A revoked writer with its closed epoch-1 key can pad a backdated forged Bundle with 25*n zero bytes
+// (meeting cell_lawful's minimum sealed length with as = nil) and name another author's pieces.
+// In .Signed scopes, bundle kills and refusals must be restricted to the SAME cleartext author so a
+// keyless relay never erases or refuses another author's pieces or bundles.
+@(test)
+sweep_2b_keyless_relay_poisoning_blocked :: proc(t: ^testing.T) {
+	state := seeded(204)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	alice, bob, eve, relay := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3]
+	sim_level(&s)
+	sim_link(&s, 0, 3) // alice <-> relay
+	sim_link(&s, 1, 3) // bob   <-> relay
+	sim_settle(&s)
+
+	inject_cells :: proc(sender, receiver: ^Session, cells: []Cell) {
+		sender.seq_out += 1
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Cells)
+		write_varint(&w, sender.seq_out)
+		prev: Id
+		for &c, i in cells {
+			write_cell(&w, &c, i > 0 && c.row == prev)
+			prev = c.row
+		}
+		frame_end(&w, at)
+		session_input(receiver, w[:])
+	}
+
+	make_padded_forged_bundle :: proc(bob: ^Sim_Node, row: Id, stamps: []Stamp, stamp: Stamp, roster: ^Roster) -> (Cell, bool) {
+		body := make([dynamic]byte, context.temp_allocator)
+		resize(&body, 4 + 16 * len(stamps) + 25 * len(stamps))
+		put_u32(body[:], u32(len(stamps)))
+		for st, i in stamps {
+			put_u64(body[4 + i * 16:], st.time)
+			put_u64(body[12 + i * 16:], st.salt)
+		}
+		// Remaining 25*len(stamps) bytes are zero-padded plaintext, meeting cell_lawful's minimum with as = nil.
+		b := Cell{row, DATA, .Bundle, stamp, body[:]}
+		ok := cell_valid(&b) && cell_seal(&bob.keys, roster, &b, 1, nil)
+		return b, ok
+	}
+
+	// 1. Alice writes 5 pieces to a row in scope 2 (.Signed, epoch 1).
+	row := node_id(&alice.node, 2)
+	place: [24]byte
+	put_u64(place[:], u64(2) << 32 | 5)
+	put_u64(place[8:], 5)
+	alice_text: Text
+	defer text_destroy(&alice_text)
+	parts := [5]string{"piece1 ", "piece2 ", "piece3 ", "piece4 ", "piece5"}
+	want_text := "piece1 piece2 piece3 piece4 piece5"
+	pieces: [5]Cell
+	stamps: [5]Stamp
+	batch := make([dynamic]Cell, context.temp_allocator)
+	append(&batch, Cell{row, PLACE, .Place, node_stamp(&alice.node), place[:]})
+	for part, i in parts {
+		text_insert(&alice_text, text_len(&alice_text), transmute([]byte)part, u64(i + 1))
+		st := node_stamp(&alice.node)
+		pb, ok := text_close(&alice_text, st)
+		testing.expect(t, ok)
+		stamps[i] = st
+		pieces[i] = Cell{row, DATA, .Piece, st, pb}
+		append(&batch, pieces[i])
+	}
+	testing.expect(t, node_write(&alice.node, batch[:]))
+	sim_settle(&s)
+
+	// Capture sealed piece copies on Alice for slot_refuses checks.
+	sealed_pieces: [5]Cell
+	for i in 0 ..< 5 {
+		c, ok := store_cell(&alice.node.store, row, DATA, .Piece, stamps[i])
+		testing.expect(t, ok)
+		sealed_pieces[i] = c
+		sealed_pieces[i].body = slice.clone(c.body)
+	}
+	defer for p in sealed_pieces { delete(p.body) }
+
+	// Also prepare a second row on Alice (not yet synced to relay) for reverse-order attack,
+	// and a third row with an honest Alice bundle for bundle-on-bundle cross-author protection.
+	row_rev := node_id(&alice.node, 2)
+	rev_text: Text
+	defer text_destroy(&rev_text)
+	rev_stamps: [5]Stamp
+	rev_batch := make([dynamic]Cell, context.temp_allocator)
+	append(&rev_batch, Cell{row_rev, PLACE, .Place, node_stamp(&alice.node), place[:]})
+	for part, i in parts {
+		text_insert(&rev_text, text_len(&rev_text), transmute([]byte)part, u64(100 + i))
+		st := node_stamp(&alice.node)
+		pb, ok := text_close(&rev_text, st)
+		testing.expect(t, ok)
+		rev_stamps[i] = st
+		append(&rev_batch, Cell{row_rev, DATA, .Piece, st, pb})
+	}
+	row_bun := node_id(&alice.node, 2)
+	bun_text: Text
+	defer text_destroy(&bun_text)
+	text_insert(&bun_text, 0, transmute([]byte)string("alice-bundled"), 200)
+	bun_ps := node_stamp(&alice.node)
+	bun_pb, ok_bpb := text_close(&bun_text, bun_ps)
+	testing.expect(t, ok_bpb)
+	alice_bundle := text_bundle({{row_bun, DATA, .Piece, bun_ps, bun_pb}}, context.temp_allocator)
+	alice_bundle.stamp = node_stamp(&alice.node)
+	testing.expect(t, node_write(&alice.node, {
+		{row_bun, PLACE, .Place, node_stamp(&alice.node), place[:]},
+		alice_bundle,
+	}))
+	sim_settle(&s)
+
+	// Disconnect Alice before committing row_rev so row_rev arrives AFTER Bob's forged bundle.
+	sim_cut(&s, 0)
+	testing.expect(t, node_write(&alice.node, rev_batch[:]))
+
+	// 2. Owner revokes Bob from Scope 2 and rotates Scope 2 to epoch 2, then time advances +60 s.
+	s.now += 1000
+	sim_level(&s)
+	testing.expect(t, test_amend(&s, alice, proc(s: ^Sim, d: ^Draft) {
+		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, 2, {})
+		d.scopes[1].rotate = true
+	}))
+	// Deliver the new roster to relay and Eve (Alice is currently unlinked from relay, so adopt directly on relay too).
+	testing.expect(t, node_adopt(&relay.node, alice.node.roster.bytes))
+	sim_settle(&s)
+
+	bob_until: u64
+	for g in roster_member(&relay.node.roster, bob.keys.device).grants {
+		if g.scope == 2 && .Write in g.rights {
+			bob_until = max(bob_until, g.until)
+		}
+	}
+	testing.expect(t, bob_until > 0)
+
+	s.now += 60_000
+	sim_level(&s)
+
+	// 3. Bob sends a backdated forged Bundle (as = nil, 125 zero bytes) stamped at bob_until naming all 5 of Alice's pieces.
+	forged, ok_f := make_padded_forged_bundle(bob, row, stamps[:], {bob_until, 0xaaaa}, &relay.node.roster)
+	testing.expect(t, ok_f)
+	testing.expect(t, cell_lawful(&relay.node.roster, &forged) && cell_authentic(&relay.node.roster, &forged))
+	bob_link := s.links[0] // only Bob<->relay remains
+	inject_cells(bob_link.a, bob_link.b, {forged})
+
+	// Relay must keep all 5 of Alice's pieces and refuse none of them.
+	kept, refused := 0, 0
+	for i in 0 ..< 5 {
+		if _, ok := store_cell(&relay.node.store, row, DATA, .Piece, stamps[i]); ok {
+			kept += 1
+		}
+		if slot_refuses(&relay.node.store, row, DATA, .Piece, stamps[i], sealed_pieces[i].body) {
+			refused += 1
+		}
+	}
+	testing.expectf(t, kept == 5, "keyless relay kept %d of 5 of Alice's pieces (want 5)", kept)
+	testing.expectf(t, refused == 0, "keyless relay refused %d of 5 of Alice's pieces (want 0)", refused)
+
+	// Also inject Bob's forged bundles for row_rev (arriving BEFORE Alice's 5 pieces) and row_bun (targeting Alice's Bundle).
+	forged_rev, ok_fr := make_padded_forged_bundle(bob, row_rev, rev_stamps[:], {bob_until, 0xbbbb}, &relay.node.roster)
+	testing.expect(t, ok_fr)
+	forged_bun, ok_fb := make_padded_forged_bundle(bob, row_bun, {bun_ps}, {bob_until, 0xcccc}, &relay.node.roster)
+	testing.expect(t, ok_fb)
+	inject_cells(bob_link.a, bob_link.b, {forged_rev, forged_bun})
+
+	// Alice's bundle on row_bun must still be on relay (cross-author subset bundle must not kill it).
+	_, alice_bun_on_relay := store_cell(&relay.node.store, row_bun, DATA, .Bundle, alice_bundle.stamp)
+	testing.expect(t, alice_bun_on_relay, "keyless relay allowed Bob's forged bundle to kill Alice's bundle")
+
+	// Simulate an uncheckpointed relay crash and restart: log replay must preserve Alice's pieces and bundle.
+	for len(s.links) > 0 {
+		sim_cut(&s, 0)
+	}
+	testing.expect(t, store_sync(&relay.node.store))
+	node_destroy(&relay.node)
+	sim_boot(&s, relay)
+	kept_after_replay := 0
+	for i in 0 ..< 5 {
+		if _, ok := store_cell(&relay.node.store, row, DATA, .Piece, stamps[i]); ok {
+			kept_after_replay += 1
+		}
+	}
+	testing.expectf(t, kept_after_replay == 5, "after uncheckpointed replay relay kept %d of 5 of Alice's pieces (want 5)", kept_after_replay)
+	_, alice_bun_after_replay := store_cell(&relay.node.store, row_bun, DATA, .Bundle, alice_bundle.stamp)
+	testing.expect(t, alice_bun_after_replay, "after uncheckpointed replay relay lost Alice's bundle")
+
+	// 4. Reconnect Alice (uploads row_rev AFTER Bob's forged_rev) and connect fresh keyed Eve.
+	sim_link(&s, 0, 3) // alice <-> relay
+	sim_link(&s, 2, 3) // eve   <-> relay
+	sim_settle(&s)
+
+	read_row :: proc(x: ^Sim_Node, row: Id) -> string {
+		txt: Text
+		defer text_destroy(&txt)
+		scan := row_scan(&x.node.store, row, DATA, DATA)
+		for c in row_next(&x.node.store, &scan) {
+			c := c
+			if cell_open(&x.keys, &x.node.roster, &c) {
+				text_apply(&txt, &c)
+			}
+		}
+		buf := make([dynamic]byte, context.temp_allocator)
+		text_read(&txt, &buf)
+		return string(buf[:])
+	}
+
+	testing.expect_value(t, read_row(alice, row), want_text)
+	testing.expect_value(t, read_row(eve, row), want_text)
+	testing.expect_value(t, read_row(alice, row_rev), want_text)
+	testing.expect_value(t, read_row(eve, row_rev), want_text)
+	testing.expect_value(t, read_row(eve, row_bun), "alice-bundled")
+}
+
+// Neon 2 review HIGH 2: apply and slot_refuses must be confluent when a Piece P2 shares the stamp of
+// an earlier Bundle B1 and a later Bundle B2 = {P2} names that stamp without containing B1's pieces.
+// bundle_has must kill and refuse only .Piece cells; bundle-on-bundle absorption is by
+// stamp_less && bundle_subset alone.
+@(test)
+sweep_2b_bundle_stamp_collision_confluent :: proc(t: ^testing.T) {
+	row := Id{1 << 32, 1}
+	s1 := Stamp{10 << 16, 1}
+	s2 := Stamp{20 << 16, 2}
+	s3 := Stamp{30 << 16, 3}
+	s4 := Stamp{40 << 16, 4}
+
+	t1: Text
+	defer text_destroy(&t1)
+	text_insert(&t1, 0, transmute([]byte)string("hello"), 1)
+	p1_body, ok1 := text_close(&t1, s1)
+	testing.expect(t, ok1)
+	p1 := Cell{row, DATA, .Piece, s1, p1_body}
+
+	b1 := text_bundle({p1})
+	defer delete(b1.body)
+	b1.stamp = s2 // B1's stamp collides with P2's stamp!
+
+	t2: Text
+	defer text_destroy(&t2)
+	text_insert(&t2, 0, transmute([]byte)string(" world"), 2)
+	p2_body, ok2 := text_close(&t2, s2)
+	testing.expect(t, ok2)
+	p2 := Cell{row, DATA, .Piece, s2, p2_body}
+
+	b2 := text_bundle({p2})
+	defer delete(b2.body)
+	b2.stamp = s3 // B2 names s2 (P2's stamp, which is also B1's stamp), but does NOT contain P1!
+
+	b3 := text_bundle({b1, b2})
+	defer delete(b3.body)
+	b3.stamp = s4
+
+	run_order :: proc(t: ^testing.T, order: []Cell) -> (text: string, keys: [dynamic]Key) {
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		st: Store
+		testing.expect(t, store_open(&st, memory_disk(&m)))
+		defer store_close(&st)
+		for c in order {
+			store_commit(&st, {c})
+		}
+		txt: Text
+		defer text_destroy(&txt)
+		scan := row_scan(&st, order[0].row, DATA, DATA)
+		for leaf in tree_next(&scan) {
+			append(&keys, leaf.key)
+			c, at := cell_unkey(leaf)
+			c.body = log_bytes(&st, at.off, at.len)
+			text_apply(&txt, &c)
+		}
+		buf := make([dynamic]byte, context.temp_allocator)
+		text_read(&txt, &buf)
+		return string(buf[:]), keys
+	}
+
+	// All 6 arrival orders of (P1, B1, B2) must yield the exact same cell set {B1, B2} and text "hello world".
+	orders := [6][3]Cell{
+		{p1, b1, b2},
+		{p1, b2, b1},
+		{b1, p1, b2},
+		{b1, b2, p1},
+		{b2, p1, b1},
+		{b2, b1, p1},
+	}
+	want_keys: [dynamic]Key
+	defer delete(want_keys)
+	for ord, i in orders {
+		ord := ord
+		got_text, got_keys := run_order(t, ord[:])
+		defer if i > 0 { delete(got_keys) }
+		testing.expectf(t, got_text == "hello world", "order %d gave %q, want \"hello world\"", i, got_text)
+		testing.expectf(t, len(got_keys) == 2, "order %d kept %d cells, want 2 (B1 and B2)", i, len(got_keys))
+		if i == 0 {
+			want_keys = got_keys
+		} else {
+			testing.expectf(t, slice.equal(got_keys[:], want_keys[:]), "order %d cell keys %v != order 0 %v", i, got_keys[:], want_keys[:])
+		}
+	}
+
+	// And when P2 also arrives alongside (P1, B1, B2), B2 kills P2 without killing B1.
+	for ord, i in ([2][4]Cell{{p1, p2, b1, b2}, {b2, b1, p2, p1}}) {
+		ord := ord
+		got_text, got_keys := run_order(t, ord[:])
+		defer delete(got_keys)
+		testing.expectf(t, got_text == "hello world", "4-cell order %d gave %q", i, got_text)
+		testing.expectf(t, slice.equal(got_keys[:], want_keys[:]), "4-cell order %d diverged: %v != %v", i, got_keys[:], want_keys[:])
+	}
+
+	// Honest nested bundle B3 = {B1, B2} absorbs both B1 and B2 via stamp_less && bundle_subset in any order.
+	for ord, i in ([2][3]Cell{{b1, b2, b3}, {b3, b2, b1}}) {
+		ord := ord
+		got_text, got_keys := run_order(t, ord[:])
+		defer delete(got_keys)
+		testing.expectf(t, got_text == "hello world", "nested order %d gave %q", i, got_text)
+		testing.expectf(t, len(got_keys) == 1, "nested order %d kept %d cells, want 1 (B3)", i, len(got_keys))
+	}
+}
+
+

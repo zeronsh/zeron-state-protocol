@@ -315,7 +315,7 @@ start :: proc "c" (full: bool, age, bytes: f64) -> bool {
 		page_sync = proc(_: rawptr) -> bool {return page_sync()},
 		close = proc(_: rawptr) {},
 	}
-	zsp.node_init(&node, disk, space, &keys, full) or_return
+	zsp.node_init(&node, disk, space, &keys, full, roster = roster) or_return
 	if len(roster) > 0 && !zsp.node_resume(&node, before, roster) {
 		report(.Warning, "the saved roster is not sound")
 	}

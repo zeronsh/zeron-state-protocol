@@ -257,7 +257,7 @@ bundle_cut :: proc(r: ^Roster, c: ^Cell, author: u64) {
 }
 
 // Who wrote an open cell: a device, and whose name it goes by. Only a signed scope says; and for another than the
-// roster has it belong to, only a device that may vouch for them both at cell_reach and in its current grant.
+// roster has it belong to, only a device whose current grant lets it vouch for them.
 @(require_results)
 cell_author :: proc(r: ^Roster, c: ^Cell, by: By) -> (device: Key32, subject: []byte, vouched, ok: bool) {
 	if by.member == 0 || int(by.member) > len(r.members) {
@@ -266,21 +266,10 @@ cell_author :: proc(r: ^Roster, c: ^Cell, by: By) -> (device: Key32, subject: []
 	m := &r.members[by.member - 1]
 	scope := row_scope(c.row)
 	subject = m.subject
-	if len(by.as) > 0 && member_vouches(m, scope, cell_reach(c)) && .Vouch in member_rights(m, scope) {
+	if len(by.as) > 0 && .Vouch in member_rights(m, scope) {
 		subject, vouched = by.as, true
 	}
 	return m.device, subject, vouched, true
-}
-
-// Whether a member is believed about whom it speaks for, or was at some time.
-@(require_results)
-member_vouches :: proc(m: ^Member, scope: Scope, time: u64) -> bool {
-	for g in m.grants {
-		if g.scope == scope && .Vouch in g.rights && (g.until == 0 || time <= g.until) {
-			return true
-		}
-	}
-	return false
 }
 
 // Whether a sealed cell may exist. In a signed scope authority travels with the cell, and anyone, keys or

@@ -469,11 +469,7 @@ plain_values :: proc(w: ^World, id: zsp.Id, c: ^Column) -> []Plain {
 			scope := zsp.row_scope(id)
 			name := string(m.subject)
 			if len(by.as) > 0 && .Vouch in zsp.member_rights(&m, scope) {
-				for g in m.grants {
-					if .Vouch in g.rights && g.scope == scope && (g.until == 0 || zsp.cell_reach(&cell) <= g.until) {
-						name = string(by.as)
-					}
-				}
+				name = string(by.as)
 			}
 			if name != "" {
 				append(&out, Plain{bytes = name})

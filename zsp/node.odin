@@ -144,7 +144,7 @@ Report :: struct {
 	before, after: int,
 }
 
-node_init :: proc(n: ^Node, disk: Disk, space: Key32, keys: ^Keyring, full: bool, ring := 256) -> bool {
+node_init :: proc(n: ^Node, disk: Disk, space: Key32, keys: ^Keyring, full: bool, ring := 256, roster: []byte = nil) -> bool {
 	// Storage that may answer "not yet" is a relay's: what a node does on behalf of its clients, and what a partial
 	// replica does to stay so, is not undone a step at a time.
 	if disk.missed != nil && (keys != nil || !full) {
@@ -155,7 +155,22 @@ node_init :: proc(n: ^Node, disk: Disk, space: Key32, keys: ^Keyring, full: bool
 	n.full = full
 	n.next_id = 1
 	n.own = keys != nil && !full
+	hint: Roster
+	defer {
+		n.store.scope_roster = &n.roster
+		roster_destroy(&hint)
+	}
+	if len(roster) > 0 {
+		if parsed, ok := roster_parse(roster, space, nil); ok {
+			hint = parsed
+			n.store.scope_roster = &hint
+		}
+	}
+	if n.store.scope_roster == nil {
+		n.store.scope_roster = &n.roster
+	}
 	store_open(&n.store, disk, ring) or_return
+	n.store.scope_roster = &n.roster
 	n.store.events.dropped, n.store.events.dropped_data = node_dropped, n
 	if keys != nil && full && n.whole {
 		// A full replica says it holds what others give it, and they forget it: its outbox names none of that, and is
