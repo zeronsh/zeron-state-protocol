@@ -45,9 +45,10 @@ jobs:
           esac
           mkdir -p ~/tools && cd ~/tools
           # Each on its own line, and failing on an HTTP error: bash -e stops at no command of an `a && b` that fails but its last.
-          curl -fsSLo lune.zip https://github.com/lune-org/lune/releases/download/v0.11.1/lune-0.11.1-$lune.zip
+          # Tried again on any error, a few times: GitHub's release downloads at times answer 618 or 5xx for a moment.
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o lune.zip https://github.com/lune-org/lune/releases/download/v0.11.1/lune-0.11.1-$lune.zip
           unzip -qo lune.zip
-          curl -fsSLo luau.zip https://github.com/luau-lang/luau/releases/download/0.748/luau-$luau.zip
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o luau.zip https://github.com/luau-lang/luau/releases/download/0.748/luau-$luau.zip
           unzip -qo luau.zip
           echo "$HOME/tools" >> "$GITHUB_PATH"
       # What node needs, ./x installs, as it would on a fresh checkout anywhere.

@@ -99,9 +99,9 @@ jobs:
             Windows) lune=windows-x86_64; luau=windows ;;
           esac
           mkdir -p ~/tools && cd ~/tools
-          curl -fsSLo lune.zip https://github.com/lune-org/lune/releases/download/v0.11.1/lune-0.11.1-$lune.zip
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o lune.zip https://github.com/lune-org/lune/releases/download/v0.11.1/lune-0.11.1-$lune.zip
           unzip -qo lune.zip
-          curl -fsSLo luau.zip https://github.com/luau-lang/luau/releases/download/0.748/luau-$luau.zip
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o luau.zip https://github.com/luau-lang/luau/releases/download/0.748/luau-$luau.zip
           unzip -qo luau.zip
           echo "$HOME/tools" >> "$GITHUB_PATH"
       - name: toolchain
