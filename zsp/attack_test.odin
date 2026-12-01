@@ -2635,6 +2635,7 @@ watch_flood_init :: proc(t: ^testing.T, f: ^Watch_Flood, seed: u64) {
 	sim_init(t, &f.s, 3, 0, 1, 64)
 	x := f.s.nodes[0]
 	x.node.now = sim_now(&f.s, x)
+	x.node.mono = x.node.now
 	d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
 	d.random = sim_random
 	draft_revoke(&d, f.s.nodes[2].keys.device, 1)
