@@ -60,8 +60,8 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 LOWs go to docs/backlog.md.
 
 - Neon (core, on b91e489):
-  - HIGH 1: the global clock is poisoned by +LEAP cells (live dropped in all scopes; skewed peers kicked). Gemini agent requested.
-  - HIGH 2a/b/c: Signed-scope backdating by revoked writers (Grave wipes, empty Bundles erase others' Pieces, a revoked Vouch impersonates). DESIGN question with the coordinator; recommended: tonight, mitigate b and c in code; a design doc for a and the general closed-epoch rule.
+  - HIGH 1: the global clock is poisoned by +LEAP cells. Gemini 'ZSP fixer: clock', 01a963dc-1c35-4959-a46a-b165fa7e83fc.
+  - HIGH 2a/b/c: Signed-scope backdating by revoked writers (Grave wipes, empty Bundles erase others' Pieces, a revoked Vouch impersonates). Decided (the coordinator): 2b and 2c mitigations tonight, Gemini 'ZSP fixer: signed-scope mitigations', 2c8beaab-1b00-43b5-a884-d14fdac1d365. 2a and the general rule: docs/design/closed-epoch-bounds.md from tomorrow, the first open HIGH in backlog. The rule must evaluate identically on every replica (signed into the revoking roster), never local arrival time.
   - HIGH 3: peer_full Synced narrows client windows.
   - HIGH 4: text_piece is missing the open-piece guard (divergence).
   - HIGH 5: roster fork, cell_reopen uses the wrong roster (deletes own cells).
