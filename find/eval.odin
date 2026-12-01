@@ -27,17 +27,21 @@ Eval :: struct {
 
 @(private)
 Eval_Node :: struct {
-	p: ^Pred,
-	s: ^Scope,
+	p:      ^Pred,
+	s:      ^Scope,
+	parent: ^Pred, // nil for root
 }
 
 @(private)
 Eval_Costly :: struct {
-	s:      ^Scope,
-	leaves: [dynamic]^Pred,
-	found:  [dynamic]Set,
-	it:     Set_Iterator, // over s.all
-	begun:  bool,
+	s:       ^Scope,
+	leaves:  [dynamic]^Pred,
+	parents: [dynamic]^Pred,
+	found:   [dynamic]Set,
+	it:      Set_Iterator, // over s.all
+	begun:   bool,
+	scanned: bool,
+	folded:  int,
 }
 
 // Whether a predicate is to be found a little at a time: one with a leaf only rows' cells can say, or a join.
@@ -56,31 +60,33 @@ pred_hard :: proc(p: ^Pred) -> bool {
 
 @(private)
 eval_begin :: proc(e: ^Eval, s: ^Scope, p: ^Pred) {
-	walk :: proc(e: ^Eval, s: ^Scope, p: ^Pred) {
+	walk :: proc(e: ^Eval, s: ^Scope, p, parent: ^Pred) {
 		inner := s
 		if p.op == .Ref || p.op == .Back {
 			inner = index_scope(s.x, p.scope)
 		}
 		for &k in p.kids {
-			walk(e, inner, &k)
+			walk(e, inner, &k, p)
 		}
 		if p.held != nil && leaf_unkeyed(p) {
 			for &c in e.costly {
 				if c.s == s {
 					append(&c.leaves, p)
+					append(&c.parents, parent)
 					append(&c.found, Set{})
 					return
 				}
 			}
 			c := Eval_Costly{s = s}
 			append(&c.leaves, p)
+			append(&c.parents, parent)
 			append(&c.found, Set{})
 			append(&e.costly, c)
 			return
 		}
-		append(&e.order, Eval_Node{p, s})
+		append(&e.order, Eval_Node{p, s, parent})
 	}
-	walk(e, s, p)
+	walk(e, s, p, nil)
 }
 
 @(private)
@@ -94,6 +100,7 @@ eval_destroy :: proc(e: ^Eval) {
 			set_destroy(&set)
 		}
 		delete(c.found)
+		delete(c.parents)
 		delete(c.leaves)
 	}
 	delete(e.costly)
@@ -102,51 +109,89 @@ eval_destroy :: proc(e: ^Eval) {
 	e^ = {}
 }
 
+// Folds a finished part into its And/Or parent's running accumulator so at most one Set per open level is held;
+// unary parents (Not/Ref/Back) and the root keep the part directly under `p`.
+@(private)
+eval_fold :: proc(e: ^Eval, p, parent: ^Pred, part: Set, work: ^int) {
+	part := part
+	if parent != nil && (parent.op == .And || parent.op == .Or) {
+		if acc, ok := &e.done[parent]; ok {
+			if parent.op == .And {
+				before := acc.count
+				set_and(acc, &part)
+				work^ -= 1 + before / 64
+			} else {
+				set_or(acc, &part)
+				work^ -= 1 + acc.count / 64
+			}
+			set_destroy(&part)
+		} else {
+			e.done[parent] = part
+			work^ -= 1
+		}
+		return
+	}
+	e.done[p] = part
+}
+
 // Some more of it, as far as `work` lets it go. True once it is all found: the rows the whole holds for, then, are
 // e.done[p], p the whole.
 @(private)
 eval_step :: proc(e: ^Eval, work: ^int, asked: ^int) -> bool {
 	// The leaves only rows' cells say, each row of their scope asked of them all at once.
 	for &c in e.costly {
+		if len(c.leaves) == 0 {
+			continue
+		}
 		if !c.begun {
 			c.it = set_iterator(&c.s.all)
 			c.begun = true
 		}
-		for {
+		if !c.scanned {
+			for {
+				if work^ <= 0 {
+					return false
+				}
+				runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+				row := set_next(&c.it) or_break
+				work^ -= 1 + len(c.leaves)
+				asked^ += 1
+				r: Row
+				h := Holds{work = -1}
+				for leaf, i in c.leaves {
+					if row_holds(c.s, leaf, row, &r, &h) {
+						set_add(&c.found[i], row)
+					}
+				}
+			}
+			c.scanned = true
+		}
+		for c.folded < len(c.leaves) {
 			if work^ <= 0 {
 				return false
 			}
-			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-			row := set_next(&c.it) or_break
-			work^ -= 1 + len(c.leaves)
-			asked^ += 1
-			r: Row
-			h := Holds{work = -1}
-			for leaf, i in c.leaves {
-				if row_holds(c.s, leaf, row, &r, &h) {
-					set_add(&c.found[i], row)
-				}
-			}
-		}
-		for leaf, i in c.leaves {
-			e.done[leaf] = c.found[i]
-			c.found[i] = {}
+			eval_fold(e, c.leaves[c.folded], c.parents[c.folded], c.found[c.folded], work)
+			c.found[c.folded] = {}
+			c.folded += 1
 		}
 		clear(&c.leaves)
+		clear(&c.parents)
+		clear(&c.found)
+		c.folded = 0
 	}
 	for ; e.at < len(e.order); e.at += 1 {
-		if !eval_part(e, e.order[e.at], work) {
+		n := e.order[e.at]
+		if !eval_part(e, n, work) {
 			return false
 		}
-		n := e.order[e.at]
-		e.done[n.p] = e.part
-		for &k in n.p.kids {
-			// Each part is of one whole: what it was made of is needed no more.
-			if set, ok := &e.done[&k]; ok {
+		if n.p.op == .Not || n.p.op == .Ref || n.p.op == .Back {
+			// Each unary part consumes its single child, which is needed no more.
+			if set, ok := &e.done[&n.p.kids[0]]; ok {
 				set_destroy(set)
-				delete_key(&e.done, &k)
+				delete_key(&e.done, &n.p.kids[0])
 			}
 		}
+		eval_fold(e, n.p, n.parent, e.part, work)
 		e^ = {order = e.order, at = e.at, done = e.done, costly = e.costly}
 	}
 	return true
@@ -161,22 +206,20 @@ eval_part :: proc(e: ^Eval, n: Eval_Node, work: ^int) -> bool {
 	}
 	#partial switch p.op {
 	case .And:
-		for &k, i in p.kids {
-			if i == 0 {
-				e.part = set_clone(&e.done[&k])
-			} else {
-				set_and(&e.part, &e.done[&k])
-			}
-			work^ -= 1 + e.part.count / 64
-		}
 		if len(p.kids) == 0 {
 			e.part = set_clone(&s.all)
+			work^ -= 1 + e.part.count / 64
+		} else {
+			e.part = e.done[p]
+			delete_key(&e.done, p)
+			work^ -= 1
 		}
 	case .Or:
-		for &k in p.kids {
-			set_or(&e.part, &e.done[&k])
-			work^ -= 1 + e.part.count / 64
+		if len(p.kids) > 0 {
+			e.part = e.done[p]
+			delete_key(&e.done, p)
 		}
+		work^ -= 1
 	case .Not:
 		e.part = set_clone(&s.all)
 		set_and_not(&e.part, &e.done[&p.kids[0]])
