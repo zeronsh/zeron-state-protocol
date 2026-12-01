@@ -71,6 +71,7 @@ Pred :: struct {
 	ids:   []zsp.Id, // ascending
 	scope: zsp.Scope, // of the rows `kids[0]` is about
 	min, max: u64,
+	slots: Slots, // slots of this predicate's own scope whose change may directly affect it
 }
 
 Bound :: struct {

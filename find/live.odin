@@ -115,8 +115,9 @@ Live :: struct {
 	stale:   bool, // the page may have changed
 	renew:   bool, // and so may all of it
 	waited:  int, // the last said of how much of the index is made
-	judged:  u64, // the batch of changes it was last found whole for
-	job:     ^Job, // what it holds for, being found a few rows a turn, if it is
+	judged:   u64, // the batch of changes it was last found whole for
+	job:      ^Job, // what it holds for, being found a few rows a turn, if it is
+	restarts: int, // how many jobs in a row were cut short by continuing changes
 }
 
 // A question being found a little at a time (see Eval): one with a leaf only rows' cells can say, or a join, either of
@@ -124,9 +125,13 @@ Live :: struct {
 // done.
 @(private)
 Job :: struct {
-	eval:    Eval,
-	changed: Set, // that changed meanwhile, to be asked again at the end
-	asked:   int, // rows asked of its leaves only cells can say, so far
+	eval:       Eval,
+	rows:       Set, // once eval is done, the rows it found, kept while `changed` is asked again
+	done:       bool, // eval is done, and `rows` holds what it found
+	changed:    Set, // that changed meanwhile, to be asked again at the end
+	asked:      int, // rows asked of its leaves only cells can say, so far
+	eval_work:  int, // work eval_step did to produce `rows`
+	drain_work: int, // work spent re-asking `changed` so far
 }
 
 // The work each finder_run does at most of finding questions (as Eval counts it: a part, an entry, a row asked).
@@ -135,6 +140,10 @@ EVAL_STEP :: #config(ZSP_FIND_EVAL, 2048)
 // The work asking again rows that changed may take in a turn, at most, of all questions: past it, a question is found
 // afresh instead, a little at a time.
 CHANGED_STEP :: EVAL_STEP
+
+// After so many restarts cut short by continuing changes, allow one overshoot so the question is brought up to date.
+@(private)
+MAX_RESTARTS :: 2
 
 // Asks again a row that changed, as far as what is left of the turn's work for that lets it: ok false if that is not
 // enough, and the question is to be found afresh.
@@ -160,25 +169,51 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 			// The index says it all, at once.
 			set_destroy(&l.rows)
 			l.rows = pred_rows(s, &l.q.where_)
+			l.restarts = 0
 			return true
 		}
 		if work^ <= 0 {
 			return false
 		}
+		if l.restarts >= MAX_RESTARTS {
+			// Continuing changes kept cutting jobs short: finish once in full so the question is not starved forever,
+			// then go back to bounded turns.
+			e: Eval
+			eval_begin(&e, s, &l.q.where_)
+			defer eval_destroy(&e)
+			limit :: max(int) / 2
+			unbounded, asked := limit, 0
+			eval_step(&e, &unbounded, &asked)
+			l.f.worked += limit - unbounded
+			l.f.asked += asked
+			work^ = 0
+			set_destroy(&l.rows)
+			l.rows = e.done[&l.q.where_]
+			delete_key(&e.done, &l.q.where_)
+			l.restarts = 0
+			return true
+		}
 		l.job = new(Job)
 		eval_begin(&l.job.eval, s, &l.q.where_)
 	}
 	j := l.job
-	before, asked := work^, j.asked
-	done := eval_step(&j.eval, work, &j.asked)
-	l.f.worked += before - work^
-	l.f.asked += j.asked - asked
-	if !done {
-		return false
+	if !j.done {
+		before, asked := work^, j.asked
+		done := eval_step(&j.eval, work, &j.asked)
+		used := before - work^
+		j.eval_work += used
+		l.f.worked += used
+		l.f.asked += j.asked - asked
+		if !done {
+			return false
+		}
+		j.rows = j.eval.done[&l.q.where_]
+		delete_key(&j.eval.done, &l.q.where_)
+		eval_destroy(&j.eval)
+		j.done = true
 	}
-	// Those that changed while it was being found, asked again: as live_changed asks of a question found already, one
-	// at a time and each let go of once asked, so that what changes meanwhile is still asked.
-	rows := &j.eval.done[&l.q.where_]
+	// Those that changed while it was being found, asked again: one at a time, keeping `j.rows` and carrying any
+	// remaining `j.changed` forward into later turns' budgets.
 	for j.changed.count > 0 {
 		if work^ <= 0 {
 			return false
@@ -186,22 +221,43 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		it := set_iterator(&j.changed)
 		row, _ := set_next(&it)
-		holds, ok := live_reask(l, s, row)
+		if !set_has(&s.all, row) {
+			set_remove(&j.rows, row)
+			set_remove(&j.changed, row)
+			work^ -= 1
+			l.f.worked += 1
+			j.drain_work += 1
+			continue
+		}
+		work_before := work^
+		holds, ok, used := pred_holds_within(s, &l.q.where_, row, work^)
+		work^ -= used
+		l.f.worked += used
+		j.drain_work += used
 		if !ok {
-			// Too costly to ask again row by row this turn: found afresh.
-			job_drop(l)
+			if work_before == EVAL_STEP || j.drain_work > max(j.eval_work, EVAL_STEP) {
+				// Even a full turn's budget was not enough for one row, or draining has cost more than finding afresh.
+				job_drop(l)
+				l.restarts += 1
+			}
 			return false
 		}
-		if set_has(&s.all, row) && holds {
-			set_add(rows, row)
+		if holds {
+			set_add(&j.rows, row)
 		} else {
-			set_remove(rows, row)
+			set_remove(&j.rows, row)
 		}
 		set_remove(&j.changed, row)
+		if j.changed.count > 0 && j.drain_work > max(j.eval_work, EVAL_STEP) {
+			job_drop(l)
+			l.restarts += 1
+			return false
+		}
 	}
 	set_destroy(&l.rows)
-	l.rows = rows^
-	delete_key(&j.eval.done, &l.q.where_)
+	l.rows = j.rows
+	j.rows = {}
+	l.restarts = 0
 	job_drop(l)
 	return true
 }
@@ -211,6 +267,7 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 job_drop :: proc(l: ^Live) {
 	if j := l.job; j != nil {
 		eval_destroy(&j.eval)
+		set_destroy(&j.rows)
 		set_destroy(&j.changed)
 		free(j)
 		l.job = nil
@@ -620,13 +677,23 @@ finder_done :: proc(data: rawptr) {
 
 @(private)
 live_changed :: proc(l: ^Live, c: ^Changed) {
-	if l.job != nil && c.s.id == l.q.scope {
-		set_add(&l.job.changed, c.row) // asked again once it is found
+	if c.s.id != l.q.scope {
+		return
+	}
+	affects := c.gone || slots_overlap(c.slots, l.q.where_.slots)
+	if l.job != nil {
+		if affects {
+			set_add(&l.job.changed, c.row) // asked again once it is found
+		}
+		return
 	}
 	if !l.ready || l.renew || l.far.have {
 		return
 	}
-	if c.s.id != l.q.scope {
+	if !affects {
+		if set_has(&l.rows, c.row) && live_ordered(l, c) {
+			l.stale = true
+		}
 		return
 	}
 	if l.judged != l.f.batch {
@@ -690,6 +757,7 @@ live_touched :: proc(l: ^Live) {
 		// Asked again once it is found; or, where they are as many as all, it is found afresh.
 		if !pred_touched(l.f, index_scope(&l.f.x, l.q.scope), &l.q.where_, &l.job.changed) {
 			job_drop(l)
+			l.restarts += 1
 		}
 		return
 	}
@@ -760,8 +828,12 @@ pred_touched :: proc(f: ^Finder, s: ^Scope, p: ^Pred, out: ^Set) -> bool {
 			set_add(out, row)
 		}
 	}
+	want := p.kids[0].slots
+	if p.op == .Back {
+		want |= column_slots(&p.col)
+	}
 	for &c in f.changed {
-		if c.s != other {
+		if c.s != other || (!c.gone && !slots_overlap(c.slots, want)) {
 			continue
 		}
 		if p.op == .Ref {
@@ -840,7 +912,7 @@ finder_remake :: proc(f: ^Finder) {
 	index_follow(&f.x)
 	for l in f.live {
 		job_drop(l)
-		l.ready, l.renew, l.waited = false, true, 0
+		l.ready, l.renew, l.waited, l.restarts = false, true, 0, 0
 		query_prepare(&f.x, &l.q)
 		query_uses(&l.q, 1)
 		live_place(l)

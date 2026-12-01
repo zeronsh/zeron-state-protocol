@@ -897,8 +897,10 @@ row_reread :: proc(s: ^Scope, id: zsp.Id, slots: ^Slots, new: ^Arrived = nil) {
 		set_remove(&s.all, row)
 	}
 	x.unsaved += 1
+	all := EVERY_SLOT
+	told := &all if !known else slots
 	for w in x.watchers {
-		w.after(w.data, s, row, id, slots, !there)
+		w.after(w.data, s, row, id, told, !there)
 	}
 }
 
