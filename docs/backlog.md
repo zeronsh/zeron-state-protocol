@@ -104,10 +104,10 @@ callers distinguish transient backpressure from permanent refusal.
 - **Writes off the loop, stalls (f)** (branch `writes-off-loop`, 9758a86): the log written by the disk's threads, at
   most 1 MiB of writes held, with ordering proofs in host/disk_queue.odin and 5 tests. Left: a re-bench, 40 ASan runs,
   Windows and macOS runs, then a Tier 3 PR. The alternative, an 8 MiB bound, was measured and rejected.
-- **Monotonic deadlines** (branch `mono-deadlines`, 5d9b831): everything a node waits for timed by a clock that only
+- **Monotonic deadlines** (branch `mono-deadlines`, 5d9b831; a later rebase with a fix to find's tests on `mono-deadlines-wip`): everything a node waits for timed by a clock that only
   goes forward (live text kept, list ages, retention, the send window's round trips, a relay's handshake and storage
   waits, a tab's worker-kept timers). Needs a rebase and a full run.
-- **Bare wall-clock bounds in tests** (branch `wall-clock-sweep-wip`, WIP): host and zsp tests that bound a time
+- **Bare wall-clock bounds in tests** (branches `wall-clock-sweep-wip`, `-web-wip` and `-scripts-wip`, WIP, untested; Neon is sweeping them into one PR at the close-out): host and zsp tests that bound a time
   against a sleeping control thread or by what was done, rather than a bare number of ms, as #146 and #175 did. One PR
   sweeping every such bound is what's wanted. host.loop_fires_thousands_of_timeouts_on_time still fails at a load of
   20 or more and passes alone.
