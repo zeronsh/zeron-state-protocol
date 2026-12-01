@@ -264,3 +264,73 @@ link_is_not_turned_by_acknowledging_a_check_it_never_had :: proc(t: ^testing.T) 
 	testing.expectf(t, !(m.path.address == victim && m.path.trusted), "the link turned on the victim, trusted")
 	testing.expectf(t, m.elsewhere <= 3 * from_victim, "%v bytes sent to the victim, where %v seemed to come from", m.elsewhere, from_victim)
 }
+
+// A peer that would have the link turn on someone else guesses the check's answer: it says back a nonce it never had, as
+// though from the victim. A guess proves nothing: only the nonce drawn for the check, which went to the victim alone.
+@(test)
+link_is_not_turned_by_a_guessed_answer :: proc(t: ^testing.T) {
+	m: Moving
+	moving_init(t, &m, 4)
+	defer moving_destroy(&m)
+	a, b := &m.links[0], &m.links[1]
+	real := m.at
+	victim := address_v4(203, 0, 113, 66, 80)
+	m.seen_as = victim
+	b.want_probe = true
+	for moving_step(&m) && m.path.address != victim {
+	}
+	m.seen_as = real
+	from_victim := m.from_there
+	for m.path.checked == 0 && moving_step(&m) {
+	}
+	b.answer_due = [8]byte{}
+	b.want_probe = true
+	buf: [PACKET_MAX]byte
+	if forged := link_output(b, buf[:], m.now); testing.expect(t, forged != nil) {
+		moving_send(&m, 0, victim, forged)
+	}
+	m.mute = true
+	for _ in 0 ..< 20 {
+		link_write(a, 0, make([]byte, 4000, context.temp_allocator))
+		until := m.now + 50 * MS
+		for m.now < until && moving_step(&m) {
+		}
+	}
+	testing.expectf(t, !(m.path.address == victim && m.path.trusted), "the link turned on the victim, trusted, by a guessed answer")
+	testing.expectf(t, m.elsewhere <= 3 * from_victim, "%v bytes sent to the victim, where %v seemed to come from", m.elsewhere, from_victim)
+}
+
+// The right nonce, said back from somewhere the check did not go, as by a peer that had it from the victim, or from
+// someone on the victim's path: it proves nothing of the victim. Only an answer from where the check went proves that.
+@(test)
+link_is_not_turned_by_an_answer_from_elsewhere :: proc(t: ^testing.T) {
+	m: Moving
+	moving_init(t, &m, 5)
+	defer moving_destroy(&m)
+	a, b := &m.links[0], &m.links[1]
+	real := m.at
+	victim := address_v4(203, 0, 113, 66, 80)
+	m.seen_as = victim
+	b.want_probe = true
+	for moving_step(&m) && m.path.address != victim {
+	}
+	m.seen_as = real
+	from_victim := m.from_there
+	for m.path.checked == 0 && moving_step(&m) {
+	}
+	b.answer_due = a.check_nonce // the very nonce, though it never came here
+	b.want_probe = true
+	buf: [PACKET_MAX]byte
+	if answer := link_output(b, buf[:], m.now); testing.expect(t, answer != nil) {
+		moving_send(&m, 0, real, answer) // from the peer's own address, not the victim's
+	}
+	m.mute = true
+	for _ in 0 ..< 20 {
+		link_write(a, 0, make([]byte, 4000, context.temp_allocator))
+		until := m.now + 50 * MS
+		for m.now < until && moving_step(&m) {
+		}
+	}
+	testing.expectf(t, !(m.path.proven == victim), "the victim was proven by an answer from elsewhere")
+	testing.expectf(t, m.elsewhere <= 3 * from_victim, "%v bytes sent to the victim, where %v seemed to come from", m.elsewhere, from_victim)
+}
