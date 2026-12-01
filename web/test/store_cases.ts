@@ -817,6 +817,42 @@ if (process.platform !== "win32") {
   clearInterval(settling);
 }
 
+// A browser's volume with removal stalled before power loss: segment 0 filled, segment 1 written and settled, then
+// logTruncate cuts back into segment 0 and syncs while volume.remove never completes. After crash and reopen, segment 1's
+// cut tail does not resurrect as log. (Claude reviewer 3's #174 probe.)
+{
+  const SEG = 4096;
+  const volume = new MemoryVolume({ slow: true });
+  const openAt = async () => {
+    const settling = setInterval(() => volume.settle(), 1);
+    try {
+      return await Store.open(volume, SEG);
+    } finally {
+      clearInterval(settling);
+    }
+  };
+  const s = await openAt();
+  const data = new Uint8Array(6000).map((_, i) => (i * 7 + 1) & 255);
+  assert(s.logWrite(0, data.subarray(0, SEG)));
+  assert(s.logWrite(SEG, data.subarray(SEG)));
+  for (let i = 0; i < 50 && !s.settled; i++) volume.settle(), await turn();
+  assert(s.settled);
+  assert(s.logSync());
+  const remove = volume.remove.bind(volume);
+  volume.remove = () => new Promise<void>(() => {}); // power goes before any removal completes
+  s.logTruncate(1000);
+  assert(s.logSync());
+  volume.crash();
+  s.abandon();
+  volume.remove = remove;
+  const t = await openAt();
+  assert.equal(t.logEnd(), 1000, "segment 1's cut bytes resurrected after crash before async remove completed");
+  assert.equal(t.logRead(SEG, new Uint8Array(16)), false, "logRead past the cut succeeded after crash");
+  const settling = setInterval(() => volume.settle(), 1);
+  await t.letGo();
+  clearInterval(settling);
+}
+
 // On NodeVolume, segment removal runs synchronously before logSync returns and fsyncs the directory; and NodeVolume.openNow
 // closes both the file and directory fds if directory fsync or open fails.
 if (process.platform !== "win32") {
