@@ -2180,8 +2180,9 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 			many := 1 + rand.int_max(3)
 			for _ in 0 ..< many {
-				w.node.now += u64(rand.int_max(3000))
-				w.node.mono += u64(rand.int_max(3000))
+				after := u64(rand.int_max(3000))
+				w.node.now += after
+				w.node.mono += after
 				d := &docs[rand.int_max(len(docs))]
 				edits_made := 1 + rand.int_max(3)
 				for _ in 0 ..< edits_made {

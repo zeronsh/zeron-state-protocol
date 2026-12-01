@@ -115,8 +115,9 @@ list_of :: proc(scope: zsp.Scope, i: int) -> zsp.List {
 @(private)
 world_write :: proc(t: ^testing.T, w: ^World) {
 	n := &w.node
-	n.now += u64(rand.int_max(3000))
-	n.mono += u64(rand.int_max(3000))
+	after := u64(rand.int_max(3000))
+	n.now += after
+	n.mono += after
 	cells := make([dynamic]zsp.Cell, context.temp_allocator)
 	put :: proc(cells: ^[dynamic]zsp.Cell, slot: int, kind: zsp.Kind, body: []byte) {
 		append(cells, zsp.Cell{slot = zsp.Slot(slot), kind = kind, body = body})
