@@ -29,6 +29,9 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - the burst-loss rerun (default: keep SPEC, close link-heard-by-send): lan.
 - If Claude capacity fails, Gemini Neons fix by area: storage for Neon 2, networking for Neon 3, core for Neon. Tier 3 is reviewed by a different Neon.
 
+**Final sweep results:**
+- Claude reviewer 3 (web runtime, clients, find), on b91e489: no new findings. Ran mirror_model.ts at 400 seeds, text.ts at 3000, mirror_model.luau at 600, worker.ts seeds 1–80, and the find sim at 2000 seeds.
+
 **CRITICAL / HIGH (fixing tonight):**
 - device_secret replaces device.key on a read failure: FIXED by #138.
 - The other identity files, as tabled by the hold helper on main b91e489:
