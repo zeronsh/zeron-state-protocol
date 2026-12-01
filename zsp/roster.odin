@@ -214,6 +214,13 @@ roster_claims :: proc(bytes: []byte, space: Key32) -> (serial: u64, ok: bool) {
 	return serial, !rd.bad
 }
 
+// What parsing a roster did, which tests count: a step for each part looked at, and for each look among the scopes;
+// and how many signatures were checked, and whether its parts were compared with one another.
+@(private, thread_local)
+roster_work: struct {
+	steps, verified, compared: int,
+}
+
 // What is already known to be genuine in a roster held need not be proven again.
 @(require_results)
 roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Roster, ok: bool) {
@@ -244,6 +251,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	r.scopes = make([]Scope_Info, read_count(&rd, 35))
 	last: Scope
 	for &s in r.scopes {
+		when ODIN_TEST {
+			roster_work.steps += 1
+		}
 		s.id = Scope(read_varint(&rd))
 		s.flags = transmute(Scope_Flags)read_u8(&rd)
 		epoch := read_varint(&rd)
@@ -254,6 +264,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 		s.epoch = u32(epoch)
 		s.closed = make([]u64, s.epoch - 1)
 		for &c, i in s.closed {
+			when ODIN_TEST {
+				roster_work.steps += 1
+			}
 			c = read_varint(&rd)
 			if i > 0 && c < s.closed[i - 1] {
 				return
@@ -264,6 +277,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 		}
 		s.commits = make([]Key32, s.epoch)
 		for &c in s.commits {
+			when ODIN_TEST {
+				roster_work.steps += 1
+			}
 			c = read_key32(&rd)
 		}
 		last = s.id
@@ -271,6 +287,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	}
 	r.members = make([]Member, read_count(&rd, 66))
 	for &m in r.members {
+		when ODIN_TEST {
+			roster_work.steps += 1
+		}
 		m.device = read_key32(&rd)
 		m.signer = read_key32(&rd)
 		// Nothing could be wrapped for it, and no roster be signed again.
@@ -279,6 +298,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 		}
 		m.admin = slice.contains(r.admins, m.signer)
 		for &o in r.owners {
+			when ODIN_TEST {
+				roster_work.steps += 1
+			}
 			if (o.device == m.device) != (o.signer == m.signer) {
 				return
 			}
@@ -287,6 +309,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 		m.subject = read_bytes(&rd)
 		m.grants = make([]Grant, read_count(&rd, 3))
 		for &g in m.grants {
+			when ODIN_TEST {
+				roster_work.steps += 1
+			}
 			g.scope = Scope(read_varint(&rd))
 			bits := read_u8(&rd)
 			g.rights = transmute(Rights)bits
@@ -303,6 +328,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	}
 	r.relays = make([]Relay, read_count(&rd, 33))
 	for &l in r.relays {
+		when ODIN_TEST {
+			roster_work.steps += 1
+		}
 		l.key = read_key32(&rd)
 		l.url = string(read_bytes(&rd))
 	}
@@ -317,6 +345,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	if !read_done(&rd) || by > u64(len(r.admins)) {
 		return
 	}
+	when ODIN_TEST {
+		roster_work.verified += 1
+	}
 	ok = ed25519_verify(space if by == 0 else r.admins[by - 1], body, sig) && roster_sound(&r)
 	return
 }
@@ -324,6 +355,9 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 // What a roster must be that compares its parts with one another, each in about the time it takes to sort them.
 @(private)
 roster_sound :: proc(r: ^Roster) -> bool {
+	when ODIN_TEST {
+		roster_work.compared += 1
+	}
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	less :: proc(a, b: Key32) -> bool {
 		a, b := a, b
@@ -395,6 +429,9 @@ charter_parse :: proc(r: ^Roster, bytes: []byte, proven: bool) -> bool {
 		return false
 	}
 	body, sig := bytes[:len(bytes) - 64], bytes[len(bytes) - 64:]
+	when ODIN_TEST {
+		roster_work.verified += 0 if proven else 1
+	}
 	if !proven && !ed25519_verify(r.space, charter_signed(r.space, body), sig) {
 		return false
 	}
@@ -464,6 +501,9 @@ roster_destroy :: proc(r: ^Roster) {
 roster_scope :: proc(r: ^Roster, scope: Scope) -> ^Scope_Info {
 	if len(r.scopes) <= 8 {
 		for &s in r.scopes {
+			when ODIN_TEST {
+				roster_work.steps += 1
+			}
 			if s.id == scope {
 				return &s
 			}
@@ -472,6 +512,9 @@ roster_scope :: proc(r: ^Roster, scope: Scope) -> ^Scope_Info {
 	}
 	lo, hi := 0, len(r.scopes)
 	for lo < hi {
+		when ODIN_TEST {
+			roster_work.steps += 1
+		}
 		mid := (lo + hi) / 2
 		if r.scopes[mid].id < scope {
 			lo = mid + 1
