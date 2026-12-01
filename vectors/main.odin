@@ -9,6 +9,7 @@ import "core:encoding/hex"
 import "core:fmt"
 import "core:math/rand"
 import "core:os"
+import "../find"
 import "../zsp"
 
 h :: proc(b: []byte) -> string {
@@ -38,6 +39,7 @@ main :: proc() {
 	texts()
 	links()
 	calls()
+	json_cases()
 	fmt.println(`  "version": 1`)
 	fmt.println("}")
 }
@@ -365,4 +367,150 @@ calls :: proc() {
 	zsp.frame_end(&credit, at)
 	fmt.printfln(`  "local_call": {{"id": 1, "device": "%s", "scope": 300, "method": "echo", "for": "", "urgency": 1, "first": "6869", "frame": "%s"}},`, h(device[:]), h(call[:]))
 	fmt.printfln(`  "credit": {{"id": 1, "callee": true, "bytes": 65536, "frame": "%s"}},`, h(credit[:]))
+}
+
+// Strict RFC 8259 JSON path extraction, held to JSON.parse (web/test/vectors.ts).
+json_cases :: proc() {
+	Case :: struct {
+		name:  string,
+		path:  string,
+		input: []byte,
+	}
+	s :: proc(text: string) -> []byte {
+		return transmute([]byte)text
+	}
+	cases := []Case{
+		// Repro cases
+		{"plain number", "a", s(`{"a":1}`)},
+		{"dup key last wins (2)", "a", s(`{"a":1,"a":2}`)},
+		{"dup key last wins (1)", "a", s(`{"a":2,"a":1}`)},
+		{"missing comma in object", "a", s(`{"a":1 "b":3}`)},
+		{"trailing garbage", "a", s(`{"a":1} xyz`)},
+		{"leading zero", "a", s(`{"a":01}`)},
+		{"leading plus", "a", s(`{"a":+1}`)},
+		{"trailing comma in object", "a", s(`{"a":1,}`)},
+		{"hex number", "a", s(`{"a":0x1}`)},
+		// Duplicate keys
+		{"escaped dup key first", "a", s(`{"\u0061":1,"a":2}`)},
+		{"escaped dup key second", "a", s(`{"a":1,"\u0061":2}`)},
+		{"nested dup drops old subtree", "a.b", s(`{"a":{"b":1},"a":{"c":2}}`)},
+		{"nested dup replaces value", "a.b", s(`{"a":{"b":1},"a":{"b":2}}`)},
+		{"dup inside array objects", "a", s(`[{"a":1,"a":2},{"a":3,"a":4}]`)},
+		{"outer dup replaces array", "a.b", s(`{"a":[{"b":1,"b":2},{"b":3}],"a":[{"b":4}]}`)},
+		{"dup changes type", "a", s(`{"a":1,"x":9,"a":"two"}`)},
+		{"dup overwritten by lone surrogate", "a", s(`{"a":"ok","a":"\ud800"}`)},
+		{"lone surrogate overwritten by ok", "a", s(`{"a":"\ud800","a":"ok"}`)},
+		// Lone surrogates and valid surrogate pairs
+		{"lone high surrogate", "a", s(`{"a":"\ud800"}`)},
+		{"lone low surrogate", "a", s(`{"a":"\udfff"}`)},
+		{"lone surrogate in string", "a", s(`{"a":"hi\ud800there"}`)},
+		{"lone high before valid pair", "a", s(`{"a":"\ud800\ud83d\ude00"}`)},
+		{"sibling of lone surrogate", "b", s(`{"a":"\ud800","b":1}`)},
+		{"sibling of lone surrogate key", "a", s(`{"\ud800":1,"a":2}`)},
+		{"valid surrogate pair", "a", s(`{"a":"\ud83d\ude00"}`)},
+		// Escapes and UTF-8
+		{"all valid escapes", "a", s(`{"a":"\u0000\b\f\n\r\t\"\\\/"}`)},
+		{"valid multibyte utf8", "a", s(`{"a":"café € 😀"}`)},
+		{"del char in string", "a", {'{', '"', 'a', '"', ':', '"', 0x7f, '"', '}'}},
+		{"unknown escape \\a", "a", s(`{"a":"\a"}`)},
+		{"unknown escape single quote", "a", s(`{"a":"\'"}`)},
+		{"unknown escape \\x", "a", s(`{"a":"\x41"}`)},
+		{"unknown escape \\0", "a", s(`{"a":"\0"}`)},
+		{"truncated \\u", "a", s(`{"a":"\u123"}`)},
+		{"bad hex in \\u", "a", s(`{"a":"\u123g"}`)},
+		{"plus in \\u", "a", s(`{"a":"\u+041"}`)},
+		{"underscore in \\u", "a", s(`{"a":"\u_041"}`)},
+		{"unknown escape in sibling", "a", s(`{"a":1,"x":"\a"}`)},
+		{"unknown escape in key", "a", s(`{"\a":1,"a":1}`)},
+		{"raw nul in string", "a", {'{', '"', 'a', '"', ':', '"', 0x00, '"', '}'}},
+		{"raw lf in string", "a", {'{', '"', 'a', '"', ':', '"', '\n', '"', '}'}},
+		{"raw tab in string", "a", {'{', '"', 'a', '"', ':', '"', '\t', '"', '}'}},
+		{"raw 0x1f in string", "a", {'{', '"', 'a', '"', ':', '"', 0x1f, '"', '}'}},
+		{"raw ctrl in sibling", "a", {'{', '"', 'a', '"', ':', '1', ',', '"', 'x', '"', ':', '"', 0x01, '"', '}'}},
+		{"invalid utf8 0xff", "a", {'{', '"', 'a', '"', ':', '"', 0xff, '"', '}'}},
+		{"invalid utf8 0x80", "a", {'{', '"', 'a', '"', ':', '"', 0x80, '"', '}'}},
+		{"overlong utf8 2-byte", "a", {'{', '"', 'a', '"', ':', '"', 0xc0, 0xaf, '"', '}'}},
+		{"overlong utf8 3-byte", "a", {'{', '"', 'a', '"', ':', '"', 0xe0, 0x80, 0xaf, '"', '}'}},
+		{"raw utf8 surrogate", "a", {'{', '"', 'a', '"', ':', '"', 0xed, 0xa0, 0x80, '"', '}'}},
+		{"utf8 above 0x10ffff", "a", {'{', '"', 'a', '"', ':', '"', 0xf4, 0x90, 0x80, 0x80, '"', '}'}},
+		{"truncated utf8", "a", {'{', '"', 'a', '"', ':', '"', 0xe2, 0x82, '"', '}'}},
+		{"invalid utf8 in sibling", "a", {'{', '"', 'a', '"', ':', '1', ',', '"', 'x', '"', ':', '"', 0xff, '"', '}'}},
+		{"invalid utf8 in key", "a", {'{', '"', 0xff, '"', ':', '0', ',', '"', 'a', '"', ':', '1', '}'}},
+		// Numbers
+		{"valid numbers", "a", s(" \t\n\r{\"a\" : [0, -0, 1.5, -2e+3, 3E-1, 1e309, -1e309, 1e-400, 1e99999999999999999999, 0e99999999999999999999, 9007199254740993]} \r\n")},
+		{"negative leading zero", "a", s(`{"a":-01}`)},
+		{"double zero", "a", s(`{"a":00}`)},
+		{"leading dot", "a", s(`{"a":.5}`)},
+		{"negative leading dot", "a", s(`{"a":-.5}`)},
+		{"trailing dot", "a", s(`{"a":1.}`)},
+		{"dot before exp", "a", s(`{"a":1.e5}`)},
+		{"empty exp", "a", s(`{"a":1e}`)},
+		{"sign only exp", "a", s(`{"a":1e+}`)},
+		{"bare minus", "a", s(`{"a":-}`)},
+		{"underscore number", "a", s(`{"a":1_000}`)},
+		{"NaN", "a", s(`{"a":NaN}`)},
+		{"Infinity", "a", s(`{"a":Infinity}`)},
+		{"invalid number in sibling", "a", s(`{"a":1,"x":01}`)},
+		// Grammar, containers, whitespace, literals, prototype keys
+		{"leading comma object", "a", s(`{,"a":1}`)},
+		{"double comma object", "a", s(`{"a":1,,"b":2}`)},
+		{"missing comma array", "a", s(`{"a":[1 2]}`)},
+		{"trailing comma array", "a", s(`{"a":[1,]}`)},
+		{"leading comma array", "a", s(`{"a":[,1]}`)},
+		{"double comma array", "a", s(`{"a":[1,,2]}`)},
+		{"unclosed object", "a", s(`{"a":1`)},
+		{"unclosed array", "a", s(`{"a":[1`)},
+		{"mismatched bracket", "a", s(`{"a":[1}`)},
+		{"unquoted key", "a", s(`{a:1}`)},
+		{"missing colon", "a", s(`{"a" 1}`)},
+		{"missing value", "a", s(`{"a":}`)},
+		{"extra closing brace", "a", s(`{"a":1}}`)},
+		{"utf8 bom", "a", {0xef, 0xbb, 0xbf, '{', '"', 'a', '"', ':', '1', '}'}},
+		{"vertical tab ws", "a", {'\v', '{', '"', 'a', '"', ':', '1', '}'}},
+		{"form feed ws", "a", {'\f', '{', '"', 'a', '"', ':', '1', '}'}},
+		{"nbsp ws", "a", {0xc2, 0xa0, '{', '"', 'a', '"', ':', '1', '}'}},
+		{"bools and null", "a", s(`{"a":[true,false,null]}`)},
+		{"invalid literal True", "a", s(`{"a":True}`)},
+		{"invalid literal tru", "a", s(`{"a":tru}`)},
+		{"invalid literal truee", "a", s(`{"a":truee}`)},
+		{"invalid literal in sibling", "a", s(`{"a":1,"x":tru}`)},
+		{"empty input", "a", s(``)},
+		{"whitespace only", "a", s(`   `)},
+		{"proto key", "__proto__", s(`{"__proto__":1,"toString":2}`)},
+		{"missing constructor key", "constructor", s(`{"a":1}`)},
+	}
+	fmt.println(`  "json": [`)
+	for tc, i in cases {
+		out := make([dynamic]string, context.temp_allocator)
+		find.json_each(tc.input, tc.path, proc(data: rawptr, kind: find.Json, raw: []byte, _: ^find.Column) {
+			out := (^[dynamic]string)(data)
+			#partial switch kind {
+			case .String:
+				text := find.json_unescape(raw)
+				append(out, fmt.tprintf(`{{"kind": "string", "value": "%s"}}`, h(text)))
+			case .Number:
+				if v, ok := find.json_number_f64(raw); ok {
+					if v == 0 {
+						v = 0 // normalize -0 to +0, matching number_key
+					}
+					buf: [8]byte
+					zsp.put_u64(buf[:], transmute(u64)v)
+					append(out, fmt.tprintf(`{{"kind": "number", "value": "%s"}}`, h(buf[:])))
+				}
+			case .True:
+				append(out, `{"kind": "bool", "value": true}`)
+			case .False:
+				append(out, `{"kind": "bool", "value": false}`)
+			case .Null:
+				append(out, `{"kind": "null"}`)
+			}
+		}, &out, nil)
+		fmt.printf(`    {{"name": %q, "path": %q, "input": "%s", "values": [`, tc.name, tc.path, h(tc.input))
+		for v, j in out {
+			fmt.printf("%s%s", ", " if j > 0 else "", v)
+		}
+		fmt.printfln("]}}%s", "," if i + 1 < len(cases) else "")
+		free_all(context.temp_allocator)
+	}
+	fmt.println("  ],")
 }
