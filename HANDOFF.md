@@ -13,7 +13,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 **Who has what (2026-12-01, close-out; helpers are in-session agents of chat a40288b5; branches on origin):**
 - Critical:
   - #138 device-secret: MERGED (e65265b), signed off by Claude reviewer 3; the Windows sharing-violation run on WING-PC is pending (hold helper).
-  - The relay pre-auth memory, plus the DO drain and zspd-dos: e2e helper (also rebasing #132).
+  - The relay pre-auth memory plus the DO drain: #140 (494d905), with Neon 3 (Tier 3). zspd-dos plus its 3 LOWs: #141 (ae0d6aa), with Claude reviewer 3. #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
   - web/wasm #1–#5: ask helper (then tab PR 2).
 - Identity files, then read-fail (branch read-fail, WIP 4bfe188): hold helper.
 - #115 (a760eaa) is rerunning sim 1000 and web. HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
