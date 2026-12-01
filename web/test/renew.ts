@@ -149,8 +149,8 @@ async function space(name: string, accessToken: string, credential: string, judg
       writer.close();
       await device.close();
     },
-    reopen: async (credential: string) => {
-      device = await Node.open({ volume, module, credential, log: () => {} });
+    reopen: async (credential: string, keepalive?: { idle: number; wait: number; handshake?: number }) => {
+      device = await Node.open({ volume, module, credential, keepalive, log: () => {} });
       writer = new Client({ connect: device.connect });
     },
     close: async () => {
@@ -342,6 +342,32 @@ await test(async () => {
   assert.equal(dialled, 2, `a device coming back, ready as the relay said hello (${JSON.stringify(before)}), dialled ${dialled} times`);
   assert(took < 9000, `what it wrote after delivered ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s`);
   console.log(`ok   a device coming back, ready before it was judged: delivered ${took.toFixed(0)} ms after the credential was set, 2 connections`);
+  await s.close();
+});
+
+// A device coming back, which holds the roster already and so is ready as soon as the relay's hello comes, to a relay that
+// answers its pings and never judges it: ready is not let in, so it is never asked whether it is there, and it is let go
+// of once it has had as long as a relay is given to let it in, and dialled again.
+await test(async () => {
+  const s = await space("renew-never-judged", "first", "first");
+  await s.put("one");
+  await sampled(s.device, () => s.titles() === "one", 20000);
+  await s.closeDevice();
+  await s.replace("first", 600000);
+  const made = s.way.device().length;
+  const t = performance.now();
+  await s.reopen("first", { idle: 100, wait: 15000, handshake: 2000 });
+  for (; s.way.device().length === made && performance.now() - t < 5000; ) await sleep(10);
+  const [first] = s.way.device().slice(made);
+  assert(first, "never dialled");
+  for (; !first.closed() && performance.now() - t < 6000; ) await sleep(10);
+  const took = performance.now() - t;
+  assert(first.closed(), `a relay that never judged it, answering pings, was gone on with for ${took.toFixed(0)} ms`);
+  assert(took >= 1900, `let go of after ${took.toFixed(0)} ms`);
+  assert.equal(first.texts(), 0, "asked whether it was there before it was let in");
+  for (; s.way.device().length < made + 2 && performance.now() - t < 10000; ) await sleep(10);
+  assert(s.way.device().length >= made + 2, "not dialled again");
+  console.log(`ok   a relay that never judges a device ready at its hello: let go of after ${took.toFixed(0)} ms, never pinged`);
   await s.close();
 });
 
