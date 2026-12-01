@@ -320,7 +320,10 @@ loop_fires_a_timeout_in_the_tick_that_waits_for_it :: proc(t: ^testing.T) {
 	buf: [16]byte
 	read := nbio.recv_poly(socket, {buf[:]}, &buf, proc(_: ^nbio.Operation, _: ^[16]byte) {})
 	defer nbio.remove(read)
-	limit := nbio.timeout(time.Second, proc(_: ^nbio.Operation) {}) // what ends the wait that went on without it
+	// What ends a wait that went on without the timeout, rather than for ever: never the bound the test holds anything to,
+	// and longer than all five rounds with their control threads may take on the busiest machine, for one that has fired
+	// is not to be removed.
+	limit := nbio.timeout(time.Minute, proc(_: ^nbio.Operation) {})
 	defer nbio.remove(limit)
 	for _ in 0 ..< 5 {
 		fired := false
