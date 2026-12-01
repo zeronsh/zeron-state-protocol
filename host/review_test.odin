@@ -375,13 +375,15 @@ review_failing_holds_nothing :: proc(t: ^testing.T) {
 	free(sealed.handshake)
 	delete(sealed.out)
 
-	// One whose last words are being said already: nothing more is said, and it is let go of once they have gone, as ever.
+	// One whose last words are being said already: nothing more is said, it waits for no hanging up with no Close of its
+	// own, and it is let go of once they have gone, or FAIL_WAIT on (see review_closing_then_failed_bounded).
 	g: Host
 	last: Stream
 	last.host, last.phase, last.closing = &g, .Open, true
 	never := [6]byte{0x83, 0x80, 1, 2, 3, 4}
 	testing.expect(t, stream_input(&last, never[:]))
-	testing.expectf(t, last.shut && last.failing == {} && g.failing == 0 && len(last.out) == 0, "half-shut with no Close of its own: failing %v, %d bytes said", g.failing, len(last.out))
+	testing.expectf(t, last.shut && !last.linger && len(last.out) == 0, "a Close said again, or the peer waited for with no Close of its own: %d bytes said", len(last.out))
+	testing.expect(t, last.failing != {} && g.failing == 1, "not let go of FAIL_WAIT on")
 	delete(last.in_buf)
 }
 
@@ -536,6 +538,90 @@ review_relay_words_logged_as_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, said, "HTTP/1.1 500 Nope\\x0a12:00:00.000 admitted by the relay at ws://evil\\x1b[2K\\x5c")
 	long := printable(strings.repeat("a", 1000, context.temp_allocator))
 	testing.expect_value(t, len(long), 203)
+}
+
+// A stream that is closing is let go of once its last words have gone, or FAIL_WAIT on, however it came to close and
+// whether or not the peer reads them; its session ends at once (Neon 3's sweep, HIGH 3: a ready stream whose peer
+// stopped reading, then said Close, lived on for good, its descriptor, all queued for it and its session with it).
+@(test)
+review_closing_stream_bounded :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-closing-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	defer os.remove_all(dir)
+	h: Host
+	testing.expect(t, host_init(&h, {dir = dir, relay = true, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}}))
+	defer host_destroy(&h)
+	at, _ := net.bound_endpoint(h.listener)
+	socket, _ := net.dial_tcp(at)
+	defer net.close(socket)
+	net.set_blocking(socket, false)
+	space: zsp.Key32
+	crypto.rand_bytes(space[:])
+	request := pipe.ws_request("x", strings.concatenate({"/", string(hex.encode(space[:], context.temp_allocator))}, context.temp_allocator))
+	net.send_tcp(socket, transmute([]byte)request)
+	mine: zsp.Key32
+	crypto.rand_bytes(mine[:])
+	hs: zsp.Handshake
+	first, started := zsp.handshake_start(&hs, mine, zsp.x25519_public(h.secret), space)
+	testing.expect(t, started)
+	hello := make([dynamic]byte, context.temp_allocator)
+	pipe.ws_put(&hello, .Binary, first[:], true)
+	net.send_tcp(socket, hello[:])
+	for start := time.tick_now(); time.tick_since(start) < 5 * time.Second; {
+		host_settle(&h)
+		_ = nbio.tick(5 * time.Millisecond)
+		if len(h.streams) == 1 && h.streams[0].session != nil {
+			break
+		}
+	}
+	if !testing.expect(t, len(h.streams) == 1 && h.streams[0].session != nil, "no session for the handshake") {
+		return
+	}
+	// The peer reads nothing more, and what is queued for it is far more than the socket takes.
+	s := h.streams[0]
+	big := make([]byte, 16 << 20, context.temp_allocator)
+	stream_raw(s, big)
+	for _ in 0 ..< 20 {
+		host_settle(&h)
+		_ = nbio.tick(2 * time.Millisecond)
+	}
+	testing.expect(t, len(h.streams) == 1 && s.send_op != nil, "what was queued all went, so nothing is held back")
+	// Then it says Close.
+	close := make([dynamic]byte, context.temp_allocator)
+	pipe.ws_put(&close, .Close, []byte{0x03, 0xe8}, true)
+	net.send_tcp(socket, close[:])
+	start := time.tick_now()
+	for len(h.streams) > 0 && time.tick_since(start) < FAIL_WAIT + 500 * time.Millisecond {
+		host_settle(&h)
+		_ = nbio.tick(5 * time.Millisecond)
+	}
+	testing.expectf(t, len(h.streams) == 0, "a closing stream whose peer reads nothing still held %v after its Close", time.tick_since(start))
+	testing.expect_value(t, h.failing, 0)
+	testing.expectf(t, len(h.spaces) == 0, "%d spaces kept for it", len(h.spaces))
+}
+
+// One failed though it was closing already, its last words not yet gone, is bounded as any; and a dialler says nothing
+// after a Close, a Ping least of all (RFC 6455 5.5.1).
+@(test)
+review_closing_then_failed_bounded :: proc(t: ^testing.T) {
+	h: Host
+	s: Stream
+	s.host, s.phase, s.closing = &h, .Open, true
+	stream_fail(&s, pipe.WS_PROTOCOL_ERROR)
+	testing.expectf(t, s.failing != {} || s.dead, "failed while closing, and never let go of: failing %v, dead %v", s.failing, s.dead)
+	delete(s.out)
+
+	d: Dialer
+	d.state, d.admitted = .Up, true
+	quiet: Stream
+	quiet.host, quiet.dialer, quiet.closing = &h, &d, true
+	d.stream = &quiet
+	append(&h.dialers, &d)
+	defer delete(h.dialers)
+	dialers_run(&h, time.tick_add(time.tick_now(), PING_IDLE + time.Second))
+	testing.expectf(t, len(quiet.out) == 0, "%d bytes said after a Close", len(quiet.out))
+	delete(quiet.out)
 }
 
 // Keys a node could not keep are storage failed: it keeps no roster that needs them, writes no checkpoint, and its host
