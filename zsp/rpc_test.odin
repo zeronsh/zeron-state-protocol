@@ -18,6 +18,7 @@ Caller :: struct {
 	ends:   int,
 	faults: [dynamic]Call_Fault,
 	cancels: int,
+	credits: int,
 	reach:  int, // devices, itself included
 	who:    string, // owned; for whom the last call was
 	claim:  []byte, // what is said of that in calling, for what it is worth
@@ -65,6 +66,8 @@ caller_read :: proc(c: ^Caller) {
 				append(&c.faults, Call_Fault(payload[0]))
 			case .Cancel:
 				c.cancels += 1
+			case .Credit:
+				c.credits += 1
 			}
 		case .Presence:
 			c.reach = 0
