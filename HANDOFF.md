@@ -65,7 +65,7 @@ LOWs go to docs/backlog.md.
   - HIGH 4: text_piece is missing the open-piece guard (divergence).
   - HIGH 5: roster fork, cell_reopen uses the wrong roster (deletes own cells).
   - MEDIUM 6 (session_load keeps revoked watches), MEDIUM 7 (Unwatch flushes unwindowed), LOW 8 (store_end rollback leaves r.gone), LOW 9 (cell_lawful's minimum length).
-  - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9: #155 MERGED (c64bbd6).
+  - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9: #155 MERGED (c64bbd6). HIGH 4: #157 MERGED (617ed53). Next from Neon: HIGH 3, then MEDIUM 6 and 7, then LOW 8.
 
 **CI:** #144 MERGED (ff37482). Main's commits each run to the end (a group per sha); PRs run on Linux only; pushes only of main and batch/**. selftest-all and the rest of #70: ci helper.
 
