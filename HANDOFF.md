@@ -7,6 +7,24 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - This file: who does what.
 
 
+## STATUS 2026-12-01 ~04:55Z (newest first; this block supersedes older lines below where they disagree)
+- **Merged since 04:00Z:** #169 (relay storage atomicity and revocation), #165 (Synced bounds), #167 (narrowed live freshness), #173 (hibernate .Read), #175 (made_up_rosters as work counts; fixes the macOS red), #176 (Unwatch and flush bounds), #174 (web store durability and fds), #159 (Error edges), #178 (SQLITE_FULL model in relay_storage.mjs).
+- **Claude helpers are gone.** They were killed (exit 137) at the session restart around 04:00Z; ci is out until Dec 6. Their open work was re-owned:
+  - #168 TASKS_MAX fix: the clock fixer, Gemini 01a963dc; reviewer 3 confirms the delta;
+  - read-fail branch (storage HIGH 2/3 and read-fail PR 1): Neon 2, after its #172 fix;
+  - the wall-clock sweep: WIP saved on branch wall-clock-sweep-wip, unowned, so backlog;
+  - #160's WING-PC run: owner;
+  - #161 chrome-tmp: its CI died in toolchain setup (curl 618), not in its tests; the owner judges it on a local run;
+  - HIGH 4 rpc-bound, mono-deadlines, tab PR 2, writes-off-loop and #56/#47: unowned, so backlog unless a Gemini agent frees up.
+- **In review:**
+  - #172 (Neon 2's R2 extent HIGH 1) is HELD by Neon 3: a legitimate ROLLED mark straddling an extent boundary fails a healthy store (fix: `seg_off == 0 && op.off == 0`, plus a regression test); Neon 2 is fixing it.
+  - #177 (storage MEDIUM 5): Claude reviewer 3.
+  - #158: Neon 3, as Neon 2 is busy.
+  - #166: waiting for the 2b/2c fixer to show fixes for Neon 2's 2 HIGHs. It ran `gh run rerun` and was told it isn't allowed.
+- **Main CI:** the only Linux failure on 55d04c1 was temp-left (#161). The power sim and made_up_rosters are fixed. macOS and Windows runs are queued, as the runner backlog is long.
+- **Test flake found:** web/test/worker.ts's "a client waiting to dial again" used a bare sleep(10) and failed under load. Branch tab-leading-until turns it into until(), which is valid because keepTimes means no timer ever fires.
+- **Notes:** notes/relay_storage_full_model.mjs (now folded in by #178) and notes/web_store_resurrect.ts (reviewer 3's probe; backlog: make it a store_cases regression).
+
 ## IF CLAUDE STOPS (prepared 2026-12-01 ~03:45Z): hand-over to the Gemini agents
 HANDOFF.md is the source of truth, and the CLOSE-OUT section below has each item's branch, head and state. Rules:
 - Test-first. Tier 3 needs a pre-merge review by a Gemini agent that didn't write it. Tier 1–2 merge when local tests pass.
