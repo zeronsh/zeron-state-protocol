@@ -192,7 +192,11 @@ store_open :: proc(s: ^Store, disk: Disk, ring := 256) -> bool {
 	s.disk = disk
 	ring_init(&s.events, ring)
 
-	best, tail := store_header(disk)
+	best, tail, sound := store_header(disk)
+	if !sound {
+		s.failed = true // nothing is read, nor written over: see store_header
+		return false
+	}
 	s.generation = best.generation
 	s.clock = best.clock
 	s.serial, s.serial_kept = best.serial, best.serial
@@ -263,23 +267,48 @@ store_close :: proc(s: ^Store) {
 	s^ = {}
 }
 
+// The latest sound header; or, with `sound` false, that none is, though a header is there. Taken for a store never written
+// down, as it was, a store whose headers were damaged opened as new: its roster's serial 0, and so any roster taken
+// again; replayed from the log's start, where what was dropped since the last checkpoint is gone; and its pages, which
+// that checkpoint named, written over by the next. A header page there that is not sound is one torn as a checkpoint
+// was written down, or damage; only of the first checkpoint, the other page never written, may it be torn and nothing
+// lost, for until that is written down the log is dropped from nowhere: so it is taken for none only then, and only
+// while the log is there from its start. A store written in an earlier format (whose headers are sound in themselves,
+// under an earlier magic) is made again from its log, as before.
 @(private)
-store_header :: proc(disk: Disk) -> (best: Header, tail: Header_Tail) {
+store_header :: proc(disk: Disk) -> (best: Header, tail: Header_Tail, sound: bool) {
+	there := 0 // header pages with anything in them
+	older := 0 // header pages of an earlier format, sound in themselves
 	for i in Page_No(0) ..< HEADER_PAGES {
 		pg := disk.page(disk.data, i)
 		if pg == nil {
 			continue
 		}
+		if !slice.all_of(([^]byte)(pg)[:size_of(Page)], 0) {
+			there += 1
+		}
 		h := (^Header)(pg)^
-		if h.magic == MAGIC && h.sum == header_sum(&h) && h.generation >= best.generation {
+		if h.sum != header_sum(&h) {
+			continue
+		}
+		if h.magic == MAGIC && h.generation >= best.generation {
 			best = h
 			tail = (^Header_Tail)(rawptr(uintptr(pg) + size_of(Header)))^
 			if tail.sum != tail_sum(&best, &tail) {
 				tail = {}
 			}
+		} else {
+			magic := MAGIC
+			if slice.equal(h.magic[:7], magic[:7]) && h.magic[7] >= '0' && h.magic[7] < magic[7] && h.generation > 0 {
+				older += 1
+			}
 		}
 	}
-	return
+	if best.generation > 0 || there == 0 || older == there {
+		return best, tail, true
+	}
+	first: [1]byte
+	return best, tail, there < HEADER_PAGES && disk.log_read(disk.data, 0, first[:]) == .Read
 }
 
 // Every cell written to the log from an offset on, living or dead, some perhaps twice, for about so many bytes.
@@ -348,11 +377,15 @@ store_since :: proc(s: ^Store, from: u64, budget: int, data: rawptr, each: proc(
 	return min(at, end)
 }
 
-// The latest stamp time a store has seen, without opening it.
+// The latest stamp time a store has seen, without opening it; or false, if what it has seen could not all be read, which
+// says nothing of how late it is.
 @(require_results)
-store_clock :: proc(disk: Disk) -> u64 {
-	h, _ := store_header(disk)
-	log_scan(disk, h.log, &h.clock, proc(data: rawptr, _: u64, body: []byte) {
+store_clock :: proc(disk: Disk) -> (clock: u64, ok: bool) {
+	h, _, sound := store_header(disk)
+	if !sound {
+		return 0, false
+	}
+	_, failed := log_scan(disk, h.log, &h.clock, proc(data: rawptr, _: u64, body: []byte) {
 		clock := (^u64)(data)
 		r := Reader{buf = body}
 		row: Id
@@ -362,7 +395,7 @@ store_clock :: proc(disk: Disk) -> u64 {
 			clock^ = max(clock^, c.stamp.time)
 		}
 	})
-	return h.clock
+	return h.clock, !failed
 }
 
 @(private)

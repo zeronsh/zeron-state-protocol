@@ -33,6 +33,17 @@ read_file :: proc(path: string, allocator := context.allocator) -> (data: []byte
 	return data, err == nil
 }
 
+// Whether there is anything by a name (.Read), or certainly nothing (.Absent), or neither, as when the name could not be
+// looked up (EACCES on the way to it, EIO, ENOTDIR, ELOOP): os.exists says false for all of those, which is no
+// absence. Asked of the name alone, which takes no descriptor.
+file_there :: proc(path: string) -> Read {
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) == .OK {
+		return .Read
+	}
+	return .Absent if posix.errno() == .ENOENT else .Failed
+}
+
 // The whole of a file; or that there certainly is none (nothing by its name, nor a link that leads nowhere); or neither,
 // a read that failed, as of a file this process may not read or a disk that fails, which is no file's absence.
 read_file_said :: proc(path: string, allocator := context.allocator) -> (data: []byte, read: Read) {

@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "../tests/testlog"
 import "../zsp"
 
 // A segment of the log that cannot be read is not one that is not there: the disk says it failed (zsp.Log_Read.Failed),
@@ -126,4 +127,63 @@ read_fail_segment_read_fails :: proc(t: ^testing.T) {
 	testing.expect(t, os.rename(aside, second) == nil)
 	again, now := rows_held(t, dir)
 	testing.expectf(t, again == rows && now == end, "%d of %d rows held once it can be read again, the log %d of %d", again, rows, now, end)
+}
+
+// Whether there is a store in a directory that could not be looked up, as one whose parent this process may not search,
+// is not known: not taken for no store, as it was, to be opened as one, unheld, nor its time for 0, behind which
+// whatever was signed by it would be. And a segment that could not be removed, nor be looked at after, is not taken
+// for one removed.
+@(test)
+read_fail_store_not_looked_up :: proc(t: ^testing.T) {
+	if posix.getuid() == 0 {
+		return // root may look where its mode says it may not
+	}
+	base, _ := os.temp_directory(context.temp_allocator)
+	top, err := os.make_directory_temp(base, "zsp-unlooked-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(top)
+	defer os.remove_all(top)
+	dir := strings.concatenate({top, "/store"}, context.temp_allocator)
+	rows := two_segments(t, dir)
+	testing.expect(t, rows > 0)
+	shut := strings.clone_to_cstring(top, context.temp_allocator)
+	testing.expect(t, posix.chmod(shut, {}) == .OK)
+	{
+		heard: testlog.Quiet
+		defer testlog.destroy(&heard)
+		context.logger = testlog.quiet(t, &heard, .Code_Under_Test)
+		d: File_Disk
+		opened := file_disk_open(&d, dir, true)
+		if opened {
+			file_disk_close(&d)
+		}
+		testing.expect(t, !opened, "a store that could not be looked up was opened as none")
+		_, told := clock_of(dir)
+		testing.expect(t, !told, "a store's time was told, though it could not be looked at")
+	}
+	testing.expect(t, posix.chmod(shut, {.IRUSR, .IWUSR, .IXUSR}) == .OK)
+	clock, told := clock_of(dir)
+	testing.expect(t, told && clock > 0, "a store's time, once it can be looked at")
+}
+
+@(test)
+read_fail_segment_not_removed :: proc(t: ^testing.T) {
+	if posix.getuid() == 0 {
+		return
+	}
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-unremoved-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	two_segments(t, dir)
+	d: File_Disk
+	testing.expect(t, file_disk_open(&d, dir, true))
+	shut := strings.clone_to_cstring(dir, context.temp_allocator)
+	testing.expect(t, posix.chmod(shut, {}) == .OK)
+	removed := segment_remove(&d, 0)
+	testing.expect(t, posix.chmod(shut, {.IRUSR, .IWUSR, .IXUSR}) == .OK)
+	testing.expect(t, !removed, "a segment that could not be removed was taken for removed")
+	testing.expect(t, os.exists(segment_path(&d, 0)))
+	file_disk_close(&d)
 }

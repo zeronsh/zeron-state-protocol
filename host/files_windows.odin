@@ -28,6 +28,16 @@ read_file :: proc(path: string, allocator := context.allocator) -> (data: []byte
 	return data, read == .Read
 }
 
+// Whether there is anything by a name (.Read), or certainly nothing (.Absent), or neither, as when the name could not be
+// looked up: os.exists says false for all of those, which is no absence.
+file_there :: proc(path: string) -> Read {
+	if win32.GetFileAttributesW(win32.utf8_to_wstring(path, context.temp_allocator)) != win32.INVALID_FILE_ATTRIBUTES {
+		return .Read
+	}
+	err := win32.GetLastError()
+	return .Absent if err == win32.ERROR_FILE_NOT_FOUND || err == win32.ERROR_PATH_NOT_FOUND else .Failed
+}
+
 // The whole of a file; or that there certainly is none (nothing by its name, nor a directory to hold it); or neither, a
 // read that failed, as of a file another holds open past FILE_BUSY_WAIT, one this process may not read, or a disk that
 // fails, which is no file's absence.
