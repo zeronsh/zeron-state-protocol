@@ -538,7 +538,7 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 		}
 		mine := .Signed not_in info.flags || cell_mine(n, old, &c)
 		by: By
-		if mine && cell_reopen(n, &c, &by) && cell_seal(n.keys, &n.roster, &c, epoch, by.as) {
+		if mine && cell_reopen(n, old, &c, &by) && cell_seal(n.keys, &n.roster, &c, epoch, by.as) {
 			if !store_replace(&n.store, &c) {
 				return true // the checkpoint to come fails too
 			}
@@ -567,7 +567,7 @@ cell_mine :: proc(n: ^Node, old: ^Roster, c: ^Cell) -> bool {
 	if n.keys == nil {
 		return false
 	}
-	then, had := author_index(n.keys, old if old.serial != 0 else &n.roster)
+	then, had := author_index(n.keys, old if old != nil && old.serial != 0 else &n.roster)
 	now, have := author_index(n.keys, &n.roster)
 	r := Reader{buf = c.body, pos = clear_size(c.kind, c.body)}
 	author := read_varint(&r)
@@ -576,15 +576,16 @@ cell_mine :: proc(n: ^Node, old: ^Roster, c: ^Cell) -> bool {
 
 // Opens a cell sealed under an earlier roster, perhaps with a key that is no longer what it was.
 @(private)
-cell_reopen :: proc(n: ^Node, c: ^Cell, by: ^By) -> bool {
+cell_reopen :: proc(n: ^Node, old: ^Roster, c: ^Cell, by: ^By) -> bool {
 	if n.keys == nil {
 		return false
 	}
-	if cell_open(n.keys, &n.roster, c, by) {
+	r := old if old != nil && old.serial != 0 else &n.roster
+	if cell_open(n.keys, r, c, by) {
 		return true
 	}
 	then := Keyring{scopes = n.keys.before}
-	return cell_open(&then, &n.roster, c, by)
+	return cell_open(&then, r, c, by)
 }
 
 // Whether some of what this holds in a scope may be its own writing.
