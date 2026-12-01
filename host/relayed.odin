@@ -39,6 +39,9 @@ Relayed :: struct {
 @(private)
 relayed_reach :: proc(data: rawptr, device: zsp.Key32) -> ^zsp.Session {
 	sp := (^Space)(data)
+	if !admitted(sp, device) {
+		return nil
+	}
 	// One this end dialled, or has heard from: never one only knocked for, which may be a knock played again and go
 	// nowhere, and whose calls would wait on it for ever. Without such a one, another is dialled.
 	for r in sp.relayed {
@@ -227,8 +230,11 @@ relayed_run :: proc(sp: ^Space, now: time.Tick) {
 		calling := r.session != nil && zsp.node_calling(&sp.node, r.session)
 		// A session that has ended, as one that failed has, is done with once its last word is heard: what its calls still
 		// had on their way goes with them. And the other end is told, rather than left to find the link dead.
+		// A peer the roster no longer admits (or whose session was denied) is gone from the relay already: no wait
+		// for its acknowledgement, nor further knocks.
+		denied := !over && (!admitted(sp, r.device) || r.session.fault == .Denied)
 		ended := !over && r.session.closing && len(zsp.session_output(r.session)) == 0 && pipe.link_said(r.link)
-		if ended || (!over && !calling && time.tick_diff(r.used, now) >= RELAY_IDLE) {
+		if denied || ended || (!over && !calling && time.tick_diff(r.used, now) >= RELAY_IDLE) {
 			pipe.link_close(r.link) // said once, below, and then let go
 			relayed_flush(r)
 			over = true
