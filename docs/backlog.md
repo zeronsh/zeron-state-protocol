@@ -85,4 +85,49 @@ Tier 2: merge once the measurement shows no regression, and a pool reviewer audi
 Not started. `node_call_method` returns `0` on any refusal, so a caller whose burst hits `CALL_BACKLOG` cannot tell
 `.Busy` from `.Denied` or `.Unreachable`. Returning `(u64, Call_Fault)` (and propagating it from `host_call`) would let
 callers distinguish transient backpressure from permanent refusal.
+## Open HIGHs, set aside at the close-out of 2026-12-01 because a sound fix can't land in a night
 
+- **Backdating in a signed scope by a writer since revoked (core hunt HIGH 2a).** A member whose Write ended can stamp
+  new cells with times before its revocation, and every replica takes them. 2b (an empty Bundle erasing others'
+  Pieces) and 2c (a revoked Vouch impersonating another subject) are mitigated by #166. The general rule is to come
+  in `docs/design/closed-epoch-bounds.md`, and it must be one every replica evaluates identically: a bound signed into
+  the revoking roster, never a replica's own arrival time.
+- **A node's clock moved by cells stamped ahead (the rest of core hunt HIGH 1).** A cell stamped up to LEAP ahead
+  advances the node's one clock for every scope, and a peer that lags is kicked over it. #167 fixed only what this did
+  to live text, which is now judged against the node's own wall clock. A sound fix touches replay and checkpoints
+  (what a clock was) and convergence (a cell refused is never asked for again), so it is designed together with
+  closed-epoch-bounds: both are about how far stamped time is trusted. #167's first head, with per-scope clocks and
+  per-cell refusal, was held by Neon on 5 HIGHs, and its review is the place to start.
+
+## Work done on branches, not yet merged (their authors' sessions ended at the close-out)
+
+- **Writes off the loop, stalls (f)** (branch `writes-off-loop`, 9758a86): the log written by the disk's threads, at
+  most 1 MiB of writes held, with ordering proofs in host/disk_queue.odin and 5 tests. Left: a re-bench, 40 ASan runs,
+  Windows and macOS runs, then a Tier 3 PR. The alternative, an 8 MiB bound, was measured and rejected.
+- **Monotonic deadlines** (branch `mono-deadlines`, 5d9b831): everything a node waits for timed by a clock that only
+  goes forward (live text kept, list ages, retention, the send window's round trips, a relay's handshake and storage
+  waits, a tab's worker-kept timers). Needs a rebase and a full run.
+- **Bare wall-clock bounds in tests** (branch `wall-clock-sweep-wip`, WIP): host and zsp tests that bound a time
+  against a sleeping control thread or by what was done, rather than a bare number of ms, as #146 and #175 did. One PR
+  sweeping every such bound is what's wanted. host.loop_fires_thousands_of_timeouts_on_time still fails at a load of
+  20 or more and passes alone.
+- **Path MTU, then IPv6 receive buffers:** #56 (path-mtu) and #47 (ipv6-rcvbuf), both Tier 3, both needing a rebase.
+- **CI per suite:** the rest of #70 (branch `ci-fast`), each suite of ./x test as a job of its own.
+- **Tab leadership, PR 2** (Tier 3): not started.
+- **Roster saves on the disk thread:** not started, and the macOS numbers from before the roster-change work were
+  never taken.
+
+## LOWs and follow-ups
+
+- **Web:**
+  - a standby tab holding an older credential waits up to 15 s on a newer setCredential;
+  - perf: web/wasm hunt #8 and #9;
+  - `notes/web_store_resurrect.ts` on the audit-log branch (Claude reviewer 3's probe for #174: a segment dropped,
+    synced, then power lost before the removal) should become a web/test/store_cases.ts regression, asserting
+    logEnd 1000 and nothing readable at 4096.
+- **Streams:** #147's drop-at-once can cut the tail of a graceful close past 64 KiB on a slow link (no repro).
+- **zspd:** log injection; an empty --allow; the --udp range.
+- **Sessions:** s.said_names is unbounded (#139's LOW).
+- **Costs:** #135's reach_tell and presence_send; #123's fill_index rebuild.
+- **Others:** #106 beacon replay; #116's Windows TIMER_SLACK; relay hunt #9 (parity); find's Match in one turn
+  (367 ms at about 100k words), unless the find fixer's PR lands.
