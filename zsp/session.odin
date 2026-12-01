@@ -13,9 +13,10 @@ CELLS_FRAME :: 16 << 10 // close a cells frame past this
 RECON_FRAME :: 128 << 10 // say no more than this at once; the rest is said next time
 WANT_FRAME :: 64 << 10
 CELL_LISTED :: 2 + size_of(Stamp) // a cell as a Want lists it: kind, slot and stamp
-// Past this much queued for a peer, what it asks to have compared is put off, to be gone into next time, and a row it
-// wants is sent whole, once, however it says what it holds (see on_recon, on_want); and past TASKS_MAX, more than a few
-// for every watch it may hold, the session ends, to be dialled again, as it does past MAX_REFUSED.
+// Past this much queued by a peer's frames, what it asks to have compared is put off, to be gone into next time, and a
+// row it wants is sent whole, once, however it says what it holds (see on_recon, on_want); and past TASKS_MAX, more
+// than a few for every watch it may hold, the session ends, to be dialled again, as it does past MAX_REFUSED. The
+// node's own outbox and pushes are never counted here.
 TASKS_HELD :: 4096
 TASKS_MAX :: 8 * MAX_INTERESTS
 WANT_HELD :: 2048 // do not list more of a row than this: have it sent whole
@@ -113,6 +114,7 @@ Session :: struct {
 	task_head: int,
 	first:     [dynamic]Task, // what goes before all of it, in its own order (see `queue`)
 	first_head: int,
+	peer_tasks: int, // pending tasks across `tasks` and `first` queued by peer frames (not outbox or own pushes)
 	in_first:  bool, // a task of `first` is being run
 	hurried:   [dynamic]u64, // watches whose tasks go first, as the comparing of them goes on
 	compares:  u64, // comparisons this end has begun as the owner, each called by the next
@@ -234,6 +236,7 @@ Task :: struct {
 	// has still to reach is from `lo` on: a row begun, and left off for want of room, lies before that, its cells from
 	// `at` on still to be sent. None is queued where one still to come will send all of its range (see queue).
 	owed:    bool,
+	peer:    bool, // queued in response to a peer frame, counted against TASKS_HELD and TASKS_MAX
 	at:      Key,
 	row:     Id,
 	watch:   u64,
@@ -591,7 +594,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			stalled = true // and again when what it read has come
 			break
 		}
-		if tasks_pending(s) > TASKS_MAX {
+		if s.peer_tasks > TASKS_MAX {
 			// More than the peer could have been owed for all it may watch: ended, to be dialled again.
 			session_fail(s, .Failed)
 			break
@@ -1297,7 +1300,7 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 		return
 	}
 	if .Read not_in session_rights(s, scope) || (s.role == .Open && keyring_scope(n.keys, scope) == nil) {
-		append(&s.tasks, Task{kind = .Synced, watch = id, lo = lo, hi = hi, denied = true})
+		queue(s, false, {kind = .Synced, watch = id, lo = lo, hi = hi, denied = true, peer = true})
 		return
 	}
 	asked := [2]Key{lo, hi}
@@ -1387,14 +1390,14 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 		return
 	}
 	if flags.adopt {
-		append(&s.tasks, Task{kind = .Synced, watch = id, lo = lo, hi = hi, settled = settled})
+		queue(s, false, {kind = .Synced, watch = id, lo = lo, hi = hi, settled = settled, peer = true})
 		return
 	}
 	switch {
 	case same:
-		queue(s, first, {kind = .Synced, watch = id, lo = lo, hi = hi, settled = settled})
+		queue(s, first, {kind = .Synced, watch = id, lo = lo, hi = hi, settled = settled, peer = true})
 	case !known || (theirs.count == 0 && s.role == .Open):
-		queue(s, first, {kind = .Fill, watch = id, owed = true, lo = lo, hi = hi}, {kind = .Synced, watch = id, lo = lo, hi = hi, settled = settled})
+		queue(s, first, {kind = .Fill, watch = id, owed = true, lo = lo, hi = hi, peer = true}, {kind = .Synced, watch = id, lo = lo, hi = hi, settled = settled, peer = true})
 	case:
 		recon_finish(&recon, lo, hi, theirs)
 	}
@@ -1419,6 +1422,9 @@ queue :: proc(s: ^Session, first: bool, tasks: ..Task) {
 		}
 		at := len(list)
 		append(list, t)
+		if t.peer {
+			s.peer_tasks += 1
+		}
 		#partial switch t.kind {
 		case .Row:
 			s.queued[int(first)][t.row] = {first, at}
@@ -1494,11 +1500,11 @@ row_queued :: proc(s: ^Session, row: Id, first: bool) -> bool {
 	return false
 }
 
-// Sends a row the peer asked for whole, unless a Row task still to come will.
+// Sends a row whole, unless a Row task still to come will.
 @(private)
-push_row :: proc(s: ^Session, row: Id, first: bool) {
+push_row :: proc(s: ^Session, row: Id, first: bool, peer := false) {
 	if !row_queued(s, row, first) {
-		queue(s, first, {kind = .Row, row = row})
+		queue(s, first, {kind = .Row, row = row, peer = peer})
 	}
 }
 
@@ -1731,8 +1737,14 @@ tasks_compact_work: int
 @(private)
 task_done :: proc(s: ^Session) {
 	if s.in_first {
+		if s.first[s.first_head].peer {
+			s.peer_tasks -= 1
+		}
 		s.first_head += 1
 	} else {
+		if s.tasks[s.task_head].peer {
+			s.peer_tasks -= 1
+		}
 		s.task_head += 1
 	}
 }
@@ -2392,7 +2404,7 @@ recon_prepare :: proc(s: ^Session, watch: u64, lo, hi: Key, theirs: Sum, mine: S
 recon_finish :: proc(w: ^Recon_Writer, lo, hi: Key, theirs: Sum) {
 	if theirs.count == 0 {
 		// Nothing to compare, only to send.
-		queue(w.s, w.owner && hurried(w.s, w.watch), {kind = .Fill, watch = w.watch, owed = w.owner, lo = lo, hi = hi})
+		queue(w.s, w.owner && hurried(w.s, w.watch), {kind = .Fill, watch = w.watch, owed = w.owner, lo = lo, hi = hi, peer = true})
 	}
 	recon_end(w)
 }
@@ -2456,7 +2468,7 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 		// says so again is of nothing.
 		for &w in s.watches {
 			if w.id == id {
-				queue(s, s.hurrying, {kind = .Synced, watch = id, lo = w.lo, hi = w.hi, settled = true})
+				queue(s, s.hurrying, {kind = .Synced, watch = id, lo = w.lo, hi = w.hi, settled = true, peer = true})
 				w.compare = 0
 			}
 		}
@@ -2480,7 +2492,7 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 			continue
 		}
 		// Put off too, the rest, while much is queued for the peer already: compared now, more would be.
-		if len(out.buf) > RECON_FRAME || tasks_pending(s) > TASKS_HELD {
+		if len(out.buf) > RECON_FRAME || s.peer_tasks > TASKS_HELD {
 			if !put_off {
 				put_off = true
 				rest = lo
@@ -2597,7 +2609,7 @@ recon_compare :: proc(s: ^Session, r: ^Reader, wants: ^Wants, scope: Scope, lo, 
 // the peer's watch `watch`, if it is the one that answers it (see `Task`).
 @(private)
 push_range :: proc(s: ^Session, lo, hi: Key, watch: u64, owed: bool) {
-	queue(s, s.hurrying, {kind = .Fill, watch = watch, owed = owed, lo = lo, hi = hi})
+	queue(s, s.hurrying, {kind = .Fill, watch = watch, owed = owed, lo = lo, hi = hi, peer = true})
 }
 
 // Whether a Fill sends a row it reaches: what the peer would keep. A full replica keeps everything; anyone else, what it
@@ -2740,9 +2752,9 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 			continue
 		}
 		named[row] = {}
-		if len(held) == 0 || tasks_pending(s) >= TASKS_HELD {
+		if len(held) == 0 || s.peer_tasks >= TASKS_HELD {
 			// Whole: once, while it is still to be sent; past TASKS_HELD, however many runs of it it lacks.
-			push_row(s, row, first)
+			push_row(s, row, first, peer = true)
 		} else if !row_queued(s, row, first) { // else it will be sent whole
 			keys := make([]Key, len(held), context.temp_allocator)
 			for h, i in held {
@@ -2765,7 +2777,7 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 				} else if run.kind == .Cell {
 					run.hi = leaf.key
 				} else {
-					run = {kind = .Cell, row = row, lo = leaf.key, hi = leaf.key}
+					run = {kind = .Cell, peer = true, row = row, lo = leaf.key, hi = leaf.key}
 				}
 			}
 			if run.kind == .Cell {
@@ -3072,7 +3084,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 	// The sender holds something older than this side does, and would not otherwise hear of it.
 	slice.sort_by(stale[:], proc(a, b: Id) -> bool {return a[0] < b[0] || (a[0] == b[0] && a[1] < b[1])})
 	for id in slice.unique(stale[:]) {
-		push_row(s, id, false) // once, however often a sender says what is older
+		push_row(s, id, false, peer = true) // once, however often a sender says what is older
 	}
 }
 
