@@ -50,6 +50,13 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - MEDIUM 4 and 5 (Ack and stream commit before validation): lan helper.
   - MEDIUM 6–9 and LOW 10–11 (nbio): Neon 3 writes the fixes.
 
+**Scope rule (the coordinator):** Claude helpers do HIGHs and Tier 3 only, and stop when theirs merge. MEDIUMs go to Gemini:
+- Neon 2: storage MEDIUMs 4–7, LOW 8, and HIGH 1.
+- Neon 3: networking and nbio MEDIUMs 4–9, its #116 MEDIUM, relay MEDIUMs 6–8, and web/wasm MEDIUMs 6–7.
+- Two new Gemini fix agents (requested): codec-agree, and the find MEDIUMs, JSON and Match.
+
+LOWs go to docs/backlog.md.
+
 **CI:** #144 MERGED (ff37482). Main's commits each run to the end (a group per sha); PRs run on Linux only; pushes only of main and batch/**. selftest-all and the rest of #70: ci helper.
 
 **CRITICAL / HIGH (fixing tonight):**
