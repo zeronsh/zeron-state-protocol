@@ -3237,6 +3237,9 @@ typing_give :: proc(to: ^Session) {
 // Asks whichever relay can see the device to pass it a message only it and its peers can read.
 node_signal :: proc(n: ^Node, to: Key32, plain: []byte) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	if !signal_allowed(n, n.keys.device, to, .Plain) {
+		return // which no relay would pass on, nor the other take
+	}
 	to := to
 	for s in n.sessions {
 		if !s.ready || !s.peer_relay || !slice.contains(s.online[:], to) {
@@ -3258,6 +3261,30 @@ node_signal :: proc(n: ^Node, to: Key32, plain: []byte) {
 	}
 }
 
+// Whether two members may pass each other a signal of a kind: only where both hold a right in one scope, at least, that the
+// kind needs. A link's packet (Link) carries calls (§13), which each must be able to make and answer: .Call, of both, in
+// a scope they share. A plain signal (Plain) asks for a direct link between them, which carries whatever they share:
+// any right, of both, in a scope they share. Members of the space who share nothing pass each other nothing, so that
+// none can make another hold a link, or a session, or hear anything, for its asking (Neon 3: a member who might only
+// read in a scope of its own reached another's host with both kinds).
+@(require_results)
+signal_allowed :: proc(n: ^Node, from, to: Key32, kind: Post) -> bool {
+	for info in n.roster.scopes {
+		a, b := device_rights(n, from, info.id), device_rights(n, to, info.id)
+		switch kind {
+		case .Link:
+			if .Call in a && .Call in b {
+				return true
+			}
+		case .Plain:
+			if a != {} && b != {} {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Known to the two devices alone.
 @(private)
 signal_key :: proc(k: ^Keyring, other: Key32) -> (key: Key32, ok: bool) {
@@ -3274,8 +3301,8 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 		return
 	}
 	if n.keys == nil {
-		if len(rest) > MAX_SIGNAL {
-			return // larger than any signal there is
+		if len(rest) > MAX_SIGNAL || len(rest) == 0 || !signal_allowed(n, s.peer, device, Post(rest[0])) {
+			return // larger than any signal there is, or one these two may not pass each other
 		}
 		for to in n.sessions {
 			// What was committed before goes before: all of it, to everyone it goes to, or nothing yet. Whole frames,
@@ -3304,6 +3331,10 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 	}
 	// Of whatever kind, taken only from members, and only through a relay this device dialled.
 	if m := roster_member(&n.roster, device); len(rest) == 0 || m == nil || !member_active(m) || !s.peer_relay {
+		return
+	}
+	// And only of a kind the two may pass each other, whatever a relay passed on.
+	if !signal_allowed(n, device, n.keys.device, Post(rest[0])) {
 		return
 	}
 	switch Post(rest[0]) {

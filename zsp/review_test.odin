@@ -1072,3 +1072,100 @@ cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of :: proc(t: ^testing.T)
 	testing.expect(t, !end_held && !end_lone, "the partial replica holds cells of a scope it no longer has")
 	testing.expect(t, f_held && f_lone, "a full replica lost what it held")
 }
+
+@(private = "file", thread_local)
+signalled: struct {
+	links, plain: int,
+}
+
+// A member passes another a signal only where both hold what its kind needs in a scope they share: .Call for a link's
+// packet, which carries calls, and any right for a plain one, which asks for a direct link. A member only in a scope of
+// its own reaches nobody else's host with either, the relay passing on neither, nor the other taking either
+// from a relay that did; and those who share a scope go on as before (Neon 3, relay #5).
+@(test)
+review_signals_only_between_who_share :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 4, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	// b is the third: not the owner nor an admin, who hold every scope, so it shares nothing with c.
+	a, b, c, relay := s.nodes[0], s.nodes[2], s.nodes[3], s.nodes[4]
+	for i in 0 ..< 4 {
+		sim_link(&s, i, 4)
+	}
+	sim_settle(&s)
+	// c may now only read and write in a scope of its own, which b is not in.
+	a.node.now = sim_now(&s, a)
+	d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+	d.random = sim_random
+	own := draft_scope(&d)
+	draft_revoke(&d, c.keys.device, 0)
+	draft_grant(&d, c.keys.device, c.keys.signer, own, {.Read, .Write}) // no .Call: and none shared with b
+	roster, signed := roster_sign(&a.keys, s.root, &d)
+	defer delete(roster)
+	testing.expect(t, signed)
+	testing.expect(t, node_adopt(&a.node, roster))
+	for _ in 0 ..< 3 {
+		sim_settle(&s) // and all hear of it
+	}
+	for x in s.nodes {
+		testing.expectf(t, x.node.roster.serial == a.node.roster.serial, "a node has not heard of the roster")
+	}
+	testing.expect(t, signal_allowed(&relay.node, a.keys.device, b.keys.device, .Link), "a and b may not call")
+	testing.expect(t, !signal_allowed(&relay.node, c.keys.device, b.keys.device, .Link))
+	testing.expect(t, !signal_allowed(&relay.node, c.keys.device, b.keys.device, .Plain))
+	b.node.host.link = proc(_: rawptr, _: u32, _: Key32, _: []byte) {signalled.links += 1}
+	b.node.host.signal = proc(_: rawptr, _: Key32, _: []byte) {signalled.plain += 1}
+	signalled = {}
+	at_relay := proc(relay: ^Sim_Node, from: ^Sim_Node) -> ^Session {
+		for x in relay.node.sessions {
+			if x.peer == from.keys.device && x.ready {
+				return x
+			}
+		}
+		return nil
+	}
+	signal :: proc(to: Key32, kind: Post, blob: []byte) -> []byte {
+		to := to
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Signal)
+		append(&w, ..to[:])
+		write_u8(&w, u8(kind))
+		append(&w, ..blob)
+		frame_end(&w, at)
+		return w[:]
+	}
+	knock := []byte{0, 0x41, 1, 2, 3, 4}
+	// c's, through the relay: passed on to nobody.
+	from_c := at_relay(relay, c)
+	testing.expect(t, from_c != nil)
+	to_b := at_relay(relay, b)
+	if from_c != nil && to_b != nil {
+		testing.expect(t, session_input(from_c, signal(b.keys.device, .Link, knock)))
+		queued := len(to_b.out)
+		testing.expect(t, session_input(from_c, signal(b.keys.device, .Plain, make([]byte, 64, context.temp_allocator))))
+		testing.expectf(t, len(to_b.out) == queued, "the relay passed c's plain signal on to b: %d bytes", len(to_b.out) - queued)
+	}
+	sim_settle(&s)
+	testing.expectf(t, signalled.links == 0 && signalled.plain == 0, "c reached b: %d link packets, %d signals", signalled.links, signalled.plain)
+	// And from a relay that passed them on regardless, b takes neither.
+	for x in b.node.sessions {
+		if x.peer_relay && x.ready {
+			w := make([dynamic]byte, context.temp_allocator)
+			at := frame_begin(&w, .Signal)
+			append(&w, ..c.keys.device[:])
+			write_u8(&w, u8(Post.Link))
+			append(&w, ..knock)
+			frame_end(&w, at)
+			testing.expect(t, session_input(x, w[:]))
+		}
+	}
+	testing.expectf(t, signalled.links == 0, "b took a link's packet from c, passed on by a relay: %d", signalled.links)
+	// a's still reach b.
+	from_a := at_relay(relay, a)
+	testing.expect(t, from_a != nil)
+	if from_a != nil {
+		testing.expect(t, session_input(from_a, signal(b.keys.device, .Link, knock)))
+	}
+	sim_settle(&s)
+	testing.expectf(t, signalled.links == 1, "a's link packet to b, which they may pass each other: %d", signalled.links)
+}
