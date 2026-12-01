@@ -598,12 +598,21 @@ live_give :: proc(s: ^Session) {
 replies_owed :: proc(s: ^Session, between_steps := false) -> int {
 	owed := len(s.said_names) - len(s.heard_names)
 	if between_steps && len(s.heard_names) > 0 {
-		#reverse for name, i in s.said_names {
-			if j, found := slice.linear_search(s.heard_names[:], name); found {
-				unordered_remove(&s.heard_names, j)
-				ordered_remove(&s.said_names, i)
+		// Each said as often as it was had, let go of: by a count of each had, so that it costs as many as there are.
+		had := make(map[u64]int, len(s.heard_names), context.temp_allocator)
+		for name in s.heard_names {
+			had[name] += 1
+		}
+		kept := 0
+		for name in s.said_names {
+			if had[name] > 0 {
+				had[name] -= 1
+			} else {
+				s.said_names[kept] = name
+				kept += 1
 			}
 		}
+		resize(&s.said_names, kept)
 		clear(&s.heard_names)
 	}
 	return owed
@@ -1957,6 +1966,12 @@ recon_print :: proc(w: ^Recon_Writer, hi: Key, sum: Sum) {
 
 @(private)
 recon_end :: proc(w: ^Recon_Writer) {
+	// No more owed replies than a peer may have watches, each with a comparison of it under way: a watcher that asks
+	// and asks, and never replies, would have them grow without end, and each reply gone over them.
+	if w.owner && len(w.s.said_names) - len(w.s.heard_names) >= MAX_INTERESTS {
+		session_fail(w.s, .Malformed)
+		return
+	}
 	cells_close(w.s)
 	at := frame_begin(&w.s.out, .Recon)
 	append(&w.s.out, ..w.buf[:])

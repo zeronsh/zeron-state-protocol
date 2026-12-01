@@ -1721,3 +1721,41 @@ review_a_reply_to_nothing_said_is_owed_nothing :: proc(t: ^testing.T) {
 	saved := make([dynamic]byte, context.temp_allocator)
 	testing.expect(t, !session_save(at, &saved), "saved while a comparison is owed a reply")
 }
+
+// A watcher that asks and asks, holding nothing, and never replies, is owed no more than a peer may have watches: past
+// that, it is let go of, rather than what it is owed growing without end, and each reply gone over all of it. (Neon 2's
+// review of #139.)
+@(test)
+review_replies_owed_are_bounded :: proc(t: ^testing.T) {
+	state := seeded(152)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 2, 0, 1, 64)
+	defer sim_destroy(&s)
+	sim_link(&s, 1, 2)
+	sim_put(&s, s.nodes[1], 1)
+	pass_all(&s)
+	at := s.links[0].b // the relay's end, which owns what it holds
+	f: [dynamic]byte
+	defer delete(f)
+	h := frame_begin(&f, .Watch)
+	write_varint(&f, 1)
+	flags := Watch_Flags{data = true, known = true}
+	write_u8(&f, u8(flags))
+	write_key(&f, scope_lo(1))
+	write_key(&f, scope_hi(1))
+	write_varint(&f, 0)
+	write_varint(&f, 0)
+	write_pair(&f, Print{})
+	frame_end(&f, h)
+	for i in 0 ..< MAX_INTERESTS {
+		_ = session_input(at, f[:])
+		if at.closing {
+			testing.expectf(t, false, "let go of after %d, owed less than a peer may have watches", i)
+			return
+		}
+	}
+	testing.expect_value(t, replies_owed(at), MAX_INTERESTS)
+	_ = session_input(at, f[:])
+	testing.expect(t, at.closing, "owed more replies than a peer may have watches")
+}
