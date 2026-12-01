@@ -19,6 +19,9 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 - #115 (a760eaa) is rerunning sim 1000 and web. HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
 - HIGH 3, plus #123's MEDIUM and LOW: stalls helper. (f) and #76/#77 are dropped.
 - #125 (f905a21) and #126 (49b3de9) are rebased, with their scale runs rerunning: core helper. HIGH 5 plus LOW 8's session parts: #139 MERGED (28beca8), signed off by Neon 2. Its LOW (s.said_names unbounded) is being capped if trivial, otherwise it goes to backlog.
+- #137 MERGED (c963fe0). #143 (MEDIUM 6) MERGED (ceb859a). #142 MERGED. #132 MERGED.
+- Main green: timer tests fail on CI runners under load (upstream run on b91e489: ubuntu thousands-of-timeouts, Windows cross-thread 200 ms → 294 ms). windows helper: root-cause with a control measurement, never by loosening a bound.
+- timers helper: HIGH 4 (rpc-bound, being tested), mono-deadlines (rerunning), codec-agree (fixes uncommitted in /home/user/wt/codec).
 - Waiting for capacity (the cloexec helper is out until Dec 6):
   - #137 (TS half and docs left) and HIGH 4 (flow bounds, the rpc LOWs, #135's LOWs);
   - mono-deadlines (5d9b831, PR to open) and codec-agree: timers;
