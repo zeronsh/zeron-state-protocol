@@ -566,8 +566,12 @@ stop :: proc "c" () {
 	}
 	clear(&conns)
 	// However little was written since: what was let go of, and when lists were last watched, are written down only so.
-	if zsp.store_sync(&node.store) {
-		zsp.store_checkpoint(&node.store)
+	if !node.failed {
+		if !zsp.store_sync(&node.store) {
+			report(.Error, "could not sync the log")
+		} else if !zsp.store_checkpoint(&node.store) {
+			report(.Error, "could not write a checkpoint")
+		}
 	}
 	zsp.node_destroy(&node)
 	zsp.keyring_destroy(&keys)

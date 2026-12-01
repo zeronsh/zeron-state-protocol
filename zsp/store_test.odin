@@ -926,3 +926,207 @@ corrupt_or_truncated_tree_ops_fail_cleanly :: proc(t: ^testing.T) {
 	}
 }
 
+
+// Once a store has failed, store_flush and store_sync must return false even when caught up,
+// and store_commit must refuse new cells without mutating the buffer or trees.
+@(test)
+store_commit_and_sync_fail_when_store_failed :: proc(t: ^testing.T) {
+	m: Memory_Disk
+	defer memory_disk_destroy(&m)
+	s: Store
+	testing.expect(t, store_open(&s, memory_disk(&m)))
+	defer store_close(&s)
+
+	first := Cell{{1, 1}, 16, .Value, {10, 1}, transmute([]byte)string("one")}
+	testing.expect_value(t, store_commit(&s, {first}), 1)
+	testing.expect(t, store_sync(&s))
+
+	s.failed = true
+	testing.expect(t, !store_flush(&s), "store_flush returned true while s.failed")
+	testing.expect(t, !store_sync(&s), "store_sync returned true while s.failed")
+
+	tail_before := store_tail(&s)
+	buf_before := len(s.buf)
+	root_before := s.cells.root
+	second := Cell{{1, 2}, 16, .Value, {20, 1}, transmute([]byte)string("two")}
+	testing.expect_value(t, store_commit(&s, {second}), 0)
+	testing.expect_value(t, store_tail(&s), tail_before)
+	testing.expect_value(t, len(s.buf), buf_before)
+	testing.expect_value(t, s.cells.root, root_before)
+	_, found := tree_get(&s, s.cells, cell_key({1, 2}, 16, .Value, {20, 1}))
+	testing.expect(t, !found)
+}
+
+// If flushing the ROLLED marker fails inside log_roll, the marker must not stay dangling in s.buf.
+@(test)
+log_roll_flush_failure_leaves_no_dangling_rolled :: proc(t: ^testing.T) {
+	Roll_Disk :: struct {
+		m:          Memory_Disk,
+		fail_write: bool,
+	}
+	rd: Roll_Disk
+	defer memory_disk_destroy(&rd.m)
+	disk := memory_disk(&rd.m)
+	disk.data = &rd
+	disk.log_write = proc(data: rawptr, off: u64, bytes: []byte) -> bool {
+		d := (^Roll_Disk)(data)
+		if d.fail_write {
+			return false
+		}
+		return memory_disk(&d.m).log_write(&d.m, off, bytes)
+	}
+	disk.log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
+		d := (^Roll_Disk)(data)
+		return memory_disk(&d.m).log_read(&d.m, off, into)
+	}
+	disk.log_end = proc(data: rawptr) -> u64 {
+		d := (^Roll_Disk)(data)
+		return memory_disk(&d.m).log_end(&d.m)
+	}
+	disk.log_drop = proc(data: rawptr, seg: u64) {
+		d := (^Roll_Disk)(data)
+		memory_disk(&d.m).log_drop(&d.m, seg)
+	}
+	disk.log_truncate = proc(data: rawptr, off: u64) {
+		d := (^Roll_Disk)(data)
+		memory_disk(&d.m).log_truncate(&d.m, off)
+	}
+	disk.log_sync = proc(data: rawptr) -> bool {
+		d := (^Roll_Disk)(data)
+		return memory_disk(&d.m).log_sync(&d.m)
+	}
+	disk.page = proc(data: rawptr, no: Page_No) -> ^Page {
+		return (^Roll_Disk)(data).m.pages[no]
+	}
+	disk.page_write = proc(data: rawptr, no: Page_No, bytes: []byte) -> bool {
+		d := (^Roll_Disk)(data)
+		return memory_disk(&d.m).page_write(&d.m, no, bytes)
+	}
+	disk.page_sync = proc(data: rawptr) -> bool {
+		d := (^Roll_Disk)(data)
+		return memory_disk(&d.m).page_sync(&d.m)
+	}
+
+	s: Store
+	testing.expect(t, store_open(&s, disk))
+	defer store_close(&s)
+
+	// Fill segment 0 until fewer than 200 bytes remain, leaving room for RECORD_HEAD (8 bytes) so log_roll appends ROLLED.
+	payload := make([]byte, 4096, context.temp_allocator)
+	seq := u64(1)
+	for SEGMENT - store_tail(&s) % SEGMENT > 5000 {
+		c := Cell{{1, seq}, 16, .Value, {seq, 1}, payload}
+		testing.expect_value(t, store_commit(&s, {c}), 1)
+		seq += 1
+	}
+	testing.expect(t, store_flush(&s))
+	rem := SEGMENT - store_tail(&s) % SEGMENT
+	testing.expect(t, rem >= RECORD_HEAD)
+
+	tail_before := store_tail(&s)
+	buf_before := len(s.buf)
+	rd.fail_write = true
+	big := make([]byte, int(rem) + 128, context.temp_allocator)
+	c := Cell{{1, seq}, 16, .Value, {seq, 1}, big}
+	testing.expect_value(t, store_commit(&s, {c}), 0)
+	testing.expect(t, s.failed)
+	testing.expect_value(t, len(s.buf), buf_before)
+	testing.expect_value(t, store_tail(&s), tail_before)
+}
+
+// store_checkpoint failures in node_retain, retain_done, and node_level must not be ignored.
+@(test)
+checkpoint_failure_checked_in_retain_and_node_level :: proc(t: ^testing.T) {
+	// 1. node_retain: if the unsaved-ages checkpoint fails, do not proceed to prune data.
+	{
+		state := seeded(61)
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 0, partial = 1, relays = 0, ring = 64)
+		defer sim_destroy(&s)
+		x := s.nodes[0]
+		t0 := x.node.now
+		node_keep(&x.node, {age = 10_000, bytes = 1 << 20})
+
+		list := List{1 << 32, 7}
+		row := Id{1 << 32, 1}
+		body: [24]byte
+		put_u64(body[0:], list[0])
+		put_u64(body[8:], list[1])
+		put_u64(body[16:], 1)
+		cell := Cell{row, PLACE, .Place, {t0, 1}, body[:]}
+		testing.expect_value(t, store_commit(&x.node.store, {cell}), 1)
+		used_now(&x.node, list)
+		testing.expect(t, x.node.retain.unsaved != 0)
+
+		// Advance past both RETAIN_SAVE and keep.age, then fail disk syncs.
+		x.node.now = t0 + 20_000
+		x.disk.fail = true
+		testing.expect(t, !node_retain(&x.node))
+		testing.expect(t, x.node.failed)
+		testing.expect(t, !x.node.retain.running)
+		testing.expect_value(t, x.node.forgot, u64(0))
+		testing.expect_value(t, node_retain_due(&x.node), u64(0))
+	}
+
+	// 2. retain_done: if the post-prune checkpoint fails, do not clear n.used or schedule another due time.
+	{
+		state := seeded(62)
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 0, partial = 1, relays = 0, ring = 64)
+		defer sim_destroy(&s)
+		x := s.nodes[0]
+		t0 := x.node.now
+		node_keep(&x.node, {age = 10_000, bytes = 0})
+
+		list := List{1 << 32, 9}
+		other := List{1 << 32, 10}
+		row := Id{1 << 32, 2}
+		body: [24]byte
+		put_u64(body[0:], list[0])
+		put_u64(body[8:], list[1])
+		put_u64(body[16:], 1)
+		cell := Cell{row, PLACE, .Place, {t0, 1}, body[:]}
+		testing.expect_value(t, store_commit(&x.node.store, {cell}), 1)
+		used_now(&x.node, list)
+		// Save used ages cleanly first so node_retain proceeds to retain_by_age -> retain_done.
+		x.node.now = t0 + RETAIN_SAVE
+		testing.expect(t, !node_retain(&x.node))
+		testing.expect(t, !x.node.failed && x.node.retain.unsaved == 0)
+
+		// Add an empty list in n.used that retain_done would delete if it continued past the failed checkpoint.
+		tree_put(&x.node.store, &x.node.used, {other[0], other[1], 0, 0, 0}, {t0, 0})
+
+		// Now expire list and make the checkpoint in retain_done fail.
+		x.node.now = t0 + 20_000
+		x.disk.fail = true
+		for node_retain(&x.node) {}
+		testing.expect(t, x.node.failed)
+		testing.expect_value(t, x.node.retain.due, u64(0))
+		_, other_still_there := tree_get(&x.node.store, x.node.used, {other[0], other[1], 0, 0, 0})
+		testing.expect(t, other_still_there, "retain_done mutated n.used after store_checkpoint failed")
+	}
+
+	// 3. node_level: if store_checkpoint fails, n.whole must revert to n.whole_kept.
+	{
+		state := seeded(63)
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 0, partial = 1, relays = 0, ring = 64)
+		defer sim_destroy(&s)
+		x := s.nodes[0]
+		x.node.whole = false
+		x.node.whole_kept = false
+		sess := session_open(&x.node, .Open, false)
+		defer session_close(sess)
+		sess.level_at = 1
+		sess.acked_out = 1
+
+		x.disk.fail = true
+		node_level(sess)
+		testing.expect(t, x.node.failed)
+		testing.expect(t, !x.node.whole, "node_level left n.whole=true after store_checkpoint failed")
+	}
+}
+
