@@ -13,9 +13,9 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 **Who has what (2026-12-01, close-out; helpers are in-session agents of chat a40288b5; branches on origin):**
 - Critical:
   - #138 device-secret: MERGED (e65265b), signed off by Claude reviewer 3; the Windows sharing-violation run on WING-PC is pending (hold helper).
-  - The relay pre-auth memory plus the DO drain: #140 (494d905), with Neon 3 (Tier 3). zspd-dos plus its 3 LOWs: #141, now 91de358 (the per-address cap only when out of room), with Claude reviewer 3 for the delta. #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
+  - The relay pre-auth memory plus the DO drain: #140 (494d905), with Neon 3 (Tier 3). zspd-dos plus its 3 LOWs: #141 MERGED (5800174). #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
   - web/wasm #1–#5: ask helper (then tab PR 2).
-- Identity files: web is #145 (Tier 3, with Claude reviewer 3); native PR next. Then read-fail (branch read-fail, WIP 4bfe188), plus Neon 2's storage HIGH 2 and HIGH 3: hold helper.
+- Identity files: web #145 MERGED; native PR next, with recovery docs. Then read-fail (branch read-fail, WIP 4bfe188), plus Neon 2's storage HIGH 2 and HIGH 3: hold helper.
 - #115 rebased to fe329de (range-diff mechanical: ten of eleven commits identical, one hunk beside replies_owed); its checks are running, then it merges on Neon's sign-off. HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
 - HIGH 3, plus #123's MEDIUM and LOW: stalls helper. (f) and #76/#77 are dropped.
 - #125 (f905a21) and #126 (49b3de9) are rebased, with their scale runs rerunning: core helper. HIGH 5 plus LOW 8's session parts: #139 MERGED (28beca8), signed off by Neon 2. Its LOW (s.said_names unbounded) is being capped if trivial, otherwise it goes to backlog.
