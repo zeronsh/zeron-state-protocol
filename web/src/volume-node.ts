@@ -97,16 +97,26 @@ export class NodeVolume implements Volume {
     }
     if (made && process.platform !== "win32") {
       // The name is the directory's to remember.
-      const dir = openSync(this.#at, "r");
-      fsyncSync(dir);
-      closeSync(dir);
+      try {
+        syncDirectory(this.#at);
+      } catch (e) {
+        try {
+          closeSync(fd);
+        } catch {}
+        throw e;
+      }
     }
     return new NodeFile(fd);
   }
 
-  async remove(name: string): Promise<void> {
+  removeNow(name: string): void {
     this.#hold();
     rmSync(join(this.#at, name), { force: true });
+    if (process.platform !== "win32") syncDirectory(this.#at);
+  }
+
+  async remove(name: string): Promise<void> {
+    this.removeNow(name);
   }
 
   /** Lets go of the directory, its files being closed already: for this volume to hold again, or another. */
@@ -316,13 +326,27 @@ function madeAside(dir: string, bytes: Uint8Array): string {
     }
     try {
       if (bytes.length > 0) {
-        writeSync(fd, bytes, 0, bytes.length, 0);
+        let put = 0;
+        while (put < bytes.length) {
+          const n = writeSync(fd, bytes, put, bytes.length - put, put);
+          if (n <= 0) throw new Error(`aside could not be written: ${put} of ${bytes.length} bytes`);
+          put += n;
+        }
         fsyncSync(fd);
       }
     } finally {
       closeSync(fd);
     }
     return aside;
+  }
+}
+
+function syncDirectory(at: string): void {
+  const dir = openSync(at, "r");
+  try {
+    fsyncSync(dir);
+  } finally {
+    closeSync(dir);
   }
 }
 
@@ -335,12 +359,7 @@ function makeDirectory(at: string, was: string): void {
   mkdirSync(at, { recursive: true, mode: 0o700 });
   if (process.platform === "win32") return;
   for (let d = at; ; d = dirname(d)) {
-    const fd = openSync(d, "r");
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
+    syncDirectory(d);
     if (d === was || dirname(d) === d) return;
   }
 }
@@ -474,7 +493,11 @@ class NodeFile implements File {
 
   write(bytes: Uint8Array, at: number): number {
     let put = 0;
-    while (put < bytes.length) put += writeSync(this.#fd, bytes, put, bytes.length - put, at + put);
+    while (put < bytes.length) {
+      const n = writeSync(this.#fd, bytes, put, bytes.length - put, at + put);
+      if (n <= 0) break;
+      put += n;
+    }
     return put;
   }
 

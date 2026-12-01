@@ -1065,3 +1065,29 @@ twins_go_one_at_a_time :: proc(t: ^testing.T) {
 	dialers_run(h, time.tick_now())
 	testing.expect(t, !second.stream.dead, "a way to the relay was let go of for one dropped")
 }
+
+// A tree file that opens but cannot be mapped (e.g., a directory on POSIX) must not leave d.tree open or non-nil.
+@(test)
+review_file_disk_make_closes_tree_on_remap_fail :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		return
+	}
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-tree-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	defer os.remove_all(dir)
+	tree_dir := file_in(dir, "tree")
+	testing.expect(t, os.make_directory(tree_dir) == nil)
+	d := File_Disk{
+		dir     = strings.clone(dir),
+		look    = true,
+		number  = max(u64),
+		read_no = max(u64),
+	}
+	defer file_disk_close(&d)
+	testing.expect(t, !file_disk_make(&d), "mapping a directory as tree succeeded")
+	testing.expect(t, d.tree == nil, "d.tree was left open and non-nil after file_remap failed")
+	// A second call must still fail rather than taking the stale d.tree for an open tree.
+	testing.expect(t, !file_disk_make(&d), "second file_disk_make succeeded with unmapped tree")
+}
+

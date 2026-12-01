@@ -71,6 +71,11 @@ function closing(f: File): void {
   }
 }
 
+function writeAll(file: File, bytes: Uint8Array, at: number, what: string): void {
+  const put = file.write(bytes, at);
+  if (put !== bytes.length) throw new Error(`${what} could not be written: ${put} of ${bytes.length} bytes`);
+}
+
 export class Store {
   readonly volume: Volume;
   /** How long a segment is, as the node says. */
@@ -202,7 +207,7 @@ export class Store {
     v.setUint32(12, bytes.length);
     out.set(bytes, 16);
     v.setUint32(16 + bytes.length, crc32(out.subarray(4, 16 + bytes.length)));
-    lo.file.write(out, 0);
+    writeAll(lo.file, out, 0, what);
     lo.file.truncate(out.length);
     lo.file.flush();
     lo.generation = generation;
@@ -244,7 +249,11 @@ export class Store {
       this.#segments.set(n, f);
     }
     if (f) {
-      if (f.write(bytes, at) !== bytes.length) return false;
+      const put = f.write(bytes, at);
+      if (put !== bytes.length) {
+        this.#failed(new Error(`${segmentName(n)} could not be written: ${put} of ${bytes.length} bytes`));
+        return false;
+      }
       this.#dirty.add(f);
     } else {
       this.#hold(n, at, bytes);
@@ -304,7 +313,7 @@ export class Store {
         // before anything else is written to the file, or a replay would write it over what came after. Should that fail,
         // the file is closed, for nothing else would close it, and what was held is held still.
         try {
-          f.write(h.bytes.subarray(0, h.length), 0);
+          writeAll(f, h.bytes.subarray(0, h.length), 0, segmentName(n));
           f.truncate(h.length);
           f.flush();
         } catch (e) {
@@ -376,18 +385,35 @@ export class Store {
     }
     const f = this.#segments.get(n);
     if (f) {
+      // Removed at once where the platform can, so it is gone and its directory synced before logSync returns. Where
+      // removal is asynchronous, empty and flush the file before closing it so a crash before volume.remove completes
+      // cannot resurrect the dropped segment's bytes.
+      if (this.volume.removeNow && !this.#opening.has(n) && !this.#removing.has(n)) {
+        closing(f);
+        this.#dirty.delete(f);
+        this.#segments.delete(n);
+        this.volume.removeNow(segmentName(n));
+        return;
+      }
+      if (f.size() > 0) {
+        f.truncate(0);
+        f.flush();
+      }
       closing(f);
       this.#dirty.delete(f);
       this.#segments.delete(n);
       this.#removing.set(n, (this.#removing.get(n) ?? 0) + 1);
       this.#after(async () => {
+        let ok = false;
         try {
           if (this.failure === undefined) await this.volume.remove(segmentName(n)); // else left, as a crash would leave it
+          ok = true;
         } finally {
           const k = this.#removing.get(n)! - 1;
           if (k > 0) this.#removing.set(n, k);
           else this.#removing.delete(n);
         }
+        if (ok && this.#removing.size === 0 && this.#held.size === 0) this.onSettled?.();
       });
     } else if (this.#opening.has(n)) {
       this.#dropped.add(n);
@@ -441,7 +467,7 @@ export class Store {
     v.setUint32(9, part.length);
     entry.set(part, HEAD);
     v.setUint32(HEAD + part.length, crc32(entry.subarray(0, HEAD + part.length)));
-    this.#journal.write(entry, this.#journalEnd);
+    writeAll(this.#journal, entry, this.#journalEnd, "journal");
     this.#journalEnd += entry.length;
   }
 
@@ -477,7 +503,8 @@ export class Store {
     const size = this.#journal.size();
     if (size === 0) return;
     const all = new Uint8Array(size);
-    this.#journal.read(all, 0);
+    const got = this.#journal.read(all, 0);
+    if (got < size) throw new Error(`journal could not be read: ${got} of its ${size} bytes`);
     const images = new Map<number, { bytes: Uint8Array; length: number }>();
     for (let at = 0; at + HEAD + 4 <= size; ) {
       const v = new DataView(all.buffer, at);
@@ -506,7 +533,7 @@ export class Store {
     for (const [n, image] of images) {
       let f = this.#segments.get(n);
       if (!f) this.#segments.set(n, (f = (await open(segmentName(n), true))!));
-      f.write(image.bytes.subarray(0, image.length), 0);
+      writeAll(f, image.bytes.subarray(0, image.length), 0, segmentName(n));
       f.truncate(image.length);
       f.flush();
       Store.counts.replayed++;
@@ -526,7 +553,14 @@ export class Store {
     const block = bytes.length === PAGE ? bytes : new Uint8Array(PAGE);
     if (block !== bytes) block.set(bytes);
     this.#pagesDirty = true;
-    return this.#failing(() => this.#tree.write(block, no * PAGE) === PAGE);
+    return this.#failing(() => {
+      const put = this.#tree.write(block, no * PAGE);
+      if (put !== PAGE) {
+        this.#failed(new Error(`tree could not be written: ${put} of ${PAGE} bytes`));
+        return false;
+      }
+      return true;
+    });
   }
 
   // A checkpoint, which counts on the log being durable as far as it says: never once anything has failed, as a sync of
@@ -568,7 +602,7 @@ export class Store {
 
   /** Whether everything written is where it belongs, rather than held or journaled. */
   get settled(): boolean {
-    return this.#held.size === 0;
+    return this.#held.size === 0 && this.#removing.size === 0;
   }
 
   /** Writes nothing more, ever, as a machine that has lost its power does not. For tests. */
