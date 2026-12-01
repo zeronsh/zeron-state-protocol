@@ -13,7 +13,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 **Who has what (2026-12-01, close-out; helpers are in-session agents of chat a40288b5; branches on origin):**
 - Critical:
   - #138 device-secret: MERGED (e65265b), signed off by Claude reviewer 3; the Windows sharing-violation run on WING-PC is pending (hold helper).
-  - The relay pre-auth memory plus the DO drain: #140 (494d905), with Neon 3 (Tier 3). zspd-dos plus its 3 LOWs: #141 MERGED (5800174). #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
+  - The relay pre-auth memory plus the DO drain: #140 HELD by Neon 3 (a 40-byte Hello first still allows the 4 MiB s.input OOM; the MEDIUM is eviction running #unkeep; the LOW is MAX_HELLO+16). e2e helper fixing. zspd-dos plus its 3 LOWs: #141 MERGED (5800174). #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
   - web/wasm #1–#5: ask helper (then tab PR 2).
 - Identity files: web #145 MERGED; native PR next, with recovery docs. Then read-fail (branch read-fail, WIP 4bfe188), plus Neon 2's storage HIGH 2 and HIGH 3: hold helper.
 - #115 rebased to fe329de (range-diff mechanical: ten of eleven commits identical, one hunk beside replies_owed); its checks are running, then it merges on Neon's sign-off. HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
@@ -44,8 +44,9 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - LOW 8 (fd leaks): Neon 2.
 
 - Neon 3 (networking, on b91e489):
-  - HIGH 1: path validation is predictable (a sequential-number ack proves a spoofed victim, 380× and unlimited). lan helper: a random-token Path_Check frame, Tier 3.
-  - HIGH 2: peer_heard skips path_open, and peer_drop keeps p.path. lan helper.
+  - HIGH 1: path validation is predictable. #148 (a1f17cf, Path_Check and Path_Answer frames 13 and 14), with the Claude reviewer.
+  - HIGH 2: the stale p.path. #149 (ffc4c7d), with the Claude reviewer.
+  - Burst loss: closed by #150 (docs; SPEC's bound kept; branch link-heard-by-send at 9fff000 kept for reference).
   - HIGH 3: inbound streams hang under backpressure on Close or revocation. e2e helper.
   - MEDIUM 4 and 5 (Ack and stream commit before validation): lan helper.
   - MEDIUM 6–9 and LOW 10–11 (nbio): Neon 3 writes the fixes.
