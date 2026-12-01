@@ -586,6 +586,14 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			stalled = true
 			break frames
 		}
+		// One judged by a roster before the one this node goes by is judged again before anything more it says is taken,
+		// whatever roster is being kept meanwhile: outside any step, as node_after_step judges, judging reading no storage.
+		if s.ready && s.judged != s.node.roster.serial {
+			session_authorize(s)
+			if s.closing {
+				break frames
+			}
+		}
 		if session_held(s) && Message(frame[0]) != .Error && (s.role == .Open || Message(frame[0]) != .Roster) {
 			held = true // and taken once the roster is kept: a peer's roster, which may stand in for it, at once, and an error, which ends it
 			break frames
@@ -714,7 +722,8 @@ session_output :: proc(s: ^Session) -> []byte {
 		return nil // storage failed: nothing more is said, whoever asks, of what may be lost
 	}
 	_ = replies_owed(s, between_steps = true)
-	if s.ready && !s.closing && !s.narrowed {
+	// Nothing more is made for one judged by a roster before the one this node goes by, until it is judged again.
+	if s.ready && !s.closing && !s.narrowed && s.judged == s.node.roster.serial {
 		pump(s)
 	}
 	return session_sayable(s)
@@ -786,14 +795,6 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 	type := Message(frame[0])
 	if !s.greeted && type != .Hello {
 		return .Malformed
-	}
-	// One judged by a roster before the one this node goes by is judged again first: as where a step that took a roster,
-	// and judged it, was undone, and the roster stays taken. Within the step, as anything that reads storage is.
-	if s.ready && s.judged != n.roster.serial && n.staged == nil {
-		session_authorize(s)
-		if s.closing {
-			return .None
-		}
 	}
 	if !s.ready && type != .Hello && type != .Roster && type != .Error {
 		// Nothing is accepted before both sides agree on membership; a peer that is merely early

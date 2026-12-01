@@ -41,6 +41,8 @@ Node :: struct {
 	next_save:   u64,
 	holding:     bool, // some call's end has what was said to it kept, until the roster taken is: see call_held
 	wake:        [dynamic]u32, // sessions let in within another's step, whose input is taken once it is over: node_wake
+	judge:       [dynamic]Judge, // the session of the step under way, to be judged by a roster taken within it
+	stepping:    ^Session, // whose step is under way, if any
 }
 
 // A roster taken, and its keys, until the host has kept them: the node goes on by the one it kept last until then, and
@@ -203,6 +205,7 @@ node_destroy :: proc(n: ^Node) {
 	staged_free(n.staged)
 	n.staged = nil
 	delete(n.wake)
+	delete(n.judge)
 	roster_destroy(&n.roster)
 	store_close(&n.store)
 	n^ = {}
@@ -409,32 +412,15 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 	ok := n.serial == n.serial_kept || store_lazy(&n.store) || store_checkpoint(&n.store)
 	woken := make([dynamic]u32, context.temp_allocator)
 	for s in n.sessions {
-		m := roster_member(&n.roster, s.peer)
-		revoked := s.role != .Open && ((n.keys != nil && !node_member(n)) || (m != nil && !member_active(m)))
-		if s.greeted && s.accepted && (s.ready || !revoked) {
-			send_roster(s) // and to one whose own, older, is still on its way
-		}
-		if !s.ready {
-			// One that waits for a roster, as where this end knew none, has it now, whoever brought it, if it is as new as
-			// the one the peer said it has: judged by it, both the peer and, at a device, whether this one still belongs.
-			// Calls' sessions as peers': each end of one is ready as the other is.
-			// One the new roster revokes ends at once regardless of what newer serial it claimed to hold.
-			// And a local client let in only now.
-			let_in := s.role != .Open && (s.promised <= n.roster.serial || revoked) || s.role == .Open && slice.contains(deferred[:], s.id)
-			if s.greeted && s.accepted && !s.closing && let_in {
-				session_authorize(s)
-				if s.ready {
-					append(&woken, s.id)
-				}
-			}
+		judge := Judge{s.id, renamed, swept, slice.contains(deferred[:], s.id)}
+		if n.current != nil && s == n.stepping {
+			// The session whose step this is, as one that brought the roster, is judged by it once its step is over: not
+			// within it, whose undoing would undo the verdict and leave the roster taken (node_after_step).
+			append(&n.judge, judge)
 			continue
 		}
-		session_authorize(s)
-		if renamed {
-			authors_renew(s)
-		}
-		if swept {
-			session_recompare(s)
+		if switch_judge(n, s, judge) {
+			append(&woken, s.id)
 		}
 	}
 	if n.keys != nil {
@@ -470,6 +456,62 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 		}
 	}
 	return ok
+}
+
+// What the roster kept means for a session, as node_switch judges each: told it, if a peer that has it not; let in, if
+// it waited for it (true, then, and what waited is to be taken); judged by it, if it was in.
+@(private)
+Judge :: struct {
+	id:              u32,
+	renamed, swept:  bool,
+	deferred:        bool, // a local client greeted while it was being kept, and let in only now
+}
+
+@(private)
+switch_judge :: proc(n: ^Node, s: ^Session, j: Judge) -> (woken: bool) {
+	m := roster_member(&n.roster, s.peer)
+	revoked := s.role != .Open && ((n.keys != nil && !node_member(n)) || (m != nil && !member_active(m)))
+	if s.greeted && s.accepted && (s.ready || !revoked) {
+		send_roster(s) // and to one whose own, older, is still on its way
+	}
+	if !s.ready {
+		// One that waits for a roster, as where this end knew none, has it now, whoever brought it, if it is as new as
+		// the one the peer said it has: judged by it, both the peer and, at a device, whether this one still belongs.
+		// Calls' sessions as peers': each end of one is ready as the other is.
+		// One the new roster revokes ends at once regardless of what newer serial it claimed to hold.
+		// And a local client let in only now.
+		let_in := s.role != .Open && (s.promised <= n.roster.serial || revoked) || s.role == .Open && j.deferred
+		if s.greeted && s.accepted && !s.closing && let_in {
+			session_authorize(s)
+			return s.ready
+		}
+		return false
+	}
+	session_authorize(s)
+	if j.renamed {
+		authors_renew(s)
+	}
+	if j.swept {
+		session_recompare(s)
+	}
+	return false
+}
+
+// A step is over, kept or undone: the session it was of is judged by a roster taken within it, outside anything that
+// could be undone (it reads no storage: storage that answers "not yet" is a relay's, and judging reads nothing there);
+// then those let in within it are taken.
+@(private)
+node_after_step :: proc(n: ^Node) {
+	for len(n.judge) > 0 {
+		judges := slice.clone(n.judge[:], context.temp_allocator)
+		clear(&n.judge)
+		for j in judges {
+			if s := node_session(n, j.id); s != nil && !s.closing && switch_judge(n, s, j) {
+				append(&n.wake, s.id)
+			}
+		}
+	}
+	node_wake(n)
 }
 
 // Takes the input of the sessions let in within a step that is over now: each a step of its own.

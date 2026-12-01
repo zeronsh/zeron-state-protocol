@@ -271,6 +271,9 @@ frame_step :: proc(s: ^Session, frame: []byte) -> bool {
 	t := store_begin(&n.store)
 	outer := n.current
 	n.current = &t
+	if outer == nil {
+		n.stepping = s
+	}
 	f := session_frame(s, frame)
 	if f != .None {
 		session_fail(s, f)
@@ -280,13 +283,15 @@ frame_step :: proc(s: ^Session, frame: []byte) -> bool {
 		store_end(&n.store, &t, false)
 		session_restore(s, &m)
 		if outer == nil {
-			node_wake(n)
+			n.stepping = nil
+			node_after_step(n)
 		}
 		return false
 	}
 	store_end(&n.store, &t, true)
 	if outer == nil {
-		node_wake(n)
+		n.stepping = nil
+		node_after_step(n)
 	}
 	return true
 }
