@@ -173,18 +173,19 @@ power_check :: proc(upto: int) {
 	}
 }
 
-// The store's keys saved, as the host saves keys a node learns (Host.save, after the roster), with bytes of no meaning:
-// so that each sync the store counts on is seen to come after what was saved before it was asked (power_check). Kept as
-// the call returns, as save keeps them, if they are there then: written, synced, renamed and their name synced.
+// The store's keys saved, as the host saves keys a node learns (Host.save, after the roster): the space's own keyring, as
+// the node keeps it, sealed under a nonce drawn anew each time, so that each save differs and each sync the store counts
+// on is seen to come after what was saved before it was asked (power_check). A keyring, and not bytes of no meaning: a
+// space opens only on keys that are sound, and refuses whatever else it finds (space_open). Kept as the call returns, as
+// save keeps them, if they are there then: written, synced, renamed and their name synced.
 @(private = "file")
 power_keep :: proc(sp: ^Space) {
-	keys: [64]byte
-	crypto.rand_bytes(keys[:])
+	keys := zsp.keyring_save(&sp.keys)
 	append(&power.noted, Noted{path = strings.clone("keys"), kind = .Saved})
 	at := len(power.noted) - 1
-	saved := file_disk_make(&sp.disk) && save(file_in(sp.dir, "keys"), keys[:])
+	saved := file_disk_make(&sp.disk) && save(file_in(sp.dir, "keys"), keys)
 	kept, read := read_file(file_in(sp.dir, "keys"), context.temp_allocator)
-	power.noted[at].durable = saved && read && string(kept) == string(keys[:])
+	power.noted[at].durable = saved && read && string(kept) == string(keys)
 }
 
 // What the store asks of its disk, seen: as each sync is asked, and each made at once is had.
