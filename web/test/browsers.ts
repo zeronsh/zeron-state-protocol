@@ -3,7 +3,7 @@
 // Object; tabs share one device and hand it on when the one running it goes; and a device is what it was after a
 // restart, with nothing to reach. `node test/browsers.ts [names...]`
 
-import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { createServer as http } from "node:http";
 import { createServer as tcp, connect as dial } from "node:net";
 import type { AddressInfo } from "node:net";
@@ -143,15 +143,18 @@ const tests: Record<string, () => Promise<void>> = {
   // makes them, is kept in a folder beside its profile, let go of with it however Chrome goes: one killed before it
   // unlinked such a file left `.org.chromium.Chromium.*` behind, which ./x test's temp-left saw.
   async chrome_temp_let_go() {
-    if (process.platform === "win32") return; // where Chrome keeps neither there
     const c = await Chrome.launch();
     const temp = c.profile + "-t";
-    let socket = "";
-    try {
-      socket = readlinkSync(join(c.profile, "SingletonSocket"));
-    } catch {}
-    if (socket && !socket.startsWith(temp + "/")) throw new Error(`Chrome's singleton socket is not in its own folder: ${socket}`);
-    writeFileSync(join(temp, ".org.chromium.Chromium.left"), ""); // as one it was killed before it unlinked
+    if (process.platform !== "win32") {
+      let socket = "";
+      try {
+        socket = readlinkSync(join(c.profile, "SingletonSocket"));
+      } catch {}
+      if (socket && !socket.startsWith(temp + "/")) throw new Error(`Chrome's singleton socket is not in its own folder: ${socket}`);
+    }
+    // As one it was killed before it let go of: on Windows a scoped_dir of its own, elsewhere a file it unlinks.
+    if (process.platform === "win32") mkdirSync(join(temp, "scoped_dir_left"));
+    else writeFileSync(join(temp, ".org.chromium.Chromium.left"), "");
     process.kill(c.pid!, "SIGKILL");
     await c.close();
     if (existsSync(temp)) throw new Error(`Chrome's own temporary folder is left: ${readdirSync(temp).join(", ")}`);
