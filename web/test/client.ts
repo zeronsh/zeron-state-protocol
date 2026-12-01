@@ -3631,36 +3631,43 @@ for (const evil of ["future", "endless"]) {
   assert.equal(h.self.closes, closes + 1, "a pipe announcing a frame longer than any node says was read on");
 }
 
-// Subjects and method names are decoded strictly as UTF-8: invalid sequences (616cff, 616cfe) fail the pipe as Malformed
-// rather than collapsing to U+FFFD, while U+FFFD itself (616cefbfbd) is valid UTF-8 and accepted.
+// Method names in CALL are decoded strictly as UTF-8 (invalid sequences close the pipe as Malformed), while
+// roster- and cell-derived strings (AUTHOR, PRESENCE, CALL subject, ANSWER author facets) tolerate legacy
+// non-UTF-8 bytes by decoding them with U+FFFD replacement characters without hanging up.
 {
   const PRESENCE = 12;
   const badBytes = ["al\xff", "al\xfe"];
-  const cases: [string, number, string][] = [
-    ...badBytes.map((x, i): [string, number, string] => [`AUTHOR ${i}`, AUTHOR, "\x01" + rep("e", 32) + ch(x.length) + x]),
-    ...badBytes.map((x, i): [string, number, string] => [`PRESENCE ${i}`, PRESENCE, rep("e", 32) + ch(x.length) + x]),
-    ...badBytes.map((x, i): [string, number, string] => [`CALL method ${i}`, CALL, "\x01" + rep("e", 32) + "\x01" + ch(x.length) + x + "\x02okhello"]),
-    ...badBytes.map((x, i): [string, number, string] => [`CALL subject ${i}`, CALL, "\x01" + rep("e", 32) + "\x01\x01m" + ch(x.length) + x + "hello"]),
-  ];
-  for (const [label, kind, body] of cases) {
+  for (let i = 0; i < badBytes.length; i++) {
+    const x = badBytes[i];
     const h = harness();
     h.run();
     h.greet();
     const closes = h.self.closes;
-    h.tell(kind, body);
+    h.tell(CALL, "\x01" + rep("e", 32) + "\x01" + ch(x.length) + x + "\x02okhello");
     h.run();
-    assert.equal(h.self.closes, closes + 1, `${label}: invalid UTF-8 was decoded lossily instead of closing the pipe`);
+    assert.equal(h.self.closes, closes + 1, `CALL method ${i}: invalid UTF-8 was decoded lossily instead of closing the pipe`);
   }
-  // An ANSWER facet on an author column with invalid UTF-8 also fails the pipe as Malformed.
-  {
+  // Legacy non-UTF-8 bytes in AUTHOR, PRESENCE, CALL subject, and ANSWER author facets decode to U+FFFD without closing.
+  for (let i = 0; i < badBytes.length; i++) {
+    const x = badBytes[i];
     const h = harness();
     h.run();
     h.greet();
+    let sawSelf = "";
+    h.client.on("self", (who) => (sawSelf = who.subject));
+    let sawDevices: string[] = [];
+    h.client.on("devices", (ds) => (sawDevices = ds.map((d) => d.subject)));
+    let sawCall: [string, string | undefined] | undefined;
+    h.client.serve(1, "m", (call) => {
+      sawCall = [call.method, call.subject];
+    });
     const ByNote = { title: c.string(16), by: c.author(16) };
-    const q = h.client.ask({ scope: 1, table: ByNote, totals: { authors: ["facet", "by"] } }, () => {});
+    let sawFacets: unknown;
+    const q = h.client.ask({ scope: 1, table: ByNote, totals: { authors: ["facet", "by"] } }, (a) => {
+      if (a.totals.authors) sawFacets = a.totals.authors;
+    });
     h.run();
     const askId = codec.varint(codec.reader(b(h.last(ASK)!.body)));
-    const closes = h.self.closes;
     const w = codec.writer();
     codec.putVarint(w, askId);
     codec.putU8(w, 1); // settled
@@ -3672,13 +3679,21 @@ for (const evil of ["future", "endless"]) {
     codec.putF64(w, 0); // number = 0
     codec.putVarint(w, 1); // 1 facet
     codec.putVarint(w, 1); // count = 1
-    codec.putBytes(w, new Uint8Array([0x61, 0x6c, 0xff])); // invalid UTF-8 author
+    codec.putBytes(w, b(x)); // legacy non-UTF-8 author
+    const closes = h.self.closes;
+    h.tell(AUTHOR, "\0" + rep("d", 32) + ch(x.length) + x);
+    h.tell(PRESENCE, rep("e", 32) + ch(x.length) + x);
+    h.tell(CALL, "\x01" + rep("e", 32) + "\x01\x01m" + ch(x.length) + x + "hi");
     h.tell(ANSWER, s(codec.written(w)));
     h.run();
-    assert.equal(h.self.closes, closes + 1, "ANSWER author facet: invalid UTF-8 was decoded lossily");
+    assert.equal(h.self.closes, closes, `legacy non-UTF-8 ${i} closed the pipe`);
+    assert.equal(sawSelf, "al\uFFFD");
+    assert.deepEqual(sawDevices, ["al\uFFFD"]);
+    assert.deepEqual(sawCall, ["m", "al\uFFFD"]);
+    assert.deepEqual(sawFacets, [{ value: "al\uFFFD", count: 1 }]);
     q.stop();
   }
-  // Valid UTF-8 containing U+FFFD ("al\uFFFD" = 616cefbfbd) is accepted.
+  // Valid UTF-8 containing U+FFFD ("al\uFFFD" = 616cefbfbd) is accepted on CALL method as well.
   {
     const h = harness();
     h.run();

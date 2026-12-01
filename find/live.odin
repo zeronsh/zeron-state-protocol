@@ -1401,10 +1401,11 @@ near_drop :: proc(l: ^Live) {
 // Whether an answer from afar, past its flags, is one to what was asked.
 @(private)
 far_sound :: proc(l: ^Live, r: zsp.Reader) -> bool {
+	MAX_COUNT :: u64(1 << 53) - 1
 	r := r
-	_, _ = zsp.read_varint(&r), zsp.read_varint(&r)
+	total, first := zsp.read_varint(&r), zsp.read_varint(&r)
 	n := zsp.read_varint(&r)
-	if r.bad || n > u64(l.q.limit) {
+	if r.bad || total > MAX_COUNT || first > MAX_COUNT || n > u64(l.q.limit) {
 		return false
 	}
 	for _ in 0 ..< n {
@@ -1428,7 +1429,10 @@ far_sound :: proc(l: ^Live, r: zsp.Reader) -> bool {
 			return false
 		}
 		for _ in 0 ..< facets {
-			_ = zsp.read_varint(&r)
+			count := zsp.read_varint(&r)
+			if r.bad || count > MAX_COUNT {
+				return false
+			}
 			// As long as a value of its kind is.
 			v := zsp.read_bytes(&r)
 			switch a.col.kind {

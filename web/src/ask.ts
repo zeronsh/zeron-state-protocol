@@ -322,17 +322,9 @@ function putWhere(x: Writing, c: Where): void {
 }
 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-const strictDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function readText(v: Uint8Array): string {
   return decoder.decode(v);
-}
-function readAuthor(v: Uint8Array): string {
-  try {
-    return strictDecoder.decode(v);
-  } catch {
-    throw new codec.Malformed("not UTF-8");
-  }
 }
 function readNumber(v: Uint8Array): number {
   return codec.f64(codec.reader(v));
@@ -351,7 +343,6 @@ const READ: { readonly [kind: number]: (v: Uint8Array) => Read } = {
   [MODIFIED]: readNumber,
   [BOOL]: readBool,
   [ID]: readId,
-  [AUTHOR]: readAuthor,
 };
 
 const FN: { readonly [fn: string]: number } = { sum: SUM, min: MIN, max: MAX, count: COUNT, facet: FACET };

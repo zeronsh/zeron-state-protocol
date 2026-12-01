@@ -505,8 +505,8 @@ a_row_written_across_the_end_of_a_right_refuses_only_what_came_after :: proc(t: 
 	testing.expectf(t, writer.acked == late && len(writer.refused) == 1 && writer.refused[0] == late, "acknowledged %v, refused %v of %v, %v", writer.acked, writer.refused[:], taken, late)
 }
 
-// Vouch's `as` is UTF-8: invalid sequences (like 616cff or 616cfe) are refused at session_accept, node_write, cell_seal,
-// and cell_open (including cells arriving from a peer with Vouch), while valid UTF-8 (including U+FFFD) is accepted.
+// Vouch's `as` is UTF-8 on write: invalid sequences (like 616cff or 616cfe) are refused at session_accept, node_write,
+// and cell_seal, while legacy sealed cells carrying non-UTF-8 `as` still open via cell_open as opaque bytes.
 @(test)
 vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
 	state := seeded(47)
@@ -552,7 +552,7 @@ vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
 	c_seal := Cell{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("hi")}
 	testing.expect(t, !cell_seal(&b.keys, &b.node.roster, &c_seal, 0, bad_as))
 
-	// 4. Forging a sealed+signed cell with invalid UTF-8 `as` directly on the wire is refused by cell_open and by a peer.
+	// 4. A legacy sealed+signed cell carrying non-UTF-8 `as` still opens cleanly, preserving its raw bytes.
 	forge_as :: proc(k: ^Keyring, r: ^Roster, c: Cell, as_bytes: []byte) -> (out: Cell, ok: bool) {
 		out = c
 		scope := row_scope(c.row)
@@ -570,12 +570,15 @@ vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
 		return out, true
 	}
 	for bad in ([][]byte{{0x61, 0x6c, 0xff}, {0x61, 0x6c, 0xfe}}) {
-		raw := Cell{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("forged")}
+		raw := Cell{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("legacy")}
 		forged, ok := forge_as(&b.keys, &b.node.roster, raw, bad)
 		testing.expect(t, ok)
 		testing.expect(t, cell_authentic(&a.node.roster, &forged))
 		opened := forged
-		testing.expectf(t, !cell_open(&a.keys, &a.node.roster, &opened), "cell_open accepted invalid UTF-8 as %x", bad)
+		by: By
+		testing.expectf(t, cell_open(&a.keys, &a.node.roster, &opened, &by), "cell_open refused legacy non-UTF-8 as %x", bad)
+		testing.expect(t, string(by.as) == string(bad))
+		testing.expect_value(t, string(opened.body), "legacy")
 	}
 
 	// Valid UTF-8 `as` ("al\uFFFD") opens and writes cleanly.

@@ -67,7 +67,7 @@ Every stamp a bundle names is less than its own, and none is older than its row.
 
 ## 2 Encoding
 
-Integers are big-endian unless said otherwise. `varint` is unsigned LEB128, at most ten bytes, the tenth at most 1 (values up to 2⁶⁴ − 1; anything past it is malformed, never wrapped); redundant padding is legal. Every varint a local client decodes — including every varint in a cell body (piece and bundle operations, bounded at 2³⁰ by §5; lengths, bounded by cell size) and every frame field a node sends a local client — is bounded below 2⁵³ − 1, so IEEE 754 doubles represent it exactly without big integers.
+Integers are big-endian unless said otherwise. `varint` is unsigned LEB128, at most ten bytes, the tenth at most 1 (values up to 2⁶⁴ − 1; anything past it is malformed, never wrapped); redundant padding is legal. Every varint a local client decodes — including every varint in a cell body (piece and bundle operations, bounded at 2³⁰ by §5; lengths, bounded by cell size) and every frame field a node sends a local client (including Answer counts passed on from a remote peer, §15) — is bounded at 2⁵³ − 1, so IEEE 754 doubles represent it exactly without big integers.
 `bytes` is a varint length and that many bytes.
 
 `key` is one byte *n* ≤ 40 and the first *n* bytes of the key, the rest being zero; *n* = 255 means 40 bytes of 0xff, an upper
@@ -134,7 +134,7 @@ invalid in a scope that is not signed. `until` is zero for a grant in force, and
 a member has at most one in force per scope. Taking Write away ends the grant and adds another, so that what it allowed stays allowed; and so does taking Vouch away in a signed scope. Anything else is
 taken away in place, nothing written hanging on it. `closed`
 says when each earlier epoch ended. Both should be no less than any stamp the signer has seen. No device appears twice.
-`subject` is the consumer's name for whomever the device belongs to, valid UTF-8 and otherwise opaque here. A roster that does not begin `"zsp-r1"` is none. A roster is at most 2²² − 64 bytes. Members are never removed, only their grants
+`subject` is the consumer's name for whomever the device belongs to, otherwise opaque here: writers MUST produce valid UTF-8 and nodes refuse to sign a roster with anything else, while readers MUST accept legacy non-UTF-8 bytes in already-signed rosters (clients display them with U+FFFD replacement characters). A roster that does not begin `"zsp-r1"` is none. A roster is at most 2²² − 64 bytes. Members are never removed, only their grants
 ended, so that a member's index is for ever.
 
 **Scope keys.** Each scope has a 32-byte sealing key per epoch. For each member in order, for each grant in force in order,
@@ -162,7 +162,7 @@ clear prefix ‖ [author varint] ‖ key id (4) ‖ ciphertext ‖ tag (16) ‖ 
 XChaCha20-Poly1305 under one of the scope's keys, the id being the first 4 bytes of its commitment, with nonce = stamp (16) ‖ slot ‖ kind ‖ 0 (6), and associated data =
 row ‖ slot ‖ kind ‖ clear prefix. The bracketed parts exist in signed scopes: author is an index into the roster's members, and
 the signature, by that member's signer, covers row ‖ slot ‖ kind ‖ stamp ‖ body short of the signature. In a signed scope the plaintext is
-`as` (bytes, valid UTF-8, at most 64) ‖ what was written: for whom its author wrote it, if for another than its device belongs to, and otherwise nothing.
+`as` (bytes, at most 64) ‖ what was written: for whom its author wrote it, if for another than its device belongs to, and otherwise nothing. Writers MUST produce valid UTF-8 for `as` and nodes refuse to accept or seal anything else, while readers MUST accept legacy non-UTF-8 bytes in already-sealed cells (clients display them with U+FFFD replacement characters).
 
 **Whose a cell is**, in a signed scope: that of whom `as` names, if the author's current grant there (`until` zero) includes Vouch and `as` is not empty; otherwise its author's `subject`. Every reader re-checks this against its current roster on read (and renews authors when a roster changes Vouch), so attribution never depends on local arrival order and a member whose Vouch was revoked cannot impersonate another subject by backdating new rows. Nothing is refused over `as` on ingestion, and a keyless relay sees none of it, so all replicas converge to the same cells. In an unsigned scope a cell is nobody's. A host says for whom a local client is as it accepts it, and a node writes nothing there for
 anybody else without Vouch: that is *denied*. What is sealed again keeps its `as`.
@@ -523,7 +523,7 @@ slow to arrive, or whose pipe was full, sees the rest as it is typed.
 ```
 
 A call is a stream of messages each way. `device` is the callee's on the way out and the caller's on arrival. For whom is valid UTF-8, at most 64 bytes: what a client says of that is disregarded, and its node says whom its host accepted it for, or nothing; the
-last node tells its own client the same if the calling device has Vouch in that scope, and otherwise the device's `subject`. Who may not vouch may not call for another: *denied*. Ids belong to whoever sent
+last node tells its own client the same if the calling device has Vouch in that scope, and otherwise the device's `subject` (which in a legacy roster may carry non-UTF-8 bytes, shown by clients with U+FFFD). Who may not vouch may not call for another: *denied*. Ids belong to whoever sent
 Call on that session. A call ends when both sides have sent End, or on Fault or Cancel. Each side may have 256 KiB of messages outstanding beyond what the
 other has credited, and may be credited ahead of what it has sent up to 4 MiB, a node passing on of a credit what it comes to within that; the first message counts. A Flow
 whose payload is not what its kind says, as a credit that is not one varint, or a fault that is not one byte, is the sender's session's fault, and so is a scope beyond 2^32 − 1 in Serve or Call; a one-byte fault whose code is not one of those below is taken and passed on as *lost*, and a node's own end sends Cancel rather than fault 0 and *lost* for any other fault not of one code below. What says nothing is not passed on: a message of no bytes, an End again or one with more, a credit that comes to nothing. A node passes on at most 1024 calls begun by way of one session at once, and refuses one *busy* when what waits to be sent on the session it would go by is already 4 MiB, so that calls begun and cancelled again and again grow nothing without bound. One message is at most 256 KiB, and a method's name is valid UTF-8, from 1 to 255 bytes (§15 has the use of none).
@@ -801,7 +801,7 @@ wrong or as parts of words, each of which goes over every word there is, or it i
 **Passing on.** A partial replica has a full one answer. It calls (§12) the device by the method with no name, which is for nodes themselves: no client may call or
 serve it, and it needs Read where others need Call, in every scope the question is about. The first message is the question. Each message back is an Answer without its id, and with
 each row's key, as in a Watch, in place of its id, any key of it. The partial replica watches those
-places, data and live, and answers its client once it holds the rows. It believes nothing else that would not be an answer to what it asked. A device that will not answer faults *unserved*, and another is asked; until one
+places, data and live, and answers its client once it holds the rows. It believes nothing else that would not be an answer to what it asked, including any `total`, `first` or facet `count` beyond 2⁵³ − 1. A device that will not answer faults *unserved*, and another is asked; until one
 does, and when none can be reached, the answer is of what is held. A Fetch waits for the other, if one can be reached, and for its rows to be confirmed: an answer
 that names a row where a full replica confirms there is none is no answer to it, and another is asked. A question that stays waits for the next answer.
 
