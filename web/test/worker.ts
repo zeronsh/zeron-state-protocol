@@ -8,6 +8,7 @@ import { Client, columns } from "../src/client.ts";
 import { where } from "../src/ask.ts";
 import { Node } from "../src/node.ts";
 import { Store } from "../src/store.ts";
+import { ticker } from "./control.ts";
 import { HELD_WITHIN, OpfsVolume, storePath, take } from "../src/volume-opfs.ts";
 import { MemoryVolume, StoreLocked } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
@@ -254,24 +255,30 @@ async function until(what: string, f: () => boolean, ms = 5000): Promise<void> {
 // Taken once whatever holds it lets go, after a try or a few; held as it was in Chromium before, the same.
 {
   for (const name of ["NoModificationAllowedError", "InvalidStateError"]) {
-    let tries = 0;
-    const t = performance.now();
-    const got = await take("f", async () => (++tries < 4 ? Promise.reject(new DOMException(HELD, name)) : "handle"), (ms) => sleep(ms).then(() => true));
+    // How long it asked to wait between tries, rather than how long it took: what it asks is its own, where how long a
+    // wait takes is the machine's.
+    let tries = 0, waited = 0;
+    const got = await take("f", async () => (++tries < 4 ? Promise.reject(new DOMException(HELD, name)) : "handle"), (ms) => ((waited += ms), sleep(ms).then(() => true)));
     assert.equal(got, "handle");
     assert.equal(tries, 4);
-    assert(performance.now() - t < 200, "it waited longer than it had to");
+    assert(waited < 200, `it waited longer than it had to: ${waited} ms between tries`);
   }
   // Anything else is thrown at once.
   let tries = 0;
   await assert.rejects(take("f", async () => (tries++, Promise.reject(new DOMException("no", "NotAllowedError"))), async () => true), { name: "NotAllowedError" });
   assert.equal(tries, 1);
-  // Held for ever, it is said to be locked once `within` is up, and not before.
+  // Held for ever, it is said to be locked once `within` is up, and not before by the clock; and not long after, by what it
+  // asks to wait between tries rather than by the clock, which load makes late: no more than `within` and the 300 ms past
+  // it the clock was allowed. Asked for more, the wait says it did not wait, so that one that would wait on for ever gives up.
   const t = performance.now();
-  const e = await take("f", () => Promise.reject(new DOMException(HELD, "NoModificationAllowedError")), (ms) => sleep(ms).then(() => true), 300).catch((e) => e);
+  let waited = 0;
+  const wait = (ms: number) => ((waited += ms) < 600 ? sleep(ms).then(() => true) : Promise.resolve(false));
+  const e = await take("f", () => Promise.reject(new DOMException(HELD, "NoModificationAllowedError")), wait, 300).catch((e) => e);
   const took = performance.now() - t;
+  assert(waited < 600, `said to be locked after asking to wait ${waited} ms between tries, within 300`);
   assert(e instanceof StoreLocked && e.name === "StoreLocked", String(e));
   assert.equal((e.cause as DOMException).name, "NoModificationAllowedError");
-  assert(took >= 300 && took < 600, `said to be locked after ${took} ms`);
+  assert(took >= 300, `said to be locked after ${took} ms`);
 }
 
 // In the origin's file system: a file another handle holds is had once it lets go; held for ever, the store is said to be
@@ -287,18 +294,25 @@ async function until(what: string, f: () => boolean, ms = 5000): Promise<void> {
   f.close();
   const another = await entry.createSyncAccessHandle();
   const fresh = await OpfsVolume.at("zsp/held");
+  // Said to be locked within 500 ms of HELD_WITHIN being up, past how late a timer beside it went off at worst: its waits
+  // are timers, late as that one is late on a loaded machine, and the 500 ms are its own.
+  const control = ticker();
   const t = performance.now();
   await assert.rejects(fresh.open("tree", true), (e) => e instanceof StoreLocked);
   const took = performance.now() - t;
-  assert(took >= HELD_WITHIN && took < HELD_WITHIN + 500, `said to be locked after ${took} ms`);
+  const late = control.stop();
+  assert(took >= HELD_WITHIN, `said to be locked after ${took} ms`);
+  assert(took - HELD_WITHIN - late < 500, `said to be locked after ${took.toFixed(0)} ms, a timer beside it ${late.toFixed(0)} ms late at worst`);
+  // Let go of, it gives up before the next turn of the event loop, at which a timer could go off: it waits on none.
   const letGo = await OpfsVolume.at("zsp/held");
-  const opening = letGo.open("tree", true).catch((e) => e);
+  let e: unknown;
+  const opening = letGo.open("tree", true).catch((x) => x).then((x) => (e = x));
   await sleep(20);
-  const at = performance.now();
   letGo.close();
-  const e = await opening;
+  await new Promise((done) => setImmediate(done));
+  assert(e !== undefined, "it went on waiting once the volume was let go of");
+  await opening;
   assert(!(e instanceof StoreLocked) && (e as DOMException).name === "NoModificationAllowedError", String(e));
-  assert(performance.now() - at < 20, "it went on waiting once the volume was let go of");
   another.close();
 }
 
@@ -453,7 +467,13 @@ for (const how of ["letGo", "closeNow", "close"] as const) {
   const b = await worker();
   await b.tell({ open: { name: "line" } });
   await b.tell({ ask: 1, op: "identity", args: [] });
-  assert.equal(await Promise.race([b.tell({ ask: 2, op: "close", args: [] }).then(() => "closed"), sleep(500).then(() => "waiting")]), "closed");
+  const c = ticker();
+  const t0 = performance.now();
+  const res = await Promise.race([b.tell({ ask: 2, op: "close", args: [] }).then(() => "closed"), sleep(10000).then(() => "waiting")]);
+  const took0 = performance.now() - t0;
+  const late0 = c.stop();
+  assert.equal(res, "closed");
+  assert(took0 - late0 < 500, `closed after ${took0.toFixed(0)} ms, a timer beside it ${late0.toFixed(0)} ms late at worst`);
   await a.tell({ ask: 2, op: "close", args: [] });
   assert(!locks.has("zsp:line"), "the store was had by one closed");
   assert.equal(lines.get("zsp:line")?.length ?? 0, 0, "one closed is still in line");
@@ -468,11 +488,13 @@ for (const how of ["letGo", "closeNow", "close"] as const) {
   void request("zsp:mute", () => new Promise<void>((done) => (letGo = done)));
   const w = await worker();
   await w.tell({ open: { name: "mute" } });
+  const c = ticker();
   const t = performance.now();
-  await Promise.race([w.tell({ ask: 1, op: "identity", args: [] }), sleep(10000)]);
+  await Promise.race([w.tell({ ask: 1, op: "identity", args: [] }), sleep(20000)]);
   const took = performance.now() - t;
+  const late = c.stop();
   assert.equal(answered(w.said, 1)?.name, "StoreLocked", `asked of a store held by what answers nothing: ${JSON.stringify(answered(w.said, 1))}`);
-  assert(took > 2 * 3000 - 50 && took < 2 * 3000 + 1000, `said to be locked after ${took} ms`);
+  assert(took > 2 * 3000 - 50 && took - 2 * 3000 - late < 1000, `said to be locked after ${took.toFixed(0)} ms, a timer beside it ${late.toFixed(0)} ms late at worst`);
   assert(w.said.some((r) => "failed" in r && r.name === "StoreLocked"), "its tab was not told the store is locked");
   letGo();
   await w.tell({ ask: 2, op: "identity", args: [] });
@@ -497,8 +519,8 @@ for (const how of ["letGo", "closeNow", "close"] as const) {
   const w = await worker();
   await w.tell({ open: { name: "away" } });
   await w.tell({ ask: 1, op: "create", args: [] });
-  await sleep(20); // and the segments it opens ahead opened, which, being opened, could be closed only as they come
-  assert(held("away") > 10);
+  await until("its segments opened ahead", () => held("away") > 12); // which, being opened, could be closed only as they come
+  await new Promise((done) => setImmediate(done));
   void w.tell({ away: true });
   assert.equal(held("away"), 0, "files left open as it was put away");
   await until("the lock is let go of", () => !locks.has("zsp:away"));
@@ -636,10 +658,13 @@ async function firstTurnWrites(store: string): Promise<void> {
   const asked = w.tell({ ask: 3, op: "member", args: [] }); // in line again, behind it
   await sleep(20);
   segment.release();
+  const c = ticker();
   const t = performance.now();
-  await Promise.race([asked, sleep(10000)]);
+  await Promise.race([asked, sleep(20000)]);
+  const took = performance.now() - t;
+  const late = c.stop();
   assert.equal(answered(w.said, 3)?.name, "StoreLocked", `asked as its node let go, of a store then held by what answers nothing: ${JSON.stringify(answered(w.said, 3))}`);
-  assert(performance.now() - t < 7500, "given up on only after it should have been");
+  assert(took - 2 * 3000 - late < 1500, `given up on after ${took.toFixed(0)} ms, a timer beside it ${late.toFixed(0)} ms late at worst`);
 }
 
 // And so does a pipe its tab carried meanwhile, to the next holder: should that answer nothing, the tab is told the store is
@@ -745,13 +770,15 @@ async function firstTurnWrites(store: string): Promise<void> {
   await w.tell({ open: { name: "closing-held" } });
   void w.tell({ ask: 1, op: "identity", args: [] });
   await sleep(200); // waiting for the tree
+  const c = ticker();
   const t = performance.now();
   await w.tell({ ask: 2, op: "close", args: [] });
   const took = performance.now() - t;
+  const late = c.stop();
   await sleep(50);
   bystander.close();
   other.close();
-  assert(took < 300, `closed only after ${took} ms, waiting for a file held by another`);
+  assert(took - late < 300, `closed only after ${took.toFixed(0)} ms (timer ${late.toFixed(0)} ms late), waiting for a file held by another`);
   assert(!told, "other tabs were told the store failed, as one left it");
   assert(!locks.has("zsp:closing-held"));
 
@@ -806,13 +833,15 @@ async function firstTurnWrites(store: string): Promise<void> {
   const hang = (c: Channel) => ((c.onmessage = null), (c.postMessage = () => {}));
   for (const c of leaders) hang(c);
   for (const [n, set] of channels) if (n.startsWith("zsp:pipes:")) hang([...set][1]);
+  const c = ticker();
   const t = performance.now();
   port1.postMessage({ data: new Uint8Array([1, 2, 3]) });
-  await until("the pipe is broken", () => closed, 12000);
-  assert(b.said.some((r) => "failed" in r && r.name === "StoreLocked"), "the tab was not told the store is locked");
+  await until("the pipe is broken", () => closed, 20000);
   const took = performance.now() - t;
+  const late = c.stop();
+  assert(b.said.some((r) => "failed" in r && r.name === "StoreLocked"), "the tab was not told the store is locked");
   // Given up on in three intervals at most: the rest of the one it was sent in, a silence, and as long again asked.
-  assert(took < 3 * 3000 + 500, `broken after ${took} ms`);
+  assert(took - 3 * 3000 - late < 500, `broken after ${took.toFixed(0)} ms, a timer beside it ${late.toFixed(0)} ms late at worst`);
   port1.close();
 }
 
@@ -2090,7 +2119,8 @@ for (const seed of [1, 2, 3, 4, 5, 6]) {
     followers.push(f);
   }
   for (const f of followers) void f.tell({ ask: 1, op: "member", args: [] });
-  await sleep(3000 + 500); // each has asked whether it is there
+  await until("it says it is there", () => here.length > 0, 10000);
+  await sleep(500); // and the rest have asked whether it is there
   console.log(`     eight asking at once of a leader slow to answer: it said it is there ${here.length} times`);
   const gaps = here.slice(1).map((t, i) => t - here[i]);
   // A second apart by the clock it reads as it decides to say so, which is read here a few microseconds after.

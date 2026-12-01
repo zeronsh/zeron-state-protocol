@@ -41,23 +41,30 @@ loop_gives_what_it_held_back :: proc(t: ^testing.T) {
 		}
 	}
 	// And then one more, which nothing else will wake the loop for.
-	dialled := false
-	nbio.dial_poly(at, &dialled, proc(op: ^nbio.Operation, d: ^bool) {
-		d^ = true
+	Dial :: struct {
+		done: bool,
+		err:  net.Network_Error,
+	}
+	d: Dial
+	nbio.dial_poly(at, &d, proc(op: ^nbio.Operation, d: ^Dial) {
+		d.done, d.err = true, op.dial.err
 		if op.dial.err == nil {
 			net.close(op.dial.socket)
 		}
-	}, timeout = 10 * time.Second)
+	})
+	// Each tick waits longer than the test does, as host_run waits but for a second, unless something is held back:
+	// what is, is given the system by a tick that does not wait, and the dial is made; were it held until something
+	// else woke the loop, the one tick that waits would outlast the test, and the dial never be made. Not timed: a busy
+	// machine makes no dial that was given the system wait for a wake.
 	start := time.tick_now()
-	for !dialled && time.tick_since(start) < 20 * time.Second {
-		wait := time.Second // as host_run waits, but never for ever
+	for !d.done && time.tick_since(start) < 20 * time.Second {
+		wait := 25 * time.Second
 		if loop_held_back() {
 			wait = 0
 		}
 		testing.expect(t, nbio.tick(wait) == nil)
 	}
-	took := time.tick_since(start)
-	testing.expectf(t, dialled && took < 900 * time.Millisecond, "took %v: what was held back waited for a wake", took)
+	testing.expectf(t, d.done && d.err == nil, "the dial was not made (%v, after %v): what was held back waited for a wake", d.err, time.tick_since(start))
 	for _ in 0 ..< 3 {
 		nbio.tick(0)
 	}

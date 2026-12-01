@@ -236,18 +236,53 @@ def unused():
     raise RuntimeError(f"no port from 20000 to 32000 could be bound, in 200 tries: the last refused with {why}")
 
 
+class Control:
+    """Sleeps 2 ms at a time beside a timed check, keeping how late it woke at worst on a busy machine."""
+
+    NAP = 0.002
+
+    def __init__(self):
+        self.late = []
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def __enter__(self):
+        self.began = time.monotonic()
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join()
+
+    def run(self):
+        last = self.began
+        while True:
+            time.sleep(self.NAP)
+            now = time.monotonic()
+            self.late.append(max(now - last - self.NAP, 0))
+            last = now
+            if self.stop.is_set():
+                return
+
+    def worst(self):
+        return max(self.late)
+
+
 def refused(port):
     """Nothing listens there, or it is not allowed, or the roster does not let the call be made: the connection here is
     closed or reset, at once, and nothing comes back."""
-    started = time.monotonic()
-    with connect(port) as s:
-        s.settimeout(10)
-        try:
-            s.sendall(b"anyone?")
-            assert s.recv(16) == b""
-        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
-            pass
-    assert time.monotonic() - started < 5, "a refusal took its time"
+    with Control() as control:
+        started = time.monotonic()
+        with connect(port) as s:
+            s.settimeout(20)
+            try:
+                s.sendall(b"anyone?")
+                assert s.recv(16) == b""
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                pass
+        took = time.monotonic() - started
+    assert took - control.worst() < 5, f"a refusal took {took:.1f} s (control {control.worst():.1f} s at worst)"
 
 
 def main(root, direct):

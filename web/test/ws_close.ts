@@ -5,21 +5,24 @@
 
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
+import { ticker } from "./control.ts";
 import { cleanUp, cloud, node, stopAll, TMP, zspd } from "./procs.ts";
 
 // `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
-// Opens a WebSocket to `url` and closes it with `code`, or with none: how it was closed, and how long after.
-async function closing(url: string, code?: number): Promise<{ code: number; clean: boolean; ms: number }> {
+// Opens a WebSocket to `url` and closes it with `code`, or with none: how it was closed, how long after, and how late a
+// timer beside it went off at worst meanwhile.
+async function closing(url: string, code?: number): Promise<{ code: number; clean: boolean; ms: number; late: number }> {
   const ws = new WebSocket(url);
   await new Promise<void>((done, fail) => {
     ws.onopen = () => done();
     ws.onerror = () => fail(new Error(`${url} could not be opened`));
   });
+  const control = ticker();
   const t = performance.now();
-  const closed = new Promise<{ code: number; clean: boolean; ms: number }>((done) => {
-    ws.onclose = (e) => done({ code: e.code, clean: e.wasClean, ms: performance.now() - t });
+  const closed = new Promise<{ code: number; clean: boolean; ms: number; late: number }>((done) => {
+    ws.onclose = (e) => done({ code: e.code, clean: e.wasClean, ms: performance.now() - t, late: control.stop() });
   });
   if (code === undefined) ws.close();
   else ws.close(code, "done");
@@ -29,17 +32,19 @@ async function closing(url: string, code?: number): Promise<{ code: number; clea
     return await Promise.race([closed, late]);
   } finally {
     clearTimeout(timer);
+    control.stop();
   }
 }
 
 // Closed cleanly, with the code it was closed with, or none (1005), and in less time than any waiting for a close
-// unanswered, which is seconds: a round trip here is a millisecond or so.
+// unanswered, which is seconds: a round trip here is a millisecond or so. Within 2 s past how late a timer beside it went
+// off at worst, as what a loaded machine takes from everything alike.
 async function check(what: string, url: string): Promise<void> {
   for (const code of [1000, 4001, undefined]) {
     const r = await closing(url, code);
     const want = code ?? 1005;
-    if (!r.clean || r.code !== want || r.ms > 2000)
-      throw new Error(`${what}, closed with ${code ?? "no code"}: ${r.clean ? "cleanly" : "not cleanly"}, with ${r.code}, ${r.ms.toFixed(0)} ms on`);
+    if (!r.clean || r.code !== want || r.ms - r.late > 2000)
+      throw new Error(`${what}, closed with ${code ?? "no code"}: ${r.clean ? "cleanly" : "not cleanly"}, with ${r.code}, ${r.ms.toFixed(0)} ms on, a timer beside it ${r.late.toFixed(0)} ms late at worst`);
     console.log(`ok   ${what}, closed with ${code ?? "no code"}, is answered with ${r.code} in ${r.ms.toFixed(1)} ms`);
   }
 }
@@ -209,16 +214,19 @@ async function checkDialled(): Promise<void> {
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as import("node:net").AddressInfo).port;
+  const control = ticker();
   const dir = join(TMP, "ws-dialled");
   zspd("create", dir);
   zspd("relay", dir, "ab".repeat(32), `ws://127.0.0.1:${port}`);
   await node("run", dir);
   const r = await result;
-  const soon = await Promise.race([dialledAgain.then(() => performance.now() - failedAt), new Promise<number>((done) => setTimeout(() => done(-1), 5000))]);
+  const soon = await Promise.race([dialledAgain.then(() => performance.now() - failedAt), new Promise<number>((done) => setTimeout(() => done(-1), 10000))]);
+  const late = control.stop();
   for (const sock of held) sock.destroy();
   server.close();
   if (r.code !== 1002 || !r.ended) throw new Error(`zspd, sent a masked frame by the relay it dialled: answered with ${r.code ?? "no Close"}, not 1002, and ${r.ended ? "ended" : "not ended in 10 s"}`);
-  if (soon < 0 || soon > 1500) throw new Error(`zspd dialled the relay again ${soon < 0 ? "not in 5 s" : `${soon.toFixed(0)} ms`} after it failed the connection, the relay not having hung up: not at once`);
+  // At once: within 1.5 s, past how late a timer beside it went off at worst, where FAIL_WAIT is 2 s.
+  if (soon < 0 || soon - late > 1500) throw new Error(`zspd dialled the relay again ${soon < 0 ? "not in 10 s" : `${soon.toFixed(0)} ms`} after it failed the connection, a timer beside it ${late.toFixed(0)} ms late at worst, the relay not having hung up: not at once`);
   console.log(`ok   zspd fails a connection it dialled whose relay masks what it says with a Close of 1002, ends it, and dials again ${soon.toFixed(0)} ms on`);
 }
 

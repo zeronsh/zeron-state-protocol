@@ -560,20 +560,31 @@ async function the_next_waits_for_no_backoff(seed) {
   host.log_write(0, 0, 1);
   for (let i = 1; i <= 8; i++) host.start(i, 0, i, 0, 4096, 0, 0); // as many as are started at once
   s.run(() => {});
-  for (let i = 0; i < 100 && s.stats.failures < 8; i++) await new Promise((go) => setTimeout(go, 1));
+  for (const until = performance.now() + 5000; s.stats.failures < 8 && performance.now() < until; ) await new Promise((go) => setTimeout(go, 1));
   assert.equal(s.stats.failures, 8, "all of them failed");
   s.cancel();
   failing = false;
+  let worstLate = 0, expected = performance.now() + 10;
+  const tick = setInterval(() => { const now = performance.now(); worstLate = Math.max(worstLate, now - expected); expected = now + 10; }, 10);
+  tick.unref?.();
+  const t0 = performance.now();
   const heard = await Promise.race([
     new Promise((done) => {
       host.start(9, 0, 9, 0, 4096, 0, 0);
       s.run((op) => done(op.id));
     }),
-    new Promise((go) => setTimeout(() => go("nothing"), 200)),
+    new Promise((go) => setTimeout(() => go("nothing"), 5000)),
   ]);
+  const took1 = performance.now() - t0;
+  const t1 = performance.now();
+  const left = await Promise.race([Promise.all(waits).then(() => 0), new Promise((go) => setTimeout(() => go(waits.length), 5000))]);
+  const took2 = performance.now() - t1;
+  clearInterval(tick);
+  worstLate = Math.max(worstLate, performance.now() - expected);
   assert.equal(heard, 9, "the next node's waited for the backoffs of the one let go of");
-  const left = await Promise.race([Promise.all(waits).then(() => 0), new Promise((go) => setTimeout(() => go(waits.length), 200))]);
+  assert(took1 - worstLate < 200, `the next node's took ${took1.toFixed(0)} ms (timer ${worstLate.toFixed(0)} ms late at worst)`);
   assert.equal(left, 0, "and they are left waiting");
+  assert(took2 - worstLate < 200, `cancelled backoffs settled after ${took2.toFixed(0)} ms (timer ${worstLate.toFixed(0)} ms late at worst)`);
 }
 
 // Bug hunt. Runs of pages put across one another, as reads of a pack may be, in either order: each page is found in

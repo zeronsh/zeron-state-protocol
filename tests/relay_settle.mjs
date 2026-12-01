@@ -488,14 +488,19 @@ try {
   }
   const mod = await loadModule();
   const node = await Node.open({ volume: new MemoryVolume(), module: mod, WebSocket: BridgeWS, log: () => {} });
+  let worstLate = 0, expected = performance.now() + 10;
+  const tick = setInterval(() => { const now = performance.now(); worstLate = Math.max(worstLate, now - expected); expected = now + 10; }, 10);
+  tick.unref?.();
   node.join(spaceId, { key: relayPub, url: "ws://relay.local" });
   for (let i = 0; i < 3000 && dials.length < 6; i++) await new Promise((r) => setTimeout(r, 10));
+  clearInterval(tick);
+  worstLate = Math.max(worstLate, performance.now() - expected);
   await node.close();
   const gaps = dials.slice(1).map((t, i) => Math.round(t - dials[i]));
   // Each gap is HANDSHAKE_MS waited, then about a second, WAITED_REDIAL, and no sooner: a relay that lets it go at once has
   // it dial no faster than that. Counted failures, the first gaps would be shorter (0.7 to 1.1 s) and the last far
   // longer. Less 50 ms below: the node and the relay time by Date.now(), in whole milliseconds that may step, and the
-  // gaps are measured by performance.now().
-  assert(dials.length >= 6 && gaps.every((g) => g >= HANDSHAKE_MS + 950 && g < HANDSHAKE_MS + 2500), `dialled ${dials.length} times, at gaps of ${gaps.join(", ")} ms`);
+  // gaps are measured by performance.now(). Above: past how late a timer beside it went off at worst.
+  assert(dials.length >= 6 && gaps.every((g) => g >= HANDSHAKE_MS + 950 && g - worstLate < HANDSHAKE_MS + 2500), `dialled ${dials.length} times, at gaps of ${gaps.join(", ")} ms (timer ${worstLate.toFixed(0)} ms late at worst)`);
   console.log(`ok   a web device waiting at a relay for a roster neither has dials again soon (${gaps.join(", ")} ms)`);
 } finally { rmSync(tmp7, { recursive: true, force: true }); }

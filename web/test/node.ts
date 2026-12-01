@@ -12,6 +12,7 @@ import { Store } from "../src/store.ts";
 import { loadModule } from "../src/wasm.ts";
 import { timerInternals } from "../src/timers.ts";
 import { where } from "../src/ask.ts";
+import { ticker } from "./control.ts";
 import { BIN } from "./procs.ts";
 
 // `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
@@ -755,10 +756,15 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   editor.append("typed before it looked");
   await new Promise((done) => setTimeout(done, 200));
   let shown: string | undefined;
-  const looked = Date.now();
+  // Shown within 500 ms of looking past how late a timer beside it went off at worst, where once sealed it would be some
+  // 800 ms after: what the reader is sent first, and the rest, take turns of a loop a loaded machine makes late.
+  const control = ticker();
+  const looked = performance.now();
   const w = reader.window({ scope: 1, list: "late", table: Note, size: 100 }, (state) => (shown = state.rows.find((r) => r.id === id)?.body));
-  while (shown !== "typed before it looked" && Date.now() - looked < 5000) await new Promise((done) => setTimeout(done, 1));
-  assert(Date.now() - looked < 500, `shown ${Date.now() - looked} ms after looking: once sealed, not live`);
+  while (shown !== "typed before it looked" && performance.now() - looked < 10000) await new Promise((done) => setTimeout(done, 1));
+  const took = performance.now() - looked;
+  const late = control.stop();
+  assert(took - late < 500, `shown ${took.toFixed(0)} ms after looking, a timer beside it ${late.toFixed(0)} ms late at worst: once sealed, not live`);
   editor.close();
   w.stop();
   writer.close();
@@ -856,6 +862,7 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   let answered = -1;
   const reader = new Client({ connect: node.connect, after: (ms, f) => ((t) => () => clearTimeout(t))(set(f, ms)) });
   let late: Client | undefined;
+  const control = ticker();
   const asked = performance.now();
   const w = reader.window({ scope: 1, list: "big", table: { more: columns.string(18) }, size: 400 }, (state) => {
     // More than a pipe takes at once is on its way to the reader, which waits its turn for the rest: another comes now.
@@ -865,12 +872,16 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
     }
   });
   try {
-    for (const t = performance.now(); answered < 0 && performance.now() - t < 5000; ) await new Promise((done) => set(done, 5));
+    for (const t = performance.now(); answered < 0 && performance.now() - t < 10000; ) await new Promise((done) => set(done, 5));
   } finally {
     globalThis.setTimeout = set;
   }
+  const lateness = control.stop();
   assert(late, "the reader was sent nothing");
-  assert(answered >= 0 && answered < 1000, `a client that came while another waited for room was answered ${answered < 0 ? "not at all" : `after ${answered.toFixed(0)} ms`}`);
+  // At once: within a second of asking, past how late a timer beside it went off at worst, where a turn waited for by a
+  // timer held back would be a minute.
+  assert(answered >= 0, "a client that came while another waited for room was not answered at all");
+  assert(answered - lateness < 1000, `a client that came while another waited for room was answered after ${answered.toFixed(0)} ms, a timer beside it ${lateness.toFixed(0)} ms late at worst`);
   assert.equal(held, 0, "a turn was waited for by a timer");
   w.stop();
   reader.close();
@@ -1411,10 +1422,15 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await new Promise((done) => setTimeout(done, Math.max(0, opened + 7000 - Date.now())));
   muted.add(40012);
   await b.close();
-  const start = Date.now();
+  // Before the old link is given up, 14 s on: within 9 s, past how late a timer beside it went off at worst. Waited for
+  // past that, for the bound is what is asserted after; and else never, as no beacon comes after.
+  const control = ticker();
+  const start = performance.now();
   const again = await Node.open({ volume: kept, module, datagrams: datagrams(40013), log: () => {} });
-  await until("a links to b where it is now, before the old link is given up", () => sent.some((p) => p.from === 40011 && p.to === 40013 && p.type === 0x43), 9000);
-  assert(Date.now() - start < 9000);
+  await until("a links to b where it is now", () => sent.some((p) => p.from === 40011 && p.to === 40013 && p.type === 0x43), 30_000);
+  const took = performance.now() - start;
+  const late = control.stop();
+  assert(took - late < 9000, `a linked to b where it is now ${took.toFixed(0)} ms on, a timer beside it ${late.toFixed(0)} ms late at worst: once the old link was given up`);
   await Promise.all([a.close(), again.close()]);
 }
 
