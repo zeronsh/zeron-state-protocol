@@ -12,7 +12,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 
 **Who has what (2026-12-01, close-out; helpers are in-session agents of chat a40288b5; branches on origin):**
 - Critical:
-  - #138 device-secret: the owner wrote it; Claude reviewer 3 is reviewing (pre-merge).
+  - #138 device-secret: MERGED (e65265b), signed off by Claude reviewer 3; the Windows sharing-violation run on WING-PC is pending (hold helper).
   - The relay pre-auth memory, plus the DO drain and zspd-dos: e2e helper (also rebasing #132).
   - web/wasm #1–#5: ask helper (then tab PR 2).
 - Identity files, then read-fail (branch read-fail, WIP 4bfe188): hold helper.
@@ -30,7 +30,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 - If Claude capacity fails, Gemini Neons fix by area: storage for Neon 2, networking for Neon 3, core for Neon. Tier 3 is reviewed by a different Neon.
 
 **CRITICAL / HIGH (fixing tonight):**
-- device_secret replaces device.key on a read failure: #138, with Claude reviewer 3.
+- device_secret replaces device.key on a read failure: FIXED by #138.
 - The other identity files, as tabled by the hold helper on main b91e489:
   - HIGH: an unreadable keyring starts empty, and the next keep renames over it (all keys lost); an unreadable roster runs with none, or roster_keep skips the serial compare (an older roster can undo revocations); web Store slots both corrupt or short give a NEW device secret.
   - MEDIUM: the zspd token is made again over an unreadable one; an unreadable relay file starts silently without its relay.
