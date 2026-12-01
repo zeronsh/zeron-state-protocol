@@ -49,6 +49,24 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 
 **Update ~08:30Z:** #160's re-land merged as #197 (e61e0f3). Claude reviewer 3 signed off the `_exec` reset proof, and its CI run is green on macOS and Linux. Its follow-ups are in docs/backlog.md (#198), which also moves main to 0d61ed0. What remains: Neon's root cause for tab_credential on Windows, and a main commit green on all three OSes. The rest of the in-flight list below is done.
 
+**Update ~09:50Z, main's CI after the queue drained:**
+
+| commit | Linux | macOS | Windows |
+|---|---|---|---|
+| 46d4e10 (#195, #160 reverted) | ok | ok | tab_credential |
+| ebeb9e2 (#196 sweep) to ce2d6c7 | ok | ok | loop_fires_a_timeout_in_the_tick_that_waits_for_it |
+| e61e0f3 (#197, #160 re-landed) | ok | ok | the same, plus tab_credential and end_to_end's test_relay_unbounded |
+| 0d61ed0 | ok | loop_fires_thousands_of_timeouts_on_time | the same |
+
+Every OS has been green on some commit, but no single commit yet on all three.
+- **Fixed:** #199 (5a944a5). The Windows red since #196 was a test bug: a 1 s limit armed before five rounds that #196's control threads now make longer, then removed after it had fired, which tripped nbio remove's assert. The limit is now a minute, as the loop's other such waits are.
+- **Being root-caused:** tab_credential on Windows, by Neon (58730fc7). It's intermittent, and seen with and without #160.
+- **One-offs, to watch:**
+  - test_relay_unbounded on Windows: the local relay emulator died mid-test (undici `fetch failed … other side closed`).
+  - loop_fires_thousands_of_timeouts_on_time on macOS: a 26 ms median against a control's 8 ms. 'Put off for others' reads 0 s, so queued_for_cores likely measures nothing on macOS. If it recurs, measure the loop thread's own wait there.
+  - inherit.host_hands_a_child_nothing on Linux at 1a79c1b: "the node's UDP port … is held by the child". This touches descriptor inheritance, so if it recurs, treat it as possibly real, not a flake.
+- **Next:** report to the coordinator (39b60c4d) when one commit at or after 5a944a5 is green on all three.
+
 **Still in flight at the time of writing:**
 - #160's re-land by Neon 3: it fixes a real kqueue bug (`_exec` not resetting `op._impl`). Branch batch/nbio-160 is in CI run 46594603556. The PR opens once its macOS job is green; Claude reviewer 3 gives it a quick read, then it merges.
 
