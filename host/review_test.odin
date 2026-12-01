@@ -492,17 +492,28 @@ review_handshaking_bounded :: proc(t: ^testing.T) {
 	defer for x in sockets {
 		net.close(x)
 	}
-	settle :: proc(h: ^Host) {
-		for _ in 0 ..< 40 {
-			host_settle(h)
-			_ = nbio.tick(2 * time.Millisecond)
-		}
-	}
+	// Each connection waited for only until the host has taken it, a stream of its own made for it: not a fixed number of
+	// the loop's turns, which on CI's busy Windows, where a wait of 2 ms is one of 15.6, outlasted HANDSHAKE_WAIT and let
+	// the first streams go for that ("14 streams from one address, with room for 26").
 	open :: proc(at: net.Endpoint, sockets: ^[dynamic]net.TCP_Socket, h: ^Host, n: int) {
 		for _ in 0 ..< n {
+			had := make(map[^Stream]bool, context.temp_allocator)
+			for x in h.streams {
+				had[x] = true
+			}
 			x, _ := net.dial_tcp(at)
 			append(sockets, x)
-			settle(h)
+			for start := time.tick_now(); time.tick_since(start) < 5 * time.Second; {
+				host_settle(h)
+				_ = nbio.tick(time.Millisecond)
+				taken := false
+				for y in h.streams {
+					taken ||= !(y in had)
+				}
+				if taken {
+					break
+				}
+			}
 		}
 	}
 	// Room for all, though more than HANDSHAKING_FROM_ONE: none let go of.
@@ -578,13 +589,16 @@ review_closing_stream_bounded :: proc(t: ^testing.T) {
 	if !testing.expect(t, len(h.streams) == 1 && h.streams[0].session != nil, "no session for the handshake") {
 		return
 	}
-	// The peer reads nothing more, and what is queued for it is far more than the socket takes.
+	// The peer reads nothing more, and what is queued for it is more than the system takes: 16 MiB at a time until some is
+	// held back, which on Windows, whose loopback took all of 16 MiB at once, is more.
 	s := h.streams[0]
 	big := make([]byte, 16 << 20, context.temp_allocator)
-	stream_raw(s, big)
-	for _ in 0 ..< 20 {
-		host_settle(&h)
-		_ = nbio.tick(2 * time.Millisecond)
+	for tries := 0; tries < 8 && len(h.streams) == 1 && s.send_op == nil; tries += 1 {
+		stream_raw(s, big)
+		for _ in 0 ..< 20 {
+			host_settle(&h)
+			_ = nbio.tick(2 * time.Millisecond)
+		}
 	}
 	testing.expect(t, len(h.streams) == 1 && s.send_op != nil, "what was queued all went, so nothing is held back")
 	// Then it says Close.
