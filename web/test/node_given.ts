@@ -13,6 +13,9 @@ import { MemoryVolume, type File } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
 import { BIN } from "./procs.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const module = await loadModule();
 const TMP = mkdtempSync(join(tmpdir(), "zsp-given-"));
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
