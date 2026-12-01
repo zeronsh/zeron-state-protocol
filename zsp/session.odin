@@ -12,6 +12,12 @@ LIVE_OWED :: 32 << 10 // of live frames a relay could not send at once, so much 
 CELLS_FRAME :: 16 << 10 // close a cells frame past this
 RECON_FRAME :: 128 << 10 // say no more than this at once; the rest is said next time
 WANT_FRAME :: 64 << 10
+CELL_LISTED :: 2 + size_of(Stamp) // a cell as a Want lists it: kind, slot and stamp
+// Past this much queued for a peer, what it asks to have compared is put off, to be gone into next time, and a row it
+// wants is sent whole, once, however it says what it holds (see on_recon, on_want); and past TASKS_MAX, more than a few
+// for every watch it may hold, the session ends, to be dialled again, as it does past MAX_REFUSED.
+TASKS_HELD :: 4096
+TASKS_MAX :: 8 * MAX_INTERESTS
 WANT_HELD :: 2048 // do not list more of a row than this: have it sent whole
 MAX_LIVE :: 64 << 10
 MAX_LIVE_OPEN :: MAX_LIVE - 128 // before it is sealed
@@ -583,6 +589,11 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		if !frame_step(s, frame) {
 			stalled = true // and again when what it read has come
+			break
+		}
+		if tasks_pending(s) > TASKS_MAX {
+			// More than the peer could have been owed for all it may watch: ended, to be dialled again.
+			session_fail(s, .Failed)
 			break
 		}
 		if Message(frame[0]) == .Took { // what says what was taken is not itself said to be
@@ -1729,6 +1740,12 @@ task_done :: proc(s: ^Session) {
 	}
 }
 
+// What is queued and yet to do, of both queues.
+@(private)
+tasks_pending :: proc(s: ^Session) -> int {
+	return len(s.tasks) - s.task_head + len(s.first) - s.first_head
+}
+
 // Nothing is queued.
 @(private)
 tasks_idle :: proc(s: ^Session) -> bool {
@@ -2413,14 +2430,24 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	// again since, or let go of, and then the reply is of what was asked before, and goes for nothing. (Of the other's,
 	// what this end says is called as the other called it, and what it queues is owed to nothing.)
 	id := name
+	asked := lo // how far what is compared may go
 	if !owner_sent {
 		found := false
 		for w in s.watches {
 			if w.compare == name && name != 0 {
-				id, found = w.id, true
+				id, found, asked = w.id, true, w.hi
 			}
 		}
 		if !found {
+			return
+		}
+	} else {
+		// Of the other's, only what this end asked it for: of anything else it says nothing, but that it is level, as
+		// it always replies, though the comparison may be of a watch let go of since. Nor of more than that, at the end.
+		asked = asked_of(s, lo)
+		if !key_less(lo, asked) {
+			out := recon_begin(s, name, false, lo)
+			recon_end(&out)
 			return
 		}
 	}
@@ -2428,10 +2455,12 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	s.hurrying = !owner_sent && hurried(s, id)
 	defer s.hurrying = false
 	if r.pos == len(r.buf) && !owner_sent {
-		// The watcher agrees with everything: all it asked for is queued before this.
-		for w in s.watches {
+		// The watcher agrees with everything: all it asked for is queued before this. The comparison is over, and what
+		// says so again is of nothing.
+		for &w in s.watches {
 			if w.id == id {
 				queue(s, s.hurrying, {kind = .Synced, watch = id, lo = w.lo, hi = w.hi, settled = true})
+				w.compare = 0
 			}
 		}
 		return
@@ -2447,7 +2476,14 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 			r.bad = true
 			break
 		}
-		if len(out.buf) > RECON_FRAME {
+		if key_less(asked, hi) {
+			recon_pass(r) // beyond what this end asked for: said to be level
+			recon_part(&out, hi, .Skip)
+			lo = hi
+			continue
+		}
+		// Put off too, the rest, while much is queued for the peer already: compared now, more would be.
+		if len(out.buf) > RECON_FRAME || tasks_pending(s) > TASKS_HELD {
 			if !put_off {
 				put_off = true
 				rest = lo
@@ -2495,6 +2531,27 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	// Wants precede the reply, so that the reply's acceptance implies their answers.
 	want_send(&wants)
 	recon_end(&out)
+}
+
+// Where the data this end asked a peer for that holds `lo` ends, as far as it goes: `lo` itself if it asked for none.
+// It asks a full replica for whole scopes, as roots; and of a relay, any peer, for what its clients watch, which a
+// full replica is asked for the data of (see interest_send).
+@(private)
+asked_of :: proc(s: ^Session, lo: Key) -> Key {
+	n := s.node
+	hi := lo
+	if slice.contains(s.roots[:], key_scope(lo)) {
+		hi = scope_hi(key_scope(lo))
+	}
+	if !s.peer_full {
+		return hi
+	}
+	for &it in n.interests {
+		if it.watch.data && range_has(&it.watch, lo) && key_less(hi, it.watch.hi) && interest_concerns(n, it.session, s) {
+			hi = it.watch.hi
+		}
+	}
+	return hi
 }
 
 // Walks their list beside this side's range, sending what they lack and asking for what differs. What they lack is
@@ -2612,8 +2669,14 @@ want_row :: proc(w: ^Wants, row: Id) {
 	count := 0
 	for _ in tree_next(&scan) {
 		count += 1
+		if count > WANT_HELD {
+			break
+		}
 	}
-	if count > WANT_HELD {
+	// Listed only while what waits to be sent stays short of OUT_HIGH: else asked for whole, at a few bytes, so that what
+	// one frame has this end say is never much more than the frame, however many rows it names, or how often, or how
+	// large they are. (What is listed is only what saves sending what this end holds already.)
+	if count > WANT_HELD || len(w.s.out) - w.s.sent + len(w.buf) + count * CELL_LISTED > OUT_HIGH {
 		count = 0
 	}
 	write_varint(&w.buf, u64(count))
@@ -2662,6 +2725,9 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 	// and so first, which nothing is the worse for.
 	first := len(s.hurried) > 0
 	rows := read_count(r, 17)
+	// A row named again in the same Want is said of once: else asking for one row over and over would have it queued,
+	// and wanted back, over and over.
+	named := make(map[Id]struct{}, context.temp_allocator)
 	for _ in 0 ..< rows {
 		row := read_pair(r, Id)
 		held := make([]Held, read_count(r, 18), context.temp_allocator) // each a kind, a slot and a stamp
@@ -2673,39 +2739,41 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 		if r.bad {
 			return
 		}
-		if .Read not_in session_rights(s, row_scope(row)) {
+		if .Read not_in session_rights(s, row_scope(row)) || row in named {
 			continue
 		}
-		if len(held) == 0 {
+		named[row] = {}
+		if len(held) == 0 || tasks_pending(s) >= TASKS_HELD {
+			// Whole: once, while it is still to be sent; past TASKS_HELD, however many runs of it it lacks.
 			push_row(s, row, first)
-			continue
-		}
-		keys := make([]Key, len(held), context.temp_allocator)
-		for h, i in held {
-			keys[i] = cell_key(row, h.slot, h.kind, h.stamp)
-		}
-		slice.sort_by(keys, proc(a, b: Key) -> bool {return key_less(a, b)})
-		// What it lacks, as runs of cells: so that no more is queued than it said, whatever the row holds.
-		scan := row_scan(&n.store, row)
-		i := 0
-		run: Task
-		for leaf in tree_next(&scan) {
-			for i < len(keys) && key_less(keys[i], leaf.key) {
-				i += 1
+		} else if !row_queued(s, row, first) { // else it will be sent whole
+			keys := make([]Key, len(held), context.temp_allocator)
+			for h, i in held {
+				keys[i] = cell_key(row, h.slot, h.kind, h.stamp)
 			}
-			if i < len(keys) && keys[i] == leaf.key {
-				if run.kind == .Cell {
-					queue(s, first, run)
-					run = {}
+			slice.sort_by(keys, proc(a, b: Key) -> bool {return key_less(a, b)})
+			// What it lacks, as runs of cells: so that no more is queued than it said, whatever the row holds.
+			scan := row_scan(&n.store, row)
+			i := 0
+			run: Task
+			for leaf in tree_next(&scan) {
+				for i < len(keys) && key_less(keys[i], leaf.key) {
+					i += 1
 				}
-			} else if run.kind == .Cell {
-				run.hi = leaf.key
-			} else {
-				run = {kind = .Cell, row = row, lo = leaf.key, hi = leaf.key}
+				if i < len(keys) && keys[i] == leaf.key {
+					if run.kind == .Cell {
+						queue(s, first, run)
+						run = {}
+					}
+				} else if run.kind == .Cell {
+					run.hi = leaf.key
+				} else {
+					run = {kind = .Cell, row = row, lo = leaf.key, hi = leaf.key}
+				}
 			}
-		}
-		if run.kind == .Cell {
-			queue(s, first, run)
+			if run.kind == .Cell {
+				queue(s, first, run)
+			}
 		}
 		if final {
 			continue
@@ -3007,7 +3075,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 	// The sender holds something older than this side does, and would not otherwise hear of it.
 	slice.sort_by(stale[:], proc(a, b: Id) -> bool {return a[0] < b[0] || (a[0] == b[0] && a[1] < b[1])})
 	for id in slice.unique(stale[:]) {
-		append(&s.tasks, Task{kind = .Row, row = id})
+		push_row(s, id, false) // once, however often a sender says what is older
 	}
 }
 
@@ -3917,7 +3985,7 @@ pump :: proc(s: ^Session) {
 				pending ||= u.row == row
 			}
 			if _, kept := tree_get(n, n.outbox, {row[0], row[1], 0, 0, 0}); kept && !pending && node_tracks(n) {
-				append(&s.tasks, Task{kind = .Row, row = row})
+				push_row(s, row, false) // where queue says it is, and once
 			}
 		}
 		clear(&s.reoffer)
