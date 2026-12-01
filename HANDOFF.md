@@ -84,7 +84,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - Burst loss: closed by #150 (docs; SPEC's bound kept; branch link-heard-by-send at 9fff000 kept for reference).
   - HIGH 3: inbound streams hang under backpressure on Close or revocation. e2e helper.
   - MEDIUM 4 and 5 (Ack and stream commit before validation): lan helper.
-  - MEDIUM 6–9 and LOW 10–11 (nbio): #160, which needs a WING-PC run before merge. MEDIUM 4 and 5 (pipe): #156, rebasing.
+  - MEDIUM 6–9 and LOW 10–11 (nbio): #160 (ef8895d), waiting on the windows helper's WING-PC run. MEDIUM 4 and 5 (pipe): #156 MERGED (fc19ffc). Relay MEDIUM 6 and 7: #169 (6aec028, Tier 3), with Claude reviewer 3. Relay MEDIUM 8: already covered by #135. web/wasm MEDIUM 6 and 7: closed by 755f025 and c350745; LOW to backlog: a stale standby with an older credential waits up to 15 s on a newer setCredential.
 
 **Scope rule (the coordinator):** Claude helpers do HIGHs and Tier 3 only, and stop when theirs merge. MEDIUMs go to Gemini:
 - Neon 2: storage MEDIUMs 4–7, LOW 8, and HIGH 1.
