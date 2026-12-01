@@ -89,7 +89,7 @@ callers distinguish transient backpressure from permanent refusal.
 
 - **Backdating in a signed scope by a writer since revoked (core hunt HIGH 2a).** A member whose Write ended can stamp
   new cells with times before its revocation, and every replica takes them. 2b (an empty Bundle erasing others'
-  Pieces) and 2c (a revoked Vouch impersonating another subject) are mitigated by #166. The general rule is to come
+  Pieces) and 2c (a revoked Vouch impersonating another subject) were mitigated by #166. The general rule is to come
   in `docs/design/closed-epoch-bounds.md`, and it must be one every replica evaluates identically: a bound signed into
   the revoking roster, never a replica's own arrival time.
 - **A node's clock moved by cells stamped ahead (the rest of core hunt HIGH 1).** A cell stamped up to LEAP ahead
@@ -129,5 +129,15 @@ callers distinguish transient backpressure from permanent refusal.
 - **zspd:** log injection; an empty --allow; the --udp range.
 - **Sessions:** s.said_names is unbounded (#139's LOW).
 - **Costs:** #135's reach_tell and presence_send; #123's fill_index rebuild.
+- **Signed scopes, after #166 (Neon 3's review notes):**
+  - text_piece returns .Same when a piece's stamp is already known, so a valid bundle from another author naming the
+    same stamp (possible before #166 too, with two incomparable bundles) is kept by live text_apply in arrival order,
+    while a rebuild by row_scan, visiting .Bundle before .Piece, shadows the piece. It's bounded by the writer's grant
+    and is not a post-revocation bypass, but it belongs with 2a's design.
+  - node_init's roster hint for replay: a crash between saving a non-extending roster and the next checkpoint, a
+    roster file restored to an older one, or an embedder passing no roster, all replay a .Signed scope as unsigned,
+    which applies kills across authors there until node_resume sweeps it.
+  - SPEC §4 says a refused row is named in Ack "so the relay does not re-offer it"; on_ack only stops this session
+    sending it again.
 - **Others:** #106 beacon replay; #116's Windows TIMER_SLACK; relay hunt #9 (parity); find's Match in one turn
   (367 ms at about 100k words), unless the find fixer's PR lands.
