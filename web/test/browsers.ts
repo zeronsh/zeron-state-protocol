@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFi
 import { createServer as http } from "node:http";
 import { createServer as tcp, connect as dial } from "node:net";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Chrome, findChrome, type Page } from "./chrome.ts";
 import { ready, testBundle } from "./bundle.ts";
 import { cloud, eventually, exists, expectEqual, node, proxy, relayKeeps, stopAll, cleanUp, ROOT, TMP, token, zspd, zspdConnect } from "./procs.ts";
@@ -145,19 +145,24 @@ const tests: Record<string, () => Promise<void>> = {
   async chrome_temp_let_go() {
     const c = await Chrome.launch();
     const temp = c.profile + "-t";
-    if (process.platform !== "win32") {
-      let socket = "";
-      try {
-        socket = readlinkSync(join(c.profile, "SingletonSocket"));
-      } catch {}
-      if (socket && !socket.startsWith(temp + "/")) throw new Error(`Chrome's singleton socket is not in its own folder: ${socket}`);
+    let socket = "";
+    try {
+      // As one it was killed before it let go of: on Windows a scoped_dir of its own, elsewhere a file it unlinks.
+      if (process.platform !== "win32") {
+        try {
+          socket = readlinkSync(join(c.profile, "SingletonSocket"));
+        } catch {}
+        // On Linux the socket is in the folder it is given; macOS' Chrome asks the system for the user's own temporary
+        // folder for it, whatever TMPDIR says, so there it is only let go of, below.
+        if (process.platform === "linux" && socket && !socket.startsWith(temp + "/")) throw new Error(`Chrome's singleton socket is not in its own folder: ${socket}`);
+        writeFileSync(join(temp, ".org.chromium.Chromium.left"), "");
+      } else mkdirSync(join(temp, "scoped_dir_left"));
+      process.kill(c.pid!, "SIGKILL");
+    } finally {
+      await c.close();
     }
-    // As one it was killed before it let go of: on Windows a scoped_dir of its own, elsewhere a file it unlinks.
-    if (process.platform === "win32") mkdirSync(join(temp, "scoped_dir_left"));
-    else writeFileSync(join(temp, ".org.chromium.Chromium.left"), "");
-    process.kill(c.pid!, "SIGKILL");
-    await c.close();
     if (existsSync(temp)) throw new Error(`Chrome's own temporary folder is left: ${readdirSync(temp).join(", ")}`);
+    if (socket && existsSync(dirname(socket))) throw new Error(`Chrome's singleton socket's folder is left: ${dirname(socket)}`);
   },
   // A browser's device, and a zspd device's client in the same page, through zspd's relay.
   async browser_with_zspd() {
