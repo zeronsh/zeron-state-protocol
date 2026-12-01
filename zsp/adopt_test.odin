@@ -3,6 +3,7 @@ package zsp
 
 import "core:math/rand"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 
 // A roster taken is the node's only once it is kept: until the host says so (node_saved), the node goes by the one it
@@ -1615,4 +1616,52 @@ adopt_judged_whole_where_undone_interest :: proc(t: ^testing.T) {
 		asked ||= key_scope(w.lo) == scope
 	}
 	testing.expectf(t, asked && relay_from_c.ready, "a peer a roster lets read more, judged within a step undone, was never asked for what is watched there (ready %v)", relay_from_c.ready)
+}
+
+// One waiting for a roster, that brings it itself, is let in by it once the step that took it is over, and only then:
+// what it was to say on being let in, as calls a host began on it meanwhile, is said then, and not within the step,
+// whose undoing would lose it. (core hunt HIGH 2, Neon 2's last)
+@(test)
+adopt_bringer_let_in_after_its_step :: proc(t: ^testing.T) {
+	state := seeded(81)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	s.lazy = .Slow
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	b, relay := s.nodes[1], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_settle(&s)
+	relay.slow.all = true
+	r2 := next_roster(&s, with_scope)
+	testing.expect(t, node_adopt(&b.node, r2))
+	// b greets the relay saying it holds the roster, and its Hello alone is taken: it waits there for it.
+	b_to_relay := session_open(&b.node, .Peer, true, x25519_public(relay.secret), relay = true)
+	relay_from_b := session_open(&relay.node, .Peer, false, x25519_public(b.secret))
+	defer session_close(b_to_relay)
+	defer session_close(relay_from_b)
+	out := session_output(b_to_relay)
+	r := Reader{buf = out}
+	_ = read_take(&r, int(read_varint(&r)))
+	hello := slice.clone(out[:r.pos], context.temp_allocator)
+	session_sent(b_to_relay, r.pos)
+	testing.expect(t, session_input(relay_from_b, hello) && !relay_from_b.ready)
+	append(&relay_from_b.calls_held, "SENTL") // what is to be said to it once it is let in
+	// b brings the roster, and storage answers "not yet" within the step that takes it.
+	miss_once = relay.slow
+	relay.node.host.adopted = proc(_: rawptr) {
+		if miss_once != nil {
+			slow_miss(miss_once)
+			miss_once = nil
+		}
+	}
+	f := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&f, .Roster)
+	append(&f, ..r2)
+	frame_end(&f, at)
+	_ = session_input(relay_from_b, f[:])
+	testing.expect(t, miss_once == nil, "the step that took the roster was not undone")
+	_ = node_retry(&relay.node)
+	said := string(relay_from_b.out[relay_from_b.sent:])
+	testing.expectf(t, relay_from_b.ready && strings.contains(said, "SENTL"), "what was to be said on b's being let in was lost with the step undone (ready %v)", relay_from_b.ready)
 }

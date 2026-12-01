@@ -1094,6 +1094,7 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 	if !s.ready && serial < s.promised {
 		return .Malformed // it said it had a later one
 	}
+	took := false
 	if node_staged_is(n, bytes) {
 		s.peer_serial = max(s.peer_serial, serial) // the one taken, again: as a relay passes it back
 	} else if serial > node_serial(n) {
@@ -1103,9 +1104,12 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 		}
 		s.peer_serial = max(s.peer_serial, serial)
 		node_take(n, roster, passed = true)
+		took = true
 	}
-	if n.staged != nil {
-		return .None // judged, it and this device, by the roster taken once it is kept, and not before
+	// Judged, it and this device, by the roster taken once it is kept, and not before; and by one taken now, as kept at
+	// once, by node_switch, or once this step is over (node_after_step): not again here, within a step that may be undone.
+	if n.staged != nil || took {
+		return .None
 	}
 	if n.keys != nil && !node_member(n) {
 		return .Denied // a device that does not belong has no peers
