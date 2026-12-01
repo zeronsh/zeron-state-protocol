@@ -3027,3 +3027,322 @@ cell_lawful_rejects_short_bodies :: proc(t: ^testing.T) {
 	testing.expect(t, !cell_lawful(&relay.node.roster, &val1), "unsigned cell missing AEAD tag must be unlawful")
 }
 
+@(private)
+raw_synced :: proc(id: u64, flags: Synced_Flags, lo, hi: Key, before, after: u64) -> []byte {
+	w := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&w, .Synced)
+	write_varint(&w, id)
+	write_u8(&w, u8(flags))
+	write_key(&w, lo)
+	write_key(&w, hi)
+	write_varint(&w, before)
+	write_varint(&w, after)
+	frame_end(&w, at)
+	return w[:]
+}
+
+// A peer_full Synced for a limit == 0 watch must never narrow the client's range below what was asked.
+@(test)
+peer_full_synced_cannot_narrow_unbounded_watch :: proc(t: ^testing.T) {
+	state := seeded(910)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 1, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	honest, mal, victim, relay := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3]
+	list := List{1 << 32 | 5, 5}
+	for i in 0 ..< 40 {
+		sim_put(&s, honest, u64(i))
+	}
+	sim_link(&s, 0, 3) // honest <-> relay
+	sim_settle(&s)
+	sim_link(&s, 2, 1) // victim <-> mal
+	sim_link(&s, 2, 3) // victim <-> relay
+	sim_settle(&s)
+
+	keys := make([dynamic]Key, context.temp_allocator)
+	scan := tree_scan(&relay.node, relay.node.shelf, list_lo(list), list_hi(list))
+	for leaf in tree_next(&scan) {
+		append(&keys, leaf.key)
+	}
+	testing.expect_value(t, len(keys), 40)
+
+	ui := sim_client(&s, victim)
+	defer session_close(ui)
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true, counts = true})
+
+	// Find victim's session to mal and to relay.
+	to_mal, to_relay: ^Session
+	for l in s.links {
+		if l.an == 2 && l.bn == 1 {
+			to_mal = l.a
+		} else if l.an == 2 && l.bn == 3 {
+			to_relay = l.a
+		}
+	}
+	testing.expect(t, to_mal != nil && to_relay != nil)
+	it := &victim.node.interests[0]
+	// Malicious peer answers first with a 1-key sliver and huge forged counts.
+	testing.expect(t, session_input(to_mal, raw_synced(it.id, {settled = true}, keys[39], list_hi(list), 999_999, 888_888)))
+	testing.expect(t, ui.watches[0].lo == list_lo(list) && ui.watches[0].hi == list_hi(list), "limit == 0 watch was narrowed by peer_full Synced")
+	testing.expect_value(t, len(it.reports), 0)
+
+	// Honest relay settles the full range; client receives all 40 rows and zero beyond counts.
+	sim_settle(&s)
+	sim_drain(ui)
+	testing.expect(t, ui.watches[0].lo == list_lo(list) && ui.watches[0].hi == list_hi(list))
+	testing.expect(t, ui.watches[0].settled)
+	before, after := watch_beyond(&victim.node, &ui.watches[0])
+	testing.expect_value(t, before, 0)
+	testing.expect_value(t, after, 0)
+	testing.expect_value(t, store_range(&victim.node.store, list_lo(list), list_hi(list)).count, 40)
+	_ = mal
+}
+
+// For a limited watch (limit > 0), an unconfirmed sliver from a non-relay peer_full neither narrows the watch nor
+// settles it, and cannot override the honest relay's bound or before/after counts.
+@(test)
+peer_full_synced_unconfirmed_sliver_ignored_on_limited_watch :: proc(t: ^testing.T) {
+	state := seeded(911)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 1, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	honest, victim, relay := s.nodes[0], s.nodes[2], s.nodes[3]
+	list := List{1 << 32 | 5, 5}
+	for i in 0 ..< 100 {
+		sim_put(&s, honest, u64(i))
+	}
+	sim_link(&s, 0, 3) // honest <-> relay
+	sim_settle(&s)
+
+	keys := make([dynamic]Key, context.temp_allocator)
+	scan := tree_scan(&relay.node, relay.node.shelf, list_lo(list), list_hi(list))
+	for leaf in tree_next(&scan) {
+		append(&keys, leaf.key)
+	}
+	testing.expect_value(t, len(keys), 100)
+
+	// Part A: malicious peer alone sends a 1-key sliver (0 local rows in [keys[99], hi) < limit 20).
+	sim_link(&s, 2, 1) // victim <-> mal
+	sim_settle(&s)
+	ui := sim_client(&s, victim)
+	defer session_close(ui)
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 20, {data = true, back = true, counts = true})
+	to_mal := s.links[len(s.links) - 1].a
+	it := &victim.node.interests[0]
+	testing.expect(t, session_input(to_mal, raw_synced(it.id, {settled = true}, keys[99], list_hi(list), 999_999, 888_888)))
+	sim_drain(ui)
+	testing.expect(t, ui.watches[0].lo == list_lo(list) && ui.watches[0].hi == list_hi(list), "unconfirmed sliver narrowed watch")
+	testing.expect(t, !ui.watches[0].settled, "unconfirmed sliver settled watch")
+	testing.expect_value(t, len(it.reports), 0)
+
+	// Part B: honest relay connects and settles the real 20-row window with accurate counts.
+	sim_link(&s, 2, 3) // victim <-> relay
+	sim_settle(&s)
+	sim_drain(ui)
+	testing.expect(t, ui.watches[0].settled)
+	testing.expect(t, ui.watches[0].lo == keys[80] && ui.watches[0].hi == list_hi(list), "relay bound was not applied")
+	before, after := watch_beyond(&victim.node, &ui.watches[0])
+	testing.expect_value(t, before, 80)
+	testing.expect_value(t, after, 0)
+	testing.expect_value(t, store_range(&victim.node.store, ui.watches[0].lo, ui.watches[0].hi).count, 20)
+}
+
+// When multiple confirmed reports arrive for a limited watch, relay reports take precedence over non-relay peers,
+// and among non-relay peers the widest confirmed bound and minimum before/after counts win (regardless of order).
+@(test)
+peer_full_synced_prefers_relay_and_widest_over_narrow_peer :: proc(t: ^testing.T) {
+	// Part A: Malicious peer (confirmed with 20 rows in [keys[80], hi)) answers BEFORE relay ([keys[70], hi)).
+	// Wait: here mal has 30 rows [70..99] and claims [keys[80], hi) (20 rows -> locally confirmed), while relay
+	// lags to [0..89] and answers [keys[70], hi) (20 rows, relay). Relay's bound and counts must win.
+	{
+		state := seeded(912)
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 2, partial = 1, relays = 1, ring = 64)
+		defer sim_destroy(&s)
+		honest, mal, victim := s.nodes[0], s.nodes[1], s.nodes[2]
+		list := List{1 << 32 | 5, 5}
+		for i in 0 ..< 90 {
+			sim_put(&s, honest, u64(i))
+		}
+		sim_link(&s, 0, 3) // honest <-> relay (90 rows: 0..89)
+		sim_link(&s, 1, 3) // mal <-> relay (gets 0..89)
+		sim_settle(&s)
+		sim_cut(&s, 1) // disconnect mal from relay
+		for i in 90 ..< 100 {
+			sim_put(&s, mal, u64(i)) // mal now has 100 rows (0..99); relay has 90 (0..89)
+		}
+		keys := make([dynamic]Key, context.temp_allocator)
+		scan := tree_scan(&mal.node, mal.node.shelf, list_lo(list), list_hi(list))
+		for leaf in tree_next(&scan) {
+			append(&keys, leaf.key)
+		}
+		testing.expect_value(t, len(keys), 100)
+
+		sim_link(&s, 2, 1) // victim <-> mal
+		sim_link(&s, 2, 3) // victim <-> relay
+		sim_settle(&s)
+		ui := sim_client(&s, victim)
+		defer session_close(ui)
+		sim_watch(ui, 1, list_lo(list), list_hi(list), 20, {data = true, back = true, counts = true})
+
+		// Let mal deliver its 20 rows (80..99) and Synced FIRST, while holding back relay's response.
+		link_mal, link_relay: Sim_Link
+		for l in s.links {
+			if l.an == 2 && l.bn == 1 {
+				link_mal = l
+			} else if l.an == 2 && l.bn == 3 {
+				link_relay = l
+			}
+		}
+		for _ in 0 ..< 40 {
+			sim_pass(&s, link_mal.a, link_mal.b)
+			sim_pass(&s, link_mal.b, link_mal.a)
+		}
+		// Even after mal answered with 20 confirmed rows, victim waits for relay before locking the bound.
+		it := &victim.node.interests[0]
+		testing.expect_value(t, len(it.reports), 1)
+		// Forge huge counts from mal on top of its confirmed bound.
+		testing.expect(t, session_input(link_mal.a, raw_synced(it.id, {settled = true}, keys[80], list_hi(list), 777_777, 666_666)))
+		// Now let relay answer ([keys[70], list_hi), before = 70, after = 0).
+		for _ in 0 ..< 40 {
+			sim_pass(&s, link_relay.a, link_relay.b)
+			sim_pass(&s, link_relay.b, link_relay.a)
+		}
+		sim_drain(ui)
+		testing.expect(t, ui.watches[0].settled)
+		testing.expect(t, ui.watches[0].lo == keys[70], "narrower peer overrode relay bound")
+		before, after := watch_beyond(&victim.node, &ui.watches[0])
+		testing.expect_value(t, before, 70)
+		testing.expect_value(t, after, 0)
+	}
+
+	// Part B: LAN-only (no relay): mal has 100 rows ([keys[80], hi)) and answers first with forged counts;
+	// honest has 90 rows ([keys[70], hi), before = 70) and answers second. Widest bound and min counts must win.
+	{
+		state := seeded(913)
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 64)
+		defer sim_destroy(&s)
+		honest, mal, victim := s.nodes[0], s.nodes[1], s.nodes[2]
+		list := List{1 << 32 | 5, 5}
+		for i in 0 ..< 90 {
+			sim_put(&s, honest, u64(i))
+		}
+		sim_link(&s, 0, 1) // honest <-> mal (both have 0..89)
+		sim_settle(&s)
+		sim_cut(&s, 0)
+		for i in 90 ..< 100 {
+			sim_put(&s, mal, u64(i)) // mal has 0..99, honest has 0..89
+		}
+		keys := make([dynamic]Key, context.temp_allocator)
+		scan := tree_scan(&mal.node, mal.node.shelf, list_lo(list), list_hi(list))
+		for leaf in tree_next(&scan) {
+			append(&keys, leaf.key)
+		}
+		testing.expect_value(t, len(keys), 100)
+
+		sim_link(&s, 2, 1) // victim <-> mal
+		sim_link(&s, 2, 0) // victim <-> honest
+		sim_settle(&s)
+		ui := sim_client(&s, victim)
+		defer session_close(ui)
+		sim_watch(ui, 1, list_lo(list), list_hi(list), 20, {data = true, back = true, counts = true})
+
+		link_mal, link_honest: Sim_Link
+		for l in s.links {
+			if l.an == 2 && l.bn == 1 {
+				link_mal = l
+			} else if l.an == 2 && l.bn == 0 {
+				link_honest = l
+			}
+		}
+		for _ in 0 ..< 40 {
+			sim_pass(&s, link_mal.a, link_mal.b)
+			sim_pass(&s, link_mal.b, link_mal.a)
+		}
+		it := &victim.node.interests[0]
+		testing.expect(t, session_input(link_mal.a, raw_synced(it.id, {settled = true}, keys[80], list_hi(list), 777_777, 666_666)))
+		for _ in 0 ..< 40 {
+			sim_pass(&s, link_honest.a, link_honest.b)
+			sim_pass(&s, link_honest.b, link_honest.a)
+		}
+		sim_drain(ui)
+		testing.expect(t, ui.watches[0].settled)
+		testing.expect(t, ui.watches[0].lo == keys[70], "narrower peer overrode widest confirmed bound")
+		before, after := watch_beyond(&victim.node, &ui.watches[0])
+		testing.expect_value(t, before, 70)
+		testing.expect_value(t, after, 0)
+	}
+}
+
+// A non-relay peer_full cannot inflate before/after counts by max over the relay or another peer,
+// nor report non-zero beyond counts at the start/end of a list.
+@(test)
+peer_full_synced_cannot_forge_before_after_counts :: proc(t: ^testing.T) {
+	state := seeded(914)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 1, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	honest, victim, relay := s.nodes[0], s.nodes[2], s.nodes[3]
+	list := List{1 << 32 | 5, 5}
+	for i in 0 ..< 50 {
+		sim_put(&s, honest, u64(i))
+	}
+	sim_link(&s, 0, 3)
+	sim_link(&s, 1, 3)
+	sim_settle(&s)
+	sim_link(&s, 2, 1) // victim <-> mal
+	sim_link(&s, 2, 3) // victim <-> relay
+	sim_settle(&s)
+
+	ui := sim_client(&s, victim)
+	defer session_close(ui)
+	sim_watch(ui, 1, list_lo(list), list_hi(list), 20, {data = true, back = true, counts = true})
+	sim_settle(&s)
+	sim_drain(ui)
+	testing.expect(t, ui.watches[0].settled)
+	before, after := watch_beyond(&victim.node, &ui.watches[0])
+	testing.expect_value(t, before, 30)
+	testing.expect_value(t, after, 0)
+
+	// Malicious peer sends an updated Synced on the settled watch with huge forged before/after counts.
+	to_mal: ^Session
+	for l in s.links {
+		if l.an == 2 && l.bn == 1 {
+			to_mal = l.a
+		}
+	}
+	it := &victim.node.interests[0]
+	testing.expect(t, session_input(to_mal, raw_synced(it.id, {settled = true}, ui.watches[0].lo, ui.watches[0].hi, 1_000_000, 2_000_000)))
+	sim_drain(ui)
+	before, after = watch_beyond(&victim.node, &ui.watches[0])
+	testing.expect_value(t, before, 30)
+	testing.expect_value(t, after, 0)
+
+	// On a full-list watch with only a malicious peer, before/after are clamped to 0 at list edges.
+	for len(s.links) > 0 {
+		sim_cut(&s, 0)
+	}
+	sim_link(&s, 2, 1) // victim <-> mal only
+	sim_settle(&s)
+	sim_watch(ui, 2, list_lo(list), list_hi(list), 0, {data = true, counts = true})
+	to_mal = s.links[0].a
+	it2: ^Interest
+	for &x in victim.node.interests {
+		if x.watch.id == 2 {
+			it2 = &x
+		}
+	}
+	testing.expect(t, it2 != nil)
+	testing.expect(t, session_input(to_mal, raw_synced(it2.id, {settled = true}, list_lo(list), list_hi(list), 500_000, 600_000)))
+	sim_drain(ui)
+	b2, a2 := watch_beyond(&victim.node, &ui.watches[1])
+	testing.expect_value(t, b2, 0)
+	testing.expect_value(t, a2, 0)
+	_ = relay
+}
