@@ -917,6 +917,7 @@ remote_keeps_the_latest_log_at_hand :: proc(t: ^testing.T) {
 	testing.expect(t, store_open(&x.store, remote_disk(&x.remote)))
 	x.remote.store = &x.store
 	defer remote_store_close(&x)
+	for store_work(&x.store) {} // replayed before anything is written, as a node's steps wait for it
 	for _ in 0 ..< 3000 {
 		cells: [2]Cell
 		for &c in cells {
