@@ -185,6 +185,10 @@ test)
 		(odin test host/forked -out:build/forked-test $STRICT >build/forked.log 2>&1 || echo forked >>build/failed; cat build/forked.log) &
 		pids="$pids $!:forked"
 		ran forked
+		# And a space opened while every descriptor the process may have is taken, which would fail any test beside it.
+		(odin test host/exhausted -out:build/exhausted-test $STRICT $SMALL >build/exhausted.log 2>&1 || echo exhausted >>build/failed; cat build/exhausted.log) &
+		pids="$pids $!:exhausted"
+		ran exhausted
 	fi
 	# And quiet's, through which alone a test quiets what is said (tests/testlog): that it loses none of its failures.
 	(odin test tests/testlog -out:build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &

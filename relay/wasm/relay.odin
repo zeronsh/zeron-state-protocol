@@ -18,8 +18,8 @@ foreign import host "host"
 foreign host {
 	// The host's own storage. Whether it was kept: storage may be full.
 	log_write :: proc(off: f64, ptr: [^]byte, len: int) -> bool ---
-	log_read :: proc(off: f64, ptr: [^]byte, len: int) -> bool ---
-	log_end :: proc() -> f64 ---
+	log_read :: proc(off: f64, ptr: [^]byte, len: int) -> i32 --- // 1 read whole, 0 not all there, -1 failed
+	log_end :: proc() -> f64 --- // -1 if it could not be told
 	log_cut :: proc(lo, hi: f64) ---
 	manifest_size :: proc() -> int --- // -1 for none
 	manifest_read :: proc(ptr: [^]byte) ---
@@ -65,10 +65,19 @@ init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len
 		log_write = proc(_: rawptr, off: u64, bytes: []byte) -> bool {
 			return log_write(f64(off), raw_data(bytes), len(bytes))
 		},
-		log_read = proc(_: rawptr, off: u64, into: []byte) -> bool {
-			return log_read(f64(off), raw_data(into), len(into))
+		log_read = proc(_: rawptr, off: u64, into: []byte) -> zsp.Log_Read {
+			switch log_read(f64(off), raw_data(into), len(into)) {
+			case 1:
+				return .Read
+			case 0:
+				return .Absent
+			}
+			return .Failed // never taken for nothing there: see zsp.Log_Read
 		},
-		log_end = proc(_: rawptr) -> u64 {return u64(log_end())},
+		log_end = proc(_: rawptr) -> (u64, bool) {
+			end := log_end()
+			return u64(max(end, 0)), end >= 0 // never taken for an empty log: see zsp.Disk
+		},
 		log_cut = proc(_: rawptr, lo, hi: u64) {log_cut(f64(lo), f64(hi))},
 		// What is written is durable before anything leaves, and before any operation starts: the host sees to it.
 		log_sync = proc(_: rawptr) -> bool {return true},

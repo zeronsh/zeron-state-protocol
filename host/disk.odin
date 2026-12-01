@@ -155,24 +155,43 @@ segment_number :: proc(name: string) -> (number: u64, ok: bool) {
 	return strconv.parse_u64_of_base(name[:len(name) - 4], 16)
 }
 
+// A segment's file, open to be read: or that there is none, or that it could not be opened, which says nothing of
+// whether there is one, as when the process has as many files open as it may, or may not read it.
 @(private)
-segment_file :: proc(d: ^File_Disk, number: u64) -> ^os.File {
+segment_file :: proc(d: ^File_Disk, number: u64) -> (f: ^os.File, read: zsp.Log_Read) {
 	if number == d.number {
-		return d.active
+		return d.active, .Read
 	}
 	if number == d.read_no {
-		return d.reading
+		return d.reading, .Read
 	}
 	if d.reading != nil {
 		os.close(d.reading)
 		d.reading, d.read_no = nil, max(u64)
 	}
-	f, err := os.open(segment_path(d, number), {.Read})
-	if err != nil {
-		return nil
+	err: os.Error
+	if f, err = os.open(segment_path(d, number), {.Read}); err != nil {
+		return nil, .Absent if err == .Not_Exist else .Failed
 	}
 	d.reading, d.read_no = f, number
-	return f
+	return f, .Read
+}
+
+// All of `into` from a file at an offset: or that the file ends before, or that reading it failed, which says nothing of
+// what is there. A read may give back less than was asked, and is asked again for the rest.
+@(private)
+read_whole :: proc(f: ^os.File, into: []byte, at: i64) -> zsp.Log_Read {
+	for got := 0; got < len(into); {
+		n, err := os.read_at(f, into[got:], at + i64(got))
+		got += max(n, 0)
+		switch {
+		case err == .EOF || (err == nil && n <= 0):
+			return .Absent if got < len(into) else .Read
+		case err != nil:
+			return .Failed
+		}
+	}
+	return .Read
 }
 
 // Lets go of the files of segments from `first` on, before they go: one still open would be written to nothing, its
@@ -425,13 +444,12 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			d.dirty = true
 			return err == nil && n == len(bytes)
 		},
-		log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
-			f := segment_file((^File_Disk)(data), off / zsp.SEGMENT)
-			if f == nil {
-				return false
+		log_read = proc(data: rawptr, off: u64, into: []byte) -> zsp.Log_Read {
+			f, read := segment_file((^File_Disk)(data), off / zsp.SEGMENT)
+			if read != .Read {
+				return read // none there, or one that could not be opened: never taken for the other
 			}
-			n, _ := os.read_at(f, into, i64(off % zsp.SEGMENT))
-			return n == len(into)
+			return read_whole(f, into, i64(off % zsp.SEGMENT))
 		},
 		log_replayed = proc(data: rawptr, from: u64) -> bool {
 			d := (^File_Disk)(data)
@@ -453,9 +471,15 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			}
 			return true
 		},
-		log_end = proc(data: rawptr) -> (end: u64) {
+		log_end = proc(data: rawptr) -> (end: u64, known: bool) {
 			d := (^File_Disk)(data)
-			files, _ := os.read_all_directory_by_path(d.dir, context.temp_allocator)
+			// A directory that could not be listed, as when the process has as many files open as it may, says nothing of
+			// where the log ends: never that there is none. One not there yet has no log.
+			files, err := os.read_all_directory_by_path(d.dir, context.temp_allocator)
+			if err != nil {
+				return 0, err == .Not_Exist
+			}
+			known = true
 			for f in files {
 				if number, ok := segment_number(f.name); ok && f.size > 0 {
 					end = max(end, number * zsp.SEGMENT + u64(f.size))

@@ -191,10 +191,11 @@ review_disk_forgets_open_segments :: proc(t: ^testing.T) {
 		disk := file_disk(&d)
 		defer disk.close(disk.data)
 		buf := make([]byte, n, context.temp_allocator)
-		if disk.log_read(disk.data, off, buf) {
+		if disk.log_read(disk.data, off, buf) == .Read {
 			got = string(buf)
 		}
-		return disk.log_end(disk.data), got
+		end, _ = disk.log_end(disk.data)
+		return
 	}
 
 	truncated, _ := filepath.join({root, "truncated"}, context.temp_allocator)
@@ -205,9 +206,9 @@ review_disk_forgets_open_segments :: proc(t: ^testing.T) {
 		testing.expect(t, disk.log_write(disk.data, 0, transmute([]byte)string("first")))
 		testing.expect(t, disk.log_write(disk.data, seg, transmute([]byte)string("dropped")))
 		buf: [7]byte
-		testing.expect(t, disk.log_read(disk.data, seg, buf[:])) // and read, so that both handles are its
+		testing.expect(t, disk.log_read(disk.data, seg, buf[:]) == .Read) // and read, so that both handles are its
 		disk.log_truncate(disk.data, 5)
-		testing.expect(t, !disk.log_read(disk.data, seg, buf[:]), "a segment truncated away is still read")
+		testing.expect(t, disk.log_read(disk.data, seg, buf[:]) == .Absent, "a segment truncated away is still read")
 		testing.expect(t, disk.log_write(disk.data, seg, transmute([]byte)string("kept")))
 		testing.expect(t, disk.log_sync(disk.data))
 		disk.close(disk.data)
@@ -1117,11 +1118,11 @@ space_close_checks_sync_and_checkpoint_errors :: proc(t: ^testing.T) {
 			c := (^Close_Disk)(data)
 			return zsp.memory_disk(&c.m).log_write(&c.m, off, bytes)
 		}
-		d.log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
+		d.log_read = proc(data: rawptr, off: u64, into: []byte) -> zsp.Log_Read {
 			c := (^Close_Disk)(data)
 			return zsp.memory_disk(&c.m).log_read(&c.m, off, into)
 		}
-		d.log_end = proc(data: rawptr) -> u64 {
+		d.log_end = proc(data: rawptr) -> (u64, bool) {
 			c := (^Close_Disk)(data)
 			return zsp.memory_disk(&c.m).log_end(&c.m)
 		}

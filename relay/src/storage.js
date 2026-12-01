@@ -186,11 +186,26 @@ export class Storage {
   imports(view, space) {
     return {
       log_write: (off, ptr, len) => this.#kept_if(() => (this.make(space), this.#log_write(off, view(ptr, len)))),
-      log_read: (off, ptr, len) => (this.#made && this.#log_read(off, view(ptr, len)) ? 1 : 0),
+      // 1 read whole, 0 not all there, -1 failed: a failure is never taken for nothing there (zsp.Log_Read), and the
+      // store does not open, nor cut the log, on one.
+      log_read: (off, ptr, len) => {
+        try {
+          return this.#made && this.#log_read(off, view(ptr, len)) ? 1 : 0;
+        } catch (e) {
+          console.error("zsp relay: a read of the log failed:", e);
+          return -1;
+        }
+      },
+      // -1 if it could not be told: never taken for a log that is empty.
       log_end: () => {
-        if (!this.#made) return 0;
-        const [row] = this.#read("SELECT off + length(data) AS end FROM log ORDER BY off DESC LIMIT 1");
-        return row?.end ?? 0;
+        try {
+          if (!this.#made) return 0;
+          const [row] = this.#read("SELECT off + length(data) AS end FROM log ORDER BY off DESC LIMIT 1");
+          return row?.end ?? 0;
+        } catch (e) {
+          console.error("zsp relay: where the log ends could not be told:", e);
+          return -1;
+        }
       },
       log_cut: (lo, hi) => this.#made && this.#log_cut(lo, hi),
       manifest_size: () => {

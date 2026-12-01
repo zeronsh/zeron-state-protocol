@@ -295,10 +295,19 @@ store_since :: proc(s: ^Store, from: u64, budget: int, data: rawptr, each: proc(
 			got := size
 			part := make([]byte, size)
 			defer delete(part)
-			if !s.disk.log_read(s.disk.data, at, part) {
-				got = log_size(s.disk, at, size)
-				if got > 0 && !s.disk.log_read(s.disk.data, at, part[:got]) {
-					got = 0
+			if read := s.disk.log_read(s.disk.data, at, part); read != .Read {
+				failed: bool
+				if read == .Absent {
+					got, failed = log_size(s.disk, at, size)
+				}
+				if !failed && got > 0 {
+					read = s.disk.log_read(s.disk.data, at, part[:got])
+					failed = read == .Failed
+					got = got if read == .Read else 0
+				}
+				if read == .Failed || failed {
+					s.failed = true // what could not be read is not the end of what there is
+					return at
 				}
 			}
 			pos := 0
@@ -417,10 +426,20 @@ find_free :: proc(s: ^Store) -> bool {
 @(private)
 replay :: proc(s: ^Store) -> bool {
 	s.buf_base = max(u64) // nothing is buffered yet
-	tail := log_scan(s.disk, s.checkpoint, s, proc(data: rawptr, pos: u64, body: []byte) {
+	tail, failed := log_scan(s.disk, s.checkpoint, s, proc(data: rawptr, pos: u64, body: []byte) {
 		replay_record((^Store)(data), pos, body)
 	})
-	if tail < s.disk.log_end(s.disk.data) {
+	if failed {
+		// What could not be read is not nothing: the store does not open, and nothing of the log is cut.
+		s.failed = true
+		return false
+	}
+	end, known := s.disk.log_end(s.disk.data)
+	if !known {
+		s.failed = true // nor is where the log ends, should it not be known
+		return false
+	}
+	if tail < end {
 		s.disk.log_truncate(s.disk.data, tail)
 	}
 	ring_clear(&s.events)
@@ -435,21 +454,34 @@ replay :: proc(s: ^Store) -> bool {
 	return true
 }
 
-// Finds every sound record from an offset on. Returns the end of the last.
+// Finds every sound record from an offset on. Returns the end of the last; or that a read failed, which says nothing of
+// what lies there, and then where it stopped is no end of the log.
 @(private)
-log_scan :: proc(disk: Disk, from: u64, data: rawptr, each: proc(data: rawptr, pos: u64, body: []byte)) -> (tail: u64) {
-	end := disk.log_end(disk.data)
+log_scan :: proc(disk: Disk, from: u64, data: rawptr, each: proc(data: rawptr, pos: u64, body: []byte)) -> (tail: u64, failed: bool) {
 	tail = from
+	end, known := disk.log_end(disk.data)
+	if !known {
+		return tail, true
+	}
 	for at := from; at < end; at = (at / SEGMENT + 1) * SEGMENT {
 		size := min(end, (at / SEGMENT + 1) * SEGMENT) - at
 		// Only the last segment is known to reach this far; others end where their records do.
 		part := make([]byte, size)
 		defer delete(part)
-		for !disk.log_read(disk.data, at, part[:size]) {
-			size = log_size(disk, at, size)
-			if size == 0 {
-				break
+		for {
+			switch disk.log_read(disk.data, at, part[:size]) {
+			case .Read:
+			case .Failed:
+				return tail, true
+			case .Absent:
+				if size, failed = log_size(disk, at, size); failed {
+					return
+				}
+				if size > 0 {
+					continue
+				}
 			}
+			break
 		}
 		last := 0 // where the last sound record here ends
 		for pos := 0; pos < int(size); {
@@ -478,20 +510,23 @@ rolled :: proc(last: []byte) -> bool {
 	return len(last) == RECORD_HEAD && get_u64(last) == ROLLED
 }
 
-// The most that can be read from an offset, at most `size`.
+// The most that can be read from an offset, at most `size`; or that a read failed, which says nothing of how much.
 @(private)
-log_size :: proc(disk: Disk, at, size: u64) -> u64 {
+log_size :: proc(disk: Disk, at, size: u64) -> (n: u64, failed: bool) {
 	lo, hi := u64(0), size
 	b: [1]byte
 	for lo < hi {
 		mid := (lo + hi + 1) / 2
-		if disk.log_read(disk.data, at + mid - 1, b[:]) {
+		switch disk.log_read(disk.data, at + mid - 1, b[:]) {
+		case .Read:
 			lo = mid
-		} else {
+		case .Absent:
 			hi = mid - 1
+		case .Failed:
+			return lo, true
 		}
 	}
-	return lo
+	return lo, false
 }
 
 // The size of the sound record that begins here, or zero.
@@ -947,8 +982,8 @@ log_bytes :: proc(s: ^Store, off: u64, n: int) -> []byte {
 		return s.buf[off - s.buf_base:][:n]
 	}
 	b := make([]byte, n, context.temp_allocator)
-	if !s.disk.log_read(s.disk.data, off, b) {
-		if step_doubtful(s) {
+	if read := s.disk.log_read(s.disk.data, off, b); read != .Read {
+		if read == .Absent && step_doubtful(s) {
 			// Not yet at hand, or asked for by something that was: zeroes stand in, and the step is undone.
 			return b
 		}
@@ -1360,10 +1395,14 @@ evacuate :: proc(s: ^Store) -> []u64 {
 	}
 	seg := victims[0]
 	base := seg * SEGMENT
-	size := log_size(s.disk, base, SEGMENT)
+	size, failed := log_size(s.disk, base, SEGMENT)
+	if failed {
+		s.failed = true
+		return nil
+	}
 	part := make([]byte, size)
 	defer delete(part)
-	if size > 0 && !s.disk.log_read(s.disk.data, base, part) {
+	if size > 0 && s.disk.log_read(s.disk.data, base, part) != .Read {
 		s.failed = true
 		return nil
 	}

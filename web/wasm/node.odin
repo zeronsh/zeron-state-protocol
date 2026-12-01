@@ -16,8 +16,8 @@ foreign import host "host"
 @(default_calling_convention = "contextless")
 foreign host {
 	log_write :: proc(off: f64, ptr: [^]byte, len: int) -> bool ---
-	log_read :: proc(off: f64, ptr: [^]byte, len: int) -> bool ---
-	log_end :: proc() -> f64 ---
+	log_read :: proc(off: f64, ptr: [^]byte, len: int) -> i32 --- // 1 read whole, 0 not all there, -1 failed
+	log_end :: proc() -> f64 --- // -1 if it could not be told
 	log_drop :: proc(segment: f64) ---
 	log_truncate :: proc(off: f64) ---
 	log_sync :: proc() -> bool ---
@@ -295,10 +295,19 @@ start :: proc "c" (full: bool, age, bytes: f64) -> bool {
 		log_write = proc(_: rawptr, off: u64, bytes: []byte) -> bool {
 			return log_write(f64(off), raw_data(bytes), len(bytes))
 		},
-		log_read = proc(_: rawptr, off: u64, into: []byte) -> bool {
-			return log_read(f64(off), raw_data(into), len(into))
+		log_read = proc(_: rawptr, off: u64, into: []byte) -> zsp.Log_Read {
+			switch log_read(f64(off), raw_data(into), len(into)) {
+			case 1:
+				return .Read
+			case 0:
+				return .Absent
+			}
+			return .Failed // never taken for nothing there: see zsp.Log_Read
 		},
-		log_end = proc(_: rawptr) -> u64 {return u64(log_end())},
+		log_end = proc(_: rawptr) -> (u64, bool) {
+			end := log_end()
+			return u64(max(end, 0)), end >= 0 // never taken for an empty log: see zsp.Disk
+		},
 		log_drop = proc(_: rawptr, segment: u64) {log_drop(f64(segment))},
 		log_truncate = proc(_: rawptr, off: u64) {log_truncate(f64(off))},
 		log_sync = proc(_: rawptr) -> bool {return log_sync()},

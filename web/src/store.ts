@@ -341,7 +341,13 @@ export class Store {
     return next;
   }
 
+  // Whether all of it is there; a read that fails throws, and fails the store, as a write that fails does: it is never
+  // taken for one of nothing there, which would have the store open short and cut the log where it began.
   logRead(off: number, into: Uint8Array): boolean {
+    return this.#failing(() => this.#logRead(off, into));
+  }
+
+  #logRead(off: number, into: Uint8Array): boolean {
     const n = Math.floor(off / this.segment);
     const at = off % this.segment;
     const h = this.#held.get(n);
@@ -354,18 +360,17 @@ export class Store {
     return f !== undefined && f.read(into, at) === into.length;
   }
 
-  // Should a file not say how long it is, storage has failed, and nothing more is written: what the node is told then is
-  // never written after.
+  // Where the log ends. Should a file not say how long it is, storage has failed, and nothing more is written; and it
+  // throws, so that where the log ends is said to be unknown (-1 to the node): never taken for a log that ends sooner.
   logEnd(): number {
+    return this.#failing(() => this.#logEnd());
+  }
+
+  #logEnd(): number {
     let end = 0;
-    try {
-      for (const [n, f] of this.#segments) {
-        const size = f.size();
-        if (size > 0) end = Math.max(end, n * this.segment + size);
-      }
-    } catch (e) {
-      this.#failed(e);
-      return 0;
+    for (const [n, f] of this.#segments) {
+      const size = f.size();
+      if (size > 0) end = Math.max(end, n * this.segment + size);
     }
     for (const [n, h] of this.#held) if (h.length > 0) end = Math.max(end, n * this.segment + h.length);
     return end;

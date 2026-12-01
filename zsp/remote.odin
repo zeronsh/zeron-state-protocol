@@ -74,8 +74,8 @@ Remote_Host :: struct {
 	// The host's own storage, synchronous. The log there holds what is not yet in object storage, or is past the
 	// checkpoint; writes are durable once log_sync has said so.
 	log_write:      proc(data: rawptr, off: u64, bytes: []byte) -> bool,
-	log_read:       proc(data: rawptr, off: u64, into: []byte) -> bool,
-	log_end:        proc(data: rawptr) -> u64,
+	log_read:       proc(data: rawptr, off: u64, into: []byte) -> Log_Read, // a failure never taken for nothing there
+	log_end:        proc(data: rawptr) -> (end: u64, known: bool), // never 0 for a log it could not look at
 	log_cut:        proc(data: rawptr, lo, hi: u64), // forget lo <= offset < hi
 	log_sync:       proc(data: rawptr) -> bool,
 	manifest_read:  proc(data: rawptr) -> []byte, // temporary memory; nil if there is none
@@ -341,9 +341,10 @@ remote_disk :: proc(r: ^Remote) -> Disk {
 			return r.host.log_write(r.host.data, off, bytes)
 		},
 		log_read = remote_log_read,
-		log_end = proc(data: rawptr) -> u64 {
+		log_end = proc(data: rawptr) -> (u64, bool) {
 			r := (^Remote)(data)
-			return max(r.host.log_end(r.host.data), r.local_from)
+			end, known := r.host.log_end(r.host.data)
+			return max(end, r.local_from), known
 		},
 		log_drop = proc(data: rawptr, segment: u64) {
 			unreachable() // the remote checkpoint drops what it drops itself
@@ -467,18 +468,24 @@ page_seal :: proc(pg: ^Page, no: Page_No) {
 // ---------------------------------------------------------------- the log
 
 @(private)
-remote_log_read :: proc(data: rawptr, off: u64, into: []byte) -> bool {
+remote_log_read :: proc(data: rawptr, off: u64, into: []byte) -> Log_Read {
 	r := (^Remote)(data)
 	if len(into) == 0 {
-		return true
+		return .Read
 	}
 	end := off + u64(len(into))
 	if off >= r.local_from {
 		return r.host.log_read(r.host.data, off, into)
 	}
 	ok, missing := true, false
-	if end > r.local_from && !r.host.log_read(r.host.data, r.local_from, into[r.local_from - off:]) {
-		ok = false
+	if end > r.local_from {
+		switch r.host.log_read(r.host.data, r.local_from, into[r.local_from - off:]) {
+		case .Read:
+		case .Absent:
+			ok = false
+		case .Failed:
+			return .Failed
+		}
 	}
 	for at := off; at < min(end, r.local_from); {
 		b := at / LOG_BLOCK * LOG_BLOCK
@@ -500,9 +507,9 @@ remote_log_read :: proc(data: rawptr, off: u64, into: []byte) -> bool {
 	}
 	if missing {
 		remote_miss(r)
-		return false
+		return .Absent
 	}
-	return ok
+	return .Read if ok else .Absent
 }
 
 @(private)
@@ -1389,7 +1396,12 @@ remote_upload :: proc(r: ^Remote) {
 		switch {
 		case s.synced >= seg_end:
 			// The segment is done with: as much of the extent as there is, which may be nothing.
-			n = log_size(remote_disk(r), e, ext_end - e)
+			failed: bool
+			if n, failed = log_size(remote_disk(r), e, ext_end - e); failed {
+				// Not how much there is: what could not be read is neither put nor taken for nothing past it.
+				s.failed = true
+				return
+			}
 			to = ext_end if n == ext_end - e else seg_end
 		case s.synced >= ext_end:
 			n, to = ext_end - e, ext_end

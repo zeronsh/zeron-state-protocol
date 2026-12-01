@@ -244,7 +244,8 @@ durable_cut_with_nothing_after :: proc(t: ^testing.T) {
 	disk.log_truncate(disk.data, 4)
 	testing.expect(t, disk.log_sync(disk.data))
 	testing.expect_value(t, synced_since(mark, segment_path(&d, 0)), SYNCED)
-	testing.expect_value(t, disk.log_end(disk.data), 4)
+	end, _ := disk.log_end(disk.data)
+	testing.expect_value(t, end, 4)
 
 	// Cut again in the segment being written, with nothing written since its last sync.
 	testing.expect(t, disk.log_write(disk.data, 4, transmute([]byte)string(" more")))
@@ -258,7 +259,7 @@ durable_cut_with_nothing_after :: proc(t: ^testing.T) {
 	testing.expect(t, disk.log_write(disk.data, 6, transmute([]byte)string("on")))
 	testing.expect(t, disk.log_sync(disk.data))
 	got: [8]byte
-	testing.expect(t, disk.log_read(disk.data, 0, got[:]))
+	testing.expect(t, disk.log_read(disk.data, 0, got[:]) == .Read)
 	testing.expect_value(t, string(got[:]), "kept mon")
 }
 
@@ -289,7 +290,7 @@ durable_cut_past_where_it_writes :: proc(t: ^testing.T) {
 
 	// Read from the first segment, then written to there: and cut in the second.
 	got: [5]byte
-	testing.expect(t, disk.log_read(disk.data, 0, got[:]))
+	testing.expect(t, disk.log_read(disk.data, 0, got[:]) == .Read)
 	testing.expect_value(t, d.read_no, 0)
 	testing.expect(t, disk.log_write(disk.data, 5, transmute([]byte)string("!")))
 	testing.expect_value(t, d.number, 0)
@@ -299,14 +300,15 @@ durable_cut_past_where_it_writes :: proc(t: ^testing.T) {
 	testing.expect_value(t, d.number, 1)
 	testing.expect(t, disk.log_sync(disk.data))
 	testing.expect_value(t, synced_since(mark, segment_path(&d, 1)), SYNCED)
-	testing.expect_value(t, disk.log_end(disk.data), zsp.SEGMENT + 3)
+	end, _ := disk.log_end(disk.data)
+	testing.expect_value(t, end, zsp.SEGMENT + 3)
 
 	// Read from the second, and cut in it, nothing written there since.
 	testing.expect(t, disk.log_sync(disk.data))
 	d.dirty = false
 	os.close(d.active)
 	d.active, d.number = nil, max(u64)
-	testing.expect(t, disk.log_read(disk.data, zsp.SEGMENT, got[:3]))
+	testing.expect(t, disk.log_read(disk.data, zsp.SEGMENT, got[:3]) == .Read)
 	testing.expect_value(t, d.read_no, 1)
 	disk.log_truncate(disk.data, zsp.SEGMENT + 2)
 	testing.expect(t, d.reading == nil)
