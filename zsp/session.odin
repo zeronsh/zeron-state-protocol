@@ -3188,13 +3188,14 @@ on_live :: proc(s: ^Session, r: ^Reader) {
 		if .Write not_in session_rights(s, scope) || !node_may_write(n, scope) {
 			return
 		}
-		sealed.stamp = node_stamp(n)
+		sealed.stamp = node_live_stamp(n)
 		if !live_seal(n, keys, signed, &sealed) {
 			return
 		}
 	} else {
-		// Late is as good as never, and may be a replay.
-		if !stamp_timely(l.stamp, n.now) || l.stamp.time + LIVE_LATE < max(n.clock, (max(n.now, LEAP_MS) - LEAP_MS) << 16) {
+		// Late is as good as never, and may be a replay. Freshness is judged against this node's
+		// own wall clock, never n.clock, so a future-stamped cell in any scope cannot silence live text.
+		if !stamp_timely(l.stamp, n.now) || l.stamp.time + LIVE_LATE < (max(n.now, LEAP_MS) - LEAP_MS) << 16 {
 			return
 		}
 		if !signed && .Write not_in session_rights(s, scope) {
@@ -3550,7 +3551,7 @@ typing_give :: proc(to: ^Session) {
 		if info == nil || !node_may_write(n, scope) {
 			continue
 		}
-		l.stamp = node_stamp(n)
+		l.stamp = node_live_stamp(n)
 		if live_seal(n, keyring_scope(n.keys, scope) if n.keys != nil else nil, .Signed in info.flags, &l) {
 			send_live(to, &l, true)
 		}

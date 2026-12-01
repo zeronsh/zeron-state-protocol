@@ -3596,4 +3596,172 @@ peer_full_synced_read_only_peer_cannot_deflate_or_inflate_counts :: proc(t: ^tes
 	testing.expect_value(t, a2, 0)
 }
 
+// Neon's core-sweep HIGH 1 (live text): a single member's future-stamped cell in scope 1 advancing
+// the relay's and another member's clock must not drop scope 2 live text at +1 min or +13 min, in
+// either direction, nor stamp outgoing live frames (or typing_give catch-up) from the poisoned clock.
+@(test)
+future_cell_does_not_silence_live_text :: proc(t: ^testing.T) {
+	state := seeded(118)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	mal, dave, carol, relay := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3]
 
+	// Scope 1 has Mal and Dave (plus relay); scope 2 has Dave and Carol, not Mal.
+	testing.expect(t, test_amend(&s, dave, proc(s: ^Sim, d: ^Draft) {
+		draft_grant(d, s.nodes[0].keys.device, s.nodes[0].keys.signer, 2, {})
+		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, 2, {.Read, .Write})
+		draft_grant(d, s.nodes[2].keys.device, s.nodes[2].keys.signer, 2, {.Read, .Write})
+		draft_revoke(d, s.nodes[0].keys.device, 2)
+		draft_revoke(d, s.nodes[2].keys.device, 1)
+	}))
+	sim_level(&s)
+	carol.skew = -2000
+	for x in s.nodes {
+		x.node.now = sim_now(&s, x)
+	}
+	for i in 0 ..< 3 {
+		sim_link(&s, i, 3)
+	}
+	sim_settle(&s)
+
+	// Place a scope 2 row and open live watches for Dave and Carol.
+	list2 := List{2 << 32 | 5, 5}
+	row2 := node_id(&dave.node, 2)
+	place2: [24]byte
+	put_u64(place2[:], list2[0])
+	put_u64(place2[8:], list2[1])
+	put_u64(place2[16:], 1)
+	testing.expect(t, node_write(&dave.node, {{row2, PLACE, .Place, node_stamp(&dave.node), place2[:]}}))
+	sim_settle(&s)
+
+	dave_ui := sim_client(&s, dave)
+	defer session_close(dave_ui)
+	carol_ui := sim_client(&s, carol)
+	defer session_close(carol_ui)
+	sim_watch(dave_ui, 1, list_lo(list2), list_hi(list2), 0, {data = true, live = true})
+	sim_watch(carol_ui, 1, list_lo(list2), list_hi(list2), 0, {data = true, live = true})
+	sim_settle(&s)
+	session_sent(dave_ui, len(session_output(dave_ui)))
+	session_sent(carol_ui, len(session_output(carol_ui)))
+
+	send_live_ui :: proc(ui: ^Session, row: Id, piece: u64, body: string) {
+		f := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&f, .Live)
+		write_pair(&f, row)
+		write_u8(&f, u8(DATA))
+		write_u64(&f, piece)
+		write_varint(&f, 0)
+		write_stamp(&f, {})
+		append(&f, ..transmute([]byte)body)
+		frame_end(&f, at)
+		_ = session_input(ui, f[:])
+	}
+	unwatch_ui :: proc(ui: ^Session, id: u64) {
+		f := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&f, .Unwatch)
+		write_varint(&f, id)
+		frame_end(&f, at)
+		_ = session_input(ui, f[:])
+	}
+	count_live :: proc(ui: ^Session, row: Id, piece: u64) -> (got: int) {
+		out := session_output(ui)
+		defer session_sent(ui, len(out))
+		rd := Reader{buf = out}
+		for rd.pos < len(out) {
+			frame := read_bytes(&rd)
+			if len(frame) == 0 || Message(frame[0]) != .Live {
+				continue
+			}
+			f := Reader{buf = frame[1:]}
+			if read_pair(&f, Id) == row && Slot(read_u8(&f)) == DATA && read_u64(&f) == piece {
+				got += 1
+			}
+		}
+		return
+	}
+	advance :: proc(s: ^Sim, dt: u64) {
+		s.now += dt
+		for x in s.nodes {
+			x.node.now = sim_now(s, x)
+		}
+	}
+
+	// 1. Live typing in scope 2 works in both directions before Mal acts.
+	send_live_ui(dave_ui, row2, 1, "before-d")
+	send_live_ui(carol_ui, row2, 2, "before-c")
+	sim_settle(&s)
+	testing.expect_value(t, count_live(carol_ui, row2, 1), 1)
+	testing.expect_value(t, count_live(dave_ui, row2, 2), 1)
+
+	// 2. Mal sends one valid scope 1 cell stamped (relay.now + LEAP_MS - 1000) << 16.
+	poison_ms := relay.node.now + LEAP_MS - 1000
+	mal.node.now = poison_ms
+	poison_row := Id{1 << 32 | u64(u32(poison_ms / 1000)), 0xbad1}
+	place1: [24]byte
+	put_u64(place1[:], 1 << 32 | 5)
+	put_u64(place1[8:], 5)
+	put_u64(place1[16:], 1)
+	testing.expect(t, node_write(&mal.node, {{poison_row, PLACE, .Place, {poison_ms << 16, 0x1234}, place1[:]}}))
+	sim_settle(&s)
+	testing.expect(t, relay.node.clock >> 16 == poison_ms)
+	testing.expect(t, dave.node.clock >> 16 == poison_ms)
+
+	// 3. At +0s, Dave's clock is poison_ms = carol.now + LEAP_MS + 1000 (> LEAP_MS ahead of Carol).
+	// Outgoing live frames and typing_give catch-up must stamp from Dave's wall clock, not dave.clock.
+	send_live_ui(dave_ui, row2, 3, "at0s-d")
+	sim_settle(&s)
+	testing.expect_value(t, count_live(carol_ui, row2, 3), 1)
+
+	unwatch_ui(carol_ui, 1)
+	sim_settle(&s)
+	send_live_ui(dave_ui, row2, 4, "late-d")
+	sim_settle(&s)
+	sim_watch(carol_ui, 1, list_lo(list2), list_hi(list2), 0, {data = true, live = true})
+	sim_settle(&s)
+	testing.expect(t, count_live(carol_ui, row2, 4) >= 1)
+
+	// 4. At +1 min and +13 min, scope 2 live typing still reaches both sides through the poisoned relay.
+	advance(&s, 60_000)
+	send_live_ui(dave_ui, row2, 5, "at1m-d")
+	send_live_ui(carol_ui, row2, 6, "at1m-c")
+	sim_settle(&s)
+	testing.expect_value(t, count_live(carol_ui, row2, 5), 1)
+	testing.expect_value(t, count_live(dave_ui, row2, 6), 1)
+
+	advance(&s, 12 * 60_000)
+	send_live_ui(dave_ui, row2, 7, "at13m-d")
+	send_live_ui(carol_ui, row2, 8, "at13m-c")
+	sim_settle(&s)
+	testing.expect_value(t, count_live(carol_ui, row2, 7), 1)
+	testing.expect_value(t, count_live(dave_ui, row2, 8), 1)
+
+	// 5. A genuinely stale live frame (> LEAP_MS + LIVE_LATE behind receiver wall clock) is still dropped,
+	// while an identically sealed fresh live frame on the same signed scope is accepted.
+	advance(&s, LEAP_MS + 120_000)
+	testing.expect(t, .Signed in roster_scope(&dave.node.roster, 2).flags)
+	fresh := Live{
+		row   = row2,
+		slot  = DATA,
+		piece = 9,
+		stamp = {dave.node.now << 16, 0xcafebabe},
+		body  = transmute([]byte)string("fresh"),
+	}
+	testing.expect(t, live_seal(&dave.node, keyring_scope(dave.node.keys, 2), true, &fresh))
+	_ = send_live(s.links[1].a, &fresh, true)
+	sim_settle(&s)
+	testing.expect_value(t, count_live(carol_ui, row2, 9), 1)
+
+	stale := Live{
+		row   = row2,
+		slot  = DATA,
+		piece = 10,
+		stamp = {(carol.node.now - LEAP_MS - 120_000) << 16, 0xdeadbeef},
+		body  = transmute([]byte)string("stale"),
+	}
+	testing.expect(t, live_seal(&dave.node, keyring_scope(dave.node.keys, 2), true, &stale))
+	_ = send_live(s.links[1].a, &stale, true)
+	sim_settle(&s)
+	testing.expect_value(t, count_live(carol_ui, row2, 10), 0)
+}

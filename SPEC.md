@@ -495,8 +495,7 @@ wants the row in turn, with *final* set, which is not answered so. Wants are sen
 Operations of a piece still being written, from a byte offset in its operation stream, always whole. They are hints: never
 stored, never acknowledged, droppable at any point. A gap is ignored; the piece itself will follow. Between peers the body is
 [author varint] ‖ key id ‖ ciphertext ‖ tag ‖ [signature], the brackets in signed scopes, sealed as in §4 under a fresh stamp with kind 0x40 and associated
-data *a* = row ‖ slot ‖ piece ‖ offset (8); the signature covers *a* ‖ 0x40 ‖ stamp ‖ the body short of it. Only the current key is accepted, only an author whose right to write is in force, and no stamp more than a minute
-behind the latest the receiver has seen, nor sixteen behind its clock. From a local client the stamp is zero, and the body at most 2¹⁶ − 128 bytes; between peers it is at most 2¹⁶.
+data *a* = row ‖ slot ‖ piece ‖ offset (8); the signature covers *a* ‖ 0x40 ‖ stamp ‖ the body short of it. Outgoing frames are stamped from the sender's own wall clock, never from cells it has received. Only the current key is accepted, only an author whose right to write is in force, and freshness is judged against the receiver's own wall clock: no stamp more than fifteen minutes ahead of it, nor sixteen behind. From a local client the stamp is zero, and the body at most 2¹⁶ − 128 bytes; between peers it is at most 2¹⁶.
 
 Live frames go only to watches with **live** that cover the row. A node forwards its clients' live watches to its peers, and a relay
 forwards each device's to the others, so a frame nobody will see is never sent: each only to a peer that may read its scope, and
