@@ -968,7 +968,9 @@ a_sync_made_at_once_waits_for_every_segment :: proc(t: ^testing.T) {
 		full := make([]byte, zsp.SEGMENT)
 		defer delete(full)
 		testing.expect(t, disk.log_write(disk.data, 0, full)) // segment 0, to its very end
-		testing.expect(t, disk.log_sync_start(disk.data, 7)) // its fsync asked, not yet made, and its directory's
+		testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, full)) // 0 -> 1 makes segment 0 durable first
+		testing.expect_value(t, len(d.rolled), 0)
+		testing.expect(t, disk.log_sync_start(disk.data, 7)) // segment 1's fsync asked, not yet made, and its directory's
 		testing.expect_value(t, len(power.given), 2)
 		if failing {
 			at := 0 if power.given[0].file.file != nil else 1
@@ -978,11 +980,11 @@ a_sync_made_at_once_waits_for_every_segment :: proc(t: ^testing.T) {
 			disk_done(&h, op)
 			disk_advance(&h)
 		}
-		testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, full[:100])) // and on in segment 1, with nothing more in 0
+		testing.expect(t, disk.log_write(disk.data, 2 * zsp.SEGMENT, full[:100])) // 1 -> 2, with nothing more in 1
 		ok := disk.log_sync(disk.data)
 		testing.expectf(t, ok == !failing, "a sync made at once says %v, one of the log's having failed: %v", ok, failing)
 		for op in power.given {
-			testing.expectf(t, op.file.file == nil || filepath.base(os.name(op.file.file)) != "00000000.log", "a sync made at once is had with segment 0's fsync still to be made")
+			testing.expectf(t, op.file.file == nil || filepath.base(os.name(op.file.file)) != "00000001.log", "a sync made at once is had with segment 1's fsync still to be made")
 		}
 		disk.close(disk.data)
 		for len(power.given) > 0 {
@@ -990,6 +992,65 @@ a_sync_made_at_once_waits_for_every_segment :: proc(t: ^testing.T) {
 		}
 		disk_end(&h)
 	}
+}
+
+// Rolling from segment 0 to segment 1 makes segment 0 and its directory entry durable before 00000001.log is created,
+// so a power cut before the first checkpoint can never leave segment 1 on disk without segment 0. Conversely, a store
+// on disk with an empty tree, non-empty 00000001.log, and no 00000000.log can only be damage and refuses to open.
+@(test)
+roll_from_zero_to_one_keeps_zero_first :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-roll01-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	defer power_reset()
+	power.on = true
+	power.dir = strings.clone(filepath.base(dir))
+	durable_look()
+	h: Host
+	h.disk.hook = power_give
+	h.disk.noted = power_note
+	h.disk.named = power_named
+	d: File_Disk
+	testing.expect(t, file_disk_open(&d, dir))
+	d.host = &h
+	disk := file_disk(&d)
+	full := make([]byte, zsp.SEGMENT)
+	defer delete(full)
+	full[0] = 0x42
+	testing.expect(t, disk.log_write(disk.data, 0, full))
+	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, full[:100]))
+	// Every noted write and creation of 00000000.log must already be durable before 00000001.log was created.
+	seg0_made, seg0_write, seg1_made := false, false, false
+	for w in power.noted {
+		if w.path == "00000001.log" && w.kind == .Made {
+			seg1_made = true
+			testing.expect(t, seg0_made && seg0_write, "00000001.log created before 00000000.log was made and written")
+			testing.expect(t, !w.durable, "directory sync ran after 00000001.log was created")
+			break
+		}
+		if w.path == "00000000.log" {
+			if w.kind == .Made {
+				seg0_made = true
+				testing.expect(t, w.durable, "00000000.log directory entry not durable before 00000001.log was created")
+			}
+			if w.kind == .Write {
+				seg0_write = true
+				testing.expect(t, w.durable, "00000000.log write not durable before 00000001.log was created")
+			}
+		}
+	}
+	testing.expect(t, seg1_made, "00000001.log creation was not noted")
+	disk.close(disk.data)
+	disk_end(&h)
+	// Removing 00000000.log leaves an empty tree + non-empty 00000001.log: damage, never a new store.
+	testing.expect(t, os.remove(file_in(dir, "00000000.log")) == nil)
+	d2: File_Disk
+	testing.expect(t, file_disk_open(&d2, dir))
+	s: zsp.Store
+	testing.expect(t, !zsp.store_open(&s, file_disk(&d2)), "store opened with empty tree, non-empty segment 1, and no segment 0")
+	zsp.store_close(&s)
 }
 
 // A store whose log it replays cannot all be had to be made durable does not open: what it replayed of a segment it

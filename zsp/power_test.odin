@@ -44,6 +44,21 @@ power_disk :: proc(p: ^Power_Disk) -> Disk {
 		data = p,
 		log_write = proc(data: rawptr, off: u64, bytes: []byte) -> bool {
 			p := (^Power_Disk)(data)
+			if off / SEGMENT == 1 && len(p.seen.log[1]) == 0 {
+				// As host/disk.odin and web/src/store.ts do on 0 -> 1: segment 0 is durable before segment 1 receives
+				// any bytes, so a power cut cannot drop segment 0 while keeping segment 1.
+				i := 0
+				for i < len(p.writes) {
+					w := &p.writes[i]
+					if !w.page && w.at / SEGMENT == 0 {
+						power_apply(&p.kept, w, len(w.bytes))
+						delete(w.bytes)
+						ordered_remove(&p.writes, i)
+					} else {
+						i += 1
+					}
+				}
+			}
 			power_note(p, false, off, bytes)
 			return memory_disk(&p.seen).log_write(&p.seen, off, bytes)
 		},

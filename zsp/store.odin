@@ -267,14 +267,15 @@ store_close :: proc(s: ^Store) {
 	s^ = {}
 }
 
-// The latest sound header; or, with `sound` false, that none is, though a header is there. Taken for a store never written
-// down, as it was, a store whose headers were damaged opened as new: its roster's serial 0, and so any roster taken
-// again; replayed from the log's start, where what was dropped since the last checkpoint is gone; and its pages, which
-// that checkpoint named, written over by the next. A header page there that is not sound is one torn as a checkpoint
-// was written down, or damage; only of the first checkpoint, the other page never written, may it be torn and nothing
-// lost, for until that is written down the log is dropped from nowhere: so it is taken for none only then, and only
-// while the log is there from its start. A store written in an earlier format (whose headers are sound in themselves,
-// under an earlier magic) is made again from its log, as before.
+// The latest sound header; or, with `sound` false, that none is, though a header is there or the log no longer starts
+// at 0. Taken for a store never written down, as it was, a store whose headers were damaged or lost opened as new: its
+// roster's serial 0, and so any roster taken again; replayed from the log's start, where what was dropped since the last
+// checkpoint is gone; and its pages, which that checkpoint named, written over by the next. A header page there that is
+// not sound is one torn as a checkpoint was written down, or damage; only of the first checkpoint, the other page never
+// written, may it be torn and nothing lost, for until that is written down the log is dropped from nowhere: so it is
+// taken for none only then, and only while the log is there from its start. A store written in an earlier format (whose
+// headers are sound in themselves, under an earlier magic) is made again from its log, as before, while its log is
+// still complete.
 @(private)
 store_header :: proc(disk: Disk) -> (best: Header, tail: Header_Tail, sound: bool) {
 	there := 0 // header pages with anything in them
@@ -304,11 +305,26 @@ store_header :: proc(disk: Disk) -> (best: Header, tail: Header_Tail, sound: boo
 			}
 		}
 	}
-	if best.generation > 0 || there == 0 || older == there {
+	if best.generation > 0 {
 		return best, tail, true
 	}
+	if there >= HEADER_PAGES && older != there {
+		return best, tail, false
+	}
+	if disk.missed != nil {
+		// On lazy storage Absent may mean "not yet", and reading the log outside a step is forbidden; remote stores
+		// take their header from the manifest.
+		return best, tail, there == 0 || older == there
+	}
+	end, known := disk.log_end(disk.data)
+	if !known {
+		return best, tail, false
+	}
+	if end == 0 {
+		return best, tail, there == 0 || older == there
+	}
 	first: [1]byte
-	return best, tail, there < HEADER_PAGES && disk.log_read(disk.data, 0, first[:]) == .Read
+	return best, tail, disk.log_read(disk.data, 0, first[:]) == .Read
 }
 
 // Every cell written to the log from an offset on, living or dead, some perhaps twice, for about so many bytes.
