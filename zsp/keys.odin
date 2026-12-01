@@ -326,17 +326,21 @@ cell_lawful :: proc(r: ^Roster, c: ^Cell) -> bool {
 		return false
 	}
 	rd := Reader{buf = c.body, pos = clear_size(c.kind, c.body)}
-	if .Signed in info.flags {
+	signed := .Signed in info.flags
+	if signed {
 		author := read_varint(&rd)
-		if rd.bad || len(c.body) - rd.pos < SIGNATURE || !author_allowed(r, author, scope, cell_reach(c)) {
+		if rd.bad || !author_allowed(r, author, scope, cell_reach(c)) {
 			return false
 		}
+	}
+	if len(c.body) - rd.pos < 4 + TAG + (SIGNATURE if signed else 0) {
+		return false
 	}
 	epoch := key_epoch(info, read_u32(&rd))
 	if rd.bad || epoch == 0 || epoch_void(info, epoch) {
 		return false
 	}
-	return .Signed in info.flags || epoch == int(info.epoch) || c.stamp.time <= info.closed[epoch - 1]
+	return signed || epoch == int(info.epoch) || c.stamp.time <= info.closed[epoch - 1]
 }
 
 // The epoch, counted from one, whose key this names; or zero.

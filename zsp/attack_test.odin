@@ -2838,3 +2838,192 @@ took_is_held_to_what_was_sent :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A roster fork may shift a member's index: cell_reopen must open this device's own cells against the old roster,
+// not the new one, else cells whose old index is out of range are deleted, and bundles whose old index now belongs
+// to a read-only member are stripped by bundle_cut.
+@(test)
+roster_fork_reopens_own_cells_against_old_roster :: proc(t: ^testing.T) {
+	state := seeded(501)
+	context.random_generator = rand.default_random_generator(&state)
+	root_seed, space := test_root()
+	owner, admin, bob, alice, charlie := test_keyring(), test_keyring(), test_keyring(), test_keyring(), test_keyring()
+	defer keyring_destroy(&owner)
+	defer keyring_destroy(&admin)
+	defer keyring_destroy(&bob)
+	defer keyring_destroy(&alice)
+	defer keyring_destroy(&charlie)
+
+	none: Roster
+	d1 := draft_from(&none, 100 << 16)
+	d1.random = sim_random
+	_ = draft_scope(&d1)
+	_ = draft_scope(&d1, {.Signed})
+	m0 := draft_grant(&d1, owner.device, owner.signer, 1, {.Read, .Write})
+	m0.owner, m0.admin = true, true
+	draft_grant(&d1, owner.device, owner.signer, 2, {.Read, .Write})
+	m1 := draft_grant(&d1, admin.device, admin.signer, 1, {.Read, .Write})
+	m1.admin = true
+	draft_grant(&d1, admin.device, admin.signer, 2, {.Read, .Write})
+	signer_init: Keyring
+	defer keyring_destroy(&signer_init)
+	r1_bytes, ok1 := roster_sign(&signer_init, root_seed, &d1)
+	defer delete(r1_bytes)
+	testing.expect(t, ok1)
+	r1, ok_p1 := roster_parse(r1_bytes, space)
+	defer roster_destroy(&r1)
+	testing.expect(t, ok_p1 && roster_unwrap(&owner, &r1) && roster_unwrap(&admin, &r1))
+
+	// Fork A (Admin): Owner(0), Admin(1), Bob(2), Alice(3).
+	dA := draft_from(&r1, 200 << 16)
+	dA.random = sim_random
+	draft_grant(&dA, bob.device, bob.signer, 2, {.Read, .Write})
+	draft_grant(&dA, alice.device, alice.signer, 2, {.Read, .Write})
+	rA_bytes, okA := roster_sign(&admin, nil, &dA)
+	defer delete(rA_bytes)
+	testing.expect(t, okA)
+
+	// Fork B1 (Owner, higher serial): Owner(0), Admin(1), Alice(2) — len(members) == 3, old index 3 out of range.
+	dB1 := draft_from(&r1, 300 << 16)
+	dB1.last += 1 << COUNT_SHIFT
+	dB1.random = sim_random
+	draft_grant(&dB1, alice.device, alice.signer, 2, {.Read, .Write})
+	rB1_bytes, okB1 := roster_sign(&owner, nil, &dB1)
+	defer delete(rB1_bytes)
+	testing.expect(t, okB1)
+
+	// Fork B2 (Owner, higher serial): Owner(0), Admin(1), Alice(2), Charlie(3, read-only) — old index 3 is read-only.
+	dB2 := draft_from(&r1, 300 << 16)
+	dB2.last += 1 << COUNT_SHIFT
+	dB2.random = sim_random
+	draft_grant(&dB2, alice.device, alice.signer, 2, {.Read, .Write})
+	draft_grant(&dB2, charlie.device, charlie.signer, 2, {.Read})
+	rB2_bytes, okB2 := roster_sign(&owner, nil, &dB2)
+	defer delete(rB2_bytes)
+	testing.expect(t, okB2)
+
+	// Case A: old index 3 is out of range in Fork B1.
+	{
+		disk: Memory_Disk
+		defer memory_disk_destroy(&disk)
+		node: Node
+		testing.expect(t, node_init(&node, memory_disk(&disk), space, &alice, true, 64))
+		defer node_destroy(&node)
+		node.now = 250
+		testing.expect(t, node_adopt(&node, rA_bytes))
+		row := node_id(&node, 2)
+		place: [24]byte
+		put_u64(place[:], u64(2) << 32 | 5)
+		put_u64(place[8:], 5)
+		testing.expect(t, node_write(&node, {
+			{row, PLACE, .Place, node_stamp(&node), place[:]},
+			{row, DATA, .Value, node_stamp(&node), transmute([]byte)string("alice-own-work")},
+		}))
+		node.now = 350
+		testing.expect(t, node_adopt(&node, rB1_bytes))
+		scan := row_scan(&node.store, row)
+		kept := 0
+		got_val := ""
+		for {
+			c, ok := row_next(&node.store, &scan)
+			if !ok {
+				break
+			}
+			testing.expect(t, cell_authentic(&node.roster, &c))
+			testing.expect(t, cell_open(&alice, &node.roster, &c))
+			if c.slot == DATA {
+				got_val = string(c.body)
+			}
+			kept += 1
+		}
+		testing.expectf(t, kept == 2 && got_val == "alice-own-work", "case A: kept=%d val=%q, want 2 and \"alice-own-work\"", kept, got_val)
+	}
+
+	// Case B: old index 3 belongs to read-only Charlie in Fork B2; Alice's own bundle must not be stripped.
+	{
+		disk: Memory_Disk
+		defer memory_disk_destroy(&disk)
+		node: Node
+		testing.expect(t, node_init(&node, memory_disk(&disk), space, &alice, true, 64))
+		defer node_destroy(&node)
+		node.now = 250
+		testing.expect(t, node_adopt(&node, rA_bytes))
+		row := node_id(&node, 2)
+		place: [24]byte
+		put_u64(place[:], u64(2) << 32 | 5)
+		put_u64(place[8:], 5)
+		txt: Text
+		defer text_destroy(&txt)
+		text_insert(&txt, 0, transmute([]byte)string("bundle-text"), 77)
+		p_stamp := node_stamp(&node)
+		p_body, ok_p := text_close(&txt, p_stamp)
+		testing.expect(t, ok_p)
+		bundle := text_bundle({{row, DATA, .Piece, p_stamp, p_body}}, context.temp_allocator)
+		bundle.stamp = node_stamp(&node)
+		testing.expect(t, node_write(&node, {
+			{row, PLACE, .Place, node_stamp(&node), place[:]},
+			bundle,
+		}))
+		node.now = 350
+		testing.expect(t, node_adopt(&node, rB2_bytes))
+		c, ok_c := store_cell(&node.store, row, DATA, .Bundle, bundle.stamp)
+		testing.expect(t, ok_c)
+		if ok_c {
+			testing.expect(t, cell_authentic(&node.roster, &c))
+			testing.expect(t, cell_open(&alice, &node.roster, &c))
+			rebuilt: Text
+			defer text_destroy(&rebuilt)
+			text_apply(&rebuilt, &c)
+			buf := make([dynamic]byte, context.temp_allocator)
+			text_read(&rebuilt, &buf)
+			testing.expectf(t, string(buf[:]) == "bundle-text", "case B: bundle text=%q, want \"bundle-text\"", string(buf[:]))
+		}
+	}
+}
+
+// cell_lawful must require the full minimum sealed length (4-byte key id + AEAD tag, plus signature in signed scopes),
+// so a keyless relay rejects truncated unopenable cells.
+@(test)
+cell_lawful_rejects_short_bodies :: proc(t: ^testing.T) {
+	state := seeded(901)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	mal, relay := s.nodes[1], s.nodes[2]
+	sim_link(&s, 0, 2)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+
+	// Signed scope (Scope 2): varint(author) + 4-byte key_id + 64-byte signature, missing 16-byte AEAD tag.
+	info2 := roster_scope(&relay.node.roster, 2)
+	author, ok_a := author_index(&mal.keys, &relay.node.roster)
+	testing.expect(t, ok_a)
+	mal.node.now += 1_000
+	row2 := node_id(&mal.node, 2)
+	place2: [24]byte
+	put_u64(place2[:], u64(2) << 32 | 5)
+	put_u64(place2[8:], 5)
+	place_cell := Cell{row2, PLACE, .Place, node_stamp(&mal.node), place2[:]}
+	testing.expect(t, cell_seal(&mal.keys, &mal.node.roster, &place_cell))
+
+	short_signed := make([dynamic]byte, context.temp_allocator)
+	write_varint(&short_signed, author)
+	write_u32(&short_signed, key_id(info2.commits[0]))
+	val2 := Cell{row2, DATA, .Value, node_stamp(&mal.node), nil}
+	testing.expect(t, sign_append(&short_signed, &mal.keys, cell_signed(&val2, short_signed[:])))
+	val2.body = short_signed[:]
+	testing.expect(t, !cell_lawful(&relay.node.roster, &val2), "signed cell missing AEAD tag must be unlawful")
+	session_input(s.links[1].b, raw_cells({place_cell, val2}))
+	_, stored2 := store_cell(&relay.node.store, row2, DATA, .Value, val2.stamp)
+	testing.expect(t, !stored2, "keyless relay stored unopenable 69-byte signed cell")
+
+	// Unsigned scope (Scope 1): 4-byte key_id only, missing 16-byte AEAD tag.
+	info1 := roster_scope(&relay.node.roster, 1)
+	short_unsigned := make([dynamic]byte, context.temp_allocator)
+	write_u32(&short_unsigned, key_id(info1.commits[0]))
+	row1 := node_id(&mal.node, 1)
+	val1 := Cell{row1, DATA, .Value, node_stamp(&mal.node), short_unsigned[:]}
+	testing.expect(t, !cell_lawful(&relay.node.roster, &val1), "unsigned cell missing AEAD tag must be unlawful")
+}
+
