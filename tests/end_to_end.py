@@ -44,6 +44,7 @@ class Thread(threading.Thread):
 BIN = os.environ.get("ZSPD", os.path.join(ROOT, "build", "zspd.exe" if os.name == "nt" else "zspd"))
 TMP = tempfile.mkdtemp(prefix="zsp-")
 procs = []
+HANDSHAKE_WAIT = 15  # seconds: host/stream.odin's, from a connection's first byte to a session ready on it at most
 
 
 def zspd(*args):
@@ -203,6 +204,44 @@ def eventually(what, f, timeout=10):
             return
         time.sleep(0.02)
     raise AssertionError("never: " + what)
+
+
+def median(xs):
+    s = sorted(xs)
+    return s[len(s) // 2]
+
+
+class Control:
+    """A sleeper beside what is timed: each 2 ms sleep that comes back late measures how long the OS kept a ready thread
+    off a core, so bounds hold past that lateness without widening them."""
+
+    def __init__(self, step=0.002):
+        self.step = step
+        self.stop = threading.Event()
+        self.late = []
+        self.thread = None
+
+    def __enter__(self):
+        self.thread = Thread(target=self.run)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.stop.set()
+        self.thread.join()
+
+    def run(self):
+        while not self.stop.is_set():
+            began = time.monotonic()
+            time.sleep(self.step)
+            over = time.monotonic() - began - self.step
+            self.late.append(over if over > 0 else 0.0)
+
+    def worst(self):
+        return max(self.late, default=0.0)
+
+    def median(self):
+        return median(self.late) if self.late else 0.0
 
 
 def serve(client, scope, method, handler):
@@ -487,12 +526,15 @@ def test_calls():
         assert device.hex() == b.key
         first = ca.call(device, 1, "add", b"2 3")  # through the relay, which sees nothing
         assert first["data"] == [b"5"], first
-        start = time.monotonic()
-        for i in range(200):
-            assert ca.call(device, 1, "add", b"%d 1" % i)["data"] == [b"%d" % (i + 1)]
-        each = (time.monotonic() - start) / 200
-        assert each < 0.02, each
-        print(f"     a relayed call takes {each * 1e6:.0f} µs")
+        with Control() as control:
+            took = []
+            for i in range(200):
+                began = time.monotonic()
+                assert ca.call(device, 1, "add", b"%d 1" % i)["data"] == [b"%d" % (i + 1)]
+                took.append(time.monotonic() - began)
+        each = median(took)
+        assert each - 8 * control.median() < 0.02, (each, control.median())
+        print(f"     a relayed call takes {each * 1e6:.0f} µs (control {control.median() * 1e6:.0f} µs)")
         assert ca.call(device, 1, "subtract")["fault"] == 3  # unserved
         # However urgent the caller says it is; and no more than 7.
         for urgency in range(8):
@@ -742,10 +784,13 @@ def test_strangers_are_let_go():
     other.close()
     idle = Node("idle-relay", "serve", "--no-udp").start()
     k = knock(idle.address, "/" + os.urandom(32).hex())
-    k.settimeout(30)
-    start = time.monotonic()
-    assert k.recv(500) == b"", "said something"
-    assert 10 < time.monotonic() - start < 25, time.monotonic() - start
+    k.settimeout(60)
+    with Control() as control:
+        start = time.monotonic()
+        assert k.recv(500) == b"", "said something"
+        took = time.monotonic() - start
+    assert 10 < took, took
+    assert took - HANDSHAKE_WAIT - control.worst() < 10, (took, control.worst())
     k.close()
 
 
@@ -779,11 +824,12 @@ def test_flood_leaves_room():
             for _ in range(200):  # and from one, as many again
                 flood.append(socket.create_connection(("127.0.0.1", port)))
         time.sleep(1)
-        start = time.monotonic()
-        k = knock("127.0.0.1:%d" % port, "/" + os.urandom(32).hex())
-        took = time.monotonic() - start
+        with Control() as control:
+            start = time.monotonic()
+            k = knock("127.0.0.1:%d" % port, "/" + os.urandom(32).hex())
+            took = time.monotonic() - start
         k.close()
-        assert took < 2, "a legitimate upgrade answered %.1f s on" % took
+        assert took - control.worst() < 2, "a legitimate upgrade answered %.1f s on (control %.2f s)" % (took, control.worst())
         with open("/proc/%d/stat" % p.pid) if os.path.exists("/proc") else open(os.devnull) as f:
             fields = f.read().split()
         if fields:

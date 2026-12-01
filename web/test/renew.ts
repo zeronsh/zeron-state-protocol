@@ -12,6 +12,7 @@ import { Client, columns } from "../src/client.ts";
 import { Node } from "../src/node.ts";
 import { MemoryVolume } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
+import { ticker } from "./control.ts";
 import { cleanUp, cloud, node as zspdNode, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
 
 // `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
@@ -199,14 +200,20 @@ await test(async () => {
   await s.put("one");
   await sampled(s.device, () => s.titles() === "one", 20000);
   await s.replace("second");
+  const control = ticker();
   s.device.setCredential("second");
   await s.put("two");
-  const seen = await sampled(s.device, () => s.titles() === "one,two", 2500);
+  const seen = await sampled(s.device, () => s.titles() === "one,two", 10000);
+  const late = control.stop();
   assert(seen.stood, "nothing stood by: dialled only once the session before was given up on");
   const end = s.device.relaySessions();
   assert.deepEqual(end, { ready: 1, standing: 0 }, "the device's sessions with the relay once it was handed over");
-  // Handed over as soon as the relay let it in: a few round trips of its being dialled, here milliseconds.
-  assert(seen.overAt - seen.stoodAt < 500, `handed over ${(seen.overAt - seen.stoodAt).toFixed(0)} ms after it began to stand by`);
+  // Handed over as soon as the relay let it in: a few round trips of its being dialled, here milliseconds; and what was
+  // written delivered in 2.5 s, before the silent session would be given up. Each past how late a timer beside it went off
+  // at worst, as what a loaded machine takes from everything alike.
+  const handed = seen.overAt - seen.stoodAt;
+  assert(handed - late < 500, `handed over ${handed.toFixed(0)} ms after it began to stand by, a timer beside it ${late.toFixed(0)} ms late at worst`);
+  assert(seen.took - late < 2500, `delivered ${seen.took.toFixed(0)} ms after the credential was set, a timer beside it ${late.toFixed(0)} ms late at worst`);
   console.log(`ok   a relay gone without a word: what stood by from ${seen.stoodAt.toFixed(0)} ms took over at ${seen.overAt.toFixed(0)} ms, and what was written was delivered at ${seen.took.toFixed(0)} ms, after the credential was set`);
   await s.close();
 });
@@ -309,12 +316,16 @@ await test(async () => {
 await test(async () => {
   const s = await space("renew-slow-judge", "second", "first", 6000, "second");
   await sleep(1200);
+  const control = ticker();
   const t = performance.now();
   s.device.setCredential("second");
   await sampled(s.device, () => s.device.relaySessions().ready === 1, 15000);
   const took = performance.now() - t;
+  const late = control.stop();
   assert.equal(s.way.device().length, 2, "the device's connections to a relay judging slowly");
-  assert(took < 9000, `let in ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s`);
+  // In the time the verdict takes, and within 3 s of it past how late a timer beside it went off at worst: the verdict
+  // is a timer too, and the round trips around it turns of loops a loaded machine makes late alike.
+  assert(took - 6000 - late < 3000, `let in ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s, a timer beside it ${late.toFixed(0)} ms late at worst`);
   console.log(`ok   a session yet to be judged, as its relay answers pings: what stood by was let in ${took.toFixed(0)} ms after the credential was set, 2 connections`);
   await s.close();
 });
@@ -333,14 +344,17 @@ await test(async () => {
   await s.reopen("first");
   await sleep(1200);
   const before = s.device.relaySessions();
+  const control = ticker();
   const t = performance.now();
   s.device.setCredential("second");
   await s.put("two");
   await sampled(s.device, () => s.titles() === "one,two", 20000);
   const took = performance.now() - t;
+  const late = control.stop();
   const dialled = s.way.device().length - made;
   assert.equal(dialled, 2, `a device coming back, ready as the relay said hello (${JSON.stringify(before)}), dialled ${dialled} times`);
-  assert(took < 9000, `what it wrote after delivered ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s`);
+  // As above: within 3 s of the verdict past how late a timer beside it went off at worst.
+  assert(took - 6000 - late < 3000, `what it wrote after delivered ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s, a timer beside it ${late.toFixed(0)} ms late at worst`);
   console.log(`ok   a device coming back, ready before it was judged: delivered ${took.toFixed(0)} ms after the credential was set, 2 connections`);
   await s.close();
 });
@@ -387,11 +401,13 @@ await test(async () => {
   // A second and a little more after the last dial, the wait after five failures being three seconds or more.
   while (performance.now() - s.way.acceptedAt() < 1100) await sleep(10);
   const before = s.way.accepted();
+  const c = ticker();
   const t = performance.now();
   s.device.setCredential("third");
-  for (let i = 0; i < 100 && s.way.accepted() === before; i++) await sleep(10);
+  for (; s.way.accepted() === before && performance.now() - t < 5000; ) await sleep(10);
   const took = performance.now() - t;
-  assert(s.way.accepted() > before, `no dial in 1 s for a credential given more than a second after the last, of ${failed} refused`);
+  const late = c.stop();
+  assert(s.way.accepted() > before && took - late < 1000, `dialled after ${took.toFixed(0)} ms (timer ${late.toFixed(0)} ms late) for a credential given more than a second after the last, of ${failed} refused`);
   console.log(`ok   what stood by refused ${failed} times: another credential dialled for ${took.toFixed(0)} ms after it was given`);
   s.way.refuse(false);
   await s.close();

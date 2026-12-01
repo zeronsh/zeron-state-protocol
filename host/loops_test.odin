@@ -274,6 +274,8 @@ review_op_on_released_loops_handle :: proc(t: ^testing.T) {
 	heard: testlog.Quiet
 	defer testlog.destroy(&heard)
 	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
+	// Beside the releases, a thread that sleeps: what a busy machine costs, which is not counted against them.
+	control := control_start()
 	b := thread.create_and_start_with_poly_data(s, proc(s: ^Shared) {
 		for !sync.atomic_load(&s.made) && !sync.atomic_load(&s.failed) {
 			time.sleep(time.Millisecond)
@@ -301,6 +303,7 @@ review_op_on_released_loops_handle :: proc(t: ^testing.T) {
 		time.sleep(10 * time.Millisecond)
 	}
 	done := sync.atomic_load(&s.b_done)
+	saw := control_stop(control)
 	if !testing.expectf(t, done, "a loop let go of, with a read removed on a socket of a loop let go of first, was still being let go of after 30 s") {
 		return // its thread is left as it is: it may never end
 	}
@@ -311,9 +314,9 @@ review_op_on_released_loops_handle :: proc(t: ^testing.T) {
 	said := testlog.kept(&heard)
 	when ODIN_OS == .Windows {
 		testing.expectf(t, testlog.heard(&heard, "still has under way, nothing of it taken for 10 s: 1 recv."), "the release said: %s", said)
-		testing.expectf(t, s.took >= 9 * time.Second, "the release took %v", s.took)
+		testing.expectf(t, s.took >= 9 * time.Second, "the release took %v (a thread sleeping meanwhile woke %v late at worst)", s.took, saw.worst)
 	} else {
-		testing.expectf(t, said == "" && s.took < time.Second, "the release took %v, and said: %s", s.took, said)
+		testing.expectf(t, said == "" && s.took < saw.worst + time.Second, "the release took %v, where a thread sleeping meanwhile woke %v late at worst, and said: %s", s.took, saw.worst, said)
 	}
 }
 
@@ -373,11 +376,13 @@ review_completion_for_a_loop_kept_is_dropped :: proc(t: ^testing.T) {
 	thread.join(b)
 	thread.destroy(b)
 	testing.expect(t, sync.atomic_load(&s.b_done) && !sync.atomic_load(&s.failed))
+	control := control_start()
 	start := time.tick_now()
 	nbio.release_thread_event_loop() // hands on B's read's cancellation, to the loop kept
 	took := time.tick_since(start)
+	saw := control_stop(control)
 	net.close(socket)
-	testing.expectf(t, took < 2 * time.Second, "A's release took %v", took)
+	testing.expectf(t, took < saw.worst + saw.queued + 2 * time.Second, "A's release took %v, where a thread sleeping meanwhile woke %v late at worst", took, saw.worst)
 	testing.expectf(t, !testlog.heard(&heard, "oob queue filled up"), "A spun on the kept loop's queue: %s", testlog.kept(&heard))
 }
 
@@ -435,6 +440,9 @@ review_slow_release_that_goes_on_is_not_stuck :: proc(t: ^testing.T) {
 			net.close(socket)
 		}, init_context = context)
 	}
+	when ODIN_OS == .Windows {
+		control := control_start()
+	}
 	b := thread.create_and_start_with_poly_data(s, proc(s: ^Shared) {
 		for !(sync.atomic_load(&s.made[0]) && sync.atomic_load(&s.made[1])) && !sync.atomic_load(&s.failed) {
 			time.sleep(time.Millisecond)
@@ -468,6 +476,7 @@ review_slow_release_that_goes_on_is_not_stuck :: proc(t: ^testing.T) {
 	said := testlog.kept(&heard)
 	testing.expectf(t, !strings.contains(said, "still has under way"), "B's release, taking a completion at 6 s and at 12 s, said: %s", said)
 	when ODIN_OS == .Windows {
-		testing.expectf(t, s.took >= 11 * time.Second && s.took < 15 * time.Second, "B's release took %v, where its last completion came at 12 s", s.took)
+		saw := control_stop(control)
+		testing.expectf(t, s.took >= 11 * time.Second && s.took < saw.worst + 15 * time.Second, "B's release took %v, where its last completion came at 12 s, and a thread sleeping meanwhile woke %v late at worst", s.took, saw.worst)
 	}
 }

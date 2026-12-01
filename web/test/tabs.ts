@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Chrome, findChrome, LEFT, type Page } from "./chrome.ts";
 import { ready, testBundle } from "./bundle.ts";
+import { ticker } from "./control.ts";
 import { cleanUp, node, procs, relayEnv, relayKeeps, ROOT, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
 import { Client, columns } from "../src/client.ts";
 
@@ -462,12 +463,14 @@ const tests: Record<string, () => Promise<void>> = {
     await call(p, "put", "kw", "notes", ["two"]);
     await call(p, "killWorker", "kw");
     await p.preamble(files({ who: "held for ever", lag: Infinity }));
+    const control = ticker();
     const t = performance.now();
     const said = await within(15000, call<string>(p, "deviceOrError", "kw"));
     const took = performance.now() - t;
+    const late = control.stop();
     if (!said.startsWith("StoreLocked (StoreLocked): ")) throw new Error(`a store whose files are held for ever: ${said}`);
     console.log(`     said to be locked in ${took.toFixed(0)} ms: ${said}`);
-    if (took > 6000) throw new Error(`said to be locked only after ${took.toFixed(0)} ms`);
+    if (took - late > 6000) throw new Error(`said to be locked only after ${took.toFixed(0)} ms, a timer beside it ${late.toFixed(0)} ms late at worst`);
     await p.preamble(undefined);
     expectEqual(await call<string>(p, "deviceOrError", "kw"), "ok", "opened once its files are let go of");
     expectEqual((await call<string[]>(p, "titles", "kw", "notes", 2)).join(), "one,two");
@@ -561,11 +564,13 @@ const tests: Record<string, () => Promise<void>> = {
     const other = await page();
     await sleep(50);
     await leader.cdp("Page.setWebLifecycleState", { state: "frozen" });
+    const c = ticker();
     const t = performance.now();
     const said = await within(15000, call<string>(other, "deviceOrError", "zc"));
     const took = performance.now() - t;
+    const late = c.stop();
     expectEqual(said, "ok", "opened while the other, frozen as it closed the device, let go of it");
-    if (took > 2500) throw new Error(`opened only after ${took.toFixed(0)} ms, the other frozen holding the store`);
+    if (took - late > 2500) throw new Error(`opened only after ${took.toFixed(0)} ms (timer ${late.toFixed(0)} ms late), the other frozen holding the store`);
     await leader.cdp("Page.setWebLifecycleState", { state: "active" });
     await leader.evaluate("window.__closed");
   },
@@ -604,14 +609,16 @@ const tests: Record<string, () => Promise<void>> = {
     await leader.cdp("Page.setWebLifecycleState", { state: "frozen" });
     // Asked something, it is answered, or told the store is locked within three silences, the worker frozen holding it, as
     // Chrome on macOS has been seen to freeze it; and what it writes waits, never dropped, till the store is had.
+    const c = ticker();
     const t = performance.now();
     void call(follower, "put", "fd", "notes", ["two"]).catch(() => {});
-    const said = await within(15000, call<string>(follower, "memberOrError", "fd"));
+    const said = await within(20000, call<string>(follower, "memberOrError", "fd"));
     const took = performance.now() - t;
+    const late = c.stop();
     console.log(`     another tab, its leader frozen as it drained, was answered in ${took.toFixed(0)} ms: ${said}`);
     const locked = said.startsWith("error: the store is held by something that does not answer");
     if (!locked && !["true", "false"].includes(said)) throw new Error(`another tab, its leader frozen as it drained: ${said}`);
-    if (locked && took > 3 * 3000 + 3000) throw new Error(`told the store is locked only after ${took.toFixed(0)} ms`);
+    if (locked && took - late > 3 * 3000 + 3000) throw new Error(`told the store is locked only after ${took.toFixed(0)} ms (timer ${late.toFixed(0)} ms late)`);
     await leader.cdp("Page.setWebLifecycleState", { state: "active" });
     await eventually(async () => (await call<string>(follower, "putOrError", "fd", "notes", ["three"])) === "written", "written once the leader thawed", 20000);
     expectEqual((await call<string[]>(follower, "titles", "fd", "notes", 3)).join(), "one,two,three", "what it wrote meanwhile, once the leader thawed");
@@ -639,15 +646,18 @@ const tests: Record<string, () => Promise<void>> = {
     await leader.cdp("Page.setWebLifecycleState", { state: "frozen" }); // which seals it, and closes its pipes behind it
     // What it asks is answered, or said to fail as the store is locked, in time; and what it writes waits, never dropped, the
     // client trying still, till the store is had again.
+    const c = ticker();
     const t = performance.now();
     void call(follower, "put", "dd", "notes", ["two"]).catch(() => {});
-    const said = await within(15000, call<string>(follower, "memberOrError", "dd"));
-    console.log(`     another tab, its leader stuck as it drained, was answered in ${(performance.now() - t).toFixed(0)} ms: ${said}`);
+    const said = await within(20000, call<string>(follower, "memberOrError", "dd"));
+    const took = performance.now() - t;
+    const late = c.stop();
+    console.log(`     another tab, its leader stuck as it drained, was answered in ${took.toFixed(0)} ms: ${said}`);
     // Answered, should the worker have been done before it was paused, the store had by another; told the store is locked,
     // in three intervals of hearing nothing at most, should it be caught holding it: never left waiting.
     const locked = said.startsWith("error: the store is held by something that does not answer");
     if (!locked && !["true", "false"].includes(said)) throw new Error(`another tab, its leader stuck as it drained: ${said}`);
-    if (locked && performance.now() - t > 3 * 3000 + 3000) throw new Error(`told the store is locked only after ${(performance.now() - t).toFixed(0)} ms`);
+    if (locked && took - late > 3 * 3000 + 3000) throw new Error(`told the store is locked only after ${took.toFixed(0)} ms (timer ${late.toFixed(0)} ms late)`);
     await gone(leader); // thrown away, never back
     await letGoBy(follower, "dd", leaderHeld, "the thrown-away leader"); // at once, should it have let go before it was paused
     await eventually(async () => ["true", "false"].includes(await call<string>(follower, "memberOrError", "dd")), "answered once the leader was thrown away", LET_GO_TO_DONE);
@@ -794,11 +804,13 @@ const tests: Record<string, () => Promise<void>> = {
     await call(reader, "watchText", "oc", "docs");
     await call(writer, "holdTimers");
     await call(writer, "type", "own", "docs", ["typed ", "by a client ", "of its own"]);
+    const c = ticker();
     const typedAt = performance.now();
     await eventually(() => call<boolean>(writer, "typedSealed"), "what a client of its own typed with its tab's timers held back is sealed", 60000);
     const sealedIn = performance.now() - typedAt;
+    const late = c.stop();
     console.log(`     sealed ${sealedIn.toFixed(0)} ms after it was typed`);
-    if (sealedIn >= 10000) throw new Error(`sealed ${sealedIn.toFixed(0)} ms after it was typed: later than a reader shows live text unconfirmed`);
+    if (sealedIn - late >= 10000) throw new Error(`sealed ${sealedIn.toFixed(0)} ms after it was typed (timer ${late.toFixed(0)} ms late): later than a reader shows live text unconfirmed`);
     const seen = () => call<{ shown: string; now: string; dropped: boolean; sealed: boolean }>(reader, "textSeen");
     await eventually(async () => (await seen()).sealed, "and the reader holds it sealed", 60000);
     const reached = performance.now() - typedAt;
@@ -1327,11 +1339,15 @@ const tests: Record<string, () => Promise<void>> = {
     await call(next, "device", "fl");
     await call(next, "put", "fl", "notes", ["two"]); // carried to the leader
     await next.evaluate(`window.__left = 0; new BroadcastChannel("zsp:fl").onmessage = (e) => e.data && e.data.left && window.__left++; 1`);
+    const c = ticker();
     const t = performance.now();
     await leader.cdp("Page.setWebLifecycleState", { state: "frozen" });
-    expectEqual(await within(3000, call(next, "put", "fl", "notes", ["three"]).then(() => "written")), "written", "written within a silence of the leader's tab frozen");
-    console.log(`     the next tab wrote ${(performance.now() - t).toFixed(0)} ms after the leader's tab was frozen`);
-    await eventually(async () => (await next.evaluate<number>("window.__left")) > 0, "the frozen tab's worker said it left", 3000);
+    expectEqual(await within(15000, call(next, "put", "fl", "notes", ["three"]).then(() => "written")), "written", "written once the leader's tab was frozen");
+    const took = performance.now() - t;
+    const late = c.stop();
+    console.log(`     the next tab wrote ${took.toFixed(0)} ms after the leader's tab was frozen`);
+    if (took - late > 3000) throw new Error(`the next tab wrote only after ${took.toFixed(0)} ms (timer ${late.toFixed(0)} ms late)`);
+    await eventually(async () => (await next.evaluate<number>("window.__left")) > 0, "the frozen tab's worker said it left", 10000);
     const [had] = await filesSaid(next, "frozen");
     if (!had || had.opened === 0 || had.closed !== had.opened) throw new Error(`the frozen tab's worker closed ${had?.closed} of the ${had?.opened} files it opened, itself`);
     expectEqual((await call<string[]>(next, "titles", "fl", "notes", 3)).join(), "one,two,three", "everything written, the leader's tab frozen");
@@ -1354,20 +1370,23 @@ const tests: Record<string, () => Promise<void>> = {
     await call(next, "put", "cb", "notes", ["two"]); // carried to the leader
     const closed = await holderOf(next, "cb"); // the leader's worker
     if (!closed) throw new Error("nobody held the store before the leader's tab was closed");
+    const c = ticker();
     const t = performance.now();
     await gone(leader);
     let wrote = -1;
     let told = "";
     let askedTook = -1;
+    let askedLate = 0;
     void call(next, "put", "cb", "notes", ["three"]).then(() => (wrote = performance.now()));
-    void call<string>(next, "memberOrError", "cb").then((said) => ((told = said), (askedTook = performance.now() - t)));
+    void call<string>(next, "memberOrError", "cb").then((said) => ((told = said), (askedTook = performance.now() - t), (askedLate = c.stop())));
     const letGo = await letGoBy(next, "cb", closed, "the closed leader");
     await eventually(() => wrote >= 0, "written once the closed tab's lock was let go of", LET_GO_TO_DONE);
-    await eventually(() => askedTook >= 0, "answered, or told the store is locked", 3 * 3000 + 3000);
+    await eventually(() => askedTook >= 0, "answered, or told the store is locked", 20000);
+    c.stop();
     console.log(`     the closed tab's lock let go of ${(letGo - t).toFixed(0)} ms after it was closed; written ${(wrote - letGo).toFixed(0)} ms after that; asked: ${told} in ${askedTook.toFixed(0)} ms`);
     if (wrote < letGo) throw new Error("written while the closed tab's worker still held the store");
     if (!["true", "false"].includes(told) && !told.startsWith("error: the store is held by something that does not answer")) throw new Error(`asked as the leader's tab closed: ${told}`);
-    if (askedTook > 3 * 3000 + 3000) throw new Error(`answered only after ${askedTook.toFixed(0)} ms`);
+    if (askedTook - askedLate > 3 * 3000 + 3000) throw new Error(`answered only after ${askedTook.toFixed(0)} ms (timer ${askedLate.toFixed(0)} ms late)`);
     expectEqual((await call<string[]>(next, "titles", "cb", "notes", 3)).join(), "one,two,three", "everything written, the leader's tab closed");
   },
   // What a tab asked of another's node, which went as it did it, is said to have failed, for it may have been done: it is
@@ -1441,9 +1460,11 @@ const held: Record<string, () => Promise<void>> = {
     await sleep(GRACE * 1000 + 1000);
     await call(p, "pageNodeRead");
     await sleep(8000); // long enough for each turn it waits for to be a timer held back to the minute, were it one
+    const c = ticker();
     const { rows, ms } = await call<{ rows: number; ms: number }>(p, "pageNodeAnswers");
+    const late = c.stop();
     console.log(`     a new client answered in ${ms.toFixed(0)} ms, the reader having ${rows} rows of 2000`);
-    if (ms > 1000) throw new Error(`a new client of a node in a hidden page was answered after ${ms.toFixed(0)} ms`);
+    if (ms - late > 1000) throw new Error(`a new client of a node in a hidden page was answered after ${ms.toFixed(0)} ms (timer ${late.toFixed(0)} ms late)`);
   },
 };
 

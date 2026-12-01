@@ -5411,7 +5411,8 @@ do
 end
 
 -- A frame as large as a node says, 4 MiB, in pieces of 4 KiB, is joined once, when it is all there: not again with each
--- piece, which took over a second for one frame.
+-- piece, which took over a second for one frame. Counted by how often its input pieces are joined and how many are held
+-- at peak rather than timed, so a busy machine does not flake it.
 do
 	local h = harness()
 	h.run()
@@ -5420,13 +5421,21 @@ do
 	local w = codec.writer()
 	codec.put_bytes(w, string.char(ERROR) .. "\0" .. body) -- an Error of no consequence: what matters is its size
 	local frame = codec.string(w)
-	local began = os.clock()
+	local pieces = (h.client :: any).input :: { string }
+	local joins, peak = 0, 0
 	for at = 1, #frame, 4096 do
+		local was = #pieces
 		h.self.receive(string.sub(frame, at, at + 4095))
+		if #pieces <= was then
+			joins += 1
+		end
+		if #pieces > peak then
+			peak = #pieces
+		end
 	end
-	local took = os.clock() - began
 	h.run()
-	assert(took < 0.25, `a 4 MiB frame in 4 KiB pieces took {took} s`)
+	local want_peak = math.floor((#frame - 1) / 4096)
+	assert(joins == 1 and peak == want_peak and #pieces == 0, `a 4 MiB frame in 4 KiB pieces was joined {joins} times (peak {peak} of {want_peak} held, {#pieces} left)`)
 end
 
 -- A handler that throws ends the call it answers, cancelled, rather than leaving whoever called waiting for good; what it

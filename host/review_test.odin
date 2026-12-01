@@ -442,9 +442,12 @@ review_failing_ends_its_session :: proc(t: ^testing.T) {
 		testing.expectf(t, len(h.spaces) == 0, "%d spaces kept for a session that has failed", len(h.spaces))
 		// The peer hangs up: heard at once, not FAIL_WAIT on, though nothing it says is read.
 		net.shutdown(socket, .Send)
+		control := control_start()
 		start := time.tick_now()
 		gone := pump(&h, socket, buf, proc(h: ^Host) -> bool {return len(h.streams) == 0})
-		testing.expectf(t, gone && time.tick_since(start) < FAIL_WAIT / 2, "the peer's hanging up not heard: %v after", time.tick_since(start))
+		took := time.tick_since(start)
+		saw := control_stop(control)
+		testing.expectf(t, gone && took < saw.worst + saw.queued + FAIL_WAIT / 2, "the peer's hanging up not heard: %v after, where a thread sleeping meanwhile woke %v late at worst", took, saw.worst)
 	}
 }
 
@@ -605,12 +608,15 @@ review_closing_stream_bounded :: proc(t: ^testing.T) {
 	close := make([dynamic]byte, context.temp_allocator)
 	pipe.ws_put(&close, .Close, []byte{0x03, 0xe8}, true)
 	net.send_tcp(socket, close[:])
+	control := control_start()
 	start := time.tick_now()
-	for len(h.streams) > 0 && time.tick_since(start) < FAIL_WAIT + 500 * time.Millisecond {
+	for len(h.streams) > 0 && time.tick_since(start) < FAIL_WAIT + 10 * time.Second {
 		host_settle(&h)
 		_ = nbio.tick(5 * time.Millisecond)
 	}
-	testing.expectf(t, len(h.streams) == 0, "a closing stream whose peer reads nothing still held %v after its Close", time.tick_since(start))
+	took := time.tick_since(start)
+	saw := control_stop(control)
+	testing.expectf(t, len(h.streams) == 0 && took < FAIL_WAIT + saw.worst + saw.queued + 500 * time.Millisecond, "a closing stream whose peer reads nothing still held %v after its Close, where a thread sleeping meanwhile woke %v late at worst", took, saw.worst)
 	testing.expect_value(t, h.failing, 0)
 	testing.expectf(t, len(h.spaces) == 0, "%d spaces kept for it", len(h.spaces))
 }
@@ -924,14 +930,17 @@ review_busy_file_waited_for_as_long_as_said :: proc(t: ^testing.T) {
 		testing.expect(t, herr == nil)
 		// A wait of 200 ms, as the clock says: 200 tries of a millisecond each, as a wait counted in the sleeps asked for
 		// took it to be, would take three seconds or more, the system's tick making each sleep 15.6 ms. A machine slow
-		// for a while makes the wait no shorter, and a second of it no longer than allowed.
+		// for a while makes the wait no shorter; and what it adds, as a thread sleeping beside it is kept as long, is not
+		// counted against the second allowed.
 		file_busy_wait = 200 * time.Millisecond
 		defer file_busy_wait = FILE_BUSY_WAIT
+		control := control_start()
 		start := time.tick_now()
 		saved := save(path, transmute([]byte)string("second"))
 		took := time.tick_since(start)
+		saw := control_stop(control)
 		os.close(held)
-		testing.expectf(t, !saved && took >= file_busy_wait && took < time.Second, "saved %v after %v, waiting as long as %v", saved, took, file_busy_wait)
+		testing.expectf(t, !saved && took >= file_busy_wait && took < saw.worst + time.Second, "saved %v after %v, waiting as long as %v, where a thread sleeping meanwhile woke %v late at worst", saved, took, file_busy_wait, saw.worst)
 	}
 }
 

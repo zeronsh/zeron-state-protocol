@@ -326,13 +326,15 @@ loop_fires_a_timeout_in_the_tick_that_waits_for_it :: proc(t: ^testing.T) {
 		fired := false
 		nbio.timeout_poly(5 * time.Millisecond, &fired, proc(_: ^nbio.Operation, fired: ^bool) {fired^ = true})
 		ticks := 0
+		control := control_start()
 		start := time.tick_now()
 		for !fired && ticks < 3 {
 			testing.expect(t, nbio.tick() == nil)
 			ticks += 1
 		}
 		took := time.tick_since(start)
-		if !testing.expectf(t, fired && ticks == 1 && took < 500 * time.Millisecond, "a timeout of 5 ms fired %v after %d ticks, in %v", fired, ticks, took) {
+		saw := control_stop(control)
+		if !testing.expectf(t, fired && ticks == 1 && took < saw.worst + saw.queued + 500 * time.Millisecond, "a timeout of 5 ms fired %v after %d ticks, in %v, where a thread sleeping meanwhile woke %v late at worst", fired, ticks, took, saw.worst) {
 			return
 		}
 	}
@@ -402,6 +404,7 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 		loop:                   ^nbio.Event_Loop,
 		ready, between, failed: bool,
 		fired:                  i64, // a time.Time's
+		queued:                 time.Duration,
 	}
 	o: Owner
 	owner := thread.create_and_start_with_poly_data(&o, proc(o: ^Owner) {
@@ -419,6 +422,7 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 			return
 		}
 		sync.atomic_store(&o.between, true)
+		q0 := queued_for_cores()
 		time.sleep(100 * time.Millisecond) // busy between ticks
 		for start := time.tick_now(); sync.atomic_load(&o.fired) == 0 && time.tick_since(start) < 5 * time.Second; {
 			if nbio.tick() != nil {
@@ -426,6 +430,7 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 				return
 			}
 		}
+		o.queued = queued_for_cores() - q0
 		_ = nbio.tick(0)
 	}, init_context = context)
 	for !sync.atomic_load(&o.ready) && !sync.atomic_load(&o.failed) {
@@ -445,8 +450,9 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 	saw := control_stop(control)
 	testing.expect(t, !o.failed)
 	took := time.diff(asked, time.Time{sync.atomic_load(&o.fired)})
-	// Never before its time; and late by no more than a thread sleeping meanwhile woke at its latest, and a little.
-	testing.expectf(t, o.fired != 0 && took >= 200 * time.Millisecond && took < 200 * time.Millisecond + saw.worst + LATE_BY_MEDIAN, "a timeout of 200 ms asked for from another thread fired %v after it was asked for, where a thread sleeping meanwhile woke at most %v late", took, saw.worst)
+	// Never before its time; and late by no more than a thread sleeping meanwhile woke at its latest, the loop's own
+	// time waiting for a core, and a little.
+	testing.expectf(t, o.fired != 0 && took >= 200 * time.Millisecond && took < 200 * time.Millisecond + saw.worst + o.queued + LATE_BY_MEDIAN, "a timeout of 200 ms asked for from another thread fired %v after it was asked for, where a thread sleeping meanwhile woke at most %v late, and the loop was put off for others %v", took, saw.worst, o.queued)
 }
 
 // Timeouts made once io_uring's ring on Linux is full, of others far off, fire on time: what does not fit in the ring is

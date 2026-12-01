@@ -421,11 +421,28 @@ for (const what of ["move", "delete"]) {
   const big = new Uint8Array(frames.reduce((n, f) => n + f.length, 0));
   frames.reduce((at, f) => (big.set(f, at), at + f.length), 0);
   assert(big.length > 8 << 20 && frames.every((f) => f.length <= 4 << 20));
-  const began = performance.now();
-  for (let i = 0; i < big.length; i += 1024) h.self.receive(big.subarray(i, i + 1024));
-  h.run();
+  // What it copies of what comes, counted rather than timed: each byte a few times in all (three, as it is), kept as it
+  // comes and joined once, where joined each time another piece comes it would be gigabytes.
+  const { set, slice } = Uint8Array.prototype;
+  let copied = 0;
+  Uint8Array.prototype.set = function (this: Uint8Array, from: ArrayLike<number>, at?: number) {
+    copied += from.length;
+    return set.call(this, from, at);
+  };
+  Uint8Array.prototype.slice = function (this: Uint8Array, start?: number, end?: number) {
+    const cut = slice.call(this, start, end);
+    copied += cut.length;
+    return cut;
+  };
+  try {
+    for (let i = 0; i < big.length; i += 1024) h.self.receive(big.subarray(i, i + 1024));
+    h.run();
+  } finally {
+    Uint8Array.prototype.set = set;
+    Uint8Array.prototype.slice = slice;
+  }
   assert.equal(st.rows.filter((r) => r.title?.length === title.length).length, 8);
-  assert(performance.now() - began < 2000, `taken in ${(performance.now() - began).toFixed(0)} ms`);
+  assert(copied >= big.length && copied < 4 * big.length, `${copied} bytes copied of ${big.length} taken in`);
 }
 
 // More said at once than a WebSocket of zspd's takes in one message, 8 MiB, goes in pieces, and arrives whole; and so it
