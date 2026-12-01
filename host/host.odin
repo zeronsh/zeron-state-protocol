@@ -81,31 +81,79 @@ file_in :: proc(dir, name: string) -> string {
 	return path
 }
 
+// What a read of a file came to: its bytes; that there certainly is none; or neither, a read that failed, which is no
+// file's absence and is never taken for one (see read_file_said).
+Read :: enum {
+	Read,
+	Absent,
+	Failed,
+}
+
 // This machine's secret, created on first use: by whoever holds the directory (see hold.odin), as `held` says the caller
-// does, or else holds it for the while, as a node starting does. Two making it at once would each go on with its own,
-// and only one would be kept.
+// does, or else holds it for the while, as a node starting does.
+//
+// It is this device, for good: a secret made in place of one that could not be read would end the device as every
+// roster knows it, and nothing could bring it back. So one is made only where there certainly is none (.Absent), and
+// made as a new file, never in place of one, not even of one another made meanwhile, which is then this device's
+// (save_new). Any other failure to read it, as of a file this process may not read, a disk that fails, a file another
+// holds open on Windows, or one of the wrong size, fails, and leaves the file as it is.
 @(require_results)
 device_secret :: proc(dir: string, held := false) -> (secret: zsp.Key32, ok: bool) {
 	path := file_in(dir, "device.key")
 	staging_clear(dir) // whatever a process that ended mid-save left there, as of zspd's files beside this one
-	if data, read := read_file(path, context.temp_allocator); read {
-		copy(secret[:], data)
-		return secret, len(data) == 32
+	read: Read
+	switch secret, read = device_secret_read(path); read {
+	case .Read:
+		return secret, true
+	case .Failed:
+		return
+	case .Absent:
 	}
 	if !held {
 		start := dir_starting(dir) or_return
 		defer dir_started(start)
 		// Made, it may be, by whoever was starting meanwhile, which may hold the directory still, as a node does.
-		if data, read := read_file(path, context.temp_allocator); read {
-			copy(secret[:], data)
-			return secret, len(data) == 32
+		switch secret, read = device_secret_read(path); read {
+		case .Read:
+			return secret, true
+		case .Failed:
+			return
+		case .Absent:
 		}
 		lock := dir_hold(dir) or_return
 		defer dir_unlock(lock)
 		return device_secret(dir, true)
 	}
 	crypto.rand_bytes(secret[:])
-	return secret, save(path, secret[:])
+	made, there := save_new(path, secret[:])
+	if there {
+		// Made by another meanwhile, as by a process that did not hold the directory: that one is this device's.
+		secret, read = device_secret_read(path)
+		return secret, read == .Read
+	}
+	if !made {
+		report(.Error, path, ": no secret could be made for this device")
+	}
+	return secret, made
+}
+
+// The device's secret as kept; or that there certainly is none; or neither, which is said: a secret not read.
+@(private)
+device_secret_read :: proc(path: string) -> (secret: zsp.Key32, read: Read) {
+	data: []byte
+	data, read = read_file_said(path, context.temp_allocator)
+	switch read {
+	case .Read:
+		if len(data) != len(secret) {
+			report(.Error, path, " is not a device's secret, not being 32 bytes: it is left as it is, and nothing starts")
+			return {}, .Failed
+		}
+		copy(secret[:], data)
+	case .Failed:
+		report(.Error, path, " could not be read: it is left as it is, as no other secret may stand in for this device's, and nothing starts")
+	case .Absent:
+	}
+	return
 }
 
 // Opens a space held by this machine. On a relay, any space may be opened by name.
