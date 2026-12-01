@@ -473,8 +473,9 @@ review_accept_waits_for_room :: proc(t: ^testing.T) {
 	testing.expect(t, h.accepting != nil && !h.accept_paused, "not accepting again ACCEPT_PAUSE on")
 }
 
-// Connections opened and never spoken on hold no more than so many streams from one address: the oldest is let go of for
-// the newest, which is answered. (From many addresses, and in all: test_flood_leaves_room.)
+// Connections from one address, as every client behind a proxy has, are all let in while there is room for them; once
+// there is not, the oldest of an address that holds more than its share is let go of for the newest, which is answered.
+// (From many addresses, and in all: test_flood_leaves_room; and 200 at once from one: test_proxied_clients_all_let_in.)
 @(test)
 review_handshaking_bounded :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -495,12 +496,21 @@ review_handshaking_bounded :: proc(t: ^testing.T) {
 			_ = nbio.tick(2 * time.Millisecond)
 		}
 	}
-	for _ in 0 ..< HANDSHAKING_FROM_ONE + 10 {
-		x, _ := net.dial_tcp(at)
-		append(&sockets, x)
-		settle(&h)
+	open :: proc(at: net.Endpoint, sockets: ^[dynamic]net.TCP_Socket, h: ^Host, n: int) {
+		for _ in 0 ..< n {
+			x, _ := net.dial_tcp(at)
+			append(sockets, x)
+			settle(h)
+		}
 	}
-	testing.expectf(t, len(h.streams) == HANDSHAKING_FROM_ONE, "%d streams from one address", len(h.streams))
+	// Room for all, though more than HANDSHAKING_FROM_ONE: none let go of.
+	open(at, &sockets, &h, HANDSHAKING_FROM_ONE + 10)
+	testing.expectf(t, len(h.streams) == HANDSHAKING_FROM_ONE + 10, "%d streams of %d from one address, with room for all", len(h.streams), HANDSHAKING_FROM_ONE + 10)
+	// No room: the oldest of its own let go of for each that comes.
+	handshaking_most = HANDSHAKING_FROM_ONE + 10
+	defer handshaking_most = HANDSHAKING_MOST
+	open(at, &sockets, &h, 10)
+	testing.expectf(t, len(h.streams) == HANDSHAKING_FROM_ONE + 10, "%d streams from one address, with room for %d", len(h.streams), HANDSHAKING_FROM_ONE + 10)
 	// And the newest of them is answered.
 	x, _ := net.dial_tcp(at)
 	append(&sockets, x)

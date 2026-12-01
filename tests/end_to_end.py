@@ -796,6 +796,33 @@ def test_flood_leaves_room():
     assert os.path.getsize(os.path.join(TMP, "flood-relay.log")) < 64 << 10, "the log filled while flooded"
 
 
+def test_proxied_clients_all_let_in():
+    """Behind a TLS terminator, or any proxy, every client has the proxy's address: 200 that upgrade at once, as after a
+    relay's restart, are all answered, the cap on one address held only once there is no room (Claude reviewer 3 on
+    #141: with it held always, 16 of 200 were answered)."""
+    relay = Node("proxied-relay", "serve", "--no-udp").start()
+    host, port = relay.address.split(":")
+    request = (
+        "GET /%s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    )
+    clients = [socket.create_connection((host, int(port))) for _ in range(200)]
+    try:
+        for k in clients:
+            k.sendall((request % os.urandom(32).hex()).encode())
+        answered = 0
+        for k in clients:
+            k.settimeout(10)
+            try:
+                answered += b" 101 " in k.recv(500)
+            except OSError:
+                pass
+        assert answered == 200, "%d of 200 from one address answered" % answered
+    finally:
+        for k in clients:
+            k.close()
+
+
 def test_arguments_out_of_range_refused():
     """What would serve every space, or bind a port other than the one named, is refused as any argument not understood
     is: `--allow=` with no space, and a UDP port that is not one."""

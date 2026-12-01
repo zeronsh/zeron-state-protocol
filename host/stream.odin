@@ -64,10 +64,10 @@ Stream :: struct {
 	source:    net.Address, // whom it was accepted from, if it was: see stream_admit
 }
 
-// Of the streams accepted and not yet in a session (handshaking, as HANDSHAKE_WAIT times them), so many at most in all,
-// and so many from one address: beyond, the oldest is let go of for the newest, so that nobody keeps others out by
-// opening connections and saying nothing on them, from one address or from many, and one that says what it should
-// within moments is let in however many do not.
+// Of the streams accepted and not yet in a session (handshaking, as HANDSHAKE_WAIT times them), so many at most in all:
+// beyond, one is let go of for the newest, first of an address that holds HANDSHAKING_FROM_ONE or more (see
+// stream_admit), so that nobody keeps others out by opening connections and saying nothing on them, from one address
+// or from many, and one that says what it should within moments is let in however many do not.
 HANDSHAKING_MOST :: 256
 HANDSHAKING_FROM_ONE :: 16
 // How long accepting waits, when the system has no descriptor to give a connection, before it is tried again, unless a
@@ -127,14 +127,16 @@ accept_resume :: proc(h: ^Host, now: time.Tick, closed := false) {
 	h.accepting = nbio.accept_poly(h.listener, h, stream_accepted)
 }
 
-// A connection accepted, given a stream if there is room for one (see HANDSHAKING_MOST): else the oldest handshaking,
-// from its address if that has as many as one may, else of all, is let go of for it. And of all streams, so many at most
-// as leave descriptors for the spaces' own files (Host.streams_most): beyond, if there is no handshaking one to let go
-// of, it is refused.
+// A connection accepted, given a stream if there is room for one (see HANDSHAKING_MOST): else a handshaking one is let go
+// of for it, the oldest of its own address if that holds more than HANDSHAKING_FROM_ONE, else the oldest of the address
+// that holds the most if that does, else the oldest of all. The cap on one address is held only under that pressure:
+// behind a TLS terminator, or any proxy, every client has its address, and may all reconnect at once. And of all streams,
+// so many at most as leave descriptors for the spaces' own files (Host.streams_most): beyond, if there is no handshaking
+// one to let go of, it is refused.
 @(private)
 stream_admit :: proc(h: ^Host, socket: net.TCP_Socket, source: net.Address) {
-	from, all := 0, 0
-	oldest, oldest_from: ^Stream
+	all := 0
+	oldest: ^Stream
 	for x in h.streams {
 		if x.dialer != nil || x.due == {} {
 			continue // dialled, or in a session
@@ -143,25 +145,61 @@ stream_admit :: proc(h: ^Host, socket: net.TCP_Socket, source: net.Address) {
 		if oldest == nil || time.tick_diff(x.due, oldest.due) > 0 {
 			oldest = x
 		}
-		if x.source == source {
-			from += 1
-			if oldest_from == nil || time.tick_diff(x.due, oldest_from.due) > 0 {
-				oldest_from = x
-			}
-		}
 	}
-	switch {
-	case from >= handshaking_from_one:
-		stream_close(oldest_from)
-	case all >= handshaking_most || len(h.streams) >= h.streams_most:
-		if oldest == nil {
+	if all >= handshaking_most || len(h.streams) >= h.streams_most {
+		victim := oldest
+		if most := stream_crowd(h, source); most != nil {
+			victim = most
+		}
+		if victim == nil {
 			net.close(socket) // no room, and none to make
 			return
 		}
-		stream_close(oldest)
+		stream_close(victim)
 	}
 	s := stream_new(h, socket)
 	s.source = source
+}
+
+// Under pressure, the handshaking stream to let go of first: the oldest of `source`'s if it holds HANDSHAKING_FROM_ONE or
+// more, else the oldest of the address that holds the most, if that holds as many; else none.
+@(private)
+stream_crowd :: proc(h: ^Host, source: net.Address) -> ^Stream {
+	Crowd :: struct {
+		at:     net.Address,
+		n:      int,
+		oldest: ^Stream,
+	}
+	crowds := make([dynamic]Crowd, context.temp_allocator)
+	for x in h.streams {
+		if x.dialer != nil || x.due == {} {
+			continue
+		}
+		found := false
+		for &c in crowds {
+			if c.at == x.source {
+				c.n += 1
+				if time.tick_diff(x.due, c.oldest.due) > 0 {
+					c.oldest = x
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			append(&crowds, Crowd{x.source, 1, x})
+		}
+	}
+	most: ^Crowd
+	for &c in crowds {
+		if c.at == source && c.n >= handshaking_from_one {
+			return c.oldest
+		}
+		if c.n >= handshaking_from_one && (most == nil || c.n > most.n) {
+			most = &c
+		}
+	}
+	return most.oldest if most != nil else nil
 }
 
 // Whether a stream still handshaking may go on: it has a session ready by now, and is no longer timed, or it has time.
