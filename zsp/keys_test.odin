@@ -8,7 +8,6 @@ import "core:crypto/ed25519"
 import "core:mem"
 import "core:slice"
 import "core:testing"
-import "core:time"
 
 @(private)
 test_keyring :: proc() -> (k: Keyring) {
@@ -444,14 +443,18 @@ made_up_rosters_cost_little :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, !sound)
 	testing.expectf(t, l.most <= 2 * len(big), "made %d bytes at once of a roster of %d", l.most, len(big))
-	// A great many members, and a great many scopes each with a grant.
+	// A great many members, and a great many scopes each with a grant: what is done is counted, not timed. Each part is
+	// looked at once, and each grant's scope found among the scopes in a few looks, so that there are fewer steps than
+	// bytes; no more signatures are checked than the charter's and the roster's, and once that fails, or what it
+	// signs is found wanting first, nothing compares the parts with one another. (Each member's owners looked through for each, or each grant's scope among them all, would be
+	// thousands of times as many steps.)
 	for f in ([]Forged{{members = 60_000, claimed = 60_000}, {scopes = 60_000, grants = 60_000, members = 1, claimed = 1}}) {
 		forged := forge(&r, f)
-		began := time.tick_now()
+		roster_work = {}
 		_, sound = roster_parse(forged, space)
-		took := time.tick_since(began)
 		testing.expect(t, !sound)
-		testing.expectf(t, took < 2 * time.Second, "a made-up roster of %d bytes took %v", len(forged), took)
+		testing.expectf(t, roster_work.steps > 0 && roster_work.steps < len(forged), "a made-up roster of %d bytes took %d steps", len(forged), roster_work.steps)
+		testing.expectf(t, roster_work.verified <= 2 && roster_work.compared == 0, "a made-up roster of %d bytes had %d signatures checked (%d steps), and its parts compared %d times", len(forged), roster_work.verified, roster_work.steps, roster_work.compared)
 	}
 }
 
