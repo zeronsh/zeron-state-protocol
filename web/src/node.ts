@@ -283,9 +283,13 @@ export class Node {
     const wasm = d.#wasm!;
     const store = (d.#store = await Store.open(options.volume, wasm.segment()));
     let secret = store.kept("device").latest;
-    if (secret?.length !== 32) {
+    // Made only where none was ever kept: one kept that is not a secret is the device's all the same, and nothing may
+    // stand in for it (see Store.open, which does not open where one is there and cannot be read).
+    if (secret === undefined) {
       secret = crypto.getRandomValues(new Uint8Array(32));
       store.keep("device", secret);
+    } else if (secret.length !== 32) {
+      throw new Error(`the device's secret kept here is ${secret.length} bytes, not 32: it is left as it is, and the node does not start`);
     }
     d.#secret = secret;
     const at = wasm.buffer(96);

@@ -25,6 +25,7 @@ interface Slot {
   file: File;
   generation: number;
   bytes?: Uint8Array;
+  unsound?: boolean; // something is there, and it is not a thing kept whole: torn, or the disk's damage
 }
 
 // A segment written to before its file was open.
@@ -134,7 +135,13 @@ export class Store {
       for (const what of KEPT) {
         const a = (await open(what + ".0", true))!;
         const b = (await open(what + ".1", true))!;
-        const slots: [Slot, Slot] = [Store.#slot(a), Store.#slot(b)];
+        const slots: [Slot, Slot] = [Store.#slot(a, what + ".0"), Store.#slot(b, what + ".1")];
+        // Kept in neither soundly, yet something is there: not nothing kept. Taken for nothing, as it was, a device's
+        // secret was made anew in its place, the device lost for good to every space it was in, and keys or a roster
+        // kept anew would be written over what is there. So the store does not open, and leaves both as they are.
+        if (slots.every((x) => x.generation === 0) && slots.some((x) => x.unsound)) {
+          throw new Error(`what is kept of the ${what} is in neither ${what}.0 nor ${what}.1 whole, though something is there: they are left as they are, and the store does not open`);
+        }
         // The latest may be in the system's keeping, rather than the disk's, should a process have been killed as it kept it:
         // made durable before the next is kept over the one before it, which may be the only one the disk has.
         const latest = slots[0].generation >= slots[1].generation ? slots[0] : slots[1];
@@ -154,14 +161,18 @@ export class Store {
   // ---------------------------------------------------------------- kept
 
   // A kept file: magic (4) ‖ generation (8) ‖ length (4) ‖ bytes ‖ crc (4) of all after the magic.
-  static #slot(file: File): Slot {
+  // Nothing there is nothing kept; a read that gives less than the file holds fails, as one that throws does: it says
+  // nothing of what is there.
+  static #slot(file: File, name: string): Slot {
     const size = file.size();
+    if (size === 0) return { file, generation: 0 };
     const all = new Uint8Array(size);
-    if (size < 20 || file.read(all, 0) < size) return { file, generation: 0 };
+    const got = file.read(all, 0);
+    if (got < size) throw new Error(`${name} could not be read: ${got} of its ${size} bytes`);
     const v = new DataView(all.buffer);
-    const length = v.getUint32(12);
-    if (v.getUint32(0) !== KEPT_MAGIC || 20 + length > size || v.getUint32(16 + length) !== crc32(all.subarray(4, 16 + length))) {
-      return { file, generation: 0 };
+    const length = size < 20 ? 0 : v.getUint32(12);
+    if (size < 20 || v.getUint32(0) !== KEPT_MAGIC || 20 + length > size || v.getUint32(16 + length) !== crc32(all.subarray(4, 16 + length))) {
+      return { file, generation: 0, unsound: true };
     }
     return { file, generation: v.getUint32(4) * 2 ** 32 + v.getUint32(8), bytes: all.slice(16, 16 + length) };
   }

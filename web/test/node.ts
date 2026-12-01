@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { Node, spaceUrl, type Connect } from "../src/node.ts";
 import { Client, columns } from "../src/client.ts";
 import { MemoryVolume, Uncertain, type File } from "../src/volume.ts";
+import { Store } from "../src/store.ts";
 import { loadModule } from "../src/wasm.ts";
 import { timerInternals } from "../src/timers.ts";
 import { where } from "../src/ask.ts";
@@ -39,6 +40,64 @@ const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
   assert.equal(again.key, first.key);
   assert.equal(again.space, "ab".repeat(32));
   await again.close();
+}
+
+// Its key kept where it cannot be had whole, as a disk's damage may leave it, or a slot torn: it is the device's all the
+// same, and nothing stands in for it. The node does not start, and leaves what is there as it is; it never makes another.
+{
+  const volume = new MemoryVolume();
+  const first = await Node.open({ volume, module });
+  const key = first.key;
+  await first.close();
+  const slots = ["device.0", "device.1"];
+  const was = slots.map((name) => {
+    const f = volume.openNow!(name, false)!;
+    const all = new Uint8Array(f.size());
+    f.read(all, 0);
+    f.close();
+    return all;
+  });
+  const damage = (name: string, bytes: Uint8Array) => {
+    const f = volume.openNow!(name, true)!;
+    f.truncate(0);
+    f.write(bytes, 0);
+    f.flush();
+    f.close();
+  };
+  const now = () =>
+    slots.map((name) => {
+      const f = volume.openNow!(name, false);
+      const all = new Uint8Array(f?.size() ?? 0);
+      f?.read(all, 0);
+      f?.close();
+      return all;
+    });
+  // Both slots damaged; then the one its key was kept in, the other never written, as the first a device keeps.
+  assert(was.filter((bytes) => bytes.length > 0).length === 1, "its key was kept once, in one slot");
+  for (const damaged of [
+    [new Uint8Array(40).fill(7), new Uint8Array(25).fill(9)],
+    was.map((bytes) => new Uint8Array(bytes.length).fill(3)), // the one written, the other never
+  ]) {
+    damaged.forEach((bytes, i) => damage(slots[i], bytes));
+    await assert.rejects(Node.open({ volume, module, log: () => {} }), /neither device\.0 nor device\.1 whole/);
+    assert.deepEqual(now(), damaged, "what was kept of the device's key was written over");
+  }
+  was.forEach((bytes, i) => damage(slots[i], bytes));
+  const again = await Node.open({ volume, module });
+  assert.equal(again.key, key, "the device's key is not the one it was");
+  await again.close();
+}
+
+// And one kept whole that is not a key, being of the wrong length.
+for (const length of [31, 33]) {
+  const volume = new MemoryVolume();
+  const store = await Store.open(volume, 1 << 20);
+  store.keep("device", new Uint8Array(length).fill(5));
+  await store.close();
+  await assert.rejects(Node.open({ volume, module, log: () => {} }), new RegExp(`${length} bytes, not 32`));
+  const store2 = await Store.open(volume, 1 << 20);
+  assert.deepEqual(store2.kept("device").latest, new Uint8Array(length).fill(5), "a device's key of the wrong length was replaced");
+  await store2.close();
 }
 
 // Nonsense, or a roster that is not its space's, does not make a device of a space; and it can join one after.
