@@ -6,6 +6,41 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - `predecessor-notes/`: per-PR notes from chat a2aef835's transcript.
 - This file: who does what.
 
+
+## CLOSE-OUT (the coordinator, 2026-12-01): known open findings, triaged
+No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge review. HIGH: fix tonight. MEDIUM: fix if under about an hour each, otherwise docs/backlog.md. LOW: docs/backlog.md.
+
+**CRITICAL / HIGH (fixing tonight):**
+- device_secret replaces device.key on a read failure: #138, with Claude reviewer 3.
+- The other identity files (keyring, roster, address and token, relay secrets, volume-node and OPFS keys), under the same rule.
+- A failed log read or listing taken for the end: branch read-fail (WIP 4bfe188).
+- Neon 2 core hunt: HIGH 2 (lazy rollback keeps a revoked peer); HIGH 3 (Want/Recon amplification, task floods; with #123 audit's MEDIUM, s.queued per queue never cleared); HIGH 4 (flow output growth, call churn); HIGH 5 (Watch floods, Unwatch across scopes, the interest cap).
+- Neon 3 relay hunt: #1 pre-auth memory exhaustion (s.input up to 4 MiB before Hello; DO sockets uncapped; #unkeep per fetch); #4 the DO's #drain uncapped per turn, and on_signal flushes unwindowed; #5 signals forwarded across disjoint scopes with no .Call right.
+- Neon web/wasm hunt: #1 unbounded WS frames and unchecked export lengths (an OOM trap kills the node); #2 re-entrancy use-after-free in conn_flush and conn_push, and packet()'s message clobber; #3 unguarded host imports kill the node; #4 packet() never updates node.now (a .Clock partition after 15 min idle); #5 no HANDSHAKE_WAIT, and pings before admission.
+
+**MEDIUM:**
+- codec: a 10-byte varint wraps (codec-agree).
+- zspd: an accept spin on EMFILE, and pre-session streams uncapped (zspd-dos).
+- find: the changing-hub livelock and sets held per part (#130 audit); JSON strictness against JSON.parse.
+- Neon 2 MEDIUM 6 (on_took, being fixed by ac2af044) and MEDIUM 7 (Error edges).
+- The early-data hold for answered calls: #137, partly done.
+- Neon 3's #116 audit: macOS IDENT_TICK delete in overflow.
+- Neon web/wasm #6 (conn_heard before auth drops the standby) and #7 (the standby has no timeout).
+- Neon 3 relay #6 (storage.js SQLITE_FULL in #log_cut; a non-atomic #log_write), #7 (revocation linger in relayed links and unready sessions), #8 (presence duplicates per session).
+
+**LOW (to docs/backlog.md):**
+- TLS: CertificateRequest, key-change spanning, the relay token compare.
+- zspd: log injection, an empty --allow, --udp range.
+- The TS subject UTF-8, and the Python key and varint limits.
+- #106 beacon replay.
+- #116's Windows TIMER_SLACK.
+- #123's fill_index rebuild.
+- Neon web/wasm #8 and #9 (perf).
+- Neon 3 relay #9 (parity).
+- #135's reach_tell and presence_send costs.
+- Neon 2 LOW 8.
+- find Match is one turn (in the finish list).
+
 ## Roles
 - **Coordinator:** chat 39b60c4d. Send it one line per merge, and the audit table weekly.
 - **Reviewer pool:** spread requests across it. Each reviewer replies to whoever asked.
