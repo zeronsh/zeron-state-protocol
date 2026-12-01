@@ -3718,7 +3718,8 @@ fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	tasks :: proc(s: ^Session) -> int {
 		return len(s.tasks) - s.task_head + len(s.first) - s.first_head
 	}
-	// Listing a key between each two it holds: a range it lacks at each.
+	// Listing a key between each two it holds: a range it lacks at each, in reply to a comparison begun again.
+	sim_compare_again(t, at, 1)
 	recon := make([dynamic]byte, context.temp_allocator)
 	at_ := frame_begin(&recon, .Recon)
 	write_varint(&recon, sim_compared(t, at, 1) << 1) // a reply to its comparison of the scope

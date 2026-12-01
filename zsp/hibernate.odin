@@ -20,7 +20,7 @@ session_save :: proc(s: ^Session, w: ^[dynamic]byte) -> bool {
 	}
 	// Nor a reply owed to what it said in a comparison, which would be taken, woken, for one to a comparison begun since,
 	// of a name begun again: comparisons are not saved, and their names begin again.
-	if s.replies > 0 {
+	if replies_owed(s, between_steps = true) > 0 {
 		return false
 	}
 	// Nor a call it carries, which is not saved: woken, the node would number its next call as one the other side still

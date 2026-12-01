@@ -824,6 +824,17 @@ interest_add :: proc(s: ^Session, w: Watch, limit: u64, back: bool) -> ^Interest
 	if (!w.data && !w.live) || len(n.interests) >= MAX_INTERESTS {
 		return nil
 	}
+	// Nor more than its share for any one peer, as a relay's asked for live text by one over and over: else that one
+	// would have all there may be, and what anyone else asks for would go unasked. (A local client's are its own node's.)
+	if s.role == .Peer {
+		held := 0
+		for &it in n.interests {
+			held += int(it.session == s.id)
+		}
+		if held >= MAX_SESSION_INTERESTS {
+			return nil
+		}
+	}
 	n.next_watch += 1
 	append(&n.interests, Interest{id = INTEREST | n.next_watch, session = s.id, watch = w, limit = limit, limited = limit > 0, back = back})
 	it := &n.interests[len(n.interests) - 1]
@@ -874,7 +885,7 @@ interest_renew :: proc(n: ^Node, it: ^Interest) {
 				break
 			}
 		}
-		if interest_concerns(n, it.session, to) && !to.paused {
+		if interest_concerns(n, it.session, to) && interest_told(to, it) {
 			send_unwatch(to, old)
 			interest_send(to, it, tell = false)
 		}
@@ -891,10 +902,21 @@ interest_remove :: proc(n: ^Node, i: int) {
 		retain_released(n)
 	}
 	for to in n.sessions {
-		if interest_concerns(n, it.session, to) {
+		if interest_concerns(n, it.session, to) && interest_told(to, &it) {
 			send_unwatch(to, it.id)
 		}
 	}
+}
+
+// Whether an interest was said to a session, so that letting go of it is said there too: as interest_send says it, to a
+// peer that may read its scope and that is asked for its data or its live text, and not while the session is paused, as
+// all of them are let go of then. Not to anyone else, who would only be told of what is in a scope it may not read.
+@(private)
+interest_told :: proc(to: ^Session, it: ^Interest) -> bool {
+	if to.paused || .Read not_in session_rights(to, key_scope(it.watch.lo)) {
+		return false
+	}
+	return (it.watch.data && to.peer_full) || it.watch.live
 }
 
 // Announces an interest. Data comes from full peers; live frames come from anyone.

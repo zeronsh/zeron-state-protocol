@@ -401,7 +401,9 @@ old and would not otherwise hear.
 A watch subscribes to `lo ≤ key < hi`, within one scope; another with the same id replaces it. With a nonzero limit the owner moves `lo` up
 (if *back*) or `hi` down so that at most that many entries lie within. The watcher learns the result, and how many entries of the list lay
 before and after it at that moment, from Synced, which follows everything the watch was owed. A page before this one is a watch whose `hi` is this one's `lo`. A local client may have 1024
-watches standing, and a peer 16384.
+watches standing, and a peer 16384; one asked for again in place of another with its id is not one more. What a node asks its own
+peers for on its sessions' behalf, as a relay does of each device's live watches, comes to at most 16384 in all, and at most 4096
+for any one peer: beyond that, what a peer watches is not asked for upstream.
 
 With **data**, the owner brings the watcher level and then sends changes as they commit. *known* gives the watcher's own count and
 fingerprint of the range: equal, and there is nothing to send; a count of zero, and the owner sends everything; otherwise they reconcile. A
@@ -493,7 +495,8 @@ data *a* = row ‖ slot ‖ piece ‖ offset (8); the signature covers *a* ‖ 0
 behind the latest the receiver has seen, nor sixteen behind its clock. From a local client the stamp is zero, and the body at most 2¹⁶ − 128 bytes; between peers it is at most 2¹⁶.
 
 Live frames go only to watches with **live** that cover the row. A node forwards its clients' live watches to its peers, and a relay
-forwards each device's to the others, so a frame nobody will see is never sent. A node does not forward between peers unless it is a relay. A
+forwards each device's to the others, so a frame nobody will see is never sent: each only to a peer that may read its scope, and
+its Unwatch only where its Watch went; and a watch asked for again just as it stands is not forwarded again. A node does not forward between peers unless it is a relay. A
 writer seals a piece within about a second of beginning it; a reader drops live text unconfirmed for ten. Since frames from the middle of a
 piece are of no use to a reader that missed its start, a node that is not a relay keeps each open piece it sees from its start,
 as far as it goes on unbroken: its own clients' typing, and, piece by piece whatever road it came by, what peers send it. It
