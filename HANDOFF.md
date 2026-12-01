@@ -47,7 +47,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 - codec: a 10-byte varint wraps (codec-agree).
 - zspd: an accept spin on EMFILE, and pre-session streams uncapped (zspd-dos).
 - find: the changing-hub livelock and sets held per part (#130 audit); JSON strictness against JSON.parse.
-- Neon 2 MEDIUM 6 (on_took: ac2af044's took-bound, 945bf39; an over-count is clamped to what's in flight, a deliberate choice) and MEDIUM 7 (Error edges).
+- Neon 2 MEDIUM 6 (on_took): FIXED by #143 (ceb859a, ac2af044); an over-count is clamped to what's in flight, a deliberate choice and MEDIUM 7 (Error edges).
 - The early-data hold for answered calls: #137, partly done.
 - Neon 3's #116 audit: macOS IDENT_TICK delete in overflow.
 - Neon web/wasm #6 (conn_heard before auth drops the standby) and #7 (the standby has no timeout).
