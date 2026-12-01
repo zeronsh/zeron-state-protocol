@@ -505,8 +505,9 @@ a_row_written_across_the_end_of_a_right_refuses_only_what_came_after :: proc(t: 
 	testing.expectf(t, writer.acked == late && len(writer.refused) == 1 && writer.refused[0] == late, "acknowledged %v, refused %v of %v, %v", writer.acked, writer.refused[:], taken, late)
 }
 
-// Vouch's `as` is UTF-8 on write: invalid sequences (like 616cff or 616cfe) are refused at session_accept, node_write,
-// and cell_seal, while legacy sealed cells carrying non-UTF-8 `as` still open via cell_open as opaque bytes.
+// Vouch's `as` is UTF-8 on write: invalid sequences (like 616cff or 616cfe) are refused at session_accept and
+// node_write, while legacy sealed cells carrying non-UTF-8 `as` still open via cell_open as opaque bytes and
+// survive re-sealing and bundling unchanged.
 @(test)
 vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
 	state := seeded(47)
@@ -548,11 +549,7 @@ vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
 	put_u64(body[8:], list[1])
 	testing.expect(t, !node_write(&b.node, {{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("hi")}}, bad_as))
 
-	// 3. cell_seal refuses invalid UTF-8 `as`.
-	c_seal := Cell{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("hi")}
-	testing.expect(t, !cell_seal(&b.keys, &b.node.roster, &c_seal, 0, bad_as))
-
-	// 4. A legacy sealed+signed cell carrying non-UTF-8 `as` still opens cleanly, preserving its raw bytes.
+	// 3. A legacy sealed+signed cell carrying non-UTF-8 `as` still opens cleanly, preserving its raw bytes.
 	forge_as :: proc(k: ^Keyring, r: ^Roster, c: Cell, as_bytes: []byte) -> (out: Cell, ok: bool) {
 		out = c
 		scope := row_scope(c.row)
@@ -589,4 +586,132 @@ vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
 	testing.expect(t, cell_open(&a.keys, &a.node.roster, &sealed_ok, &by))
 	testing.expect_value(t, string(by.as), "al\uFFFD")
 }
+
+// A legacy cell whose `as` is not valid UTF-8 must not be dropped on epoch rotation (re-seal) and must still be
+// bundled by text_tidy with its `as` bytes preserved unchanged.
+@(test)
+legacy_non_utf8_as_survives_reseal_and_tidy :: proc(t: ^testing.T) {
+	state := seeded(48)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
+	defer sim_destroy(&s)
+	SHOWN :: Scope(2)
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	// Grant b Write+Vouch and c Read+Write in SHOWN (epoch 1).
+	{
+		a.node.now = sim_now(&s, a)
+		d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+		d.random = sim_random
+		draft_grant(&d, b.keys.device, b.keys.signer, SHOWN, {.Write, .Vouch})
+		draft_grant(&d, c.keys.device, c.keys.signer, SHOWN, {.Write})
+		bytes, ok := roster_sign(&a.keys, s.root, &d)
+		defer delete(bytes)
+		testing.expect(t, ok && node_adopt(&a.node, bytes) && node_adopt(&b.node, bytes) && node_adopt(&c.node, bytes))
+	}
+
+	forge_as :: proc(k: ^Keyring, r: ^Roster, cell: Cell, as_bytes: []byte) -> (out: Cell, ok: bool) {
+		out = cell
+		scope := row_scope(cell.row)
+		keys := keyring_scope(k, scope)
+		author := author_index(k, r) or_return
+		iv := aead_nonce(cell.stamp, cell.slot, u8(cell.kind))
+		w := make([dynamic]byte, context.temp_allocator)
+		write_varint(&w, author)
+		plain := make([dynamic]byte, context.temp_allocator)
+		write_bytes(&plain, as_bytes)
+		append(&plain, ..cell.body)
+		seal_append(&w, keys, &iv, cell_bind(&out), plain[:], 0)
+		sign_append(&w, k, cell_signed(&out, w[:])) or_return
+		out.body = w[:]
+		return out, true
+	}
+
+	legacy_as := []byte{0x61, 0x6c, 0xff}
+
+	// 1. Two competing rotations of SHOWN to epoch 2 (different random epoch-2 keys): b holds a legacy cell sealed
+	// under the losing epoch-2 key with non-UTF-8 `as`, then adopts the higher-serial roster, forcing sweep_step
+	// to re-seal the cell under the winning epoch-2 key.
+	a.node.now = sim_now(&s, a)
+	base_t := max(a.node.clock, a.node.now << 16)
+	d1 := draft_from(&a.node.roster, base_t)
+	d1.random = sim_random
+	draft_revoke(&d1, c.keys.device, SHOWN)
+	r_losing, ok1 := roster_sign(&a.keys, s.root, &d1)
+	defer delete(r_losing)
+	d2 := draft_from(&a.node.roster, base_t)
+	d2.random = sim_random
+	draft_revoke(&d2, c.keys.device, SHOWN)
+	r_winning, ok2 := roster_sign(&a.keys, s.root, &d2)
+	defer delete(r_winning)
+	testing.expect(t, ok1 && ok2)
+	p1, pok1 := roster_parse(r_losing, s.space)
+	p2, pok2 := roster_parse(r_winning, s.space)
+	defer roster_destroy(&p1)
+	defer roster_destroy(&p2)
+	testing.expect(t, pok1 && pok2)
+	if p1.serial > p2.serial {
+		r_losing, r_winning = r_winning, r_losing
+	}
+	testing.expect(t, node_adopt(&b.node, r_losing))
+
+	row := node_id(&b.node, SHOWN)
+	place_body: [24]byte
+	list := list_tag(keyring_scope(&b.keys, SHOWN), "a")
+	put_u64(place_body[:], list[0])
+	put_u64(place_body[8:], list[1])
+	put_u64(place_body[16:], 1)
+	p_cell, pok := forge_as(&b.keys, &b.node.roster, Cell{row, PLACE, .Place, node_stamp(&b.node), place_body[:]}, legacy_as)
+	v_cell, vok := forge_as(&b.keys, &b.node.roster, Cell{row, 16, .Value, node_stamp(&b.node), transmute([]byte)string("legacy-val")}, legacy_as)
+	testing.expect(t, pok && vok)
+	node_commit(&b.node, {p_cell, v_cell}, nil)
+
+	// Adopting the winning epoch-2 roster forces sweep_step to re-seal both cells under the new epoch-2 key.
+	testing.expect(t, node_adopt(&b.node, r_winning))
+	testing.expect_value(t, roster_scope(&b.node.roster, SHOWN).epoch, u32(2))
+
+	found_val := false
+	scan := row_scan(&b.node.store, row, 16, 16)
+	for got in row_next(&b.node.store, &scan) {
+		got := got
+		testing.expect(t, cell_lawful(&b.node.roster, &got))
+		by: By
+		testing.expect(t, cell_open(&b.keys, &b.node.roster, &got, &by))
+		testing.expect(t, string(by.as) == string(legacy_as))
+		testing.expect_value(t, string(got.body), "legacy-val")
+		found_val = true
+	}
+	testing.expect(t, found_val, "legacy non-UTF-8 cell was dropped during epoch rotation re-seal")
+
+	// 2. text_tidy must bundle LOOSE legacy pieces carrying non-UTF-8 `as` and preserve `as` on the resulting bundle.
+	txt: Text
+	defer text_destroy(&txt)
+	last_piece: Cell
+	for i in 0 ..< LOOSE {
+		st := node_stamp(&b.node)
+		st.salt = 0 if i == LOOSE - 1 else u64(i + 1) // ensure last piece triggers tidy's modulo gate
+		text_insert(&txt, text_len(&txt), transmute([]byte)string("a"), u64(i + 1))
+		body, _ := text_close(&txt, st)
+		sealed, sok := forge_as(&b.keys, &b.node.roster, Cell{row, 17, .Piece, st, body}, legacy_as)
+		testing.expect(t, sok)
+		node_commit(&b.node, {sealed}, nil)
+		last_piece = sealed
+	}
+	text_tidy(&b.node, last_piece, legacy_as)
+
+	found_bundle := false
+	scan2 := row_scan(&b.node.store, row, 17, 17)
+	for got in row_next(&b.node.store, &scan2) {
+		got := got
+		if got.kind != .Bundle {
+			continue
+		}
+		by: By
+		testing.expect(t, cell_open(&b.keys, &b.node.roster, &got, &by))
+		testing.expect(t, string(by.as) == string(legacy_as))
+		found_bundle = true
+	}
+	testing.expect(t, found_bundle, "text_tidy skipped bundling legacy non-UTF-8 pieces")
+}
+
 

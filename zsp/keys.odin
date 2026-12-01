@@ -2,7 +2,6 @@ package zsp
 
 import "core:crypto/ed25519"
 import "core:slice"
-import "core:unicode/utf8"
 
 // Key derivation, and the sealing of cells and frames.
 
@@ -147,7 +146,7 @@ cell_signed :: proc(c: ^Cell, body: []byte) -> []byte {
 // index in the roster precedes the seal and a signature follows it. The epoch is the latest unless given.
 @(require_results)
 cell_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = nil) -> bool {
-	if len(as) > MAX_AS || !utf8.valid_string(string(as)) {
+	if len(as) > MAX_AS {
 		return false
 	}
 	scope := row_scope(c.row)
