@@ -30,6 +30,7 @@ Node :: struct {
 	next_call:   u64,
 	recent:      [64]u64, // salts of live frames lately passed on
 	recent_at:   int,
+	live_seq:    u16, // sub-millisecond counter for outgoing live frame stamps
 	typing:      [dynamic]Typing, // pieces this node's clients are typing, as far as they have gone
 	host:        Host,
 	current:     ^Step, // the step under way, where storage may answer "not yet"
@@ -841,6 +842,16 @@ node_stamp :: proc(n: ^Node) -> (s: Stamp) {
 	node_random(n, salt[:])
 	n.clock = max(n.clock + 1, n.now << 16)
 	return {n.clock, get_u64(salt[:])}
+}
+
+// A fresh stamp anchored to this node's own wall clock, used for outgoing live frames so
+// remote cells cannot push live stamps ahead of peers.
+@(private, require_results)
+node_live_stamp :: proc(n: ^Node) -> Stamp {
+	salt: [8]byte
+	node_random(n, salt[:])
+	n.live_seq += 1
+	return {n.now << 16 | u64(n.live_seq), get_u64(salt[:])}
 }
 
 @(require_results)
