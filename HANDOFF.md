@@ -16,7 +16,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - The relay pre-auth memory plus the DO drain: #140 at 7eff8bb (12 MiB cap on unready sessions, exact reserve), back with Neon 3. HIGH 3 (stream hang): #147 MERGED (85963a0). Relay #5 (signal rights): #151 MERGED (718c140). LOW, for backlog: #147's drop-at-once can cut a graceful close's tail beyond 64 KiB on a slow link (no repro). zspd-dos plus its 3 LOWs: #141 MERGED (5800174). #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
   - web/wasm #1–#5: #154 MERGED (c350745). Next: redial-on-leader (Tier 2), then tab PR 2: ask helper. Then redial-on-leader (branch, Tier 2) and tab PR 2: ask helper.
 - Identity files: web #145 MERGED; native #153 MERGED (6504d2f; recovery docs in the README and docs/web.md); still to do: the WING-PC sharing-violation check for #138 and #153. Then read-fail PR 1 plus storage HIGH 2 and HIGH 3 (on branch read-fail, its full run on the priority slot; HIGH 2 narrowed: a first header torn with the log from 0 still opens). Then read-fail (branch read-fail, WIP 4bfe188), plus Neon 2's storage HIGH 2 and HIGH 3: hold helper.
-- #115 MERGED (6588bbc) after a mechanical rebase; zsp 329, the e2e roster tests and sim 1000 pass. HIGH 2 is #158 (3c1e14c, Tier 3, with Neon 2), and MEDIUM 7 is #159 (7d31129, Tier 2, merges on green); checks running. HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
+- #115 MERGED (6588bbc) after a mechanical rebase; zsp 329, the e2e roster tests and sim 1000 pass. HIGH 2 is #158, HELD by Neon 2: the torn rollback across node_switch (a HIGH, a re-judge skipped while staged; MEDIUM 2 and 3), so session_authorize must move outside the bringing session's mark. MEDIUM 7 is #159 (7d31129, Tier 2, merges on green). HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
 - HIGH 3, plus #123's MEDIUM and LOW: stalls helper. (f) and #76/#77 are dropped.
 - #125 (f905a21) and #126 (49b3de9) are rebased, with their scale runs rerunning: core helper. HIGH 5 plus LOW 8's session parts: #139 MERGED (28beca8), signed off by Neon 2. Its LOW (s.said_names unbounded) is being capped if trivial, otherwise it goes to backlog.
 - #137 MERGED (c963fe0). #143 (MEDIUM 6) MERGED (ceb859a). #142 MERGED. #132 MERGED.
@@ -48,7 +48,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - Burst loss: closed by #150 (docs; SPEC's bound kept; branch link-heard-by-send at 9fff000 kept for reference).
   - HIGH 3: inbound streams hang under backpressure on Close or revocation. e2e helper.
   - MEDIUM 4 and 5 (Ack and stream commit before validation): lan helper.
-  - MEDIUM 6–9 and LOW 10–11 (nbio): Neon 3 writes the fixes.
+  - MEDIUM 6–9 and LOW 10–11 (nbio): #160, which needs a WING-PC run before merge. MEDIUM 4 and 5 (pipe): #156, rebasing.
 
 **Scope rule (the coordinator):** Claude helpers do HIGHs and Tier 3 only, and stop when theirs merge. MEDIUMs go to Gemini:
 - Neon 2: storage MEDIUMs 4–7, LOW 8, and HIGH 1.
@@ -70,9 +70,9 @@ LOWs go to docs/backlog.md.
 **MAIN RED (ff37482 run 46563565516):**
 - Windows console_signals_stop_then_end: windows helper.
 - review_handshaking_bounded on Windows (after #141): e2e helper; revert that part of #141 if it's not a test-rule change within the hour.
-- host temp-left (Chrome files): ci helper.
+- host temp-left (Chrome files): #161 (chrome-tmp, its CI failing), taken over by the ci helper.
 - loop_times… cross-thread: #146 (control-based timer tests) merges on its Linux run.
-- A zspd test failure was taken for the zspd build, so Windows stopped early: selftest-all (fae6527) fixes it.
+- A zspd test failure was taken for the zspd build: FIXED by #164 (210be4f, selftest-all).
 
 **CI:** #144 MERGED (ff37482). Main's commits each run to the end (a group per sha); PRs run on Linux only; pushes only of main and batch/**. selftest-all and the rest of #70: ci helper.
 
