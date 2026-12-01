@@ -334,11 +334,18 @@ export class Store {
     return f !== undefined && f.read(into, at) === into.length;
   }
 
+  // Should a file not say how long it is, storage has failed, and nothing more is written: what the node is told then is
+  // never written after.
   logEnd(): number {
     let end = 0;
-    for (const [n, f] of this.#segments) {
-      const size = f.size();
-      if (size > 0) end = Math.max(end, n * this.segment + size);
+    try {
+      for (const [n, f] of this.#segments) {
+        const size = f.size();
+        if (size > 0) end = Math.max(end, n * this.segment + size);
+      }
+    } catch (e) {
+      this.#failed(e);
+      return 0;
     }
     for (const [n, h] of this.#held) if (h.length > 0) end = Math.max(end, n * this.segment + h.length);
     return end;

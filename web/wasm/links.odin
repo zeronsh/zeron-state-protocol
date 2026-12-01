@@ -140,7 +140,7 @@ links_open :: proc "c" (port: int, size: int) {
 	context = ctx()
 	udp.open = true
 	udp.port = port
-	if size >= 18 {
+	if size >= 18 && size <= len(message) {
 		a: pipe.Address
 		copy(a.ip[:], message[:16])
 		a.port = u16(message[16]) << 8 | u16(message[17])
@@ -167,19 +167,29 @@ links_announce :: proc "c" () {
 }
 
 // A packet lies in the buffer: from (16 bytes of address, and a port, big-endian, 2), the address of this machine's it
-// came to by IPv6 (16, zero if not said), and then the packet.
+// came to by IPv6 (16, zero if not said), and then the packet. Taken as of now, as what comes by a relay is: a node that
+// has had nothing else to do for a quarter of an hour would find the stamps of what a peer has written since too new.
 @(export)
 packet :: proc "c" (size: int) {
 	context = ctx()
-	if !udp.open || !started || size <= 34 {
+	defer free_all(context.temp_allocator)
+	b, ok := given(size, 35)
+	if !udp.open || !started || !ok || failed {
 		return
 	}
+	node.now = u64(now())
 	from: pipe.Address
-	copy(from.ip[:], message[:16])
-	from.port = u16(message[16]) << 8 | u16(message[17])
+	copy(from.ip[:], b[:16])
+	from.port = u16(b[16]) << 8 | u16(b[17])
 	local: [16]byte
-	copy(local[:], message[18:34])
-	udp_input(message[34:size], from, local)
+	copy(local[:], b[18:34])
+	// A copy: what is answered as it is read is sent by the host, which might hand in another before this is done with.
+	udp_input(slice.clone(b[34:], context.temp_allocator), from, local)
+	// What was committed goes to the files now, as what comes by a relay does (input).
+	zsp.store_flush(&node.store)
+	if zsp.store_wants_checkpoint(&node.store) {
+		sync()
+	}
 }
 
 @(private)
@@ -374,6 +384,7 @@ peer_opened :: proc(p: ^Peer, l: ^pipe.Link) {
 		if p.session != nil {
 			session := p.session
 			p.session = nil
+			session_ending(session)
 			zsp.session_close(session)
 		}
 		if p.link != nil {
@@ -411,6 +422,7 @@ peer_drop :: proc(p: ^Peer) {
 	if p.session != nil {
 		session := p.session
 		p.session = nil
+		session_ending(session)
 		zsp.session_close(session)
 	}
 	for l in ([]^pipe.Link{p.link, p.answer}) {

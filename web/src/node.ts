@@ -88,9 +88,9 @@ export interface NodeOptions {
   WebSocket?: typeof WebSocket;
   /**
    * Milliseconds a connection to a relay may be quiet before it is pinged, 45,000, and then has to answer, 15,000: for
-   * networks that forget sooner.
+   * networks that forget sooner. And one dialled has `handshake`, 15,000, to have a session the relay is ready for.
    */
-  keepalive?: { idle: number; wait: number };
+  keepalive?: { idle: number; wait: number; handshake?: number };
   /** UDP, for links straight to other devices; without it, everything goes through relays. */
   datagrams?: Datagrams;
   log?: (level: Level, text: string) => void;
@@ -113,7 +113,7 @@ interface Exports {
   opened(id: number): void;
   closed(id: number): void;
   tick(): number;
-  keepalive(idle: number, wait: number): void;
+  keepalive(idle: number, wait: number, handshake: number): void;
   relays_ready(): number;
   credential_set(size: number): void;
   segment(): number;
@@ -169,6 +169,11 @@ const DAY = 24 * 3600 * 1000;
 const LONGEST = 2 ** 31 - 1; // ms a timer may be set for: one set for longer goes off at once
 const PIECE = 64 << 10; // of what a client says, handed to the node at a time
 const DRAIN_POLL = 4; // ms between looks at a WebSocket's backlog, while it has one: nothing says when it drains
+const HANDSHAKE_WAIT = 15000; // ms a relay dialled has to be ready, as web/wasm/node.odin's handshake_wait
+// What a relay says in one WebSocket message, at most (SPEC.md §7): its handshake's answer, and then Noise transport
+// messages. One that says more is let go of, and what it said never handed to the node, which would have to hold it.
+const HANDSHAKE_2 = 48;
+const NOISE_MOST = 65535;
 const LEVELS: Level[] = ["debug", "info", "warning", "error", "error"];
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -177,7 +182,7 @@ const utf8 = new TextEncoder();
 
 type Conn =
   | { kind: "client"; receive: (data: Uint8Array) => void; closed: () => void; inflight: number; open: boolean; far: boolean }
-  | { kind: "socket"; ws: WebSocket };
+  | { kind: "socket"; ws: WebSocket; heard: number }; // binary messages, so far
 
 /** Where a relay keeps a space: its base URL with the space after it, a query the relay's proxy wants staying at the end. */
 export function spaceUrl(url: string, space: string): string {
@@ -215,6 +220,8 @@ export class Node {
   #onFailure?: (error: Error) => void;
   #keepsFailed = 0; // keys and rosters that could not be kept, which may or may not be found kept at the next start
   #toldFailure = false;
+  #inside = false; // in the node's core: see #instantiate
+  #events: (() => void)[] = []; // what a socket or UDP said while the core was busy, to be heard once it is not: see #event
 
   /**
    * Told once if the node stops of itself: storage has failed, and nothing more can be made durable. Told at once if it has
@@ -236,7 +243,7 @@ export class Node {
       throw new RangeError(`what is kept is kept for so many days, of none to ${KEEP_MOST_DAYS}, and so many bytes, of none or more`);
     }
     const wasm = this.#instantiate();
-    if (options.keepalive) wasm.keepalive(options.keepalive.idle, options.keepalive.wait);
+    if (options.keepalive) wasm.keepalive(options.keepalive.idle, options.keepalive.wait, options.keepalive.handshake ?? HANDSHAKE_WAIT);
     this.#credential = Node.#credentialBytes(options.credential);
     // A turn after everything already waiting: never a timer, which a browser holds back in a tab nobody looks at, by as
     // much as a minute, and which is made to wait four milliseconds when set from another; nor a microtask, which
@@ -638,7 +645,7 @@ export class Node {
 
   /** Resolves once the node is idle: everything said, everything durable, nothing waiting for a file; or it has stopped. */
   async settled(): Promise<void> {
-    while (!this.#stopped && (this.#scheduled || this.#later || this.#ticking || !this.store.settled || this.#deliveries.length > 0)) {
+    while (!this.#stopped && (this.#scheduled || this.#later || this.#ticking || !this.store.settled || this.#deliveries.length > 0 || this.#events.length > 0)) {
       await new Promise<void>((done) => this.#waiting.push(done));
     }
   }
@@ -718,8 +725,11 @@ export class Node {
 
   // ---------------------------------------------------------------- the module
 
+  // A pointer the core gave, which is unsigned: one past 2 GiB comes as below zero. None, for bytes to put there, is the
+  // core refusing to take them (its buffer).
   #bytes(ptr: number, len: number): Uint8Array<ArrayBuffer> {
-    return new Uint8Array(this.#wasm!.memory.buffer, ptr, len);
+    if (ptr === 0 && len > 0) throw new RangeError(`the node cannot take ${len} bytes at once`);
+    return new Uint8Array(this.#wasm!.memory.buffer, ptr >>> 0, len);
   }
 
   #put(data: Uint8Array): void {
@@ -728,9 +738,14 @@ export class Node {
 
   #instantiate(): Exports {
     const view = (ptr: number, len: number) => this.#bytes(ptr, len);
+    // Whatever whoever is told throws, the node goes on regardless: never thrown through it.
     const log = (level: Level, text: string) => {
-      if (this.#options.log) this.#options.log(level, text);
-      else if (level !== "debug") console[level === "warning" ? "warn" : level === "info" ? "log" : "error"]("zsp:", text);
+      try {
+        if (this.#options.log) this.#options.log(level, text);
+        else if (level !== "debug") console[level === "warning" ? "warn" : level === "info" ? "log" : "error"]("zsp:", text);
+      } catch {
+        // told nothing, then
+      }
     };
     const guard = <T>(f: () => T, otherwise: T | (() => T)): T => {
       try {
@@ -741,6 +756,23 @@ export class Node {
       }
     };
     const decoder = new TextDecoder();
+    // What could not be sent on a socket, or pinged, or dialled: let go of, as though it had closed, and heard of so once
+    // the core is done with what it was doing, which it does as it does of any connection lost. Never thrown through the
+    // core, which would be left in the midst of something.
+    const broken = (id: number, e: unknown) => {
+      log("warning", `a relay's socket failed: ${e instanceof Error ? e.message : e}`);
+      const c = this.#conns.get(id);
+      if (c?.kind === "socket") {
+        c.ws.onclose = c.ws.onerror = c.ws.onmessage = c.ws.onopen = null;
+        try {
+          c.ws.close();
+        } catch {
+          // gone already
+        }
+      }
+      this.#conns.delete(id);
+      this.#event(() => (this.#wasm!.closed(id), this.#kick()));
+    };
     const host = {
       log_write: (off: number, ptr: number, len: number) => guard(() => this.#store.logWrite(off, view(ptr, len)), false),
       log_read: (off: number, ptr: number, len: number) => guard(() => this.#store.logRead(off, view(ptr, len)), false),
@@ -757,19 +789,38 @@ export class Node {
       // Counted should it fail, for what was written of it may be read back at the next start, its flush failed.
       keep: (what: number, ptr: number, len: number) => guard(() => (this.#store.keep(what === 0 ? "keys" : "roster", view(ptr, len).slice()), true), () => (this.#keepsFailed++, false)),
       now: () => Date.now(),
-      dial: (id: number, ptr: number, len: number) => this.#dial(id, decoder.decode(view(ptr, len))),
-      send: (id: number, ptr: number, len: number) => this.#send(id, view(ptr, len)),
-      room: (id: number) => this.#room(id),
-      backlog: (id: number) => this.#backlog(id),
+      dial: (id: number, ptr: number, len: number) => {
+        try {
+          this.#dial(id, decoder.decode(view(ptr, len)));
+        } catch (e) {
+          broken(id, e);
+        }
+      },
+      send: (id: number, ptr: number, len: number) => {
+        try {
+          this.#send(id, view(ptr, len));
+        } catch (e) {
+          broken(id, e);
+        }
+      },
+      room: (id: number) => guard(() => this.#room(id), 0),
+      backlog: (id: number) => guard(() => this.#backlog(id), 0),
       ping: (id: number) => {
         const c = this.#conns.get(id);
-        if (c?.kind === "socket" && c.ws.readyState === 1) c.ws.send("ping");
+        try {
+          if (c?.kind === "socket" && c.ws.readyState === 1) c.ws.send("ping");
+        } catch (e) {
+          broken(id, e);
+        }
       },
       hangup: (id: number) => {
         const c = this.#conns.get(id);
         this.#conns.delete(id);
-        if (c?.kind === "socket") c.ws.close();
-        else if (c?.kind === "client" && c.open) (c.open = false), this.#deliveries.push([c, new Uint8Array(0)]);
+        if (c?.kind === "socket") {
+          // Nothing it says reaches the core after, nor that it closed, which the core has let go of already.
+          c.ws.onclose = c.ws.onerror = c.ws.onmessage = c.ws.onopen = null;
+          guard(() => c.ws.close(), undefined);
+        } else if (c?.kind === "client" && c.open) (c.open = false), this.#deliveries.push([c, new Uint8Array(0)]);
       },
       udp_send: (ip: number, port: number, ptr: number, len: number, from: number) =>
         guard(() => this.#options.datagrams?.send(view(ip, 16).slice(), port, view(ptr, len).slice(), from ? view(from, 16).slice() : undefined), undefined),
@@ -788,19 +839,21 @@ export class Node {
         }, undefined),
       // 24 bytes each: the address, its broadcast address or 0 (4), what the system says of it (1, as
       // web/wasm/links.odin's interfaces reads it), and 0 (3). As many as there is room for; how many there are.
-      udp_interfaces: (into: number, most: number) => {
-        const all = this.#options.datagrams?.interfaces() ?? [];
-        const list = all.slice(0, most);
-        const b = view(into, 24 * list.length);
-        list.forEach((i, k) => {
-          b.set(i.ip, 24 * k);
-          b.fill(0, 24 * k + 16, 24 * k + 24);
-          if (i.broadcast) b.set(i.broadcast, 24 * k + 16);
-          const v = i.v6;
-          if (v) b[24 * k + 20] = 1 | (+v.temporary << 1) | (+v.deprecated << 2) | (+v.tentative << 3) | (+v.duplicate << 4);
-        });
-        return all.length;
-      },
+      // Of what Datagrams says, only what is an address: 16 bytes, and a broadcast address of 4, or none.
+      udp_interfaces: (into: number, most: number) =>
+        guard(() => {
+          const all = (this.#options.datagrams?.interfaces() ?? []).filter((i) => i?.ip instanceof Uint8Array && i.ip.length === 16);
+          const list = all.slice(0, Math.max(0, most));
+          const b = view(into, 24 * list.length);
+          list.forEach((i, k) => {
+            b.set(i.ip, 24 * k);
+            b.fill(0, 24 * k + 16, 24 * k + 24);
+            if (i.broadcast instanceof Uint8Array && i.broadcast.length === 4) b.set(i.broadcast, 24 * k + 16);
+            const v = i.v6;
+            if (v) b[24 * k + 20] = 1 | (+v.temporary << 1) | (+v.deprecated << 2) | (+v.tentative << 3) | (+v.duplicate << 4);
+          });
+          return all.length;
+        }, 0),
       say: (level: number, ptr: number, len: number) => log(LEVELS[Math.min(4, Math.floor(level / 10))], decoder.decode(view(ptr, len))),
     };
     const odin_env = {
@@ -811,8 +864,56 @@ export class Node {
       ln: Math.log,
     };
     this.#instance = new WebAssembly.Instance(this.#options.module, { host, odin_env } as unknown as WebAssembly.Imports);
-    this.#wasm = this.#instance.exports as unknown as Exports;
+    // The core is called by one thing at a time, from first to last: never again from within what it calls, which it would
+    // meet in the midst of something, as a buffer it reads being moved or a connection it holds being let go of. What a
+    // socket or UDP says as the core calls them, as some say they closed as they are written to, waits until it is done
+    // (#event); anything else that calls it then is refused.
+    const wasm: Record<string, unknown> = {};
+    for (const [name, f] of Object.entries(this.#instance.exports)) {
+      if (typeof f !== "function") {
+        wasm[name] = f;
+        continue;
+      }
+      wasm[name] = (...args: unknown[]) => {
+        if (this.#inside) throw new Error(`the node was called from within itself (${name})`);
+        this.#inside = true;
+        try {
+          return (f as (...a: unknown[]) => unknown)(...args);
+        } finally {
+          this.#inside = false;
+        }
+      };
+    }
+    this.#wasm = wasm as unknown as Exports;
     return this.#wasm;
+  }
+
+  // What a socket or UDP said, heard now; or, should it be said while the core is busy, as it calls them, once it is
+  // not, in the order said. Whatever the core throws of it, as it would of what it was given garbled, stops it: never
+  // thrown on to whoever said it, the node going on in the midst of whatever it was doing.
+  #event(f: () => void): void {
+    if (this.#stopped) return;
+    if (this.#inside || this.#events.length > 0) {
+      if (this.#events.push(f) === 1) queueMicrotask(() => this.#heard());
+      return;
+    }
+    this.#hear(f);
+  }
+
+  #heard(): void {
+    while (this.#events.length > 0) {
+      if (this.#stopped) return void (this.#events.length = 0);
+      this.#hear(this.#events.shift()!);
+    }
+    if (!this.#scheduled && !this.#later && !this.#ticking) for (const done of this.#waiting.splice(0)) done(); // see settled
+  }
+
+  #hear(f: () => void): void {
+    try {
+      f();
+    } catch (e) {
+      this.#fail(new Error(`the node stopped, as what it was given threw: ${e instanceof Error ? e.message : e}`));
+    }
   }
 
   #start(space: Uint8Array): void {
@@ -836,18 +937,20 @@ export class Node {
     this.#space = hex(space.subarray(0, 32));
     const udp = this.#options.datagrams;
     if (udp) {
-      udp.listen((ip, port, data, local) => {
-        if (this.#stopped) return;
-        const b = this.#bytes(wasm.buffer(34 + data.length), 34 + data.length);
-        b.set(ip);
-        b[16] = port >> 8;
-        b[17] = port & 255;
-        b.fill(0, 18, 34);
-        if (local?.length === 16) b.set(local, 18);
-        b.set(data, 34);
-        wasm.packet(34 + data.length);
-        this.#kick();
-      });
+      udp.listen((ip, port, data, local) =>
+        this.#event(() => {
+          if (this.#stopped || ip?.length !== 16 || !(data?.length <= 65535)) return; // as no packet is
+          const b = this.#bytes(wasm.buffer(34 + data.length), 34 + data.length);
+          b.set(ip);
+          b[16] = port >> 8;
+          b[17] = port & 255;
+          b.fill(0, 18, 34);
+          if (local?.length === 16) b.set(local, 18);
+          b.set(data, 34);
+          wasm.packet(34 + data.length);
+          this.#kick();
+        }),
+      );
       const stun = udp.stun;
       const at = wasm.buffer(stun ? 18 : 0);
       if (stun) {
@@ -876,41 +979,58 @@ export class Node {
     } catch (e) {
       // Refused at once, as a ws:// relay from an https:// page is: lost, and tried again in a while, as any.
       this.#options.log?.("warning", `cannot reach a relay at ${url}: ${e instanceof Error ? e.message : e}`);
-      queueMicrotask(() => {
-        if (this.#stopped) return;
-        this.#wasm!.closed(id);
-        this.#kick();
-      });
+      queueMicrotask(() =>
+        this.#event(() => {
+          this.#wasm!.closed(id);
+          this.#kick();
+        }),
+      );
       return;
     }
     ws.binaryType = "arraybuffer";
-    this.#conns.set(id, { kind: "socket", ws });
-    ws.onopen = () => {
-      if (this.#conns.get(id)?.kind !== "socket") return;
-      this.#wasm!.opened(id);
-      this.#kick();
-    };
-    ws.onmessage = (e: MessageEvent) => {
-      if (this.#conns.get(id)?.kind !== "socket") return;
-      if (typeof e.data === "string") {
-        // Nothing is said in text but "pong", to a ping: whatever says anything else is not a relay to go on with.
-        if (e.data === "pong") this.#wasm!.heard(id);
-        else ws.close(), this.#lost(id);
-        return;
-      }
-      const data = new Uint8Array(e.data as ArrayBuffer);
-      this.#put(data);
-      this.#wasm!.input(id, data.length);
-      this.#kick();
-    };
-    ws.onclose = ws.onerror = () => this.#lost(id);
+    const c = { kind: "socket" as const, ws, heard: 0 };
+    this.#conns.set(id, c);
+    ws.onopen = () =>
+      this.#event(() => {
+        if (this.#conns.get(id) !== c) return;
+        this.#wasm!.opened(id);
+        this.#kick();
+      });
+    ws.onmessage = (e: MessageEvent) =>
+      this.#event(() => {
+        if (this.#conns.get(id) !== c) return;
+        if (typeof e.data === "string") {
+          // Nothing is said in text but "pong", to a ping: whatever says anything else is not a relay to go on with.
+          if (e.data === "pong") this.#wasm!.heard(id);
+          else this.#lost(id, true);
+          return;
+        }
+        const d: unknown = e.data;
+        const data = d instanceof ArrayBuffer ? new Uint8Array(d) : ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : undefined;
+        // Nor is anything said that no relay says, nor more than one says at once, which the node would have to hold.
+        if (!data || data.length > (c.heard++ === 0 ? HANDSHAKE_2 : NOISE_MOST)) return this.#lost(id, true);
+        this.#put(data);
+        this.#wasm!.input(id, data.length);
+        this.#kick();
+      });
+    ws.onclose = ws.onerror = () => this.#event(() => this.#lost(id));
   }
 
-  #lost(id: number): void {
+  // A connection gone, or let go of, `close` saying so, as what it said is no relay's.
+  #lost(id: number, close = false): void {
     const c = this.#conns.get(id);
     if (!c || this.#stopped) return;
     this.#conns.delete(id);
-    if (c.kind === "socket") c.ws.onclose = c.ws.onerror = c.ws.onmessage = c.ws.onopen = null;
+    if (c.kind === "socket") {
+      c.ws.onclose = c.ws.onerror = c.ws.onmessage = c.ws.onopen = null;
+      if (close) {
+        try {
+          c.ws.close();
+        } catch {
+          // gone already
+        }
+      }
+    }
     this.#wasm!.closed(id);
     this.#kick();
   }
@@ -1006,7 +1126,7 @@ export class Node {
       c.inflight -= data.length;
       if (c.open && c.inflight + data.length > HIGH / 2) this.#soon(); // it was waiting for room: let others have a turn first
     }
-    if (!this.#scheduled && !this.#later) for (const done of this.#waiting.splice(0)) done();
+    if (!this.#scheduled && !this.#later && this.#events.length === 0) for (const done of this.#waiting.splice(0)) done();
     if (thrown) throw thrown.error;
   }
 

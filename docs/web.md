@@ -374,6 +374,7 @@ builds `web/dist` (zsp.js, worker.js and node.wasm, side by side: each finds the
 | `test/mirror_model.ts` | structured state to its model, and what is asked about to what a node finds, as `luau/tests/mirror_model.luau` |
 | `test/store.ts` | what is said to be durable, through crashes at any moment, small segments, and files that open late |
 | `test/node.ts` | a device on its own |
+| `test/node_given.ts` | a node given what it should not be: sizes past its buffer, a relay that says more at once than one says, a socket or UDP that calls back from within what the node called, what it calls throwing, a relay that answers pings and never lets it in, and a link heard after a quarter of an hour with nothing to do |
 | `test/hold.ts` | a device's directory held against another device in this process and in another, and against zspd and zspd against it; let go of when its holder is killed; and refused on a file system other machines share |
 | `test/ws_close.ts` | a WebSocket a client closes, to the relay's Durable Object under workerd and to zspd, as a local client's and a peer's, answered with a close of the code it was closed with, or none, at once, and closed cleanly |
 | `test/credential.ts` | a device's credential given again and again, as every tab gives its own, and changed every 40 ms or 20, its relay refusing it or slow to answer: dialled no more than a dialler's waits allow, and nothing dialled cut short |
