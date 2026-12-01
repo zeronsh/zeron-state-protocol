@@ -139,6 +139,12 @@ store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 	}
 	r.next = t.ring
 	r.first = min(r.first, r.next)
+	for len(r.gone) > 0 && r.gone[len(r.gone) - 1].from >= r.first {
+		pop(&r.gone)
+	}
+	if r.known > r.first {
+		r.known = r.first
+	}
 }
 
 // What a step may change of its session, to be put back should the step be undone.
