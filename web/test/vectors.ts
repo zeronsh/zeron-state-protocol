@@ -22,6 +22,9 @@ type Vectors = {
   keys: { key: string; wire: string }[];
   lists: { scope: number; list_key: string; name: string; tag: string }[];
   texts: { cells: Cell[]; text: string }[];
+  varints_refused: string[];
+  keys_refused: string[];
+  texts_refused_op: { cells: Cell[]; text: string; waiting: number }[];
   local_call: { id: number; device: string; scope: number; method: string; for: string; urgency: number; first: string; frame: string };
   credit: { id: number; callee: boolean; bytes: number; frame: string };
   json: { name: string; path: string; input: string; values: JsonValue[] }[];
@@ -138,6 +141,17 @@ for (const [i, v] of vectors.texts.entries()) {
     assert.equal(t.waiting.length, 0, `text ${i + 1} still waits`);
     assert.equal(text.read(t), v.text, `text ${i + 1}`);
   }
+}
+
+// What every implementation refuses: varints beyond 2^64 - 1 or of more than ten bytes, keys of more than 40 bytes; and a
+// text whose operation says such a varint comes to what it comes to without it, its piece waiting.
+for (const wire of vectors.varints_refused) assert.throws(() => codec.varint(codec.reader(codec.unhex(wire))), codec.Malformed, `the varint ${wire}`);
+for (const wire of vectors.keys_refused) assert.throws(() => codec.key(codec.reader(codec.unhex(wire))), codec.Malformed, `the key ${wire}`);
+for (const [i, v] of vectors.texts_refused_op.entries()) {
+  const t = text.create();
+  for (const c of v.cells) text.apply(t, c.kind, codec.binaryFromHex(c.stamp), codec.unhex(c.body));
+  assert.equal(t.waiting.length, v.waiting, `refused text ${i + 1}: what waits`);
+  assert.equal(text.read(t), v.text, `refused text ${i + 1}`);
 }
 
 // Writers here agree with each other, live frames and all.

@@ -62,6 +62,23 @@ for i, v in vectors.texts do
 	end
 end
 
+-- What every implementation refuses: varints beyond 2^64 - 1 or of more than ten bytes, keys of more than 40 bytes; and a
+-- text whose operation says such a varint comes to what it comes to without it, its piece waiting.
+for _, wire in vectors.varints_refused do
+	assert(not pcall(codec.varint, codec.reader(bytes(wire))), `the varint {wire} was taken`)
+end
+for _, wire in vectors.keys_refused do
+	assert(not pcall(codec.key, codec.reader(bytes(wire))), `the key {wire} was taken`)
+end
+for i, v in vectors.texts_refused_op do
+	local t = text.new()
+	for _, c in v.cells do
+		text.apply(t, c.kind, bytes(c.stamp), bytes(c.body))
+	end
+	assert(#t.waiting == v.waiting, `refused text {i}: {#t.waiting} wait, not {v.waiting}`)
+	assert(text.read(t) == v.text, `refused text {i}: {text.read(t)} should be {v.text}`)
+end
+
 -- Writers here agree with each other, live frames and all.
 local function random(): string
 	return string.pack(">I4I4", math.random(0, 2147483647) * 2 + 1, math.random(0, 2147483647) * 2 + 1)

@@ -152,5 +152,28 @@ for (const c of v.cells) {
   assert.deepEqual(frame(16, varint((k.id << 1) | (k.callee ? 1 : 0)), Buffer.from([4]), varint(k.bytes)), bytes(k.frame));
 }
 
+// Varints and keys as SPEC has them, read here as nothing else here reads them: a varint is ten bytes at most, its tenth 0
+// or 1, and a key 40 bytes at most, so that what would be more is refused rather than taken for something else.
+{
+  const readVarint = (b) => {
+    let x = 0n;
+    for (let i = 0; i < 10; i++) {
+      if (i >= b.length) throw new Error("cut short");
+      if (i === 9 && b[i] > 1) throw new Error("beyond 2^64 - 1");
+      x |= BigInt(b[i] & 127) << BigInt(7 * i);
+      if (b[i] < 128) return x;
+    }
+    throw new Error("more than ten bytes");
+  };
+  const readKey = (b) => {
+    if (b[0] === 255) return "max";
+    if (b[0] > 40) throw new Error("more than 40 bytes");
+    return b.subarray(1, 1 + b[0]);
+  };
+  for (const w of v.varints_refused) assert.throws(() => readVarint(bytes(w)), undefined, `the varint ${w}`);
+  assert.equal(readVarint(bytes("ffffffffffffffffff01")), 2n ** 64n - 1n, "the largest varint");
+  for (const w of v.keys_refused) assert.throws(() => readKey(bytes(w)), undefined, `the key ${w}`);
+}
+
 // A whole session against a live relay is tests/end_to_end.py's business.
 console.log("ok");

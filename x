@@ -243,6 +243,7 @@ test)
 	step vectors cmp build/vectors.json vectors/vectors.json
 	step vectors-js node tests/vectors.mjs vectors/vectors.json
 	step vectors-luau lune run luau/tests/vectors.luau vectors/vectors.json
+	step vectors-python $PYTHON -B tests/vectors.py vectors/vectors.json
 	step luau-client lune run luau/tests/client.luau
 	step luau-arriving lune run luau/tests/arriving_test.luau
 	# Structured state held to a model, with its shortcuts and without: side by side, as each is a minute or so.
