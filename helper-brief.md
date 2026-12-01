@@ -149,3 +149,7 @@ The token's 5,000 calls an hour are shared by every agent, and polling CI used t
 
 ## Priority slot (close-out, 2026-12-01)
 `SLOT_PRIO=1 slot CMD` may also take a reserved slot "p". Use it ONLY when the owner says so, for a CRITICAL or HIGH fix's test run. Everything else uses plain `slot`.
+
+
+## home-laptop offline (2026-12-01)
+home-laptop is offline. Don't queue for it or wait on it. macOS coverage comes from main's CI macOS job; a macOS-specific change waits for that job on main.
