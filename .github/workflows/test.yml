@@ -1,14 +1,23 @@
 name: test
-on: [push, pull_request]
-concurrency: # a branch's newer run takes the place of its older ones; every run of main is seen through
-  group: test-${{ github.ref }}
+# Pushes are tested on main and batch/** only: a branch with a PR is tested as the PR, once, not again as a push.
+on:
+  push:
+    branches: [main, "batch/**"]
+  pull_request:
+# Every commit of main is run to the end, in a group of its own: a group holds one run waiting, which a newer one takes
+# the place of, so main's runs sharing one were cancelled while they waited. A PR's newer run takes the place of its older.
+concurrency:
+  group: test-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # A PR on Linux alone, the fast signal: its platform code is run on macOS and Windows machines before it is pushed,
+        # and main, run on all three, is where what they miss shows. GitHub's free runners take few jobs at once (macOS
+        # fewest), and PRs on all three left main's runs waiting behind them.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
