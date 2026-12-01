@@ -65,7 +65,7 @@ LOWs go to docs/backlog.md.
   - HIGH 4: text_piece is missing the open-piece guard (divergence).
   - HIGH 5: roster fork, cell_reopen uses the wrong roster (deletes own cells).
   - MEDIUM 6 (session_load keeps revoked watches), MEDIUM 7 (Unwatch flushes unwindowed), LOW 8 (store_end rollback leaves r.gone), LOW 9 (cell_lawful's minimum length).
-  - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9: #155 MERGED (c64bbd6). HIGH 4: #157 MERGED (617ed53). Next from Neon: HIGH 3, then MEDIUM 6 and 7, then LOW 8.
+  - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9: #155 MERGED (c64bbd6). HIGH 4: #157 MERGED (617ed53). HIGH 3: #165 (dd403f93), with Claude reviewer 3. Next from Neon: MEDIUM 6 and 7, then LOW 8.
 
 **MAIN RED (ff37482 run 46563565516):**
 - Windows console_signals_stop_then_end: windows helper.
