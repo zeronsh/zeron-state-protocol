@@ -7,6 +7,75 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - This file: who does what.
 
 
+
+## FINAL SUMMARY of the close-out (2026-12-01, ~07:45Z; owner chat a40288b5)
+
+**Merged on 2026-12-01: 64 PRs, #115 to #196** (`gh pr list --state merged --search "merged:>=2026-12-01"`). One of them, #160, was reverted by #195. main is ce2d6c7.
+- **Criticals:**
+  - identity files never remade over unreadable ones: #138, #145, #153 (WING-PC sharing-violation check passed);
+  - relay pre-auth memory: #140;
+  - web/wasm hardening: #154;
+  - read-fail plus storage HIGH 2 and 3: #189;
+  - core HIGH 2: #158;
+  - HIGH 2b/2c, the signed-scope mitigations: #166;
+  - HIGH 3: #165 and #168;
+  - HIGH 4: #183;
+  - HIGH 5: #139;
+  - storage HIGH 1: #172;
+  - narrowed HIGH 1: #167.
+- **Networking and relay:** #141, #147, #148, #149, #151, #156, #169.
+- **Storage MEDIUMs and LOWs:** #174, #177, #180, #181.
+- **Core MEDIUMs and LOWs:** #137, #142, #143, #155, #157, #159, #173, #176.
+- **Codec:** #190 (varints over 2^64, Live.offset, UTF-8 refused on write and tolerated on read).
+- **find:** #185, #186, #188, #191.
+- **Mirror:** #125, #126.
+- **Web:** #170.
+- **Test and CI hygiene, for main red:**
+  - #132, #144, #146, #162, #163, #164, #171, #175, #179, #182, #192, #193, #194;
+  - #196 (a sweep of every bare wall-clock bound in the tests);
+  - plus #178 and #187 (regressions taken from reviewers' probes).
+- **Docs:** #150, #152, #184 (docs/backlog.md).
+
+**In docs/backlog.md:**
+- two open HIGHs: 2a (closed-epoch-bounds design) and the rest of core HIGH 1;
+- #160's nbio MEDIUMs, being re-landed;
+- writes-off-loop, mono-deadlines, #56/#47 (closed unmerged), #70 (closed unmerged), and tab PR 2;
+- the LOWs;
+- every branch kept, with what it holds.
+
+**Still in flight at the time of writing:**
+- #160's re-land by Neon 3: it fixes a real kqueue bug (`_exec` not resetting `op._impl`). Branch batch/nbio-160 is in CI run 46594603556. The PR opens once its macOS job is green; Claude reviewer 3 gives it a quick read, then it merges.
+
+**main on the three OSes:** no single main commit has finished green on all three yet. macOS and Windows jobs queue for hours. Every red seen today has a cause, and a fix that has merged:
+- **Linux:** green at d70e15f, 02cd9ed and 46d4e10.
+  - Earlier reds: temp-left before #161, the power sim before #171, curl 618 before #182, selftest before #192.
+- **Windows:** green at d70e15f and 02cd9ed.
+  - Earlier reds: temp-left before #193.
+  - One tab_credential timeout (`not in time: one set as the old expires is presented`, a 20 s wait after a relay restart) at 46d4e10, the #160 revert. That revert does touch Windows nbio, so watch the next Windows runs. If it recurs, look at the revert first.
+- **macOS:** no green run yet.
+  - Reds before #194 (Chrome's singleton socket outside TMPDIR) and #195 (#160's tests).
+  - The first commit with both is 46d4e10; its run and the later ones are queued.
+- **Next step:** whoever reads this, report to the coordinator (39b60c4d) once one main commit is green on all three.
+
+**Cleanup done:**
+- 180 merged branches deleted: each one's tip matched what its PR merged, or was superseded by merged work.
+- 30 kept, listed in docs/backlog.md.
+- All local worktrees removed, except audit-log. Uncommitted helper diffs are saved in notes/leftover-diffs/.
+- On dev: an orphaned test Chrome (about 4 h, its parent gone) stopped, and /tmp's zsp-*, Chromium and Chrome leftovers removed. zsp-slots is the slot tool's state, and is kept.
+- On WING-PC: 681 zsp-* folders and files removed from %TEMP%. scoped_dir* left alone: other Chrome-based apps make them too.
+- home-laptop: offline, not cleaned.
+
+**Decisions made on the coordinator's behalf:** see the DECISIONS section below.
+- #190: refuse UTF-8 on write, tolerate on read.
+- #183: a peer's code-0 fault is taken as Lost.
+- #189: segment 0 made durable before segment 1, so a lost tree can be told from a power cut.
+- #160: reverted under the red-main rule, and re-landed from a batch/** branch.
+- **Held for the user:** a hard UTF-8 cut-over, if ever wanted, needs a format version bump. Nothing else.
+
+**Agents:**
+- Gemini: Neon (58730fc7), Neon 2 (c2a6d2f1) and Neon 3 (f4b9d909), plus the codec, find, clock and 2b/2c fixers. All are done except Neon 3, on the #160 re-land.
+- Claude: reviewer 3 (bda6db37) is standing by. The Claude helpers have finished or were stopped.
+
 ## STATUS 2026-12-01 ~05:45Z (newest first; this block supersedes older lines below where they disagree)
 - **Merged since 04:00Z (main c1c3bab):**
   - #169 relay storage and revocation; #165 Synced bounds; #167 narrowed live freshness;
