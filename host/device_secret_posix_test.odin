@@ -15,8 +15,8 @@ save_new_without_links :: proc(t: ^testing.T) {
 	testing.expect(t, err == nil)
 	defer delete(dir)
 	defer os.remove_all(dir)
-	save_new_links = false
-	defer save_new_links = true
+	save_new_unlinked = true
+	defer save_new_unlinked = false
 	first, made := device_secret(dir)
 	testing.expect(t, made, "no secret made where links are not had")
 	again, read := device_secret(dir)
