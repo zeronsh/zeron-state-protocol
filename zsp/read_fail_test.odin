@@ -166,13 +166,44 @@ store_opens_on_a_first_header_torn :: proc(t: ^testing.T) {
 	testing.expect(t, store_open(&s, memory_disk(&m)), "the store did not open on its log, its first header torn")
 	testing.expect_value(t, census(&s).cells.count, held)
 	store_close(&s)
-	// Without the log's start, a torn single header is not taken for an empty store.
+	// Without the log's start while a later segment remains, a torn single header is not taken for an empty store.
+	marker := [1]byte{1}
+	testing.expect(t, memory_disk(&m).log_write(&m, SEGMENT, marker[:]))
 	if seg0, ok := m.log[0]; ok {
 		delete(seg0)
 		delete_key(&m.log, 0)
 	}
 	testing.expect(t, !store_open(&s, memory_disk(&m)), "the store opened with its only header torn and no log start")
 	store_close(&s)
+}
+
+// A new store whose first checkpoint was taken with nothing in its log (e.g. a first roster) and whose single header
+// write tore still opens as new: nothing could have been lost. Both header pages holding garbage is still refused.
+@(test)
+store_opens_when_first_header_is_torn_on_an_empty_log :: proc(t: ^testing.T) {
+	m: Memory_Disk
+	defer memory_disk_destroy(&m)
+	s: Store
+	testing.expect(t, store_open(&s, memory_disk(&m)))
+	s.serial = 1
+	testing.expect(t, store_checkpoint(&s))
+	gen := s.generation
+	store_close(&s)
+	pg := m.pages[Page_No(gen % HEADER_PAGES)]
+	b := ([^]byte)(pg)[:size_of(Page)]
+	for i in 24 ..< 512 {
+		b[i] = 0
+	}
+	again: Store
+	testing.expect(t, store_open(&again, memory_disk(&m)), "a new store whose first header was torn, with nothing in its log, does not open")
+	store_close(&again)
+	// Both header pages holding garbage on an empty log is not one torn write and is still refused.
+	other := new(Page)
+	([^]byte)(other)[0] = 0xff
+	m.pages[Page_No((gen + 1) % HEADER_PAGES)] = other
+	refused: Store
+	testing.expect(t, !store_open(&refused, memory_disk(&m)), "a store with both header pages damaged on an empty log opened as new")
+	store_close(&refused)
 }
 
 // A store whose headers are gone (e.g. a deleted or empty tree file) while its log has already dropped segment 0
