@@ -13,8 +13,8 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 **Who has what (2026-12-01, close-out; helpers are in-session agents of chat a40288b5; branches on origin):**
 - Critical:
   - #138 device-secret: MERGED (e65265b), signed off by Claude reviewer 3; the Windows sharing-violation run on WING-PC is pending (hold helper).
-  - The relay pre-auth memory plus the DO drain: #140 HELD by Neon 3 (a 40-byte Hello first still allows the 4 MiB s.input OOM; the MEDIUM is eviction running #unkeep; the LOW is MAX_HELLO+16). e2e helper fixing. zspd-dos plus its 3 LOWs: #141 MERGED (5800174). #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
-  - web/wasm #1–#5: #154 (92fd322, Tier 3), with Neon. Then redial-on-leader (branch, Tier 2) and tab PR 2: ask helper.
+  - The relay pre-auth memory plus the DO drain: #140 at 7eff8bb (12 MiB cap on unready sessions, exact reserve), back with Neon 3. HIGH 3 (stream hang): #147 (c6e6e3c). Relay #5 (signal rights): #151 (7d5ed70, Tier 3). Both with Claude reviewer 3. zspd-dos plus its 3 LOWs: #141 MERGED (5800174). #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
+  - web/wasm #1–#5: #154 HELD by Neon (a MEDIUM: ready taken for admitted, so a stalled relay is never dropped; 2 nits); ask helper fixing. Then redial-on-leader (branch, Tier 2) and tab PR 2: ask helper.
 - Identity files: web #145 MERGED; native #153 MERGED (recovery docs in the README and docs/web.md); still to do: the WING-PC sharing-violation check for #138 and #153. Then read-fail PR 1 plus storage HIGH 2 and HIGH 3 (on branch read-fail, its full run on the priority slot; HIGH 2 narrowed: a first header torn with the log from 0 still opens). Then read-fail (branch read-fail, WIP 4bfe188), plus Neon 2's storage HIGH 2 and HIGH 3: hold helper.
 - #115 rebased to fe329de (range-diff mechanical: ten of eleven commits identical, one hunk beside replies_owed); its checks are running, then it merges on Neon's sign-off. HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
 - HIGH 3, plus #123's MEDIUM and LOW: stalls helper. (f) and #76/#77 are dropped.
@@ -66,7 +66,7 @@ LOWs go to docs/backlog.md.
   - HIGH 4: text_piece is missing the open-piece guard (divergence).
   - HIGH 5: roster fork, cell_reopen uses the wrong roster (deletes own cells).
   - MEDIUM 6 (session_load keeps revoked watches), MEDIUM 7 (Unwatch flushes unwindowed), LOW 8 (store_end rollback leaves r.gone), LOW 9 (cell_lawful's minimum length).
-  - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9 are #155 (29ac1eed), queued with Claude reviewer 3.
+  - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9: #155 MERGED (c64bbd6).
 
 **CI:** #144 MERGED (ff37482). Main's commits each run to the end (a group per sha); PRs run on Linux only; pushes only of main and batch/**. selftest-all and the rest of #70: ci helper.
 
