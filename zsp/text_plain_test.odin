@@ -162,6 +162,9 @@ plain_text_piece :: proc(t: ^Plain_Text, id: u64, stamp: Stamp, ops: []byte) -> 
 	if id == 0 {
 		return .Same // the edge of the document is nobody's piece
 	}
+	if id == t.open {
+		return .Rebuild // a sealed piece cannot claim the writer's own open piece
+	}
 	p, known := t.pieces[id]
 	if known && p.stamp == stamp {
 		return .Same
@@ -172,7 +175,13 @@ plain_text_piece :: proc(t: ^Plain_Text, id: u64, stamp: Stamp, ops: []byte) -> 
 			return .Rebuild
 		}
 		id = stamp.salt
-		if id == 0 || id in t.pieces {
+		if id == 0 {
+			return .Same
+		}
+		if id == t.open {
+			return .Rebuild
+		}
+		if id in t.pieces {
 			return .Same
 		}
 		p = {}

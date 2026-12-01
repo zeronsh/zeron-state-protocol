@@ -318,6 +318,42 @@ for (let seed = FIRST; seed < FIRST + LONG; seed++) {
   assert(read.length === 7 && read.includes("q") && read.includes("J") && !read.includes("K") && !read.includes("L"), `the text is ${read}`);
   seeds.push({ seed: 0, ops, out: world.out });
 }
+// A sealed piece whose id (or re-keyed salt on collision) names the piece still open here asks for a rebuild rather
+// than taking over the open piece or being dropped. Held to text.luau as every seed is.
+{
+  const world = new World();
+  const ops: Op[] = [];
+  const run = (op: Op) => {
+    ops.push(op);
+    world.step(op);
+  };
+  const insert = (bytes: string) => "\x01\0\0" + String.fromCharCode(bytes.length) + bytes;
+  const openId = "O".repeat(8);
+  const baseId = "B".repeat(8);
+  const s1 = codec.u64(1 * 65536) + "1".repeat(8);
+  const s2 = codec.u64(2 * 65536) + "2".repeat(8);
+  const s3 = codec.u64(3 * 65536) + openId;
+  // Writer 0 opens openId; incoming piece with id === openId must rebuild.
+  run({ o: "insert", w: 0, pos: 0, bytes: codec.hex(utf8.encode("alice")), fresh: codec.hex(openId) });
+  run({ o: "cell", w: 0, kind: 4, stamp: codec.hex(s2), body: codec.hex(codec.bytesOf(openId + insert("evil"))) });
+  const direct = text.apply(world.writers[0], 4, s2, codec.bytesOf(openId + insert("evil")));
+  assert.equal(direct, "rebuild", "direct id === t.open collision did not rebuild");
+  assert.equal(world.writers[0].open, openId, "open piece was cleared");
+  assert.equal(world.writers[0].pieces.get(openId)?.stamp, "", "open piece was stamped by incoming cell");
+  assert.equal(text.read(world.writers[0]), "alice", "open piece was corrupted by incoming cell");
+  run({ o: "apply", w: 0, c: 0 });
+  // Writer 1 has sealed baseId and open openId; incoming piece with id === baseId and salt === openId must rebuild.
+  run({ o: "cell", w: 1, kind: 4, stamp: codec.hex(s1), body: codec.hex(codec.bytesOf(baseId + insert("base"))) });
+  run({ o: "apply", w: 1, c: 1 });
+  run({ o: "insert", w: 1, pos: 4, bytes: codec.hex(utf8.encode("alice")), fresh: codec.hex(openId) });
+  run({ o: "cell", w: 1, kind: 4, stamp: codec.hex(s3), body: codec.hex(codec.bytesOf(baseId + insert("evil2"))) });
+  const rekeyed = text.apply(world.writers[1], 4, s3, codec.bytesOf(baseId + insert("evil2")));
+  assert.equal(rekeyed, "rebuild", "re-keyed salt === t.open collision did not rebuild");
+  assert.equal(world.writers[1].pieces.get(openId)?.stamp, "", "open piece was stamped on re-keyed collision");
+  run({ o: "apply", w: 1, c: 2 });
+  world.end();
+  seeds.push({ seed: -1, ops, out: world.out });
+}
 const ran = performance.now();
 
 const input = JSON.stringify({ seeds: seeds.map((s) => ({ ops: s.ops.map((op) => ({ ...op, w: op.w + 1, ...(op.o === "apply" || op.o === "live" ? lua(op) : {}) })) })) });
