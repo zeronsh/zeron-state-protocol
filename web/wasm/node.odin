@@ -44,8 +44,18 @@ foreign host {
 // does not answer in so long is gone.
 ping_idle: f64 = 45_000
 pong_wait: f64 = 15_000
+// Milliseconds from dialling a relay to a session it is ready for, or, standing by, has let in, at most: one that is not by
+// then, its handshake stalled or never begun, or its relay saying its hello and answering pings and going no further, is
+// let go of, and dialled again in a while, as any that fails. As host/stream.odin's HANDSHAKE_WAIT.
+handshake_wait: f64 = 15_000
 SYNC_MOST :: 100 * time.Millisecond // the longest a commit waits to share a sync with others
 MAX_PLAIN :: 60 << 10 // per Noise message
+// What a relay says in one WebSocket message, at most (SPEC.md §7): its handshake's answer (zsp.HANDSHAKE_2), and then
+// Noise transport messages of no more than this. The host lets go of a relay that says more, and never hands it in.
+NOISE_MOST :: 65535
+// The most the host is to hand in at once: no more than the start's two rosters whole and the keys kept, by far; so that
+// nothing it is given, however garbled, has the node take memory it never gives back.
+MAX_GIVEN :: 64 << 20
 PAGES_KEPT :: 2048 // of each kind, before the coldest are let go
 FIND_LINGER :: 10 * time.Second
 
@@ -60,6 +70,7 @@ Conn :: struct {
 	gone:      bool, // the host has been told to let go of it
 	admitted:  bool, // its session has been ready
 	gen:       u64, // of the credential its session presented
+	due:       f64, // a relay's, to have a session ready, or standing by to be let in, by: see handshake_wait; 0 once it has
 }
 
 Dialer :: struct {
@@ -98,6 +109,7 @@ sync_due: Maybe(time.Tick)
 found: ^Found
 failed: bool
 started: bool
+clock_said: bool // that a session ended for clocks that disagree: said once, as zspd says it
 kept_roster: bool // since adopting began: what says whether a roster was taken is whether it was kept
 
 @(private)
@@ -194,12 +206,25 @@ wipe :: proc(size: int) {
 	}
 }
 
-// Where the host should put bytes for the next call.
+// Where the host should put bytes for the next call; nil should it ask for less than none or more than MAX_GIVEN, or for
+// more than can be had, when it puts nothing there.
 @(export)
 buffer :: proc "c" (size: int) -> [^]byte {
 	context = ctx()
-	resize(&message, size)
+	if size < 0 || size > MAX_GIVEN || resize(&message, size) != nil {
+		return nil
+	}
 	return raw_data(message)
+}
+
+// What the host says it put in the buffer: nothing, ok false, should it say less than none or more than the buffer holds,
+// whatever it is garbled by.
+@(private)
+given :: proc(size: int, least := 0) -> ([]byte, bool) {
+	if size < least || size > len(message) {
+		return nil, false
+	}
+	return message[:size], true
 }
 
 // The start of the buffer, which may have moved.
@@ -369,24 +394,25 @@ member :: proc "c" () -> bool {
 genuine :: proc "c" (size: int) -> bool {
 	context = ctx()
 	defer free_all(context.temp_allocator)
-	b := message[:size]
-	if len(b) < 38 {
+	b, ok := given(size, 38)
+	if !ok {
 		return false
 	}
 	space: zsp.Key32
 	copy(space[:], b[6:38])
-	r, ok := zsp.roster_parse(b, space)
-	if ok {
+	r, sound := zsp.roster_parse(b, space)
+	if sound {
 		zsp.roster_destroy(&r)
 	}
-	return ok
+	return sound
 }
 
 // Adopts a roster in the buffer, if it is genuine and newer: how a device joins without a relay.
 @(export)
 adopt :: proc "c" (size: int) -> bool {
 	context = ctx()
-	return !failed && adopt_kept(message[:size])
+	b, ok := given(size)
+	return ok && !failed && adopt_kept(b)
 }
 
 // Adopts a roster: taken if it is kept, whatever happens after, for at the next start it is what the device holds; and not
@@ -403,9 +429,13 @@ adopt_kept :: proc(bytes: []byte) -> bool {
 @(export)
 relay :: proc "c" (size: int) {
 	context = ctx()
+	b, ok := given(size, 32)
+	if !ok {
+		return
+	}
 	key: zsp.Key32
-	copy(key[:], message[:32])
-	dial_relay(key, string(message[32:size]), true)
+	copy(key[:], b[:32])
+	dial_relay(key, string(b[32:]), true)
 }
 
 // The credential to present to relays from now on, in the buffer, which is wiped: one given by the host as the old one
@@ -434,8 +464,11 @@ credential_set :: proc "c" (size: int) {
 	if !started {
 		return // the host gives it at the start
 	}
-	given := message[:size]
-	if len(given) == len(credential) && crypto.compare_constant_time(given, credential) == 1 {
+	b, ok := given(size)
+	if !ok {
+		return
+	}
+	if len(b) == len(credential) && crypto.compare_constant_time(b, credential) == 1 {
 		return // presented already
 	}
 	if len(credential) > 0 {
@@ -443,7 +476,7 @@ credential_set :: proc "c" (size: int) {
 	}
 	delete(credential)
 	credential = make([]byte, size)
-	copy(credential, given)
+	copy(credential, b)
 	credential_gen += 1
 	t := mono()
 	for d in dialers {
@@ -504,10 +537,11 @@ relays_ready :: proc "c" () -> u32 {
 	return ready | standing << 16
 }
 
-// How long a connection to a relay may be quiet before it is pinged, and how long it then has to answer.
+// How long a connection to a relay may be quiet before it is pinged, and how long it then has to answer; and how long one
+// dialled has to be ready, or let in (handshake_wait).
 @(export)
-keepalive :: proc "c" (idle, wait: f64) {
-	ping_idle, pong_wait = idle, wait
+keepalive :: proc "c" (idle, wait, handshake: f64) {
+	ping_idle, pong_wait, handshake_wait = idle, wait, handshake
 }
 
 // Lets go of everything, and makes what was written durable. The node is not to be used again.
@@ -582,9 +616,11 @@ input :: proc "c" (id: u32, size: int) {
 	}
 	node.now = u64(now())
 	conn_heard(c)
-	bytes := message[:size]
-	ok := true
+	bytes, ok := given(size)
 	switch {
+	case !ok:
+	case c.dialer != nil && len(bytes) > (zsp.HANDSHAKE_2 if c.handshake != nil else NOISE_MOST):
+		ok = false // more than a relay says at once: see NOISE_MOST
 	case c.dialer == nil:
 		ok = zsp.session_input(c.session, bytes)
 	case c.handshake != nil:
@@ -683,6 +719,7 @@ conn_drop :: proc(c: ^Conn) {
 		faulted = c.session.fault != .None
 		clean = (c.admitted || c.session.ready) && !faulted
 		waited = !clean && zsp.session_waited(c.session) && !faulted
+		session_ending(c.session)
 		zsp.session_close(c.session)
 	}
 	if c.handshake != nil {
@@ -710,6 +747,16 @@ conn_drop :: proc(c: ^Conn) {
 	free(c)
 }
 
+// Said of a session as it ends, once: that it ended for clocks that disagree, as nothing else says, for dialling again is
+// all there is to do until one is set right.
+@(private)
+session_ending :: proc(s: ^zsp.Session) {
+	if s.fault == .Clock && !clock_said {
+		clock_said = true
+		report(.Warning, "this machine's clock and another's differ by more than a quarter of an hour: nothing passes between them")
+	}
+}
+
 @(private)
 conn_of :: proc(s: ^zsp.Session) -> ^Conn {
 	for _, c in conns {
@@ -731,20 +778,28 @@ conn_push :: proc(c: ^Conn) {
 			return
 		}
 		n := min(len(out), MAX_PLAIN, space)
-		conn_send(c, out[:n])
+		if !conn_send(c, out[:n]) {
+			return
+		}
 		zsp.session_sent(c.session, n)
 	}
 }
 
+// Whether the connection is still there once the host has been handed what is sent: a host that lets go of it as it is
+// sent, as one whose socket says it closed in the midst of being written to, may have had the node let go of it (closed),
+// and then neither it nor its session is to be touched. (The host waits until the node is done, and Node does, but the
+// node does not count on it.)
 @(private)
-conn_send :: proc(c: ^Conn, out: []byte) {
+conn_send :: proc(c: ^Conn, out: []byte) -> bool {
+	id := c.id
 	if c.dialer == nil {
-		send(c.id, raw_data(out), len(out))
+		send(id, raw_data(out), len(out))
 	} else {
 		sealed := make([dynamic]byte, 0, len(out) + zsp.TAG, context.temp_allocator)
 		zsp.channel_seal(&c.channel, &sealed, out)
-		send(c.id, raw_data(sealed), len(sealed))
+		send(id, raw_data(sealed), len(sealed))
 	}
+	return (conns[id] or_else nil) == c
 }
 
 // Draws what a connection's session has to say, for as long as the host has room.
@@ -761,7 +816,9 @@ conn_flush :: proc(c: ^Conn) {
 			break
 		}
 		n := min(len(out), MAX_PLAIN, space)
-		conn_send(c, out[:n])
+		if !conn_send(c, out[:n]) {
+			return
+		}
 		zsp.session_sent(s, n)
 	}
 	if s.closing && len(zsp.session_output(s)) == 0 {
@@ -867,6 +924,7 @@ dialers_run :: proc(t: f64) {
 			if !d.dropped && t >= d.due && !dialer_twin(d, t) {
 				c = conn_new()
 				c.dialer = d
+				c.due = t + handshake_wait
 				d.conn = c
 				d.dialed = t
 				dial(c.id, raw_data(d.url), len(d.url))
@@ -877,9 +935,17 @@ dialers_run :: proc(t: f64) {
 			if d.renewing && d.standby == nil && t >= d.due {
 				x := conn_new()
 				x.dialer = d
+				x.due = t + handshake_wait
 				d.standby = x
 				d.dialed = t
 				dial(x.id, raw_data(d.url), len(d.url))
+			}
+			if x := d.standby; x != nil && conn_late(x, t) {
+				conn_drop(x) // and dialled again in a while, as any that fails, while what it stood by for is unanswered
+			}
+			if conn_late(c, t) {
+				conn_drop(c) // and what stands by for it, if anything, is the way to it now
+				continue
 			}
 			quiet := t - c.quiet_at
 			if c.pinged && quiet >= pong_wait {
@@ -898,13 +964,28 @@ dialers_run :: proc(t: f64) {
 					continue
 				}
 			}
-			if !c.pinged && quiet >= ping_idle {
+			// Only once it has been ready: until then, handshake_wait is what stands for this, which no answer to a ping puts
+			// off, as nothing else said before then does.
+			if !c.pinged && quiet >= ping_idle && c.admitted {
 				c.pinged = true
 				c.quiet_at = t
 				ping(c.id)
 			}
 		}
 	}
+}
+
+// Whether a connection to a relay has gone handshake_wait without a session ready on it, or, standing by, let in.
+@(private)
+conn_late :: proc(c: ^Conn, t: f64) -> bool {
+	if c.due == 0 {
+		return false
+	}
+	if c.session != nil && (c.session.ready || c.session.admitted) {
+		c.due = 0
+		return false
+	}
+	return t >= c.due
 }
 
 // A session asked whether it is still there as the credential changed that is there, and let in, answering: what stood by
@@ -1181,9 +1262,16 @@ tick :: proc "c" () -> f64 {
 			sooner(&wait, d.due - m)
 		} else if d.conn != nil {
 			c := d.conn
-			sooner(&wait, c.quiet_at + (pong_wait if c.pinged else ping_idle) - m)
+			if c.pinged || c.admitted {
+				sooner(&wait, c.quiet_at + (pong_wait if c.pinged else ping_idle) - m)
+			}
 			if d.renewing && d.standby == nil && !d.dropped {
 				sooner(&wait, d.due - m)
+			}
+			for x in ([]^Conn{c, d.standby}) {
+				if x != nil && x.due != 0 {
+					sooner(&wait, x.due - m)
+				}
 			}
 		}
 	}
@@ -1212,6 +1300,9 @@ tick :: proc "c" () -> f64 {
 create :: proc "c" () -> int {
 	context = ctx()
 	defer free_all(context.temp_allocator)
+	if len(message) < 32 {
+		return 0
+	}
 	secret: zsp.Key32
 	copy(secret[:], message[:32])
 	root: zsp.Key32
@@ -1284,7 +1375,10 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 	if !zsp.keyring_rules(&keys, &node.roster) {
 		return NOT_ADMIN
 	}
-	b := message[:size]
+	b, ok := given(size)
+	if !ok {
+		return NO_SUCH
+	}
 	key :: proc(b: []byte, at: int) -> (k: zsp.Key32) {
 		copy(k[:], b[at:at + 32])
 		return

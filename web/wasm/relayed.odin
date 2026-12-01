@@ -265,6 +265,7 @@ relayed_drop :: proc(r: ^Relayed) {
 	if r.session != nil {
 		session := r.session
 		r.session = nil
+		session_ending(session)
 		zsp.session_close(session)
 	}
 	pipe.link_destroy(r.link)
