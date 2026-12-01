@@ -418,6 +418,13 @@ session_close :: proc(s: ^Session) {
 
 @(private)
 session_fail :: proc(s: ^Session, f: Fault) {
+	session_end(s, f, say = true)
+}
+
+// A session ends, for this end's reason, which it says, or for the other end's, which it said: either way it is ready no
+// more, and gone for the others now.
+@(private)
+session_end :: proc(s: ^Session, f: Fault, say: bool) {
 	if s.fault != .None {
 		return
 	}
@@ -425,10 +432,12 @@ session_fail :: proc(s: ^Session, f: Fault) {
 	s.closing = true
 	was := s.ready
 	s.ready = false
-	cells_close(s)
-	at := frame_begin(&s.out, .Error)
-	write_u8(&s.out, u8(f))
-	frame_end(&s.out, at)
+	if say {
+		cells_close(s)
+		at := frame_begin(&s.out, .Error)
+		write_u8(&s.out, u8(f))
+		frame_end(&s.out, at)
+	}
 	if was {
 		// It is gone for the others now, not once its host has said why and let it go, which may be later, and at a
 		// relay, by then no longer ready, would tell nobody (session_close).
@@ -567,8 +576,8 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			stalled = true
 			break frames
 		}
-		if session_held(s) && (s.role == .Open || Message(frame[0]) != .Roster) {
-			held = true // and taken once the roster is kept: a peer's roster, which may stand in for it, at once
+		if session_held(s) && Message(frame[0]) != .Error && (s.role == .Open || Message(frame[0]) != .Roster) {
+			held = true // and taken once the roster is kept: a peer's roster, which may stand in for it, at once, and an error, which ends it
 			break frames
 		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -763,7 +772,7 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 	if !s.greeted && type != .Hello {
 		return .Malformed
 	}
-	if !s.ready && type != .Hello && type != .Roster {
+	if !s.ready && type != .Hello && type != .Roster && type != .Error {
 		// Nothing is accepted before both sides agree on membership; a peer that is merely early
 		// is told by the roster already on its way.
 		return .Denied
@@ -816,10 +825,9 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 			return fault
 		}
 	case .Error:
-		s.closing = true
-		if code := read_u8(&r); s.fault == .None && code <= u8(max(Fault)) {
-			s.fault = Fault(code)
-		}
+		// The other end ends it, at whatever stage after its hello, saying why if it can: as this end's failing would.
+		code := read_u8(&r)
+		session_end(s, Fault(code) if code <= u8(max(Fault)) else .None, say = false)
 	case .Serve:
 		on_serve(s, &r)
 	case .Call:
