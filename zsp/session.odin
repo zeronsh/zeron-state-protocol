@@ -74,6 +74,7 @@ Session :: struct {
 	wait_serial: u64, // of a local client: the roster it brought, taken and yet to be kept, which it waits for
 	narrowed:  bool, // the roster taken and yet to be kept allows it less: nothing more is said to it until then
 	narrowed_at: u64, // what had been made for it then (session_produced), which goes
+	judged:    u64, // the roster it was last judged by (session_authorize): one since, as a step undone may leave, again
 	credential: []byte, // owned; presented in our hello
 	grants:    [dynamic]Grant, // what the peer may do; scope zero stands for every scope
 	greeted:   bool, // their hello arrived
@@ -772,6 +773,14 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 	if !s.greeted && type != .Hello {
 		return .Malformed
 	}
+	// One judged by a roster before the one this node goes by is judged again first: as where a step that took a roster,
+	// and judged it, was undone, and the roster stays taken. Within the step, as anything that reads storage is.
+	if s.ready && s.judged != n.roster.serial && n.staged == nil {
+		session_authorize(s)
+		if s.closing {
+			return .None
+		}
+	}
 	if !s.ready && type != .Hello && type != .Roster && type != .Error {
 		// Nothing is accepted before both sides agree on membership; a peer that is merely early
 		// is told by the roster already on its way.
@@ -1101,6 +1110,7 @@ session_authorize :: proc(s: ^Session) {
 		return
 	}
 	n := s.node
+	s.judged = n.roster.serial
 	// Whatever it may read now: what a relay was keeping of live text for it was had under what it might read before.
 	live_owed_clear(s)
 	before := slice.clone(s.grants[:], context.temp_allocator)
