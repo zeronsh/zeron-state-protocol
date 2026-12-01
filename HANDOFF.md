@@ -7,6 +7,42 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - This file: who does what.
 
 
+## IF CLAUDE STOPS (prepared 2026-12-01 ~03:45Z): hand-over to the Gemini agents
+HANDOFF.md is the source of truth, and the CLOSE-OUT section below has each item's branch, head and state. Rules:
+- Test-first. Tier 3 needs a pre-merge review by a Gemini agent that didn't write it. Tier 1–2 merge when local tests pass.
+- `gh pr merge <n> --rebase`, then check origin/main.
+- If main is red, fix it within the hour or revert.
+- No one's email or personal details anywhere.
+
+By area (agent: items):
+- **Neon 3, networking (f4b9d909):**
+  - #140 relay pre-auth: finish the reserve regressions (geometric growth clamped to `most`; no up-front reserve on the header), branch relay-preauth;
+  - #156 (rebase), #160 (needs a WING-PC run), PR C (relay storage and revocation), PR D (web/wasm MEDIUMs 6–7);
+  - main-red, review_handshaking_bounded on Windows: if it's not a test-rule change, revert #141's per-address part.
+- **Neon 2, storage (c2a6d2f1):**
+  - its HIGH 1 (R2 Get_Log absent) and MEDIUMs 4–7;
+  - read-fail PR 1 plus storage HIGH 2 and HIGH 3 (branch read-fail, the hold helper's; open it if it's not open);
+  - #158 HIGH 2 rework (the torn rollback across node_switch: move session_authorize outside the bringing session's mark), branch core-hunt-adopt;
+  - review the 2b/2c fixer's PRs.
+- **Neon, core (58730fc7):**
+  - #165 HIGH 3 (with Claude reviewer 3; if it isn't signed off, Neon 2 reviews);
+  - core MEDIUM 6 and 7, and LOW 8;
+  - review the clock fixer's PR.
+- **Gemini fixers:**
+  - **clock (01a963dc):** core HIGH 1;
+  - **2b/2c (2c8beaab):** the signed-scope mitigations;
+  - **codec (d76cd361):** codec-agree;
+  - **find (b81bdec7):** the hub livelock, sets per part, JSON, Match.
+- **Not Gemini, safe to leave in backlog if no one picks them up:**
+  - #56 then #47 (path MTU; Tier 3);
+  - tab-leadership PR 2 and redial-on-leader (branch redial-on-leader);
+  - #70's rest (branch ci-fast at 34bf1cd, not pushed if Claude stopped);
+  - HIGH 4 (branch rpc-bound, timers helper);
+  - #159 MEDIUM 7 (merges on green);
+  - #125 and #126 (merge once their scale runs passed);
+  - mono-deadlines (branch).
+- **Held for the user:** none so far. 2a (backdating in closed epochs) is decided as a design doc, docs/design/closed-epoch-bounds.md.
+
 ## CLOSE-OUT (the coordinator, 2026-12-01): known open findings, triaged
 No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge review. HIGH: fix tonight. MEDIUM: fix if under about an hour each, otherwise docs/backlog.md. LOW: docs/backlog.md.
 
