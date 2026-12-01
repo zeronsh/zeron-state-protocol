@@ -502,7 +502,7 @@ export class Storage {
         try {
           object = await this.#bucket.get(key, { range: { offset: op.off, length: op.len } });
         } catch (e) {
-          if (/range/i.test(String(e?.message ?? e))) return { ok: true, bytes: new Uint8Array() }; // past its end
+          if (rangePastEnd(e)) return { ok: true, bytes: new Uint8Array() }; // past its end
           throw e;
         }
         if (object === null) return { ok: true, absent: true };
@@ -537,6 +537,14 @@ export class Storage {
     }
     return { ok: false };
   }
+}
+
+// R2 rejects a range starting at or past an object's end with 10039 / HTTP 416. Anything else that happens to
+// mention "range" (such as a JS RangeError or a transient proxy error) is a failure worth trying again, not EOF.
+function rangePastEnd(e) {
+  if (e instanceof RangeError) return false;
+  if (e?.code === 10039 || e?.status === 416) return true;
+  return /\b10039\b|range\s+(?:is\s+)?not\s+satisfiable|unsatisfiable\s+range/i.test(String(e?.message ?? e));
 }
 
 // Objects kept in the object's own SQLite, where no bucket is bound: as R2 would keep them, in parts of 1 MiB.

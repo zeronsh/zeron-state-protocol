@@ -185,6 +185,7 @@ Remote :: struct {
 	// At hand.
 	pages:         map[Page_No]Cached_Page,
 	blocks:        map[u64]Log_Block,
+	ends:          map[u64]u64, // extent -> known short end offset (< EXTENT) in a rolled segment
 	tick:          u64,
 	rested:        u64, // the tick at the last rest
 	page_budget:   int,
@@ -306,6 +307,7 @@ remote_close :: proc(r: ^Remote) {
 	}
 	delete(r.pages)
 	delete(r.blocks)
+	delete(r.ends)
 	delete(r.flushing)
 	delete(r.ops)
 	delete(r.want_pages)
@@ -481,6 +483,11 @@ remote_log_read :: proc(data: rawptr, off: u64, into: []byte) -> bool {
 	for at := off; at < min(end, r.local_from); {
 		b := at / LOG_BLOCK * LOG_BLOCK
 		upto := min(end, r.local_from, b + LOG_BLOCK)
+		if end_at, known := r.ends[b / EXTENT]; known && upto > b / EXTENT * EXTENT + end_at {
+			ok = false // the extent ended before: there is nothing there
+			at = upto
+			continue
+		}
 		block, have := remote_block(r, b)
 		if !have {
 			missing = true
@@ -599,6 +606,10 @@ remote_ops :: proc(r: ^Remote) {
 					end = b
 					break
 				}
+				if end_at, known := r.ends[first / EXTENT]; known && b % EXTENT >= end_at {
+					end = b
+					break
+				}
 			}
 			r.tick += 1
 			st.to, st.used = end, r.tick
@@ -709,11 +720,48 @@ remote_done :: proc(r: ^Remote, id: u32, ok: bool, absent := false, bytes: []byt
 			return
 		}
 		r.stats.got += u64(len(bytes))
+		// An uploaded extent that comes back absent, empty, or cut short (without ending a rolled segment) fails the
+		// store rather than caching zero-byte blocks that look like EOF or an empty segment.
+		seg_off := (op.number * EXTENT) % SEGMENT
+		seg_end := (op.number * EXTENT / SEGMENT + 1) * SEGMENT
+		end_off := op.off + u64(len(bytes))
+		bad := false
+		switch {
+		case absent:
+			bad = r.uploaded < seg_end || seg_off == 0
+		case len(bytes) == 0:
+			bad = r.uploaded < seg_end || op.off == 0
+		case u64(len(bytes)) < op.len:
+			if r.uploaded < seg_end {
+				bad = true
+			} else if seg_off + end_off <= SEGMENT - RECORD_HEAD {
+				if len(bytes) >= RECORD_HEAD {
+					bad = get_u64(bytes[len(bytes) - RECORD_HEAD:]) != ROLLED
+				} else if seg_off == 0 && op.off == 0 {
+					bad = true
+				}
+			}
+		}
+		if bad {
+			if s != nil && !remote_deleted(r, {op.number, false}) {
+				s.failed = true
+			}
+			return
+		}
+		if absent || u64(len(bytes)) < op.len {
+			if remote_deleted(r, {op.number, false}) {
+				return
+			}
+			limit := u64(0) if absent else end_off
+			if prev, have := r.ends[op.number]; !have || limit < prev {
+				r.ends[op.number] = limit
+			}
+		}
 		for i in 0 ..< op.len / LOG_BLOCK {
 			b := first + i * LOG_BLOCK
 			lo := min(int(i * LOG_BLOCK), len(bytes))
 			hi := min(lo + LOG_BLOCK, len(bytes))
-			if b in r.blocks {
+			if hi == lo || b in r.blocks {
 				continue
 			}
 			r.tick += 1
@@ -1257,6 +1305,9 @@ remote_commit :: proc(r: ^Remote) {
 				delete(c.bytes)
 				delete_key(&r.blocks, b)
 			}
+		}
+		for e := seg * SEGMENT / EXTENT; e < (seg + 1) * SEGMENT / EXTENT; e += 1 {
+			delete_key(&r.ends, e)
 		}
 		for x, i in s.evacuated {
 			if x == seg {

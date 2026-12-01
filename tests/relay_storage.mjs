@@ -846,6 +846,54 @@ async function log_atomic_under_full(seed) {
   }
 }
 
+// An error that merely happens to mention "range" (such as a JS RangeError or a transient proxy failure) is a
+// retryable failure ({ ok: false }), not a read past the end of the object; only a real range-not-satisfiable error
+// returns empty bytes.
+async function range_error_not_taken_for_past_end(seed) {
+  const ask = async (err) => {
+    const sql = new Sql(), waits = [];
+    const ctx = { storage: { sql, sync: async () => {} }, waitUntil: (p) => waits.push(p) };
+    const bucket = {
+      async get() { throw err; },
+      async put() {},
+      async delete() {},
+    };
+    const s = new Storage(ctx, { STORE: bucket, R2_BACKOFF: "1" });
+    const space = new Uint8Array(32).fill(seed & 255);
+    s.open(space);
+    const memory = new Uint8Array(64);
+    const host = s.imports((ptr, len) => memory.subarray(ptr, ptr + len), space);
+    host.log_write(0, 0, 1);
+    const res = await new Promise((done) => {
+      host.start(1, 1, 0, 16384, 16384, 0, 0); // LOG get
+      s.run((op, ok, absent, bytes) => done({ ok, absent, bytes }));
+    });
+    await Promise.all(waits);
+    return res;
+  };
+  for (const err of [
+    new RangeError("Maximum call stack size exceeded"),
+    new RangeError("The requested range is not satisfiable"),
+    new Error("R2 internal range proxy failure"),
+    new Error("timestamp out of range"),
+  ]) {
+    const r = await ask(err);
+    assert.equal(r.ok, false, `must fail retryably for ${err}, got ok=${r.ok} bytes=${r.bytes?.length}`);
+  }
+  for (const err of [
+    new Error("The requested range is not satisfiable"),
+    new Error("R2Error: The requested range is not satisfiable (10039)"),
+    new Error("416 Range Not Satisfiable"),
+    Object.assign(new Error("R2 error"), { code: 10039 }),
+    Object.assign(new Error("HTTP error"), { status: 416 }),
+  ]) {
+    const r = await ask(err);
+    assert.equal(r.ok, true, `real range-not-satisfiable must succeed with empty bytes for ${err.message}`);
+    assert.equal(r.absent, false);
+    assert.equal(r.bytes.length, 0);
+  }
+}
+
 for (let seed = first; seed < first + seeds; seed++) {
   await log_matches(seed);
   await cache_is_sound(seed);
@@ -868,5 +916,7 @@ for (let seed = first; seed < first + seeds; seed++) {
   if (seed === first) await the_next_waits_for_no_backoff(seed);
   if (seed === first) await log_cut_full_and_log_write_atomic(seed);
   for (const sub of [seed, seed + seeds]) await log_atomic_under_full(sub);
+  if (seed === first) await range_error_not_taken_for_past_end(seed);
 }
 console.log(`ok   relay storage held to its model over ${seeds} seeds`);
+
