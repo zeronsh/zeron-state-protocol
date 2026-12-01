@@ -122,9 +122,6 @@ callers distinguish transient backpressure from permanent refusal.
 - **Web:**
   - a standby tab holding an older credential waits up to 15 s on a newer setCredential;
   - perf: web/wasm hunt #8 and #9;
-  - `notes/web_store_resurrect.ts` on the audit-log branch (Claude reviewer 3's probe for #174: a segment dropped,
-    synced, then power lost before the removal) should become a web/test/store_cases.ts regression, asserting
-    logEnd 1000 and nothing readable at 4096.
 - **Streams:** #147's drop-at-once can cut the tail of a graceful close past 64 KiB on a slow link (no repro).
 - **zspd:** log injection; an empty --allow; the --udp range.
 - **Sessions:** s.said_names is unbounded (#139's LOW).
