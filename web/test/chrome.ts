@@ -1,7 +1,7 @@
 // Headless Chrome, driven over the DevTools protocol with nothing but Node: pages opened, closed, and asked to evaluate.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 
@@ -150,7 +150,12 @@ export class Chrome {
     // which is Chrome's scheduling of tabs nobody is looking at, not what these tests are of.
     const background = ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
     const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", ...(throttled ? [] : background), ...more];
-    const p = spawn(bin, [...flags, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    // Chrome's own temporary files in a folder of this profile's, let go of with it, rather than the system's: one it is
+    // killed before it unlinks, `.org.chromium.Chromium.*`, is not left behind. Where that folder's path would make its
+    // singleton socket's too long (104 bytes on macOS, under a long TMPDIR), forgetSingleton sees to that socket alone.
+    const temp = chromeTemp(profile);
+    if (temp) mkdirSync(temp);
+    const p = spawn(bin, [...flags, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], ...(temp && { env: { ...process.env, TMPDIR: temp } }) });
     const url = await new Promise<string>((resolve, reject) => {
       let err = "";
       p.stderr!.on("data", (d) => {
@@ -289,6 +294,7 @@ export class Chrome {
     // once: the profile is let go of within 20 s, and said not to be if it is not, rather than fail what has passed.
     if (process.platform !== "win32") killWhatHolds(this.#profile);
     forgetSingleton(this.#profile);
+    forgetTemp(this.#profile);
     const until = Date.now() + 20000;
     for (let tries = 0; ; tries++) {
       try {
@@ -317,19 +323,32 @@ export class Chrome {
 }
 
 // Where Chrome on Linux and macOS keeps the socket that makes it one browser to a profile: a folder of its own in the
-// system's temporary folder, `org.chromium.Chromium.*`, which the profile names by a link. A Chrome that closes itself
+// system's temporary folder, `org.chromium.Chromium.*` (`com.google.Chrome.*` of Google's), which the profile names by a link. A Chrome that closes itself
 // lets go of it; one killed, or one that failed, does not: so it is let go of here with the profile, whatever became of
 // Chrome. (Not by moving Chrome's temporary folder into the profile: the socket's path would be too long on macOS.)
 function forgetSingleton(profile: string): void {
   try {
     const socket = readlinkSync(join(profile, "SingletonSocket"));
     const folder = dirname(socket);
-    if (/^org\.chromium\.Chromium\./.test(basename(folder))) rmSync(folder, { recursive: true, force: true });
+    if (/^(org\.chromium\.Chromium|com\.google\.Chrome)\./.test(basename(folder))) rmSync(folder, { recursive: true, force: true });
   } catch {} // none, as on Windows, or gone with Chrome
+}
+
+// The folder of Chrome's own temporary files, beside its profile: none on Windows, where Chrome keeps no socket nor such
+// files there, nor where the singleton socket's path in it would be longer than a socket's may be.
+function chromeTemp(profile: string): string | undefined {
+  const temp = profile + "-t";
+  return process.platform === "win32" || (temp + "/org.chromium.Chromium.XXXXXX/SingletonSocket").length >= 100 ? undefined : temp;
+}
+
+function forgetTemp(profile: string): void {
+  const temp = chromeTemp(profile);
+  if (temp) rmSync(temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 }
 
 // A profile Chrome never came up on, and what it made of it.
 function letGoOf(profile: string): void {
   forgetSingleton(profile);
+  forgetTemp(profile);
   rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 }

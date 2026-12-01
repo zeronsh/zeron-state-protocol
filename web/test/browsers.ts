@@ -3,7 +3,7 @@
 // Object; tabs share one device and hand it on when the one running it goes; and a device is what it was after a
 // restart, with nothing to reach. `node test/browsers.ts [names...]`
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { createServer as http } from "node:http";
 import { createServer as tcp, connect as dial } from "node:net";
 import type { AddressInfo } from "node:net";
@@ -135,6 +135,23 @@ const tests: Record<string, () => Promise<void>> = {
       if (!closed) throw new Error(`a Chrome ${how} was never closed: closing it waited for what it was never to say`);
       if (existsSync(other.profile)) throw new Error(`a Chrome ${how} was closed, and its profile left`);
     }
+  },
+  // What a Chrome keeps in the system's temporary folder of its own, its singleton socket and the files it unlinks as it
+  // makes them, is kept in a folder beside its profile, let go of with it however Chrome goes: one killed before it
+  // unlinked such a file left `.org.chromium.Chromium.*` behind, which ./x test's temp-left saw.
+  async chrome_temp_let_go() {
+    if (process.platform === "win32") return; // where Chrome keeps neither there
+    const c = await Chrome.launch();
+    const temp = c.profile + "-t";
+    let socket = "";
+    try {
+      socket = readlinkSync(join(c.profile, "SingletonSocket"));
+    } catch {}
+    if (socket && !socket.startsWith(temp + "/")) throw new Error(`Chrome's singleton socket is not in its own folder: ${socket}`);
+    writeFileSync(join(temp, ".org.chromium.Chromium.left"), ""); // as one it was killed before it unlinked
+    process.kill(c.pid!, "SIGKILL");
+    await c.close();
+    if (existsSync(temp)) throw new Error(`Chrome's own temporary folder is left: ${readdirSync(temp).join(", ")}`);
   },
   // A browser's device, and a zspd device's client in the same page, through zspd's relay.
   async browser_with_zspd() {
