@@ -21,22 +21,37 @@ file_busy :: proc(err: win32.DWORD) -> bool {
 	return err == win32.ERROR_ACCESS_DENIED || err == win32.ERROR_SHARING_VIOLATION
 }
 
-// The whole of a file, or false if there is none.
+// The whole of a file, or false if there is none, or it could not be read.
 read_file :: proc(path: string, allocator := context.allocator) -> (data: []byte, ok: bool) {
+	read: Read
+	data, read = read_file_said(path, allocator)
+	return data, read == .Read
+}
+
+// The whole of a file; or that there certainly is none (nothing by its name, nor a directory to hold it); or neither, a
+// read that failed, as of a file another holds open past FILE_BUSY_WAIT, one this process may not read, or a disk that
+// fails, which is no file's absence.
+read_file_said :: proc(path: string, allocator := context.allocator) -> (data: []byte, read: Read) {
 	name := win32.utf8_to_wstring(path, context.temp_allocator)
 	handle := win32.INVALID_HANDLE_VALUE
+	err: win32.DWORD
 	start := time.tick_now()
 	for {
 		handle = win32.CreateFileW(name, win32.GENERIC_READ, win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE | win32.FILE_SHARE_DELETE, nil, win32.OPEN_EXISTING, win32.FILE_ATTRIBUTE_NORMAL, nil)
-		if handle != win32.INVALID_HANDLE_VALUE || !file_busy(win32.GetLastError()) || time.tick_since(start) >= file_busy_wait {
+		if handle != win32.INVALID_HANDLE_VALUE {
+			break
+		}
+		err = win32.GetLastError()
+		if !file_busy(err) || time.tick_since(start) >= file_busy_wait {
 			break
 		}
 		win32.Sleep(1)
 	}
 	if handle == win32.INVALID_HANDLE_VALUE {
-		return
+		return nil, .Absent if err == win32.ERROR_FILE_NOT_FOUND || err == win32.ERROR_PATH_NOT_FOUND else .Failed
 	}
 	defer win32.CloseHandle(handle)
+	read = .Failed
 	size: win32.LARGE_INTEGER
 	if !win32.GetFileSizeEx(handle, &size) || size < 0 {
 		return
@@ -60,10 +75,29 @@ read_file :: proc(path: string, allocator := context.allocator) -> (data: []byte
 			return
 		}
 		if n == 0 {
-			return out[:], true
+			return out[:], .Read
 		}
 		non_zero_resize(&out, len(out) + int(n))
 	}
+}
+
+// Saves bytes as a new file, whole, only if there is none by its name: never in place of one, not even of one made
+// meanwhile, of which `there` says. Written to a staging file of its own, flushed, and given the name by a rename that
+// replaces nothing; and flushed again, as save does, for its new name.
+save_new :: proc(path: string, bytes: []byte) -> (made: bool, there: bool) {
+	whole := full_path(path) or_return
+	s := staging_make(path) or_return
+	if write_file(s.handle, bytes) && handle_kept(s.handle) {
+		if rename_file(s.handle, whole, replace = false) {
+			kept := handle_kept(s.handle)
+			win32.CloseHandle(s.handle)
+			return kept, false
+		}
+		err := win32.GetLastError()
+		there = err == win32.ERROR_ALREADY_EXISTS || err == win32.ERROR_FILE_EXISTS
+	}
+	staging_drop(s)
+	return false, there
 }
 
 // Saves bytes as a file, whole or not at all: written to a staging file of its own (see staging.odin), flushed, and put
@@ -164,7 +198,7 @@ write_file :: proc(handle: win32.HANDLE, bytes: []byte) -> bool {
 // what they have open, where the system can (NTFS, since Windows 10 1709), as a rename does elsewhere; and is waited for
 // where it cannot.
 @(private = "file")
-rename_file :: proc(handle: win32.HANDLE, to: []u16) -> bool {
+rename_file :: proc(handle: win32.HANDLE, to: []u16, replace := true) -> bool {
 	FileRenameInfoEx :: win32.FILE_INFO_BY_HANDLE_CLASS(22)
 	REPLACE_IF_EXISTS :: 0x1
 	POSIX_SEMANTICS :: 0x2
@@ -177,10 +211,10 @@ rename_file :: proc(handle: win32.HANDLE, to: []u16) -> bool {
 	for {
 		renamed: win32.BOOL
 		if posix {
-			info.replace = REPLACE_IF_EXISTS | POSIX_SEMANTICS
+			info.replace = (REPLACE_IF_EXISTS if replace else 0) | POSIX_SEMANTICS
 			renamed = win32.SetFileInformationByHandle(handle, FileRenameInfoEx, info, win32.DWORD(len(room) * 8))
 		} else {
-			info.replace = 1 // ReplaceIfExists
+			info.replace = 1 if replace else 0 // ReplaceIfExists
 			renamed = win32.SetFileInformationByHandle(handle, .FileRenameInfo, info, win32.DWORD(len(room) * 8))
 		}
 		if renamed {

@@ -33,6 +33,36 @@ read_file :: proc(path: string, allocator := context.allocator) -> (data: []byte
 	return data, err == nil
 }
 
+// The whole of a file; or that there certainly is none (nothing by its name, nor a link that leads nowhere); or neither,
+// a read that failed, as of a file this process may not read or a disk that fails, which is no file's absence.
+read_file_said :: proc(path: string, allocator := context.allocator) -> (data: []byte, read: Read) {
+	err: os.Error
+	if data, err = os.read_entire_file(path, allocator); err == nil {
+		return data, .Read
+	}
+	// Asked of the name alone, which takes no descriptor: so a process out of them is not told there is none.
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK && posix.errno() == .ENOENT {
+		return nil, .Absent
+	}
+	return nil, .Failed
+}
+
+// Saves bytes as a new file, whole, only if there is none by its name: never in place of one, not even of one made
+// meanwhile, of which `there` says. Written to a staging file of its own, synced, and given the name too (a link), which
+// fails if the name is taken; the staging name is then let go of, and the file's new name kept.
+save_new :: proc(path: string, bytes: []byte) -> (made: bool, there: bool) {
+	s := staging_make(path) or_return
+	defer staging_drop(s) // the staging name alone: once linked, the file is the new name's
+	if !write_file(s.fd, bytes) || !fd_kept(s.fd) {
+		return
+	}
+	if posix.link(s.name, strings.clone_to_cstring(path, context.temp_allocator)) != .OK {
+		return false, posix.errno() == .EEXIST
+	}
+	return dir_durable(filepath.dir(path)), false
+}
+
 // Saves bytes as a file, whole or not at all: written to a staging file of its own (see staging.odin), synced, and put
 // in its place, which a rename does here whoever has either open; so that a save beside it, by another process or this
 // one, is neither written into nor taken for it, and a reader finds one whole version or another.
