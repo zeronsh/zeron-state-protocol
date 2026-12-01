@@ -1425,10 +1425,7 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 
 			debug("sendfile needs to poll")
 
-			// ZSP: set poll.expires before exec so poll_exec links the timeout even if the SQ ring is
-			// full and poll_op waits in l.unqueued (upstream's poll_poly + link_timeout dropped it).
-			poll_op := prep_poll(TCP_Socket(op.sendfile._impl.socket), .Send, proc(poll_op: ^Operation) {
-				sendfile_op := (^Operation)(poll_op.user_data[0])
+			poll_op := poll_poly(TCP_Socket(op.sendfile._impl.socket), .Send, op, proc(poll_op: ^Operation, sendfile_op: ^Operation) {
 				sendfile_op.sendfile._impl.helper = nil
 				#partial switch poll_op.poll.result {
 				case .Ready:
@@ -1444,12 +1441,10 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 
 				debug("sendfile poll error")
 				handle_completed(sendfile_op, 0)
-			}, l = op.l)
-			poll_op.poll.expires = op.sendfile.expires
-			poll_op.user_data[0] = op
+			})
 
 			op.sendfile._impl.helper = poll_op
-			exec(poll_op)
+			link_timeout(poll_op, op.sendfile.expires)
 			return false
 
 		case .ECANCELED:
@@ -1462,15 +1457,13 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 	if op.sendfile.err == nil && res >= 0 {
 		op.sendfile.sent += int(res)
 		if op.sendfile.sent < op.sendfile._impl.len {
-			// ZSP: unless removed meanwhile, as above, or removed inside the progress callback.
-			if !removing(op) && op.sendfile.progress_updates {
-				op.cb(op)
-			}
+			// ZSP: unless removed meanwhile, as above.
 			if removing(op) {
 				op.sendfile.err = TCP_Send_Error.Timeout
 			} else {
 				debug("sendfile not completely done yet")
 				sendfile_exec(op)
+				if op.sendfile.progress_updates { op.cb(op) }
 				return false
 			}
 		}
@@ -1533,16 +1526,13 @@ open_exec :: proc(op: ^Operation) {
 	if .Trunc       in op.open.mode { sys_flags += {.TRUNC} }
 	// if .Inheritable in op.open.mode { sys_flags -= {.CLOEXEC} }
 
-	// ZSP: keep the path already cloned when open_exec is retried after the ring was full.
-	if op.open._impl.cpath == nil {
-		cpath, err := strings.clone_to_cstring(op.open.path, op.l.allocator)
-		if err != nil {
-			op.open.err = .Allocation_Failed
-			queue.push_back(&op.l.completed, op)
-			return
-		}
-		op.open._impl.cpath = cpath
+	cpath, err := strings.clone_to_cstring(op.open.path, op.l.allocator)
+	if err != nil {
+		op.open.err = .Allocation_Failed
+		queue.push_back(&op.l.completed, op)
+		return
 	}
+	op.open._impl.cpath = cpath
 
 	enqueue(op, uring.openat(
 		&op.l.ring,
@@ -1558,7 +1548,6 @@ open_callback :: proc(op: ^Operation, res: i32) {
 	assert(op.type == .Open)
 
 	delete(op.open._impl.cpath, op.l.allocator)
-	op.open._impl.cpath = nil
 	
 	if res < 0 {
 		errno := linux.Errno(-res)

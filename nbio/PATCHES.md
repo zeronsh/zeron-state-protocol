@@ -95,8 +95,8 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
   - A tick's wait for a time is such a timer (`IDENT_TICK`). It is set with the changes of the kevent call that waits, and deleted by the next tick that does not wait for a time.
   - Measured: 0.02 ms late, and an acknowledgement after 5.3 ms.
   - Nothing of the system's is changed, and a loop with nothing due is still woken by nothing.
-  - (#116, Neon 3's audit of #68) The tick timer is deleted however the next tick finds the loop. `__tick` no longer returns early, with nothing under way, while it is set, and where `l.pending` is full, its deletion is given to kqueue synchronously rather than spilled into `l.overflow`. Before, it was left set and fired into a later wait.
-- **Tests:** `host/timers_test.odin`, `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` and `loop_deletes_tick_timer_when_pending_is_full` among them; `./x bench timers` measures it. **Repro:** `nbio_timer_late`.
+  - (#116, Neon 3's audit of #68) The tick timer is deleted however the next tick finds the loop. `__tick` no longer returns early, with nothing under way, while it is set, and its deletion goes through `append_pending`, held over where its call has no room, rather than skipped. Before, it was left set and fired into a later wait.
+- **Tests:** `host/timers_test.odin`, `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` among them; `./x bench timers` measures it. **Repro:** `nbio_timer_late`.
 
 ### A removed timeout's timer firing twice
 - **Platform:** macOS, the BSDs.
@@ -324,30 +324,6 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Status:** no issue.
 - **Ours:** `Timeout._from`, `exec` and `timeout_from`. A timeout counts from when it is executed (`exec`), from `time.now()` then, on whichever thread, and from then again each time it is executed again. The loop's own executing it again (on Linux, one held for want of room in the ring) keeps it. (#101 counted from the loop's now on its own thread, and once: #116, from the Claude reviewer's audit of #101.)
 - **Tests:** `loop_times_a_timeout_asked_for_from_another_thread_from_then`, `loop_times_a_detached_timeout_again_from_when_it_is_asked_for` (`host/timers_test.odin`). **Repro:** `nbio_timeout_from_another_thread`.
-
-### `constraint_bufs_to_max_rw` keeps the excess instead of trimming it
-- **Platform:** all.
-- **Symptom:** when scatter-gather buffers exceed `MAX_RW`, `last^ = last[:take]` trims the last slice down to the excess rather than removing the excess from its tail, and returns the original untrimmed `total`.
-- **Upstream:** `constraint_bufs_to_max_rw` (`impl.odin:339–356`).
-- **Status:** no issue.
-- **Ours:** trim `last[:len(last) - take]` and decrement `total` directly.
-- **Test:** `constraint_bufs_trims_tail_to_max_rw` (`nbio/nbio_test.odin`).
-
-### Callback reentrancy on `sendfile` progress and detached operations with timeouts
-- **Platform:** Windows, macOS, the BSDs, Linux.
-- **Symptom:** calling `remove(op)` from a `sendfile` `progress_updates` callback crashed on Windows (`assert(op._impl.timeout != REMOVED)` because `sendfile_exec` had already started the next `TransmitFile`) and re-queued the socket on kqueue. Re-executing a detached operation with a timeout inside `op.cb(op)` cancelled the newly armed timeout afterward on Windows and kqueue.
-- **Upstream:** `handle_completed`/`maybe_callback` and `sendfile_callback`/`sendfile_exec` (`impl_windows.odin`, `impl_posix.odin`, `impl_linux.odin`).
-- **Status:** no issue.
-- **Ours:** cancel any linked timeout and snapshot `op.detached` before calling `op.cb(op)`, and invoke `sendfile`'s `progress_updates` callback before issuing the next chunk (checking removal afterward).
-- **Tests:** `loop_lets_a_sending_remove_itself_on_progress`, `loop_keeps_the_timeout_of_a_detached_op_reexecuted_in_its_callback`.
-
-### `sendfile` poll timeout dropped on full SQ ring, `open` path leaked on retry, and POSIX `sendfile` timeout / `O_NONBLOCK` bugs
-- **Platform:** Linux (`impl_linux.odin`), macOS and the BSDs (`impl_posix.odin`).
-- **Symptom:** on Linux, `sendfile_callback`'s `-EAGAIN` poll lost its timeout when the SQ ring was full (`poll_poly` queued to `l.unqueued` before `link_timeout` ran), and `open_exec` leaked `cpath` when retried from `_flush_unqueued`. On kqueue, `timeout_and_delete` wrote `target.send.err` instead of `target.sendfile.err`, and `_associate_handle` called `fcntl(.SETFL, flags)` without setting `.NONBLOCK`.
-- **Upstream:** `sendfile_callback`, `open_exec` (`impl_linux.odin`), `_associate_handle`, `timeout_and_delete` (`impl_posix.odin`).
-- **Status:** no issue.
-- **Ours:** set `poll_op.poll.expires` before `exec(poll_op)`; reuse `op.open._impl.cpath` across retries and nil it on completion; set `target.sendfile.err` and `flags += {.NONBLOCK}`.
-- **Tests:** `loop_times_out_a_stalled_sending`, `loop_times_out_a_sending_whose_poll_waited_for_room`, `loop_sets_nonblocking_on_an_associated_handle` (`host/nbio_reuse_posix_test.odin`), `open_retried_behind_full_ring_leaks_no_path` (`nbio/nbio_linux_test.odin`).
 
 ## nbio/, sockets, all platforms: impl.odin, impl_posix*.odin, impl_linux.odin, impl_windows.odin
 

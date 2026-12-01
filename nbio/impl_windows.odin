@@ -316,9 +316,8 @@ timer_cancel :: proc(l: ^Event_Loop) {
 }
 
 timer_set :: proc(l: ^Event_Loop, d: time.Duration) -> bool {
-	now := time.tick_now()
-	due := time.tick_add(now, d)
-	if l.timer_due == {} || time.tick_diff(now, l.timer_due) <= 0 || abs(time.tick_diff(l.timer_due, due)) > TIMER_SLACK {
+	due := time.tick_add(time.tick_now(), d)
+	if l.timer_due == {} || abs(time.tick_diff(l.timer_due, due)) > TIMER_SLACK {
 		timer_cancel(l) // what the timer was set for is not waited for: nothing of it is to end this wait
 		// Relative, so that the system's clock being set does not move it; in 100 ns, rounded up. Divided first:
 		// upstream's -((d + 99) / 100) wrapped round, for a d near the most there is, to a time past, at once.
@@ -803,12 +802,9 @@ handle_completed :: proc(op: ^Operation) {
 	case .Recv:
 		result = recv_callback(op)
 		if result == .Done {
-			detached := op.detached
 			maybe_callback(op)
 			bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-			if !detached {
-				pool.put(&op.l.operation_pool, op)
-			}
+			cleanup(op)
 			return
 		}
 	case .Write:
@@ -816,12 +812,9 @@ handle_completed :: proc(op: ^Operation) {
 	case .Send:
 		result = send_callback(op)
 		if result == .Done {
-			detached := op.detached
 			maybe_callback(op)
 			bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-			if !detached {
-				pool.put(&op.l.operation_pool, op)
-			}
+			cleanup(op)
 			return
 		}
 	case .Send_File:
@@ -847,13 +840,8 @@ handle_completed :: proc(op: ^Operation) {
 		return
 	}
 
-	// ZSP: snapshot detached before op.cb(op) (a detached callback may re-execute or reattach op)
-	// and cancel any linked timeout before op.cb(op) so a re-executed detached op keeps its new timeout.
-	detached := op.detached
 	maybe_callback(op)
-	if !detached {
-		pool.put(&op.l.operation_pool, op)
-	}
+	cleanup(op)
 
 	maybe_callback :: proc(op: ^Operation) {
 		if op._impl.timeout == (^Operation)(REMOVED) {
@@ -865,13 +853,19 @@ handle_completed :: proc(op: ^Operation) {
 			}
 		} else {
 			debug(op.type, "done")
-			if timeout := op._impl.timeout; timeout != nil {
-				debug("cancelling timeout of", op.type)
-				op._impl.timeout = nil
-				timeout.timeout._impl.target = nil
-				_remove(timeout)
-			}
 			op.cb(op)
+
+			if op._impl.timeout != nil {
+				debug("cancelling timeout of", op.type)
+				op._impl.timeout.timeout._impl.target = nil
+				_remove(op._impl.timeout)
+			}
+		}
+	}
+
+	cleanup :: proc(op: ^Operation) {
+		if !op.detached {
+			pool.put(&op.l.operation_pool, op)
 		}
 	}
 }
@@ -2051,18 +2045,11 @@ sendfile_callback :: proc(op: ^Operation) -> Op_Result {
 
 	op.sendfile.sent += n
 	if op.sendfile.sent < op.sendfile.nbytes {
-		// ZSP: run progress_updates before starting the next TransmitFile so calling remove(op)
-		// inside op.cb ends the sendfile cleanly instead of hitting assert(timeout != REMOVED).
-		if op.sendfile.progress_updates {
-			op.cb(op)
-			if op._impl.timeout == (^Operation)(REMOVED) {
-				return .Done
-			}
-		}
 		switch sendfile_exec(op) {
 		case .Done:
 			return sendfile_callback(op)
 		case .Pending:
+			if op.sendfile.progress_updates { op.cb(op) }
 			return .Pending
 		}
 	}
