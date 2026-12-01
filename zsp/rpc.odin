@@ -938,10 +938,13 @@ session_backlog_beyond :: proc(s: ^Session, more, most: int) -> bool {
 	return session_backlog(s) + more > most
 }
 
-// What is queued for a session's peer and not yet on its way: here, and in its host's pipe.
+// What is queued for a session's peer and not yet on its way: here, on its lanes, and in its host's pipe.
 @(private)
 session_backlog :: proc(s: ^Session) -> int {
 	queued := len(s.out) - s.sent
+	for l in s.lanes {
+		queued += len(l.out) - l.sent
+	}
 	if n := s.node; n.host.backlog != nil {
 		queued += n.host.backlog(n.host.data, s)
 	}

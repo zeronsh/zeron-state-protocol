@@ -509,7 +509,7 @@ review_calls_said_before_ready_wait_for_it :: proc(t: ^testing.T) {
 		reached = sa
 		a.node.host.reach = proc(_: rawptr, _: Key32) -> ^Session {return reached}
 		body := make([]byte, CALL_WINDOW, context.temp_allocator)
-		calls :: 17 // more than MAX_FRAME, all told
+		calls :: 15 // up to CALL_BACKLOG, all told
 		for _ in 0 ..< calls {
 			testing.expect(t, node_call_method(&a.node, b.keys.device, 1, "ping", body, urgency = 1) != 0)
 		}
