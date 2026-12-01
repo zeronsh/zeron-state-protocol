@@ -68,7 +68,7 @@ Conn :: struct {
 	quiet_at:  f64, // last heard from
 	pinged:    bool,
 	gone:      bool, // the host has been told to let go of it
-	admitted:  bool, // its session has been ready
+	admitted:  bool, // its session has been let in, and ready
 	gen:       u64, // of the credential its session presented
 	due:       f64, // a relay's, to have a session ready, or standing by to be let in, by: see handshake_wait; 0 once it has
 }
@@ -615,7 +615,6 @@ input :: proc "c" (id: u32, size: int) {
 		return
 	}
 	node.now = u64(now())
-	conn_heard(c)
 	bytes, ok := given(size)
 	switch {
 	case !ok:
@@ -639,6 +638,11 @@ input :: proc "c" (id: u32, size: int) {
 		ok = ok && zsp.session_input(c.session, plain)
 	case:
 		ok = false
+	}
+	if ok {
+		// Heard from, once what it said is taken: nothing refused says it is there, nor lets go of what stands by for it.
+		c.quiet_at = mono()
+		c.pinged = false
 	}
 	// One that is closing has its reason said, and is let go once it has.
 	if !ok && (c.session == nil || !c.session.closing) {
@@ -710,14 +714,14 @@ conn_drop :: proc(c: ^Conn) {
 	if !c.gone {
 		hangup(c.id)
 	}
-	// A session the relay was ready for and that ended of nothing but the connection going is no failure: dialled again
-	// soon. One that ended for a reason, the relay's or this end's, as a device the relay turns away has, is. One that
+	// A session the relay let in and that ended of nothing but the connection going is no failure: dialled again soon. One
+	// that ended for a reason, the relay's or this end's, as a device the relay turns away has, is. One that
 	// only waited for a roster neither end had is neither: see dialer_failed.
 	clean, waited, faulted, stale := false, false, false, false
 	if c.session != nil {
 		stale = c.gen < credential_gen
 		faulted = c.session.fault != .None
-		clean = (c.admitted || c.session.ready) && !faulted
+		clean = c.session.admitted && !faulted // not merely ready, as one that holds the roster is at the relay's hello
 		waited = !clean && zsp.session_waited(c.session) && !faulted
 		session_ending(c.session)
 		zsp.session_close(c.session)
@@ -952,8 +956,10 @@ dialers_run :: proc(t: f64) {
 				conn_drop(c) // and what stands by for it, if anything, is the way to it now
 				continue
 			}
-			if c.session != nil && c.session.ready {
-				c.admitted = true // not merely answered: whether that was a failure is known when it ends
+			// Let in, and ready: not merely ready, as a device that holds the roster is as soon as the relay's hello comes,
+			// before the relay has judged it; nor merely answered.
+			if c.session != nil && c.session.ready && c.session.admitted {
+				c.admitted = true
 				for x in dialers {
 					if x != d && x.key == d.key && dialer_alive(x, t) && dialer_preferred(x, d) {
 						dialer_let_go(d) // the other way to it is kept
@@ -964,7 +970,7 @@ dialers_run :: proc(t: f64) {
 					continue
 				}
 			}
-			// Only once it has been ready: until then, handshake_wait is what stands for this, which no answer to a ping puts
+			// Only once it has been let in: until then, handshake_wait is what stands for this, which no answer to a ping puts
 			// off, as nothing else said before then does.
 			if !c.pinged && quiet >= ping_idle && c.admitted {
 				c.pinged = true
@@ -975,13 +981,15 @@ dialers_run :: proc(t: f64) {
 	}
 }
 
-// Whether a connection to a relay has gone handshake_wait without a session ready on it, or, standing by, let in.
+// Whether a connection to a relay has gone handshake_wait without a session on it that the relay has let in, and that is
+// ready, or, standing by, let in: ready alone is not enough, which a device that holds the roster is as soon as the
+// relay's hello comes, before it is judged, and which a relay that never judges it says forever.
 @(private)
 conn_late :: proc(c: ^Conn, t: f64) -> bool {
 	if c.due == 0 {
 		return false
 	}
-	if c.session != nil && (c.session.ready || c.session.admitted) {
+	if s := c.session; s != nil && s.admitted && (s.standby || s.ready) {
 		c.due = 0
 		return false
 	}

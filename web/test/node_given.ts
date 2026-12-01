@@ -113,7 +113,7 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
     ["credential_set", () => core.credential_set(4096)],
     ["govern", () => core.govern(2, 4096)],
     ["input", () => core.input(id, 4096)],
-    ["input of less than nothing", () => core.input(id, -5)],
+    ["input of less than nothing", () => core.input(core.client(), -5)], // another: the one told of too much is let go of
     ["packet", () => core.packet(4096)],
     ["links_open", () => core.links_open(1, 4096)],
   ] as const) {
