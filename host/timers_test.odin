@@ -626,3 +626,56 @@ loop_times_a_detached_timeout_again_from_when_it_is_asked_for :: proc(t: ^testin
 	took := time.tick_since(start)
 	testing.expectf(t, took >= 100 * time.Millisecond, "a detached timeout of 100 ms, executed again, fired after %v", took)
 }
+
+// On macOS, a tick that does not arm IDENT_TICK while l.pending is already full must delete the
+// previous tick's IDENT_TICK synchronously rather than spilling it into l.overflow.
+@(test)
+loop_deletes_tick_timer_when_pending_is_full :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors)
+
+	socket, err := nbio.create_udp_socket(.IP4)
+	sender, serr := net.make_unbound_udp_socket(.IP4)
+	if !testing.expect(t, err == nil && serr == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
+	}
+	defer net.close(socket)
+	defer net.close(sender)
+	at, _ := net.bound_endpoint(socket)
+
+	buf: [16]byte
+	heard := 0
+	count :: proc(_: ^nbio.Operation, heard: ^int) {heard^ += 1}
+
+	// Arm a 5 ms tick wait that wakes at once on a datagram, leaving IDENT_TICK armed on macOS.
+	nbio.recv_poly(socket, {buf[:]}, &heard, count)
+	net.send_udp(sender, {1}, at)
+	for heard < 1 {
+		testing.expect(t, nbio.tick(5 * time.Millisecond) == nil)
+	}
+
+	// Fill l.pending completely, then tick(0) so IDENT_TICK must be deleted with pending full.
+	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
+	far := make([]^nbio.Operation, RING, context.temp_allocator)
+	for &op in far {
+		op = nbio.timeout(10 * time.Second, proc(_: ^nbio.Operation) {})
+	}
+	testing.expect(t, nbio.tick(0) == nil)
+	time.sleep(10 * time.Millisecond)
+
+	// Next 100 ms wait must not be woken early by the old 5 ms tick timer.
+	read := nbio.recv_poly(socket, {buf[:]}, &heard, count)
+	start := time.tick_now()
+	testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
+	took := time.tick_since(start)
+	nbio.remove(read)
+	for op in far {
+		nbio.remove(op)
+	}
+	testing.expectf(t, took >= 95 * time.Millisecond, "100 ms wait after full-pending tick ended after %v", took)
+}
+

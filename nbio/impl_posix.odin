@@ -213,9 +213,21 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		ts_pointer = &ts_backing
 	}
 	if l.tick_timer && !tick_timer {
-		// ZSP: the last tick's timer, if it did not fire, deleted: nothing of it is to wake this loop later. Where
-		// there is no room for that in this call, it is held over, and given before this tick waits.
-		append_pending(l, kq.KEvent{ident = IDENT_TICK, filter = .Timer, flags = {.Delete}})
+		// ZSP: the last tick's timer, if it did not fire, deleted: nothing of it is to wake this loop later.
+		// Where l.pending is full, delete it synchronously rather than spilling into l.overflow so it cannot
+		// sit behind queued operations or distort retired-operation counts.
+		del := [1]kq.KEvent{{ident = IDENT_TICK, filter = .Timer, flags = {.Delete}}}
+		if len(l.pending) < cap(l.pending) {
+			append(&l.pending, del[0])
+		} else {
+			no_wait: posix.timespec
+			for {
+				_, kerr := kq.kevent(l.kqueue, del[:], nil, &no_wait)
+				if kerr != .EINTR {
+					break
+				}
+			}
+		}
 		l.tick_timer = false
 	}
 	if tick_timer {
@@ -578,6 +590,8 @@ _associate_handle :: proc(handle: uintptr, l: ^Event_Loop) -> (Handle, Associati
 		return Handle(handle), nil
 	}
 
+	// ZSP: upstream called fcntl(.SETFL, flags) without adding .NONBLOCK.
+	flags += {.NONBLOCK}
 	if posix.fcntl(posix.FD(handle), .SETFL, flags) < 0 {
 		#partial switch errno := posix.errno(); errno {
 		case .EBADF: return -1, .Invalid_Handle
@@ -696,16 +710,22 @@ handle_completed :: proc(op: ^Operation) {
 		result = dial_exec(op)
 	case .Send:
 		if send_exec(op) == .Done {
+			detached := op.detached
 			maybe_callback(op)
 			bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-			cleanup(op)
+			if !detached {
+				cleanup(op)
+			}
 		}
 		return
 	case .Recv:
 		if recv_exec(op) == .Done {
+			detached := op.detached
 			maybe_callback(op)
 			bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-			cleanup(op)
+			if !detached {
+				cleanup(op)
+			}
 		}
 		return
 	case .Send_File:
@@ -727,11 +747,22 @@ handle_completed :: proc(op: ^Operation) {
 	}
 
 	if result == .Done {
+		detached := op.detached
 		maybe_callback(op)
-		cleanup(op)
+		if !detached {
+			cleanup(op)
+		}
 	}
 
 	maybe_callback :: proc(op: ^Operation) {
+		// ZSP: cancel any linked timeout before op.cb(op) so a detached op re-executed inside its
+		// callback keeps its new timeout rather than having cleanup delete it afterward, and so
+		// a detached op removed during a progress callback also cancels its timer.
+		if .Has_Timeout in op._impl.flags {
+			remove_link_timeout(op)
+			op._impl.flags -= {.Has_Timeout}
+			op._impl.flags += {.Deleted}
+		}
 		if .Removed not_in op._impl.flags {
 			debug("done", op.type, "calling back")
 			op.cb(op)
@@ -1178,7 +1209,12 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 				op.sendfile.err = posix_tcp_send_error()
 				if op.sendfile.err == .Would_Block {
 					op.sendfile.err = nil
-					if op.sendfile.progress_updates { op.cb(op) }
+					if op.sendfile.progress_updates {
+						op.cb(op)
+						if .Removed in op._impl.flags {
+							return .Done
+						}
+					}
 					add_pending(op, .Write, uintptr(op.sendfile.socket))
 					link_timeout(op, op.sendfile.expires)
 					return .Pending
@@ -1233,7 +1269,12 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 		op.sendfile.sent += n
 
 		if op.sendfile.sent < op.sendfile.nbytes {
-			if op.sendfile.progress_updates { op.cb(op) }
+			if op.sendfile.progress_updates {
+				op.cb(op)
+				if .Removed in op._impl.flags {
+					return .Done
+				}
+			}
 			return sendfile_exec_emulated(op)
 		}
 
@@ -1507,7 +1548,8 @@ timeout_and_delete :: proc(target: ^Operation) {
 		}
 		filter = .Write
 	case .Send_File:
-		target.send.err = TCP_Send_Error.Timeout
+		// ZSP: upstream wrote target.send.err instead of target.sendfile.err.
+		target.sendfile.err = TCP_Send_Error.Timeout
 		filter = .Write
 		ident = uintptr(target.sendfile.socket)
 	case .Poll:

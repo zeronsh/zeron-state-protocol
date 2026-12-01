@@ -112,7 +112,7 @@ _current_thread_event_loop :: #force_inline proc(loc := #caller_location) -> (^E
 	return l
 }
 
-// ZSP: from when a timeout's duration counts (see Timeout._from), set the first time it is executed.
+// ZSP: from when a timeout's duration counts (see Timeout._from), set each time it is executed.
 timeout_from :: proc(op: ^Operation) -> time.Time {
 	if op.timeout._from == {} {
 		op.timeout._from = op.l.now if op.l.now != {} else time.now()
@@ -342,14 +342,15 @@ constraint_bufs_to_max_rw :: proc(bufs: [][]byte) -> (constrained: [][]byte, tot
 	}
 
 	constrained = bufs
-	for n := total; n > MAX_RW; {
+	// ZSP: trim the excess off the tail (not down to the excess) and keep total matching the trimmed length.
+	for total > MAX_RW {
 		last := &constrained[len(constrained)-1]
-		take := min(len(last), n-MAX_RW)
-		last^ = last[:take]
+		take := min(len(last), total-MAX_RW)
+		last^ = last[:len(last)-take]
 		if len(last) == 0 {
 			constrained = constrained[:len(constrained)-1]
 		}
-		n -= take
+		total -= take
 	}
 
 	return
