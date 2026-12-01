@@ -298,6 +298,13 @@ its file is open, it goes into the journal, a file always open, and is written w
 played first at the next start. Small things kept whole (the device's key, its space, the keys it has learnt, the roster) are
 written to whichever of two files does not hold the latest, each with a checksum, so a torn write loses nothing.
 
+**A store that will not open says so, and touches nothing.** Should neither of a thing's two files hold it whole though one holds
+something (`device.0` and `device.1`, `keys.*`, `roster.*`, `space.*`), or a read of the store fail, the device does not start, and
+the error names the files. Nothing is made anew in their place: the device's key is the device, which every roster of its spaces
+names, and the keys it learnt are all that open what was sealed under them. So nothing but abandoning the device for good starts
+it again: in a browser, clearing the site's data; in Node, removing the store's directory. Either makes a new device at the next
+start, a stranger to every space, to be admitted again as any other is.
+
 **Nothing happens unless something happened.** The node is told of whatever happens, and once a burst of it is over it does what
 follows, once, and says when it next has something to do, for which one timer is set. A commit is synced at once, unless syncing
 would then be busy more than half the time, so one writer waits for one sync and many share them. What a client says at once is

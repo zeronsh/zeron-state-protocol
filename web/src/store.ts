@@ -140,7 +140,7 @@ export class Store {
         // secret was made anew in its place, the device lost for good to every space it was in, and keys or a roster
         // kept anew would be written over what is there. So the store does not open, and leaves both as they are.
         if (slots.every((x) => x.generation === 0) && slots.some((x) => x.unsound)) {
-          throw new Error(`what is kept of the ${what} is in neither ${what}.0 nor ${what}.1 whole, though something is there: they are left as they are, and the store does not open`);
+          throw new Error(`what is kept of the ${what} is in neither ${what}.0 nor ${what}.1 whole, though something is there: they are left as they are, and the store does not open (see docs/web.md, on a store that will not open)`);
         }
         // The latest may be in the system's keeping, rather than the disk's, should a process have been killed as it kept it:
         // made durable before the next is kept over the one before it, which may be the only one the disk has.

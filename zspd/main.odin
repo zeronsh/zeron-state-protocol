@@ -355,8 +355,11 @@ members :: proc(dir: string) -> bool {
 }
 
 read_space :: proc(dir: string) -> (space: zsp.Key32, name: string, ok: bool) {
-	data, read := host.read_file(in_dir(dir, "space"), context.temp_allocator)
-	if !read {
+	data, read := host.read_file_said(in_dir(dir, "space"), context.temp_allocator)
+	if read == .Failed {
+		say(os.stderr, "the space file could not be read (see README.md, on a store that will not open)\n")
+	}
+	if read != .Read {
 		return
 	}
 	name = strings.trim_space(string(data))
@@ -412,8 +415,13 @@ amend :: proc(dir: string, args: []string, change: proc(a: ^Admin, args: []strin
 		say(os.stderr, "the roster kept here cannot be read\n")
 		return false
 	}
-	if kept, have_keys := host.read_file(in_dir(space_dir, "keys"), context.temp_allocator); have_keys {
+	switch kept, have_keys := host.read_file_said(in_dir(space_dir, "keys"), context.temp_allocator); have_keys {
+	case .Read:
 		zsp.keyring_load(&a.keys, kept)
+	case .Failed:
+		say(os.stderr, "the keys kept here cannot be read (see README.md, on a store that will not open)\n")
+		return false
+	case .Absent:
 	}
 	if !zsp.roster_unwrap(&a.keys, &a.roster) {
 		say(os.stderr, "this device does not belong to the space\n")
@@ -772,17 +780,12 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 			say(os.stderr, "could not open the space\n")
 			return 1
 		}
-		if line, read := host.read_file(in_dir(dir, "relay"), context.allocator); read {
-			parts := strings.fields(string(line), context.temp_allocator)
-			key: zsp.Key32
-			if len(parts) != 2 {
-				say(os.stderr, "the relay file makes no sense\n")
-				return 1
-			}
-			if bytes, hexed := parse_hex(parts[0], 32); hexed {
-				copy(key[:], bytes)
-				host.dial(&h, h.spaces[0], key, parts[1])
-			}
+		key, url, dialled, sound := kept_relay(dir)
+		if !sound {
+			return 1
+		}
+		if dialled {
+			host.dial(&h, h.spaces[0], key, url)
 		}
 		policy.token = local_token(dir)
 	}
@@ -803,16 +806,57 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 	return 0 if ran else 1
 }
 
+// The relay this device keeps its space through, as join kept it: whether there is one, and whether what is kept says
+// so soundly, which is said if not. One that could not be read is not none: gone without it, quietly, the node would
+// keep nothing there, and nobody would know.
+kept_relay :: proc(dir: string) -> (key: zsp.Key32, url: string, have: bool, sound: bool) {
+	line, read := host.read_file_said(in_dir(dir, "relay"), context.temp_allocator)
+	switch read {
+	case .Absent:
+		return key, "", false, true
+	case .Failed:
+		say(os.stderr, "the relay file could not be read (see README.md, on a store that will not open)\n")
+		return
+	case .Read:
+	}
+	parts := strings.fields(string(line), context.temp_allocator)
+	if len(parts) != 2 {
+		say(os.stderr, "the relay file makes no sense\n")
+		return
+	}
+	bytes, hexed := parse_hex(parts[0], 32)
+	if !hexed {
+		return key, "", false, true // as before: a key that is not one is dialled by nobody
+	}
+	copy(key[:], bytes)
+	return key, strings.clone(parts[1]), true, true
+}
+
+// The token local clients present: made only where there certainly is none, and never in place of one, which a client
+// may have, as one that could not be read was. "" (which no client presents) if it could not be read or made.
 local_token :: proc(dir: string) -> string {
 	path := in_dir(dir, "token")
-	if data, read := host.read_file(path, context.allocator); read {
+	data, read := host.read_file_said(path, context.allocator)
+	switch read {
+	case .Read:
 		return string(data)
+	case .Failed:
+		say(os.stderr, "the token file could not be read: it is left as it is (see README.md, on a store that will not open)\n")
+		return ""
+	case .Absent:
 	}
 	b: [24]byte
 	crypto.rand_bytes(b[:])
 	token := strings.clone(to_hex(b[:]))
-	if !host.save(path, transmute([]byte)token) {
+	made, there := host.save_new(path, transmute([]byte)token)
+	if !made {
 		delete(token)
+		if there {
+			// Made by another meanwhile: that one is the token.
+			if data, read = host.read_file_said(path, context.allocator); read == .Read {
+				return string(data)
+			}
+		}
 		return "" // which no client presents: none is let in that could not find it again
 	}
 	return token
