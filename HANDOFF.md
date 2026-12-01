@@ -10,6 +10,25 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 ## CLOSE-OUT (the coordinator, 2026-12-01): known open findings, triaged
 No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge review. HIGH: fix tonight. MEDIUM: fix if under about an hour each, otherwise docs/backlog.md. LOW: docs/backlog.md.
 
+**Who has what (2026-12-01, close-out; helpers are in-session agents of chat a40288b5; branches on origin):**
+- Critical:
+  - #138 device-secret: the owner wrote it; Claude reviewer 3 is reviewing (pre-merge).
+  - The relay pre-auth memory, plus the DO drain and zspd-dos: e2e helper (also rebasing #132).
+  - web/wasm #1–#5: ask helper (then tab PR 2).
+- Identity files, then read-fail (branch read-fail, WIP 4bfe188): hold helper.
+- #115 merge, then HIGH 2 (branch core-hunt-adopt), then MEDIUM 7: adopt helper.
+- HIGH 3, plus #123's MEDIUM and LOW: stalls helper. (f) and #76/#77 are dropped.
+- #125/#126 merge, then HIGH 5: core helper.
+- Waiting for capacity (the cloexec helper is out until Dec 6):
+  - #137 (TS half and docs left) and HIGH 4 (flow bounds, the rpc LOWs, #135's LOWs);
+  - mono-deadlines (5d9b831, PR to open) and codec-agree: timers;
+  - #56 then #47: pmtu;
+  - the find MEDIUMs, JSON and Match: sweep;
+  - #70 with selftest-all: ci;
+  - Neon 3 relay #5 (signals across scopes);
+  - the burst-loss rerun (default: keep SPEC, close link-heard-by-send): lan.
+- If Claude capacity fails, Gemini Neons fix by area: storage for Neon 2, networking for Neon 3, core for Neon. Tier 3 is reviewed by a different Neon.
+
 **CRITICAL / HIGH (fixing tonight):**
 - device_secret replaces device.key on a read failure: #138, with Claude reviewer 3.
 - The other identity files (keyring, roster, address and token, relay secrets, volume-node and OPFS keys), under the same rule.
