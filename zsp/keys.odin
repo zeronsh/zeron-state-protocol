@@ -217,7 +217,7 @@ cell_open :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, by: ^By = nil) -> bool {
 	if signed {
 		rd := Reader{buf = w[n:]}
 		from.as = read_bytes(&rd)
-		if rd.bad || len(from.as) > MAX_AS || !utf8.valid_string(string(from.as)) {
+		if rd.bad || len(from.as) > MAX_AS {
 			return false
 		}
 		from.as = slice.clone(from.as, context.temp_allocator) if by != nil else nil

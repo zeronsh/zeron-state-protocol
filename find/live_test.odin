@@ -1778,6 +1778,92 @@ answers_from_afar_are_sound :: proc(t: ^testing.T) {
 	testing.expect(t, answer_check(t, &w, &f, &c, 1, q[:]))
 }
 
+// A remote peer's counts that exceed 2^53 - 1 are refused before far_say can forward them to local clients.
+@(test)
+far_answer_refuses_unsafe_counts :: proc(t: ^testing.T) {
+	state := rand.create(104)
+	context.random_generator = rand.default_random_generator(&state)
+	w, p: World
+	world_make(t, &w, &p)
+	defer world_destroy(&w)
+	defer world_destroy(&p)
+	f, g: Finder
+	pages: [2]Memory_Disk
+	finder_open(&f, &w.node, memory_disk(&pages[0]), w.secret)
+	finder_open(&g, &p.node, memory_disk(&pages[1]), p.secret)
+	f.settled = true
+	c := client_open(&p, &g)
+	elsewhere := client_open(&w, &f)
+	p.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
+		zsp.session_accept(s, {{0, {.Read, .Write}, 0}} if s.role == .Open else nil)
+	}
+	w.node.host.authenticate = p.node.host.authenticate
+	p.node.now = w.node.now
+	link := link_make(&p, &w)
+	defer {
+		zsp.session_close(link[0])
+		zsp.session_close(link[1])
+		zsp.session_close(c.session)
+		zsp.session_close(elsewhere.session)
+		finder_close(&f)
+		finder_close(&g)
+		client_free(&c)
+		client_free(&elsewhere)
+		for &d in pages {
+			memory_disk_destroy(&d)
+		}
+	}
+	for _ in 0 ..< 10 {
+		world_write(t, &w)
+	}
+	q := make([dynamic]byte, context.temp_allocator)
+	zsp.write_varint(&q, 1)
+	append(&q, u8(Op.All), 1, 2, 1, 0, 0, 10, 1, u8(Fn.Facet), u8(Kind.Bytes), 16, 0, 3)
+	client_ask(t, &c, 1, q[:])
+	testing.expect(t, link_settle(t, link, &f, &g))
+	client_hear_out(t, &c, &g)
+	l := g.live[0]
+
+	make_answer :: proc(total, first, count: u64) -> []byte {
+		b := make([dynamic]byte, context.temp_allocator)
+		append(&b, 1) // settled
+		zsp.write_varint(&b, total)
+		zsp.write_varint(&b, first)
+		zsp.write_varint(&b, 0) // 0 rows
+		zsp.write_varint(&b, 1) // 1 total (Facet)
+		append(&b, 1) // some
+		resize(&b, len(b) + 8) // f64 number
+		zsp.write_varint(&b, 1) // 1 facet
+		zsp.write_varint(&b, count)
+		zsp.write_bytes(&b, transmute([]byte)string("ok"))
+		return b[:]
+	}
+
+	MAX_SAFE :: u64(1 << 53) - 1
+	TOO_BIG :: u64(1 << 53)
+	cases := [][4]u64{
+		{TOO_BIG, 0, 1, 1},       // total >= 2^53 refused
+		{0, TOO_BIG, 1, 1},       // first >= 2^53 refused
+		{1, 0, TOO_BIG, 1},       // facet count >= 2^53 refused
+		{MAX_SAFE, MAX_SAFE, MAX_SAFE, 0}, // 2^53 - 1 accepted
+	}
+	for tc, i in cases {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		msg := make_answer(tc[0], tc[1], tc[2])
+		before := l.far.call
+		testing.expectf(t, before != 0, "case %d: no active far call", i)
+		finder_flow(&g, before, .Data, msg)
+		finder_run(&g)
+		if tc[3] != 0 {
+			testing.expectf(t, l.far.call != before, "case %d: expected refusal for (%d, %d, %d)", i, tc[0], tc[1], tc[2])
+			clear(&l.far.tried)
+			testing.expect(t, link_settle(t, link, &f, &g))
+		} else {
+			testing.expectf(t, l.far.call == before, "case %d: expected acceptance for MAX_SAFE", i)
+		}
+	}
+}
+
 // An answer that would be longer than one may be is not one; nor does what has grown stop what is passed on.
 @(test)
 answers_are_not_too_long :: proc(t: ^testing.T) {

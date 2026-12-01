@@ -308,9 +308,6 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 			m.owner ||= o.device == m.device
 		}
 		m.subject = read_bytes(&rd)
-		if !utf8.valid_string(string(m.subject)) {
-			return
-		}
 		m.grants = make([]Grant, read_count(&rd, 3))
 		for &g in m.grants {
 			when ODIN_TEST {

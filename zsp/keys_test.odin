@@ -540,9 +540,8 @@ an_admin_holds_every_scope :: proc(t: ^testing.T) {
 	testing.expect(t, roster_member(&r2, c.device).admin)
 }
 
-// Roster member subjects are UTF-8: invalid sequences (like 616cff or 616cfe) are refused both when signing and when
-// parsing, so a client decoding strictly never collapses distinct bytes to U+FFFD, while U+FFFD itself (616cefbfbd)
-// is valid UTF-8 and accepted.
+// Roster member subjects are UTF-8 on write: invalid sequences (like 616cff or 616cfe) are refused by roster_sign,
+// while legacy signed rosters carrying non-UTF-8 subjects still parse and open their space on read.
 @(test)
 roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 	root, space := test_root()
@@ -576,7 +575,7 @@ roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 		testing.expectf(t, !ok, "roster_sign accepted invalid UTF-8 subject %x", bad)
 	}
 
-	// Parsing refuses a re-signed roster whose member subject was altered to invalid UTF-8.
+	// A legacy roster signed at the lower level with a non-UTF-8 subject still parses and its space opens.
 	d3 := draft_from(&none, 100)
 	s3 := draft_scope(&d3, {.Signed})
 	draft_grant(&d3, a.device, a.signer, s3, {.Write}).owner = true
@@ -599,10 +598,19 @@ roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 		copy(mut[at + 1:at + 4], bad)
 		ed25519.sign(&sk, mut[:len(mut) - 64], mut[len(mut) - 64:])
 		parsed, ok2 := roster_parse(mut, space)
+		testing.expectf(t, ok2, "roster_parse refused legacy non-UTF-8 subject %x", bad)
 		if ok2 {
+			testing.expect(t, slice.equal(roster_member(&parsed, b.device).subject, bad))
 			roster_destroy(&parsed)
 		}
-		testing.expectf(t, !ok2, "roster_parse accepted invalid UTF-8 subject %x", bad)
+		disk: Memory_Disk
+		n: Node
+		testing.expectf(t, node_init(&n, memory_disk(&disk), space, &a, true, 64, mut), "node_init refused legacy roster %x", bad)
+		testing.expectf(t, node_adopt(&n, mut), "node_adopt refused legacy roster %x", bad)
+		m := roster_member(&n.roster, b.device)
+		testing.expect(t, m != nil && slice.equal(m.subject, bad))
+		node_destroy(&n)
+		memory_disk_destroy(&disk)
 	}
 }
 
