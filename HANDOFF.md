@@ -103,6 +103,8 @@ LOWs go to docs/backlog.md.
   - MEDIUM 6 (session_load keeps revoked watches), MEDIUM 7 (Unwatch flushes unwindowed), LOW 8 (store_end rollback leaves r.gone), LOW 9 (cell_lawful's minimum length).
   - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9: #155 MERGED (c64bbd6). HIGH 4: #157 MERGED (617ed53). HIGH 3: #165 HELD by Claude reviewer 3: a MEDIUM (one silent full peer keeps a limited window open; apply the widest confirmed span on each report) and a LOW (counts shrunk to the floor). DECISION (owner): with no relay, take counts only from .Write holders, by max; read-only peers' counts are ignored; a relay's win. Next from Neon: MEDIUM 6 and 7, then LOW 8.
 
+**MAIN RED, TOP: the power sim at seed 0, "the space's keys, not being sound, could not be read … the space does not open".** Likely #153. hold helper: either a non-atomic keys save under the sim's disk model, or #153 rejecting a state a power cut legitimately leaves. If it isn't fixed within the hour, revert #153's space_open keys check.
+
 **MAIN RED (ff37482 run 46563565516):** MERGED fixes #146 (timer controls), #162 (handshaking test on Windows), #163 (console control), #164 (selftest-all). Open: #161 (Chrome temp, ci helper) and made_up_rosters (windows helper).
 - Windows console_signals_stop_then_end: windows helper.
 - review_handshaking_bounded on Windows (after #141): e2e helper; revert that part of #141 if it's not a test-rule change within the hour.
