@@ -228,12 +228,12 @@ export class Space extends DurableObject {
     if (!this.#wasm && (!this.#begin() || (this.#settle(), !this.#wasm))) return new Response(FULL + "\n", { status: 507 });
     // Room for it, as UNREADY_MOST and SOCKETS_MOST say: else the oldest not ready is let go of for it, or it is refused.
     const unreadyMost = Number(this.env.UNREADY_MOST ?? UNREADY_MOST), socketsMost = Number(this.env.SOCKETS_MOST ?? SOCKETS_MOST);
-    let dropped = false;
     if (this.#unready.size >= unreadyMost || this.#sockets.size >= socketsMost) {
       let oldest;
       for (const [id, due] of this.#unready) if (oldest === undefined || due < this.#unready.get(oldest)) oldest = id;
       if (oldest === undefined) return new Response("this relay has no room for another connection\n", { status: 503 });
-      dropped = this.#unkeep() || true; // letting one go is an event like any other: what was kept is let go of first
+      // One not ready touches no other session as it goes: none was told of it, nor said anything to it, so what the
+      // others were kept as stands, and nothing need be settled for them.
       this.#drop(oldest, this.#sockets.get(oldest));
     }
     const { 0: client, 1: server } = new WebSocketPair();
@@ -245,10 +245,9 @@ export class Space extends DurableObject {
     // Nothing of the rest changes as a connection opens, so what they were kept as stands: not let go of, as for an event,
     // which would cost every connection's attachment for each that opens, though it says nothing.
     this.#wasm.opened(id);
-    // Nothing follows from a connection opening, but the rest hear of one let go of at once, as after any other event;
-    // and it is timed, until its session is ready.
-    if (dropped) this.#settle();
-    else this.#overdue();
+    // Nothing follows from a connection opening; and it is timed, until its session is ready, with whatever was let go of
+    // for it no longer timed.
+    this.#overdue(false);
     return new Response(null, { status: 101, webSocket: client });
   }
 

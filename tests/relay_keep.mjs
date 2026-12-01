@@ -339,6 +339,8 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
   try {
     const [wsA, wsB] = r.serverSockets;
     await new Promise((go) => setTimeout(go, 300));
+    assert(kept(wsA) && kept(wsB), "both kept while quiet");
+    const attachments = wsA.attachments.length + wsB.attachments.length;
     const raw = [];
     for (let i = 0; i < 5; i++) {
       r.doSpace.fetch(new Request(`http://relay.local/${r.spaceId}`));
@@ -346,6 +348,9 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
     }
     assert.deepEqual(raw.map((ws) => ws.closed?.code ?? 0), [1008, 1008, 0, 0, 0], "the oldest not ready let go of for the newest");
     assert(wsA.closed === null && wsB.closed === null, "a connection in a session was let go of for one not");
+    // Letting one not ready go touches no other: what those in a session were kept as stands (Neon 3 on #140).
+    assert.equal(wsA.attachments.length + wsB.attachments.length, attachments, "what those in a session were kept as was let go of for one not ready");
+    assert(kept(wsA) && kept(wsB), "and they are kept still");
     console.log("ok   a relay keeps no more than UNREADY_MOST connections not ready, the oldest let go of for the newest");
   } finally { await r.close(); }
 }

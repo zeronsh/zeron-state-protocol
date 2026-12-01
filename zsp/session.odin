@@ -27,6 +27,9 @@ MAX_STALLED :: 4 * MAX_FRAME // input held while storage fetches what a frame ne
 // and all, and no more. Anyone may finish a handshake with a key of their own, and what each held, up to a frame of
 // MAX_FRAME, a relay's Durable Object, whose memory never shrinks, held for good: 17 such sockets were past its 128 MiB.
 MAX_HELLO :: 8 << 10
+// What all the peers' sessions not ready hold of their input, in all, at most: a frame each may be had only where a roster
+// is to come, which may be as long as one, and anyone may say one is; so many saying so are held to this between them.
+MAX_UNREADY_HELD :: 12 << 20
 
 Role :: enum u8 {
 	Peer, // sealed cells over an authenticated channel
@@ -483,6 +486,22 @@ session_untag :: proc(s: ^Session) {
 	}
 }
 
+// What a session may hold of its peer's input: a Hello, until one has come; then a frame, once ready, or of a session
+// that is not a peer's, or that this end dialled. A peer's not ready holds a frame only where a roster is to come, which may be as long: one newer
+// than this end has, or any where it has none; else what a Hello may be, which is enough for whatever it says while its
+// credential is judged.
+@(private)
+session_held_most :: proc(s: ^Session) -> int {
+	n := s.node
+	switch {
+	case !s.greeted:
+		return MAX_HELLO + 16
+	case s.ready || s.role != .Peer || s.initiator || s.promised > n.roster.serial || n.roster.serial == 0:
+		return MAX_FRAME + 16 // or one this end dialled, and chose
+	}
+	return MAX_HELLO + 16
+}
+
 @(private)
 session_dialled_relay :: proc(s: ^Session) -> bool {
 	return s.role == .Peer && s.initiator && s.relay
@@ -498,6 +517,8 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	s.took += u64(len(bytes))
 	bytes := bytes
 	if len(s.input) > 0 {
+		// As much room as it needs, not double: what is held is had to the byte (see below).
+		reserve(&s.input, len(s.input) + len(bytes))
 		append(&s.input, ..bytes)
 		bytes = s.input[:]
 	}
@@ -560,10 +581,30 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	if !s.closing {
 		s.took_held = took_held(rest)
 	}
-	// What may be held: a Hello, before one has come; then a frame, or what waits for storage or a roster kept.
-	most := MAX_STALLED if stalled || held else MAX_FRAME + 16 if s.greeted else MAX_HELLO
+	// What may be held: a Hello, before one has come; then what a session may hold, or what waits for storage or a
+	// roster kept.
+	most := MAX_STALLED if stalled || held else session_held_most(s)
 	if len(rest) > most {
 		session_fail(s, .Failed if stalled || held else .Malformed)
+	}
+	if !s.closing && !s.ready && s.role == .Peer && !s.initiator && s.greeted && len(rest) > 0 && most > MAX_HELLO + 16 {
+		// Held long only for a roster to come: so the first frame after the Hello is one, or the peer is denied at once;
+		// unless the roster it brought is taken and what comes after it waits for that to be kept.
+		r := Reader{buf = rest}
+		_ = read_varint(&r)
+		if !held && !r.bad && r.pos < len(rest) && Message(rest[r.pos]) != .Roster {
+			session_fail(s, .Denied)
+		}
+		// And what all such hold, between them, is bounded.
+		all := len(rest)
+		for x in s.node.sessions {
+			if x != s && !x.ready && x.role == .Peer && !x.initiator {
+				all += cap(x.input)
+			}
+		}
+		if all > MAX_UNREADY_HELD {
+			session_fail(s, .Failed)
+		}
 	}
 	if len(s.input) > 0 {
 		copy(s.input[:], rest)
@@ -573,6 +614,12 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	}
 	if len(s.input) == 0 && cap(s.input) > 4096 {
 		shrink(&s.input)
+	} else if !s.closing && len(s.input) > 0 {
+		// A frame begun: room for the rest of it, exactly, so that holding it never takes twice its length.
+		r := Reader{buf = s.input[:]}
+		if n := read_varint(&r); !r.bad && n <= MAX_FRAME && r.pos + int(n) <= most {
+			reserve(&s.input, r.pos + int(n))
+		}
 	}
 	s.busy = false
 	if s.ready && len(s.lanes) > 0 {
