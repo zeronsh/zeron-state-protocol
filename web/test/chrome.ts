@@ -151,11 +151,13 @@ export class Chrome {
     const background = ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
     const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", ...(throttled ? [] : background), ...more];
     // Chrome's own temporary files in a folder of this profile's, let go of with it, rather than the system's: one it is
-    // killed before it unlinks, `.org.chromium.Chromium.*`, is not left behind. Where that folder's path would make its
-    // singleton socket's too long (104 bytes on macOS, under a long TMPDIR), forgetSingleton sees to that socket alone.
+    // killed before it unlinks, `.org.chromium.Chromium.*` (or on Windows its `scoped_dir*` folders and `*.tmp` files),
+    // is not left behind. Where that folder's path would make its singleton socket's too long (104 bytes on macOS, under
+    // a long TMPDIR), forgetSingleton sees to that socket alone. Windows' Chrome asks TMP and TEMP, the rest TMPDIR.
     const temp = chromeTemp(profile);
     if (temp) mkdirSync(temp);
-    const p = spawn(bin, [...flags, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], ...(temp && { env: { ...process.env, TMPDIR: temp } }) });
+    const env = temp && { env: { ...process.env, TMPDIR: temp, ...(process.platform === "win32" && { TMP: temp, TEMP: temp }) } };
+    const p = spawn(bin, [...flags, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], ...env });
     const url = await new Promise<string>((resolve, reject) => {
       let err = "";
       p.stderr!.on("data", (d) => {
@@ -334,11 +336,11 @@ function forgetSingleton(profile: string): void {
   } catch {} // none, as on Windows, or gone with Chrome
 }
 
-// The folder of Chrome's own temporary files, beside its profile: none on Windows, where Chrome keeps no socket nor such
-// files there, nor where the singleton socket's path in it would be longer than a socket's may be.
+// The folder of Chrome's own temporary files, beside its profile: none where the singleton socket's path in it would be
+// longer than a socket's may be (Windows' Chrome keeps no such socket).
 function chromeTemp(profile: string): string | undefined {
   const temp = profile + "-t";
-  return process.platform === "win32" || (temp + "/org.chromium.Chromium.XXXXXX/SingletonSocket").length >= 100 ? undefined : temp;
+  return process.platform !== "win32" && (temp + "/org.chromium.Chromium.XXXXXX/SingletonSocket").length >= 100 ? undefined : temp;
 }
 
 function forgetTemp(profile: string): void {
