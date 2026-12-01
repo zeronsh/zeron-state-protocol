@@ -115,18 +115,20 @@ Live :: struct {
 	stale:   bool, // the page may have changed
 	renew:   bool, // and so may all of it
 	waited:  int, // the last said of how much of the index is made
-	judged:   u64, // the batch of changes it was last found whole for
-	job:      ^Job, // what it holds for, being found a few rows a turn, if it is
-	restarts: int, // how many jobs in a row were cut short by continuing changes
+	judged:     u64, // the batch of changes it was last found whole for
+	job:        ^Job, // what it holds for, being found a few rows a turn, if it is
+	restarts:   int, // how many jobs in a row were cut short by continuing changes
+	match_keys: map[^Pred]Match_Keys, // lexicon keys found by Eval for Match parts, reused by rows_scores
 }
 
-// A question being found a little at a time (see Eval): one with a leaf only rows' cells can say, or a join, either of
-// which could take a node seconds, or minutes, if found at once. The rows it holds for are the old ones until it is
-// done.
+// A question being found a little at a time (see Eval): one with a leaf only rows' cells can say, a join, or a hard
+// Match, any of which could take a node seconds, or minutes, if found at once. The rows it holds for are the old ones
+// until it is done.
 @(private)
 Job :: struct {
 	eval:       Eval,
 	rows:       Set, // once eval is done, the rows it found, kept while `changed` is asked again
+	match_keys: map[^Pred]Match_Keys, // kept alongside `rows` while `changed` is asked again
 	done:       bool, // eval is done, and `rows` holds what it found
 	changed:    Set, // that changed meanwhile, to be asked again at the end
 	asked:      int, // rows asked of its leaves only cells can say, so far
@@ -167,6 +169,7 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 	if l.job == nil {
 		if !pred_hard(&l.q.where_) {
 			// The index says it all, at once.
+			match_keys_destroy(&l.match_keys)
 			set_destroy(&l.rows)
 			l.rows = pred_rows(s, &l.q.where_)
 			l.restarts = 0
@@ -190,6 +193,8 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 			set_destroy(&l.rows)
 			l.rows = e.done[&l.q.where_]
 			delete_key(&e.done, &l.q.where_)
+			match_keys_destroy(&l.match_keys)
+			l.match_keys, e.match_keys = e.match_keys, nil
 			l.restarts = 0
 			return true
 		}
@@ -209,6 +214,7 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 		}
 		j.rows = j.eval.done[&l.q.where_]
 		delete_key(&j.eval.done, &l.q.where_)
+		j.match_keys, j.eval.match_keys = j.eval.match_keys, nil
 		eval_destroy(&j.eval)
 		j.done = true
 	}
@@ -257,6 +263,8 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 	set_destroy(&l.rows)
 	l.rows = j.rows
 	j.rows = {}
+	match_keys_destroy(&l.match_keys)
+	l.match_keys, j.match_keys = j.match_keys, nil
 	l.restarts = 0
 	job_drop(l)
 	return true
@@ -267,6 +275,7 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 job_drop :: proc(l: ^Live) {
 	if j := l.job; j != nil {
 		eval_destroy(&j.eval)
+		match_keys_destroy(&j.match_keys)
 		set_destroy(&j.rows)
 		set_destroy(&j.changed)
 		free(j)
@@ -389,6 +398,22 @@ live_start :: proc(l: ^Live, source: []byte) -> bool {
 		for other in f.live {
 			if other != l && other.ready && !other.renew && !other.far.have && string(other.q.which) == string(l.q.which) {
 				l.rows = set_clone(&other.rows)
+				if len(other.match_keys) > 0 {
+					runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+					ours := make([dynamic]^Pred, context.temp_allocator)
+					theirs := make([dynamic]^Pred, context.temp_allocator)
+					pred_matches(&l.q.where_, &ours)
+					pred_matches(&other.q.where_, &theirs)
+					if len(ours) == len(theirs) {
+						for p, i in theirs {
+							if mk, had := other.match_keys[p]; had {
+								ks := make([dynamic]Key, len(mk.keys))
+								copy(ks[:], mk.keys[:])
+								l.match_keys[ours[i]] = {ver = mk.ver, keys = ks}
+							}
+						}
+					}
+				}
 				l.ready, l.renew, l.stale, l.moved = true, false, true, true
 				break
 			}
@@ -590,6 +615,7 @@ live_free :: proc(l: ^Live) {
 	}
 	query_uses(&l.q, -1)
 	job_drop(l)
+	match_keys_destroy(&l.match_keys)
 	set_destroy(&l.rows)
 	for at in l.lives {
 		zsp.session_unwants(l.session, at[0], at[1])
@@ -912,6 +938,7 @@ finder_remake :: proc(f: ^Finder) {
 	index_follow(&f.x)
 	for l in f.live {
 		job_drop(l)
+		match_keys_destroy(&l.match_keys)
 		l.ready, l.renew, l.waited, l.restarts = false, true, 0, 0
 		query_prepare(&f.x, &l.q)
 		query_uses(&l.q, 1)
@@ -1136,7 +1163,7 @@ answer_wait :: proc(l: ^Live) {
 answer_send :: proc(l: ^Live) {
 	f := l.f
 	s := index_scope(&f.x, l.q.scope)
-	page := query_page(s, &l.q, &l.rows)
+	page := query_page(s, &l.q, &l.rows, &l.match_keys)
 	totals := query_totals(s, &l.q, &l.rows)
 	w := make([dynamic]byte, context.temp_allocator)
 	answer_begin(l, &w, {settled = f.settled || (len(l.far.near) > 0 && l.far.sure), last = l.once})

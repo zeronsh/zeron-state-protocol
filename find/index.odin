@@ -95,7 +95,8 @@ Held :: struct {
 	// For words: by_key is word, text; by_row is number, a hash of the text, and text; texts says whose each is.
 	texts: Array, // how many words a text has, and one more than the row it is of
 	alive: int, // texts that are of a row
-	lexicon: Tree, // every word there has been
+	lexicon:     Tree, // every word there has been
+	lexicon_ver: u64, // incremented whenever lexicon changes
 	next_text: u32,
 	length: u64, // words in all the texts there are
 	dead:   int, // texts that are gone, and whose words are yet to go
@@ -424,6 +425,7 @@ catalogue_read :: proc(x: ^Index, best: ^Header) -> bool {
 			h.length = zsp.read_varint(&r)
 			h.dead = int(zsp.read_varint(&r))
 			h.alive = int(zsp.read_varint(&r))
+			h.lexicon_ver = 1
 			append(&s.columns, h)
 			if r.bad {
 				return false
@@ -662,6 +664,7 @@ index_want :: proc(x: ^Index, scope: zsp.Scope, c: ^Column) -> ^Held {
 	h.path = strings.clone(c.path)
 	h.scope = s
 	h.asked = x.n.now / 1000
+	h.lexicon_ver = 1
 	held_shape(h)
 	append(&s.columns, h)
 	held_begin(h)
@@ -685,6 +688,7 @@ index_drop :: proc(x: ^Index, h: ^Held) {
 
 @(private)
 held_clear :: proc(h: ^Held) {
+	h.lexicon_ver += 1
 	array_clear(h.scope.x, &h.texts)
 	for t, i in held_trees(h) {
 		if i != 2 {
@@ -804,6 +808,7 @@ held_step :: proc(h: ^Held, budget: int) -> bool {
 	index_relieve(s.x)
 	h.filling = nil
 	h.built = true
+	h.lexicon_ver += 1
 	s.x.unsaved += int(s.next)
 	for id in f.again {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -1247,6 +1252,9 @@ texts_make :: proc(h: ^Held) {
 
 @(private)
 held_flush :: proc(h: ^Held) {
+	if len(h.edits[3]) > 0 {
+		h.lexicon_ver += 1
+	}
 	for t, i in held_trees(h) {
 		if i != 2 {
 			edits_make(h.scope.x, t, &h.edits[i])
