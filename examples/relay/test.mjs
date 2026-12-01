@@ -1,6 +1,9 @@
 import { authenticate } from "./auth.js";
 import assert from "node:assert";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const base64 = (b) => Buffer.from(b).toString("base64url");
 async function token(said, secret, head = { alg: "HS256", typ: "JWT" }) {
   const message = `${base64(JSON.stringify(head))}.${base64(JSON.stringify(said))}`;

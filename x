@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything there is to do here: ./x [check|test|selftest|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|stalls|aead]|nat|slow]
+# Everything there is to do here: ./x [check|test|selftest|selftest crash|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|stalls|aead]|nat|slow]
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
@@ -7,6 +7,7 @@ for d in /opt/homebrew/opt/lld*/bin /usr/local/opt/lld*/bin; do # Homebrew keeps
 	[ -d "$d" ] && PATH="$PATH:$d"
 done
 PYTHON=python3
+RAN=$(pwd)/build/ran
 command -v python3 >/dev/null || PYTHON=python
 EXE=
 [ "${OS:-}" = Windows_NT ] && EXE=.exe
@@ -65,7 +66,19 @@ joined() {
 step() {
 	name=$1
 	shift
+	ran "$name"
 	"$@" || echo "$name" >>build/failed
+}
+
+# Says in build/ran that a test of that name is run: what ./x selftest holds ./x test to, each of them made to fail.
+# What only builds is not in it.
+ran() {
+	echo "$1" >>"$RAN"
+}
+
+# The Odin tests named, and, when ./x selftest sets ZSP_FAIL, their package's that fails for it.
+named() {
+	echo "$1${ZSP_FAIL:+,${1%%.*}.runner_says_what_fails}"
 }
 
 web_test() {
@@ -74,12 +87,14 @@ web_test() {
 	# that failed and was not said so would pass.
 	for t in client node worker "vectors ../vectors/vectors.json" streams ask utf8 store_cases mirror_edge package udp find_memory hold ws_close credential renew; do
 		set -- $t
+		ran "web-$1"
 		node "test/$1.ts" ${2:+"$2"} || echo "web-$1" >>../build/failed
 	done
 	pids=
 	for t in text mirror_model mirror_interop store end_to_end browsers; do
 		args=
 		[ $t = store ] && args=../build/node-small.wasm
+		ran "web-$t"
 		(node test/$t.ts $args >../build/web-$t.log 2>&1 || echo web-$t >>../build/failed) &
 		pids="$pids $!:web-$t"
 	done
@@ -142,7 +157,7 @@ check) # every platform, no code generated
 test)
 	# Side by side, since none needs another; each says what it has to say at its end. Whatever fails is said in
 	# build/failed and the rest goes on, so that one run says all that fails; and the run fails if anything did.
-	rm -f build/failed
+	rm -f build/failed build/ran build/ran-whole
 	# All the tests make in the system's temporary folder, made in one of the run's own, which is to be empty once they
 	# are done, passed or failed: what any leaves there is said, and fails the run (temp-left). Under /tmp, not a long
 	# TMPDIR as macOS's, for Chrome keeps a socket there whose path may be no longer than 104 bytes.
@@ -162,54 +177,62 @@ test)
 		# too, where each loop has a completion port of its own (nbio/PATCHES.md, host/loops_test.odin).
 		(odin test $p -out:build/$p-test$EXE $STRICT $SMALL -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
 		pids="$pids $!:$p"
+		ran $p
 	done
 	# And what a process forked from one holding a store does to it, in a binary of its own: its child shares every file
 	# the tests beside it have open. There is no fork on Windows.
 	if [ -z "$EXE" ]; then
 		(odin test host/forked -out:build/forked-test $STRICT >build/forked.log 2>&1 || echo forked >>build/failed; cat build/forked.log) &
 		pids="$pids $!:forked"
+		ran forked
 	fi
 	# And quiet's, through which alone a test quiets what is said (tests/testlog): that it loses none of its failures.
 	(odin test tests/testlog -out:build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
 	pids="$pids $!:testlog"
+	ran testlog
 	# What a process a node's embedder starts is handed: alone, for it starts one, which shares every descriptor of the
 	# process it was forked from until it execs, the stores of the host's tests beside it among them.
 	(odin test host/inherit -out:build/host-inherit-test$EXE $STRICT >build/host-inherit.log 2>&1 || echo host-inherit >>build/failed; cat build/host-inherit.log) &
 	pids="$pids $!:host-inherit"
+	ran host-inherit
 	# And what the loop's own timing keeps of each tick, built in only with ZSP_TICKS, as the benches build it.
-	(odin test host -out:build/host-ticks-test$EXE $STRICT -define:ZSP_TICKS=true -define:ODIN_TEST_NAMES=host.ticks_keep_what_callbacks_did >build/host-ticks.log 2>&1 || echo host-ticks >>build/failed; cat build/host-ticks.log) &
+	(odin test host -out:build/host-ticks-test$EXE $STRICT -define:ZSP_TICKS=true -define:ODIN_TEST_NAMES=$(named host.ticks_keep_what_callbacks_did) >build/host-ticks.log 2>&1 || echo host-ticks >>build/failed; cat build/host-ticks.log) &
 	pids="$pids $!:host-ticks"
+	ran host-ticks
 	# And what shows only at the sizes a relay runs with, where CHECKPOINT_TAIL is larger than an extent.
-	(odin test zsp -out:build/zsp-sized-test$EXE $STRICT -define:ODIN_TEST_NAMES=$SIZED >build/zsp-sized.log 2>&1 || echo zsp-sized >>build/failed; cat build/zsp-sized.log) &
+	(odin test zsp -out:build/zsp-sized-test$EXE $STRICT -define:ODIN_TEST_NAMES=$(named $SIZED) >build/zsp-sized.log 2>&1 || echo zsp-sized >>build/failed; cat build/zsp-sized.log) &
 	pids="$pids $!:zsp-sized"
+	ran zsp-sized
 	# And the power-cut sims at segments a quarter the size, rolling four times as often: one size alone once hid a window
 	# in which a host lost what it had counted on. More sizes, and seeds, each night: ./x crash.
 	for p in host zsp; do
 		sim=host.power_cuts_lose_nothing_the_host_counted_on
 		[ $p = zsp ] && sim=zsp.power_cuts_lose_nothing_acknowledged
-		(odin test $p -out:build/$p-roll-test$EXE $STRICT $ROLL -define:ODIN_TEST_NAMES=$sim >build/$p-roll.log 2>&1 || echo $p-roll >>build/failed; cat build/$p-roll.log) &
+		(odin test $p -out:build/$p-roll-test$EXE $STRICT $ROLL -define:ODIN_TEST_NAMES=$(named $sim) >build/$p-roll.log 2>&1 || echo $p-roll >>build/failed; cat build/$p-roll.log) &
 		pids="$pids $!:$p-roll"
+		ran $p-roll
 	done
-	(odin build zspd -out:build/zspd$EXE -debug $STRICT $TESTING || echo zspd >>build/failed) &
-	pids="$pids $!:zspd"
+	(odin build zspd -out:build/zspd$EXE -debug $STRICT $TESTING || echo build-zspd >>build/failed) &
+	pids="$pids $!:build-zspd"
 	# And one whose segments are small, so that tests/kill_loop.py meets rolls and checkpoints many times a second.
-	(odin build zspd -out:build/zspd-small$EXE -debug $STRICT $TESTING $SMALL || echo zspd >>build/failed) &
-	pids="$pids $!:zspd"
-	(odin build vectors -out:build/vectors$EXE $STRICT || echo vectors >>build/failed) &
-	pids="$pids $!:vectors"
-	(odin build examples/apps -out:build/apps$EXE -debug $STRICT || echo examples >>build/failed) &
-	pids="$pids $!:examples"
-	(odin build examples/forward -out:build/forward$EXE -debug $STRICT || echo examples >>build/failed) &
-	pids="$pids $!:examples"
-	(! stale web/src/node.wasm || web_wasm || echo web >>build/failed) &
-	pids="$pids $!:web"
-	(! stale build/node-small.wasm || web_small || echo web >>build/failed) &
-	pids="$pids $!:web"
+	(odin build zspd -out:build/zspd-small$EXE -debug $STRICT $TESTING $SMALL || echo build-zspd >>build/failed) &
+	pids="$pids $!:build-zspd"
+	(odin build vectors -out:build/vectors$EXE $STRICT || echo build-vectors >>build/failed) &
+	pids="$pids $!:build-vectors"
+	(odin build examples/apps -out:build/apps$EXE -debug $STRICT || echo build-examples >>build/failed) &
+	pids="$pids $!:build-examples"
+	(odin build examples/forward -out:build/forward$EXE -debug $STRICT || echo build-examples >>build/failed) &
+	pids="$pids $!:build-examples"
+	(! stale web/src/node.wasm || web_wasm || echo build-web >>build/failed) &
+	pids="$pids $!:build-web"
+	(! stale build/node-small.wasm || web_small || echo build-web >>build/failed) &
+	pids="$pids $!:build-web"
 	web_deps
 	relay_deps # before anything that runs the Durable Object, the web tests among them
-	[ -f relay/src/relay.wasm ] && [ -z "$(find zsp relay/wasm -name "*.odin" -newer relay/src/relay.wasm)" ] || wasm || echo wasm >>build/failed
+	[ -f relay/src/relay.wasm ] && [ -z "$(find zsp relay/wasm -name "*.odin" -newer relay/src/relay.wasm)" ] || wasm || echo build-wasm >>build/failed
 	joined build/failed $pids
-	if grep -qxE 'zspd|vectors|examples|web|wasm' build/failed 2>/dev/null; then # nothing more can run without them
+	# Each build said as one, never as a test of the same name, which must not stop the rest.
+	if grep -q '^build-' build/failed 2>/dev/null; then # nothing more can run without them
 		echo "failed:" $(cat build/failed)
 		exit 1
 	fi
@@ -225,6 +248,8 @@ test)
 	# Structured state held to a model, with its shortcuts and without: side by side, as each is a minute or so.
 	lune run luau/tests/mirror_model.luau 300 & quick=$!
 	lune run luau/tests/mirror_model.luau 300 plain & long=$!
+	ran mirror_model
+	ran mirror_model-plain
 	joined build/failed $quick:mirror_model $long:mirror_model-plain
 	step relay-example node examples/relay/test.mjs
 	step relay_storage node tests/relay_storage.mjs
@@ -239,30 +264,34 @@ test)
 	step end_to_end end_to_end
 	if [ "$(uname)" = Linux ]; then
 		# Calls and links again, under AddressSanitizer: what glibc forgives, it does not.
-		step zspd-asan odin build zspd -out:build/zspd-asan -debug -sanitize:address $STRICT $TESTING
+		odin build zspd -out:build/zspd-asan -debug -sanitize:address $STRICT $TESTING || echo build-zspd-asan >>build/failed
 		# And what reads what it let go of, which only a sanitizer sees: see the test.
-		step zsp-asan odin test zsp -out:build/zsp-asan-test -debug -sanitize:address $STRICT $SMALL -define:ODIN_TEST_NAMES=zsp.review_a_woken_session_let_go_of_meanwhile_is_passed_over
-		step end_to_end-asan env ZSPD=build/zspd-asan $PYTHON tests/end_to_end.py test_calls test_direct_links test_sync_through_relay test_call_outlasts_a_pause
+		step zsp-asan odin test zsp -out:build/zsp-asan-test -debug -sanitize:address $STRICT $SMALL -define:ODIN_TEST_NAMES=$(named zsp.review_a_woken_session_let_go_of_meanwhile_is_passed_over)
+		step end_to_end-asan env ZSPD=build/zspd-asan $PYTHON tests/end_to_end.py test_calls test_direct_links test_sync_through_relay test_call_outlasts_a_pause ${ZSP_FAIL:+test_runner_says_what_fails}
 	fi
 	joined build/failed $web:web # one killed says nothing of itself
 	cat build/web.log
 	# Tabs as browsers treat them, last and alone: they hold back a Chrome's tabs, restart relays and fill pages, and beside
 	# anything that times what it sees would make it late.
+	ran web-tabs
 	(cd web && node test/tabs.ts) || echo web-tabs >>build/failed
 	# Node's own cache of what it compiled is no test's, and is let go of with the rest; as are Chrome's profiles held still
 	# as their Chrome closed, which web/test/chrome.ts says it left (build/chrome-left.txt), for they are not forgotten.
 	held=$(sed 's|.*[/\\]||' build/chrome-left.txt 2>/dev/null || true)
 	left=$(ls -A "$ZSP_TMP" | grep -vx node-compile-cache | grep -vxF "${held:-node-compile-cache}" || true)
+	ran temp-left
+	[ -z "${ZSP_FAIL:-}" ] || left="${left:+$left }(and failing, as ZSP_FAIL asks)"
 	if [ -n "$left" ]; then
 		echo "left in the temporary folder by the tests:" $left
 		echo temp-left >>build/failed
 	fi
+	: >build/ran-whole # all it was to run, it did
 	if [ -f build/failed ]; then
 		echo "failed:" $(cat build/failed)
 		exit 1
 	fi
 	;;
-selftest) # that ./x test says every kind of test that fails: with one made to fail in each, it fails, naming each
+selftest) # that ./x test says every test that fails: with one made to fail in each, it fails, naming each
 	if [ "${2:-}" = crash ]; then
 		crash_selftest
 		exit 0
@@ -274,17 +303,29 @@ selftest) # that ./x test says every kind of test that fails: with one made to f
 		echo "FAIL ./x test passed with a failure put in each kind of test: see build/selftest.log"
 		exit 1
 	fi
-	# Exactly those: each kind, and nothing that did not fail. mirror_model runs beside the rest, so that what waits for
-	# such a job is held to it too.
-	expected="end_to_end forward luau-client mirror_model mirror_model-plain relay_settle testlog web-client web-credential web-renew web-tabs web-text web-ws_close zsp"
+	# Exactly those: each test it ran, as it said in build/ran, and nothing it did not run. Each puts in a failure of its
+	# own for ZSP_FAIL, so that one that fails unsaid, or says it failed only by its name, is seen; mirror_model runs
+	# beside the rest, so that what waits for such a job is held to it too.
+	if [ ! -f build/ran-whole ]; then
+		echo "FAIL ./x test stopped before it had run all it would: see build/selftest.log"
+		tail -n 80 build/selftest.log
+		exit 1
+	fi
+	ran=$(LC_ALL=C sort -u build/ran 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
 	said=$(LC_ALL=C sort -u build/failed | tr '\n' ' ' | sed 's/ $//')
-	if [ "$said" != "$expected" ]; then
-		echo "FAIL ./x test said '$said' failed, not '$expected'"
-		# What failed that was not made to, as it said it: else a failure here could not be told from anywhere else. A
-		# test with no log of its own said it in build/selftest.log, which is then shown whole.
+	if [ -z "$ran" ] || [ "$said" != "$ran" ]; then
+		echo "FAIL ./x test said '$said' failed, not each it ran: '$ran'"
+		for name in $ran; do
+			case " $said " in
+			*" $name "*) ;;
+			*) echo "     $name ran and did not fail: put in it a failure for ZSP_FAIL, as the rest have" ;;
+			esac
+		done
+		# What failed that it did not run, as it said it: else a failure here could not be told from anywhere else. One
+		# with no log of its own said it in build/selftest.log, which is then shown whole.
 		whole=
 		for name in $said; do
-			case " $expected " in
+			case " $ran " in
 			*" $name "*) ;;
 			*)
 				if [ -f "build/$name.log" ]; then
@@ -320,7 +361,7 @@ selftest) # that ./x test says every kind of test that fails: with one made to f
 		cat build/testlog.log
 		exit 1
 	fi
-	echo "ok   ./x test says every failure put in it, and nothing else, a test's quieted through testlog among them"
+	echo "ok   ./x test says each of the $(echo $ran | wc -w | tr -d ' ') tests it ran failed, as each was made to, and nothing else, a test's quieted through testlog among them"
 	crash_selftest
 	;;
 crash) # every sim that kills, cuts power or fails a disk, over many seeds, at the sizes given: ./x crash <first> <seeds> [-define:...]

@@ -5,6 +5,9 @@ import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import * as zsp from "zsp";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 assert.equal(typeof zsp.open, "function");
 assert.equal(typeof zsp.Client, "function");
 assert.equal(typeof zsp.mirror.open, "function");

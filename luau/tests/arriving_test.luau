@@ -3,6 +3,11 @@
 
 local arriving = require("./arriving")
 
+-- `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if require("@lune/process").env.ZSP_FAIL then
+	error("failing, as ZSP_FAIL asks")
+end
+
 -- No case here takes more than this many waits, whatever the rule did: one that would is a failure, not a hang.
 local BOUND = 20_000
 

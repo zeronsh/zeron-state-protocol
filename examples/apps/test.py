@@ -76,6 +76,9 @@ def main(dir):
 
 
 if __name__ == "__main__":
+    # `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+    if os.environ.get("ZSP_FAIL"):
+        sys.exit("failing, as ZSP_FAIL asks")
     dir = tempfile.mkdtemp(prefix="zsp-apps-")
     try:
         main(dir)

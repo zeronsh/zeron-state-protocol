@@ -13,6 +13,9 @@ import { timerInternals } from "../src/timers.ts";
 import { where } from "../src/ask.ts";
 import { BIN } from "./procs.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const module = await loadModule();
 const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
 

@@ -9,6 +9,9 @@ import { sha256 } from "../src/sha256.ts";
 import * as text from "../src/text.ts";
 import { random } from "./random.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 type Cell = { kind: number; stamp: string; body: string };
 type Vectors = {
   keys: { key: string; wire: string }[];

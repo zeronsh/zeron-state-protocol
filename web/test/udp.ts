@@ -6,6 +6,9 @@ import dgram, { type Socket } from "node:dgram";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 // Every socket made, that an error can be said on it as the system would.
 const made: Socket[] = [];
 const create = dgram.createSocket;

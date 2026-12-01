@@ -17,6 +17,9 @@ import { board, derive, hostile, latest, mutate, rows } from "./mirror_cases.ts"
 import { hear, peer, run } from "./peers.ts";
 import { random } from "./random.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const SEEDS = Number(process.argv[2] ?? 30);
 const FIRST = Number(process.argv[3] ?? 1);
 const STEPS = 24;

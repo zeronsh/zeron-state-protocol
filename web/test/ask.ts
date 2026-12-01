@@ -15,6 +15,9 @@ import * as codec from "../src/codec.ts";
 import { sha256 } from "../src/sha256.ts";
 import { random } from "./random.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const COUNT = Number(process.argv[2] ?? 3000);
 const r = random(Number(process.argv[3] ?? 1));
 const here = dirname(fileURLToPath(import.meta.url));

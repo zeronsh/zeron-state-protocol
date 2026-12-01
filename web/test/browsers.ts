@@ -15,6 +15,9 @@ import { Client, columns, type State } from "../src/client.ts";
 import { where } from "../src/ask.ts";
 import type { Side } from "./browser.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 // A machine without a browser cannot run these, and says so; but CI is never such a machine.
 if (!findChrome()) {
   if (process.env.CI) throw new Error("no Chrome here: set CHROME to where it is");

@@ -13,6 +13,9 @@ import { MemoryVolume, StoreLocked } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
 import type { Op, Report } from "../src/worker.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const module = await loadModule();
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const HELD = "Access Handles cannot be created if there is another open Access Handle or Writable stream associated with the same file.";

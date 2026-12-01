@@ -4,6 +4,9 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const simd = process.argv.includes("simd");
 const out = fileURLToPath(new URL("../../build/aead.wasm", import.meta.url));
 execFileSync("odin", ["build", fileURLToPath(new URL(".", import.meta.url)), "-target:js_wasm32", "-o:speed", "-no-entry-point", `-out:${out}`, "-vet", "-strict-style",

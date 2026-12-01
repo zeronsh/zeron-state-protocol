@@ -10,6 +10,9 @@ import { join } from "node:path";
 import { MemoryVolume, type File, type Volume } from "../src/volume.ts";
 import { NodeVolume } from "../src/volume-node.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const SEGMENT = 1000;
 const bytes = (ch: string, n: number) => new TextEncoder().encode(ch.repeat(n));
 const turn = () => new Promise((done) => setTimeout(done, 0));

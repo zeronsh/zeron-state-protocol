@@ -13,6 +13,9 @@ import { open } from "../src/nodejs.ts";
 import { ASIDE, FLOCK, judgedByRoot, LOCK } from "../src/volume-node.ts";
 import { BIN, ROOT, node as zspdNode, procs, zspd } from "./procs.ts";
 
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const TMP = mkdtempSync(join(tmpdir(), "zsp-hold-"));
 const quiet = { udp: false as const, log: () => {} };
 const IN_USE = /this store is in use by another process/;
