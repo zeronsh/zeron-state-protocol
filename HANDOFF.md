@@ -7,23 +7,35 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - This file: who does what.
 
 
-## STATUS 2026-12-01 ~04:55Z (newest first; this block supersedes older lines below where they disagree)
-- **Merged since 04:00Z:** #169 (relay storage atomicity and revocation), #165 (Synced bounds), #167 (narrowed live freshness), #173 (hibernate .Read), #175 (made_up_rosters as work counts; fixes the macOS red), #176 (Unwatch and flush bounds), #174 (web store durability and fds), #159 (Error edges), #178 (SQLITE_FULL model in relay_storage.mjs).
-- **Claude helpers are gone.** They were killed (exit 137) at the session restart around 04:00Z; ci is out until Dec 6. Their open work was re-owned:
-  - #168 TASKS_MAX fix: the clock fixer, Gemini 01a963dc; reviewer 3 confirms the delta;
-  - read-fail branch (storage HIGH 2/3 and read-fail PR 1): Neon 2, after its #172 fix;
-  - the wall-clock sweep: WIP saved on branch wall-clock-sweep-wip, unowned, so backlog;
-  - #160's WING-PC run: owner;
-  - #161 chrome-tmp: its CI died in toolchain setup (curl 618), not in its tests; the owner judges it on a local run;
-  - HIGH 4 rpc-bound, mono-deadlines, tab PR 2, writes-off-loop and #56/#47: unowned, so backlog unless a Gemini agent frees up.
-- **In review:**
-  - #172 (Neon 2's R2 extent HIGH 1) is HELD by Neon 3: a legitimate ROLLED mark straddling an extent boundary fails a healthy store (fix: `seg_off == 0 && op.off == 0`, plus a regression test); Neon 2 is fixing it.
-  - #177 (storage MEDIUM 5): Claude reviewer 3.
-  - #158: Neon 3, as Neon 2 is busy.
-  - #166: waiting for the 2b/2c fixer to show fixes for Neon 2's 2 HIGHs. It ran `gh run rerun` and was told it isn't allowed.
-- **Main CI:** the only Linux failure on 55d04c1 was temp-left (#161). The power sim and made_up_rosters are fixed. macOS and Windows runs are queued, as the runner backlog is long.
-- **Test flake found:** web/test/worker.ts's "a client waiting to dial again" used a bare sleep(10) and failed under load. Branch tab-leading-until turns it into until(), which is valid because keepTimes means no timer ever fires.
-- **Notes:** notes/relay_storage_full_model.mjs (now folded in by #178) and notes/web_store_resurrect.ts (reviewer 3's probe; backlog: make it a store_cases regression).
+## STATUS 2026-12-01 ~05:45Z (newest first; this block supersedes older lines below where they disagree)
+- **Merged since 04:00Z (main c1c3bab):**
+  - #169 relay storage and revocation; #165 Synced bounds; #167 narrowed live freshness;
+  - #173 hibernate .Read; #175 made_up_rosters as work counts; #176 Unwatch and flush bounds;
+  - #174, #177 and #181: storage MEDIUMs 4–8; #180 LOW 8 ring rollback;
+  - #159 Error edges; #160 nbio (WING-PC host 137/137 merged with main); #161 Chrome temp (temp-left);
+  - #168 HIGH 3 want-bounds, with the TASKS_MAX fix; #158 core HIGH 2 (adopt);
+  - #178 the SQLITE_FULL model in relay_storage.mjs; #179 worker.ts sleep made a wait; #182 CI curl retries (GitHub release downloads answered 618).
+- **Open, in flight:**
+  - #172, storage HIGH 1 (R2 extents): fixed at 7fa26b9 for Neon 3's hold (a straddling ROLLED mark); Neon 3 re-checking.
+  - #183, HIGH 4 (rpc-bound): HELD by Claude reviewer 3 on a MEDIUM. A host's call_fault(.Cancelled), or an older node's multi-byte fault, now fails the whole peer session as Malformed. Neon is fixing it (map at the local end, an unknown one-byte code from a peer becomes Lost); reviewer 3 confirms the delta.
+  - #166, HIGH 2b/2c: the 2b/2c fixer (2c8beaab) is rebasing and must show the fixes for Neon 2's 2 HIGHs (same-author in .Signed; bundle_has only .Piece); then Neon 2 re-checks.
+  - read-fail branch, storage HIGH 2/3 and read-fail PR 1: Neon 2 is finishing it, Tier 3.
+  - #125/#126: Neon is running their web tests merged with main.
+  - Gemini codec (d76cd361) and find (b81bdec7) fixers: their harnesses crashed at ~02:56Z and were restarted at ~05:10Z.
+- **Claude helpers are gone** (killed with exit 137 at the ~04:00Z restart; ci is out until Dec 6). Unowned, so backlog:
+  - the wall-clock sweep (WIP on branch wall-clock-sweep-wip);
+  - mono-deadlines (5d9b831);
+  - tab PR 2;
+  - writes-off-loop (9758a86);
+  - #56/#47 path MTU;
+  - #70's rest.
+- **Main CI:** no full green yet. The macOS and Windows jobs have been queued for over an hour (runner backlog). Every Linux failure seen since 04:00Z is explained:
+  - temp-left before #161;
+  - the power sim before #171;
+  - curl 618 before #182.
+  The first commits with all the fixes are c5fe115 and c1c3bab; their runs are queued.
+- **Rules reminders:** a fixer ran `gh run rerun` and was told it's not allowed. Reviewers don't push; the owner rebases when the merge is mechanical.
+- **Notes:** notes/relay_storage_full_model.mjs (folded in by #178) and notes/web_store_resurrect.ts (reviewer 3's probe; backlog: make it a store_cases regression).
 
 ## IF CLAUDE STOPS (prepared 2026-12-01 ~03:45Z): hand-over to the Gemini agents
 HANDOFF.md is the source of truth, and the CLOSE-OUT section below has each item's branch, head and state. Rules:
