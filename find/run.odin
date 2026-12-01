@@ -74,20 +74,47 @@ query_ready :: proc(x: ^Index, q: ^Query) -> bool {
 	return true
 }
 
+// Grave and place slots (< DATA): a row coming or going, or changing list, can affect any predicate.
+@(private)
+EXIST_SLOTS :: Slots{0xffff, 0, 0, 0}
+
+@(private)
+column_slots :: proc(c: ^Column) -> (s: Slots) {
+	switch c.kind {
+	case .Bytes, .Fold, .Number, .Bool, .Id, .Words, .Author:
+		slots_add(&s, c.slot)
+	case .Modified:
+		return EVERY_SLOT
+	case .Created:
+	case .Order:
+		return EXIST_SLOTS
+	}
+	return
+}
+
+@(private)
+slots_overlap :: #force_inline proc(a, b: Slots) -> bool {
+	return (a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3]) != 0
+}
+
 @(private)
 pred_prepare :: proc(x: ^Index, scope: zsp.Scope, p: ^Pred) {
+	p.slots = EXIST_SLOTS
 	switch p.op {
 	case .All, .List, .Ids:
 	case .And, .Or, .Not:
 		for &k in p.kids {
 			pred_prepare(x, scope, &k)
+			p.slots |= k.slots
 		}
 	case .Range, .In, .Prefix, .Has, .Exists, .Match:
 		if p.col.kind != .Created {
 			p.held = index_want(x, scope, &p.col)
 		}
+		p.slots |= column_slots(&p.col)
 	case .Ref:
 		p.held = index_want(x, scope, &p.col)
+		p.slots |= column_slots(&p.col)
 		index_want_scope(x, p.scope)
 		pred_prepare(x, p.scope, &p.kids[0])
 	case .Back:
