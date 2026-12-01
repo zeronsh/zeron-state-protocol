@@ -15,7 +15,7 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - #138 device-secret: MERGED (e65265b), signed off by Claude reviewer 3; the Windows sharing-violation run on WING-PC is pending (hold helper).
   - The relay pre-auth memory plus the DO drain: #140 HELD by Neon 3 (a 40-byte Hello first still allows the 4 MiB s.input OOM; the MEDIUM is eviction running #unkeep; the LOW is MAX_HELLO+16). e2e helper fixing. zspd-dos plus its 3 LOWs: #141 MERGED (5800174). #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
   - web/wasm #1–#5: #154 (92fd322, Tier 3), with Neon. Then redial-on-leader (branch, Tier 2) and tab PR 2: ask helper.
-- Identity files: web #145 MERGED; native #153 (with recovery docs), with Claude reviewer 3. Then read-fail PR 1 plus storage HIGH 2 and HIGH 3 (on branch read-fail, its full run on the priority slot; HIGH 2 narrowed: a first header torn with the log from 0 still opens). Then read-fail (branch read-fail, WIP 4bfe188), plus Neon 2's storage HIGH 2 and HIGH 3: hold helper.
+- Identity files: web #145 MERGED; native #153 MERGED (recovery docs in the README and docs/web.md); still to do: the WING-PC sharing-violation check for #138 and #153. Then read-fail PR 1 plus storage HIGH 2 and HIGH 3 (on branch read-fail, its full run on the priority slot; HIGH 2 narrowed: a first header torn with the log from 0 still opens). Then read-fail (branch read-fail, WIP 4bfe188), plus Neon 2's storage HIGH 2 and HIGH 3: hold helper.
 - #115 rebased to fe329de (range-diff mechanical: ten of eleven commits identical, one hunk beside replies_owed); its checks are running, then it merges on Neon's sign-off. HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
 - HIGH 3, plus #123's MEDIUM and LOW: stalls helper. (f) and #76/#77 are dropped.
 - #125 (f905a21) and #126 (49b3de9) are rebased, with their scale runs rerunning: core helper. HIGH 5 plus LOW 8's session parts: #139 MERGED (28beca8), signed off by Neon 2. Its LOW (s.said_names unbounded) is being capped if trivial, otherwise it goes to backlog.
@@ -72,7 +72,7 @@ LOWs go to docs/backlog.md.
 
 **CRITICAL / HIGH (fixing tonight):**
 - device_secret replaces device.key on a read failure: FIXED by #138.
-- The other identity files, as tabled by the hold helper on main b91e489:
+- FIXED by #145 and #153: the other identity files, as tabled by the hold helper on main b91e489:
   - HIGH: an unreadable keyring starts empty, and the next keep renames over it (all keys lost); an unreadable roster runs with none, or roster_keep skips the serial compare (an older roster can undo revocations); web Store slots both corrupt or short give a NEW device secret.
   - MEDIUM: the zspd token is made again over an unreadable one; an unreadable relay file starts silently without its relay.
   - LOW: messages in zspd amend and read_space.
