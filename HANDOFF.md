@@ -43,6 +43,10 @@ This branch (`audit-log`) is an orphan with no PR, pushed so that the state surv
 - the LOWs;
 - every branch kept, with what it holds.
 
+**Update ~08:05Z:**
+- batch/nbio-160 (run 46594603556) is green on Linux and macOS. Its only Windows red is web-tabs' tab_credential, the same failure as main at 46d4e10 (#160 reverted), so it isn't #160's. Neon 3 is opening the re-land PR.
+- tab_credential on Windows is intermittent: it passed at 02cd9ed and d70e15f. Neon (58730fc7) is root-causing it. The suspect is the known LOW (a stale standby waits up to 15 s on a newer setCredential), stacked with the redial after a relay restart. Root cause first, never a wider bound.
+
 **Still in flight at the time of writing:**
 - #160's re-land by Neon 3: it fixes a real kqueue bug (`_exec` not resetting `op._impl`). Branch batch/nbio-160 is in CI run 46594603556. The PR opens once its macOS job is green; Claude reviewer 3 gives it a quick read, then it merges.
 
