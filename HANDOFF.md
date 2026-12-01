@@ -35,6 +35,16 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 **Final sweep results:**
 - Claude reviewer 3 (web runtime, clients, find), on b91e489: no new findings. Ran mirror_model.ts at 400 seeds, text.ts at 3000, mirror_model.luau at 600, worker.ts seeds 1–80, and the find sim at 2000 seeds.
 
+- Neon 2 (storage, on b91e489):
+  - HIGH 1: R2 log extent absent or 'range' errors cached as 0 bytes, so evac deletes cells. Neon 2 fixing.
+  - HIGH 2: both tree headers bad opens as a new store (roster rollback, pages overwritten). hold helper.
+  - HIGH 3: os.exists masks EACCES and EIO in host/disk. hold helper.
+  - MEDIUM 4 (web store crash windows) and MEDIUM 7 (short writes): Neon 2.
+  - MEDIUM 5 (segfault on a corrupt tree) and MEDIUM 6 (mutations after failed): hold helper, if each is under an hour.
+  - LOW 8 (fd leaks): Neon 2.
+
+**CI:** #144 MERGED (ff37482). Main's commits each run to the end (a group per sha); PRs run on Linux only; pushes only of main and batch/**. selftest-all and the rest of #70: ci helper.
+
 **CRITICAL / HIGH (fixing tonight):**
 - device_secret replaces device.key on a read failure: FIXED by #138.
 - The other identity files, as tabled by the hold helper on main b91e489:
