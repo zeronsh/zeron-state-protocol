@@ -3,6 +3,7 @@ package zsp
 
 import "core:math/rand"
 import "core:slice"
+import "core:crypto"
 import "core:testing"
 
 // Each a reproduction from adversarial review, kept so that what it found stays found.
@@ -1168,4 +1169,42 @@ review_signals_only_between_who_share :: proc(t: ^testing.T) {
 	}
 	sim_settle(&s)
 	testing.expectf(t, signalled.links == 1, "a's link packet to b, which they may pass each other: %d", signalled.links)
+}
+
+// Before its Hello, a peer that has finished a handshake with a key of its own may say a frame no longer than MAX_HELLO,
+// and no more is held of what it says: not a frame of MAX_FRAME, which a relay's Durable Object, whose memory never
+// shrinks, held for good, 17 such sockets past its 128 MiB (Neon 3). A Hello with a credential of some kilobytes, as a
+// signed token is, is taken.
+@(test)
+review_nothing_held_before_hello :: proc(t: ^testing.T) {
+	s: Sim
+	sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
+	defer sim_destroy(&s)
+	relay := s.nodes[2]
+	stranger: Key32
+	crypto.rand_bytes(stranger[:])
+	big := session_open(&relay.node, .Peer, false, stranger)
+	head := make([dynamic]byte, context.temp_allocator)
+	write_varint(&head, 1 << 20) // a frame of a mebibyte, its head alone
+	append(&head, u8(Message.Hello))
+	took := session_input(big, head[:])
+	testing.expectf(t, !took && big.closing, "a frame of a mebibyte said before any Hello was waited for")
+	testing.expectf(t, len(big.input) <= MAX_HELLO, "%d bytes held before any Hello", len(big.input))
+	session_close(big)
+
+	// And a Hello whose credential is 4 KiB is taken whole, though it comes a byte at a time.
+	hello := session_open(&relay.node, .Peer, false, stranger)
+	defer session_close(hello)
+	w := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&w, .Hello)
+	write_u8(&w, VERSION)
+	write_u8(&w, 0)
+	append(&w, ..relay.node.space[:])
+	write_varint(&w, 0)
+	write_bytes(&w, make([]byte, 4 << 10, context.temp_allocator))
+	frame_end(&w, at)
+	for i in 0 ..< len(w) {
+		testing.expect(t, session_input(hello, w[i:][:1]))
+	}
+	testing.expect(t, hello.greeted, "a Hello with a credential of 4 KiB was not taken")
 }

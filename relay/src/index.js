@@ -13,6 +13,15 @@ const FULL = "this relay can keep no more of this space";
 // theirs kept, and they reconnect; an object hibernates only once quiet for longer, and a timer due holds it awake.
 const KEEP_AFTER = 100;
 
+// Of connections whose session is not ready, so many at most (UNREADY_MOST), the oldest let go of for the newest; and of
+// all, so many (SOCKETS_MOST), beyond which, with none not ready to let go of, nobody more is let in. Each holds memory of
+// the object's, which never shrinks: what a session holds before its Hello is bounded by zsp's MAX_HELLO, after by a frame.
+const UNREADY_MOST = 32;
+const SOCKETS_MOST = 256;
+// What each connection is given to send in one turn, at most: the rest waits for the next, which comes at once, so that one
+// with much to say does not keep every other waiting, nor what comes in (as zspd's FLUSH_TURN).
+const DRAIN_TURN = 128 << 10;
+
 const unhex = (s) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
 
 function instantiate(host) {
@@ -217,13 +226,24 @@ export class Space extends DurableObject {
     if (this.env.STATS === "1" && url.searchParams.has("probe")) return this.#storage.probe().then((t) => new Response(JSON.stringify(t) + "\n"));
     if (this.#full && Date.now() - this.#full < wait) return new Response(FULL + "\n", { status: 507 });
     if (!this.#wasm && (!this.#begin() || (this.#settle(), !this.#wasm))) return new Response(FULL + "\n", { status: 507 });
+    // Room for it, as UNREADY_MOST and SOCKETS_MOST say: else the oldest not ready is let go of for it, or it is refused.
+    const unreadyMost = Number(this.env.UNREADY_MOST ?? UNREADY_MOST), socketsMost = Number(this.env.SOCKETS_MOST ?? SOCKETS_MOST);
+    let dropped = false;
+    if (this.#unready.size >= unreadyMost || this.#sockets.size >= socketsMost) {
+      let oldest;
+      for (const [id, due] of this.#unready) if (oldest === undefined || due < this.#unready.get(oldest)) oldest = id;
+      if (oldest === undefined) return new Response("this relay has no room for another connection\n", { status: 503 });
+      dropped = this.#unkeep() || true; // letting one go is an event like any other: what was kept is let go of first
+      this.#drop(oldest, this.#sockets.get(oldest));
+    }
     const { 0: client, 1: server } = new WebSocketPair();
     const id = this.#next++;
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ id, space: this.#space });
     this.#sockets.set(id, server);
     this.#unready.set(id, Date.now() + Number(this.env.HANDSHAKE_MS ?? 15000));
-    const dropped = this.#unkeep();
+    // Nothing of the rest changes as a connection opens, so what they were kept as stands: not let go of, as for an event,
+    // which would cost every connection's attachment for each that opens, though it says nothing.
     this.#wasm.opened(id);
     // Nothing follows from a connection opening, but the rest hear of one let go of at once, as after any other event;
     // and it is timed, until its session is ready.
@@ -306,10 +326,12 @@ export class Space extends DurableObject {
     } catch {} // already gone
   }
 
-  #drain(id, ws) {
-    let n;
-    while ((n = this.#wasm.take(id)) > 0) this.#sent++, ws.send(this.#view(this.#wasm.data(), n).slice());
-    return n;
+  // What a connection has to say, sent, up to `room` bytes: what is left waits for the next turn. How much was sent, or -1
+  // to let it go.
+  #drain(id, ws, room) {
+    let n, given = 0;
+    while (given < room && (n = this.#wasm.take(id)) > 0) this.#sent++, (given += n), ws.send(this.#view(this.#wasm.data(), n).slice());
+    return n < 0 ? -1 : given;
   }
 
   #done;
@@ -329,14 +351,22 @@ export class Space extends DurableObject {
     // What failed to be kept is said to nobody: not passed on, and no session saved as though it had been.
     if (this.#broken || this.#wasm.failed()) return void this.#fail();
     this.#overdue();
-    // One socket's end may give the others something to hear, so until nobody has anything.
+    // One socket's end may give the others something to hear, so until nobody has anything: each given DRAIN_TURN this
+    // turn, and what it has beyond that sent in the next, which comes at once.
+    const given = new Map();
+    let left = false;
     for (let said = true; said; ) {
       said = false;
       for (const [id, ws] of this.#sockets) {
+        const room = DRAIN_TURN - (given.get(id) ?? 0);
+        if (room <= 0) {
+          left = true;
+          continue;
+        }
         try {
-          const before = this.#sent;
-          if (this.#drain(id, ws) < 0) this.#drop(id, ws), (said = true);
-          said ||= this.#sent !== before;
+          const n = this.#drain(id, ws, room);
+          if (n < 0) this.#drop(id, ws), (said = true);
+          else if (n > 0) given.set(id, (given.get(id) ?? 0) + n), (said = true);
         } catch {
           this.#drop(id, ws);
           said = true;
@@ -366,7 +396,7 @@ export class Space extends DurableObject {
         this.#settle();
       }, Number(this.env.QUIET_MS ?? 1000));
     }
-    if (more && !this.#soon) {
+    if ((more || left) && !this.#soon) {
       // There is more it could do at once, as making a store again from a long log: after whatever else is waiting.
       this.#soon = true;
       this.ctx.waitUntil(new Promise((go) => setTimeout(() => (this.#soon = false, this.#settle(), go()), 0)));
