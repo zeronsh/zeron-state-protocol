@@ -43,6 +43,13 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
   - MEDIUM 5 (segfault on a corrupt tree) and MEDIUM 6 (mutations after failed): hold helper, if each is under an hour.
   - LOW 8 (fd leaks): Neon 2.
 
+- Neon 3 (networking, on b91e489):
+  - HIGH 1: path validation is predictable (a sequential-number ack proves a spoofed victim, 380× and unlimited). lan helper: a random-token Path_Check frame, Tier 3.
+  - HIGH 2: peer_heard skips path_open, and peer_drop keeps p.path. lan helper.
+  - HIGH 3: inbound streams hang under backpressure on Close or revocation. e2e helper.
+  - MEDIUM 4 and 5 (Ack and stream commit before validation): lan helper.
+  - MEDIUM 6–9 and LOW 10–11 (nbio): Neon 3 writes the fixes.
+
 **CI:** #144 MERGED (ff37482). Main's commits each run to the end (a group per sha); PRs run on Linux only; pushes only of main and batch/**. selftest-all and the rest of #70: ci helper.
 
 **CRITICAL / HIGH (fixing tonight):**
