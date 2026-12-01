@@ -2054,3 +2054,130 @@ link_packet_as_vectors_say :: proc(t: ^testing.T) {
 	zsp.channel_seal_in_place(&sealer, 77, sealed[13:], sealed[:13])
 	testing.expect(t, strings.contains(string(text), string(hex.encode(sealed, context.temp_allocator))))
 }
+
+@(private)
+seal_test_frames :: proc(from: ^Link, frames: []byte) -> []byte {
+	num := link_next(from)
+	append(&from.sent, Sent{})
+	out := make([]byte, HEAD + len(frames) + zsp.TAG, context.temp_allocator)
+	out[0] = byte(Type.Data)
+	endian.unchecked_put_u32le(out[1:], from.remote)
+	endian.unchecked_put_u64le(out[5:], num)
+	copy(out[HEAD:], frames)
+	zsp.channel_seal_in_place(&from.channel, num, out[HEAD:], out[:HEAD])
+	return out
+}
+
+// An Ack with a zero run, an impossible gap, or a truncated tail is refused whole: nothing of the link changes before
+// the frame is proved sound, so a malformed Ack cannot advance largest_acked, end silence, or ack an earlier range.
+@(test)
+link_rejects_empty_and_malformed_acks :: proc(t: ^testing.T) {
+	state := rand.create(201)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	for net_step(&n) {}
+	a, b := &n.links[0], &n.links[1]
+
+	// Send 5 packets from a without delivering them to b.
+	buf: [PACKET_MAX]byte
+	for i in 0 ..< 5 {
+		link_write(a, 0, {byte(i + 1)})
+		testing.expect(t, link_output(a, buf[:], n.now) != nil)
+	}
+	newest := link_next(a) - 1
+	a.probes = 2
+	a.heard_from = newest
+	before_largest := a.largest_acked
+	before_flight := a.in_flight
+
+	// 1. run == 0: must be refused without advancing largest_acked, heard_from, or clearing probes.
+	f1 := make([dynamic]byte, context.temp_allocator)
+	append(&f1, byte(Frame.Ack))
+	zsp.write_varint(&f1, newest)
+	zsp.write_varint(&f1, 0) // delay
+	zsp.write_varint(&f1, 0) // run == 0
+	zsp.write_varint(&f1, 0) // gap == 0
+	testing.expect(t, !link_input(a, seal_test_frames(b, f1[:]), n.now + MS), "Ack with run == 0 was accepted")
+	testing.expect_value(t, a.largest_acked, before_largest)
+	testing.expect_value(t, a.heard_from, newest)
+	testing.expect_value(t, a.probes, 2)
+	testing.expect_value(t, a.in_flight, before_flight)
+
+	// 2. Range 1 valid (run == 1), followed by gap > hi - run: range 1 must NOT mutate in_flight or sent slots.
+	slot_before := link_sent(a)[newest - a.sent_base].time
+	testing.expect(t, slot_before != 0)
+	f2 := make([dynamic]byte, context.temp_allocator)
+	append(&f2, byte(Frame.Ack))
+	zsp.write_varint(&f2, newest)
+	zsp.write_varint(&f2, 0)
+	zsp.write_varint(&f2, 1) // valid first range
+	zsp.write_varint(&f2, newest + 100) // impossible gap
+	testing.expect(t, !link_input(a, seal_test_frames(b, f2[:]), n.now + 2 * MS), "Ack with impossible gap was accepted")
+	testing.expect_value(t, a.in_flight, before_flight)
+	testing.expect_value(t, link_sent(a)[newest - a.sent_base].time, slot_before)
+	testing.expect_value(t, a.largest_acked, before_largest)
+
+	// 3. Range 1 valid, truncated gap (EOF right after run): must NOT mutate anything.
+	f3 := make([dynamic]byte, context.temp_allocator)
+	append(&f3, byte(Frame.Ack))
+	zsp.write_varint(&f3, newest)
+	zsp.write_varint(&f3, 0)
+	zsp.write_varint(&f3, 1) // no trailing gap varint
+	testing.expect(t, !link_input(a, seal_test_frames(b, f3[:]), n.now + 3 * MS), "Ack with truncated gap was accepted")
+	testing.expect_value(t, a.in_flight, before_flight)
+	testing.expect_value(t, link_sent(a)[newest - a.sent_base].time, slot_before)
+	testing.expect_value(t, a.largest_acked, before_largest)
+
+	// 4. Range 1 valid, gap == hi - run (no packet numbers remain below the gap): must be refused without mutation.
+	f4 := make([dynamic]byte, context.temp_allocator)
+	append(&f4, byte(Frame.Ack))
+	zsp.write_varint(&f4, newest)
+	zsp.write_varint(&f4, 0)
+	zsp.write_varint(&f4, 1)
+	zsp.write_varint(&f4, newest) // hi - run == newest; gap leaves hi == 0
+	zsp.write_varint(&f4, 1)
+	zsp.write_varint(&f4, 0)
+	testing.expect(t, !link_input(a, seal_test_frames(b, f4[:]), n.now + 4 * MS), "Ack with gap == hi - run was accepted")
+	testing.expect_value(t, a.in_flight, before_flight)
+	testing.expect_value(t, link_sent(a)[newest - a.sent_base].time, slot_before)
+}
+
+// A stream frame refused by stream_hold (as when MAX_EARLY is reached) must not advance in_total, in_high, or ended.
+@(test)
+link_stream_keeps_nothing_of_refused_frame :: proc(t: ^testing.T) {
+	state := rand.create(202)
+	context.random_generator = rand.default_random_generator(&state)
+	n: Net
+	net_init(t, &n)
+	defer net_destroy(&n)
+	for net_step(&n) {}
+	a, b := &n.links[0], &n.links[1]
+
+	// Open a peer stream (urgent so it reaches full MAX_EARLY) and fill early pieces to MAX_EARLY.
+	id, ok := link_open(b, 1)
+	testing.expect(t, ok)
+	// Deliver stream header (urgency 1, after 0) at offset 0.
+	testing.expect(t, link_stream(a, id, 0, {1, 0}, false))
+	// Insert MAX_EARLY non-adjacent 1-byte pieces (offsets 4, 6, 8, ...).
+	for i in 0 ..< MAX_EARLY {
+		off := u64(4 + i * 2)
+		testing.expect(t, link_stream(a, id, off, {byte(i)}, false))
+	}
+	testing.expect_value(t, a.early, MAX_EARLY)
+	s := stream_find(a, id)
+	testing.expect(t, s != nil)
+	before_total := a.in_total
+	before_high := s.in_high
+	testing.expect(t, !s.ended)
+
+	// Send an out-of-order Fin frame beyond in_high while early is full: must fail and leave accounting untouched.
+	payload := make([]byte, 400, context.temp_allocator)
+	testing.expect(t, !link_stream(a, id, before_high + 1000, payload, true), "Fin frame past MAX_EARLY was accepted")
+	testing.expect_value(t, a.in_total, before_total)
+	testing.expect_value(t, s.in_high, before_high)
+	testing.expect(t, !s.ended, "refused Fin frame set s.ended")
+	testing.expect_value(t, s.in_end, u64(0))
+}
+

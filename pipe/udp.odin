@@ -1097,20 +1097,24 @@ link_stream :: proc(l: ^Link, id: u64, offset: u64, bytes: []byte, fin: bool) ->
 	if end < offset || end > s.in_limit || (s.ended && (end > s.in_end || (fin && end != s.in_end))) || (fin && end < s.in_high) {
 		return false // beyond what was permitted, or what it said before
 	}
-	if end > s.in_high {
-		if l.in_total + (end - s.in_high) > l.in_max {
-			return false
-		}
-		l.in_total += end - s.in_high
-		s.in_high = end
+	if end > s.in_high && l.in_total + (end - s.in_high) > l.in_max {
+		return false
 	}
-	if fin {
-		s.ended, s.in_end = true, end
+	commit :: proc(l: ^Link, s: ^Stream, end: u64, fin: bool) {
+		if end > s.in_high {
+			l.in_total += end - s.in_high
+			s.in_high = end
+		}
+		if fin {
+			s.ended, s.in_end = true, end
+		}
 	}
 	if s.told {
+		commit(l, s, end, fin)
 		return true // it has said all it will
 	}
 	if s.stopped {
+		commit(l, s, end, fin)
 		stream_consumed(l, s, max(s.in_next, end) - s.in_next)
 		stream_check_end(l, s)
 		return true
@@ -1125,12 +1129,18 @@ link_stream :: proc(l: ^Link, id: u64, offset: u64, bytes: []byte, fin: bool) ->
 			upto := s.pieces[0].offset - s.in_next
 			now, rest, rest_at = now[:upto], now[upto:], s.pieces[0].offset
 		}
-		if !stream_deliver(l, s, now) || (len(rest) > 0 && !stream_hold(l, s, rest_at, rest)) {
+		if !stream_deliver(l, s, now) || (!s.stopped && len(rest) > 0 && !stream_hold(l, s, rest_at, rest)) {
+			// Header bytes that stream_deliver consumed before stream_hold refused the body still count against in_high.
+			if s.in_next > s.in_high {
+				l.in_total += s.in_next - s.in_high
+				s.in_high = s.in_next
+			}
 			return false
 		}
 	} else if !stream_hold(l, s, offset, bytes) {
 		return false
 	}
+	commit(l, s, end, fin)
 	stream_drain(l, s)
 	return true
 }
@@ -1364,19 +1374,39 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 	largest := zsp.read_varint(r)
 	// Bounded while still unsigned: as a Time, a delay past 2^63 would be negative, and add to the round trip.
 	delay := Time(min(zsp.read_varint(r), u64(MAX_ACK_DELAY)))
-	if largest >= link_next(l) {
+	if r.bad || largest >= link_next(l) {
 		r.bad = true // nothing so numbered was ever sent
 		return
+	}
+	// Validate the whole Ack before mutating anything: a malformed range or truncated gap rejects the packet,
+	// which is not marked seen and could otherwise be replayed after earlier ranges already took effect.
+	check := r^
+	check_hi := largest + 1
+	for {
+		run := zsp.read_varint(&check)
+		if check.bad || run == 0 || run > check_hi {
+			r.bad = true
+			return
+		}
+		gap := zsp.read_varint(&check)
+		if check.bad {
+			r.bad = true
+			return
+		}
+		if gap == 0 {
+			break
+		}
+		if gap >= check_hi - run {
+			r.bad = true
+			return
+		}
+		check_hi -= run + gap
 	}
 	hi := largest + 1
 	newest: Time
 	any := false
 	for {
 		run := zsp.read_varint(r)
-		if r.bad || run > hi {
-			r.bad = true
-			return
-		}
 		for number in max(hi - run, l.sent_base) ..< min(hi, link_next(l)) {
 			p := &link_sent(l)[number - l.sent_base]
 			if p.time == 0 {
@@ -1398,12 +1428,8 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 			p^ = {}
 		}
 		gap := zsp.read_varint(r)
-		if gap == 0 || r.bad {
+		if gap == 0 {
 			break
-		}
-		if gap > hi - run {
-			r.bad = true
-			return
 		}
 		hi -= run + gap
 	}
