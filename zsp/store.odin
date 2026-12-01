@@ -54,7 +54,6 @@ Store :: struct {
 	serial:      u64, // of the roster this was last held against
 	serial_kept: u64,
 	forgot:      u64, // cells ever forgotten, of which nothing is said in the log
-	failed:      bool,
 
 	// Recent changes, for tailing. See events.odin.
 	events:      Ring,
@@ -222,11 +221,17 @@ store_open :: proc(s: ^Store, disk: Disk, ring := 256) -> bool {
 		s.failed = true
 		return false
 	}
-	find_free(s)
+	if !find_free(s) {
+		s.failed = true
+		return false
+	}
 	s.revealed = &s.replayed if s.own else nil
 	replayed := replay(s)
 	s.revealed = nil
 	replayed or_return
+	if s.failed {
+		return false
+	}
 	if best.generation == 0 && s.own && !s.unmarked {
 		// Never written down, and all that was written here, if anything, its own clients wrote and its outbox names: it
 		// can have missed nothing.
@@ -367,24 +372,35 @@ tail_sum :: proc(h: ^Header, t: ^Header_Tail) -> u64 {
 
 // Everything the roots do not reach is free. Only branches are read.
 @(private)
-find_free :: proc(s: ^Store) {
+find_free :: proc(s: ^Store) -> bool {
 	used := make([]bool, s.next, context.temp_allocator)
 	for i in 0 ..< HEADER_PAGES {
 		used[i] = true
 	}
-	mark :: proc(s: ^Store, used: []bool, no: Page_No, level: int) {
+	mark :: proc(s: ^Store, used: []bool, no: Page_No, level: int) -> bool {
+		if no < HEADER_PAGES || no >= u64(len(used)) || used[no] {
+			return false
+		}
 		used[no] = true
 		if level == 0 {
-			return
+			return true
 		}
 		pg := page(s, no)
-		for &e in pg.branch[:pg.count] {
-			mark(s, used, e.child, level - 1)
+		if !page_ok(s, pg, level) {
+			return false
 		}
+		for &e in pg.branch[:pg.count] {
+			mark(s, used, e.child, level - 1) or_return
+		}
+		return true
 	}
 	for t in ([]Tree{s.shelf, s.cells, s.waste, s.outbox, s.repair, s.used}) {
 		if t.root != 0 {
-			mark(s, used, t.root, int(page(s, t.root).level))
+			pg := page(s, t.root)
+			if !page_ok(s, pg) {
+				return false
+			}
+			mark(s, used, t.root, int(pg.level)) or_return
 		}
 	}
 	#reverse for u, i in used {
@@ -392,6 +408,7 @@ find_free :: proc(s: ^Store) {
 			append(&s.free, Page_No(i))
 		}
 	}
+	return true
 }
 
 // Applies every record past the checkpoint. A damaged one is stepped over, whatever was damaged in it;
@@ -1003,7 +1020,13 @@ store_checkpoint :: proc(s: ^Store) -> bool {
 		return false
 	}
 	point_write(s, victims) or_return
-	if !s.disk.page_sync(s.disk.data) || !point_header(s) || !s.disk.page_sync(s.disk.data) {
+	if !s.disk.page_sync(s.disk.data) {
+		clear(&s.flight.victims)
+		s.failed = true
+		return false
+	}
+	point_written(s)
+	if !point_header(s) || !s.disk.page_sync(s.disk.data) {
 		s.failed = true
 		return false
 	}
@@ -1043,9 +1066,12 @@ store_checkpoint_start :: proc(s: ^Store) -> bool {
 	f.pages = flight_token()
 	if !s.disk.page_sync_start(s.disk.data, f.pages) {
 		f.pages = 0
+		f.step = .None
+		clear(&f.victims)
 		s.failed = true
 		return false
 	}
+	point_written(s)
 	store_sync_start(s) or_return // the log as far as the trees reach, or the next sync if one is under way already
 	return flight_advance(s)
 }
@@ -1055,8 +1081,8 @@ checkpoint_wanted :: proc(s: ^Store) -> bool {
 	return s.checkpoint != store_tail(s) || len(s.dirty) != 0 || s.serial != s.serial_kept || s.whole != s.whole_kept
 }
 
-// Writes the dirty pages, and holds what the header that names them will say: from now on the trees are changed in
-// copies. The log must be flushed.
+// Writes the dirty pages, and holds what the header that names them will say. The log must be flushed.
+// Call point_written only once page_sync or page_sync_start has succeeded and remapped the written pages.
 @(private)
 point_write :: proc(s: ^Store, victims: []u64) -> bool {
 	f := &s.flight
@@ -1086,17 +1112,22 @@ point_write :: proc(s: ^Store, victims: []u64) -> bool {
 	f.point.sum = header_sum(&f.point)
 	f.point_tail = Header_Tail{flags = {whole = s.whole}, used = s.used.root}
 	f.point_tail.sum = tail_sum(&f.point, &f.point_tail)
-	// Written, they are read from the disk from now on, and a change to one is made in a copy under another number: as
-	// to any page the last durable checkpoint names. Those it no longer uses are reused only once this one is durable.
-	for no in nos {
-		free(s.dirty[no])
+	clear(&f.victims)
+	append(&f.victims, ..victims)
+	return true
+}
+
+// Written and mapped on disk: read from the disk from now on, and a change to one is made in a copy under another
+// number, as to any page the last durable checkpoint names. Those it no longer uses are reused only once this one is durable.
+@(private)
+point_written :: proc(s: ^Store) {
+	f := &s.flight
+	for _, pg in s.dirty {
+		free(pg)
 	}
 	clear(&s.dirty)
 	append(&f.reuse, ..s.pending[:])
 	clear(&s.pending)
-	clear(&f.victims)
-	append(&f.victims, ..victims)
-	return true
 }
 
 // Writes the header of the checkpoint under way, once all it names is durable.

@@ -657,3 +657,272 @@ acknowledged_once_durable_though_more_came :: proc(t: ^testing.T) {
 	ack_write(x, &c, seq)
 	testing.expect_value(t, ack_heard(&c), seq - 1)
 }
+
+// Mirrors host/disk.odin's mapping contract: pages written by page_write are only visible through disk.page
+// once page_sync or page_sync_start succeeds and remaps the file.
+@(private)
+Mapped_Disk :: struct {
+	m:           Memory_Disk,
+	mapped:      Page_No,
+	fail_start:  bool,
+	fail_sync:   bool,
+}
+
+@(private)
+mapped_disk :: proc(d: ^Mapped_Disk, async: bool) -> Disk {
+	disk := memory_disk(&d.m)
+	disk.data = d
+	disk.log_write = proc(data: rawptr, off: u64, bytes: []byte) -> bool {
+		d := (^Mapped_Disk)(data)
+		return memory_disk(&d.m).log_write(&d.m, off, bytes)
+	}
+	disk.log_read = proc(data: rawptr, off: u64, into: []byte) -> bool {
+		d := (^Mapped_Disk)(data)
+		return memory_disk(&d.m).log_read(&d.m, off, into)
+	}
+	disk.log_end = proc(data: rawptr) -> u64 {
+		d := (^Mapped_Disk)(data)
+		return memory_disk(&d.m).log_end(&d.m)
+	}
+	disk.log_drop = proc(data: rawptr, seg: u64) {
+		d := (^Mapped_Disk)(data)
+		memory_disk(&d.m).log_drop(&d.m, seg)
+	}
+	disk.log_truncate = proc(data: rawptr, off: u64) {
+		d := (^Mapped_Disk)(data)
+		memory_disk(&d.m).log_truncate(&d.m, off)
+	}
+	disk.log_sync = proc(data: rawptr) -> bool {
+		d := (^Mapped_Disk)(data)
+		return memory_disk(&d.m).log_sync(&d.m)
+	}
+	disk.page = proc(data: rawptr, no: Page_No) -> ^Page {
+		d := (^Mapped_Disk)(data)
+		if no >= d.mapped {
+			return nil
+		}
+		return d.m.pages[no]
+	}
+	disk.page_write = proc(data: rawptr, no: Page_No, bytes: []byte) -> bool {
+		d := (^Mapped_Disk)(data)
+		return memory_disk(&d.m).page_write(&d.m, no, bytes)
+	}
+	disk.page_sync = proc(data: rawptr) -> bool {
+		d := (^Mapped_Disk)(data)
+		if d.fail_sync {
+			return false
+		}
+		for no in d.m.pages {
+			d.mapped = max(d.mapped, no + 1)
+		}
+		return true
+	}
+	if async {
+		disk.log_sync_start = proc(_: rawptr, _: u64) -> bool {
+			return true
+		}
+		disk.page_sync_start = proc(data: rawptr, _: u64) -> bool {
+			d := (^Mapped_Disk)(data)
+			if d.fail_start {
+				return false
+			}
+			for no in d.m.pages {
+				d.mapped = max(d.mapped, no + 1)
+			}
+			return true
+		}
+	}
+	return disk
+}
+
+// When page_sync_start or page_sync fails right after point_write, the mapping does not cover the newly written
+// pages yet: s.dirty must still hold them so subsequent page() / tree reads do not return nil.
+@(test)
+checkpoint_sync_fail_keeps_dirty_pages :: proc(t: ^testing.T) {
+	for async in ([]bool{true, false}) {
+		d: Mapped_Disk
+		defer memory_disk_destroy(&d.m)
+		s: Store
+		testing.expect(t, store_open(&s, mapped_disk(&d, async)))
+		defer store_close(&s)
+
+		row := Id{1, 1}
+		cell := Cell{row, 16, .Value, {10, 1}, transmute([]byte)string("val")}
+		testing.expect(t, store_commit(&s, {cell}) > 0)
+		key := cell_key(row, 16, .Value, {10, 1})
+		_, found := tree_get(&s, s.cells, key)
+		testing.expect(t, found)
+
+		if async {
+			d.fail_start = true
+			testing.expect(t, !store_checkpoint_start(&s))
+			testing.expect_value(t, s.flight.step, type_of(s.flight.step).None)
+		} else {
+			d.fail_sync = true
+			testing.expect(t, !store_checkpoint(&s))
+		}
+		testing.expect(t, s.failed)
+		testing.expectf(t, page(&s, s.cells.root) != nil, "async=%v: root page nil after sync failure", async)
+		_, still_found := tree_get(&s, s.cells, key)
+		testing.expectf(t, still_found, "async=%v: tree_get lost key after sync failure", async)
+	}
+}
+
+// A truncated or corrupted tree page must fail store_open cleanly instead of segfaulting or reading out of bounds
+// inside find_free.
+@(test)
+truncated_tree_fails_cleanly_on_open :: proc(t: ^testing.T) {
+	make_tree :: proc(t: ^testing.T, m: ^Memory_Disk) -> Page_No {
+		s: Store
+		testing.expect(t, store_open(&s, memory_disk(m)))
+		defer store_close(&s)
+		// Enough cells to make a 2-level tree (root is a branch).
+		for i in u64(1) ..= 100 {
+			c := Cell{{1, i}, 16, .Value, {i, 1}, transmute([]byte)string("val")}
+			testing.expect(t, store_commit(&s, {c}) > 0)
+		}
+		testing.expect(t, store_checkpoint(&s))
+		root := s.cells.root
+		testing.expect(t, page(&s, root).level >= 1)
+		return root
+	}
+
+	// 1. Truncated root page (page() returns nil).
+	{
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		root := make_tree(t, &m)
+		free(m.pages[root])
+		delete_key(&m.pages, root)
+		s: Store
+		testing.expect(t, !store_open(&s, memory_disk(&m)))
+		testing.expect(t, s.failed)
+		store_close(&s)
+	}
+
+	// 2. Corrupt branch count (> BRANCH_CAP).
+	{
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		root := make_tree(t, &m)
+		m.pages[root].count = BRANCH_CAP + 10
+		s: Store
+		testing.expect(t, !store_open(&s, memory_disk(&m)))
+		testing.expect(t, s.failed)
+		store_close(&s)
+	}
+
+	// 3. Corrupt branch level (>= MAX_DEPTH) and cycle (child points back to root).
+	for kind in ([]string{"level", "cycle", "header_child", "oob_child", "zero_branch"}) {
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		root := make_tree(t, &m)
+		switch kind {
+		case "level":
+			m.pages[root].level = MAX_DEPTH
+		case "cycle":
+			m.pages[root].branch[0].child = root
+		case "header_child":
+			m.pages[root].branch[0].child = 0
+		case "oob_child":
+			m.pages[root].branch[0].child = 999_999
+		case "zero_branch":
+			m.pages[root].count = 0
+		}
+		s: Store
+		testing.expectf(t, !store_open(&s, memory_disk(&m)), "%s: store_open should fail", kind)
+		testing.expectf(t, s.failed, "%s: s.failed should be set", kind)
+		store_close(&s)
+	}
+}
+
+// A truncated leaf or corrupted page reached during tree reads/writes must fail the store cleanly instead of
+// segfaulting or panicking out of bounds.
+@(test)
+corrupt_or_truncated_tree_ops_fail_cleanly :: proc(t: ^testing.T) {
+	for kind in ([]string{"missing_leaf", "bad_leaf_count", "bad_child_level", "bad_branch_count", "cycle_branch"}) {
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		s: Store
+		testing.expect(t, store_open(&s, memory_disk(&m)))
+		for i in u64(1) ..= 100 {
+			c := Cell{{1, i}, 16, .Value, {i, 1}, transmute([]byte)string("val")}
+			testing.expect(t, store_commit(&s, {c}) > 0)
+		}
+		testing.expect(t, store_checkpoint(&s))
+		root := s.cells.root
+		testing.expect(t, page(&s, root).level >= 1)
+		child := page(&s, root).branch[0].child
+		first_key := cell_key({1, 1}, 16, .Value, {1, 1})
+
+		switch kind {
+		case "missing_leaf":
+			free(m.pages[child])
+			delete_key(&m.pages, child)
+		case "bad_leaf_count":
+			m.pages[child].count = LEAF_CAP + 20
+		case "bad_child_level":
+			m.pages[child].level = 5
+		case "bad_branch_count":
+			m.pages[root].count = BRANCH_CAP + 20
+		case "cycle_branch":
+			m.pages[root].branch[0].child = root
+		}
+
+		s.failed = false
+		_, _ = tree_get(&s, s.cells, first_key)
+		testing.expectf(t, s.failed, "%s: tree_get did not fail", kind)
+
+		s.failed = false
+		_ = tree_prefix(&s, s.cells, first_key)
+		testing.expectf(t, s.failed, "%s: tree_prefix did not fail", kind)
+
+		s.failed = false
+		_, _ = tree_select(&s, s.cells, 0)
+		testing.expectf(t, s.failed, "%s: tree_select did not fail", kind)
+
+		s.failed = false
+		cur := tree_scan(&s, s.cells, KEY_MIN, KEY_MAX)
+		for _, ok := tree_next(&cur); ok; _, ok = tree_next(&cur) {}
+		testing.expectf(t, s.failed, "%s: tree_scan/tree_next did not fail", kind)
+
+		s.failed = false
+		tree_put(&s, &s.cells, first_key, {99, 99})
+		testing.expectf(t, s.failed, "%s: tree_put did not fail", kind)
+
+		s.failed = false
+		_ = tree_delete(&s, &s.cells, first_key)
+		testing.expectf(t, s.failed, "%s: tree_delete did not fail", kind)
+
+		store_close(&s)
+	}
+
+	// Specifically exercise tree_next stepping onto a missing second leaf after tree_scan succeeded on the first.
+	{
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		s: Store
+		testing.expect(t, store_open(&s, memory_disk(&m)))
+		defer store_close(&s)
+		for i in u64(1) ..= 100 {
+			c := Cell{{1, i}, 16, .Value, {i, 1}, transmute([]byte)string("val")}
+			testing.expect(t, store_commit(&s, {c}) > 0)
+		}
+		testing.expect(t, store_checkpoint(&s))
+		root := s.cells.root
+		testing.expect(t, page(&s, root).level >= 1 && page(&s, root).count >= 2)
+		second := page(&s, root).branch[1].child
+		free(m.pages[second])
+		delete_key(&m.pages, second)
+
+		cur := tree_scan(&s, s.cells, KEY_MIN, KEY_MAX)
+		testing.expect(t, !s.failed)
+		seen := 0
+		for _, ok := tree_next(&cur); ok; _, ok = tree_next(&cur) {
+			seen += 1
+		}
+		testing.expect(t, seen > 0)
+		testing.expect(t, s.failed)
+	}
+}
+
