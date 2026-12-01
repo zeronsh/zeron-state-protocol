@@ -79,3 +79,10 @@ Tier 2: merge once the measurement shows no regression, and a pool reviewer audi
     drops its now-unneeded temp-dir patch);
   - repeat `./x bench partial` on good and poor networks;
   - then open the PR.
+
+## Refusal reason from `node_call_method` (from #183 review)
+
+Not started. `node_call_method` returns `0` on any refusal, so a caller whose burst hits `CALL_BACKLOG` cannot tell
+`.Busy` from `.Denied` or `.Unreachable`. Returning `(u64, Call_Fault)` (and propagating it from `host_call`) would let
+callers distinguish transient backpressure from permanent refusal.
+

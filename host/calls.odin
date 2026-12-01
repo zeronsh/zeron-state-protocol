@@ -102,12 +102,13 @@ call_end :: proc(sp: ^Space, call: u64) {
 	}
 }
 
-// Ends a call at once, as a failure.
+// Ends a call at once, as a failure (.Cancelled is taken for .Denied; call_cancel cancels).
 call_fault :: proc(sp: ^Space, call: u64, fault: zsp.Call_Fault) {
 	if host_call_find(sp, call) == nil {
 		return
 	}
-	zsp.node_flow(&sp.node, call, .Fault, {u8(fault)})
+	code := fault if fault != .Cancelled else .Denied
+	zsp.node_flow(&sp.node, call, .Fault, {u8(code)})
 	host_call_forget(sp, call)
 }
 

@@ -306,3 +306,34 @@ toward_b :: proc(w: ^World) -> ^zsp.Session {
 	}
 	return nil
 }
+
+// call_fault excludes Cancelled (mapping it to Denied, as host_method does), so calling it never ends the peer session.
+@(test)
+call_fault_excludes_cancelled :: proc(t: ^testing.T) {
+	w: World
+	testing.expect(t, world_init(t, &w))
+	defer world_destroy(&w)
+	testing.expect(t, world_ready(&w, direct = true))
+	a := world_space(&w, 1)
+	host_serve(&w.hosts[2], "failcancel", proc(sp: ^Space, call: u64, _: Caller, _: zsp.Scope, _: []byte) -> (^Call_Handler, zsp.Call_Fault) {
+		call_fault(sp, call, .Cancelled)
+		return nil, .Cancelled
+	})
+	Result :: struct {
+		done:  bool,
+		fault: zsp.Call_Fault,
+	}
+	res: Result
+	h := Call_Handler{
+		data = &res,
+		on_fault = proc(h: ^Call_Handler, _: u64, fault: zsp.Call_Fault) {
+			r := (^Result)(h.data)
+			r.done, r.fault = true, fault
+		},
+	}
+	testing.expect(t, host_call(a, w.keys[2].device, 1, "failcancel", nil, &h) != 0)
+	testing.expect(t, world_run(&w, proc(_: ^World, data: rawptr) -> bool {return (^Result)(data).done}, &res))
+	testing.expect_value(t, res.fault, zsp.Call_Fault.Denied)
+	s := toward_b(&w)
+	testing.expect(t, s != nil && !s.closing && s.fault == .None)
+}
