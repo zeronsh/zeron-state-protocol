@@ -89,7 +89,12 @@ file_disk_make :: proc(d: ^File_Disk) -> bool {
 			d.tree = nil
 			return false
 		}
-		return file_remap(d)
+		if !file_remap(d) {
+			os.close(d.tree)
+			d.tree = nil
+			return false
+		}
+		return true
 	}
 	if d.hold && d.lock == nil {
 		d.lock = dir_hold(d.dir) or_return // which makes it, as dir_make does
@@ -104,7 +109,12 @@ file_disk_make :: proc(d: ^File_Disk) -> bool {
 	}
 	disk_named(d.host, d.tree, path, made = !there)
 	d.named = true // the tree's name, perhaps made just now: the directory's own was kept as it was made
-	return file_remap(d)
+	if !file_remap(d) {
+		file_let_go(d, d.tree)
+		d.tree = nil
+		return false
+	}
+	return true
 }
 
 @(private)
@@ -705,6 +715,11 @@ pages_make :: proc(p: ^Pages_File) -> bool {
 		return false
 	}
 	size, serr := os.file_size(p.file)
+	if serr != nil {
+		os.close(p.file)
+		p.file = nil
+		return false
+	}
 	p.size = int(size)
-	return serr == nil
+	return true
 }

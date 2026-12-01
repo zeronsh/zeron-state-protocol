@@ -650,4 +650,244 @@ if (process.platform !== "win32") {
   rmSync(base, { recursive: true, force: true });
 }
 
+// Short writes record failure across log, pages, kept files, journal records, segment settling, and journal replay.
+{
+  class ShortWrite extends MemoryVolume {
+    shortOn?: RegExp;
+    open_ = 0;
+    closed_ = 0;
+    override async open(name: string, create: boolean): Promise<File | undefined> {
+      return this.#wrap(name, await super.open(name, create));
+    }
+    #wrap(name: string, f: File | undefined): File | undefined {
+      if (!f) return f;
+      this.open_++;
+      const write = f.write.bind(f), close = f.close.bind(f);
+      f.close = () => (this.closed_++, close());
+      f.write = (b, at) => {
+        if (this.shortOn?.test(name)) {
+          const part = Math.max(0, b.length - 1);
+          if (part > 0) write(b.subarray(0, part), at);
+          return part;
+        }
+        return write(b, at);
+      };
+      return f;
+    }
+  }
+
+  // logWrite short write sets failure and blocks subsequent syncs.
+  {
+    const volume = new ShortWrite();
+    volume.openNow = undefined;
+    const s = await opened(volume);
+    assert(s.logWrite(0, bytes("a", 16)));
+    assert(s.logSync());
+    for (let i = 0; i < 50 && !s.settled; i++) await turn();
+    assert(s.settled);
+    volume.shortOn = /^00000000\.log$/;
+    assert.equal(s.logWrite(16, bytes("b", 16)), false, "short logWrite returned true");
+    assert(s.failure !== undefined, "short logWrite did not record failure");
+    assert.equal(s.logSync(), false, "logSync succeeded after short logWrite");
+    assert.equal(s.pageSync(), false, "pageSync succeeded after short logWrite");
+    await s.letGo();
+  }
+
+  // pageWrite short write sets failure and blocks subsequent syncs.
+  {
+    const volume = new ShortWrite();
+    volume.openNow = undefined;
+    const s = await opened(volume);
+    volume.shortOn = /^tree$/;
+    assert.equal(s.pageWrite(0, new Uint8Array(4096)), false, "short pageWrite returned true");
+    assert(s.failure !== undefined, "short pageWrite did not record failure");
+    assert.equal(s.pageSync(), false, "pageSync succeeded after short pageWrite");
+    assert.equal(s.logSync(), false, "logSync succeeded after short pageWrite");
+    await s.letGo();
+  }
+
+  // keep short write fails, records failure, and leaves prior kept value intact.
+  {
+    const volume = new ShortWrite();
+    volume.openNow = undefined;
+    const s = await opened(volume);
+    s.keep("roster", bytes("A", 16));
+    volume.shortOn = /^roster\./;
+    assert.throws(() => s.keep("roster", bytes("B", 16)), /could not be written/);
+    assert(s.failure !== undefined, "short keep did not record failure");
+    assert.deepEqual(s.kept("roster").latest, bytes("A", 16), "short keep replaced latest");
+    await s.letGo();
+  }
+
+  // #record short write in logSync fails, records failure, and does not claim durability.
+  {
+    const volume = new ShortWrite({ slow: true });
+    const s = await opened(volume);
+    assert(s.logWrite(50 * SEGMENT, bytes("x", 32)));
+    volume.shortOn = /^journal$/;
+    assert.equal(s.logSync(), false, "logSync succeeded despite short journal write");
+    assert(s.failure !== undefined, "short journal write did not record failure");
+    const settling = setInterval(() => volume.settle(), 1);
+    await s.letGo();
+    clearInterval(settling);
+  }
+
+  // #openSegment short write closes the file, records failure, and keeps the segment held.
+  {
+    const volume = new ShortWrite({ slow: true });
+    const s = await opened(volume);
+    assert(s.logWrite(50 * SEGMENT, bytes("x", 32)));
+    assert(s.logSync());
+    volume.shortOn = /^00000032\.log$/;
+    for (let i = 0; i < 50 && !s.failure; i++) volume.settle(), await turn();
+    assert(s.failure !== undefined, "short write while settling held segment did not record failure");
+    const settling = setInterval(() => volume.settle(), 1);
+    await s.letGo();
+    clearInterval(settling);
+    assert.equal(volume.closed_, volume.open_, "file leaked after short write while settling");
+  }
+
+  // #replay short write rejects open and leaves the journal intact for recovery.
+  {
+    const volume = new ShortWrite({ slow: true });
+    let s = await opened(volume);
+    assert(s.logWrite(50 * SEGMENT, bytes("z", 40)));
+    assert(s.logSync());
+    s.abandon();
+    volume.crash();
+    volume.shortOn = /^00000032\.log$/;
+    await assert.rejects(opened(volume), /could not be written/);
+    volume.shortOn = undefined;
+    s = await opened(volume);
+    assert.equal(read(s, 50), "z".repeat(40), "journal lost after short write in #replay");
+    const settling = setInterval(() => volume.settle(), 1);
+    await s.letGo();
+    clearInterval(settling);
+  }
+}
+
+// A short read of the journal during #replay rejects open and never truncates the journal.
+{
+  class ShortJournalRead extends MemoryVolume {
+    short = false;
+    override async open(name: string, create: boolean): Promise<File | undefined> {
+      const f = await super.open(name, create);
+      if (f && name === "journal") {
+        const read = f.read.bind(f);
+        f.read = (into, at) => (this.short ? Math.max(0, read(into, at) - 1) : read(into, at));
+      }
+      return f;
+    }
+  }
+  const volume = new ShortJournalRead({ slow: true });
+  let s = await opened(volume);
+  assert(s.logWrite(50 * SEGMENT, bytes("j", 64)));
+  assert(s.logSync());
+  s.abandon();
+  volume.crash();
+  volume.short = true;
+  await assert.rejects(opened(volume), /could not be read/);
+  volume.short = false;
+  s = await opened(volume);
+  assert.equal(read(s, 50), "j".repeat(64), "journal was truncated after a short read");
+  const settling = setInterval(() => volume.settle(), 1);
+  await s.letGo();
+  clearInterval(settling);
+}
+
+// Segment removals are durable before logSync returns true: on an async volume, an immediate crash before volume.remove
+// runs does not resurrect a dropped/truncated segment.
+{
+  const volume = new MemoryVolume({ slow: true });
+  let s = await opened(volume);
+  assert(s.logWrite(0, bytes("a", 100)));
+  assert(s.logWrite(SEGMENT, bytes("b", 100)));
+  assert(s.logSync());
+  for (let i = 0; i < 50 && !s.settled; i++) volume.settle(), await turn();
+  assert(s.settled);
+  s.logTruncate(50);
+  assert(s.logSync());
+  // Crash immediately without letting pending volume.remove() settle.
+  s = await crashed(volume, s);
+  assert.equal(s.logEnd(), 50, "truncated segment came back after crash before async remove finished");
+  assert.equal(read(s, 1), "", "truncated segment bytes survived crash");
+  assert.equal(read(s, 0), "a".repeat(50));
+  const settling = setInterval(() => volume.settle(), 1);
+  await s.letGo();
+  clearInterval(settling);
+}
+
+// On NodeVolume, segment removal runs synchronously before logSync returns and fsyncs the directory; and NodeVolume.openNow
+// closes both the file and directory fds if directory fsync or open fails.
+if (process.platform !== "win32") {
+  const dir = mkdtempSync(join(tmpdir(), "zsp-remove-"));
+  const volume = new NodeVolume(dir);
+  const s = await opened(volume);
+  assert(s.logWrite(0, bytes("a", 100)));
+  assert(s.logWrite(SEGMENT, bytes("b", 100)));
+  assert(s.logSync());
+  const real = fs.realpathSync.native(dir);
+  const open = fs.openSync, fsync = fs.fsyncSync, close = fs.closeSync;
+  const paths = new Map<number, string>();
+  const synced: string[] = [];
+  fs.openSync = ((path: fs.PathLike, ...rest: unknown[]) => {
+    const fd = (open as (...a: unknown[]) => number)(path, ...rest);
+    paths.set(fd, String(path));
+    return fd;
+  }) as typeof fs.openSync;
+  fs.fsyncSync = (fd: number) => (synced.push(paths.get(fd) ?? "?"), fsync(fd));
+  syncBuiltinESMExports();
+  try {
+    s.logTruncate(50);
+    assert(s.logSync());
+    // Without awaiting any microtask turn, 00000001.log is already gone and the directory was fsynced.
+    assert(!fs.existsSync(join(dir, "00000001.log")), "00000001.log still exists when logSync returned");
+    assert(synced.includes(real), `directory was not fsynced on segment removal: ${synced}`);
+    // Direct volume.remove also fsyncs the directory.
+    fs.writeFileSync(join(dir, "extra.tmp"), "x");
+    synced.length = 0;
+    await volume.remove("extra.tmp");
+    assert(synced.includes(real), `directory was not fsynced on volume.remove: ${synced}`);
+  } finally {
+    fs.openSync = open;
+    fs.fsyncSync = fsync;
+    syncBuiltinESMExports();
+  }
+  await s.close();
+
+  // openNow fd leak check: if opening or fsyncing the directory throws, no fd is left open.
+  for (const failAt of ["dirOpen", "dirFsync"] as const) {
+    const v2 = new NodeVolume(dir);
+    await v2.list(); // holds the directory
+    const openedFds = new Set<number>();
+    const closedFds = new Set<number>();
+    let dirFd: number | undefined;
+    fs.openSync = ((path: fs.PathLike, ...rest: unknown[]) => {
+      const p = String(path);
+      if (failAt === "dirOpen" && p === real) throw new Error("EMFILE: dir open");
+      const fd = (open as (...a: unknown[]) => number)(path, ...rest);
+      openedFds.add(fd);
+      if (p === real) dirFd = fd;
+      return fd;
+    }) as typeof fs.openSync;
+    fs.fsyncSync = (fd: number) => {
+      if (failAt === "dirFsync" && fd === dirFd) throw new Error("EIO: dir fsync");
+      return fsync(fd);
+    };
+    fs.closeSync = (fd: number) => (closedFds.add(fd), close(fd));
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => v2.openNow(`leak-${failAt}.bin`, true), /EMFILE|EIO/);
+      for (const fd of openedFds) assert(closedFds.has(fd), `fd ${fd} leaked in openNow on ${failAt}`);
+    } finally {
+      fs.openSync = open;
+      fs.fsyncSync = fsync;
+      fs.closeSync = close;
+      syncBuiltinESMExports();
+    }
+    v2.close();
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
 console.log("ok");

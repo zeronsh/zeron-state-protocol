@@ -38,6 +38,8 @@ export interface Volume {
   /** The same, at once, where the platform can; a browser cannot. */
   openNow?(name: string, create: boolean): File | undefined;
   remove(name: string): Promise<void>;
+  /** The same, at once, where the platform can; a browser cannot. */
+  removeNow?(name: string): void;
   /** Lets go of the directory, its files being closed already: whatever is being opened gives up waiting for its file. */
   close?(): void;
 }
