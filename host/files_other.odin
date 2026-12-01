@@ -50,18 +50,39 @@ read_file_said :: proc(path: string, allocator := context.allocator) -> (data: [
 
 // Saves bytes as a new file, whole, only if there is none by its name: never in place of one, not even of one made
 // meanwhile, of which `there` says. Written to a staging file of its own, synced, and given the name too (a link), which
-// fails if the name is taken; the staging name is then let go of, and the file's new name kept.
+// fails if the name is taken; the staging name is then let go of, and the file's new name kept. On a file system with no
+// links (FAT, exFAT, SMB without Unix extensions), made by its name at once instead (O_EXCL), which fails as surely if
+// the name is taken: a save cut short there by a crash leaves the file short, which its reader refuses, never replaces.
 save_new :: proc(path: string, bytes: []byte) -> (made: bool, there: bool) {
 	s := staging_make(path) or_return
 	defer staging_drop(s) // the staging name alone: once linked, the file is the new name's
 	if !write_file(s.fd, bytes) || !fd_kept(s.fd) {
 		return
 	}
-	if posix.link(s.name, strings.clone_to_cstring(path, context.temp_allocator)) != .OK {
+	name := strings.clone_to_cstring(path, context.temp_allocator)
+	if save_new_links && posix.link(s.name, name) == .OK {
+		return dir_durable(filepath.dir(path)), false
+	}
+	if save_new_links && posix.errno() == .EEXIST {
+		return false, true
+	}
+	fd := open_file(name, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW})
+	if fd < 0 {
 		return false, posix.errno() == .EEXIST
+	}
+	ok := write_file(fd, bytes) && fd_kept(fd)
+	posix.close(fd)
+	if !ok {
+		posix.unlink(name) // made by this save alone, as O_EXCL says: nobody else's to lose
+		return
 	}
 	return dir_durable(filepath.dir(path)), false
 }
+
+// Whether save_new links, as it does wherever the file system has links: false for a test, as of one that has none;
+// the test's thread's alone, so no other test running beside it is changed.
+@(private, thread_local)
+save_new_links := true
 
 // Saves bytes as a file, whole or not at all: written to a staging file of its own (see staging.odin), synced, and put
 // in its place, which a rename does here whoever has either open; so that a save beside it, by another process or this
