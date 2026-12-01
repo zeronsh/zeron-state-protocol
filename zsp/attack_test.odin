@@ -4254,3 +4254,53 @@ flush_changes_callers_respect_out_high_and_window :: proc(t: ^testing.T) {
 }
 
 
+// LOW 8: rolling back a lazy store step whose ring pushes overflowed past t.ring must trim r.gone entries
+// at or past the restored r.first (and clamp r.known if r.gone wrapped during the rolled-back step).
+@(test)
+store_end_rollback_trims_ring_gone :: proc(t: ^testing.T) {
+	d: Slow_Disk
+	defer slow_disk_destroy(&d)
+	s: Store
+	testing.expect(t, store_open(&s, slow_disk(&d), ring = 4))
+	defer store_close(&s)
+	d.store = &s
+
+	empty: Places
+	// Fill the 4-slot ring with committed events from origin 1 (indices 0..3).
+	for i in 0 ..< 4 {
+		ring_push(&s.events, {row = {1, u64(i + 1)}, origin = 1}, &empty, &empty)
+	}
+	testing.expect_value(t, s.events.first, u64(0))
+	testing.expect_value(t, s.events.next, u64(4))
+
+	// A step pushes 6 events from origin 2 (indices 4..9), evicting 0..3 (origin 1) and 4..5 (origin 2), then rolls back.
+	st := store_begin(&s)
+	for i in 0 ..< 6 {
+		ring_push(&s.events, {row = {1, u64(100 + i)}, origin = 2}, &empty, &empty)
+	}
+	testing.expect_value(t, s.events.first, u64(6))
+	testing.expect_value(t, len(s.events.gone), 2)
+	store_end(&s, &st, false)
+
+	testing.expect_value(t, s.events.next, u64(4))
+	testing.expect_value(t, s.events.first, u64(4))
+	for g in s.events.gone {
+		testing.expectf(t, g.from < s.events.first, "stale r.gone entry from=%d >= r.first=%d", g.from, s.events.first)
+	}
+	// Indices 0..3 were all from origin 1; origin 1 must not be told it missed an origin-2 event from the rolled-back step.
+	testing.expect(t, !ring_lost(&s.events, 0, 1))
+
+	// Also verify r.known stays <= r.first if a rolled-back step causes r.gone to truncate at 1024 entries.
+	st2 := store_begin(&s)
+	for i in 0 ..< 1100 {
+		ring_push(&s.events, {row = {1, u64(1000 + i)}, origin = u32(2 + (i % 2))}, &empty, &empty)
+	}
+	testing.expect(t, s.events.known > 4)
+	store_end(&s, &st2, false)
+	testing.expect_value(t, s.events.next, u64(4))
+	testing.expect_value(t, s.events.first, u64(4))
+	testing.expect_value(t, len(s.events.gone), 0)
+	testing.expect_value(t, s.events.known, s.events.first)
+}
+
+
