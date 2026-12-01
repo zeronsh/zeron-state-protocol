@@ -13,8 +13,8 @@ No new hunts, and no post-merge audits for Tier 2; Tier 3 keeps its pre-merge re
 **Who has what (2026-12-01, close-out; helpers are in-session agents of chat a40288b5; branches on origin):**
 - Critical:
   - #138 device-secret: MERGED (e65265b), signed off by Claude reviewer 3; the Windows sharing-violation run on WING-PC is pending (hold helper).
-  - The relay pre-auth memory plus the DO drain: #140 at 7eff8bb (12 MiB cap on unready sessions, exact reserve), back with Neon 3. HIGH 3 (stream hang): #147 (c6e6e3c). Relay #5 (signal rights): #151 (7d5ed70, Tier 3). Both with Claude reviewer 3. zspd-dos plus its 3 LOWs: #141 MERGED (5800174). #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
-  - web/wasm #1–#5: #154 HELD by Neon (a MEDIUM: ready taken for admitted, so a stalled relay is never dropped; 2 nits); ask helper fixing. Then redial-on-leader (branch, Tier 2) and tab PR 2: ask helper.
+  - The relay pre-auth memory plus the DO drain: #140 at 7eff8bb (12 MiB cap on unready sessions, exact reserve), back with Neon 3. HIGH 3 (stream hang): #147 MERGED (85963a0). Relay #5 (signal rights): #151 MERGED (718c140). LOW, for backlog: #147's drop-at-once can cut a graceful close's tail beyond 64 KiB on a slow link (no repro). zspd-dos plus its 3 LOWs: #141 MERGED (5800174). #132 MERGED. TLS fixes are finished on branch tls-cert-request with no PR; they're in docs/backlog.md and need a Tier 3 review. All e2e helper.
+  - web/wasm #1–#5: #154, fixed at 1f42348, back with Neon. Then redial-on-leader (branch, Tier 2) and tab PR 2: ask helper.
 - Identity files: web #145 MERGED; native #153 MERGED (6504d2f; recovery docs in the README and docs/web.md); still to do: the WING-PC sharing-violation check for #138 and #153. Then read-fail PR 1 plus storage HIGH 2 and HIGH 3 (on branch read-fail, its full run on the priority slot; HIGH 2 narrowed: a first header torn with the log from 0 still opens). Then read-fail (branch read-fail, WIP 4bfe188), plus Neon 2's storage HIGH 2 and HIGH 3: hold helper.
 - #115 MERGED (6588bbc) after a mechanical rebase; zsp 329, the e2e roster tests and sim 1000 pass. HIGH 2 is #158 (3c1e14c, Tier 3, with Neon 2), and MEDIUM 7 is #159 (7d31129, Tier 2, merges on green); checks running. HIGH 2 is done on core-hunt-adopt (64b068f; re-judge plus isolation, both tested), and MEDIUM 7 on error-edges (ccb6ae4); both open as PRs after #115: adopt helper.
 - HIGH 3, plus #123's MEDIUM and LOW: stalls helper. (f) and #76/#77 are dropped.
@@ -66,6 +66,13 @@ LOWs go to docs/backlog.md.
   - HIGH 5: roster fork, cell_reopen uses the wrong roster (deletes own cells).
   - MEDIUM 6 (session_load keeps revoked watches), MEDIUM 7 (Unwatch flushes unwindowed), LOW 8 (store_end rollback leaves r.gone), LOW 9 (cell_lawful's minimum length).
   - Neon fixing 3, 4, 5, 6, 7, 8 and 9. HIGH 5 and LOW 9: #155 MERGED (c64bbd6). HIGH 4: #157 MERGED (617ed53). Next from Neon: HIGH 3, then MEDIUM 6 and 7, then LOW 8.
+
+**MAIN RED (ff37482 run 46563565516):**
+- Windows console_signals_stop_then_end: windows helper.
+- review_handshaking_bounded on Windows (after #141): e2e helper; revert that part of #141 if it's not a test-rule change within the hour.
+- host temp-left (Chrome files): ci helper.
+- loop_times… cross-thread: #146 (control-based timer tests) merges on its Linux run.
+- A zspd test failure was taken for the zspd build, so Windows stopped early: selftest-all (fae6527) fixes it.
 
 **CI:** #144 MERGED (ff37482). Main's commits each run to the end (a group per sha); PRs run on Linux only; pushes only of main and batch/**. selftest-all and the rest of #70: ci helper.
 
