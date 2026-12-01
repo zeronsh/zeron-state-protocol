@@ -697,6 +697,7 @@ calls_unheld :: proc(n: ^Node) {
 			}
 			if s := node_session(n, e.session); s != nil && !s.closing {
 				flush_changes(s) // what was committed before the call said it goes before, as call_out has it
+				cells_close(s)
 				w := calls_out(s) if e.lane == 0 || s.role == .Open else nil
 				if e.lane != 0 && s.role != .Open {
 					if l := lane_find(s, e.lane); l != nil && !l.ended {

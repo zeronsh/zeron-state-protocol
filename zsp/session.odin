@@ -779,11 +779,24 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 	case .Watch:
 		on_watch(s, &r)
 	case .Unwatch:
-		// What was committed while the watch stood is owed to it.
-		if !flush_changes(s) {
-			return .None // to be done again, when what it needs has come
+		id := read_varint(&r)
+		if r.bad {
+			break
 		}
-		on_unwatch(s, read_varint(&r))
+		watched := false
+		for w in s.watches {
+			if w.id == id {
+				watched = true
+				break
+			}
+		}
+		if watched {
+			// What was committed while the watch stood is owed to it, as far as the pipe and window allow.
+			if !flush_changes(s) {
+				return .None // to be done again, when what it needs has come
+			}
+			on_unwatch(s, id)
+		}
 	case .Recon:
 		on_recon(s, &r)
 	case .Want:
@@ -3862,8 +3875,13 @@ pump :: proc(s: ^Session) {
 		}
 	}
 	if s.recompare {
-		go = unit_step(s, proc(s: ^Session, _: ^Task) {session_recompare(s)})
-		s.recompare &&= !go
+		go = flush_changes(s)
+		if go && s.cursor == n.events.next && len(s.out) - s.sent < OUT_HIGH && window_open(s) {
+			go = unit_step(s, proc(s: ^Session, _: ^Task) {session_recompare(s)})
+			s.recompare &&= !go
+		} else {
+			go = false
+		}
 	}
 	// What is being typed goes first, once the pipe has room: before more is made of what is not, which would fill it
 	// again, so that live text waited for all of that. A client is given it now whatever rows it has yet to be sent: of
@@ -3979,7 +3997,7 @@ pump :: proc(s: ^Session) {
 
 // Sends what has changed since the session last heard. False if it stopped at something storage did not yet have.
 @(private)
-flush_changes :: proc(s: ^Session, high := max(int), windowed := false, first := false) -> bool {
+flush_changes :: proc(s: ^Session, high := OUT_HIGH, windowed := true, first := false) -> bool {
 	n := s.node
 	if s.narrowed {
 		return true // nothing more is said to it until the roster taken is kept, and its changes are owed until then
@@ -3990,6 +4008,9 @@ flush_changes :: proc(s: ^Session, high := max(int), windowed := false, first :=
 		// Nothing it missed would have been said: what came from its peer, and what lies in no window of it, nor in
 		// what it was shown. Nothing to compare.
 		s.cursor = n.events.first
+	}
+	if len(s.out) - s.sent >= high || (windowed && !window_open(s, first)) {
+		return true
 	}
 	if s.cursor < n.events.first && !unit_step(s, proc(s: ^Session, _: ^Task) {resync(s)}) {
 		return false
@@ -4199,7 +4220,12 @@ session_recompare :: proc(s: ^Session) {
 		return
 	}
 	if !flush_changes(s) {
+		s.recompare = true
 		return // undone, and done again
+	}
+	if s.cursor != s.node.events.next || len(s.out) - s.sent >= OUT_HIGH || !window_open(s) {
+		s.recompare = true
+		return
 	}
 	if s.role == .Open {
 		resync(s)
