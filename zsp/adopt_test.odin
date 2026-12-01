@@ -180,9 +180,17 @@ adopt_passed_roster_waits_to_be_kept :: proc(t: ^testing.T) {
 }
 
 // One that greets while a roster is yet to be kept, saying it holds that one, is not refused for what it says next:
-// its frames wait, and it is heard, and judged, once the roster is kept.
+// its frames wait, and it is heard, and judged, once the roster is kept. However what it says comes: in pieces of 8
+// bytes, a frame after its roster begun and not whole was not known to wait, and the peer was denied as one that
+// sends no roster first (Neon 3).
 @(test)
 adopt_greeting_with_the_roster_taken_waits :: proc(t: ^testing.T) {
+	greeting_with_the_roster_taken(t, 0)
+	greeting_with_the_roster_taken(t, 8)
+}
+
+@(private = "file")
+greeting_with_the_roster_taken :: proc(t: ^testing.T, piece: int) {
 	s: Sim
 	sim_init(t, &s, full = 3, partial = 0, relays = 0, ring = 64)
 	defer sim_destroy(&s)
@@ -197,9 +205,31 @@ adopt_greeting_with_the_roster_taken_waits :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	testing.expect(t, b.node.staged != nil)
 	sim_link(&s, 2, 1) // c, ready at its end (b says it holds the roster before), says what it likes at once
-	sim_settle(&s)
 	c_to_b, b_from_c := s.links[1].a, s.links[1].b
-	testing.expect(t, b_from_c.fault == .None && !b_from_c.closing, "b refused one that greeted with the roster it has yet to keep")
+	for piece > 0 && !b_from_c.closing {
+		// Each way, a piece at a time, until neither has more to say.
+		moved := false
+		for way in 0 ..< 2 {
+			from, to := c_to_b, b_from_c
+			if way == 1 {
+				from, to = b_from_c, c_to_b
+			}
+			out := session_output(from)
+			if len(out) == 0 {
+				continue
+			}
+			n := min(piece, len(out))
+			bytes := slice.clone(out[:n], context.temp_allocator)
+			session_sent(from, n)
+			session_input(to, bytes)
+			moved = true
+		}
+		if !moved {
+			break
+		}
+	}
+	sim_settle(&s)
+	testing.expectf(t, b_from_c.fault == .None && !b_from_c.closing, "b refused one that greeted with the roster it has yet to keep, in pieces of %d: %v", piece, b_from_c.fault)
 	testing.expect(t, !b_from_c.ready && session_held(b_from_c))
 	answer(b)
 	sim_settle(&s)
