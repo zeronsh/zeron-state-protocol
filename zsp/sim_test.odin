@@ -666,6 +666,13 @@ sim_fetch_all :: proc(s: ^Sim, x: ^Sim_Node) {
 		_ = census(st, shelved = true, reader = s.nodes[0])
 		scan := tree_scan(st, st.shelf, KEY_MIN, KEY_MAX)
 		for _ in tree_next(&scan) {}
+		// And every cell's body, shelved or not, as sim_check reads them all: a row shelved nowhere is skipped by census.
+		cells := tree_scan(st, st.cells, KEY_MIN, KEY_MAX)
+		for leaf in tree_next(&cells) {
+			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+			_, at := cell_unkey(leaf)
+			_ = log_bytes(st, at.off, at.len)
+		}
 		if !store_missed(st, &t) {
 			store_end(st, &t, true)
 			return
@@ -939,6 +946,76 @@ network_converges_through_slow_relays :: proc(t: ^testing.T) {
 @(test)
 network_converges_through_remote_relays :: proc(t: ^testing.T) {
 	sim_worlds(t, .Remote)
+}
+
+// A relay keeps a cell of a row it shelves nowhere (census passes it over: "it is nowhere"), and the host's own storage
+// lets the log under it go, object storage having it. sim_check reads every cell a node keeps, outside any step: what
+// sim_fetch_all brought to hand must be all of them, or the read misses, fails the store, and the zeroes that stood in
+// look like a cell nobody may hold (the fine sizes' seed 12501783).
+@(test)
+a_relays_row_shelved_nowhere_is_fetched_to_be_looked_at :: proc(t: ^testing.T) {
+	state := seeded(23)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	s.lazy = .Remote
+	sim_init(t, &s, 1, 0, 1, 64)
+	defer sim_destroy(&s)
+	a, relay := s.nodes[0], s.nodes[1]
+	r := &relay.remote.remote
+	remote_limits(r, 0, 1)
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	// Around it, a row shelved somewhere, its value written over and over: what it was is dead, and nothing reads it. A
+	// read of the log fetches a block (LOG_BLOCK) at least, and one fetched for a cell that is looked at would bring the
+	// other to hand by the way.
+	kept := node_id(&a.node, 1)
+	place: [24]byte
+	put_u64(place[:], 1 << 32 | 5)
+	put_u64(place[8:], 5)
+	put_u64(place[16:], 1)
+	testing.expect(t, node_write(&a.node, {{kept, PLACE, .Place, node_stamp(&a.node), place[:]}}))
+	big := make([]byte, 4 << 10)
+	defer delete(big)
+	write_over :: proc(t: ^testing.T, s: ^Sim, kept: Id, big: []byte, past: u64) {
+		a, relay := s.nodes[0], s.nodes[1]
+		for i := 0; store_tail(&relay.node.store) < past; i += 1 {
+			testing.expect(t, i < 10_000, "the relay takes none of it")
+			s.now += 3
+			a.node.now = sim_now(s, a)
+			big[0] += 1
+			testing.expect(t, node_write(&a.node, {{kept, DATA, .Value, node_stamp(&a.node), big}}))
+			sim_settle(s)
+			free_all(context.temp_allocator)
+		}
+	}
+	write_over(t, &s, kept, big, store_tail(&relay.node.store) + 2 * LOG_BLOCK)
+	nowhere := node_id(&a.node, 1)
+	testing.expect(t, node_write(&a.node, {{nowhere, DATA, .Value, node_stamp(&a.node), {1, 2, 3}}}))
+	sim_settle(&s)
+	mark := store_tail(&relay.node.store)
+	write_over(t, &s, kept, big, mark + 2 * LOG_BLOCK)
+	// Until the log under it is the host's no longer.
+	for i := 0; r.local_from < mark + 2 * LOG_BLOCK; i += 1 {
+		testing.expect(t, i < 1000, "the host lets none of the log go")
+		write_over(t, &s, kept, big, store_tail(&relay.node.store) + LOG_BLOCK)
+	}
+	// What the relay read of the log went the way its budget lets blocks go, and its host kept none of it.
+	for _, b in r.blocks {
+		delete(b.bytes)
+	}
+	clear(&r.blocks)
+	for _, b in relay.remote.host.cache[.Log] {
+		delete(b)
+	}
+	clear(&relay.remote.host.cache[.Log])
+	sim_check(&s)
+	// (Asked after: sim_check has brought it all to hand.)
+	scan := tree_scan(&relay.node, relay.node.cells, {nowhere[0], nowhere[1], 0, 0, 0}, {nowhere[0], nowhere[1] + 1, 0, 0, 0})
+	leaf, held := tree_next(&scan)
+	c, at := cell_unkey(leaf)
+	testing.expect(t, held && c.row == nowhere && row_places(&relay.node.store, nowhere).count == 0, "the relay keeps the row, shelved nowhere")
+	testing.expectf(t, at.off < r.local_from, "its body is in object storage alone: at %d, the host's from %d", at.off, r.local_from)
+	testing.expect_value(t, r.unguarded, 0)
 }
 
 // Worlds in which a relay started again with more than one roster still to look over, the one it held its cells against
