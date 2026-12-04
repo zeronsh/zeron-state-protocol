@@ -113,6 +113,84 @@ evacuated_once_half_dead :: proc(t: ^testing.T) {
 	}
 }
 
+// A checkpoint that fails after it evacuated a segment leaves the trees in memory saying that segment is gone, which no
+// durable checkpoint says: the last durable one still places cells there. A store failed so does nothing more, a
+// checkpoint begun without waiting no more than one waited for: else it would drop that segment at once, as one a
+// durable checkpoint said was gone (see WASTE_GONE), and what the store opens on next would place cells nowhere.
+@(test)
+a_failed_store_drops_no_segment :: proc(t: ^testing.T) {
+	Failing :: struct {
+		using m:   Memory_Disk,
+		fail_sync: bool, // syncs fail, as a disk's fsync may; what is written is written
+	}
+	d: Failing
+	defer memory_disk_destroy(&d.m)
+	disk := memory_disk(&d.m)
+	disk.data = &d
+	disk.log_sync = proc(data: rawptr) -> bool {
+		d := (^Failing)(data)
+		return !d.fail_sync && memory_disk(&d.m).log_sync(&d.m)
+	}
+	disk.page_sync = proc(data: rawptr) -> bool {
+		d := (^Failing)(data)
+		return !d.fail_sync && memory_disk(&d.m).page_sync(&d.m)
+	}
+	// Syncs the store need not wait for, so that store_checkpoint_start is its own and not store_checkpoint: never
+	// answered here, as none is reached.
+	disk.log_sync_start = proc(_: rawptr, _: u64) -> bool {return true}
+	disk.page_sync_start = proc(_: rawptr, _: u64) -> bool {return true}
+	s: Store
+	testing.expect(t, store_open(&s, disk))
+	body := make([]byte, SEGMENT / 64)
+	defer delete(body)
+	cell :: proc(n, stamp: u64, body: []byte) -> Cell {
+		return {row = {1 << 32, n}, slot = 16, kind = .Value, stamp = {stamp, 0}, body = body}
+	}
+	// Segment 0 filled, the log gone on from it, and a durable checkpoint placing its cells there.
+	rows := u64(0)
+	for store_tail(&s) < SEGMENT + SEGMENT / 4 {
+		rows += 1
+		testing.expect(t, store_commit(&s, {cell(rows, rows, body)}) == 1)
+	}
+	testing.expect(t, store_checkpoint(&s))
+	// Half of segment 0 dead, and a checkpoint that evacuates it, and fails as the disk does.
+	stamp := rows
+	held := make(map[u64]u64, context.temp_allocator) // row -> its latest
+	for n in 1 ..= rows {
+		held[n] = n
+	}
+	for n in 1 ..= rows / 2 + 1 {
+		stamp += 1
+		testing.expect(t, store_commit(&s, {cell(n, stamp, body)}) == 1)
+		held[n] = stamp
+	}
+	testing.expect(t, store_sync(&s)) // what is counted on
+	d.fail_sync = true
+	testing.expect(t, !store_checkpoint(&s) && s.failed)
+	said, _ := tree_get(&s, s.waste, {0, 0, 0, 0, 0})
+	testing.expect(t, said[1] == WASTE_GONE, "segment 0 is said, in the trees in memory, to be gone") // what is held to here
+	testing.expect(t, 0 in d.m.log)
+	testing.expect(t, !store_checkpoint_start(&s))
+	testing.expectf(t, 0 in d.m.log, "a failed store dropped a segment the last durable checkpoint places cells in")
+	store_close(&s)
+	// Power lost, and opened again on what is durable, without the log written since the last sync that was done (and
+	// so without where the failed checkpoint moved cells to): every row holds its latest, read back as it was written.
+	memory_disk(&d.m).log_truncate(&d.m, d.m.kept)
+	d.fail_sync = false
+	testing.expect(t, store_open(&s, disk))
+	defer store_close(&s)
+	for n in 1 ..= rows {
+		got := u64(0)
+		scan := row_scan(&s, {1 << 32, n}, 16, 16)
+		for c in row_next(&s, &scan) {
+			got = c.stamp.time
+			testing.expectf(t, len(c.body) == len(body), "row %d's value of %d reads back otherwise", n, got)
+		}
+		testing.expectf(t, got == held[n], "row %d holds %d, not %d", n, got, held[n])
+	}
+	testing.expect(t, !s.failed)
+}
+
 // What the store says is dead in each segment is exactly what is: each cell of its records that the cells tree does not
 // place there, counted as the store counts it, its body and 36 bytes more; but in a segment evacuated and not yet
 // dropped, whose cells moved on are not counted again. Too little, and a segment past half dead would be kept for
