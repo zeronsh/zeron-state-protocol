@@ -123,6 +123,28 @@ callers distinguish transient backpressure from permanent refusal.
 - **Roster saves on the disk thread:** not started, and the macOS numbers from before the roster-change work were
   never taken.
 
+## Set aside from the nightly-sweep wrap-up of 2026-12-04 (#200–#203)
+
+The sweep had been red since 11-30. Its four failing families are fixed: #200 (lazy store failed on its own undone step;
+crash (edge) did not compile), #201 and #202 (test oracles), #203 (a failed store could drop a segment still in use).
+These were seen along the way and not chased, on the user's call to stop hunting:
+
+- **Kill loop lost an acknowledged write once.** `ZSP_SEED=13900004 python3 tests/kill_loop.py`, nightly of 12-04 (Linux,
+  roll): `round 2: row 282 holds None`. Not reproduced in 8 local runs. zspd's store is not lazy, so #200 does not
+  explain it. Durability if real; needs a soak of a few hundred seeds, and a look at whether `c.list` can answer
+  before the window has every row (a test race) before suspecting the store.
+- **Remote pack space not given back.** `remote_store_matches_quick` roll seed 9400015: `267 pages stored for 55 that
+  live`; edge seed 13900487: `247 for 52` (Neon 2). Both fail the same on main before #201.
+- **zsp at its default sizes** (CI and the sweep run SMALL and the grid's sizes, never the defaults):
+  `remote_store_matches_quick` seed 0 wants more than 10 checkpoints in 16 crashes and gets 10 (fails on 5a944a5 too);
+  `review_writing_waits_for_object_storage`: network never settles (fails on 5a944a5 too);
+  `review_evacuated_stays_gone_on_waking` loops on `round < 10_000` (remote_review_test.odin:243), and keeps looping,
+  for the loop does not break (main not yet checked).
+- **A crash job that does not build reads as failing seeds.** crash (edge) failed three nights because zsp's tests did
+  not compile (14efc628 to #200), and looked like any other red. `./x crash` should say "did not build" apart.
+- **Latent, no callers:** `step_consume` (lazy.odin:301) updates `n.current.missed` and not `n.store.step_missed`;
+  `store_end(..., true)` does not assert `!step_doubtful(s)`. Remove it, or add the assert (Neon 2, #200 review).
+
 ## LOWs and follow-ups
 
 - **Web:**
