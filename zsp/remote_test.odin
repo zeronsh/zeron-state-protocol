@@ -471,6 +471,74 @@ objects_sound :: proc(s: ^Store, h: ^Model_Host) -> bool {
 	return w.ok
 }
 
+// What a crash left of the log unsynced, and a replay found, is not acknowledged by having come back: until a sync
+// makes it durable it is still only where the host may lose it, and a second crash may. Once synced, it stays.
+// (remote_store_matches_quick counted what came back as kept for good, and failed edge seed 9200804 when a second crash
+// lost what the first had left.)
+@(test)
+what_came_back_unsynced_is_acknowledged_only_once_synced :: proc(t: ^testing.T) {
+	x: Remote_Store
+	defer model_host_destroy(&x.host)
+	defer remote_store_close(&x)
+	remote_store_open(t, &x)
+	remote_store_settle(t, &x)
+	a := [1]Cell{review_cell(1, DATA, 100, {1})}
+	b := [1]Cell{review_cell(2, DATA, 100, {2})}
+	expected :: proc(batches: ..[]Cell) -> (c: Census) {
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		q: Store
+		_ = store_open(&q, memory_disk(&m))
+		defer store_close(&q)
+		for cells in batches {
+			store_commit(&q, cells)
+		}
+		return census(&q)
+	}
+	// Killed: what the host was given and had not synced is in its system's keeping, and the store opens again from it.
+	reopen :: proc(t: ^testing.T, x: ^Remote_Store) {
+		remote_store_close(x)
+		remote_store_open(t, x)
+		for rounds := 0; x.store.replaying; rounds += 1 {
+			store_work(&x.store)
+			remote_work(&x.remote)
+			remote_ops(&x.remote)
+			model_tick(&x.host, &x.remote, 16)
+			if rounds > 100_000 {
+				testing.fail_now(t, "a replay never ends")
+			}
+		}
+	}
+	// Power lost: what the host had not synced, gone.
+	power_cut :: proc(t: ^testing.T, x: ^Remote_Store) {
+		m := &x.host.local
+		testing.expect(t, memory_disk_end(m) > m.kept)
+		memory_disk(m).log_truncate(m, m.kept)
+		reopen(t, x)
+	}
+
+	review_commit(&x.store, a[:])
+	testing.expect(t, store_sync(&x.store))
+	review_commit(&x.store, b[:])
+	store_flush(&x.store)
+	testing.expect(t, store_unsynced(&x.store))
+	reopen(t, &x)
+	testing.expect_value(t, remote_census(t, &x), expected(a[:], b[:]))
+	testing.expect(t, store_unsynced(&x.store), "what came back is not yet durable")
+	power_cut(t, &x)
+	testing.expect_value(t, remote_census(t, &x), expected(a[:]))
+
+	review_commit(&x.store, b[:])
+	store_flush(&x.store)
+	reopen(t, &x)
+	testing.expect(t, store_sync(&x.store))
+	testing.expect(t, !store_unsynced(&x.store))
+	review_commit(&x.store, {review_cell(3, DATA, 100, {3})})
+	store_flush(&x.store)
+	power_cut(t, &x)
+	testing.expect_value(t, remote_census(t, &x), expected(a[:], b[:]))
+}
+
 // Every acknowledged commit survives every crash, nothing stale is ever read back, nothing is left in object storage
 // that nothing names, and the store holds just what one that always answers holds.
 @(test)
@@ -511,6 +579,10 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 			}
 			return census(&q)
 		}
+		// Where the log ended after each batch, and how many batches a sync has made durable: those acknowledged.
+		ends := make([dynamic]u64)
+		defer delete(ends)
+		acked := 0
 		crashes, checkpoints, relocated := 0, 0, 0
 		for round in 0 ..< 600 {
 			context.user_index = seed * 1000 + round
@@ -533,11 +605,14 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 			} else {
 				store_flush(&x.store)
 			}
+			append(&ends, store_tail(&x.store))
 			for _ in 0 ..< rand.int_max(3) {
 				remote_store_turn(&x, rand.int_max(6))
 			}
+			for acked < len(ends) && ends[acked] <= x.store.synced {
+				acked += 1
+			}
 			if dying {
-				synced := !store_unsynced(&x.store)
 				if rand.int_max(2) == 0 {
 					// Mid-checkpoint: its pack is under way, and perhaps lands after.
 					x.remote.want_checkpoint = true
@@ -568,16 +643,34 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 				}
 				crashes += 1
 				got := remote_census(t, &x)
-				if got != quick(batches[:]) {
-					// Only what was not acknowledged may be lost, and then the whole of it.
-					testing.expectf(t, !synced, "seed %d round %d: an acknowledged commit was lost", seed, round)
-					last := pop(&batches)
-					for c in last {
+				// Only what was not acknowledged may be lost, and then the whole of each, and all after it with it. What
+				// came back of it is not acknowledged by coming back: until a sync makes it durable, it was found only in
+				// what the host may still lose (see replay), and the next crash may lose it after all.
+				kept := len(batches)
+				for kept > acked && got != quick(batches[:kept]) {
+					kept -= 1
+				}
+				if got != quick(batches[:kept]) {
+					fewer := -1
+					for k := acked - 1; k >= 0 && fewer < 0; k -= 1 {
+						if got == quick(batches[:k]) {
+							fewer = k
+						}
+					}
+					if fewer >= 0 {
+						testing.expectf(t, false, "seed %d round %d: an acknowledged commit was lost: %d of %d batches came back", seed, round, fewer, acked)
+					} else {
+						testing.expectf(t, false, "seed %d round %d: what came back is not what was", seed, round)
+					}
+				}
+				for b in batches[kept:] {
+					for c in b {
 						delete(c.body)
 					}
-					delete(last)
-					testing.expectf(t, got == quick(batches[:]), "seed %d round %d: what came back is not what was", seed, round)
+					delete(b)
 				}
+				resize(&batches, kept)
+				resize(&ends, kept)
 			}
 			if round % 75 == 74 {
 				remote_store_settle(t, &x)
