@@ -61,7 +61,6 @@ Store :: struct {
 
 	// Where reads may answer "not yet", the log past the checkpoint is replayed a record at a time: see lazy.odin.
 	replaying:   bool,
-	step_missed: int, // reads that missed before the step under way began
 	remote:      ^Remote, // where it is kept in object storage: see remote.odin
 	more:        bool, // work was left off for want of room, not of anything fetched: call node_retry again soon
 	replay_at:   u64, // the next record, or where to look for it
