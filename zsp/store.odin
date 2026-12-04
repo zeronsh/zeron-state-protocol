@@ -1241,8 +1241,13 @@ store_checkpoint_start :: proc(s: ^Store) -> bool {
 	if s.disk.log_sync_start == nil || s.disk.page_sync_start == nil || s.remote != nil || store_lazy(s) {
 		return store_checkpoint(s)
 	}
+	if s.failed {
+		// Nothing more is written, or dropped: a checkpoint that failed may have left the trees in memory saying a
+		// segment it evacuated is gone, which evacuate would take for what a durable checkpoint said, and drop.
+		return false
+	}
 	if s.flight.step != .None || s.replaying || !checkpoint_wanted(s) {
-		return !s.failed
+		return true
 	}
 	victims := evacuate(s)
 	store_flush(s) or_return
