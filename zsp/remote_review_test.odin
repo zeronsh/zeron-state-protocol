@@ -1924,6 +1924,11 @@ review_deleted_log_extent_does_not_fail :: proc(t: ^testing.T) {
 // failing a healthy store.
 @(test)
 review_straddling_rolled_mark_evacuates :: proc(t: ^testing.T) {
+	// A segment of one extent (as -define:ZSP_EXTENT=ZSP_SEGMENT makes it) has no non-first extent to straddle into.
+	segment, extent := u64(SEGMENT), u64(EXTENT)
+	if segment < 2 * extent {
+		return
+	}
 	x: Remote_Store
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
@@ -1954,7 +1959,7 @@ review_straddling_rolled_mark_evacuates :: proc(t: ^testing.T) {
 		review_commit(&x.store, {review_cell(r, DATA, 900 + r, {1})})
 	}
 
-	target := u64(SEGMENT - EXTENT - 4)
+	target := segment - extent - 4
 	seg1_first := rows + 1
 	batch := make([dynamic]Cell)
 	defer delete(batch)
