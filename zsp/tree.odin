@@ -51,8 +51,9 @@ Pager :: struct {
 	failed:  bool,
 	// Within a step that may be undone (see lazy.odin), pages dirty before it are copied rather than changed, and
 	// none is dropped until the step is kept.
-	step:    bool,
-	fresh:   map[Page_No]struct{}, // dirtied within it
+	step:        bool,
+	step_missed: int, // reads that missed before the step under way began (Disk.missed)
+	fresh:       map[Page_No]struct{}, // dirtied within it
 	retired: [dynamic]Page_No, // dirty before it, and given up by it
 }
 
@@ -82,22 +83,24 @@ page_ok :: #force_inline proc(p: ^Pager, pg: ^Page, expected_level := -1) -> boo
 		p.failed = true
 		return false
 	}
-	if expected_level >= 0 && int(pg.level) != expected_level {
-		p.failed = true
-		return false
-	}
-	if pg.level == 0 {
-		if int(pg.count) > LEAF_CAP {
-			p.failed = true
-			return false
-		}
-		return true
-	}
-	if int(pg.level) >= MAX_DEPTH || pg.count == 0 || int(pg.count) > BRANCH_CAP {
-		p.failed = true
+	if expected_level >= 0 && int(pg.level) != expected_level ||
+	   pg.level == 0 && int(pg.count) > LEAF_CAP ||
+	   pg.level > 0 && (int(pg.level) >= MAX_DEPTH || pg.count == 0 || int(pg.count) > BRANCH_CAP) {
+		page_bad(p)
 		return false
 	}
 	return true
+}
+
+// A tree found malformed: the store fails, unless something read in the step under way was not yet at hand. Then
+// what stood in for it (EMPTY_PAGE, a leaf) may have been copied and written to where a branch is, and the step,
+// which is undone, read the nonsense it made itself (see step_doubtful).
+@(private)
+page_bad :: proc(p: ^Pager) {
+	if p.step && p.disk.missed != nil && p.disk.missed(p.disk.data) != p.step_missed {
+		return
+	}
+	p.failed = true
 }
 
 @(private)
@@ -258,8 +261,11 @@ tree_put :: proc(p: ^Pager, t: ^Tree, key: Key, val: Print) {
 	t.root = left
 	if right.child != 0 {
 		lp := page(p, left)
-		if !page_ok(p, lp) || int(lp.level) + 1 >= MAX_DEPTH {
-			p.failed = true
+		if !page_ok(p, lp) {
+			return
+		}
+		if int(lp.level) + 1 >= MAX_DEPTH {
+			page_bad(p)
 			return
 		}
 		no, pg := page_new(p, lp.level + 1)
