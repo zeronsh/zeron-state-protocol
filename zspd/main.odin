@@ -23,7 +23,8 @@ import "../zsp"
 
 USAGE :: `zspd - Zeron State Protocol node
 
-  zspd create <dir>                          make a space, owned by this device
+  zspd create <dir>                          make a space, owned by this device; and, as join and run do, the
+                                             device's local space, in <dir>/local, which never leaves it
   zspd key <dir>                             print what an admin needs to admit this device
   zspd scope <dir> [signed]                  add a scope to the space
   zspd admit <dir> <key> <scope> [read|vouch ...]
@@ -322,6 +323,7 @@ create :: proc(dir: string) -> bool {
 	defer host.dir_unlock(store)
 	host.save(in_dir(in_dir(dir, name), "roster"), bytes) or_return
 	host.save(in_dir(dir, "space"), transmute([]byte)name) or_return
+	_ = host.local_ensure(dir, secret) or_return
 	say(os.stdout, name, "\n")
 	return true
 }
@@ -594,7 +596,7 @@ speak :: proc(dir: string, roster: []byte) -> (clock: u64, ok: bool, reached: bo
 join :: proc(dir, space, relay_key, url: string) -> bool {
 	held := hold(dir) or_return
 	defer let_go(held)
-	_ = host.device_secret(dir, true) or_return
+	secret := host.device_secret(dir, true) or_return
 	_ = parse_hex(space, 32) or_return
 	_ = parse_hex(relay_key, 32) or_return
 	relay_url(space_url(url, space)) or_return
@@ -602,7 +604,9 @@ join :: proc(dir, space, relay_key, url: string) -> bool {
 		host.dir_make(in_dir(dir, space)) or_return
 	}
 	host.save(in_dir(dir, "space"), transmute([]byte)space) or_return
-	return host.save(in_dir(dir, "relay"), transmute([]byte)strings.concatenate({relay_key, " ", space_url(url, space)}, context.temp_allocator))
+	host.save(in_dir(dir, "relay"), transmute([]byte)strings.concatenate({relay_key, " ", space_url(url, space)}, context.temp_allocator)) or_return
+	_ = host.local_ensure(dir, secret) or_return
+	return true
 }
 
 // Whether a relay's address is one a device can dial: said now, rather than by every device that cannot.
@@ -626,7 +630,7 @@ space_url :: proc(url, space: string) -> string {
 join_from_roster :: proc(dir, file: string) -> bool {
 	held := hold(dir) or_return
 	defer let_go(held)
-	_ = host.device_secret(dir, true) or_return
+	secret := host.device_secret(dir, true) or_return
 	data, read := host.read_file(file, context.temp_allocator)
 	if !read || len(data) < 38 {
 		return false
@@ -645,7 +649,9 @@ join_from_roster :: proc(dir, file: string) -> bool {
 		say(os.stderr, "a later roster of the space is kept here already: nothing was changed\n")
 		return false
 	}
-	return host.save(in_dir(dir, "space"), transmute([]byte)name)
+	host.save(in_dir(dir, "space"), transmute([]byte)name) or_return
+	_ = host.local_ensure(dir, secret) or_return
+	return true
 }
 
 // This consumer's whole notion of authentication.
@@ -791,7 +797,7 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 			say(os.stderr, "no space here: create or join one first\n")
 			return 1
 		}
-		if host.space_open(&h, space) == nil {
+		if host.space_open(&h, space) == nil { // and the device's local space beside it, made if there is none
 			say(os.stderr, "could not open the space\n")
 			return 1
 		}

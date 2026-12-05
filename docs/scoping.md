@@ -35,6 +35,7 @@ is convenience. It is not protection, for whoever has a scope's key has all of t
 | what all may read, and few write: announcements, settings, prices | a **signed** scope, most of them admitted to read |
 | a guest, a contractor | a device admitted to the scopes it needs, and no others |
 | one person's, on all their devices | a space that person owns |
+| one device's, and nobody else's: what it has open, its drafts | its [local space](#device-local-state-ui-state-drafts) |
 | one person's, but the company's in the end | a scope in the company's space. Its owners can read it |
 | shared between two companies | a scope in one, where the other's people are guests; or a space of its own |
 | a document shared with whoever its author likes | a scope for each such document, if there are hundreds; a space, if there will be many thousands |
@@ -159,6 +160,31 @@ if not team.writable then hide(composer) end -- or client:may(scope, "write")
 ```
 
 `client:may` is for what to show. What is allowed is decided by every replica that is asked to take a cell, and not by what was shown.
+
+## Device-local state (UI state, drafts)
+
+Every device has a space of its own beside the one it is of: its **local space**, in `<dir>/local`, made by `zspd create`, `join`
+and `peer`, or by the first `run` of a device set up before there were any. Its roster names this device alone, as owner, in scope 1,
+and no relay. The node never dials for it, links for it, beacons it or answers a peer that names it, and so nothing written there
+leaves the device: not to the relay, not to the person's other devices. It is stored, asked, watched and searched as any scope is, and
+is as durable: a write is acknowledged once it is synced, as anywhere.
+
+That is the place for what one device has open and the others need not: which panels, which tab, how wide, the draft not yet sent.
+Someone working on one thing at their desk and another on their laptop keeps each where it is. What should follow them belongs in a
+scope of the space instead.
+
+```py
+local = client.local()                          # Python: the same node and token, its local space
+local.put(1, "ui", 1, [b'{"sidebar": 320}'])
+```
+
+```luau
+local here = client:local_space()               -- Luau
+here:write(1, function(change) change.insert(Ui, "panels", 1, { open = true }) end) -- not waited for: shown at once
+```
+
+A client asks for it in its Hello, and is told by the node's Hello that it has it. One whose node predates local spaces is told
+nothing of the kind, and writes nothing, rather than writing into the space it would otherwise have been given. A relay has none.
 
 ## Whose a row is
 

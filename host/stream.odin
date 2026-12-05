@@ -33,6 +33,7 @@ Stream :: struct {
 	phase:     enum {
 		Request, // awaiting the peer's HTTP head
 		Noise, // awaiting its handshake message
+		Hello, // a local client's: awaiting its Hello, which says which space it is for
 		Open,
 	},
 	handshake: ^zsp.Handshake,
@@ -409,7 +410,7 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 		}
 		// Before a session, nothing larger than a handshake's message is said; nor held, however long a frame says it
 		// is. Asked of each frame, for the one that ends the handshake may come with the first of the session.
-		most := pipe.MAX_MESSAGE if s.phase == .Open else pipe.CONTROL_MAX
+		most := pipe.MAX_MESSAGE if s.phase == .Open || s.phase == .Hello else pipe.CONTROL_MAX
 		op, payload, n, fin, result := pipe.ws_take(s.in_buf[used:], masked = s.dialer == nil, most = most)
 		switch result {
 		case .More:
@@ -548,14 +549,12 @@ stream_greeted :: proc(s: ^Stream, head: ^pipe.Http) -> bool {
 		if head.origin != "" || len(h.spaces) == 0 || h.relay {
 			return false
 		}
+		// The device's space, until its Hello says it is for the local one (stream_message).
 		s.space = h.spaces[0]
 		s.role = .Open
-		s.phase = .Open
+		s.phase = .Hello
 	}
 	stream_raw(s, transmute([]byte)pipe.ws_response(head.key))
-	if s.role == .Open {
-		stream_session(s, false)
-	}
 	return true
 }
 
@@ -590,6 +589,19 @@ stream_message :: proc(s: ^Stream, payload: []byte) -> bool {
 		stream_put(s, .Binary, second[:])
 		stream_session(s, false)
 		return true
+	case .Hello:
+		// A local client's first message, which begins with its Hello: for the device's local space, or its space. One
+		// asking for a local space where there is none is refused, rather than given the other.
+		flags := zsp.hello_flags(payload) or_return
+		if flags.local {
+			s.space = s.host.local
+			if s.space == nil {
+				return false
+			}
+		}
+		stream_session(s, false)
+		s.space.node.now = now_ms()
+		return zsp.session_input(s.session, payload)
 	case .Open:
 		// Now, not when the loop last looked: what it says is timed by it (see zsp's window).
 		s.space.node.now = now_ms()

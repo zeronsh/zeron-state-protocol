@@ -271,8 +271,15 @@ clear prefix and then plaintext; the node seals and opens on its client's behalf
 Each side first sends
 
 ```
-1 Hello    version = 1 (1) ‖ flags (1: 1 full replica, believed only of a peer, 2 relay: which only confirms what the dialler knows; 4, of a local client, that it is told whose cells are; 8 calls; 16 says what it took) ‖ space (32) ‖ roster serial varint ‖ credential bytes
+1 Hello    version = 1 (1) ‖ flags (1: 1 full replica, believed only of a peer, 2 relay: which only confirms what the dialler knows; 4, of a local client, that it is told whose cells are; 8 calls; 16 says what it took; 32, of a local client, that it is for its device's local space, and of a node, that it is that space) ‖ space (32) ‖ roster serial varint ‖ credential bytes
 ```
+
+A device's **local space** is one of its own, beside the space it is of, whose roster names this device alone and no relay: it is never in a
+session but a local client's, and what is in it never leaves the device. A local client asks for it with flag 32 in its first message, which
+begins with its Hello, and the node's Hello says 32 when that is what the session is of; a node with none ends it. A client asking for it
+reads the node's Hello before it says anything else, and goes no further should it lack 32: a node that predates it would have bound the
+client to the space it is of. Either end, its 32 not the other's, ends the session *denied*; and any session of a peer, a relay or a call
+with a node of a local space is ended *denied*.
 
 A session between peers with flag 8, a **calls session**, carries Hello, Roster, Call, Flow and Error and nothing else: it is begun over a link a relay
 carries (§13), which carries everything else already. Both ends say 8, or the session ends *denied*.
