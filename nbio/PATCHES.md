@@ -34,8 +34,10 @@ Upstream's `core/nbio` changed in six files between the two. All of it is taken,
   and it does not wait in the kernel while completed operations are queued (they are run next tick, without a wait
   first). Ours does the same after its `drain_unqueued`.
 - **impl_linux.odin:** every `queue.push_back` onto `completed` is checked with `ensure`, and `close_exec` given what it
-  cannot close now completes the operation with `.Invalid_Argument`, where it was left waiting for ever. Ours checks its
-  own pushes too (the sendfile and open paths it adds), marked `ZSP:`.
+  cannot close now completes the operation with `.Invalid_Argument`, where it was left waiting for ever. Ours checks the
+  pushes on the sendfile paths it adds (impl_linux.odin:1252, :1260), and one push upstream still leaves unchecked: the
+  `open_exec` that fails to clone its path (upstream's :1337, ours :1560). That one is a divergence from upstream, kept
+  because an unchecked push there drops the operation silently. Each is marked `ZSP:`.
 - **impl_posix.odin:** a sending that times out sets `sendfile.err`, not `send.err` (as ours already did: see
   *`sendfile` poll timeout ...*). An open that times out names `FS_Error.Timeout` in full, as **impl_others.odin** now
   names `FS_Error.Unsupported`: the same values, spelled out.
@@ -431,6 +433,13 @@ None of these changes upstream's behaviour, so none has a repro.
 - **Upstream:** the type checker; not narrowed further.
 - **Status:** no issue. The expression was not kept, and the simple forms tried since (a pointer, a field or `len` of one, `== nil`, under `||`) compile, or fail with an error, as they should: so there is no repro under tests/upstream.
 - **Ours:** `client/text.odin` writes no ternary with a nil arm: `early := !held || was.pages == 0 || len(was.awaited) > 0`, where `||` keeps `was` from being used when the map had no row.
+
+### core:sys/kqueue on OpenBSD, changed in dev-2026-12
+- **Platform:** OpenBSD.
+- **Symptom:** before dev-2026-12, `TIMER_FLAGS_NSECONDS` was `0x4` on OpenBSD, which is not `NOTE_NSECONDS` there (`0x3` is), so a timer nbio arms in nanoseconds was likely refused or given the wrong unit. dev-2026-12 makes it `0x3` and drops `#align(4)` from `KEvent`.
+- **Upstream:** core/sys/kqueue, between dev-2026-11 and dev-2026-12.
+- **Status:** fixed upstream, in release dev-2026-12.
+- **Ours:** nbio uses the flag at impl_posix.odin:200, :1385 and :1497, so OpenBSD timers should now work. Nothing builds or tests ZSP on OpenBSD, so this is unverified.
 
 ### base:runtime map_entry, and the pointer map_insert and map_upsert give back
 - **Platform:** all.
