@@ -1,9 +1,10 @@
 // A device in Node: its store is a directory, and its node runs in this very thread, as everything in Node does.
 
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { Client } from "./client.ts";
 import type { Device, Relay } from "./index.ts";
-import { byHello, keepLocalNode, LOCAL, LocalRefused, Node, notLocal, openLocal, pipeLater, type Connect, type FarWire, type NodeOptions, type Rights } from "./node.ts";
+import { byHello, DEVICE_KEYS, keepLocalNode, LOCAL, LocalRefused, Node, NOT_A_DEVICE, notLocal, openLocal, pipeLater, type Connect, type FarWire, type NodeOptions, type Rights } from "./node.ts";
 import { nodeDatagrams, type UdpOptions } from "./udp-node.ts";
 import { NodeVolume } from "./volume-node.ts";
 import { loadModule } from "./wasm.ts";
@@ -30,6 +31,10 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
     throw e;
   }));
   const module = await compiling;
+  // A device's local space, zspd's or this package's, is never opened as a device: marked as one (notLocal), or in a
+  // device's directory, as every local space is, marked or made before there was a mark (as host/local.odin's local_dir).
+  const parent = dirname(resolve(options.dir));
+  if (DEVICE_KEYS.some((name) => existsSync(join(parent, name)))) throw new Error(`${options.dir} ${NOT_A_DEVICE}`);
   const volume = new NodeVolume(options.dir);
   try {
     await notLocal(volume);

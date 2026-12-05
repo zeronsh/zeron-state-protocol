@@ -1725,10 +1725,11 @@ def test_local_space_never_a_device():
     dev = os.path.join(TMP, "lnd")
     zspd("create", dev)
     at = os.path.join(dev, "local")
+    assert os.path.exists(os.path.join(at, "local-space")), "zspd made a local space it did not mark"
     kept = sorted(os.listdir(at))
     for args in (["run", at, "--no-udp", "--listen=127.0.0.1:0"], ["create", at], ["key", at], ["join", at, "00" * 32, "00" * 32, "ws://localhost:1"]):
         p = subprocess.run([BIN, *args], capture_output=True, text=True, timeout=30)
-        assert p.returncode != 0 and "is the local space of the device" in p.stderr, (args, p.returncode, p.stderr)
+        assert p.returncode != 0 and "is a device's local space" in p.stderr, (args, p.returncode, p.stderr)
     assert sorted(os.listdir(at)) == kept
     zspd("create", os.path.join(TMP, "lnd-none", "local"))
 
