@@ -44,6 +44,7 @@ Host :: struct {
 	device:       zsp.Key32,
 	spaces:       [dynamic]^Space, // that it is of, and meets others in: every one but local
 	local:        ^Space, // the device's own, which nothing but its local clients is let near: see local.odin
+	local_refused: bool, // that it would not open, and was said: not tried again
 	streams:      [dynamic]^Stream,
 	handshaking:  int, // of them, with no session ready yet
 	failing:      int, // of them, whose WebSocket connection this end failed: see stream_fail
@@ -182,11 +183,9 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 	}
 	append(&h.spaces, s)
 	// And beside it, a device's own: every node has one (see local.odin), and opens it with the first it is of. Should it
-	// not open, neither does this, as with anything kept here that cannot be read.
-	if !h.relay && !h.no_local && h.local == nil && local_open(h) == nil {
-		pop(&h.spaces)
-		space_close(s)
-		return nil
+	// not open, this goes on without it, which is said.
+	if !h.relay && !h.no_local && h.local == nil {
+		_ = local_open(h)
 	}
 	return s
 }

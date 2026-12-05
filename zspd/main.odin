@@ -323,7 +323,7 @@ create :: proc(dir: string) -> bool {
 	defer host.dir_unlock(store)
 	host.save(in_dir(in_dir(dir, name), "roster"), bytes) or_return
 	host.save(in_dir(dir, "space"), transmute([]byte)name) or_return
-	_ = host.local_ensure(dir, secret) or_return
+	_, _ = host.local_ensure(dir, secret) // one that is not to be had is said, and the device goes on without it
 	say(os.stdout, name, "\n")
 	return true
 }
@@ -605,7 +605,7 @@ join :: proc(dir, space, relay_key, url: string) -> bool {
 	}
 	host.save(in_dir(dir, "space"), transmute([]byte)space) or_return
 	host.save(in_dir(dir, "relay"), transmute([]byte)strings.concatenate({relay_key, " ", space_url(url, space)}, context.temp_allocator)) or_return
-	_ = host.local_ensure(dir, secret) or_return
+	_, _ = host.local_ensure(dir, secret) // one that is not to be had is said, and the device goes on without it
 	return true
 }
 
@@ -650,7 +650,7 @@ join_from_roster :: proc(dir, file: string) -> bool {
 		return false
 	}
 	host.save(in_dir(dir, "space"), transmute([]byte)name) or_return
-	_ = host.local_ensure(dir, secret) or_return
+	_, _ = host.local_ensure(dir, secret) // one that is not to be had is said, and the device goes on without it
 	return true
 }
 

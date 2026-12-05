@@ -829,12 +829,17 @@ dialers_refresh :: proc(h: ^Host) {
 }
 
 // Keeps a session with a relay, whether or not the roster names it: how a new device reaches the
-// first one it was told of.
-dial :: proc(h: ^Host, s: ^Space, key: zsp.Key32, url: string, pinned := true) {
+// first one it was told of. False, and nothing dialled, for a relay's address that makes no sense, and for the
+// device's local space, which no relay is to hear of: a dial would say its id in its Hello before being denied.
+dial :: proc(h: ^Host, s: ^Space, key: zsp.Key32, url: string, pinned := true) -> bool {
+	if s.node.local {
+		report(.Error, "the device's local space is never dialled: it never leaves the device")
+		return false
+	}
 	for d in h.dialers {
 		if d.space == s && d.key == key && d.source == url {
 			d.pinned ||= pinned
-			return
+			return true
 		}
 	}
 	source := strings.clone(url)
@@ -842,12 +847,13 @@ dial :: proc(h: ^Host, s: ^Space, key: zsp.Key32, url: string, pinned := true) {
 	if !ok {
 		report(.Warning, "a relay's address makes no sense")
 		delete(source)
-		return
+		return false
 	}
 	d := new(Dialer)
 	d.host, d.space, d.key, d.source, d.url, d.pinned = h, s, key, source, parsed, pinned
 	d.due = time.tick_now()
 	append(&h.dialers, d)
+	return true
 }
 
 @(private)

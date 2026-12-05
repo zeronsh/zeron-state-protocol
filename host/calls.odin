@@ -70,8 +70,12 @@ host_serve :: proc(h: ^Host, method: string, answer: Host_Method) {
 
 // Calls a method of another device: whatever answers it there, its host or a local client. `urgency` is that of the
 // link stream the call takes, 0 the most urgent and 7 the least: what someone types into wants 1, a bulk copy 6. Returns
-// 0 if it cannot be called: no right, no path, or too many calls. What comes back goes to the handler.
+// 0 if it cannot be called: no right, no path, or too many calls; or of the device's local space, which has no other
+// device, and whose calls never leave it. What comes back goes to the handler.
 host_call :: proc(sp: ^Space, device: zsp.Key32, scope: zsp.Scope, method: string, first: []byte, handler: ^Call_Handler, urgency: u8 = zsp.URGENCY) -> u64 {
+	if sp.node.local {
+		return 0
+	}
 	call := zsp.node_call_method(&sp.node, device, scope, method, first, urgency)
 	if call != 0 {
 		append(&sp.calls, Host_Call{call = call, handler = handler, window = zsp.CALL_WINDOW, since = time.tick_now()})

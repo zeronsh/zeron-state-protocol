@@ -186,6 +186,11 @@ here:write(1, function(change) change.insert(Ui, "panels", 1, { open = true }) e
 A client asks for it in its Hello, and is told by the node's Hello that it has it. One whose node predates local spaces is told
 nothing of the kind, and writes nothing, rather than writing into the space it would otherwise have been given. A relay has none.
 
+A local space that will not open is refused, and the device's space goes on without it. That is the case if its roster cannot be read
+or is not sound, or if it was made under another device key, as when the key and the main space were wiped or replaced and `local/`
+was kept. The node says why, naming the directory, and changes nothing in it. Remove `<dir>/local` to have a new, empty one made on the
+next run; until then, a local client is turned away.
+
 ## Whose a row is
 
 A column says so because an application wrote it there, and an application could write another name. In an unsigned scope that is all there is, for anyone who can write can write anything:

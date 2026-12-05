@@ -276,7 +276,9 @@ Each side first sends
 
 A device's **local space** is one of its own, beside the space it is of, whose roster names this device alone and no relay: it is never in a
 session but a local client's, and what is in it never leaves the device. A local client asks for it with flag 32 in its first message, which
-begins with its Hello, and the node's Hello says 32 when that is what the session is of; a node with none ends it. A client asking for it
+begins with its Hello, and the node's Hello says 32 when that is what the session is of; a node with none ends it. Over WebSocket, a local
+client's Hello must arrive whole in its first message, whether or not it asks for the local space, for that is when the node binds the
+session to one space or the other: a node may close the connection otherwise. A client asking for it
 reads the node's Hello before it says anything else, and goes no further should it lack 32: a node that predates it would have bound the
 client to the space it is of. Either end, its 32 not the other's, ends the session *denied*; and any session of a peer, a relay or a call
 with a node of a local space is ended *denied*.
