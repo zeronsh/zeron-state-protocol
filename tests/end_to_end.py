@@ -1670,6 +1670,54 @@ def test_local_space_kept():
     assert s.list(1, "drafts") == []
 
 
+def test_local_space_refused_alone():
+    """A local space that will not open, its roster not sound, or it made under a key the device had before (the key and
+    space replaced, local/ kept), is refused, and said, naming the directory to remove: the device's space runs all the
+    same, a local client is turned away, and nothing in local/ is changed."""
+
+    def files(at):
+        kept = {}
+        for where, _, names in os.walk(at):
+            for name in names:
+                with open(os.path.join(where, name), "rb") as f:
+                    kept[os.path.relpath(os.path.join(where, name), at)] = f.read()
+        return kept
+
+    for case in ("not_sound", "another_key"):
+        n = Node("lr-" + case, "run", "--no-udp")
+        zspd("create", n.dir)
+        at = os.path.join(n.dir, "local")
+        if case == "not_sound":
+            with open(os.path.join(at, "roster"), "wb") as f:
+                f.write(b"not a roster")
+        else:
+            before = os.path.join(TMP, "lr-before")
+            zspd("create", before)
+            shutil.rmtree(at)
+            shutil.move(os.path.join(before, "local"), at)
+        kept = files(at)
+        n.start()
+        c = n.client()
+        for i in range(10):
+            c.put(1, "notes", i, [b"note %d" % i])
+        c.until(lambda: c.acked == c.seq)
+        try:
+            n.client().local()
+            refused = False
+        except (ConnectionError, OSError):
+            refused = True
+        assert refused, case
+        said = n.log()
+        assert "local space in " + at in said and "remove " + at in said, case
+        n.stop()
+        n.start()
+        c = n.client()
+        c.watch(1, 1, "notes")
+        c.until(lambda: 1 in c.windows and len(c.list(1, "notes")) == 10)
+        n.stop()
+        assert files(at) == kept, case
+
+
 def one(name, tests, file):
     start = time.monotonic()
     try:
