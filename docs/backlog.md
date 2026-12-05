@@ -146,6 +146,11 @@ These were seen along the way and not chased, on the user's call to stop hunting
   `store_end(..., true)` does not assert `!step_doubtful(s)`. Remove it, or add the assert (Neon 2, #200 review).
 
 ## LOWs and follow-ups
+- **`loop_holds_no_timeout_for_want_of_room_in_the_ring` fails on macOS under heavy load** (5 of 130 runs at 54–150 load
+  workers on home-laptop, 2026-12-05): 5.6–11.4 ms late against a sleeper's 0.4–1.6 ms median. The loop loses no time
+  making its timeouts, so it is not what #211 fixed; likely the loop descheduled after it wakes, which macOS does not
+  report. Not yet seen in CI.
+- **netbsd_amd64 does not build:** `host/hold_bsd.odin(10:17): 'libc' declared but not used`.
 - **`tab_frozen_lets_go` (web/test/tabs.ts) races its worker** (seen once in the #206 runs, then 10/10): it reads the
   open-file counts as soon as the worker says "left", but the worker says it before it closes its files. Have it say
   "left" after, or have the test wait for the counts to fall.
