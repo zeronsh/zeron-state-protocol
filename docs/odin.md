@@ -15,13 +15,13 @@ meet is known before it is made.
 
 When the pin moves, go through [nbio/PATCHES.md](../nbio/PATCHES.md), *Elsewhere in Odin*, for what the new release
 fixes:
-- The `./x check` guard for `map_entry` and the pointers of `map_insert` and `map_upsert` (`tests/odin_lint.py`) stays
-  while the pinned release predates odin-lang/Odin@b1acc19, which fixes odin-lang/Odin#8642. It can go in the pull
-  request that pins a release with that commit, with `tests/upstream/odin_8642`'s nightly run saying FIXED to show it.
-  Our nbio's lookup-then-assign may stay either way.
+- The `./x check` guard for `map_entry` and the pointers of `map_insert` and `map_upsert` (`tests/odin_lint.py`) was
+  for odin-lang/Odin#8642, which odin-lang/Odin@b1acc19 fixes, in dev-2026-12. `tests/upstream/odin_8642` said FIXED
+  against that release, and was retired with the move to it. The guard is kept for now, and may go in a pull request
+  of its own (docs/backlog.md). Our nbio's lookup-then-assign may stay either way.
 - The `.Trunc` guard and `host/files_test.odin`'s open-then-truncate stay until a release fixes odin-lang/Odin#8646.
-- `host/interfaces_bsd.odin` may give way to core:net's `enumerate_interfaces` once the release has b1acc19. It need
-  not.
+- `host/interfaces_bsd.odin` may give way to core:net's `enumerate_interfaces`, which dev-2026-12 fixes with b1acc19.
+  It need not.
 
 ## Our event loop is ours
 
