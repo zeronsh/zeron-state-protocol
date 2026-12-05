@@ -33,11 +33,23 @@ function slowTimerWorker(lag: number): typeof Worker {
 
 // Every worker this page starts, so that a test may stop one as a crash would: without a word.
 const started: Worker[] = [];
+const workerTraffic = { sent: 0, heard: 0 }; // what this page has said to its workers, and heard from them
+// And on the pipes it carries to them, from this end: what is heard there is answered with credit, said on the pipe too.
+const portPost = MessagePort.prototype.postMessage;
+(MessagePort.prototype as { postMessage: (...args: unknown[]) => void }).postMessage = function (this: MessagePort, ...args: unknown[]) {
+  workerTraffic.sent++;
+  return (portPost as (...a: unknown[]) => void).apply(this, args);
+};
 const PageWorker = Worker;
 globalThis.Worker = class extends PageWorker {
   constructor(url: string | URL, options?: WorkerOptions) {
     super(url, options);
     started.push(this);
+    this.addEventListener("message", () => void workerTraffic.heard++);
+  }
+  override postMessage(message: unknown, transfer?: unknown): void {
+    workerTraffic.sent++;
+    super.postMessage(message, transfer as Transferable[]);
   }
 };
 
@@ -92,8 +104,14 @@ const clientOf = (name: string) => {
   if (!c) clients.set(name, (c = devices.get(name)!.client({ linger: 200 })));
   return c;
 };
+const locals = new Map<string, Client>(); // of each device's local space
+const localOf = (name: string) => {
+  let c = locals.get(name);
+  if (!c) locals.set(name, (c = devices.get(name)!.local({ linger: 200 })));
+  return c;
+};
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
-const windows = new Map<string, { state?: State<typeof Note>; stop: () => void }>();
+const windows =new Map<string, { state?: State<typeof Note>; stop: () => void }>();
 
 const Doc = { body: columns.text(17) };
 const Big = { more: columns.string(18) };
@@ -117,6 +135,7 @@ const zsp = {
   /** Opens the device again, as `device` does: "ok", or what it was refused with, by name, and whether it is a StoreLocked. */
   async deviceOrError(name: string): Promise<string> {
     clients.delete(name);
+    locals.delete(name);
     try {
       await zsp.device(name);
       return "ok";
@@ -132,6 +151,7 @@ const zsp = {
   async killWorker(name: string): Promise<void> {
     started[started.length - 1]?.terminate();
     clients.delete(name);
+    locals.delete(name);
     devices.delete(name);
   },
   /** What watched workers have said of the files they opened, closed and found held. */
@@ -163,6 +183,7 @@ const zsp = {
   async close(name: string): Promise<void> {
     clients.get(name)?.close();
     clients.delete(name);
+    locals.delete(name);
     await devices.get(name)?.close();
     devices.delete(name);
   },
@@ -294,6 +315,49 @@ const zsp = {
   /** What the origin's storage holds, by the browser's own reckoning. */
   async estimate(): Promise<number> {
     return (await navigator.storage.estimate()).usage ?? 0;
+  },
+  /** Writes notes to a list of the device's local space, and resolves once they are durable there. */
+  async localPut(name: string, list: string, titles: string[]): Promise<void> {
+    const c = localOf(name);
+    for (let i = 0; i < 1000 && !c.may(1, "write"); i++) await sleep(10);
+    await c.write(1, (change) => titles.forEach((title, i) => change.insert(Note, list, Date.now() * 1000 + i, { title })));
+  },
+  /** The titles of a list of the device's local space once there are at least so many, in order; or what there are after a while. */
+  async localTitles(name: string, list: string, least: number): Promise<string[]> {
+    let state: State<typeof Note> | undefined;
+    const w = localOf(name).window({ scope: 1, list, table: Note, size: 1000 }, (s) => (state = s));
+    for (let i = 0; i < 1000 && !(state && state.status !== "loading" && state.rows.length >= least); i++) await sleep(10);
+    w.stop();
+    return state ? state.rows.map((r) => r.title ?? "") : [];
+  },
+  /** The titles of a list of the device's local space, read by a client made with `local()` from one of the device's own. */
+  async localFromClient(name: string, list: string, least: number): Promise<string[]> {
+    const own = devices.get(name)!.client({ linger: 50 });
+    const c = own.local();
+    let state: State<typeof Note> | undefined;
+    const w = c.window({ scope: 1, list, table: Note, size: 1000 }, (s) => (state = s));
+    for (let i = 0; i < 1000 && !(state && state.status !== "loading" && state.rows.length >= least); i++) await sleep(10);
+    w.stop();
+    await Promise.all([c.close(), own.close()]);
+    return state ? state.rows.map((r) => r.title ?? "") : [];
+  },
+  /** Watches a list of the device's local space, and says how much passed between this page and its workers while it was left so for so long. */
+  async localIdle(name: string, list: string, ms: number): Promise<{ sent: number; heard: number }> {
+    const w = localOf(name).window({ scope: 1, list, table: Note, size: 10 }, () => {});
+    await sleep(500); // whatever it was to say as it opened, said
+    const before = { ...workerTraffic };
+    await sleep(ms);
+    const traffic = { sent: workerTraffic.sent - before.sent, heard: workerTraffic.heard - before.heard };
+    // And a write then is counted, or the measure measures nothing.
+    await localOf(name).write(1, (change) => change.insert(Note, list + " counted", 1, { title: "counted" }));
+    if (workerTraffic.sent === before.sent + traffic.sent) throw new Error("a write passed nothing between the page and its workers: the measure measures nothing");
+    w.stop();
+    return traffic;
+  },
+  /** Closes this tab's client of the device's local space, what it wrote delivered. */
+  async localClose(name: string): Promise<void> {
+    await locals.get(name)?.close();
+    locals.delete(name);
   },
   /** Writes notes to a list of scope 1, and resolves once they are durable on the device. */
   async put(name: string, list: string, titles: string[]): Promise<void> {
@@ -791,6 +855,7 @@ const zsp = {
     for (let i = 0; i < 100 && !lost; i++) await sleep(10);
     const told = lost; // before closing it here, which tells it so too
     clients.delete(name);
+    locals.delete(name);
     c.close();
     return told;
   },

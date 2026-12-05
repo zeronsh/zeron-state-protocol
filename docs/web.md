@@ -103,6 +103,32 @@ replica for its first session after, as every one of its sessions was before, fe
 partial from its next start. That is deliberate: it is what makes the switch lose nothing. The tabs of an origin share one device, and whichever runs it opens it as
 it says: give them all the same options.
 
+## Local space
+
+**Every device has a local space, for what is never to leave it**: panels, widths, drafts, what was last open. It is a space
+of its own, whatever space the device is of, or none: this device, by its own key, is its only member and owner, scope 1 its only
+scope, and it is never joined to a relay, dialled, admitted to or announced. A client of it is a client like any other: writes
+are shown at once, and their promises resolve once they are durable on this device.
+
+```ts
+const ui = device.local();                    // or device.client().local(): the same space
+await ui.write(1, (change) => change.insert(Panel, "panels", 1, { side: "left", width: 320 }));
+```
+
+**It is kept with the device, under the device's lock.** In Node it is `dir/local/`; in a browser, the store `name/local`, which
+only the tab running the device opens, so two tabs never open it twice, and it passes to the next tab with the device. A file
+`local-space` marks it as one: a device's own store is never taken for a local space, nor a local space opened as a device, which
+could then be joined to a space and sent to its relays. Either refuses with an error, and leaves the files as they are.
+
+**It costs nothing until it is used.** It is a node of its own beside the device's, in the same thread and sharing the compiled
+module: about 4.6 MiB of memory once its first client dials, and none before. Idle, it sets no timers and runs nothing. Should it
+fail, it is opened again as its clients dial again; the device's own node goes on regardless.
+
+**Elsewhere, a client asks for it in its Hello.** `new Client({ connect, local: true })` asks the node at the other end, such as
+zspd, for this device's local space, and lets go of a node that does not say its session is of one, as an older one would not,
+before anything is written: the client fails with "the node has no local space". `client.local()` does this for a client of
+zspd, and dials the device's own local space for a client of a device opened here.
+
 ## How it is put together
 
 **The client speaks to the node as every client does.** `Client` is the local client of SPEC.md §8, over a pipe: to the node in

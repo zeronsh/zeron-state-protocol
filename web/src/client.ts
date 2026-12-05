@@ -83,10 +83,17 @@ export interface Host {
    * held back while the tab is hidden, as the page's own are: so what is typed is sealed when it should be, unseen.
    */
   after?: (ms: number, f: () => void) => () => void;
+  /**
+   * This device's local space, rather than the space the node is of: a space of its own, never sent anywhere, of which this
+   * device is the only member, scope 1 its only scope. A node that does not say its session is of it, as one older than
+   * local spaces would not, is let go of before anything is written: the client fails, with "the node has no local space".
+   */
+  local?: boolean;
 }
 
 interface Lent {
   connect: Connect;
+  local: boolean;
   credential: Uint8Array;
   linger: number;
   random: (bytes: number) => Uint8Array;
@@ -487,6 +494,15 @@ export const madeOn = Symbol("made on");
  */
 export const keepsTime = Symbol("keeps time");
 
+/**
+ * On a host's connect: the pipes to the local space of the device it leads to, where those are not the same pipes with the
+ * Hello saying `local`, as a web device's are: its local space is a node of its own (see docs/web.md). `client.local()`
+ * dials them.
+ */
+export const localPipes = Symbol("local pipes");
+
+const LOCAL_FLAG = 32; // in a Hello: the local space, asked for by a client, and said to be the one by its node
+
 /** What a client had written, and not seen acknowledged, when whoever waited for it gave up: never to be delivered by a client closed. */
 export class Undelivered extends Error {
   /** Rows written to, of cells... */
@@ -871,6 +887,7 @@ let scratch = new Uint8Array(4096);
 
 export class Client {
   #host: Lent;
+  #given: Host; // as it was, for a client of the local space made from this one
   #letTimersGo?: () => void; // the page's timer worker, which this client had a share of
   #wire?: Wire;
   #hangUp: () => void = () => {};
@@ -937,11 +954,13 @@ export class Client {
   #done = false; // let go of for good: it asks for no time, and dials no more
 
   constructor(host: Host) {
+    this.#given = { ...host };
     // All that is given read first, whatever reading it throws: only then is a share of the page's timer worker taken.
     const credential = host.credential ?? new Uint8Array();
     const connect = host.connect as Connect & { [madeOn]?: (client: Client) => void; [keepsTime]?: Host["after"] };
     const given = {
       connect,
+      local: host.local === true,
       credential: typeof credential === "string" ? utf8.encode(credential) : credential,
       linger: host.linger ?? 5000,
       random: host.random ?? ((n: number) => crypto.getRandomValues(new Uint8Array(n))),
@@ -1009,7 +1028,7 @@ export class Client {
     };
     const w = codec.writer();
     codec.putU8(w, 1);
-    codec.putU8(w, 4); // telling who wrote what
+    codec.putU8(w, 4 | (this.#host.local ? LOCAL_FLAG : 0)); // telling who wrote what; and of which space, if local
     codec.putBinary(w, ZERO16 + ZERO16);
     codec.putVarint(w, 0);
     codec.putBytes(w, this.#host.credential);
@@ -1462,8 +1481,20 @@ export class Client {
 
   #handle(kind: number, r: codec.Reader): void {
     // Closed, it only delivers what it wrote, and ends the calls it has (a call made to it is refused).
-    if (this.#closed && kind !== ACK && kind !== ROSTER && kind !== ERROR && kind !== FLOW && kind !== CALL) return;
+    if (this.#closed && kind !== HELLO && kind !== ACK && kind !== ROSTER && kind !== ERROR && kind !== FLOW && kind !== CALL) return;
     switch (kind) {
+      case HELLO: {
+        // The node's, first of all it says, before Roster: so before anything is written. A client of the local space lets
+        // go of a node that does not say it is, which would take what is written for the space it is of, and send it on.
+        codec.u8(r);
+        if (this.#host.local && (codec.u8(r) & LOCAL_FLAG) === 0) {
+          this.#faulted = true;
+          this.#abandon(new Error("the node has no local space"));
+          void this.close().catch(() => {});
+          this.#closingSafely(() => this.#hangUp());
+        }
+        return;
+      }
       case CELLS:
         return this.#onCells(r);
       case LIVE:
@@ -1642,6 +1673,17 @@ export class Client {
     else if (what === "devices") this.#hand(f as (v: readonly Device[]) => void, this.#devices);
     else if (what === "self" && this.#authors.has(0)) this.#hand(f as (v: Device) => void, this.#authors.get(0)!);
     return () => void set.delete(own);
+  }
+
+  /**
+   * A client of this device's local space, on the same node as this one: a space of its own, kept on this device and never
+   * sent anywhere, of which it is the only member, scope 1 its only scope. Given as this client was, but for what `host`
+   * says. See Host's `local`, and docs/web.md.
+   */
+  local(host: Partial<Omit<Host, "connect" | "local">> = {}): Client {
+    const pipes = (this.#given.connect as Connect & { [localPipes]?: Connect })[localPipes];
+    const { local: _, ...given } = this.#given;
+    return pipes ? new Client({ ...given, ...host, connect: pipes }) : new Client({ ...given, ...host, local: true });
   }
 
   /** Whether the pipe is up and the node has said what this client may do. */
