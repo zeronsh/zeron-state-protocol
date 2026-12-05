@@ -42,7 +42,8 @@ class Thread(threading.Thread):
 
 
 BIN = os.environ.get("ZSPD", os.path.join(ROOT, "build", "zspd.exe" if os.name == "nt" else "zspd"))
-TMP = tempfile.mkdtemp(prefix="zsp-")
+# Resolved, as the nodes say their paths: macOS gives /tmp, a link to /private/tmp, which a node logs resolved.
+TMP = os.path.realpath(tempfile.mkdtemp(prefix="zsp-"))
 procs = []
 HANDSHAKE_WAIT = 15  # seconds: host/stream.odin's, from a connection's first byte to a session ready on it at most
 
