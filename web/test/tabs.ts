@@ -152,6 +152,27 @@ function files(o: { who: string; lag?: number; slow?: number; slowLog?: number; 
     if (o.failCut) FileSystemSyncAccessHandle.prototype.truncate = () => { throw new DOMException("the disk is full", "QuotaExceededError"); };
   })()`;
 }
+// A worker's preamble that says, as `who`, when it opens, writes or flushes a file of the origin's file system, on a clock
+// every context of the origin shares, on a channel of its own.
+function fileTimes(who: string): string {
+  return `(() => {
+    const channel = new BroadcastChannel("zsp-file-times");
+    const say = () => channel.postMessage({ who: ${JSON.stringify(who)}, at: performance.timeOrigin + performance.now() });
+    const create = FileSystemFileHandle.prototype.createSyncAccessHandle;
+    FileSystemFileHandle.prototype.createSyncAccessHandle = async function () {
+      const h = await create.call(this);
+      say();
+      return h;
+    };
+    for (const f of ["write", "flush", "truncate"]) {
+      const was = FileSystemSyncAccessHandle.prototype[f];
+      FileSystemSyncAccessHandle.prototype[f] = function (...args) {
+        say();
+        return was.apply(this, args);
+      };
+    }
+  })()`;
+}
 const filesSaid = async (p: Page, who: string) => (await call<{ who: string; opened: number; closed: number; held: number }[]>(p, "files")).filter((f) => f.who === who);
 
 // Loads a page again, and waits for it to be the test page anew.
@@ -1357,12 +1378,21 @@ const tests: Record<string, () => Promise<void>> = {
   // or its page does buying it time, and the store's lock and files are let go of only as the browser tears the closed tab
   // down, which on a busy machine, the closed tab's renderer run at the least priority there is, has been seen to take
   // seconds. That is the bound, the browser's, and nothing in time is: until then what the next tab asks is answered, or
-  // it is told the store is locked, within three silences, never left waiting; what it writes waits, never lost; and once
+  // it is told the store is locked, within three silences, never left waiting; what it writes is never lost; and once
   // the closed tab's lock is let go of, the next tab has the store, and what it wrote is acknowledged, within a silence and
   // the time a file still held is waited for.
+  //
+  // What the next tab writes as the leader's closes may yet be taken by the closing tab's worker, which the browser has not
+  // stopped yet, under its lock, and acknowledged once durable: never by the next tab's worker before that one lets go.
+  // That is what is held to here, on one clock: when each worker used the store's files, and when the lock was held by
+  // whom, as the writing page asks it again and again with nothing between.
   async tab_closed_bound() {
     const leader = await page();
     const next = await page();
+    await leader.preamble(fileTimes("closed"));
+    await next.preamble(fileTimes("next"));
+    await next.evaluate(`(window.fileTimes = { closed: { first: -1, last: -1 }, next: { first: -1, last: -1 } },
+      new BroadcastChannel("zsp-file-times").onmessage = (e) => { const f = window.fileTimes[e.data.who]; if (f.first < 0) f.first = e.data.at; f.last = Math.max(f.last, e.data.at); }, 1)`);
     await call(leader, "device", "cb");
     await call(leader, "create", "cb");
     await call(leader, "put", "cb", "notes", ["one"]);
@@ -1370,6 +1400,25 @@ const tests: Record<string, () => Promise<void>> = {
     await call(next, "put", "cb", "notes", ["two"]); // carried to the leader
     const closed = await holderOf(next, "cb"); // the leader's worker
     if (!closed) throw new Error("nobody held the store before the leader's tab was closed");
+    // Asked from here, as letGoBy asks, a lock let go of is seen a round trip and up to 20 ms late, which a write done in
+    // between would seem to come before: so it is asked by the writing page, on the clock the workers say their files by.
+    await next.evaluate(`(() => {
+      const p = (window.lockProbe = { old: ${JSON.stringify(closed)}, lastOld: -1, firstNew: -1, wrote: -1, queries: 0, both: 0, stop: false });
+      const now = () => performance.timeOrigin + performance.now();
+      (async () => {
+        while (!p.stop) {
+          const began = now();
+          const q = await navigator.locks.query();
+          p.queries++;
+          const held = q.held.filter((l) => l.name === "zsp:cb");
+          if (held.length > 1) p.both++; // never: the lock is exclusive
+          const holder = (held[0] ?? { clientId: "" }).clientId;
+          if (holder === p.old) p.lastOld = began; // held, by the closed worker, at least until it was asked
+          else if (holder && p.firstNew < 0) p.firstNew = now(); // held by the next, by then
+        }
+      })();
+      return 1;
+    })()`);
     const c = ticker();
     const t = performance.now();
     await gone(leader);
@@ -1377,14 +1426,29 @@ const tests: Record<string, () => Promise<void>> = {
     let told = "";
     let askedTook = -1;
     let askedLate = 0;
-    void call(next, "put", "cb", "notes", ["three"]).then(() => (wrote = performance.now()));
+    void next
+      .evaluate(`window.zsp.put("cb", "notes", ["three"]).then(() => (window.lockProbe.wrote = performance.timeOrigin + performance.now()))`)
+      .then(() => (wrote = performance.now()));
     void call<string>(next, "memberOrError", "cb").then((said) => ((told = said), (askedTook = performance.now() - t), (askedLate = c.stop())));
     const letGo = await letGoBy(next, "cb", closed, "the closed leader");
     await eventually(() => wrote >= 0, "written once the closed tab's lock was let go of", LET_GO_TO_DONE);
     await eventually(() => askedTook >= 0, "answered, or told the store is locked", 20000);
     c.stop();
+    type Use = { first: number; last: number };
+    const probe = await next.evaluate<{ lastOld: number; firstNew: number; wrote: number; queries: number; both: number; closed: Use; next: Use }>(
+      `(() => { const p = window.lockProbe; p.stop = true; return { lastOld: p.lastOld, firstNew: p.firstNew, wrote: p.wrote, queries: p.queries, both: p.both, ...window.fileTimes }; })()`,
+    );
+    // On the one clock, from when the leader's lock was last seen held by the closed worker.
+    const at = (ms: number) => (ms < 0 ? "never" : (ms - probe.lastOld).toFixed(1));
+    const by = probe.wrote < probe.next.first ? "the closed tab's worker, before it was stopped" : "the next tab's";
     console.log(`     the closed tab's lock let go of ${(letGo - t).toFixed(0)} ms after it was closed; written ${(wrote - letGo).toFixed(0)} ms after that; asked: ${told} in ${askedTook.toFixed(0)} ms`);
-    if (wrote < letGo) throw new Error("written while the closed tab's worker still held the store");
+    console.log(
+      `     from the closed worker's lock last seen held: its files last used at ${at(probe.closed.last)}, the next's lock first seen at ${at(probe.firstNew)}, its files first used at ${at(probe.next.first)}; written at ${at(probe.wrote)}, by ${by} (${probe.queries} queries)`,
+    );
+    if (probe.both > 0) throw new Error(`the store's lock was held by two at once, ${probe.both} times`);
+    if (probe.firstNew < 0 || probe.next.first < 0) throw new Error("the next tab's worker never held the store, or never used its files");
+    if (probe.next.first <= probe.lastOld) throw new Error("the next tab's worker used the store's files while the closed tab's worker still held its lock");
+    if (probe.next.first <= probe.closed.last) throw new Error("the next tab's worker used the store's files before the closed tab's worker was done with them");
     if (!["true", "false"].includes(told) && !told.startsWith("error: the store is held by something that does not answer")) throw new Error(`asked as the leader's tab closed: ${told}`);
     if (askedTook - askedLate > 3 * 3000 + 3000) throw new Error(`answered only after ${askedTook.toFixed(0)} ms (timer ${askedLate.toFixed(0)} ms late)`);
     expectEqual((await call<string[]>(next, "titles", "cb", "notes", 3)).join(), "one,two,three", "everything written, the leader's tab closed");
