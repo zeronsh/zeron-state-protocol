@@ -6,3 +6,7 @@ __pycache__/
 web/node_modules/
 web/dist/
 web/src/node.wasm
+/zeron-state-protocol
+/zeron-state-protocol.exe
+/zspd.bin
+/examples/opm/odin.lock

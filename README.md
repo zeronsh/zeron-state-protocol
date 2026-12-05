@@ -236,6 +236,40 @@ it keeps where, and what that costs: [docs/relay-storage.md](docs/relay-storage.
 Embedding in Odin is the same question asked of `host.Config.authenticate`, or of `zsp.Host.authenticate` if you bring your own I/O; and
 an embedding host serves calls in-process, by `host.host_serve` and `host.host_call` ([docs/services.md](docs/services.md)).
 
+### Using ZSP from another Odin project (opm)
+
+ZSP is an [opm](https://github.com/zeronsh/opm) package (`odin.toml`). In your project's `odin.toml`:
+
+```toml
+[dependencies]
+zsp = { git = "https://github.com/zeronsh/zeron-state-protocol", branch = "main" }   # or { path = "../zeron-state-protocol" }
+
+[build]
+flags = ["-define:ODIN_NBIO_QUEUE_SIZE=256"] # as ZSP builds: a dependency's flags are not passed for it
+```
+
+The repository is one module of several packages, so import the ones you use by their directory. Plain `libs:zsp` names
+the repository, which is no package:
+
+```odin
+import "libs:zsp/host" // or "pkg:github.com/zeronsh/zeron-state-protocol/host"
+import "libs:zsp/zsp"
+
+h: host.Host
+host.host_init(&h, {dir = dir}) or_return  // the device's key made in dir, if it has none
+defer host.host_destroy(&h)
+local := host.local_open(&h)                // the device's own space, never synced
+zsp.node_write(&local.node, cells[:])
+```
+
+To keep a node running beside your program, as an app keeps one in the background, call `host_init`, `host_run` and
+`host_destroy` on a thread of their own, whose event loop the host takes; `host_stop`, from any thread, has `host_run`
+return. While it runs, the node is the host thread's alone: reach it as a client does, over WebSockets (`listen`), or
+by calls served in-process. `host.space_open` opens a space to sync.
+[examples/opm](examples/opm) is such a project, built and run by `./x test` where `opm` is installed. Here, `opm build
+zspd -out:build/zspd` builds the daemon with the Odin release `odin.toml` pins, which is the one CI and `./x` use; only
+your own project's `[toolchain]` chooses yours.
+
 ## Users, teams and organizations
 
 [docs/scoping.md](docs/scoping.md): what should be a space, a scope, a list or a column; how much fits; keeping a space the same as your own directory of people; guests, announcements, leavers; who may use a relay,
@@ -244,7 +278,7 @@ and what each application on a machine may do. Its examples are in [examples/](e
 ## Working on it
 
 `./x check` type-checks every platform, `./x test` runs everything, `./x sim 10000` runs ten thousand seeded networks that fragment, partition, crash, lose
-unsynced disk, disagree on the time, have rights given and taken away, and conflict, `./x crash <first> <seeds> [-define:ZSP_SEGMENT=65536 ...]` runs every sim that kills, cuts power or fails a disk at the sizes given, as the nightly sweep does, saying each seed that fails as the one command that runs it alone, `./x nat` punches through real NATs in network namespaces, `./x slow` watches a Durable Object sleep, `./x web` builds what a browser loads. Needs `odin` (dev-2026-11), `wasm-ld`, `lune`, `luau-analyze`, `node` (24), `python3`, and
+unsynced disk, disagree on the time, have rights given and taken away, and conflict, `./x crash <first> <seeds> [-define:ZSP_SEGMENT=65536 ...]` runs every sim that kills, cuts power or fails a disk at the sizes given, as the nightly sweep does, saying each seed that fails as the one command that runs it alone, `./x nat` punches through real NATs in network namespaces, `./x slow` watches a Durable Object sleep, `./x web` builds what a browser loads. Needs `odin` (the release `odin.toml` pins: `./x odin-release`), `wasm-ld`, `lune`, `luau-analyze`, `node` (24), `python3`, and
 Chrome for the browser tests.
 
 ## License

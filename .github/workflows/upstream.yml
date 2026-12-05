@@ -1,5 +1,5 @@
 name: upstream
-# Each night, two things of the Odin we build with, against the release we pin (dev-2026-11, as test.yml) as the
+# Each night, two things of the Odin we build with, against the release we pin (in odin.toml) as the
 # control, the newest Odin release and the newest nightly:
 # - suite: ./x check and ./x test, on all three platforms, built with each. A failure with the release or the nightly
 #   is ours to deal with before we move the pin to it (docs/odin.md), and fails the run loudly.
@@ -29,9 +29,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - id: odin
+        run: | # failing, as none found: an empty release would be setup-odin's newest
+          release=$(./x odin-release)
+          echo "release=$release" >> "$GITHUB_OUTPUT"
       - uses: laytan/setup-odin@v2
         with:
-          release: dev-2026-11 # as test.yml
+          release: ${{ steps.odin.outputs.release }} # odin.toml's
         env:
           GIT_LFS_SKIP_SMUDGE: "1"
       - name: repros
@@ -72,10 +76,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - id: odin
+        run: | # failing, as none found: an empty release would be setup-odin's newest
+          release=$(./x odin-release)
+          echo "release=$release" >> "$GITHUB_OUTPUT"
       - if: matrix.odin != 'nightly'
         uses: laytan/setup-odin@v2
         with:
-          release: ${{ matrix.odin == 'pinned' && 'dev-2026-11' || 'latest' }}
+          release: ${{ matrix.odin == 'pinned' && steps.odin.outputs.release || 'latest' }}
         env:
           GIT_LFS_SKIP_SMUDGE: "1"
       - if: matrix.odin == 'nightly'

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything there is to do here: ./x [check|test|selftest|selftest crash|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|stalls|aead]|nat|slow]
+# Everything there is to do here: ./x [check|test|selftest|selftest crash|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|stalls|aead]|nat|slow|odin-release]
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
@@ -81,6 +81,12 @@ named() {
 	echo "$1${ZSP_FAIL:+,${1%%.*}.runner_says_what_fails}"
 }
 
+# What odin.toml says of its [section], as key = "value" or key = [...]: the Odin release that is pinned there, the one
+# place it is said (see docs/odin.md), and what opm builds with.
+toml() {
+	awk -v section="[$1]" -v key="$2" '/^\[/ { inside = ($1 == section) } inside && $1 == key { sub(/^[^=]*= */, ""); sub(/ *#.*$/, ""); gsub(/^"|"$/, ""); print; exit }' odin.toml
+}
+
 web_test() {
 	cd web
 	# Each said failed should it fail: web_test runs as part of `... || echo web`, where sh ignores set -e, so a test
@@ -152,6 +158,9 @@ check) # every platform, no code generated
 	r=0; odin check web/wasm -target:js_wasm32 -no-entry-point $STRICT || r=1; said $r "js_wasm32 web"
 	r=0; luau-analyze luau/zsp/init.luau examples/luau/workspace.luau || r=1; said $r luau
 	r=0; web_deps && (cd web && npx tsc -p .) || r=1; said $r typescript
+	# What opm builds with being what this does: odin.toml's flags this $STRICT, word for word.
+	flags=$(toml build flags | sed 's/^\[//; s/\]$//; s/", *"/ /g; s/^"//; s/"$//')
+	r=0; [ "$flags" = "$STRICT" ] || { echo "odin.toml's [build] flags are $flags, ./x's \$STRICT $STRICT"; r=1; }; said $r "odin.toml's flags are ./x's"
 	[ -z "$failed" ]
 	;;
 test)
@@ -264,6 +273,13 @@ test)
 	step aead node bench/aead_wasm/run.mjs simd check # zsp's ChaCha20-Poly1305 held to core's in WebAssembly, as the relay runs it
 	step apps $PYTHON examples/apps/test.py
 	step forward $PYTHON examples/forward/test.py
+	# ZSP as another Odin project has it, through opm, by path and by git: where there is opm to have it with, as CI's
+	# opm job has (.github/workflows/test.yml).
+	if [ -n "${OPM:-}" ] || command -v opm >/dev/null; then
+		step opm $PYTHON examples/opm/test.py
+	else
+		echo "skip opm: no opm on PATH, nor \$OPM (github.com/zeronsh/opm)"
+	fi
 	step organization $PYTHON examples/organization.py
 	step kill_loop $PYTHON tests/kill_loop.py
 	step end_to_end end_to_end
@@ -548,6 +564,10 @@ bench)
 	;;
 nat) odin build zspd -out:build/zspd -debug $STRICT && sudo tests/nat.sh && sudo env NAT_B=--random-fully EXPECT_RELAY=1 tests/nat.sh &&
 	odin build host -build-mode:test -out:build/v6-made-test $STRICT -define:ODIN_TEST_NAMES=host.v6_on_a_made_network && sudo tests/v6_privacy.sh ;;
+odin-release) # the Odin release pinned in odin.toml, as CI installs it: none found is a failure, not the newest
+	release=$(toml toolchain version)
+	[ -n "$release" ] && echo "$release"
+	;;
 slow) wasm && odin build zspd -out:build/zspd$EXE -debug $STRICT $TESTING && end_to_end slow_hibernation ;;
 *) sed -n 2p "$0" && exit 2 ;;
 esac

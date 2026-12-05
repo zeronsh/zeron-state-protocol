@@ -83,9 +83,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # The release odin.toml pins, where alone it is said.
+      - id: odin
+        run: | # failing, as none found: an empty release would be setup-odin's newest
+          release=$(./x odin-release)
+          echo "release=$release" >> "$GITHUB_OUTPUT"
       - uses: laytan/setup-odin@v2
         with:
-          release: dev-2026-11
+          release: ${{ steps.odin.outputs.release }}
         env:
           # Odin's vendor libraries are kept in LFS, which fails often and which nothing here uses.
           GIT_LFS_SKIP_SMUDGE: "1"
