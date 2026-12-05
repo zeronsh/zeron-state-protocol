@@ -128,7 +128,10 @@ class Cloud:
         )
         self.p.group = True
         procs.append(self.p)
-        self.key, self.address = re.match(r"(\w{64}) listening on ws://(\S+)", self.p.stdout.readline()).groups()
+        said = self.p.stdout.readline()
+        started = re.match(r"(\w{64}) listening on ws://(\S+)", said)
+        assert started, f"the relay under workerd did not start: it said {said!r}, and cloud.log says why"
+        self.key, self.address = started.groups()
         self.url = "ws://" + self.address
         return self
 
