@@ -148,7 +148,7 @@ check) # every platform, no code generated
 	failed=
 	said() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; failed=1; fi; }
 	for t in linux_amd64 linux_arm64 darwin_arm64 windows_amd64 freebsd_amd64; do
-		r=0; odin check zspd -target:$t $STRICT && odin check examples/forward -target:$t $STRICT || r=1; said $r $t
+		r=0; odin check zspd -target:$t $STRICT && odin check examples/forward -target:$t $STRICT && odin check tests/odin_client -target:$t $STRICT || r=1; said $r $t
 	done
 	# What the runtime's map_entry breaks, and core:os's open with .Trunc on Windows, used nowhere, no test's logger set
 	# but through tests/testlog, and nothing made that a process started is handed: tests/odin_lint.py says what it holds
@@ -200,6 +200,10 @@ test)
 		ran exhausted
 	fi
 	# And quiet's, through which alone a test quiets what is said (tests/testlog): that it loses none of its failures.
+	# The Odin client, in process: the behaviour every client passes, rights, and the local space (client/live).
+	(odin test client/live -out:build/client-live-test$EXE $STRICT >build/client-live.log 2>&1 || echo client-live >>build/failed; cat build/client-live.log) &
+	pids="$pids $!:client-live"
+	ran client-live
 	(odin test tests/testlog -out:build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
 	pids="$pids $!:testlog"
 	ran testlog
@@ -236,6 +240,8 @@ test)
 	pids="$pids $!:build-examples"
 	(odin build examples/forward -out:build/forward$EXE -debug $STRICT || echo build-examples >>build/failed) &
 	pids="$pids $!:build-examples"
+	(odin build tests/odin_client -out:build/odin-client$EXE -debug $STRICT || echo build-odin-client >>build/failed) &
+	pids="$pids $!:build-odin-client"
 	(! stale web/src/node.wasm || web_wasm || echo build-web >>build/failed) &
 	pids="$pids $!:build-web"
 	(! stale build/node-small.wasm || web_small || echo build-web >>build/failed) &
@@ -508,6 +514,10 @@ bench)
 		odin build host -build-mode:test -o:speed -out:build/bench-streams$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_BENCH_BYTES=${3:-268435456} -define:ODIN_TEST_NAMES=host.bench_streams
 		build/bench-streams$EXE >build/bench-streams.log 2>&1 || { sed '/^\[INFO/d' build/bench-streams.log; exit 1; }
 		sed '/^\[INFO/d' build/bench-streams.log
+	elif [ "${2:-}" = client ]; then # what the Odin client costs in process: a write to durable, and a fetch, one at a time: ./x bench client [rounds]
+		odin build client/live -build-mode:test -o:speed -out:build/bench-client$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_BENCH_ROUNDS=${3:-2000} -define:ODIN_TEST_NAMES=live.bench_in_process
+		build/bench-client$EXE >build/bench-client.log 2>&1 || { sed '/^\[INFO/d' build/bench-client.log; exit 1; }
+		sed '/^\[INFO/d' build/bench-client.log
 	elif [ "${2:-}" = timers ]; then # how late the event loop's timers fire, what it costs to wait, and how soon a lone message is acknowledged: ./x bench timers
 		odin build host -build-mode:test -o:speed -out:build/bench-timers$EXE $STRICT -define:ZSP_BENCH=true -define:ODIN_TEST_NAMES=host.bench_timers
 		build/bench-timers$EXE >build/bench-timers.log 2>&1 || { sed '/^\[INFO/d' build/bench-timers.log; exit 1; }
