@@ -1,9 +1,9 @@
 // A device in Node: its store is a directory, and its node runs in this very thread, as everything in Node does.
 
 import { join } from "node:path";
-import { Client, localPipes } from "./client.ts";
+import { Client } from "./client.ts";
 import type { Device, Relay } from "./index.ts";
-import { LOCAL, Node, notLocal, openLocal, pipeLater, type Connect, type NodeOptions, type Rights } from "./node.ts";
+import { byHello, LOCAL, LocalRefused, Node, notLocal, openLocal, pipeLater, type Connect, type FarWire, type NodeOptions, type Rights } from "./node.ts";
 import { nodeDatagrams, type UdpOptions } from "./udp-node.ts";
 import { NodeVolume } from "./volume-node.ts";
 import { loadModule } from "./wasm.ts";
@@ -23,7 +23,7 @@ export interface OpenOptions extends Partial<Omit<NodeOptions, "module" | "volum
 let compiled: Promise<WebAssembly.Module> | undefined;
 
 /** Opens the device kept in a directory, making it if there is none. */
-export async function open(options: OpenOptions): Promise<Device & { readonly node: Node; readonly localNode: () => Promise<Node>; readonly localConnect: Connect }> {
+export async function open(options: OpenOptions): Promise<Device & { readonly node: Node; readonly localNode: () => Promise<Node> }> {
   // Compiled once; and should that fail, tried again next time rather than failing for ever.
   const compiling = (compiled ??= loadModule().catch((e) => {
     compiled = undefined;
@@ -51,10 +51,13 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
   let local: Promise<Node> | undefined;
   let localGone: Promise<unknown> = Promise.resolve();
   let shut = false; // the device is closed: its local space is opened no more
+  let refused: LocalRefused | undefined; // said once, and not tried again
+  const where = join(options.dir, LOCAL);
   const localNode = (): Promise<Node> => {
     if (shut) return Promise.reject(new Error("the device is closed"));
+    if (refused) return Promise.reject(refused);
     if (local) return local;
-    const opening = (local = localGone.then(() => openLocal(node, { volume: new NodeVolume(join(options.dir, LOCAL)), module, log: options.log })));
+    const opening = (local = localGone.then(() => openLocal(node, { volume: new NodeVolume(where), module, log: options.log, where })));
     opening.then(
       (n) => {
         n.onFailure = () => {
@@ -62,19 +65,19 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
           localGone = n.close().catch(() => {});
         };
       },
-      () => local === opening && (local = undefined), // tried again as a client dials again
+      (e) => {
+        if (local === opening) local = undefined; // else tried again as a client dials again
+        if (e instanceof LocalRefused && !refused) (refused = e), options.log?.("error", e.message);
+      },
     );
     return opening;
   };
-  const localConnect: Connect & { [localPipes]?: Connect } = (receive, closed) => pipeLater(localNode(), false, receive, closed);
-  localConnect[localPipes] = localConnect;
-  // The node's pipes, which lead a client's `local()` to these.
-  const connect: Connect & { [localPipes]?: Connect } = (receive, closed) => node.connect(receive, closed);
-  connect[localPipes] = localConnect;
+  // A client's pipe, to the node or to the local space, as its Hello says.
+  const connect: Connect = (receive, closed) =>
+    shut ? undefined : byHello((local, receive, end) => (local ? pipeLater(localNode(), false, receive, end) : node.connect(receive, end)) as FarWire | undefined, receive, closed);
   return {
     node,
     localNode,
-    localConnect,
     id: node.id,
     key: node.key,
     get space() {
@@ -96,7 +99,7 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
     setCredential: async (credential: string | Uint8Array) => node.setCredential(credential),
     connect,
     client: (host = {}) => new Client({ ...host, connect }),
-    local: (host = {}) => new Client({ ...host, connect: localConnect }),
+    local: (host = {}) => new Client({ ...host, connect, local: true }),
     close: async () => {
       shut = true;
       const l = local;

@@ -1075,6 +1075,10 @@ async function clocked(
   }
 }
 
+// A client's Hello, as one begins what it says: its frame's length, Hello (1), version 1, flags 4 (told who wrote what), no
+// space, roster serial 0, no credential.
+const HELLO = Uint8Array.of(1 + 1 + 1 + 32 + 1 + 1, 1, 1, 4, ...new Uint8Array(32), 0, 0);
+
 // A pipe carried to the leader that its client closes as soon as it has sent something: what it sent reaches the node
 // before the close does, the close going behind it, and the pipe's lock let go of only once the leader has heard it; and
 // so when it was closed before the leader had even said it heard of the pipe, what was waiting for it to is handed on.
@@ -1101,6 +1105,8 @@ for (const when of ["heard of", "not yet heard of"] as const) {
     await b.tell({ open: { name: store } });
     const { port1, port2 } = new MessageChannel();
     await b.tell({ connect: port2 });
+    // A pipe goes where its Hello says, and so is joined to the node as that comes: then what follows it.
+    port1.postMessage({ data: HELLO });
     if (when === "heard of") {
       await until("the pipe is carried", () => got.length === 1);
       await sleep(50); // and the leader heard to have heard of it
@@ -1108,7 +1114,7 @@ for (const when of ["heard of", "not yet heard of"] as const) {
     port1.postMessage({ data: new Uint8Array(7) });
     port1.postMessage({ close: true });
     await until("the leader's end is closed", () => got.length === 1 && got[0].closed);
-    assert.equal(got[0].bytes, 7, `${when}: what was sent before the pipe was closed never reached the node`);
+    assert.equal(got[0].bytes, HELLO.length + 7, `${when}: what was sent before the pipe was closed never reached the node`);
     await a.tell({ ask: 2, op: "close", args: [] });
     await b.tell({ ask: 2, op: "close", args: [] });
   } finally {

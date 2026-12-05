@@ -250,6 +250,13 @@ segment :: proc "c" () -> f64 {
 	return f64(zsp.SEGMENT)
 }
 
+// Makes the node its device's local space (zsp.Node.local), once started: it takes no session but a local client's that
+// asks for it, and says so in its Hello.
+@(export)
+local_space :: proc "c" () {
+	node.local = true
+}
+
 // What an admin needs to admit a device, from its secret: its key and its signer's, 64 bytes into `into`.
 @(export)
 identity :: proc "c" (secret: ^zsp.Key32, into: [^]byte) {
