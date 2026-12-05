@@ -1553,7 +1553,6 @@ timeout_and_delete :: proc(target: ^Operation) {
 		}
 		filter = .Write
 	case .Send_File:
-		// ZSP: upstream wrote target.send.err instead of target.sendfile.err.
 		target.sendfile.err = TCP_Send_Error.Timeout
 		filter = .Write
 		ident = uintptr(target.sendfile.socket)
@@ -1575,7 +1574,7 @@ timeout_and_delete :: proc(target: ^Operation) {
 		return
 
 	case .Open:
-		target.open.err = .Timeout	
+		target.open.err = FS_Error.Timeout
 		return
 
 	case .Stat:

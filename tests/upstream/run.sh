@@ -25,7 +25,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$(dirname "$here")")
 src="$here/$name/main.odin"
 [ -f "$src" ] || { echo "no repro $name"; exit 1; }
-version=$("$ODIN" version 2>&1 | head -n 1 | sed 's/.* version //') # as dev-2026-11:e28f5d1
+version=$("$ODIN" version 2>&1 | head -n 1 | sed 's/.* version //') # as dev-2026-12:709b1cf
 EXE=
 [ "${OS:-}" = Windows_NT ] && EXE=.exe
 # Built in build/, inside the tree, so that ours is imported by a path relative to it, as Odin takes it everywhere.
@@ -88,7 +88,6 @@ ours:BROKEN) fail "our nbio no longer fixes it. $detail" ;;
 latest:BROKEN) say "- $name ($what), stock, latest ($version): still broken upstream. $detail" ;;
 latest:FIXED)
 	simplify="the part of nbio/PATCHES.md for it may be simplified once a release with it is pinned"
-	[ "$name" = odin_8642 ] && simplify="the ./x check guard for it can go once a release with it is pinned"
 	say "- **FIXED UPSTREAM** in $version: $name ($what). $detail; $simplify."
 	echo "::notice::FIXED UPSTREAM in $version: $name"
 	;;

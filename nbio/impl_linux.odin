@@ -254,6 +254,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				pool.put(&l.operation_pool, completed)
 			}
 		}
+
+		if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
 	}
 
 	// ZSP: what was held for want of room in the ring, given to the kernel before the wait, all of it: the ring is
@@ -263,7 +265,12 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	// of 256 had them fire 0.7 s late at the median.
 	drain_unqueued(l)
 
-	err := _flush_submissions(l, timeout)
+	submit_timeout := timeout
+	if queue.len(l.completed) > 0 {
+		submit_timeout = 0
+	}
+
+	err := _flush_submissions(l, submit_timeout)
 	if err != nil { return General_Error(err) }
 
 	l.now = time.now()
@@ -820,14 +827,16 @@ dial_exec :: proc(op: ^Operation) {
 	if op.dial.socket == {} {
 		if op.dial.endpoint.port == 0 {
 			op.dial.err = .Port_Required
-			queue.push_back(&op.l.completed, op)
+			pok, _ := queue.push_back(&op.l.completed, op)
+			ensure(pok, "completed queue allocation failure")
 			return
 		}
 
 		sock, err := create_socket(net.family_from_endpoint(op.dial.endpoint), .TCP)
 		if err != nil {
 			op.dial.err = err
-			queue.push_back(&op.l.completed, op)
+			pok, _ := queue.push_back(&op.l.completed, op)
+			ensure(pok, "completed queue allocation failure")
 			return
 		}
 
@@ -862,7 +871,8 @@ dial_callback :: proc(op: ^Operation, res: i32) {
 timeout_exec :: proc(op: ^Operation) {
 	assert(op.type == .Timeout)
 	if op.timeout.duration <= 0 {
-		queue.push_back(&op.l.completed, op)
+		pok, _ := queue.push_back(&op.l.completed, op)
+		ensure(pok, "completed queue allocation failure")
 		return
 	}
 
@@ -898,7 +908,11 @@ close_exec :: proc(op: ^Operation) {
 	case Handle:     fd = linux.Fd(closable)
 	case TCP_Socket: fd = linux.Fd(closable)
 	case UDP_Socket: fd = linux.Fd(closable)
-	case:            op.close.err = .Invalid_Argument; return
+	case:
+		op.close.err = .Invalid_Argument
+		pok, _ := queue.push_back(&op.l.completed, op)
+		ensure(pok, "completed queue allocation failure")
+		return
 	}
 
 	enqueue(op, uring.close(
@@ -917,7 +931,8 @@ recv_exec :: proc(op: ^Operation) {
 	assert(op.type == .Recv)
 
 	if op.recv.err != nil {
-		queue.push_back(&op.l.completed, op)
+		pok, _ := queue.push_back(&op.l.completed, op)
+		ensure(pok, "completed queue allocation failure")
 		return
 	}
 
@@ -1004,7 +1019,8 @@ send_exec :: proc(op: ^Operation) {
 	assert(op.type == .Send)
 
 	if op.send.err != nil {
-		queue.push_back(&op.l.completed, op)
+		pok, _ := queue.push_back(&op.l.completed, op)
+		ensure(pok, "completed queue allocation failure")
 		return
 	}
 
@@ -1233,14 +1249,16 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		socket, serr := linux.fcntl(linux.Fd(op.sendfile.socket), linux.F_DUPFD_CLOEXEC, linux.Fd(3))
 		if serr != nil {
 			op.sendfile.err = TCP_Send_Error(net._tcp_send_error(serr))
-			queue.push_back(&op.l.completed, op)
+			pok, _ := queue.push_back(&op.l.completed, op) // ZSP: checked, as upstream checks its own since dev-2026-12
+			ensure(pok, "completed queue allocation failure")
 			return
 		}
 		file, ferr := linux.fcntl(linux.Fd(op.sendfile.file), linux.F_DUPFD_CLOEXEC, linux.Fd(3))
 		if ferr != nil {
 			linux.close(socket)
 			op.sendfile.err = FS_Error(ferr)
-			queue.push_back(&op.l.completed, op)
+			pok, _ := queue.push_back(&op.l.completed, op) // ZSP: checked, as upstream checks its own since dev-2026-12
+			ensure(pok, "completed queue allocation failure")
 			return
 		}
 		op.sendfile._impl.socket, op.sendfile._impl.file = socket, file
@@ -1281,7 +1299,8 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		if err != nil {
 			op.sendfile.err = FS_Error(err)
 			sendfile_let_go(op) // ZSP: its copies, which upstream had none of
-			queue.push_back(&op.l.completed, op)
+			pok, _ := queue.push_back(&op.l.completed, op)
+			ensure(pok, "completed queue allocation failure")
 			return
 		}
 
@@ -1538,7 +1557,8 @@ open_exec :: proc(op: ^Operation) {
 		cpath, err := strings.clone_to_cstring(op.open.path, op.l.allocator)
 		if err != nil {
 			op.open.err = .Allocation_Failed
-			queue.push_back(&op.l.completed, op)
+			pok, _ := queue.push_back(&op.l.completed, op) // ZSP: checked, as upstream checks its own since dev-2026-12
+			ensure(pok, "completed queue allocation failure")
 			return
 		}
 		op.open._impl.cpath = cpath

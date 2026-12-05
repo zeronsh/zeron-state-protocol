@@ -2,7 +2,8 @@
 
 `nbio/` is ZSP's own event loop. It was taken from Odin's `core:nbio` as the `dev-2026-11` release has it (tag commit
 `e28f5d1ff420`), in this repository's commit "Carry Odin's core:nbio here, as its dev-2026-11 release has it", untouched.
-Every change since is marked `ZSP:` in the source and listed here. This file is the checklist for bringing in upstream's
+It has since been brought up to the `dev-2026-12` release (tag commit `709b1cf510c9`): see *Brought in from upstream*
+below. Every change of ours is marked `ZSP:` in the source and listed here. This file is the checklist for bringing in upstream's
 changes ([docs/odin.md](../docs/odin.md)):
 
 1. Diff upstream's `core/nbio` between the tag above and the new one.
@@ -14,7 +15,7 @@ It also lists what else of Odin we work round, outside `nbio/`.
 
 Each entry gives:
 - **Platform**, and what goes wrong upstream (**symptom**).
-- **Upstream**, where the release has it (`core/nbio/...` at `e28f5d1`).
+- **Upstream**, where the release has it (`core/nbio/...` at `e28f5d1`, unless said otherwise).
 - **Status** upstream:
   - `open (#N)`;
   - `fixed in <commit>, in release <tag>`, or `fixed in <commit>, not yet released`;
@@ -25,15 +26,34 @@ Each entry gives:
 
 Tests are in `host/nbio_test.odin` unless said otherwise.
 
+## Brought in from upstream
+
+### dev-2026-12 (`709b1cf510c9`), from dev-2026-11 (`e28f5d1ff420`)
+Upstream's `core/nbio` changed in six files between the two. All of it is taken, by hand, around our changes:
+- **impl_linux.odin `__tick`:** after running what had completed, it returns at once if nothing is left outstanding,
+  and it does not wait in the kernel while completed operations are queued (they are run next tick, without a wait
+  first). Ours does the same after its `drain_unqueued`.
+- **impl_linux.odin:** every `queue.push_back` onto `completed` is checked with `ensure`, and `close_exec` given what it
+  cannot close now completes the operation with `.Invalid_Argument`, where it was left waiting for ever. Ours checks its
+  own pushes too (the sendfile and open paths it adds), marked `ZSP:`.
+- **impl_posix.odin:** a sending that times out sets `sendfile.err`, not `send.err` (as ours already did: see
+  *`sendfile` poll timeout ...*). An open that times out names `FS_Error.Timeout` in full, as **impl_others.odin** now
+  names `FS_Error.Unsupported`: the same values, spelled out.
+- **impl.odin `bufs_delete`:** the copy of a list of more than one buffer is freed only if one was made.
+- **ops.odin:** the error `pool.get` gives, which was let go of, is checked with `ensure`. **nbio.odin:** a
+  commented-out `#no_copy` on `Event_Loop` is dropped.
+
+Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.odin` is unchanged between the two.
+
 ## nbio/, kqueue (macOS, the BSDs): impl_posix.odin
 
 ### Operations lost from the map of those given kqueue
 - **Platform:** macOS, the BSDs.
 - **Symptom:** `assert(del != nil)` when kqueue says an operation is ready; a node dies. The forwarder died so in CI.
 - **Upstream:** `add_pending` (impl_posix.odin:1172) and `timeout_and_delete` (:1322) add with `map_entry` and write through its pointer, which can be another key's (see *base:runtime map_entry* below).
-- **Status:** fixed in b1acc19 (odin-lang/Odin#8643, for #8642), not yet released. The fix is in the runtime, under nbio.
+- **Status:** fixed in b1acc19 (odin-lang/Odin#8643, for #8642), in release dev-2026-12. The fix is in the runtime, under nbio.
 - **Ours:** look up, then assign (`m[k] = v`), never `map_entry`. This can stay after the runtime is fixed: it costs nothing, and is plainer.
-- **Test:** `loop_churn_loses_no_operation`. **Repro:** `odin_8642`.
+- **Test:** `loop_churn_loses_no_operation`. **Repro:** retired with the move to dev-2026-12, which it no longer breaks (*base:runtime map_entry* below).
 
 ### A change held back for want of room, dropped
 - **Platform:** macOS, the BSDs.
@@ -345,7 +365,7 @@ Tests are in `host/nbio_test.odin` unless said otherwise.
 - **Platform:** Linux (`impl_linux.odin`), macOS and the BSDs (`impl_posix.odin`).
 - **Symptom:** on Linux, `sendfile_callback`'s `-EAGAIN` poll lost its timeout when the SQ ring was full (`poll_poly` queued to `l.unqueued` before `link_timeout` ran), and `open_exec` leaked `cpath` when retried from `_flush_unqueued`. On kqueue, `timeout_and_delete` wrote `target.send.err` instead of `target.sendfile.err`, and `_associate_handle` called `fcntl(.SETFL, flags)` without setting `.NONBLOCK`.
 - **Upstream:** `sendfile_callback`, `open_exec` (`impl_linux.odin`), `_associate_handle`, `timeout_and_delete` (`impl_posix.odin`).
-- **Status:** no issue.
+- **Status:** no issue, but for kqueue's `target.send.err`, which upstream fixed itself in release dev-2026-12 (impl_posix.odin:1276 there), as we had.
 - **Ours:** set `poll_op.poll.expires` before `exec(poll_op)`; reuse `op.open._impl.cpath` across retries and nil it on completion; set `target.sendfile.err` and `flags += {.NONBLOCK}`.
 - **Tests:** `loop_times_out_a_stalled_sending`, `loop_times_out_a_sending_whose_poll_waited_for_room`, `loop_sets_nonblocking_on_an_associated_handle` (`host/nbio_reuse_posix_test.odin`), `open_retried_behind_full_ring_leaks_no_path` (`nbio/nbio_linux_test.odin`).
 
@@ -416,15 +436,15 @@ None of these changes upstream's behaviour, so none has a repro.
 - **Platform:** all.
 - **Symptom:** the slot `map_entry` gives back can be another key's: when inserting meets a tombstone in a map with no empty slot, the backward shift moves the key just placed after its slot was taken. What is written through it lands on another key, and the new key is left with nothing. `map_insert`'s and `map_upsert`'s pointers come from the same path. `m[k] = v` is sound.
 - **Upstream:** `map_insert_hash_dynamic_with_key` (base/runtime/dynamic_map_internal.odin:337).
-- **Status:** fixed in b1acc19 (odin-lang/Odin#8643, merged 2026-11-28), not yet released: the newest release, `dev-2026-11a`, is 868 commits behind it. Verified with `gh api repos/odin-lang/Odin/commits/b1acc19`: the insert now follows the new entry through the shift, which covers `map_entry`, `map_insert` and `map_upsert` alike, with a test of all three. The 2026-11-29 nightly (`e322b50`) has it: `tests/upstream/odin_8642` says FIXED UPSTREAM against it.
-- **Ours:** cannot be patched in the tree. `./x check` fails on any use of `map_entry`, of either pointer, or of what in core uses them (`tests/odin_lint.py`); `./x selftest` shows it finds each, however written. The guard stays while the pinned release predates b1acc19. When a release with it becomes our pin, the guard can go in that upgrade PR (docs/odin.md).
-- **Repro:** `odin_8642`.
+- **Status:** fixed in b1acc19 (odin-lang/Odin#8643, merged 2026-11-28), in release dev-2026-12: the insert now follows the new entry through the shift, which covers `map_entry`, `map_insert` and `map_upsert` alike, with a test of all three. `tests/upstream/odin_8642` said FIXED against stock dev-2026-12 (27.6 million steps, no value lost), and was then retired: a repro must say BROKEN against the pinned release.
+- **Ours:** `./x check` fails on any use of `map_entry`, of either pointer, or of what in core uses them (`tests/odin_lint.py`); `./x selftest` shows it finds each, however written. With dev-2026-12 pinned the guard is no longer needed for correctness. It is kept for now, as nbio's lookup-then-assign is: it costs nothing. Taking it out is in docs/backlog.md.
+- **Repro:** none now (`odin_8642` retired with the move to dev-2026-12).
 
 ### core:net enumerate_interfaces on macOS, OpenBSD and NetBSD
 - **Platform:** macOS, OpenBSD, NetBSD.
 - **Symptom:** interfaces gathered with `map_entry`, written through, so an interface can be lost or given another's address.
 - **Upstream:** core/net/interface_posix.odin:44.
-- **Status:** fixed with the runtime, in b1acc19 (odin-lang/Odin#8643), not yet released.
+- **Status:** fixed with the runtime, in b1acc19 (odin-lang/Odin#8643), in release dev-2026-12.
 - **Ours:** `host/interfaces_bsd.odin` walks `getifaddrs` itself, as `host/interfaces_linux.odin` does. The lint fails on `enumerate_interfaces` in a file built for those platforms.
 - **Test:** `host/interfaces_test.odin` (each address bindable, where the host walks them).
 

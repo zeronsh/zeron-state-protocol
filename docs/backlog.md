@@ -151,6 +151,9 @@ These were seen along the way and not chased, on the user's call to stop hunting
   making its timeouts, so it is not what #211 fixed; likely the loop descheduled after it wakes, which macOS does not
   report. Not yet seen in CI.
 - **netbsd_amd64 does not build:** `host/hold_bsd.odin(10:17): 'libc' declared but not used`.
+- **The `map_entry` guard of `./x check` may go** (`tests/odin_lint.py`, its fixtures and `./x selftest`'s count):
+  odin-lang/Odin#8642 is fixed in dev-2026-12, now pinned. It is kept, as it costs nothing; taking it out is a pull
+  request of its own (docs/odin.md).
 - **`tab_frozen_lets_go` (web/test/tabs.ts) races its worker** (seen once in the #206 runs, then 10/10): it reads the
   open-file counts as soon as the worker says "left", but the worker says it before it closes its files. Have it say
   "left" after, or have the test wait for the counts to fall.

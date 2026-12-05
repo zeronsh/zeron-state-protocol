@@ -2,8 +2,8 @@
 
 This is the event loop every node here runs on: non-blocking sockets, files and timers, on io_uring (Linux), kqueue
 (macOS, the BSDs) and I/O completion ports (Windows). It is ours. It was taken from Odin's `core:nbio`, as the
-`dev-2026-11` release has it (tag commit `e28f5d1ff420`), and we keep it, with fixes of ours that upstream does not
-have. `core:nbio` is not imported anywhere here, and `./x check` fails if it is (`tests/odin_lint.py`).
+`dev-2026-11` release has it, and brought up to `dev-2026-12` (tag commit `709b1cf510c9`). We keep it, with fixes of
+ours that upstream does not have. `core:nbio` is not imported anywhere here, and `./x check` fails if it is (`tests/odin_lint.py`).
 
 - **[PATCHES.md](PATCHES.md)** lists every way it differs from upstream, with why, the test that proves each, and
   upstream's status. It also covers what else of Odin we work round. Every change is marked `ZSP:` in the source.
@@ -18,7 +18,7 @@ diff -r "$(odin root)/core/nbio" nbio
 ```
 
 This shows the changes PATCHES.md lists, the lines atop `doc.odin`, `README.md`, `PATCHES.md` and `LICENSE`. To see
-what upstream has changed since, diff its `core/nbio` between `e28f5d1ff420` and the new release, in Odin's own
+what upstream has changed since, diff its `core/nbio` between `709b1cf510c9` and the new release, in Odin's own
 repository.
 
 Its tests are `host/nbio_test.odin`, run by `./x test`. `.github/workflows/upstream.yml` runs, each night, a repro of
