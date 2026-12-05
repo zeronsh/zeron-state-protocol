@@ -65,6 +65,9 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	gen := rand.default_random_generator(&r)
 	control := control_start()
 	start := time.tick_now()
+	// Each counts from when it is made, and is handed to the kernel at the first tick: one due before then, as the thread
+	// that makes them is put off for others' as it does, fires that late (see Busy).
+	making := busy_begin()
 	for i in 0 ..< N {
 		d := time.Duration(rand.int_max(40_000, gen)) * time.Microsecond
 		s.timers[i].due = time.time_add(time.now(), d)
@@ -74,6 +77,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 			append(&s.order, i)
 		})
 	}
+	made := busy_put_off(making)
 	for len(s.order) < N && time.tick_since(start) < 5 * time.Second {
 		testing.expect(t, nbio.tick() == nil)
 	}
@@ -88,7 +92,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, early == 0, "%d of %d timeouts fired before their time", early, N)
 	saw := control_stop(control)
-	testing.expectf(t, median(late) < saw.median + saw.queued + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v", median(late), saw.median, saw.worst, saw.queued)
+	testing.expectf(t, median(late) < saw.median + saw.queued + made + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v, and %v as it made them", median(late), saw.median, saw.worst, saw.queued, made)
 	said := testlog.kept(&heard)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
