@@ -1,7 +1,7 @@
 // A device in a browser. Its node runs in a worker, where its store, a directory of the origin's private file system,
 // may be read and written synchronously; tabs of one origin share it, whichever of them happens to run it (./worker.ts).
 
-import { Client, dialNow, keepsTime, madeOn, sealNow, unacknowledged, Undelivered } from "./client.ts";
+import { Client, dialNow, keepsTime, localPipes, madeOn, sealNow, unacknowledged, Undelivered } from "./client.ts";
 
 // A device's close, settled however it goes: rejected, should anything its clients wrote never be delivered, but never
 // thrown at whoever does not wait for it.
@@ -70,7 +70,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
   // What was asked, and is not answered yet; and of it, what was asked again of a worker started after one that threw.
   const answers = new Map<number, { op: Op; args: unknown[]; resolve: (v: unknown) => void; reject: (e: Error) => void; again?: true }>();
   const pipes = new Map<() => void, () => void>(); // how to break each of this tab's pipes, and how to close it, saying so
-  const ports: MessagePort[] = []; // pipes asked for while away
+  const ports: { port: MessagePort; local: boolean }[] = []; // pipes asked for while away; to the local space, or not
   let ticks = 0;
   let leads = 0; // times this tab's worker has said a node runs the store anew
   const timers = new Map<number, { f: () => void; due: number }>(); // the tab's clients', kept by the worker
@@ -143,7 +143,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     }
     if (!ran) {
       unstarted = error;
-      for (const port of ports.splice(0)) port.close(); // dialled for a worker that never was
+      for (const { port } of ports.splice(0)) port.close(); // dialled for a worker that never was
     }
     if (state === "running") {
       const wait = restarts === 0 && ran ? 0 : Math.min(1000 * 2 ** restarts, 30000);
@@ -198,7 +198,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
     w.postMessage({ open: { name, full: options.full, keep: options.keep, credential, credentialAt, credentialAgain: taken, wasm: options.wasm?.toString(), visible } } satisfies Command);
     for (const [id, a] of answers) w.postMessage({ ask: id, op: a.op, args: a.args } satisfies Command);
-    for (const port of ports.splice(0)) w.postMessage({ connect: port } satisfies Command, [port]);
+    for (const { port, local } of ports.splice(0)) w.postMessage((local ? { connect: port, local } : { connect: port }) satisfies Command, [port]);
     for (const [id, t] of timers) w.postMessage({ after: id, ms: Math.max(0, t.due - Date.now()) } satisfies Command);
   };
   const ask = <T>(op: Op, ...args: unknown[]): Promise<T> =>
@@ -299,7 +299,9 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     };
   };
 
-  const connect: Connect & { [madeOn]?: (c: Client) => void; [keepsTime]?: typeof after } = (receive, closed) => {
+  // A pipe to the node, or to the device's local space: carried by this tab's worker, to the node or to whichever worker
+  // runs it, as either is.
+  const dial = (local: boolean): Connect => (receive, closed) => {
     if (state === "closed" || unstarted) return undefined; // no node to dial
     const { port1, port2 } = new MessageChannel();
     let open = true;
@@ -333,8 +335,8 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
         }
       }
     };
-    if (worker) worker.postMessage({ connect: port2 } satisfies Command, [port2]);
-    else ports.push(port2);
+    if (worker) worker.postMessage((local ? { connect: port2, local } : { connect: port2 }) satisfies Command, [port2]);
+    else ports.push({ port: port2, local });
     return {
       send: (data) => {
         // A copy, of its own, is handed over: what was given may be a view of something its giver goes on using.
@@ -350,8 +352,16 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     };
   };
 
+  type Lends = Connect & { [madeOn]?: (c: Client) => void; [keepsTime]?: typeof after; [localPipes]?: Connect };
+  const connect: Lends = dial(false);
   connect[madeOn] = (c) => void clients.add(new WeakRef(c)); // every client made on it is this device's to see to
   connect[keepsTime] = after; // and keeps time by its worker, as the device's own does, unless given time of its own
+  // And so is every client of the local space: what it wrote delivered as the device closes, of a space or not.
+  const localClients = new WeakSet<Client>();
+  const localConnect: Lends = dial(true);
+  localConnect[madeOn] = (c) => void (clients.add(new WeakRef(c)), localClients.add(c));
+  localConnect[keepsTime] = after;
+  connect[localPipes] = localConnect[localPipes] = localConnect; // where a client's `local()` dials
 
   return {
     id: identity.id,
@@ -387,6 +397,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
     },
     connect,
     client: (host = {}) => new Client({ after, ...host, connect }),
+    local: (host = {}) => new Client({ after, ...host, connect: localConnect }),
     // Once, however often asked: its node stopped as it should be, and then its worker let go of.
     close: () =>
       (closing ??= handledClose(async () => {
@@ -394,9 +405,11 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
         // is given up on, each client saying how much it never delivered, should it be put away or fail meanwhile, or be
         // away, failed or of no space already, when nothing can be delivered.
         const quit = (quitting = new AbortController());
-        if (state !== "running" || !worker || failed || space === undefined) quit.abort();
+        if (state !== "running" || !worker || failed) quit.abort();
+        // Of no space, nothing of the device's own can be delivered: but what is written in its local space can.
+        const spaceless = AbortSignal.abort();
         const delivered: Promise<void>[] = [];
-        each((c) => delivered.push(c.close({ signal: quit.signal })));
+        each((c) => delivered.push(c.close({ signal: space === undefined && !localClients.has(c) ? spaceless : quit.signal })));
         const settled = await Promise.allSettled(delivered);
         // Nothing is due any more, though its worker said so before it heard: a client told so would dial again, or the
         // like, on a device going.
@@ -412,7 +425,7 @@ export async function open(options: OpenOptions = {}): Promise<Device> {
         w?.terminate();
         worker = undefined;
         for (const breakOff of [...pipes.keys()]) breakOff(); // its clients told, as the worker that carried their pipes is gone
-        for (const port of ports.splice(0)) port.close(); // dialled while away, for a worker that will never be
+        for (const { port } of ports.splice(0)) port.close(); // dialled while away, for a worker that will never be
         // What was asked as it closed, and not answered, may have been done: Uncertain, but what may be asked again either way.
         for (const a of answers.values()) a.reject(again.has(a.op) ? new Error("the device is closed") : new Uncertain("the device was closed as this was asked, which may or may not have been done"));
         answers.clear();

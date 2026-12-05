@@ -66,6 +66,15 @@ export interface Device {
   /** A client of the node. */
   client(host?: Partial<Omit<Host, "connect">>): Client;
   /**
+   * A client of this device's local space: what is written there never leaves the device. It is a space of its own,
+   * whatever space the device is of or none, kept with the device's store and opened with it, of which this device is
+   * the only member: never joined to a relay, dialled, admitted to, or announced. Write in its scope 1, and ask and
+   * watch it, as any; what is written is shown at once, and durable soon after, as anywhere. For what one device keeps
+   * for itself: what is open where, a draft, the state of what it shows. Its node is opened as the first client of it
+   * dials, and costs nothing until then. See docs/web.md.
+   */
+  local(host?: Partial<Omit<Host, "connect" | "local">>): Client;
+  /**
    * Stops the node, which makes what it was given durable. In a browser, its clients, every one made on its connect, are
    * closed first, what they wrote delivered; should that not be possible, it rejects with Undelivered, saying how much was
    * not, the node stopped all the same.

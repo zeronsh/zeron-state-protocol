@@ -6,7 +6,7 @@
 
 /// <reference lib="webworker" />
 
-import { Node, type FarWire, type Rights } from "./node.ts";
+import { LOCAL, Node, notLocal, openLocal, pipeLater, type FarWire, type Rights } from "./node.ts";
 import { OpfsVolume, storePath } from "./volume-opfs.ts";
 import { loadModule } from "./wasm.ts";
 
@@ -41,7 +41,7 @@ export interface Options {
 export type Command =
   | { open: Options }
   | { away: true; drain?: true }
-  | { connect: MessagePort }
+  | { connect: MessagePort; local?: true } // to the device's local space, if `local`
   | { ask: number; op: Op; args: unknown[] }
   | { after: number; ms: number }
   | { visible: boolean }
@@ -85,7 +85,7 @@ type Shout =
   | { seen: boolean; from?: string } // the tab of the worker running the node is visible now, or hidden
   | { failed: string; name?: string; from?: string } // its storage has failed, or could not be opened: it has stopped, and lets another try
   | { space: string | undefined } // the space the device is of, now
-  | { open: string } // a pipe, on the channel of that name
+  | { open: string; local?: true } // a pipe, on the channel of that name: to the local space, if `local`
   | { ask: string; op: Op; args: unknown[]; to?: string } // of the leader of that leadership, and of none other
   | { taking: string; from?: string } // an ask the leader is doing now, which it may have done should it go before it answers
   | { answer: string; value?: unknown; error?: string; name?: string; from?: string }
@@ -120,6 +120,58 @@ export type Say = { data: Uint8Array } | { credit: number } | { close: true };
 
 let device: Node | undefined;
 let compiled: Promise<WebAssembly.Module> | undefined; // the node, once compiled
+
+// The device's local space, run beside its node by whichever worker runs that, under the same lock, and so by one worker
+// at a time; opened only as the first pipe to it comes, for a node costs some megabytes whether anything is written in it
+// or not. Should it stop of itself, it is opened anew as a pipe to it next comes, once its files are let go of; and it is
+// let go of with the device's node, as this worker lets go of the store.
+let local: Promise<Node> | undefined;
+let localGone: Promise<unknown> = Promise.resolve(); // the one before, until its files are let go of
+let localVolume: OpfsVolume | undefined; // while it is being opened, or runs
+let localRunning: Node | undefined; // once it is open
+
+function localHere(): Promise<Node> {
+  if (!device || leaving) return Promise.reject(new Error("no node runs here"));
+  if (local) return local;
+  const opening = (local = localGone.then(async () => {
+    if (!device || leaving) throw new Error("no node runs here");
+    const volume = (localVolume = await OpfsVolume.at(`zsp/${options.name}/${LOCAL}`));
+    if (!device || leaving) throw (volume.close(), new Error("no node runs here"));
+    return openLocal(device, { volume, module: await compiled! }); // compiled as the device's node was, before it ran
+  }));
+  opening.then(
+    (n) => {
+      if (local !== opening) return void stopNow(n); // let go of as it opened
+      localRunning = n;
+      n.onFailure = () => {
+        if (localRunning === n) localRunning = undefined;
+        if (local === opening) local = undefined;
+        localGone = n.close().catch(() => {});
+      };
+    },
+    () => local === opening && (local = undefined), // tried again as a pipe to it next comes
+  );
+  return opening;
+}
+
+// Lets go of the local space, once its files are closed: as the store is let go of, that whoever has it next may open it.
+async function closeLocal(): Promise<void> {
+  const l = local;
+  local = undefined;
+  localVolume = localRunning = undefined;
+  await Promise.all([l?.then((n) => n.close(), () => {}), localGone]);
+}
+
+// The same at once, as this worker leaves: what runs is stopped then and there, what it holds made durable and its files
+// closed (Node.closeNow); what is still being opened is given up, its volume let go of, which closes what of it is open.
+function stopLocalNow(): void {
+  if (localRunning) return stopNow(localRunning);
+  try {
+    localVolume?.close();
+  } catch {
+    // let go of all the same
+  }
+}
 let channel: BroadcastChannel;
 const carried = new Set<() => void>(); // pipes carried to the leader: how to break each
 const waiting = new Map<string, (answer: { value?: unknown; error?: string; name?: string }) => void>();
@@ -164,7 +216,7 @@ tab.onmessage = async (e: MessageEvent<Command>) => {
   const c = e.data;
   if ("away" in c) c.drain ? drainAway() : away();
   else if ("open" in c) open(c.open);
-  else if ("connect" in c) connect(c.connect);
+  else if ("connect" in c) connect(c.connect, c.local === true);
   else if ("after" in c) {
     if (leaving) return; // the tab keeps it, for whichever worker it starts next
     const id = c.after;
@@ -331,6 +383,12 @@ async function hold(o: Options): Promise<void> {
     volume.onStep = gotOn;
     stage++, gotOn();
     if (leaving) return volume.close();
+    try {
+      await notLocal(volume); // a device's local space, as a store named so as to be one would be, is no device
+    } catch (e) {
+      volume.close();
+      throw e;
+    }
     // Compiled once, and kept for every time this worker holds the store again: under load, compiling the node was the
     // longest step a worker coming to hold the store took itself (docs/design/tab-leadership.md, cost of a hand-over).
     const module = await (compiled ??= loadModule(o.wasm ? new URL(o.wasm, tab.location.href) : undefined).catch((e) => {
@@ -375,7 +433,7 @@ async function hold(o: Options): Promise<void> {
     contending = false;
     fail(failure(error));
   }
-  await node.close();
+  await Promise.all([node.close(), closeLocal()]); // the lock let go of only once neither has a file open
 }
 
 // Lets go of the store for good, as the device is closed or its tab is about to stop this worker: the node is stopped, what
@@ -402,6 +460,7 @@ function leave(): Promise<void> {
   // Doing nothing more asked, it says so, behind all it did: whatever it had not said it was doing, it did not do.
   if (holding && channel) channel.postMessage({ left: true, from: epoch } satisfies Shout);
   stopNow(d);
+  stopLocalNow();
   try {
     opening?.close();
   } finally {
@@ -847,21 +906,21 @@ function heard(s: Shout): void {
     channel.postMessage({ answer: s.ask, ...done, from: epoch } satisfies Shout);
   } else if (device && "open" in s) {
     if (typeof s.open !== "string" || !s.open.startsWith(channel.name + ":")) return;
-    serve(new BroadcastChannel(s.open));
+    serve(new BroadcastChannel(s.open), s.local === true);
   }
 }
 
 // ---------------------------------------------------------------- pipes
 
-// A tab's client wants a pipe: to the node here, or carried to the leader.
-function connect(port: MessagePort): void {
+// A tab's client wants a pipe: to the node here, or carried to the leader; to the device's local space, if `local`.
+function connect(port: MessagePort, local = false): void {
   const toTab = (say: Say) => ("data" in say ? port.postMessage(say, [say.data.buffer as ArrayBuffer]) : port.postMessage(say));
   // Draining, as its tab is put away, it takes no pipe it would then wait on: its tab dials those of the next worker.
   if (drained) return toTab({ close: true }), port.close();
   const pipe = {};
   if (device) {
     tabPipes.add(pipe);
-    const wire = attach(toTab, () => (port.close(), tabPipeEnded(pipe)));
+    const wire = attach(toTab, () => (port.close(), tabPipeEnded(pipe)), local);
     port.onmessage = (e: MessageEvent<Say>) => (wire ? onSay(wire, e.data) : undefined);
     return;
   }
@@ -940,7 +999,7 @@ function connect(port: MessagePort): void {
   void navigator.locks.request(name, () => {
     if (open) {
       awaited(name);
-      shout(name, { open: name });
+      shout(name, local ? { open: name, local } : { open: name });
       // Broken off unanswered, it is waited on still, as of when it was sent what it was, until the holder is heard from
       // or given up on: else a client that dials again only now and then would never wait long enough on a holder that
       // answers nothing to be told so.
@@ -958,13 +1017,14 @@ function connect(port: MessagePort): void {
 // go, by breaking the pipe off or by being gone with its tab, the lock is had here, and the pipe is closed. Said again, it
 // is the same pipe.
 const served = new Set<string>();
-function serve(c: BroadcastChannel): void {
+function serve(c: BroadcastChannel, local = false): void {
   const name = c.name;
   if (served.has(name)) return c.close();
   served.add(name);
   const wire = attach(
     (say) => c.postMessage(say),
     () => c.close(),
+    local,
   );
   if (!wire) return void served.delete(name);
   c.postMessage({ credit: 0 } satisfies Say); // that it is heard
@@ -975,8 +1035,9 @@ function serve(c: BroadcastChannel): void {
   });
 }
 
-// Joins a pipe to the node. What is sent it counts against its room until its client's end says it has dealt with it.
-function attach(post: (say: Say) => void, release: () => void): FarWire | undefined {
+// Joins a pipe to the node, or to the local space's, which may first have to be opened: what is said meanwhile waits for
+// it (pipeLater). What is sent it counts against its room until its client's end says it has dealt with it.
+function attach(post: (say: Say) => void, release: () => void, local = false): FarWire | undefined {
   let open = true;
   const close = () => {
     if (!open) return;
@@ -984,7 +1045,7 @@ function attach(post: (say: Say) => void, release: () => void): FarWire | undefi
     post({ close: true });
     release();
   };
-  const wire = device!.attach((data) => post({ data }), close);
+  const wire = local ? pipeLater(localHere(), true, (data) => post({ data }), close) : device!.attach((data) => post({ data }), close);
   if (!wire) close();
   else closers.set(wire, close);
   return wire;

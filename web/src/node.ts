@@ -187,6 +187,109 @@ type Conn =
   | { kind: "client"; receive: (data: Uint8Array) => void; closed: () => void; inflight: number; open: boolean; far: boolean }
   | { kind: "socket"; ws: WebSocket; heard: number }; // binary messages, so far
 
+/**
+ * A pipe to a node that may not be open yet, as a device's local space is opened only once a client of it first dials:
+ * what is sent and credited meanwhile waits, and is said to the node in order once it is open. Should it not open, or
+ * have no space, or stop, the pipe is closed, as any is whose node is gone, and its client dials again. `far` as `attach`.
+ */
+export function pipeLater(node: Promise<Node | undefined>, far: boolean, receive: (data: Uint8Array) => void, closed: () => void): FarWire {
+  let wire: FarWire | undefined;
+  let gone = false;
+  const early: (Uint8Array | number)[] = []; // data, or credit
+  const end = () => {
+    if (gone) return;
+    gone = true;
+    early.length = 0;
+    closed();
+  };
+  node.then(
+    (n) => {
+      if (gone) return;
+      wire = n && (far ? n.attach(receive, end) : (n.connect(receive, end) as FarWire | undefined));
+      if (!wire) return end();
+      for (const e of early.splice(0)) typeof e === "number" ? wire.credit(e) : wire.send(e);
+    },
+    () => end(),
+  );
+  return {
+    send: (data) => {
+      if (gone) return;
+      if (wire) wire.send(data);
+      else early.push(data.slice()); // a copy: what was given may be a view of something its giver goes on using
+    },
+    credit: (bytes) => {
+      if (gone) return;
+      if (wire) wire.credit(bytes);
+      else early.push(bytes);
+    },
+    close: () => {
+      if (gone) return;
+      gone = true; // closed from this end: its client is not told so
+      early.length = 0;
+      wire?.close();
+    },
+  };
+}
+
+/** Where a device keeps its local space: a directory of this name within its own, which holds nothing else of that name. */
+export const LOCAL = "local";
+
+/**
+ * What says a store is a device's local space, and no device's own: a file of this name in its directory, made before
+ * anything else is. A local space opens no store without it, which may be a device's that has joined a space and has
+ * relays, as one opened at the path a local space is kept at (Node's `dir/local`, a browser's store named `name/local`)
+ * would be; and a device opens no store with it, which it could otherwise join to a relay, and so send all of it there.
+ */
+export const LOCAL_MARK = "local-space";
+
+/** Refuses a store that is a device's local space, before anything of it is opened: see LOCAL_MARK. */
+export async function notLocal(volume: Volume): Promise<void> {
+  if ((await volume.list()).includes(LOCAL_MARK)) {
+    throw new Error("this store is a device's local space, which is never opened as a device of its own: it would then be joined to a space, and sent to its relays");
+  }
+}
+
+// The device's own secret, for its local space's node to go by: given it, and not kept in that store too.
+const ownSecret = Symbol("the device's own secret");
+let secretOf: (device: Node) => Uint8Array;
+
+/**
+ * A device's local space, opened where it is kept, and made there if it never was: a space of its own, of which the
+ * device, by its own key, is the only member and owner, scope 1 and all, never joined to a relay, dialled or admitted to;
+ * and with no UDP, so that nothing of it is said to anyone, its beacons included. A full replica, which keeps everything:
+ * there is nobody else to have any of it from. A store there that is not one (see LOCAL_MARK) is left as it is, and not
+ * opened.
+ */
+export async function openLocal(device: Node, options: Pick<NodeOptions, "volume" | "module" | "log">): Promise<Node> {
+  const volume = options.volume;
+  let names: string[];
+  try {
+    names = (await volume.list()).filter((name) => !name.startsWith(".")); // but a directory's lock, as Node's has
+    if (!names.includes(LOCAL_MARK)) {
+      if (names.length > 0) throw new Error("what is kept where this device's local space is to be is not one: left as it is, and not opened as it, for it may be a device's own, and joined to a space");
+      const mark = await volume.open(LOCAL_MARK, true); // first, before anything else is: so nothing there is without it
+      if (!mark) throw new Error("the local space could not be marked as one");
+      mark.flush();
+      mark.close();
+    }
+  } catch (e) {
+    volume.close?.();
+    throw e;
+  }
+  const own: NodeOptions = { volume, module: options.module, log: options.log, full: true, keep: false };
+  Object.assign(own, { [ownSecret]: secretOf(device) });
+  const node = await Node.open(own);
+  if (node.space === undefined) {
+    try {
+      node.create();
+    } catch (e) {
+      await node.close().catch(() => {}); // its files let go of, for whoever opens it next
+      throw e;
+    }
+  }
+  return node;
+}
+
 /** Where a relay keeps a space: its base URL with the space after it, a query the relay's proxy wants staying at the end. */
 export function spaceUrl(url: string, space: string): string {
   const q = url.indexOf("?");
@@ -264,6 +367,10 @@ export class Node {
     }
   }
 
+  static {
+    secretOf = (device) => device.#secret.slice();
+  }
+
   static #credentialBytes(credential: string | Uint8Array | undefined): Uint8Array {
     return typeof credential === "string" ? utf8.encode(credential) : (credential?.slice() ?? new Uint8Array());
   }
@@ -292,10 +399,12 @@ export class Node {
     const options = this.#options;
     const wasm = d.#wasm!;
     const store = (d.#store = await Store.open(options.volume, wasm.segment()));
-    let secret = store.kept("device").latest;
+    const own = (options as NodeOptions & { [ownSecret]?: Uint8Array })[ownSecret]; // a local space's: its device's
+    let secret = own ?? store.kept("device").latest;
     // Made only where none was ever kept: one kept that is not a secret is the device's all the same, and nothing may
     // stand in for it (see Store.open, which does not open where one is there and cannot be read).
-    if (secret === undefined) {
+    if (own) secret = own;
+    else if (secret === undefined) {
       secret = crypto.getRandomValues(new Uint8Array(32));
       store.keep("device", secret);
     } else if (secret.length !== 32) {

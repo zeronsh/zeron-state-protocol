@@ -1,0 +1,256 @@
+// A device's local space, in Node: what is written there is kept, across the device's closing and opening again, and
+// never leaves the device, whatever space the device is of; and, idle, it wakes nothing. `node test/local.ts`
+
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { Client, columns, type State } from "../src/client.ts";
+import { open } from "../src/nodejs.ts";
+import { cleanUp, eventually, node, relayKeeps, TMP, zspd } from "./procs.ts";
+
+// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
+const Ui = { panel: columns.string(16), width: columns.number(17) };
+const Bytes = { v: columns.bytes(16) };
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const quiet = () => {}; // what a node says, unheard
+
+async function writable(c: Client, what: string): Promise<void> {
+  await eventually(what, () => c.may(1, "write"));
+}
+
+// The rows of a list of scope 1, once the window on it is ready.
+async function rows(c: Client, list: string): Promise<{ panel?: string; width?: number }[]> {
+  let st: State<typeof Ui> | undefined;
+  const w = c.window({ scope: 1, list, table: Ui, size: 100 }, (s) => (st = s));
+  await eventually(`${list} shows`, () => st?.status === "ready");
+  w.stop();
+  return st!.rows.map((r) => ({ panel: r.panel, width: r.width }));
+}
+
+const tests: Record<string, () => Promise<void>> = {
+  // Of no space, the device has its local space all the same: written to, closed, and opened again, it is all there,
+  // shown at once as it was written. Its node is opened only as the first client of it dials, kept in local/ beside the
+  // device's own store, and is a space of its own of which the device is the only member.
+  async kept_across_opening() {
+    const dir = join(TMP, "kept");
+    const d = await open({ dir, udp: false, log: quiet });
+    assert.equal(d.space, undefined);
+    assert(!existsSync(join(dir, "local")), "the local space was opened before anything asked for it");
+    const c = d.local();
+    await writable(c, "a client of the local space may write");
+    let shown: number | undefined;
+    const w = c.window({ scope: 1, list: "panels", table: Ui }, (s) => (shown = s.rows[0]?.width));
+    await sleep(50);
+    const written = c.write(1, (ch) => ch.insert(Ui, "panels", 1, { panel: "left", width: 320 }));
+    await eventually("what is written is shown before it is durable", () => shown === 320);
+    await written;
+    w.stop();
+    const n = await d.localNode();
+    assert(existsSync(join(dir, "local")), "the local space is not kept in local/");
+    assert.notEqual(n.space, undefined);
+    assert.equal(n.members().length, 1, "the local space has members besides this device");
+    assert(n.members()[0].owner, "the device does not own its local space");
+    assert.equal(n.members()[0].key, d.key, "the local space's member is not this device, by its own key");
+    assert.equal(n.key, d.key);
+    assert.deepEqual(n.relaySessions(), { ready: 0, standing: 0 });
+    const space = n.space;
+    await c.close();
+    await d.close();
+
+    const again = await open({ dir, udp: false, log: quiet });
+    const c2 = again.local();
+    assert.deepEqual(await rows(c2, "panels"), [{ panel: "left", width: 320 }], "what was written in the local space was not kept");
+    assert.equal((await again.localNode()).space, space, "the local space is not the one it was");
+    await c2.close();
+    await again.close();
+  },
+
+  // A client's `local()` is a client of the local space of the device it is of; and a client that asks for a local space,
+  // of a node that does not say its session is of one, writes nothing there, and fails, the node's own space untouched.
+  async client_local() {
+    const d = await open({ dir: join(TMP, "client-local"), udp: false, log: quiet });
+    await d.create();
+    const c = d.client();
+    const l = c.local();
+    await writable(l, "a client of the local space, made from the device's, may write");
+    await l.write(1, (ch) => ch.insert(Ui, "panels", 1, { panel: "from client" }));
+    const [dl, ll] = [d.local(), l.local()];
+    assert.deepEqual(await rows(dl, "panels"), [{ panel: "from client", width: undefined }]);
+    assert.deepEqual(await rows(ll, "panels"), [{ panel: "from client", width: undefined }], "a local client's local() is not the same space");
+    await writable(c, "the device's own client may write");
+    assert.deepEqual(await rows(c, "panels"), [], "what was written in the local space is in the device's own");
+    // The node's own pipes, which say no local space in their Hello: refused before anything is written.
+    let dialled = 0;
+    const wrong = new Client({ connect: (receive, closed) => (dialled++, d.node.connect(receive, closed)), local: true, linger: 50 });
+    await sleep(500);
+    assert(!wrong.ready && !wrong.may(1, "write"), "a client of a local space took a node with none for one");
+    assert.throws(() => wrong.write(1, (ch) => ch.insert(Ui, "panels", 2, { panel: "leaked" })));
+    assert.equal(dialled, 1, "a client refused a local space dialled again");
+    await wrong.close().catch(() => {}); // given up on already, for good
+    assert.deepEqual(await rows(c, "panels"), [], "what a local client wrote reached a node with no local space");
+    for (const x of [l, dl, ll, c]) await x.close();
+    await d.close();
+  },
+
+  // Two devices of a space meet at a relay. What either writes in its local space reaches neither the relay nor the
+  // other: nothing it writes there is sent on any socket, no socket is opened for its space, and the other device, which
+  // has a local space of its own, sees none of it. What either writes in the space they share, the other has, as ever.
+  async never_leaves() {
+    const sent = { bytes: 0, urls: [] as string[] };
+    const Made = globalThis.WebSocket;
+    globalThis.WebSocket = class extends Made {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        sent.urls.push(String(url));
+      }
+      override send(data: Parameters<WebSocket["send"]>[0]): void {
+        sent.bytes += typeof data === "string" ? data.length : data instanceof Blob ? data.size : data.byteLength;
+        super.send(data);
+      }
+    } as typeof WebSocket;
+    try {
+      const relay = await node("serve", join(TMP, "nl-relay"));
+      const owner = join(TMP, "nl-owner");
+      const sid = zspd("create", owner);
+      zspd("relay", owner, relay.key, relay.url);
+      const owning = await node("run", owner);
+      await relayKeeps(relay, sid);
+      const a = await open({ dir: join(TMP, "nl-a"), udp: false, log: quiet });
+      const b = await open({ dir: join(TMP, "nl-b"), udp: false, log: quiet });
+      for (const d of [a, b]) {
+        zspd("admit", owner, d.key, "1");
+        await d.join(sid, relay);
+      }
+      const [ca, cb, la, lb] = [a.client(), b.client(), a.local(), b.local()];
+      for (const c of [ca, cb, la, lb]) await writable(c, "every client may write");
+      // What they share goes from one to the other, through the relay.
+      await ca.write(1, (ch) => ch.insert(Ui, "shared", 1, { panel: "both" }));
+      await eventually("b has what a wrote in the space they share", async () => (await rows(cb, "shared")).length === 1);
+      const spaces = [(await a.localNode()).space!, (await b.localNode()).space!];
+      assert(!spaces.includes(sid) && spaces[0] !== spaces[1], "a local space is the shared one, or the other's");
+      // Quiet first: whatever the shared space still had to say, it has said.
+      await sleep(500);
+      const before = sent.bytes;
+      const MB = 1 << 20;
+      for (let i = 0; i < 16; i++) await la.write(1, (ch) => ch.insert(Bytes, "a's own", i, { v: crypto.getRandomValues(new Uint8Array(MB / 16)) }));
+      await lb.write(1, (ch) => ch.insert(Ui, "b's own", 1, { panel: "b's" }));
+      await sleep(1000);
+      const leaked = sent.bytes - before;
+      assert(leaked < 16 << 10, `${leaked} bytes were sent on sockets as a MiB was written in a local space`);
+      for (const url of sent.urls) for (const s of spaces) assert(!url.includes(s), `a socket was opened for a local space: ${url}`);
+      // Each has its own, and nothing of the other's.
+      assert.deepEqual(await rows(la, "b's own"), []);
+      assert.deepEqual(await rows(lb, "a's own"), []);
+      assert.deepEqual(await rows(lb, "b's own"), [{ panel: "b's", width: undefined }]);
+      // Nor is a local space's anything the shared space's: b sees nothing of it there.
+      assert.deepEqual(await rows(cb, "a's own"), []);
+      // And what is written in the shared space still goes through, the local spaces beside it.
+      const control = sent.bytes;
+      await ca.write(1, (ch) => ch.insert(Bytes, "shared", 2, { v: crypto.getRandomValues(new Uint8Array(64 << 10)) }));
+      await eventually("b has a's second", async () => (await rows(cb, "shared")).length === 2);
+      assert(sent.bytes - control >= 64 << 10, "what is written in the shared space was not sent: the measure measures nothing");
+      for (const c of [ca, cb, la, lb]) await c.close();
+      await a.close();
+      await b.close();
+      owning.p.kill();
+    } finally {
+      globalThis.WebSocket = Made;
+    }
+  },
+
+  // Idle, a local space wakes nothing: no timer is set and nothing runs, its client watching it, for as long as it is
+  // left so.
+  async idle() {
+    const d = await open({ dir: join(TMP, "idle"), udp: false, log: quiet });
+    const c = d.local();
+    await writable(c, "a client of the local space may write");
+    const w = c.window({ scope: 1, list: "panels", table: Ui }, () => {});
+    await c.write(1, (ch) => ch.insert(Ui, "panels", 1, { panel: "left" }));
+    await (await d.localNode()).settled();
+    await sleep(500); // whatever the client keeps warm a moment, let go of
+    const set = globalThis.setTimeout;
+    const immediate = globalThis.setImmediate;
+    let woken = 0;
+    globalThis.setTimeout = ((f: () => void, ms?: number) => (woken++, set(f, ms))) as typeof setTimeout;
+    globalThis.setImmediate = ((f: () => void) => (woken++, immediate(f))) as typeof setImmediate;
+    try {
+      await new Promise((done) => set(done, 3000));
+    } finally {
+      globalThis.setTimeout = set;
+      globalThis.setImmediate = immediate;
+    }
+    assert.equal(woken, 0, "timers set, or turns asked for, by an idle local space and its client");
+    w.stop();
+    await c.close();
+    await d.close();
+  },
+
+  // A device's local space is kept where another device could be opened, at dir/local: but neither is ever taken for the
+  // other. A device there, which may have joined a space and its relays, is not taken for the local space, and is left as
+  // it is; nor is a local space opened as a device, which could then be joined to a space and sent to its relays.
+  async guarded() {
+    const dir = join(TMP, "guarded");
+    const squatter = await open({ dir: join(dir, "local"), udp: false, log: quiet });
+    const theirs = await squatter.create();
+    await squatter.close();
+    const d = await open({ dir, udp: false, log: quiet });
+    await assert.rejects(d.localNode(), /is not one: left as it is/);
+    await d.close();
+    const after = await open({ dir: join(dir, "local"), udp: false, log: quiet });
+    assert.equal(after.space, theirs, "the device kept where a local space would be was changed");
+    await after.close();
+
+    const other = join(TMP, "guarded-other");
+    const e = await open({ dir: other, udp: false, log: quiet });
+    const c = e.local();
+    await writable(c, "a client of the local space may write");
+    await c.close();
+    await e.close();
+    await assert.rejects(open({ dir: join(other, "local"), udp: false, log: quiet }), /is a device's local space/);
+    // And refused, it holds nothing: the device opens it as its local space again.
+    const e2 = await open({ dir: other, udp: false, log: quiet });
+    assert.notEqual((await e2.localNode()).space, undefined);
+    await e2.close();
+  },
+
+  // Closed, the device closes its local space too, and its clients have no node to dial; and the local space's node,
+  // failing, is opened again as its client dials again, nothing lost of what was durable.
+  async closed_and_failed() {
+    const dir = join(TMP, "failed");
+    const d = await open({ dir, udp: false, log: quiet });
+    const c = d.local({ linger: 50 });
+    await writable(c, "a client of the local space may write");
+    await c.write(1, (ch) => ch.insert(Ui, "panels", 1, { panel: "kept" }));
+    const first = await d.localNode();
+    // Its storage fails, as the store says when a file cannot be written: the node stops at its next turn.
+    first.store.failure = new Error("the disk cannot be written, as a test says");
+    first.store.onSettled?.();
+    await eventually("the local space's node stops", async () => {
+      try {
+        void first.member;
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    await eventually("it is opened anew as its client dials again", async () => (await d.localNode().catch(() => first)) !== first, 20000);
+    assert.deepEqual(await rows(c, "panels"), [{ panel: "kept", width: undefined }]);
+    await c.close();
+    await d.close();
+    await assert.rejects(d.localNode(), /closed/);
+  },
+};
+
+try {
+  const only = process.argv.slice(2);
+  for (const [name, test] of Object.entries(tests)) {
+    if (only.length > 0 && !only.includes(name)) continue;
+    const t = performance.now();
+    await test();
+    console.log(`ok   local ${name} (${Math.round(performance.now() - t)} ms)`);
+  }
+} finally {
+  await cleanUp();
+}

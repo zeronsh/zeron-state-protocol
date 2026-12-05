@@ -429,6 +429,50 @@ const tests: Record<string, () => Promise<void>> = {
     expectEqual((await call<string[]>(last, "titles", "bp", "feed", 1)).includes("partial again"), true);
     writer.close();
   },
+  // A browser's device has its local space, of a space or not: written to from the tab running the device, and from
+  // another, through it; handed on with the device when the tab running it goes, nothing lost; and there after a restart.
+  // Of a space too, joined to a relay, what is written in the local space stays in it: the zspd device of the same space
+  // has none of it.
+  async browser_local() {
+    const first = await page();
+    await call(first, "device", "lo");
+    await call(first, "localPut", "lo", "panels", ["left"]);
+    expectEqual((await call<string[]>(first, "localTitles", "lo", "panels", 1)).join(), "left");
+    const second = await page();
+    await call(second, "device", "lo");
+    expectEqual((await call<string[]>(second, "localTitles", "lo", "panels", 1)).join(), "left");
+    await call(second, "localPut", "lo", "panels", ["right"]);
+    expectEqual((await call<string[]>(first, "localTitles", "lo", "panels", 2)).join(), "left,right");
+    expectEqual((await call<string[]>(second, "localFromClient", "lo", "panels", 2)).join(), "left,right"); // client().local()
+    // The tab running it goes, without a word: the other runs it, local space and all.
+    await first.close();
+    pages.splice(pages.indexOf(first), 1);
+    await call(second, "localPut", "lo", "panels", ["below"]);
+    expectEqual((await call<string[]>(second, "localTitles", "lo", "panels", 3)).join(), "left,right,below");
+    await call(second, "close", "lo");
+    await second.close();
+    pages.splice(pages.indexOf(second), 1);
+    await stopAll();
+    const later = await page();
+    await call(later, "device", "lo");
+    expectEqual((await call<string[]>(later, "localTitles", "lo", "panels", 3)).join(), "left,right,below");
+    // Watched and left alone, it costs nothing: nothing passes between the tab and the device's worker.
+    expectEqual(JSON.stringify(await call(later, "localIdle", "lo", "panels", 3000)), JSON.stringify({ sent: 0, heard: 0 }));
+    // Of a space: what is written in the space goes to the zspd device, and what is written in the local space does not.
+    const relay = await node("serve", join(TMP, "lo-relay"));
+    const s = await space("lo", relay);
+    await browserDevice(later, "lo-joined", s, relay, "ann", false);
+    await call(later, "localPut", "lo-joined", "notes", ["mine alone"]);
+    await call(later, "put", "lo-joined", "notes", ["shared"]);
+    const there = new Client({ connect: zspdConnect(s.o.address), credential: token(s.owner) });
+    let titles = "";
+    there.window({ scope: 1, list: "notes", table: { title: columns.string(16) } }, (st) => (titles = st.rows.map((r) => r.title).join()));
+    await eventually("the zspd device has what was written in the space", () => titles === "shared");
+    await new Promise((done) => setTimeout(done, 500));
+    expectEqual(titles, "shared");
+    expectEqual((await call<string[]>(later, "localTitles", "lo-joined", "notes", 1)).join(), "mine alone");
+    there.close();
+  },
   async browser_restart() {
     const relay = await node("serve", join(TMP, "br-relay"));
     const s = await space("br", relay);
