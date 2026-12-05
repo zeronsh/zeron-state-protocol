@@ -6,7 +6,7 @@
 
 /// <reference lib="webworker" />
 
-import { byHello, LOCAL, LocalRefused, Node, notLocal, openLocal, pipeLater, type FarWire, type Rights } from "./node.ts";
+import { byHello, LOCAL_STORES, LocalRefused, Node, notLocal, openLocal, pipeLater, type FarWire, type Rights } from "./node.ts";
 import { OpfsVolume, storePath } from "./volume-opfs.ts";
 import { loadModule } from "./wasm.ts";
 
@@ -138,7 +138,7 @@ function localHere(): Promise<Node> {
   if (local) return local;
   const opening = (local = localGone.then(async () => {
     if (!device || leaving) throw new Error("no node runs here");
-    const path = `zsp/${options.name}/${LOCAL}`;
+    const path = `${LOCAL_STORES}/${options.name}`; // apart from every store a device may be named: see LOCAL_STORES
     const volume = (localVolume = await OpfsVolume.at(path));
     if (!device || leaving) throw (volume.close(), new Error("no node runs here"));
     // Compiled as the device's node was, before it ran.

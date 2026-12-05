@@ -458,6 +458,14 @@ const tests: Record<string, () => Promise<void>> = {
     expectEqual((await call<string[]>(later, "localTitles", "lo", "panels", 3)).join(), "left,right,below");
     // Watched and left alone, it costs nothing: nothing passes between the tab and the device's worker.
     expectEqual(JSON.stringify(await call(later, "localIdle", "lo", "panels", 3000)), JSON.stringify({ sent: 0, heard: 0 }));
+    // A device named for where another's local space would be, were it kept among stores, is a device of its own, beside
+    // that local space, each with what is its own: they share no directory, held by different locks.
+    await call(later, "device", "lo/local");
+    await call(later, "create", "lo/local");
+    await call(later, "put", "lo/local", "notes", ["a device's"]);
+    await call(later, "localPut", "lo", "panels", ["after"]);
+    expectEqual((await call<string[]>(later, "titles", "lo/local", "notes", 1)).join(), "a device's");
+    expectEqual((await call<string[]>(later, "localTitles", "lo", "panels", 4)).join(), "left,right,below,after");
     // Of a space: what is written in the space goes to the zspd device, and what is written in the local space does not.
     const relay = await node("serve", join(TMP, "lo-relay"));
     const s = await space("lo", relay);

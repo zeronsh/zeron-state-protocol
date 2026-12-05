@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import { Client } from "./client.ts";
 import type { Device, Relay } from "./index.ts";
-import { byHello, LOCAL, LocalRefused, Node, notLocal, openLocal, pipeLater, type Connect, type FarWire, type NodeOptions, type Rights } from "./node.ts";
+import { byHello, keepLocalNode, LOCAL, LocalRefused, Node, notLocal, openLocal, pipeLater, type Connect, type FarWire, type NodeOptions, type Rights } from "./node.ts";
 import { nodeDatagrams, type UdpOptions } from "./udp-node.ts";
 import { NodeVolume } from "./volume-node.ts";
 import { loadModule } from "./wasm.ts";
@@ -23,7 +23,7 @@ export interface OpenOptions extends Partial<Omit<NodeOptions, "module" | "volum
 let compiled: Promise<WebAssembly.Module> | undefined;
 
 /** Opens the device kept in a directory, making it if there is none. */
-export async function open(options: OpenOptions): Promise<Device & { readonly node: Node; readonly localNode: () => Promise<Node> }> {
+export async function open(options: OpenOptions): Promise<Device & { readonly node: Node }> {
   // Compiled once; and should that fail, tried again next time rather than failing for ever.
   const compiling = (compiled ??= loadModule().catch((e) => {
     compiled = undefined;
@@ -75,9 +75,8 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
   // A client's pipe, to the node or to the local space, as its Hello says.
   const connect: Connect = (receive, closed) =>
     shut ? undefined : byHello((local, receive, end) => (local ? pipeLater(localNode(), false, receive, end) : node.connect(receive, end)) as FarWire | undefined, receive, closed);
-  return {
+  const device = {
     node,
-    localNode,
     id: node.id,
     key: node.key,
     get space() {
@@ -107,4 +106,6 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
       await Promise.all([node.close(), l?.then((n) => n.close(), () => {}), localGone]);
     },
   };
+  keepLocalNode(device, localNode); // for tests: its users are never given it
+  return device;
 }

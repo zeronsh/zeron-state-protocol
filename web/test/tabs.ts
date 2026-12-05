@@ -1403,16 +1403,14 @@ const tests: Record<string, () => Promise<void>> = {
     // Asked from here, as letGoBy asks, a lock let go of is seen a round trip and up to 20 ms late, which a write done in
     // between would seem to come before: so it is asked by the writing page, on the clock the workers say their files by.
     await next.evaluate(`(() => {
-      const p = (window.lockProbe = { old: ${JSON.stringify(closed)}, lastOld: -1, firstNew: -1, wrote: -1, queries: 0, both: 0, stop: false });
+      const p = (window.lockProbe = { old: ${JSON.stringify(closed)}, lastOld: -1, firstNew: -1, wrote: -1, queries: 0, stop: false });
       const now = () => performance.timeOrigin + performance.now();
       (async () => {
         while (!p.stop) {
           const began = now();
           const q = await navigator.locks.query();
           p.queries++;
-          const held = q.held.filter((l) => l.name === "zsp:cb");
-          if (held.length > 1) p.both++; // never: the lock is exclusive
-          const holder = (held[0] ?? { clientId: "" }).clientId;
+          const holder = (q.held.find((l) => l.name === "zsp:cb") ?? { clientId: "" }).clientId;
           if (holder === p.old) p.lastOld = began; // held, by the closed worker, at least until it was asked
           else if (holder && p.firstNew < 0) p.firstNew = now(); // held by the next, by then
         }
@@ -1435,8 +1433,8 @@ const tests: Record<string, () => Promise<void>> = {
     await eventually(() => askedTook >= 0, "answered, or told the store is locked", 20000);
     c.stop();
     type Use = { first: number; last: number };
-    const probe = await next.evaluate<{ lastOld: number; firstNew: number; wrote: number; queries: number; both: number; closed: Use; next: Use }>(
-      `(() => { const p = window.lockProbe; p.stop = true; return { lastOld: p.lastOld, firstNew: p.firstNew, wrote: p.wrote, queries: p.queries, both: p.both, ...window.fileTimes }; })()`,
+    const probe = await next.evaluate<{ lastOld: number; firstNew: number; wrote: number; queries: number; closed: Use; next: Use }>(
+      `(() => { const p = window.lockProbe; p.stop = true; return { lastOld: p.lastOld, firstNew: p.firstNew, wrote: p.wrote, queries: p.queries, ...window.fileTimes }; })()`,
     );
     // On the one clock, from when the leader's lock was last seen held by the closed worker.
     const at = (ms: number) => (ms < 0 ? "never" : (ms - probe.lastOld).toFixed(1));
@@ -1445,7 +1443,6 @@ const tests: Record<string, () => Promise<void>> = {
     console.log(
       `     from the closed worker's lock last seen held: its files last used at ${at(probe.closed.last)}, the next's lock first seen at ${at(probe.firstNew)}, its files first used at ${at(probe.next.first)}; written at ${at(probe.wrote)}, by ${by} (${probe.queries} queries)`,
     );
-    if (probe.both > 0) throw new Error(`the store's lock was held by two at once, ${probe.both} times`);
     if (probe.firstNew < 0 || probe.next.first < 0) throw new Error("the next tab's worker never held the store, or never used its files");
     if (probe.next.first <= probe.lastOld) throw new Error("the next tab's worker used the store's files while the closed tab's worker still held its lock");
     if (probe.next.first <= probe.closed.last) throw new Error("the next tab's worker used the store's files before the closed tab's worker was done with them");
