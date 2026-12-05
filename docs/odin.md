@@ -2,7 +2,9 @@
 
 ## The toolchain is pinned
 
-Everything here builds with one Odin release, `dev-2026-11` (`laytan/setup-odin` in `.github/workflows/test.yml`).
+Everything here builds with one Odin release, the one `odin.toml`'s `[toolchain]` pins (`./x odin-release` says it).
+That line is the only place it is said: CI's `laytan/setup-odin` steps read it, and `opm build` installs it. Moving it
+is that line and `odin.lock`, which `opm sync` rewrites with the release's commit and checksums.
 It is moved deliberately, by a pull request that does nothing else, and only once everything passes on the new
 release: `./x check`, `./x test` and `./x selftest` on all three platforms, as CI runs them, and the benches no worse
 (`./x bench streams`).

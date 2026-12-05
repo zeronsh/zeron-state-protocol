@@ -24,9 +24,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # The release odin.toml pins, where alone it is said.
+      - id: odin
+        run: | # failing, as none found: an empty release would be setup-odin's newest
+          release=$(./x odin-release)
+          echo "release=$release" >> "$GITHUB_OUTPUT"
       - uses: laytan/setup-odin@v2
         with:
-          release: dev-2026-11
+          release: ${{ steps.odin.outputs.release }}
         env:
           # Odin's vendor libraries are kept in LFS, which fails often and which nothing here uses.
           GIT_LFS_SKIP_SMUDGE: "1"
@@ -69,3 +74,27 @@ jobs:
           name: logs-${{ runner.os }}-${{ github.event_name }}
           path: build/*.log
           retention-days: 14
+  # ZSP as opm has it (odin.toml): the lock as committed, zspd built with the compiler it pins, and a project that depends
+  # on ZSP, by path and by git, built and run (examples/opm). Linux alone: what opm does is the same on each.
+  opm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: opm
+        run: |
+          mkdir -p ~/tools
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o ~/tools/opm https://github.com/zeronsh/opm/releases/download/v0.2.0/opm-linux-amd64
+          echo "aa8942eb3680225e1f88f3a8c53a07c3142c1f1bf37486a68d7468888fb814b0  $HOME/tools/opm" | sha256sum -c -
+          chmod +x ~/tools/opm
+          echo "$HOME/tools" >> "$GITHUB_PATH"
+      - run: opm sync --locked
+      - run: mkdir -p build && opm build zspd -out:build/zspd
+      - run: (build/zspd 2>&1 || true) | grep -q "^zspd - Zeron State Protocol node" # its usage, with no command
+      # The project beside ZSP built with the compiler ZSP pins: it pins none of its own.
+      - run: |
+          eval "$(opm env | grep -E '^ODIN(_ROOT)?=')"
+          export ODIN ODIN_ROOT
+          python examples/opm/test.py

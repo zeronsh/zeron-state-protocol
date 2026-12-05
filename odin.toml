@@ -1,0 +1,20 @@
+# ZSP as an opm package (github.com/zeronsh/opm). See "Using ZSP from another Odin project" in README.md.
+#
+# The repository is one module of several packages, imported by their directories: `libs:zsp/host`, `libs:zsp/zsp`, or
+# `pkg:github.com/zeronsh/zeron-state-protocol/host`. It has no dependencies of its own: nbio/ is vendored.
+
+[package]
+# Also what `opm build` and `opm run` name zspd's binary, at the root (ignored): not `zsp` nor `zspd`, which are
+# directories. `opm build zspd -out:build/zspd` puts it where ./x does.
+name = "zeron-state-protocol"
+version = "0.1.0"
+module = "github.com/zeronsh/zeron-state-protocol"
+
+[build]
+src = "zspd"
+# ./x's $STRICT, which ./x check holds this to. The ring of 256: see x.
+flags = ["-vet", "-strict-style", "-define:ODIN_NBIO_QUEUE_SIZE=256"]
+
+# The one place the Odin release is pinned (docs/odin.md): CI installs it (`./x odin-release`), and opm builds with it.
+[toolchain]
+version = "dev-2026-11"
