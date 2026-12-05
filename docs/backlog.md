@@ -146,6 +146,9 @@ These were seen along the way and not chased, on the user's call to stop hunting
   `store_end(..., true)` does not assert `!step_doubtful(s)`. Remove it, or add the assert (Neon 2, #200 review).
 
 ## LOWs and follow-ups
+- **`tab_frozen_lets_go` (web/test/tabs.ts) races its worker** (seen once in the #206 runs, then 10/10): it reads the
+  open-file counts as soon as the worker says "left", but the worker says it before it closes its files. Have it say
+  "left" after, or have the test wait for the counts to fall.
 
 - **Web:**
   - a standby tab holding an older credential waits up to 15 s on a newer setCredential;
