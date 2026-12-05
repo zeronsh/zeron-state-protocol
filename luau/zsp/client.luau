@@ -444,9 +444,11 @@ table.freeze(columns)
 local Client = {}
 Client.__index = Client
 
-local function new_client(host: Host)
+-- With `on_device`, of the device's local space (see local_space).
+local function new_client(host: Host, on_device: boolean?)
 	local self = setmetatable({
 		host = host,
+		on_device = on_device == true, -- of the device's local space
 		wire = nil :: Wire?,
 		dialling = false, -- a dial in flight, its connect yielding: no other is made meanwhile
 		epoch = 0, -- of the latest dial: a pipe of an earlier one is nothing of the client's
@@ -585,7 +587,7 @@ function Client._dial(self: Client)
 		end
 	end
 	local w = codec.writer()
-	codec.put(w, "\1\4") -- telling who wrote what
+	codec.put(w, if self.on_device then "\1\36" else "\1\4") -- telling who wrote what; and, 32, for the local space
 	codec.put(w, ZERO32)
 	codec.put_varint(w, 0)
 	codec.put_bytes(w, self.host.credential)
@@ -635,6 +637,12 @@ function Client._lost(self: Client)
 		self:_fault(live)
 	end
 	self:_tell("status", false)
+end
+
+-- Another client, of the same host, for the device's local space: scope 1, kept on this device alone, never replicated,
+-- and as durable as any. One whose node has none, or is too old to know of it, writes nothing there, and is closed.
+function Client.local_space(self: Client): Client
+	return new_client(self.host, true)
 end
 
 -- Ends the client, saying first whatever is still to be said: what editors have typed is sealed, pipe or none, and
@@ -1131,6 +1139,19 @@ function Client._receive(self: Client, data: buffer | string)
 end
 
 function Client._handle(self: Client, kind: number, r: codec.Reader)
+	if kind == HELLO then
+		codec.u8(r)
+		-- Said before anything else, and before anything is written, closed or not: an older node binds a client asking for
+		-- the local space to the device's space instead, and would not say so. Nothing is written there, and it dials no
+		-- more.
+		if (bit32.band(codec.u8(r), 32) ~= 0) ~= self.on_device then
+			self.faulted = true
+			self:_abandon(if self.on_device then "the node has no local space" else "the node bound this client to its local space", false)
+			self:close()
+			self:_closing_safely(self.hang_up)
+		end
+		return
+	end
 	if self.closed and kind ~= ACK and kind ~= ROSTER and kind ~= ERROR and kind ~= FLOW and kind ~= CALL then
 		return -- closed, it only delivers what it wrote, and ends the calls it has (a call made to it is refused)
 	end

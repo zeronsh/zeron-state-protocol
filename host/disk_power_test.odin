@@ -491,7 +491,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 		dir := file_in(root, "a")
 		power_hooks(h)
 		power.t, power.seed = t, seed
-		testing.expect(t, host_init(h, {dir = dir, full = true}))
+		testing.expect(t, host_init(h, {dir = dir, full = true, no_local = true}))
 		power_hooks(h)
 		sp := space_open(h, space)
 		power_wrap(sp)
@@ -699,7 +699,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 			h^ = {}
 			dir = next
 			power_hooks(h)
-			testing.expect(t, host_init(h, {dir = dir, full = true}))
+			testing.expect(t, host_init(h, {dir = dir, full = true, no_local = true}))
 			power_hooks(h)
 			sp = space_open(h, space)
 			power_wrap(sp)
@@ -822,7 +822,7 @@ a_segment_is_dropped_after_what_is_asked_of_it :: proc(t: ^testing.T) {
 	defer os.remove_all(dir)
 	defer power_reset()
 	h: Host
-	testing.expect(t, host_init(&h, {dir = dir, full = true}))
+	testing.expect(t, host_init(&h, {dir = dir, full = true, no_local = true}))
 	@(thread_local) gone_first: bool
 	h.disk.hook = power_give
 	h.disk.waiting = proc(h: ^Host, _: ^Disk_File) {
@@ -882,7 +882,7 @@ a_removal_put_off_is_kept_once_made :: proc(t: ^testing.T) {
 		defer os.remove_all(dir)
 		defer power_reset()
 		h: Host
-		testing.expect(t, host_init(&h, {dir = dir, full = true}))
+		testing.expect(t, host_init(&h, {dir = dir, full = true, no_local = true}))
 		power_hooks(&h)
 		power.t = t
 		h.disk.waiting = proc(h: ^Host, _: ^Disk_File) {
@@ -1117,7 +1117,7 @@ keys_after_a_roster_not_kept_are_not_kept :: proc(t: ^testing.T) {
 		defer delete(dir)
 		defer os.remove_all(dir)
 		h: Host
-		testing.expect(t, host_init(&h, {dir = dir, full = true}))
+		testing.expect(t, host_init(&h, {dir = dir, full = true, no_local = true}))
 		defer host_destroy(&h)
 		sp := space_open(&h, space)
 		testing.expect(t, sp != nil)
@@ -1235,7 +1235,7 @@ told_run :: proc(t: ^testing.T, seed: u64, c: ^Told_Counts) {
 	power_hooks(h)
 	power.t, power.seed = t, seed
 	power.failing = rand.int_max(4) == 0
-	testing.expect(t, host_init(h, {dir = dir, full = true}))
+	testing.expect(t, host_init(h, {dir = dir, full = true, no_local = true}))
 	power_hooks(h)
 	sp := space_open(h, space)
 	power_wrap(sp)

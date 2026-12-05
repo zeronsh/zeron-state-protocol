@@ -5818,4 +5818,51 @@ do
 	assert(#got == 2 and got[1] == "a" and got[2] == "b", `heard {#got}, in another order or none`)
 end
 
+-- A client of the device's local space says so in its Hello (32), and writes there only once the node's Hello has said
+-- it is that space: a node that does not, as one that predates it, binding the client to the device's space instead, is
+-- written nothing, and the client dials no more.
+do
+	for _, said_local in { true, false } do
+		local h = harness()
+		h.run()
+		local mine = h.client:local_space()
+		h.run()
+		local hello = h.last(HELLO) :: Said
+		assert(string.byte(hello.body, 2) == 36, `the Hello's flags were {string.byte(hello.body, 2)}`)
+		h.tell(HELLO, "\1" .. string.char(if said_local then 32 else 0) .. string.rep("\0", 32) .. "\0\0")
+		h.greet()
+		local before = #h.self.said
+		-- Closed, it says so to whoever writes, rather than take what it will never deliver.
+		local took = pcall(mine.write, mine, 1, function(change)
+			change.insert(Note, "drafts", 1, { title = "kept here" })
+		end)
+		assert(took == said_local, if said_local then "a write was refused" else "a write was taken")
+		h.run()
+		local wrote = false
+		for i = before + 1, #h.self.said do
+			wrote = wrote or h.self.said[i].kind == CELLS
+		end
+		assert(wrote == said_local, if said_local then "nothing was written to the local space" else "written to a node that is not it")
+		if not said_local then
+			local dialled = h.self.connects
+			h.laters()
+			h.run()
+			assert(h.self.connects == dialled, "it dialled again")
+		end
+	end
+	-- And one of the device's space, told it is of the local one, goes no further either.
+	local h = harness()
+	h.run()
+	h.tell(HELLO, "\1\32" .. string.rep("\0", 32) .. "\0\0")
+	h.greet()
+	local before = #h.self.said
+	assert(not pcall(h.client.write, h.client, 1, function(change)
+		change.insert(Note, "notes", 1, { title = "not here" })
+	end), "a write was taken")
+	h.run()
+	for i = before + 1, #h.self.said do
+		assert(h.self.said[i].kind ~= CELLS, "written to the local space as to the device's")
+	end
+end
+
 print("ok")

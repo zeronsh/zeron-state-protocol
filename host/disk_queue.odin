@@ -332,7 +332,7 @@ disk_collect :: proc(h: ^Host) {
 	for len(q.answers) > 0 {
 		a := q.answers[0]
 		ordered_remove(&q.answers, 0)
-		for s in h.spaces {
+		for s in stores(h) {
 			if zsp.store_awaits(&s.node.store, a.token) {
 				zsp.store_disk_synced(&s.node.store, a.token, a.ok) // which may ask more, answered later
 			}

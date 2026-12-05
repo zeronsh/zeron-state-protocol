@@ -1576,6 +1576,99 @@ def zspd_space(node):
         return f.read().strip()
 
 
+def local_space(node):
+    """A device's local space, as its roster names it."""
+    with open(os.path.join(node.dir, "local", "roster"), "rb") as f:
+        return f.read()[6:38].hex()
+
+
+def turned_away(address, path):
+    """Whether an upgrade to this path is refused before it is answered."""
+    host, port = address.split(":")
+    k = socket.create_connection((host, int(port)), timeout=10)
+    k.sendall(
+        f"GET {path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n".encode()
+    )
+    try:
+        return k.recv(500) == b""
+    finally:
+        k.close()
+
+
+def test_local_space_never_leaves():
+    """Each device's local space: its own, beside the space, kept as the space is, and never anywhere else. Two devices
+    share a space through a relay, and link directly, beaconing as they do; what each writes in its local space reaches
+    neither the relay nor the other, nor is anything of it there; and an upgrade naming it, as a peer's would, is
+    refused by its own device's node, before anything is answered."""
+    relay, (a, b) = space("la", "lb", udp=("la", "lb"))
+    sid = zspd_space(a)
+    mine = {local_space(a), local_space(b)}
+    assert len(mine) == 2 and sid not in mine, (sid, mine)
+    ca, cb = a.client(), b.client()
+    la, lb = ca.local(), cb.local()
+    assert la.scopes.keys() == lb.scopes.keys() == {1}
+    for c, said in ((la, b"a's panels"), (lb, b"b's panels")):
+        for i in range(20):
+            c.put(1, "ui", i, [said + b" %d" % i])
+        c.until(lambda: c.acked == c.seq)
+    # The space, meanwhile, as ever: what one writes there, the other has.
+    eventually("a links to b", lambda: "linked directly" in a.log() and "linked directly" in b.log())
+    ca.put(1, "ui", 100, [b"shared"])
+    ca.until(lambda: ca.acked == ca.seq)
+    cb.watch(1, 1, "ui")
+    cb.until(lambda: len(cb.list(1, "ui")) == 1)
+    cb.drain(1.0)  # whatever else were on its way
+    assert [v[16] for _, _, v in cb.list(1, "ui")] == [b"shared"], cb.list(1, "ui")
+    for c, said in ((la, b"a's panels"), (lb, b"b's panels")):
+        c.watch(1, 1, "ui")
+        c.until(lambda: len(c.list(1, "ui")) == 20)
+        assert [v[16] for _, _, v in c.list(1, "ui")] == [said + b" %d" % i for i in range(20)]
+    # Nothing of either is kept anywhere but at its device, under local/, nor named in what anyone said.
+    for n in (relay, a, b):
+        kept = sorted(x for x in os.listdir(n.dir) if len(x) == 64)
+        assert kept == [sid], (n.name, kept)
+    for n in (relay, a, b):
+        said = n.log()
+        assert not any(m in said for m in mine), n.name
+    for n in (a, b):
+        assert turned_away(n.address, "/" + local_space(n)), n.name
+    # Neither has a relay of its own.
+    assert not any(os.path.exists(os.path.join(n.dir, "local", "relay")) for n in (a, b))
+
+
+def test_local_space_kept():
+    """What is written in a device's local space is kept as what is written in its space is: through a kill, and a stop.
+    A device set up before there were any is given one as its node starts, and it stays the same one."""
+    n = Node("lk", "run", "--no-udp")
+    zspd("create", n.dir)
+    first = local_space(n)
+    shutil.rmtree(os.path.join(n.dir, "local"))  # as a device made before local spaces were
+    n.start()
+    made = local_space(n)
+    assert made != first
+    c = n.client().local()
+    for i in range(50):
+        c.put(1, "drafts", i, [b"draft %d" % i])
+    c.until(lambda: c.acked == c.seq)
+    for how in ("killed", "stopped"):
+        if how == "killed":
+            n.stop()
+        else:
+            n.p.terminate()  # politely, where there is a way to say so
+            n.p.wait()
+        n.start()
+        assert local_space(n) == made, how
+        c = n.client().local()
+        c.watch(1, 1, "drafts")
+        c.until(lambda: 1 in c.windows and len(c.list(1, "drafts")) == 50)
+        assert [v[16] for _, _, v in c.list(1, "drafts")] == [b"draft %d" % i for i in range(50)], how
+    # And the space beside it holds none of it.
+    s = n.client()
+    s.watch(1, 1, "drafts")
+    s.until(lambda: 1 in s.windows)
+    assert s.list(1, "drafts") == []
+
 
 def one(name, tests, file):
     start = time.monotonic()

@@ -17,6 +17,7 @@ WINDOW_MOST = 16 * CALL_WINDOW  # what a receiver may credit ahead
 WINDOW_QUICK = 0.25  # a window used up within so many seconds grows
 URGENCY = 3  # of a call's stream, unless it says otherwise: 0 the most urgent, 7 the least
 DATA_WATCH, LIVE_WATCH, BACK, ADOPT, KNOWN = 1, 2, 4, 8, 16
+AUTHORS, LOCAL = 4, 32  # Hello flags: told who wrote what; for the device's local space, which never leaves it
 KEY_MAX = b"\xff" * 40
 ASK, UNASK, ANSWER, FETCH = 32, 33, 34, 35
 BYTES, FOLD, NUMBER, BOOL, ID, WORDS, CREATED, MODIFIED, ORDER, OF = range(1, 11)
@@ -284,7 +285,12 @@ class Call(dict):
 
 
 class Client:
-    def __init__(self, address, credential, timeout=10, authors=False):
+    """A client of a device's node. With local=True, of its local space: scope 1, kept on this device alone, never
+    replicated, and as durable as any. A node that has none, or is too old to know of it, is not written to: the
+    client fails as it connects."""
+
+    def __init__(self, address, credential, timeout=10, authors=False, local=False):
+        self.address, self.credential, self.timeout, self.wants_authors, self.is_local = address, credential, timeout, authors, local
         host, port = address.rsplit(":", 1)
         self.sock = socket.create_connection((host, int(port)), timeout)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -316,9 +322,18 @@ class Client:
         self.handlers = {}  # (scope, method) -> function(device, bytes) -> bytes
         self.calls = {}  # id -> {"data": [], "ended": bool, "fault": int or None}
         self.next_call = 0
-        self.send(HELLO, bytes([1, 4 if authors else 0]) + bytes(32) + varint(0) + varint(len(credential)) + credential)
-        while self.step() != ROSTER:
-            pass
+        flags = (AUTHORS if authors else 0) | (LOCAL if local else 0)
+        self.send(HELLO, bytes([1, flags]) + bytes(32) + varint(0) + varint(len(credential)) + credential)
+        try:
+            while self.step() != ROSTER:
+                pass
+        except BaseException:
+            self.sock.close()
+            raise
+
+    def local(self):
+        """Another client, of the same node, for its local space."""
+        return Client(self.address, self.credential, self.timeout, self.wants_authors, local=True)
 
     # -- the pipe
 
@@ -367,7 +382,13 @@ class Client:
         self.stream = self.stream[r.pos :]
         r = Reader(body)
         kind = r.u8()
-        if kind == ROSTER:
+        if kind == HELLO:
+            r.u8()
+            # Said before anything else, and before this client writes anything: an older node binds a client asking for
+            # the local space to the device's space instead, and would not say so.
+            if bool(r.u8() & LOCAL) != self.is_local:
+                raise ConnectionError("the node has no local space" if self.is_local else "the node bound this client to its local space")
+        elif kind == ROSTER:
             self.clock = max(self.clock, r.u64())
             self.scopes = {}
             while not r.done():

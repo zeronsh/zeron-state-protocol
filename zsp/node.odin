@@ -18,6 +18,7 @@ Node :: struct {
 	space:       Key32,
 	full:        bool, // replicate everything, rather than what local clients watch
 	becoming:    bool, // asked to be partial, and full until the outbox is whole
+	local:       bool, // its space is its device's own (host/local.odin): no session but a local client's is taken
 	rewant:      [dynamic]Id, // rows replay let go of cells of, to be wanted of the first full replica reached: see node_revealed
 	now:         u64, // milliseconds; the host advances this
 	sessions:    [dynamic]^Session,

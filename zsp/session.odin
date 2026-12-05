@@ -219,7 +219,8 @@ Hello_Flags :: bit_field u8 {
 	authors: bool | 1, // a local client's, which wants to be told who wrote what
 	calls: bool | 1, // for calls only, over a link through a relay
 	took:  bool | 1, // says what it took, so that what is sent to it may be held to a window (see `Window`)
-	_:     u8   | 3,
+	local: bool | 1, // of a local client, that it is for its device's local space; of a node, that it is that space
+	_:     u8   | 2,
 }
 
 Task :: struct {
@@ -879,11 +880,23 @@ send_hello :: proc(s: ^Session) {
 	write_u8(&s.out, VERSION)
 	// One becoming partial is a full replica only for itself: nobody is to count on what it says it holds, nor be brought
 	// level with it as with one that will go on holding everything.
-	write_u8(&s.out, u8(Hello_Flags{full = n.full && !n.becoming && s.role != .Calls, relay = n.keys == nil, calls = s.role == .Calls, took = s.role == .Peer}))
+	write_u8(&s.out, u8(Hello_Flags{full = n.full && !n.becoming && s.role != .Calls, relay = n.keys == nil, calls = s.role == .Calls, took = s.role == .Peer, local = n.local}))
 	append(&s.out, ..n.space[:])
 	write_varint(&s.out, n.roster.serial)
 	write_bytes(&s.out, s.credential)
 	frame_end(&s.out, at)
+}
+
+// The flags of the Hello a message begins with: what a host reads of a local client's first message, before any
+// session is opened for it, to know which space it is for (Hello_Flags.local). False unless it begins with a whole one.
+@(require_results)
+hello_flags :: proc(message: []byte) -> (flags: Hello_Flags, ok: bool) {
+	r := Reader{buf = message}
+	frame := read_bytes(&r)
+	if r.bad || len(frame) < 3 || Message(frame[0]) != .Hello {
+		return
+	}
+	return Hello_Flags(frame[2]), true
 }
 
 @(private)
@@ -905,8 +918,11 @@ on_hello :: proc(s: ^Session, r: ^Reader) -> Fault {
 		return .Malformed
 	}
 	s.greeted = true
-	if s.role != .Open && space != n.space {
-		return .Denied
+	if s.role != .Open && (space != n.space || n.local) {
+		return .Denied // a device's local space is never another's to be in, by a peer, a relay or a call
+	}
+	if s.role == .Open && flags.local != n.local {
+		return .Denied // bound by the host to the other space than the one it asked for
 	}
 	if flags.calls != (s.role == .Calls) {
 		return .Denied

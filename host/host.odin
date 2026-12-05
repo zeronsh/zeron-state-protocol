@@ -33,13 +33,17 @@ Config :: struct {
 	// On a relay, whether it serves a space at all: asked before anything is opened for it, or said to whoever asks for
 	// it. Nil for any.
 	serves:       proc(data: rawptr, space: zsp.Key32) -> bool,
+	// No local space beside the spaces it opens (see local.odin): for a host that keeps only those, as a test of one
+	// store's files does.
+	no_local:     bool,
 }
 
 Host :: struct {
 	using config: Config,
 	secret:       zsp.Key32,
 	device:       zsp.Key32,
-	spaces:       [dynamic]^Space,
+	spaces:       [dynamic]^Space, // that it is of, and meets others in: every one but local
+	local:        ^Space, // the device's own, which nothing but its local clients is let near: see local.odin
 	streams:      [dynamic]^Stream,
 	handshaking:  int, // of them, with no session ready yet
 	failing:      int, // of them, whose WebSocket connection this end failed: see stream_fail
@@ -168,10 +172,43 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 			return s
 		}
 	}
+	if h.local != nil && h.local.node.space == id {
+		return nil // never one to meet others in
+	}
+	name := string(hex.encode(id[:], context.temp_allocator))
+	s := space_load(h, id, file_in(h.dir, name), local = false)
+	if s == nil {
+		return nil
+	}
+	append(&h.spaces, s)
+	// And beside it, a device's own: every node has one (see local.odin), and opens it with the first it is of. Should it
+	// not open, neither does this, as with anything kept here that cannot be read.
+	if !h.relay && !h.no_local && h.local == nil && local_open(h) == nil {
+		pop(&h.spaces)
+		space_close(s)
+		return nil
+	}
+	return s
+}
+
+// Every space whose store the host keeps: those it is of, and its local one. Of this tick.
+@(private)
+stores :: proc(h: ^Host) -> []^Space {
+	if h.local == nil {
+		return h.spaces[:]
+	}
+	all := make([]^Space, len(h.spaces) + 1, context.temp_allocator)
+	copy(all, h.spaces[:])
+	all[len(h.spaces)] = h.local
+	return all
+}
+
+// A space's store, roster and keys, in dir, opened: the device's local space (see local.odin) or one it is of.
+@(private)
+space_load :: proc(h: ^Host, id: zsp.Key32, dir: string, local: bool) -> ^Space {
 	s := new(Space)
 	s.host = h
-	name := string(hex.encode(id[:], context.temp_allocator))
-	s.dir, _ = filepath.join({h.dir, name})
+	s.dir = strings.clone(dir)
 	if !file_disk_open(&s.disk, s.dir, true) {
 		delete(s.dir)
 		free(s)
@@ -290,10 +327,19 @@ space_open :: proc(h: ^Host, id: zsp.Key32) -> ^Space {
 		backlog      = stream_backlog,
 		flush        = stream_push_for,
 	}
+	if local {
+		// Nobody to dial, link to, signal or reach: whatever would, is not there to be called.
+		s.node.local = true
+		s.node.host.authenticate = local_authenticate
+		s.node.host.adopted = nil
+		s.node.host.signal = nil
+		s.node.host.presence = nil
+		s.node.host.reach = nil
+		s.node.host.link = nil
+	}
 	if !h.relay {
 		s.node.host.questions = questions(s)
 	}
-	append(&h.spaces, s)
 	return s
 }
 
@@ -497,6 +543,10 @@ host_destroy :: proc(h: ^Host) {
 	for len(h.spaces) > 0 {
 		space_close(pop(&h.spaces))
 	}
+	if h.local != nil {
+		space_close(h.local)
+		h.local = nil
+	}
 	disk_end(h) // each closed made all it had durable already: what was under way is only waited for
 	for d in h.dialers {
 		dialer_free(d)
@@ -538,7 +588,7 @@ host_settle :: proc(h: ^Host) {
 	}
 	// What the disk has made durable, which releases what waits for it: acknowledgements above all.
 	disk_collect(h)
-	for s in h.spaces {
+	for s in stores(h) {
 		file_disk_settle(&s.disk)
 	}
 	if host_failed(h) {
@@ -546,7 +596,7 @@ host_settle :: proc(h: ^Host) {
 	}
 	if h.syncing && time.tick_diff(h.sync_due, now) >= 0 {
 		h.syncing = false
-		for s in h.spaces {
+		for s in stores(h) {
 			if !zsp.node_sync_start(&s.node) {
 				report(.Error, "storage failed; stopping rather than acknowledging what may be lost")
 				sync.atomic_store(&h.stopping, true)
@@ -559,7 +609,7 @@ host_settle :: proc(h: ^Host) {
 	ticks_mark(.Dialers)
 	links_run(h)
 	ticks_mark(.Links)
-	for s in h.spaces {
+	for s in stores(h) {
 		s.node.now = ms
 		s.retaining = false
 		if due := zsp.node_retain_due(&s.node); due != 0 && due <= ms {
@@ -620,7 +670,7 @@ host_settle :: proc(h: ^Host) {
 		}
 		ticks_mark(.Spaces)
 	}
-	for s in h.spaces {
+	for s in stores(h) {
 		zsp.store_flush(&s.node.store)
 		if zsp.store_unsynced(&s.node.store) && !h.syncing {
 			h.syncing = true
@@ -633,7 +683,7 @@ host_settle :: proc(h: ^Host) {
 // Whether a space's storage has failed, which stops the host.
 @(private)
 host_failed :: proc(h: ^Host) -> bool {
-	for s in h.spaces {
+	for s in stores(h) {
 		if s.node.failed {
 			report(.Error, "storage failed; stopping rather than going on with what may be lost")
 			sync.atomic_store(&h.stopping, true)
@@ -662,7 +712,7 @@ host_deadline :: proc(h: ^Host) -> (due: time.Tick, ok: bool) {
 			earliest(&due, &ok, t)
 		}
 	}
-	for s in h.spaces {
+	for s in stores(h) {
 		if t, set := found_deadline(s, time.tick_now()); set {
 			earliest(&due, &ok, t)
 		}
