@@ -483,8 +483,8 @@ export const unacknowledged = Symbol("unacknowledged");
 export const dialNow = Symbol("dial now");
 
 /**
- * On a host's connect: called with every client made on it, as a browser's device keeps those of its own, to seal what they
- * typed as its tab is put away and deliver what they wrote before it closes.
+ * On a host's connect: called with every client made on it, and whether it is of the local space, as a browser's device
+ * keeps those of its own, to seal what they typed as its tab is put away and deliver what they wrote before it closes.
  */
 export const madeOn = Symbol("made on");
 
@@ -493,13 +493,6 @@ export const madeOn = Symbol("made on");
  * which nothing holds back while the tab is hidden. A client made on it, given no `after` of its own, keeps time by them.
  */
 export const keepsTime = Symbol("keeps time");
-
-/**
- * On a host's connect: the pipes to the local space of the device it leads to, where those are not the same pipes with the
- * Hello saying `local`, as a web device's are: its local space is a node of its own (see docs/web.md). `client.local()`
- * dials them.
- */
-export const localPipes = Symbol("local pipes");
 
 const LOCAL_FLAG = 32; // in a Hello: the local space, asked for by a client, and said to be the one by its node
 
@@ -957,7 +950,7 @@ export class Client {
     this.#given = { ...host };
     // All that is given read first, whatever reading it throws: only then is a share of the page's timer worker taken.
     const credential = host.credential ?? new Uint8Array();
-    const connect = host.connect as Connect & { [madeOn]?: (client: Client) => void; [keepsTime]?: Host["after"] };
+    const connect = host.connect as Connect & { [madeOn]?: (client: Client, local: boolean) => void; [keepsTime]?: Host["after"] };
     const given = {
       connect,
       local: host.local === true,
@@ -984,7 +977,7 @@ export class Client {
         }),
     };
     try {
-      made?.call(connect, this);
+      made?.call(connect, this, given.local);
       this.#dial();
     } catch (e) {
       // No client comes of it: nor does it keep anything awake, or its share of the page's timer worker.
@@ -1485,11 +1478,13 @@ export class Client {
     switch (kind) {
       case HELLO: {
         // The node's, first of all it says, before Roster: so before anything is written. A client of the local space lets
-        // go of a node that does not say it is, which would take what is written for the space it is of, and send it on.
+        // go of a node that does not say it is, which would take what is written for the space it is of, and send it on; and
+        // a client of the space a node is of lets go of one that says it is the local space, never sent anywhere.
         codec.u8(r);
-        if (this.#host.local && (codec.u8(r) & LOCAL_FLAG) === 0) {
+        const local = (codec.u8(r) & LOCAL_FLAG) !== 0;
+        if (local !== this.#host.local) {
           this.#faulted = true;
-          this.#abandon(new Error("the node has no local space"));
+          this.#abandon(new Error(local ? "the node is its device's local space, not the space it is of" : "the node has no local space"));
           void this.close().catch(() => {});
           this.#closingSafely(() => this.#hangUp());
         }
@@ -1681,9 +1676,7 @@ export class Client {
    * says. See Host's `local`, and docs/web.md.
    */
   local(host: Partial<Omit<Host, "connect" | "local">> = {}): Client {
-    const pipes = (this.#given.connect as Connect & { [localPipes]?: Connect })[localPipes];
-    const { local: _, ...given } = this.#given;
-    return pipes ? new Client({ ...given, ...host, connect: pipes }) : new Client({ ...given, ...host, local: true });
+    return new Client({ ...this.#given, ...host, local: true });
   }
 
   /** Whether the pipe is up and the node has said what this client may do. */

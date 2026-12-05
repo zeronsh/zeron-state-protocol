@@ -105,6 +105,7 @@ interface Exports {
   data(): number;
   identity(secret: number, into: number): void;
   start(full: number, age: number, bytes: number): number;
+  local_space(): void;
   member(): number;
   held(): number;
   adopt(size: number): number;
@@ -254,23 +255,47 @@ const ownSecret = Symbol("the device's own secret");
 let secretOf: (device: Node) => Uint8Array;
 
 /**
- * A device's local space, opened where it is kept, and made there if it never was: a space of its own, of which the
- * device, by its own key, is the only member and owner, scope 1 and all, never joined to a relay, dialled or admitted to;
- * and with no UDP, so that nothing of it is said to anyone, its beacons included. A full replica, which keeps everything:
- * there is nobody else to have any of it from. A store there that is not one (see LOCAL_MARK) is left as it is, and not
- * opened.
+ * A device's local space that will not open, and is not tried again while the device is open: what is kept there is
+ * another key's, as one the device had before its store was made anew, or no local space at all, or cannot be read. It is
+ * left as it is, nothing of it changed, removed or made again; the device's own space goes on without it; and the message
+ * names what to remove to have a new one made.
  */
-export async function openLocal(device: Node, options: Pick<NodeOptions, "volume" | "module" | "log">): Promise<Node> {
-  const volume = options.volume;
-  let names: string[];
+export class LocalRefused extends Error {
+  override name = "LocalRefused";
+  constructor(where: string, why: string) {
+    super(`the device's local space in ${where} ${why}: it is left as it is and does not open, and the device's space goes on without it. To have a new one made, remove ${where}, and all it holds with it`);
+  }
+}
+
+/**
+ * A device's local space, opened where it is kept (`where` names it, as a refusal says), and made there if it never was:
+ * a space of its own, of which the device, by its own key, is the only member and owner, scope 1 and all, never joined to a
+ * relay, dialled or admitted to; and with no UDP, so that nothing of it is said to anyone, its beacons included. A full
+ * replica, which keeps everything: there is nobody else to have any of it from. Its mark (LOCAL_MARK) says the device's id,
+ * and is read before anything else there is opened: a store there that is not one, or is another key's, is LocalRefused.
+ */
+export async function openLocal(device: Node, options: Pick<NodeOptions, "volume" | "module" | "log"> & { where: string }): Promise<Node> {
+  const { volume, where } = options;
+  const id = utf8.encode(device.id);
   try {
-    names = (await volume.list()).filter((name) => !name.startsWith(".")); // but a directory's lock, as Node's has
+    const names = (await volume.list()).filter((name) => !name.startsWith(".")); // but a directory's lock, as Node's has
     if (!names.includes(LOCAL_MARK)) {
-      if (names.length > 0) throw new Error("what is kept where this device's local space is to be is not one: left as it is, and not opened as it, for it may be a device's own, and joined to a space");
-      const mark = await volume.open(LOCAL_MARK, true); // first, before anything else is: so nothing there is without it
-      if (!mark) throw new Error("the local space could not be marked as one");
-      mark.flush();
-      mark.close();
+      if (names.length > 0) throw new LocalRefused(where, "is not one, and may be a device's own, joined to a space");
+      await mark(volume, id, where); // first, before anything else is: so nothing there is without it
+    } else {
+      const file = await volume.open(LOCAL_MARK, false);
+      if (!file) throw new LocalRefused(where, "has a mark that could not be read");
+      const said = new Uint8Array(file.size());
+      try {
+        file.read(said, 0);
+      } finally {
+        file.close();
+      }
+      // Marked, and nothing more made, as when it went as it was being made: made now, as it would have been.
+      if (said.length === 0 && names.length === 1) await mark(volume, id, where);
+      else if (said.length !== id.length || !said.every((b, i) => b === id[i])) {
+        throw new LocalRefused(where, "was made by another key than this device's (as one it had before its store was made anew)");
+      }
     }
   } catch (e) {
     volume.close?.();
@@ -290,6 +315,68 @@ export async function openLocal(device: Node, options: Pick<NodeOptions, "volume
   return node;
 }
 
+async function mark(volume: Volume, id: Uint8Array, where: string): Promise<void> {
+  const file = await volume.open(LOCAL_MARK, true);
+  if (!file) throw new LocalRefused(where, "could not be marked as one");
+  try {
+    file.write(id, 0);
+    file.flush();
+  } finally {
+    file.close();
+  }
+}
+
+/**
+ * A pipe a client dialled, which goes where its Hello says, as zspd binds a client by its first message: to the device's
+ * local space if the Hello has flag 32, else to its node. What is credited before the Hello waits for it; a first message
+ * that does not begin with a whole Hello ends the pipe. `to` makes the pipe it goes on with, or none, which ends it.
+ */
+export function byHello(to: (local: boolean, receive: (data: Uint8Array) => void, closed: () => void) => FarWire | undefined, receive: (data: Uint8Array) => void, closed: (again?: boolean) => void): FarWire {
+  let wire: FarWire | undefined;
+  let gone = false;
+  const credits: number[] = [];
+  const end = (again?: boolean) => {
+    if (gone) return;
+    gone = true;
+    closed(again);
+  };
+  return {
+    send: (data) => {
+      if (gone) return;
+      if (wire) return wire.send(data);
+      const flags = helloFlags(data);
+      wire = flags === undefined ? undefined : to((flags & 32) !== 0, (d) => !gone && receive(d), end);
+      if (!wire) return end();
+      for (const c of credits.splice(0)) wire.credit(c);
+      wire.send(data);
+    },
+    credit: (bytes) => {
+      if (gone) return;
+      if (wire) wire.credit(bytes);
+      else credits.push(bytes);
+    },
+    close: () => {
+      gone = true; // closed from this end: its client is not told so
+      wire?.close(); // passed on though the node ended it first, as closing a pipe twice is closing it once
+    },
+  };
+}
+
+// The flags of the Hello a client's first message begins with: its frame's length, a varint, then the kind (1, Hello), the
+// version and the flags. Undefined unless it begins with a whole one.
+function helloFlags(data: Uint8Array): number | undefined {
+  let n = 0;
+  let at = 0;
+  for (let shift = 0; ; shift += 7) {
+    if (at >= data.length || shift > 28) return undefined;
+    const b = data[at++];
+    n += (b & 0x7f) * 2 ** shift;
+    if (b < 0x80) break;
+  }
+  if (n < 3 || at + n > data.length || data[at] !== 1) return undefined;
+  return data[at + 2];
+}
+
 /** Where a relay keeps a space: its base URL with the space after it, a query the relay's proxy wants staying at the end. */
 export function spaceUrl(url: string, space: string): string {
   const q = url.indexOf("?");
@@ -306,6 +393,7 @@ export class Node {
   #options: NodeOptions;
   #keep: { age: number; bytes: number };
   #secret!: Uint8Array;
+  #local = false; // its device's local space, given the device's secret: see openLocal
   #wasm?: Exports;
   #instance?: WebAssembly.Instance;
   #conns = new Map<number, Conn>();
@@ -403,7 +491,7 @@ export class Node {
     let secret = own ?? store.kept("device").latest;
     // Made only where none was ever kept: one kept that is not a secret is the device's all the same, and nothing may
     // stand in for it (see Store.open, which does not open where one is there and cannot be read).
-    if (own) secret = own;
+    if (own) (secret = own), (d.#local = true);
     else if (secret === undefined) {
       secret = crypto.getRandomValues(new Uint8Array(32));
       store.keep("device", secret);
@@ -1052,6 +1140,7 @@ export class Node {
       p += 4 + part.length;
     }
     if (!wasm.start(this.#options.full === false ? 0 : 1, this.#keep.age, this.#keep.bytes)) throw new Error("could not open the store");
+    if (this.#local) wasm.local_space();
     this.#space = hex(space.subarray(0, 32));
     const udp = this.#options.datagrams;
     if (udp) {

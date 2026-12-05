@@ -117,17 +117,22 @@ await ui.write(1, (change) => change.insert(Panel, "panels", 1, { side: "left", 
 
 **It is kept with the device, under the device's lock.** In Node it is `dir/local/`; in a browser, the store `name/local`, which
 only the tab running the device opens, so two tabs never open it twice, and it passes to the next tab with the device. A file
-`local-space` marks it as one: a device's own store is never taken for a local space, nor a local space opened as a device, which
-could then be joined to a space and sent to its relays. Either refuses with an error, and leaves the files as they are.
+`local-space`, saying the device's id, marks it as one: a local space is never opened as a device, which could then be joined to
+a space and sent to its relays.
+
+**A local space that will not open is refused, never fatal**, as zspd's is: one made by another key (the device's store made
+anew, its key with it, and `local/` kept), or a store there that is not one. The error, said once, names the directory to remove
+to have a new one made; nothing in it is changed, removed or made again; it is not tried again while the device is open; and
+the device's own space goes on. A client of it is turned away, as by a node with no local space.
 
 **It costs nothing until it is used.** It is a node of its own beside the device's, in the same thread and sharing the compiled
 module: about 4.6 MiB of memory once its first client dials, and none before. Idle, it sets no timers and runs nothing. Should it
 fail, it is opened again as its clients dial again; the device's own node goes on regardless.
 
-**Elsewhere, a client asks for it in its Hello.** `new Client({ connect, local: true })` asks the node at the other end, such as
-zspd, for this device's local space, and lets go of a node that does not say its session is of one, as an older one would not,
-before anything is written: the client fails with "the node has no local space". `client.local()` does this for a client of
-zspd, and dials the device's own local space for a client of a device opened here.
+**A client asks for it in its Hello, wherever its node is.** `client.local()`, or `new Client({ connect, local: true })`, says flag
+32 in its Hello, and the device, here as in zspd, takes the pipe to its local space for it. The client reads the node's Hello
+before it writes anything, and lets go of a node that does not say its session is of the local space, as an older one would not:
+it fails with "the node has no local space". A client of the space a device is of lets go of a node that says it is.
 
 ## How it is put together
 

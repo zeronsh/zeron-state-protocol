@@ -2,7 +2,8 @@
 // never leaves the device, whatever space the device is of; and, idle, it wakes nothing. `node test/local.ts`
 
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Client, columns, type State } from "../src/client.ts";
 import { open } from "../src/nodejs.ts";
@@ -14,6 +15,14 @@ if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 const Ui = { panel: columns.string(16), width: columns.number(17) };
 const Bytes = { v: columns.bytes(16) };
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+// What a directory holds, file by file, but for a directory's lock.
+const files = (dir: string) =>
+  Object.fromEntries(
+    readdirSync(dir)
+      .filter((n) => !n.startsWith("."))
+      .sort()
+      .map((n) => [n, createHash("sha256").update(readFileSync(join(dir, n))).digest("hex")]),
+  );
 const quiet = () => {}; // what a node says, unheard
 
 async function writable(c: Client, what: string): Promise<void> {
@@ -90,8 +99,49 @@ const tests: Record<string, () => Promise<void>> = {
     assert.equal(dialled, 1, "a client refused a local space dialled again");
     await wrong.close().catch(() => {}); // given up on already, for good
     assert.deepEqual(await rows(c, "panels"), [], "what a local client wrote reached a node with no local space");
+    // And the other way: a client of the space a device is of, dialling its local space's node, lets go of it.
+    const node = await d.localNode();
+    const astray = new Client({ connect: (receive, closed) => node.connect(receive, closed), linger: 50 });
+    await sleep(500);
+    assert(!astray.ready && !astray.may(1, "write"), "a client of the device's space took its local space's node for one");
+    await astray.close().catch(() => {});
     for (const x of [l, dl, ll, c]) await x.close();
     await d.close();
+  },
+
+  // A device whose store was made anew, its key with it, and its local space kept: the local space is the old key's, and is
+  // refused, said once, naming the directory to remove; nothing of it is changed, and it is not tried again while the
+  // device is open; the device's own space goes on as ever.
+  async key_changed() {
+    const dir = join(TMP, "key-changed");
+    const first = await open({ dir, udp: false, log: quiet });
+    const c = first.local();
+    await writable(c, "a client of the local space may write");
+    await c.write(1, (ch) => ch.insert(Ui, "panels", 1, { panel: "the old key's" }));
+    await c.close();
+    await first.close();
+    for (const name of readdirSync(dir)) if (name !== "local") rmSync(join(dir, name), { recursive: true });
+    const kept = join(dir, "local");
+    const before = files(kept);
+
+    const said: string[] = [];
+    const d = await open({ dir, udp: false, log: (level, text) => level === "error" && said.push(text) });
+    assert.notEqual(d.key, first.key, "the device's store was made anew with the key it had");
+    await assert.rejects(d.localNode(), (e: Error) => e.name === "LocalRefused" && e.message.includes(`remove ${kept}`) && /another key/.test(e.message));
+    const l = d.local({ linger: 50 });
+    await sleep(1500); // dialled, and dialled again
+    assert(!l.ready && !l.may(1, "write"), "a client of a refused local space may write");
+    await assert.rejects(d.localNode(), /another key/);
+    assert.equal(said.filter((s) => s.includes(kept)).length, 1, `not said once: ${JSON.stringify(said)}`);
+    // The device's own space goes on.
+    await d.create();
+    const own = d.client();
+    await writable(own, "the device's own client may write");
+    await own.write(1, (ch) => ch.insert(Ui, "panels", 1, { panel: "its own" }));
+    await l.close().catch(() => {});
+    await own.close();
+    await d.close();
+    assert.deepEqual(files(kept), before, "what the refused local space holds was changed");
   },
 
   // Two devices of a space meet at a relay. What either writes in its local space reaches neither the relay nor the
@@ -196,7 +246,7 @@ const tests: Record<string, () => Promise<void>> = {
     const theirs = await squatter.create();
     await squatter.close();
     const d = await open({ dir, udp: false, log: quiet });
-    await assert.rejects(d.localNode(), /is not one: left as it is/);
+    await assert.rejects(d.localNode(), /is not one, and may be a device.s own.*remove /);
     await d.close();
     const after = await open({ dir: join(dir, "local"), udp: false, log: quiet });
     assert.equal(after.space, theirs, "the device kept where a local space would be was changed");
