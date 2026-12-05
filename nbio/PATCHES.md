@@ -116,7 +116,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
   - Measured: 0.02 ms late, and an acknowledgement after 5.3 ms.
   - Nothing of the system's is changed, and a loop with nothing due is still woken by nothing.
   - (#116, Neon 3's audit of #68) The tick timer is deleted however the next tick finds the loop. `__tick` no longer returns early, with nothing under way, while it is set, and where `l.pending` is full, its deletion is given to kqueue synchronously rather than spilled into `l.overflow`. Before, it was left set and fired into a later wait.
-- **Tests:** `host/timers_test.odin`, `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` and `loop_deletes_tick_timer_when_pending_is_full` among them; `./x bench timers` measures it. **Repro:** `nbio_timer_late`.
+- **Tests:** `host/timers_test.odin`, `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` and `loop_deletes_tick_timer_when_pending_is_full` among them; `./x bench timers` measures it. **Repro:** `nbio_timer_late`. Its 4 ms line holds on CI's runners (8 to 15 ms late); on an idle M5 stock lands either side of it (home-laptop, 2026-12-05: 3 of 10 runs under it, dev-2026-11 and dev-2026-12 alike), so a FIXED from stock there says nothing of upstream.
 
 ### A removed timeout's timer firing twice
 - **Platform:** macOS, the BSDs.
@@ -240,7 +240,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
   - Where the system has no such timer, or `timer_fallback` is set on the thread (for tests), the wait is the port's, as before.
   - (#116, Neon 3's audit of #68) `timer_cancel`: the timer is stopped, and its packet's wait undone and the packet taken off the port (`NtCancelWaitCompletionPacket(packet, TRUE)`), when the loop waits for no time and before the timer is set again for another. Neither stopping the timer nor setting it again takes off the port a packet already there, of a time the loop woke from sooner: the next wait for a later time ended at once, and a wait with nothing due woke for it.
   - (#116, Neon 3) The due time is divided before it is rounded up. `-((d + 99) / 100)` wrapped round, for a `d` near the most there is, to a time past, and the timer fired at once.
-- **Tests:** `host/timers_test.odin` (with `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` and `loop_waits_for_the_longest_wait_there_is`), `host/timers_windows_test.odin`; `./x bench timers` measures it. **Repro:** `nbio_timer_late`. The audit's two are of ours, not stock, which has no such timer.
+- **Tests:** `host/timers_test.odin` (with `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` and `loop_waits_for_the_longest_wait_there_is`), `host/timers_windows_test.odin`; `./x bench timers` measures it. **Repro:** `nbio_timer_late`. Its 4 ms line holds on CI's runners (8 to 15 ms late); on an idle M5 stock lands either side of it (home-laptop, 2026-12-05: 3 of 10 runs under it, dev-2026-11 and dev-2026-12 alike), so a FIXED from stock there says nothing of upstream. The audit's two are of ours, not stock, which has no such timer.
 
 ### A timeout due as a tick waits, fired only in the next tick
 - **Platform:** Windows.
