@@ -115,10 +115,15 @@ const ui = device.local();                    // or device.client().local(): the
 await ui.write(1, (change) => change.insert(Panel, "panels", 1, { side: "left", width: 320 }));
 ```
 
-**It is kept with the device, under the device's lock.** In Node it is `dir/local/`; in a browser, the store `name/local`, which
-only the tab running the device opens, so two tabs never open it twice, and it passes to the next tab with the device. A file
-`local-space`, saying the device's id, marks it as one: a local space is never opened as a device, which could then be joined to
-a space and sent to its relays.
+**It is kept with the device, under the device's lock.** In Node it is `dir/local/`, held by the same lock file as a device
+opened there would be, so that only one of them ever has it. In a browser it is `zsp-local/<name>` in the origin's file system,
+apart from `zsp/`, where every store a device can be named is, and only the tab running the device opens it: two tabs never open
+it twice, and it passes to the next tab with the device. A file `local-space`, saying the device's id, marks it as one: a local
+space is never opened as a device, which could then be joined to a space and sent to its relays; nor does zspd open
+`<dir>/local` of a device's directory as a device of its own.
+
+**Nobody governs it.** Its node takes no relay, admits nobody, and is joined to nothing: asked to, it refuses; and it dials no
+relay, whatever its roster says.
 
 **A local space that will not open is refused, never fatal**, as zspd's is: one made by another key (the device's store made
 anew, its key with it, and `local/` kept), or a store there that is not one. The error, said once, names the directory to remove

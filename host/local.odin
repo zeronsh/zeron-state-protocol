@@ -1,6 +1,8 @@
 package host
 
 import "core:crypto"
+import "core:os"
+import "core:path/filepath"
 import "../zsp"
 
 // A device's local space: one of its own, beside whatever space it is of, kept in <dir>/local, whose only member is
@@ -68,6 +70,18 @@ local_ensure :: proc(dir: string, secret: zsp.Key32) -> (id: zsp.Key32, ok: bool
 	// Written last, and whole: until it is, there is no local space here, and the next try makes one afresh.
 	save(path, bytes) or_return
 	return id, true
+}
+
+// Whether a directory is where a device keeps its local space: <dir>/local of a directory with a device's key in it. Such
+// a one is never opened as a device of its own, which could then be joined to a space and dial its relays, or beacon:
+// zspd refuses it, whatever it is asked to do there. A local space is made only once its device has its key (see
+// local_ensure's callers), so what is made at <dir>/local before then is a device of its own, which its parent's
+// local_ensure then refuses as not this device's.
+@(require_results)
+local_dir :: proc(dir: string) -> bool {
+	clean, _ := filepath.clean(dir, context.temp_allocator)
+	parent, base := filepath.split(clean)
+	return base == LOCAL_DIR && os.exists(file_in(parent, "device.key"))
 }
 
 // Says that the local space in `at` does not open, why, and what to do.

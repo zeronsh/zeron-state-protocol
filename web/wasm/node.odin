@@ -250,13 +250,6 @@ segment :: proc "c" () -> f64 {
 	return f64(zsp.SEGMENT)
 }
 
-// Makes the node its device's local space (zsp.Node.local), once started: it takes no session but a local client's that
-// asks for it, and says so in its Hello.
-@(export)
-local_space :: proc "c" () {
-	node.local = true
-}
-
 // What an admin needs to admit a device, from its secret: its key and its signer's, 64 bytes into `into`.
 @(export)
 identity :: proc "c" (secret: ^zsp.Key32, into: [^]byte) {
@@ -270,9 +263,10 @@ identity :: proc "c" (secret: ^zsp.Key32, into: [^]byte) {
 
 // The buffer holds: secret (32), space (32), then the credential, the keys kept, the roster and the one before it,
 // each a u32 length, little-endian, and that many bytes. A partial replica keeps what it no longer watches for `age`
-// milliseconds, and no more than about `bytes` of all it holds: see zsp/retain.odin; 0 for no bound.
+// milliseconds, and no more than about `bytes` of all it holds: see zsp/retain.odin; 0 for no bound. `local`, it is its
+// device's local space (zsp.Node.local), from before anything is dialled: see dial_relay.
 @(export)
-start :: proc "c" (full: bool, age, bytes: f64) -> bool {
+start :: proc "c" (full: bool, age, bytes: f64, local: bool) -> bool {
 	context = ctx()
 	defer wipe(len(message)) // the secret and the credential, copied to where they are kept
 	r := zsp.Reader{buf = message[:]}
@@ -332,6 +326,7 @@ start :: proc "c" (full: bool, age, bytes: f64) -> bool {
 		close = proc(_: rawptr) {},
 	}
 	zsp.node_init(&node, disk, space, &keys, full, roster = roster) or_return
+	node.local = local
 	if len(roster) > 0 && !zsp.node_resume(&node, before, roster) {
 		report(.Warning, "the saved roster is not sound")
 	}
@@ -867,8 +862,13 @@ dialers_refresh :: proc() {
 	}
 }
 
+// Never for the device's local space, whatever its roster names, nor however it is told to: a dial would say its id to a
+// relay in its Hello before being denied, as host/stream.odin's dial has it.
 @(private)
 dial_relay :: proc(key: zsp.Key32, url: string, pinned: bool) {
+	if node.local {
+		return
+	}
 	for d in dialers {
 		if d.key == key && d.url == url {
 			d.pinned ||= pinned

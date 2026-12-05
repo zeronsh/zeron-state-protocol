@@ -1718,6 +1718,21 @@ def test_local_space_refused_alone():
         assert files(at) == kept, case
 
 
+def test_local_space_never_a_device():
+    """A device's local space is never opened as a device of its own, which could then be joined to a space, dial its
+    relays and beacon: zspd refuses its directory, whatever it is asked to do there, and changes nothing in it. A directory
+    named local of one that is no device's is any directory."""
+    dev = os.path.join(TMP, "lnd")
+    zspd("create", dev)
+    at = os.path.join(dev, "local")
+    kept = sorted(os.listdir(at))
+    for args in (["run", at, "--no-udp", "--listen=127.0.0.1:0"], ["create", at], ["key", at], ["join", at, "00" * 32, "00" * 32, "ws://localhost:1"]):
+        p = subprocess.run([BIN, *args], capture_output=True, text=True, timeout=30)
+        assert p.returncode != 0 and "is the local space of the device" in p.stderr, (args, p.returncode, p.stderr)
+    assert sorted(os.listdir(at)) == kept
+    zspd("create", os.path.join(TMP, "lnd-none", "local"))
+
+
 def one(name, tests, file):
     start = time.monotonic()
     try:

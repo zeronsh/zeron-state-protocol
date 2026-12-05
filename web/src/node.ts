@@ -104,8 +104,7 @@ interface Exports {
   buffer(size: number): number;
   data(): number;
   identity(secret: number, into: number): void;
-  start(full: number, age: number, bytes: number): number;
-  local_space(): void;
+  start(full: number, age: number, bytes: number, local: number): number;
   member(): number;
   held(): number;
   adopt(size: number): number;
@@ -232,14 +231,22 @@ export function pipeLater(node: Promise<Node | undefined>, far: boolean, receive
   };
 }
 
-/** Where a device keeps its local space: a directory of this name within its own, which holds nothing else of that name. */
+/**
+ * Where a device in Node keeps its local space: a directory of this name within its own. A device opened there, at
+ * `dir/local`, holds the same directory, by the same lock file as its local space's node, so that only one of them has it
+ * at a time, and each looks at what is there (LOCAL_MARK) only holding it. A browser's are kept apart from every store a
+ * device can be named, under zsp-local/ (LOCAL_STORES), and so share no directory with any.
+ */
 export const LOCAL = "local";
+
+/** Where a browser keeps its devices' local spaces, each under its device's name: never under zsp/, where stores are. */
+export const LOCAL_STORES = "zsp-local";
 
 /**
  * What says a store is a device's local space, and no device's own: a file of this name in its directory, made before
- * anything else is. A local space opens no store without it, which may be a device's that has joined a space and has
- * relays, as one opened at the path a local space is kept at (Node's `dir/local`, a browser's store named `name/local`)
- * would be; and a device opens no store with it, which it could otherwise join to a relay, and so send all of it there.
+ * anything else is, saying the device's id. A local space opens no store without it, which may be a device's that has
+ * joined a space and has relays, as one opened at `dir/local` would be; nor one another device's key made; and a device
+ * opens no store with it, which it could otherwise join to a relay, and so send all of it there.
  */
 export const LOCAL_MARK = "local-space";
 
@@ -249,6 +256,13 @@ export async function notLocal(volume: Volume): Promise<void> {
     throw new Error("this store is a device's local space, which is never opened as a device of its own: it would then be joined to a space, and sent to its relays");
   }
 }
+
+// Each device's way to its local space's node, opened if it is not: for its tests, not its users, to whom it is never given
+// (this module is not the package's), for the node is not for anyone to govern, join or dial with.
+const localNodes = new WeakMap<object, () => Promise<Node>>();
+export const keepLocalNode = (device: object, node: () => Promise<Node>): void => void localNodes.set(device, node);
+/** For tests: a device's local space's node, opened if it is not. */
+export const localNodeOf = (device: object): Promise<Node> => localNodes.get(device)!();
 
 // The device's own secret, for its local space's node to go by: given it, and not kept in that store too.
 const ownSecret = Symbol("the device's own secret");
@@ -594,6 +608,7 @@ export class Node {
    */
   join(space: string, relay: { key: string; url: string }): void {
     this.#working();
+    this.#ungoverned();
     if (this.#space !== undefined) throw new Error("this device is of a space already");
     if (!/^[0-9a-f]{64}$/.test(space) || !/^[0-9a-f]{64}$/.test(relay.key)) throw new Error("a space and a relay's key are 64 hex digits");
     const url = utf8.encode(spaceUrl(relay.url, space));
@@ -631,6 +646,7 @@ export class Node {
   /** Becomes a device of a space by its roster alone, as `zspd peer` does; for there is no relay, or none yet. */
   adopt(roster: Uint8Array): boolean {
     this.#working();
+    this.#ungoverned();
     if (this.#space === undefined) {
       // Taken for the space it names only if it is that space's: anything else would leave this device of no space at all.
       const wasm = this.#wasm!;
@@ -784,8 +800,15 @@ export class Node {
     if (!Number.isInteger(scope) || scope < least || scope > 0xffffffff) throw new RangeError(`no such scope: ${scope}`);
   }
 
+  // A device's local space has this device alone, and no relay, for good: it is joined, adopted, governed and told of a
+  // relay by nobody, and so never names one to dial (as web/wasm's dial_relay, which dials none for it, has it too).
+  #ungoverned(): void {
+    if (this.#local) throw new Error("the device's local space is never joined, adopted, governed or given a relay: it has this device alone, and never leaves it");
+  }
+
   #govern(op: number, payload: Uint8Array): number {
     this.#working();
+    this.#ungoverned();
     const wasm = this.#wasm!;
     // Storage failing as the change is made, as its keys or roster are kept, may leave what was written of it to be read back
     // at the next start, its flush failed: Uncertain. Storage that had failed before, kept nothing of this, refuses it before
@@ -1139,8 +1162,7 @@ export class Node {
       b.set(part, p + 4);
       p += 4 + part.length;
     }
-    if (!wasm.start(this.#options.full === false ? 0 : 1, this.#keep.age, this.#keep.bytes)) throw new Error("could not open the store");
-    if (this.#local) wasm.local_space();
+    if (!wasm.start(this.#options.full === false ? 0 : 1, this.#keep.age, this.#keep.bytes, this.#local ? 1 : 0)) throw new Error("could not open the store");
     this.#space = hex(space.subarray(0, 32));
     const udp = this.#options.datagrams;
     if (udp) {
