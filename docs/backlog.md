@@ -149,6 +149,12 @@ These were seen along the way and not chased, on the user's call to stop hunting
 - **`tab_frozen_lets_go` (web/test/tabs.ts) races its worker** (seen once in the #206 runs, then 10/10): it reads the
   open-file counts as soon as the worker says "left", but the worker says it before it closes its files. Have it say
   "left" after, or have the test wait for the counts to fall.
+- **`tab_credential` (web/test/tabs.ts) fails on Windows CI only** (6823e76, 46d4e10, e61e0f3): "four" is not seen in
+  20 s, about 6.3 s into the test, where passing Windows runs take 8 to 9 s in all. Not reproduced: WING-PC 25/25
+  alone with zspd built as CI builds it, 4/4 in the full tabs.ts, 3/3 under load; Linux 12/12. Ruled out there: workerd
+  outliving its relay (gone 110 ms after the kill, the next binding 550 ms after), and load. fix/tab-credential mended
+  one hole on the way, a dial made before a change and refused before its handshake waiting out its backoff; the test
+  now says, on failing, whether "four" reached the device and the owner, which is where to look next.
 
 - **Web:**
   - a standby tab holding an older credential waits up to 15 s on a newer setCredential;

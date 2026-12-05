@@ -122,6 +122,25 @@ await test(async () => {
   console.log("ok   the same credential given 10 times well into a long wait after refusals dials nothing");
 });
 
+// Changed while a dial is still on its way, its relay refusing slowly, as a machine that tries a refused connection
+// again before it gives up does: that dial, refused once the credential changed, failed presenting nothing, and the
+// device dials again with the new one a second after it last dialled, as it would had the change come a moment before
+// or after, not once its wait after four refusals, 3.2 s or more, is up.
+await test(async () => {
+  const { Socket, seen } = sockets("refused", 300);
+  const node = await device(Socket);
+  for (let i = 0; i < 3000 && seen.made < 5; i++) await sleep(5); // refused four times, the fifth on its way
+  assert.equal(seen.made, 5, "not dialled a fifth time in 15 s");
+  const dialled = performance.now();
+  node.setCredential("another");
+  const before = seen.made;
+  for (let i = 0; i < 400 && seen.made === before; i++) await sleep(5);
+  const took = performance.now() - dialled;
+  assert(seen.made > before && took < 2000, `a credential changed as a dial was on its way, refused after, was dialled for ${seen.made > before ? `${took.toFixed(0)} ms` : "not in 2 s"} on`);
+  await node.close();
+  console.log(`ok   a credential changed as a dial is on its way, refused after, is dialled for ${took.toFixed(0)} ms on`);
+});
+
 // The clock set back five minutes, as a machine's may be, while the device waits to dial a relay that refused it: another
 // credential is dialled for soon all the same, by a clock that only goes forward, not five minutes on.
 await test(async () => {
