@@ -221,6 +221,30 @@ client.text(id, Message.body).append(token);
 await client.close(); // once all it wrote, and typed, is durable: nothing is dropped, its pipe up or not
 ```
 
+In Odin, the client is the Luau one too, as package `client` ([client/types.odin](client/types.odin)). It speaks to a
+`host.Host` in the same process over an in-memory pipe, as any local client of that host, held to what the host's
+authenticator grants its credential; or to a zspd beside it over a WebSocket, with its token. Callbacks are a procedure
+and a pointer, told on the loop's thread at most once a turn; what waits (`flushed`, `fetch`, `request`,
+`editor_sealed`) turns the loop itself:
+
+```odin
+import zc "libs:zsp/client"
+
+Message := zc.Table{zc.string_column("author", 16), zc.text_column("body", 17), zc.number_column("stars", 18)}
+c := zc.open_in_process(&h, credential)        // or zc.open_websocket("127.0.0.1:4000", token); zc.local_space(c)
+w := zc.window(c, {scope = 1, list = "chat/42", table = Message}, proc(data: rawptr, s: ^zc.State) {
+    render(s.rows, s.before, s.after)             // valid until it is told again
+}, app)
+zc.window_visible(w, first, last)
+zc.write(c, 1, proc(ch: ^zc.Change, _: rawptr) {
+    zc.insert(ch, Message, "chat/42", u64(time.now()._nsec), {{"author", "model"}})
+}, nil, proc(data: rawptr, out: zc.Outcome) {/* durable, or why not: zc.uncertain(out.why) */})
+asked, _ := zc.ask(c, {scope = 1, table = Message, filter = zc.over("stars", f64(3)), order = {"best"}}, show, app)
+e, _ := zc.text(c, id, body); zc.editor_append(e, token); zc.editor_close(e)
+zc.serve(c, 1, "run", handler); answer, fault, ok := zc.request(c, device, 1, "run", data, time.Second)
+zc.close(c); ok, why := zc.flushed(c, 10 * time.Second); zc.destroy(c)
+```
+
 On Cloudflare, authentication is a function:
 
 ```js
@@ -252,14 +276,17 @@ The repository is one module of several packages, so import the ones you use by 
 the repository, which is no package:
 
 ```odin
-import "libs:zsp/host" // or "pkg:github.com/zeronsh/zeron-state-protocol/host"
-import "libs:zsp/zsp"
+import "libs:zsp/client" // or "pkg:github.com/zeronsh/zeron-state-protocol/client"
+import "libs:zsp/host"
 
 h: host.Host
-host.host_init(&h, {dir = dir}) or_return  // the device's key made in dir, if it has none
+host.host_init(&h, {dir = dir, authenticate = authenticate}) or_return // the device's key made in dir, if it has none
 defer host.host_destroy(&h)
-local := host.local_open(&h)                // the device's own space, never synced
-zsp.node_write(&local.node, cells[:])
+c := client.local_space(&h, "my app")       // the device's own space, never synced, through the Odin client
+client.wait_ready(c, time.Second)
+client.write(c, 1, proc(ch: ^client.Change, _: rawptr) {
+    client.insert(ch, Layout, "layout", 1, {{"panel", "left, 240 wide"}})
+})
 ```
 
 To keep a node running beside your program, as an app keeps one in the background, call `host_init`, `host_run` and
