@@ -1369,8 +1369,15 @@ const tests: Record<string, () => Promise<void>> = {
     console.log(`     the next tab wrote ${took.toFixed(0)} ms after the leader's tab was frozen`);
     if (took - late > 3000) throw new Error(`the next tab wrote only after ${took.toFixed(0)} ms (timer ${late.toFixed(0)} ms late)`);
     await eventually(async () => (await next.evaluate<number>("window.__left")) > 0, "the frozen tab's worker said it left", 10000);
-    const [had] = await filesSaid(next, "frozen");
-    if (!had || had.opened === 0 || had.closed !== had.opened) throw new Error(`the frozen tab's worker closed ${had?.closed} of the ${had?.opened} files it opened, itself`);
+    // It says it left behind all it did, and then closes its files (worker.ts leave): what it says of them comes after.
+    let had: { opened: number; closed: number } | undefined;
+    await eventually(
+      async () => (([had] = await filesSaid(next, "frozen")), !!had && had.opened > 0 && had.closed === had.opened),
+      "the frozen tab's worker closed every file it opened, itself",
+      10000,
+    ).catch(() => {
+      throw new Error(`the frozen tab's worker closed ${had?.closed} of the ${had?.opened} files it opened, itself`);
+    });
     expectEqual((await call<string[]>(next, "titles", "fl", "notes", 3)).join(), "one,two,three", "everything written, the leader's tab frozen");
     await leader.cdp("Page.setWebLifecycleState", { state: "active" });
   },
