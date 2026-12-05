@@ -69,7 +69,7 @@ Conn :: struct {
 	pinged:    bool,
 	gone:      bool, // the host has been told to let go of it
 	admitted:  bool, // its session has been let in, and ready
-	gen:       u64, // of the credential its session presented
+	gen:       u64, // of the credential its session presented; until it has one, of that when it was dialled
 	due:       f64, // a relay's, to have a session ready, or standing by to be let in, by: see handshake_wait; 0 once it has
 }
 
@@ -497,7 +497,7 @@ credential_set :: proc "c" (size: int) {
 		case c == nil:
 			d.due = min(d.due, max(t, d.dialed + REDIAL_SOONEST)) // waiting after the one before failed
 		case c.session == nil:
-			// dialled, and to present this once its handshake ends
+			// dialled, and to present this once its handshake ends; refused before then, dialled again soon (conn_drop)
 		case c.session.closing || c.gen == credential_gen:
 			// going, or presenting this already
 		case d.renewing:
@@ -732,9 +732,12 @@ conn_drop :: proc(c: ^Conn) {
 	// A session the relay let in and that ended of nothing but the connection going is no failure: dialled again soon. One
 	// that ended for a reason, the relay's or this end's, as a device the relay turns away has, is. One that
 	// only waited for a roster neither end had is neither: see dialer_failed.
-	clean, waited, faulted, stale := false, false, false, false
+	// Stale, presenting or to present a credential changed since, whether or not its handshake ended: one dialled before
+	// the change and refused before it presented anything, as a relay restarting refuses it, failed for nothing to do with
+	// what it is to present now, and is dialled again as soon as a change allows, not once its wait after refusals is up.
+	stale := c.gen < credential_gen
+	clean, waited, faulted := false, false, false
 	if c.session != nil {
-		stale = c.gen < credential_gen
 		faulted = c.session.fault != .None
 		clean = c.session.admitted && !faulted // not merely ready, as one that holds the roster is at the relay's hello
 		waited = !clean && zsp.session_waited(c.session) && !faulted
@@ -950,6 +953,7 @@ dialers_run :: proc(t: f64) {
 				c = conn_new()
 				c.dialer = d
 				c.due = t + handshake_wait
+				c.gen = credential_gen
 				d.conn = c
 				d.dialed = t
 				dial(c.id, raw_data(d.url), len(d.url))
@@ -961,6 +965,7 @@ dialers_run :: proc(t: f64) {
 				x := conn_new()
 				x.dialer = d
 				x.due = t + handshake_wait
+				x.gen = credential_gen
 				d.standby = x
 				d.dialed = t
 				dial(x.id, raw_data(d.url), len(d.url))

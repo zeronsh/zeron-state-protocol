@@ -755,7 +755,17 @@ const tests: Record<string, () => Promise<void>> = {
     await again("third");
     await call(b, "setCredential", "cr", "third"); // as a tab does when the one it was given expires
     await call(b, "put", "cr", "notes", ["four"]);
-    await eventually(() => titles === "one,two,three,four", "one set as the old expires is presented", 20000);
+    await eventually(() => titles === "one,two,three,four", "one set as the old expires is presented", 20000).catch(async (e) => {
+      // Not in time on Windows CI only, and never yet where it could be watched: where "four" got to, to say which way
+      // it stopped, the device's to the relay or the relay's to the owner.
+      const fresh = reader();
+      let owner = "";
+      fresh.window({ scope: 1, list: "notes", table: { title: columns.string(16) } }, (st) => (owner = st.rows.map((x) => x.title).join()));
+      const device = await call<string[]>(c, "titles", "cr", "notes", 4).catch((x) => String(x));
+      await sleep(1000);
+      fresh.close();
+      throw new Error(`${e.message}: the device has ${device}; the owner ${owner}, read anew, and ${titles} as watched`);
+    });
     watching.close();
   },
   // A tab whose timers are held back, as a hidden tab's are, types: what it typed is sealed when it should be, by its
