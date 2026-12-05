@@ -612,6 +612,43 @@ def test_luau_refused():
     assert p.returncode == 0 and p.stdout.endswith("ok\n"), p.stdout[-2000:] + p.stderr
 
 
+ODIN_CLIENT = os.path.join(ROOT, "build", "odin-client.exe" if os.name == "nt" else "odin-client")
+
+
+def test_odin():
+    """The Odin client over WebSockets, as test_luau runs the Luau one: the same behaviour, against the same two nodes, the
+    same signed scope and subjects (client/live/live.odin, which client/live/live_test.odin runs in process too)."""
+    _, (a, b) = space("ov", "ow")
+    signed = zspd("scope", a.dir, "signed")
+    assert signed == "2"
+    zspd("admit", a.dir, zspd("key", b.dir), signed, "vouch")
+    zspd("subject", a.dir, zspd("key", a.dir), "ann")
+    zspd("subject", a.dir, zspd("key", b.dir), "bob")
+    try:
+        p = subprocess.run([ODIN_CLIENT, "live", *luau_args(a, b)], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as e:
+        raise timed_out(e) from None
+    sys.stdout.write(p.stdout.replace("ok\n", ""))
+    assert p.returncode == 0 and p.stdout.endswith("ok\n"), p.stdout[-2000:] + p.stderr[-4000:]
+
+
+def test_odin_durable():
+    """What the Odin client, in process, was told is durable is there after its process is killed: a program embedding a
+    host writes to its local space, says so once it is told, and is killed at once; started anew, it reads it all."""
+    data = os.path.join(TMP, "odin-durable")
+    p = subprocess.Popen([ODIN_CLIENT, "write", data, "2000"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        said = p.stdout.readline().strip()
+        assert said == "durable", (said, p.stderr.read() if p.poll() is not None else "")
+    finally:
+        p.kill()  # this process alone, which this test started
+        p.wait()
+        p.stdout.close()
+        p.stderr.close()
+    got = subprocess.run([ODIN_CLIENT, "read", data], capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0 and got.stdout.strip() == "read 2000", got.stdout + got.stderr
+
+
 def timed_out(e):
     """What a process said before it was given up on: bytes, as Python keeps them, but text on Windows."""
     said = []
