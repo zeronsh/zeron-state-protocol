@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { open } from "../src/nodejs.ts";
-import { ASIDE, FLOCK, judgedByRoot, LOCK } from "../src/volume-node.ts";
+import { ASIDE, FLOCK, judgedByRoot, LOCK, NodeVolume } from "../src/volume-node.ts";
 import { BIN, ROOT, node as zspdNode, procs, zspd } from "./procs.ts";
 
 // `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
@@ -89,7 +89,8 @@ const killed = (p: ChildProcess) => new Promise<void>((done) => (p.exitCode !== 
   const space = zspd("create", dir);
   const running = await zspdNode("run", dir);
   await assert.rejects(open({ dir, ...quiet }), IN_USE);
-  await assert.rejects(open({ dir: join(dir, space), ...quiet }), IN_USE);
+  // In a device's directory, it is no device's at all, held or not (see host/local.odin's local_dir).
+  await assert.rejects(open({ dir: join(dir, space), ...quiet }), /in a device's directory/);
   const address = readFileSync(join(dir, "address"), "utf8");
   await killed(running.p);
   const d = await open({ dir: join(TMP, "node"), ...quiet });
@@ -102,21 +103,23 @@ const killed = (p: ChildProcess) => new Promise<void>((done) => (p.exitCode !== 
 }
 
 // zspd's commands that keep what is in a space's directory, with no node running, hold it as its store's holder would:
-// not beside a Node device kept there.
+// not beside this package holding it, as a store's volume does. (No device is opened there: it is in a device's
+// directory, and refused.)
 {
   const dir = join(TMP, "commands");
   const space = zspd("create", dir);
   const roster = join(TMP, "commands-roster");
   copyFileSync(join(dir, space, "roster"), roster);
   const before = readFileSync(join(dir, space, "roster"));
-  const d = await open({ dir: join(dir, space), ...quiet });
+  const d = new NodeVolume(join(dir, space));
+  await d.list(); // which holds it
   for (const args of [["scope", dir], ["peer", dir, roster]]) {
     const p = spawnSync(BIN, args, { encoding: "utf8", timeout: 30000 });
-    assert.equal(p.status, 1, `${args[0]} beside a device holding the space's directory: ${p.stdout}${p.stderr}`);
+    assert.equal(p.status, 1, `${args[0]} beside this package holding the space's directory: ${p.stdout}${p.stderr}`);
     assert.match(p.stderr, IN_USE);
   }
-  assert.deepEqual(readFileSync(join(dir, space, "roster")), before, "the roster was kept beside the device");
-  await d.close();
+  assert.deepEqual(readFileSync(join(dir, space, "roster")), before, "the roster was kept beside this package holding it");
+  d.close();
 }
 
 // Held where the system takes its path to be, as zspd holds it: `none/..` passed through, not made; and `..` after a link

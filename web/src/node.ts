@@ -250,11 +250,21 @@ export const LOCAL_STORES = "zsp-local";
  */
 export const LOCAL_MARK = "local-space";
 
-/** Refuses a store that is a device's local space, before anything of it is opened: see LOCAL_MARK. */
+/**
+ * The files a device's directory has its key in: zspd's, and this package's in Node (its store's two copies of what it
+ * keeps). A directory in one is a local space, or may be: see host/local.odin's local_dir, which zspd goes by too.
+ */
+export const DEVICE_KEYS = ["device.key", "device.0", "device.1"];
+
+export const NOT_A_DEVICE =
+  "is a device's local space, or in a device's directory, as every local space is: it is never opened as a device of its own, which could then be joined to a space and sent to its relays";
+
+/**
+ * Refuses a store that is a device's local space, zspd's or this package's, before anything of it is opened: see
+ * LOCAL_MARK. (In Node a store in a device's directory is refused too, as zspd refuses it: see nodejs.ts.)
+ */
 export async function notLocal(volume: Volume): Promise<void> {
-  if ((await volume.list()).includes(LOCAL_MARK)) {
-    throw new Error("this store is a device's local space, which is never opened as a device of its own: it would then be joined to a space, and sent to its relays");
-  }
+  if ((await volume.list()).includes(LOCAL_MARK)) throw new Error(`this store ${NOT_A_DEVICE}`);
 }
 
 // Each device's way to its local space's node, opened if it is not: for its tests, not its users, to whom it is never given

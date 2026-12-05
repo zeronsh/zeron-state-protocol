@@ -2,16 +2,17 @@
 // never leaves the device, whatever space the device is of; and, idle, it wakes nothing. `node test/local.ts`
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import dgram from "node:dgram";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Client, columns, type State } from "../src/client.ts";
 import { open } from "../src/nodejs.ts";
-import { localNodeOf, Node } from "../src/node.ts";
+import { LOCAL_MARK, localNodeOf, Node } from "../src/node.ts";
 import { NodeVolume } from "../src/volume-node.ts";
 import { loadModule } from "../src/wasm.ts";
-import { cleanUp, eventually, node, relayKeeps, TMP, zspd } from "./procs.ts";
+import { BIN, cleanUp, eventually, node, relayKeeps, TMP, zspd } from "./procs.ts";
 
 // `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
@@ -60,29 +61,36 @@ async function forbidSockets(f: (made: string[]) => Promise<void>): Promise<void
   }
 }
 
-const unhex = (s: string) => Uint8Array.from(s.match(/../g)!, (b) => parseInt(b, 16));
-const holds = (data: Uint8Array, what: Uint8Array) => Buffer.from(data.buffer, data.byteOffset, data.byteLength).includes(Buffer.from(what));
-const bytesOf = (data: unknown): Uint8Array =>
-  typeof data === "string" ? new TextEncoder().encode(data) : data instanceof Uint8Array ? data : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array();
+const sizeOf = (data: unknown): number =>
+  typeof data === "string" ? data.length : ArrayBuffer.isView(data) || data instanceof ArrayBuffer ? data.byteLength : data instanceof Blob ? data.size : 0;
 
+// What it can show: that a local space's node makes no WebSocket and binds no UDP port (any it made would fail the test,
+// or be counted); that no WebSocket the devices' own nodes make is for a local space, by its URL, the one part of what
+// goes out that is plain; and that writing a MiB in local spaces sends next to nothing from the devices, on WebSockets
+// and UDP alike. What it cannot: say what an encrypted frame or datagram holds. A local space's id or rows sealed in one,
+// as a device's own node would seal anything it was given, would look like any other; that the device's node is never
+// given them is what the bytes counted, and every other test here, stand for.
 async function neverLeaves(udp: boolean): Promise<void> {
   const at = (name: string) => join(TMP, `nl-${udp ? "udp" : "ws"}-${name}`);
-  // What the devices' own nodes send, on the WebSockets they are given; and every datagram sent, and port bound.
-  const said: Uint8Array[] = [];
+  // What the devices' own nodes send, on the WebSockets they are given, and where to; and every datagram, and port bound.
+  const urls: string[] = [];
   let bytes = 0;
   const Given = class extends globalThis.WebSocket {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols);
+      urls.push(String(url));
+    }
     override send(data: Parameters<WebSocket["send"]>[0]): void {
-      const b = bytesOf(data);
-      bytes += b.length;
-      said.push(b.slice());
+      bytes += sizeOf(data);
       super.send(data);
     }
   } as typeof WebSocket;
-  const datagrams: Uint8Array[] = [];
+  let datagrams = 0;
   let bound = 0;
   const { send, bind } = dgram.Socket.prototype;
   dgram.Socket.prototype.send = function (this: dgram.Socket, msg: unknown, ...rest: unknown[]) {
-    for (const m of Array.isArray(msg) ? msg : [msg]) datagrams.push(bytesOf(m).slice());
+    datagrams++;
+    for (const m of Array.isArray(msg) ? msg : [msg]) bytes += sizeOf(m);
     return (send as (...a: unknown[]) => void).call(this, msg, ...rest);
   } as typeof send;
   dgram.Socket.prototype.bind = function (this: dgram.Socket, ...args: unknown[]) {
@@ -120,18 +128,19 @@ async function neverLeaves(udp: boolean): Promise<void> {
         assert.throws(() => n.relay(relay.key, relay.url), /never joined, adopted, governed or given a relay/);
         assert.throws(() => n.admit(a.key === n.key ? b.key : a.key, 1), /governed/);
       }
+      // Quiet first: whatever the shared space still had to say, it has said.
+      await sleep(500);
+      const before = bytes;
       const MB = 1 << 20;
       for (let i = 0; i < 16; i++) await la.write(1, (ch) => ch.insert(Bytes, "a's own", i, { v: crypto.getRandomValues(new Uint8Array(MB / 16)) }));
       await lb.write(1, (ch) => ch.insert(Ui, "b's own", 1, { panel: "b's" }));
       await sleep(udp ? 3000 : 1000); // beacons and all
+      const sent = bytes - before;
+      assert(sent < 16 << 10, `${sent} bytes were sent, on WebSockets and UDP, as a MiB was written in local spaces`);
       assert.deepEqual(made, [], "a WebSocket was made but by a device's own node");
       assert.equal(bound, boundBefore, "a local space bound a UDP port");
-      if (udp) assert(datagrams.length > 0, "nothing was sent over UDP: the beacons were not looked at");
-      for (const s of spaces) {
-        const id = unhex(s);
-        for (const d of datagrams) assert(!holds(d, id) && !holds(d, new TextEncoder().encode(s)), "a datagram says a local space's id");
-        for (const d of said) assert(!holds(d, id) && !holds(d, new TextEncoder().encode(s)), "a relay was told a local space's id");
-      }
+      if (udp) assert(datagrams > 0, "nothing was sent over UDP: the beacons were not looked at");
+      for (const url of urls) for (const s of spaces) assert(!url.includes(s), `a WebSocket was made for a local space: ${url}`);
       // Each has its own, and nothing of the other's.
       assert.deepEqual(await rows(la, "b's own"), []);
       assert.deepEqual(await rows(lb, "a's own"), []);
@@ -349,14 +358,15 @@ const tests: Record<string, () => Promise<void>> = {
   async guarded() {
     const dir = join(TMP, "guarded");
     const squatter = await open({ dir: join(dir, "local"), udp: false, log: quiet });
-    const theirs = await squatter.create();
+    await squatter.create();
     await squatter.close();
+    const theirs = files(join(dir, "local"));
     const d = await open({ dir, udp: false, log: quiet });
     await assert.rejects(localNodeOf(d), /is not one, and may be a device.s own.*remove /);
     await d.close();
-    const after = await open({ dir: join(dir, "local"), udp: false, log: quiet });
-    assert.equal(after.space, theirs, "the device kept where a local space would be was changed");
-    await after.close();
+    // Nor, its directory now a device's, is it opened as a device again: it may be a local space, as far as anyone knows.
+    await assert.rejects(open({ dir: join(dir, "local"), udp: false, log: quiet }), /is a device's local space, or in a device's directory/);
+    assert.deepEqual(files(join(dir, "local")), theirs, "the device kept where a local space would be was changed");
 
     const other = join(TMP, "guarded-other");
     const e = await open({ dir: other, udp: false, log: quiet });
@@ -371,9 +381,46 @@ const tests: Record<string, () => Promise<void>> = {
     await e2.close();
   },
 
-  // A device opened at dir/local at the very moment dir's local space is, both empty: they hold the one directory by the
-  // one lock file, and each looks at what is there only holding it, so that never both are had. Whichever is had first
-  // keeps it; the other is refused, at once or once the first lets go and what it made is seen.
+  // zspd and this package keep their local spaces alike, by one rule, and neither opens the other's as a device: a
+  // directory marked as one (LOCAL_MARK, which both write), or in a device's directory of either kind, as every local
+  // space is, is refused, whatever is asked there, and nothing in it is changed.
+  async either_kind() {
+    const refused = (args: string[]) => {
+      const p = spawnSync(BIN, args, { encoding: "utf8" });
+      assert(p.status !== 0 && p.stderr.includes("is a device's local space"), `zspd ${args.join(" ")}: ${p.status} ${p.stderr}`);
+    };
+    // zspd, at this package's.
+    const w = join(TMP, "either-web");
+    const d = await open({ dir: w, udp: false, log: quiet });
+    const c = d.local();
+    await writable(c, "a client of the local space may write");
+    await c.write(1, (ch) => ch.insert(Ui, "panels", 1, { panel: "the web's" }));
+    await c.close();
+    await d.close();
+    const webs = join(w, "local");
+    const web = files(webs);
+    assert(LOCAL_MARK in web, "this package made a local space it did not mark");
+    for (const args of [["create", webs], ["run", webs, "--no-udp", "--listen=127.0.0.1:0"], ["key", webs]]) refused(args);
+    assert.deepEqual(files(webs), web, "zspd changed what this package's local space holds");
+
+    // This package, at zspd's: marked, as zspd makes them now; and not, as it made them before, known by its directory.
+    const z = join(TMP, "either-zspd");
+    zspd("create", z);
+    const zs = join(z, "local");
+    const native = files(zs);
+    assert(LOCAL_MARK in native, "zspd made a local space it did not mark");
+    for (const unmarked of [false, true]) {
+      if (unmarked) rmSync(join(zs, LOCAL_MARK));
+      const before = files(zs);
+      await assert.rejects(open({ dir: zs, udp: false, log: quiet }), /is a device's local space, or in a device's directory/);
+      assert.deepEqual(files(zs), before, "this package changed what zspd's local space holds");
+      if (unmarked) refused(["run", zs, "--no-udp", "--listen=127.0.0.1:0"]); // nor does zspd, by its directory
+    }
+  },
+
+  // A device opened at dir/local at the very moment dir's local space is, both empty: never both are had. Its parent a
+  // device's directory, the device is refused before anything; and were it not, they hold the one directory by the one
+  // lock file, and each looks at what is there only holding it.
   async raced() {
     for (let i = 0; i < 5; i++) {
       const dir = join(TMP, `raced-${i}`);

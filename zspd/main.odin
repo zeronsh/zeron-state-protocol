@@ -93,7 +93,7 @@ run :: proc() -> int {
 	}
 	dir := strings.clone(real)
 	if host.local_dir(dir) {
-		say(os.stderr, dir, " is the local space of the device in its parent directory: it is never opened as a device of its own, which could then be joined to a space and sent to its relays\n")
+		say(os.stderr, dir, " is a device's local space, or in a device's directory, as every local space is: it is never opened as a device of its own, which could then be joined to a space and sent to its relays\n")
 		return 1
 	}
 	rest := args[2:]

@@ -1,6 +1,7 @@
 package host
 
 import "core:crypto"
+import "core:encoding/hex"
 import "core:os"
 import "core:path/filepath"
 import "../zsp"
@@ -67,21 +68,38 @@ local_ensure :: proc(dir: string, secret: zsp.Key32) -> (id: zsp.Key32, ok: bool
 	bytes := zsp.roster_sign(&k, root, &d, context.temp_allocator) or_return
 	store := dir_hold(at) or_return // which makes it; and as whoever keeps a store there holds it
 	defer dir_unlock(store)
+	// Marked first, as the web's are (web/src/node.ts, LOCAL_MARK): nothing here is opened as a device from then on.
+	save(file_in(at, LOCAL_MARK), hex.encode(k.device[:], context.temp_allocator)) or_return
 	// Written last, and whole: until it is, there is no local space here, and the next try makes one afresh.
 	save(path, bytes) or_return
 	return id, true
 }
 
-// Whether a directory is where a device keeps its local space: <dir>/local of a directory with a device's key in it. Such
-// a one is never opened as a device of its own, which could then be joined to a space and dial its relays, or beacon:
-// zspd refuses it, whatever it is asked to do there. A local space is made only once its device has its key (see
-// local_ensure's callers), so what is made at <dir>/local before then is a device of its own, which its parent's
-// local_ensure then refuses as not this device's.
+// What says a directory is a device's local space, zspd's or the web's: a file of this name in it, saying the device's id
+// in hex, made before anything else there. One made before there was a mark is known by its parent (local_dir).
+LOCAL_MARK :: "local-space"
+
+// The files a device's directory has its key in: zspd's, and those of a device of the web's package in Node (its store's
+// two copies of what it keeps, web/src/store.ts).
+DEVICE_KEYS :: [?]string{"device.key", "device.0", "device.1"}
+
+// Whether a directory is, or may be, a device's local space, zspd's or the web's, as both have it: marked as one, or in a
+// device's directory, as every local space is (and nothing else there is to be opened as a device). Such a one is never
+// opened as a device of its own, which could then be joined to a space and dial its relays, or beacon: zspd refuses it,
+// whatever it is asked to do there, and so does the web's package in Node (web/src/node.ts, notLocal).
 @(require_results)
 local_dir :: proc(dir: string) -> bool {
+	if os.exists(file_in(dir, LOCAL_MARK)) {
+		return true
+	}
 	clean, _ := filepath.clean(dir, context.temp_allocator)
-	parent, base := filepath.split(clean)
-	return base == LOCAL_DIR && os.exists(file_in(parent, "device.key"))
+	parent, _ := filepath.split(clean)
+	for name in DEVICE_KEYS {
+		if os.exists(file_in(parent, name)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Says that the local space in `at` does not open, why, and what to do.
