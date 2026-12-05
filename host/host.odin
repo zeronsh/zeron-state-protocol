@@ -46,6 +46,7 @@ Host :: struct {
 	local:        ^Space, // the device's own, which nothing but its local clients is let near: see local.odin
 	local_refused: bool, // that it would not open, and was said: not tried again
 	streams:      [dynamic]^Stream,
+	inprocs:      [dynamic]^Inproc, // local clients in this process: see inproc.odin
 	handshaking:  int, // of them, with no session ready yet
 	failing:      int, // of them, whose WebSocket connection this end failed: see stream_fail
 	listener:     net.TCP_Socket,
@@ -58,6 +59,7 @@ Host :: struct {
 	loop:         ^nbio.Event_Loop,
 	waker:        Waker, // what host_stop wakes the loop by
 	more:         bool, // a stream had more to send than one turn's worth: the loop does not wait
+	turned:       bool, // host_turn has begun: dialers set up
 	methods:      map[string]Host_Method, // that the host answers itself, in-process: see host_serve
 	accepting:    ^nbio.Operation,
 	accept_paused: bool, // the system had no room for another connection: accepting waits (see stream_accepted)
@@ -493,33 +495,49 @@ host_init :: proc(h: ^Host, config: Config) -> (started: bool) {
 }
 
 host_run :: proc(h: ^Host) -> bool {
-	dialers_refresh(h)
-	ticks_woke()
 	for !sync.atomic_load(&h.stopping) {
-		h.more = false
-		host_settle(h)
-		if sync.atomic_load(&h.stopping) {
-			break // as settling found storage failed, or a stop came meanwhile: nothing would wake a wait for it
-		}
-		wait := nbio.NO_TIMEOUT
-		if due, ok := host_deadline(h); ok {
-			wait = max(time.tick_diff(time.tick_now(), due), 0)
-		}
-		if h.more {
-			wait = 0 // a stream had more to send than its turn: what came in meanwhile, and then its next turn
-		}
-		if loop_held_back() {
-			wait = 0 // what it holds back goes to the system only by a tick that does not wait
-		}
-		ticks_end()
-		if err := nbio.tick(wait); err != nil {
-			report(.Error, "the event loop failed")
-			return false
-		}
-		ticks_woke()
-		free_all(context.temp_allocator)
-		ticks_mark(.Free)
+		host_turn(h) or_return
 	}
+	return true
+}
+
+// One turn of the loop, as host_run takes them: everything that follows from what came is done, and then the loop waits
+// for what comes next, `most` at most, and takes it. For an embedder that turns the loop itself, as a game's frame does,
+// with what is in this process speaking to the host (inproc.odin) on its thread, between turns. False if the loop failed;
+// once the host is stopping, it does nothing more.
+host_turn :: proc(h: ^Host, most := nbio.NO_TIMEOUT) -> bool {
+	if sync.atomic_load(&h.stopping) {
+		return true
+	}
+	if !h.turned {
+		h.turned = true
+		dialers_refresh(h)
+		ticks_woke()
+	}
+	h.more = false
+	host_settle(h)
+	if sync.atomic_load(&h.stopping) {
+		return true // as settling found storage failed, or a stop came meanwhile: nothing would wake a wait for it
+	}
+	wait := most
+	if due, ok := host_deadline(h); ok {
+		until := max(time.tick_diff(time.tick_now(), due), 0)
+		wait = until if most == nbio.NO_TIMEOUT else min(most, until) // NO_TIMEOUT is -1: no less than any
+	}
+	if h.more {
+		wait = 0 // a stream had more to send than its turn: what came in meanwhile, and then its next turn
+	}
+	if loop_held_back() {
+		wait = 0 // what it holds back goes to the system only by a tick that does not wait
+	}
+	ticks_end()
+	if err := nbio.tick(wait); err != nil {
+		report(.Error, "the event loop failed")
+		return false
+	}
+	ticks_woke()
+	free_all(context.temp_allocator)
+	ticks_mark(.Free)
 	return true
 }
 
@@ -538,6 +556,9 @@ host_destroy :: proc(h: ^Host) {
 	for len(h.streams) > 0 {
 		stream_close(h.streams[0])
 	}
+	for len(h.inprocs) > 0 {
+		inproc_free(h.inprocs[0], gone = true) // told it ended, as a WebSocket's client is by its socket closing
+	}
 	udp_close(h)
 	for len(h.spaces) > 0 {
 		space_close(pop(&h.spaces))
@@ -551,6 +572,7 @@ host_destroy :: proc(h: ^Host) {
 		dialer_free(d)
 	}
 	delete(h.streams)
+	delete(h.inprocs)
 	delete(h.spaces)
 	delete(h.dialers)
 	delete(h.shared)
@@ -649,6 +671,7 @@ host_settle :: proc(h: ^Host) {
 		}
 		stream_flush(s)
 	}
+	inprocs_run(h)
 	ticks_mark(.Streams)
 	// And again, for what failed meanwhile, as keeping a roster a link or a relay brought: the host stops now, not when
 	// something next wakes it, and before a relay closes a space nobody is in, which would leave nothing to say so.
@@ -725,6 +748,9 @@ host_deadline :: proc(h: ^Host) -> (due: time.Tick, ok: bool) {
 	}
 	if h.accept_paused {
 		earliest(&due, &ok, h.accept_resume)
+	}
+	if inprocs_due(h) {
+		earliest(&due, &ok, time.tick_now()) // said since the loop last looked: taken at once
 	}
 	if h.handshaking > 0 || h.failing > 0 {
 		for s in h.streams {
