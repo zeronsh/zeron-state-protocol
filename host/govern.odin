@@ -39,6 +39,10 @@ Govern_Error :: enum {
 	No_Member, // the roster names no such device
 	Owner_Kept, // an owner holds the key that is the space, and nothing can take that back
 	Not_Owner, // only an owner can do that, or an admin who may read every scope
+	Bad_Key, // a device key no key can be wrapped for, as one of the few points of small order: no device's
+	Bad_Subject, // a subject is text: UTF-8
+	Serial_Exhausted, // the roster has changed as often as it can until its owners or admins next change
+	Too_Large, // the roster would be larger than one may be, which is sent whole
 	Unsound, // the roster would not be sound: only signed scopes may have readers who do not write
 	Bad_Url, // a relay's address is ws://host[:port][/path] or wss://, an IPv6 address in brackets, and nothing in it a space
 	Clock_Unknown, // how late the store here is could not be told: signed behind it, a change would be taken for older
@@ -48,6 +52,8 @@ Govern_Error :: enum {
 	No_Answer, // the node running in the directory did not answer: nothing was changed
 	Running, // a node runs in the directory, and nothing was given to hand it a roster with: nothing was changed
 	Storage, // the roster could not be kept
+	Relay, // a relay holds no keys, and is of no space
+	No_Change, // a Change that is none of them
 }
 
 // A change to a space's roster: one of the following.
@@ -132,10 +138,11 @@ key_of :: proc(secret: zsp.Key32) -> (key: Device_Key) {
 }
 
 // Makes a space this host's device owns, its first device, with one scope, 1, where it may read, write and call; and
-// opens it, as space_open does. Its id is the space's node.space.
+// opens it, as space_open does. Its id is the space's node.space. Should it not open, as report says, nothing is left of
+// it: its directory, made here and named by nobody yet, is removed, and .Failed returned.
 space_create :: proc(h: ^Host) -> (s: ^Space, err: Govern_Error) {
 	if h.relay {
-		return nil, .Failed // a relay holds no keys, and is of no space
+		return nil, .Relay
 	}
 	space, roster := first_roster(h.secret) or_return
 	name := string(hex.encode(space[:], context.temp_allocator))
@@ -150,8 +157,11 @@ space_create :: proc(h: ^Host) -> (s: ^Space, err: Govern_Error) {
 			return nil, .Storage
 		}
 	}
-	s = space_open(h, space)
-	return s, .None if s != nil else .Failed
+	if s = space_open(h, space); s == nil {
+		_ = os.remove_all(dir) // a space nobody knows of, which nothing else is of
+		return nil, .Failed
+	}
+	return s, .None
 }
 
 // Makes a space this device owns, as `zspd create` does, in the device's directory, which is then of it: and, as a node
@@ -214,6 +224,10 @@ first_roster :: proc(secret: zsp.Key32) -> (space: zsp.Key32, roster: []byte, er
 // as a roster a local client hands it is (zspd's commands hand one to zspd so), kept, and said to every peer from the
 // loop's next turn. Called on the loop's thread, between turns or within a callback, as anything that speaks to the
 // host is. Returns the scope made, for Add_Scope; else 0.
+//
+// What the roster changes follows from it before this returns, as it does when a peer brings one: callbacks may run
+// within it. A revoke ends the calls it no longer allows, whose handlers are told by on_fault there and then, the call
+// whose on_data this is called from among them; a handler freed in its on_fault is not to be touched once this returns.
 space_govern :: proc(s: ^Space, change: Change) -> (made: zsp.Scope, err: Govern_Error) {
 	n := &s.node
 	switch {
@@ -302,11 +316,24 @@ govern_sign :: proc(keys: ^zsp.Keyring, roster: ^zsp.Roster, space: zsp.Key32, n
 		}
 		append(&d.relays, zsp.Relay{c.key, url})
 	case:
-		return nil, 0, .Failed // no change at all
+		return nil, 0, .No_Change
 	}
-	signed: bool
-	if bytes, signed = zsp.roster_sign(keys, keys.root, &d, context.temp_allocator); !signed {
+	fault: zsp.Sign_Fault
+	bytes, fault = zsp.roster_sign_fault(keys, keys.root, &d, context.temp_allocator)
+	switch fault {
+	case .None:
+	case .Not_Owner:
 		return nil, 0, .Not_Owner
+	case .Not_Admin:
+		return nil, 0, .Not_Admin
+	case .Bad_Key:
+		return nil, 0, .Bad_Key
+	case .Bad_Subject:
+		return nil, 0, .Bad_Subject
+	case .Serial_Exhausted:
+		return nil, 0, .Serial_Exhausted
+	case .Too_Large:
+		return nil, 0, .Too_Large
 	}
 	parsed, sound := zsp.roster_parse(bytes, space)
 	if !sound {

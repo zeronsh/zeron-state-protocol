@@ -88,6 +88,23 @@ govern_in_process :: proc(t: ^testing.T) {
 	m := zsp.roster_member(&a.node.roster, w.keys[2].device)
 	testing.expect(t, m != nil && zsp.member_rights(m, 1) == {.Read, .Write, .Call} && zsp.member_rights(m, 2) == {} && string(m.subject) == "ann's phone")
 
+	// What cannot be signed is refused, saying why; and nothing changes.
+	serial := a.node.roster.serial
+	not_text := [2]byte{0xff, 0xfe}
+	_, err = space_govern(a, Set_Subject{w.keys[2].device, string(not_text[:])})
+	testing.expect_value(t, err, Govern_Error.Bad_Subject)
+	_, err = space_govern(a, Admit{{}, 1, {.Read, .Write}}) // a point of small order: no device's
+	testing.expect_value(t, err, Govern_Error.Bad_Key)
+	huge := strings.repeat("x", zsp.MAX_ROSTER)
+	defer delete(huge)
+	_, err = space_govern(a, Set_Subject{w.keys[2].device, huge})
+	testing.expect_value(t, err, Govern_Error.Too_Large)
+	_, err = space_govern(a, nil)
+	testing.expect_value(t, err, Govern_Error.No_Change)
+	testing.expect_value(t, a.node.roster.serial, serial)
+	_, err = space_create(&w.hosts[0])
+	testing.expect_value(t, err, Govern_Error.Relay)
+
 	// Something written before B came, for B to have once it joins.
 	write :: proc(s: ^Space, scope: zsp.Scope, n: u64) -> bool {
 		place: [24]byte

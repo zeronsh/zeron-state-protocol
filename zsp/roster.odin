@@ -759,6 +759,25 @@ keyring_rules :: proc(k: ^Keyring, r: ^Roster) -> bool {
 // key was kept from it is declared void, and those who can open what was sealed under it seal that again.
 @(require_results)
 roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := context.allocator) -> (bytes: []byte, ok: bool) {
+	fault: Sign_Fault
+	bytes, fault = roster_sign_fault(k, root, d, allocator)
+	return bytes, fault == .None
+}
+
+// Why a draft could not be signed.
+Sign_Fault :: enum u8 {
+	None,
+	Not_Owner, // only an owner may change who are owners and admins, or sign without every scope's keys
+	Not_Admin, // these keys may not sign the space's rosters
+	Bad_Key, // a device key no key can be wrapped for: one of the points of small order
+	Bad_Subject, // a subject that is not UTF-8
+	Serial_Exhausted, // as many rosters as one term may have, signed since its owners and admins last changed
+	Too_Large, // bigger than a roster may be, which is sent whole
+}
+
+// roster_sign, saying why not.
+@(require_results)
+roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := context.allocator) -> (bytes: []byte, fault: Sign_Fault) {
 	seed, owner := root.?
 	for &s in d.scopes {
 		if !s.known {
@@ -777,7 +796,7 @@ roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := con
 				continue
 			}
 			if !owner {
-				return
+				return nil, .Not_Owner
 			}
 			if i < len(s.closed) {
 				s.closed[i] = last
@@ -801,7 +820,9 @@ roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := con
 		seed = k.seed
 	}
 	sk: ed25519.Private_Key
-	ed25519.private_key_set_bytes(&sk, seed[:]) or_return
+	if !ed25519.private_key_set_bytes(&sk, seed[:]) {
+		return nil, .Not_Admin
+	}
 	defer ed25519.private_key_clear(&sk)
 	space, signer, eph_secret: Key32
 	ed25519.private_key_public_bytes(&sk, signer[:])
@@ -813,24 +834,33 @@ roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := con
 	term := d.term
 	if draft_recharters(d) {
 		if !owner {
-			return
+			return nil, .Not_Owner
 		}
 		term += 1
-		charter, admins = charter_sign(&sk, signer, seed, d, term) or_return
+		chartered: bool
+		if charter, admins, chartered = charter_sign(&sk, signer, seed, d, term); !chartered {
+			return nil, .Bad_Key
+		}
 	}
 	by: u64
 	if owner {
 		space = signer
 	} else {
-		i := slice.linear_search(admins, signer) or_return
+		i, admin := slice.linear_search(admins, signer)
+		if !admin {
+			return nil, .Not_Admin
+		}
 		by = u64(i) + 1
 		space = d.space
 	}
-	serial := serial_next(d, term) or_return
+	serial, numbered := serial_next(d, term)
+	if !numbered {
+		return nil, .Serial_Exhausted
+	}
 
 	current := make(map[Scope]Key32, context.temp_allocator)
 	w := make([dynamic]byte, allocator)
-	defer if !ok {
+	defer if fault != .None {
 		delete(w)
 	}
 	append(&w, ROSTER_MAGIC)
@@ -867,7 +897,7 @@ roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := con
 	write_varint(&w, u64(len(d.members)))
 	for m in d.members {
 		if !utf8.valid_string(string(m.subject)) {
-			return
+			return nil, .Bad_Subject
 		}
 		device, theirs := m.device, m.signer
 		append(&w, ..device[:])
@@ -891,7 +921,10 @@ roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := con
 		if len(m.grants) == 0 {
 			continue
 		}
-		wrap := wrap_key(eph_secret, m.device, eph, m.device) or_return
+		wrap, wrapped := wrap_key(eph_secret, m.device, eph, m.device)
+		if !wrapped {
+			return nil, .Bad_Key
+		}
 		for g in m.grants {
 			if g.until == 0 {
 				append_sealed(&w, wrap, u64(g.scope), current[g.scope])
@@ -911,10 +944,9 @@ roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := con
 	ed25519.sign(&sk, w[:], sig[:])
 	append(&w, ..sig[:])
 	if len(w) > MAX_ROSTER {
-		delete(w)
-		return nil, false
+		return nil, .Too_Large // let go of as it is deferred, once
 	}
-	return w[:], true
+	return w[:], .None
 }
 
 @(private)
