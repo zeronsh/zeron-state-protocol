@@ -230,7 +230,7 @@ said :: proc(err: host.Govern_Error, scope := "") -> bool {
 	switch err {
 	case .None:
 		return true
-	case .Failed, .No_Space, .No_Member, .Local, .Running:
+	case .Failed, .No_Space, .No_Member, .Local, .Running, .Relay, .No_Change:
 	case .Space_Unreadable:
 		why = "the space file could not be read (see README.md, on a store that will not open)"
 	case .Space_Exists:
@@ -249,6 +249,14 @@ said :: proc(err: host.Govern_Error, scope := "") -> bool {
 		why = "an owner holds the key that is the space, and nothing can take that back"
 	case .Not_Owner:
 		why = "only an owner can do that, or an admin who may read every scope"
+	case .Bad_Key:
+		why = "that key is no device's: no key can be wrapped for it"
+	case .Bad_Subject:
+		why = "a subject is text: UTF-8"
+	case .Serial_Exhausted:
+		why = "the roster has changed as often as it can until its owners or admins next change: nothing was changed"
+	case .Too_Large:
+		why = "that would make a roster larger than one may be: nothing was changed"
 	case .Unsound:
 		why = "that would make an unsound roster: only signed scopes may have readers who do not write"
 	case .Bad_Url:
