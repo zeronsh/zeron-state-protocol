@@ -90,6 +90,14 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	testing.expectf(t, ok && string(answer) == "ping", "no answer: %v", fault)
 	testing.expectf(t, took < 500 * time.Millisecond, "the answer took %v", took)
 	delete(answer)
+	// And the log begun, so that what is timed below is how soon the loop turns, not how long making the log's first
+	// file takes: on Windows, with every core busy, that alone was seen to take 50 to 690 ms, as long before the log was
+	// written on the host's threads as since.
+	ok, err = zc.write(second, 1, proc(ch: ^zc.Change, _: rawptr) {
+		zc.insert(ch, Layout, "before", 1, {{"panel", "top"}})
+	})
+	testing.expect(t, ok, err)
+	expect_flushed(t, second)
 
 	Seen :: struct {
 		rows:   int,
