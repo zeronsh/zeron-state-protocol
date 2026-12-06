@@ -35,6 +35,15 @@ late_by :: proc(t: ^testing.T, d: time.Duration, n := 40) -> time.Duration {
 // loop is busy; by the port's wait (on a loop without a timer) they fire some 14 ms late, on a system's clock left as
 // it is. Measured on Windows 11, the timer fires on the half millisecond, 0.5 ms late, and some 4 ms late on a machine
 // whose every CPU is busy; one for less than a millisecond may fire some milliseconds late.
+//
+// Each of its threads runs above the machine's other work (raise_for_timing), the control's too. Where every core is
+// busy with threads of their priority, none of them runs once woken until a quantum ends: neither a loop's, for its
+// timer's packet or its datagram's completion on its port, nor, on Windows Server, the control's. On GitHub's runners
+// (4 cores), with 8 threads spinning, unraised, the loop's 2 ms timeouts were 52 to 55 ms late at the median, the
+// control's waits as late, and the busy loop's turns up to 65 ms apart (124 ms with 16 spinning); raised, each 0.53 ms
+// late, and the turns under 0.1 ms apart. Unraised, what was timed was the machine's load, and how it fell: under the
+// suite there the timeouts were once 68 ms late where the control was 0.56 ms; and under a loaded suite on WING-PC the
+// busy loop did not go at all while they were timed, in 7 runs of 12 ("not busy meanwhile: 0 reads").
 @(test)
 loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	Busy :: struct {
@@ -43,6 +52,8 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	}
 	b: Busy
 	other := thread.create_and_start_with_poly_data(&b, proc(b: ^Busy) {
+		raised := raise_for_timing()
+		defer raised_restore(raised)
 		if nbio.acquire_thread_event_loop() != nil {
 			sync.atomic_store(&b.failed, true)
 			return
@@ -75,14 +86,16 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	for begun := time.tick_now(); sync.atomic_load(&b.went) == 0 && !sync.atomic_load(&b.failed) && time.tick_since(begun) < 5 * time.Second; {
 		time.sleep(time.Millisecond)
 	}
+	raised := raise_for_timing()
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	went := sync.atomic_load(&b.went)
 	had_timer := nbio.waits_timed_finely()
-	control := control_start()
+	control := control_start(raised = true)
 	fine := late_by(t, 2 * time.Millisecond)
 	went = sync.atomic_load(&b.went) - went
 	saw := control_stop(control)
 	nbio.release_thread_event_loop()
+	raised_restore(raised)
 	sync.atomic_store(&b.stop, true)
 	thread.join(other)
 	thread.destroy(other)
@@ -96,6 +109,8 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	}
 	c := Coarse{t = t}
 	coarse := thread.create_and_start_with_poly_data(&c, proc(c: ^Coarse) {
+		raised := raise_for_timing()
+		defer raised_restore(raised)
 		nbio.timer_fallback = true
 		if nbio.acquire_thread_event_loop() != nil {
 			c.failed = true
