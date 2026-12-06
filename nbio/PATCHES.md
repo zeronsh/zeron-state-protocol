@@ -491,3 +491,10 @@ None of these changes upstream's behaviour, so none has a repro.
 - **Symptom:** the system is given a `timeval` rather than a `linger`.
 - **Status:** no issue.
 - **Ours:** nothing here sets `.Linger` outside Windows (`tests/upstream/odin_8644` sets it, and runs on Windows).
+
+### The compiler's temporary folder, after `odin test` or `odin run` fails, on Windows
+- **Platform:** Windows.
+- **Symptom:** when the program it ran exits with a code other than 0, the compiler leaves its own `odin-<pid>-<n>` in the temporary folder. `./x test` reports it as `temp-left`, after the failure it follows.
+- **Upstream:** src/main.cpp ends with `gb_exit(subprocess_res)`, which on Windows is `ExitProcess`. That skips the `atexit` handler (`build_temp_cleanup`, src/linker.cpp) that removes the folder. Elsewhere `gb_exit` is `exit`, which runs it. Seen in 709b1cf.
+- **Status:** no issue.
+- **Ours:** nothing. It follows only a test that failed, which is reported on its own. docs/backlog.md has it.
