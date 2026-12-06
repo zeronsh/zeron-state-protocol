@@ -75,6 +75,16 @@ _Event_Loop :: struct {
 	timer_packet:  win.HANDLE,
 	timer_waiting: bool,      // the packet is tied to the timer and the port, and not yet taken from the port
 	timer_due:     time.Tick, // when the timer is set to fire, {} if it is not set
+	// ZSP: what a wake from another thread sets (_wake_up): an event, whose being set a wait completion packet puts on
+	// the port, as the timer's firing (its entry's `lpOverlapped` is `&l.wake`). Upstream woke the loop by an APC
+	// queued to its thread. A thread so woken, as one woken by a packet posted to its port, is given no boost, and
+	// where every core is busy waits for one to come free: on Windows Server, whose quanta are long, a median 40 ms on
+	// GitHub's runners, and over 100 ms. One woken by an event being set is boosted and runs at once, and so, it was
+	// measured, is one waiting on the port for the event's packet: 9 µs at the median, and 45 at most, with every
+	// core busy. The event keeps a wake until the packet is tied to it, which then goes on the port at once.
+	wake:          win.HANDLE,
+	wake_packet:   win.HANDLE,
+	wake_waiting:  bool, // the packet is tied to the event and the port, and not yet taken from the port
 	timeouts:      avl.Tree(^Operation),
 	thread:        win.HANDLE,
 	completed:     queue.Queue(^Operation),
@@ -201,6 +211,11 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 	}
 	defer if err != nil { win.CloseHandle(l.iocp); l.iocp = nil }
 
+	if err = wake_init(l); err != nil {
+		return
+	}
+	defer if err != nil { wake_destroy(l) }
+
 	// A handle on the socket driver, used to poll sockets for readiness.
 	iosb: win.IO_STATUS_BLOCK
 	status := win.NtCreateFile(
@@ -264,6 +279,51 @@ timer_destroy :: proc(l: ^Event_Loop) {
 	win.CloseHandle(l.timer_packet)
 	win.CloseHandle(l.timer)
 	l.timer, l.timer_packet = nil, nil
+}
+
+// ZSP: the loop's wake (see _Event_Loop.wake).
+wake_init :: proc(l: ^Event_Loop) -> General_Error {
+	l.wake = win.CreateEventW(nil, false, false, nil)
+	if l.wake == nil {
+		return General_Error(win.GetLastError())
+	}
+	if status := NtCreateWaitCompletionPacket(&l.wake_packet, win.GENERIC_ALL, nil); status != 0 {
+		win.CloseHandle(l.wake)
+		l.wake, l.wake_packet = nil, nil
+		return General_Error(win.RtlNtStatusToDosError(status))
+	}
+	return nil
+}
+
+wake_destroy :: proc(l: ^Event_Loop) {
+	// The packet's wait undone, and the packet taken from the port if it is there, as the timer's.
+	NtCancelWaitCompletionPacket(l.wake_packet, true)
+	win.CloseHandle(l.wake_packet)
+	win.CloseHandle(l.wake)
+	l.wake, l.wake_packet = nil, nil
+}
+
+// ZSP: the wake's packet tied to its event and the port, as the loop goes to wait, if it is not already: from then on
+// a wake puts it on the port, and one sent already, as the loop worked, puts it there at once.
+wake_arm :: proc(l: ^Event_Loop) -> General_Error {
+	if l.wake_waiting {
+		return nil
+	}
+	signaled: win.BOOLEAN
+	if status := win.NtAssociateWaitCompletionPacket(l.wake_packet, l.iocp, l.wake, nil, &l.wake, 0, 0, &signaled); status != 0 {
+		return General_Error(win.RtlNtStatusToDosError(status))
+	}
+	l.wake_waiting = true
+	return nil
+}
+
+// ZSP: whether a completion taken from the port is the wake's packet, which is then to be tied again.
+wake_fired :: #force_inline proc(l: ^Event_Loop, event: win.OVERLAPPED_ENTRY) -> bool {
+	if event.lpOverlapped != (^win.OVERLAPPED)(&l.wake) {
+		return false
+	}
+	l.wake_waiting = false
+	return true
 }
 
 @(private="package")
@@ -410,6 +470,7 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 			break
 		}
 		left := max((release_wait.? or_else RELEASE_WAIT) - time.tick_since(waiting_since), 0)
+		wake_arm(l) // ZSP: so that a wake ends the wait (see _Event_Loop.wake); else it ends in `left`
 		events: [64]win.OVERLAPPED_ENTRY
 		removed: win.ULONG
 		interrupted := false
@@ -421,7 +482,7 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 		}
 		sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
 		for event in events[:removed] {
-			if timer_fired(l, event) {
+			if timer_fired(l, event) || wake_fired(l, event) {
 				continue
 			}
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
@@ -448,7 +509,8 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 	}
 	sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
 	// A thread that handed this loop the last of its own may still be waking it, which reads this loop's state and
-	// thread: some instructions, after which nothing is handed here, as nothing of this loop's is under way.
+	// wake event (ZSP: upstream's, its thread): some instructions, after which nothing is handed here, as nothing of
+	// this loop's is under way.
 	for sync.atomic_load_explicit(&l.routing, .Acquire) > 0 {
 		win.SwitchToThread()
 	}
@@ -457,6 +519,7 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 	// port has of those now is handed on. One of those that completes once the port is closed reaches no loop: a
 	// handle is the loop's it was made on, or tied to, and is to be done with before that loop is let go of.
 	timer_destroy(l)
+	wake_destroy(l)
 	if l.afd != nil {
 		win.CloseHandle(l.afd)
 	}
@@ -467,7 +530,7 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 			break
 		}
 		for event in events[:removed] {
-			if timer_fired(l, event) {
+			if timer_fired(l, event) || wake_fired(l, event) {
 				continue
 			}
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
@@ -618,7 +681,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	}
 
 	// ZSP: with nothing under way, the tick waits all the same, as on Linux: for the caller's time (by the timer, see
-	// wait_for), or for a wake from another thread (an APC: _wake_up's, or an embedder's own, as the host's waker), or,
+	// wait_for), or for a wake from another thread (_wake_up's, by the loop's event, or an embedder's own APC), or,
 	// with NO_TIMEOUT, for that wake alone. Upstream returned at once (impl_windows.odin:198): a loop with nothing under
 	// way, as an embedded host's with only local clients, never slept, and its turns spun a core. A wake sent before
 	// the loop sleeps is kept (l.woken, see _wake_up), and the tick then does not wait: else one sent just before this
@@ -651,8 +714,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		ran ||= fired
 		wait = compute_wait(l, timeout, next_timeout, ran)
 
-		// ZSP: a wake sent before .Sleeping was stored, whose APC was not queued: the tick does not wait (see _wake_up).
-		// One sent after it is had by its APC, which ends the wait however soon it comes.
+		// ZSP: a wake sent before .Sleeping was stored, which did not set the event: the tick does not wait (see
+		// _wake_up). One sent after it sets the event, which ends the wait however soon it comes (see wake_arm).
 		if sync.atomic_exchange_explicit(&l.woken, false, .Seq_Cst) {
 			wait = 0
 		}
@@ -665,6 +728,11 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	// ZSP: the wait is the port's for nothing, and the timer's, to the microsecond, for a while (see _Event_Loop.timer).
 	actual_timeout := wait_for(l, wait)
 	waited := actual_timeout != 0
+	if waited {
+		if err = wake_arm(l); err != nil {
+			return
+		}
+	}
 
 	for {
 		events: [256]win.OVERLAPPED_ENTRY
@@ -693,7 +761,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 
 		for event in events[:entries_removed] {
 			assert(event.lpOverlapped != nil)
-			if timer_fired(l, event) {
+			if timer_fired(l, event) || wake_fired(l, event) {
 				continue
 			}
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
@@ -1351,11 +1419,12 @@ _wake_up :: proc(l: ^Event_Loop) {
 	// queued the APC only while the loop was .Sleeping, and dropped the wake otherwise: one sent after the loop's owner
 	// looked at what it was woken for, and before __tick stored .Sleeping, was lost, and a tick with nothing under way
 	// then waited for ever. Stored before the state is looked at, both sequentially consistent, as __tick stores
-	// .Sleeping before it takes this: either the tick finds the wake, or this finds it sleeping and queues the APC.
+	// .Sleeping before it takes this: either the tick finds the wake, or this finds it sleeping and sets the event.
+	// The event, not upstream's APC, so that the loop's thread is boosted and runs at once (see _Event_Loop.wake).
 	sync.atomic_store_explicit(&l.woken, true, .Seq_Cst)
 	_, exchanged := sync.atomic_compare_exchange_strong(&l.state, .Sleeping, .Waking)
 	if exchanged {
-		win.QueueUserAPC(proc "system" (Parameter: win.ULONG_PTR) {}, l.thread, 0)
+		win.SetEvent(l.wake)
 	}
 }
 
