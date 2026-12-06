@@ -11,13 +11,13 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "../tests/testlog"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 // What an event loop's waits for a time give: each ends when its time is up, not some milliseconds after, and a loop
 // with nothing due is woken by nothing. On Windows a wait was the completion port's, in whole milliseconds, which ends
 // on the system's clock interrupt, every 15.6 ms: a timeout of 5 ms fired some 15 ms after it was made, and so did each
 // of ZSP's own timers (an acknowledgement's delay, a probe). Each loop there now has a high-resolution timer for it
-// (nbio/PATCHES.md).
+// (odinlibs' nbio/PATCHES.md).
 
 // How much later than the system wakes a thread that sleeps, and puts off the loop's for others' (a Control, run beside
 // each test), timeouts may fire, at the median: 4 ms. What a busy machine costs is the control's, not counted against

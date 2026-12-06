@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:time"
 import hp "../host"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
 // A cell as it is held: its kind, stamp, whose it is where that is known, and its body, in one allocation.

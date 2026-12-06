@@ -3,7 +3,7 @@ package host
 import "core:testing"
 import "core:time"
 import "../pipe"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
 // A device whose own way to its relay is backed up holds its link's packets back, rather than handing them on to be

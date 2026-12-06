@@ -6,7 +6,7 @@ package main
 @(require) import "core:strings"
 import "core:time"
 import "../host"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
 // What bench/stalls.py runs zspd with, built with -define:ZSP_BENCH=true, and nothing otherwise: every procedure here

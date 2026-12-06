@@ -1,6 +1,6 @@
 package host
 
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 // What wakes the host's loop, from any thread: core:nbio's own, an eventfd's count, a kqueue event or, on Windows, an
 // event and the loop's flag (nbio/PATCHES.md, *A wake sent before the loop sleeps, lost*), which is kept until the loop

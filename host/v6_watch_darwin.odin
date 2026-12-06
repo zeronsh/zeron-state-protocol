@@ -4,7 +4,7 @@ package host
 import "core:c"
 import "core:net"
 import "core:sys/posix"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 foreign import system "system:System"
 

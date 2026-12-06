@@ -39,7 +39,7 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import "../../host"
-import "../../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../../zsp"
 
 METHOD :: "forward"

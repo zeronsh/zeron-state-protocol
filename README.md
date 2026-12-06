@@ -273,6 +273,11 @@ zsp = { git = "https://github.com/zeronsh/zeron-state-protocol", branch = "main"
 flags = ["-define:ODIN_NBIO_QUEUE_SIZE=256"] # as ZSP builds: a dependency's flags are not passed for it
 ```
 
+ZSP's event loop is [odinlibs](https://github.com/zeronsh/odinlibs)' `nbio`, which opm fetches with it, at the commit
+ZSP's `odin.lock` pins. A program has one odinlibs: if yours uses it too (`async`, `http`), its nbio is ZSP's, one
+package with one event loop to a thread. Depend on the same odinlibs ZSP does, or choose one for both with
+`[overrides]`, as opm refuses two different pins of one module.
+
 The repository is one module of several packages, so import the ones you use by their directory. Plain `libs:zsp` names
 the repository, which is no package:
 
@@ -294,7 +299,7 @@ To keep a node running beside your program, as an app keeps one in the backgroun
 `host_destroy` on a thread of their own, whose event loop the host takes; `host_stop`, from any thread, has `host_run`
 return. While it runs, the node is the host thread's alone: reach it as a client does, over WebSockets (`listen`), or
 by calls served in-process. `host.space_open` opens a space to sync.
-[examples/opm](examples/opm) is such a project, built and run by `./x test` where `opm` is installed.
+[examples/opm](examples/opm) is such a project, which uses nbio itself, built and run by `./x test`.
 
 ### Pairing a user's devices from an embedded Odin app
 
@@ -337,7 +342,8 @@ and what each application on a machine may do. Its examples are in [examples/](e
 ## Working on it
 
 `./x check` type-checks every platform, `./x test` runs everything, `./x sim 10000` runs ten thousand seeded networks that fragment, partition, crash, lose
-unsynced disk, disagree on the time, have rights given and taken away, and conflict, `./x crash <first> <seeds> [-define:ZSP_SEGMENT=65536 ...]` runs every sim that kills, cuts power or fails a disk at the sizes given, as the nightly sweep does, saying each seed that fails as the one command that runs it alone, `./x nat` punches through real NATs in network namespaces, `./x slow` watches a Durable Object sleep, `./x web` builds what a browser loads. Needs `odin` (the release `odin.toml` pins: `./x odin-release`), `wasm-ld`, `lune`, `luau-analyze`, `node` (24), `python3`, and
+unsynced disk, disagree on the time, have rights given and taken away, and conflict, `./x crash <first> <seeds> [-define:ZSP_SEGMENT=65536 ...]` runs every sim that kills, cuts power or fails a disk at the sizes given, as the nightly sweep does, saying each seed that fails as the one command that runs it alone, `./x nat` punches through real NATs in network namespaces, `./x slow` watches a Durable Object sleep, `./x web` builds what a browser loads. Needs [`opm`](https://github.com/zeronsh/opm), which `./x` has install what `odin.toml` depends on (odinlibs' nbio, in
+`.opm/`), `odin` (the release `odin.toml` pins: `./x odin-release`, or the one opm installs, `opm env`), `wasm-ld`, `lune`, `luau-analyze`, `node` (24), `python3`, and
 Chrome for the browser tests.
 
 ## License

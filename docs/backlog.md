@@ -250,8 +250,8 @@ These were seen along the way and not chased, on the user's call to stop hunting
 
 ## From the review of #219 (a tick that has called back doesn't wait)
 
-- **Done:** an idle embedded host never slept on macOS or Windows. See nbio/PATCHES.md, *A tick with nothing under way,
-  not waiting*.
+- **Done:** an idle embedded host never slept on macOS or Windows. See odinlibs' nbio/PATCHES.md, *A tick with nothing
+  under way, not waiting*.
 - **Linux still waits after calling back when io_uring answers ENOMEM.** `_flush_submissions` calls
   `_flush_completions(l, true)`, then submits again with the caller's full timeout. This is the bug #219 fixed, on a
   rare path.

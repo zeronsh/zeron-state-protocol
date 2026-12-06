@@ -18,7 +18,7 @@ import "core:strings"
 import "core:time"
 import "../host"
 import "../pipe"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
 USAGE :: `zspd - Zeron State Protocol node

@@ -1,7 +1,9 @@
 # ZSP as an opm package (github.com/zeronsh/opm). See "Using ZSP from another Odin project" in README.md.
 #
 # The repository is one module of several packages, imported by their directories: `libs:zsp/host`, `libs:zsp/zsp`, or
-# `pkg:github.com/zeronsh/zeron-state-protocol/host`. It has no dependencies of its own: nbio/ is vendored.
+# `pkg:github.com/zeronsh/zeron-state-protocol/host`. Its one dependency is odinlibs, for nbio, the event loop: imported as
+# `pkg:github.com/zeronsh/odinlibs/nbio`, so that a program that links ZSP beside odinlibs' async has one nbio, and one
+# event loop to a thread.
 
 [package]
 # Also what `opm build` and `opm run` name zspd's binary, at the root (ignored): not `zsp` nor `zspd`, which are
@@ -9,6 +11,9 @@
 name = "zeron-state-protocol"
 version = "0.1.0"
 module = "github.com/zeronsh/zeron-state-protocol"
+
+[dependencies]
+odinlibs = { git = "https://github.com/zeronsh/odinlibs", rev = "fd4a215297d9ef881ad4f1d284dae9c108f6b48e" }
 
 [build]
 src = "zspd"

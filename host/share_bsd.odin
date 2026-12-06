@@ -2,7 +2,7 @@
 package host
 
 import "core:net"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 // Lets others listen at the same port: on macOS and the BSDs, by SO_REUSEPORT.
 @(private)

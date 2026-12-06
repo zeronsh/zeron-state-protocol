@@ -3,7 +3,7 @@ package client
 import "core:net"
 import "core:strings"
 import "core:time"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../pipe"
 
 // A WebSocket to a node, as the other clients' are: dialled, upgraded, and then binary messages carrying the session's

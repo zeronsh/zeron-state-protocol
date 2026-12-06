@@ -10,6 +10,10 @@ The client speaks to the host in this process over its in-memory pipe, as any lo
 it may do is what the host's authenticator says. The local space is the device's own and never synced (host/local.odin):
 what a program keeps of itself, as a window's layout. A space to share is opened beside it with host.space_open, and a
 client of it with client.open_in_process; host.host_run serves clients and peers.
+
+It imports ZSP's event loop too, odinlibs' nbio, which opm fetched with ZSP, by its canonical path: one package, so that
+the host's loop is the one this thread's nbio has, as in a program that also runs odinlibs' async. Two copies of nbio
+would not build here (their Event_Loop two types), and would be two loops to a thread.
 */
 package main
 
@@ -19,6 +23,7 @@ import "core:time"
 import "libs:zsp/client"
 import "libs:zsp/host"
 import "libs:zsp/zsp"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 Layout := client.Table{client.string_column("panel", 16)}
 
@@ -57,6 +62,9 @@ write :: proc(dir: string, body: string) -> bool {
 	h: host.Host
 	host.host_init(&h, {dir = dir, authenticate = authenticate}) or_return
 	defer host.host_destroy(&h)
+	if h.loop != nbio.current_thread_event_loop() {
+		fail("the host's event loop is not the one this thread's nbio has")
+	}
 	c := client.local_space(&h, CREDENTIAL)
 	defer client.destroy(c)
 	client.wait_ready(c, 10 * time.Second) or_return

@@ -8,7 +8,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import win "core:sys/windows"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../tests/testlog"
 
 // Without an event loop on the thread, a socket or a file made for one, or one tied to one, is refused, as it is said

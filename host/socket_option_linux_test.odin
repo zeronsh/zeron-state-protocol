@@ -4,7 +4,7 @@ package host
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 // What Linux grants a buffer asked for: twice the size asked (for its own bookkeeping), within twice net.core.rmem_max
 // or wmem_max (socket(7)).

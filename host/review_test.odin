@@ -14,7 +14,7 @@ import "core:time"
 import "../find"
 import "../pipe"
 import "../tests/testlog"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
 // Each a reproduction from adversarial review, kept so that what it found stays found.
