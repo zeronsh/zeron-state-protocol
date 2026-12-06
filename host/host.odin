@@ -504,17 +504,27 @@ host_run :: proc(h: ^Host) -> bool {
 	return !h.loop_failed
 }
 
+// Within a turn of any host on this thread: which shares one event loop, that no turn of any host may turn again.
+@(private, thread_local)
+turning_here: bool
+
+// Whether this thread is within a turn of a host's: what waits for the loop may not, then.
+host_turning :: proc() -> bool {
+	return turning_here
+}
+
 // One turn of the loop, as host_run takes them: everything that follows from what came is done, and then the loop waits
 // for what comes next, `most` at most, and takes it. For an embedder that turns the loop itself, as a game's frame does,
 // with what is in this process speaking to the host (inproc.odin) on its thread, between turns. False, with nothing
 // done, once the host is stopping, as it is once its storage fails, or if the loop failed; and if called from within a
-// turn, as by what a local client in this process is told, which must not wait for the loop it is called from.
+// turn of any host on this thread, as by what a local client in this process is told, which must not wait for the loop
+// it is called from.
 host_turn :: proc(h: ^Host, most := nbio.NO_TIMEOUT) -> bool {
-	if sync.atomic_load(&h.stopping) || h.loop_failed || h.turning {
+	if sync.atomic_load(&h.stopping) || h.loop_failed || h.turning || turning_here {
 		return false
 	}
-	h.turning = true
-	defer h.turning = false
+	h.turning, turning_here = true, true
+	defer h.turning, turning_here = false, false
 	if !h.turned {
 		h.turned = true
 		dialers_refresh(h)
