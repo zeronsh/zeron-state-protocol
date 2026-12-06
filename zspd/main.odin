@@ -104,85 +104,64 @@ run :: proc() -> int {
 	case "key":
 		ok = print_key(dir)
 	case "scope":
-		ok = amend(dir, rest, proc(a: ^Admin, args: []string) -> bool {
-			id := zsp.draft_scope(&a.draft, {.Signed} if len(args) > 0 && args[0] == "signed" else {})
-			for m in a.draft.members {
-				if m.owner || m.admin {
-					zsp.draft_grant(&a.draft, m.device, m.signer, id, {.Read, .Write, .Call})
-				}
-			}
-			buf: [10]byte
-			a.said = strings.concatenate({strconv.write_uint(buf[:], u64(id), 10), "\n"}, context.temp_allocator) // once it is done
-			return true
-		})
+		ok = amend(dir, host.Add_Scope{signed = len(rest) > 0 && rest[0] == "signed"})
 	case "admit":
-		ok = len(rest) >= 2 && amend(dir, rest, proc(a: ^Admin, args: []string) -> bool {
-			key := parse_hex(args[0], 64) or_return
-			scope := parse_scope(a, args[1]) or_return
-			device, signer: zsp.Key32
-			copy(device[:], key)
-			copy(signer[:], key[32:])
-			rights := zsp.Rights{.Read, .Write, .Call}
-			for word in args[2:] {
-				switch word {
-				case "read":
-					rights -= {.Write, .Call}
-				case "vouch":
-					rights += {.Vouch}
-				case:
-					return false
-				}
+		if len(rest) < 2 {
+			break
+		}
+		key, keyed := parse_key(rest[0])
+		scope, scoped := parse_scope(rest[1])
+		rights := zsp.Rights{.Read, .Write, .Call}
+		known := true
+		for word in rest[2:] {
+			switch word {
+			case "read":
+				rights -= {.Write, .Call}
+			case "vouch":
+				rights += {.Vouch}
+			case:
+				known = false
 			}
-			zsp.draft_grant(&a.draft, device, signer, scope, rights)
-			return true
-		})
+		}
+		ok = keyed && scoped && known && amend(dir, host.Admit{key, scope, rights}, rest[1])
 	case "revoke":
-		ok = len(rest) >= 1 && amend(dir, rest, proc(a: ^Admin, args: []string) -> bool {
-			key := parse_hex(args[0], 64) or_return
-			device: zsp.Key32
-			copy(device[:], key)
-			if m := zsp.roster_member(&a.roster, device); m != nil && m.owner {
-				say(os.stderr, "an owner holds the key that is the space, and nothing can take that back\n")
-				return false
-			}
-			scope: zsp.Scope // every one
-			if len(args) > 1 {
-				scope = parse_scope(a, args[1]) or_return
-			}
-			zsp.draft_revoke(&a.draft, device, scope)
-			return true
-		})
+		if len(rest) < 1 {
+			break
+		}
+		key, keyed := parse_key(rest[0])
+		scope, scoped := zsp.Scope(0), true // every one
+		if len(rest) > 1 {
+			scope, scoped = parse_scope(rest[1])
+		}
+		ok = keyed && scoped && amend(dir, host.Revoke{device = key_device(key), scope = scope}, rest[1] if len(rest) > 1 else "")
 	case "subject":
-		ok = len(rest) == 2 && amend(dir, rest, proc(a: ^Admin, args: []string) -> bool {
-			key := parse_hex(args[0], 64) or_return
-			for &m in a.draft.members {
-				if string(m.device[:]) == string(key[:32]) {
-					m.subject = transmute([]byte)args[1]
-					return true
-				}
-			}
-			return false
-		})
+		if len(rest) != 2 {
+			break
+		}
+		key, keyed := parse_key(rest[0])
+		ok = keyed && amend(dir, host.Set_Subject{key_device(key), rest[1]})
 	case "members":
 		ok = members(dir)
 	case "admin":
-		ok = len(rest) >= 1 && amend(dir, rest, proc(a: ^Admin, args: []string) -> bool {
-			return appoint(a, args[0], false, len(args) < 2 || args[1] != "off")
-		})
+		if len(rest) < 1 {
+			break
+		}
+		key, keyed := parse_key(rest[0])
+		ok = keyed && amend(dir, host.Set_Admin{key, len(rest) < 2 || rest[1] != "off"})
 	case "owner":
-		ok = len(rest) == 1 && amend(dir, rest, proc(a: ^Admin, args: []string) -> bool {
-			return appoint(a, args[0], true, true)
-		})
+		if len(rest) != 1 {
+			break
+		}
+		key, keyed := parse_key(rest[0])
+		ok = keyed && amend(dir, host.Add_Owner{key})
 	case "relay":
-		ok = len(rest) == 2 && amend(dir, rest, proc(a: ^Admin, args: []string) -> bool {
-			key := parse_hex(args[0], 32) or_return
-			r: zsp.Relay
-			copy(r.key[:], key)
-			r.url = space_url(args[1], a.space)
-			relay_url(r.url) or_return
-			append(&a.draft.relays, r)
-			return true
-		})
+		if len(rest) != 2 {
+			break
+		}
+		key, keyed := parse_hex(rest[0], 32)
+		relay: zsp.Key32
+		copy(relay[:], key)
+		ok = keyed && amend(dir, host.Add_Relay{relay, rest[1]})
 	case "join":
 		ok = len(rest) == 3 && join(dir, rest[0], rest[1], rest[2])
 	case "peer":
@@ -200,54 +179,26 @@ run :: proc() -> int {
 	return 0
 }
 
-Admin :: struct {
-	keys:   zsp.Keyring,
-	roster: zsp.Roster,
-	draft:  zsp.Draft,
-	space:  string,
-	said:   string, // to standard output, once the change is made
+// A device's key, as `zspd key` prints it: its own and its signer's.
+parse_key :: proc(text: string) -> (key: host.Device_Key, ok: bool) {
+	bytes := parse_hex(text, 64) or_return
+	copy(key[:], bytes)
+	return key, true
 }
 
-// An admin or owner draws up rosters, and so must hold every scope's keys: to read, write and call in each, beside
-// whatever it may do there already, which is never taken away by this.
-appoint :: proc(a: ^Admin, key: string, owner, yes: bool) -> bool {
-	bytes := parse_hex(key, 64) or_return
-	device, signer: zsp.Key32
-	copy(device[:], bytes)
-	copy(signer[:], bytes[32:])
-	if yes {
-		for s in a.draft.scopes {
-			rights := zsp.Rights{.Read, .Write, .Call}
-			for m in a.draft.members {
-				for g in m.grants {
-					if m.device == device && g.scope == s.id && g.until == 0 {
-						rights += g.rights
-					}
-				}
-			}
-			zsp.draft_grant(&a.draft, device, signer, s.id, rights)
-		}
-	}
-	for &m in a.draft.members {
-		if m.device == device {
-			m.owner ||= owner
-			m.admin = yes if !owner else m.admin
-			return true
-		}
-	}
-	return false
+// Which device a key is: its first half.
+key_device :: proc(key: host.Device_Key) -> (device: zsp.Key32) {
+	key := key
+	copy(device[:], key[:32])
+	return
 }
 
-// A scope of the space, by its number: never one that would be taken for another, as 2^32 + 1 for 1, nor 0, which is
-// every scope.
-parse_scope :: proc(a: ^Admin, text: string) -> (scope: zsp.Scope, ok: bool) {
+// A scope, by its number: never one that would be taken for another, as 2^32 + 1 for 1, nor 0, which is every scope.
+// Whether the space has it, the roster says (host.Govern_Error.No_Scope).
+parse_scope :: proc(text: string) -> (scope: zsp.Scope, ok: bool) {
 	n, parsed := strconv.parse_u64(text)
 	if parsed && n > 0 && n <= u64(max(u32)) {
-		for s in a.draft.scopes {
-			if s.id == zsp.Scope(n) {
-				return s.id, true
-			}
-		}
+		return zsp.Scope(n), true
 	}
 	say(os.stderr, "the space has no scope ", text, "\n")
 	return
@@ -272,82 +223,84 @@ to_hex :: proc(b: []byte) -> string {
 	return string(hex.encode(b, context.temp_allocator))
 }
 
-// The directory, held while a command changes what a node there keeps: which space it is of, and where it meets the
-// others. A node running there is left to itself, and the command fails; none starts meanwhile, nor does another such
-// command make what this one is making. The commands that change a space's roster speak to the node running there
-// instead, or keep the roster themselves with none running (see amend); those that only read, read files that are only
-// ever replaced whole.
-Held :: struct {
-	start: host.File_Lock,
-	lock:  host.Dir_Lock,
-}
-
-hold :: proc(dir: string) -> (held: Held, ok: bool) {
-	held.start = host.dir_starting(dir) or_return
-	lock, locked := host.dir_hold(dir)
-	if !locked {
-		host.dir_started(held.start)
-		return
+// Says why governing failed, as each command has always said it; nothing for what the host has said already, or what
+// there is nothing more to say of. Whether it did not fail.
+said :: proc(err: host.Govern_Error, scope := "") -> bool {
+	why := ""
+	switch err {
+	case .None:
+		return true
+	case .Failed, .No_Space, .No_Member, .Local, .Running:
+	case .Space_Unreadable:
+		why = "the space file could not be read (see README.md, on a store that will not open)"
+	case .Space_Exists:
+		why = "there is a space here already"
+	case .Roster_Unreadable:
+		why = "the roster kept here cannot be read"
+	case .Keys_Unreadable:
+		why = "the keys kept here cannot be read (see README.md, on a store that will not open)"
+	case .Not_Member:
+		why = "this device does not belong to the space"
+	case .Not_Admin:
+		why = "this device is not an admin of the space"
+	case .No_Scope:
+		why = strings.concatenate({"the space has no scope ", scope}, context.temp_allocator)
+	case .Owner_Kept:
+		why = "an owner holds the key that is the space, and nothing can take that back"
+	case .Not_Owner:
+		why = "only an owner can do that, or an admin who may read every scope"
+	case .Unsound:
+		why = "that would make an unsound roster: only signed scopes may have readers who do not write"
+	case .Bad_Url:
+		why = "a relay's address is ws://host[:port][/path] or wss://, an IPv6 address in brackets, and nothing in it a space"
+	case .Clock_Unknown:
+		why = "how late the store here is could not be told"
+	case .Changed:
+		why = "the roster kept here was changed meanwhile, as by another command: nothing was changed"
+	case .Later_Kept:
+		why = "a later roster of the space is kept here already: nothing was changed"
+	case .Not_Taken:
+		why = "the node running here would not take it: it has a later roster, or one this does not follow from; nothing was changed"
+	case .No_Answer:
+		why = "the node running here did not answer: nothing was changed"
+	case .Storage:
+		why = "could not keep the roster"
 	}
-	held.lock = lock
-	return held, true
-}
-
-let_go :: proc(held: Held) {
-	host.dir_unlock(held.lock)
-	host.dir_started(held.start)
+	if why != "" {
+		say(os.stderr, why, "\n")
+	}
+	return false
 }
 
 // Makes a space here, unless there is one already.
 create :: proc(dir: string) -> bool {
-	held := hold(dir) or_return
-	defer let_go(held)
-	secret := host.device_secret(dir, true) or_return
-	switch host.file_there(in_dir(dir, "space")) {
-	case .Read:
-		say(os.stderr, "there is a space here already\n")
-		return false
-	case .Failed:
+	space, err := host.dir_create(dir)
+	#partial switch err {
+	case .None:
+		say(os.stdout, to_hex(space[:]), "\n")
+		return true
+	case .Space_Unreadable:
 		say(os.stderr, "could not tell whether there is a space here\n")
 		return false
-	case .Absent:
+	case .Space_Exists:
+		return said(err)
 	}
-	root: zsp.Key32
-	crypto.rand_bytes(root[:])
-	space := zsp.ed25519_public(root)
-	k: zsp.Keyring
-	zsp.keyring_init(&k, secret)
-	none: zsp.Roster
-	d := zsp.draft_from(&none, host.now_ms() << 16)
-	home := zsp.draft_scope(&d)
-	zsp.draft_grant(&d, k.device, k.signer, home, {.Read, .Write, .Call}).owner = true
-	bytes := zsp.roster_sign(&k, root, &d, context.temp_allocator) or_return
-	name := to_hex(space[:])
-	store := host.dir_hold(in_dir(dir, name)) or_return // which makes it
-	defer host.dir_unlock(store)
-	host.save(in_dir(in_dir(dir, name), "roster"), bytes) or_return
-	host.save(in_dir(dir, "space"), transmute([]byte)name) or_return
-	_, _ = host.local_ensure(dir, secret) // one that is not to be had is said, and the device goes on without it
-	say(os.stdout, name, "\n")
-	return true
+	return false // said by the host, if at all
 }
 
 print_key :: proc(dir: string) -> bool {
-	secret := host.device_secret(dir) or_return
-	k: zsp.Keyring
-	zsp.keyring_init(&k, secret)
-	say(os.stdout, to_hex(k.device[:]), to_hex(k.signer[:]), "\n")
+	key := host.dir_device_key(dir) or_return
+	say(os.stdout, to_hex(key[:]), "\n")
 	return true
 }
 
 // A line for each device: its key, what it may do, and whose it is.
 members :: proc(dir: string) -> bool {
-	space, name := read_space(dir) or_return
-	data, read := host.read_file(in_dir(in_dir(dir, name), "roster"), context.temp_allocator)
-	if !read {
-		return false
+	r, err := host.dir_roster(dir)
+	if err != .None {
+		return err == .Space_Unreadable && said(err)
 	}
-	r := zsp.roster_parse(data, space) or_return
+	defer zsp.roster_destroy(&r)
 	for &m in r.members {
 		if !zsp.member_active(&m) {
 			continue
@@ -365,154 +318,38 @@ members :: proc(dir: string) -> bool {
 	return true
 }
 
+// Which space this directory is of, as create, join and peer keep it: said if it could not be read.
 read_space :: proc(dir: string) -> (space: zsp.Key32, name: string, ok: bool) {
-	data, read := host.read_file_said(in_dir(dir, "space"), context.temp_allocator)
-	if read == .Failed {
-		say(os.stderr, "the space file could not be read (see README.md, on a store that will not open)\n")
+	err: host.Govern_Error
+	space, name, err = host.dir_space(dir)
+	if err == .Space_Unreadable {
+		said(err)
 	}
-	if read != .Read {
-		return
-	}
-	name = strings.trim_space(string(data))
-	bytes := parse_hex(name, 32) or_return
-	copy(space[:], bytes)
-	return space, name, true
+	return space, name, err == .None
 }
 
 // Publishes an amended roster: to the node running here, and through it to everyone; or, with none running, to disk,
-// for the node to read when it starts. Which it is, the directory's lock says (see host/hold.odin), not whether anything
-// answers where a node once said it listens, which may be another by now: a node that is starting is waited for until it
-// has said where it listens, and none starts while the roster is kept here. One running that does not answer is told
-// nothing, and nothing is changed: kept here beside it, a roster would be taken only at its next start, and roster.old
-// would by then not be the one it followed.
-amend :: proc(dir: string, args: []string, change: proc(a: ^Admin, args: []string) -> bool) -> bool {
-	start := host.dir_starting(dir) or_return
-	lock, held, kind := host.dir_try(dir)
-	running := held == .In_Use
-	if running {
-		host.dir_started(start) // and so it has said where it listens, and nothing changes which space it is of
+// for the node to read when it starts (see host.dir_govern). A scope made is said on standard output, once it is done.
+amend :: proc(dir: string, change: host.Change, scope := "") -> bool {
+	made, err := host.dir_govern(dir, change, {clock = running_clock, hand = announce})
+	if err == .None && made != 0 {
+		buf: [10]byte
+		say(os.stdout, strconv.write_uint(buf[:], u64(made), 10), "\n")
 	}
-	defer if !running {
-		host.dir_started(start) // once the roster is kept, which a node starting meanwhile waits for
-	}
-	defer if held == .Held {
-		host.dir_unlock(lock)
-	}
-	if !running && held != .Held {
-		host.hold_report(dir, held, kind)
-		return false
-	}
-	// Which space this is, read only now: a command that changes it holds the directory meanwhile.
-	space, name := read_space(dir) or_return
-	space_dir := in_dir(dir, name)
-	// With no node running, the space's own directory is held too, as whoever keeps a store there would hold it, a Node
-	// device pointed at it among them: its store is looked at, and its roster kept, only by one at a time.
-	store: host.Dir_Lock
-	if !running {
-		store = host.dir_hold(space_dir) or_return
-	}
-	defer if !running {
-		host.dir_unlock(store)
-	}
-	secret := host.device_secret(dir, held == .Held) or_return
-	a: Admin
-	a.space = name
-	zsp.keyring_init(&a.keys, secret)
-	data, read := host.read_file(in_dir(space_dir, "roster"), context.temp_allocator)
-	if read {
-		a.roster, read = zsp.roster_parse(data, space)
-	}
-	if !read {
-		say(os.stderr, "the roster kept here cannot be read\n")
-		return false
-	}
-	switch kept, have_keys := host.read_file_said(in_dir(space_dir, "keys"), context.temp_allocator); have_keys {
-	case .Read:
-		zsp.keyring_load(&a.keys, kept)
-	case .Failed:
-		say(os.stderr, "the keys kept here cannot be read (see README.md, on a store that will not open)\n")
-		return false
-	case .Absent:
-	}
-	if !zsp.roster_unwrap(&a.keys, &a.roster) {
-		say(os.stderr, "this device does not belong to the space\n")
-		return false
-	}
-	if !zsp.keyring_rules(&a.keys, &a.roster) {
-		say(os.stderr, "this device is not an admin of the space\n")
-		return false
-	}
-	// No earlier than anything the store has seen: as the node running here says, whose store is its alone; or as the
-	// store says, nobody running it.
-	clock := u64(0)
-	if running {
-		clock = running_clock(dir)
-	} else if kept, told := host.clock_of(space_dir); told {
-		clock = kept
-	} else {
-		// Signed behind what the store has committed, a change would be taken for older than what it changes.
-		say(os.stderr, "how late the store here is could not be told\n")
-		return false
-	}
-	a.draft = zsp.draft_from(&a.roster, max(host.now_ms() << 16, clock))
-	change(&a, args) or_return
-	bytes, signed := zsp.roster_sign(&a.keys, a.keys.root, &a.draft, context.temp_allocator)
-	if !signed {
-		say(os.stderr, "only an owner can do that, or an admin who may read every scope\n")
-		return false
-	}
-	if _, sound := zsp.roster_parse(bytes, space); !sound {
-		say(os.stderr, "that would make an unsound roster: only signed scopes may have readers who do not write\n")
-		return false
-	}
-	if !running {
-		kept, ok := host.roster_keep(space_dir, space, bytes, data)
-		if !ok {
-			say(os.stderr, "could not keep the roster\n")
-		} else if !kept {
-			say(os.stderr, "the roster kept here was changed meanwhile, as by another command: nothing was changed\n")
-		} else {
-			say(os.stdout, a.said)
-		}
-		return kept
-	}
-	// The node running here keeps what it takes, and the roster it follows, itself: kept here first, roster.old would be
-	// this one by the time the node kept it, and one the node would not take would be kept in place of the one it has.
-	answered, _ := announce(dir, bytes)
-	switch {
-	case taken(space_dir, bytes):
-		say(os.stdout, a.said)
-		return true
-	case answered:
-		say(os.stderr, "the node running here would not take it: it has a later roster, or one this does not follow from; nothing was changed\n")
-	case:
-		say(os.stderr, "the node running here did not answer: nothing was changed\n")
-	}
-	return false
+	return said(err, scope)
 }
 
 // Hands a roster to the node running here, if one is, so that the change takes effect at once: whether it answered,
-// having read it, and whether there was one. One that is there but does not answer, as a busy one may not at once, is
-// asked again.
-announce :: proc(dir: string, roster: []byte) -> (answered, reached: bool) {
+// having read it. One that is there but does not answer, as a busy one may not at once, is asked again.
+announce :: proc(dir: string, roster: []byte) -> (answered: bool) {
 	for _ in 0 ..< 3 {
+		reached: bool
 		_, answered, reached = speak(dir, roster)
 		if answered || !reached {
 			return
 		}
 	}
 	return
-}
-
-// Whether the node running here has taken a roster, as what it keeps says: it keeps one before it answers whoever handed
-// it over. The one before what it keeps, if another came at once after.
-taken :: proc(space_dir: string, roster: []byte) -> bool {
-	for name in ([]string{"roster", "roster.old"}) {
-		if kept, read := host.read_file(in_dir(space_dir, name), context.temp_allocator); read && string(kept) == string(roster) {
-			return true
-		}
-	}
-	return false
 }
 
 // What the node running here, if one is, thinks the time is: no earlier than anything it has seen.
@@ -597,65 +434,35 @@ speak :: proc(dir: string, roster: []byte) -> (clock: u64, ok: bool, reached: bo
 	}
 }
 
+// Becomes a device of a space that has admitted this one, or will, by the relay it meets the others at.
 join :: proc(dir, space, relay_key, url: string) -> bool {
-	held := hold(dir) or_return
-	defer let_go(held)
-	secret := host.device_secret(dir, true) or_return
-	_ = parse_hex(space, 32) or_return
-	_ = parse_hex(relay_key, 32) or_return
-	relay_url(space_url(url, space)) or_return
-	if !os.is_dir(in_dir(dir, space)) {
-		host.dir_make(in_dir(dir, space)) or_return
+	id, relay: zsp.Key32
+	bytes := parse_hex(space, 32) or_return
+	copy(id[:], bytes)
+	bytes = parse_hex(relay_key, 32) or_return
+	copy(relay[:], bytes)
+	#partial switch err := host.dir_join(dir, id, relay, url); err {
+	case .None:
+		return true
+	case .Bad_Url:
+		return said(err)
 	}
-	host.save(in_dir(dir, "space"), transmute([]byte)space) or_return
-	host.save(in_dir(dir, "relay"), transmute([]byte)strings.concatenate({relay_key, " ", space_url(url, space)}, context.temp_allocator)) or_return
-	_, _ = host.local_ensure(dir, secret) // one that is not to be had is said, and the device goes on without it
-	return true
+	return false // said by the host, if at all
 }
 
-// Whether a relay's address is one a device can dial: said now, rather than by every device that cannot.
-relay_url :: proc(url: string) -> bool {
-	if _, ok := pipe.url_parse(url); !ok {
-		say(os.stderr, "a relay's address is ws://host[:port][/path] or wss://, an IPv6 address in brackets, and nothing in it a space\n")
-		return false
-	}
-	return true
-}
-
-// Where a relay keeps a space. A query the relay's proxy wants stays at the end.
-space_url :: proc(url, space: string) -> string {
-	base, query := url, ""
-	if i := strings.index_byte(url, '?'); i >= 0 {
-		base, query = url[:i], url[i:]
-	}
-	return strings.concatenate({strings.trim_suffix(base, "/"), "/", space, query}, context.temp_allocator)
-}
-
+// Becomes a device of a space by a roster file alone.
 join_from_roster :: proc(dir, file: string) -> bool {
-	held := hold(dir) or_return
-	defer let_go(held)
-	secret := host.device_secret(dir, true) or_return
 	data, read := host.read_file(file, context.temp_allocator)
-	if !read || len(data) < 38 {
+	if !read {
 		return false
 	}
-	space: zsp.Key32
-	copy(space[:], data[6:])
-	roster := zsp.roster_parse(data, space) or_return
-	zsp.roster_destroy(&roster)
-	name := to_hex(space[:])
-	store := host.dir_hold(in_dir(dir, name)) or_return // which makes it; and as whoever keeps a store there holds it
-	defer host.dir_unlock(store)
-	// As any roster is kept: never one older than is kept here, which would undo what was done since.
-	if kept, ok := host.roster_keep(in_dir(dir, name), space, data); !ok {
-		return false
-	} else if !kept {
-		say(os.stderr, "a later roster of the space is kept here already: nothing was changed\n")
-		return false
+	#partial switch err := host.dir_peer(dir, data); err {
+	case .None:
+		return true
+	case .Later_Kept:
+		return said(err)
 	}
-	host.save(in_dir(dir, "space"), transmute([]byte)name) or_return
-	_, _ = host.local_ensure(dir, secret) // one that is not to be had is said, and the device goes on without it
-	return true
+	return false // said by the host, if at all
 }
 
 // This consumer's whole notion of authentication.
@@ -835,26 +642,17 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 // so soundly, which is said if not. One that could not be read is not none: gone without it, quietly, the node would
 // keep nothing there, and nobody would know.
 kept_relay :: proc(dir: string) -> (key: zsp.Key32, url: string, have: bool, sound: bool) {
-	line, read := host.read_file_said(in_dir(dir, "relay"), context.temp_allocator)
-	switch read {
-	case .Absent:
-		return key, "", false, true
+	err: host.Govern_Error
+	key, url, have, err = host.dir_relay(dir)
+	#partial switch err {
 	case .Failed:
 		say(os.stderr, "the relay file could not be read (see README.md, on a store that will not open)\n")
 		return
-	case .Read:
-	}
-	parts := strings.fields(string(line), context.temp_allocator)
-	if len(parts) != 2 {
+	case .Unsound:
 		say(os.stderr, "the relay file makes no sense\n")
 		return
 	}
-	bytes, hexed := parse_hex(parts[0], 32)
-	if !hexed {
-		return key, "", false, true // as before: a key that is not one is dialled by nobody
-	}
-	copy(key[:], bytes)
-	return key, strings.clone(parts[1]), true, true
+	return key, strings.clone(url) if have else "", have, true
 }
 
 // The token local clients present: made only where there certainly is none, and never in place of one, which a client
