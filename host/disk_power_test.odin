@@ -1245,13 +1245,16 @@ roll_from_zero_to_one_keeps_zero_first :: proc(t: ^testing.T) {
 segments_are_asked_of_in_the_logs_order :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
 	dir, err := os.make_directory_temp(base, "zsp-listed-*", context.allocator)
-	testing.expect(t, err == nil)
+	if !testing.expect(t, err == nil) {
+		return
+	}
 	defer delete(dir)
 	defer os.remove_all(dir)
 	defer power_reset()
-	// Made out of order, and many, so that no system here lists them in order by chance but one that sorts them.
+	// Made out of order, and many, so that no system here lists them in order by chance but one that sorts them; and
+	// two whose names' order is not their numbers', ffffffff.log after 100000000.log, for a system that lists by name.
 	made := File_Disk{dir = dir}
-	for n in ([]u64{9, 3, 14, 0, 7, 12, 1, 5, 15, 10, 2, 8, 13, 4, 11, 6}) {
+	for n in ([]u64{9, 3, 14, 0, 0x1_0000_0000, 7, 12, 1, 5, 15, 0xffff_ffff, 10, 2, 8, 13, 4, 11, 6}) {
 		testing.expect(t, os.write_entire_file(segment_path(&made, n), []byte{1}) == nil)
 	}
 	h: Host
@@ -1266,7 +1269,7 @@ segments_are_asked_of_in_the_logs_order :: proc(t: ^testing.T) {
 	testing.expect(t, file_disk_open(&d, dir))
 	d.host = &h
 	disk := file_disk(&d)
-	in_order := []u64{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	in_order := []u64{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0xffff_ffff, 0x1_0000_0000}
 
 	// Replayed from segment 4 on: each from there made durable by the next sync, in turn.
 	testing.expect(t, disk.log_replayed(disk.data, 4 * zsp.SEGMENT))
@@ -1274,7 +1277,7 @@ segments_are_asked_of_in_the_logs_order :: proc(t: ^testing.T) {
 	for r in d.rolled {
 		append(&replayed, r.number)
 	}
-	testing.expectf(t, len(replayed) == 12 && replayed[0] == 4 && slice.equal(replayed[1:], in_order), "segments replayed from 4 on, asked to be made durable in the order %v", replayed[:])
+	testing.expectf(t, len(replayed) == 1 + len(in_order) && replayed[0] == 4 && slice.equal(replayed[1:], in_order), "segments replayed from 4 on, asked to be made durable in the order %v", replayed[:])
 
 	// Cut in segment 4: each past it removed, in turn.
 	disk.log_truncate(disk.data, 4 * zsp.SEGMENT + 1)
@@ -1287,6 +1290,25 @@ segments_are_asked_of_in_the_logs_order :: proc(t: ^testing.T) {
 	testing.expectf(t, slice.equal(removed[:], in_order), "segments past a cut removed in the order %v", removed[:])
 	disk.close(disk.data)
 	disk_end(&h)
+}
+
+// A segment is only ever named as the host names it, so only such a name is taken for one: not another that reads as the
+// same number, as of a file put in the store's directory by hand, which the store would sync and count to its log's
+// end, and never remove, as it removes a segment by the name it gives it.
+@(test)
+segments_are_only_what_the_host_names_so :: proc(t: ^testing.T) {
+	Named :: struct {
+		name:   string,
+		number: u64,
+	}
+	for n in ([]Named{{"00000000.log", 0}, {"0000000a.log", 10}, {"ffffffff.log", 0xffff_ffff}, {"100000000.log", 0x1_0000_0000}, {"ffffffffffffffff.log", max(u64)}}) {
+		got, ok := segment_number(n.name)
+		testing.expectf(t, ok && got == n.number, "%s read as segment %x (%v)", n.name, got, ok)
+	}
+	for name in ([]string{"5.log", "+0000005.log", "0000_005.log", "0000000A.log", "000000005.log", "00000000000000005.log", "0000000000000000.log", "1ffffffffffffffff.log", "00000005.log.tmp", "00000005.LOG", ".log", "zzzzzzzz.log"}) {
+		got, ok := segment_number(name)
+		testing.expectf(t, !ok, "%s read as segment %x", name, got)
+	}
 }
 
 // Segments with nothing in them past where the log ends, as the host's thread makes the next ahead of the log, and as a

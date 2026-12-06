@@ -230,25 +230,38 @@ file_remap :: proc(d: ^File_Disk) -> bool {
 
 @(private)
 segment_path :: proc(d: ^File_Disk, number: u64) -> string {
-	// Eight hex digits, and more when there are more, in order either way until there are.
-	name: [20]byte
-	at := len(name) - 4
-	copy(name[at:], ".log")
-	for n := number; n > 0 || at > len(name) - 12; n >>= 4 {
-		at -= 1
-		digit := byte(n & 15)
-		name[at] = digit + ('0' if digit < 10 else 'a' - 10)
-	}
-	path, _ := filepath.join({d.dir, string(name[at:])}, context.temp_allocator)
+	name: [SEGMENT_NAME_MAX]byte
+	path, _ := filepath.join({d.dir, segment_named(number, name[:])}, context.temp_allocator)
 	return path
 }
 
 @(private)
+SEGMENT_NAME_MAX :: 16 + len(".log")
+
+// A segment's name, in `buf`: eight hex digits, and more when there are more, in order either way until there are.
+@(private)
+segment_named :: proc(number: u64, buf: []byte) -> string {
+	at := len(buf) - 4
+	copy(buf[at:], ".log")
+	for n := number; n > 0 || at > len(buf) - 12; n >>= 4 {
+		at -= 1
+		digit := byte(n & 15)
+		buf[at] = digit + ('0' if digit < 10 else 'a' - 10)
+	}
+	return string(buf[at:])
+}
+
+// The number of a segment by its name, which is only ever the name segment_named gives it: of no other name, as of a
+// file put there by hand, `5.log` or `+5.log` or `0000000A.log`, which strconv would read as a number, and which a
+// store would sync and count to its log's end, but never remove, as it removes a segment by the name it gives it.
+@(private)
 segment_number :: proc(name: string) -> (number: u64, ok: bool) {
-	if !strings.has_suffix(name, ".log") {
+	if !strings.has_suffix(name, ".log") || len(name) > SEGMENT_NAME_MAX {
 		return
 	}
-	return strconv.parse_u64_of_base(name[:len(name) - 4], 16)
+	number = strconv.parse_u64_of_base(name[:len(name) - 4], 16) or_return
+	buf: [SEGMENT_NAME_MAX]byte
+	return number, segment_named(number, buf[:]) == name
 }
 
 // A segment in the store's directory: its number, and its path, temporary memory.
