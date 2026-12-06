@@ -1770,6 +1770,107 @@ a_crash_with_writes_still_queued_keeps_what_was_acknowledged :: proc(t: ^testing
 	power_bury(h)
 }
 
+// A host killed with commits it had not written, on a log no checkpoint was yet made of, and started again: the space,
+// opening, makes its first checkpoint at once (node_init), which copies the living out of a segment mostly dead to the
+// end of the log as it was found to end, where the commits lost with the kill had begun. The log reaching past them
+// then, and synced past them, brings none of them back: they were never acknowledged, and the kill lost them, as SPEC
+// lets it. So the power sim counts a killed host's commits by where its log is found to end before anything the store
+// opened on it writes (power_replays), not by the store's tail once it has opened. (The crash sweep's seed 17601274 at
+// the ci sizes, which read the tail once the space had opened, and held the store to six commits the kill had lost.)
+@(test)
+what_a_store_writes_as_it_opens_brings_back_nothing_a_kill_lost :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	root, err := os.make_directory_temp(base, "zsp-reopened-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(root)
+	defer os.remove_all(root)
+	defer power_reset()
+	h := new(Host)
+	defer free(h)
+	dir := file_in(root, "a")
+	power_hooks(h)
+	power.t = t
+	testing.expect(t, host_init(h, {dir = dir, full = true, no_local = true}))
+	power_hooks(h)
+	space: zsp.Key32
+	crypto.rand_bytes(space[:])
+	sp := power_open(h, space)
+	power_wrap(sp)
+	st := &sp.node.store
+	power_drain(h)
+	testing.expect(t, st.generation == 0, "no checkpoint is made of a store with nothing in it")
+	size := max(zsp.SEGMENT / 128, 64)
+	commit :: proc(h: ^Host, st: ^zsp.Store, row, stamp: u64, size: int) {
+		zsp.store_commit(st, {{row = {1 << 32, row}, slot = 16, kind = .Value, stamp = {stamp, 0}, body = power_body(stamp, size)}})
+		zsp.store_flush(st)
+		power_drain(h)
+	}
+
+	// Rows 1 to 8 once, and row 9 over and over until the log goes on from segment 0, which is then mostly dead; all
+	// of it acknowledged. Then rows 10 and 11, never written.
+	stamp := u64(1)
+	for row in u64(1) ..= 8 {
+		commit(h, st, row, stamp, size)
+		stamp += 1
+	}
+	for i := 0; i < 1000 && zsp.store_tail(st) < zsp.SEGMENT; i += 1 {
+		commit(h, st, 9, stamp, size)
+		stamp += 1
+	}
+	testing.expect(t, zsp.store_sync(st))
+	acknowledged := zsp.store_tail(st)
+	testing.expect(t, st.synced == acknowledged && acknowledged > zsp.SEGMENT, "segment 0 left, and all acknowledged")
+	nine := stamp - 1
+	zsp.store_commit(st, {{row = {1 << 32, 10}, slot = 16, kind = .Value, stamp = {stamp, 0}, body = power_body(stamp, size)}})
+	zsp.store_commit(st, {{row = {1 << 32, 11}, slot = 16, kind = .Value, stamp = {stamp + 1, 0}, body = power_body(stamp + 1, size)}})
+	lost := zsp.store_tail(st)
+	testing.expect(t, lost > acknowledged && st.synced == acknowledged && st.generation == 0, "10 and 11 not acknowledged, and still no checkpoint")
+
+	// Killed, and started again on what it left.
+	next := file_in(root, "b")
+	space_dir := file_in(next, filepath.base(sp.dir))
+	power_kill(sp.dir, space_dir)
+	key, _ := os.read_entire_file(file_in(dir, "device.key"), context.temp_allocator)
+	_ = os.write_entire_file(file_in(next, "device.key"), key)
+	power_bury(h)
+	replayed := power_replays(space_dir, file_in(root, "probe"))
+	testing.expect_value(t, replayed, acknowledged)
+	h^ = {}
+	power_hooks(h)
+	testing.expect(t, host_init(h, {dir = next, full = true, no_local = true}))
+	power_hooks(h)
+	sp = power_open(h, space)
+	power_wrap(sp)
+	testing.expect(t, sp != nil && !sp.node.failed, "the space opens again after it was killed")
+	if sp == nil {
+		return
+	}
+	st = &sp.node.store
+	opened := zsp.store_tail(st)
+	testing.expectf(t, st.generation > 0 && opened >= lost, "a store opened on a log with no checkpoint makes one at once, and writes past where what the kill lost ended: to %d, past %d", opened, lost)
+	testing.expect(t, zsp.store_sync(st) && st.synced >= lost)
+
+	// Power lost then: synced past where 10 and 11 ended, and neither is there; all that was acknowledged is.
+	cut := file_in(root, "cut")
+	power_image(sp.dir, cut)
+	power_bury(h)
+	d: File_Disk
+	testing.expect(t, file_disk_open(&d, cut))
+	s: zsp.Store
+	testing.expect(t, zsp.store_open(&s, file_disk(&d)) && !s.failed, "the store opens after power was lost")
+	defer zsp.store_close(&s)
+	for row in u64(1) ..= 11 {
+		got := u64(0)
+		scan := zsp.row_scan(&s, {1 << 32, row}, 16, 16)
+		for c in zsp.row_next(&s, &scan) {
+			got = max(got, c.stamp.time)
+			testing.expectf(t, string(c.body) == string(power_body(c.stamp.time, size)), "row %d's value of %d reads back otherwise", row, c.stamp.time)
+		}
+		want := row if row <= 8 else nine if row == 9 else 0
+		testing.expectf(t, got == want, "row %d holds %d, not %d", row, got, want)
+	}
+}
+
 // A write of the log the host's thread could not make fails the store: no write asked after it is made, should the
 // thread have been handed any, so that nothing follows a hole; the fsync asked after it fails, and with it everything
 // it was to make durable; and the store's next write fails.
