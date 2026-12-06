@@ -3,9 +3,10 @@ acknowledged is there, in its space and in its local one alike, and the stores o
 with small segments (ZSPD_SMALL), so that rolls and checkpoints come many times a second: python3 tests/kill_loop.py
 [rounds]
 
-Killed, not stopped: SIGKILL, or TerminateProcess on Windows, mid-whatever. The system keeps what was written either
-way, so this holds the order of what a node does to what a crash of it alone may leave; tests in zsp (power_test.odin)
-hold it to what power lost leaves."""
+Killed, not stopped: SIGKILL, or TerminateProcess on Windows, mid-whatever. What was acknowledged is kept; what was
+not may be lost, a stretch from the end of what was written, as zspd hands its log's writes to a thread of its own (see
+SPEC.md, Durable). A row whose put was lost is forgotten, and put again as a new row. This holds the order of what a
+node does to what a crash of it alone may leave; tests in zsp (power_test.odin) hold it to what power lost leaves."""
 
 import os, random, re, shutil, subprocess, sys, tempfile, time
 
@@ -75,10 +76,16 @@ def main():
                     later = {v for _, v in writes[acked[-1]:]}
                     got = held.get(ids[where][n])
                     assert got in later, f"round {round}: {where} row {n} holds {got and got[:12]!r}, which is none of what was written since its acknowledged {writes[acked[-1]][1][:12]!r}"
-                # Writes from now on are this start's: what earlier ones left is held, and nothing acknowledged since.
-                for n in written[where]:
+                # Writes from now on are this start's: what earlier ones left is held, and nothing acknowledged since. A
+                # row not there was never acknowledged (else the check above failed): its put was lost, and with it the
+                # row, so that a write of its slot now would go to a row that does not exist, and is never listed.
+                for n in list(written[where]):
                     got = held.get(ids[where][n])
-                    written[where][n] = [(0, got)] if got is not None else []
+                    if got is None:
+                        del ids[where][n]
+                        del written[where][n]
+                    else:
+                        written[where][n] = [(0, got)]
                 writes_acked[where] = {n: 0 for n in written[where] if written[where][n]}
             seqs = {w: {} for w in WHERE}  # seq -> n
             until = time.monotonic() + random.uniform(0.3, 1.2)
