@@ -1,0 +1,46 @@
+name: opm
+description: >
+  opm (github.com/zeronsh/opm), at a release pinned here and checked against its sha256; what odin.toml depends on
+  installed as odin.lock pins it (`opm sync --locked`: odinlibs' nbio, in .opm/pkg, which ./x builds with); and the
+  compiler odin.toml pins, which opm installs, checked against odin.lock's sha256, put on PATH unless `toolchain` is false.
+inputs:
+  toolchain:
+    description: whether the compiler odin.toml pins, as opm installs it, is put on PATH as `odin`
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+      run: |
+        version=v0.2.0
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) asset=opm-linux-amd64; sum=aa8942eb3680225e1f88f3a8c53a07c3142c1f1bf37486a68d7468888fb814b0 ;;
+          Linux-ARM64) asset=opm-linux-arm64; sum=236751dac28349fe50cf01d9c41b9d2dfcfbe0681a38f1c3f038fb10e0146e68 ;;
+          macOS-ARM64) asset=opm-macos-arm64; sum=2f1e082b4d3720438147601a511f23a206d5a561d26df084bfa42cc15cc0f89a ;;
+          macOS-X64) asset=opm-macos-amd64; sum=56c1c264647dba90b27529d90d044b6dc2576a30f5ecd68e6100edbff19903b7 ;;
+          Windows-X64) asset=opm-windows-amd64.exe; sum=17c5d08f157fffe4ef2a71b88c5808a355b421b96f280af558a1760b0757d211 ;;
+          *) echo "no opm $version for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        exe=opm
+        [ "$RUNNER_OS" = Windows ] && exe=opm.exe
+        mkdir -p ~/opm-bin
+        # Tried again on any error, a few times: GitHub's release downloads at times answer 5xx for a moment.
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o ~/opm-bin/$exe "https://github.com/zeronsh/opm/releases/download/$version/$asset"
+        if command -v sha256sum >/dev/null; then
+          echo "$sum  $HOME/opm-bin/$exe" | sha256sum -c -
+        else
+          echo "$sum  $HOME/opm-bin/$exe" | shasum -a 256 -c -
+        fi
+        chmod +x ~/opm-bin/$exe
+        ~/opm-bin/$exe sync --locked
+        bin=$HOME/opm-bin
+        [ "$RUNNER_OS" = Windows ] && bin=$(cygpath -w "$bin")
+        echo "$bin" >>"$GITHUB_PATH"
+        if [ "$TOOLCHAIN" = true ]; then
+          # Where opm installed the compiler (opm env's ODIN_ROOT, as the system names it), its odin among it.
+          root=$(~/opm-bin/$exe env | sed -n 's/^ODIN_ROOT=//p' | tr -d '\r')
+          [ -n "$root" ] || { echo "opm installed no compiler: odin.toml pins none?"; exit 1; }
+          echo "$root" >>"$GITHUB_PATH"
+        fi

@@ -83,17 +83,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      # The release odin.toml pins, where alone it is said.
-      - id: odin
-        run: | # failing, as none found: an empty release would be setup-odin's newest
-          release=$(./x odin-release)
-          echo "release=$release" >> "$GITHUB_OUTPUT"
-      - uses: laytan/setup-odin@v2
-        with:
-          release: ${{ steps.odin.outputs.release }}
-        env:
-          # Odin's vendor libraries are kept in LFS, which fails often and which nothing here uses.
-          GIT_LFS_SKIP_SMUDGE: "1"
+      # opm, what odin.toml depends on (odinlibs' nbio), and the compiler it pins, as odin.lock has them.
+      - uses: ./.github/actions/opm
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

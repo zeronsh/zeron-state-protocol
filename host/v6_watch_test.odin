@@ -4,7 +4,7 @@ import "core:os"
 import "core:sync"
 import "core:testing"
 import "core:time"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 _ :: nbio // Windows' part has them
 _ :: sync

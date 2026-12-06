@@ -1,4 +1,5 @@
-"""What `./x check` holds every .odin file here to, outside node_modules: no use of what odin-lang/Odin#8642 or #8646
+"""What `./x check` holds every .odin file here to, outside node_modules, and every package imported from a dependency
+(odinlibs' nbio, as opm installs it in .opm/pkg): no use of what odin-lang/Odin#8642 or #8646
 breaks, no test's logger set but through tests/testlog, and no descriptor or handle a process started is handed.
 
 #8642. The runtime's `__dynamic_map_entry` (`map_entry`) can give back the slot of another key, and the pointer an insertion
@@ -10,7 +11,7 @@ itself is sound (`m[k] = v`, or `map_insert` with its pointer let go of), as is 
   result assigned to `_`; and neither may be named but to call it, as `alias :: map_insert` would hide it;
 - what of core uses them: `core:strings`'s `Intern` and `intern_*`; `core:os` in a file built for WASI (its environment
   is kept with `map_entry`); `core:net`'s `enumerate_interfaces` in a file built for macOS, OpenBSD or NetBSD;
-  `core:nbio` (nbio/ is ours, with what it fixes of it: see nbio/PATCHES.md);
+  `core:nbio` (odinlibs' nbio is ours, with what it fixes of it: see its nbio/PATCHES.md);
   `core:text/i18n` (it interns); `core:container/topological_sort` (it keeps `map_insert`'s pointer).
 
 #8646. On Windows, core:os opens a file with `.Trunc` but not `.Create` asking TRUNCATE_EXISTING with FILE_GENERIC_WRITE,
@@ -43,7 +44,7 @@ a CreateProcess in another thread may come between. So this fails on:
   `&name`, of a pipe or a socketpair) and fcntl(.SETFD, FD_CLOEXEC) is called on that very descriptor in one of the
   two statements after (on both of a pipe's in the four after);
 - any of these named but to call it (`mk := posix.socket`), as what it makes through another name is not seen;
-- in host/, nbio/, zspd/, examples/ and bench/: core:net's create_socket, listen_tcp, dial_tcp,
+- in host/, zspd/, examples/, bench/ and odinlibs' nbio/: core:net's create_socket, listen_tcp, dial_tcp,
   make_bound_udp_socket, make_unbound_udp_socket and accept_tcp in a file built for anything but Linux (core:net makes
   its sockets close-on-exec only there), and accept_tcp anywhere (not even there): nbio's are;
 - on Windows: ws2's `socket`, inheritable as it is made; WSASocketW without WSA_FLAG_NO_HANDLE_INHERIT; either named
@@ -105,6 +106,10 @@ TRUNC_ISSUE = "odin-lang/Odin#8646"
 OPTION_ISSUE = "core:net set_option (no issue)"
 LOGGER_ISSUE = "a test's logger (no issue)"
 INHERIT_ISSUE = "a descriptor handed to every process started (no issue)"
+DEPENDENCY_ISSUE = "a dependency imported, and not installed"
+# What is not walked: what npm installs, git's own, and opm's (.opm/, which links each dependency, but those imported
+# from it are linted as dependencies: see dependencies).
+SKIPPED = ("node_modules", ".git", ".opm")
 # Odin's target_os_names and target_arch_names (src/build_settings.cpp, as of the release CI builds with): there is no
 # `unix`, neither as a build tag nor as the end of a file's name.
 OSES = {"windows", "darwin", "linux", "freebsd", "openbsd", "netbsd", "wasi", "js", "orca", "freestanding"}
@@ -121,7 +126,7 @@ TARGETS = [
 OS_ARCHES = sorted({tuple(t.split("_")[:2]) for t in TARGETS})
 BSDS = {"darwin", "openbsd", "netbsd"}  # core:net's enumerate_interfaces gathers with map_entry on these
 BANNED_IMPORTS = {
-    "core:nbio": "core:nbio: import nbio/, ours, which fixes what nbio/PATCHES.md lists of it",
+    "core:nbio": "core:nbio: import pkg:github.com/zeronsh/odinlibs/nbio, ours, which fixes what its nbio/PATCHES.md lists of it",
     "core:text/i18n": "core:text/i18n interns its strings with strings.Intern, which uses map_entry",
     "core:container/topological_sort": "core:container/topological_sort writes through map_insert's pointer",
 }
@@ -296,6 +301,28 @@ def explicitly(path, src, os_name):
     if admits(path, "") == {os_name}:
         return True
     return any(os_name in [w.partition(":")[0].lower() for w in g] for line in build_lines(src) for g in tag_groups(line))
+
+
+def import_strings(toks):
+    """The token of each path a file imports, as imports() reads them, with its line."""
+    out, i = [], 0
+    while i < len(toks):
+        if toks[i][1] == "import" and toks[i][0] == "ident":
+            j = i + 1
+            if j < len(toks) and toks[j][1] == "(":
+                j += 1
+                while j < len(toks) and toks[j][1] != ")":
+                    if toks[j][0] == "string":
+                        out.append(toks[j])
+                    j += 1
+            else:
+                if j < len(toks) and toks[j][0] == "ident":
+                    j += 1
+                if j < len(toks) and toks[j][0] == "string":
+                    out.append(toks[j])
+            i = j
+        i += 1
+    return out
 
 
 def imports(toks):
@@ -1283,7 +1310,7 @@ class Resolver:
         if not hasattr(self, "_dirs"):
             self._dirs = []
             for d, dirs, files in os.walk(self.root):
-                dirs[:] = sorted(x for x in dirs if x not in ("node_modules", ".git"))
+                dirs[:] = sorted(x for x in dirs if x not in SKIPPED)
                 if any(f.endswith(".odin") for f in files):
                     self._dirs.append(os.path.normpath(d))
         return self._dirs
@@ -1554,7 +1581,7 @@ def tested_packages(root):
     way down."""
     todo, seen = set(), set()
     for d, dirs, files in os.walk(root):
-        dirs[:] = [x for x in dirs if x not in ("node_modules", ".git")]
+        dirs[:] = [x for x in dirs if x not in SKIPPED]
         if any(f.endswith("_test.odin") for f in files):
             todo.add(os.path.normpath(d))
     while todo:
@@ -1618,6 +1645,42 @@ def main_only(sources):
         only = grown
 
 
+def dependencies(root):
+    """The package directories imported from what odin.toml depends on (`pkg:...`), as opm installs them in
+    .opm/pkg, and what they import of their own, all the way down: built into ZSP as its own code is, and so held to all
+    of this as it is (odinlibs' nbio, whose nbio/PATCHES.md counts on these guards). And each import of one that is not
+    there, as (path, line): unlinted, it fails."""
+    pkg = os.path.join(root, ".opm", "pkg")
+    todo, seen, missing = [], set(), []
+
+    def look(d, path, own):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            toks = tokens(f.read())
+        for t in import_strings(toks):
+            if t[1].startswith("pkg:"):
+                todo.append((os.path.normpath(os.path.join(pkg, *t[1][len("pkg:"):].split("/"))), path, t[2]))
+            elif t[1].startswith(".") and own:  # a dependency's own, beside it
+                todo.append((os.path.normpath(os.path.join(d, t[1])), path, t[2]))
+
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in SKIPPED)
+        for name in sorted(files):
+            if name.endswith(".odin"):
+                look(d, os.path.join(d, name), False)
+    while todo:
+        d, by, line = todo.pop()
+        if d in seen:
+            continue
+        if not os.path.isdir(d):
+            missing.append((by, line))
+            continue
+        seen.add(d)
+        for name in sorted(os.listdir(d)):
+            if name.endswith(".odin"):
+                look(d, os.path.join(d, name), True)
+    return sorted(seen), sorted(set(missing))
+
+
 def is_repro(rel, src):
     """Whether a file is one of the repros of what is broken, which must use it: in tests/upstream, and saying so in its
     first line."""
@@ -1633,25 +1696,38 @@ def lint(root):
     resolver = Resolver(root)
     mains = {}
     out = []
-    for d, dirs, files in os.walk(root):
-        dirs[:] = sorted(x for x in dirs if x not in ("node_modules", ".git"))
-        for name in sorted(files):
-            if name.endswith(".odin"):
-                path = os.path.join(d, name)
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    src = f.read()
-                if is_repro(os.path.relpath(path, root), src):
-                    continue
-                pkg = os.path.normpath(d)
-                if pkg in tested and pkg not in mains:
-                    sources = {}
-                    for other in sorted(os.listdir(pkg)):
-                        if other.endswith(".odin"):
-                            with open(os.path.join(pkg, other), encoding="utf-8", errors="replace") as f:
-                                sources[other] = f.read()
-                    mains[pkg] = frozenset(main_only(sources))
-                for line, what, issue in lint_file(path, src, pkg in wasi, pkg in tested, pkg == helper, mains.get(pkg, frozenset()), resolver):
-                    out.append((os.path.relpath(path, root), line, what, issue))
+    files = []
+    for d, dirs, names in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in SKIPPED)
+        files += [(d, name) for name in sorted(names)]
+    # And each package imported from a dependency, as a package here is: one with a _test.odin file as one `odin test`
+    # builds, for it is built so where its own tests run.
+    deps, missing = dependencies(root)
+    for d in deps:
+        names = sorted(os.listdir(d))
+        files += [(d, name) for name in names]
+        if any(name.endswith("_test.odin") for name in names):
+            tested.add(d)
+    for path, line in missing:
+        out.append((os.path.relpath(path, root), line, "a dependency's package, imported and not installed: run `opm sync`", DEPENDENCY_ISSUE))
+    for d, name in files:
+        if not name.endswith(".odin"):
+            continue
+        path = os.path.join(d, name)
+        with open(path, encoding="utf-8", errors="replace") as f:
+            src = f.read()
+        if is_repro(os.path.relpath(path, root), src):
+            continue
+        pkg = os.path.normpath(d)
+        if pkg in tested and pkg not in mains:
+            sources = {}
+            for other in sorted(os.listdir(pkg)):
+                if other.endswith(".odin"):
+                    with open(os.path.join(pkg, other), encoding="utf-8", errors="replace") as f:
+                        sources[other] = f.read()
+            mains[pkg] = frozenset(main_only(sources))
+        for line, what, issue in lint_file(path, src, pkg in wasi, pkg in tested, pkg == helper, mains.get(pkg, frozenset()), resolver):
+            out.append((os.path.relpath(path, root), line, what, issue))
     return out
 
 
@@ -2416,6 +2492,27 @@ d :: proc() {
     "node_modules/x/y.odin": """package y
 e :: proc(m: ^map[int]int) { map_entry(m, 1) }
 """,
+    # A dependency's package, imported, held to all of this as this repository's own are, and what it imports of its own;
+    # not one installed but not imported; and one imported but not installed, which fails, unlinted.
+    "uses_dep/u.odin": """package uses_dep
+import "pkg:github.com/x/dep"
+import absent "pkg:github.com/x/absent" // use dependency
+u :: proc() { dep.d() }
+""",
+    ".opm/pkg/github.com/x/dep/d.odin": """package dep
+import "../dep_own"
+d :: proc(m: ^map[int]int) {
+	_, v, _, _ := map_entry(m, 1) // use
+	_ = v
+	dep_own.o()
+}
+""",
+    ".opm/pkg/github.com/x/dep_own/o.odin": """package dep_own
+o :: proc(m: ^map[int]int) { runtime.__dynamic_map_entry(nil, nil, nil, nil) } // use
+""",
+    ".opm/pkg/github.com/x/unused/n.odin": """package unused
+n :: proc(m: ^map[int]int) { map_entry(m, 1) }
+""",
 }
 
 
@@ -2495,9 +2592,9 @@ def selftest():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(src)
             for n, line in enumerate(src.splitlines(), 1):
-                m = re.search(r"// use( 8646| option| logger| inherit)?$", line.rstrip())
+                m = re.search(r"// use( 8646| option| logger| inherit| dependency)?$", line.rstrip())
                 if m:
-                    issue = {None: ISSUE, " 8646": TRUNC_ISSUE, " option": OPTION_ISSUE, " logger": LOGGER_ISSUE, " inherit": INHERIT_ISSUE}[m.group(1)]
+                    issue = {None: ISSUE, " 8646": TRUNC_ISSUE, " option": OPTION_ISSUE, " logger": LOGGER_ISSUE, " inherit": INHERIT_ISSUE, " dependency": DEPENDENCY_ISSUE}[m.group(1)]
                     want.add((os.path.join(*rel.split("/")), n, issue))
         got = lint(root)
         have = {(p, line, issue) for p, line, _, issue in got}
@@ -2509,11 +2606,12 @@ def selftest():
             print(f"FAIL the lint took {p}:{line} for a use of what {issue} breaks: {what}")
         if missed or extra:
             return 1
-        each = {i: sum(1 for w in want if w[2] == i) for i in (ISSUE, TRUNC_ISSUE, OPTION_ISSUE, LOGGER_ISSUE, INHERIT_ISSUE)}
+        each = {i: sum(1 for w in want if w[2] == i) for i in (ISSUE, TRUNC_ISSUE, OPTION_ISSUE, LOGGER_ISSUE, INHERIT_ISSUE, DEPENDENCY_ISSUE)}
         print(f"ok   the lint finds each of the {each[ISSUE]} uses of what {ISSUE} breaks, the {each[TRUNC_ISSUE]} of what"
               f" {TRUNC_ISSUE} does, the {each[OPTION_ISSUE]} of {OPTION_ISSUE}, the {each[LOGGER_ISSUE]} places a"
-              f" test's logger is set but through testlog.quiet, and the {each[INHERIT_ISSUE]} of {INHERIT_ISSUE}, put in"
-              " its fixtures, however written, and nothing else")
+              f" test's logger is set but through testlog.quiet, the {each[INHERIT_ISSUE]} of {INHERIT_ISSUE}, and the"
+              f" {each[DEPENDENCY_ISSUE]} import of a dependency not installed, put in its fixtures, however written, a"
+              " dependency's among them, and nothing else")
         return 0
 
 
@@ -2529,8 +2627,11 @@ def main():
         if issue == LOGGER_ISSUE:
             print(f"FAIL {n} places a test's logger is set but through testlog.quiet, which may lose a failure: see tests/testlog/testlog.odin")
             continue
+        if issue == DEPENDENCY_ISSUE:
+            print(f"FAIL {n} packages imported from dependencies are not installed, and so not linted: run `opm sync` (./x does)")
+            continue
         where = (f"see https://github.com/{issue.replace('#', '/issues/')}" if "#" in issue else
-                 "see host/inherit/inherit_test.odin" if issue == INHERIT_ISSUE else "see nbio/socket_option.odin")
+                 "see host/inherit/inherit_test.odin" if issue == INHERIT_ISSUE else "see odinlibs' nbio/socket_option.odin")
         print(f"FAIL {n} uses of what {issue} breaks: {where}")
     return 1 if found else 0
 

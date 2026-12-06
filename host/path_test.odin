@@ -4,7 +4,7 @@ import "core:net"
 import "core:testing"
 import "core:time"
 import "../pipe"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
 @(private = "file")

@@ -8,7 +8,7 @@ import "core:slice"
 import "core:testing"
 import "core:time"
 import "../tests/testlog"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 // Where the loop is kqueue's (macOS, the BSDs) it keeps what it has asked the system for in a map, by what each waits
 // on: a socket and which way. Here a few sockets at a time are waited on, of many, and one of them heard at a time,

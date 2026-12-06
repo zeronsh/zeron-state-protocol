@@ -13,7 +13,23 @@ EXE=
 [ "${OS:-}" = Windows_NT ] && EXE=.exe
 # An event loop's ring of 256 rather than 2048: the kernel finds the smaller run of memory it wants even when it is
 # fragmented, as on busy machines where a big one at times could not be had; what does not fit waits its turn.
-STRICT="-vet -strict-style -define:ODIN_NBIO_QUEUE_SIZE=256"
+FLAGS="-vet -strict-style -define:ODIN_NBIO_QUEUE_SIZE=256"
+# What ZSP depends on (odin.toml): nbio, the event loop, from github.com/zeronsh/odinlibs, imported as
+# `pkg:github.com/zeronsh/odinlibs/nbio`. opm puts each at the commit odin.lock pins, its contents checked against the
+# hash there, in .opm/pkg, which each build here is given as the `pkg` collection; or at a checkout of your own, should
+# you `opm link odinlibs <dir>`. odin-release, which only reads odin.toml, needs none.
+OPM=${OPM:-opm}
+case "${1:-test}" in
+odin-release) ;;
+*)
+	if ! command -v "$OPM" >/dev/null; then
+		echo "./x needs opm, which puts what ZSP depends on in .opm/ (github.com/zeronsh/opm: see its README to install it, or say where it is in \$OPM)"
+		exit 1
+	fi
+	"$OPM" -q sync --locked
+	;;
+esac
+STRICT="$FLAGS -collection:pkg=.opm/pkg"
 SIZED=zsp.review_little_room_whatever_quiet,zsp.review_little_room_pack_before_extent,zsp.review_little_room_small_writes_no_checkpoint # run at full size too
 TESTING="-define:ZSP_CALL_ALIVE=1000" # what the end-to-end tests wait on, made short
 SMALL="-define:ZSP_SEGMENT=262144 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0" # so that tests roll and reclaim segments
@@ -61,17 +77,42 @@ joined() {
 	done
 }
 
-# Runs what follows its name, saying in build/failed that it failed if it did, and goes on: so that one run says all
-# that fails, and fails if anything did.
-# The repro of a wake late where every core is busy, against our nbio, which must say FIXED (tests/upstream/run.sh).
+# The repro of a wake late where every core is busy, odinlibs' (its tests/upstream), built against the nbio ZSP is
+# built with, which must say FIXED: as odinlibs' tests/upstream/run.sh runs it against ours, but with nbio from the
+# `pkg` collection, and built here, not in .opm/, which is opm's.
 wake_under_load() {
 	if [ -n "${ZSP_FAIL:-}" ]; then
 		echo "wake-under-load: failing, as ZSP_FAIL asks"
 		return 1
 	fi
-	tests/upstream/run.sh nbio_wake_late_under_load ours
+	# In a folder of its own, gone once it has run, so that no lint ever finds it.
+	repro=$(mktemp -d build/wake-under-load.XXXXXX)
+	wake_repro "$repro"
+	r=$?
+	rm -rf "$repro"
+	return $r
+}
+wake_repro() {
+	sed 's|^import "core:nbio"$|import nbio "pkg:github.com/zeronsh/odinlibs/nbio"|' \
+		.opm/pkg/github.com/zeronsh/odinlibs/tests/upstream/nbio_wake_late_under_load/main.odin >"$1/main.odin" || return 1
+	if ! grep -q '^import nbio "pkg:github.com/zeronsh/odinlibs/nbio"$' "$1/main.odin"; then
+		echo "wake-under-load: odinlibs' repro imports no core:nbio to swap for odinlibs' nbio"
+		return 1
+	fi
+	odin build "$1" -out:"$1/repro$EXE" $STRICT || return 1
+	said=$("$1/repro$EXE") || { echo "$said"; echo "wake-under-load: the repro failed"; return 1; }
+	echo "$said"
+	case "$said" in
+	FIXED:*) ;;
+	*)
+		echo "wake-under-load: odinlibs' nbio no longer wakes a loop at once where every core is busy"
+		return 1
+		;;
+	esac
 }
 
+# Runs what follows its name, saying in build/failed that it failed if it did, and goes on: so that one run says all
+# that fails, and fails if anything did.
 step() {
 	name=$1
 	shift
@@ -168,9 +209,9 @@ check) # every platform, no code generated
 	r=0; odin check web/wasm -target:js_wasm32 -no-entry-point $STRICT || r=1; said $r "js_wasm32 web"
 	r=0; luau-analyze luau/zsp/init.luau examples/luau/workspace.luau || r=1; said $r luau
 	r=0; web_deps && (cd web && npx tsc -p .) || r=1; said $r typescript
-	# What opm builds with being what this does: odin.toml's flags this $STRICT, word for word.
+	# What opm builds with being what this does: odin.toml's flags this $FLAGS, word for word (opm adds the collections).
 	flags=$(toml build flags | sed 's/^\[//; s/\]$//; s/", *"/ /g; s/^"//; s/"$//')
-	r=0; [ "$flags" = "$STRICT" ] || { echo "odin.toml's [build] flags are $flags, ./x's \$STRICT $STRICT"; r=1; }; said $r "odin.toml's flags are ./x's"
+	r=0; [ "$flags" = "$FLAGS" ] || { echo "odin.toml's [build] flags are $flags, ./x's \$FLAGS $FLAGS"; r=1; }; said $r "odin.toml's flags are ./x's"
 	[ -z "$failed" ]
 	;;
 test)
@@ -191,9 +232,10 @@ test)
 	fi
 	export TMPDIR TMP TEMP
 	pids=
-	for p in zsp pipe find host zspd nbio; do
+	for p in zsp pipe find host zspd; do
 		# Host tests each run whole hosts, each with an event loop of its own, side by side on every platform: on Windows
-		# too, where each loop has a completion port of its own (nbio/PATCHES.md, host/loops_test.odin).
+		# too, where each loop has a completion port of its own (odinlibs' nbio/PATCHES.md, host/loops_test.odin). nbio's
+		# own tests are odinlibs', and run there.
 		(odin test $p -out:build/$p-test$EXE $STRICT $SMALL -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
 		pids="$pids $!:$p"
 		ran $p
@@ -309,8 +351,8 @@ test)
 	joined build/failed $web:web # one killed says nothing of itself
 	cat build/web.log
 	# On Windows, that a loop woken from another thread where every core is busy runs at once, as one woken by an event
-	# does, and not once a quantum ends, as one woken by an APC, upstream's way, does: the repro, against ours, as
-	# upstream.yml has it each night. The suite's timing tests cannot tell: their threads run above the machine's other
+	# does, and not once a quantum ends, as one woken by an APC, upstream's way, does: odinlibs' repro, against the nbio
+	# odin.lock pins, as odinlibs' CI has it. The suite's timing tests cannot tell: their threads run above the machine's other
 	# work (raise_for_timing). Alone, for it busies every core, with twice as many threads as there are.
 	if [ "${OS:-}" = Windows_NT ]; then
 		step wake-under-load wake_under_load

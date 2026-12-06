@@ -8,7 +8,7 @@ import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
 import "../pipe"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
 // A session over a WebSocket over TCP, with TLS beneath when dialled so and a Noise channel within

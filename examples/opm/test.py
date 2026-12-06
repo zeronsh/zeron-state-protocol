@@ -1,8 +1,10 @@
 """ZSP as another Odin project has it through opm: python3 examples/opm/test.py
 
 The project beside this, built twice with opm and run, each time writing a row to an embedded node's local space and
-reading it back: once depending on this checkout by path, importing `libs:zsp/...`; and once by git, from a repository of
-this checkout's files as they are now (committed or not) under a file:// URL, importing `pkg:<ZSP's module>/...`.
+reading it back, and finding the node's event loop the one its own nbio has: once depending on this checkout by path,
+importing `libs:zsp/...`; and once by git, from a repository of this checkout's files as they are now (committed or not)
+under a file:// URL, importing `pkg:<ZSP's module>/...`. ZSP's own dependency, odinlibs, comes as ZSP's odin.lock pins
+it, from GitHub.
 
 opm is $OPM, or `opm` on PATH. It builds with `odin` on PATH, or $ODIN, as ./x does. Everything it fetches or makes goes in
 a temporary folder of its own, removed at the end, the cache of what opm downloads among it.

@@ -7,7 +7,7 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
-import "../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
 @(private = "file")

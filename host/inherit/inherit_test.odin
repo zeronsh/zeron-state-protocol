@@ -6,7 +6,7 @@ import "core:os"
 import "core:testing"
 import "core:time"
 import "../../host"
-import "../../nbio"
+import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../../zsp"
 
 // A process the embedder starts while a node runs, as one that execs a helper, is handed none of the node's files, nor
