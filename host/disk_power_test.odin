@@ -1751,3 +1751,62 @@ writes_handed_over_are_held_to_what_may_be_held :: proc(t: ^testing.T) {
 	}
 	power_bury(h)
 }
+
+// What the log's writes come to that no fsync has kept is held to DISK_UNSYNCED, where there is such a bound, though
+// the store asks for no sync: from half of it the loop asks an fsync of its own, and past it waits for one. And what
+// was waited for is all there after, and kept by the store's sync.
+@(test)
+writes_not_yet_synced_are_held_to_what_may_be :: proc(t: ^testing.T) {
+	when DISK_UNSYNCED == 0 {
+		return
+	}
+	base, _ := os.temp_directory(context.temp_allocator)
+	root, err := os.make_directory_temp(base, "zsp-unsynced-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(root)
+	defer os.remove_all(root)
+	defer power_reset()
+	h := new(Host)
+	defer free(h)
+	power_hooks(h)
+	power.t = t
+	testing.expect(t, host_init(h, {dir = file_in(root, "a"), full = true, no_local = true}))
+	power_hooks(h)
+	@(thread_local) waited: int
+	waited = 0
+	h.disk.waiting = proc(h: ^Host, _: ^Disk_File) {
+		waited += 1
+		if len(power.given) > 0 {
+			power_do(h, 0) // in the order given: the writes, then the fsync after them
+		}
+	}
+	space: zsp.Key32
+	crypto.rand_bytes(space[:])
+	sp := space_open(h, space)
+	st := &sp.node.store
+	power_drain(h)
+	SIZE :: 4000
+	most: u64
+	n := u64(1)
+	for ; zsp.store_tail(st) < 3 * DISK_UNSYNCED; n += 1 {
+		power_commit(st, n, SIZE)
+		testing.expect(t, zsp.store_flush(st))
+		unsynced: u64
+		for x in h.disk.files {
+			unsynced += x.written - x.kept
+		}
+		most = max(most, unsynced)
+	}
+	testing.expectf(t, waited > 0 && most <= DISK_UNSYNCED + 2 * SIZE && st.synced == 0, "written and not yet kept by an fsync, at most %d bytes, against %d, having waited %d times; the store's synced %d", most, DISK_UNSYNCED, waited, st.synced)
+	testing.expect(t, zsp.store_sync_start(st))
+	power_drain(h)
+	testing.expect(t, !st.failed && !zsp.store_unsynced(st))
+	for m in u64(1) ..< n {
+		c, found := zsp.store_cell(st, {1 << 32, m}, 16, .Value, {m, 0})
+		if !found || string(c.body) != string(power_body(m, SIZE)) {
+			testing.expectf(t, false, "commit %d does not read back as written", m)
+			break
+		}
+	}
+	power_bury(h)
+}
