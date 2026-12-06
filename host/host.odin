@@ -635,14 +635,17 @@ host_settle :: proc(h: ^Host) {
 	if host_failed(h) {
 		return
 	}
-	if h.syncing && time.tick_diff(h.sync_due, now) >= 0 {
+	syncing := h.syncing && time.tick_diff(h.sync_due, now) >= 0
+	if syncing {
 		h.syncing = false
-		for s in stores(h) {
-			if !zsp.node_sync_start(&s.node) {
-				report(.Error, "storage failed; stopping rather than acknowledging what may be lost")
-				sync.atomic_store(&h.stopping, true)
-				return
-			}
+	}
+	for s in stores(h) {
+		// And at once, of a store with as many pages changed as a checkpoint is wanted for: else what one writes, which
+		// the loop waits for, grows with how fast the log is written between syncs SYNC_DELAY apart.
+		if (syncing || zsp.store_checkpoint_due(&s.node.store)) && !zsp.node_sync_start(&s.node) {
+			report(.Error, "storage failed; stopping rather than acknowledging what may be lost")
+			sync.atomic_store(&h.stopping, true)
+			return
 		}
 	}
 	ticks_mark(.Sync)

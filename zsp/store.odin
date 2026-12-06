@@ -1185,6 +1185,14 @@ store_sync :: proc(s: ^Store) -> bool {
 	return true
 }
 
+// Whether a checkpoint is wanted for the pages changed, and would be begun now without waiting (store_checkpoint_start):
+// so that a host begins one at once, not at its next sync, and what one writes of pages, which the caller waits for,
+// comes to about CHECKPOINT_DIRTY, however fast commits come.
+@(require_results)
+store_checkpoint_due :: proc(s: ^Store) -> bool {
+	return len(s.dirty) > CHECKPOINT_DIRTY && s.flight.step == .None && !s.failed && !s.replaying && s.remote == nil && !store_lazy(s) && s.disk.log_sync_start != nil && s.disk.page_sync_start != nil
+}
+
 @(require_results)
 store_wants_checkpoint :: proc(s: ^Store) -> bool {
 	return store_tail(s) - s.checkpoint > CHECKPOINT_TAIL || len(s.dirty) > CHECKPOINT_DIRTY || s.serial != s.serial_kept || s.whole != s.whole_kept
