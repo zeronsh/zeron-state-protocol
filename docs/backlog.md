@@ -4,10 +4,12 @@ Work found and set aside, with what is known of it. Each item says where it stan
 
 ## A failed `odin test` leaves the compiler's temporary folder on Windows (found 2026-12-06)
 
-Open, upstream's. A failed `odin test` on Windows leaves the compiler's `odin-<pid>-<n>` in the temporary folder, and
-`./x test` reports it as `temp-left`. On a nonzero exit from the test binary, the compiler exits through `ExitProcess`
-(`gb_exit`, src/main.cpp), which skips the `atexit` that removes the folder (src/linker.cpp, 709b1cf). It only follows a
-failure that is already reported. See nbio/PATCHES.md, "Elsewhere in Odin".
+Upstream's; no longer met by `./x test` (#231). A failed `odin test` on Windows leaves the compiler's `odin-<pid>-<n>`
+in the temporary folder. On a nonzero exit from the test binary, the compiler exits through `ExitProcess` (`gb_exit`,
+src/main.cpp), which skips the `atexit` that removes the folder (src/linker.cpp, 709b1cf). `./x test` now builds each
+package's tests with `odin build -build-mode:test` and runs them once the compiler is gone, so its compiler exits well
+whatever the tests do, and a failure is no longer followed by `temp-left`. `./x crash` and `./x sim` still run sims
+through `odin test`, in folders of their own that nothing checks. See odinlibs' nbio/PATCHES.md, "Elsewhere in Odin".
 
 ## A log segment was made on the loop (found and done 2026-12-06, branch disk-thread-appends)
 

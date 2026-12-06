@@ -50,12 +50,18 @@ web_small() {
 	odin build web/wasm -target:js_wasm32 -o:minimal -out:build/node-small.wasm -no-entry-point $STRICT $SMALL \
 		-extra-linker-flags:"--strip-all -z stack-size=262144 --stack-first"
 }
-web_deps() {
-	[ -d web/node_modules ] || (cd web && npm ci --silent)
+# What package.json's lock pins, in node_modules: once, kept until removed. npm's errors said, not its chatter (--silent
+# said none, so that a failed install ended ./x test with no word of why); and an install that failed removes what it
+# left, which would be taken for one done the next time.
+npm_deps() {
+	[ -d "$1/node_modules" ] && return
+	(cd "$1" && npm ci --loglevel=error --no-audit --no-fund) && return
+	echo "FAIL npm ci in $1/: see npm's error above"
+	rm -rf "$1/node_modules"
+	return 1
 }
-relay_deps() {
-	[ -d relay/node_modules ] || (cd relay && npm ci --silent)
-}
+web_deps() { npm_deps web; }
+relay_deps() { npm_deps relay; }
 stale() { # whether a file is older than any Odin it is built from
 	[ ! -f "$1" ] || [ -n "$(find zsp find pipe web/wasm -name "*.odin" -newer "$1")" ]
 }
@@ -332,8 +338,10 @@ test)
 	pids="$pids $!:build-web"
 	(! stale build/node-small.wasm || compiling web_small || echo build-web >>build/failed) &
 	pids="$pids $!:build-web"
-	web_deps
-	relay_deps # before anything that runs the Durable Object, the web tests among them
+	# Said as a build that failed, which nothing more can run without, once the builds beside it are done: not ended at
+	# once, as set -e would, which takes the temporary folder from under them.
+	web_deps || echo build-npm-web >>build/failed
+	relay_deps || echo build-npm-relay >>build/failed # before anything that runs the Durable Object, the web tests among them
 	[ -f relay/src/relay.wasm ] && [ -z "$(find zsp relay/wasm -name "*.odin" -newer relay/src/relay.wasm)" ] || compiling wasm || echo build-wasm >>build/failed
 	joined build/failed $pids
 	# Each build said as one, never as a test of the same name, which must not stop the rest.

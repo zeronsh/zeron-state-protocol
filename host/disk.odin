@@ -6,6 +6,7 @@ package host
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -229,25 +230,62 @@ file_remap :: proc(d: ^File_Disk) -> bool {
 
 @(private)
 segment_path :: proc(d: ^File_Disk, number: u64) -> string {
-	// Eight hex digits, and more when there are more, in order either way until there are.
-	name: [20]byte
-	at := len(name) - 4
-	copy(name[at:], ".log")
-	for n := number; n > 0 || at > len(name) - 12; n >>= 4 {
-		at -= 1
-		digit := byte(n & 15)
-		name[at] = digit + ('0' if digit < 10 else 'a' - 10)
-	}
-	path, _ := filepath.join({d.dir, string(name[at:])}, context.temp_allocator)
+	name: [SEGMENT_NAME_MAX]byte
+	path, _ := filepath.join({d.dir, segment_named(number, name[:])}, context.temp_allocator)
 	return path
 }
 
 @(private)
+SEGMENT_NAME_MAX :: 16 + len(".log")
+
+// A segment's name, in `buf`: eight hex digits, and more when there are more, in order either way until there are.
+@(private)
+segment_named :: proc(number: u64, buf: []byte) -> string {
+	at := len(buf) - 4
+	copy(buf[at:], ".log")
+	for n := number; n > 0 || at > len(buf) - 12; n >>= 4 {
+		at -= 1
+		digit := byte(n & 15)
+		buf[at] = digit + ('0' if digit < 10 else 'a' - 10)
+	}
+	return string(buf[at:])
+}
+
+// The number of a segment by its name, which is only ever the name segment_named gives it: of no other name, as of a
+// file put there by hand, `5.log` or `+5.log` or `0000000A.log`, which strconv would read as a number, and which a
+// store would sync and count to its log's end, but never remove, as it removes a segment by the name it gives it.
+@(private)
 segment_number :: proc(name: string) -> (number: u64, ok: bool) {
-	if !strings.has_suffix(name, ".log") {
+	if !strings.has_suffix(name, ".log") || len(name) > SEGMENT_NAME_MAX {
 		return
 	}
-	return strconv.parse_u64_of_base(name[:len(name) - 4], 16)
+	number = strconv.parse_u64_of_base(name[:len(name) - 4], 16) or_return
+	buf: [SEGMENT_NAME_MAX]byte
+	return number, segment_named(number, buf[:]) == name
+}
+
+// A segment in the store's directory: its number, and its path, temporary memory.
+@(private)
+Listed_Segment :: struct {
+	number: u64,
+	path:   string,
+}
+
+// The segments in the store's directory, in the log's order, whatever order the system lists them in: which is another
+// on each file system, and on ext4 differs between two of them. What is asked of each, in turn, is then asked in the
+// same order everywhere: so a store's course is its own, and a seed of the power sim that failed on one machine fails
+// on another (sweep seed 9109717, whose disk failed the fsync of segment 5 in one system's order and of 4 in another's).
+@(private)
+segments_listed :: proc(d: ^File_Disk) -> (found: []Listed_Segment, err: os.Error) {
+	files := os.read_all_directory_by_path(d.dir, context.temp_allocator) or_return
+	listed := make([dynamic]Listed_Segment, 0, len(files), context.temp_allocator)
+	for f in files {
+		if number, ok := segment_number(f.name); ok {
+			append(&listed, Listed_Segment{number, f.fullpath})
+		}
+	}
+	slice.sort_by_key(listed[:], proc(l: Listed_Segment) -> u64 {return l.number})
+	return listed[:], nil
 }
 
 // A segment's file, open to be read: or that there is none, or that it could not be opened, which says nothing of
@@ -664,18 +702,18 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			d := (^File_Disk)(data)
 			// Each segment from there on, made durable by the next sync of the log, as one the log has gone on from is.
 			// One that cannot be had to be made durable fails the store: it would be counted on, and might be lost.
-			files, err := os.read_all_directory_by_path(d.dir, context.temp_allocator)
+			segments, err := segments_listed(d)
 			if err != nil {
 				return false
 			}
-			for f in files {
-				if number, ok := segment_number(f.name); ok && number >= from / zsp.SEGMENT {
-					g, gerr := os.open(f.fullpath, {.Read, .Write})
-					if gerr != nil {
+			for g in segments {
+				if g.number >= from / zsp.SEGMENT {
+					f, ferr := os.open(g.path, {.Read, .Write})
+					if ferr != nil {
 						return false
 					}
-					disk_named(d.host, g, f.fullpath)
-					append(&d.rolled, Rolled{number, g})
+					disk_named(d.host, f, g.path)
+					append(&d.rolled, Rolled{g.number, f})
 				}
 			}
 			return true
@@ -712,15 +750,15 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			segments_close(d, last + 1)
 			// What is not done here is not kept, and fails the log's next sync and every one after: so with any segment
 			// past the cut found or not, removed or not, or the cut made or not.
-			files, lerr := os.read_all_directory_by_path(d.dir, context.temp_allocator)
+			segments, lerr := segments_listed(d)
 			if lerr != nil {
 				d.failed = true
 			}
-			for f in files {
+			for g in segments {
 				// Removed now, whatever the host's thread had of it done first, and kept removed by the directory's next
 				// sync (disk_names). One that cannot be would be read as though it followed once the log reached it
 				// again: so nothing is kept from then on.
-				if number, ok := segment_number(f.name); ok && number > last && !segment_remove(d, number) {
+				if g.number > last && !segment_remove(d, g.number) {
 					d.failed = true
 				}
 			}
