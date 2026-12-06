@@ -223,16 +223,25 @@ These were seen along the way and not chased, on the user's call to stop hunting
 
 ## From the Windows busy-file investigation (2026-12-06)
 
-- **On Windows, a file can be missing for a moment while two saves of it overlap.** Two threads replacing one file with
-  POSIX-semantics renames, and a reader opening it by name: the reader sometimes finds nothing (`read_file_said` says
-  `.Absent`) for a few milliseconds. No save fails and no staging file is dropped. With one writer it never happens.
-  - Seen in about 1 in 100 to 1 in 300 runs of `review_keeping_and_reading_at_once` with the busy test beside it, under
-    dev-2026-11 and dev-2026-12. Not seen in any CI log.
-  - A standalone repro that uses only Windows calls gave thousands of "not found" in 3 of 7 ten-second runs. It was kept
-    at `wtools/vanish/main.odin` in the investigating session's scratchpad. It should go under tests/ if this is taken
-    up.
-  - Roster saves take a lock, so this matters only where two writers can save one file without one. Check every
-    `save` caller for that before deciding whether `read_file_said` should retry an `.Absent` seen during a rename.
+- **Fixed on branch `save-followups`, not yet merged: on Windows, a file could be missing for a moment while one save
+  of it was under way.** A reader looking it up by name sometimes found nothing (`read_file_said` and `file_there` said
+  `.Absent`), for up to half a second. One writer is enough, and the roster lock confined nothing: only saves take it. A
+  governance call reads the running node's roster and keys without it (`host/govern.odin`: a false `Roster_Unreadable`,
+  or keys taken for none and then `Not_Member`), and `roster_taken` reads `roster` and `roster.old` (a false "not
+  taken").
+  - The cause is NTFS's: a rename that replaces a file takes the name from it first, and gives it to the file renamed
+    only as the call returns, and where the disk is busy the call takes 10 to 125 ms. `tests/vanish` shows it with
+    Windows calls alone: on WING-PC every stretch of "not found" fell inside one rename call of the one writer and
+    ended as it returned, with the old sharing and the new, whether the reader opened the file or only read its
+    attributes.
+  - Now a name not found is certainly absent only where one look at its directory finds neither the file nor a staging
+    file of it that a save holds; otherwise it is looked for again, for at most `FILE_BUSY_WAIT` (`not_found`,
+    `host/files_windows.odin`). A staging file keeps its name until the file renamed has the one it replaces.
+  - `host.files_saved_one_at_a_time_are_never_absent`, one saver and one reader, run for 90 s
+    (`-define:ZSP_VANISH_SECONDS=90`), 16 processes at once on WING-PC: without the fix 8 runs of 12 found the file absent, 2 to
+    290 times each; with it none of 32, 16 with the old sharing and 16 with the new, some 240,000 reads each.
+    `files_being_put_in_place_are_waited_for` and `files_none_of_are_absent_at_once` pin the rest.
+  - Seen first in about 1 in 100 to 1 in 300 runs of `review_keeping_and_reading_at_once` with the busy test beside it.
 - **The upstream workflow's `release` job is really Odin master.** `laytan/setup-odin` prints "Invalid access token,
   falling back to git based install" and clones `--branch master` for `release: latest`. The job's version reads
   `dev-2026-12:<hash>`, with a hash that changes from run to run. This is why the busy test failed there: it was meeting

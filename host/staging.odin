@@ -12,6 +12,8 @@ import "core:strings"
 
 STAGING_SUFFIX :: ".new"
 @(private)
+STAGING_DRAWN :: 32 // hex digits, of what is drawn
+@(private)
 STAGING_TRIES :: 8 // names drawn, at most, of which any is all but certain to be free
 
 @(private, thread_local)
@@ -20,7 +22,7 @@ staging_random: proc(into: []byte) // for a test, what names are drawn from in p
 // A name for a file to be written whole before it replaces another: `path`, 32 hex digits, and STAGING_SUFFIX.
 @(private)
 staging_name :: proc(path: string) -> string {
-	drawn: [16]byte
+	drawn: [STAGING_DRAWN / 2]byte
 	if staging_random != nil {
 		staging_random(drawn[:])
 	} else {
@@ -32,15 +34,14 @@ staging_name :: proc(path: string) -> string {
 // Whether a file's name is a staging file's.
 @(private)
 staging_named :: proc(name: string) -> bool {
-	DRAWN :: 32
-	if len(name) <= 1 + DRAWN + len(STAGING_SUFFIX) || !strings.has_suffix(name, STAGING_SUFFIX) {
+	if len(name) <= 1 + STAGING_DRAWN + len(STAGING_SUFFIX) || !strings.has_suffix(name, STAGING_SUFFIX) {
 		return false
 	}
-	at := len(name) - len(STAGING_SUFFIX) - DRAWN
+	at := len(name) - len(STAGING_SUFFIX) - STAGING_DRAWN
 	if name[at - 1] != '.' {
 		return false
 	}
-	for c in transmute([]byte)name[at:][:DRAWN] {
+	for c in transmute([]byte)name[at:][:STAGING_DRAWN] {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
 			return false
 		}
