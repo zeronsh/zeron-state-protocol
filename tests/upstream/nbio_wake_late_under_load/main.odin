@@ -14,6 +14,7 @@
 // .github/workflows/upstream.yml, through tests/upstream/run.sh, against stock core:nbio and ours.
 package nbio_wake_late_under_load
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:nbio"
 import "core:net"
@@ -58,8 +59,13 @@ main :: proc() {
 	}
 	waker := thread.create_and_start_with_poly_data(&s, proc(s: ^Shared) {
 		for i in 0 ..< WAKES {
+			// Spun for, not slept for: a waker that sleeps once it has woken the loop gives up its core, and the loop's
+			// thread, boosted or not, is mostly put on it at once, so that what is measured is where the scheduler puts
+			// it rather than whether it is boosted. Spinning, the waker keeps its core until the loop has run, and the
+			// loop, unboosted, waits for a spinner's quantum to end. It cannot hang: the loop ticks at most 2 s at a time,
+			// and says it is waiting again each time.
 			for !sync.atomic_load(&s.waiting) {
-				time.sleep(time.Millisecond)
+				intrinsics.cpu_relax()
 			}
 			time.sleep(time.Duration(2 + i % 4) * time.Millisecond) // the loop asleep by now
 			sync.atomic_store(&s.waiting, false)
