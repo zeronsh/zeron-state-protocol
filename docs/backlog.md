@@ -193,6 +193,24 @@ These were seen along the way and not chased, on the user's call to stop hunting
 - **No repro for the compiler crash:** a ternary with an untyped `nil` arm crashed at `src/types.cpp(4491)
   is_type_typed(t)`, as nbio/PATCHES.md records. The expression was not kept, and a dozen variants didn't crash.
 
+## From the Windows busy-file investigation (2026-12-06)
+
+- **On Windows, a file can be missing for a moment while two saves of it overlap.** Two threads replacing one file with
+  POSIX-semantics renames, and a reader opening it by name: the reader sometimes finds nothing (`read_file_said` says
+  `.Absent`) for a few milliseconds. No save fails and no staging file is dropped. With one writer it never happens.
+  - Seen in about 1 in 100 to 1 in 300 runs of `review_keeping_and_reading_at_once` with the busy test beside it, under
+    dev-2026-11 and dev-2026-12. Not seen in any CI log.
+  - A standalone repro that uses only Windows calls gave thousands of "not found" in 3 of 7 ten-second runs. It was kept
+    at `wtools/vanish/main.odin` in the investigating session's scratchpad. It should go under tests/ if this is taken
+    up.
+  - Roster saves take a lock, so this matters only where two writers can save one file without one. Check every
+    `save` caller for that before deciding whether `read_file_said` should retry an `.Absent` seen during a rename.
+- **The upstream workflow's `release` job is really Odin master.** `laytan/setup-odin` prints "Invalid access token,
+  falling back to git based install" and clones `--branch master` for `release: latest`. The job's version reads
+  `dev-2026-12:<hash>`, with a hash that changes from run to run. This is why the busy test failed there: it was meeting
+  odin-lang/Odin#8596, in which `os.open` on Windows also shares delete access. That change came after dev-2026-12.
+  Either give the action a token, or name the job for what it tests.
+
 ## Branches kept, with work not in main (as of the close-out)
 
 - `e2e-flakes` (a8464d4): a relay's roster checkpointed on object storage once quiet, not as it takes it. Never merged.
