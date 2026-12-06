@@ -294,7 +294,38 @@ To keep a node running beside your program, as an app keeps one in the backgroun
 `host_destroy` on a thread of their own, whose event loop the host takes; `host_stop`, from any thread, has `host_run`
 return. While it runs, the node is the host thread's alone: reach it as a client does, over WebSockets (`listen`), or
 by calls served in-process. `host.space_open` opens a space to sync.
-[examples/opm](examples/opm) is such a project, built and run by `./x test` where `opm` is installed. Here, `opm build
+[examples/opm](examples/opm) is such a project, built and run by `./x test` where `opm` is installed.
+
+### Pairing a user's devices from an embedded Odin app
+
+Everything zspd's commands do to a space's roster, an embedding app does in its own code ([host/govern.odin](host/govern.odin)):
+`host.space_govern` on a space its running host has open, signed as that device, taken by its node and said to every peer at
+once; `host.dir_govern` on a device's directory with no node of the process running there, as zspd does. Errors are values:
+`host.Govern_Error`. There is no pairing flow in ZSP, and no invite: the user's device that is in the space admits the new one
+by its key, which the app carries between them however it likes (a QR code, its own account service, a typed code). The app's
+backend need never be an admin.
+
+```odin
+// On the new device: its key, to carry to the other.
+key := host.device_key(&h)                       // host.Device_Key: 64 bytes, its key and its signer's
+
+// On the user's device already in the space, an owner or admin of it:
+_, err := host.space_govern(h.spaces[0], host.Admit{key = key, scope = 1, rights = {.Read, .Write, .Call}})
+id: zsp.Key32
+copy(id[:], key[:32])                            // which device it is: its key's first half
+host.space_govern(h.spaces[0], host.Set_Subject{device = id, subject = "ann's phone"})   // whose it is
+host.space_govern(h.spaces[0], host.Set_Admin{key = key, on = true})   // so that it may pair the next, if you like
+
+// On the new device, told the space's id and its relay as well: it joins, and syncs once the roster reaches it.
+s := host.space_open(&h, space)
+host.dial(&h, s, relay_key, relay_url)           // where the relay keeps the space: host.space_url(url, hex of space)
+
+// Later, a lost phone: cut off, and the scopes' keys changed so that it reads nothing written after.
+host.space_govern(h.spaces[0], host.Revoke{device = id, scope = 0})
+```
+
+`host.space_create` makes a space the host's device owns; `Add_Scope`, `Add_Owner` and `Add_Relay` do what `zspd scope`,
+`owner` and `relay` do. Who is in it is the space's `node.roster`, as `zspd members` lists it. Here, `opm build
 zspd -out:build/zspd` builds the daemon with the Odin release `odin.toml` pins, which is the one CI and `./x` use; only
 your own project's `[toolchain]` chooses yours.
 
