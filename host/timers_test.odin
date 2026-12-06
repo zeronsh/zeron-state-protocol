@@ -2,6 +2,7 @@ package host
 
 import "core:math/rand"
 import "core:net"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -729,3 +730,149 @@ loop_deletes_tick_timer_when_pending_is_full :: proc(t: ^testing.T) {
 	testing.expectf(t, took >= 95 * time.Millisecond, "100 ms wait after full-pending tick ended after %v", took)
 }
 
+
+// A loop with nothing under way waits as long as it is let, as on Linux, and is woken on time: by its time, by a wake
+// from another thread, by a timeout asked for from another thread, and by what a callback queued. On macOS and Windows a
+// tick with nothing under way did not wait at all, whatever it was let (nbio/PATCHES.md, "A tick with nothing under
+// way, not waiting"): ten ticks of 50 ms took microseconds in all.
+@(test)
+loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	if !testing.expectf(t, nbio.num_waiting() == 0, "%d operations under way on a new loop", nbio.num_waiting()) {
+		return
+	}
+	// Its own time, waited out: no sooner, and as late as a sleeper beside it, at the median.
+	WAIT :: 50 * time.Millisecond
+	late: [10]time.Duration
+	control := control_start()
+	cpu := thread_cpu()
+	for &l in late {
+		start := time.tick_now()
+		testing.expect(t, nbio.tick(WAIT) == nil)
+		l = time.tick_since(start) - WAIT
+	}
+	used := thread_cpu() - cpu
+	saw := control_stop(control)
+	testing.expectf(t, slice.min(late[:]) >= 0, "a tick of %v with nothing under way returned %v early", WAIT, -slice.min(late[:]))
+	testing.expectf(t, median(late[:]) < saw.median + saw.queued + LATE_BY_MEDIAN, "ticks of %v with nothing under way ended %v late at the median, where a thread sleeping meanwhile woke %v late", WAIT, median(late[:]), saw.median)
+	testing.expectf(t, used < 20 * time.Millisecond, "ten ticks of %v with nothing under way took %v of CPU", WAIT, used)
+
+	// Woken from another thread, with nothing under way and no time to wait for: by a wake, by a timeout asked for, and
+	// by what a callback queued. The other thread wakes the loop again every half second, so that a wake lost shows as
+	// a wait that long, not as a test that never ends.
+	Other :: struct {
+		loop:              ^nbio.Event_Loop,
+		stage, done:       int,
+		woken, asked:      time.Tick,
+		fired:             time.Tick,
+		chained, followed: bool,
+	}
+	o := Other{loop = nbio.current_thread_event_loop()}
+	ASKED :: 30 * time.Millisecond
+	other := thread.create_and_start_with_poly_data(&o, proc(o: ^Other) {
+		// Woken again every half second meanwhile, until the loop's thread says it is done.
+		until :: proc(o: ^Other, done: int) {
+			for last := time.tick_now(); sync.atomic_load(&o.done) < done; {
+				time.sleep(10 * time.Millisecond)
+				if time.tick_since(last) >= 500 * time.Millisecond {
+					nbio.wake_up(o.loop)
+					last = time.tick_now()
+				}
+			}
+		}
+		time.sleep(100 * time.Millisecond)
+		o.woken = time.tick_now()
+		sync.atomic_store(&o.stage, 1)
+		nbio.wake_up(o.loop)
+		until(o, 1)
+		time.sleep(100 * time.Millisecond)
+		o.asked = time.tick_now()
+		nbio.timeout_poly(ASKED, o, proc(_: ^nbio.Operation, o: ^Other) {
+			o.fired = time.tick_now()
+			// Queued by a callback: called back by the next tick, which does not wait first.
+			nbio.timeout_poly(0, o, proc(_: ^nbio.Operation, o: ^Other) {o.followed = true})
+			o.chained = true
+		}, l = o.loop)
+		until(o, 2)
+	}, init_context = context)
+	start := time.tick_now()
+	for sync.atomic_load(&o.stage) == 0 && time.tick_since(start) < 5 * time.Second {
+		testing.expect(t, nbio.tick() == nil)
+	}
+	woke := time.tick_now()
+	sync.atomic_store(&o.done, 1)
+	for !o.chained && time.tick_since(start) < 10 * time.Second {
+		testing.expect(t, nbio.tick() == nil)
+	}
+	start = time.tick_now()
+	for !o.followed && time.tick_since(start) < 5 * time.Second {
+		testing.expect(t, nbio.tick() == nil)
+	}
+	followed := time.tick_since(start)
+	sync.atomic_store(&o.done, 2)
+	thread.join(other)
+	thread.destroy(other)
+	testing.expectf(t, time.tick_diff(o.woken, woke) < 50 * time.Millisecond, "a loop with nothing under way woke %v after another thread woke it", time.tick_diff(o.woken, woke))
+	fired := time.tick_diff(o.asked, o.fired) - ASKED
+	testing.expectf(t, o.chained && fired >= 0 && fired < 50 * time.Millisecond, "a timeout of %v asked for from another thread, with nothing under way, fired %v late", ASKED, fired)
+	testing.expectf(t, o.followed && followed < 50 * time.Millisecond, "what a callback queued, with nothing else under way, was called back after %v", followed)
+}
+
+// An embedded host with nothing under way on its loop, as an app's with only local clients in its process
+// (inproc.odin): no listener, no UDP port, no link. Each turn waits as long as it is let; and a stop from another
+// thread, as by host_stop, ends its wait at once. On macOS and Windows its loop did not wait at all (nbio/PATCHES.md, "A
+// tick with nothing under way, not waiting"): on an M5, some 86k turns a second, at 9 to 10% of a core, whatever the turn
+// was let wait.
+@(test)
+host_with_nothing_under_way_sleeps :: proc(t: ^testing.T) {
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-idle-*", context.allocator)
+	if !testing.expect(t, err == nil) {
+		return
+	}
+	defer delete(dir)
+	defer os.remove_all(dir)
+	h := new(Host)
+	defer free(h)
+	if !testing.expect(t, host_init(h, {dir = dir})) {
+		return
+	}
+	defer host_destroy(h)
+	// What it does as it starts done with: then nothing at all is under way on its loop.
+	for start := time.tick_now(); time.tick_since(start) < 300 * time.Millisecond; {
+		host_turn(h, 100 * time.Millisecond)
+	}
+	testing.expectf(t, nbio.num_waiting() == 0, "%d operations under way on an idle host's loop", nbio.num_waiting())
+	// A second of turns of 100 ms: some 10, and next to no CPU. Spinning, tens of thousands, and some 100 ms of it.
+	turns := 0
+	cpu := thread_cpu()
+	for start := time.tick_now(); time.tick_since(start) < time.Second; turns += 1 {
+		if !testing.expect(t, host_turn(h, 100 * time.Millisecond)) {
+			return
+		}
+	}
+	used := thread_cpu() - cpu
+	testing.expectf(t, turns <= 20 && used < 20 * time.Millisecond, "an idle host turned %d times in a second of turns of 100 ms, in %v of CPU", turns, used)
+	// Stopped from another thread, while a turn waits up to 2 s: the turn ends as it is stopped.
+	Stop :: struct {
+		h:  ^Host,
+		at: time.Tick,
+	}
+	s := Stop{h = h}
+	stopper := thread.create_and_start_with_poly_data(&s, proc(s: ^Stop) {
+		time.sleep(100 * time.Millisecond)
+		s.at = time.tick_now()
+		host_stop(s.h)
+	}, init_context = context)
+	for start := time.tick_now(); time.tick_since(start) < 5 * time.Second && host_turn(h, 2 * time.Second); {
+	}
+	ended := time.tick_now()
+	thread.join(stopper)
+	thread.destroy(stopper)
+	testing.expectf(t, time.tick_diff(s.at, ended) < 50 * time.Millisecond, "an idle host's turn ended %v after it was stopped from another thread", time.tick_diff(s.at, ended))
+}
