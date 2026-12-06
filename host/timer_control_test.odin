@@ -46,9 +46,10 @@ Control_Saw :: struct {
 }
 
 @(private)
-control_start :: proc(step := 2 * time.Millisecond) -> ^Control {
+control_start :: proc(step := 2 * time.Millisecond, like_loop := false) -> ^Control {
 	c := new(Control)
 	c.step = step
+	c.sleep.like_loop = like_loop
 	c.queued = queued_for_cores()
 	c.begun = time.tick_now()
 	c.th = thread.create_and_start_with_poly_data(c, proc(c: ^Control) {

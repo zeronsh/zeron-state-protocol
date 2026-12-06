@@ -377,7 +377,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
   - A tick that has called back still does not wait (*A tick that has called something back, waiting all the same*).
 - **Tests:** `host/timers_test.odin`:
   - `host_with_nothing_under_way_sleeps`: an idle host turned for a second at 100 ms takes at most 20 turns and under 20 ms of the thread's CPU, and a `host_stop` from another thread ends a 2 s turn within 50 ms.
-  - `loop_with_nothing_under_way_waits`: ten 50 ms ticks of an empty loop are none early and on time at the median (against the control), using under 20 ms of CPU. A wake from another thread, a timeout asked for from another thread, and what a callback queued each end an empty `NO_TIMEOUT` tick on time.
+  - `loop_with_nothing_under_way_waits`: ten 50 ms ticks of an empty loop are none early and on time at the median, against a control that waits as the loop does (a port, 50 ms at a time), using under 20 ms of CPU. A wake from another thread, a timeout asked for from another thread, and what a callback queued each end an empty `NO_TIMEOUT` tick on time.
   - `client/live`'s `pipes_say_all_a_turn_gives` no longer keeps a read under way to stop the loop spinning.
 - **Repro:** `nbio_idle_tick_spins`.
 
