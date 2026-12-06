@@ -125,8 +125,10 @@ read_file_said :: proc(path: string, allocator := context.allocator) -> (data: [
 // A save renames a staging file that it holds (see save), which keeps its own name until then. So there is certainly
 // nothing by a name only where one look at its directory finds neither the file nor a save of it under way, as a staging
 // file of it that is held says: one nobody holds was left behind (see staging.odin), and none will take the name.
-// Otherwise it is looked for again (.Read): at once if it is there now, and after a moment while a save is under way,
-// until busy_wait from `start`, and no longer (.Failed, as of a file another holds that long).
+// Otherwise it is looked for again (.Read), after a moment, until busy_wait from `start`, and no longer (.Failed, as of a
+// file another holds that long): if it is there now, as by a rename that ended meanwhile, or by a link to nothing, which
+// the name finds forever; or while a save is under way. So a file read while its first save is putting it in place is
+// waited for too, as one replaced, and the read fails if that save takes longer: it is neither there nor certainly not.
 @(private = "file")
 not_found :: proc(path: string, start: time.Tick) -> Read {
 	FIND_EX_INFO_BASIC :: 1
@@ -151,6 +153,7 @@ not_found :: proc(path: string, start: time.Tick) -> Read {
 	for {
 		name, _ := win32.wstring_to_utf8(cstring16(&found.cFileName[0]), -1, context.temp_allocator)
 		if strings.equal_fold(name, base) {
+			win32.Sleep(1)
 			return .Read // there now
 		}
 		// Of this file, not of another whose name begins with this one's, as roster.old's begins with roster's.
@@ -173,13 +176,19 @@ not_found :: proc(path: string, start: time.Tick) -> Read {
 	return .Absent
 }
 
-// Whether a staging file was left behind: as nobody holds it, which a handle that lets nobody else write it says, as it
-// cannot be had while a save's is open (STAGING_SHARE). One gone, or going, is not left: it may be in its place now.
+// Whether a staging file was left behind, as nobody holds it: a handle that lets nobody else write it is had, which it
+// cannot be while a save's is open (STAGING_SHARE), which says so (ERROR_SHARING_VIOLATION). One gone since it was seen
+// is not left: it may be in its place now. One that cannot be opened otherwise, as one being deleted, or one this
+// process may not read, is no save's under way, as a save holds its staging file from its making to its renaming.
 @(private = "file")
 staging_left :: proc(path: string) -> bool {
 	handle := win32.CreateFileW(win32.utf8_to_wstring(path, context.temp_allocator), win32.GENERIC_READ, win32.FILE_SHARE_READ | win32.FILE_SHARE_DELETE, nil, win32.OPEN_EXISTING, win32.FILE_ATTRIBUTE_NORMAL | win32.FILE_FLAG_OPEN_REPARSE_POINT, nil)
 	if handle == win32.INVALID_HANDLE_VALUE {
-		return false
+		switch win32.GetLastError() {
+		case win32.ERROR_SHARING_VIOLATION, win32.ERROR_FILE_NOT_FOUND:
+			return false
+		}
+		return true
 	}
 	win32.CloseHandle(handle)
 	return true
