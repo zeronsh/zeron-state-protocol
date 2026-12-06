@@ -60,6 +60,8 @@ Host :: struct {
 	waker:        Waker, // what host_stop wakes the loop by
 	more:         bool, // a stream had more to send than one turn's worth: the loop does not wait
 	turned:       bool, // host_turn has begun: dialers set up
+	turning:      bool, // within host_turn: another, from what it calls, is refused
+	loop_failed:  bool, // the event loop failed: host_run says so
 	methods:      map[string]Host_Method, // that the host answers itself, in-process: see host_serve
 	accepting:    ^nbio.Operation,
 	accept_paused: bool, // the system had no room for another connection: accepting waits (see stream_accepted)
@@ -254,7 +256,7 @@ space_load :: proc(h: ^Host, id: zsp.Key32, dir: string, local: bool) -> ^Space 
 		return nil
 	}
 	s.node.now = now_ms()
-	if !zsp.node_init(&s.node, file_disk(&s.disk), id, keys, h.full || h.relay, roster = roster if roster_read == .Read else nil) {
+	if !zsp.node_init(&s.node, file_disk(&s.disk), id, keys, h.full || h.relay, roster =roster if roster_read == .Read else nil) {
 		// What its store made of what it read is let go of, and the disk with it, and the directory, which a later try
 		// would find held: as when the store opened, then could not go on, as on a log it could not make durable.
 		if s.node.store.disk.close != nil {
@@ -494,21 +496,24 @@ host_init :: proc(h: ^Host, config: Config) -> (started: bool) {
 	return true
 }
 
+// Turns the loop until the host stops: false if its event loop failed.
 host_run :: proc(h: ^Host) -> bool {
-	for !sync.atomic_load(&h.stopping) {
-		host_turn(h) or_return
+	for host_turn(h) {
 	}
-	return true
+	return !h.loop_failed
 }
 
 // One turn of the loop, as host_run takes them: everything that follows from what came is done, and then the loop waits
 // for what comes next, `most` at most, and takes it. For an embedder that turns the loop itself, as a game's frame does,
-// with what is in this process speaking to the host (inproc.odin) on its thread, between turns. False if the loop failed;
-// once the host is stopping, it does nothing more.
+// with what is in this process speaking to the host (inproc.odin) on its thread, between turns. False, with nothing
+// done, once the host is stopping, as it is once its storage fails, or if the loop failed; and if called from within a
+// turn, as by what a local client in this process is told, which must not wait for the loop it is called from.
 host_turn :: proc(h: ^Host, most := nbio.NO_TIMEOUT) -> bool {
-	if sync.atomic_load(&h.stopping) {
-		return true
+	if sync.atomic_load(&h.stopping) || h.loop_failed || h.turning {
+		return false
 	}
+	h.turning = true
+	defer h.turning = false
 	if !h.turned {
 		h.turned = true
 		dialers_refresh(h)
@@ -517,12 +522,12 @@ host_turn :: proc(h: ^Host, most := nbio.NO_TIMEOUT) -> bool {
 	h.more = false
 	host_settle(h)
 	if sync.atomic_load(&h.stopping) {
-		return true // as settling found storage failed, or a stop came meanwhile: nothing would wake a wait for it
+		return false // as settling found storage failed, or a stop came meanwhile: nothing would wake a wait for it
 	}
-	wait := most
+	wait := most if most == nbio.NO_TIMEOUT else max(most, 0)
 	if due, ok := host_deadline(h); ok {
 		until := max(time.tick_diff(time.tick_now(), due), 0)
-		wait = until if most == nbio.NO_TIMEOUT else min(most, until) // NO_TIMEOUT is -1: no less than any
+		wait = until if wait == nbio.NO_TIMEOUT else min(wait, until) // NO_TIMEOUT is -1: no less than any
 	}
 	if h.more {
 		wait = 0 // a stream had more to send than its turn: what came in meanwhile, and then its next turn
@@ -533,6 +538,7 @@ host_turn :: proc(h: ^Host, most := nbio.NO_TIMEOUT) -> bool {
 	ticks_end()
 	if err := nbio.tick(wait); err != nil {
 		report(.Error, "the event loop failed")
+		h.loop_failed = true
 		return false
 	}
 	ticks_woke()
@@ -549,6 +555,9 @@ host_stop :: proc(h: ^Host) {
 }
 
 host_destroy :: proc(h: ^Host) {
+	// Not turned meanwhile, as by what a local client in this process is told as it goes: as within a turn.
+	h.turning = true
+	defer h.turning = false
 	if h.accepting != nil {
 		nbio.remove(h.accepting)
 		net.close(h.listener)
@@ -646,6 +655,9 @@ host_settle :: proc(h: ^Host) {
 	if host_failed(h) {
 		return
 	}
+	// What local clients in this process said, before anything goes out: so that all it has anyone told, peers, streams
+	// and the pipes themselves, goes out this turn.
+	inprocs_take(h)
 	links_flush(h)
 	ticks_mark(.Links_Flush)
 	for s in h.spaces {
@@ -671,7 +683,7 @@ host_settle :: proc(h: ^Host) {
 		}
 		stream_flush(s)
 	}
-	inprocs_run(h)
+	inprocs_give(h)
 	ticks_mark(.Streams)
 	// And again, for what failed meanwhile, as keeping a roster a link or a relay brought: the host stops now, not when
 	// something next wakes it, and before a relay closes a space nobody is in, which would leave nothing to say so.
@@ -750,7 +762,7 @@ host_deadline :: proc(h: ^Host) -> (due: time.Tick, ok: bool) {
 		earliest(&due, &ok, h.accept_resume)
 	}
 	if inprocs_due(h) {
-		earliest(&due, &ok, time.tick_now()) // said since the loop last looked: taken at once
+		earliest(&due, &ok, time.tick_now()) // said since the loop last looked, or to be said: at once
 	}
 	if h.handshaking > 0 || h.failing > 0 {
 		for s in h.streams {
