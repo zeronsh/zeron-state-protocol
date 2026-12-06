@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything there is to do here: ./x [check|test|selftest|selftest crash|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|timers|stalls|aead]|nat|slow|odin-release]
+# Everything there is to do here: ./x [check|test|selftest|selftest crash|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|log|timers|stalls|aead]|nat|slow|odin-release]
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
@@ -518,6 +518,10 @@ bench)
 		odin build client/live -build-mode:test -o:speed -out:build/bench-client$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_BENCH_ROUNDS=${3:-2000} -define:ODIN_TEST_NAMES=live.bench_in_process
 		build/bench-client$EXE >build/bench-client.log 2>&1 || { sed '/^\[INFO/d' build/bench-client.log; exit 1; }
 		sed '/^\[INFO/d' build/bench-client.log
+	elif [ "${2:-}" = log ]; then # what writing the log costs the loop, paced and flat out, on this machine's disk: ./x bench log [writes] [MB]
+		odin build host -build-mode:test -o:speed -out:build/bench-log$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_BENCH_LOG_WRITES=${3:-1000} -define:ZSP_BENCH_LOG_MB=${4:-256} -define:ODIN_TEST_NAMES=host.bench_log
+		build/bench-log$EXE >build/bench-log.log 2>&1 || { sed '/^\[INFO/d' build/bench-log.log; exit 1; }
+		sed '/^\[INFO/d' build/bench-log.log
 	elif [ "${2:-}" = timers ]; then # how late the event loop's timers fire, what it costs to wait, and how soon a lone message is acknowledged: ./x bench timers
 		odin build host -build-mode:test -o:speed -out:build/bench-timers$EXE $STRICT -define:ZSP_BENCH=true -define:ODIN_TEST_NAMES=host.bench_timers
 		build/bench-timers$EXE >build/bench-timers.log 2>&1 || { sed '/^\[INFO/d' build/bench-timers.log; exit 1; }
