@@ -69,6 +69,17 @@ opening_close_for_test :: proc(o: Opening) {
 	win32.CloseHandle(o)
 }
 
+// A file opened to be read, for a test, as another process opens one by default: letting others read and write it,
+// but not delete it, nor put another in its place. Asked of the system, not of core:os, whose share mode is its own
+// and is not that: Odin's os.open shares delete as well from odin-lang/Odin#8596 (after dev-2026-12), and a file it
+// holds no longer keeps a replacement out.
+@(private)
+held_for_test :: proc(path: string) -> (held: Opening, ok: bool) {
+	name := win32.utf8_to_wstring(path, context.temp_allocator)
+	held = win32.CreateFileW(name, win32.GENERIC_READ, win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE, nil, win32.OPEN_EXISTING, win32.FILE_ATTRIBUTE_NORMAL, nil)
+	return held, held != win32.INVALID_HANDLE_VALUE
+}
+
 // Whether no node is starting in a directory, nor any command holding it a while: without waiting for one that is.
 @(private)
 start_free_for_test :: proc(dir: string) -> bool {
