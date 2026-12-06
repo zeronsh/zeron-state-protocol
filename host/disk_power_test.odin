@@ -454,13 +454,14 @@ power_bury :: proc(h: ^Host) {
 	clear(&power.given)
 }
 
-// As many runs as small segments let it be quick at; with full-sized ones, fewer, for it notes every byte written.
+// As many runs as small segments let it be quick at; with full-sized ones, fewer, for it notes every byte written: but
+// enough that a store fails among them, which 16 were not once no fsync was asked of a segment as it was let go of.
 when zsp.SEGMENT <= 1 << 20 {
 	@(private = "file")
 	POWER_RUNS :: 300
 } else {
 	@(private = "file")
-	POWER_RUNS :: 16
+	POWER_RUNS :: 24
 }
 
 @(test)
