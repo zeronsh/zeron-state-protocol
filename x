@@ -159,6 +159,7 @@ check) # every platform, no code generated
 	for t in linux_amd64 linux_arm64 darwin_arm64 windows_amd64 freebsd_amd64; do
 		r=0; odin check zspd -target:$t $STRICT && odin check examples/forward -target:$t $STRICT && odin check tests/odin_client -target:$t $STRICT || r=1; said $r $t
 	done
+	r=0; odin check tests/vanish -target:windows_amd64 $STRICT || r=1; said $r "tests/vanish, Windows only"
 	# What the runtime's map_entry breaks, and core:os's open with .Trunc on Windows, used nowhere, no test's logger set
 	# but through tests/testlog, and nothing made that a process started is handed: tests/odin_lint.py says what it holds
 	# each .odin file to.
