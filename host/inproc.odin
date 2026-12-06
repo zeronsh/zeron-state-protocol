@@ -72,28 +72,36 @@ inproc_close :: proc(p: ^Inproc) {
 	p.closed = true
 }
 
-// One turn of a pipe: what came is taken, and what the session says is handed over. False once it is to be let go of.
+// What came to a pipe is taken. False once it is to be let go of.
 @(private)
-inproc_turn :: proc(p: ^Inproc) -> bool {
+inproc_take :: proc(p: ^Inproc) -> bool {
 	if p.closed || p.over {
 		return false
 	}
-	s := p.session
 	if p.hello {
 		// As stream_message's Hello: the session is the space's that the Hello was bound to as it was opened.
 		p.hello = false
-		s = zsp.session_open(&p.space.node, .Open, false)
-		p.session = s
+		p.session = zsp.session_open(&p.space.node, .Open, false)
 	}
 	if len(p.inbox) > 0 {
 		p.space.node.now = now_ms()
-		_ = zsp.session_input(s, p.inbox[:]) // false if it ends the session, which says why below
+		_ = zsp.session_input(p.session, p.inbox[:]) // false if it ends the session, which inproc_give says
 		clear(&p.inbox)
 		if cap(p.inbox) > 64 << 10 {
 			shrink(&p.inbox)
 		}
 	}
-	// All it has to say, this turn: a turn's worth, as a stream is given, and another turn at once if there is more.
+	return true
+}
+
+// What a pipe's session says is handed over: a turn's worth, as a stream is given, and another turn at once if there is
+// more.
+@(private)
+inproc_give :: proc(p: ^Inproc) {
+	if p.closed || p.over || p.session == nil {
+		return
+	}
+	s := p.session
 	clear(&p.taken)
 	for len(p.taken) < FLUSH_TURN {
 		out := zsp.session_output(s)
@@ -113,9 +121,8 @@ inproc_turn :: proc(p: ^Inproc) -> bool {
 		shrink(&p.taken)
 	}
 	if s.closing && len(zsp.session_output(s)) == 0 {
-		p.over = true // all said, the reason last
+		p.over = true // all said, the reason last: let go of at once, next turn
 	}
-	return !p.over && !p.closed
 }
 
 // Lets go of a pipe, its session ended: `ended` is told, unless the client closed it.
@@ -140,12 +147,13 @@ inproc_free :: proc(p: ^Inproc, gone := false) {
 	free(p)
 }
 
-// Every pipe's turn, as host_settle has the streams': in the order they were opened, each let go of once it is over.
+// What every pipe's client said is taken, in the order they were opened, before anything this turn goes out; each is let
+// go of once it is over.
 @(private)
-inprocs_run :: proc(h: ^Host) {
+inprocs_take :: proc(h: ^Host) {
 	for i := 0; i < len(h.inprocs); {
 		p := h.inprocs[i]
-		if inproc_turn(p) {
+		if inproc_take(p) {
 			i += 1
 		} else {
 			inproc_free(p) // takes it out of the list: the next is at i
@@ -153,11 +161,22 @@ inprocs_run :: proc(h: ^Host) {
 	}
 }
 
-// Whether a pipe has something to be taken at once: what the client said since the loop last looked.
+// What every pipe's session has to say is handed over, once all of this turn is done that may give it any: so that what
+// one client said that another is to be told, it is told this turn, whichever pipe was opened first. What each client
+// says as it is told is taken next turn, at once (inprocs_due).
+@(private)
+inprocs_give :: proc(h: ^Host) {
+	for i := 0; i < len(h.inprocs); i += 1 {
+		inproc_give(h.inprocs[i]) // which lets go of none: a pipe closed as its client is told is let go of next turn
+	}
+}
+
+// Whether a pipe has something to be done at once: what the client said since the loop last looked, a pipe to let go
+// of, or what its session has to say.
 @(private)
 inprocs_due :: proc(h: ^Host) -> bool {
 	for p in h.inprocs {
-		if len(p.inbox) > 0 || p.closed {
+		if len(p.inbox) > 0 || p.closed || p.over || p.hello || (p.session != nil && len(zsp.session_output(p.session)) > 0) {
 			return true
 		}
 	}
