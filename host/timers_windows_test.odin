@@ -208,3 +208,78 @@ loop_without_a_timer_waits_by_its_port :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, c.woke == 1, "a loop with nothing due woke %d times in 200 ms for one datagram", c.woke)
 }
+
+// A loop woken by APCs, as upstream's was, and as one is where the system cannot give it the event it is woken by
+// (nbio.wake_fallback; nbio/PATCHES.md, "A wake from another thread, late where every core is busy"): another thread
+// says something and wakes it, again and again, as the loop's thread looks for it and ticks until it is said, and no
+// wake is lost, the one sent before the loop sleeps neither. A guard counts each time the loop sleeps on what was said
+// for 100 ms as a lost wake, and wakes it. Late they may be, where every core is busy: none is timed here.
+@(test)
+loop_woken_by_apcs_loses_no_wake :: proc(t: ^testing.T) {
+	N :: 2_000
+	Said :: struct {
+		loop:                ^nbio.Event_Loop,
+		ready, by_apc:       bool,
+		said:                bool, // said, and not yet seen
+		seen, lost:          int,
+		done, failed, ended: bool,
+	}
+	s: Said
+	looker := thread.create_and_start_with_poly_data(&s, proc(s: ^Said) {
+		defer sync.atomic_store(&s.ended, true)
+		nbio.wake_fallback = true
+		defer nbio.wake_fallback = false
+		if nbio.acquire_thread_event_loop() != nil {
+			sync.atomic_store(&s.failed, true)
+			return
+		}
+		defer nbio.release_thread_event_loop()
+		s.by_apc = nbio.wakes_by_apc()
+		s.loop = nbio.current_thread_event_loop()
+		sync.atomic_store(&s.ready, true)
+		start := time.tick_now()
+		for i in 0 ..< N {
+			for !sync.atomic_exchange(&s.said, false) {
+				if nbio.tick() != nil || time.tick_since(start) > 60 * time.Second {
+					sync.atomic_store(&s.failed, true)
+					return
+				}
+			}
+			sync.atomic_store(&s.seen, i + 1)
+		}
+	}, init_context = context)
+	for !sync.atomic_load(&s.ready) && !sync.atomic_load(&s.ended) {
+		time.sleep(time.Millisecond)
+	}
+	guard := thread.create_and_start_with_poly_data(&s, proc(s: ^Said) {
+		last, since := sync.atomic_load(&s.seen), time.tick_now()
+		for !sync.atomic_load(&s.done) {
+			time.sleep(10 * time.Millisecond)
+			if seen := sync.atomic_load(&s.seen); seen != last {
+				last, since = seen, time.tick_now()
+			} else if sync.atomic_load(&s.said) && time.tick_since(since) >= 100 * time.Millisecond {
+				sync.atomic_add(&s.lost, 1)
+				nbio.wake_up(s.loop)
+				since = time.tick_now()
+			}
+		}
+	}, init_context = context)
+	if sync.atomic_load(&s.ready) {
+		for i in 0 ..< N {
+			for sync.atomic_load(&s.seen) < i && !sync.atomic_load(&s.ended) {}
+			if sync.atomic_load(&s.ended) {
+				break
+			}
+			sync.atomic_store(&s.said, true)
+			nbio.wake_up(s.loop)
+		}
+	}
+	thread.join(looker)
+	thread.destroy(looker)
+	sync.atomic_store(&s.done, true)
+	thread.join(guard)
+	thread.destroy(guard)
+	testing.expect(t, s.by_apc, "a loop made with wake_fallback is not woken by APCs")
+	testing.expectf(t, !s.failed && s.seen == N, "the loop saw %d of %d said", s.seen, N)
+	testing.expectf(t, s.lost == 0, "%d of %d wakes were lost, each until another came 100 ms on", s.lost, N)
+}

@@ -85,8 +85,12 @@ _Event_Loop :: struct {
 	wake:          win.HANDLE,
 	wake_packet:   win.HANDLE,
 	wake_waiting:  bool, // the packet is tied to the event and the port, and not yet taken from the port
+	// ZSP: whether the loop is woken as upstream woke it, by an APC queued to its thread, whose waits are alertable:
+	// where the event or its packet could not be made (wake_init), or the packet could not be tied to them (wake_arm),
+	// from then on; or `wake_fallback` asked for it. Slower where every core is busy, but never lost.
+	wake_by_apc:   bool,
 	timeouts:      avl.Tree(^Operation),
-	thread:        win.HANDLE,
+	thread:        win.HANDLE, // what an APC is queued to
 	completed:     queue.Queue(^Operation),
 	completed_oob: Multi_Producer_Single_Consumer,
 	state: enum {
@@ -211,8 +215,9 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 	}
 	defer if err != nil { win.CloseHandle(l.iocp); l.iocp = nil }
 
-	if err = wake_init(l); err != nil {
-		return
+	// ZSP: none where the system cannot give one: woken by APCs then, as upstream was (see _Event_Loop.wake_by_apc).
+	if wake_fallback || !wake_init(l) {
+		l.wake_by_apc = true
 	}
 	defer if err != nil { wake_destroy(l) }
 
@@ -281,21 +286,24 @@ timer_destroy :: proc(l: ^Event_Loop) {
 	l.timer, l.timer_packet = nil, nil
 }
 
-// ZSP: the loop's wake (see _Event_Loop.wake).
-wake_init :: proc(l: ^Event_Loop) -> General_Error {
+// ZSP: the loop's wake (see _Event_Loop.wake), or none, as the system could not make its event or its packet.
+wake_init :: proc(l: ^Event_Loop) -> bool {
 	l.wake = win.CreateEventW(nil, false, false, nil)
 	if l.wake == nil {
-		return General_Error(win.GetLastError())
+		return false
 	}
-	if status := NtCreateWaitCompletionPacket(&l.wake_packet, win.GENERIC_ALL, nil); status != 0 {
+	if NtCreateWaitCompletionPacket(&l.wake_packet, win.GENERIC_ALL, nil) != 0 {
 		win.CloseHandle(l.wake)
 		l.wake, l.wake_packet = nil, nil
-		return General_Error(win.RtlNtStatusToDosError(status))
+		return false
 	}
-	return nil
+	return true
 }
 
 wake_destroy :: proc(l: ^Event_Loop) {
+	if l.wake == nil {
+		return
+	}
 	// The packet's wait undone, and the packet taken from the port if it is there, as the timer's.
 	NtCancelWaitCompletionPacket(l.wake_packet, true)
 	win.CloseHandle(l.wake_packet)
@@ -304,17 +312,22 @@ wake_destroy :: proc(l: ^Event_Loop) {
 }
 
 // ZSP: the wake's packet tied to its event and the port, as the loop goes to wait, if it is not already: from then on
-// a wake puts it on the port, and one sent already, as the loop worked, puts it there at once.
-wake_arm :: proc(l: ^Event_Loop) -> General_Error {
-	if l.wake_waiting {
-		return nil
+// a wake puts it on the port, and one sent already, as the loop worked, puts it there at once. Where the system will
+// not tie it, the loop is woken by APCs from then on (see _Event_Loop.wake_by_apc), its waits being alertable; and
+// `woken` says whether a wake set the event before it could know that, which then is not to be waited for.
+wake_arm :: proc(l: ^Event_Loop) -> (woken: bool) {
+	if l.wake_waiting || l.wake_by_apc { // only this thread changes either
+		return false
 	}
 	signaled: win.BOOLEAN
-	if status := win.NtAssociateWaitCompletionPacket(l.wake_packet, l.iocp, l.wake, nil, &l.wake, 0, 0, &signaled); status != 0 {
-		return General_Error(win.RtlNtStatusToDosError(status))
+	if win.NtAssociateWaitCompletionPacket(l.wake_packet, l.iocp, l.wake, nil, &l.wake, 0, 0, &signaled) != 0 {
+		// Stored, sequentially consistent, before the event is looked at, as _wake_up sets the event before it looks
+		// at this: either the wake queues an APC, or the event is found set here (see _wake_up).
+		sync.atomic_store_explicit(&l.wake_by_apc, true, .Seq_Cst)
+		return win.WaitForSingleObject(l.wake, 0) == win.WAIT_OBJECT_0
 	}
 	l.wake_waiting = true
-	return nil
+	return false
 }
 
 // ZSP: whether a completion taken from the port is the wake's packet, which is then to be tied again.
@@ -324,6 +337,12 @@ wake_fired :: #force_inline proc(l: ^Event_Loop, event: win.OVERLAPPED_ENTRY) ->
 	}
 	l.wake_waiting = false
 	return true
+}
+
+@(private="package")
+_wakes_by_apc :: proc() -> bool {
+	l := _current_thread_event_loop()
+	return l != nil && sync.atomic_load(&l.wake_by_apc)
 }
 
 @(private="package")
@@ -470,11 +489,11 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 			break
 		}
 		left := max((release_wait.? or_else RELEASE_WAIT) - time.tick_since(waiting_since), 0)
-		wake_arm(l) // ZSP: so that a wake ends the wait (see _Event_Loop.wake); else it ends in `left`
+		woken := wake_arm(l) // ZSP: so that a wake ends the wait (see _Event_Loop.wake); else it ends in `left`
 		events: [64]win.OVERLAPPED_ENTRY
 		removed: win.ULONG
-		interrupted := false
-		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &removed, 0 if took else wait_ms(left), true) {
+		interrupted := woken
+		if !win.GetQueuedCompletionStatusEx(l.iocp, &events[0], len(events), &removed, 0 if took || woken else wait_ms(left), true) {
 			winerr := win.GetLastError()
 			ensure(winerr == win.WAIT_IO_COMPLETION || winerr == win.WAIT_TIMEOUT, "the completion port failed while its loop was let go of")
 			interrupted = winerr == win.WAIT_IO_COMPLETION // by a wake, before the port was looked at
@@ -728,10 +747,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	// ZSP: the wait is the port's for nothing, and the timer's, to the microsecond, for a while (see _Event_Loop.timer).
 	actual_timeout := wait_for(l, wait)
 	waited := actual_timeout != 0
-	if waited {
-		if err = wake_arm(l); err != nil {
-			return
-		}
+	if waited && wake_arm(l) {
+		actual_timeout = 0 // woken, as the loop gave up the wake's packet (see wake_arm)
 	}
 
 	for {
@@ -1423,9 +1440,19 @@ _wake_up :: proc(l: ^Event_Loop) {
 	// The event, not upstream's APC, so that the loop's thread is boosted and runs at once (see _Event_Loop.wake).
 	sync.atomic_store_explicit(&l.woken, true, .Seq_Cst)
 	_, exchanged := sync.atomic_compare_exchange_strong(&l.state, .Sleeping, .Waking)
-	if exchanged {
-		win.SetEvent(l.wake)
+	if !exchanged {
+		return
 	}
+	// Where the loop has given up the event's packet, as it may have meanwhile, only an APC ends its wait. Looked at
+	// after the event is set, as wake_arm looks at the event after it gives the packet up: either this finds it given
+	// up, or wake_arm finds the event set.
+	if !sync.atomic_load_explicit(&l.wake_by_apc, .Seq_Cst) {
+		win.SetEvent(l.wake)
+		if !sync.atomic_load_explicit(&l.wake_by_apc, .Seq_Cst) {
+			return
+		}
+	}
+	win.QueueUserAPC(proc "system" (Parameter: win.ULONG_PTR) {}, l.thread, 0)
 }
 
 @(private="package")
