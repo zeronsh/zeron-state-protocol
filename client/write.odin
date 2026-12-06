@@ -30,8 +30,12 @@ Change :: struct {
 // Applies several changes as one: `f` makes them on the change it is given (insert, set, place, delete_row, edit_text).
 // All of it shows at once, and `done` is told, once this turn is done, when it is durable on the node, or that it never
 // will be, or that it is Uncertain. False, and why, with nothing of it done, if any of it cannot be: in a scope this client
-// may not write in, of a row of another, a value too big, a column there is not, or once the client is closed.
+// may not write in, of a row of another, a value too big, a column there is not, or once the client is closed, as it is
+// once there is no loop for it, its host let go of: `done` is not told then.
 write :: proc(c: ^Client, scope: u32, f: proc(ch: ^Change, data: rawptr), data: rawptr = nil, done: proc(data: rawptr, out: Outcome) = nil, done_data: rawptr = nil) -> (ok: bool, err: string) {
+	if c.gone {
+		return false, c.abandoned // as "the host went"
+	}
 	if c.closed {
 		return false, "this client is closed: it writes nothing more"
 	}

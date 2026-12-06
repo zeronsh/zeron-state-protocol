@@ -142,6 +142,9 @@ call_free :: proc(call: ^Call) {
 // urgent to 7 least; something typed at as it is answered might say 1, a bulk copy 6. A call that cannot be made is told
 // so, Unreachable or Overrun, once this turn is done, unless cancelled first.
 call :: proc(c: ^Client, device: Device_Id, scope: u32, method: string, first: []byte, urgency := 3) -> (call: ^Call, err: string) {
+	if c.gone {
+		return nil, c.abandoned // as "the host went"
+	}
 	if c.closed {
 		return nil, "this client is closed: it writes nothing more"
 	}
@@ -346,6 +349,9 @@ serve :: proc(
 	// A node refuses a method of no name, or of a longer one, for good: so here, at once.
 	if len(method) == 0 || len(method) > 255 {
 		return nil, "a method's name is 1 to 255 bytes"
+	}
+	if c.gone {
+		return nil, c.abandoned // as "the host went"
 	}
 	if c.closed {
 		return nil, "this client is closed: it writes nothing more"
