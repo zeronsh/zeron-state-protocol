@@ -42,6 +42,15 @@ stall_noted :: proc(_: ^Host, f: ^os.File, _: i64, _: []byte, truncated: bool) {
 	}
 }
 
+// And a read through the handle written with, made while such a write waits, waits for it: as Windows holds a read
+// through a handle a write through it is under way of (os.read_at and os.write_at take the same lock of it).
+@(private = "file")
+stall_reads :: proc(_: ^Host, f: ^os.File) {
+	for f == sync.atomic_load(&stall_file) && sync.atomic_load(&stall_flushing) {
+		time.sleep(time.Millisecond)
+	}
+}
+
 @(test)
 the_loop_turns_while_the_log_is_flushed :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -68,6 +77,7 @@ the_loop_turns_while_the_log_is_flushed :: proc(t: ^testing.T) {
 
 	durable_look()
 	h.disk.noted = stall_noted
+	h.disk.reads = stall_reads
 	sync.atomic_store(&stall_file, sp.disk.active)
 	defer sync.atomic_store(&stall_file, nil)
 	write(st, &stamp)
@@ -79,7 +89,8 @@ the_loop_turns_while_the_log_is_flushed :: proc(t: ^testing.T) {
 
 	// While it is under way, a commit each turn, and so a write of the log each turn: within the segment the flush is of,
 	// for the log going on to the next would make segment 0 durable at once, as it must (see log_write), and so wait for
-	// the flush, which is not what is looked at here.
+	// the flush, which is not what is looked at here. And a read of the log each turn, of the segment being written, from
+	// its start: as of a cell no longer held in memory.
 	turns := 0
 	longest: time.Duration
 	segment := zsp.store_tail(st) / zsp.SEGMENT
@@ -89,10 +100,12 @@ the_loop_turns_while_the_log_is_flushed :: proc(t: ^testing.T) {
 		}
 		began := time.tick_now()
 		testing.expect(t, host_turn(&h, time.Millisecond))
+		head: [64]byte
+		testing.expect_value(t, st.disk.log_read(st.disk.data, segment * zsp.SEGMENT, head[:]), zsp.Log_Read.Read)
 		longest = max(longest, time.tick_since(began))
 		turns += 1
 	}
-	testing.expectf(t, turns >= 3 && longest < STALL / 3, "the loop turned %d times while the log was flushed for %v, the longest turn %v", turns, STALL, longest)
+	testing.expectf(t, turns >= 3 && longest < STALL / 3, "the loop turned %d times while the log was flushed for %v, the longest turn %v (and read)", turns, STALL, longest)
 
 	// And all of it is made durable, once the flush is done: nothing written meanwhile was lost or put out of order.
 	for began := time.tick_now(); zsp.store_unsynced(st) && time.tick_since(began) < 10 * time.Second; {

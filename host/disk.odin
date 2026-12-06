@@ -22,6 +22,11 @@ File_Disk :: struct {
 	number:  u64,
 	reading: ^os.File, // the segment last read, if another
 	read_no: u64,
+	// The segment being appended to, open to be read, where the host's thread writes it: never read through the handle
+	// written with, which on Windows waits for the write under way (os.read_at and os.write_at take the same lock of a
+	// handle's), and the write, for a flush of the file under way.
+	tail:    ^os.File,
+	tail_no: u64,
 	dirty:   bool,
 	named:   bool, // a name made, or perhaps made, or removed in the directory since it was last synced: see disk_names
 	removed: bool, // and of those, one removed
@@ -58,6 +63,7 @@ file_disk_open :: proc(d: ^File_Disk, dir: string, hold := false) -> bool {
 	d.dir = strings.clone(dir)
 	d.number = max(u64)
 	d.read_no = max(u64)
+	d.tail_no = max(u64)
 	d.hold = hold
 	d.id = sync.atomic_add(&file_disks, 1) + 1
 	switch file_there(dir) {
@@ -176,8 +182,19 @@ segment_number :: proc(name: string) -> (number: u64, ok: bool) {
 // whether there is one, as when the process has as many files open as it may, or may not read it.
 @(private)
 segment_file :: proc(d: ^File_Disk, number: u64) -> (f: ^os.File, read: zsp.Log_Read) {
-	if number == d.number {
+	if number == d.number && d.host == nil {
 		return d.active, .Read
+	}
+	if number == d.number {
+		if d.tail_no != number {
+			tail_close(d)
+			err: os.Error
+			if d.tail, err = os.open(segment_path(d, number), {.Read}); err != nil {
+				return nil, .Failed // it is there, being written: what could not be opened says nothing of what it holds
+			}
+			d.tail_no = number
+		}
+		return d.tail, .Read
 	}
 	if number == d.read_no {
 		return d.reading, .Read
@@ -192,6 +209,15 @@ segment_file :: proc(d: ^File_Disk, number: u64) -> (f: ^os.File, read: zsp.Log_
 	}
 	d.reading, d.read_no = f, number
 	return f, .Read
+}
+
+// Closes the handle the segment being appended to was read with, if it is open.
+@(private)
+tail_close :: proc(d: ^File_Disk) {
+	if d.tail != nil {
+		os.close(d.tail)
+		d.tail, d.tail_no = nil, max(u64)
+	}
 }
 
 // All of `into` from a file at an offset: or that the file ends before, or that reading it failed, which says nothing of
@@ -231,6 +257,9 @@ segments_close :: proc(d: ^File_Disk, first: u64, last := max(u64)) {
 		os.close(d.reading)
 		d.reading, d.read_no = nil, max(u64)
 	}
+	if d.tail_no >= first && d.tail_no <= last {
+		tail_close(d)
+	}
 	#reverse for r, i in d.rolled {
 		if r.number >= first && r.number <= last {
 			segment_let_go(d, r.number, r.file)
@@ -259,6 +288,7 @@ segment_roll :: proc(d: ^File_Disk) -> bool {
 		os.close(d.active)
 	}
 	d.active, d.number, d.dirty = nil, max(u64), false
+	tail_close(d)
 	return true
 }
 
@@ -523,6 +553,7 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 				if read != .Read {
 					return read // none there, or one that could not be opened: never taken for the other
 				}
+				disk_reads(d.host, f)
 				return read_whole(f, into, at)
 			}
 			// What the host's thread is yet to write there is read as though it were written, as it will be.
@@ -532,6 +563,7 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 				return .Failed
 			case .Absent: // none there yet: all there is may be yet to be written
 			case .Read:
+				disk_reads(d.host, f)
 				if got, read = read_part(f, into, at); read == .Failed {
 					return .Failed
 				}
@@ -721,6 +753,7 @@ file_disk_close :: proc(d: ^File_Disk) {
 	if d.reading != nil {
 		os.close(d.reading)
 	}
+	tail_close(d)
 	for r in d.rolled {
 		file_let_go(d, r.file) // what was not synced was not counted on
 	}
