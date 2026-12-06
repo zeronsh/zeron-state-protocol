@@ -127,7 +127,11 @@ loop_sends_no_removed_file_on_a_connection_in_its_place :: proc(t: ^testing.T) {
 	for _ in 0 ..< 20 {
 		testing.expect(t, nbio.tick(0) == nil) // until the socket takes no more
 	}
-	nbio.remove(s)
+	// Not if it ended already, the socket having taken all of it, or failed: one called back cannot be removed, and the
+	// test says it was called.
+	if !called {
+		nbio.remove(s)
+	}
 	second, second_peer := connection_for_test(t, listener)
 	defer net.close(second_peer)
 	in_place := socket_in_place_for_test(t, second, posix.FD(first))
@@ -949,7 +953,7 @@ loop_times_out_a_sending_whose_poll_waited_for_room :: proc(t: ^testing.T) {
 			if st.writes == BATCH {
 				time.sleep(5 * time.Millisecond)
 				for &op in st.far {
-					op = nbio.timeout(10 * time.Second, proc(_: ^nbio.Operation) {})
+					op = nbio.timeout_poly(10 * time.Second, &op, forget) // a thread put off for 10 s outlives it
 				}
 			}
 		})

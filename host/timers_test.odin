@@ -1,5 +1,6 @@
 package host
 
+import "core:log"
 import "core:math/rand"
 import "core:net"
 import "core:os"
@@ -106,6 +107,7 @@ loop_with_nothing_due_is_woken_by_nothing :: proc(t: ^testing.T) {
 		at:                     net.Endpoint,
 		ready, failed, removed: bool,
 		heard, fired, woke:     int,
+		outlived:               bool, // the timeout fired before it could be removed
 	}
 	w: Waiter
 	waiter := thread.create_and_start_with_poly_data(&w, proc(w: ^Waiter) {
@@ -133,7 +135,12 @@ loop_with_nothing_due_is_woken_by_nothing :: proc(t: ^testing.T) {
 				return
 			}
 		}
-		nbio.remove(later)
+		// Not if it fired already, the thread put off by all of its 100 ms: one called back cannot be removed.
+		if sync.atomic_load(&w.fired) == 0 {
+			nbio.remove(later)
+		} else {
+			w.outlived = true
+		}
 		nbio.recv_poly(socket, {buf[:]}, w, heard)
 		// The removal done with, where it takes the system's word that it is (on macOS, a wakeup of its own, at once).
 		for start := time.tick_now(); nbio.num_waiting() > 1 && time.tick_since(start) < time.Second; {
@@ -164,7 +171,13 @@ loop_with_nothing_due_is_woken_by_nothing :: proc(t: ^testing.T) {
 	thread.join(waiter)
 	thread.destroy(waiter)
 	testing.expect(t, !w.failed)
-	testing.expectf(t, w.fired == 0, "the removed timeout fired")
+	if w.outlived {
+		// Nothing was removed: whether what timed a removed timeout wakes the loop is not seen this time. That the loop,
+		// with nothing due, woke once for the datagram, is.
+		log.info("the timeout of 100 ms fired before it could be removed, its thread put off that long: what a removal lets go of is not tested this run")
+	} else {
+		testing.expectf(t, w.fired == 0, "the removed timeout fired")
+	}
 	testing.expectf(t, w.woke == 1, "a loop with nothing due woke %d times in 300 ms for one datagram", w.woke)
 }
 
@@ -323,7 +336,8 @@ loop_fires_a_timeout_in_the_tick_that_waits_for_it :: proc(t: ^testing.T) {
 	}
 	defer net.close(socket)
 	buf: [16]byte
-	read := nbio.recv_poly(socket, {buf[:]}, &buf, proc(_: ^nbio.Operation, _: ^[16]byte) {})
+	read: ^nbio.Operation
+	read = nbio.recv_poly(socket, {buf[:]}, &read, forget) // which a stray datagram may end all the same
 	defer nbio.remove(read)
 	// What ends a wait that went on without the timeout, rather than for ever: never the bound the test holds anything to,
 	// and longer than all five rounds with their control threads may take on the busiest machine, for one that has fired
@@ -364,7 +378,8 @@ loop_waits_not_once_it_has_called_back :: proc(t: ^testing.T) {
 	}
 	defer net.close(socket)
 	buf: [16]byte
-	read := nbio.recv_poly(socket, {buf[:]}, &buf, proc(_: ^nbio.Operation, _: ^[16]byte) {})
+	read: ^nbio.Operation
+	read = nbio.recv_poly(socket, {buf[:]}, &read, forget) // which a stray datagram may end all the same
 	defer nbio.remove(read)
 	count :: proc(_: ^nbio.Operation, called: ^int) {called^ += 1}
 	// What a tick may wait, which none here is to: half of it is the bound, far over what a busy machine costs.
@@ -404,13 +419,20 @@ loop_left_with_nothing_is_woken_by_nothing_later :: proc(t: ^testing.T) {
 	heard := 0
 	count :: proc(_: ^nbio.Operation, heard: ^int) {heard^ += 1}
 	// A timeout of 50 ms, waited for until a datagram ends the wait; then both removed: nothing under way.
-	later := nbio.timeout(50 * time.Millisecond, proc(_: ^nbio.Operation) {})
+	fired := false
+	later := nbio.timeout_poly(50 * time.Millisecond, &fired, proc(_: ^nbio.Operation, fired: ^bool) {fired^ = true})
 	read := nbio.recv_poly(socket, {buf[:]}, &heard, count)
 	net.send_udp(sender, {1}, at)
 	for heard == 0 {
 		testing.expect(t, nbio.tick() == nil)
 	}
-	nbio.remove(later)
+	// Not if it fired already, the thread put off by all of its 50 ms: one called back cannot be removed. Then what is
+	// seen is only that a loop whose timeout fired, left with nothing, is woken by nothing of it later.
+	if !fired {
+		nbio.remove(later)
+	} else {
+		log.info("the timeout of 50 ms fired before it could be removed, its thread put off that long: what a removal lets go of is not tested this run")
+	}
 	_ = read
 	// The removal done with, where it takes the system's word that it is (on macOS, a wakeup of its own, at once).
 	for start := time.tick_now(); nbio.num_waiting() > 0 && time.tick_since(start) < time.Second; {
@@ -514,7 +536,7 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
 	far := make([]^nbio.Operation, RING, context.temp_allocator)
 	for &op in far {
-		op = nbio.timeout(10 * time.Second, proc(_: ^nbio.Operation) {})
+		op = nbio.timeout_poly(10 * time.Second, &op, forget) // a thread put off for 10 s outlives it
 	}
 	Near :: struct {
 		due, fired: time.Time,
@@ -713,7 +735,7 @@ loop_deletes_tick_timer_when_pending_is_full :: proc(t: ^testing.T) {
 	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
 	far := make([]^nbio.Operation, RING, context.temp_allocator)
 	for &op in far {
-		op = nbio.timeout(10 * time.Second, proc(_: ^nbio.Operation) {})
+		op = nbio.timeout_poly(10 * time.Second, &op, forget) // a thread put off for 10 s outlives it
 	}
 	testing.expect(t, nbio.tick(0) == nil)
 	time.sleep(10 * time.Millisecond)
@@ -723,7 +745,9 @@ loop_deletes_tick_timer_when_pending_is_full :: proc(t: ^testing.T) {
 	start := time.tick_now()
 	testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
 	took := time.tick_since(start)
-	nbio.remove(read)
+	if heard < 2 { // not if a stray datagram ended it: one called back cannot be removed
+		nbio.remove(read)
+	}
 	for op in far {
 		nbio.remove(op)
 	}
