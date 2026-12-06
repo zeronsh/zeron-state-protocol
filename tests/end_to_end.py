@@ -726,6 +726,10 @@ def test_questions():
     cb.until(lambda: cb.answers.get(7, {}).get("faulty"))
     # What was kept of it is made again if it is gone, or is rubbish; either way the answers are the same.
     for damage in (False, True):
+        # What b holds made durable before it is killed, for a kill keeps no more than a loss of power would: a write of
+        # its own client's, acknowledged once it is, and with it everything before it in b's log.
+        cb.write((cb.new_id(1), 30, zsp.VALUE, b"mark"))
+        cb.until(lambda: cb.acked == cb.seq)
         b.stop()
         if damage:
             with open(os.path.join(b.dir, zspd_space(a), "find"), "wb") as f:
