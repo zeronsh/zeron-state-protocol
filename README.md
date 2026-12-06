@@ -225,7 +225,8 @@ In Odin, the client is the Luau one too, as package `client` ([client/types.odin
 `host.Host` in the same process over an in-memory pipe, as any local client of that host, held to what the host's
 authenticator grants its credential; or to a zspd beside it over a WebSocket, with its token. Callbacks are a procedure
 and a pointer, told on the loop's thread at most once a turn; what waits (`flushed`, `fetch`, `request`,
-`editor_sealed`) turns the loop itself:
+`editor_sealed`) turns the loop itself, and so gives up at once within a callback, which the loop is in the midst of,
+and once the host has stopped or been let go of:
 
 ```odin
 import zc "libs:zsp/client"

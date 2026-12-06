@@ -175,6 +175,7 @@ Client :: struct {
 	handing:       int, // within what the client tells: nothing may wait
 	turner:        proc(data: rawptr, most: time.Duration) -> bool,
 	turner_data:   rawptr,
+	gone:          bool, // its host was let go of, and its loop with it: what is still to be told is told as it is next turned
 	destroy_asked: bool,
 	destroyed:     bool,
 }
@@ -281,9 +282,31 @@ stop_listening :: proc(c: ^Client, l: ^Listener) {
 
 // ---------------------------------------------------------------- the loop
 
+// Within a turn of the loop, on this thread: whatever it tells may not turn it again.
+@(private, thread_local)
+turning: bool
+
 // One turn of this thread's event loop, waiting `most` at most for what comes: for an application that turns it itself.
-// In process, a turn of the host's loop (hp.host_turn). False if the loop failed.
+// In process, a turn of the host's loop (hp.host_turn). False if there is no loop to turn: it failed, or its host has
+// stopped or was let go of; or if called within a turn, from what this client or another on the thread is told.
 turn :: proc(c: ^Client, most: time.Duration = 0) -> bool {
+	if c.gone {
+		// No loop: what is still to be told is told now, and nothing more will be.
+		if c.flushing && !turning {
+			turning = true
+			defer turning = false
+			flush(c)
+			if c.destroy_asked {
+				destroy(c)
+			}
+		}
+		return false
+	}
+	if turning {
+		return false
+	}
+	turning = true
+	defer turning = false
 	if c.turner != nil {
 		return c.turner(c.turner_data, most)
 	}
@@ -297,6 +320,14 @@ turn :: proc(c: ^Client, most: time.Duration = 0) -> bool {
 	return true
 }
 
+// Whether the loop may be turned to wait for this client: not from within what it, or any other client or host turned
+// on this thread, is telling. Blocking on a client from a callback, as fetching from another client of the same host,
+// is not done: the wait gives up at once.
+@(private)
+may_wait :: proc(c: ^Client) -> bool {
+	return c.handing == 0 && !turning && (c.host == nil || !c.host.turning)
+}
+
 // What turns the loop for this client, for an application that turns it itself and has more than this client's host on
 // the thread, all of which each turn must settle: `f` takes one turn, waiting `most` at most.
 turn_with :: proc(c: ^Client, f: proc(data: rawptr, most: time.Duration) -> bool, data: rawptr) {
@@ -308,10 +339,11 @@ drop_pipe :: proc(c: ^Client) {
 	hang_up(c)
 }
 
-// Turns the loop until `done` says so, or `timeout` is up. Never from within what the client tells, which the loop is
-// in the midst of: false then, at once.
+// Turns the loop until `done` says so, or `timeout` is up. Never from within what this client or another turned on this
+// thread tells, which the loop is in the midst of: whether `done` says so then, at once (see `may_wait`). And no longer
+// than there is a loop: once its host has stopped, or was let go of, at once.
 wait_until :: proc(c: ^Client, done: proc(data: rawptr) -> bool, data: rawptr, timeout: time.Duration) -> bool {
-	if c.handing > 0 {
+	if !may_wait(c) {
 		return done(data)
 	}
 	start := time.tick_now()
@@ -366,7 +398,7 @@ worse :: proc(was, why: string) -> string {
 
 @(private)
 after :: proc(c: ^Client, d: time.Duration, fire: proc(c: ^Client, data: rawptr), data: rawptr = nil, owner: ^^Timer = nil, owned := false) -> ^Timer {
-	if c.done || (c.closed && len(c.pending) == 0) {
+	if c.done || c.gone || (c.closed && len(c.pending) == 0) {
 		if owned {
 			free(data)
 		}
@@ -422,7 +454,7 @@ cancel :: proc(c: ^Client, t: ^Timer) {
 // Opens a pipe, unless one is open or none is wanted.
 @(private)
 dial :: proc(c: ^Client) {
-	if c.done || c.pipe != nil || c.ws != nil || c.abandoned != "" || (c.closed && len(c.pending) == 0) {
+	if c.done || c.gone || c.pipe != nil || c.ws != nil || c.abandoned != "" || (c.closed && len(c.pending) == 0) {
 		return
 	}
 	c.epoch += 1
@@ -447,8 +479,18 @@ dial :: proc(c: ^Client) {
 			c := (^Client)(data)
 			c.pipe = nil
 			if gone {
-				c.host = nil // and with it, anything to dial again: what is pending never will be durable
-				give_up(c, "the host went")
+				// And its loop with it, which host_destroy is about to let go of: nothing is left on it, and what is to be told
+				// is told as the client is next turned, or waited for (see `turn`). What is pending never will be durable.
+				c.host, c.gone = nil, true
+				for len(c.timers) > 0 {
+					cancel(c, c.timers[0])
+				}
+				c.dial_timer = nil
+				if c.flush_op != nil {
+					nbio.remove(c.flush_op)
+					c.flush_op = nil // still flushing: as it is next turned
+				}
+				abandon(c, "the host went", false)
 				if c.closed {
 					settle_close(c, false, c.never if c.never != "" else "the host went")
 				}
@@ -543,6 +585,9 @@ later :: proc(c: ^Client) {
 		return
 	}
 	c.flushing = true
+	if c.gone {
+		return // no loop: as it is next turned
+	}
 	c.flush_op = nbio.timeout_poly(0, c, proc(op: ^nbio.Operation, c: ^Client) {
 		c.flush_op = nil
 		flush(c)
@@ -1047,8 +1092,15 @@ settle_close :: proc(c: ^Client, ok: bool, why: string) {
 // Waits until all this client has written is acknowledged, durable on the node it speaks to, and, once it is closed,
 // until all close delivers is: true; or false and why, should any of it never be, or should `timeout` pass first, when
 // it says how much is not yet delivered, and a client closed then gives up on it, dialling no more. Turns the loop as it
-// waits (see `wait_until`).
+// waits (see `wait_until`). Where it may not wait, within what is told (see `may_wait`), it gives up on nothing: false,
+// unless the client is closed and what close delivers is told already, and the client goes on as it was.
 flushed :: proc(c: ^Client, timeout: time.Duration) -> (ok: bool, why: string) {
+	if !may_wait(c) {
+		if out, over := c.close_result.?; over {
+			return out.ok, out.why
+		}
+		return false, "not waited for, within what is told: nothing is given up"
+	}
 	W :: struct {
 		told: bool,
 		out:  Outcome,

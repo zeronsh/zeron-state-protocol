@@ -105,7 +105,9 @@ write :: proc(dir: string, n: int) -> int {
 	}
 	start := time.tick_now()
 	for !done.told && time.tick_since(start) < 30 * time.Second {
-		zc.turn(c, 50 * time.Millisecond)
+		if !zc.turn(c, 50 * time.Millisecond) {
+			break // no loop to wait on: the host stopped
+		}
 	}
 	if !done.out.ok {
 		fmt.eprintln("not durable:", done.out.why)
@@ -113,9 +115,10 @@ write :: proc(dir: string, n: int) -> int {
 	}
 	fmt.println("durable")
 	// Killed while it goes on: nothing more is said, nor checkpointed.
-	for {
-		zc.turn(c, time.Second)
+	for zc.turn(c, time.Second) {
 	}
+	fmt.eprintln("the host stopped before it was killed")
+	return 1
 }
 
 read :: proc(dir: string) -> int {
@@ -128,7 +131,7 @@ read :: proc(dir: string) -> int {
 	c := zc.local_space(&h, CREDENTIAL)
 	defer zc.destroy(c)
 	got, err := zc.fetch(c, {scope = 1, table = Notes, filter = zc.in_list("notes"), limit = 100_000}, 30 * time.Second)
-	if got == nil || (got.status != .Ready && got.status != .Stale) {
+	if got == nil || got.status != .Ready {
 		fmt.eprintln("not read:", err, got.status if got != nil else nil)
 		return 1
 	}
