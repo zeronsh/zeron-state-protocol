@@ -214,6 +214,26 @@ These were seen along the way and not chased, on the user's call to stop hunting
   odin-lang/Odin#8596, in which `os.open` on Windows also shares delete access. That change came after dev-2026-12.
   Either give the action a token, or name the job for what it tests.
 
+## From the review of #219 (a tick that has called back doesn't wait)
+
+- **An idle embedded host never sleeps on macOS, and likely on Windows.** With no listener, no UDP port and nothing else
+  under way, the kqueue tick polls with a zero timeout whatever it is given: `l.submitted` is empty, so it takes the
+  else branch at `nbio/impl_posix.odin:192`. A `host_turn` loop then makes about 86k turns a second and costs 9–10% of
+  a core, mostly in context switches. `host_turn(h, 100ms)` doesn't help.
+  - Measured on home-laptop (M5 Max), the same with nbio from before #219. Linux sleeps properly: 30 turns in 3 s.
+  - Windows returns at once when `pool.num_outstanding == 0` (`impl_windows.odin:617`), going by reading the code.
+  - zspd always has a listener, so it isn't affected. An app that embeds a host with only in-process clients (Zeron
+    running ZSP in the background) is.
+  - Fix: let an empty tick wait for its timeout on kqueue and Windows (stock's behaviour is upstream's), with a test of
+    CPU time over an idle second.
+- **Linux still waits after calling back when io_uring answers ENOMEM.** `_flush_submissions` calls
+  `_flush_completions(l, true)`, then submits again with the caller's full timeout. This is the bug #219 fixed, on a
+  rare path.
+- **Windows:** a tick that doesn't wait leaves the high-resolution timer set (no `timer_cancel`), so it can end a later
+  wait early for nothing. It never loses a wake.
+- **An operation removed before the tick counts as called back,** so that tick doesn't wait. This costs one extra tick,
+  and only spins if a caller does it every turn.
+
 ## Branches kept, with work not in main (as of the close-out)
 
 - `e2e-flakes` (a8464d4): a relay's roster checkpointed on object storage once quiet, not as it takes it. Never merged.
