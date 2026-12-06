@@ -2,6 +2,22 @@
 
 Work found and set aside, with what is known of it. Each item says where it stands.
 
+## A log segment is made on the loop (found 2026-12-06, branch disk-thread-appends)
+
+Open. The log's writes and fsyncs are on the host's disk threads, but each segment file is still created on the loop
+(`os.open` with `.Create` in `log_write`), at a store's first write and at every roll. On Windows, with every core busy
+(another session's 40-thread load on WING-PC), that one call took 50 to 690 ms. Main does the same.
+`pipes_say_all_a_turn_gives` timed it: main failed 6 of 312 runs and the branch 5 of 312, every failure in the turn
+that made segment 0. The test now writes once before it starts timing (0 of 226 failed, against main's 3 of 226). A
+fix would have the writer make the file in order with its writes. It must keep the rule that segment 0 and its name
+are durable before segment 1 exists, and must order the directory's fsync after the create. That touches durability,
+so it needs a review before it merges.
+
+- **Also seen:** a failed `odin test` on Windows leaves the compiler's `odin-<pid>-<n>` in the temporary folder, and
+  `./x test` reports it as `temp-left`. On a nonzero exit from the test binary, the compiler exits through
+  `ExitProcess` (`gb_exit`, src/main.cpp), which skips the `atexit` that removes the folder (src/linker.cpp, 709b1cf).
+  It only follows a failure that is already reported.
+
 ## TLS client (pipe/tls.odin), from Claude reviewer 3's TLS hunt: no security findings
 
 Done on branch `tls-cert-request` (03c56e3, rebased onto main of 2026-11-30, `./x test` passing there), not yet
