@@ -2,6 +2,7 @@
 package host
 
 import win32 "core:sys/windows"
+import "core:time"
 
 // A link at `link` to `target`, for a test: whether it could be made.
 @(private)
@@ -78,6 +79,24 @@ held_for_test :: proc(path: string) -> (held: Opening, ok: bool) {
 	name := win32.utf8_to_wstring(path, context.temp_allocator)
 	held = win32.CreateFileW(name, win32.GENERIC_READ, win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE, nil, win32.OPEN_EXISTING, win32.FILE_ATTRIBUTE_NORMAL, nil)
 	return held, held != win32.INVALID_HANDLE_VALUE
+}
+
+// A file held as a reader holds one while it reads it (held_for_test): for a moment by the clock, not a sleep, and run
+// meanwhile above the machine's other work, so that the moment is one however busy the machine is. A thread woken from
+// a sleep is given no boost on Windows, and where every core is busy runs only once one comes free: a reader that held
+// a file over a sleep of 1 ms held it for tens of milliseconds there, half the time; and one put off while it held it
+// held it as long, seconds where 160 threads spun on 20 cores.
+@(private)
+held_a_moment_for_test :: proc(path: string) {
+	me := win32.GetCurrentThread()
+	was := win32.GetThreadPriority(me)
+	win32.SetThreadPriority(me, win32.THREAD_PRIORITY_HIGHEST)
+	if held, ok := held_for_test(path); ok {
+		for start := time.tick_now(); time.tick_since(start) < time.Millisecond; {
+		}
+		opening_close_for_test(held)
+	}
+	win32.SetThreadPriority(me, was)
 }
 
 // Whether no node is starting in a directory, nor any command holding it a while: without waiting for one that is.

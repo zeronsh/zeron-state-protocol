@@ -119,8 +119,8 @@ save_new :: proc(path: string, bytes: []byte) -> (made: bool, there: bool) {
 }
 
 // Saves bytes as a file, whole or not at all: written to a staging file of its own (see staging.odin), flushed, and put
-// in its place. From its making to its renaming the staging file is held by one handle, which lets nobody else open it
-// nor delete it: so that staging_clear removes none a save is writing, and what is renamed is what was written.
+// in its place. From its making to its renaming the staging file is held by one handle, which lets nobody else write it
+// (see STAGING_SHARE): so that staging_clear removes none a save is writing, and what is renamed is what was written.
 save :: proc(path: string, bytes: []byte) -> bool {
 	whole := full_path(path) or_return // as a rename by handle takes it
 	s := staging_make(path) or_return
@@ -135,6 +135,18 @@ save :: proc(path: string, bytes: []byte) -> bool {
 	return false
 }
 
+// What a save's handle lets others do with the file it holds, from its making as a staging file until it is closed,
+// after it has its place and has been flushed there: read it, and replace it or delete it, but not write it. Once in
+// place it is the file by that name, which a reader may read while it is flushed, and another save may replace, as a
+// rename does elsewhere. It let nobody do anything: then a save that put a file in place kept every other save of that
+// name out while it flushed, and a reader too, and two saves of one file in turn, each flushing, could keep a third
+// out for all of FILE_BUSY_WAIT, as each looked only every so often (review_keeping_and_reading_at_once: on WING-PC
+// with 160 threads spinning, a rename refused with ERROR_SHARING_VIOLATION for 2 s, 1 to 3 of 480 runs). Nobody but
+// staging_clear deletes a staging file, and it takes one only by a handle of its own that nobody else may share, as no
+// save's handle can be open meanwhile.
+@(private)
+STAGING_SHARE :: win32.FILE_SHARE_READ | win32.FILE_SHARE_DELETE
+
 // A staging file, made and held, until it is let go of: by its handle's being closed.
 @(private)
 Staging :: struct {
@@ -145,7 +157,7 @@ Staging :: struct {
 staging_make :: proc(path: string) -> (s: Staging, ok: bool) {
 	for _ in 0 ..< STAGING_TRIES {
 		name := win32.utf8_to_wstring(staging_name(path), context.temp_allocator)
-		s.handle = win32.CreateFileW(name, win32.GENERIC_WRITE | win32.DELETE, 0, nil, win32.CREATE_NEW, win32.FILE_ATTRIBUTE_NORMAL, nil)
+		s.handle = win32.CreateFileW(name, win32.GENERIC_WRITE | win32.DELETE, STAGING_SHARE, nil, win32.CREATE_NEW, win32.FILE_ATTRIBUTE_NORMAL, nil)
 		if s.handle != win32.INVALID_HANDLE_VALUE {
 			return s, true
 		}
@@ -165,10 +177,18 @@ staging_drop :: proc(s: Staging) {
 	win32.CloseHandle(s.handle)
 }
 
-// Removes a staging file unless a save holds it, which lets nobody delete it.
+// Removes a staging file unless a save holds it: by a handle that shares nothing, which cannot be had while a save's
+// handle is open, and keeps any from being opened until the file is gone. DeleteFileW would remove one a save holds,
+// which lets it be deleted (STAGING_SHARE). The link itself, should it be one: never what it leads to.
 @(private)
 staging_remove_unheld :: proc(path: string) {
-	win32.DeleteFileW(win32.utf8_to_wstring(path, context.temp_allocator))
+	handle := win32.CreateFileW(win32.utf8_to_wstring(path, context.temp_allocator), win32.DELETE, 0, nil, win32.OPEN_EXISTING, win32.FILE_ATTRIBUTE_NORMAL | win32.FILE_FLAG_OPEN_REPARSE_POINT, nil)
+	if handle == win32.INVALID_HANDLE_VALUE {
+		return
+	}
+	gone := File_Disposition_Info{delete = true}
+	win32.SetFileInformationByHandle(handle, .FileDispositionInfo, &gone, size_of(gone))
+	win32.CloseHandle(handle)
 }
 
 @(private = "file")
