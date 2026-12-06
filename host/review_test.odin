@@ -827,14 +827,12 @@ review_keeping_and_reading_at_once :: proc(t: ^testing.T) {
 		}
 	})
 	// As another process reads, or a scanner: opened as the system opens a file by default, not letting it be deleted
-	// (see held_for_test), held a moment, and let be a moment. One that let it be no longer than it takes to open it
-	// again would keep any replacement out on Windows, which nothing could wait for the moment between without spinning.
+	// (see held_for_test), held a moment (held_a_moment_for_test), and let be a moment. One that let it be no longer than
+	// it takes to open it again would keep any replacement out on Windows, which nothing could wait for the moment
+	// between without spinning.
 	theirs := thread.create_and_start_with_poly_data(&sh, proc(sh: ^Shared) {
 		for !sync.atomic_load(&sh.done) {
-			if held, ok := held_for_test(sh.path); ok {
-				time.sleep(time.Millisecond)
-				opening_close_for_test(held)
-			}
+			held_a_moment_for_test(sh.path)
 			time.sleep(time.Millisecond)
 		}
 	})

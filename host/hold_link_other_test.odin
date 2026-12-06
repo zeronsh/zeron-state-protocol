@@ -4,6 +4,7 @@ package host
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
+import "core:time"
 
 // A link at `link` to `target`, for a test: whether it could be made.
 @(private)
@@ -71,6 +72,16 @@ opening_close_for_test :: proc(o: Opening) {
 held_for_test :: proc(path: string) -> (held: Opening, ok: bool) {
 	held = posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.CLOEXEC})
 	return held, held >= 0
+}
+
+// A file held as a reader holds one while it reads it (held_for_test): for a moment by the clock.
+@(private)
+held_a_moment_for_test :: proc(path: string) {
+	if held, ok := held_for_test(path); ok {
+		for start := time.tick_now(); time.tick_since(start) < time.Millisecond; {
+		}
+		opening_close_for_test(held)
+	}
 }
 
 // Whether no node is starting in a directory, nor any command holding it a while: without waiting for one that is.
