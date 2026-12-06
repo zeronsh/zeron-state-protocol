@@ -19,7 +19,12 @@ import "../zsp"
 // is made only after every write of it asked before it (see below): what an acknowledgement says is as it was. What the
 // log is still to have written is read back from what was handed over (disk_overlay), as though it were there. The
 // copies handed over and not yet written come to DISK_QUEUED at most: past that, the loop waits for the writer, as it
-// would for a disk that cannot keep up.
+// would for a disk that cannot keep up. And what is written or handed over and not yet kept by an fsync comes to
+// DISK_UNSYNCED at most, where there is such a bound: from half of it the loop asks an fsync, if none that keeps more is
+// under way, and past it waits for one, as its own writes were held up by the fsyncs under way. Else the writer, never
+// held up, gets far ahead of the fsyncs: on Linux the kernel then holds up whatever next writes to the disk, the loop
+// writing pages at a checkpoint among them, for all that is left dirty; and each fsync has that much more to flush, for
+// whatever waits for it, a checkpoint landing, or the 0 -> 1 roll.
 //
 // What each file is asked is done in the order it was asked (Disk_File.queue), one thing at a time but for this: a write
 // asked after an fsync is made while the fsync is, which keeps at least all written before it, as when the loop wrote
@@ -52,6 +57,13 @@ import "../zsp"
 // 80 ms, and a segment, at the default sizes.
 DISK_QUEUED :: #config(ZSP_DISK_QUEUED, 16 << 20)
 
+// What the log's writes made or handed over and not yet kept by an fsync may come to, of all a host's stores, before
+// the loop waits for an fsync to keep enough of it (asked at half of it): so what a sync had at once flushes of the log,
+// at most. None on macOS (0), where F_FULLFSYNC flushes the drive's cache, which costs much the same whatever it keeps,
+// and the loop's writes of pages at a checkpoint are slowed while one is under way: each fsync more costs the loop
+// there, and what is left dirty does not, nothing holding a writer up for it.
+DISK_UNSYNCED :: #config(ZSP_DISK_UNSYNCED, 0 when ODIN_OS == .Darwin else 8 << 20)
+
 // What one write handed over may come to, of writes added to one waiting its turn: past it, the next is a write of its
 // own. So that adding to one never copies more than this, and what is held for one is never twice what may be held.
 DISK_WRITE_MOST :: 1 << 20
@@ -70,6 +82,7 @@ Disk_Op :: struct {
 	owner:   u64, // of a write, the disk whose log it is of (File_Disk.id)
 	seq:     u64, // in the order asked, of all a host's
 	token:   u64, // from the store
+	covers:  u64, // of an fsync of a file, what of Disk_File.written it keeps, once done
 	given:   bool, // to the thread, or to a test's hook; or seen to as a write after one that failed, which is not made
 	ok:      bool,
 	next:    ^Disk_Op, // of those done, not yet seen to
@@ -84,6 +97,8 @@ Disk_File :: struct {
 	closing: bool, // let go of: closed once its queue is empty
 	id:      u64, // never another's, as a handle's address may be once the handle is closed
 	owner:   u64, // the disk whose file it is (File_Disk.id), which a failure of it fails for good: see disk_owner_failed
+	written: u64, // bytes of writes of it handed over, ever
+	kept:    u64, // of them, those an fsync done kept: all asked before it (Disk_Op.covers)
 }
 
 // What the threads are given, and give back. Guarded by `lock`, but for `files` and `answers`, the loop's alone.
@@ -237,7 +252,7 @@ disk_sync_ask :: proc(h: ^Host, token: u64, owner: u64, dir: Disk_Dir_Ask, files
 	for f in files {
 		x := disk_file(h, f, owner)
 		op := new(Disk_Op)
-		op.file, op.sync, op.token = x, true, token
+		op.file, op.sync, op.token, op.covers = x, true, token, x.written
 		disk_ask(h, x, op)
 	}
 	if dir.dir != "" {
@@ -256,6 +271,7 @@ disk_write_ask :: proc(h: ^Host, f: ^os.File, owner: u64, segment: u64, at: i64,
 	q := &h.disk
 	x := disk_file(h, f, owner)
 	q.queued += len(bytes)
+	x.written += u64(len(bytes))
 	// Behind one that waits its turn, and goes on from it: as one write, up to DISK_WRITE_MOST. Never one given, which the
 	// writer may be making.
 	if n := len(x.queue); n > 0 {
@@ -274,11 +290,45 @@ disk_write_ask :: proc(h: ^Host, f: ^os.File, owner: u64, segment: u64, at: i64,
 	disk_held_back(h)
 }
 
-// Waits while more is handed over to be written than may be held, for the writer to write it.
+// Waits while more is handed over to be written than may be held, for the writer to write it; and while more is
+// written or handed over and not yet kept by an fsync than may be, for an fsync to keep it; having asked one, of each
+// file with nothing kept by one under way, at half that. Only of disks that have not failed, whose fsyncs keep nothing.
 @(private = "file")
 disk_held_back :: proc(h: ^Host) {
 	q := &h.disk
-	for q.queued > DISK_QUEUED && q.writes > 0 {
+	for {
+		if q.queued > DISK_QUEUED && q.writes > 0 {
+			disk_wait(h)
+			disk_advance(h)
+			continue
+		}
+		if DISK_UNSYNCED == 0 {
+			return
+		}
+		unsynced: u64
+		for x in q.files {
+			if x.file != nil && !x.failed && !q.failed[x.owner] {
+				unsynced += x.written - x.kept
+			}
+		}
+		if unsynced <= DISK_UNSYNCED / 2 {
+			return
+		}
+		for x in q.files {
+			if x.file == nil || x.failed || q.failed[x.owner] || x.written == x.kept {
+				continue
+			}
+			under_way := false
+			for o in x.queue {
+				under_way ||= o.sync && o.covers > x.kept
+			}
+			if !under_way {
+				disk_sync_ask(h, 0, x.owner, {}, x.file) // said to none: what fails of it fails every sync of the disk's after
+			}
+		}
+		if unsynced <= DISK_UNSYNCED {
+			return // begun at half, so that it is done, or nearly, by the time the loop would wait for it
+		}
 		disk_wait(h)
 		disk_advance(h)
 	}
@@ -519,6 +569,9 @@ disk_advanced :: proc(h: ^Host, ordered: []^Disk_Op) {
 		assert(at >= 0)
 		ordered_remove(&x.queue, at)
 		x.failed ||= !op.ok
+		if op.sync && op.ok && x.file != nil {
+			x.kept = max(x.kept, op.covers)
+		}
 		if !op.ok && x.owner != 0 {
 			q.failed[x.owner] = true // and so is every sync of that disk's from now on, of whatever file
 		}

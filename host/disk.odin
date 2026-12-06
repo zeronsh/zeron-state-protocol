@@ -270,10 +270,9 @@ segments_close :: proc(d: ^File_Disk, first: u64, last := max(u64)) {
 
 // Lets go of the segment written to, as the log goes on from it to another: made durable with the next sync of the log,
 // which is begun, not waited for, where the host's thread makes the fsyncs; else now. Until then nothing written to it
-// is counted on, as nothing written since the last sync is. Where the host's thread makes them, an fsync of it is begun
-// now too, once what was written to it is: the next sync of the log then finds it done, or under way, rather than one
-// to make after another of every segment the log went on from since the last, as a loop that writes faster than the
-// disk keeps them would leave it, until a sync that must be had at once waits for them all.
+// is counted on, as nothing written since the last sync is. Not before: an fsync of it begun now, as it is let go of,
+// would be one more than the next sync of the log makes anyway, which on macOS flushes the drive's cache whatever it
+// keeps, and slows the loop's writes of pages at a checkpoint while it is under way (see DISK_UNSYNCED).
 @(private)
 segment_roll :: proc(d: ^File_Disk) -> bool {
 	switch {
@@ -281,7 +280,6 @@ segment_roll :: proc(d: ^File_Disk) -> bool {
 		segment_let_go(d, d.number, d.active) // an fsync of it may yet be under way
 	case d.host != nil:
 		append(&d.rolled, Rolled{d.number, d.active})
-		disk_sync_ask(d.host, 0, d.id, {}, d.active) // said by none, but what fails of it fails every sync of the log after
 	case !disk_sync(d, d.active, .Roll_Sync):
 		return false
 	case:
@@ -371,7 +369,11 @@ file_disk_settle :: proc(d: ^File_Disk) {
 disk_sync :: proc(d: ^File_Disk, f: ^os.File, kind: Tick_Disk) -> bool {
 	since := ticks_now()
 	defer ticks_disk(kind, since)
-	return file_durable(f)
+	ok := file_durable(f)
+	if x := disk_find(d.host, f); ok && x != nil {
+		x.kept = x.written // all asked of it was done before (file_drained), as before a sync made now it is
+	}
+	return ok
 }
 
 // Keeps the names in the directory as they are, should any have been made or removed since this last did: a sync of a
