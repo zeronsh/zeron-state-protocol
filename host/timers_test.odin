@@ -347,6 +347,43 @@ loop_fires_a_timeout_in_the_tick_that_waits_for_it :: proc(t: ^testing.T) {
 	}
 }
 
+// A tick that has called anything back before it would wait does not wait: what the callback did, the tick's caller
+// learns of only once the tick returns, and may have to do at once, though it did not know of it when it said how long
+// the tick might wait. Upstream called back, as a tick began, what was done already (a timeout of nothing, a send done
+// as it was made), and on Windows fired the timeouts due, and then waited all the same, for as long as it was let, for
+// something else. A host's loop, handed so what a client in its process said, heard it only once its next timer fired.
+@(test)
+loop_waits_not_once_it_has_called_back :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	socket, err := nbio.create_udp_socket(.IP4) // a read that never ends, so that each tick has something to wait for
+	if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
+	}
+	defer net.close(socket)
+	buf: [16]byte
+	read := nbio.recv_poly(socket, {buf[:]}, &buf, proc(_: ^nbio.Operation, _: ^[16]byte) {})
+	defer nbio.remove(read)
+	count :: proc(_: ^nbio.Operation, called: ^int) {called^ += 1}
+	// What a tick may wait, which none here is to: half of it is the bound, far over what a busy machine costs.
+	LET :: 10 * time.Second
+	called := 0
+	// Done as it is made, and called back as the next tick begins.
+	nbio.timeout_poly(0, &called, count)
+	start := time.tick_now()
+	testing.expect(t, nbio.tick(LET) == nil)
+	took := time.tick_since(start)
+	testing.expectf(t, called == 1 && took < LET / 2, "a timeout of nothing called back %d times, by a tick that took %v", called, took)
+	// Due before the tick begins: on Windows, fired as it begins; elsewhere, the system says so as soon as it is asked.
+	nbio.timeout_poly(time.Millisecond, &called, count)
+	time.sleep(20 * time.Millisecond)
+	start = time.tick_now()
+	testing.expect(t, nbio.tick(LET) == nil)
+	took = time.tick_since(start)
+	testing.expectf(t, called == 2 && took < LET / 2, "a timeout due as the tick began called back %d times, by a tick that took %v", called - 1, took)
+}
+
 // A loop that has had a timeout waited for, and then nothing at all under way, is woken by nothing of it later: what
 // timed the timeout is let go of once nothing is under way, not left to fire into the loop's next wait.
 @(test)

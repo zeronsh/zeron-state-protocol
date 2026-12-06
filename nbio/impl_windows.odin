@@ -592,11 +592,15 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	debug("tick")
 
 	l.now = time.now()
-	next_timeout := check_timeouts(l)
+	// ZSP: whether this tick has called anything back before its wait, which it then does not wait (see compute_wait).
+	ran: bool
+	next_timeout, fired := check_timeouts(l)
+	ran ||= fired
 
 	// Prevent infinite loop when callback adds to completed by storing length.
 	n := queue.len(l.completed)
 	if n > 0 {
+		ran = true
 		for _ in 0 ..< n {
 			op := queue.pop_front(&l.completed)
 			handle_completed(op)
@@ -606,6 +610,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	for {
 		op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 		if op == nil { break }
+		ran = true
 		handle_taken(op)
 	}
 
@@ -614,7 +619,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		return nil
 	}
 
-	wait := compute_wait(l, timeout, next_timeout)
+	wait := compute_wait(l, timeout, next_timeout, ran)
 
 	if wait != 0 {
 		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
@@ -631,12 +636,15 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		for {
 			op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 			if op == nil { break }
+			ran = true
 			handle_taken(op)
 		}
 
 		// The drains can add timeouts, and `timeout_exec` only puts those in
 		// `l.timeouts` without posting anything
-		wait = compute_wait(l, timeout, check_timeouts(l))
+		next_timeout, fired = check_timeouts(l)
+		ran ||= fired
+		wait = compute_wait(l, timeout, next_timeout, ran)
 	}
 
 	// ZSP: the wait is the port's for nothing, and the timer's, to the microsecond, for a while (see _Event_Loop.timer).
@@ -715,9 +723,12 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	return nil
 
 	// ZSP: how long to wait, negative for as long as it takes, rather than the port's whole milliseconds at once (see
-	// wait_for).
-	compute_wait :: proc(l: ^Event_Loop, timeout: time.Duration, next_timeout: Maybe(time.Duration)) -> time.Duration {
-		if queue.len(l.completed) > 0 || mpsc_count(&l.completed_oob) > 0 {
+	// wait_for). Not at all once the tick has called anything back (`ran`): what a callback did, its caller learns of
+	// only once the tick returns, and may have something to do at once that it did not know of when it chose how long
+	// the tick may wait. Upstream fired the timeouts due, and called back what was done already, as a tick began, and
+	// then waited all the same: a caller that went on as the tick returned went on only once something else came.
+	compute_wait :: proc(l: ^Event_Loop, timeout: time.Duration, next_timeout: Maybe(time.Duration), ran: bool) -> time.Duration {
+		if ran || queue.len(l.completed) > 0 || mpsc_count(&l.completed_oob) > 0 {
 			return 0
 		}
 		wait := timeout if timeout >= 0 else -1
@@ -727,7 +738,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		return wait
 	}
 
-	check_timeouts :: proc(l: ^Event_Loop) -> (expires: Maybe(time.Duration)) {
+	check_timeouts :: proc(l: ^Event_Loop) -> (expires: Maybe(time.Duration), fired: bool) {
 		curr := l.now
 
 		if avl.len(&l.timeouts) == 0 {
@@ -759,6 +770,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 				debug("timeout removed!")
 			} else {
 				debug("timeout done!")
+				fired = true
 				handle_completed(op)
 			}
 		}
