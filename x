@@ -60,6 +60,38 @@ stale() { # whether a file is older than any Odin it is built from
 	[ ! -f "$1" ] || [ -n "$(find zsp find pipe web/wasm -name "*.odin" -newer "$1")" ]
 }
 
+# As many Odin compiles at once as there are cores, and no more: each already compiles on every core, and wants up to a
+# gigabyte or so while it does. All of ./x test's at once, some twenty, came to 14 GB on 4 cores, of the 16 GB of
+# GitHub's Linux runner, which was at times lost for want of the rest; one at a time for each core, 4.6 GB.
+COMPILES=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+
+# Runs what follows holding one of COMPILES places to compile in, waiting for one to be free: each a directory under
+# build/compiling, which mkdir makes, or fails to as another holds it, at once and on every platform.
+compiling() {
+	while :; do
+		slot=0
+		while [ $slot -lt "$COMPILES" ]; do
+			if mkdir build/compiling/$slot 2>/dev/null; then
+				ended=0
+				"$@" || ended=$?
+				rmdir build/compiling/$slot
+				return $ended
+			fi
+			slot=$((slot + 1))
+		done
+		sleep 0.2
+	done
+}
+
+# A package's Odin tests, built holding a place to compile in, then run once the compiler is gone: `odin test` keeps
+# its compiler, and all it took, waiting for as long as the tests run, which on a runner is minutes.
+tested() { # <package> <binary> <flag...>
+	package=$1
+	binary=$2
+	shift 2
+	compiling odin build "$package" -build-mode:test -out:"$binary" "$@" && "$binary"
+}
+
 end_to_end() {
 	relay_deps
 	$PYTHON tests/end_to_end.py "$@"
@@ -218,6 +250,8 @@ test)
 	# Side by side, since none needs another; each says what it has to say at its end. Whatever fails is said in
 	# build/failed and the rest goes on, so that one run says all that fails; and the run fails if anything did.
 	rm -f build/failed build/ran build/ran-whole
+	rm -rf build/compiling # any place a run that was stopped left held
+	mkdir build/compiling
 	# All the tests make in the system's temporary folder, made in one of the run's own, which is to be empty once they
 	# are done, passed or failed: what any leaves there is said, and fails the run (temp-left). Under /tmp, not a long
 	# TMPDIR as macOS's, for Chrome keeps a socket there whose path may be no longer than 104 bytes.
@@ -236,40 +270,40 @@ test)
 		# Host tests each run whole hosts, each with an event loop of its own, side by side on every platform: on Windows
 		# too, where each loop has a completion port of its own (odinlibs' nbio/PATCHES.md, host/loops_test.odin). nbio's
 		# own tests are odinlibs', and run there.
-		(odin test $p -out:build/$p-test$EXE $STRICT $SMALL -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
+		(tested $p build/$p-test$EXE $STRICT $SMALL -define:ZSP_FIND_ASK=2 -define:ZSP_FIND_WALK=4 -define:ZSP_FIND_DEAD=8 -define:ZSP_FIND_TOUCHED=3 -define:ZSP_FIND_RUN=64 -define:ZSP_FIND_HOT=0 >build/$p.log 2>&1 || echo $p >>build/failed; cat build/$p.log) &
 		pids="$pids $!:$p"
 		ran $p
 	done
 	# And what a process forked from one holding a store does to it, in a binary of its own: its child shares every file
 	# the tests beside it have open. There is no fork on Windows.
 	if [ -z "$EXE" ]; then
-		(odin test host/forked -out:build/forked-test $STRICT >build/forked.log 2>&1 || echo forked >>build/failed; cat build/forked.log) &
+		(tested host/forked build/forked-test $STRICT >build/forked.log 2>&1 || echo forked >>build/failed; cat build/forked.log) &
 		pids="$pids $!:forked"
 		ran forked
 		# And a space opened while every descriptor the process may have is taken, which would fail any test beside it.
-		(odin test host/exhausted -out:build/exhausted-test $STRICT $SMALL >build/exhausted.log 2>&1 || echo exhausted >>build/failed; cat build/exhausted.log) &
+		(tested host/exhausted build/exhausted-test $STRICT $SMALL >build/exhausted.log 2>&1 || echo exhausted >>build/failed; cat build/exhausted.log) &
 		pids="$pids $!:exhausted"
 		ran exhausted
 	fi
 	# And quiet's, through which alone a test quiets what is said (tests/testlog): that it loses none of its failures.
 	# The Odin client, in process: the behaviour every client passes, rights, and the local space (client/live).
-	(odin test client/live -out:build/client-live-test$EXE $STRICT >build/client-live.log 2>&1 || echo client-live >>build/failed; cat build/client-live.log) &
+	(tested client/live build/client-live-test$EXE $STRICT >build/client-live.log 2>&1 || echo client-live >>build/failed; cat build/client-live.log) &
 	pids="$pids $!:client-live"
 	ran client-live
-	(odin test tests/testlog -out:build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
+	(tested tests/testlog build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
 	pids="$pids $!:testlog"
 	ran testlog
 	# What a process a node's embedder starts is handed: alone, for it starts one, which shares every descriptor of the
 	# process it was forked from until it execs, the stores of the host's tests beside it among them.
-	(odin test host/inherit -out:build/host-inherit-test$EXE $STRICT >build/host-inherit.log 2>&1 || echo host-inherit >>build/failed; cat build/host-inherit.log) &
+	(tested host/inherit build/host-inherit-test$EXE $STRICT >build/host-inherit.log 2>&1 || echo host-inherit >>build/failed; cat build/host-inherit.log) &
 	pids="$pids $!:host-inherit"
 	ran host-inherit
 	# And what the loop's own timing keeps of each tick, built in only with ZSP_TICKS, as the benches build it.
-	(odin test host -out:build/host-ticks-test$EXE $STRICT -define:ZSP_TICKS=true -define:ODIN_TEST_NAMES=$(named host.ticks_keep_what_callbacks_did) >build/host-ticks.log 2>&1 || echo host-ticks >>build/failed; cat build/host-ticks.log) &
+	(tested host build/host-ticks-test$EXE $STRICT -define:ZSP_TICKS=true -define:ODIN_TEST_NAMES=$(named host.ticks_keep_what_callbacks_did) >build/host-ticks.log 2>&1 || echo host-ticks >>build/failed; cat build/host-ticks.log) &
 	pids="$pids $!:host-ticks"
 	ran host-ticks
 	# And what shows only at the sizes a relay runs with, where CHECKPOINT_TAIL is larger than an extent.
-	(odin test zsp -out:build/zsp-sized-test$EXE $STRICT -define:ODIN_TEST_NAMES=$(named $SIZED) >build/zsp-sized.log 2>&1 || echo zsp-sized >>build/failed; cat build/zsp-sized.log) &
+	(tested zsp build/zsp-sized-test$EXE $STRICT -define:ODIN_TEST_NAMES=$(named $SIZED) >build/zsp-sized.log 2>&1 || echo zsp-sized >>build/failed; cat build/zsp-sized.log) &
 	pids="$pids $!:zsp-sized"
 	ran zsp-sized
 	# And the power-cut sims at segments a quarter the size, rolling four times as often: one size alone once hid a window
@@ -277,30 +311,30 @@ test)
 	for p in host zsp; do
 		sim=host.power_cuts_lose_nothing_the_host_counted_on
 		[ $p = zsp ] && sim=zsp.power_cuts_lose_nothing_acknowledged
-		(odin test $p -out:build/$p-roll-test$EXE $STRICT $ROLL -define:ODIN_TEST_NAMES=$(named $sim) >build/$p-roll.log 2>&1 || echo $p-roll >>build/failed; cat build/$p-roll.log) &
+		(tested $p build/$p-roll-test$EXE $STRICT $ROLL -define:ODIN_TEST_NAMES=$(named $sim) >build/$p-roll.log 2>&1 || echo $p-roll >>build/failed; cat build/$p-roll.log) &
 		pids="$pids $!:$p-roll"
 		ran $p-roll
 	done
-	(odin build zspd -out:build/zspd$EXE -debug $STRICT $TESTING || echo build-zspd >>build/failed) &
+	(compiling odin build zspd -out:build/zspd$EXE -debug $STRICT $TESTING || echo build-zspd >>build/failed) &
 	pids="$pids $!:build-zspd"
 	# And one whose segments are small, so that tests/kill_loop.py meets rolls and checkpoints many times a second.
-	(odin build zspd -out:build/zspd-small$EXE -debug $STRICT $TESTING $SMALL || echo build-zspd >>build/failed) &
+	(compiling odin build zspd -out:build/zspd-small$EXE -debug $STRICT $TESTING $SMALL || echo build-zspd >>build/failed) &
 	pids="$pids $!:build-zspd"
-	(odin build vectors -out:build/vectors$EXE $STRICT || echo build-vectors >>build/failed) &
+	(compiling odin build vectors -out:build/vectors$EXE $STRICT || echo build-vectors >>build/failed) &
 	pids="$pids $!:build-vectors"
-	(odin build examples/apps -out:build/apps$EXE -debug $STRICT || echo build-examples >>build/failed) &
+	(compiling odin build examples/apps -out:build/apps$EXE -debug $STRICT || echo build-examples >>build/failed) &
 	pids="$pids $!:build-examples"
-	(odin build examples/forward -out:build/forward$EXE -debug $STRICT || echo build-examples >>build/failed) &
+	(compiling odin build examples/forward -out:build/forward$EXE -debug $STRICT || echo build-examples >>build/failed) &
 	pids="$pids $!:build-examples"
-	(odin build tests/odin_client -out:build/odin-client$EXE -debug $STRICT || echo build-odin-client >>build/failed) &
+	(compiling odin build tests/odin_client -out:build/odin-client$EXE -debug $STRICT || echo build-odin-client >>build/failed) &
 	pids="$pids $!:build-odin-client"
-	(! stale web/src/node.wasm || web_wasm || echo build-web >>build/failed) &
+	(! stale web/src/node.wasm || compiling web_wasm || echo build-web >>build/failed) &
 	pids="$pids $!:build-web"
-	(! stale build/node-small.wasm || web_small || echo build-web >>build/failed) &
+	(! stale build/node-small.wasm || compiling web_small || echo build-web >>build/failed) &
 	pids="$pids $!:build-web"
 	web_deps
 	relay_deps # before anything that runs the Durable Object, the web tests among them
-	[ -f relay/src/relay.wasm ] && [ -z "$(find zsp relay/wasm -name "*.odin" -newer relay/src/relay.wasm)" ] || wasm || echo build-wasm >>build/failed
+	[ -f relay/src/relay.wasm ] && [ -z "$(find zsp relay/wasm -name "*.odin" -newer relay/src/relay.wasm)" ] || compiling wasm || echo build-wasm >>build/failed
 	joined build/failed $pids
 	# Each build said as one, never as a test of the same name, which must not stop the rest.
 	if grep -q '^build-' build/failed 2>/dev/null; then # nothing more can run without them
@@ -345,7 +379,7 @@ test)
 		# Calls and links again, under AddressSanitizer: what glibc forgives, it does not.
 		odin build zspd -out:build/zspd-asan -debug -sanitize:address $STRICT $TESTING || echo build-zspd-asan >>build/failed
 		# And what reads what it let go of, which only a sanitizer sees: see the test.
-		step zsp-asan odin test zsp -out:build/zsp-asan-test -debug -sanitize:address $STRICT $SMALL -define:ODIN_TEST_NAMES=$(named zsp.review_a_woken_session_let_go_of_meanwhile_is_passed_over)
+		step zsp-asan tested zsp build/zsp-asan-test -debug -sanitize:address $STRICT $SMALL -define:ODIN_TEST_NAMES=$(named zsp.review_a_woken_session_let_go_of_meanwhile_is_passed_over)
 		step end_to_end-asan env ZSPD=build/zspd-asan $PYTHON tests/end_to_end.py test_calls test_direct_links test_sync_through_relay test_call_outlasts_a_pause ${ZSP_FAIL:+test_runner_says_what_fails}
 	fi
 	joined build/failed $web:web # one killed says nothing of itself
