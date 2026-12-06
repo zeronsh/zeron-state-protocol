@@ -256,7 +256,8 @@ space_load :: proc(h: ^Host, id: zsp.Key32, dir: string, local: bool) -> ^Space 
 		return nil
 	}
 	s.node.now = now_ms()
-	if !zsp.node_init(&s.node, file_disk(&s.disk), id, keys, h.full || h.relay, roster =roster if roster_read == .Read else nil) {
+	// The local space is full, whatever the host's others are: it has no other replica, to be level with or fetch from.
+	if !zsp.node_init(&s.node, file_disk(&s.disk), id, keys, h.full || h.relay || local, roster = roster if roster_read == .Read else nil) {
 		// What its store made of what it read is let go of, and the disk with it, and the directory, which a later try
 		// would find held: as when the store opened, then could not go on, as on a log it could not make durable.
 		if s.node.store.disk.close != nil {
