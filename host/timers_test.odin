@@ -820,6 +820,106 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 	testing.expectf(t, o.followed && followed < 50 * time.Millisecond, "what a callback queued, with nothing else under way, was called back after %v", followed)
 }
 
+// A wake from another thread is kept until a tick has it, whether or not the loop sleeps as it is sent, as on Linux
+// (an eventfd) and kqueue (EVFILT_USER): a wake sent before a tick with nothing under way ends that tick at once. On
+// Windows a wake sent while the loop did not sleep was dropped (nbio/PATCHES.md, "A wake sent before the loop sleeps,
+// lost"): one sent after the loop's owner looked at what it was woken for, and before its tick slept, was lost, and
+// the tick waited for ever. Here a guard wakes the loop every 100 ms meanwhile, so that a lost wake shows as a wait that
+// long, not as a test that never ends.
+@(test)
+loop_keeps_a_wake_sent_before_it_sleeps :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	if !testing.expectf(t, nbio.num_waiting() == 0, "%d operations under way on a new loop", nbio.num_waiting()) {
+		return
+	}
+	Guard :: struct {
+		loop: ^nbio.Event_Loop,
+		done: bool,
+	}
+	g := Guard{loop = nbio.current_thread_event_loop()}
+	guard := thread.create_and_start_with_poly_data(&g, proc(g: ^Guard) {
+		for !sync.atomic_load(&g.done) {
+			time.sleep(100 * time.Millisecond)
+			nbio.wake_up(g.loop)
+		}
+	}, init_context = context)
+	waker := thread.create_and_start_with_poly_data(g.loop, proc(loop: ^nbio.Event_Loop) {nbio.wake_up(loop)})
+	thread.join(waker) // sent, and done with, before the tick begins
+	thread.destroy(waker)
+	start := time.tick_now()
+	testing.expect(t, nbio.tick() == nil)
+	took := time.tick_since(start)
+	sync.atomic_store(&g.done, true)
+	thread.join(guard)
+	thread.destroy(guard)
+	testing.expectf(t, took < 50 * time.Millisecond, "a tick with nothing under way, woken before it began, returned after %v", took)
+}
+
+// Another thread says something, and then wakes the loop, again and again, as the loop's thread looks for it and ticks
+// until it is said: no wake is lost, however it falls against the loop's going to sleep. A guard counts each time the
+// loop sleeps on what was said for 100 ms, as a lost wake, and wakes it. On Windows, before wakes were kept, 31 to 53
+// of 20,000 were lost.
+@(test)
+loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	N :: 20_000
+	Said :: struct {
+		loop:         ^nbio.Event_Loop,
+		said:         bool, // said, and not yet seen
+		seen, lost:   int,
+		done, failed: bool,
+	}
+	s := Said{loop = nbio.current_thread_event_loop()}
+	sayer := thread.create_and_start_with_poly_data(&s, proc(s: ^Said) {
+		for i in 0 ..< N {
+			for sync.atomic_load(&s.seen) < i {
+				if sync.atomic_load(&s.failed) {
+					return
+				}
+			}
+			sync.atomic_store(&s.said, true)
+			nbio.wake_up(s.loop)
+		}
+	}, init_context = context)
+	guard := thread.create_and_start_with_poly_data(&s, proc(s: ^Said) {
+		last, since := sync.atomic_load(&s.seen), time.tick_now()
+		for !sync.atomic_load(&s.done) {
+			time.sleep(10 * time.Millisecond)
+			if seen := sync.atomic_load(&s.seen); seen != last {
+				last, since = seen, time.tick_now()
+			} else if sync.atomic_load(&s.said) && time.tick_since(since) >= 100 * time.Millisecond {
+				sync.atomic_add(&s.lost, 1)
+				nbio.wake_up(s.loop)
+				since = time.tick_now()
+			}
+		}
+	}, init_context = context)
+	start := time.tick_now()
+	for i in 0 ..< N {
+		for !sync.atomic_exchange(&s.said, false) {
+			if nbio.tick() != nil || time.tick_since(start) > 60 * time.Second {
+				sync.atomic_store(&s.failed, true)
+				break
+			}
+		}
+		if sync.atomic_load(&s.failed) {
+			break
+		}
+		sync.atomic_store(&s.seen, i + 1)
+	}
+	sync.atomic_store(&s.done, true)
+	thread.join(sayer)
+	thread.destroy(sayer)
+	thread.join(guard)
+	thread.destroy(guard)
+	testing.expectf(t, !s.failed && s.seen == N, "the loop saw %d of %d said", s.seen, N)
+	testing.expectf(t, s.lost == 0, "%d of %d wakes were lost, each until another came 100 ms on", s.lost, N)
+}
+
 // An embedded host with nothing under way on its loop, as an app's with only local clients in its process
 // (inproc.odin): no listener, no UDP port, no link. Each turn waits as long as it is let; and a stop from another
 // thread, as by host_stop, ends its wait at once. On macOS and Windows its loop did not wait at all (nbio/PATCHES.md, "A
