@@ -607,6 +607,11 @@ host_destroy :: proc(h: ^Host) {
 	}
 	delete(h.methods)
 	waker_destroy(h)
+	// What was removed above (the accept, each stream's receive and send, the UDP sockets' polls, a dial) the system has
+	// done with, so that the sockets closed with it are closed now, their ports another's to bind, though the loop goes
+	// on, as it does for another host on this thread: on Linux io_uring's operations hold their sockets until the
+	// removals reach the kernel, at the loop's next tick, and are done. Nothing is called back, of this host or another.
+	nbio.end_removed()
 	nbio.release_thread_event_loop()
 	dir_unlock(h.lock) // last, once all it kept is written and let go of
 	delete(h.dir)
