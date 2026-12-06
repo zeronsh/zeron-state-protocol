@@ -826,16 +826,14 @@ review_keeping_and_reading_at_once :: proc(t: ^testing.T) {
 			free_all(context.temp_allocator)
 		}
 	})
-	// As another process reads, or a scanner: opened as the system opens a file by default, not letting it be deleted,
-	// held a moment, and let be a moment. One that let it be no longer than it takes to open it again would keep any
-	// replacement out on Windows, which nothing could wait for the moment between without spinning.
+	// As another process reads, or a scanner: opened as the system opens a file by default, not letting it be deleted
+	// (see held_for_test), held a moment, and let be a moment. One that let it be no longer than it takes to open it
+	// again would keep any replacement out on Windows, which nothing could wait for the moment between without spinning.
 	theirs := thread.create_and_start_with_poly_data(&sh, proc(sh: ^Shared) {
 		for !sync.atomic_load(&sh.done) {
-			if f, ferr := os.open(sh.path, {.Read}); ferr == nil {
-				buf: [64]byte
-				_, _ = os.read(f, buf[:])
+			if held, ok := held_for_test(sh.path); ok {
 				time.sleep(time.Millisecond)
-				os.close(f)
+				opening_close_for_test(held)
 			}
 			time.sleep(time.Millisecond)
 		}
@@ -927,8 +925,8 @@ review_busy_file_waited_for_as_long_as_said :: proc(t: ^testing.T) {
 		path := strings.clone(file_in(dir, "roster"))
 		defer delete(path)
 		testing.expect(t, save(path, transmute([]byte)string("first")))
-		held, herr := os.open(path, {.Read}) // as another process opens it, letting nobody delete it
-		testing.expect(t, herr == nil)
+		held, hok := held_for_test(path) // as another process opens it, letting nobody delete it
+		testing.expect(t, hok)
 		// A wait of 200 ms, as the clock says: 200 tries of a millisecond each, as a wait counted in the sleeps asked for
 		// took it to be, would take three seconds or more, the system's tick making each sleep 15.6 ms. A machine slow
 		// for a while makes the wait no shorter; and what it adds, as a thread sleeping beside it is kept as long, is not
@@ -940,7 +938,7 @@ review_busy_file_waited_for_as_long_as_said :: proc(t: ^testing.T) {
 		saved := save(path, transmute([]byte)string("second"))
 		took := time.tick_since(start)
 		saw := control_stop(control)
-		os.close(held)
+		opening_close_for_test(held)
 		testing.expectf(t, !saved && took >= file_busy_wait && took < saw.worst + time.Second, "saved %v after %v, waiting as long as %v, where a thread sleeping meanwhile woke %v late at worst", saved, took, file_busy_wait, saw.worst)
 	}
 }

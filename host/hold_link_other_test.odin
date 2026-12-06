@@ -66,6 +66,13 @@ opening_close_for_test :: proc(o: Opening) {
 	posix.close(o)
 }
 
+// A file opened to be read, for a test, as another process opens one: which keeps nothing from replacing it here.
+@(private)
+held_for_test :: proc(path: string) -> (held: Opening, ok: bool) {
+	held = posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.CLOEXEC})
+	return held, held >= 0
+}
+
 // Whether no node is starting in a directory, nor any command holding it a while: without waiting for one that is.
 @(private)
 start_free_for_test :: proc(dir: string) -> bool {
