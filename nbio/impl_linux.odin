@@ -266,7 +266,9 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	drain_unqueued(l)
 
 	submit_timeout := timeout
-	if queue.len(l.completed) > 0 {
+	// ZSP: nor once anything was called back above: its caller learns of what that did only once the tick returns
+	// (see compute_wait in impl_windows.odin). Upstream waited all the same.
+	if queue.len(l.completed) > 0 || n > 0 {
 		submit_timeout = 0
 	}
 

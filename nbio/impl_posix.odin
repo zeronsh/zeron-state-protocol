@@ -161,7 +161,8 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	debug("tick")
 
-	if n := queue.len(l.completed); n > 0 {
+	n := queue.len(l.completed)
+	if n > 0 {
 		l.now = time.now()
 		debug("processing", n, "already completed")
 
@@ -186,7 +187,9 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	ts_backing: posix.timespec
 	ts_pointer: ^posix.timespec // nil means forever.
 	tick_timer := false
-	if queue.len(l.completed) == 0 && len(l.submitted) > 0 {
+	// ZSP: and nothing was called back above, whose caller learns of what that did only once the tick returns (see
+	// compute_wait in impl_windows.odin). Upstream waited all the same.
+	if queue.len(l.completed) == 0 && n == 0 && len(l.submitted) > 0 {
 		if timeout > 0 && ODIN_OS == .Darwin && len(l.pending) < cap(l.pending) {
 			// ZSP: on macOS the wait for a time is a timer's, one that fires when due (TIMER_PRECISE), set with the
 			// changes this kevent call gives: kevent's own timeout is coalesced with others' as the system likes,

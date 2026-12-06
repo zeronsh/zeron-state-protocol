@@ -347,6 +347,19 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Ours:** `Timeout._from`, `exec` and `timeout_from`. A timeout counts from when it is executed (`exec`), from `time.now()` then, on whichever thread, and from then again each time it is executed again. The loop's own executing it again (on Linux, one held for want of room in the ring) keeps it. (#101 counted from the loop's now on its own thread, and once: #116, from the Claude reviewer's audit of #101.)
 - **Tests:** `loop_times_a_timeout_asked_for_from_another_thread_from_then`, `loop_times_a_detached_timeout_again_from_when_it_is_asked_for` (`host/timers_test.odin`). **Repro:** `nbio_timeout_from_another_thread`.
 
+### A tick that has called something back, waiting all the same
+- **Platform:** all; shown on Windows.
+- **Symptom:** a tick calls back first what was done already, and then waits for as long as its caller let it, as though nothing had happened. What the callback did, the caller learns of only once the tick returns. A caller that set the wait from its own deadlines before the tick, as a host does, sleeps on work it now has.
+  - On every platform, this covers an operation done as it was made: a timeout of nothing, or on Windows any socket or file call that finishes at once.
+  - On Windows, it also covers the timeouts that are due as the tick begins.
+  - Seen on CI's Windows runners: a local client in the host's process (`client/`) flushes what it says by a timeout of nothing, so the host heard it only when its next timer fired. A row written there showed in the other client's window after 437 ms instead of at once (`live.pipes_say_all_a_turn_gives`).
+  - `host.loop_fires_a_timeout_in_the_tick_that_waits_for_it` failed 7 times on main from 2026-12-01: a 5 ms timeout came due before its tick began, on a runner loaded so that a sleeping thread woke 362 ms late. The tick fired the timeout and then waited 58.7 s, until the test's one-minute limit was due. The test's deferred removal of that limit, which had then fired, failed `target.type != .None`.
+  - Linux hid it from the host: `loop_held_back` (host/loop_linux.odin) has the host not wait while anything done waits to be called back.
+- **Upstream:** at `709b1cf`, each `__tick` calls back what was done (impl_windows.odin:184, impl_linux.odin:219, impl_posix.odin:140) and, on Windows, the timeouts due (`check_timeouts`, impl_windows.odin:181). Then it waits for the caller's timeout (impl_windows.odin:222, impl_linux.odin:237, impl_posix.odin:163).
+- **Status:** no issue.
+- **Ours:** a tick that has called anything back before its wait polls, without waiting, and returns: on Windows `ran` in `__tick`, given to `compute_wait`; on Linux and kqueue, `n`, what was called back as the tick began.
+- **Tests:** `loop_waits_not_once_it_has_called_back` (`host/timers_test.odin`), failed 3 of 3 on WING-PC without the change, each time waiting all 10 s it was let, for a timeout of nothing and for one due as the tick began; it fails on Linux too, for the first. **Repro:** `nbio_tick_waits_after_calling_back`.
+
 ### `constraint_bufs_to_max_rw` keeps the excess instead of trimming it
 - **Platform:** all.
 - **Symptom:** when scatter-gather buffers exceed `MAX_RW`, `last^ = last[:take]` trims the last slice down to the excess rather than removing the excess from its tail, and returns the original untrimmed `total`.
