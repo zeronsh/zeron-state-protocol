@@ -335,7 +335,10 @@ disk of the machine's own, and an implementation refuses a store it can tell is 
 What is durable survives a loss of power, as far as the machine can be made to promise it: before an Ack, every file written to is
 synced, and on Linux, the BSDs and macOS so is every directory a name was made in or removed from; and every directory made, with each
 one above it made with it and the one they were made in, is synced as it is made, before anything is kept in it. A sync is the same whether zspd makes it at once or on the thread it
-makes a store's syncs on, and a directory's is made only once the names it keeps were made or removed. zspd syncs with
+makes a store's syncs on, and a directory's is made only once the names it keeps were made or removed. What is not yet
+acknowledged is kept by nothing before its sync: zspd hands what it writes to a store's log to a thread of its own, which
+writes it in the order written, so that a process killed, like a machine that loses power, may lose some of what it had
+written since its last sync, and only a stretch from the end, never what was acknowledged. zspd syncs with
 fsync on Linux and the BSDs, which writes through the drive's cache; on macOS with F_FULLFSYNC, for fsync there leaves what it wrote in
 the drive's cache, to be lost or written out of order; and on Windows with FlushFileBuffers of each file, which writes out its
 data and what the system holds of it, its name among that; a file put in another's place is flushed before it is renamed and again

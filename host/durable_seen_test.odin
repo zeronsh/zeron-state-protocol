@@ -14,4 +14,5 @@ durable_look :: proc() {
 durable_seen :: proc(s: Durable_Sync) {
 	durable_ring_see(s) // durable_posix_test.odin, durable_windows_test.odin
 	power_seen(s) // disk_power_test.odin
+	stall_seen(s) // disk_writes_test.odin
 }

@@ -198,17 +198,24 @@ segment_file :: proc(d: ^File_Disk, number: u64) -> (f: ^os.File, read: zsp.Log_
 // what is there. A read may give back less than was asked, and is asked again for the rest.
 @(private)
 read_whole :: proc(f: ^os.File, into: []byte, at: i64) -> zsp.Log_Read {
-	for got := 0; got < len(into); {
+	_, read := read_part(f, into, at)
+	return read
+}
+
+// The same, and how much of `into`, from its start, was read: all of it, or as much as the file holds.
+@(private)
+read_part :: proc(f: ^os.File, into: []byte, at: i64) -> (got: int, read: zsp.Log_Read) {
+	for got < len(into) {
 		n, err := os.read_at(f, into[got:], at + i64(got))
 		got += max(n, 0)
 		switch {
 		case err == .EOF || (err == nil && n <= 0):
-			return .Absent if got < len(into) else .Read
+			return got, .Absent if got < len(into) else .Read
 		case err != nil:
-			return .Failed
+			return got, .Failed
 		}
 	}
-	return .Read
+	return got, .Read
 }
 
 // Lets go of the files of segments from `first` on, before they go: one still open would be written to nothing, its
@@ -234,7 +241,10 @@ segments_close :: proc(d: ^File_Disk, first: u64, last := max(u64)) {
 
 // Lets go of the segment written to, as the log goes on from it to another: made durable with the next sync of the log,
 // which is begun, not waited for, where the host's thread makes the fsyncs; else now. Until then nothing written to it
-// is counted on, as nothing written since the last sync is.
+// is counted on, as nothing written since the last sync is. Where the host's thread makes them, an fsync of it is begun
+// now too, once what was written to it is: the next sync of the log then finds it done, or under way, rather than one
+// to make after another of every segment the log went on from since the last, as a loop that writes faster than the
+// disk keeps them would leave it, until a sync that must be had at once waits for them all.
 @(private)
 segment_roll :: proc(d: ^File_Disk) -> bool {
 	switch {
@@ -242,6 +252,7 @@ segment_roll :: proc(d: ^File_Disk) -> bool {
 		segment_let_go(d, d.number, d.active) // an fsync of it may yet be under way
 	case d.host != nil:
 		append(&d.rolled, Rolled{d.number, d.active})
+		disk_sync_ask(d.host, 0, d.id, {}, d.active) // said by none, but what fails of it fails every sync of the log after
 	case !disk_sync(d, d.active, .Roll_Sync):
 		return false
 	case:
@@ -436,6 +447,9 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 		data = d,
 		log_write = proc(data: rawptr, off: u64, bytes: []byte) -> bool {
 			d := (^File_Disk)(data)
+			if disk_owner_failed(d.host, d.id) {
+				return false // a write handed to the host's thread before failed: nothing after it is kept either
+			}
 			if !file_disk_make(d) {
 				return false
 			}
@@ -489,18 +503,40 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 				d.active, d.number, d.named = f, number, true
 			}
 			since := ticks_now()
-			n, err := os.write_at(d.active, bytes, i64(off % zsp.SEGMENT))
-			ticks_disk(.Log_Write, since)
-			disk_noted(d.host, d.active, i64(off % zsp.SEGMENT), bytes[:max(n, 0)])
+			defer ticks_disk(.Log_Write, since)
 			d.dirty = true
+			if d.host != nil {
+				// Written by the host's thread, in its turn, before any sync of the file asked from now on: never by the
+				// loop, which a write would hold for as long as a flush of the file under way takes, on Windows. What
+				// fails of it fails the store at its next write or sync. See disk_queue.odin.
+				disk_write_ask(d.host, d.active, d.id, number, i64(off % zsp.SEGMENT), bytes)
+				return true
+			}
+			n, err := os.write_at(d.active, bytes, i64(off % zsp.SEGMENT))
 			return err == nil && n == len(bytes)
 		},
 		log_read = proc(data: rawptr, off: u64, into: []byte) -> zsp.Log_Read {
-			f, read := segment_file((^File_Disk)(data), off / zsp.SEGMENT)
-			if read != .Read {
-				return read // none there, or one that could not be opened: never taken for the other
+			d := (^File_Disk)(data)
+			number, at := off / zsp.SEGMENT, i64(off % zsp.SEGMENT)
+			f, read := segment_file(d, number)
+			if d.host == nil || d.host.disk.writes == 0 {
+				if read != .Read {
+					return read // none there, or one that could not be opened: never taken for the other
+				}
+				return read_whole(f, into, at)
 			}
-			return read_whole(f, into, i64(off % zsp.SEGMENT))
+			// What the host's thread is yet to write there is read as though it were written, as it will be.
+			got := 0
+			switch read {
+			case .Failed:
+				return .Failed
+			case .Absent: // none there yet: all there is may be yet to be written
+			case .Read:
+				if got, read = read_part(f, into, at); read == .Failed {
+					return .Failed
+				}
+			}
+			return .Read if disk_overlay(d.host, d.id, number, into, at, got) == len(into) else .Absent
 		},
 		log_replayed = proc(data: rawptr, from: u64) -> bool {
 			d := (^File_Disk)(data)
@@ -536,7 +572,7 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 					end = max(end, number * zsp.SEGMENT + u64(f.size))
 				}
 			}
-			return
+			return max(end, disk_overlay_end(d.host, d.id)), true // and what the host's thread is yet to write
 		},
 		log_drop = proc(data: rawptr, segment: u64) {
 			d := (^File_Disk)(data)
@@ -545,6 +581,11 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 		},
 		log_truncate = proc(data: rawptr, off: u64) {
 			d := (^File_Disk)(data)
+			if d.host != nil {
+				// Whatever the host's thread is still to write is written first, never after the cut, where it would
+				// be read as though it followed what is kept.
+				disk_owner_drain(d.host, d.id)
+			}
 			last := off / zsp.SEGMENT
 			segments_close(d, last + 1)
 			// What is not done here is not kept, and fails the log's next sync and every one after: so with any segment
