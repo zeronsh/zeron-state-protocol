@@ -12,9 +12,17 @@ import "core:time"
 // waits a while for whoever else has it open (another process reading it, a scanner) rather than failing for them.
 FILE_BUSY_WAIT :: 2 * time.Second // at most, as the clock says
 
-// As FILE_BUSY_WAIT, but for a test, which holds a wait to the clock in less time than it takes.
-@(private)
-file_busy_wait := FILE_BUSY_WAIT
+// As FILE_BUSY_WAIT, but shorter, for a test, which holds a wait to the clock in less time than it takes: on its own
+// thread, and only there; none set is FILE_BUSY_WAIT. Shared, the test's shorter wait was every thread's while it ran,
+// and a test beside it, whose saves wait for others holding the file, gave one up after 200 ms of the 2 s it is owed
+// (review_keeping_and_reading_at_once).
+@(private, thread_local)
+file_busy_wait: time.Duration
+
+@(private = "file")
+busy_wait :: proc() -> time.Duration {
+	return file_busy_wait if file_busy_wait > 0 else FILE_BUSY_WAIT
+}
 
 @(private)
 file_busy :: proc(err: win32.DWORD) -> bool {
@@ -52,7 +60,7 @@ read_file_said :: proc(path: string, allocator := context.allocator) -> (data: [
 			break
 		}
 		err = win32.GetLastError()
-		if !file_busy(err) || time.tick_since(start) >= file_busy_wait {
+		if !file_busy(err) || time.tick_since(start) >= busy_wait() {
 			break
 		}
 		win32.Sleep(1)
@@ -235,7 +243,7 @@ rename_file :: proc(handle: win32.HANDLE, to: []u16, replace := true) -> bool {
 			posix = false // not on this system or file system: as Windows always did, then
 			continue
 		}
-		if !file_busy(err) || time.tick_since(start) >= file_busy_wait {
+		if !file_busy(err) || time.tick_since(start) >= busy_wait() {
 			return false
 		}
 		win32.Sleep(1) // which the system's tick may make longer: the time waited is what is counted

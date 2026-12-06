@@ -934,7 +934,7 @@ review_busy_file_waited_for_as_long_as_said :: proc(t: ^testing.T) {
 		// for a while makes the wait no shorter; and what it adds, as a thread sleeping beside it is kept as long, is not
 		// counted against the second allowed.
 		file_busy_wait = 200 * time.Millisecond
-		defer file_busy_wait = FILE_BUSY_WAIT
+		defer file_busy_wait = 0
 		control := control_start()
 		start := time.tick_now()
 		saved := save(path, transmute([]byte)string("second"))
