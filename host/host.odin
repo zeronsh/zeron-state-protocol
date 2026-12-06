@@ -270,6 +270,9 @@ space_load :: proc(h: ^Host, id: zsp.Key32, dir: string, local: bool) -> ^Space 
 		free(s)
 		return nil
 	}
+	if s.node.store.remote == nil && s.node.store.disk.missed == nil {
+		file_disk_ahead(&s.disk, zsp.store_tail(&s.node.store)) // made before the log needs it, by the host's thread
+	}
 	if s.node.becoming {
 		report(.Info, "this store was a full replica's: it is one until it is level with another, and partial from then on")
 	}

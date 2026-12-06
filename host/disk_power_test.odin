@@ -469,7 +469,7 @@ power_cuts_lose_nothing_the_host_counted_on :: proc(t: ^testing.T) {
 	SEEDS :: #config(ZSP_HOST_POWER_SEEDS, POWER_RUNS)
 	c := power_runs(t, #config(ZSP_HOST_POWER_FIRST, 0), SEEDS)
 	if t.error_count == 0 && SEEDS > 1 { // one seed, run again on its own, need not cover everything
-		testing.expectf(t, c.kills > 0 && c.rolled > 0 && c.twice > 0 && c.syncs > 0 && c.dirs > 0 && c.removals > 0 && c.saves > 0 && c.live_reads > 0 && c.failures > 0 && c.closes > 0 && c.under > 0, "killed %d times, %d with a segment gone on from not yet durable; fsyncs of a file let go of meanwhile %d, %d made, %d of them of the store's directory; %d segments removed found kept removed as a sync was counted on; %d keys saved found kept so; %d values read back live; %d stores failed; %d spaces closed and opened again; %d writes given under an fsync of their file", c.kills, c.rolled, c.twice, c.syncs, c.dirs, c.removals, c.saves, c.live_reads, c.failures, c.closes, c.under)
+		testing.expectf(t, c.kills > 0 && c.rolled > 0 && c.twice > 0 && c.syncs > 0 && c.dirs > 0 && c.removals > 0 && c.saves > 0 && c.live_reads > 0 && c.failures > 0 && c.closes > 0 && c.under > 0 && c.ahead > 0, "killed %d times, %d with a segment gone on from not yet durable; fsyncs of a file let go of meanwhile %d, %d made, %d of them of the store's directory; %d segments removed found kept removed as a sync was counted on; %d keys saved found kept so; %d values read back live; %d stores failed; %d spaces closed and opened again; %d writes given under an fsync of their file; %d stores opened beside a segment made ahead with nothing in it", c.kills, c.rolled, c.twice, c.syncs, c.dirs, c.removals, c.saves, c.live_reads, c.failures, c.closes, c.under, c.ahead)
 	}
 }
 
@@ -499,14 +499,45 @@ a_power_run_is_its_seeds_alone :: proc(t: ^testing.T) {
 
 @(private = "file")
 Power_Counts :: struct {
-	kills, rolled, twice, syncs, dirs, removals, saves, live_reads, failures, closes, under: int,
+	kills, rolled, twice, syncs, dirs, removals, saves, live_reads, failures, closes, under, ahead: int,
+}
+
+// Now and then, a segment with nothing in it beyond the last there, as one made ahead and left by some life before:
+// which is no part of the log either, and which the log may go on in once it gets there.
+@(private = "file")
+power_extra :: proc(dir: string) {
+	if rand.int_max(4) != 0 {
+		return
+	}
+	last := u64(0)
+	files, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
+	for f in files {
+		if number, ok := segment_number(f.name); ok {
+			last = max(last, number)
+		}
+	}
+	d := File_Disk{dir = dir}
+	_ = os.write_entire_file(segment_path(&d, last + 1 + u64(rand.int_max(3))), []byte{})
+}
+
+// Whether a store's directory holds a segment with nothing in it, as one made ahead of the log, and left so: which the
+// store opened on it takes for none.
+@(private = "file")
+power_ahead :: proc(dir: string) -> bool {
+	files, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
+	for f in files {
+		if _, ok := segment_number(f.name); ok && f.size == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Runs the seeds from first on, and says what they came to. A seed that fails is said as the one command that reruns it
 // alone: by ZSP_HOST_POWER_FIRST where the seeds are those defined, by the test's name where they are its own.
 @(private = "file")
 power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #caller_location) -> Power_Counts {
-	kills, twice, syncs, dirs, removals, saves, rolled, live_reads, failures, closes, under := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+	kills, twice, syncs, dirs, removals, saves, rolled, live_reads, failures, closes, under, ahead := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	// What the host says of a disk failing, as here it is made to, is meant: only what the test says is passed on.
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
@@ -751,6 +782,8 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 				_ = os.write_entire_file(file_in(next, name), data)
 			}
 			power_bury(h)
+			ahead += int(power_ahead(file_in(next, filepath.base(space_dir))))
+			power_extra(file_in(next, filepath.base(space_dir)))
 			// Where it is found the log ends, as it is replayed: before anything the store opened on it writes there, as
 			// it may at once (a checkpoint as it opens, and what it moves out of a segment for it).
 			replayed := power_replays(file_in(next, filepath.base(space_dir)), file_in(root, "probe"))
@@ -802,6 +835,8 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 		saves += power.saves
 		image := file_in(root, "image")
 		power_image(space_dir, image)
+		ahead += int(power_ahead(image))
+		power_extra(image)
 		power_bury(h)
 		d: File_Disk
 		testing.expect(t, file_disk_open(&d, image))
@@ -826,7 +861,7 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 			break
 		}
 	}
-	return {kills, rolled, twice, syncs, dirs, removals, saves, live_reads, failures, closes, under}
+	return {kills, rolled, twice, syncs, dirs, removals, saves, live_reads, failures, closes, under, ahead}
 }
 
 // A file is closed only once nothing asked of it is left, however many fsyncs of it were asked, and whoever let go of it
@@ -1081,6 +1116,12 @@ a_sync_made_at_once_waits_for_every_segment :: proc(t: ^testing.T) {
 		testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, full)) // 0 -> 1 makes segment 0 durable first
 		testing.expect_value(t, len(d.rolled), 0)
 		testing.expect(t, disk.log_sync_start(disk.data, 7)) // segment 1's fsync asked, not yet made, and its directory's
+		// Segment 2, being made ahead of the log, made.
+		for i := len(power.given) - 1; i >= 0; i -= 1 {
+			if power.given[i].make {
+				power_do(&h, i)
+			}
+		}
 		// Segment 1's write made, which its fsync waits for, as the thread makes it first.
 		for op, i in power.given {
 			if !op.sync {
@@ -1114,9 +1155,11 @@ a_sync_made_at_once_waits_for_every_segment :: proc(t: ^testing.T) {
 	}
 }
 
-// Rolling from segment 0 to segment 1 makes segment 0 and its directory entry durable before 00000001.log is created,
-// so a power cut before the first checkpoint can never leave segment 1 on disk without segment 0. Conversely, a store
-// on disk with an empty tree, non-empty 00000001.log, and no 00000000.log can only be damage and refuses to open.
+// Rolling from segment 0 to segment 1 makes segment 0 and its directory entry durable before anything is written to
+// 00000001.log, which may be there already, made ahead by the host's thread with nothing in it: so a power cut before the
+// first checkpoint can never leave what segment 1 holds without segment 0. Conversely, a store on disk with an empty
+// tree, non-empty 00000001.log, and no 00000000.log can only be damage and refuses to open; and one with 00000001.log
+// empty, as made ahead, and no 00000000.log has nothing in it, and opens.
 @(test)
 roll_from_zero_to_one_keeps_zero_first :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -1152,27 +1195,27 @@ roll_from_zero_to_one_keeps_zero_first :: proc(t: ^testing.T) {
 	full[0] = 0x42
 	testing.expect(t, disk.log_write(disk.data, 0, full))
 	testing.expect(t, disk.log_write(disk.data, zsp.SEGMENT, full[:100]))
-	// Every noted write and creation of 00000000.log must already be durable before 00000001.log was created.
+	// Every noted write and creation of 00000000.log already durable, and nothing yet written to 00000001.log: its write
+	// is given the thread, not made. 00000001.log itself was made ahead, as the log went on in segment 0.
 	seg0_made, seg0_write, seg1_made := false, false, false
 	for w in power.noted {
-		if w.path == "00000001.log" && w.kind == .Made {
-			seg1_made = true
-			testing.expect(t, seg0_made && seg0_write, "00000001.log created before 00000000.log was made and written")
-			testing.expect(t, !w.durable, "directory sync ran after 00000001.log was created")
-			break
-		}
-		if w.path == "00000000.log" {
+		switch w.path {
+		case "00000000.log":
 			if w.kind == .Made {
 				seg0_made = true
-				testing.expect(t, w.durable, "00000000.log directory entry not durable before 00000001.log was created")
+				testing.expect(t, w.durable, "00000000.log directory entry not durable before 00000001.log was written to")
 			}
 			if w.kind == .Write {
 				seg0_write = true
-				testing.expect(t, w.durable, "00000000.log write not durable before 00000001.log was created")
+				testing.expect(t, w.durable, "00000000.log write not durable before 00000001.log was written to")
 			}
+		case "00000001.log":
+			seg1_made ||= w.kind == .Made
+			testing.expect(t, w.kind != .Write, "00000001.log written to before 00000000.log was durable")
 		}
 	}
-	testing.expect(t, seg1_made, "00000001.log creation was not noted")
+	testing.expect(t, seg0_made && seg0_write, "00000000.log was not noted made and written")
+	testing.expect(t, seg1_made, "00000001.log was not made ahead")
 	disk.close(disk.data)
 	disk_end(&h)
 	// Removing 00000000.log leaves an empty tree + non-empty 00000001.log: damage, never a new store.
@@ -1182,6 +1225,82 @@ roll_from_zero_to_one_keeps_zero_first :: proc(t: ^testing.T) {
 	s: zsp.Store
 	testing.expect(t, !zsp.store_open(&s, file_disk(&d2)), "store opened with empty tree, non-empty segment 1, and no segment 0")
 	zsp.store_close(&s)
+	// And 00000001.log with nothing in it, as made ahead, beside no 00000000.log: a store with nothing in it.
+	testing.expect(t, os.write_entire_file(file_in(dir, "00000001.log"), []byte{}) == nil)
+	d3: File_Disk
+	testing.expect(t, file_disk_open(&d3, dir))
+	s3: zsp.Store
+	testing.expect(t, zsp.store_open(&s3, file_disk(&d3)), "store refused with empty tree, segment 1 made ahead with nothing in it, and no segment 0")
+	testing.expect_value(t, zsp.store_tail(&s3), 0)
+	zsp.store_close(&s3)
+}
+
+// Segments with nothing in them past where the log ends, as the host's thread makes the next ahead of the log, and as a
+// crash may leave one or more, are no part of the log: a store opens on them where its log ends, and goes on through
+// them as through segments it made itself, and opens again on all it wrote.
+@(test)
+segments_with_nothing_in_them_are_no_part_of_the_log :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-ahead-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	body := make([]byte, 64 << 10)
+	defer delete(body)
+	stamp := u64(1)
+	write :: proc(s: ^zsp.Store, stamp: ^u64, body: []byte) {
+		body[0] = byte(stamp^)
+		zsp.store_commit(s, {{row = {1 << 32, stamp^}, slot = 16, kind = .Value, stamp = {stamp^, 0}, body = body}})
+		stamp^ += 1
+	}
+	tail: u64
+	{
+		d: File_Disk
+		testing.expect(t, file_disk_open(&d, dir))
+		s: zsp.Store
+		testing.expect(t, zsp.store_open(&s, file_disk(&d)))
+		for zsp.store_tail(&s) < zsp.SEGMENT / 2 {
+			write(&s, &stamp, body)
+		}
+		testing.expect(t, zsp.store_sync(&s))
+		tail = zsp.store_tail(&s)
+		zsp.store_close(&s)
+	}
+	// The next segment, made ahead, and one further on, left by a life before.
+	for n in ([]u64{1, 3}) {
+		named := File_Disk{dir = dir}
+		testing.expect(t, os.write_entire_file(segment_path(&named, n), []byte{}) == nil)
+	}
+	{
+		d: File_Disk
+		testing.expect(t, file_disk_open(&d, dir))
+		s: zsp.Store
+		testing.expect(t, zsp.store_open(&s, file_disk(&d)))
+		testing.expect_value(t, zsp.store_tail(&s), tail)
+		for zsp.store_tail(&s) < 3 * zsp.SEGMENT + zsp.SEGMENT / 2 {
+			write(&s, &stamp, body)
+		}
+		testing.expect(t, zsp.store_sync(&s))
+		tail = zsp.store_tail(&s)
+		zsp.store_close(&s)
+	}
+	{
+		d: File_Disk
+		testing.expect(t, file_disk_open(&d, dir))
+		s: zsp.Store
+		testing.expect(t, zsp.store_open(&s, file_disk(&d)))
+		testing.expect_value(t, zsp.store_tail(&s), tail)
+		for n in 1 ..< stamp {
+			got := false
+			scan := zsp.row_scan(&s, {1 << 32, n}, 16, 16)
+			for c in zsp.row_next(&s, &scan) {
+				got = c.stamp.time == n && len(c.body) == len(body) && c.body[0] == byte(n)
+			}
+			testing.expectf(t, got, "row %d, written through the segments made ahead, read back", n)
+		}
+		testing.expect(t, !s.failed)
+		zsp.store_close(&s)
+	}
 }
 
 // A store whose log it replays cannot all be had to be made durable does not open: what it replayed of a segment it
@@ -1678,13 +1797,24 @@ a_write_the_thread_could_not_make_fails_the_store :: proc(t: ^testing.T) {
 	st := &sp.node.store
 	power_drain(h)
 	power_commit(st, 1, 100)
-	testing.expect(t, zsp.store_flush(st) && len(power.given) == 1)
-	first := power.given[0]
-	testing.expect(t, !first.sync)
+	testing.expect(t, zsp.store_flush(st))
+	// The write, given; beside it perhaps the next segment, being made before it is needed, which writes nothing.
+	first: ^Disk_Op
+	for op in power.given {
+		if !op.make {
+			testing.expect(t, first == nil && !op.sync, "one write given, and nothing else of the log")
+			first = op
+		}
+	}
+	testing.expect(t, first != nil)
 	power_commit(st, 2, 100)
 	testing.expect(t, zsp.store_sync_start(st)) // 2 written behind 1, then an fsync of both
-	testing.expect(t, power.given[0] == first)
-	ordered_remove(&power.given, 0)
+	for op, i in power.given {
+		if op == first {
+			ordered_remove(&power.given, i)
+			break
+		}
+	}
 	first.ok = false // as a disk that could not
 	disk_done(h, first)
 	power_collect(h)
