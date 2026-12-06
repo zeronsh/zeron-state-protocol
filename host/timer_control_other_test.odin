@@ -4,9 +4,7 @@ package host
 import "core:time"
 
 @(private)
-Control_Sleep :: struct {
-	like_loop: bool, // nothing here: the system's own waits are a loop's (see control_sleep)
-}
+Control_Sleep :: struct {}
 
 @(private)
 control_sleep_init :: proc(s: ^Control_Sleep) {}
