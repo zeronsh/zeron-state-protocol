@@ -405,6 +405,13 @@ None of these changes upstream's behaviour, so none has a repro.
 
 ## Elsewhere in Odin
 
+### The compiler, on a ternary with an untyped nil arm
+- **Platform:** all (seen on Linux).
+- **Symptom:** the compiler crashes, rather than saying what is wrong: `src/types.cpp(4491) ... is_type_typed(t) untyped nil`. It did so on a ternary (`x if cond else nil`) in a boolean expression in the Odin client's `text()`, in the pinned release.
+- **Upstream:** the type checker; not narrowed further.
+- **Status:** no issue. The expression was not kept, and the simple forms tried since (a pointer, a field or `len` of one, `== nil`, under `||`) compile, or fail with an error, as they should: so there is no repro under tests/upstream.
+- **Ours:** `client/text.odin` writes no ternary with a nil arm: `early := !held || was.pages == 0 || len(was.awaited) > 0`, where `||` keeps `was` from being used when the map had no row.
+
 ### base:runtime map_entry, and the pointer map_insert and map_upsert give back
 - **Platform:** all.
 - **Symptom:** the slot `map_entry` gives back can be another key's: when inserting meets a tombstone in a map with no empty slot, the backward shift moves the key just placed after its slot was taken. What is written through it lands on another key, and the new key is left with nothing. `map_insert`'s and `map_upsert`'s pointers come from the same path. `m[k] = v` is sound.
