@@ -743,10 +743,16 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 	if !testing.expectf(t, nbio.num_waiting() == 0, "%d operations under way on a new loop", nbio.num_waiting()) {
 		return
 	}
-	// Its own time, waited out: no sooner, and as late as a sleeper beside it, at the median.
+	// Its own time, waited out: no sooner, and as late as a sleeper beside it, at the median. The sleeper waits as the
+	// loop does, for as long each time: on a machine with more to run than cores, a thread woken waits for a core until a
+	// running thread's quantum ends, on the clock's tick, every 15.6 ms on Windows; and one that waits 50 ms at a time
+	// wakes each time at the same point between ticks, as late each time. Measured on WING-PC with 20 threads spinning on
+	// 20 cores, waits of 50 ms were 4.4 ms late at the median and up to 17.9 ms, alike by a port as the loop waits and by
+	// WaitForSingleObject. A control of 2 ms waits, at other points between ticks, said 0.5 ms where the loop's ticks
+	// were 7.9 ms late, and so did 16 of 62 runs so loaded.
 	WAIT :: 50 * time.Millisecond
 	late: [10]time.Duration
-	control := control_start()
+	control := control_start(WAIT, like_loop = true)
 	cpu := thread_cpu()
 	for &l in late {
 		start := time.tick_now()
