@@ -1235,6 +1235,60 @@ roll_from_zero_to_one_keeps_zero_first :: proc(t: ^testing.T) {
 	zsp.store_close(&s3)
 }
 
+// What the host asks of a store's segments one after another, making durable each the log was replayed from and
+// removing each past a cut, it asks in the log's order, whatever order the system lists them in (segments_listed):
+// tmpfs lists the newest first, ext4 by a hash of the name, which differs between two of them. In the system's order a
+// seed of the power sim ran one way on one machine and another way on the next: the crash sweep's seed 9109717 at the
+// roll sizes failed on the runner, its disk failing the fsync of one replayed segment, and passed here, where the
+// failure fell on another.
+@(test)
+segments_are_asked_of_in_the_logs_order :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-listed-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	defer power_reset()
+	// Made out of order, and many, so that no system here lists them in order by chance but one that sorts them.
+	made := File_Disk{dir = dir}
+	for n in ([]u64{9, 3, 14, 0, 7, 12, 1, 5, 15, 10, 2, 8, 13, 4, 11, 6}) {
+		testing.expect(t, os.write_entire_file(segment_path(&made, n), []byte{1}) == nil)
+	}
+	h: Host
+	h.disk.hook = power_give
+	h.disk.named = power_named
+	h.disk.waiting = proc(h: ^Host, for_: ^Disk_File) {
+		if len(power.given) > 0 {
+			power_do(h, 0)
+		}
+	}
+	d: File_Disk
+	testing.expect(t, file_disk_open(&d, dir))
+	d.host = &h
+	disk := file_disk(&d)
+	in_order := []u64{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+
+	// Replayed from segment 4 on: each from there made durable by the next sync, in turn.
+	testing.expect(t, disk.log_replayed(disk.data, 4 * zsp.SEGMENT))
+	replayed := make([dynamic]u64, context.temp_allocator)
+	for r in d.rolled {
+		append(&replayed, r.number)
+	}
+	testing.expectf(t, len(replayed) == 12 && replayed[0] == 4 && slice.equal(replayed[1:], in_order), "segments replayed from 4 on, asked to be made durable in the order %v", replayed[:])
+
+	// Cut in segment 4: each past it removed, in turn.
+	disk.log_truncate(disk.data, 4 * zsp.SEGMENT + 1)
+	removed := make([dynamic]u64, context.temp_allocator)
+	for w in power.noted {
+		if number, ok := segment_number(w.path); ok && w.kind == .Removed {
+			append(&removed, number)
+		}
+	}
+	testing.expectf(t, slice.equal(removed[:], in_order), "segments past a cut removed in the order %v", removed[:])
+	disk.close(disk.data)
+	disk_end(&h)
+}
+
 // Segments with nothing in them past where the log ends, as the host's thread makes the next ahead of the log, and as a
 // crash may leave one or more, are no part of the log: a store opens on them where its log ends, and goes on through
 // them as through segments it made itself, and opens again on all it wrote.
