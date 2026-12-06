@@ -181,6 +181,18 @@ These were seen along the way and not chased, on the user's call to stop hunting
 - **Others:** #106 beacon replay; #116's Windows TIMER_SLACK; relay hunt #9 (parity); find's Match in one turn
   (367 ms at about 100k words), unless the find fixer's PR lands.
 
+## From the Odin client's review (#215)
+
+- **A Host reused after `host_destroy`:** `host_destroy` leaves the struct's fields as they were, so `host_init` on the
+  same struct crashes unless the caller zeroes it first (`h^ = {}`). This predates #215. Fix: zero the struct at the end
+  of `host_destroy`, with a test that inits, destroys and inits again.
+- **`host_destroy` and the thread's turning flag:** `host_turn` sets a thread-local flag that keeps any host on the
+  thread from being turned inside it. `host_destroy` sets `h.turning` but not the flag, so a callback run during one
+  host's destroy could still turn another host on the same thread. Not reproduced. It needs two hosts on one thread,
+  and a callback that waits while one of them is destroyed.
+- **No repro for the compiler crash:** a ternary with an untyped `nil` arm crashed at `src/types.cpp(4491)
+  is_type_typed(t)`, as nbio/PATCHES.md records. The expression was not kept, and a dozen variants didn't crash.
+
 ## Branches kept, with work not in main (as of the close-out)
 
 - `e2e-flakes` (a8464d4): a relay's roster checkpointed on object storage once quiet, not as it takes it. Never merged.
