@@ -337,7 +337,10 @@ synced, and on Linux, the BSDs and macOS so is every directory a name was made i
 one above it made with it and the one they were made in, is synced as it is made, before anything is kept in it. A sync is the same whether zspd makes it at once or on the thread it
 makes a store's syncs on, and a directory's is made only once the names it keeps were made or removed. What is not yet
 acknowledged is kept by nothing before its sync: zspd hands what it writes to a store's log to a thread of its own, which
-writes it in the order written. So a process killed may lose some of what it had written since its last sync, but only
+writes it in the order written, and makes each file of the log before the log goes on in it. A file of the log with
+nothing in it holds nothing of it, and says nothing of where it ends, so one may be made, and kept, before what comes
+before it is; nothing is written to it before the log goes on in it, and the first file's contents and name are durable
+before anything is written to the second. So a process killed may lose some of what it had written since its last sync, but only
 a stretch from the end; a machine that loses power may lose any of it, the disk writing out what it holds in no order;
 and neither loses anything that was acknowledged. zspd syncs with
 fsync on Linux and the BSDs, which writes through the drive's cache; on macOS with F_FULLFSYNC, for fsync there leaves what it wrote in

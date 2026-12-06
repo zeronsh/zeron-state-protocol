@@ -27,6 +27,10 @@ File_Disk :: struct {
 	// handle's), and the write, for a flush of the file under way.
 	tail:    ^os.File,
 	tail_no: u64,
+	// The segment the log goes on in next, as far as is known, and that segment made by the host's thread before the log
+	// needs it, or being made: see segment_ahead.
+	next_no: u64,
+	ahead:   Disk_Made,
 	dirty:   bool,
 	named:   bool, // a name made, or perhaps made, or removed in the directory since it was last synced: see disk_names
 	removed: bool, // and of those, one removed
@@ -137,7 +141,75 @@ file_disk_make :: proc(d: ^File_Disk) -> bool {
 		d.tree = nil
 		return false
 	}
+	segment_ahead(d) // there being somewhere to make it now
 	return true
+}
+
+// Where the log of a store just opened goes on: so that the segment it goes on in is made, or opened, before it is
+// needed, by the host's thread (segment_ahead).
+file_disk_ahead :: proc(d: ^File_Disk, tail: u64) {
+	d.next_no = d.number + 1 if d.active != nil else tail / zsp.SEGMENT
+	segment_ahead(d)
+}
+
+// Has the host's thread make the segment the log goes on in next, or open it if it is there, before the log needs it:
+// the loop never makes a file, which on Windows, with every core busy, was seen to take up to 690 ms. Made with nothing
+// in it, it is no part of the log, whatever is lost: a segment with nothing in it reads as none there (read_part), and
+// is not where the log ends (log_end). So it may be made at any time, its name kept or not, before what comes before it
+// in the log is kept or after: what is written to it is written only once the log goes on in it, and counted on only
+// once an fsync of it, and of every segment before, and a sync of the directory asked after it was made, are done.
+@(private)
+segment_ahead :: proc(d: ^File_Disk) {
+	if d.host == nil || d.look || d.tree == nil || d.failed || disk_owner_failed(d.host, d.id) {
+		return
+	}
+	if d.ahead.state != .None {
+		if d.ahead.number == d.next_no {
+			return
+		}
+		ahead_drop(d)
+	}
+	disk_make_ask(d.host, d.id, segment_path(d, d.next_no), &d.ahead)
+	d.ahead.number = d.next_no
+}
+
+// The segment made ahead, if it is this one, waited for if it is still being made: else nil, and whatever was made
+// ahead let go of. Nil too if it could not be made.
+@(private)
+ahead_take :: proc(d: ^File_Disk, number: u64) -> ^os.File {
+	if d.ahead.state == .None {
+		return nil
+	}
+	if d.ahead.number != number {
+		ahead_drop(d)
+		return nil
+	}
+	ahead_wait(d)
+	f := d.ahead.file
+	d.ahead = {}
+	return f
+}
+
+@(private)
+ahead_wait :: proc(d: ^File_Disk) {
+	for d.ahead.state == .Making {
+		disk_wait(d.host, d.ahead.x)
+		disk_advance(d.host)
+	}
+}
+
+// Lets go of the segment made ahead, once it is made, if it was: as of a segment, so that it is closed before it is
+// removed. The file is left, with nothing in it.
+@(private)
+ahead_drop :: proc(d: ^File_Disk) {
+	if d.ahead.state == .None {
+		return
+	}
+	ahead_wait(d)
+	if d.ahead.file != nil {
+		segment_let_go(d, d.ahead.number, d.ahead.file)
+	}
+	d.ahead = {}
 }
 
 @(private)
@@ -260,6 +332,9 @@ segments_close :: proc(d: ^File_Disk, first: u64, last := max(u64)) {
 	if d.tail_no >= first && d.tail_no <= last {
 		tail_close(d)
 	}
+	if d.ahead.state != .None && d.ahead.number >= first && d.ahead.number <= last {
+		ahead_drop(d)
+	}
 	#reverse for r, i in d.rolled {
 		if r.number >= first && r.number <= last {
 			segment_let_go(d, r.number, r.file)
@@ -288,6 +363,28 @@ segment_roll :: proc(d: ^File_Disk) -> bool {
 	d.active, d.number, d.dirty = nil, max(u64), false
 	tail_close(d)
 	return true
+}
+
+// Segment 0, and its name, made durable now, as the log goes on from it to segment 1 with nothing yet in that.
+@(private)
+segment_zero_kept :: proc(d: ^File_Disk) -> bool {
+	#reverse for r, i in d.rolled {
+		if r.number == 0 {
+			if !file_drained(d, r.file) || !disk_sync(d, r.file, .Roll_Sync) {
+				return false
+			}
+			file_let_go(d, r.file)
+			ordered_remove(&d.rolled, i)
+		}
+	}
+	#reverse for r, i in d.released {
+		if r.number == 0 {
+			disk_drain_closing(d.host, r.id)
+			unordered_remove(&d.released, i)
+		}
+	}
+	d.named = true
+	return disk_names(d)
 }
 
 // Closes a file of the disk's, once the host's thread has done all asked of it, if it is the host's to do.
@@ -490,49 +587,40 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 				if d.active != nil && !segment_roll(d) {
 					return false
 				}
+				// Made by the host's thread before it was needed, as it was asked to be when the log went on in the one
+				// before it (segment_ahead); or else made now, as when it could not be made, or there is no such thread.
 				path := segment_path(d, number)
-				if number == 1 {
-					// Make segment 0 and its directory entry durable before segment 1 exists on disk (on POSIX,
-					// disk_sync + dir_durable; on Windows, FlushFileBuffers in disk_sync persists both the file and
-					// its NTFS directory entry). Otherwise a power cut before the first checkpoint can drop segment 0
-					// while keeping segment 1, which store_header cannot distinguish from a damaged store whose tree
-					// and earliest segment were lost. Only 0 -> 1 needs this: once segment 0 is durable, every later
-					// roll either still has segment 0 on disk or has a checkpoint header past it, so later rolls stay
-					// asynchronous.
-					switch file_there(path) {
-					case .Failed:
+				f := ahead_take(d, number)
+				if f == nil {
+					there := disk_named_there(d.host, path)
+					err: os.Error
+					if f, err = os.open(path, {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User}); err != nil {
 						return false
-					case .Absent:
-						#reverse for r, i in d.rolled {
-							if r.number == 0 {
-								if !file_drained(d, r.file) || !disk_sync(d, r.file, .Roll_Sync) {
-									return false
-								}
-								file_let_go(d, r.file)
-								ordered_remove(&d.rolled, i)
-							}
-						}
-						#reverse for r, i in d.released {
-							if r.number == 0 {
-								disk_drain_closing(d.host, r.id)
-								unordered_remove(&d.released, i)
-							}
-						}
-						d.named = true
-						if !disk_names(d) {
-							return false
-						}
-					case .Read:
+					}
+					disk_named(d.host, f, path, made = !there)
+				}
+				if number == 1 {
+					// Make segment 0 and its directory entry durable before anything is written to segment 1 (on POSIX,
+					// disk_sync + dir_durable; on Windows, FlushFileBuffers in disk_sync persists both the file and its
+					// NTFS directory entry). Otherwise a power cut before the first checkpoint can drop segment 0 while
+					// keeping what segment 1 holds, which store_header cannot distinguish from a damaged store whose tree
+					// and earliest segment were lost. Segment 1 may be there already, made ahead with nothing in it, which
+					// is no part of the log (segment_ahead), as it is not lost with segment 0. Only 0 -> 1 needs this: once
+					// segment 0 is durable, every later roll either still has segment 0 on disk or has a checkpoint header
+					// past it, so later rolls stay asynchronous.
+					size, serr := os.file_size(f)
+					if serr != nil {
+						segment_let_go(d, number, f)
+						return false
+					}
+					if size == 0 && !segment_zero_kept(d) {
+						segment_let_go(d, number, f)
+						return false
 					}
 				}
-				there := disk_named_there(d.host, path)
-				f, err := os.open(path, {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User})
-				if err != nil {
-					d.active, d.number = nil, max(u64)
-					return false
-				}
-				disk_named(d.host, f, path, made = !there)
 				d.active, d.number, d.named = f, number, true
+				d.next_no = number + 1
+				segment_ahead(d)
 			}
 			since := ticks_now()
 			defer ticks_disk(.Log_Write, since)
@@ -644,6 +732,8 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 				}
 				disk_noted(d.host, d.active, i64(off % zsp.SEGMENT), nil, truncated = true)
 				d.dirty = true
+				d.next_no = last + 1 // made again, if it was made ahead and is gone with what was past the cut
+				segment_ahead(d)
 				return
 			}
 			segments_close(d, last, last) // a handle read from, beside the one written to; or one gone on from
@@ -665,6 +755,8 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 				}
 				disk_noted(d.host, f, i64(off % zsp.SEGMENT), nil, truncated = true)
 				d.active, d.number, d.dirty = f, last, true
+				d.next_no = last + 1
+				segment_ahead(d)
 			}
 		},
 		log_sync = proc(data: rawptr) -> bool {
@@ -744,6 +836,9 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 
 // Lets go of all a disk has open, and last of its directory, if held.
 file_disk_close :: proc(d: ^File_Disk) {
+	if d.host != nil {
+		ahead_drop(d)
+	}
 	if d.mapped != nil {
 		virtual.unmap_file(d.mapped)
 	}

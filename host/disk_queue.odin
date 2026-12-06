@@ -48,6 +48,12 @@ import "../zsp"
 // that one (Disk_Op.wait): else it could be said done before the names made or removed before it were kept. One that
 // failed fails its disk for good, as a file's does.
 //
+// The writer makes the log's files too, each before the log needs it (disk_make_ask, and segment_ahead in disk.odin): the
+// loop never makes one, which on Windows, with every core busy, was seen to take up to 690 ms. A file made is the loop's
+// once it is handed back (Disk_Made); one that could not be made is made by the loop, as it was before, when it is
+// needed, and fails nothing until then. What it holds is written, and kept by an fsync, as any file's is, and its name
+// by a sync of the directory asked only once it was made.
+//
 // What waits (disk_drain) is only what must: a sync the store cannot go on without, a cut of the log, the host's end,
 // or more handed over than may be held. It waits for the threads, never for the loop, whose callbacks would be the
 // store's own work again, under it.
@@ -71,7 +77,11 @@ DISK_WRITE_MOST :: 1 << 20
 @(private)
 Disk_Op :: struct {
 	file:    ^Disk_File,
-	sync:    bool, // an fsync, of the file or the directory; else a write of the file
+	sync:    bool, // an fsync, of the file or the directory; else a write of the file, or its making
+	make:    bool, // the file made, or opened if it is there, at `path`, and handed back by `into`
+	path:    string, // owned: of a file to make
+	made:    ^os.File, // the file made, by the thread, once it is
+	into:    ^Disk_Made, // where the loop is handed it, as it sees the making done
 	removed: bool, // of a directory, names removed from it: as dir_removed_durable keeps them
 	wait:    bool, // of a directory, nothing made: done once what was asked of it before is
 	// A write's, its own copy: read by the thread as it writes it, and by the loop as what it holds is read back
@@ -86,6 +96,21 @@ Disk_Op :: struct {
 	given:   bool, // to the thread, or to a test's hook; or seen to as a write after one that failed, which is not made
 	ok:      bool,
 	next:    ^Disk_Op, // of those done, not yet seen to
+}
+
+// A file the writer is to make, then made, and handed back to the loop: or that it could not be, which the loop then
+// makes itself, if it still wants it. Its `x` is what the making is asked of, while it is under way.
+@(private)
+Disk_Made :: struct {
+	number: u64, // of the segment
+	file:   ^os.File,
+	x:      ^Disk_File,
+	state:  enum u8 {
+		None,
+		Making,
+		Made,
+		Failed,
+	},
 }
 
 @(private)
@@ -290,6 +315,20 @@ disk_write_ask :: proc(h: ^Host, f: ^os.File, owner: u64, segment: u64, at: i64,
 	disk_held_back(h)
 }
 
+// Asks the writer to make the file at `path` of a disk's, and hand it back by `into`: after all asked of it before, but
+// not waiting for any write. Nothing fails if it cannot be: `into` says so, and the loop makes it, if it still wants it.
+@(private)
+disk_make_ask :: proc(h: ^Host, owner: u64, path: string, into: ^Disk_Made) {
+	x := new(Disk_File)
+	h.disk.ids += 1
+	x.id, x.owner = h.disk.ids, owner
+	append(&h.disk.files, x)
+	op := new(Disk_Op)
+	op.file, op.make, op.path, op.into = x, true, strings.clone(path), into
+	into.x, into.state = x, .Making
+	disk_ask(h, x, op)
+}
+
 // Waits while more is handed over to be written than may be held, for the writer to write it; and while more is
 // written or handed over and not yet kept by an fsync than may be, for an fsync to keep it; having asked one, of each
 // file with nothing kept by one under way, at half that. Only of disks that have not failed, whose fsyncs keep nothing.
@@ -420,10 +459,10 @@ disk_offer :: proc(h: ^Host, x: ^Disk_File) {
 	if op == nil {
 		return
 	}
-	if !op.sync {
+	if !op.sync && !op.make {
 		for y in q.files {
 			for o in y.queue {
-				if !o.sync && o.owner == op.owner && o.seq < op.seq {
+				if !o.sync && !o.make && o.owner == op.owner && o.seq < op.seq {
 					return // given once that one is done (disk_advance)
 				}
 			}
@@ -498,6 +537,14 @@ disk_work :: proc(h: ^Host, writes: bool) {
 @(private)
 disk_do :: proc(h: ^Host, op: ^Disk_Op) {
 	switch {
+	case op.make:
+		there := disk_named_there(h, op.path)
+		f, err := os.open(op.path, {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User})
+		op.ok = err == nil
+		if op.ok {
+			op.made = f
+			disk_named(h, f, op.path, made = !there)
+		}
 	case !op.sync:
 		n, err := os.write_at(op.file.file, op.bytes[:], op.at)
 		disk_noted(h, op.file.file, op.at, op.bytes[:max(n, 0)])
@@ -568,16 +615,28 @@ disk_advanced :: proc(h: ^Host, ordered: []^Disk_Op) {
 		}
 		assert(at >= 0)
 		ordered_remove(&x.queue, at)
-		x.failed ||= !op.ok
-		if op.sync && op.ok && x.file != nil {
-			x.kept = max(x.kept, op.covers)
-		}
-		if !op.ok && x.owner != 0 {
-			q.failed[x.owner] = true // and so is every sync of that disk's from now on, of whatever file
-		}
-		if !op.sync {
-			q.queued -= len(op.bytes)
-			q.writes -= 1
+		if op.make {
+			// Handed back, the file the disk's from now on, as one it opened itself would be; or not made, which fails
+			// nothing: the loop makes it, if it wants it still.
+			if op.ok {
+				x.file = op.made
+				op.into.file, op.into.state = op.made, .Made
+			} else {
+				op.into.state = .Failed
+			}
+			op.into.x = nil
+		} else {
+			x.failed ||= !op.ok
+			if op.sync && op.ok && x.file != nil {
+				x.kept = max(x.kept, op.covers)
+			}
+			if !op.ok && x.owner != 0 {
+				q.failed[x.owner] = true // and so is every sync of that disk's from now on, of whatever file
+			}
+			if !op.sync {
+				q.queued -= len(op.bytes)
+				q.writes -= 1
+			}
 		}
 		if op.sync && op.token != 0 {
 			ok := op.ok && !x.failed && !q.failed[x.owner]
@@ -593,6 +652,7 @@ disk_advanced :: proc(h: ^Host, ordered: []^Disk_Op) {
 			}
 		}
 		delete(op.bytes)
+		delete(op.path)
 		free(op)
 		if len(x.queue) > 0 {
 			disk_offer(h, x)
