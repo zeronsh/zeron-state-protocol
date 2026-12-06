@@ -215,8 +215,10 @@ open_websocket :: proc(address: string, token: string, local := false) -> ^Clien
 	c.credential = transmute([]byte)strings.clone(token)
 	c.on_device = local
 	if err := nbio.acquire_thread_event_loop(); err != nil {
-		c.abandoned = keep(c, "the event loop could not be made")
-		c.done = true
+		// No loop, as a client whose host was let go of has none: closed, and what is asked of it refused.
+		c.gone = true
+		abandon(c, "the event loop could not be made", false)
+		close(c)
 		return c
 	}
 	dial(c)
@@ -292,7 +294,7 @@ turning: bool
 turn :: proc(c: ^Client, most: time.Duration = 0) -> bool {
 	if c.gone {
 		// No loop: what is still to be told is told now, and nothing more will be.
-		if c.flushing && !turning {
+		if c.flushing && !turning && !hp.host_turning() {
 			turning = true
 			defer turning = false
 			flush(c)
@@ -302,7 +304,7 @@ turn :: proc(c: ^Client, most: time.Duration = 0) -> bool {
 		}
 		return false
 	}
-	if turning {
+	if turning || hp.host_turning() {
 		return false
 	}
 	turning = true
@@ -325,7 +327,7 @@ turn :: proc(c: ^Client, most: time.Duration = 0) -> bool {
 // is not done: the wait gives up at once.
 @(private)
 may_wait :: proc(c: ^Client) -> bool {
-	return c.handing == 0 && !turning && (c.host == nil || !c.host.turning)
+	return c.handing == 0 && !turning && !hp.host_turning() && (c.host == nil || !c.host.turning)
 }
 
 // What turns the loop for this client, for an application that turns it itself and has more than this client's host on
@@ -493,6 +495,8 @@ dial :: proc(c: ^Client) {
 				abandon(c, "the host went", false)
 				if c.closed {
 					settle_close(c, false, c.never if c.never != "" else "the host went")
+				} else {
+					close(c) // as one refused is: nothing more is taken, to be delivered never
 				}
 			}
 			lost(c)

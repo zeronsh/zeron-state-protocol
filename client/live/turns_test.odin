@@ -279,3 +279,119 @@ local_space_is_whole :: proc(t: ^testing.T) {
 		host.host_destroy(&l.h)
 	}
 }
+
+// Once its host is let go of, a client takes nothing more: a write is refused, saying the host went, and never told; one
+// written before is told once that it never will be; and flushed says the host went.
+@(test)
+nothing_taken_once_the_host_went :: proc(t: ^testing.T) {
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	l := new(Lone)
+	defer free(l)
+	if !lone_init(t, l) {
+		return
+	}
+	defer lone_destroy(l)
+	c := zc.local_space(&l.h, ALL)
+	testing.expect(t, zc.wait_ready(c, 10 * time.Second))
+	Told :: struct {
+		times: int,
+		out:   zc.Outcome,
+	}
+	before, after := new(Told), new(Told)
+	defer free(before)
+	defer free(after)
+	told :: proc(data: rawptr, out: zc.Outcome) {
+		t := (^Told)(data)
+		t.times += 1
+		t.out = out
+	}
+	insert :: proc(ch: ^zc.Change, _: rawptr) {
+		zc.insert(ch, Layout, "layout", 1, {{"panel", "left"}})
+	}
+	ok, err := zc.write(c, 1, insert, nil, told, before)
+	testing.expect(t, ok, err)
+	host.host_destroy(&l.h)
+	ok, err = zc.write(c, 1, insert, nil, told, after)
+	testing.expect(t, !ok && err == "the host went", err)
+	_, err = zc.serve(c, 1, "echo", proc(_: rawptr, _: ^zc.Call, _: []byte) {})
+	testing.expect(t, err == "the host went", err)
+	flushed, why := zc.flushed(c, time.Second)
+	testing.expect(t, !flushed && strings.contains(why, "the host went"), why)
+	for _ in 0 ..< 3 {
+		zc.turn(c)
+	}
+	testing.expectf(t, before.times == 1 && !before.out.ok, "the write before was told %d times", before.times)
+	testing.expect(t, strings.contains(before.out.why, "the host went"), before.out.why)
+	testing.expectf(t, after.times == 0, "the write refused was told %d times", after.times)
+	zc.destroy(c)
+	testing.expectf(t, before.times == 1 && after.times == 0, "told after destroy: %d, %d", before.times, after.times)
+}
+
+// Two hosts on one thread, turned by the embedder itself: what one host's client is told may not turn the other's loop,
+// which is the same event loop, by waiting on a client of that one.
+@(test)
+two_hosts_one_thread :: proc(t: ^testing.T) {
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	l1, l2 := new(Lone), new(Lone)
+	defer free(l1)
+	defer free(l2)
+	if !lone_init(t, l1) || !lone_init(t, l2) {
+		return
+	}
+	defer lone_destroy(l1)
+	defer lone_destroy(l2)
+	defer host.host_destroy(&l1.h)
+	defer host.host_destroy(&l2.h)
+	c1 := zc.local_space(&l1.h, ALL)
+	c2 := zc.local_space(&l2.h, ALL)
+	testing.expect(t, zc.wait_ready(c1, 10 * time.Second))
+	testing.expect(t, zc.wait_ready(c2, 10 * time.Second))
+	Within :: struct {
+		c2:       ^zc.Client,
+		armed:    bool,
+		told:     int,
+		answered: int,
+		longest:  time.Duration,
+	}
+	x := new(Within)
+	defer free(x)
+	x.c2 = c2
+	w := zc.window(c1, {scope = 1, list = "layout", table = Layout}, proc(data: rawptr, _: ^zc.State) {
+		x := (^Within)(data)
+		if !x.armed {
+			return
+		}
+		x.told += 1
+		start := time.tick_now()
+		got, _ := zc.fetch(x.c2, {scope = 1, table = Layout, filter = zc.in_list("layout")}, time.Second)
+		x.longest = max(x.longest, time.tick_since(start))
+		if got != nil && got.status == .Ready {
+			x.answered += 1
+		}
+	}, x)
+	x.armed = true
+	for i in 0 ..< 20 {
+		n := i
+		ok, err := zc.write(c1, 1, proc(ch: ^zc.Change, data: rawptr) {
+			zc.insert(ch, Layout, "layout", u64((^int)(data)^), {{"panel", "left"}})
+		}, &n)
+		testing.expect(t, ok, err)
+		for _ in 0 ..< 3 {
+			host.host_turn(&l1.h, 10 * time.Millisecond)
+			host.host_turn(&l2.h, 10 * time.Millisecond)
+		}
+	}
+	testing.expect(t, x.told > 0, "the window was never told")
+	testing.expectf(t, x.answered == 0, "%d fetches within a turn of another host turned the loop again", x.answered)
+	testing.expectf(t, x.longest < 100 * time.Millisecond, "a wait within a turn took %v", x.longest)
+	zc.window_stop(w)
+	for c in ([]^zc.Client{c1, c2}) {
+		zc.close(c)
+		expect_flushed(t, c)
+		zc.destroy(c)
+	}
+}
