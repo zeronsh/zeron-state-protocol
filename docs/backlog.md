@@ -132,7 +132,13 @@ These were seen along the way and not chased, on the user's call to stop hunting
 - **Kill loop lost an acknowledged write once.** `ZSP_SEED=13900004 python3 tests/kill_loop.py`, nightly of 12-04 (Linux,
   roll): `round 2: row 282 holds None`. Not reproduced in 8 local runs. zspd's store is not lazy, so #200 does not
   explain it. Durability if real; needs a soak of a few hundred seeds, and a look at whether `c.list` can answer
-  before the window has every row (a test race) before suspecting the store.
+  before the window has every row (a test race) before suspecting the store. **Resolved 2026-12-06 (branch
+  disk-thread-appends): the oracle's, not the store's.** A put (PLACE and slot 16) not acknowledged and lost to the kill
+  left no row, but the test kept its id, wrote slot 16 of it the next round (acknowledged and durable, but never listed,
+  as a row with no PLACE is not), and then asked for it: `row N holds None`. Nothing acknowledged was lost. The oracle
+  now forgets a row whose put was lost. A kill on main may lose what the loop had not yet written; with the log written
+  on a thread of its own it loses more of what was not acknowledged, and so this came often: with the writer slowed
+  60 ms, 4 of 6 seeds failed before, and 8 of 8 passed after.
 - **Remote pack space not given back.** `remote_store_matches_quick` roll seed 9400015: `267 pages stored for 55 that
   live`; edge seed 13900487: `247 for 52` (Neon 2). Both fail the same on main before #201.
 - **zsp at its default sizes** (CI and the sweep run SMALL and the grid's sizes, never the defaults):
