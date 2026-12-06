@@ -84,9 +84,6 @@ _Event_Loop :: struct {
 		Waking,
 		Sleeping,
 	},
-	// ZSP: a wake not yet had by a tick (see _wake_up): set by every wake, whether or not the loop sleeps, and taken by
-	// the tick that next waits, which then does not, or by the tick it ends.
-	woken:         bool,
 }
 
 @(private="package")
@@ -617,17 +614,15 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		handle_taken(op)
 	}
 
-	// ZSP: with nothing under way, the tick waits all the same, as on Linux: for the caller's time (by the timer, see
-	// wait_for), or for a wake from another thread (an APC: _wake_up's, or an embedder's own, as the host's waker), or,
-	// with NO_TIMEOUT, for that wake alone. Upstream returned at once (impl_windows.odin:198): a loop with nothing under
-	// way, as an embedded host's with only local clients, never slept, and its turns spun a core. A wake sent before
-	// the loop sleeps is kept (l.woken, see _wake_up), and the tick then does not wait: else one sent just before this
-	// tick, as its caller looked at what it was woken for, was lost, and the tick waited for ever.
+	if pool.num_outstanding(&l.operation_pool) == 0 {
+		wait_for(l, -1) // ZSP: nothing to wait for: nor is the timer left set for what was
+		return nil
+	}
+
 	wait := compute_wait(l, timeout, next_timeout, ran)
 
 	if wait != 0 {
-		// ZSP: sequentially consistent, as is the take of l.woken below and _wake_up's store and look: see _wake_up.
-		sync.atomic_store_explicit(&l.state, .Sleeping, .Seq_Cst)
+		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
 
 		// There could be a race condition where we go sleeping at the same time as things get queued
 		// and a wakeup isn't done because the state is not .Sleeping yet.
@@ -650,16 +645,6 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		next_timeout, fired = check_timeouts(l)
 		ran ||= fired
 		wait = compute_wait(l, timeout, next_timeout, ran)
-
-		// ZSP: a wake sent before .Sleeping was stored, whose APC was not queued: the tick does not wait (see _wake_up).
-		// One sent after it is had by its APC, which ends the wait however soon it comes.
-		if sync.atomic_exchange_explicit(&l.woken, false, .Seq_Cst) {
-			wait = 0
-		}
-	}
-
-	if wait == 0 && pool.num_outstanding(&l.operation_pool) == 0 {
-		timer_cancel(l) // ZSP: nothing to wait for: nor is the timer left set for what was
 	}
 
 	// ZSP: the wait is the port's for nothing, and the timer's, to the microsecond, for a while (see _Event_Loop.timer).
@@ -713,10 +698,6 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		debug("GetQueuedCompletionStatusEx filled entire events buffer, getting more")
 		actual_timeout = 0
 	}
-
-	// ZSP: every wake sent by now is had by this tick, which returns: its caller, looking again, finds what it was woken
-	// for. One sent after this is kept for the next tick (see _wake_up).
-	sync.atomic_exchange_explicit(&l.woken, false, .Seq_Cst)
 
 	// ZSP: what the wait was for, if it was for a time: the timeouts due by now, fired in this tick, as on Linux and
 	// macOS. Upstream fired them in the next, after which it waited again, for whatever came next: a caller ticking
@@ -1347,12 +1328,6 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 
 @(private="package")
 _wake_up :: proc(l: ^Event_Loop) {
-	// ZSP: kept, as Linux's eventfd and kqueue's EVFILT_USER keep a wake, whether or not the loop sleeps yet. Upstream
-	// queued the APC only while the loop was .Sleeping, and dropped the wake otherwise: one sent after the loop's owner
-	// looked at what it was woken for, and before __tick stored .Sleeping, was lost, and a tick with nothing under way
-	// then waited for ever. Stored before the state is looked at, both sequentially consistent, as __tick stores
-	// .Sleeping before it takes this: either the tick finds the wake, or this finds it sleeping and queues the APC.
-	sync.atomic_store_explicit(&l.woken, true, .Seq_Cst)
 	_, exchanged := sync.atomic_compare_exchange_strong(&l.state, .Sleeping, .Waking)
 	if exchanged {
 		win.QueueUserAPC(proc "system" (Parameter: win.ULONG_PTR) {}, l.thread, 0)

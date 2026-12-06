@@ -189,14 +189,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	tick_timer := false
 	// ZSP: and nothing was called back above, whose caller learns of what that did only once the tick returns (see
 	// compute_wait in impl_windows.odin). Upstream waited all the same.
-	// ZSP: and with nothing given kqueue too, as on Linux: the wait is then for the caller's time, or for a wake from
-	// another thread (IDENT_WAKE_UP, always in kqueue), or, with NO_TIMEOUT, for that wake alone. Upstream polled
-	// whenever nothing was submitted, whatever the timeout: a loop with nothing under way, as an embedded host's with
-	// only local clients, never slept, and its turns went round some 86k times a second. Not while operations are
-	// retired with nothing submitted: they go back to the pool as this call gives kqueue what was queued before them,
-	// and nothing else is to come; a tick that waited for a wake then would never end, where one that polls frees
-	// them and returns (as `for num_waiting() > 0 { tick() }` relies on).
-	if queue.len(l.completed) == 0 && n == 0 && (len(l.submitted) > 0 || len(l.retired) == 0) {
+	if queue.len(l.completed) == 0 && n == 0 && len(l.submitted) > 0 {
 		if timeout > 0 && ODIN_OS == .Darwin && len(l.pending) < cap(l.pending) {
 			// ZSP: on macOS the wait for a time is a timer's, one that fires when due (TIMER_PRECISE), set with the
 			// changes this kevent call gives: kevent's own timeout is coalesced with others' as the system likes,
