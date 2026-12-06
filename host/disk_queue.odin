@@ -112,6 +112,9 @@ Disk_Queue :: struct {
 	// of each cut short of a file, by the loop.
 	noted:    proc(h: ^Host, f: ^os.File, at: i64, bytes: []byte, truncated: bool),
 	named:    proc(h: ^Host, f: ^os.File, path: string, made: bool), // and of each file it opens to write, or removes (f nil)
+	// And of each read the loop makes of a disk's log, with the handle it reads with: so that a test may hold one, as
+	// Windows holds a read through a handle a write through it is under way of.
+	reads:    proc(h: ^Host, f: ^os.File),
 }
 
 // Tells a test what was written, or cut short, of a file, where one asks.
@@ -119,6 +122,14 @@ Disk_Queue :: struct {
 disk_noted :: #force_inline proc(h: ^Host, f: ^os.File, at: i64, bytes: []byte, truncated := false) {
 	if h != nil && h.disk.noted != nil {
 		h.disk.noted(h, f, at, bytes, truncated)
+	}
+}
+
+// Tells a test what the loop reads the log with, where one asks.
+@(private)
+disk_reads :: #force_inline proc(h: ^Host, f: ^os.File) {
+	if h != nil && h.disk.reads != nil {
+		h.disk.reads(h, f)
 	}
 }
 
