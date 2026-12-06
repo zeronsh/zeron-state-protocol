@@ -163,7 +163,9 @@ loop_let_go_of_leaves_nothing_under_way :: proc(t: ^testing.T) {
 		heard := false
 		recv := nbio.recv_poly(socket, {buf[:]}, &heard, proc(_: ^nbio.Operation, heard: ^bool) {heard^ = true})
 		testing.expect(t, nbio.tick(0) == nil)
-		if removed {
+		// Not if a stray datagram, to a port another test let go of, ended it in that tick: one called back cannot be
+		// removed, and the test says it was heard.
+		if removed && !heard {
 			nbio.remove(recv)
 		}
 		nbio.release_thread_event_loop()
@@ -285,7 +287,8 @@ review_op_on_released_loops_handle :: proc(t: ^testing.T) {
 			return
 		}
 		buf: [16]byte
-		read := nbio.recv_poly(s.socket, {buf[:]}, s, proc(_: ^nbio.Operation, s: ^Shared) {})
+		read: ^nbio.Operation
+		read = nbio.recv_poly(s.socket, {buf[:]}, &read, forget)
 		_ = nbio.tick(0)
 		sync.atomic_store(&s.reading, true)
 		for !sync.atomic_load(&s.a_gone) {
@@ -345,7 +348,8 @@ review_completion_for_a_loop_kept_is_dropped :: proc(t: ^testing.T) {
 			return
 		}
 		buf: [16]byte
-		read := nbio.recv_poly(s.socket, {buf[:]}, s, proc(_: ^nbio.Operation, s: ^Shared) {})
+		read: ^nbio.Operation
+		read = nbio.recv_poly(s.socket, {buf[:]}, &read, forget)
 		_ = nbio.tick(0)
 		nbio.remove(read)
 		nbio.release_thread_event_loop() // A does not tick: kept, after RELEASE_WAIT (on Windows)
@@ -454,7 +458,7 @@ review_slow_release_that_goes_on_is_not_stuck :: proc(t: ^testing.T) {
 		bufs: [2][16]byte
 		reads: [2]^nbio.Operation
 		for i in 0 ..< 2 {
-			reads[i] = nbio.recv_poly(s.sockets[i], {bufs[i][:]}, s, proc(_: ^nbio.Operation, s: ^Shared) {})
+			reads[i] = nbio.recv_poly(s.sockets[i], {bufs[i][:]}, &reads[i], forget)
 		}
 		_ = nbio.tick(0)
 		for r in reads {

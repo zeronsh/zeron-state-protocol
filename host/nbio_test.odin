@@ -428,7 +428,11 @@ loop_lets_go_of_what_a_removed_accept_took :: proc(t: ^testing.T) {
 	testing.expect(t, derr == nil)
 	defer net.close(peer)
 	time.sleep(20 * time.Millisecond) // and accepted there, where the system accepts on its own
-	nbio.remove(accepting)
+	// Not if it was called back already, by the tick before this dial: another test's dial, to a port it let go of that
+	// this listener has since, ends it. One called back cannot be removed; the test says it was called.
+	if !called {
+		nbio.remove(accepting)
+	}
 	for _ in 0 ..< 10 {
 		testing.expect(t, nbio.tick(5 * time.Millisecond) == nil)
 	}
@@ -797,7 +801,8 @@ loop_waits_out_a_wait_of_under_a_millisecond :: proc(t: ^testing.T) {
 	defer settle(t)
 
 	// A tick asked to wait half a millisecond, with something waiting all the while, for 30 ms.
-	waiting := nbio.timeout(time.Second, proc(_: ^nbio.Operation) {})
+	waiting: ^nbio.Operation
+	waiting = nbio.timeout_poly(time.Second, &waiting, forget) // a thread put off for a second outlives it
 	ticks := 0
 	start := time.tick_now()
 	for time.tick_since(start) < 30 * time.Millisecond {
@@ -839,6 +844,12 @@ settle :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, nbio.num_waiting() == 0, "%d operations still waiting as the test ends", nbio.num_waiting())
 }
+
+// The callback of an operation that may complete though nothing here is meant to complete it: a read of a datagram
+// nobody sends, which a stray one on a reused port ends, or a timeout a thread late by its length outlives. It forgets
+// the operation, so that nbio.remove(op^) later removes nothing: one already called back cannot be removed (nbio.remove
+// asserts, and the operation may be another's by then).
+forget :: proc(_: ^nbio.Operation, op: ^^nbio.Operation) {op^ = nil}
 
 // More operations removed at once than kqueue is given changes in one call: all of them end. Each one's removal deletes
 // its timer, which has fired, and kqueue says each deletion failed by an event: upstream had room for 128 of 256 changes'

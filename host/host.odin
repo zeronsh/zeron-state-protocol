@@ -574,6 +574,9 @@ host_destroy :: proc(h: ^Host) {
 	defer h.turning = false
 	if h.accepting != nil {
 		nbio.remove(h.accepting)
+	}
+	// Closed whether or not an accept is under way: none is while accepting waits for room (see stream_accepted).
+	if h.listener != {} {
 		net.close(h.listener)
 	}
 	for len(h.streams) > 0 {

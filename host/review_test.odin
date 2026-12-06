@@ -479,6 +479,35 @@ review_accept_waits_for_room :: proc(t: ^testing.T) {
 	testing.expect(t, h.accepting != nil && !h.accept_paused, "not accepting again ACCEPT_PAUSE on")
 }
 
+// A host let go of while its accepting waits for room closes its listener all the same: host_destroy closed it only
+// with an accept under way, and so left the port listened at, and the socket open, for good.
+@(test)
+review_listener_closed_while_accepting_waits :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-accept-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	defer os.remove_all(dir)
+	h: Host
+	if !testing.expect(t, host_init(&h, {dir = dir, relay = true, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}})) {
+		return
+	}
+	at, _ := net.bound_endpoint(h.listener)
+	nbio.remove(h.accepting) // the accept under way, as though it had failed for want of room
+	h.accepting = nil
+	op: nbio.Operation
+	op.accept.socket = h.listener
+	op.accept.err = .Insufficient_Resources
+	stream_accepted(&op, &h)
+	testing.expect(t, h.accepting == nil && h.accept_paused, "accepting does not wait for room")
+	host_destroy(&h)
+	// Nothing listens there now: a dial is refused. Left open, the system would take it into the listener's backlog.
+	peer, derr := net.dial_tcp(at)
+	if derr == nil {
+		net.close(peer)
+	}
+	testing.expectf(t, derr != nil, "a host let go of while its accepting waited still listens at %v", at)
+}
+
 // Connections from one address, as every client behind a proxy has, are all let in while there is room for them; once
 // there is not, the oldest of an address that holds more than its share is let go of for the newest, which is answered.
 // (From many addresses, and in all: test_flood_leaves_room; and 200 at once from one: test_proxied_clients_all_let_in.)
