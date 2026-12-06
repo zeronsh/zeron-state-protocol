@@ -743,16 +743,21 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 	if !testing.expectf(t, nbio.num_waiting() == 0, "%d operations under way on a new loop", nbio.num_waiting()) {
 		return
 	}
+	// Each thread here above the rest of the machine's work, which on Windows puts off a thread woken by a timer for a
+	// quantum, as it does not one woken by another thread (see raise_for_timing).
+	raised := raise_for_timing()
+	defer raised_restore(raised)
 	// Its own time, waited out: no sooner, and as late as a sleeper beside it, at the median. The sleeper waits as the
 	// loop does, for as long each time: on a machine with more to run than cores, a thread woken waits for a core until a
 	// running thread's quantum ends, on the clock's tick, every 15.6 ms on Windows; and one that waits 50 ms at a time
 	// wakes each time at the same point between ticks, as late each time. Measured on WING-PC with 20 threads spinning on
 	// 20 cores, waits of 50 ms were 4.4 ms late at the median and up to 17.9 ms, alike by a port as the loop waits and by
 	// WaitForSingleObject. A control of 2 ms waits, at other points between ticks, said 0.5 ms where the loop's ticks
-	// were 7.9 ms late, and so did 16 of 62 runs so loaded.
+	// were 7.9 ms late, and so did 16 of 62 runs so loaded. Under the rest of the suite on GitHub's runners, both were
+	// some 40 ms late, and their medians of ten 8 ms apart: so both are raised, and wait for none of that.
 	WAIT :: 50 * time.Millisecond
 	late: [10]time.Duration
-	control := control_start(WAIT, like_loop = true)
+	control := control_start(WAIT, like_loop = true, raised = true)
 	cpu := thread_cpu()
 	for &l in late {
 		start := time.tick_now()
@@ -778,6 +783,7 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 	o := Other{loop = nbio.current_thread_event_loop()}
 	ASKED :: 30 * time.Millisecond
 	other := thread.create_and_start_with_poly_data(&o, proc(o: ^Other) {
+		raise_for_timing()
 		// Woken again every half second meanwhile, until the loop's thread says it is done.
 		until :: proc(o: ^Other, done: int) {
 			for last := time.tick_now(); sync.atomic_load(&o.done) < done; {
