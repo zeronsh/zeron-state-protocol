@@ -373,13 +373,29 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
   - or for a wake from another thread: `wake_up`'s `EVFILT_USER` on kqueue; on Windows `_wake_up`'s APC, or an embedder's own, such as the host's waker (`host/wake_windows.odin`). Cross-thread `exec` wakes the loop the same way;
   - with `NO_TIMEOUT`, for that wake alone. Linux does the same. `host_turn` passes `NO_TIMEOUT` when the host has nothing due, and `host_stop` wakes it.
   - kqueue: `__tick` (impl_posix.odin:190–199) still polls when operations are retired (`_Event_Loop.retired`) and nothing is submitted. That call gives kqueue the changes queued before them, which frees them, and nothing else is to come. A tick that waited for a wake there would never end, where `for num_waiting() > 0 { tick() }` has to.
-  - Windows: `__tick` (impl_windows.odin:617–621) no longer returns before the wait. When nothing is under way and the tick does not wait, the timer is still cancelled, as before (:649–651).
+  - Windows: `__tick` (impl_windows.odin:620–626) no longer returns before the wait. When nothing is under way and the tick does not wait, the timer is still cancelled, as before (:661–663). A wake sent before the loop sleeps is kept (*A wake sent before the loop sleeps, lost*, below): without that, this wait made such a wake's loss a wait for ever.
   - A tick that has called back still does not wait (*A tick that has called something back, waiting all the same*).
 - **Tests:** `host/timers_test.odin`:
   - `host_with_nothing_under_way_sleeps`: an idle host turned for a second at 100 ms takes at most 20 turns and under 20 ms of the thread's CPU, and a `host_stop` from another thread ends a 2 s turn within 50 ms.
   - `loop_with_nothing_under_way_waits`: ten 50 ms ticks of an empty loop are none early and on time at the median (against the control), using under 20 ms of CPU. A wake from another thread, a timeout asked for from another thread, and what a callback queued each end an empty `NO_TIMEOUT` tick on time.
   - `client/live`'s `pipes_say_all_a_turn_gives` no longer keeps a read under way to stop the loop spinning.
 - **Repro:** `nbio_idle_tick_spins`.
+
+### A wake sent before the loop sleeps, lost
+- **Platform:** Windows. Linux's eventfd and kqueue's `EVFILT_USER` keep a wake until the loop has it.
+- **Symptom:** a `wake_up` from another thread, sent while the loop is not asleep, is dropped.
+  - Another thread says something and wakes the loop just after the loop's thread looked for it, and before its tick sleeps. The tick then waits for whatever else comes. With nothing under way and `NO_TIMEOUT`, which waits since *A tick with nothing under way, not waiting*, it waits for ever.
+  - Found in the review of `idle-wait`. On WING-PC a wake sent before the tick was lost 3 of 3 times. A stress of say-then-wake lost 53, 31 and 32 of 20,000.
+  - Cross-thread `exec` was not affected: `__tick` drains its queue after storing `.Sleeping`. Nor was the host's waker, which queues its APC whatever the state (`host/wake_windows.odin`). In the product, only the resolver thread's bare wake was exposed, and `RESOLVE_LOOK` bounded it to 25 ms.
+- **Upstream:** `_wake_up` (impl_windows.odin:824) queues its APC only if the state is `.Sleeping`, and keeps nothing otherwise. `__tick` stores `.Sleeping` only as it goes to wait (:203).
+- **Status:** no issue.
+- **Ours:** every wake is kept in `_Event_Loop.woken`, whether or not the loop sleeps (`_wake_up`, impl_windows.odin:1349).
+  - `__tick` stores `.Sleeping` and then takes `woken` (:629–659). A wake found there means the tick does not wait. A wake sent after that store finds the loop sleeping and queues its APC, which ends the wait however soon it comes. Both sides are sequentially consistent, so one of the two always happens.
+  - The tick takes `woken` again once it has looked at the port (:717–719). Every wake sent by then is had by this tick, which returns, and a later one is kept for the next tick.
+- **Tests:** `host/timers_test.odin`:
+  - `loop_keeps_a_wake_sent_before_it_sleeps`: a wake sent, and its thread joined, before an idle `NO_TIMEOUT` tick ends that tick within 50 ms. Without the fix it took the guard's 100 ms.
+  - `loop_loses_no_wake_said_as_it_goes_to_sleep`: 20,000 rounds of say-then-wake against a loop that ticks until it sees what was said. A guard counts any round the loop sleeps on for 100 ms as a lost wake, and none may be.
+- **Repro:** `nbio_wake_before_sleep_lost`. It needs a read under way: stock returns at once with nothing under way.
 
 ### `constraint_bufs_to_max_rw` keeps the excess instead of trimming it
 - **Platform:** all.
