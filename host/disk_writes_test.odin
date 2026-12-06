@@ -34,11 +34,21 @@ stall_seen :: proc(s: Durable_Sync) {
 	sync.atomic_store(&stall_flushing, false)
 }
 
-// A write of the file stalled, made while its flush is under way, waits for it: as an append does on Windows.
+@(private = "file")
+stall_tree: ^os.File // atomic: the page file of the store whose log is stalled
+
+@(private = "file")
+stall_pages: int // atomic: pages written to it, by the loop, at a checkpoint
+
+// A write of the file stalled, made while its flush is under way, waits for it: as an append does on Windows. And pages
+// written are counted.
 @(private = "file")
 stall_noted :: proc(_: ^Host, f: ^os.File, _: i64, _: []byte, truncated: bool) {
 	for !truncated && f == sync.atomic_load(&stall_file) && sync.atomic_load(&stall_flushing) {
 		time.sleep(time.Millisecond)
+	}
+	if !truncated && f != nil && f == sync.atomic_load(&stall_tree) {
+		sync.atomic_add(&stall_pages, 1)
 	}
 }
 
@@ -80,6 +90,8 @@ the_loop_turns_while_the_log_is_flushed :: proc(t: ^testing.T) {
 	h.disk.reads = stall_reads
 	sync.atomic_store(&stall_file, sp.disk.active)
 	defer sync.atomic_store(&stall_file, nil)
+	sync.atomic_store(&stall_tree, sp.disk.tree)
+	defer sync.atomic_store(&stall_tree, nil)
 	write(st, &stamp)
 	testing.expect(t, zsp.store_sync_start(st))
 	for began := time.tick_now(); !sync.atomic_load(&stall_flushing) && time.tick_since(began) < 5 * time.Second; {
@@ -90,22 +102,28 @@ the_loop_turns_while_the_log_is_flushed :: proc(t: ^testing.T) {
 	// While it is under way, a commit each turn, and so a write of the log each turn: within the segment the flush is of,
 	// for the log going on to the next would make segment 0 durable at once, as it must (see log_write), and so wait for
 	// the flush, which is not what is looked at here. And a read of the log each turn, of the segment being written, from
-	// its start: as of a cell no longer held in memory.
-	turns := 0
+	// its start: as of a cell no longer held in memory. Not a turn in which a checkpoint wrote pages: those the loop writes
+	// itself, as on main, and on macOS they wait for any F_FULLFSYNC under way, of whatever file, as of a test beside
+	// this one (95 to 130 ms here, among the rest of the suite), which is not the log's flush.
+	turns, checkpointed := 0, 0
 	longest: time.Duration
 	segment := zsp.store_tail(st) / zsp.SEGMENT
 	for sync.atomic_load(&stall_flushing) && turns < 10_000 {
 		if (zsp.store_tail(st) + 1024) / zsp.SEGMENT == segment {
 			write(st, &stamp)
 		}
-		began := time.tick_now()
+		began, pages := time.tick_now(), sync.atomic_load(&stall_pages)
 		testing.expect(t, host_turn(&h, time.Millisecond))
 		head: [64]byte
 		testing.expect_value(t, st.disk.log_read(st.disk.data, segment * zsp.SEGMENT, head[:]), zsp.Log_Read.Read)
-		longest = max(longest, time.tick_since(began))
+		if sync.atomic_load(&stall_pages) == pages {
+			longest = max(longest, time.tick_since(began))
+		} else {
+			checkpointed += 1
+		}
 		turns += 1
 	}
-	testing.expectf(t, turns >= 3 && longest < STALL / 3, "the loop turned %d times while the log was flushed for %v, the longest turn %v (and read)", turns, STALL, longest)
+	testing.expectf(t, turns - checkpointed >= 3 && longest < STALL / 3, "the loop turned %d times while the log was flushed for %v, %d of them writing pages, the longest of the others %v (and read)", turns, STALL, checkpointed, longest)
 
 	// And all of it is made durable, once the flush is done: nothing written meanwhile was lost or put out of order.
 	for began := time.tick_now(); zsp.store_unsynced(st) && time.tick_since(began) < 10 * time.Second; {
