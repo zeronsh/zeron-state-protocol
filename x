@@ -63,6 +63,15 @@ joined() {
 
 # Runs what follows its name, saying in build/failed that it failed if it did, and goes on: so that one run says all
 # that fails, and fails if anything did.
+# The repro of a wake late where every core is busy, against our nbio, which must say FIXED (tests/upstream/run.sh).
+wake_under_load() {
+	if [ -n "${ZSP_FAIL:-}" ]; then
+		echo "wake-under-load: failing, as ZSP_FAIL asks"
+		return 1
+	fi
+	tests/upstream/run.sh nbio_wake_late_under_load ours
+}
+
 step() {
 	name=$1
 	shift
@@ -298,6 +307,13 @@ test)
 	fi
 	joined build/failed $web:web # one killed says nothing of itself
 	cat build/web.log
+	# On Windows, that a loop woken from another thread where every core is busy runs at once, as one woken by an event
+	# does, and not once a quantum ends, as one woken by an APC, upstream's way, does: the repro, against ours, as
+	# upstream.yml has it each night. The suite's timing tests cannot tell: their threads run above the machine's other
+	# work (raise_for_timing). Alone, for it busies every core, with twice as many threads as there are.
+	if [ "${OS:-}" = Windows_NT ]; then
+		step wake-under-load wake_under_load
+	fi
 	# Tabs as browsers treat them, last and alone: they hold back a Chrome's tabs, restart relays and fill pages, and beside
 	# anything that times what it sees would make it late.
 	ran web-tabs

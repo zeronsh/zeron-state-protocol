@@ -112,6 +112,12 @@ acquire_thread_event_loop :: proc() -> General_Error {
 @(thread_local)
 timer_fallback: bool
 
+// ZSP: for tests: on Windows, an event loop made on this thread while this is set is woken from other threads by APCs,
+// as upstream woke one, as where the system cannot give it the event it is woken by (see _Event_Loop.wake_by_apc).
+// Nothing elsewhere.
+@(thread_local)
+wake_fallback: bool
+
 // ZSP: for tests: on Windows, how long a loop let go of on this thread waits for what it has under way, nothing of it
 // taken, before it is kept for good (nil: 10 s; see release_stuck). Nothing elsewhere.
 @(thread_local)
@@ -124,6 +130,16 @@ waits_timed_finely :: proc() -> bool {
 		return _waits_timed_finely()
 	} else {
 		return _current_thread_event_loop() != nil
+	}
+}
+
+// ZSP: for tests: whether this thread's event loop is woken from other threads by APCs, on Windows, as upstream's was
+// (see wake_fallback). Never elsewhere.
+wakes_by_apc :: proc() -> bool {
+	when ODIN_OS == .Windows {
+		return _wakes_by_apc()
+	} else {
+		return false
 	}
 }
 

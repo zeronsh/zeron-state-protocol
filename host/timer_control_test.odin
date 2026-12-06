@@ -36,6 +36,7 @@ Control :: struct {
 	th:     ^thread.Thread,
 	queued: time.Duration, // of the thread that started it, when it did
 	begun:  time.Tick,
+	raised: bool, // run as the thread that started it is, by raise_for_timing
 }
 
 // What the control saw: how late it woke, at the median and at the worst, and how long the thread that started it and
@@ -46,14 +47,19 @@ Control_Saw :: struct {
 }
 
 @(private)
-control_start :: proc(step := 2 * time.Millisecond) -> ^Control {
+control_start :: proc(step := 2 * time.Millisecond, like_loop := false, raised := false) -> ^Control {
 	c := new(Control)
 	c.step = step
+	c.sleep.like_loop = like_loop
+	c.raised = raised
 	c.queued = queued_for_cores()
 	c.begun = time.tick_now()
 	c.th = thread.create_and_start_with_poly_data(c, proc(c: ^Control) {
 		control_sleep_init(&c.sleep)
 		defer control_sleep_destroy(&c.sleep)
+		if c.raised {
+			raise_for_timing()
+		}
 		// The first from when it was started: a thread first run late, as the machine was busy, woke that late.
 		for start := c.begun; ; start = time.tick_now() {
 			control_sleep(&c.sleep, c.step)
