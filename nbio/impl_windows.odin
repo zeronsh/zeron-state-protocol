@@ -614,11 +614,10 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		handle_taken(op)
 	}
 
-	if pool.num_outstanding(&l.operation_pool) == 0 {
-		wait_for(l, -1) // ZSP: nothing to wait for: nor is the timer left set for what was
-		return nil
-	}
-
+	// ZSP: with nothing under way, the tick waits all the same, as on Linux: for the caller's time (by the timer, see
+	// wait_for), or for a wake from another thread (an APC: _wake_up's, or an embedder's own, as the host's waker), or,
+	// with NO_TIMEOUT, for that wake alone. Upstream returned at once (impl_windows.odin:198): a loop with nothing under
+	// way, as an embedded host's with only local clients, never slept, and its turns spun a core.
 	wait := compute_wait(l, timeout, next_timeout, ran)
 
 	if wait != 0 {
@@ -645,6 +644,10 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		next_timeout, fired = check_timeouts(l)
 		ran ||= fired
 		wait = compute_wait(l, timeout, next_timeout, ran)
+	}
+
+	if wait == 0 && pool.num_outstanding(&l.operation_pool) == 0 {
+		timer_cancel(l) // ZSP: nothing to wait for: nor is the timer left set for what was
 	}
 
 	// ZSP: the wait is the port's for nothing, and the timer's, to the microsecond, for a while (see _Event_Loop.timer).

@@ -3,7 +3,6 @@ package live
 // How the in-process client and its host turn the loop together: what one turn must send, what may not turn it again,
 // and what is left of a client once there is no loop to turn.
 
-import "core:net"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -11,7 +10,6 @@ import "core:testing"
 import "core:time"
 import zc "../"
 import "../../host"
-import "../../nbio"
 import "../../tests/testlog"
 
 @(private)
@@ -102,18 +100,10 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 		seen.rows, seen.status = len(s.rows), s.status
 	}, seen)
 	testing.expect(t, zc.wait_until(first, proc(data: rawptr) -> bool {return (^Seen)(data).status == .Ready}, seen, 10 * time.Second))
-	// Something under way on the loop, as a host with a listener or a link always has: a loop with nothing under way does
-	// not wait at all on Windows (nor, as its code reads, on macOS), and a row comes at once only as the loop spins. And
-	// the host left with nothing due, its sync done and its disk's answers had, so that nothing but what the write does
-	// wakes the loop, which would wait 3 s. Without both, the row came at once, or after the sync's 100 ms, by luck.
-	socket, serr := nbio.create_udp_socket(.IP4)
-	if !testing.expect(t, serr == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
-		return
-	}
-	defer net.close(socket)
-	buf: [16]byte
-	read := nbio.recv_poly(socket, {buf[:]}, &buf, proc(_: ^nbio.Operation, _: ^[16]byte) {})
-	defer nbio.remove(read)
+	// The host left with nothing due, its sync done and its disk's answers had, and nothing under way on its loop, as an
+	// embedder's with only local clients: so that nothing but what the write does wakes the loop, which would wait 3 s.
+	// (A loop with nothing under way did not wait at all on macOS and Windows, and the row came at once only as it spun:
+	// nbio/PATCHES.md, "A tick with nothing under way, not waiting".)
 	for quiet := time.tick_now(); time.tick_since(quiet) < 500 * time.Millisecond; {
 		host.host_turn(&l.h, 100 * time.Millisecond)
 	}

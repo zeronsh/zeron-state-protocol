@@ -360,6 +360,27 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Ours:** a tick that has called anything back before its wait polls, without waiting, and returns: on Windows `ran` in `__tick`, given to `compute_wait`; on Linux and kqueue, `n`, what was called back as the tick began.
 - **Tests:** `loop_waits_not_once_it_has_called_back` (`host/timers_test.odin`), failed 3 of 3 on WING-PC without the change, each time waiting all 10 s it was let, for a timeout of nothing and for one due as the tick began; it fails on Linux too, for the first. **Repro:** `nbio_tick_waits_after_calling_back`.
 
+### A tick with nothing under way, not waiting
+- **Platform:** macOS, the BSDs, Windows. Linux waits as it should.
+- **Symptom:** a tick of a loop with nothing under way returns at once, whatever timeout it is given. An app that embeds a host with only local clients in its process (`client/`, `host/inproc.odin`: no listener, no UDP port, no link), and turns it, never sleeps.
+  - On home-laptop (M5 Max), a `host_turn` loop made some 86k turns a second, at 9–10% of a core, mostly in context switches. `host_turn(h, 100ms)` made no difference. Linux: 30 turns in 3 s.
+  - zspd always has a listener, and was not affected.
+  - Found in the review of #219 (docs/backlog.md).
+- **Upstream:** `__tick` at `709b1cf`. kqueue waits only while something is submitted (`len(l.submitted) > 0`, impl_posix.odin:163), and otherwise polls. The wake-up event (`IDENT_WAKE_UP`) is always in kqueue but is not in `l.submitted`. Windows returns before the wait when `pool.num_outstanding == 0` (impl_windows.odin:198).
+- **Status:** no issue.
+- **Ours:** a tick with nothing under way waits as on Linux, where the eventfd's read is always in the ring:
+  - for the caller's timeout (on macOS by `IDENT_TICK`'s timer, on Windows by the loop's timer);
+  - or for a wake from another thread: `wake_up`'s `EVFILT_USER` on kqueue; on Windows `_wake_up`'s APC, or an embedder's own, such as the host's waker (`host/wake_windows.odin`). Cross-thread `exec` wakes the loop the same way;
+  - with `NO_TIMEOUT`, for that wake alone. Linux does the same. `host_turn` passes `NO_TIMEOUT` when the host has nothing due, and `host_stop` wakes it.
+  - kqueue: `__tick` (impl_posix.odin:190–199) still polls when operations are retired (`_Event_Loop.retired`) and nothing is submitted. That call gives kqueue the changes queued before them, which frees them, and nothing else is to come. A tick that waited for a wake there would never end, where `for num_waiting() > 0 { tick() }` has to.
+  - Windows: `__tick` (impl_windows.odin:617–621) no longer returns before the wait. When nothing is under way and the tick does not wait, the timer is still cancelled, as before (:649–651).
+  - A tick that has called back still does not wait (*A tick that has called something back, waiting all the same*).
+- **Tests:** `host/timers_test.odin`:
+  - `host_with_nothing_under_way_sleeps`: an idle host turned for a second at 100 ms takes at most 20 turns and under 20 ms of the thread's CPU, and a `host_stop` from another thread ends a 2 s turn within 50 ms.
+  - `loop_with_nothing_under_way_waits`: ten 50 ms ticks of an empty loop are none early and on time at the median (against the control), using under 20 ms of CPU. A wake from another thread, a timeout asked for from another thread, and what a callback queued each end an empty `NO_TIMEOUT` tick on time.
+  - `client/live`'s `pipes_say_all_a_turn_gives` no longer keeps a read under way to stop the loop spinning.
+- **Repro:** `nbio_idle_tick_spins`.
+
 ### `constraint_bufs_to_max_rw` keeps the excess instead of trimming it
 - **Platform:** all.
 - **Symptom:** when scatter-gather buffers exceed `MAX_RW`, `last^ = last[:take]` trims the last slice down to the excess rather than removing the excess from its tail, and returns the original untrimmed `total`.
