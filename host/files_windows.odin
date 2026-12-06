@@ -5,6 +5,7 @@ foreign import kernel32 "system:Kernel32.lib"
 import win32 "core:sys/windows"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:time"
 
 // On Windows a file another has open, without having let it be deleted, cannot be replaced; and one being replaced
@@ -37,18 +38,31 @@ read_file :: proc(path: string, allocator := context.allocator) -> (data: []byte
 }
 
 // Whether there is anything by a name (.Read), or certainly nothing (.Absent), or neither, as when the name could not be
-// looked up: os.exists says false for all of those, which is no absence.
+// looked up, or a save has been putting a file in its place for FILE_BUSY_WAIT (see not_found): os.exists says false
+// for all of those, which is no absence.
 file_there :: proc(path: string) -> Read {
-	if win32.GetFileAttributesW(win32.utf8_to_wstring(path, context.temp_allocator)) != win32.INVALID_FILE_ATTRIBUTES {
-		return .Read
+	name := win32.utf8_to_wstring(path, context.temp_allocator)
+	start := time.tick_now()
+	for {
+		if win32.GetFileAttributesW(name) != win32.INVALID_FILE_ATTRIBUTES {
+			return .Read
+		}
+		switch win32.GetLastError() {
+		case win32.ERROR_FILE_NOT_FOUND:
+			if looked := not_found(path, start); looked != .Read {
+				return looked
+			}
+		case win32.ERROR_PATH_NOT_FOUND:
+			return .Absent
+		case:
+			return .Failed
+		}
 	}
-	err := win32.GetLastError()
-	return .Absent if err == win32.ERROR_FILE_NOT_FOUND || err == win32.ERROR_PATH_NOT_FOUND else .Failed
 }
 
 // The whole of a file; or that there certainly is none (nothing by its name, nor a directory to hold it); or neither, a
-// read that failed, as of a file another holds open past FILE_BUSY_WAIT, one this process may not read, or a disk that
-// fails, which is no file's absence.
+// read that failed, as of a file another holds open past FILE_BUSY_WAIT, or that a save is putting in place that long
+// (see not_found), one this process may not read, or a disk that fails, which is no file's absence.
 read_file_said :: proc(path: string, allocator := context.allocator) -> (data: []byte, read: Read) {
 	name := win32.utf8_to_wstring(path, context.temp_allocator)
 	handle := win32.INVALID_HANDLE_VALUE
@@ -60,13 +74,19 @@ read_file_said :: proc(path: string, allocator := context.allocator) -> (data: [
 			break
 		}
 		err = win32.GetLastError()
+		if err == win32.ERROR_FILE_NOT_FOUND {
+			if looked := not_found(path, start); looked != .Read {
+				return nil, looked
+			}
+			continue
+		}
 		if !file_busy(err) || time.tick_since(start) >= busy_wait() {
 			break
 		}
 		win32.Sleep(1)
 	}
 	if handle == win32.INVALID_HANDLE_VALUE {
-		return nil, .Absent if err == win32.ERROR_FILE_NOT_FOUND || err == win32.ERROR_PATH_NOT_FOUND else .Failed
+		return nil, .Absent if err == win32.ERROR_PATH_NOT_FOUND else .Failed
 	}
 	defer win32.CloseHandle(handle)
 	read = .Failed
@@ -97,6 +117,72 @@ read_file_said :: proc(path: string, allocator := context.allocator) -> (data: [
 		}
 		non_zero_resize(&out, len(out) + int(n))
 	}
+}
+
+// What to make of a file looked for by its name and not found. On NTFS a rename that replaces a file takes the name
+// from that file first, and gives it to the one renamed only as it ends, which can be a hundred milliseconds later or
+// more where the disk is busy: meanwhile the name finds nothing, though only one save of it is under way (tests/vanish).
+// A save renames a staging file that it holds (see save), which keeps its own name until then. So there is certainly
+// nothing by a name only where one look at its directory finds neither the file nor a save of it under way, as a staging
+// file of it that is held says: one nobody holds was left behind (see staging.odin), and none will take the name.
+// Otherwise it is looked for again (.Read): at once if it is there now, and after a moment while a save is under way,
+// until busy_wait from `start`, and no longer (.Failed, as of a file another holds that long).
+@(private = "file")
+not_found :: proc(path: string, start: time.Tick) -> Read {
+	FIND_EX_INFO_BASIC :: 1
+	FIND_EX_SEARCH_NAME_MATCH :: 0
+	FIND_FIRST_EX_LARGE_FETCH :: 2
+	if time.tick_since(start) >= busy_wait() {
+		return .Failed
+	}
+	dir, base := filepath.split(path)
+	// One look, at one moment: the names that begin with the file's, all in the one call that fetches the first, while
+	// NTFS holds the directory, as a rename does to change it. A staging file keeps its name until the file renamed has
+	// the name it replaces: seen at once as the one or the other, never as neither.
+	pattern := win32.utf8_to_wstring(strings.concatenate({path, "*"}, context.temp_allocator), context.temp_allocator)
+	found: win32.WIN32_FIND_DATAW
+	find := FindFirstFileExW(pattern, FIND_EX_INFO_BASIC, &found, FIND_EX_SEARCH_NAME_MATCH, nil, FIND_FIRST_EX_LARGE_FETCH)
+	if find == win32.INVALID_HANDLE_VALUE {
+		err := win32.GetLastError()
+		return .Absent if err == win32.ERROR_FILE_NOT_FOUND || err == win32.ERROR_PATH_NOT_FOUND else .Failed
+	}
+	defer win32.FindClose(find)
+	staged := make([dynamic]string, context.temp_allocator)
+	for {
+		name, _ := win32.wstring_to_utf8(cstring16(&found.cFileName[0]), -1, context.temp_allocator)
+		if strings.equal_fold(name, base) {
+			return .Read // there now
+		}
+		// Of this file, not of another whose name begins with this one's, as roster.old's begins with roster's.
+		if len(name) == len(base) + len(".") + STAGING_DRAWN + len(STAGING_SUFFIX) && strings.equal_fold(name[:len(base)], base) && staging_named(name) {
+			append(&staged, name)
+		}
+		if !win32.FindNextFileW(find, &found) {
+			if win32.GetLastError() != win32.ERROR_NO_MORE_FILES {
+				return .Failed
+			}
+			break
+		}
+	}
+	for name in staged {
+		if !staging_left(file_in(dir, name)) {
+			win32.Sleep(1)
+			return .Read
+		}
+	}
+	return .Absent
+}
+
+// Whether a staging file was left behind: as nobody holds it, which a handle that lets nobody else write it says, as it
+// cannot be had while a save's is open (STAGING_SHARE). One gone, or going, is not left: it may be in its place now.
+@(private = "file")
+staging_left :: proc(path: string) -> bool {
+	handle := win32.CreateFileW(win32.utf8_to_wstring(path, context.temp_allocator), win32.GENERIC_READ, win32.FILE_SHARE_READ | win32.FILE_SHARE_DELETE, nil, win32.OPEN_EXISTING, win32.FILE_ATTRIBUTE_NORMAL | win32.FILE_FLAG_OPEN_REPARSE_POINT, nil)
+	if handle == win32.INVALID_HANDLE_VALUE {
+		return false
+	}
+	win32.CloseHandle(handle)
+	return true
 }
 
 // Saves bytes as a new file, whole, only if there is none by its name: never in place of one, not even of one made
@@ -452,6 +538,7 @@ unc :: proc(path: []u16) -> bool {
 
 @(default_calling_convention = "system", private = "file")
 foreign kernel32 {
+	FindFirstFileExW :: proc(lpFileName: cstring16, fInfoLevelId: i32, lpFindFileData: rawptr, fSearchOp: i32, lpSearchFilter: rawptr, dwAdditionalFlags: win32.DWORD) -> win32.HANDLE ---
 	GetVolumePathNameW :: proc(lpszFileName: cstring16, lpszVolumePathName: cstring16, cchBufferLength: win32.DWORD) -> win32.BOOL ---
 	GetDriveTypeW :: proc(lpRootPathName: cstring16) -> win32.UINT ---
 }
