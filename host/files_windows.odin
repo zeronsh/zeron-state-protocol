@@ -141,9 +141,11 @@ save :: proc(path: string, bytes: []byte) -> bool {
 // rename does elsewhere. It let nobody do anything: then a save that put a file in place kept every other save of that
 // name out while it flushed, and a reader too, and two saves of one file in turn, each flushing, could keep a third
 // out for all of FILE_BUSY_WAIT, as each looked only every so often (review_keeping_and_reading_at_once: on WING-PC
-// with 160 threads spinning, a rename refused with ERROR_SHARING_VIOLATION for 2 s, 1 to 3 of 480 runs). Nobody but
-// staging_clear deletes a staging file, and it takes one only by a handle of its own that nobody else may share, as no
-// save's handle can be open meanwhile.
+// with 160 threads spinning, a rename refused with ERROR_SHARING_VIOLATION for 2 s, 1 to 3 of 480 runs).
+// So anyone may delete a staging file a save holds: a user deleting what looks left behind, or an older zspd's
+// staging_clear, which deleted by name. That save then fails, at once (see rename_file), and nothing it was to replace
+// is touched. This one's staging_clear deletes one only by a handle of its own that nobody else may share, which it
+// cannot have while a save's handle is open.
 @(private)
 STAGING_SHARE :: win32.FILE_SHARE_READ | win32.FILE_SHARE_DELETE
 
@@ -204,7 +206,7 @@ File_Rename_Info :: struct {
 	name:    [1]u16,
 }
 
-@(private = "file")
+@(private)
 full_path :: proc(path: string) -> (whole: []u16, ok: bool) {
 	name := win32.utf8_to_wstring(path, context.temp_allocator)
 	n := win32.GetFullPathNameW(name, 0, nil, nil)
@@ -234,8 +236,8 @@ write_file :: proc(handle: win32.HANDLE, bytes: []byte) -> bool {
 // Puts the file a handle has open in another's place, whole: waiting a while, as long as the clock says, for whoever
 // else has that open and does not let it be deleted. Whoever has it open letting it be deleted, as read_file does, keeps
 // what they have open, where the system can (NTFS, since Windows 10 1709), as a rename does elsewhere; and is waited for
-// where it cannot.
-@(private = "file")
+// where it cannot. Not for a file that is itself being deleted, by whoever: that is refused as if busy, and fails at once.
+@(private)
 rename_file :: proc(handle: win32.HANDLE, to: []u16, replace := true) -> bool {
 	FileRenameInfoEx :: win32.FILE_INFO_BY_HANDLE_CLASS(22)
 	REPLACE_IF_EXISTS :: 0x1
@@ -263,11 +265,19 @@ rename_file :: proc(handle: win32.HANDLE, to: []u16, replace := true) -> bool {
 			posix = false // not on this system or file system: as Windows always did, then
 			continue
 		}
-		if !file_busy(err) || time.tick_since(start) >= busy_wait() {
+		if !file_busy(err) || time.tick_since(start) >= busy_wait() || handle_deleted(handle) {
 			return false
 		}
 		win32.Sleep(1) // which the system's tick may make longer: the time waited is what is counted
 	}
+}
+
+// Whether the file a handle has open is being deleted: its name gone, or to go once the last handle on it is closed. A
+// rename of one is refused with ERROR_ACCESS_DENIED, as one whose target another holds, and no wait ends that.
+@(private = "file")
+handle_deleted :: proc(handle: win32.HANDLE) -> bool {
+	info: win32.FILE_STANDARD_INFO
+	return bool(win32.GetFileInformationByHandleEx(handle, .FileStandardInfo, &info, size_of(info))) && bool(info.DeletePending)
 }
 
 File_Lock :: distinct win32.HANDLE
