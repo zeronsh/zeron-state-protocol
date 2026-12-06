@@ -226,7 +226,12 @@ loop_without_a_timer_waits_by_its_port :: proc(t: ^testing.T) {
 // (nbio.wake_fallback; nbio/PATCHES.md, "A wake from another thread, late where every core is busy"): another thread
 // says something and wakes it, again and again, as the loop's thread looks for it and ticks until it is said, and no
 // wake is lost, the one sent before the loop sleeps neither. A guard counts each time the loop sleeps on what was said
-// for 100 ms as a lost wake, and wakes it. Late they may be, where every core is busy: none is timed here.
+// for 100 ms as a lost wake, and wakes it.
+//
+// The loop's thread and the one that says and wakes run above the machine's other work, from their making (see
+// raise_for_timing): a thread woken by an APC is given no boost, and on GitHub's runners, busy with the rest of the
+// suite, the guard counted 6 of 2,000 such wakes, late, as lost, as it did upstream's (nbio/PATCHES.md). So too one that
+// said something and was put off, a quantum on Windows Server, before it woke the loop.
 @(test)
 loop_woken_by_apcs_loses_no_wake :: proc(t: ^testing.T) {
 	N :: 2_000
@@ -260,7 +265,9 @@ loop_woken_by_apcs_loses_no_wake :: proc(t: ^testing.T) {
 			}
 			sync.atomic_store(&s.seen, i + 1)
 		}
-	}, init_context = context)
+	}, init_context = context, priority = .High)
+	raised := raise_for_timing()
+	defer raised_restore(raised)
 	for !sync.atomic_load(&s.ready) && !sync.atomic_load(&s.ended) {
 		time.sleep(time.Millisecond)
 	}
