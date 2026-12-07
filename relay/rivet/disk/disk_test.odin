@@ -55,7 +55,9 @@ reads_as_memory_does :: proc(t: ^testing.T) {
 		defer fake_destroy(&f)
 		d: Sql_Disk
 		// Small budgets, so that blocks and pages are let go of and read again.
-		options := Options{pages_most = 8, blocks_most = 4 * BLOCK}
+		pool := Pool{pages_most = 8, blocks_most = 4 * BLOCK}
+		defer pool_destroy(&pool)
+		options := Options{pool = &pool}
 		testing.expect(t, open(&d, fake_backend(&f), options))
 		m: Model
 		defer {
@@ -273,8 +275,12 @@ few_round_trips :: proc(t: ^testing.T) {
 	}
 	f: Fake
 	defer fake_destroy(&f)
+	// A pool of its own, whatever other tests have open meanwhile: what it reads again from memory is its whole budget's.
+	pool: Pool
+	defer pool_destroy(&pool)
+	options := Options{pool = &pool}
 	d: Sql_Disk
-	testing.expect(t, open(&d, fake_backend(&f)))
+	testing.expect(t, open(&d, fake_backend(&f), options))
 	testing.expect_value(t, f.requests, 3)
 	disk := as_disk(&d)
 	big := make([]byte, 10 << 20)
@@ -295,7 +301,7 @@ few_round_trips :: proc(t: ^testing.T) {
 		testing.expect(t, len(row) <= ROW_MOST && off % ROW_MOST == 0)
 	}
 	f.requests = 0
-	reopen(t, &d, &f)
+	reopen(t, &d, &f, options)
 	// The format, the log's end, and 501 pages: 500 branches, the first of them a header, and the other header.
 	testing.expect_value(t, f.requests, 3)
 	testing.expect_value(t, d.stats.branches, 501)
@@ -537,26 +543,29 @@ split_syncs_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 	testing.expectf(t, split >= 100 && cut_between >= 20 && header_cut >= 3, "%d syncs split, %d killed between commits of one, %d of them as a header was put", split, cut_between, header_cut)
 }
 
-// What disks keep in memory is the process's budget, shared among those open: each keeps its share, letting go of the
+// What disks keep in memory is their pool's budget, shared among those open: each keeps its share, letting go of the
 // pages least lately used, branches among them, as one the disk opening read and nothing used since.
 @(test)
 memory_is_shared :: proc(t: ^testing.T) {
 	PAGE :: size_of(zsp.Page)
+	SHARE :: 256
 	f: Fake
 	defer fake_destroy(&f)
+	pool := Pool{pages_most = 4 * SHARE}
+	defer pool_destroy(&pool)
+	options := Options{pool = &pool}
 	d: Sql_Disk
-	options := Options{pages_most = 4 * PAGES_LEAST}
 	testing.expect(t, open(&d, fake_backend(&f), options))
 	disk := as_disk(&d)
 	// Branches the store let go of long ago, which only opening reads.
-	for no in zsp.Page_No(100) ..< 100 + 3 * PAGES_LEAST {
+	for no in zsp.Page_No(100) ..< 100 + 3 * SHARE {
 		pg: zsp.Page
 		pg.level = 1
 		testing.expect(t, disk.page_write(&d, no, ([^]byte)(&pg)[:PAGE]))
 	}
 	testing.expect(t, disk.page_sync(&d))
 	reopen(t, &d, &f, options)
-	testing.expect_value(t, d.stats.branches, 3 * PAGES_LEAST)
+	testing.expect_value(t, d.stats.branches, 3 * SHARE)
 	// Other disks open beside it: its share is a quarter.
 	others: [3]Sql_Disk
 	stores: [3]Fake
@@ -568,18 +577,110 @@ memory_is_shared :: proc(t: ^testing.T) {
 		fake_destroy(&stores[i])
 	}
 	// Pages used now, the stale branches not.
-	for no in zsp.Page_No(10_000) ..< 10_000 + PAGES_LEAST / 2 {
+	for no in zsp.Page_No(10_000) ..< 10_000 + SHARE / 2 {
 		pg: zsp.Page
 		testing.expect(t, disk.page_write(&d, no, ([^]byte)(&pg)[:PAGE]))
 	}
 	testing.expect(t, disk.page_sync(&d))
-	testing.expectf(t, len(d.pages) <= PAGES_LEAST, "%d pages kept, of a share of %d", len(d.pages), PAGES_LEAST)
-	for no in zsp.Page_No(10_000) ..< 10_000 + PAGES_LEAST / 2 {
+	testing.expectf(t, len(d.pages) <= SHARE, "%d pages kept, of a share of %d", len(d.pages), SHARE)
+	for no in zsp.Page_No(10_000) ..< 10_000 + SHARE / 2 {
 		testing.expectf(t, no in d.pages, "page %d, used last, is kept", no)
 	}
 	// What was let go of is read again when wanted.
 	f.requests = 0
 	testing.expect(t, disk.page(&d, 100) != nil)
 	testing.expect_value(t, f.requests, 1)
+	close(&d)
+}
+
+// A disk past its share as another opens beside it is asked to trim, once until it has; trimmed, it holds its share,
+// but for what was written since its last sync, which the database does not have yet. However small its share, there
+// is no least it keeps: a pool's budget holds for every disk in it together.
+@(test)
+a_disk_past_its_share_is_asked_to_trim :: proc(t: ^testing.T) {
+	PAGE :: size_of(zsp.Page)
+	f, g, h: Fake
+	defer {
+		fake_destroy(&f)
+		fake_destroy(&g)
+		fake_destroy(&h)
+	}
+	pool := Pool{pages_most = 100, blocks_most = 8 * BLOCK}
+	defer pool_destroy(&pool)
+	asked := 0
+	d: Sql_Disk
+	testing.expect(t, open(&d, fake_backend(&f), {pool = &pool, trim_wanted = proc(data: rawptr) {(^int)(data)^ += 1}, trim_data = &asked}))
+	disk := as_disk(&d)
+	for no in zsp.Page_No(10) ..< 90 {
+		pg: zsp.Page
+		testing.expect(t, disk.page_write(&d, no, ([^]byte)(&pg)[:PAGE]))
+	}
+	log := make([]byte, 6 * BLOCK)
+	defer delete(log)
+	for at := 0; at < len(log); at += BLOCK {
+		testing.expect(t, disk.log_write(&d, u64(at), log[at:at + BLOCK])) // a segment may be a block
+	}
+	testing.expect(t, disk.page_sync(&d))
+	testing.expectf(t, len(d.pages) == 80 && d.block_bytes == 6 * BLOCK, "%d pages, %d bytes of the log, within the whole budget", len(d.pages), d.block_bytes)
+
+	other: Sql_Disk
+	testing.expect(t, open(&other, fake_backend(&g), {pool = &pool}))
+	testing.expect_value(t, asked, 1)
+	// Written since the last sync: kept through a trim.
+	pg: zsp.Page
+	pg.level = 1
+	testing.expect(t, disk.page_write(&d, 10, ([^]byte)(&pg)[:PAGE]))
+	trim(&d)
+	testing.expectf(t, len(d.pages) <= 50 && 10 in d.pages, "%d pages kept, of a share of 50, the one written since among them", len(d.pages))
+	testing.expectf(t, d.block_bytes <= 4 * BLOCK, "%d bytes of the log kept, of a share of %d", d.block_bytes, 4 * BLOCK)
+	got := disk.page(&d, 10)
+	testing.expect(t, got != nil && got.level == 1, "what was written since is what is read")
+	testing.expect(t, disk.page_sync(&d))
+
+	// A third: its share is a third, and it is asked again, having trimmed. With no least: a share of 33 pages is that.
+	third: Sql_Disk
+	testing.expect(t, open(&third, fake_backend(&h), {pool = &pool}))
+	testing.expect_value(t, asked, 2)
+	trim(&d)
+	testing.expectf(t, len(d.pages) <= 33, "%d pages kept, of a share of 33", len(d.pages))
+	// Below its share, it is not asked.
+	close(&third)
+	testing.expect(t, open(&third, fake_backend(&h), {pool = &pool}))
+	testing.expect_value(t, asked, 2)
+	close(&third)
+	close(&other)
+	close(&d)
+}
+
+// Those least lately used go first, in the order they were used, ties none: blocks read at once among them.
+@(test)
+least_lately_used_go_first :: proc(t: ^testing.T) {
+	f: Fake
+	defer fake_destroy(&f)
+	pool := Pool{blocks_most = 4 * BLOCK}
+	defer pool_destroy(&pool)
+	d: Sql_Disk
+	testing.expect(t, open(&d, fake_backend(&f), {pool = &pool}))
+	disk := as_disk(&d)
+	log := make([]byte, 8 * BLOCK)
+	defer delete(log)
+	for at := 0; at < len(log); at += BLOCK {
+		testing.expect(t, disk.log_write(&d, u64(at), log[at:at + BLOCK])) // a segment may be a block
+	}
+	testing.expect(t, disk.log_sync(&d))
+	reopen(t, &d, &f, {pool = &pool})
+	// Blocks 0 to 3, read in one (or a segment at a time, should a segment be smaller): and then 2, alone.
+	got := make([]byte, 4 * BLOCK)
+	defer delete(got)
+	span := min(int(zsp.SEGMENT), 4 * BLOCK)
+	for at := 0; at < len(got); at += span {
+		testing.expect_value(t, disk.log_read(&d, u64(at), got[at:at + span]), zsp.Log_Read.Read)
+	}
+	testing.expect_value(t, disk.log_read(&d, 2 * BLOCK, got[:10]), zsp.Log_Read.Read)
+	// Block 4 is one too many: down to three blocks, 0 and 1 going, as used first.
+	testing.expect_value(t, disk.log_read(&d, 4 * BLOCK, got[:10]), zsp.Log_Read.Read)
+	kept := slice.map_keys(d.blocks, context.temp_allocator) or_else nil
+	slice.sort(kept)
+	testing.expectf(t, slice.equal(kept, []u64{2, 3, 4}), "blocks %v kept", kept)
 	close(&d)
 }

@@ -41,7 +41,7 @@ Config :: struct {
 	handshake_ms: int, // a connection with no session ready so long after it opened is let go of: 0 for 15000
 	unready_most: int, // connections not ready, at most, the oldest let go of for the newest: 0 for 32
 	sockets_most: int, // connections, at most: 0 for 256
-	disk:         sd.Options,
+	pool:         ^sd.Pool, // whose memory budgets the disks of every space open share: nil for the process's (sd.process_pool)
 	options:      rivet.Options, // the actor's: how soon it sleeps, among others
 }
 
@@ -125,6 +125,7 @@ Vars :: struct {
 	quiet:        rivet.Timer,
 	handshake:    rivet.Timer,
 	handshake_at: i64,
+	ref:          rivet.Ref, // the actor's, for its disk's trim_wanted to post to
 }
 
 Device :: struct {
@@ -206,7 +207,8 @@ space_of :: proc(ctx: ^rivet.Context) -> (space: zsp.Key32, ok: bool) {
 @(private)
 open_space :: proc(v: ^Vars) -> bool {
 	began := time.tick_now()
-	if !sd.open(&v.disk, sql_backend(v), config.disk) {
+	v.ref = rivet.ref(v.ctx)
+	if !sd.open(&v.disk, sql_backend(v), {pool = config.pool, trim_wanted = trim_wanted, trim_data = v}) {
 		log.errorf("zsp-relay %s: its storage could not be read", hex(v.space[:]))
 		sd.close(&v.disk)
 		return false
@@ -236,6 +238,20 @@ open_space :: proc(v: ^Vars) -> bool {
 	log.infof("zsp-relay %s: opened in %.1f ms: %d branches, %d log reads of %d bytes, %d pages read, log from %d to %d", hex(v.space[:]), time.duration_milliseconds(time.tick_since(began)), st.branches, st.log_reads, st.log_read, st.page_reads, v.node.store.checkpoint, zsp.store_tail(&v.node.store))
 	v.state = .Open
 	return true
+}
+
+// Another space's disk opened, and this one's holds more than its share now: trimmed on its mailbox, between hooks, as
+// the disk asks. Called on the other's thread, while this disk is open.
+@(private)
+trim_wanted :: proc(data: rawptr) {
+	v := (^Vars)(data)
+	rivet.post(v.ref, proc(ctx: ^rivet.Context, v: ^Vars, _: struct {}) {
+		if v.state == .Open {
+			before_pages, before_bytes := len(v.disk.pages), v.disk.block_bytes
+			sd.trim(&v.disk)
+			log.debugf("zsp-relay %s: trimmed to its share: %d pages kept of %d, %d bytes of the log of %d", hex(v.space[:]), len(v.disk.pages), before_pages, v.disk.block_bytes, before_bytes)
+		}
+	}, struct {}{})
 }
 
 // Lets go of the node and its storage: what was not synced was not acknowledged.

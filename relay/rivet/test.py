@@ -748,6 +748,32 @@ def test_actors_no_device_came_to():
     assert "it keeps nothing" not in relay.log()[slept:], relay.log()[slept:]
 
 
+def test_memory_is_shared_among_spaces():
+    """What is kept in memory (PAGES_KEPT, LOG_KEPT) is the process's: a space holding more than its share as another
+    opens beside it lets go of what is past it, and reads it again when wanted."""
+    relay = Rivet(PAGES_KEPT="200", LOG_KEPT=str(1 << 20), LOG_DEBUG="1").start()
+    sid, (a, b) = space(relay, "ma", "mb")
+    ca = a.client()
+    for i in range(1500):
+        ca.put(1, "chat", i, [b"x" * 1000])
+    cb = b.client()
+    cb.watch(1, 1, "chat")
+    cb.until(lambda: len(cb.list(1, "chat")) == 1500, 60)
+    trimmed = rf"zsp-relay {sid}: trimmed to its share: (\d+) pages kept of (\d+), (\d+) bytes of the log of (\d+)"
+    assert not re.search(trimmed, relay.log()), "alone, it has the whole budget"
+    space(relay, "mc")
+    e.eventually("the space past its share as another opens is trimmed", lambda: re.search(trimmed, relay.log()), timeout=15)
+    pages, pages_held, kept, held = map(int, re.search(trimmed, relay.log()).groups())
+    assert pages <= 100 and kept <= 1 << 19 < held, (pages, pages_held, kept, held)
+    c = newcomer(relay, a, sid, "md")
+    c.start()
+    cc = c.client()
+    cc.until(lambda: cc.scopes, 30)
+    cc.watch(1, 1, "chat")
+    cc.until(lambda: len(cc.list(1, "chat")) == 1500, 60)
+    print(f"     {held} bytes of the log held, {kept} kept once another space opened ({pages_held} and {pages} pages); a new device then had all 1500 rows", flush=True)
+
+
 def cleaned(test):
     """A test, which removes from the engine what it made there however it ends."""
 

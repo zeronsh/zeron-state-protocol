@@ -44,7 +44,7 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 | `SLEEP_MS` | how long an actor waits, with nobody connected and nothing due, before it sleeps (rivet's default if unset) |
 | `QUIET_MS`, `QUIET_TAIL` | after that long with nothing arriving, a checkpoint, if the log has grown that much since the last (1000 ms, `zsp.QUIET_TAIL`) |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as the relay on Durable Objects has them: 15000 ms to have a session, 32 connections without one, 256 in all |
-| `PAGES_KEPT`, `LOG_KEPT` | 4 KiB pages (65536, 256 MiB) and bytes of the log (64 MiB) kept in memory by the whole process, shared evenly among the spaces open in it; each keeps at least 256 pages and 1 MiB of log, and those it used least recently go first |
+| `PAGES_KEPT`, `LOG_KEPT` | 4 KiB pages (65536, 256 MiB) and bytes of the log (64 MiB) kept in memory by the whole process, shared evenly among the spaces open in it, with no least for each: a space lets go of what it used least lately past its share as it syncs, and as soon as its share shrinks when another opens. Besides them: the two header pages each space keeps, and what a space has written since its last sync, which it holds until the database has it |
 | `LOG_DEBUG` | set, rivet's and the relay's debug lines too |
 
 Who may use it is an `Authenticate` proc in `relay.Config`, as `authenticate` is for the relay on Durable Objects: it runs

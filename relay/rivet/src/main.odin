@@ -22,6 +22,7 @@ import "core:thread"
 import "libs:odinlibs/async"
 import "libs:rivet"
 import "libs:zsp/zsp"
+import sd "../disk"
 import relay "../relay"
 
 token: string
@@ -34,6 +35,8 @@ main :: proc() {
 		fmt.eprintln("RELAY_SECRET must be 64 hex digits: openssl rand -hex 32")
 		os.exit(2)
 	}
+	// Every space's disk in this process shares these budgets.
+	pool := sd.Pool{pages_most = number("PAGES_KEPT"), blocks_most = number("LOG_KEPT")}
 	c := relay.Config {
 		secret       = secret,
 		quiet_ms     = number("QUIET_MS"),
@@ -41,7 +44,7 @@ main :: proc() {
 		handshake_ms = number("HANDSHAKE_MS"),
 		unready_most = number("UNREADY_MOST"),
 		sockets_most = number("SOCKETS_MOST"),
-		disk         = {pages_most = number("PAGES_KEPT"), blocks_most = number("LOG_KEPT")},
+		pool         = &pool,
 		options      = {sleep_timeout_ms = number("SLEEP_MS")},
 	}
 	token = os.get_env("ACCESS_TOKEN", context.allocator)

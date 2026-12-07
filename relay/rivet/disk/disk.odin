@@ -7,7 +7,8 @@ engine and back (rivet's db.odin). So it keeps what it can in memory and asks as
   - pages are kept in memory once read or written, branches read all at once as the disk opens (find_free walks them);
   - the log is read in blocks, kept for later reads, and what a sync made durable is kept as read already;
   - what is kept in memory is bounded for the process, not for each disk: one process serves every space of its pool, so
-    the budgets (Options) are shared evenly among the disks open in it, those least lately used let go of first.
+    a Pool's budgets are shared evenly among the disks open in it, each letting go of what it used least lately past its
+    share, at its syncs, and when asked to (trim) as another opens.
 
 What the database holds is three tables (see Backend): the log, as the rows each sync appended, by where each begins;
 pages, by number, each with its level; and named values the relay keeps beside them, as its roster.
@@ -83,12 +84,32 @@ Cached :: struct {
 	used: u64,
 }
 
-// Disks open in the process, among which Options' budgets are shared.
+// Disks among which budgets of memory are shared: those of a process, which serves every space of its pool. Each disk
+// open in it keeps an even share, past which it lets go of what it used least lately: of pages, at every page sync, and
+// of the log's blocks, at every sync and read; and, as another disk opens and its share shrinks, when asked to (trim).
+// Besides the pages: the HEADER_PAGES each keeps always, and those written since its last sync.
+Pool :: struct {
+	pages_most:  int, // pages, in all: 0 for 65536 (256 MiB)
+	blocks_most: int, // bytes of the log, in all: 0 for 64 MiB
+	mutex:       atomics.Mutex,
+	disks:       [dynamic]^Sql_Disk,
+	count:       int, // len(disks), read without the mutex
+}
+
+// The process's, for disks opened with no pool of their own.
+process_pool: Pool
+
+// What a pool held, once no disk is open in it.
+pool_destroy :: proc(p: ^Pool) {
+	assert(len(p.disks) == 0, "disks are open in the pool")
+	delete(p.disks)
+	p.disks = nil
+}
+
 @(private)
-open_disks: int
-// What each disk keeps at least, however many are open: a few branches' worth, and a few blocks.
-PAGES_LEAST :: 256
-BLOCKS_LEAST :: 16 * BLOCK
+budgets :: proc(p: ^Pool) -> (pages, blocks: int) {
+	return p.pages_most if p.pages_most > 0 else 65536, p.blocks_most if p.blocks_most > 0 else 64 << 20
+}
 
 Block :: struct {
 	bytes: [dynamic]byte, // from the block's start: what is durable of it
@@ -110,11 +131,13 @@ Sql_Disk :: struct {
 	ops:         [dynamic]Op, // cuts, drops and pages, in order, since the last sync: the log's bytes are in `fresh`
 	pages:       map[zsp.Page_No]^Cached,
 	absent:      map[zsp.Page_No]struct{}, // known not there
-	pages_most:  int, // the process's, past which pages are let go of at a page sync (see pages_rest)
+	page_count:  int, // len(pages), for other disks' threads to read (atomic)
 	blocks:      map[u64]^Block,
-	block_bytes: int,
-	blocks_most: int, // the process's, in bytes
-	counted:     bool, // among open_disks
+	block_bytes: int, // in blocks (atomic: other disks' threads read it)
+	pool:        ^Pool, // the disk is among its disks while it is set
+	trim_wanted: proc(data: rawptr),
+	trim_data:   rawptr,
+	trim_asked:  bool, // and not trimmed since (atomic)
 	tick:        u64,
 	stats:       Stats,
 }
@@ -129,21 +152,18 @@ Stats :: struct {
 }
 
 Options :: struct {
-	// Pages kept in memory by every disk open in the process together, each disk keeping its share and at least PAGES_LEAST:
-	// 0 for 65536 (256 MiB).
-	pages_most:  int,
-	// Bytes of the log kept in memory by them together, the same way: 0 for 64 MiB.
-	blocks_most: int,
+	pool:        ^Pool, // whose budgets the disk shares: nil for the process's
+	// Called on another disk's thread, as it opens, once this one holds more than its share: the disk is to be trimmed
+	// (trim) soon, on its own thread, between uses of it. Nil, and it lets go of what is past its share as it syncs.
+	trim_wanted: proc(data: rawptr),
+	trim_data:   rawptr,
 }
 
 // Reads what the disk needs to begin with: where the log ends, and every branch. False if the backend failed, or what it
 // holds is of another format. `d` is the backend's to call back into until `close`.
 open :: proc(d: ^Sql_Disk, backend: Backend, options := Options{}) -> bool {
-	d^ = {backend = backend}
-	d.pages_most = options.pages_most if options.pages_most > 0 else 65536
-	d.blocks_most = options.blocks_most if options.blocks_most > 0 else 64 << 20
-	atomics.atomic_add(&open_disks, 1)
-	d.counted = true
+	d^ = {backend = backend, trim_wanted = options.trim_wanted, trim_data = options.trim_data}
+	join(d, options.pool if options.pool != nil else &process_pool)
 	format, found, ok := backend.kept(backend.data, FORMAT, context.temp_allocator)
 	if !ok || found && string(format) != FORMAT_VERSION {
 		return false
@@ -179,10 +199,49 @@ open :: proc(d: ^Sql_Disk, backend: Backend, options := Options{}) -> bool {
 	return true
 }
 
+// Among the pool's disks; every other one now past its smaller share is asked to trim, once until it has.
+@(private)
+join :: proc(d: ^Sql_Disk, p: ^Pool) {
+	atomics.mutex_lock(&p.mutex)
+	defer atomics.mutex_unlock(&p.mutex)
+	if p.disks == nil {
+		p.disks = make([dynamic]^Sql_Disk, runtime.heap_allocator())
+	}
+	append(&p.disks, d)
+	d.pool = p
+	atomics.atomic_store(&p.count, len(p.disks))
+	pages, blocks := budgets(p)
+	pages, blocks = pages / len(p.disks), blocks / len(p.disks)
+	for o in p.disks {
+		if o == d || o.trim_wanted == nil {
+			continue
+		}
+		over := atomics.atomic_load(&o.page_count) > pages || atomics.atomic_load(&o.block_bytes) > blocks
+		if over && !atomics.atomic_exchange(&o.trim_asked, true) {
+			o.trim_wanted(o.trim_data)
+		}
+	}
+}
+
+// Lets go of what is past the disk's share of its pool now, as a sync does: on its own thread, between uses of it
+// (nothing `page` gave before is used again), as trim_wanted asked. Pages written since the last sync stay.
+trim :: proc(d: ^Sql_Disk) {
+	atomics.atomic_store(&d.trim_asked, false)
+	if d.pool != nil {
+		pages_rest(d)
+		blocks_rest(d)
+	}
+}
+
 // Lets go of everything; what was not synced is lost.
 close :: proc(d: ^Sql_Disk) {
-	if d.counted {
-		atomics.atomic_sub(&open_disks, 1)
+	if p := d.pool; p != nil {
+		atomics.mutex_lock(&p.mutex)
+		if i, found := slice.linear_search(p.disks[:], d); found {
+			unordered_remove(&p.disks, i)
+		}
+		atomics.atomic_store(&p.count, len(p.disks))
+		atomics.mutex_unlock(&p.mutex)
 	}
 	for _, c in d.pages {
 		free(c)
@@ -455,9 +514,9 @@ durable_read :: proc(d: ^Sql_Disk, off: u64, into: []byte) -> bool {
 		blocks_read(d, b * BLOCK, min(run * BLOCK, durable)) or_return
 		b = run
 	}
-	d.tick += 1
 	for k in first ..= last {
 		blk := d.blocks[k]
+		d.tick += 1
 		blk.used = d.tick
 		lo := max(off, k * BLOCK)
 		up := min(hi, (k + 1) * BLOCK)
@@ -487,7 +546,7 @@ blocks_read :: proc(d: ^Sql_Disk, lo, hi: u64) -> bool {
 			blk = new(Block)
 			d.blocks[b] = blk
 		}
-		d.block_bytes -= len(blk.bytes)
+		atomics.atomic_sub(&d.block_bytes, len(blk.bytes))
 		clear(&blk.bytes)
 	}
 	d.backend.log_rows(d.backend.data, lo, hi, proc(data: rawptr, off: u64, bytes: []byte) {
@@ -501,7 +560,7 @@ blocks_read :: proc(d: ^Sql_Disk, lo, hi: u64) -> bool {
 			upto := min(end, into.hi, (b + 1) * BLOCK)
 			blk := into.d.blocks[b]
 			append(&blk.bytes, ..bytes[into.at - off:upto - off])
-			into.d.block_bytes += int(upto - into.at)
+			atomics.atomic_add(&into.d.block_bytes, int(upto - into.at))
 			into.at = upto
 		}
 	}, &into) or_return
@@ -525,7 +584,7 @@ blocks_add :: proc(d: ^Sql_Disk, off: u64, bytes: []byte) {
 			blocks_forget(d, b * BLOCK, (b + 1) * BLOCK) // not following on, as after a cut: read again when wanted
 		} else {
 			append(&blk.bytes, ..bytes[at - off:upto - off])
-			d.block_bytes += int(upto - at)
+			atomics.atomic_add(&d.block_bytes, int(upto - at))
 			d.tick += 1
 			blk.used = d.tick
 		}
@@ -543,17 +602,18 @@ blocks_forget :: proc(d: ^Sql_Disk, lo, hi: u64) {
 	}
 	for b in gone {
 		blk := d.blocks[b]
-		d.block_bytes -= len(blk.bytes)
+		atomics.atomic_sub(&d.block_bytes, len(blk.bytes))
 		delete(blk.bytes)
 		free(blk)
 		delete_key(&d.blocks, b)
 	}
 }
 
-// Lets go of the blocks least lately used, past the budget, down to three quarters of it.
+// Lets go of the blocks least lately used, past the disk's share, down to three quarters of it.
 @(private)
 blocks_rest :: proc(d: ^Sql_Disk) {
-	most := share(d.blocks_most, BLOCKS_LEAST)
+	_, budget := budgets(d.pool)
+	most := share(d, budget)
 	if d.block_bytes <= most {
 		return
 	}
@@ -564,7 +624,7 @@ blocks_rest :: proc(d: ^Sql_Disk) {
 	for b, blk in d.blocks {
 		append(&uses, Use{b, blk.used})
 	}
-	slice.sort_by(uses[:], proc(x, y: Use) -> bool {return x.used < y.used})
+	slice.sort_by(uses[:], proc(x, y: Use) -> bool {return x.used < y.used || x.used == y.used && x.b < y.b})
 	for u in uses {
 		if d.block_bytes <= most / 4 * 3 {
 			break
@@ -609,6 +669,7 @@ page_keep :: proc(d: ^Sql_Disk, no: zsp.Page_No, bytes: []byte) -> ^zsp.Page {
 	d.tick += 1
 	c.used = d.tick
 	delete_key(&d.absent, no)
+	atomics.atomic_store(&d.page_count, len(d.pages))
 	return (^zsp.Page)(&c.page)
 }
 
@@ -626,12 +687,20 @@ page_write :: proc(d: ^Sql_Disk, no: zsp.Page_No, bytes: []byte) -> bool {
 
 // At a page sync, nothing returned by `page` before is used again: past the disk's share, pages are let go of, those
 // least lately used first, down to three quarters of it. Branches as well as leaves: those the store goes through are
-// used at every turn, and one it has let go of, which only the disk opening read, is used never.
+// used at every turn, and one it has let go of, which only the disk opening read, is used never. Header pages stay, and
+// those written since the last sync (as there are when it trims), which the database does not have yet.
 @(private)
 pages_rest :: proc(d: ^Sql_Disk) {
-	most := share(d.pages_most, PAGES_LEAST)
+	budget, _ := budgets(d.pool)
+	most := share(d, budget)
 	if len(d.pages) <= most {
 		return
+	}
+	written := make(map[zsp.Page_No]struct{}, context.temp_allocator)
+	for op in d.ops {
+		if op.kind == .Page_Put {
+			written[zsp.Page_No(op.at)] = {}
+		}
 	}
 	Use :: struct {
 		no:   zsp.Page_No,
@@ -639,11 +708,11 @@ pages_rest :: proc(d: ^Sql_Disk) {
 	}
 	uses := make([dynamic]Use, 0, len(d.pages), context.temp_allocator)
 	for no, c in d.pages {
-		if no >= zsp.HEADER_PAGES {
+		if no >= zsp.HEADER_PAGES && no not_in written {
 			append(&uses, Use{no, c.used})
 		}
 	}
-	slice.sort_by(uses[:], proc(x, y: Use) -> bool {return x.used < y.used})
+	slice.sort_by(uses[:], proc(x, y: Use) -> bool {return x.used < y.used || x.used == y.used && x.no < y.no})
 	for u in uses {
 		if len(d.pages) <= most / 4 * 3 {
 			break
@@ -651,13 +720,13 @@ pages_rest :: proc(d: ^Sql_Disk) {
 		free(d.pages[u.no])
 		delete_key(&d.pages, u.no)
 	}
+	atomics.atomic_store(&d.page_count, len(d.pages))
 }
 
-// A disk's share of a budget for the process: an even one, of the disks open now, and at least `least` (or the whole
-// budget, should that be less).
+// A disk's share of a budget of its pool's: an even one, of the disks open in it now.
 @(private)
-share :: proc(budget, least: int) -> int {
-	return max(budget / max(atomics.atomic_load(&open_disks), 1), min(budget, least))
+share :: proc(d: ^Sql_Disk, budget: int) -> int {
+	return budget / max(atomics.atomic_load(&d.pool.count), 1)
 }
 
 // Everything written since the last sync, made durable, in order: cuts, drops, pages and named values as they came, then
