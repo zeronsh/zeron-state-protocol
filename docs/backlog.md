@@ -184,7 +184,7 @@ These were seen along the way and not chased, on the user's call to stop hunting
 - **`tab_frozen_lets_go` (web/test/tabs.ts) races its worker** (seen once in the #206 runs, then 10/10): it reads the
   open-file counts as soon as the worker says "left", but the worker says it before it closes its files. Have it say
   "left" after, or have the test wait for the counts to fall.
-- **Fixed on branch `tab-credential-owner`, not yet merged: `tab_credential` (web/test/tabs.ts) failed on Windows CI
+- **Fixed (PR #238): `tab_credential` (web/test/tabs.ts) failed on Windows CI
   only** (6823e76, 46d4e10, e61e0f3, run 47927087507). The test's own hole, not the client's: "the device has
   one,two,three,four; the owner one,two,four". Each rotation stops the owner and the relay and starts both again. Node's
   kill() is SIGTERM on Linux and macOS, on which zspd stops as it should, and TerminateProcess on Windows, on which it
