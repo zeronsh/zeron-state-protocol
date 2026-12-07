@@ -74,7 +74,8 @@ carrying only the upgrade's headers and the device's protocol, extensions, origi
 read: only a 101 opens the way through, and anything else is passed back and the connection closed. A head must come
 within 5 s. Either end saying it is done (a TCP half-close) is passed on, and both connections are kept alive by TCP
 keepalive, so that a peer that vanished is let go of. Out of descriptors, the front waits before accepting again, up to a
-second. On SIGTERM or SIGINT it takes no more connections at once, while rivet drains the actors.
+second. On SIGTERM or SIGINT it closes its listener first, and rivet drains the actors after; connections it holds go
+on until the program ends.
 
 Its bounds are on connections, not on spaces: `HANDSHAKE_MS`, `UNREADY_MOST` and `SOCKETS_MOST` hold for one actor, and
 anyone can name as many spaces as they like (any 64 hex digits is one), each its own actor with its own bounds. What holds
