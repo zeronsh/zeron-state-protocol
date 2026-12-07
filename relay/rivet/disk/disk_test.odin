@@ -1,5 +1,6 @@
 package sql_disk
 
+import "core:log"
 import "core:math/rand"
 import "core:slice"
 import "core:testing"
@@ -26,8 +27,8 @@ memory_clone :: proc(into, from: ^zsp.Memory_Disk) {
 	}
 }
 
-// Where the model's log ends: Memory_Disk keeps a segment emptied by a cut, and says the log reaches its start, as a disk
-// that removes it does not.
+// Where the model's log ends: Memory_Disk keeps a segment emptied by a cut, and says the log reaches its start; zsp's disk
+// on files (host/disk.odin) counts no empty segment, and nor does this one, before a reopen or after.
 @(private = "file")
 model_end :: proc(m: ^zsp.Memory_Disk) -> (end: u64) {
 	for seg, b in m.log {
@@ -86,6 +87,9 @@ reads_as_memory_does :: proc(t: ^testing.T) {
 				seen.log_write(&m.seen, off, bytes)
 			case r < 45:
 				off := u64(rand.int63_max(i64(end) + 1))
+				if rand.int_max(3) == 0 {
+					off = off / zsp.SEGMENT * zsp.SEGMENT // where a segment begins, which leaves it empty
+				}
 				disk.log_truncate(&d, off)
 				seen.log_truncate(&m.seen, off)
 			case r < 48:
@@ -325,7 +329,7 @@ a_failed_commit_is_said :: proc(t: ^testing.T) {
 	disk := as_disk(&d)
 	testing.expect(t, disk.log_write(&d, 0, {1, 2, 3}))
 	testing.expect(t, disk.log_sync(&d))
-	f.commits_left = 1
+	f.failing = 1 // the next
 	testing.expect(t, disk.log_write(&d, 3, {4, 5}))
 	testing.expect(t, !disk.log_sync(&d))
 	testing.expect(t, !disk.log_write(&d, 5, {6}))
@@ -355,9 +359,10 @@ a_failed_commit_is_said :: proc(t: ^testing.T) {
 	close(&d)
 }
 
-// Named values are kept with everything written before, in the same transaction.
+// Named values are kept after everything written before, in a transaction of their own: all of them or none, however
+// much was written before them; and more than KEEP_MOST is refused, the disk going on.
 @(test)
-kept_with_what_was_written :: proc(t: ^testing.T) {
+kept_all_or_none :: proc(t: ^testing.T) {
 	f: Fake
 	defer fake_destroy(&f)
 	d: Sql_Disk
@@ -365,17 +370,216 @@ kept_with_what_was_written :: proc(t: ^testing.T) {
 	disk := as_disk(&d)
 	testing.expect(t, disk.log_write(&d, 0, {9, 9}))
 	f.requests = 0
-	testing.expect(t, keep(&d, {"roster.old", "roster"}, {{1}, {2, 2}}))
-	testing.expect_value(t, f.requests, 1)
+	ok, too_large := keep(&d, {"roster.old", "roster"}, {{1}, {2, 2}})
+	testing.expect(t, ok && !too_large)
+	testing.expect_value(t, f.requests, 2) // the log, then the values
 	reopen(t, &d, &f)
-	old, found, ok := kept(&d, "roster.old")
-	testing.expect(t, found && ok && slice.equal(old, []byte{1}))
+	old, found, got := kept(&d, "roster.old")
+	testing.expect(t, found && got && slice.equal(old, []byte{1}))
 	roster, _, _ := kept(&d, "roster")
 	testing.expect(t, slice.equal(roster, []byte{2, 2}))
 	end, _ := disk.log_end(&d)
 	testing.expect_value(t, end, 2)
-	testing.expect(t, keep(&d, {"roster.old"}, {nil}))
-	_, found, ok = kept(&d, "roster.old")
-	testing.expect(t, ok && !found)
+	ok, _ = keep(&d, {"roster.old"}, {nil})
+	testing.expect(t, ok)
+	_, found, got = kept(&d, "roster.old")
+	testing.expect(t, got && !found)
+	big := make([]byte, KEEP_MOST / 2 + 1)
+	defer delete(big)
+	ok, too_large = keep(&d, {"roster.old", "roster"}, {big, big})
+	testing.expect(t, !ok && too_large && !d.failed, "more than KEEP_MOST is refused, and the disk goes on")
+	testing.expect(t, disk.log_sync(&d))
+	close(&d)
+	// With more written before them than one transaction holds, a failure at any commit leaves both values as they
+	// were, or both as they were to be.
+	when zsp.SEGMENT >= 16 << 20 {
+		log := make([]byte, 3 * BATCH_MOST + 100)
+		defer delete(log)
+		for failing in 1 ..= 6 {
+			g: Fake
+			defer fake_destroy(&g)
+			testing.expect(t, open(&d, fake_backend(&g)))
+			ok, _ = keep(&d, {"roster.old", "roster"}, {{1}, {2}})
+			testing.expect(t, ok)
+			testing.expect(t, disk.log_write(&d, 0, log))
+			g.failing = failing
+			ok, _ = keep(&d, {"roster.old", "roster"}, {{2}, {3}})
+			testing.expect_value(t, ok, failing > 5) // four for the log and one for the values
+			g.fail = false
+			reopen(t, &d, &g)
+			a, _, _ := kept(&d, "roster.old")
+			b, _, _ := kept(&d, "roster")
+			pair := [2]byte{a[0], b[0]}
+			testing.expectf(t, pair == {1, 2} && !ok || pair == {2, 3} && ok, "failing at commit %d: kept %v", failing, pair)
+			close(&d)
+		}
+	}
+}
+
+// A store's syncs and checkpoints of more than one transaction, its process killed between any two of them: between
+// those of a sync, between a checkpoint's pages and its header, before any. Nothing acknowledged is lost, and the store
+// always opens again.
+@(test)
+split_syncs_lose_nothing_acknowledged :: proc(t: ^testing.T) {
+	when zsp.SEGMENT < 16 << 20 {
+		return // its records, up to 200 KB, are more than a small segment takes
+	}
+	ROWS :: 48
+	Version :: struct {
+		stamp: zsp.Stamp,
+		body:  []byte,
+	}
+	split, cut_between, header_cut := 0, 0, 0
+	for seed in 0 ..< max(SEEDS / 10, 1) {
+		state := rand.create(u64(seed) + 500)
+		context.random_generator = rand.default_random_generator(&state)
+		f: Fake
+		defer fake_destroy(&f)
+		d: Sql_Disk
+		testing.expect(t, open(&d, fake_backend(&f)))
+		s: zsp.Store
+		testing.expect(t, zsp.store_open(&s, as_disk(&d)))
+		// Of each row: its version last acknowledged, or found after a kill, first, and every one written since; none
+		// before one has been.
+		versions: [ROWS][dynamic]Version
+		defer for &vs in versions {
+			for v in vs {
+				delete(v.body)
+			}
+			delete(vs)
+		}
+		acked: [ROWS]bool // whether the first of its versions is one acknowledged or found
+		time := u64(1)
+		for round in 0 ..< 160 {
+			free_all(context.temp_allocator)
+			n := 10 + rand.int_max(31)
+			cells := make([]zsp.Cell, n, context.temp_allocator)
+			for &c in cells {
+				time += 1
+				r := rand.int_max(ROWS)
+				body := make([]byte, 24 + rand.int_max(200_000), context.temp_allocator)
+				for &b in body[:min(64, len(body))] {
+					b = byte(rand.uint32())
+				}
+				c = zsp.Cell{row = {1 << 32, u64(r) + 1}, slot = zsp.DATA, kind = .Value, stamp = {time, 0}, body = body}
+				append(&versions[r], Version{c.stamp, slice.clone(body)})
+			}
+			testing.expect_value(t, zsp.store_commit(&s, cells), n)
+			before := f.commits
+			if rand.int_max(3) == 0 {
+				f.failing = 1 + rand.int_max(3) // the first, second or third commit of what comes
+			}
+			done := true
+			switch rand.int_max(4) {
+			case 0:
+				done = zsp.store_checkpoint(&s)
+			case 1:
+				done = zsp.store_sync(&s)
+			case:
+				f.failing = 0
+				continue // more to come before it is synced: a sync of more than one transaction, often
+			}
+			if f.commits - before > 1 {
+				split += 1
+			}
+			if done {
+				f.failing = 0
+				for &vs, r in versions {
+					acked[r] = acked[r] || len(vs) > 0
+					if len(vs) > 1 {
+						for v in vs[:len(vs) - 1] {
+							delete(v.body)
+						}
+						remove_range(&vs, 0, len(vs) - 1)
+					}
+				}
+				continue
+			}
+			if f.commits > before {
+				cut_between += 1
+			}
+			// Killed, as the disk failed: opened again on what was committed.
+			f.failing, f.fail = 0, false
+			zsp.store_close(&s)
+			reopen(t, &d, &f)
+			testing.expect(t, zsp.store_open(&s, as_disk(&d)), "the store opens again")
+			for &vs, r in versions {
+				// The version acknowledged, first, or one written after it that the database came to hold: what is
+				// found is the row's from now on, and what came after it is lost, as it was never acknowledged.
+				found := -1
+				#reverse for v, i in vs {
+					c, ok := zsp.store_cell(&s, {1 << 32, u64(r) + 1}, zsp.DATA, .Value, v.stamp)
+					if ok {
+						testing.expectf(t, slice.equal(c.body, v.body), "seed %d round %d: row %d reads otherwise", seed, round, r)
+						found = i
+						break
+					}
+				}
+				testing.expectf(t, found >= 0 || len(vs) == 0 || !acked[r], "seed %d round %d: row %d lost what was acknowledged of it", seed, round, r)
+				for v in vs[found + 1:] {
+					delete(v.body)
+				}
+				resize(&vs, found + 1)
+				acked[r] = found >= 0
+			}
+			if testing.failed(t) {
+				break
+			}
+		}
+		header_cut += f.header_lost
+		zsp.store_close(&s)
+		close(&d)
+		if testing.failed(t) {
+			return
+		}
+	}
+	log.infof("%d syncs split, %d killed between commits of one, %d of them as a header was put", split, cut_between, header_cut)
+	testing.expectf(t, split >= 100 && cut_between >= 20 && header_cut >= 3, "%d syncs split, %d killed between commits of one, %d of them as a header was put", split, cut_between, header_cut)
+}
+
+// What disks keep in memory is the process's budget, shared among those open: each keeps its share, letting go of the
+// pages least lately used, branches among them, as one the disk opening read and nothing used since.
+@(test)
+memory_is_shared :: proc(t: ^testing.T) {
+	PAGE :: size_of(zsp.Page)
+	f: Fake
+	defer fake_destroy(&f)
+	d: Sql_Disk
+	options := Options{pages_most = 4 * PAGES_LEAST}
+	testing.expect(t, open(&d, fake_backend(&f), options))
+	disk := as_disk(&d)
+	// Branches the store let go of long ago, which only opening reads.
+	for no in zsp.Page_No(100) ..< 100 + 3 * PAGES_LEAST {
+		pg: zsp.Page
+		pg.level = 1
+		testing.expect(t, disk.page_write(&d, no, ([^]byte)(&pg)[:PAGE]))
+	}
+	testing.expect(t, disk.page_sync(&d))
+	reopen(t, &d, &f, options)
+	testing.expect_value(t, d.stats.branches, 3 * PAGES_LEAST)
+	// Other disks open beside it: its share is a quarter.
+	others: [3]Sql_Disk
+	stores: [3]Fake
+	for &o, i in others {
+		testing.expect(t, open(&o, fake_backend(&stores[i]), options))
+	}
+	defer for &o, i in others {
+		close(&o)
+		fake_destroy(&stores[i])
+	}
+	// Pages used now, the stale branches not.
+	for no in zsp.Page_No(10_000) ..< 10_000 + PAGES_LEAST / 2 {
+		pg: zsp.Page
+		testing.expect(t, disk.page_write(&d, no, ([^]byte)(&pg)[:PAGE]))
+	}
+	testing.expect(t, disk.page_sync(&d))
+	testing.expectf(t, len(d.pages) <= PAGES_LEAST, "%d pages kept, of a share of %d", len(d.pages), PAGES_LEAST)
+	for no in zsp.Page_No(10_000) ..< 10_000 + PAGES_LEAST / 2 {
+		testing.expectf(t, no in d.pages, "page %d, used last, is kept", no)
+	}
+	// What was let go of is read again when wanted.
+	f.requests = 0
+	testing.expect(t, disk.page(&d, 100) != nil)
+	testing.expect_value(t, f.requests, 1)
 	close(&d)
 }

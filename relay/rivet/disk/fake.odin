@@ -11,9 +11,10 @@ Fake :: struct {
 	pages:        map[zsp.Page_No]Fake_Page,
 	kept:         map[string][]byte,
 	fail:         bool, // every request, from now on
-	commits_left: int, // so many commits more succeed, then every request fails; 0 for no limit
+	failing:      int, // the commit that fails, counted from 1 from when this is set, and every request after it: 0 for none
 	requests:     int, // round trips, as each is one to the engine
 	commits:      int,
+	header_lost:  int, // commits made to fail that would have put a header page
 }
 
 Fake_Page :: struct {
@@ -30,10 +31,16 @@ fake_backend :: proc(f: ^Fake) -> Backend {
 			if f.fail {
 				return false
 			}
-			if f.commits_left > 0 {
-				f.commits_left -= 1
-				if f.commits_left == 0 {
+			if f.failing > 0 {
+				f.failing -= 1
+				if f.failing == 0 {
 					f.fail = true
+					for op in ops {
+						if op.kind == .Page_Put && op.at < zsp.HEADER_PAGES {
+							f.header_lost += 1
+							break
+						}
+					}
 					return false
 				}
 			}

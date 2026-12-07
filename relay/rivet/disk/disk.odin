@@ -5,7 +5,9 @@ engine and back (rivet's db.odin). So it keeps what it can in memory and asks as
   - what is written is kept here until a sync, and then all of it, log and pages alike, goes in one transaction, or in
     several in order should it be large (BATCH_MOST); nothing is said to be durable before the database has it;
   - pages are kept in memory once read or written, branches read all at once as the disk opens (find_free walks them);
-  - the log is read in blocks, kept for later reads, and what a sync made durable is kept as read already.
+  - the log is read in blocks, kept for later reads, and what a sync made durable is kept as read already;
+  - what is kept in memory is bounded for the process, not for each disk: one process serves every space of its pool, so
+    the budgets (Options) are shared evenly among the disks open in it, those least lately used let go of first.
 
 What the database holds is three tables (see Backend): the log, as the rows each sync appended, by where each begins;
 pages, by number, each with its level; and named values the relay keeps beside them, as its roster.
@@ -17,6 +19,7 @@ package sql_disk
 
 import "base:runtime"
 import "core:slice"
+import atomics "core:sync"
 import "libs:zsp/zsp"
 
 // Of the log, so much in one row at most: what is appended in one sync is cut into rows of this.
@@ -24,6 +27,10 @@ ROW_MOST :: 1 << 20
 // So much at most in one transaction: more, and a sync is several, one after another. Each request to the engine is one
 // message, and one of more than 16 MiB ends the envoy's connection (rivetdev/engine 3.1.2).
 BATCH_MOST :: 4 << 20
+// What one `keep` holds at most, in all: it is one transaction, which is one message to the engine. Two rosters, the one
+// before and the one now, and room to spare under 16 MiB for what the message says besides.
+KEEP_MOST :: 12 << 20
+#assert(2 * zsp.MAX_ROSTER <= KEEP_MOST)
 // And in one read of the log at most, its rows given whole: one row may begin before what was asked and one end past it.
 READ_MOST :: 4 << 20
 // The log is read, and kept, in blocks of this.
@@ -40,7 +47,7 @@ Op_Kind :: enum u8 {
 	Log_Cut, // everything of the log from `at` on goes
 	Log_Drop, // segment `at` goes
 	Page_Put, // page `at`, of `level`
-	Keep, // `name` is `bytes`; none, with no bytes
+	Keep, // `name` is `bytes`; none, with no bytes: keep's together in a transaction of their own, and FORMAT in every one
 }
 
 Op :: struct {
@@ -70,6 +77,19 @@ Backend :: struct {
 // Pages read at once as the disk opens, so many in a request.
 BRANCHES_AT_ONCE :: 512
 
+// A page kept, and when it was last given out.
+Cached :: struct {
+	page: [zsp.PAGE_SIZE]byte,
+	used: u64,
+}
+
+// Disks open in the process, among which Options' budgets are shared.
+@(private)
+open_disks: int
+// What each disk keeps at least, however many are open: a few branches' worth, and a few blocks.
+PAGES_LEAST :: 256
+BLOCKS_LEAST :: 16 * BLOCK
+
 Block :: struct {
 	bytes: [dynamic]byte, // from the block's start: what is durable of it
 	used:  u64,
@@ -88,12 +108,13 @@ Sql_Disk :: struct {
 	durable:     map[u64]u64, // and where what the database holds of it ends
 	fresh:       map[u64]^Fresh,
 	ops:         [dynamic]Op, // cuts, drops and pages, in order, since the last sync: the log's bytes are in `fresh`
-	pages:       map[zsp.Page_No]^zsp.Page,
+	pages:       map[zsp.Page_No]^Cached,
 	absent:      map[zsp.Page_No]struct{}, // known not there
-	pages_most:  int, // past which pages of level 0 are let go of at a page sync
+	pages_most:  int, // the process's, past which pages are let go of at a page sync (see pages_rest)
 	blocks:      map[u64]^Block,
 	block_bytes: int,
-	blocks_most: int, // bytes
+	blocks_most: int, // the process's, in bytes
+	counted:     bool, // among open_disks
 	tick:        u64,
 	stats:       Stats,
 }
@@ -108,8 +129,11 @@ Stats :: struct {
 }
 
 Options :: struct {
-	pages_most:  int, // pages kept in memory, past which leaves are let go of at each page sync: 0 for 65536 (256 MiB)
-	blocks_most: int, // bytes of the log kept in memory: 0 for 32 MiB
+	// Pages kept in memory by every disk open in the process together, each disk keeping its share and at least PAGES_LEAST:
+	// 0 for 65536 (256 MiB).
+	pages_most:  int,
+	// Bytes of the log kept in memory by them together, the same way: 0 for 64 MiB.
+	blocks_most: int,
 }
 
 // Reads what the disk needs to begin with: where the log ends, and every branch. False if the backend failed, or what it
@@ -117,7 +141,9 @@ Options :: struct {
 open :: proc(d: ^Sql_Disk, backend: Backend, options := Options{}) -> bool {
 	d^ = {backend = backend}
 	d.pages_most = options.pages_most if options.pages_most > 0 else 65536
-	d.blocks_most = options.blocks_most if options.blocks_most > 0 else 32 << 20
+	d.blocks_most = options.blocks_most if options.blocks_most > 0 else 64 << 20
+	atomics.atomic_add(&open_disks, 1)
+	d.counted = true
 	format, found, ok := backend.kept(backend.data, FORMAT, context.temp_allocator)
 	if !ok || found && string(format) != FORMAT_VERSION {
 		return false
@@ -155,8 +181,11 @@ open :: proc(d: ^Sql_Disk, backend: Backend, options := Options{}) -> bool {
 
 // Lets go of everything; what was not synced is lost.
 close :: proc(d: ^Sql_Disk) {
-	for _, pg in d.pages {
-		free(pg)
+	if d.counted {
+		atomics.atomic_sub(&open_disks, 1)
+	}
+	for _, c in d.pages {
+		free(c)
 	}
 	for _, f in d.fresh {
 		delete(f.bytes)
@@ -219,14 +248,31 @@ as_disk :: proc(d: ^Sql_Disk) -> zsp.Disk {
 	}
 }
 
-// Keeps named values, with everything written so far, in one transaction: durable once it returns true. A value of nil
-// is none.
-keep :: proc(d: ^Sql_Disk, names: []string, values: [][]byte) -> bool {
+// Keeps named values, all of them or none, in a transaction of their own once everything written before is durable:
+// durable once it returns true. A value of nil is none. Values of more than KEEP_MOST in all are refused, the disk going
+// on as it was (too_large); anything else that fails has failed the disk.
+keep :: proc(d: ^Sql_Disk, names: []string, values: [][]byte) -> (ok: bool, too_large: bool) {
 	assert(len(names) == len(values))
-	for name, i in names {
-		append(&d.ops, Op{kind = .Keep, name = name, bytes = slice.clone(values[i])})
+	total := 0
+	for v in values {
+		total += len(v)
 	}
-	return sync(d)
+	if total > KEEP_MOST {
+		return false, true
+	}
+	sync(d) or_return
+	ops := make([dynamic]Op, 0, len(names) + 1, context.temp_allocator)
+	append(&ops, Op{kind = .Keep, name = FORMAT, bytes = transmute([]byte)string(FORMAT_VERSION)})
+	for name, i in names {
+		append(&ops, Op{kind = .Keep, name = name, bytes = values[i]})
+	}
+	if !d.backend.commit(d.backend.data, ops[:]) {
+		d.failed = true
+		return false, false
+	}
+	d.stats.commits += 1
+	d.stats.committed += total
+	return true, false
 }
 
 // A named value kept, in the context's temporary memory.
@@ -316,6 +362,11 @@ log_truncate :: proc(d: ^Sql_Disk, off: u64) {
 	for seg in segs {
 		switch {
 		case seg > cut:
+			delete_key(&d.ends, seg)
+			fresh_forget(d, seg)
+		case seg == cut && off == seg * zsp.SEGMENT:
+			// Cut to nothing: a segment no more, as host/disk.odin's empty files are none, and as the database has it
+			// once it holds no row of it.
 			delete_key(&d.ends, seg)
 			fresh_forget(d, seg)
 		case seg == cut && d.ends[seg] > off:
@@ -502,7 +553,8 @@ blocks_forget :: proc(d: ^Sql_Disk, lo, hi: u64) {
 // Lets go of the blocks least lately used, past the budget, down to three quarters of it.
 @(private)
 blocks_rest :: proc(d: ^Sql_Disk) {
-	if d.block_bytes <= d.blocks_most {
+	most := share(d.blocks_most, BLOCKS_LEAST)
+	if d.block_bytes <= most {
 		return
 	}
 	Use :: struct {
@@ -514,7 +566,7 @@ blocks_rest :: proc(d: ^Sql_Disk) {
 	}
 	slice.sort_by(uses[:], proc(x, y: Use) -> bool {return x.used < y.used})
 	for u in uses {
-		if d.block_bytes <= d.blocks_most / 4 * 3 {
+		if d.block_bytes <= most / 4 * 3 {
 			break
 		}
 		blocks_forget(d, u.b * BLOCK, u.b * BLOCK + 1)
@@ -523,8 +575,10 @@ blocks_rest :: proc(d: ^Sql_Disk) {
 
 @(private)
 page :: proc(d: ^Sql_Disk, no: zsp.Page_No) -> ^zsp.Page {
-	if pg, ok := d.pages[no]; ok {
-		return pg
+	if c, ok := d.pages[no]; ok {
+		d.tick += 1
+		c.used = d.tick
+		return (^zsp.Page)(&c.page)
 	}
 	if d.failed || no in d.absent {
 		return nil
@@ -545,16 +599,17 @@ page :: proc(d: ^Sql_Disk, no: zsp.Page_No) -> ^zsp.Page {
 
 @(private)
 page_keep :: proc(d: ^Sql_Disk, no: zsp.Page_No, bytes: []byte) -> ^zsp.Page {
-	pg := d.pages[no]
-	if pg == nil {
-		pg = (^zsp.Page)(raw_data(make([]byte, zsp.PAGE_SIZE)))
-		d.pages[no] = pg
+	c := d.pages[no]
+	if c == nil {
+		c = new(Cached)
+		d.pages[no] = c
 	}
-	b := ([^]byte)(pg)[:zsp.PAGE_SIZE]
-	n := copy(b, bytes)
-	slice.zero(b[n:])
+	n := copy(c.page[:], bytes)
+	slice.zero(c.page[n:])
+	d.tick += 1
+	c.used = d.tick
 	delete_key(&d.absent, no)
-	return pg
+	return (^zsp.Page)(&c.page)
 }
 
 @(private)
@@ -564,30 +619,45 @@ page_write :: proc(d: ^Sql_Disk, no: zsp.Page_No, bytes: []byte) -> bool {
 	}
 	page_keep(d, no, bytes)
 	// Header pages are kept as of level 1, as every branch is, so that the disk reads them all as it opens.
-	level := u16(1) if no < zsp.HEADER_PAGES else d.pages[no].level
+	level := u16(1) if no < zsp.HEADER_PAGES else (^zsp.Page)(&d.pages[no].page).level
 	append(&d.ops, Op{kind = .Page_Put, at = no, level = level, bytes = slice.clone(bytes)})
 	return true
 }
 
-// At a page sync, nothing returned by `page` before is used again: leaves are let go of, past the budget.
+// At a page sync, nothing returned by `page` before is used again: past the disk's share, pages are let go of, those
+// least lately used first, down to three quarters of it. Branches as well as leaves: those the store goes through are
+// used at every turn, and one it has let go of, which only the disk opening read, is used never.
 @(private)
 pages_rest :: proc(d: ^Sql_Disk) {
-	if len(d.pages) <= d.pages_most {
+	most := share(d.pages_most, PAGES_LEAST)
+	if len(d.pages) <= most {
 		return
 	}
-	gone := make([dynamic]zsp.Page_No, context.temp_allocator)
-	for no, pg in d.pages {
-		if pg.level == 0 && no >= zsp.HEADER_PAGES {
-			append(&gone, no)
+	Use :: struct {
+		no:   zsp.Page_No,
+		used: u64,
+	}
+	uses := make([dynamic]Use, 0, len(d.pages), context.temp_allocator)
+	for no, c in d.pages {
+		if no >= zsp.HEADER_PAGES {
+			append(&uses, Use{no, c.used})
 		}
-		if len(d.pages) - len(gone) <= d.pages_most / 4 * 3 {
+	}
+	slice.sort_by(uses[:], proc(x, y: Use) -> bool {return x.used < y.used})
+	for u in uses {
+		if len(d.pages) <= most / 4 * 3 {
 			break
 		}
+		free(d.pages[u.no])
+		delete_key(&d.pages, u.no)
 	}
-	for no in gone {
-		free(d.pages[no])
-		delete_key(&d.pages, no)
-	}
+}
+
+// A disk's share of a budget for the process: an even one, of the disks open now, and at least `least` (or the whole
+// budget, should that be less).
+@(private)
+share :: proc(budget, least: int) -> int {
+	return max(budget / max(atomics.atomic_load(&open_disks), 1), min(budget, least))
 }
 
 // Everything written since the last sync, made durable, in order: cuts, drops, pages and named values as they came, then
