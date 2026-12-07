@@ -679,7 +679,7 @@ bench)
 	;;
 nat) odin build zspd -out:build/zspd -debug $STRICT && sudo tests/nat.sh && sudo env NAT_B=--random-fully EXPECT_RELAY=1 tests/nat.sh &&
 	odin build host -build-mode:test -out:build/v6-made-test $STRICT -define:ODIN_TEST_NAMES=host.v6_on_a_made_network && sudo tests/v6_privacy.sh ;;
-odin-release) # the Odin release pinned in odin.toml, as CI installs it: none found is a failure, not the newest
+odin-release) # the Odin release pinned in odin.toml, which opm installs: none found is a failure, not the newest
 	release=$(toml toolchain version)
 	[ -n "$release" ] && echo "$release"
 	;;

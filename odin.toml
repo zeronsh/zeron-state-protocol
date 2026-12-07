@@ -20,6 +20,6 @@ src = "zspd"
 # ./x's $STRICT, which ./x check holds this to. The ring of 256: see x.
 flags = ["-vet", "-strict-style", "-define:ODIN_NBIO_QUEUE_SIZE=256"]
 
-# The one place the Odin release is pinned (docs/odin.md): CI installs it (`./x odin-release`), and opm builds with it.
+# The one place the Odin release is pinned (docs/odin.md): opm installs it, in CI too (.github/actions/opm), and builds with it.
 [toolchain]
 version = "dev-2026-12"

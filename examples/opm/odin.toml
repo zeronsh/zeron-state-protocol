@@ -1,7 +1,7 @@
 # A project that depends on ZSP through opm: see src/main.odin, and "Using ZSP from another Odin project" in README.md.
 # Elsewhere the dependency would be ZSP's repository:
 #
-#     zsp = { git = "https://github.com/zeronsh/zeron-state-protocol", branch = "main" }
+#     zsp = { git = "https://github.com/zeronsh/zeron-state-protocol", version = "v0.1.0" }
 #
 # and the project would pin its own [toolchain]. This one builds with the compiler ZSP's tests run with (`odin`, or
 # $ODIN), so that ZSP's pin is said in one place.
