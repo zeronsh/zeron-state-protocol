@@ -120,8 +120,8 @@ serve :: proc(registry: ^rivet.Registry, config: rivet.Config, front: relay.Fron
 // handles it then (rivet's, which drains, once serving). Both are blocked here, before any other thread is started, and
 // so in every thread but that one.
 stop_signals :: proc() -> (stop: net.TCP_Socket, ok: bool) {
-	pair: [2]posix.FD
-	if posix.socketpair(.UNIX, .STREAM, posix.Protocol(0), &pair) != .OK {
+	pair, made := stop_pair()
+	if !made {
 		log.warnf("cannot watch for SIGTERM: %s; the front takes connections until the program ends", posix.strerror(posix.errno()))
 		return
 	}
