@@ -12,3 +12,7 @@ rivet = { git = "https://github.com/zeronsh/rivet", version = "v0.4.0" }
 [build]
 src = "src"
 flags = ["-vet", "-strict-style", "-define:ODIN_NBIO_QUEUE_SIZE=256"]
+
+# The Odin release the root odin.toml pins, which opm installs and builds with: odinlibs v0.2.3 needs it.
+[toolchain]
+version = "dev-2026-12"
