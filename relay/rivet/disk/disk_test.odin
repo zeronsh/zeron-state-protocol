@@ -1,0 +1,381 @@
+package sql_disk
+
+import "core:math/rand"
+import "core:slice"
+import "core:testing"
+import "libs:zsp/zsp"
+
+SEEDS :: #config(DISK_SEEDS, 40)
+
+// The model a disk is held to: zsp's own disk in memory, as the system shows it (`seen`), and as it was at the last sync
+// (`kept`), which is what a process killed finds again.
+@(private = "file")
+Model :: struct {
+	seen, kept: zsp.Memory_Disk,
+}
+
+@(private = "file")
+memory_clone :: proc(into, from: ^zsp.Memory_Disk) {
+	zsp.memory_disk_destroy(into)
+	into^ = {}
+	for seg, b in from.log {
+		into.log[seg] = slice.clone_to_dynamic(b[:])
+	}
+	for no, pg in from.pages {
+		into.pages[no] = new_clone(pg^)
+	}
+}
+
+// Where the model's log ends: Memory_Disk keeps a segment emptied by a cut, and says the log reaches its start, as a disk
+// that removes it does not.
+@(private = "file")
+model_end :: proc(m: ^zsp.Memory_Disk) -> (end: u64) {
+	for seg, b in m.log {
+		if len(b) > 0 {
+			end = max(end, seg * zsp.SEGMENT + u64(len(b)))
+		}
+	}
+	return
+}
+
+@(private = "file")
+reopen :: proc(t: ^testing.T, d: ^Sql_Disk, f: ^Fake, options := Options{}) {
+	close(d)
+	testing.expect(t, open(d, fake_backend(f), options), "the disk opens again")
+}
+
+// Whatever is done, in whatever order, a disk reads as zsp's own in memory does; and killed, as that did at its last sync.
+@(test)
+reads_as_memory_does :: proc(t: ^testing.T) {
+	for seed in 0 ..< SEEDS {
+		state := rand.create(u64(seed) + 1)
+		context.random_generator = rand.default_random_generator(&state)
+		f: Fake
+		defer fake_destroy(&f)
+		d: Sql_Disk
+		// Small budgets, so that blocks and pages are let go of and read again.
+		options := Options{pages_most = 8, blocks_most = 4 * BLOCK}
+		testing.expect(t, open(&d, fake_backend(&f), options))
+		m: Model
+		defer {
+			zsp.memory_disk_destroy(&m.seen)
+			zsp.memory_disk_destroy(&m.kept)
+		}
+		disk, seen := as_disk(&d), zsp.memory_disk(&m.seen)
+		for _ in 0 ..< 400 {
+			end := model_end(&m.seen)
+			switch r := rand.int_max(100); {
+			case r < 40:
+				// Appended, mostly; now and then from the next segment on, or over what is there, or past the end.
+				off := end
+				switch rand.int_max(10) {
+				case 0:
+					off = (end / zsp.SEGMENT + 1) * zsp.SEGMENT
+				case 1:
+					off = end - min(end % zsp.SEGMENT, u64(rand.int_max(3000)))
+				case 2:
+					off = end + u64(rand.int_max(100))
+				}
+				n := 1 + rand.int_max(5000 if rand.int_max(20) > 0 else 300_000)
+				n = min(n, int(zsp.SEGMENT - off % zsp.SEGMENT))
+				bytes := make([]byte, n, context.temp_allocator)
+				for &b in bytes {
+					b = byte(rand.uint32())
+				}
+				testing.expect(t, disk.log_write(&d, off, bytes))
+				seen.log_write(&m.seen, off, bytes)
+			case r < 45:
+				off := u64(rand.int63_max(i64(end) + 1))
+				disk.log_truncate(&d, off)
+				seen.log_truncate(&m.seen, off)
+			case r < 48:
+				seg := u64(rand.int63_max(i64(end / zsp.SEGMENT) + 1))
+				disk.log_drop(&d, seg)
+				seen.log_drop(&m.seen, seg)
+			case r < 60:
+				no := zsp.Page_No(rand.int_max(40))
+				pg: zsp.Page
+				pg.level = u16(rand.int_max(3))
+				pg.count = u16(rand.int_max(50))
+				pg.number = rand.uint64()
+				bytes := ([^]byte)(&pg)[:size_of(zsp.Page)]
+				testing.expect(t, disk.page_write(&d, no, bytes))
+				seen.page_write(&m.seen, no, bytes)
+			case r < 70:
+				if rand.int_max(2) == 0 {
+					testing.expect(t, disk.log_sync(&d))
+				} else {
+					testing.expect(t, disk.page_sync(&d))
+				}
+				memory_clone(&m.kept, &m.seen)
+			case r < 75:
+				reopen(t, &d, &f, options)
+				memory_clone(&m.seen, &m.kept)
+			case:
+				hi := end + 2000
+				off := u64(rand.int63_max(i64(hi) + 1))
+				n := 1 + rand.int_max(8000 if rand.int_max(10) > 0 else 600_000)
+				want := make([]byte, n, context.temp_allocator)
+				got := make([]byte, n, context.temp_allocator)
+				w, g := seen.log_read(&m.seen, off, want), disk.log_read(&d, off, got)
+				testing.expectf(t, w == g, "seed %d: a read of %d at %d is %v, not %v", seed, n, off, g, w)
+				if w == .Read && g == .Read {
+					testing.expectf(t, slice.equal(want, got), "seed %d: a read of %d at %d reads otherwise", seed, n, off)
+				}
+			}
+			e1 := model_end(&m.seen)
+			e2, k2 := disk.log_end(&d)
+			testing.expectf(t, k2 && e1 == e2, "seed %d: the log ends at %d, not %d", seed, e2, e1)
+			for no in zsp.Page_No(0) ..< 40 {
+				a, b := seen.page(&m.seen, no), disk.page(&d, no)
+				testing.expectf(t, (a == nil) == (b == nil), "seed %d: page %d there: %v, not %v", seed, no, b != nil, a != nil)
+				if a != nil && b != nil {
+					testing.expectf(t, slice.equal(([^]byte)(a)[:size_of(zsp.Page)], ([^]byte)(b)[:size_of(zsp.Page)]), "seed %d: page %d reads otherwise", seed, no)
+				}
+			}
+			if testing.failed(t) {
+				break
+			}
+			free_all(context.temp_allocator)
+		}
+		close(&d)
+		if testing.failed(t) {
+			return
+		}
+	}
+}
+
+// A row of its own, each: a value, or placed in one of a few lists.
+@(private = "file")
+cell :: proc(time: u64, size: int) -> zsp.Cell {
+	body := make([]byte, max(size, 24), context.temp_allocator)
+	for &b in body {
+		b = byte(rand.uint32())
+	}
+	c := zsp.Cell{row = {1 << 32, time}, slot = zsp.DATA, kind = .Value, stamp = {time, 0}, body = body}
+	if rand.int_max(3) == 0 {
+		c.kind, c.slot = .Place, zsp.PLACE
+		zsp.put_u64(body, 1 << 32 | u64(rand.int_max(5)))
+		zsp.put_u64(body[8:], 1)
+		zsp.put_u64(body[16:], u64(rand.int_max(10)))
+	}
+	return c
+}
+
+// A store kept on it holds every commit that was synced, through checkpoints, rolls, and processes killed at any
+// moment, and the same as a store in memory does.
+@(test)
+a_store_loses_nothing_synced :: proc(t: ^testing.T) {
+	for seed in 0 ..< max(SEEDS / 4, 1) {
+		state := rand.create(u64(seed) + 100)
+		context.random_generator = rand.default_random_generator(&state)
+		f: Fake
+		defer fake_destroy(&f)
+		d: Sql_Disk
+		testing.expect(t, open(&d, fake_backend(&f)))
+		s, ref: zsp.Store
+		m: zsp.Memory_Disk
+		defer zsp.memory_disk_destroy(&m)
+		testing.expect(t, zsp.store_open(&s, as_disk(&d)))
+		testing.expect(t, zsp.store_open(&ref, zsp.memory_disk(&m)))
+		acked: [dynamic]zsp.Cell
+		pending: [dynamic]zsp.Cell
+		defer {
+			for a in acked {
+				delete(a.body)
+			}
+			for a in pending {
+				delete(a.body)
+			}
+			delete(acked)
+			delete(pending)
+		}
+		time := u64(1)
+		for round in 0 ..< 300 {
+			cells: [4]zsp.Cell
+			for &c in cells {
+				time += 1
+				c = cell(time, 1 + rand.int_max(6000))
+				kept := c
+				kept.body = slice.clone(c.body)
+				append(&pending, kept)
+			}
+			testing.expect_value(t, zsp.store_commit(&s, cells[:]), 4)
+			testing.expect_value(t, zsp.store_commit(&ref, cells[:]), 4)
+			switch r := rand.int_max(20); {
+			case r < 8:
+				testing.expect(t, zsp.store_sync(&s))
+				testing.expect(t, zsp.store_sync(&ref))
+				append(&acked, ..pending[:])
+				clear(&pending)
+			case r < 10:
+				testing.expect(t, zsp.store_checkpoint(&s))
+				testing.expect(t, zsp.store_checkpoint(&ref))
+				append(&acked, ..pending[:])
+				clear(&pending)
+			case r < 12:
+				// Killed: as the store was at its last sync, whatever it had flushed since.
+				if rand.int_max(2) == 0 {
+					testing.expect(t, zsp.store_flush(&s))
+				}
+				zsp.store_close(&s)
+				reopen(t, &d, &f)
+				testing.expect(t, zsp.store_open(&s, as_disk(&d)), "the store opens again")
+				for a in pending {
+					delete(a.body)
+				}
+				clear(&pending)
+				// And the store in memory as it would have been, from what was synced alone.
+				zsp.store_close(&ref)
+				zsp.memory_disk_destroy(&m)
+				m = {}
+				testing.expect(t, zsp.store_open(&ref, zsp.memory_disk(&m)))
+				for a in acked {
+					_ = zsp.store_commit(&ref, {a})
+				}
+				testing.expect(t, zsp.store_sync(&ref))
+			}
+			if round % 10 == 0 || round == 299 {
+				for a in acked {
+					c, ok := zsp.store_cell(&s, a.row, a.slot, a.kind, a.stamp)
+					testing.expectf(t, ok && slice.equal(c.body, a.body), "seed %d round %d: a synced cell of row %v is lost", seed, round, a.row)
+					if !ok {
+						break
+					}
+				}
+				testing.expect_value(t, zsp.store_range(&s, zsp.KEY_MIN, zsp.KEY_MAX), zsp.store_range(&ref, zsp.KEY_MIN, zsp.KEY_MAX))
+			}
+			testing.expect(t, !s.failed, "the store has not failed")
+			if testing.failed(t) {
+				break
+			}
+			free_all(context.temp_allocator)
+		}
+		zsp.store_close(&s)
+		zsp.store_close(&ref)
+		close(&d)
+		if testing.failed(t) {
+			return
+		}
+	}
+}
+
+// Asked of the database: a sync, one transaction, or several of at most BATCH_MOST; opening, a request for where the log
+// ends, one for the format, and one for every BRANCHES_AT_ONCE branches; and a log read, READ_MOST at most a request.
+@(test)
+few_round_trips :: proc(t: ^testing.T) {
+	when zsp.SEGMENT < 16 << 20 {
+		return // it writes 10 MiB to one segment
+	}
+	f: Fake
+	defer fake_destroy(&f)
+	d: Sql_Disk
+	testing.expect(t, open(&d, fake_backend(&f)))
+	testing.expect_value(t, f.requests, 3)
+	disk := as_disk(&d)
+	big := make([]byte, 10 << 20)
+	defer delete(big)
+	for &b, i in big {
+		b = byte(i * 7)
+	}
+	testing.expect(t, disk.log_write(&d, 0, big))
+	for no in zsp.Page_No(0) ..< 1500 {
+		pg: zsp.Page
+		pg.level = 1 if no % 3 == 0 else 0
+		testing.expect(t, disk.page_write(&d, no, ([^]byte)(&pg)[:size_of(zsp.Page)]))
+	}
+	f.requests = 0
+	testing.expect(t, disk.page_sync(&d))
+	testing.expectf(t, f.requests >= 3 && f.requests <= 4, "a sync of 10 MiB and 1500 pages took %d requests", f.requests)
+	for off, row in f.rows {
+		testing.expect(t, len(row) <= ROW_MOST && off % ROW_MOST == 0)
+	}
+	f.requests = 0
+	reopen(t, &d, &f)
+	// The format, the log's end, and 501 pages: 500 branches, the first of them a header, and the other header.
+	testing.expect_value(t, f.requests, 3)
+	testing.expect_value(t, d.stats.branches, 501)
+	f.requests = 0
+	got := make([]byte, len(big))
+	defer delete(got)
+	testing.expect_value(t, disk.log_read(&d, 0, got), zsp.Log_Read.Read)
+	testing.expect(t, slice.equal(got, big))
+	testing.expect_value(t, f.requests, 3)
+	// Read again, from memory, as far as the budget holds it.
+	f.requests = 0
+	testing.expect_value(t, disk.log_read(&d, 10 << 20 - 1000, got[:1000]), zsp.Log_Read.Read)
+	testing.expect_value(t, f.requests, 0)
+	// What a sync made durable is read from memory too.
+	testing.expect(t, disk.log_write(&d, 10 << 20, big[:100]))
+	testing.expect(t, disk.log_sync(&d))
+	f.requests = 0
+	testing.expect_value(t, disk.log_read(&d, 10 << 20 - 50, got[:150]), zsp.Log_Read.Read)
+	testing.expect_value(t, f.requests, 0)
+	close(&d)
+}
+
+// A transaction that fails says the sync failed, and every call after it fails; nothing it held is there after, nor
+// anything after it, and all before it is.
+@(test)
+a_failed_commit_is_said :: proc(t: ^testing.T) {
+	f: Fake
+	defer fake_destroy(&f)
+	d: Sql_Disk
+	testing.expect(t, open(&d, fake_backend(&f)))
+	disk := as_disk(&d)
+	testing.expect(t, disk.log_write(&d, 0, {1, 2, 3}))
+	testing.expect(t, disk.log_sync(&d))
+	f.commits_left = 1
+	testing.expect(t, disk.log_write(&d, 3, {4, 5}))
+	testing.expect(t, !disk.log_sync(&d))
+	testing.expect(t, !disk.log_write(&d, 5, {6}))
+	b: [3]byte
+	testing.expect_value(t, disk.log_read(&d, 0, b[:]), zsp.Log_Read.Failed)
+	_, known := disk.log_end(&d)
+	testing.expect(t, !known)
+	testing.expect(t, !disk.page_sync(&d))
+	f.fail = false
+	reopen(t, &d, &f)
+	end, _ := disk.log_end(&d)
+	testing.expect_value(t, end, 3)
+	testing.expect_value(t, disk.log_read(&d, 0, b[:]), zsp.Log_Read.Read)
+	testing.expect_value(t, b, [3]byte{1, 2, 3})
+	// A read that fails is not taken for nothing there.
+	f.fail = true
+	pg := disk.page(&d, 7)
+	testing.expect(t, pg == nil && d.failed)
+	close(&d)
+	// Nor does a disk open on what it cannot read, nor on what another format kept.
+	testing.expect(t, !open(&d, fake_backend(&f)))
+	close(&d)
+	f.fail = false
+	delete(f.kept[FORMAT])
+	f.kept[FORMAT] = slice.clone([]byte{'x'})
+	testing.expect(t, !open(&d, fake_backend(&f)))
+	close(&d)
+}
+
+// Named values are kept with everything written before, in the same transaction.
+@(test)
+kept_with_what_was_written :: proc(t: ^testing.T) {
+	f: Fake
+	defer fake_destroy(&f)
+	d: Sql_Disk
+	testing.expect(t, open(&d, fake_backend(&f)))
+	disk := as_disk(&d)
+	testing.expect(t, disk.log_write(&d, 0, {9, 9}))
+	f.requests = 0
+	testing.expect(t, keep(&d, {"roster.old", "roster"}, {{1}, {2, 2}}))
+	testing.expect_value(t, f.requests, 1)
+	reopen(t, &d, &f)
+	old, found, ok := kept(&d, "roster.old")
+	testing.expect(t, found && ok && slice.equal(old, []byte{1}))
+	roster, _, _ := kept(&d, "roster")
+	testing.expect(t, slice.equal(roster, []byte{2, 2}))
+	end, _ := disk.log_end(&d)
+	testing.expect_value(t, end, 2)
+	testing.expect(t, keep(&d, {"roster.old"}, {nil}))
+	_, found, ok = kept(&d, "roster.old")
+	testing.expect(t, ok && !found)
+	close(&d)
+}

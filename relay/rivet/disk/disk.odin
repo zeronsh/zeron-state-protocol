@@ -1,0 +1,660 @@
+/*
+A zsp.Disk kept in a database that is a round trip away, as a Rivet actor's SQLite is: every statement goes to the
+engine and back (rivet's db.odin). So it keeps what it can in memory and asks as seldom as it can:
+
+  - what is written is kept here until a sync, and then all of it, log and pages alike, goes in one transaction, or in
+    several in order should it be large (BATCH_MOST); nothing is said to be durable before the database has it;
+  - pages are kept in memory once read or written, branches read all at once as the disk opens (find_free walks them);
+  - the log is read in blocks, kept for later reads, and what a sync made durable is kept as read already.
+
+What the database holds is three tables (see Backend): the log, as the rows each sync appended, by where each begins;
+pages, by number, each with its level; and named values the relay keeps beside them, as its roster.
+
+The database is reached through a Backend: ../relay's is the actor's SQLite, and fake.odin's, which the tests here use,
+is memory that can lose what was not committed, as a process killed does.
+*/
+package sql_disk
+
+import "base:runtime"
+import "core:slice"
+import "libs:zsp/zsp"
+
+// Of the log, so much in one row at most: what is appended in one sync is cut into rows of this.
+ROW_MOST :: 1 << 20
+// So much at most in one transaction: more, and a sync is several, one after another. Each request to the engine is one
+// message, and one of more than 16 MiB ends the envoy's connection (rivetdev/engine 3.1.2).
+BATCH_MOST :: 4 << 20
+// And in one read of the log at most, its rows given whole: one row may begin before what was asked and one end past it.
+READ_MOST :: 4 << 20
+// The log is read, and kept, in blocks of this.
+BLOCK :: 64 << 10
+#assert(zsp.SEGMENT % BLOCK == 0, "a segment is a whole number of blocks")
+#assert(ROW_MOST <= READ_MOST)
+
+// Named values kept beside the store, by Disk.keep: the format of what is kept, first.
+FORMAT :: "format"
+FORMAT_VERSION :: "zsp-sql-disk-1"
+
+Op_Kind :: enum u8 {
+	Log_Put, // bytes, appended at `at`: a row of the log
+	Log_Cut, // everything of the log from `at` on goes
+	Log_Drop, // segment `at` goes
+	Page_Put, // page `at`, of `level`
+	Keep, // `name` is `bytes`; none, with no bytes
+}
+
+Op :: struct {
+	kind:  Op_Kind,
+	at:    u64,
+	level: u16,
+	name:  string,
+	bytes: []byte,
+}
+
+Backend :: struct {
+	data:      rawptr,
+	// All or nothing: true once every op is durable, in order.
+	commit:    proc(data: rawptr, ops: []Op) -> bool,
+	// Each segment's end: where the last row of the log in it ends.
+	log_ends:  proc(data: rawptr, into: ^map[u64]u64) -> bool,
+	// The rows that hold what lies from `lo` up to `hi`, each whole, in order, from the one `lo` is in: each by where it
+	// begins and its bytes, which may be the context's temporary memory.
+	log_rows:  proc(data: rawptr, lo, hi: u64, each: proc(data: rawptr, off: u64, bytes: []byte), each_data: rawptr) -> bool,
+	// Pages of levels above zero, and header pages, which are kept as of level 1: those numbered from `from` on, in order,
+	// at most `most` of them, each with its bytes, which may be the context's temporary memory. How many it gave.
+	branches:  proc(data: rawptr, from: zsp.Page_No, most: int, each: proc(data: rawptr, no: zsp.Page_No, bytes: []byte), each_data: rawptr) -> (n: int, ok: bool),
+	page_read: proc(data: rawptr, no: zsp.Page_No, into: []byte) -> (found: bool, ok: bool),
+	kept:      proc(data: rawptr, name: string, allocator: runtime.Allocator) -> (bytes: []byte, found: bool, ok: bool),
+}
+
+// Pages read at once as the disk opens, so many in a request.
+BRANCHES_AT_ONCE :: 512
+
+Block :: struct {
+	bytes: [dynamic]byte, // from the block's start: what is durable of it
+	used:  u64,
+}
+
+// What a segment has had written to it since the last sync: everything of it from `from` on.
+Fresh :: struct {
+	from:  u64,
+	bytes: [dynamic]byte,
+}
+
+Sql_Disk :: struct {
+	backend:     Backend,
+	failed:      bool,
+	ends:        map[u64]u64, // of each segment, where what is written of it ends, synced or not
+	durable:     map[u64]u64, // and where what the database holds of it ends
+	fresh:       map[u64]^Fresh,
+	ops:         [dynamic]Op, // cuts, drops and pages, in order, since the last sync: the log's bytes are in `fresh`
+	pages:       map[zsp.Page_No]^zsp.Page,
+	absent:      map[zsp.Page_No]struct{}, // known not there
+	pages_most:  int, // past which pages of level 0 are let go of at a page sync
+	blocks:      map[u64]^Block,
+	block_bytes: int,
+	blocks_most: int, // bytes
+	tick:        u64,
+	stats:       Stats,
+}
+
+Stats :: struct {
+	commits:    int, // transactions
+	committed:  int, // bytes in them
+	log_reads:  int, // requests
+	log_read:   int, // bytes asked for
+	page_reads: int,
+	branches:   int, // pages read as the disk opened
+}
+
+Options :: struct {
+	pages_most:  int, // pages kept in memory, past which leaves are let go of at each page sync: 0 for 65536 (256 MiB)
+	blocks_most: int, // bytes of the log kept in memory: 0 for 32 MiB
+}
+
+// Reads what the disk needs to begin with: where the log ends, and every branch. False if the backend failed, or what it
+// holds is of another format. `d` is the backend's to call back into until `close`.
+open :: proc(d: ^Sql_Disk, backend: Backend, options := Options{}) -> bool {
+	d^ = {backend = backend}
+	d.pages_most = options.pages_most if options.pages_most > 0 else 65536
+	d.blocks_most = options.blocks_most if options.blocks_most > 0 else 32 << 20
+	format, found, ok := backend.kept(backend.data, FORMAT, context.temp_allocator)
+	if !ok || found && string(format) != FORMAT_VERSION {
+		return false
+	}
+	ends := make(map[u64]u64, context.temp_allocator)
+	backend.log_ends(backend.data, &ends) or_return
+	for seg, end in ends {
+		d.ends[seg] = end
+		d.durable[seg] = end
+	}
+	Into :: struct {
+		d:    ^Sql_Disk,
+		next: zsp.Page_No,
+	}
+	into := Into{d = d}
+	for {
+		n := backend.branches(backend.data, into.next, BRANCHES_AT_ONCE, proc(data: rawptr, no: zsp.Page_No, bytes: []byte) {
+			into := (^Into)(data)
+			page_keep(into.d, no, bytes)
+			into.next = no + 1
+			into.d.stats.branches += 1
+		}, &into) or_return
+		if n < BRANCHES_AT_ONCE {
+			break
+		}
+	}
+	// Header pages not given are none: asked for at once as the store opens.
+	for no in zsp.Page_No(0) ..< zsp.HEADER_PAGES {
+		if no not_in d.pages {
+			d.absent[no] = {}
+		}
+	}
+	return true
+}
+
+// Lets go of everything; what was not synced is lost.
+close :: proc(d: ^Sql_Disk) {
+	for _, pg in d.pages {
+		free(pg)
+	}
+	for _, f in d.fresh {
+		delete(f.bytes)
+		free(f)
+	}
+	for _, b in d.blocks {
+		delete(b.bytes)
+		free(b)
+	}
+	ops_clear(d)
+	delete(d.ops)
+	delete(d.ends)
+	delete(d.durable)
+	delete(d.fresh)
+	delete(d.pages)
+	delete(d.absent)
+	delete(d.blocks)
+	d^ = {}
+}
+
+as_disk :: proc(d: ^Sql_Disk) -> zsp.Disk {
+	return {
+		data = d,
+		log_write = proc(data: rawptr, off: u64, bytes: []byte) -> bool {
+			return log_write((^Sql_Disk)(data), off, bytes)
+		},
+		log_read = proc(data: rawptr, off: u64, into: []byte) -> zsp.Log_Read {
+			return log_read((^Sql_Disk)(data), off, into)
+		},
+		log_end = proc(data: rawptr) -> (u64, bool) {
+			d := (^Sql_Disk)(data)
+			end: u64
+			for _, e in d.ends {
+				end = max(end, e)
+			}
+			return end, !d.failed
+		},
+		log_drop = proc(data: rawptr, segment: u64) {
+			log_drop((^Sql_Disk)(data), segment)
+		},
+		log_truncate = proc(data: rawptr, off: u64) {
+			log_truncate((^Sql_Disk)(data), off)
+		},
+		log_sync = proc(data: rawptr) -> bool {
+			return sync((^Sql_Disk)(data))
+		},
+		page = proc(data: rawptr, no: zsp.Page_No) -> ^zsp.Page {
+			return page((^Sql_Disk)(data), no)
+		},
+		page_write = proc(data: rawptr, no: zsp.Page_No, bytes: []byte) -> bool {
+			return page_write((^Sql_Disk)(data), no, bytes)
+		},
+		page_sync = proc(data: rawptr) -> bool {
+			d := (^Sql_Disk)(data)
+			sync(d) or_return
+			pages_rest(d)
+			return true
+		},
+		close = proc(data: rawptr) {},
+	}
+}
+
+// Keeps named values, with everything written so far, in one transaction: durable once it returns true. A value of nil
+// is none.
+keep :: proc(d: ^Sql_Disk, names: []string, values: [][]byte) -> bool {
+	assert(len(names) == len(values))
+	for name, i in names {
+		append(&d.ops, Op{kind = .Keep, name = name, bytes = slice.clone(values[i])})
+	}
+	return sync(d)
+}
+
+// A named value kept, in the context's temporary memory.
+kept :: proc(d: ^Sql_Disk, name: string) -> (bytes: []byte, found: bool, ok: bool) {
+	if d.failed {
+		return
+	}
+	bytes, found, ok = d.backend.kept(d.backend.data, name, context.temp_allocator)
+	if !ok {
+		d.failed = true
+	}
+	return
+}
+
+@(private)
+log_write :: proc(d: ^Sql_Disk, off: u64, bytes: []byte) -> bool {
+	if d.failed {
+		return false
+	}
+	if len(bytes) == 0 {
+		return true
+	}
+	seg := off / zsp.SEGMENT
+	if (off + u64(len(bytes)) - 1) / zsp.SEGMENT != seg {
+		return false // no write spans segments: each is a file of its own elsewhere (see zsp.Disk)
+	}
+	end := d.ends[seg] if seg in d.ends else seg * zsp.SEGMENT
+	if off < end {
+		// Written over: as a file is, keeping what lies past it.
+		after: []byte
+		if off + u64(len(bytes)) < end {
+			after = make([]byte, int(end - off - u64(len(bytes))), context.temp_allocator)
+			if log_read(d, off + u64(len(bytes)), after) != .Read {
+				d.failed = true
+				return false
+			}
+		}
+		log_truncate(d, off)
+		log_append(d, seg, bytes)
+		log_append(d, seg, after)
+		return !d.failed
+	}
+	if off > end {
+		// Past the end, as a file is: what lies between reads as zeroes.
+		gap := make([]byte, int(off - end), context.temp_allocator)
+		log_append(d, seg, gap)
+	}
+	log_append(d, seg, bytes)
+	return true
+}
+
+@(private)
+log_append :: proc(d: ^Sql_Disk, seg: u64, bytes: []byte) {
+	if len(bytes) == 0 {
+		return
+	}
+	end := d.ends[seg] if seg in d.ends else seg * zsp.SEGMENT
+	f := d.fresh[seg]
+	if f == nil {
+		f = new(Fresh)
+		f.from = end
+		d.fresh[seg] = f
+	}
+	append(&f.bytes, ..bytes)
+	d.ends[seg] = end + u64(len(bytes))
+}
+
+@(private)
+log_drop :: proc(d: ^Sql_Disk, seg: u64) {
+	if d.failed {
+		return
+	}
+	delete_key(&d.ends, seg)
+	delete_key(&d.durable, seg)
+	fresh_forget(d, seg)
+	blocks_forget(d, seg * zsp.SEGMENT, (seg + 1) * zsp.SEGMENT)
+	append(&d.ops, Op{kind = .Log_Drop, at = seg})
+}
+
+@(private)
+log_truncate :: proc(d: ^Sql_Disk, off: u64) {
+	if d.failed {
+		return
+	}
+	cut := off / zsp.SEGMENT
+	segs := slice.map_keys(d.ends, context.temp_allocator) or_else nil
+	for seg in segs {
+		switch {
+		case seg > cut:
+			delete_key(&d.ends, seg)
+			fresh_forget(d, seg)
+		case seg == cut && d.ends[seg] > off:
+			d.ends[seg] = off
+			if f := d.fresh[seg]; f != nil && f.from <= off {
+				resize(&f.bytes, int(off - f.from))
+			} else {
+				fresh_forget(d, seg)
+			}
+		}
+	}
+	// What the database holds past the cut is read no more, from blocks kept nor from the database: what is written there
+	// from now on is fresh, until the cut and it are committed together.
+	for seg, e in d.durable {
+		if seg > cut || seg == cut && e > off {
+			d.durable[seg] = max(off, seg * zsp.SEGMENT)
+		}
+	}
+	blocks_forget(d, off, max(u64))
+	append(&d.ops, Op{kind = .Log_Cut, at = off})
+}
+
+@(private)
+fresh_forget :: proc(d: ^Sql_Disk, seg: u64) {
+	if f, ok := d.fresh[seg]; ok {
+		delete(f.bytes)
+		free(f)
+		delete_key(&d.fresh, seg)
+	}
+}
+
+@(private)
+log_read :: proc(d: ^Sql_Disk, off: u64, into: []byte) -> zsp.Log_Read {
+	if d.failed {
+		return .Failed
+	}
+	if len(into) == 0 {
+		return .Read
+	}
+	seg := off / zsp.SEGMENT
+	hi := off + u64(len(into))
+	end, there := d.ends[seg]
+	if !there || hi > end || (hi - 1) / zsp.SEGMENT != seg {
+		return .Absent
+	}
+	// Of what is asked: the part the database holds, then the part written since.
+	durable := d.durable[seg] if seg in d.durable else seg * zsp.SEGMENT
+	f := d.fresh[seg]
+	upto := min(hi, durable)
+	if f != nil {
+		upto = min(upto, f.from)
+	}
+	upto = max(upto, off)
+	if off < upto && !durable_read(d, off, into[:upto - off]) {
+		d.failed = true
+		return .Failed
+	}
+	if upto < hi {
+		assert(f != nil && f.from <= upto)
+		copy(into[upto - off:], f.bytes[upto - f.from:])
+	}
+	return .Read
+}
+
+// What the database holds from `off`, which it holds all of, through blocks kept and blocks read now.
+@(private)
+durable_read :: proc(d: ^Sql_Disk, off: u64, into: []byte) -> bool {
+	hi := off + u64(len(into))
+	seg := off / zsp.SEGMENT
+	durable := d.durable[seg]
+	first, last := off / BLOCK, (hi - 1) / BLOCK
+	// Those not kept, read in runs, each of at most READ_MOST.
+	b := first
+	for b <= last {
+		if blk, ok := d.blocks[b]; ok && u64(len(blk.bytes)) >= min(durable, (b + 1) * BLOCK) - b * BLOCK {
+			b += 1
+			continue
+		}
+		run := b
+		for run <= last && (run - b + 1) * BLOCK <= READ_MOST {
+			if blk, ok := d.blocks[run]; ok && u64(len(blk.bytes)) >= min(durable, (run + 1) * BLOCK) - run * BLOCK {
+				break
+			}
+			run += 1
+		}
+		blocks_read(d, b * BLOCK, min(run * BLOCK, durable)) or_return
+		b = run
+	}
+	d.tick += 1
+	for k in first ..= last {
+		blk := d.blocks[k]
+		blk.used = d.tick
+		lo := max(off, k * BLOCK)
+		up := min(hi, (k + 1) * BLOCK)
+		if up - k * BLOCK > u64(len(blk.bytes)) {
+			return false // the database said it had less than it was known to hold
+		}
+		copy(into[lo - off:up - off], blk.bytes[lo - k * BLOCK:up - k * BLOCK])
+	}
+	blocks_rest(d)
+	return true
+}
+
+// Reads what lies from `lo` up to `hi`, block-aligned at `lo`, into blocks kept.
+@(private)
+blocks_read :: proc(d: ^Sql_Disk, lo, hi: u64) -> bool {
+	Into :: struct {
+		d:      ^Sql_Disk,
+		lo, hi: u64,
+		at:     u64, // how far the rows given have reached, without a gap
+	}
+	into := Into{d = d, lo = lo, hi = hi, at = lo}
+	d.stats.log_reads += 1
+	d.stats.log_read += int(hi - lo)
+	for b := lo / BLOCK; b * BLOCK < hi; b += 1 {
+		blk := d.blocks[b]
+		if blk == nil {
+			blk = new(Block)
+			d.blocks[b] = blk
+		}
+		d.block_bytes -= len(blk.bytes)
+		clear(&blk.bytes)
+	}
+	d.backend.log_rows(d.backend.data, lo, hi, proc(data: rawptr, off: u64, bytes: []byte) {
+		into := (^Into)(data)
+		end := off + u64(len(bytes))
+		if off > into.at || end <= into.at {
+			return // a gap, which leaves the blocks after it short; or nothing new
+		}
+		for into.at < min(end, into.hi) {
+			b := into.at / BLOCK
+			upto := min(end, into.hi, (b + 1) * BLOCK)
+			blk := into.d.blocks[b]
+			append(&blk.bytes, ..bytes[into.at - off:upto - off])
+			into.d.block_bytes += int(upto - into.at)
+			into.at = upto
+		}
+	}, &into) or_return
+	return into.at == hi
+}
+
+// What the database has been given of a segment since: kept as read, as far as it follows on from blocks kept.
+@(private)
+blocks_add :: proc(d: ^Sql_Disk, off: u64, bytes: []byte) {
+	at := off
+	end := off + u64(len(bytes))
+	for at < end {
+		b := at / BLOCK
+		upto := min(end, (b + 1) * BLOCK)
+		blk := d.blocks[b]
+		if blk == nil && at == b * BLOCK {
+			blk = new(Block)
+			d.blocks[b] = blk
+		}
+		if blk == nil || u64(len(blk.bytes)) != at - b * BLOCK {
+			blocks_forget(d, b * BLOCK, (b + 1) * BLOCK) // not following on, as after a cut: read again when wanted
+		} else {
+			append(&blk.bytes, ..bytes[at - off:upto - off])
+			d.block_bytes += int(upto - at)
+			d.tick += 1
+			blk.used = d.tick
+		}
+		at = upto
+	}
+}
+
+@(private)
+blocks_forget :: proc(d: ^Sql_Disk, lo, hi: u64) {
+	gone := make([dynamic]u64, context.temp_allocator)
+	for b, _ in d.blocks {
+		if (b + 1) * BLOCK > lo && b * BLOCK < hi {
+			append(&gone, b)
+		}
+	}
+	for b in gone {
+		blk := d.blocks[b]
+		d.block_bytes -= len(blk.bytes)
+		delete(blk.bytes)
+		free(blk)
+		delete_key(&d.blocks, b)
+	}
+}
+
+// Lets go of the blocks least lately used, past the budget, down to three quarters of it.
+@(private)
+blocks_rest :: proc(d: ^Sql_Disk) {
+	if d.block_bytes <= d.blocks_most {
+		return
+	}
+	Use :: struct {
+		b, used: u64,
+	}
+	uses := make([dynamic]Use, 0, len(d.blocks), context.temp_allocator)
+	for b, blk in d.blocks {
+		append(&uses, Use{b, blk.used})
+	}
+	slice.sort_by(uses[:], proc(x, y: Use) -> bool {return x.used < y.used})
+	for u in uses {
+		if d.block_bytes <= d.blocks_most / 4 * 3 {
+			break
+		}
+		blocks_forget(d, u.b * BLOCK, u.b * BLOCK + 1)
+	}
+}
+
+@(private)
+page :: proc(d: ^Sql_Disk, no: zsp.Page_No) -> ^zsp.Page {
+	if pg, ok := d.pages[no]; ok {
+		return pg
+	}
+	if d.failed || no in d.absent {
+		return nil
+	}
+	buf: [zsp.PAGE_SIZE]byte
+	d.stats.page_reads += 1
+	found, ok := d.backend.page_read(d.backend.data, no, buf[:])
+	if !ok {
+		d.failed = true // and nil, which fails the store: see page_ok
+		return nil
+	}
+	if !found {
+		d.absent[no] = {}
+		return nil
+	}
+	return page_keep(d, no, buf[:])
+}
+
+@(private)
+page_keep :: proc(d: ^Sql_Disk, no: zsp.Page_No, bytes: []byte) -> ^zsp.Page {
+	pg := d.pages[no]
+	if pg == nil {
+		pg = (^zsp.Page)(raw_data(make([]byte, zsp.PAGE_SIZE)))
+		d.pages[no] = pg
+	}
+	b := ([^]byte)(pg)[:zsp.PAGE_SIZE]
+	n := copy(b, bytes)
+	slice.zero(b[n:])
+	delete_key(&d.absent, no)
+	return pg
+}
+
+@(private)
+page_write :: proc(d: ^Sql_Disk, no: zsp.Page_No, bytes: []byte) -> bool {
+	if d.failed || len(bytes) > zsp.PAGE_SIZE {
+		return false
+	}
+	page_keep(d, no, bytes)
+	// Header pages are kept as of level 1, as every branch is, so that the disk reads them all as it opens.
+	level := u16(1) if no < zsp.HEADER_PAGES else d.pages[no].level
+	append(&d.ops, Op{kind = .Page_Put, at = no, level = level, bytes = slice.clone(bytes)})
+	return true
+}
+
+// At a page sync, nothing returned by `page` before is used again: leaves are let go of, past the budget.
+@(private)
+pages_rest :: proc(d: ^Sql_Disk) {
+	if len(d.pages) <= d.pages_most {
+		return
+	}
+	gone := make([dynamic]zsp.Page_No, context.temp_allocator)
+	for no, pg in d.pages {
+		if pg.level == 0 && no >= zsp.HEADER_PAGES {
+			append(&gone, no)
+		}
+		if len(d.pages) - len(gone) <= d.pages_most / 4 * 3 {
+			break
+		}
+	}
+	for no in gone {
+		free(d.pages[no])
+		delete_key(&d.pages, no)
+	}
+}
+
+// Everything written since the last sync, made durable, in order: cuts, drops, pages and named values as they came, then
+// the log's bytes, segment by segment. Several transactions, should it be large: each leaves the log whole up to where it
+// reaches, the next only beginning once it is committed.
+@(private)
+sync :: proc(d: ^Sql_Disk) -> bool {
+	if d.failed {
+		return false
+	}
+	if len(d.ops) == 0 && len(d.fresh) == 0 {
+		return true
+	}
+	all := make([dynamic]Op, 0, len(d.ops) + len(d.fresh), context.temp_allocator)
+	append(&all, ..d.ops[:])
+	segs := slice.map_keys(d.fresh, context.temp_allocator) or_else nil
+	slice.sort(segs)
+	for seg in segs {
+		f := d.fresh[seg]
+		for at := 0; at < len(f.bytes); at += ROW_MOST {
+			append(&all, Op{kind = .Log_Put, at = f.from + u64(at), bytes = f.bytes[at:min(at + ROW_MOST, len(f.bytes))]})
+		}
+	}
+	format := Op{kind = .Keep, name = FORMAT, bytes = transmute([]byte)string(FORMAT_VERSION)}
+	for begin := 0; begin < len(all); {
+		size := 0
+		end := begin
+		for end < len(all) && (end == begin || size + len(all[end].bytes) <= BATCH_MOST) {
+			size += len(all[end].bytes)
+			end += 1
+		}
+		batch := make([dynamic]Op, 0, end - begin + 1, context.temp_allocator)
+		append(&batch, format) // every transaction says what it is kept as: the first among them made that so
+		append(&batch, ..all[begin:end])
+		if !d.backend.commit(d.backend.data, batch[:]) {
+			d.failed = true
+			return false
+		}
+		d.stats.commits += 1
+		d.stats.committed += size
+		begin = end
+	}
+	for seg in segs {
+		f := d.fresh[seg]
+		blocks_add(d, f.from, f.bytes[:])
+		d.durable[seg] = f.from + u64(len(f.bytes))
+		fresh_forget(d, seg)
+	}
+	for seg, end in d.ends {
+		if seg not_in d.durable || d.durable[seg] < end {
+			d.durable[seg] = end
+		}
+	}
+	for seg, _ in d.durable {
+		if seg not_in d.ends {
+			delete_key(&d.durable, seg)
+		}
+	}
+	ops_clear(d)
+	blocks_rest(d)
+	return true
+}
+
+@(private)
+ops_clear :: proc(d: ^Sql_Disk) {
+	for op in d.ops {
+		delete(op.bytes)
+	}
+	clear(&d.ops)
+}

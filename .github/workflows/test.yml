@@ -35,7 +35,7 @@ jobs:
       - name: tools
         run: |
           case "$RUNNER_OS" in
-            Linux) sudo apt-get install -y -q lld; lune=linux-x86_64; luau=ubuntu ;;
+            Linux) sudo apt-get install -y -q lld libcurl4-openssl-dev; lune=linux-x86_64; luau=ubuntu ;; # libcurl: rivet's, for relay/rivet
             macOS) brew install -q lld; lune=macos-aarch64; luau=macos ;;
             Windows) lune=windows-x86_64; luau=windows ;;
           esac

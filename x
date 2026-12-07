@@ -103,6 +103,19 @@ end_to_end() {
 	$PYTHON tests/end_to_end.py "$@"
 }
 
+# The relay as Rivet actors (relay/rivet, an opm project of its own): its disk over SQLite held to what a disk must do,
+# at full size and with small segments, built, and run with devices against a Rivet engine, RIVET_ENDPOINT's or one
+# docker starts, or skipped with neither (relay/rivet/test.py says which). The web devices it runs are web_wasm's.
+relay_rivet() {
+	if [ -n "${ZSP_FAIL:-}" ]; then
+		echo "relay-rivet: failing, as ZSP_FAIL asks"
+		return 1
+	fi
+	(cd relay/rivet && "$OPM" -q sync --locked && "$OPM" test disk -out:build/disk-test && "$OPM" test disk $ROLL -out:build/disk-test-roll &&
+		"$OPM" build src -out:build/zsp-relay-rivet -debug) || return 1
+	$PYTHON relay/rivet/test.py
+}
+
 # The web client and node: on their own, against the other clients, beside zspd devices, and in a browser. Side by side,
 # each saying what it has to say at its end.
 # Waits for each `pid:name` given, saying in the file first given each that ended otherwise than well: as one killed
@@ -245,6 +258,12 @@ check) # every platform, no code generated
 	r=0; $PYTHON tests/odin_lint.py || r=1; said $r "none of what odin-lang/Odin#8642 and #8646 break, no test's logger set but through testlog, and nothing a child is handed"
 	r=0; odin check relay/wasm -target:js_wasm32 -no-entry-point $STRICT || r=1; said $r js_wasm32
 	r=0; odin check web/wasm -target:js_wasm32 -no-entry-point $STRICT || r=1; said $r "js_wasm32 web"
+	# The relay as Rivet actors, an opm project of its own, where rivet runs: POSIX systems.
+	r=0; (cd relay/rivet && "$OPM" -q sync --locked) || r=1
+	for t in linux_amd64 linux_arm64 darwin_arm64; do
+		[ $r = 1 ] || (cd relay/rivet && "$OPM" check src -target:$t) || r=1
+	done
+	said $r "relay/rivet, as Rivet actors"
 	r=0; luau-analyze luau/zsp/init.luau examples/luau/workspace.luau || r=1; said $r luau
 	r=0; web_deps && (cd web && npx tsc -p .) || r=1; said $r typescript
 	# What opm builds with being what this does: odin.toml's flags this $FLAGS, word for word (opm adds the collections).
@@ -342,7 +361,7 @@ test)
 	# once, as set -e would, which takes the temporary folder from under them.
 	web_deps || echo build-npm-web >>build/failed
 	relay_deps || echo build-npm-relay >>build/failed # before anything that runs the Durable Object, the web tests among them
-	[ -f relay/src/relay.wasm ] && [ -z "$(find zsp relay/wasm -name "*.odin" -newer relay/src/relay.wasm)" ] || compiling wasm || echo build-wasm >>build/failed
+	[ -f relay/src/relay.wasm ] && [ -z "$(find zsp relay/wasm relay/conn -name "*.odin" -newer relay/src/relay.wasm)" ] || compiling wasm || echo build-wasm >>build/failed
 	joined build/failed $pids
 	# Each build said as one, never as a test of the same name, which must not stop the rest.
 	if grep -q '^build-' build/failed 2>/dev/null; then # nothing more can run without them
@@ -379,6 +398,10 @@ test)
 		step opm $PYTHON examples/opm/test.py
 	else
 		echo "skip opm: no opm on PATH, nor \$OPM (github.com/zeronsh/opm)"
+	fi
+	# Linux alone: the engine's image is Linux's, and rivet POSIX's.
+	if [ "$(uname)" = Linux ]; then
+		step relay-rivet relay_rivet
 	fi
 	step organization $PYTHON examples/organization.py
 	step kill_loop $PYTHON tests/kill_loop.py
