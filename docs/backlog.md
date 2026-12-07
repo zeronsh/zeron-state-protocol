@@ -23,6 +23,24 @@ written to segment 1 before segment 0 and its name are durable. A segment's name
 asked after it was made. `segments_with_nothing_in_them_are_no_part_of_the_log`, `roll_from_zero_to_one_keeps_zero_first`
 and the power sweep (stores opened beside such segments, made ahead or left by a crash) cover it.
 
+## A store's first write waited on the loop for segment 0's making (found and done 2026-12-07, branch windows-lost-wake)
+
+Done. Seen as a "lost wake" on Windows CI (run 47865955119, `pipes_say_all_a_turn_gives`: the row showed in 109.6 ms,
+against 50). Nothing in nbio's wake was lost: on Windows neither tick of that turn waits. The writer makes segment 0 as
+the store opens, but `log_write` still waited for it (`ahead_wait`), on the loop, at the store's first write. Probed on
+windows-latest under the suite's load, a segment's making took up to 709.6 ms from when it was asked (12 of 300 took 200
+ms or more), longer than the test's head start. With the making slowed to 900 ms on Linux, the test failed on main (388.8
+ms) and passed with the fix. Now the log goes on in a segment still being made (`File_Disk.coming`): what is written to it
+and the syncs asked of it are queued behind its making, on the writer, and read back from the queue meanwhile; a
+directory sync waits until it is made (`Disk_Op.after`). Should the writer fail to make it, the loop makes it as it sees
+that; should that fail too, all asked of it fails, and the store with it. Segment 1 is still waited for, as segment 0 is
+made durable before it. `a_write_waits_not_for_its_segment_s_making` fails without it, and
+`what_needs_a_segment_still_being_made_has_it_first` covers what needs such a segment's file (a close, cut, drop, roll,
+read, each sync, a store opened again), failing without each of its guards. Past DISK_UNSYNCED or DISK_QUEUED the loop
+still waits for the making, as for any writes too many (`disk_held_back`). The power sweep did not guard the segment-1
+exception; one seed in eight now cuts power just after the log goes on to segment 1, nothing synced, and catches its
+removal by seed 3.
+
 ## TLS client (pipe/tls.odin), from Claude reviewer 3's TLS hunt: no security findings
 
 Done on branch `tls-cert-request` (03c56e3, rebased onto main of 2026-11-30, `./x test` passing there), not yet
