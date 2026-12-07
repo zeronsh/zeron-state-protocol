@@ -40,7 +40,7 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 | `ACCESS_TOKEN` | the credential a device must present (`zspd ... --credential=`, `open({credential})`); unset, anyone may use the relay, as relay/src/worker.js has it |
 | `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE`, `RIVET_POOL` | the engine, as rivet's `config_from_env` reads them |
 | `FRONT` | `host:port` where devices connect, at `ws://<front>/<space id>` (see Addresses); unset, there is no front |
-| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds at once, in all (4096) and from one address (128); one over either is closed as it is accepted |
+| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds at once, in all (4096) and from one address (128); one over either is closed as it is accepted. Each connection passed on takes two descriptors, so `FRONT_MOST` is held to (the descriptor limit - 256) / 2, the 256 kept for the engine's connection, rivet's requests and the rest; the relay raises its soft limit (`ulimit -n`, systemd's `LimitNOFILE=`) to its hard limit as it starts, and says what it holds to. 4096 needs 8448 descriptors |
 | `SLEEP_MS` | how long an actor waits, with nobody connected and nothing due, before it sleeps (rivet's default if unset) |
 | `QUIET_MS`, `QUIET_TAIL` | after that long with nothing arriving, a checkpoint, if the log has grown that much since the last (1000 ms, `zsp.QUIET_TAIL`) |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as the relay on Durable Objects has them: 15000 ms to have a session, 32 connections without one, 256 in all |

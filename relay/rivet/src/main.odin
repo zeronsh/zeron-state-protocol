@@ -29,6 +29,10 @@ token: string
 
 main :: proc() {
 	context.logger = log.create_file_logger(os.stderr, .Info if os.get_env("LOG_DEBUG", context.temp_allocator) == "" else .Debug)
+	files_before, files := raise_file_limit()
+	if files_before != files {
+		log.infof("zsp-relay: descriptors: at most %d open, raised from %d", files, files_before)
+	}
 	at := os.get_env("FRONT", context.allocator)
 	stop: net.TCP_Socket
 	stopping := false
@@ -74,6 +78,7 @@ main :: proc() {
 		key        = key,
 		most       = number("FRONT_MOST"),
 		per_client = number("FRONT_PER_CLIENT"),
+		files      = files,
 	}
 	if stopping {
 		front.stop = stop

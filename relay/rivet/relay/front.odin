@@ -47,6 +47,7 @@ Front :: struct {
 	key:        [32]byte, // the relay's, which GET / answers
 	most:       int, // connections at once, in all: 0 for FRONT_MOST
 	per_client: int, // and from one address: 0 for FRONT_PER_CLIENT
+	files:      int, // descriptors the process may have open (RLIMIT_NOFILE), which hold `most` lower: 0 for unknown
 	stop:       Maybe(net.TCP_Socket), // readable once the program is told to stop: the front then takes no more, and says a byte on it once its listener is closed
 	// front_listen's:
 	listener:   net.TCP_Socket,
@@ -63,6 +64,11 @@ FRONT_ENGINE_MS :: 30_000
 // Connections at once, in all and from one address.
 FRONT_MOST :: 4096
 FRONT_PER_CLIENT :: 128
+// Descriptors kept for everything but the connections the front passes on, each of which takes two: the engine's
+// connection, rivet's HTTP requests, the listener, the event loops', and what the system and libcurl open. Connections
+// at once are held to (descriptors - this) / 2, so that devices holding the front full never starve the relay of its
+// engine.
+FRONT_FILES_KEPT :: 256
 // Of an answer the engine gives other than a 101, so much is passed back at most.
 FRONT_ANSWER_MOST :: 64 << 10
 
@@ -98,6 +104,15 @@ front_listen :: proc(f: ^Front) -> bool {
 	}
 	if f.per_client <= 0 {
 		f.per_client = FRONT_PER_CLIENT
+	}
+	asked := f.most
+	if f.files > 0 {
+		f.most = min(f.most, max((f.files - FRONT_FILES_KEPT) / 2, 1))
+	}
+	if f.most < asked {
+		log.warnf("zsp-relay front: at most %d connections at once, not %d (FRONT_MOST): %d descriptors may be open (RLIMIT_NOFILE), %d of them kept for the engine and the rest, and two for each connection", f.most, asked, f.files, FRONT_FILES_KEPT)
+	} else {
+		log.infof("zsp-relay front: at most %d connections at once, %d from one address (FRONT_MOST, FRONT_PER_CLIENT); %d descriptors may be open", f.most, f.per_client, f.files)
 	}
 	return true
 }

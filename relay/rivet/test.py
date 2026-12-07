@@ -88,7 +88,7 @@ class Rivet:
         self.logged = os.path.join(e.TMP, self.pool + ".log")
         self.host = ENDPOINT.split("://", 1)[1]
         self.front = 0  # the system's choice, the first time: the same port after
-        self.files = None  # at most so many descriptors, if set
+        self.files = None  # (soft, hard) limits on its descriptors, if set
 
     def start(self):
         # A port that was the front's a moment ago may be another's for a moment (an outgoing connection's): tried again.
@@ -98,7 +98,7 @@ class Rivet:
                 [RELAY], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(self.logged, "a"), text=True,
                 env={**os.environ, "RIVET_ENDPOINT": ENDPOINT, "RIVET_TOKEN": TOKEN, "RIVET_NAMESPACE": NAMESPACE, "RIVET_POOL": self.pool,
                      "RELAY_SECRET": self.secret, "FRONT": f"127.0.0.1:{self.front}", **self.env},
-                preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))) if limit else None,
+                preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_NOFILE, limit)) if limit else None,
             )
             e.procs.append(self.p)
             said = self.p.stdout.readline()
@@ -571,23 +571,35 @@ def test_front_waits_for_a_head_only_so_long():
     print(f"     let go of after {ended['quiet']:.2f} s (saying nothing) and {ended['slow']:.2f} s (a byte at a time)", flush=True)
 
 
-def test_front_out_of_descriptors():
-    """Out of descriptors, the front waits before accepting again, saying so as it begins and as it waits a second, not
-    on every try; and once descriptors are free again, it answers."""
+def test_front_held_to_descriptors():
+    """The front holds no more connections at once than the descriptors the process may have open leave room for, two
+    for each, with FRONT_FILES_KEPT kept for the rest: devices holding it full never starve the relay of its engine. The
+    soft limit is raised to the hard one as the relay starts."""
     relay = Rivet()
-    relay.files = 64
+    relay.files = (300, 300)
     relay.start()
-    many = []
-    for _ in range(80):
-        many.append(connection(relay))
-    e.eventually("accepting fails", lambda: "accept failed" in relay.log(), timeout=10)
-    time.sleep(2)  # the pause doubling from 10 ms to a second, and waiting it
-    failed = re.findall(r"accept failed: .* trying again in (\d+) ms", relay.log())
-    assert failed == ["10", "1000"], failed
-    for s in many:
+    assert "at most 22 connections at once, not 4096 (FRONT_MOST): 300 descriptors may be open" in relay.log(), relay.log()
+    held = [connection(relay) for _ in range(22)]
+    s = connection(relay, timeout=3)
+    try:
+        assert s.recv(1) == b"", "the 23rd is turned away"
+    except ConnectionResetError:
+        pass
+    s.close()
+    # The front full, a space's devices still reach the relay through the gateway: its engine connection and requests
+    # had what they needed.
+    sid, (a,) = space(relay, "fd", token=TOKEN)
+    assert "accept failed" not in relay.log()
+    for s in held:
         s.close()
-    e.eventually("the front answers again", lambda: status(front_answer(relay, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")) == b"HTTP/1.1 200 OK", timeout=15)
-    assert relay.p.poll() is None, "the relay goes on"
+    e.eventually("the front answers again", lambda: status(front_answer(relay, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")) == b"HTTP/1.1 200 OK")
+
+    raised = Rivet()
+    raised.files = (64, 4096)
+    raised.start()
+    assert "descriptors: at most 4096 open, raised from 64" in raised.log(), raised.log()
+    assert "at most 1920 connections at once, not 4096" in raised.log(), raised.log()
+    print(f"     {len(held)} held, a space admitted through the gateway meanwhile", flush=True)
 
 
 def test_front_stops_taking_connections_on_sigterm():
