@@ -111,7 +111,7 @@ relay_rivet() {
 		echo "relay-rivet: failing, as ZSP_FAIL asks"
 		return 1
 	fi
-	(cd relay/rivet && "$OPM" -q sync --locked && "$OPM" test disk -out:build/disk-test && "$OPM" test disk $ROLL -out:build/disk-test-roll &&
+	(cd relay/rivet && mkdir -p build && "$OPM" -q sync --locked && "$OPM" test disk -out:build/disk-test && "$OPM" test disk $ROLL -out:build/disk-test-roll &&
 		"$OPM" build src -out:build/zsp-relay-rivet -debug) || return 1
 	$PYTHON relay/rivet/test.py
 }
