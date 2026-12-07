@@ -95,7 +95,7 @@ class Rivet:
         for attempt in range(20):
             limit = self.files
             self.p = subprocess.Popen(
-                [RELAY], stdout=subprocess.PIPE, stderr=open(self.logged, "a"), text=True,
+                [RELAY], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(self.logged, "a"), text=True,
                 env={**os.environ, "RIVET_ENDPOINT": ENDPOINT, "RIVET_TOKEN": TOKEN, "RIVET_NAMESPACE": NAMESPACE, "RIVET_POOL": self.pool,
                      "RELAY_SECRET": self.secret, "FRONT": f"127.0.0.1:{self.front}", **self.env},
                 preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))) if limit else None,
@@ -591,8 +591,13 @@ def test_front_out_of_descriptors():
 
 
 def test_front_stops_taking_connections_on_sigterm():
-    """SIGTERM: the front takes no more connections at once, and the process ends once rivet has drained."""
+    """SIGTERM: the front takes no more connections at once, before rivet drains, and the process ends once rivet has."""
     relay = Rivet().start()
+    key = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+    assert status(front_answer(relay, key)) == b"HTTP/1.1 200 OK", "the front takes connections until then"
+    time.sleep(0.5)
+    assert status(front_answer(relay, key)) == b"HTTP/1.1 200 OK", "and goes on taking them"
+    assert "told to stop" not in relay.log()
     relay.p.send_signal(signal.SIGTERM)
     e.eventually("the front says it stops", lambda: "told to stop: taking no more connections" in relay.log())
 
@@ -606,6 +611,8 @@ def test_front_stops_taking_connections_on_sigterm():
     e.eventually("the front is closed", refused)
     relay.p.wait(timeout=45)
     assert relay.p.returncode == 0, relay.p.returncode
+    said = relay.log()
+    assert said.index("told to stop") < said.index("rivet: draining"), "the front stops before the actors drain"
 
 
 class Socket:

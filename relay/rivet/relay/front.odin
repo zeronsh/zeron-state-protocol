@@ -47,7 +47,7 @@ Front :: struct {
 	key:        [32]byte, // the relay's, which GET / answers
 	most:       int, // connections at once, in all: 0 for FRONT_MOST
 	per_client: int, // and from one address: 0 for FRONT_PER_CLIENT
-	stop:       Maybe(net.TCP_Socket), // readable once the program is told to stop: the front then takes no more
+	stop:       Maybe(net.TCP_Socket), // readable once the program is told to stop: the front then takes no more, and says a byte on it once its listener is closed
 	// front_listen's:
 	listener:   net.TCP_Socket,
 	upstream:   Upstream,
@@ -137,6 +137,9 @@ front_watch_stop :: proc(stop: net.TCP_Socket, acceptor: async.Task(async.Nothin
 	if async.poll(stop, .Receive) == .Ready {
 		log.info("zsp-relay front: told to stop: taking no more connections")
 		async.cancel(acceptor)
+		async.await(acceptor) // and the listener is closed
+		done := [1]byte{1}
+		send_all(stop, done[:])
 	}
 }
 

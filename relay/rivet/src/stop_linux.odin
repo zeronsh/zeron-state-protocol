@@ -8,5 +8,6 @@ SOCK_CLOEXEC :: 0o2000000
 
 // The two ends that tell the front to stop (stop_signals).
 stop_pair :: proc() -> (pair: [2]posix.FD, ok: bool) {
-	return pair, posix.socketpair(.UNIX, posix.Sock(i32(posix.Sock.STREAM) | SOCK_CLOEXEC), posix.Protocol(0), &pair) == .OK
+	ok = posix.socketpair(.UNIX, posix.Sock(i32(posix.Sock.STREAM) | SOCK_CLOEXEC), posix.Protocol(0), &pair) == .OK
+	return
 }

@@ -29,7 +29,12 @@ token: string
 
 main :: proc() {
 	context.logger = log.create_file_logger(os.stderr, .Info if os.get_env("LOG_DEBUG", context.temp_allocator) == "" else .Debug)
-	stop, stopping := stop_signals() // before any thread is started
+	at := os.get_env("FRONT", context.allocator)
+	stop: net.TCP_Socket
+	stopping := false
+	if at != "" {
+		stop, stopping = stop_signals() // before any thread is started
+	}
 	secret, ok := parse_secret(os.get_env("RELAY_SECRET", context.allocator))
 	if !ok {
 		fmt.eprintln("RELAY_SECRET must be 64 hex digits: openssl rand -hex 32")
@@ -73,7 +78,6 @@ main :: proc() {
 	if stopping {
 		front.stop = stop
 	}
-	at := os.get_env("FRONT", context.allocator)
 	if at != "" {
 		listen, parsed := net.parse_endpoint(at)
 		if !parsed {
@@ -116,10 +120,14 @@ serve :: proc(registry: ^rivet.Registry, config: rivet.Config, front: relay.Fron
 }
 
 // SIGTERM and SIGINT are taken by a thread of this program's before rivet's handler has them: the front is told, through
-// the socket returned, and takes no more connections; then the signal is raised again, in that thread, for whatever
-// handles it then (rivet's, which drains, once serving). Both are blocked here, before any other thread is started, and
-// so in every thread but that one.
+// the socket returned, and takes no more connections; once it says its listener is closed (or STOP_ACK_MS has passed),
+// the signal is raised again, in that thread, for whatever handles it then (rivet's, which drains, once serving): so
+// the front has stopped taking connections before the actors drain, and before the program can end. A signal after the
+// first is raised again at once. Both are blocked here, before any other thread is started, and so in every thread but
+// that one.
 stop_signals :: proc() -> (stop: net.TCP_Socket, ok: bool) {
+	// How long the front has to close its listener before the program goes on stopping without it.
+	STOP_ACK_MS :: 5000
 	pair, made := stop_pair()
 	if !made {
 		log.warnf("cannot watch for SIGTERM: %s; the front takes connections until the program ends", posix.strerror(posix.errno()))
@@ -132,13 +140,21 @@ stop_signals :: proc() -> (stop: net.TCP_Socket, ok: bool) {
 	}
 	watcher := thread.create_and_start_with_poly_data(pair[1], proc(tell: posix.FD) {
 		set := stop_set()
+		told := false
 		for {
 			signal: posix.Signal
 			if posix.sigwait(&set, &signal) != .NONE {
 				continue
 			}
-			one := u8(1)
-			posix.write(tell, &one, 1)
+			if !told {
+				told = true
+				one := u8(1)
+				posix.write(tell, &one, 1)
+				heard := posix.pollfd{fd = tell, events = {.IN}}
+				if posix.poll(&heard, 1, STOP_ACK_MS) == 1 {
+					posix.read(tell, &one, 1)
+				}
+			}
 			// Pending for this thread alone, and handled as this thread lets it through.
 			just: posix.sigset_t
 			posix.sigemptyset(&just)
