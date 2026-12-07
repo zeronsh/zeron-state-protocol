@@ -48,6 +48,7 @@ Front :: struct {
 	most:       int, // connections at once, in all: 0 for FRONT_MOST
 	per_client: int, // and from one address: 0 for FRONT_PER_CLIENT
 	files:      int, // descriptors the process may have open (RLIMIT_NOFILE), which hold `most` lower: 0 for unknown
+	trusted:    []Trusted, // proxies whose connections begin with the PROXY protocol's header, saying whose they are (FRONT_TRUSTED)
 	stop:       Maybe(net.TCP_Socket), // readable once the program is told to stop: the front then takes no more, and says a byte on it once its listener is closed
 	// front_listen's:
 	listener:   net.TCP_Socket,
@@ -82,6 +83,88 @@ Front_Counts :: struct {
 // A client's address, as an IPv6 one (IPv4's mapped).
 @(private)
 Client_Address :: [16]byte
+
+// Addresses a proxy connects from: one of `bits` leading bits of `address`'s, as an IPv6 one (IPv4's mapped, its bits
+// counted from the 96 before it).
+Trusted :: struct {
+	address: [16]byte,
+	bits:    int,
+}
+
+// FRONT_TRUSTED: addresses or CIDR blocks, comma separated (10.0.0.0/8,127.0.0.1,fd00::/8). False if any is not one.
+parse_trusted :: proc(text: string, allocator := context.allocator) -> (trusted: []Trusted, ok: bool) {
+	list := make([dynamic]Trusted, allocator)
+	rest := text
+	for part in strings.split_iterator(&rest, ",") {
+		item := strings.trim_space(part)
+		if item == "" {
+			continue
+		}
+		at, _, bits_text := strings.partition(item, "/")
+		address := net.parse_address(at)
+		if address == nil {
+			delete(list)
+			return nil, false
+		}
+		t := Trusted{address = client_address(address), bits = 128}
+		_, v4 := address.(net.IP4_Address)
+		if bits_text != "" {
+			bits, parsed := strconv.parse_int(bits_text, 10)
+			if !parsed || bits < 0 || bits > (32 if v4 else 128) {
+				delete(list)
+				return nil, false
+			}
+			t.bits = bits + (96 if v4 else 0)
+		}
+		append(&list, t)
+	}
+	return list[:], true
+}
+
+@(private)
+is_trusted :: proc(f: Front, a: Client_Address) -> bool {
+	a := a
+	for t in f.trusted {
+		t := t
+		whole, part := t.bits / 8, t.bits % 8
+		if slice_equal(a[:whole], t.address[:whole]) && (part == 0 || (a[whole] ~ t.address[whole]) >> uint(8 - part) == 0) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private)
+slice_equal :: proc(a, b: []byte) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for x, i in a {
+		if x != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// What FRONT_PER_CLIENT counts connections by: an IPv4 address, or an IPv6 one's /64, which one machine is given whole
+// and may take any address of.
+@(private)
+client_group :: proc(a: Client_Address) -> Client_Address {
+	a := a
+	mapped := a[10] == 0xff && a[11] == 0xff
+	for x in a[:10] {
+		if x != 0 {
+			mapped = false
+		}
+	}
+	if !mapped {
+		for &x in a[8:] {
+			x = 0
+		}
+	}
+	return a
+}
 
 // Listens where the front is to, having understood the engine's endpoint: on an async task. False, and said, if it
 // cannot.
@@ -137,14 +220,15 @@ front_serve :: proc(f: Front) {
 		if recv_err != nil {
 			return
 		}
-		async.go(front_pass, a.client, a.from, f)
+		async.go(front_pass, a.client, a.from, a.proxied, f)
 	}
 }
 
 @(private)
 Accepted :: struct {
-	client: net.TCP_Socket,
-	from:   Client_Address,
+	client:  net.TCP_Socket,
+	from:    Client_Address,
+	proxied: bool, // from a trusted proxy, and counted in all only so far
 }
 
 @(private)
@@ -172,8 +256,11 @@ front_accept :: proc(f: Front, accepted: async.Chan(Accepted)) {
 		#partial switch err {
 		case nil:
 			pause = 0
-			from := client_address(source.address)
-			if !front_admit(f, from) {
+			raw := client_address(source.address)
+			// A trusted proxy's connection is counted by whose it says it is, once its PROXY header is read.
+			proxied := is_trusted(f, raw)
+			from := client_group(raw)
+			if !front_admit(f, from, by_client = !proxied) {
 				if !turned_away {
 					log.warnf("zsp-relay front: turning connections away: %d at once in all, or %d from one address, at most (FRONT_MOST, FRONT_PER_CLIENT)", f.most, f.per_client)
 					turned_away = true
@@ -185,8 +272,8 @@ front_accept :: proc(f: Front, accepted: async.Chan(Accepted)) {
 			// What either end says goes on at once: a device's message is one small send, and waiting to fill a
 			// segment would hold it until the other end's delayed acknowledgement, some 40 ms.
 			nbio.set_socket_option(client, .TCP_Nodelay, true)
-			if async.chan_send(accepted, Accepted{client, from}) != nil {
-				front_release(f.counts, from)
+			if async.chan_send(accepted, Accepted{client, from, proxied}) != nil {
+				front_release(f.counts, from, by_client = !proxied)
 				async.close(client)
 				return
 			}
@@ -219,28 +306,157 @@ client_address :: proc(address: net.Address) -> (a: Client_Address) {
 	return
 }
 
+// Counts a connection in all, and by its client unless not (yet) known: false, counting nothing, if either is full.
 @(private)
-front_admit :: proc(f: Front, from: Client_Address) -> bool {
+front_admit :: proc(f: Front, from: Client_Address, by_client := true) -> bool {
 	c := f.counts
 	sync.mutex_lock(&c.mutex)
 	defer sync.mutex_unlock(&c.mutex)
-	if c.total >= f.most || c.by_client[from] >= f.per_client {
+	if c.total >= f.most || by_client && c.by_client[from] >= f.per_client {
 		return false
 	}
 	c.total += 1
+	if by_client {
+		c.by_client[from] += 1
+	}
+	return true
+}
+
+// Counts one counted in all by its client, now known: false if that client's are full.
+@(private)
+front_admit_client :: proc(f: Front, from: Client_Address) -> bool {
+	c := f.counts
+	sync.mutex_lock(&c.mutex)
+	defer sync.mutex_unlock(&c.mutex)
+	if c.by_client[from] >= f.per_client {
+		return false
+	}
 	c.by_client[from] += 1
 	return true
 }
 
 @(private)
-front_release :: proc(c: ^Front_Counts, from: Client_Address) {
+front_release :: proc(c: ^Front_Counts, from: Client_Address, by_client := true) {
 	sync.mutex_lock(&c.mutex)
 	defer sync.mutex_unlock(&c.mutex)
 	c.total -= 1
+	if !by_client {
+		return
+	}
 	if n := c.by_client[from] - 1; n > 0 {
 		c.by_client[from] = n
 	} else {
 		delete_key(&c.by_client, from)
+	}
+}
+
+// The PROXY protocol's header (haproxy.org/download/2.9/doc/proxy-protocol.txt), version 1 or 2, at the start of what a
+// trusted proxy's connection says: how long it is, and the client it names; .More while it may yet be one.
+Proxy_Read :: enum {
+	Done,
+	More,
+	Bad,
+}
+
+PROXY_V2_SIGNATURE :: "\r\n\r\n\x00\r\nQUIT\n"
+
+proxy_header :: proc(have: []byte) -> (n: int, client: Maybe(Client_Address), result: Proxy_Read) {
+	v1 := "PROXY "
+	if len(have) == 0 {
+		return 0, nil, .More
+	}
+	if have[0] == 'P' {
+		if !strings.has_prefix(string(have), v1[:min(len(v1), len(have))]) {
+			return 0, nil, .Bad
+		}
+		end := strings.index(string(have[:min(len(have), 107)]), "\r\n")
+		if end < 0 {
+			return 0, nil, .More if len(have) < 107 else .Bad
+		}
+		fields := strings.split(string(have[len(v1):end]), " ", context.temp_allocator)
+		if len(fields) >= 1 && fields[0] == "UNKNOWN" {
+			return end + 2, nil, .Done // the proxy's own, as a health check's
+		}
+		if len(fields) != 5 || fields[0] != "TCP4" && fields[0] != "TCP6" {
+			return 0, nil, .Bad
+		}
+		address: net.Address
+		if fields[0] == "TCP4" {
+			if a, ok := net.parse_ip4_address(fields[1]); ok {
+				address = a
+			}
+		} else if a, ok := net.parse_ip6_address(fields[1]); ok {
+			address = a
+		}
+		if address == nil {
+			return 0, nil, .Bad
+		}
+		return end + 2, client_address(address), .Done
+	}
+	signature := PROXY_V2_SIGNATURE
+	if !strings.has_prefix(string(have), signature[:min(len(signature), len(have))]) {
+		return 0, nil, .Bad
+	}
+	if len(have) < 16 {
+		return 0, nil, .More
+	}
+	version, command, family := have[12] >> 4, have[12] & 0xf, have[13]
+	length := int(have[14]) << 8 | int(have[15])
+	if version != 2 || command > 1 || length > 512 {
+		return 0, nil, .Bad
+	}
+	if len(have) < 16 + length {
+		return 0, nil, .More
+	}
+	body := have[16:16 + length]
+	if command == 0 {
+		return 16 + length, nil, .Done // LOCAL: the proxy's own
+	}
+	switch family {
+	case 0x11, 0x12: // TCP or UDP over IPv4
+		if len(body) < 12 {
+			return 0, nil, .Bad
+		}
+		return 16 + length, client_address(net.IP4_Address{body[0], body[1], body[2], body[3]}), .Done
+	case 0x21, 0x22: // over IPv6
+		if len(body) < 36 {
+			return 0, nil, .Bad
+		}
+		v6: [16]byte
+		copy(v6[:], body[:16])
+		return 16 + length, client_address(transmute(net.IP6_Address)v6), .Done
+	case 0x00:
+		return 16 + length, nil, .Done // UNSPEC: the proxy's own
+	}
+	return 0, nil, .Bad
+}
+
+// Reads what a trusted proxy says first, and counts the connection by the client it names: what came after the header
+// moved to the start of buf, and how much there is; false if the header is not one, or that client's connections are
+// full.
+@(private)
+read_proxy :: proc(f: Front, client: net.TCP_Socket, buf: []byte, proxy: Client_Address) -> (n: int, from: Client_Address, ok: bool) {
+	async.timeout(FRONT_HEAD_MS * time.Millisecond)
+	for {
+		used, named, result := proxy_header(buf[:n])
+		switch result {
+		case .Done:
+			from = client_group(named.? or_else proxy)
+			copy(buf, buf[used:n])
+			n -= used
+			return n, from, front_admit_client(f, from)
+		case .Bad:
+			return
+		case .More:
+		}
+		if n == len(buf) {
+			return
+		}
+		got, err := async.recv_tcp(client, buf[n:])
+		if err != nil || got == 0 {
+			return
+		}
+		n += got
 	}
 }
 
@@ -445,8 +661,15 @@ is_token_char :: proc(c: byte) -> bool {
 // Reads a head, up to its empty line, within `within`: how much was read, and where the head ends (-1 for one larger
 // than the buffer). False if the connection ended first, or the time passed.
 @(private)
-read_head :: proc(socket: net.TCP_Socket, buf: []byte, within: time.Duration) -> (n, end: int, ok: bool) {
+read_head :: proc(socket: net.TCP_Socket, buf: []byte, within: time.Duration, have := 0) -> (n, end: int, ok: bool) {
+	if within <= 0 {
+		return
+	}
 	async.timeout(within)
+	n = have
+	if i := strings.index(string(buf[:n]), "\r\n\r\n"); i >= 0 {
+		return n, i + 4, true
+	}
 	for {
 		if n == len(buf) {
 			return n, -1, true
@@ -464,13 +687,26 @@ read_head :: proc(socket: net.TCP_Socket, buf: []byte, within: time.Duration) ->
 }
 
 @(private)
-front_pass :: proc(client: net.TCP_Socket, from: Client_Address, f: Front) {
+front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, f: Front) {
+	from := from
+	by_client := !proxied
 	defer {
 		async.close(client)
-		front_release(f.counts, from)
+		front_release(f.counts, from, by_client)
 	}
 	buf: [FRONT_HEAD_MOST]byte
-	n, end, got := read_head(client, buf[:], FRONT_HEAD_MS * time.Millisecond)
+	have := 0
+	began := time.tick_now()
+	if proxied {
+		proxy := from
+		have, from, by_client = read_proxy(f, client, buf[:], proxy)
+		if !by_client {
+			from = proxy
+			return
+		}
+	}
+	within := FRONT_HEAD_MS * time.Millisecond - time.tick_since(began) // the PROXY header's time and the request's, together
+	n, end, got := read_head(client, buf[:], within, have)
 	if !got {
 		return
 	}

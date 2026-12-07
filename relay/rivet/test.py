@@ -494,7 +494,7 @@ def test_front_takes_only_an_upgrade():
         assert said.startswith(b"HTTP/1.1 " + code + b" "), (raw, said)
     time.sleep(1)
     assert relay.actors() == {}, "nothing reached the engine"
-    assert "zsp-relay front:" not in relay.log(), relay.log()
+    assert "[WARN" not in relay.log() and "[ERROR" not in relay.log(), relay.log()
     # And what is one is taken: the device's own subprotocol goes with it, the engine's token never does.
     s = connection(relay)
     s.sendall(upgrade(path, "Sec-WebSocket-Protocol: rivet_token.stolen, zsp"))
@@ -569,6 +569,49 @@ def test_front_waits_for_a_head_only_so_long():
     for name, took in ended.items():
         assert 4.5 <= took < 7, f"{name} let go of after {took:.2f} s"
     print(f"     let go of after {ended['quiet']:.2f} s (saying nothing) and {ended['slow']:.2f} s (a byte at a time)", flush=True)
+
+
+def test_front_behind_a_proxy():
+    """A trusted proxy's connections (FRONT_TRUSTED) begin with the PROXY protocol's header, and are counted by the
+    client it names: devices behind one proxy are not one client. Anyone else's are counted by their own address, and a
+    PROXY header from them is no request."""
+    relay = Rivet(FRONT_TRUSTED="127.0.0.2/32", FRONT_PER_CLIENT="2").start()
+    key = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+    v1 = lambda client: f"PROXY TCP4 {client} 127.0.0.1 40000 80\r\n".encode()
+    assert status(front_answer(relay, v1("203.0.113.9") + key, "127.0.0.2")) == b"HTTP/1.1 200 OK"
+    v2 = b"\r\n\r\n\x00\r\nQUIT\n" + bytes([0x21, 0x11, 0, 12]) + bytes([203, 0, 113, 9, 127, 0, 0, 1, 0x9c, 0x40, 0, 80])
+    assert status(front_answer(relay, v2 + key, "127.0.0.2")) == b"HTTP/1.1 200 OK"
+    assert status(front_answer(relay, v1("203.0.113.9") + key, "127.0.0.1")) == b"HTTP/1.1 400 Bad Request", "untrusted"
+    assert front_answer(relay, key, "127.0.0.2") == b"", "a trusted proxy's connection says whose it is first"
+
+    def through_proxy(client):
+        s = connection(relay, "127.0.0.2")
+        s.sendall(v1(client))
+        return s
+
+    held = [through_proxy("203.0.113.1") for _ in range(2)]
+    time.sleep(0.3)  # their headers read, and counted
+    third = through_proxy("203.0.113.1")
+    third.sendall(key)
+    third.settimeout(5)
+    assert until_closed(third) == b"", "a third from one client behind the proxy is turned away"
+    others = [through_proxy(f"203.0.113.{i}") for i in range(2, 6)]
+    for s in others:
+        s.sendall(key)
+        assert status(until_closed(s)) == b"HTTP/1.1 200 OK", "others behind it are not"
+    # A device's WebSocket, through the proxy, reaches its space.
+    sid = os.urandom(32).hex()
+    s = through_proxy("203.0.113.20")
+    s.sendall(upgrade("/" + sid))
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = s.recv(4096)
+        assert chunk, head
+        head += chunk
+    assert status(head) == b"HTTP/1.1 101 Switching Protocols", head
+    s.close()
+    for h in held:
+        h.close()
 
 
 def test_front_held_to_descriptors():

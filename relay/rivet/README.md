@@ -40,7 +40,8 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 | `ACCESS_TOKEN` | the credential a device must present (`zspd ... --credential=`, `open({credential})`); unset, anyone may use the relay, as relay/src/worker.js has it |
 | `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE`, `RIVET_POOL` | the engine, as rivet's `config_from_env` reads them |
 | `FRONT` | `host:port` where devices connect, at `ws://<front>/<space id>` (see Addresses); unset, there is no front |
-| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds at once, in all (4096) and from one address (128); one over either is closed as it is accepted. Each connection passed on takes two descriptors, so `FRONT_MOST` is held to (the descriptor limit - 256) / 2, the 256 kept for the engine's connection, rivet's requests and the rest; the relay raises its soft limit (`ulimit -n`, systemd's `LimitNOFILE=`) to its hard limit as it starts, and says what it holds to. 4096 needs 8448 descriptors |
+| `FRONT_TRUSTED` | addresses or CIDR blocks of proxies before the front that send the PROXY protocol's header, comma separated (`10.0.0.0/8,::1`): their connections are counted by the client the header names (see Addresses) |
+| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds at once, in all (4096) and from one client (128: an IPv4 address, an IPv6 /64, or behind a trusted proxy the client it names); one over either is closed as it is accepted. Each connection passed on takes two descriptors, so `FRONT_MOST` is held to (the descriptor limit - 256) / 2, the 256 kept for the engine's connection, rivet's requests and the rest; the relay raises its soft limit (`ulimit -n`, systemd's `LimitNOFILE=`) to its hard limit as it starts, and says what it holds to. 4096 needs 8448 descriptors |
 | `SLEEP_MS` | how long an actor waits, with nobody connected and nothing due, before it sleeps (rivet's default if unset) |
 | `QUIET_MS`, `QUIET_TAIL` | after that long with nothing arriving, a checkpoint, if the log has grown that much since the last (1000 ms, `zsp.QUIET_TAIL`) |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as the relay on Durable Objects has them: 15000 ms to have a session, 32 connections without one, 256 in all |
@@ -65,6 +66,12 @@ takes the connection, and passes it to the engine's gateway as a request of its 
 namespace and pool, with `RIVET_TOKEN`, which never leaves the process; then it passes on what either end says. A path that
 names no space (64 lowercase hex digits) is answered 404 and never reaches the engine. Put TLS before it for browsers on
 https pages, as for zspd's relay.
+
+A TLS proxy before the front makes every device's connection one from the proxy's address, which `FRONT_PER_CLIENT`
+would count as one client. Have the proxy send the PROXY protocol's header (haproxy's `send-proxy` or `send-proxy-v2`,
+nginx's `proxy_protocol on` in a `stream` block, Caddy's `proxy_protocol` listener wrapper on the upstream) and name it
+in `FRONT_TRUSTED`: connections from there must begin with a header of version 1 or 2, and are counted by the client it
+names. A header from anywhere else is refused as a request. A client is an IPv4 address, or an IPv6 address's /64.
 
 The front takes only what the engine will read as that one WebSocket upgrade: `GET /<space id>` over HTTP/1.1, with one
 `Host`, `Upgrade: websocket`, a `Connection` naming `upgrade`, a 16-byte `Sec-WebSocket-Key` and `Sec-WebSocket-Version:

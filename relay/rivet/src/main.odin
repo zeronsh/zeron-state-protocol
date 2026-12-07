@@ -80,6 +80,14 @@ main :: proc() {
 		per_client = number("FRONT_PER_CLIENT"),
 		files      = files,
 	}
+	if trusted := os.get_env("FRONT_TRUSTED", context.allocator); trusted != "" {
+		list, parsed := relay.parse_trusted(trusted)
+		if !parsed {
+			fmt.eprintln("FRONT_TRUSTED is the addresses of proxies before the front, as addresses or CIDR blocks: 10.0.0.0/8,::1, say")
+			os.exit(2)
+		}
+		front.trusted = list
+	}
 	if stopping {
 		front.stop = stop
 	}

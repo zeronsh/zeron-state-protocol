@@ -267,7 +267,7 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 	f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
 	from: Client_Address
 	front_admit(f, from)
-	passing := async.go(front_pass, client, from, f)
+	passing := async.go(front_pass, client, from, false, f)
 	send_all(device, transmute([]byte)upgrade_head())
 	if then_device != "" {
 		async.sleep(50 * time.Millisecond) // after the request, as a client's frames come
@@ -317,4 +317,72 @@ read_to_end :: proc(socket: net.TCP_Socket, into: ^[dynamic]byte, within: time.D
 		}
 		append(into, ..buf[:n])
 	}
+}
+
+// The PROXY protocol's header, either version, read whole or not yet, and anything else refused.
+@(test)
+front_reads_a_proxy_header :: proc(t: ^testing.T) {
+	v4 := Client_Address{10 = 0xff, 11 = 0xff, 12 = 192, 13 = 0, 14 = 2, 15 = 7}
+	v1 := "PROXY TCP4 192.0.2.7 198.51.100.1 51000 443\r\nGET / HTTP/1.1\r\n"
+	n, named, result := proxy_header(transmute([]byte)v1)
+	testing.expect_value(t, result, Proxy_Read.Done)
+	testing.expect_value(t, n, strings.index(v1, "GET"))
+	testing.expect_value(t, named.? or_else {}, v4)
+	_, _, result = proxy_header(transmute([]byte)v1[:20])
+	testing.expect_value(t, result, Proxy_Read.More)
+	six := "PROXY TCP6 2001:db8::1 2001:db8::2 51000 443\r\n"
+	_, named, result = proxy_header(transmute([]byte)six)
+	testing.expect(t, result == .Done && named != nil && (named.?)[0] == 0x20 && (named.?)[15] == 1)
+	_, named, result = proxy_header(transmute([]byte)string("PROXY UNKNOWN\r\n"))
+	testing.expect(t, result == .Done && named == nil, "the proxy's own")
+	for bad in ([]string{"GET / HTTP/1.1\r\n", "PROXY TCP4 nonsense 1.2.3.4 1 2\r\n", "PROXY TCP5 1.2.3.4 1.2.3.4 1 2\r\n", "PROXZ"}) {
+		_, _, result = proxy_header(transmute([]byte)bad)
+		testing.expectf(t, result == .Bad, "%q: %v", bad, result)
+	}
+
+	// Version 2: PROXY over TCP and IPv4, with a TLV after the addresses; LOCAL; and one cut short.
+	v2 := make([dynamic]byte, context.temp_allocator)
+	append(&v2, PROXY_V2_SIGNATURE)
+	append(&v2, 0x21, 0x11, 0, 12 + 4)
+	append(&v2, 192, 0, 2, 7, 198, 51, 100, 1, 0xc7, 0x38, 0x01, 0xbb)
+	append(&v2, 0x04, 0, 1, 0) // a TLV, passed over
+	whole := len(v2)
+	append(&v2, "GET")
+	n, named, result = proxy_header(v2[:])
+	testing.expect(t, result == .Done && n == whole && named != nil && named.? == v4, "v2, over IPv4")
+	_, _, result = proxy_header(v2[:20])
+	testing.expect_value(t, result, Proxy_Read.More)
+	local := make([dynamic]byte, context.temp_allocator)
+	append(&local, PROXY_V2_SIGNATURE)
+	append(&local, 0x20, 0x00, 0, 0)
+	n, named, result = proxy_header(local[:])
+	testing.expect(t, result == .Done && n == 16 && named == nil, "v2 LOCAL: the proxy's own")
+	local[12] = 0x31 // version 3
+	_, _, result = proxy_header(local[:])
+	testing.expect_value(t, result, Proxy_Read.Bad)
+}
+
+// FRONT_TRUSTED's addresses and blocks; and the clients FRONT_PER_CLIENT counts by: an IPv6 address's /64.
+@(test)
+front_knows_its_proxies_and_clients :: proc(t: ^testing.T) {
+	list, ok := parse_trusted("10.0.0.0/8, 127.0.0.1,fd00::/8", context.temp_allocator)
+	testing.expect(t, ok && len(list) == 3)
+	f := Front{trusted = list}
+	at :: proc(s: string) -> Client_Address {
+		return client_address(net.parse_address(s))
+	}
+	testing.expect(t, is_trusted(f, at("10.200.3.4")))
+	testing.expect(t, is_trusted(f, at("127.0.0.1")))
+	testing.expect(t, !is_trusted(f, at("127.0.0.2")))
+	testing.expect(t, !is_trusted(f, at("11.0.0.1")))
+	testing.expect(t, is_trusted(f, at("fd12::5")))
+	testing.expect(t, !is_trusted(f, at("fe80::1")))
+	for bad in ([]string{"10.0.0.0/33", "nonsense", "::1/129", "10.0.0.0/x"}) {
+		_, parsed := parse_trusted(bad, context.temp_allocator)
+		testing.expectf(t, !parsed, "%q", bad)
+	}
+	testing.expect_value(t, client_group(at("2001:db8:1:2:aaaa::1")), client_group(at("2001:db8:1:2:bbbb::9")))
+	testing.expect(t, client_group(at("2001:db8:1:2::1")) != client_group(at("2001:db8:1:3::1")))
+	testing.expect_value(t, client_group(at("192.0.2.7")), at("192.0.2.7"))
+	testing.expect(t, client_group(at("192.0.2.7")) != client_group(at("192.0.2.8")))
 }
