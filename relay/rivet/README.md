@@ -79,8 +79,10 @@ The front takes only what the engine will read as that one WebSocket upgrade: `G
 13`, no body, no control characters, and nothing sent after the head before it is answered. Anything else is answered
 (400, 404, 405, 426, 431, 505) and closed without reaching the engine. The engine is sent a request of the front's own,
 carrying only the upgrade's headers and the device's protocol, extensions, origin and user agent, and what it answers is
-read: only a 101 opens the way through, and anything else is passed back and the connection closed. A head must come
-within 5 s. Either end saying it is done (a TCP half-close) is passed on, and both connections are kept alive by TCP
+read: only a 101 opens the way through. Interim answers (1xx) before the final one are let go of; any other final answer
+is passed back with its body, as its `Content-Length` says (up to 64 KiB, none for 204 and 304), and the connection
+closed, and one the front cannot pass whole and alone (chunked, or ending only with the connection) is answered 502 of
+the front's own instead. A head must come within 5 s. Either end saying it is done (a TCP half-close) is passed on, and both connections are kept alive by TCP
 keepalive, so that a peer that vanished is let go of. Out of descriptors, the front waits before accepting again, up to a
 second. On SIGTERM or SIGINT it closes its listener first, and rivet drains the actors after; connections it holds go
 on until the program ends.
@@ -188,6 +190,9 @@ All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the 
   how many round trips opening, syncing and reading take; a failed commit failing the disk; the roster kept all or none, and
   one too large refused; memory shared among the disks open, pages least used let go of first, and a disk counted later
   shrinking no share until it is.
+- `opm test relay`: the front's judging of requests and of the engine's answers (interim ones let go of, one it cannot
+  pass whole answered 502), half-closes, keepalive, PROXY headers, clients by address and /64, how many spaces one
+  address connects to in a minute, and its acceptor and itself stopping, letting go of everything.
 - `python3 relay/rivet/test.py`, against an engine. That is `RIVET_ENDPOINT`'s (token `RIVET_TOKEN`, else `dev`) if set,
   otherwise one of its own in docker, from the image the engine script names, on a free port, removed at the end; each
   test removes the actors and pools it made. With neither, it skips. Devices connect through the front, but in one test

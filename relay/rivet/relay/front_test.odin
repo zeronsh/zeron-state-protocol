@@ -2,10 +2,12 @@ package zsp_rivet
 
 import "core:net"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "libs:odinlibs/async"
+import "../../../tests/testlog"
 
 @(private = "file")
 SPACE :: "/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -301,6 +303,113 @@ front_passes_on_only_after_the_engine_switches :: proc(t: ^testing.T) {
 		testing.expect(t, ok)
 		testing.expect_value(t, string(got.device_got[:]), SWITCHED + "frames down")
 		testing.expect(t, strings.has_suffix(string(got.engine_got[:]), "\r\n\r\nframes up"), string(got.engine_got[:]))
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+// What the engine answers other than a 101: interim answers let go of, and a final one passed back only if it can be
+// whole and alone.
+@(test)
+front_passes_back_only_a_whole_answer :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		SWITCHED :: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+		OWN :: "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+		Case :: struct {
+			answer, device_got: string,
+		}
+		cases := []Case{
+			{"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n" + SWITCHED, SWITCHED + "frames down"},
+			{"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\n\r\nno", "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\n\r\nno"},
+			{"HTTP/1.1 204 No Content\r\n\r\n", "HTTP/1.1 204 No Content\r\n\r\n"},
+			{"HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nno\r\n0\r\n\r\n", OWN},
+			{"HTTP/1.1 500 Internal Server Error\r\n\r\nuntil the end", OWN},
+			{"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nno!", OWN},
+			{"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 70000\r\n\r\n", OWN},
+			{"HTTP/1.0 101 Switching Protocols\r\n\r\n", OWN},
+			{"SSH-2.0-nothing like it\r\n\r\n", OWN},
+		}
+		for c in cases {
+			got, ok := through_front(t, c.answer, "", "frames down")
+			testing.expect(t, ok)
+			testing.expect_value(t, string(got.device_got[:]), c.device_got)
+		}
+		testing.expect_value(t, status_code("HTTP/1.1 200 OK\r\n"), 200)
+		testing.expect_value(t, status_code("HTTP/1.1 101\r\n"), 101)
+		testing.expect_value(t, status_code("HTTP/1.1 2000 OK\r\n"), -1)
+		testing.expect_value(t, status_code("HTTP/2 200\r\n"), -1)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+// The acceptor, failing, tries again after a pause, said; cancelled, it ends at once, its listener closed.
+@(test)
+front_accept_waits_out_failures_and_ends_when_cancelled :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		q: testlog.Quiet
+		defer testlog.destroy(&q)
+		context.logger = testlog.quiet(t, &q, .Code_Under_Test, keep = true)
+		// A socket that is not listening: every accept fails.
+		socket, socket_err := net.create_socket(.IP4, .TCP)
+		testing.expect(t, socket_err == nil)
+		f := Front{listener = socket.(net.TCP_Socket), most = 8, per_client = 8}
+		f.counts = new(Front_Counts, context.temp_allocator)
+		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		accepted, _ := async.chan_make(Accepted, 1, context.temp_allocator)
+		defer async.chan_destroy(accepted)
+		acceptor := async.go(front_accept, f, accepted)
+		async.sleep(300 * time.Millisecond)
+		testing.expect(t, !async.chan_is_closed(accepted), "a failure is no end")
+		said := testlog.kept(&q)
+		// Said as the pauses begin, and again only once they reach a second.
+		testing.expectf(t, strings.count(said, "accept failed") == 1, "%s", said)
+		began := time.tick_now()
+		async.cancel(acceptor)
+		async.await(acceptor)
+		testing.expectf(t, time.tick_since(began) < 100 * time.Millisecond, "ended in %v", time.tick_since(began))
+		testing.expect(t, async.chan_is_closed(accepted))
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+// The front, cancelled, lets go of every connection it held, and closes its listener.
+@(test)
+front_cancelled_lets_go_of_everything :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, _ := async.listen_tcp({net.IP4_Loopback, 0})
+		at, _ := net.bound_endpoint(listener)
+		f := Front{listener = listener, most = 8, per_client = 8}
+		f.counts = new(Front_Counts, context.temp_allocator)
+		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		serving := async.go(front_serve, f)
+		devices: [3]net.TCP_Socket
+		for &d in devices {
+			d, _ = async.dial_tcp(at)
+		}
+		for i := 0; i < 100; i += 1 {
+			sync.mutex_lock(&f.counts.mutex)
+			total := f.counts.total
+			sync.mutex_unlock(&f.counts.mutex)
+			if total == 3 {
+				break
+			}
+			async.sleep(10 * time.Millisecond)
+		}
+		testing.expect_value(t, f.counts.total, 3)
+		async.cancel(serving)
+		async.await(serving)
+		testing.expect_value(t, f.counts.total, 0)
+		testing.expect_value(t, len(f.counts.by_client), 0)
+		for d in devices {
+			buf: [16]byte
+			n, recv_err := async.recv_tcp(d, buf[:])
+			testing.expectf(t, n == 0, "closed, not %d bytes (%v)", n, recv_err)
+			async.close(d)
+		}
+		_, dial_err := async.dial_tcp(at)
+		testing.expect(t, dial_err != nil, "the listener is closed")
 		return true
 	}, t)
 	testing.expect(t, err == nil && result)

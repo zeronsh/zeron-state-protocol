@@ -23,19 +23,21 @@ gateway with the token it serves the engine with, which never leaves it. What re
 request and nothing of the device's but the WebSocket's: the front reads the device's request whole and judges it
 strictly (a WebSocket upgrade as RFC 6455 has it, for exactly `/<space>`, nothing after it, no byte a header may not
 hold), makes a request of its own naming the space's actor in the relay's namespace and pool, and reads the engine's
-answer: only once the engine has switched to the WebSocket does it pass what either end says to the other. Anything
-else the engine answers is passed back, and the connection ends, so that nothing a device sends is ever read by the
-engine as a request of its own. It answers `GET /` with the relay's key, as the relay on Durable Objects does, and
-anything that names no space with 404, so that a key that is no space's never reaches the engine.
+answer: only once the engine has switched to the WebSocket does it pass what either end says to the other. Interim
+answers before it are let go of; any other final answer is passed back if it can be whole (a 502 of the front's own if
+not), and the connection ends, so that nothing a device sends is ever read by the engine as a request of its own. It
+answers `GET /` with the relay's key, as the relay on Durable Objects does, and anything that names no space with 404,
+so that a key that is no space's never reaches the engine.
 
-Every connection costs two descriptors and an actor's attention, and a valid key is anyone's to make up, so the front
-is where connections are bounded: so many at once in all (FRONT_MOST) and from one address (FRONT_PER_CLIENT), so many
-spaces connected to from one address within a minute (FRONT_SPACES_PER_MINUTE), and a request said within FRONT_HEAD_MS. Told to stop, it takes no more, and those it has go on until the program ends.
+Every connection costs two descriptors and an actor's attention, and a valid key is anyone's to make up, so the front is
+where connections are bounded: so many at once in all (FRONT_MOST) and from one address (FRONT_PER_CLIENT), so many
+spaces connected to from one address within a minute (FRONT_SPACES_PER_MINUTE), and a request said within FRONT_HEAD_MS.
+Told to stop, it takes no more, and those it has go on until the program ends.
 
-The engine is reached as RIVET_ENDPOINT says, its name looked up at each connection, over plain HTTP: the front belongs
-where the relay's own connection to the engine is, beside it. Devices reach the front over plain WebSockets, as they do
-zspd's relay; what they say is sealed to the relay's key whatever carries it. Put TLS before it for browsers on https
-pages, as for zspd's.
+The engine is reached as RIVET_ENDPOINT says, its name looked up at each connection (an IPv4 address if it has one, else
+an IPv6 one), over plain HTTP: the front belongs where the relay's own connection to the engine is, beside it. Devices
+reach the front over plain WebSockets, as they do zspd's relay; what they say is sealed to the relay's key whatever
+carries it. Put TLS before it for browsers on https pages, as for zspd's.
 */
 
 Front :: struct {
@@ -66,17 +68,18 @@ FRONT_ENGINE_MS :: 30_000
 // Connections at once, in all and from one address.
 FRONT_MOST :: 4096
 FRONT_PER_CLIENT :: 128
-// Distinct spaces one address may connect to within a minute. Each key a device names is a space's actor, made the first
-// time and destroyed if it keeps nothing, and the engine keeps a record of every actor it destroyed: keys are anyone's to
-// make up, and this holds how fast one address makes them. A device connects to each of its spaces, as many as
-// FRONT_PER_CLIENT at once, and again to the same ones, which count once.
+// Distinct spaces one address may connect to within a minute. Each key a device names is a space's actor, made the
+// first time and destroyed if it keeps nothing, and the engine keeps a record of every actor it destroyed: keys are
+// anyone's to make up, and this holds how fast one address makes them. A device connects to each of its spaces, as many
+// as FRONT_PER_CLIENT at once, and again to the same ones, which count once.
 FRONT_SPACES_PER_MINUTE :: 256
 // Descriptors kept for everything but the connections the front passes on, each of which takes two: the engine's
 // connection, rivet's HTTP requests, the listener, the event loops', and what the system and libcurl open. Connections
 // at once are held to (descriptors - this) / 2, so that devices holding the front full never starve the relay of its
 // engine.
 FRONT_FILES_KEPT :: 256
-// Of an answer the engine gives other than a 101, so much is passed back at most.
+// An answer of the engine's other than a 101 is passed back if its body is no longer than this; a 502 of the front's
+// own takes its place if it is.
 FRONT_ANSWER_MOST :: 64 << 10
 
 @(private)
@@ -238,10 +241,33 @@ front_serve :: proc(f: Front) {
 		async.close(f.listener)
 		return
 	}
-	defer async.chan_destroy(accepted)
 	acceptor := async.go(front_accept, f, accepted)
+	watcher: Maybe(async.Task(bool))
 	if stop, has := f.stop.?; has {
-		async.go(front_watch_stop, stop, acceptor)
+		watcher = async.go(front_watch_stop, stop, acceptor)
+	}
+	defer {
+		// To its end, cancelled or not: the acceptor stopped, so the listener is closed; a connection accepted that no
+		// task took closed, and let go of; and, told to stop, the program told that the listener is closed.
+		async.shield()
+		async.cancel(acceptor)
+		async.await(acceptor)
+		for {
+			a, left := async.chan_try_recv(accepted)
+			if !left {
+				break
+			}
+			async.close(a.client)
+			front_release(f.counts, a.from, by_client = !a.proxied)
+		}
+		async.chan_destroy(accepted)
+		if w, has := watcher.?; has {
+			async.cancel(w)
+			if told, _ := async.await(w); told {
+				done := [1]byte{1}
+				send_all(f.stop.?, done[:])
+			}
+		}
 	}
 	// Each connection a task of this one's, not the acceptor's: it goes on once the acceptor has stopped.
 	for {
@@ -260,15 +286,15 @@ Accepted :: struct {
 	proxied: bool, // from a trusted proxy, and counted in all only so far
 }
 
+// Whether the program told the front to stop, which then stops the acceptor: front_serve, once it has, says so.
 @(private)
-front_watch_stop :: proc(stop: net.TCP_Socket, acceptor: async.Task(async.Nothing)) {
-	if async.poll(stop, .Receive) == .Ready {
-		log.info("zsp-relay front: told to stop: taking no more connections")
-		async.cancel(acceptor)
-		async.await(acceptor) // and the listener is closed
-		done := [1]byte{1}
-		send_all(stop, done[:])
+front_watch_stop :: proc(stop: net.TCP_Socket, acceptor: async.Task(async.Nothing)) -> bool {
+	if async.poll(stop, .Receive) != .Ready {
+		return false
 	}
+	log.info("zsp-relay front: told to stop: taking no more connections")
+	async.cancel(acceptor)
+	return true
 }
 
 // Takes connections, as many as the bounds let in, until cancelled; then closes the listener.
@@ -306,11 +332,15 @@ front_accept :: proc(f: Front, accepted: async.Chan(Accepted)) {
 				async.close(client)
 				return
 			}
-		case .Interrupted, .Timeout:
-			return
+		case .Aborted:
+			// A connection its client gave up on while it waited: the next, at once.
 		case:
-			// Out of descriptors, say (EMFILE): the connection waits in the backlog meanwhile. Tried again after a
-			// pause that doubles, to a second, said as it begins and as it reaches a second.
+			// Cancelled (as told to stop), or interrupted at a deadline: the end. Interrupted otherwise (EINTR), or out of
+			// descriptors (EMFILE), say: the connection waits in the backlog meanwhile. Tried again after a pause that
+			// doubles, to a second, said as it begins and as it reaches a second.
+			if async.cancelled() {
+				return
+			}
 			before := pause
 			pause = clamp(pause * 2, 10, 1000)
 			if pause != before && (pause == 10 || pause == 1000) {
@@ -380,8 +410,8 @@ front_release :: proc(c: ^Front_Counts, from: Client_Address, by_client := true)
 }
 
 // Counts a connection to a space as one of those its client connected to within the last minute: false, counting
-// nothing, if it has connected to as many others in it as it may (Front.spaces_per_minute); and whether that is the first
-// time it is so since it last might.
+// nothing, if it has connected to as many others in it as it may (Front.spaces_per_minute); and whether that is the
+// first time it is so since it last might.
 @(private)
 front_admit_space :: proc(f: Front, from: Client_Address, space: string) -> (ok, first_refused: bool) {
 	if f.spaces_per_minute <= 0 {
@@ -595,7 +625,9 @@ front_dial :: proc(u: Upstream) -> (engine: net.TCP_Socket, err: net.Network_Err
 		return async.dial_tcp(net.Endpoint{address, u.port})
 	}
 	resolved, lookup_err, wait_err := async.blocking(proc(name: string) -> (net.Endpoint, net.Network_Error) {
-		return net.resolve_ip4(name)
+		// An IPv4 address if it has one, else an IPv6 one.
+		ep4, ep6, err := net.resolve(name)
+		return ep4 if ep4.address != nil else ep6, err
 	}, u.name)
 	if wait_err != nil {
 		return {}, net.Dial_Error.Timeout
@@ -857,16 +889,27 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 		front_answer(client, "502 Bad Gateway", "")
 		return
 	}
-	// The engine's answer: only a 101 opens the way through. Anything else is passed back, and the connection ends.
+	// The engine's answer: only a 101 opens the way through. Interim answers (1xx) before its final one are let go of;
+	// anything else is passed back, and the connection ends.
 	answer: [FRONT_HEAD_MOST]byte
-	an, aend, answered := read_head(engine, answer[:], FRONT_ENGINE_MS * time.Millisecond)
-	if !answered || aend < 0 {
-		front_answer(client, "502 Bad Gateway", "")
-		return
+	asked := time.tick_now()
+	an, aend, code := 0, 0, 0
+	for {
+		answered: bool
+		an, aend, answered = read_head(engine, answer[:], FRONT_ENGINE_MS * time.Millisecond - time.tick_since(asked), an)
+		if !answered || aend < 0 {
+			front_answer(client, "502 Bad Gateway", "")
+			return
+		}
+		code = status_code(string(answer[:aend]))
+		if code < 100 || code == 101 || code >= 200 {
+			break
+		}
+		copy(answer[:], answer[aend:an])
+		an -= aend
 	}
-	status, _, _ := strings.partition(string(answer[:aend]), "\r\n")
-	if !strings.has_prefix(status, "HTTP/1.1 101 ") && status != "HTTP/1.1 101" {
-		front_relay_answer(client, engine, answer[:an], aend)
+	if code != 101 || !strings.has_prefix(string(answer[:aend]), "HTTP/1.1 ") {
+		front_relay_answer(client, engine, answer[:an], aend, code)
 		return
 	}
 	if !send_all(client, answer[:an]) {
@@ -880,21 +923,37 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 	async.await(back)
 }
 
-// An answer of the engine's other than a 101: its head and as much of its body as it says it has (to
-// FRONT_ANSWER_MOST), passed back as it is, and then the connection ends.
+// An answer's status code, from its status line (HTTP/1.x and three digits): -1 if it has none.
 @(private)
-front_relay_answer :: proc(client, engine: net.TCP_Socket, have: []byte, head_end: int) {
-	length := 0
-	head := string(have[:head_end])
-	for line in strings.split_lines_iterator(&head) {
-		name, _, value := strings.partition(line, ":")
-		if strings.equal_fold(strings.trim_space(name), "content-length") {
-			length, _ = strconv.parse_int(strings.trim_space(value))
-		}
+status_code :: proc(head: string) -> int {
+	line, _, _ := strings.partition(head, "\r\n")
+	if len(line) < 12 || !strings.has_prefix(line, "HTTP/1.") || line[8] != ' ' || len(line) > 12 && line[12] != ' ' {
+		return -1
 	}
-	// The head and its body, so far as it goes, and not a byte after: what came with it in the same read may be
-	// another answer, which no request of the device's asked for.
-	body := clamp(length, 0, FRONT_ANSWER_MOST)
+	code := 0
+	for c in transmute([]byte)line[9:12] {
+		if c < '0' || c > '9' {
+			return -1
+		}
+		code = code * 10 + int(c - '0')
+	}
+	return code
+}
+
+// A final answer of the engine's other than a 101: its head and its body, as long as its Content-Length says (none
+// for a 204 or a 304), passed back as they are, and then the connection ends. One whose body the front cannot pass
+// whole and alone (chunked, or ending only with the connection, or longer than FRONT_ANSWER_MOST, or no answer at all)
+// is answered 502 of the front's own instead.
+@(private)
+front_relay_answer :: proc(client, engine: net.TCP_Socket, have: []byte, head_end: int, code: int) {
+	length, whole := answer_length(string(have[:head_end]), code)
+	if !whole || length > FRONT_ANSWER_MOST {
+		front_answer(client, "502 Bad Gateway", "")
+		return
+	}
+	// The head and its body, and not a byte after: what came with it in the same read may be another answer, which no
+	// request of the device's asked for.
+	body := length
 	answer := have[:min(len(have), head_end + body)]
 	if !send_all(client, answer) {
 		return
@@ -909,6 +968,38 @@ front_relay_answer :: proc(client, engine: net.TCP_Socket, have: []byte, head_en
 		}
 		left -= got
 	}
+}
+
+// How long an answer's body is, from its head: false if that is not said by one Content-Length (or a status with none).
+@(private)
+answer_length :: proc(head: string, code: int) -> (length: int, whole: bool) {
+	if code < 200 {
+		return 0, false
+	}
+	said := false
+	lines := head
+	first := true
+	for line in strings.split_lines_iterator(&lines) {
+		if first {
+			first = false
+			continue
+		}
+		name, _, value := strings.partition(line, ":")
+		switch strings.to_lower(strings.trim_space(name), context.temp_allocator) {
+		case "transfer-encoding":
+			return 0, false
+		case "content-length":
+			n, parsed := strconv.parse_int(strings.trim_space(value), 10)
+			if !parsed || n < 0 || said && n != length {
+				return 0, false
+			}
+			length, said = n, true
+		}
+	}
+	if code == 204 || code == 304 {
+		return 0, true
+	}
+	return length, said
 }
 
 // What one end says, said to the other. Its end said, the other is told it will hear no more (half-closed) and may go
