@@ -80,15 +80,8 @@ main :: proc() {
 		per_client = number("FRONT_PER_CLIENT"),
 		files      = files,
 	}
-	// Unset for the default; 0 for any number.
-	if spaces := os.get_env("FRONT_SPACES_PER_MINUTE", context.temp_allocator); spaces != "" {
-		n, parsed := strconv.parse_int(spaces, 10)
-		if !parsed || n < 0 {
-			fmt.eprintln("FRONT_SPACES_PER_MINUTE is how many spaces one address may connect to within a minute: 0 for any number")
-			os.exit(2)
-		}
-		front.spaces_per_minute = n if n > 0 else -1
-	}
+	front.spaces_per_minute = per_minute("FRONT_SPACES_PER_MINUTE", "one client")
+	front.all_spaces_per_minute = per_minute("FRONT_ALL_SPACES_PER_MINUTE", "devices in all")
 	if trusted := os.get_env("FRONT_TRUSTED", context.allocator); trusted != "" {
 		list, parsed := relay.parse_trusted(trusted)
 		if !parsed {
@@ -210,6 +203,20 @@ parse_secret :: proc(text: string) -> (secret: zsp.Key32, ok: bool) {
 }
 
 // A setting from the environment, or 0 for its default.
+// How many spaces may be connected to within a minute: 0 (the front's default) if unset, -1 for any number (0).
+per_minute :: proc(name, who: string) -> int {
+	text := os.get_env(name, context.temp_allocator)
+	if text == "" {
+		return 0
+	}
+	n, parsed := strconv.parse_int(text, 10)
+	if !parsed || n < 0 {
+		fmt.eprintfln("%s is how many spaces %s may connect to within a minute: 0 for any number", name, who)
+		os.exit(2)
+	}
+	return n if n > 0 else -1
+}
+
 number :: proc(name: string) -> int {
 	n, _ := strconv.parse_int(os.get_env(name, context.temp_allocator))
 	return max(n, 0)

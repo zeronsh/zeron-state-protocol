@@ -1,5 +1,7 @@
 package zsp_rivet
 
+import "core:container/queue"
+import "core:fmt"
 import "core:net"
 import "core:strings"
 import "core:sync"
@@ -267,6 +269,7 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 	f.upstream = {host = "engine", name = "127.0.0.1", port = engine_at.port}
 	f.counts = new(Front_Counts, context.temp_allocator)
 	f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+	f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
 	from: Client_Address
 	front_admit(f, from)
 	passing := async.go(front_pass, client, from, false, f)
@@ -356,6 +359,7 @@ front_accept_waits_out_failures_and_ends_when_cancelled :: proc(t: ^testing.T) {
 		f := Front{listener = socket.(net.TCP_Socket), most = 8, per_client = 8}
 		f.counts = new(Front_Counts, context.temp_allocator)
 		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
 		accepted, _ := async.chan_make(Accepted, 1, context.temp_allocator)
 		defer async.chan_destroy(accepted)
 		acceptor := async.go(front_accept, f, accepted)
@@ -383,6 +387,7 @@ front_cancelled_lets_go_of_everything :: proc(t: ^testing.T) {
 		f := Front{listener = listener, most = 8, per_client = 8}
 		f.counts = new(Front_Counts, context.temp_allocator)
 		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
 		serving := async.go(front_serve, f)
 		devices: [3]net.TCP_Socket
 		for &d in devices {
@@ -444,7 +449,20 @@ front_reads_a_proxy_header :: proc(t: ^testing.T) {
 	testing.expect(t, result == .Done && named != nil && (named.?)[0] == 0x20 && (named.?)[15] == 1)
 	_, named, result = proxy_header(transmute([]byte)string("PROXY UNKNOWN\r\n"))
 	testing.expect(t, result == .Done && named == nil, "the proxy's own")
-	for bad in ([]string{"GET / HTTP/1.1\r\n", "PROXY TCP4 nonsense 1.2.3.4 1 2\r\n", "PROXY TCP5 1.2.3.4 1.2.3.4 1 2\r\n", "PROXZ"}) {
+	for bad in ([]string{
+		"GET / HTTP/1.1\r\n",
+		"PROXY TCP4 nonsense 1.2.3.4 1 2\r\n",
+		"PROXY TCP5 1.2.3.4 1.2.3.4 1 2\r\n",
+		"PROXZ",
+		"PROXY TCP4 192.0.2 198.51.100.1 51000 443\r\n", // short, as net's parser would take it
+		"PROXY TCP4 192.0.2.7 198.51.100 51000 443\r\n", // the destination too
+		"PROXY TCP4 192.0.2.7 2001:db8::2 51000 443\r\n", // of the other family
+		"PROXY TCP4 192.0.2.7 198.51.100.1 65536 443\r\n", // no port
+		"PROXY TCP4 192.0.2.7 198.51.100.1 51000 0443\r\n",
+		"PROXY TCP4 192.0.2.7 198.51.100.1 51000 -1\r\n",
+		"PROXY TCP6 2001:db8::1 192.0.2.7 51000 443\r\n",
+		"PROXY TCP6 [2001:db8::1] 2001:db8::2 51000 443\r\n",
+	}) {
 		_, _, result = proxy_header(transmute([]byte)bad)
 		testing.expectf(t, result == .Bad, "%q: %v", bad, result)
 	}
@@ -469,6 +487,85 @@ front_reads_a_proxy_header :: proc(t: ^testing.T) {
 	local[12] = 0x31 // version 3
 	_, _, result = proxy_header(local[:])
 	testing.expect_value(t, result, Proxy_Read.Bad)
+
+	// PROXY from UNIX sockets: the proxy's own. UDP: refused.
+	unix := make([dynamic]byte, context.temp_allocator)
+	append(&unix, PROXY_V2_SIGNATURE)
+	append(&unix, 0x21, 0x31, 0, 216)
+	for _ in 0 ..< 216 {
+		append(&unix, 0)
+	}
+	n, named, result = proxy_header(unix[:])
+	testing.expect(t, result == .Done && n == 16 + 216 && named == nil, "v2 over UNIX: the proxy's own")
+	for family in ([]byte{0x12, 0x22, 0x32 + 0x10, 0x01}) {
+		v2[13] = family
+		_, _, result = proxy_header(v2[:])
+		testing.expectf(t, result == .Bad, "family %x: %v", family, result)
+	}
+	v2[13] = 0x11
+
+	// A header with TLVs past what the buffer holds is taken once its addresses have come, the rest let go of.
+	long := make([dynamic]byte, context.temp_allocator)
+	append(&long, PROXY_V2_SIGNATURE)
+	append(&long, 0x21, 0x11, 0xff, 0xff)
+	append(&long, 192, 0, 2, 7, 198, 51, 100, 1, 0xc7, 0x38, 0x01, 0xbb)
+	_, _, result = proxy_header(long[:20])
+	testing.expect_value(t, result, Proxy_Read.More)
+	n, named, result = proxy_header(long[:])
+	testing.expect(t, result == .Done && n == 16 + 65535 && named.? == v4, "the longest the spec allows")
+	result = through_proxy(t, long[:], 65535 - 12)
+	testing.expect_value(t, result, Proxy_Read.Done)
+}
+
+// A trusted proxy's connection through read_proxy, its header, then `rest` bytes of TLVs, then a request's first
+// bytes: .Done if read_proxy took the header and left the request's first bytes at the start of the buffer.
+@(private = "file")
+through_proxy :: proc(t: ^testing.T, header: []byte, rest: int) -> Proxy_Read {
+	Proxied :: struct {
+		header: []byte,
+		rest:   int,
+	}
+	got, err := async.run(proc(p: Proxied) -> Proxy_Read {
+		listener, _ := async.listen_tcp({net.IP4_Loopback, 0})
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		proxy, dial_err := async.dial_tcp(at)
+		if dial_err != nil {
+			return .Bad
+		}
+		defer async.close(proxy)
+		client, _, _ := async.accept_tcp(listener)
+		defer async.close(client)
+		sender := async.go(proc(p: Proxied, proxy: net.TCP_Socket) {
+			send_all(proxy, p.header)
+			zeros: [4096]byte
+			for left := p.rest; left > 0; left -= min(left, len(zeros)) {
+				send_all(proxy, zeros[:min(left, len(zeros))])
+			}
+			send_all(proxy, transmute([]byte)string("GET"))
+		}, p, proxy)
+		f := Front{most = 8, per_client = 8}
+		f.counts = new(Front_Counts, context.temp_allocator)
+		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+		buf: [FRONT_HEAD_MOST]byte
+		n, _, ok := read_proxy(f, client, buf[:], {})
+		async.await(sender)
+		// What came after the header: what was left in buf, and what is still to come.
+		after := make([dynamic]byte, context.temp_allocator)
+		append(&after, ..buf[:n])
+		for len(after) < 3 {
+			more: [16]byte
+			got, recv_err := async.recv_tcp(client, more[:])
+			if recv_err != nil || got == 0 {
+				break
+			}
+			append(&after, ..more[:got])
+		}
+		return .Done if ok && string(after[:]) == "GET" else .Bad
+	}, Proxied{header, rest})
+	testing.expect(t, err == nil)
+	return got
 }
 
 // FRONT_TRUSTED's addresses and blocks; and the clients FRONT_PER_CLIENT counts by: an IPv6 address's /64.
@@ -476,6 +573,16 @@ front_reads_a_proxy_header :: proc(t: ^testing.T) {
 front_knows_its_proxies_and_clients :: proc(t: ^testing.T) {
 	list, ok := parse_trusted("10.0.0.0/8, 127.0.0.1,fd00::/8", context.temp_allocator)
 	testing.expect(t, ok && len(list) == 3)
+	{
+		// An IPv4 block written as IPv6 is IPv4's, held to what follows the 96 bits before it; an IPv6 block holds no
+		// IPv4 address.
+		mapped, mapped_ok := parse_trusted("::ffff:10.0.0.0/104,::/0", context.temp_allocator)
+		testing.expect(t, mapped_ok && len(mapped) == 2)
+		g := Front{trusted = mapped}
+		testing.expect(t, is_trusted(g, client_address(net.parse_address("10.1.2.3"))))
+		testing.expect(t, !is_trusted(g, client_address(net.parse_address("11.1.2.3"))), "::/0 is IPv6's alone")
+		testing.expect(t, is_trusted(g, client_address(net.parse_address("2001:db8::1"))))
+	}
 	f := Front{trusted = list}
 	at :: proc(s: string) -> Client_Address {
 		return client_address(net.parse_address(s))
@@ -486,7 +593,13 @@ front_knows_its_proxies_and_clients :: proc(t: ^testing.T) {
 	testing.expect(t, !is_trusted(f, at("11.0.0.1")))
 	testing.expect(t, is_trusted(f, at("fd12::5")))
 	testing.expect(t, !is_trusted(f, at("fe80::1")))
-	for bad in ([]string{"10.0.0.0/33", "nonsense", "::1/129", "10.0.0.0/x"}) {
+	for bad in ([]string{
+		"10.0.0.0/33", "nonsense", "::1/129", "10.0.0.0/x",
+		"::ffff:10.0.0.0/8", "::ffff:0:0/95", // IPv4's, reaching into IPv6's
+		"10.0.0.0/-0", "10.0.0.0/+8", "10.0.0.0/08", "10.0.0.0/", "fd00::/", "10.0.0.0/8/8",
+		"10.0.0.1:80", "[::1]:80", "[::1]", "fe80::1%eth0",
+		"10.100.1", "10.1", "10", "10.0.0.256", "010.0.0.1", "10.0.0.0.0", "::ffff:10.1",
+	}) {
 		_, parsed := parse_trusted(bad, context.temp_allocator)
 		testing.expectf(t, !parsed, "%q", bad)
 	}
@@ -497,45 +610,197 @@ front_knows_its_proxies_and_clients :: proc(t: ^testing.T) {
 }
 
 @(test)
-front_holds_how_many_spaces_one_address_connects_to :: proc(t: ^testing.T) {
-	c := Front_Counts{spaces = make(map[Client_Address]Client_Spaces, context.temp_allocator)}
-	defer for _, spaces in c.spaces {
-		delete(spaces.seen)
-	}
-	a := client_address(net.parse_address("192.0.2.1"))
-	b := client_address(net.parse_address("192.0.2.2"))
+front_holds_how_many_spaces_devices_connect_to :: proc(t: ^testing.T) {
 	key :: proc(i: int) -> string {
 		digits := "0123456789abcdef"
 		k := make([]byte, 64, context.temp_allocator)
 		for &x, j in k {
 			x = digits[(i + j) % 16]
 		}
+		k[0] = digits[i / 16 % 16] // distinct for 256 of them
 		return string(k)
 	}
-	start := time.tick_now()
 	at :: proc(start: time.Tick, seconds: int) -> time.Tick {
 		return time.tick_add(start, time.Duration(seconds) * time.Second)
 	}
-	for i in 0 ..< 3 {
-		ok, _ := admit_space(&c, 3, a, key(i), at(start, i))
-		testing.expect(t, ok)
+	address :: proc(s: string) -> Client_Address {
+		return client_group(client_address(net.parse_address(s)))
 	}
-	ok, first := admit_space(&c, 3, a, key(0), at(start, 10))
-	testing.expect(t, ok && !first, "a space it connected to counts once")
-	ok, first = admit_space(&c, 3, a, key(3), at(start, 10))
-	testing.expect(t, !ok && first, "one more is turned away, and said")
-	ok, first = admit_space(&c, 3, a, key(4), at(start, 20))
-	testing.expect(t, !ok && !first, "said once")
-	ok, _ = admit_space(&c, 3, b, key(3), at(start, 20))
-	testing.expect(t, ok, "another address has its own")
-	// A minute after the first, one more may.
-	ok, _ = admit_space(&c, 3, a, key(3), at(start, 60))
-	testing.expect(t, ok)
-	ok, _ = admit_space(&c, 3, a, key(4), at(start, 60))
-	testing.expect(t, !ok)
-	// And addresses that connected to none within the minute are let go of.
-	ok, _ = admit_space(&c, 3, b, key(5), at(start, 200))
-	testing.expect(t, ok)
-	testing.expect_value(t, len(c.spaces), 1)
-	testing.expect_value(t, len(c.spaces[b].seen), 1)
+	start := time.tick_now()
+
+	// One client.
+	{
+		r := space_rate_make({client = 3, network = 5, all = 100})
+		defer space_rate_destroy(r)
+		a, b := address("192.0.2.1"), address("192.0.2.2")
+		for i in 0 ..< 3 {
+			refusal, _ := space_admit(r, a, key(i), at(start, i))
+			testing.expect_value(t, refusal, Space_Refusal.None)
+		}
+		refusal, say := space_admit(r, a, key(0), at(start, 10))
+		testing.expect(t, refusal == .None && !say, "a space it connected to counts once")
+		refusal, say = space_admit(r, a, key(3), at(start, 10))
+		testing.expect(t, refusal == .Client && say, "one more is turned away, and said")
+		refusal, say = space_admit(r, a, key(4), at(start, 20))
+		testing.expect(t, refusal == .Client && !say, "said once a minute")
+		refusal, _ = space_admit(r, b, key(3), at(start, 20))
+		testing.expect_value(t, refusal, Space_Refusal.None) // another address has its own, and IPv4 no /24's
+		// A minute after the first, one more may; and what is a minute old is let go of.
+		refusal, _ = space_admit(r, a, key(3), at(start, 60))
+		testing.expect_value(t, refusal, Space_Refusal.None)
+		refusal, _ = space_admit(r, a, key(4), at(start, 60))
+		testing.expect_value(t, refusal, Space_Refusal.Client)
+		refusal, _ = space_admit(r, b, key(5), at(start, 200))
+		testing.expect_value(t, refusal, Space_Refusal.None)
+		testing.expect_value(t, queue.len(r.records), 1)
+		testing.expect_value(t, len(r.counts[.Client]), 1)
+		testing.expect_value(t, len(r.seen[.Client]), 1)
+	}
+	// An IPv6 /48's /64s, each a client, are held together too.
+	{
+		r := space_rate_make({client = 3, network = 5, all = 100})
+		defer space_rate_destroy(r)
+		for i in 0 ..< 5 {
+			refusal, _ := space_admit(r, address(fmt.tprintf("2001:db8:1:%x::1", i)), key(i), start)
+			testing.expect_value(t, refusal, Space_Refusal.None)
+		}
+		refusal, _ := space_admit(r, address("2001:db8:1:ff::1"), key(5), start)
+		testing.expect_value(t, refusal, Space_Refusal.Network)
+		refusal, _ = space_admit(r, address("2001:db8:1:ff::1"), key(0), start)
+		testing.expect_value(t, refusal, Space_Refusal.None) // one the /48 connected to already
+		refusal, _ = space_admit(r, address("2001:db8:2::1"), key(5), start)
+		testing.expect_value(t, refusal, Space_Refusal.None)
+	}
+	// All of them, and what is remembered.
+	{
+		r := space_rate_make({client = 3, network = 5, all = 4})
+		defer space_rate_destroy(r)
+		for i in 0 ..< 4 {
+			refusal, _ := space_admit(r, address(fmt.tprintf("198.51.100.%d", i)), key(i), start)
+			testing.expect_value(t, refusal, Space_Refusal.None)
+		}
+		refusal, say := space_admit(r, address("198.51.100.9"), key(9), start)
+		testing.expect(t, refusal == .All && say)
+		refusal, _ = space_admit(r, address("198.51.100.9"), key(1), start)
+		testing.expect_value(t, refusal, Space_Refusal.None) // a space connected to already is no new one
+	}
+	{
+		r := space_rate_make({client = 3, tracked = 2})
+		defer space_rate_destroy(r)
+		space_admit(r, address("198.51.100.1"), key(1), start)
+		space_admit(r, address("198.51.100.2"), key(1), start)
+		refusal, say := space_admit(r, address("198.51.100.3"), key(1), start)
+		testing.expect(t, refusal == .Full && say)
+		refusal, _ = space_admit(r, address("198.51.100.1"), key(1), at(start, 1))
+		testing.expect_value(t, refusal, Space_Refusal.None) // remembered already
+		refusal, _ = space_admit(r, address("198.51.100.3"), key(1), at(start, 61))
+		testing.expect_value(t, refusal, Space_Refusal.None)
+	}
+}
+
+@(private = "file")
+looked_up: [2]int // IPv4's lookups, IPv6's, in front_dials_ipv4_then_ipv6
+
+// The engine's name: its IPv4 address first, its IPv6 one only once that fails; what was found kept a while.
+@(test)
+front_dials_ipv4_then_ipv6 :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		// The engine on IPv6 alone: its port, on IPv4, taken and not listened on, so that a connection there is refused.
+		listener: net.TCP_Socket
+		taken: net.Any_Socket
+		port := 0
+		for attempt := 0; attempt < 10 && port == 0; attempt += 1 {
+			l, listen_err := async.listen_tcp({net.IP6_Loopback, 0})
+			if listen_err != nil {
+				testing.fail_now(t, "no IPv6 loopback to listen on")
+			}
+			at, _ := net.bound_endpoint(l)
+			s, _ := net.create_socket(.IP4, .TCP)
+			if net.bind(s, {net.IP4_Loopback, at.port}) == nil {
+				listener, taken, port = l, s, at.port
+			} else {
+				net.close(s)
+				async.close(l)
+			}
+		}
+		testing.expect(t, port != 0)
+		defer async.close(listener)
+		defer net.close(taken)
+
+		names := new(Names, context.temp_allocator)
+		names.lookup = proc(name: string, six: bool) -> (net.Address, net.Network_Error) {
+			looked_up[1 if six else 0] += 1
+			return net.IP6_Loopback if six else net.IP4_Loopback, nil
+		}
+		u := Upstream{name = "engine.example", port = port, names = names}
+		accepting := async.go(proc(l: net.TCP_Socket) -> int {
+			accepted := 0
+			for _ in 0 ..< 2 {
+				c, _, accept_err := async.accept_tcp(l)
+				if accept_err == nil {
+					accepted += 1
+					async.close(c)
+				}
+			}
+			return accepted
+		}, listener)
+		for _ in 0 ..< 2 {
+			engine, dial_err := front_dial(u)
+			testing.expectf(t, dial_err == nil, "%v", dial_err)
+			async.close(engine)
+		}
+		accepted, _ := async.await(accepting)
+		testing.expect_value(t, accepted, 2)
+		testing.expect_value(t, looked_up, [2]int{1, 1}) // each once: kept
+
+		// Once what was found is old, it is looked up again.
+		names.families[0].at = time.tick_add(time.tick_now(), -FRONT_NAME_MS * time.Millisecond)
+		names.families[1].at = names.families[0].at
+		front_dial_and_close(u)
+		testing.expect_value(t, looked_up, [2]int{2, 2})
+
+		// A lookup that fails keeps what was found before.
+		names.lookup = proc(name: string, six: bool) -> (net.Address, net.Network_Error) {
+			looked_up[1 if six else 0] += 1
+			return nil, net.Resolve_Error.Unable_To_Resolve
+		}
+		names.families[0].at = time.tick_add(time.tick_now(), -FRONT_NAME_MS * time.Millisecond)
+		names.families[1].at = names.families[0].at
+		engine, dial_err := front_dial(u)
+		testing.expectf(t, dial_err == nil, "%v", dial_err)
+		async.close(engine)
+		testing.expect_value(t, looked_up, [2]int{3, 3})
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(private = "file")
+front_dial_and_close :: proc(u: Upstream) {
+	if engine, err := front_dial(u); err == nil {
+		async.close(engine)
+	}
+}
+
+// Connections at once from an IPv6 /48, whose /64s are each a client, are held to so many times a client's.
+@(test)
+front_holds_a_48s_connections :: proc(t: ^testing.T) {
+	f := Front{most = 1000, per_client = 2}
+	f.counts = new(Front_Counts, context.temp_allocator)
+	f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+	f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+	address :: proc(s: string) -> Client_Address {
+		return client_group(client_address(net.parse_address(s)))
+	}
+	for i in 0 ..< 2 * FRONT_NETWORK_TIMES {
+		testing.expect(t, front_admit(f, address(fmt.tprintf("2001:db8:1:%x::1", i / 2))))
+	}
+	testing.expect(t, !front_admit(f, address("2001:db8:1:ff::1")), "the /48's are full")
+	testing.expect(t, front_admit(f, address("2001:db8:2::1")), "another /48's are not")
+	testing.expect(t, !front_admit(f, address("2001:db8:1:0::2")), "nor is a full client let in")
+	front_release(f.counts, address("2001:db8:1:3::1"))
+	testing.expect(t, front_admit(f, address("2001:db8:1:ff::1")), "one let go of makes room")
+	for i in 0 ..< 2 * FRONT_NETWORK_TIMES + 2 {
+		testing.expect(t, front_admit(f, address(fmt.tprintf("198.51.%d.1", i / 2))), "IPv4 by address alone")
+	}
 }

@@ -545,11 +545,11 @@ def test_front_bounds():
 
 
 def test_front_holds_new_spaces_per_address():
-    """Each key a device names is an actor the engine keeps a record of: one address connects to at most
+    """Each key a device names is an actor the engine keeps a record of: one client connects to at most
     FRONT_SPACES_PER_MINUTE distinct spaces within a minute, again to those as often as it likes, and others are told to
-    come back later."""
-    relay = Rivet(FRONT_SPACES_PER_MINUTE="3").start()
-    keys = [os.urandom(32).hex() for _ in range(5)]
+    come back later; and all of them to at most FRONT_ALL_SPACES_PER_MINUTE."""
+    relay = Rivet(FRONT_SPACES_PER_MINUTE="3", FRONT_ALL_SPACES_PER_MINUTE="5").start()
+    keys = [os.urandom(32).hex() for _ in range(7)]
 
     def answer(key, source="127.0.0.1"):
         s = connection(relay, source)
@@ -563,15 +563,24 @@ def test_front_holds_new_spaces_per_address():
         s.close()
         return head
 
+    switched = b"HTTP/1.1 101 Switching Protocols"
     for key in keys[:3]:
-        assert status(answer(key)) == b"HTTP/1.1 101 Switching Protocols", key
+        assert status(answer(key)) == switched, key
     refused = answer(keys[3])
     assert status(refused) == b"HTTP/1.1 429 Too Many Requests", refused
     assert b"\r\nRetry-After: 60\r\n" in refused
-    assert status(answer(keys[0])) == b"HTTP/1.1 101 Switching Protocols", "one it connected to, it may again"
-    assert status(answer(keys[4], "127.0.0.2")) == b"HTTP/1.1 101 Switching Protocols", "another address has its own"
-    assert relay.log().count("as many as it may (FRONT_SPACES_PER_MINUTE)") == 1
-    assert "at most 3 spaces connected to from one address within a minute" in relay.log()
+    assert status(answer(keys[0])) == switched, "one it connected to, it may again"
+    assert status(answer(keys[3], "127.0.0.2")) == switched, "another address has its own"
+    assert status(answer(keys[4], "127.0.0.2")) == switched
+    # Five spaces in all, the most.
+    refused = answer(keys[5], "127.0.0.3")
+    assert status(refused) == b"HTTP/1.1 503 Service Unavailable", refused
+    assert b"\r\nRetry-After: 60\r\n" in refused
+    assert status(answer(keys[1], "127.0.0.3")) == switched, "a space connected to already is no new one"
+    log = relay.log()
+    assert log.count("as many as it may (FRONT_SPACES_PER_MINUTE)") == 1, log
+    assert log.count("as many as they may (FRONT_ALL_SPACES_PER_MINUTE)") == 1, log
+    assert "spaces connected to within a minute, at most: 3 from one client, 24 from an IPv6 /48 (FRONT_SPACES_PER_MINUTE), 5 in all" in log, log
 
 
 def test_front_waits_for_a_head_only_so_long():

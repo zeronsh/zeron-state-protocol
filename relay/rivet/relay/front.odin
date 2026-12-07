@@ -49,7 +49,8 @@ Front :: struct {
 	key:        [32]byte, // the relay's, which GET / answers
 	most:       int, // connections at once, in all: 0 for FRONT_MOST
 	per_client: int, // and from one address: 0 for FRONT_PER_CLIENT
-	spaces_per_minute: int, // distinct spaces one address may connect to within a minute: 0 for FRONT_SPACES_PER_MINUTE, below 0 for any number
+	spaces_per_minute: int, // distinct spaces one client may connect to within a minute: 0 for FRONT_SPACES_PER_MINUTE, below 0 for any number
+	all_spaces_per_minute: int, // and all of them: 0 for FRONT_ALL_SPACES_PER_MINUTE, below 0 for any number
 	files:      int, // descriptors the process may have open (RLIMIT_NOFILE), which hold `most` lower: 0 for unknown
 	trusted:    []Trusted, // proxies whose connections begin with the PROXY protocol's header, saying whose they are (FRONT_TRUSTED)
 	stop:       Maybe(net.TCP_Socket), // readable once the program is told to stop: the front then takes no more, and says a byte on it once its listener is closed
@@ -57,6 +58,7 @@ Front :: struct {
 	listener:   net.TCP_Socket,
 	upstream:   Upstream,
 	counts:     ^Front_Counts,
+	spaces:     ^Space_Rate, // nil if no number of spaces is held
 }
 
 // Most a request's head may be, from a device, or an answer's, from the engine.
@@ -65,14 +67,15 @@ FRONT_HEAD_MOST :: 16 << 10
 FRONT_HEAD_MS :: 5_000
 // How long the engine has to answer one, which may be starting the space's actor meanwhile.
 FRONT_ENGINE_MS :: 30_000
-// Connections at once, in all and from one address.
+// Connections at once, in all and from one client (an IPv4 address, or an IPv6 /64).
 FRONT_MOST :: 4096
 FRONT_PER_CLIENT :: 128
-// Distinct spaces one address may connect to within a minute. Each key a device names is a space's actor, made the
-// first time and destroyed if it keeps nothing, and the engine keeps a record of every actor it destroyed: keys are
-// anyone's to make up, and this holds how fast one address makes them. A device connects to each of its spaces, as many
-// as FRONT_PER_CLIENT at once, and again to the same ones, which count once.
+// Distinct spaces one client may connect to within a minute, and all of them (see front_spaces.odin). A device connects
+// to each of its spaces, as many as FRONT_PER_CLIENT at once, and again to the same ones, which count once.
 FRONT_SPACES_PER_MINUTE :: 256
+FRONT_ALL_SPACES_PER_MINUTE :: 60_000
+// An IPv6 /48, a site's, which holds 65,536 /64s, may have as many times a client's connections and spaces.
+FRONT_NETWORK_TIMES :: 8
 // Descriptors kept for everything but the connections the front passes on, each of which takes two: the engine's
 // connection, rivet's HTTP requests, the listener, the event loops', and what the system and libcurl open. Connections
 // at once are held to (descriptors - this) / 2, so that devices holding the front full never starve the relay of its
@@ -87,20 +90,7 @@ Front_Counts :: struct {
 	mutex:     sync.Mutex,
 	total:     int,
 	by_client: map[Client_Address]int,
-	spaces:    map[Client_Address]Client_Spaces, // those connected to within the last minute, by client
-	swept:     time.Tick, // when spaces last let go of clients with none
-}
-
-@(private)
-Client_Spaces :: struct {
-	seen: [dynamic]Space_Seen, // oldest first
-	told: bool, // that the client has connected to as many as it may: said once until it may again
-}
-
-@(private)
-Space_Seen :: struct {
-	space: [64]byte,
-	at:    time.Tick,
+	by_network: map[Client_Address]int, // IPv6 /48s'
 }
 
 // A client's address, as an IPv6 one (IPv4's mapped).
@@ -108,13 +98,17 @@ Space_Seen :: struct {
 Client_Address :: [16]byte
 
 // Addresses a proxy connects from: one of `bits` leading bits of `address`'s, as an IPv6 one (IPv4's mapped, its bits
-// counted from the 96 before it).
+// counted from the 96 before it), of the one family: an IPv4 block holds no IPv6 address, nor an IPv6 one an IPv4.
 Trusted :: struct {
 	address: [16]byte,
 	bits:    int,
+	v4:      bool,
 }
 
-// FRONT_TRUSTED: addresses or CIDR blocks, comma separated (10.0.0.0/8,127.0.0.1,fd00::/8). False if any is not one.
+// FRONT_TRUSTED: addresses or CIDR blocks, comma separated (10.0.0.0/8,127.0.0.1,fd00::/8). False if any is not one, as
+// written strictly: four decimal parts of an IPv4 address, with no zero leading one; an IPv6 address in hex and colons;
+// a block's length decimal, with no sign or zero leading it; nothing else, no port, no brackets. An IPv4 address written
+// as IPv6 (::ffff:10.0.0.0/104) is one, and its block no shorter than the 96 bits before it.
 parse_trusted :: proc(text: string, allocator := context.allocator) -> (trusted: []Trusted, ok: bool) {
 	list := make([dynamic]Trusted, allocator)
 	rest := text
@@ -123,21 +117,10 @@ parse_trusted :: proc(text: string, allocator := context.allocator) -> (trusted:
 		if item == "" {
 			continue
 		}
-		at, _, bits_text := strings.partition(item, "/")
-		address := net.parse_address(at)
-		if address == nil {
+		t, parsed := parse_block(item)
+		if !parsed {
 			delete(list)
 			return nil, false
-		}
-		t := Trusted{address = client_address(address), bits = 128}
-		_, v4 := address.(net.IP4_Address)
-		if bits_text != "" {
-			bits, parsed := strconv.parse_int(bits_text, 10)
-			if !parsed || bits < 0 || bits > (32 if v4 else 128) {
-				delete(list)
-				return nil, false
-			}
-			t.bits = bits + (96 if v4 else 0)
 		}
 		append(&list, t)
 	}
@@ -145,10 +128,101 @@ parse_trusted :: proc(text: string, allocator := context.allocator) -> (trusted:
 }
 
 @(private)
+parse_block :: proc(item: string) -> (t: Trusted, ok: bool) {
+	at, bits_text := item, ""
+	has_bits := false
+	if i := strings.index_byte(item, '/'); i >= 0 {
+		at, bits_text, has_bits = item[:i], item[i + 1:], true
+	}
+	if v4, is_v4 := parse_ip4_strict(at); is_v4 {
+		t = {address = client_address(v4), bits = 128, v4 = true}
+		if has_bits {
+			bits := decimal(bits_text, 32) or_return
+			t.bits = bits + 96
+		}
+		return t, true
+	}
+	v6 := parse_ip6_strict(at) or_return
+	t = {address = client_address(v6), bits = 128}
+	if has_bits {
+		t.bits = decimal(bits_text, 128) or_return
+	}
+	if is_mapped(t.address) {
+		if t.bits < 96 {
+			return {}, false // reaching past IPv4 into IPv6
+		}
+		t.v4 = true
+	}
+	return t, true
+}
+
+// An IPv4 address as written strictly: four decimal parts, each to 255, with no zero leading one.
+@(private)
+parse_ip4_strict :: proc(text: string) -> (a: net.IP4_Address, ok: bool) {
+	parts := 0
+	rest := text
+	for part in strings.split_iterator(&rest, ".") {
+		if parts == 4 {
+			return {}, false
+		}
+		n := decimal(part, 255) or_return
+		a[parts] = u8(n)
+		parts += 1
+	}
+	return a, parts == 4
+}
+
+// An IPv6 address as written strictly: hex digits and colons, and perhaps an IPv4 address (strictly) at its end;
+// nothing else, no zone, brackets or port.
+@(private)
+parse_ip6_strict :: proc(text: string) -> (a: net.IP6_Address, ok: bool) {
+	if len(text) < 2 || len(text) > 45 {
+		return
+	}
+	for c in transmute([]byte)text {
+		switch c {
+		case '0' ..= '9', 'a' ..= 'f', 'A' ..= 'F', ':', '.':
+		case:
+			return
+		}
+	}
+	if strings.index_byte(text, '.') >= 0 {
+		last := strings.last_index_byte(text, ':')
+		if last < 0 {
+			return
+		}
+		_ = parse_ip4_strict(text[last + 1:]) or_return
+	}
+	return net.parse_ip6_address(text)
+}
+
+// A decimal number to `most`, with no sign, and no zero leading it but 0's own.
+@(private)
+decimal :: proc(text: string, most: int) -> (n: int, ok: bool) {
+	if len(text) == 0 || len(text) > 1 && text[0] == '0' {
+		return
+	}
+	for c in transmute([]byte)text {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n * 10 + int(c - '0')
+		if n > most {
+			return 0, false
+		}
+	}
+	return n, true
+}
+
+@(private)
 is_trusted :: proc(f: Front, a: Client_Address) -> bool {
 	a := a
+	v4 := is_mapped(a)
 	for t in f.trusted {
 		t := t
+		if t.v4 != v4 {
+			continue
+		}
 		whole, part := t.bits / 8, t.bits % 8
 		if slice_equal(a[:whole], t.address[:whole]) && (part == 0 || (a[whole] ~ t.address[whole]) >> uint(8 - part) == 0) {
 			return true
@@ -175,13 +249,7 @@ slice_equal :: proc(a, b: []byte) -> bool {
 @(private)
 client_group :: proc(a: Client_Address) -> Client_Address {
 	a := a
-	mapped := a[10] == 0xff && a[11] == 0xff
-	for x in a[:10] {
-		if x != 0 {
-			mapped = false
-		}
-	}
-	if !mapped {
+	if !is_mapped(a) {
 		for &x in a[8:] {
 			x = 0
 		}
@@ -205,7 +273,7 @@ front_listen :: proc(f: ^Front) -> bool {
 	f.listener, f.upstream = listener, upstream
 	f.counts = new(Front_Counts, runtime.heap_allocator())
 	f.counts.by_client = make(map[Client_Address]int, runtime.heap_allocator())
-	f.counts.spaces = make(map[Client_Address]Client_Spaces, runtime.heap_allocator())
+	f.counts.by_network = make(map[Client_Address]int, runtime.heap_allocator())
 	if f.most <= 0 {
 		f.most = FRONT_MOST
 	}
@@ -215,6 +283,13 @@ front_listen :: proc(f: ^Front) -> bool {
 	if f.spaces_per_minute == 0 {
 		f.spaces_per_minute = FRONT_SPACES_PER_MINUTE
 	}
+	if f.all_spaces_per_minute == 0 {
+		f.all_spaces_per_minute = FRONT_ALL_SPACES_PER_MINUTE
+	}
+	if f.spaces_per_minute > 0 || f.all_spaces_per_minute > 0 {
+		per_client := max(f.spaces_per_minute, 0)
+		f.spaces = space_rate_make({client = per_client, network = per_client * FRONT_NETWORK_TIMES, all = max(f.all_spaces_per_minute, 0)})
+	}
 	asked := f.most
 	if f.files > 0 {
 		f.most = min(f.most, max((f.files - FRONT_FILES_KEPT) / 2, 1))
@@ -222,13 +297,10 @@ front_listen :: proc(f: ^Front) -> bool {
 	if f.most < asked {
 		log.warnf("zsp-relay front: at most %d connections at once, not %d (FRONT_MOST): %d descriptors may be open (RLIMIT_NOFILE), %d of them kept for the engine and the rest, and two for each connection", f.most, asked, f.files, FRONT_FILES_KEPT)
 	} else {
-		log.infof("zsp-relay front: at most %d connections at once, %d from one address (FRONT_MOST, FRONT_PER_CLIENT); %d descriptors may be open", f.most, f.per_client, f.files)
+		log.infof("zsp-relay front: at most %d connections at once, %d from one client, %d from an IPv6 /48 (FRONT_MOST, FRONT_PER_CLIENT); %d descriptors may be open", f.most, f.per_client, f.per_client * FRONT_NETWORK_TIMES, f.files)
 	}
-	if f.spaces_per_minute > 0 {
-		log.infof("zsp-relay front: at most %d spaces connected to from one address within a minute (FRONT_SPACES_PER_MINUTE)", f.spaces_per_minute)
-	} else {
-		log.info("zsp-relay front: any number of spaces connected to from one address (FRONT_SPACES_PER_MINUTE)")
-	}
+	log.infof("zsp-relay front: spaces connected to within a minute, at most: %s from one client, %s from an IPv6 /48 (FRONT_SPACES_PER_MINUTE), %s in all (FRONT_ALL_SPACES_PER_MINUTE)",
+		how_many(f.spaces_per_minute), how_many(f.spaces_per_minute * FRONT_NETWORK_TIMES), how_many(f.all_spaces_per_minute))
 	return true
 }
 
@@ -365,18 +437,19 @@ client_address :: proc(address: net.Address) -> (a: Client_Address) {
 	return
 }
 
-// Counts a connection in all, and by its client unless not (yet) known: false, counting nothing, if either is full.
+// Counts a connection in all, and by its client (and an IPv6 one's /48) unless not (yet) known: false, counting nothing,
+// if any is full.
 @(private)
 front_admit :: proc(f: Front, from: Client_Address, by_client := true) -> bool {
 	c := f.counts
 	sync.mutex_lock(&c.mutex)
 	defer sync.mutex_unlock(&c.mutex)
-	if c.total >= f.most || by_client && c.by_client[from] >= f.per_client {
+	if c.total >= f.most || by_client && !client_has_room(f, from) {
 		return false
 	}
 	c.total += 1
 	if by_client {
-		c.by_client[from] += 1
+		client_count(c, from, 1)
 	}
 	return true
 }
@@ -387,10 +460,10 @@ front_admit_client :: proc(f: Front, from: Client_Address) -> bool {
 	c := f.counts
 	sync.mutex_lock(&c.mutex)
 	defer sync.mutex_unlock(&c.mutex)
-	if c.by_client[from] >= f.per_client {
+	if !client_has_room(f, from) {
 		return false
 	}
-	c.by_client[from] += 1
+	client_count(c, from, 1)
 	return true
 }
 
@@ -399,86 +472,43 @@ front_release :: proc(c: ^Front_Counts, from: Client_Address, by_client := true)
 	sync.mutex_lock(&c.mutex)
 	defer sync.mutex_unlock(&c.mutex)
 	c.total -= 1
-	if !by_client {
-		return
-	}
-	if n := c.by_client[from] - 1; n > 0 {
-		c.by_client[from] = n
-	} else {
-		delete_key(&c.by_client, from)
+	if by_client {
+		client_count(c, from, -1)
 	}
 }
 
-// Counts a connection to a space as one of those its client connected to within the last minute: false, counting
-// nothing, if it has connected to as many others in it as it may (Front.spaces_per_minute); and whether that is the
-// first time it is so since it last might.
+// Under the counts' lock.
 @(private)
-front_admit_space :: proc(f: Front, from: Client_Address, space: string) -> (ok, first_refused: bool) {
-	if f.spaces_per_minute <= 0 {
-		return true, false
+client_has_room :: proc(f: Front, from: Client_Address) -> bool {
+	c := f.counts
+	if c.by_client[from] >= f.per_client {
+		return false
 	}
-	return admit_space(f.counts, f.spaces_per_minute, from, space, time.tick_now())
+	return is_mapped(from) || c.by_network[network_group(from)] < f.per_client * FRONT_NETWORK_TIMES
 }
 
+// Under the counts' lock.
 @(private)
-admit_space :: proc(c: ^Front_Counts, most: int, from: Client_Address, space: string, now: time.Tick) -> (ok, first_refused: bool) {
-	sync.mutex_lock(&c.mutex)
-	defer sync.mutex_unlock(&c.mutex)
-	// Clients that connected to none within the minute, let go of once a minute: as many are held as connected in two.
-	if time.tick_diff(c.swept, now) >= time.Minute {
-		c.swept = now
-		gone := make([dynamic]Client_Address, context.temp_allocator)
-		for client, &spaces in c.spaces {
-			spaces_expire(&spaces.seen, now)
-			if len(spaces.seen) == 0 {
-				append(&gone, client)
-			}
-		}
-		for client in gone {
-			delete(c.spaces[client].seen)
-			delete_key(&c.spaces, client)
+client_count :: proc(c: ^Front_Counts, from: Client_Address, by: int) {
+	count_by :: proc(m: ^map[Client_Address]int, key: Client_Address, by: int) {
+		if n := m[key] + by; n > 0 {
+			m[key] = n
+		} else {
+			delete_key(m, key)
 		}
 	}
-	spaces, found := &c.spaces[from]
-	if !found {
-		c.spaces[from] = Client_Spaces{seen = make([dynamic]Space_Seen, runtime.heap_allocator())}
-		spaces = &c.spaces[from]
-	}
-	spaces_expire(&spaces.seen, now)
-	for &seen in spaces.seen {
-		if string(seen.space[:]) == space {
-			return true, false
-		}
-	}
-	if len(spaces.seen) >= most {
-		first_refused = !spaces.told
-		spaces.told = true
-		return false, first_refused
-	}
-	spaces.told = false
-	entry := Space_Seen{at = now}
-	copy(entry.space[:], space)
-	append(&spaces.seen, entry)
-	return true, false
-}
-
-// Lets go of those connected to a minute or more ago.
-@(private)
-spaces_expire :: proc(seen: ^[dynamic]Space_Seen, now: time.Tick) {
-	old := 0
-	for &s in seen {
-		if time.tick_diff(s.at, now) < time.Minute {
-			break
-		}
-		old += 1
-	}
-	if old > 0 {
-		remove_range(seen, 0, old)
+	count_by(&c.by_client, from, by)
+	if !is_mapped(from) {
+		count_by(&c.by_network, network_group(from), by)
 	}
 }
 
 // The PROXY protocol's header (haproxy.org/download/2.9/doc/proxy-protocol.txt), version 1 or 2, at the start of what a
-// trusted proxy's connection says: how long it is, and the client it names; .More while it may yet be one.
+// trusted proxy's connection says: how long it is, and the client it names (none for the proxy's own, as a health
+// check's); .More while it may yet be one. Only TCP is taken. Version 1's line is held to the spec's form, each address
+// strictly of its family and each port decimal; version 2's header may be as long as the spec allows (16 + 65,535
+// bytes), and is taken once its addresses have come: how long it is may then be more than `have`, the rest TLVs, which
+// say nothing taken here.
 Proxy_Read :: enum {
 	Done,
 	More,
@@ -507,18 +537,29 @@ proxy_header :: proc(have: []byte) -> (n: int, client: Maybe(Client_Address), re
 		if len(fields) != 5 || fields[0] != "TCP4" && fields[0] != "TCP6" {
 			return 0, nil, .Bad
 		}
-		address: net.Address
-		if fields[0] == "TCP4" {
-			if a, ok := net.parse_ip4_address(fields[1]); ok {
+		source: Client_Address
+		for i in 1 ..= 2 {
+			address: net.Address
+			if fields[0] == "TCP4" {
+				if a, ok := parse_ip4_strict(fields[i]); ok {
+					address = a
+				}
+			} else if a, ok := parse_ip6_strict(fields[i]); ok {
 				address = a
 			}
-		} else if a, ok := net.parse_ip6_address(fields[1]); ok {
-			address = a
+			if address == nil {
+				return 0, nil, .Bad
+			}
+			if i == 1 {
+				source = client_address(address)
+			}
 		}
-		if address == nil {
-			return 0, nil, .Bad
+		for i in 3 ..= 4 {
+			if _, ok := decimal(fields[i], 65535); !ok {
+				return 0, nil, .Bad
+			}
 		}
-		return end + 2, client_address(address), .Done
+		return end + 2, source, .Done
 	}
 	signature := PROXY_V2_SIGNATURE
 	if !strings.has_prefix(string(have), signature[:min(len(signature), len(have))]) {
@@ -529,33 +570,39 @@ proxy_header :: proc(have: []byte) -> (n: int, client: Maybe(Client_Address), re
 	}
 	version, command, family := have[12] >> 4, have[12] & 0xf, have[13]
 	length := int(have[14]) << 8 | int(have[15])
-	if version != 2 || command > 1 || length > 512 {
+	if version != 2 || command > 1 {
 		return 0, nil, .Bad
 	}
-	if len(have) < 16 + length {
+	// What must have come of the addresses: none for LOCAL (the proxy's own, whatever the family says), UNSPEC, or
+	// UNIX sockets (the proxy's own, as the spec has a receiver take them).
+	need := 0
+	if command == 1 {
+		switch family {
+		case 0x11: // TCP over IPv4
+			need = 12
+		case 0x21: // TCP over IPv6
+			need = 36
+		case 0x00, 0x31, 0x32:
+		case:
+			return 0, nil, .Bad // UDP, or no family
+		}
+	}
+	if length < need {
+		return 0, nil, .Bad
+	}
+	if len(have) < 16 + need {
 		return 0, nil, .More
 	}
-	body := have[16:16 + length]
-	if command == 0 {
-		return 16 + length, nil, .Done // LOCAL: the proxy's own
-	}
-	switch family {
-	case 0x11, 0x12: // TCP or UDP over IPv4
-		if len(body) < 12 {
-			return 0, nil, .Bad
-		}
+	body := have[16:16 + need]
+	switch need {
+	case 12:
 		return 16 + length, client_address(net.IP4_Address{body[0], body[1], body[2], body[3]}), .Done
-	case 0x21, 0x22: // over IPv6
-		if len(body) < 36 {
-			return 0, nil, .Bad
-		}
+	case 36:
 		v6: [16]byte
 		copy(v6[:], body[:16])
 		return 16 + length, client_address(transmute(net.IP6_Address)v6), .Done
-	case 0x00:
-		return 16 + length, nil, .Done // UNSPEC: the proxy's own
 	}
-	return 0, nil, .Bad
+	return 16 + length, nil, .Done
 }
 
 // Reads what a trusted proxy says first, and counts the connection by the client it names: what came after the header
@@ -569,8 +616,20 @@ read_proxy :: proc(f: Front, client: net.TCP_Socket, buf: []byte, proxy: Client_
 		switch result {
 		case .Done:
 			from = client_group(named.? or_else proxy)
-			copy(buf, buf[used:n])
-			n -= used
+			if used <= n {
+				copy(buf, buf[used:n])
+				n -= used
+			} else {
+				// The rest of the header, TLVs, read and let go of.
+				for left := used - n; left > 0; {
+					got, err := async.recv_tcp(client, buf[:min(left, len(buf))])
+					if err != nil || got == 0 {
+						return 0, from, false
+					}
+					left -= got
+				}
+				n = 0
+			}
 			return n, from, front_admit_client(f, from)
 		case .Bad:
 			return
@@ -590,10 +649,35 @@ read_proxy :: proc(f: Front, client: net.TCP_Socket, buf: []byte, proxy: Client_
 @(private)
 Upstream :: struct {
 	host: string, // host[:port], as the Host header says it
-	name: string, // the host: a name, looked up at each connection, or an address
+	name: string, // the host: a name, looked up as connections want it, or an address
 	port: int,
 	base: string, // the endpoint's path, if any, without a trailing slash
+	names: ^Names, // what the name was found to be, kept a while: nil for an address
 }
+
+// A name's addresses, looked up as connections want them and kept FRONT_NAME_MS: IPv4's, and IPv6's only once an IPv4
+// address fails, or there is none. One connection looks a name up again once that has passed, the rest meanwhile
+// using what was found before; a lookup that fails keeps what was.
+@(private)
+Names :: struct {
+	mutex:    sync.Mutex,
+	families: [2]Name_Lookup, // IPv4's, IPv6's
+	lookup:   proc(name: string, six: bool) -> (net.Address, net.Network_Error), // nil for net's: a test's own
+}
+
+@(private)
+Name_Lookup :: struct {
+	address:    net.Address, // nil for none
+	err:        net.Network_Error,
+	at:         time.Tick,
+	known:      bool,
+	refreshing: bool,
+}
+
+// How long what a lookup found is kept.
+FRONT_NAME_MS :: 5_000
+// How long connecting to one address of the engine's may take before the next is tried.
+FRONT_DIAL_MS :: 10_000
 
 @(private)
 front_engine :: proc(endpoint: string) -> (u: Upstream, ok: bool) {
@@ -615,27 +699,93 @@ front_engine :: proc(endpoint: string) -> (u: Upstream, ok: bool) {
 	}
 	u.name = strings.trim_suffix(strings.trim_prefix(name, "["), "]")
 	u.port = port if port != 0 else 80
+	if net.parse_address(u.name) == nil {
+		u.names = new(Names, runtime.heap_allocator())
+	}
 	return u, true
 }
 
-// Connects to the engine, its name looked up now: an address that changes is followed.
+// Connects to the engine: at its IPv4 address, and should that fail or there be none, its IPv6 one. Its name's are
+// looked up as Names says, so that an address that changes is followed.
 @(private)
 front_dial :: proc(u: Upstream) -> (engine: net.TCP_Socket, err: net.Network_Error) {
 	if address := net.parse_address(u.name); address != nil {
-		return async.dial_tcp(net.Endpoint{address, u.port})
+		return dial_within(net.Endpoint{address, u.port}, FRONT_DIAL_MS * time.Millisecond)
 	}
-	resolved, lookup_err, wait_err := async.blocking(proc(name: string) -> (net.Endpoint, net.Network_Error) {
-		// An IPv4 address if it has one, else an IPv6 one.
-		ep4, ep6, err := net.resolve(name)
-		return ep4 if ep4.address != nil else ep6, err
-	}, u.name)
-	if wait_err != nil {
-		return {}, net.Dial_Error.Timeout
+	unkept: Names
+	names := u.names if u.names != nil else &unkept
+	err = net.Dial_Error.Refused
+	for six in ([]bool{false, true}) {
+		address, lookup_err := name_address(names, u.name, six)
+		if lookup_err != nil || address == nil {
+			if lookup_err != nil {
+				err = lookup_err
+			}
+			continue
+		}
+		socket, dial_err := dial_within(net.Endpoint{address, u.port}, FRONT_DIAL_MS * time.Millisecond)
+		if dial_err == nil {
+			return socket, nil
+		}
+		err = dial_err
+		if async.cancelled() {
+			return
+		}
 	}
-	if lookup_err != nil {
-		return {}, lookup_err
+	return
+}
+
+@(private)
+dial_within :: proc(endpoint: net.Endpoint, within: time.Duration) -> (net.TCP_Socket, net.Network_Error) {
+	async.timeout(within)
+	return async.dial_tcp(endpoint)
+}
+
+// A name's address of a family, as Names keeps it.
+@(private)
+name_address :: proc(names: ^Names, name: string, six: bool) -> (address: net.Address, err: net.Network_Error) {
+	sync.mutex_lock(&names.mutex)
+	kept := &names.families[1 if six else 0]
+	if kept.known && (kept.refreshing || time.tick_diff(kept.at, time.tick_now()) < FRONT_NAME_MS * time.Millisecond) {
+		address, err = kept.address, kept.err
+		sync.mutex_unlock(&names.mutex)
+		return
 	}
-	return async.dial_tcp(net.Endpoint{resolved.address, u.port})
+	kept.refreshing = true
+	sync.mutex_unlock(&names.mutex)
+
+	Asked :: struct {
+		name:   string,
+		six:    bool,
+		lookup: proc(name: string, six: bool) -> (net.Address, net.Network_Error),
+	}
+	found, lookup_err, wait_err := async.blocking(proc(a: Asked) -> (net.Address, net.Network_Error) {
+		if a.lookup != nil {
+			return a.lookup(a.name, a.six)
+		}
+		if a.six {
+			ep, err := net.resolve_ip6(a.name)
+			return ep.address, err
+		}
+		ep, err := net.resolve_ip4(a.name)
+		return ep.address, err
+	}, Asked{name, six, names.lookup})
+
+	sync.mutex_lock(&names.mutex)
+	defer sync.mutex_unlock(&names.mutex)
+	kept.refreshing = false
+	switch {
+	case wait_err != nil:
+		// Not waited for to its end (cancelled, say): looked up again by the next that wants it.
+		if !kept.known {
+			return nil, net.Dial_Error.Timeout
+		}
+	case lookup_err != nil && kept.known && kept.address != nil:
+		kept.at = time.tick_now() // what was found before, kept: a lookup failing is no address gone
+	case:
+		kept^ = {address = found, err = lookup_err, at = time.tick_now(), known = true}
+	}
+	return kept.address, kept.err
 }
 
 // What the front makes of a device's request.
@@ -865,12 +1015,29 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 		return
 	}
 	space := r.path[1:]
-	if admitted, first_refused := front_admit_space(f, from, space); !admitted {
-		if first_refused {
-			log.warnf("zsp-relay front: an address connected to %d spaces within a minute, as many as it may (FRONT_SPACES_PER_MINUTE): others are turned away until the minute has passed", f.spaces_per_minute)
+	if f.spaces != nil {
+		refusal, say := space_admit(f.spaces, from, space, time.tick_now())
+		if say {
+			switch refusal {
+			case .None:
+			case .Client:
+				log.warnf("zsp-relay front: a client connected to %d spaces within a minute, as many as it may (FRONT_SPACES_PER_MINUTE): it is turned away from others until the minute has passed; said once a minute", f.spaces_per_minute)
+			case .Network:
+				log.warnf("zsp-relay front: an IPv6 /48 connected to %d spaces within a minute, as many as it may (%d times FRONT_SPACES_PER_MINUTE): it is turned away from others until the minute has passed; said once a minute", f.spaces_per_minute * FRONT_NETWORK_TIMES, FRONT_NETWORK_TIMES)
+			case .All:
+				log.warnf("zsp-relay front: devices connected to %d spaces within a minute, as many as they may (FRONT_ALL_SPACES_PER_MINUTE): others are turned away until the minute has passed; said once a minute", f.all_spaces_per_minute)
+			case .Full:
+				log.warnf("zsp-relay front: %d clients' first connections to spaces within a minute are remembered, the most: others are turned away until older ones are a minute old; said once a minute", SPACES_TRACKED)
+			}
 		}
-		front_answer(client, "429 Too Many Requests", "", "Retry-After: 60\r\n")
-		return
+		#partial switch refusal {
+		case .Client, .Network:
+			front_answer(client, "429 Too Many Requests", "", "Retry-After: 60\r\n")
+			return
+		case .All, .Full:
+			front_answer(client, "503 Service Unavailable", "", "Retry-After: 60\r\n")
+			return
+		}
 	}
 	engine, err := front_dial(f.upstream)
 	if err != nil {
@@ -1060,6 +1227,12 @@ send_all :: proc(socket: net.TCP_Socket, data: []byte) -> bool {
 front_answer :: proc(client: net.TCP_Socket, status, body: string, headers := "") {
 	answer := strings.concatenate({"HTTP/1.1 ", status, "\r\n", headers, "Content-Type: text/plain\r\nConnection: close\r\nContent-Length: ", int_text(len(body) + (1 if body != "" else 0)), "\r\n\r\n", body, "\n" if body != "" else ""}, context.temp_allocator)
 	send_all(client, transmute([]byte)answer)
+}
+
+// A limit, or "any number" for one there is not.
+@(private)
+how_many :: proc(n: int) -> string {
+	return int_text(n) if n > 0 else "any number"
 }
 
 @(private)

@@ -40,9 +40,10 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 | `ACCESS_TOKEN` | the credential a device must present (`zspd ... --credential=`, `open({credential})`); unset, anyone may use the relay, as relay/src/worker.js has it |
 | `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE`, `RIVET_POOL` | the engine, as rivet's `config_from_env` reads them |
 | `FRONT` | `host:port` where devices connect, at `ws://<front>/<space id>` (see Addresses); unset, there is no front |
-| `FRONT_TRUSTED` | addresses or CIDR blocks of proxies before the front that send the PROXY protocol's header, comma separated (`10.0.0.0/8,::1`): their connections are counted by the client the header names (see Addresses) |
-| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds at once, in all (4096) and from one client (128: an IPv4 address, an IPv6 /64, or behind a trusted proxy the client it names); one over either is closed as it is accepted. Each connection passed on takes two descriptors, so `FRONT_MOST` is held to (the descriptor limit - 256) / 2, the 256 kept for the engine's connection, rivet's requests and the rest; the relay raises its soft limit (`ulimit -n`, systemd's `LimitNOFILE=`) to its hard limit as it starts, and says what it holds to. 4096 needs 8448 descriptors |
-| `FRONT_SPACES_PER_MINUTE` | distinct spaces one client may connect to within a minute (256; 0 for any number): one more is answered 429 with `Retry-After: 60`, and a space it connected to within the minute counts once however often it connects again |
+| `FRONT_TRUSTED` | addresses or CIDR blocks of proxies before the front that send the PROXY protocol's header, comma separated (`10.0.0.0/8,::1`): their connections are counted by the client the header names (see Addresses). Written strictly, or the relay will not start: an IPv4 address as four decimal parts with no zero leading one, an IPv6 one in hex and colons, a block's length decimal with no sign or leading zero, no port or brackets. An IPv4 block may be written as IPv6 (`::ffff:10.0.0.0/104`), no shorter than /96; an IPv6 block holds no IPv4 address |
+| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds at once, in all (4096) and from one client (128: an IPv4 address, an IPv6 /64, or behind a trusted proxy the client it names), and from an IPv6 /48 eight times a client's; one over any is closed as it is accepted. Each connection passed on takes two descriptors, so `FRONT_MOST` is held to (the descriptor limit - 256) / 2, the 256 kept for the engine's connection, rivet's requests and the rest; the relay raises its soft limit (`ulimit -n`, systemd's `LimitNOFILE=`) to its hard limit as it starts, and says what it holds to. 4096 needs 8448 descriptors |
+| `FRONT_SPACES_PER_MINUTE` | distinct spaces one client may connect to within a minute (256; 0 for any number), and an IPv6 /48, whose 65,536 /64s are each a client, eight times that: one more is answered 429 with `Retry-After: 60`, and a space a client connected to within the minute counts once however often it connects again. IPv4 is held per address alone: a /24 is as often a carrier's NAT as one site |
+| `FRONT_ALL_SPACES_PER_MINUTE` | distinct spaces all devices may connect to within a minute (60000; 0 for any number): one more is answered 503 with `Retry-After: 60`. The front remembers at most 131,072 clients' first connections to spaces within a minute, 55 MiB at most (as measured), and answers others 503 until older ones are a minute old |
 | `SLEEP_MS` | how long an actor waits, with nobody connected and nothing due, before it sleeps (rivet's default if unset) |
 | `QUIET_MS`, `QUIET_TAIL` | after that long with nothing arriving, a checkpoint, if the log has grown that much since the last (1000 ms, `zsp.QUIET_TAIL`) |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as the relay on Durable Objects has them: 15000 ms to have a session, 32 connections without one, 256 in all |
@@ -71,8 +72,9 @@ https pages, as for zspd's relay.
 A TLS proxy before the front makes every device's connection one from the proxy's address, which `FRONT_PER_CLIENT`
 would count as one client. Have the proxy send the PROXY protocol's header (haproxy's `send-proxy` or `send-proxy-v2`,
 nginx's `proxy_protocol on` in a `stream` block, Caddy's `proxy_protocol` listener wrapper on the upstream) and name it
-in `FRONT_TRUSTED`: connections from there must begin with a header of version 1 or 2, and are counted by the client it
-names. A header from anywhere else is refused as a request. A client is an IPv4 address, or an IPv6 address's /64.
+in `FRONT_TRUSTED`: connections from there must begin with a header of version 1 or 2, over TCP, and are counted by the
+client it names (by the proxy itself for a health check's: version 1's `UNKNOWN`, version 2's `LOCAL`, or a UNIX
+socket's). A header from anywhere else is refused as a request. A client is an IPv4 address, or an IPv6 address's /64.
 
 The front takes only what the engine will read as that one WebSocket upgrade: `GET /<space id>` over HTTP/1.1, with one
 `Host`, `Upgrade: websocket`, a `Connection` naming `upgrade`, a 16-byte `Sec-WebSocket-Key` and `Sec-WebSocket-Version:
@@ -82,17 +84,18 @@ carrying only the upgrade's headers and the device's protocol, extensions, origi
 read: only a 101 opens the way through. Interim answers (1xx) before the final one are let go of; any other final answer
 is passed back with its body, as its `Content-Length` says (up to 64 KiB, none for 204 and 304), and the connection
 closed, and one the front cannot pass whole and alone (chunked, or ending only with the connection) is answered 502 of
-the front's own instead. A head must come within 5 s. Either end saying it is done (a TCP half-close) is passed on, and both connections are kept alive by TCP
-keepalive, so that a peer that vanished is let go of. Out of descriptors, the front waits before accepting again, up to a
+the front's own instead. A head must come within 5 s. The engine's name is looked up as connections want it, and what
+was found kept 5 s; its IPv4 address is tried first, and its IPv6 one should that fail, or there be none. Either end
+saying it is done (a TCP half-close) is passed on, and both connections are kept alive by TCP keepalive, so that a peer that vanished is let go of. Out of descriptors, the front waits before accepting again, up to a
 second. On SIGTERM or SIGINT it closes its listener first, and rivet drains the actors after; connections it holds go
 on until the program ends.
 
 `HANDSHAKE_MS`, `UNREADY_MOST` and `SOCKETS_MOST` hold for one actor, and anyone can name as many spaces as they like
 (any 64 hex digits is one), each its own actor with its own bounds. What holds everything at once is `FRONT_MOST` and
-`FRONT_PER_CLIENT`, and what holds how fast one client makes actors is `FRONT_SPACES_PER_MINUTE`. Every actor made
-leaves a record in the engine once destroyed (see below), and the front's bounds are per client: against many clients,
-holding how fast new keys are made is the operator's job, with limits of the network's before the front (a rate of new
-connections per address, say).
+`FRONT_PER_CLIENT`, and what holds how fast actors are made is `FRONT_SPACES_PER_MINUTE`, per client and per IPv6 /48,
+and `FRONT_ALL_SPACES_PER_MINUTE`, in all. Every actor made leaves a record in the engine once destroyed (see below):
+the front holds how fast they are made, not how many there come to be, and against many clients over days that is the
+operator's job, with limits of the network's before the front (a rate of new connections per address, say).
 
 That is so because a relay address is in the space's roster, which every member of the space holds, and keeps after it
 leaves, while Rivet's gateway lets nobody in without a token (1008, `auth.invalid_token`). On a self-hosted engine
@@ -126,8 +129,8 @@ anything but a device of its space (a plain HTTP request through the gateway, sa
 `HANDSHAKE_MS` has passed with none: it is kept awake that long each time it wakes, to see. So a key nobody made a space
 for keeps no SQLite and no actor, however it was reached, and a space that keeps anything is never destroyed so. The
 engine still keeps a record of every actor it destroyed (`GET /actors?include_destroyed=true` lists them), which nothing
-here clears: `FRONT_SPACES_PER_MINUTE` holds how fast one client makes them, and the rest is the operator's (see the
-front's bounds above).
+here clears: `FRONT_SPACES_PER_MINUTE` and `FRONT_ALL_SPACES_PER_MINUTE` hold how fast they are made, and the rest is the
+operator's (see the front's bounds above).
 
 ## What it keeps
 
@@ -191,8 +194,10 @@ All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the 
   one too large refused; memory shared among the disks open, pages least used let go of first, and a disk counted later
   shrinking no share until it is.
 - `opm test relay`: the front's judging of requests and of the engine's answers (interim ones let go of, one it cannot
-  pass whole answered 502), half-closes, keepalive, PROXY headers, clients by address and /64, how many spaces one
-  address connects to in a minute, and its acceptor and itself stopping, letting go of everything.
+  pass whole answered 502), half-closes, keepalive, PROXY headers (and their TLVs, to the longest), `FRONT_TRUSTED`
+  read strictly, clients by address and /64, how many spaces a client, a /48 and all connect to in a minute and how
+  many are remembered, the engine dialled at IPv4 then IPv6 with its name's addresses kept, and its acceptor and itself
+  stopping, letting go of everything.
 - `python3 relay/rivet/test.py`, against an engine. That is `RIVET_ENDPOINT`'s (token `RIVET_TOKEN`, else `dev`) if set,
   otherwise one of its own in docker, from the image the engine script names, on a free port, removed at the end; each
   test removes the actors and pools it made. With neither, it skips. Devices connect through the front, but in one test
@@ -201,8 +206,8 @@ All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the 
   device away and back; the relay's process killed mid-write three times, with everything another device was given through
   it kept; the actor sleeping (and not while devices are connected) and waking with all it had, having replayed nothing;
   latency; "ping" answered, other text and a wrong space's path closed, and a stranger let go of; one address held to
-  so many spaces a minute; keys that are no space's
-  never reaching the engine through the front, and destroyed through the gateway, as a space nobody gave a roster or anything else is; and
+  so many spaces a minute, and all to so many; keys that are no space's never reaching the engine through the front, and
+  destroyed through the gateway, as a space nobody gave a roster or anything else is; and
   web devices with a zspd device, held to web/test/live.ts as through the other relays (web.ts).
 
 One difference from the relay on Durable Objects: when a device closes its WebSocket, the gateway closes the TCP
