@@ -155,7 +155,40 @@ migrate :: proc(ctx: ^rivet.Context, is_new: bool) -> rivet.Error {
 	rivet.sql_exec(ctx, "CREATE TABLE IF NOT EXISTS pages (no INTEGER PRIMARY KEY, level INTEGER NOT NULL, data BLOB NOT NULL)") or_return
 	rivet.sql_exec(ctx, "CREATE INDEX IF NOT EXISTS branches ON pages (no) WHERE level > 0") or_return
 	rivet.sql_exec(ctx, "CREATE TABLE IF NOT EXISTS kept (name TEXT PRIMARY KEY, data BLOB NOT NULL)") or_return
+	// Woken by what is no device (a plain HTTP request through the gateway, an upgrade given up before it reached the
+	// actor), it never opens the space, and an actor that keeps nothing would stay, asleep, for good: so once a device
+	// would have had to come, it is looked at (unclaimed). Kept awake until then.
+	rivet.spawn(ctx, awaiting_a_device, struct {}{})
 	return nil
+}
+
+@(private)
+awaiting_a_device :: proc(task: ^rivet.Task, _: struct {}) {
+	if rivet.task_wait(task, time.Duration(config.handshake_ms) * time.Millisecond) {
+		rivet.post(task.ref, unclaimed, struct {}{})
+	}
+}
+
+// No device came this wake, and the actor keeps nothing: no log, no pages, no roster, nothing ever kept by any wake
+// before. It is a key nobody made a space of, or one nobody gave anything, and it goes, as one would once its last
+// device left (settle). A space that holds anything is never destroyed so.
+@(private)
+unclaimed :: proc(ctx: ^rivet.Context, v: ^Vars, _: struct {}) {
+	context.allocator = runtime.heap_allocator()
+	if v.state != .Closed {
+		return
+	}
+	result, err := rivet.sql_execute(ctx, "SELECT EXISTS (SELECT 1 FROM log) OR EXISTS (SELECT 1 FROM pages) OR EXISTS (SELECT 1 FROM kept)", allocator = context.temp_allocator)
+	if err != nil || len(result.rows) != 1 || len(result.rows[0]) != 1 {
+		log.warnf("zsp-relay %s: could not tell whether it keeps anything: %s", ctx.key[0], rivet.error_string(err))
+		return
+	}
+	if kept, ok := integer(result.rows[0][0]); !ok || kept != 0 {
+		return
+	}
+	log.infof("zsp-relay %s: woken, but no device came, and it keeps nothing: destroyed", ctx.key[0])
+	v.state = .Stopping
+	rivet.destroy_actor(ctx)
 }
 
 // The space an actor is: its key, 64 hex digits.

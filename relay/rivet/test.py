@@ -706,6 +706,48 @@ def test_keys_that_are_no_space():
     assert relay.actors()[sid]["destroy_ts"] is None, "a space it holds a roster of, it keeps"
 
 
+def test_actors_no_device_came_to():
+    """An actor woken by what is no device of it, keeping nothing, is destroyed: by a plain HTTP request through the
+    gateway, an upgrade given up once answered, or one naming another space. The first and last never open the space,
+    and go once a device would have had to come (HANDSHAKE_MS). One that keeps a space, woken so, stays."""
+    relay = Rivet(HANDSHAKE_MS="1500", SLEEP_MS="1000").start()
+    gateway = "http" + relay.gateway("{}", TOKEN)[2:]
+    plain = os.urandom(32).hex()
+    try:
+        urllib.request.urlopen(gateway.format(plain).replace("?", "/" + plain + "?", 1), timeout=10).read()
+    except urllib.error.HTTPError:
+        pass  # whatever it answers: it is the actor's being made that counts
+    given_up = os.urandom(32).hex()
+    host, port = relay.host.rsplit(":", 1)
+    s = socket.create_connection((host, int(port)), timeout=10)
+    target = relay.gateway(given_up, TOKEN).split(relay.host, 1)[1].replace("?", "/" + given_up + "?", 1)
+    s.sendall(upgrade(target, host=relay.host))
+    s.recv(4096)  # its answer, whatever it is: and then nothing more
+    s.close()
+    wrong = os.urandom(32).hex()
+    refused = Socket(relay.gateway(wrong, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
+    opcode, payload = refused.receive()
+    assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
+    for key in (plain, given_up, wrong):
+        e.eventually("the actor is made", lambda: key in relay.actors(), timeout=15)
+    for key in (plain, given_up, wrong):
+        e.eventually("an actor no device came to, keeping nothing, is destroyed", lambda: relay.actors()[key]["destroy_ts"] is not None, timeout=15)
+    for key in (plain, wrong):
+        assert f"zsp-relay {key}: woken, but no device came, and it keeps nothing: destroyed" in relay.log(), key
+    sid, (a,) = space(relay, "ua")
+    a.stop()
+    e.eventually("the space's actor sleeps", lambda: re.search(r"stopped zsp-relay \S+ \(Sleep\)", relay.log()), timeout=30)
+    slept = len(relay.log())
+    try:
+        urllib.request.urlopen(gateway.format(sid).replace("?", "/" + sid + "?", 1), timeout=10).read()
+    except urllib.error.HTTPError:
+        pass
+    e.eventually("the space's actor wakes", lambda: "rivet: started zsp-relay" in relay.log()[slept:], timeout=15)
+    time.sleep(3)  # twice HANDSHAKE_MS
+    assert relay.actors()[sid]["destroy_ts"] is None, "a space that keeps anything stays"
+    assert "it keeps nothing" not in relay.log()[slept:], relay.log()[slept:]
+
+
 def cleaned(test):
     """A test, which removes from the engine what it made there however it ends."""
 

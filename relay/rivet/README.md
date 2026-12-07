@@ -108,8 +108,10 @@ resolving, creating and connecting to actors (its `ck_` tokens cannot create one
 here. Never put the admin token in an address.
 
 An actor made for a key that is not a space's (anything else, through the gateway) destroys itself as it starts, keeping
-nothing. One for a space with no roster and nothing in its log destroys itself once nobody is connected, so that a key nobody
-made a space for costs nothing durable.
+nothing. One for a space with no roster and nothing in its log destroys itself once nobody is connected; and one woken by
+anything but a device of its space (a plain HTTP request through the gateway, say), which keeps nothing at all, once
+`HANDSHAKE_MS` has passed with none: it is kept awake that long each time it wakes, to see. So a key nobody made a space
+for costs nothing durable, however it was reached, and a space that keeps anything is never destroyed so.
 
 ## What it keeps
 
