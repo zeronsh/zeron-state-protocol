@@ -195,13 +195,17 @@ async function back(p: Page): Promise<void> {
   await p.cdp("Page.navigateToHistoryEntry", { entryId: entries[currentIndex - 1].id });
 }
 
-// A relay of the Durable Object's, under workerd, that lets in only what presents `token`: started again on the same port,
-// with the same key, as a relay whose host has rotated what it accepts.
+// A relay of the Durable Object's, under workerd, that lets in only what presents `token`: started again, with the same
+// key, as a relay whose host has rotated what it accepts, by `relay(token, port, r.kept)`. And with the same storage,
+// `kept`, as such a relay has: what it acknowledged before is still there. A relay is a full replica, and a device lets go
+// of what one acknowledged, never to offer it again; one started again with nothing would have lost it for good, should
+// the owner, killed as Windows kills it, have lost it too (as tab_credential failed on CI's Windows: tab_credential_kept).
 const RELAY_SECRET = randomBytes(32).toString("hex");
-async function relay(token: string, port = 0): Promise<Started> {
+type Relay = Started & { kept: string };
+async function relay(token: string, port = 0, kept = mkdtempSync(join(TMP, "relay-kept-"))): Promise<Relay> {
   const p = spawn(process.execPath, [join(ROOT, "relay", "dev.mjs"), String(port)], {
     stdio: ["ignore", "pipe", "ignore"],
-    env: { ...process.env, ...relayEnv(), ACCESS_TOKEN: token, RELAY_SECRET },
+    env: { ...process.env, ...relayEnv(), ACCESS_TOKEN: token, RELAY_SECRET, PERSIST: kept },
   });
   procs.push(p);
   return new Promise((resolve, reject) => {
@@ -209,7 +213,7 @@ async function relay(token: string, port = 0): Promise<Started> {
     p.stdout!.on("data", (d) => {
       out += d;
       const m = /(\w{64}) listening on ws:\/\/(\S+)/.exec(out);
-      if (m) resolve({ key: m[1], address: m[2], url: "ws://127.0.0.1:" + m[2].split(":").pop(), p, local: true });
+      if (m) resolve({ key: m[1], address: m[2], url: "ws://127.0.0.1:" + m[2].split(":").pop(), p, local: true, kept });
     });
     p.on("exit", (code) => reject(new Error(`the relay exited with ${code}`)));
   });
@@ -305,6 +309,14 @@ async function stop(p: ChildProcess): Promise<void> {
   if (p.exitCode !== null) return;
   const exited = new Promise((done) => p.once("exit", done));
   p.kill();
+  await exited;
+}
+// Ends a zspd as `stop` does on Windows, by TerminateProcess, whatever the system: it does not stop as it should, as it
+// does on SIGTERM, and may lose what it took last and had yet to write, as one killed may (SPEC §8).
+async function killed(p: ChildProcess): Promise<void> {
+  if (p.exitCode !== null || p.signalCode !== null) return;
+  const exited = new Promise((done) => p.once("exit", done));
+  p.kill("SIGKILL");
   await exited;
 }
 
@@ -731,12 +743,14 @@ const tests: Record<string, () => Promise<void>> = {
     await eventually(() => titles === "one", "the relay lets in what presents the credential it was opened with", 20000);
     const c = await page();
     await call(c, "device", "cr"); // in line, and given no credential of its own
-    // The relay now lets in only what presents "second", which the device was not opened with.
+    // The relay now lets in only what presents "second", which the device was not opened with. The owner is killed, as
+    // Windows kills it, and so may lose what it showed last and had yet to write, as it lost "three" on CI's Windows: the
+    // relay, started again with what it kept, still has it, and gives it back (tab_credential_kept).
     const again = async (t: string) => {
       watching.close();
-      await stop(o.p);
+      await killed(o.p);
       await stop(r.p);
-      r = await relay(t, port);
+      r = await relay(t, port, r.kept);
       o = await node("run", owner, `--credential=${t}`);
       await relayKeeps(r, sid);
       watching = reader();
@@ -756,8 +770,9 @@ const tests: Record<string, () => Promise<void>> = {
     await call(b, "setCredential", "cr", "third"); // as a tab does when the one it was given expires
     await call(b, "put", "cr", "notes", ["four"]);
     await eventually(() => titles === "one,two,three,four", "one set as the old expires is presented", 20000).catch(async (e) => {
-      // Not in time on Windows CI only, and never yet where it could be watched: where "four" got to, to say which way
-      // it stopped, the device's to the relay or the relay's to the owner.
+      // Where "four" got to, to say which way it stopped, the device's to the relay or the relay's to the owner; and what
+      // else either lacks (on CI's Windows the owner once had all but "three", which it lost as it was killed, the relay
+      // it was started again with holding nothing then).
       const fresh = reader();
       let owner = "";
       fresh.window({ scope: 1, list: "notes", table: { title: columns.string(16) } }, (st) => (owner = st.rows.map((x) => x.title).join()));
@@ -765,6 +780,53 @@ const tests: Record<string, () => Promise<void>> = {
       await sleep(1000);
       fresh.close();
       throw new Error(`${e.message}: the device has ${device}; the owner ${owner}, read anew, and ${titles} as watched`);
+    });
+    watching.close();
+  },
+  // What a relay acknowledged it still has when started again with a rotated credential, as its host would start it,
+  // storage and all: the device let go of it once acknowledged, and never offers it again, so the owner, which never had
+  // it (down meanwhile, as one killed as it took it has it no more), has it from the relay alone. As tab_credential's
+  // owner lost "three" on CI's Windows, the relay started again with nothing.
+  async tab_credential_kept() {
+    let r = await relay("first");
+    const port = Number(r.address.split(":").pop());
+    const via = { key: r.key, url: r.url };
+    const owner = join(TMP, "ck-owner");
+    const sid = zspd("create", owner);
+    zspd("relay", owner, via.key, via.url);
+    let o = await node("run", owner, "--credential=first");
+    await relayKeeps(r, sid);
+    let titles = "";
+    const watch = () => {
+      const c = new Client({ connect: zspdConnect(o.address), credential: token(owner) });
+      c.window({ scope: 1, list: "notes", table: { title: columns.string(16) } }, (st) => (titles = st.rows.map((x) => x.title).join()));
+      return c;
+    };
+    let watching = watch();
+    const a = await page();
+    const { key } = await call<{ key: string }>(a, "device", "ck", "first");
+    zspd("admit", owner, key, "1");
+    await call(a, "join", "ck", sid, via);
+    await call(a, "put", "ck", "notes", ["one"]);
+    await eventually(() => titles === "one", "the relay lets in what presents the credential it was opened with", 20000);
+    watching.close();
+    await killed(o.p);
+    // Written with only the relay to take it: kept by the relay once its storage has written more rows, and acknowledged
+    // as that write is done, which a second is ample for the device to hear. (Should it not have heard, it offers "two"
+    // again, and this passes whatever the relay kept: never fails for that.)
+    const rows = async () => JSON.parse(await (await fetch(r.url.replace(/^ws/, "http") + "/" + sid + "?stats")).text()).storage.rowsWritten as number;
+    const before = await rows();
+    await call(a, "put", "ck", "notes", ["two"]);
+    await eventually(async () => (await rows()) > before, "the relay keeps what the device wrote", 20000);
+    await sleep(1000);
+    await stop(r.p);
+    r = await relay("second", port, r.kept);
+    await call(a, "setCredential", "ck", "second");
+    o = await node("run", owner, "--credential=second");
+    watching = watch();
+    await eventually(() => titles === "one,two", "what the relay acknowledged before it was started again", 20000).catch(async (e) => {
+      const device = await call<string[]>(a, "titles", "ck", "notes", 2).catch((x) => String(x));
+      throw new Error(`${e.message}: the device has ${device}; the owner ${titles}`);
     });
     watching.close();
   },
@@ -1083,9 +1145,9 @@ const tests: Record<string, () => Promise<void>> = {
     await eventually(() => titles === "one", "the relay lets in what presents the credential it was opened with", 20000);
     watching.close();
     way.silence(); // the device's session to the relay hears nothing more, and is not closed
-    await stop(o.p);
+    await killed(o.p);
     await stop(r.p);
-    r = await relay("second");
+    r = await relay("second", 0, r.kept);
     way.to(r.address);
     o = await node("run", owner, "--credential=second");
     await relayKeeps(r, sid);
@@ -1164,9 +1226,9 @@ const tests: Record<string, () => Promise<void>> = {
     watch();
     const again = async (t: string) => {
       watching?.close();
-      await stop(o.p);
+      await killed(o.p);
       await stop(r.p);
-      r = await relay(t, port);
+      r = await relay(t, port, r.kept);
       o = await node("run", owner, `--credential=${t}`);
       await relayKeeps(r, sid);
       watch();
@@ -1240,9 +1302,9 @@ const tests: Record<string, () => Promise<void>> = {
     watch();
     const again = async (t: string) => {
       watching?.close();
-      await stop(o.p);
+      await killed(o.p);
       await stop(r.p);
-      r = await relay(t, port);
+      r = await relay(t, port, r.kept);
       o = await node("run", owner, `--credential=${t}`);
       await relayKeeps(r, sid);
       watch();

@@ -74,11 +74,16 @@ export async function cloud(env: Record<string, string> = {}): Promise<Started> 
 // Waits until the Durable Object of a space has kept something, as it does its roster once a member comes: workerd makes
 // the object's SQLite as it first keeps anything, with fsyncs on the one thread everything there runs on, and on a slow
 // disk whoever reached it meanwhile waited seconds to be heard. That is setting the relay up, as starting it is, and is
-// given as long as that, not the while a test then waits for what it tests. Nothing to wait for of any other relay.
+// given as long as that, not the while a test then waits for what it tests. Nothing to wait for of any other relay. One
+// started again on the storage it had (`made`), which keeps the space already, has it made, and may write nothing until
+// someone has something for it.
 export async function relayKeeps(relay: { url: string; local?: boolean }, space: string): Promise<void> {
   if (!relay.local) return;
   const at = relay.url.replace(/^ws/, "http") + "/" + space + "?stats";
-  await eventually("the relay keeps the space", async () => JSON.parse(await (await fetch(at)).text()).storage.rowsWritten > 0, 120000);
+  await eventually("the relay keeps the space", async () => {
+    const stats = JSON.parse(await (await fetch(at)).text());
+    return stats.storage.rowsWritten > 0 || stats.made === true;
+  }, 120000);
 }
 
 export const token = (dir: string) => readFileSync(join(dir, "token"), "utf8");

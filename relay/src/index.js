@@ -505,7 +505,7 @@ export class Space extends DurableObject {
 
   // What keeping this space has cost so far, for whoever measures: only where STATS is set.
   #stats() {
-    const out = { storage: this.#storage.stats, sqlite: this.ctx.storage.sql.databaseSize };
+    const out = { storage: this.#storage.stats, made: this.#storage.made, sqlite: this.ctx.storage.sql.databaseSize };
     if (this.#wasm) {
       const n = this.#wasm.stats();
       const d = new DataView(this.#view(this.#wasm.data(), n).slice().buffer);
