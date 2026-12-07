@@ -239,10 +239,8 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 			return
 		}
 		append(e.got, ..buf[:n])
-		send_all(conn, transmute([]byte)e.answer)
-		if e.then != "" {
-			send_all(conn, transmute([]byte)e.then)
-		}
+		// The answer and what follows it in one send, so that the front reads them together, as it may any time.
+		send_all(conn, transmute([]byte)strings.concatenate({e.answer, e.then}, context.temp_allocator))
 		// Whatever else comes, until the front is done.
 		async.timeout(2 * time.Second)
 		for {

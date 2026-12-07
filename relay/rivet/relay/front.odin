@@ -537,10 +537,14 @@ front_relay_answer :: proc(client, engine: net.TCP_Socket, have: []byte, head_en
 			length, _ = strconv.parse_int(strings.trim_space(value))
 		}
 	}
-	if !send_all(client, have) {
+	// The head and its body, so far as it goes, and not a byte after: what came with it in the same read may be
+	// another answer, which no request of the device's asked for.
+	body := clamp(length, 0, FRONT_ANSWER_MOST)
+	answer := have[:min(len(have), head_end + body)]
+	if !send_all(client, answer) {
 		return
 	}
-	left := clamp(length, 0, FRONT_ANSWER_MOST) - (len(have) - head_end)
+	left := body - (len(answer) - head_end)
 	async.timeout(FRONT_HEAD_MS * time.Millisecond)
 	buf: [16 << 10]byte
 	for left > 0 {
