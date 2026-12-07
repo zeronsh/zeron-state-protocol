@@ -267,7 +267,7 @@ ZSP is an [opm](https://github.com/zeronsh/opm) package (`odin.toml`). In your p
 
 ```toml
 [dependencies]
-zsp = { git = "https://github.com/zeronsh/zeron-state-protocol", branch = "main" }   # or { path = "../zeron-state-protocol" }
+zsp = { git = "https://github.com/zeronsh/zeron-state-protocol", version = "v0.1.0" }   # or branch = "main", or { path = "../zeron-state-protocol" }
 
 [build]
 flags = ["-define:ODIN_NBIO_QUEUE_SIZE=256"] # as ZSP builds: a dependency's flags are not passed for it
