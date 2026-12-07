@@ -1,7 +1,7 @@
 // Web devices against a zspd device through the relay as Rivet actors, held to web/test/live.ts as they are through
 // zspd's relay and the Durable Object (web/test/end_to_end.ts): a web device first, then a zspd device first. test.py
-// runs this, with the relay it started: `RELAY_KEY=… RELAY_URL=… node relay/rivet/web.ts`. RELAY_URL is a space's
-// address with its key left empty (rvt-key=), which is each space's id: test.py's Rivet.url("").
+// runs this, with the relay it started: `RELAY_KEY=… RELAY_URL=… node relay/rivet/web.ts`, RELAY_URL being the relay's
+// front (test.py's Rivet.url), to which each device adds its space, as to any relay.
 
 import { join } from "node:path";
 import { Client } from "../../web/src/client.ts";
@@ -10,8 +10,8 @@ import { open } from "../../web/src/nodejs.ts";
 import { live } from "../../web/test/live.ts";
 import { cleanUp, eventually, exists, node, stopAll, TMP, token, zspd, zspdConnect } from "../../web/test/procs.ts";
 
-const key = process.env.RELAY_KEY ?? "", url = process.env.RELAY_URL ?? "";
-if (!/^[0-9a-f]{64}$/.test(key) || !url.includes("rvt-key=&")) throw new Error("say the relay: RELAY_KEY, and RELAY_URL with rvt-key= empty");
+const relay = { key: process.env.RELAY_KEY ?? "", url: process.env.RELAY_URL ?? "" };
+if (!/^[0-9a-f]{64}$/.test(relay.key) || !relay.url) throw new Error("say the relay: RELAY_KEY and RELAY_URL");
 
 // Pipes that can be broken, as a crash of the pipe breaks them: as web/test/end_to_end.ts has them.
 class Pipes {
@@ -48,7 +48,6 @@ class Pipes {
 async function space(name: string, first: "web" | "zspd") {
   const owner = join(TMP, name + "-owner");
   const sid = zspd("create", owner);
-  const relay = { key, url: url.replace("rvt-key=&", `rvt-key=${sid}&`) }; // the space's actor
   zspd("relay", owner, relay.key, relay.url);
   zspd("scope", owner, "signed");
   const pipes = new Pipes();

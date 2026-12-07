@@ -1,13 +1,14 @@
 """The relay as Rivet actors, against a real engine, with zspd devices: python3 relay/rivet/test.py [names...]
 
-The engine is RIVET_ENDPOINT's (with RIVET_TOKEN, RIVET_NAMESPACE) if one answers there; else one started here in
-docker, by the scripts/engine.sh of the rivet that opm fetched (rivetdev/engine on :6420, token "dev"), and removed at the
-end; else, with no docker either, this says it skips. Each test runs relay processes of its own, in a pool of its own, so
-that no actor of its is served by another's. The relay is build/zsp-relay-rivet here (ZSP_RIVET_RELAY), zspd ZSP's
-build/zspd (ZSPD), as for tests/end_to_end.py, whose devices and harness these are.
+The engine is one started here in docker, on a port of its own, from the image the scripts/engine.sh of the rivet opm
+fetched names, and removed at the end; or, with RIVET_ENDPOINT set (and RIVET_TOKEN, RIVET_NAMESPACE as it wants them),
+that one, of which each test removes what it made, its pools and its actors. With neither docker nor RIVET_ENDPOINT, this
+says it skips. Each test runs relay processes of its own, in a pool of its own, so that no actor of its is served by
+another's. The relay is build/zsp-relay-rivet here (ZSP_RIVET_RELAY), zspd ZSP's build/zspd (ZSPD), as for
+tests/end_to_end.py, whose devices and harness these are.
 """
 
-import json, os, re, secrets, shutil, socket, base64, struct, subprocess, sys, threading, time, urllib.request
+import functools, json, os, re, secrets, shutil, socket, base64, struct, subprocess, sys, threading, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -15,17 +16,16 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 import end_to_end as e  # noqa: E402
 
 RELAY = os.environ.get("ZSP_RIVET_RELAY", os.path.join(HERE, "build", "zsp-relay-rivet"))
-ENDPOINT = os.environ.get("RIVET_ENDPOINT", "http://127.0.0.1:6420").rstrip("/")
+ENDPOINT = os.environ.get("RIVET_ENDPOINT", "").rstrip("/")
 TOKEN = os.environ.get("RIVET_TOKEN", "dev")
 NAMESPACE = os.environ.get("RIVET_NAMESPACE", "default")
-ENGINE = "zsp-test-rivet-engine"  # the container this starts, if it starts one
 ENVOY_LOST_MS = 40_000  # rivet's envoy.odin: how long the engine waits on an envoy it hears nothing from
 
 
-def api(method, path, body=None):
+def api(method, path, body=None, token=None):
     request = urllib.request.Request(
         ENDPOINT + path, method=method, data=None if body is None else json.dumps(body).encode(),
-        headers={"authorization": "Bearer " + TOKEN, "content-type": "application/json"},
+        headers={"authorization": "Bearer " + (token or TOKEN), "content-type": "application/json"},
     )
     with urllib.request.urlopen(request, timeout=10) as r:
         return r.read()
@@ -38,31 +38,63 @@ def engine_answers():
         return False
 
 
-def engine_script():
-    """The engine script of the rivet opm fetched for this project."""
-    found = os.path.join(HERE, ".opm", "pkg", "github.com", "zeronsh", "rivet", "scripts", "engine.sh")
-    return found if os.path.exists(found) else None
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def start_engine():
+    """An engine of this run's own, in docker, as rivet's scripts/engine.sh starts one, but on a free port and under a name
+    of its own: never one something else started. Its name, and its endpoint."""
+    script = os.path.join(HERE, ".opm", "pkg", "github.com", "zeronsh", "rivet", "scripts", "engine.sh")
+    with open(script) as f:
+        image = re.search(r"rivetdev/engine:[\w.-]+", f.read()).group(0)
+    name, port = f"zsp-test-rivet-{os.getpid()}", free_port()
+    env = ["RIVET__AUTH__ADMIN_TOKEN=dev", "RIVET__STORAGE__LOG_DIRECTORY=/var/lib/rivet", "RIVET__STORAGE__AUTO_PROVISION_PARTITIONS=true",
+           "RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH=/var/lib/rivet/objects", "RIVET__TELEMETRY__ENABLED=false"]
+    run = subprocess.run(["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:6420", *sum((["-e", v] for v in env), []), image],
+                         capture_output=True, text=True)
+    if run.returncode != 0:
+        raise RuntimeError(f"the engine did not start: {run.stderr}")
+    return name, f"http://127.0.0.1:{port}"
+
+
+def engine_ready():
+    deadline = time.monotonic() + 120
+    while not engine_answers():
+        if time.monotonic() > deadline:
+            raise RuntimeError("the engine never answered")
+        time.sleep(0.5)
+    try:
+        api("POST", "/namespaces", {"name": NAMESPACE})
+    except urllib.error.HTTPError:
+        pass  # there already
 
 
 class Rivet:
-    """A relay process serving actors of a pool of its own: start() again after stop() serves the same actors, under the
-    same key, as a relay restarted does."""
+    """A relay process serving actors of a pool of its own, with a front on a port of its own: start() again after stop()
+    serves the same actors, under the same key, at the same address, as a relay restarted does. What it made is removed
+    from the engine as the test ends."""
 
     count = 0
+    made = []
 
     def __init__(self, **env):
         Rivet.count += 1
         self.pool = f"zsp-{os.getpid()}-{Rivet.count}"
         self.secret, self.env, self.p = secrets.token_hex(32), env, None
         api("PUT", f"/pools/{self.pool}?namespace={NAMESPACE}", {})
+        Rivet.made.append(self)
         self.logged = os.path.join(e.TMP, self.pool + ".log")
         self.host = ENDPOINT.split("://", 1)[1]
+        self.front = free_port()
 
     def start(self):
         self.p = subprocess.Popen(
             [RELAY], stdout=subprocess.PIPE, stderr=open(self.logged, "a"), text=True,
             env={**os.environ, "RIVET_ENDPOINT": ENDPOINT, "RIVET_TOKEN": TOKEN, "RIVET_NAMESPACE": NAMESPACE, "RIVET_POOL": self.pool,
-                 "RELAY_SECRET": self.secret, **self.env},
+                 "RELAY_SECRET": self.secret, "FRONT": f"127.0.0.1:{self.front}", **self.env},
         )
         e.procs.append(self.p)
         said = self.p.stdout.readline()
@@ -84,21 +116,51 @@ class Rivet:
         e.eventually("the engine gives the actor to the relay started again",
                      lambda: "rivet: started zsp-relay" in self.log()[began:], timeout=ENVOY_LOST_MS / 1000 + 15)
 
-    def url(self, space):
-        """A space's relay address: Rivet's gateway routes it to the actor of that name and key, getting or creating it."""
+    def url(self):
+        """The relay's address, as spaces are given it: its front, with no token in it. Each device adds its space."""
+        return f"ws://127.0.0.1:{self.front}"
+
+    def gateway(self, space, token):
+        """A space's address at Rivet's gateway itself, naming the space's actor, with a token in it."""
         return (f"ws://{self.host}/gateway/zsp-relay?rvt-namespace={NAMESPACE}&rvt-method=getOrCreate&rvt-key={space}"
-                f"&rvt-runner={self.pool}&rvt-token={TOKEN}")
+                f"&rvt-runner={self.pool}&rvt-token={token}")
+
+    def actors(self):
+        """Its actors, by key, destroyed ones among them."""
+        listed = json.loads(api("GET", f"/actors?namespace={NAMESPACE}&name=zsp-relay&include_destroyed=true&limit=100"))["actors"]
+        return {a["key"]: a for a in listed if a["pool"] == self.pool}
+
+    def remove(self):
+        """What it made in the engine: its actors, and its pool."""
+        if self.p and self.p.poll() is None:
+            self.stop()
+        try:
+            for a in self.actors().values():
+                if a["destroy_ts"] is None:
+                    api("DELETE", f"/actors/{a['actor_id']}?namespace={NAMESPACE}")
+            api("DELETE", f"/pools/{self.pool}?namespace={NAMESPACE}")
+        except OSError:
+            pass  # an engine that is gone has nothing left of it
 
     def log(self):
         with open(self.logged, errors="replace") as f:
             return f.read()
 
 
-def space(relay, *names, options=()):
-    """A space whose relay is this one, and devices of it that share scope 1, each started and knowing who belongs."""
+def gateway_token():
+    """A token good only for reaching actors through the gateway, and making them there: as Rivet Cloud's publishable
+    ones are. The engine mints one of a day at most (auth.jwt.max_duration)."""
+    grants = [{"resource": "actor", "target": "any", "operations": ["create"]},
+              {"resource": "actor_gateway", "target": "any", "operations": ["read", "create"]}]
+    return json.loads(api("POST", "/auth/tokens", {"namespace": NAMESPACE, "duration": 86400, "grants": grants}))["token"]
+
+
+def space(relay, *names, options=(), token=None):
+    """A space whose relay is this one, and devices of it that share scope 1, each started and knowing who belongs: at the
+    relay's front, or with a token at the gateway itself."""
     devices = [e.Node(n, "run", "--no-udp", *options) for n in names]
     sid = e.zspd("create", devices[0].dir)
-    url = relay.url(sid)
+    url = relay.gateway(sid, token) if token else relay.url()
     e.zspd("relay", devices[0].dir, relay.key, url)
     for d in devices[1:]:
         e.zspd("admit", devices[0].dir, e.zspd("key", d.dir), "1")
@@ -114,7 +176,7 @@ def newcomer(relay, owner, sid, name, options=()):
     """A device admitted now, which has nothing of the space but what the relay gives it."""
     n = e.Node(name, "run", "--no-udp", *options)
     e.zspd("admit", owner.dir, e.zspd("key", n.dir), "1")
-    e.zspd("join", n.dir, sid, relay.key, relay.url(sid))
+    e.zspd("join", n.dir, sid, relay.key, relay.url())
     return n
 
 
@@ -166,7 +228,7 @@ def test_sync_and_catch_up():
     a.stop(), b.stop()
     c = newcomer(relay, a, sid, "r", ["--credential=sesame"])
     d = e.Node("s", "run", "--no-udp")
-    e.zspd("join", d.dir, sid, relay.key, relay.url(sid))
+    e.zspd("join", d.dir, sid, relay.key, relay.url())
     d.start()
     a.start()
     time.sleep(2)  # long enough to give the relay the roster that admits c, as any device would
@@ -181,9 +243,16 @@ def test_sync_and_catch_up():
 
 
 def test_offline_and_back():
-    """A device away while the other writes catches up as it comes back, and what it wrote while away reaches the other."""
+    """A device away while the other writes catches up as it comes back, and what it wrote while away reaches the other.
+    Through the gateway itself, with a token in the space's address that is good for nothing but reaching actors there."""
     relay = Rivet().start()
-    sid, (a, b) = space(relay, "oa", "ob")
+    token = gateway_token()
+    try:
+        api("GET", f"/actors?namespace={NAMESPACE}&name=zsp-relay", token=token)
+        raise AssertionError("the token lists actors")
+    except urllib.error.HTTPError as refused:
+        assert refused.code == 403, refused.code
+    sid, (a, b) = space(relay, "oa", "ob", token=token)
     ca = a.client()
     ca.put(1, "chat", 0, [b"before"])
     ca.until(lambda: ca.acked == ca.seq)
@@ -278,6 +347,7 @@ def test_sleep_and_wake():
     assert "(Sleep)" not in relay.log(), "it stays awake while devices are connected"
     a.stop(), b.stop()
     e.eventually("the actor sleeps", lambda: re.search(r"stopped zsp-relay \S+ \(Sleep\)", relay.log()), timeout=30)
+    assert relay.actors()[sid]["destroy_ts"] is None, "a space it holds a roster of, it keeps"
     slept = relay.log()
     began = time.monotonic()
     c.start()
@@ -319,7 +389,7 @@ def test_web_devices():
     relay = Rivet().start()
     done = subprocess.run(
         ["node", os.path.join(HERE, "web.ts")], capture_output=True, text=True, timeout=600,
-        env={**os.environ, "RELAY_KEY": relay.key, "RELAY_URL": relay.url(""), "ZSPD": e.BIN},
+        env={**os.environ, "RELAY_KEY": relay.key, "RELAY_URL": relay.url(), "ZSPD": e.BIN},
     )
     sys.stdout.write("".join("     " + line + "\n" for line in done.stdout.splitlines() if line.startswith("ok ")))
     assert done.returncode == 0, f"web.ts failed ({done.returncode}):\n{done.stdout[-4000:]}{done.stderr[-4000:]}"
@@ -378,17 +448,17 @@ def test_ping_text_and_strangers():
     is closed; and a connection that never shakes hands is let go of once HANDSHAKE_MS is up."""
     relay = Rivet(HANDSHAKE_MS="1500").start()
     sid, (a,) = space(relay, "pa")
-    url = relay.url(sid)
-    s = Socket(url.replace("?", "/" + sid + "?", 1))
+    front = relay.url() + "/" + sid
+    s = Socket(front)
     s.send(0x1, b"ping")
     assert s.receive() == (0x1, b"pong")
     s.send(0x1, b"hello")
     opcode, payload = s.receive()
     assert opcode == 0x8, (opcode, payload)
-    wrong = Socket(url.replace("?", "/" + "0" * 64 + "?", 1))
+    wrong = Socket(relay.gateway(sid, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
     opcode, payload = wrong.receive()
     assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
-    stranger = Socket(url.replace("?", "/" + sid + "?", 1))
+    stranger = Socket(front)
     began = time.monotonic()
     opcode, payload = stranger.receive(timeout=15)
     waited = time.monotonic() - began
@@ -396,29 +466,82 @@ def test_ping_text_and_strangers():
     print(f"     a stranger let go of after {waited:.2f} s", flush=True)
 
 
+def test_keys_that_are_no_space():
+    """The front says the relay's key, and takes nothing that names no space to the engine; an actor the gateway made for a
+    key that is no space's is gone at once; and one made for a space nobody gave a roster of, once nobody is connected:
+    neither keeps anything. One that holds a roster stays."""
+    relay = Rivet().start()
+    with urllib.request.urlopen(relay.url().replace("ws://", "http://") + "/", timeout=10) as r:
+        assert r.read().decode().strip() == relay.key
+    for path in ("/junk", "/" + "A" * 64, "/" + "0" * 63):
+        try:
+            Socket(relay.url() + path)
+            raise AssertionError(f"the front took {path}")
+        except AssertionError as refused:
+            assert b" 404 " in str(refused).encode() or "404" in str(refused), refused
+    assert relay.actors() == {}, "nothing reached the engine"
+    junk = Socket(relay.gateway("junk", TOKEN).replace("?", "/junk?", 1))
+    opcode, payload = junk.receive()
+    assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
+    e.eventually("the actor for a key that is no space's is destroyed", lambda: relay.actors().get("junk", {}).get("destroy_ts") is not None)
+    nobody = os.urandom(32).hex()
+    s = Socket(relay.url() + "/" + nobody)
+    s.send(0x1, b"ping")
+    assert s.receive() == (0x1, b"pong")
+    s.s.close()
+    e.eventually("the actor for a space nobody gave a roster of is destroyed", lambda: relay.actors().get(nobody, {}).get("destroy_ts") is not None)
+    sid, (a,) = space(relay, "na")
+    a.stop()
+    time.sleep(2)
+    assert relay.actors()[sid]["destroy_ts"] is None, "a space it holds a roster of, it keeps"
+
+
+def cleaned(test):
+    """A test, which removes from the engine what it made there however it ends."""
+
+    @functools.wraps(test)
+    def run():
+        try:
+            test()
+        finally:
+            for relay in Rivet.made:
+                relay.remove()
+
+    return run
+
+
 def main():
+    global ENDPOINT
     if not os.path.exists(RELAY):
         print(f"skip relay/rivet: no relay built at {RELAY} (opm build src -out:build/zsp-relay-rivet, in relay/rivet)")
         return
-    started = False
-    if not engine_answers():
-        script = engine_script()
-        if shutil.which("docker") is None or script is None:
-            print(f"skip relay/rivet: no Rivet engine answers at {ENDPOINT}, and " + ("no docker to start one" if script else "no engine script: opm sync in relay/rivet"))
-            return
-        if os.environ.get("RIVET_ENDPOINT"):
+    engine = None
+    if ENDPOINT:
+        if not engine_answers():
             print(f"skip relay/rivet: no Rivet engine answers at RIVET_ENDPOINT {ENDPOINT}")
             return
-        done = subprocess.run(["sh", script], env={**os.environ, "RIVET_ENGINE_NAME": ENGINE}, capture_output=True, text=True)
-        if done.returncode != 0:
-            print(f"FAIL relay/rivet: the engine did not start: {done.stdout}{done.stderr}")
+    elif shutil.which("docker") is None:
+        print("skip relay/rivet: no RIVET_ENDPOINT, and no docker to start an engine with")
+        return
+    else:
+        try:
+            engine, ENDPOINT = start_engine()
+            os.environ["RIVET_ENDPOINT"] = ENDPOINT  # the tests', each run in a process of its own
+            engine_ready()
+        except RuntimeError as failed:
+            print(f"FAIL relay/rivet: {failed}")
+            if engine:
+                subprocess.run(["docker", "rm", "-f", engine], capture_output=True)
             sys.exit(1)
-        started = True
     try:
-        e.main(globals(), __file__)
+        if engine:
+            # e.main ends a run of one test with os._exit, past any finally: so the tests run in a process of their own,
+            # and this one removes the engine whatever they do.
+            sys.exit(subprocess.run([sys.executable, __file__, *sys.argv[1:]]).returncode)
+        e.main({name: cleaned(test) for name, test in globals().items() if name.startswith("test_")}, __file__)
     finally:
-        if started:
-            subprocess.run(["docker", "rm", "-f", ENGINE], capture_output=True)
+        if engine:
+            subprocess.run(["docker", "rm", "-f", engine], capture_output=True)
 
 
 if __name__ == "__main__":

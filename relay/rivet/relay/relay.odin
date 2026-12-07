@@ -142,6 +142,13 @@ now_ms :: proc() -> i64 {
 
 @(private)
 migrate :: proc(ctx: ^rivet.Context, is_new: bool) -> rivet.Error {
+	// The gateway makes an actor for any key it is asked for, before the actor has a say: one whose key is no space's
+	// keeps nothing, and is gone at once (its connection refused as it opens).
+	if _, ok := space_of(ctx); !ok {
+		log.warnf("zsp-relay: an actor of key %q, which is no space's: destroyed", ctx.key[0] if len(ctx.key) > 0 else "")
+		rivet.destroy_actor(ctx)
+		return nil
+	}
 	// The log, as rows each sync appended, by where each begins; pages, with their levels, so that branches are read as
 	// one; and what the relay keeps beside them: its roster, and the one before. See ../disk.
 	rivet.sql_exec(ctx, "CREATE TABLE IF NOT EXISTS log (off INTEGER PRIMARY KEY, data BLOB NOT NULL)") or_return
@@ -154,13 +161,8 @@ migrate :: proc(ctx: ^rivet.Context, is_new: bool) -> rivet.Error {
 // The space an actor is: its key, 64 hex digits.
 @(private)
 space_of :: proc(ctx: ^rivet.Context) -> (space: zsp.Key32, ok: bool) {
-	if len(ctx.key) != 1 || len(ctx.key[0]) != 64 {
+	if len(ctx.key) != 1 || !is_space(ctx.key[0]) {
 		return
-	}
-	for c in transmute([]byte)ctx.key[0] {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return
-		}
 	}
 	bytes := zsp.hex_decode(transmute([]byte)ctx.key[0], context.temp_allocator) or_return
 	copy(space[:], bytes)
@@ -506,6 +508,15 @@ settle :: proc(v: ^Vars) {
 	}
 	if left {
 		settle_soon(v)
+	}
+	// Nobody connected, and no roster ever given it: a space this relay serves no one of, perhaps none at all. It keeps
+	// nothing then, no more than an actor made for a key that is no space's: an actor that cost nothing durable.
+	if len(v.devices) == 0 && v.roster == nil {
+		log.infof("zsp-relay %s: nobody is connected, and nobody gave it a roster: destroyed", hex(v.space[:]))
+		close_space(v)
+		v.state = .Stopping
+		rivet.destroy_actor(v.ctx)
+		return
 	}
 	// Writing has perhaps stopped: if nothing more happens for a moment, the log waking would replay is made short.
 	if v.quiet != 0 {

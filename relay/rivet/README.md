@@ -10,8 +10,9 @@ pieces, keeping a connection across sleeps) is [../conn](../conn), which the rel
 ([../wasm](../wasm)) uses too. What is here is the rest:
 
 ```
-src/      the program: reads its environment, serves the actors
-relay/    the actor: who may connect, when to settle, checkpoint and sleep; sql.odin, the SQL it keeps the space with
+src/      the program: reads its environment, serves the actors, and the front
+relay/    the actor: who may connect, when to settle, checkpoint and sleep; sql.odin, the SQL it keeps the space with;
+          front.odin, the address devices are given
 disk/     zsp.Disk over a database a round trip away, with a fake one its tests use
 test.py   devices through it, against a real engine; web.ts, web devices through it
 ```
@@ -19,13 +20,14 @@ test.py   devices through it, against a real engine; web.ts, web devices through
 This is an [opm](https://github.com/zeronsh/opm) project of its own. It depends on ZSP by path and on zeronsh/rivet by
 version, so ZSP itself never depends on Rivet. rivet v0.4.0 pins odinlibs v0.2.0, and ZSP pins v0.2.3:
 `[overrides]` in odin.toml makes it v0.2.3 for both, which rivet's own tests pass on. When ZSP's odin.toml moves to a new
-odinlibs, the override has to move with it.
+odinlibs, the override has to move with it. Its `[toolchain]` is ZSP's too (odinlibs v0.2.3 needs that Odin), so opm builds it
+with that Odin whichever `odin` is on the PATH.
 
 ## Running it
 
 ```sh
 cd relay/rivet && opm build src -out:build/zsp-relay-rivet
-RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=dev RELAY_SECRET=$(openssl rand -hex 32) build/zsp-relay-rivet
+RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=dev RELAY_SECRET=$(openssl rand -hex 32) FRONT=0.0.0.0:8787 build/zsp-relay-rivet
 ```
 
 It needs libcurl's headers to build (`libcurl4-openssl-dev` on Debian and Ubuntu), which rivet links. It runs on POSIX
@@ -37,10 +39,11 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 | `RELAY_SECRET` | 64 hex digits, required: the relay's secret key, from which its public key comes |
 | `ACCESS_TOKEN` | the credential a device must present (`zspd ... --credential=`, `open({credential})`); unset, anyone may use the relay, as relay/src/worker.js has it |
 | `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE`, `RIVET_POOL` | the engine, as rivet's `config_from_env` reads them |
+| `FRONT` | `host:port` where devices connect, at `ws://<front>/<space id>` (see Addresses); unset, there is no front |
 | `SLEEP_MS` | how long an actor waits, with nobody connected and nothing due, before it sleeps (rivet's default if unset) |
 | `QUIET_MS`, `QUIET_TAIL` | after that long with nothing arriving, a checkpoint, if the log has grown that much since the last (1000 ms, `zsp.QUIET_TAIL`) |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as the relay on Durable Objects has them: 15000 ms to have a session, 32 connections without one, 256 in all |
-| `PAGES_KEPT`, `LOG_KEPT` | pages kept in memory (65536) and bytes of the log (32 MiB), for each space |
+| `PAGES_KEPT`, `LOG_KEPT` | 4 KiB pages (65536, 256 MiB) and bytes of the log (64 MiB) kept in memory by the whole process, shared evenly among the spaces open in it; each keeps at least 256 pages and 1 MiB of log, and those it used least recently go first |
 | `LOG_DEBUG` | set, rivet's and the relay's debug lines too |
 
 Who may use it is an `Authenticate` proc in `relay.Config`, as `authenticate` is for the relay on Durable Objects: it runs
@@ -49,22 +52,48 @@ on a task of its own and may wait, on an HTTP request say, while other devices' 
 
 ## Addresses
 
-Rivet's gateway routes a WebSocket to an actor by its name and key, which it reads from the query. A space's relay address
-names the space's actor:
+A space's relay address is the front's:
+
+```
+ws://<front>/
+```
+
+Give it as is to `zspd relay`, `zspd join`, or a web device's `join(space, { key, url })`; `GET /` there answers the
+relay's key. As with any relay, each device adds `/<space id>` to it. The front ([relay/front.odin](relay/front.odin))
+takes the connection, and passes it to the engine's gateway as a request of its own, naming the space's actor in the relay's
+namespace and pool, with `RIVET_TOKEN`, which never leaves the process; then it passes on what either end says. A path that
+names no space (64 lowercase hex digits) is answered 404 and never reaches the engine. Put TLS before it for browsers on
+https pages, as for zspd's relay.
+
+That is so because a relay address is in the space's roster, which every member of the space holds, and keeps after it
+leaves, while Rivet's gateway lets nobody in without a token (1008, `auth.invalid_token`). On a self-hosted engine
+(rivetdev/engine 3.1.2) no token is fit to be there:
+
+- The admin token (`auth.admin_token`; the local engine's `dev`) is good for everything: `GET /actors` lists every space's
+  actor with its key, the space id, and `DELETE /actors/<id>` destroys one with its SQLite, the space with it.
+- The JWTs the engine mints (`POST /auth/tokens`, with the admin token) can be held to one namespace and to creating and
+  connecting to actors (grants `actor` `create`, `actor_gateway` `read` and `create`; with them `GET /actors` is 403), but
+  last a day at most (`auth.jwt.max_duration` cannot be more than 86400 s). The gateway needs `create` for `getOrCreate`.
+- `auth.insecure_allow_unauthenticated` lets in anyone with no token, for everything the admin token can do but manage
+  namespaces and tokens: listing and destroying actors too.
+
+Without a front, a device can connect to the gateway directly:
 
 ```
 wss://<engine>/gateway/zsp-relay?rvt-namespace=<ns>&rvt-method=getOrCreate&rvt-key=<space id, hex>&rvt-runner=<pool>&rvt-token=<token>
 ```
 
-Give it as is to `zspd relay`, `zspd join`, or a web device's `join(space, { key, url })`. As with any relay, each device
-adds `/<space id>` to the path before the query. The gateway passes that path to the actor, which closes with 1008 any
-connection whose path names a space other than its own. `rvt-runner` is the pool the relay serves (`RIVET_POOL`,
-`default` unless set), which the engine needs to create the actor the first time. `rvt-namespace` can be left out for the
-default namespace.
+The gateway passes the path, with the `/<space id>` the device adds before the query, to the actor, which closes with
+1008 any connection whose path names a space other than its own. `rvt-runner` is the pool the relay serves (`RIVET_POOL`,
+`default` unless set), which the engine needs to create the actor the first time; `rvt-namespace` can be left out for the
+default namespace. Only ever put a token there that is good for the gateway alone. On a self-hosted engine that is such a
+JWT, and the address stops working the day after; Rivet Cloud's documentation has publishable `pk_` tokens for
+resolving, creating and connecting to actors (its `ck_` tokens cannot create one, which `getOrCreate` needs), not tried
+here. Never put the admin token in an address.
 
-The gateway turns away a connection with no token (1008, `auth.invalid_token`). The address is in the space's roster, so
-every member of the space can read it, along with the token in it. Use a token that is only good for connecting to
-actors, never an admin token like the local engine's `dev`.
+An actor made for a key that is not a space's (anything else, through the gateway) destroys itself as it starts, keeping
+nothing. One for a space with no roster destroys itself once nobody is connected, so that a key nobody made a space for
+costs nothing durable.
 
 ## What it keeps
 
@@ -79,15 +108,19 @@ kept  (name TEXT PRIMARY KEY, data BLOB NOT NULL)                         -- "ro
 Every statement is a round trip to the engine, so the disk ([disk/disk.odin](disk/disk.odin)) holds what is written in
 memory until the store syncs. Then everything goes in one `sql_batch`, which the engine runs as one transaction. A sync of
 more than 4 MiB goes as several transactions in order, because an envoy message over 16 MiB ends its connection to the
-engine. Nothing is acknowledged before the transaction that holds it has committed. Pages stay in memory once read.
+engine. Nothing is acknowledged before the transaction that holds it has committed, and a checkpoint commits the store's
+header in a transaction of its own, after its pages, so a crash between any two leaves the store as the last header said.
+Pages stay in memory as `PAGES_KEPT` allows.
 Opening reads every branch page, 512 at a time; the log is read in 64 KiB blocks, up to 4 MiB in one request, so a replay
-is a few requests. The roster is saved with the one before it in one transaction, as `roster` and `roster.old`, as the
-relay on Durable Objects keeps them.
+is a few requests. The roster is saved with the one before it in one transaction of their own, as `roster` and `roster.old`,
+as the relay on Durable Objects keeps them; both at most 12 MiB together, which a roster (at most 4 MiB) always is.
 
 ## Sleeping
 
 An actor stays awake while any device is connected: rivet counts raw WebSockets as connections. With none, and nothing
-due, it sleeps after `SLEEP_MS`. Before it sleeps it checkpoints, so waking replays nothing. It opens the space when the
+due, it sleeps after `SLEEP_MS`; but not yet once the relay itself has closed a connection (a stranger let go of, one that
+never finished its handshake, one turned away): rivet v0.4.0 goes on counting those, so the actor stays awake until the
+process restarts. Before it sleeps it checkpoints, so waking replays nothing. It opens the space when the
 first connection after waking arrives, not in `on_wake`, so a large space never runs into rivet's 30 s wake deadline.
 
 Hibernating WebSockets (keeping a device's connection open at the gateway while the actor sleeps) is not available: this
@@ -99,8 +132,9 @@ have to go through SQLite on every sleep and wake.
 
 All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the first two each run):
 
-- A small write from one device's client to another's, through the engine's gateway and the actor: median 3.5 to 4.8 ms,
-  90th percentile 5 to 7.5 ms.
+- A small write from one device's client to another's, through the front, the engine's gateway and the actor: median 4.0 to
+  5.1 ms, 90th percentile 5.7 to 7.5 ms; directly through the gateway, median 3.5 to 4.8 ms. The front sets TCP_NODELAY on
+  both its connections: without it the median was 46 ms, each small message waiting on the other end's delayed ACK.
 - Waking: an actor holding 200 rows opened its space in 11 to 17 ms. One holding 22 MB in 42 branches opened in 40 ms. A
   new device had all 200 rows 140 to 200 ms after starting.
 - After the relay's process was killed (`kill -9`), the engine gave its actors to the restarted process only once it held
@@ -114,16 +148,22 @@ All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the 
 `./x test` runs it, on Linux (the step `relay-rivet`):
 
 - `opm test disk` and `opm test disk -define:ZSP_SEGMENT=65536`: the disk against `zsp.Memory_Disk` under random writes,
-  truncations, drops and crashes; a `zsp.Store` on it losing nothing it synced, through crashes at random points, against
-  one on memory; how many round trips opening, syncing and reading take; a failed commit failing the disk; the roster kept
-  beside what was written.
-- `python3 relay/rivet/test.py`, against an engine. That is `RIVET_ENDPOINT`'s if one answers, otherwise one the engine
-  script starts in docker and removes at the end. With neither, it skips. It checks two zspd devices syncing, a call
+  truncations (at segments' first bytes too), drops and crashes; a `zsp.Store` on it losing nothing it synced, through
+  crashes at random points, against one on memory; the same with cells up to 200 KB, so that syncs and checkpoints go as
+  several transactions and the database fails between them, a checkpoint's header among them (at full size: some 170 syncs
+  split, 60 killed partway, 14 of them at the header), with nothing acknowledged lost and the store reopening every time;
+  how many round trips opening, syncing and reading take; a failed commit failing the disk; the roster kept all or none, and
+  one too large refused; memory shared among the disks open, pages least used let go of first.
+- `python3 relay/rivet/test.py`, against an engine. That is `RIVET_ENDPOINT`'s (token `RIVET_TOKEN`, else `dev`) if set,
+  otherwise one of its own in docker, from the image the engine script names, on a free port, removed at the end; each
+  test removes the actors and pools it made. With neither, it skips. Devices connect through the front, but in one test
+  through the gateway with a JWT held to it, which `GET /actors` refuses. It checks two zspd devices syncing, a call
   between them, and a new device catching up from the relay alone, with a device without the credential told nothing; a
   device away and back; the relay's process killed mid-write three times, with everything another device was given through
   it kept; the actor sleeping (and not while devices are connected) and waking with all it had, having replayed nothing;
-  latency; "ping" answered, other text and a wrong space's path closed, and a stranger let go of; and web devices with a
-  zspd device, held to web/test/live.ts as through the other relays (web.ts).
+  latency; "ping" answered, other text and a wrong space's path closed, and a stranger let go of; keys that are no space's
+  never reaching the engine through the front, and destroyed through the gateway, as a space nobody gave a roster is; and
+  web devices with a zspd device, held to web/test/live.ts as through the other relays (web.ts).
 
 One difference from the relay on Durable Objects: when a device closes its WebSocket, the gateway closes the TCP
 connection without sending a close frame back, even when the actor answers the close, so the device sees 1006 rather
