@@ -11,7 +11,8 @@ find/      answering questions about it: an index made when first asked, kept en
 pipe/      carrying it: UDP links, WebSocket, TLS, STUN. No I/O either
 host/      files, sockets, one thread, one event loop; a node to embed, and services in-process
 zspd/      a device's node, or a self-hosted relay: one consumer of the above
-relay/     the same relay as a Cloudflare Durable Object: zsp/ compiled to wasm, and plumbing; spaces kept in R2
+relay/     the same relay as a Cloudflare Durable Object: zsp/ compiled to wasm, and plumbing; spaces kept in R2.
+           relay/rivet/: as Rivet actors in Odin, each space kept in its actor's SQLite
 luau/zsp/  the query client
 web/       a device in a browser or Node: zsp/ and find/ compiled to wasm, and a client in TypeScript
 clients/   a whole client in the Python standard library, to show how little one needs
@@ -257,6 +258,15 @@ export default relay({ authenticate: async ({ space, device, credential, env }) 
 `cd relay && wrangler r2 bucket create zsp-relay --location weur && wrangler secret put RELAY_SECRET && wrangler deploy`, the bucket where the objects
 will be; `GET /` then answers with the key devices pin: fetch it once, with something that checks certificates, as a browser or curl does. What
 it keeps where, and what that costs: [docs/relay-storage.md](docs/relay-storage.md).
+
+On [Rivet](https://rivet.dev), the relay is Rivet actors in Odin, one per space, each space kept whole in its actor's
+SQLite, with no object storage. Authentication is an `Authenticate` proc in its `relay.Config`, or `ACCESS_TOKEN` as on
+Cloudflare. `cd relay/rivet && opm build src -out:build/zsp-relay-rivet`, then run it with `RIVET_ENDPOINT`,
+`RIVET_TOKEN`, `RELAY_SECRET` and `FRONT=host:port` set. A space's relay address is then `ws://<front>/`, where the relay
+takes devices' connections and passes them to the engine's gateway with its own token. Never give devices an address with
+a token in it unless the token is good for the gateway alone: a roster holds its relay address, every member of the space
+holds the roster and keeps it, and the engine's admin token (`dev` locally) lists every space's actor and destroys it with
+its SQLite ([relay/rivet/README.md](relay/rivet/README.md)).
 
 Embedding in Odin is the same question asked of `host.Config.authenticate`, or of `zsp.Host.authenticate` if you bring your own I/O; and
 an embedding host serves calls in-process, by `host.host_serve` and `host.host_call` ([docs/services.md](docs/services.md)).

@@ -19,6 +19,8 @@ jobs:
         # fewest), and PRs on all three left main's runs waiting behind them.
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
+    # A run takes some 25 minutes: one that hangs fails within the hour, rather than holding its runner for six.
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -35,7 +37,9 @@ jobs:
       - name: tools
         run: |
           case "$RUNNER_OS" in
-            Linux) sudo apt-get install -y -q lld; lune=linux-x86_64; luau=ubuntu ;;
+            # libcurl's headers: rivet links it, for relay/rivet. The runner's package lists first made anew: libcurl's
+            # dependencies, as an image's lists had them, were gone from the mirror (404).
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q lld libcurl4-openssl-dev; lune=linux-x86_64; luau=ubuntu ;;
             macOS) brew install -q lld; lune=macos-aarch64; luau=macos ;;
             Windows) lune=windows-x86_64; luau=windows ;;
           esac

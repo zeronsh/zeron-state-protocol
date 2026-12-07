@@ -9,8 +9,8 @@ the host with `start` and answered with `done`, whenever, in any order; after ea
 package relay
 
 import "base:runtime"
-import "core:crypto"
 import "../../zsp"
+import rc "../conn"
 
 foreign import host "host"
 
@@ -35,20 +35,10 @@ foreign host {
 	now :: proc() -> f64 ---
 }
 
-MAX_PLAIN :: 60 << 10
-NOISE_MOST :: 65535 // the longest a Noise message may be: over WebSocket, a message is one (SPEC §7)
-
-// What `save` gives begins with this. Anything else was kept by another relay than this one, and is not resumed: one that
-// carried exposures began with how many, at most 16.
-SAVED :: 0xf1
-
+// A device's connection, as ../conn holds it, by the number the host knows it by.
 Conn :: struct {
-	id:       u32,
-	open:     bool, // the handshake is done
-	channel:  zsp.Channel,
-	session:  ^zsp.Session,
-	greeting: [zsp.HANDSHAKE_2]byte,
-	greet:    bool, // `greeting` is owed
+	id:          u32,
+	using state: rc.Conn,
 }
 
 node: zsp.Node
@@ -174,14 +164,14 @@ opened :: proc "c" (id: u32) {
 @(export)
 most :: proc "contextless" (id: u32) -> int {
 	c, ok := conns[id]
-	return 0 if !ok else NOISE_MOST if c.open else zsp.HANDSHAKE_1
+	return 0 if !ok else rc.most(c)
 }
 
 // Whether a connection has a session ready: until it has, the host lets go of it after a while (HANDSHAKE_MS).
 @(export)
 ready :: proc "contextless" (id: u32) -> bool {
 	c, ok := conns[id]
-	return ok && c.session != nil && c.session.ready
+	return ok && rc.ready(c)
 }
 
 // A message from a connection lies in the buffer. False means close it.
@@ -189,23 +179,11 @@ ready :: proc "contextless" (id: u32) -> bool {
 received :: proc "c" (id: u32, size: int) -> bool {
 	context = runtime.default_context()
 	c := conns[id] or_return
-	if size > (NOISE_MOST if c.open else zsp.HANDSHAKE_1) {
+	if size > rc.most(c) {
 		return false
 	}
 	node.now = u64(now())
-	bytes := message[:size]
-	if !c.open {
-		ok: bool
-		c.greeting, c.channel, ok = zsp.handshake_answer(secret, node.space, bytes)
-		if !ok {
-			return false
-		}
-		c.open, c.greet = true, true
-		c.session = zsp.session_open(&node, .Peer, false, c.channel.peer)
-		return true
-	}
-	plain := zsp.channel_open(&c.channel, bytes) or_return
-	return zsp.session_input(c.session, plain)
+	return rc.received(c, &node, secret, message[:size])
 }
 
 // Some connections were lost while this slept: tells the rest.
@@ -238,9 +216,7 @@ closed :: proc "c" (id: u32) {
 		return
 	}
 	delete_key(&conns, id)
-	if c.session != nil {
-		zsp.session_close(c.session)
-	}
+	rc.closed(c)
 	free(c)
 }
 
@@ -312,23 +288,7 @@ take :: proc "c" (id: u32) -> int {
 	if !ok {
 		return -1
 	}
-	clear(&message)
-	if c.greet {
-		c.greet = false
-		append(&message, ..c.greeting[:])
-		return len(message)
-	}
-	if c.session == nil {
-		return 0
-	}
-	out := zsp.session_output(c.session)
-	if len(out) == 0 {
-		return -1 if c.session.closing else 0
-	}
-	n := min(len(out), MAX_PLAIN)
-	zsp.channel_seal(&c.channel, &message, out[:n])
-	zsp.session_sent(c.session, n)
-	return len(message)
+	return rc.take(c, &message)
 }
 
 // The start of the buffer, which may have moved.
@@ -343,15 +303,7 @@ save :: proc "c" (id: u32) -> int {
 	context = runtime.default_context()
 	clear(&message)
 	c, ok := conns[id]
-	if !ok || !c.open || c.greet {
-		return 0
-	}
-	append(&message, SAVED)
-	append(&message, ..c.channel.send[:])
-	append(&message, ..c.channel.recv[:])
-	zsp.write_u64(&message, c.channel.send_n)
-	zsp.write_u64(&message, c.channel.recv_n)
-	if !zsp.session_save(c.session, &message) {
+	if !ok || !rc.save(c, &message) {
 		return 0
 	}
 	return len(message)
@@ -361,25 +313,12 @@ save :: proc "c" (id: u32) -> int {
 @(export)
 load :: proc "c" (id: u32, size: int) -> bool {
 	context = runtime.default_context()
-	r := zsp.Reader{buf = message[:size]}
-	if zsp.read_u8(&r) != SAVED || r.bad {
-		return false
-	}
 	c := new(Conn)
 	c.id = id
-	c.open = true
-	copy(c.channel.send[:], zsp.read_take(&r, 32))
-	copy(c.channel.recv[:], zsp.read_take(&r, 32))
-	c.channel.send_n = zsp.read_u64(&r)
-	c.channel.recv_n = zsp.read_u64(&r)
-	ok: bool
-	c.session, ok = zsp.session_load(&node, r.buf[r.pos:])
-	if r.bad || !ok {
-		crypto.zero_explicit(c, size_of(Conn))
+	if !rc.load(c, &node, message[:size]) {
 		free(c)
 		return false
 	}
-	c.channel.peer = c.session.peer
 	conns[id] = c
 	return true
 }

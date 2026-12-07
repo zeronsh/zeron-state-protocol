@@ -1,0 +1,862 @@
+package zsp_rivet
+
+import "core:container/queue"
+import "core:fmt"
+import "core:net"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:testing"
+import "core:time"
+import "libs:odinlibs/async"
+import "../../../tests/testlog"
+
+// How long any test here may run before it fails, so that one that would wait for ever says which it is: each takes a
+// few seconds at most.
+@(private = "file")
+TEST_DEADLINE :: 60 * time.Second
+
+@(private = "file")
+SPACE :: "/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+@(private = "file")
+upgrade_head :: proc(extra := "", path := SPACE, connection := "Connection: Upgrade\r\n") -> string {
+	return strings.concatenate({
+		"GET ", path, " HTTP/1.1\r\nHost: relay.example\r\nUpgrade: websocket\r\n", connection,
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n", extra, "\r\n",
+	}, context.temp_allocator)
+}
+
+@(test)
+front_takes_a_websocket_upgrade :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	r, refusal := front_parse(upgrade_head("Sec-WebSocket-Protocol: zsp, rivet_token.secret\r\nOrigin: https://app\r\nX-Other: dropped\r\n", SPACE))
+	testing.expect_value(t, refusal, "")
+	testing.expect(t, r.upgrade)
+	testing.expect_value(t, r.path, SPACE)
+	queried, _ := front_parse(upgrade_head("", SPACE + "?rvt-key=other"))
+	testing.expect_value(t, queried.path, SPACE + "?rvt-key=other") // the target as it is, which names no space: 404
+	testing.expect(t, !strings.contains(r.pass, "rivet_token"), "a device's token is never passed on")
+	testing.expect(t, !strings.contains(r.pass, "X-Other"), "nor a header the engine has no use for")
+	testing.expect(t, strings.contains(r.pass, "Origin: https://app\r\n"))
+	testing.expect(t, strings.contains(r.pass, "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"))
+	// Connection may name upgrade among others, in any case.
+	_, refusal = front_parse(upgrade_head("", SPACE, "Connection: keep-alive, UPGRADE\r\n"))
+	testing.expect_value(t, refusal, "")
+
+	plain, plain_refusal := front_parse("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+	testing.expect_value(t, plain_refusal, "")
+	testing.expect(t, !plain.upgrade)
+	testing.expect_value(t, plain.path, "/")
+}
+
+@(test)
+front_refuses_what_could_reach_the_engine_as_another_request :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	Case :: struct {
+		head, refusal: string,
+	}
+	cases := []Case {
+		// As the review sent it: Upgrade, but no Connection: upgrade (the gateway then read on, as requests of its own).
+		{upgrade_head("", SPACE, ""), "400 Bad Request"},
+		{upgrade_head("", SPACE, "Connection: keep-alive\r\n"), "400 Bad Request"},
+		{"GET " + SPACE + " HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n", "400 Bad Request"}, // no key
+		{"GET " + SPACE + " HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: c2hvcnQ=\r\nSec-WebSocket-Version: 13\r\n\r\n", "400 Bad Request"}, // not 16 bytes
+		{"GET " + SPACE + " HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 8\r\n\r\n", "426 Upgrade Required"},
+		{"GET " + SPACE + " HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", "426 Upgrade Required"}, // no version
+		{upgrade_head(), ""}, // the control: as it must be
+		{upgrade_head("Upgrade: h2c\r\n"), "400 Bad Request"}, // said twice
+		{upgrade_head("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"), "400 Bad Request"},
+		{upgrade_head("Host: other\r\n"), "400 Bad Request"},
+		{upgrade_head("Content-Length: 30\r\n"), "400 Bad Request"}, // a body
+		{upgrade_head("Transfer-Encoding: chunked\r\n"), "400 Bad Request"},
+		{upgrade_head("X-A: b\rGET /namespaces HTTP/1.1\r\n"), "400 Bad Request"}, // a bare CR
+		{upgrade_head("X-A: b\nGET /namespaces HTTP/1.1\r\n"), "400 Bad Request"}, // a bare LF
+		{upgrade_head("X-A: b\x00\r\n"), "400 Bad Request"},
+		{upgrade_head("X-A: b\x7f\r\n"), "400 Bad Request"},
+		{upgrade_head("X-A: b\r\n folded\r\n"), "400 Bad Request"}, // obs-fold
+		{upgrade_head("X-A : b\r\n"), "400 Bad Request"}, // space before the colon
+		{upgrade_head("no colon\r\n"), "400 Bad Request"},
+		{"GET " + SPACE + " HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", "400 Bad Request"}, // no Host
+		{"POST " + SPACE + " HTTP/1.1\r\nHost: x\r\n\r\n", "405 Method Not Allowed"},
+		{"GET " + SPACE + " HTTP/1.0\r\nHost: x\r\n\r\n", "505 HTTP Version Not Supported"},
+		{"GET  " + SPACE + " HTTP/1.1\r\nHost: x\r\n\r\n", "400 Bad Request"},
+		{"GET " + SPACE + " HTTP/1.1 x\r\nHost: x\r\n\r\n", "400 Bad Request"},
+		{"GET http://engine/namespaces HTTP/1.1\r\nHost: x\r\n\r\n", "400 Bad Request"}, // not origin-form
+		{"GET " + SPACE + " HTTP/1.1\r\nHost: x\r\n", "400 Bad Request"}, // no end
+	}
+	for c in cases {
+		_, refusal := front_parse(c.head)
+		testing.expectf(t, refusal == c.refusal, "%q: %q, not %q", c.head, refusal, c.refusal)
+	}
+}
+
+@(test)
+front_reads_a_head_from_what_is_new :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	// The end of a head split across reads is found, as is one in the first.
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		client, dial_err := async.dial_tcp(at)
+		if dial_err != nil {
+			return false
+		}
+		defer async.close(client)
+		server, accept_err := accept_from(listener, client)
+		if accept_err != nil {
+			return false
+		}
+		defer async.close(server)
+		for part in ([]string{"GET / HTTP/1.1\r\nHost: x\r", "\n\r", "\n"}) {
+			send_all(client, transmute([]byte)part)
+			async.sleep(10 * time.Millisecond)
+		}
+		buf: [64]byte
+		n, end, ok := read_head(server, buf[:], 5 * time.Second)
+		testing.expect(t, ok)
+		testing.expect_value(t, end, n)
+		testing.expect_value(t, string(buf[:end]), "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_passes_a_half_close_on :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		// device <-> front's client end; front's engine end <-> engine
+		device, _ := async.dial_tcp(at)
+		client, _ := accept_from(listener, device)
+		front, _ := async.dial_tcp(at)
+		engine, _ := accept_from(listener, front)
+		defer {
+			async.close(device)
+			async.close(client)
+			async.close(front)
+			async.close(engine)
+		}
+		back := async.go(front_pump, front, client)
+		forth := async.go(front_pump, client, front)
+		buf: [64]byte
+		// The device says its last and is done saying: the engine hears it, and its end.
+		send_all(device, transmute([]byte)string("last"))
+		net.shutdown(device, .Send)
+		n, _ := async.recv_tcp(engine, buf[:])
+		testing.expect_value(t, string(buf[:n]), "last")
+		n, _ = async.recv_tcp(engine, buf[:])
+		testing.expect_value(t, n, 0)
+		// And the engine may go on saying, which the device hears, until it is done too.
+		send_all(engine, transmute([]byte)string("still here"))
+		n, _ = async.recv_tcp(device, buf[:])
+		testing.expect_value(t, string(buf[:n]), "still here")
+		net.shutdown(engine, .Send)
+		n, _ = async.recv_tcp(device, buf[:])
+		testing.expect_value(t, n, 0)
+		async.await(back)
+		async.await(forth)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_keeps_connections_alive :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	socket, err := net.create_socket(.IP4, .TCP)
+	testing.expect(t, err == nil)
+	defer net.close(socket)
+	tcp := socket.(net.TCP_Socket)
+	keep_alive(tcp)
+	on: i32
+	size := posix.socklen_t(size_of(on))
+	posix.getsockopt(posix.FD(tcp), posix.SOL_SOCKET, .KEEPALIVE, &on, &size)
+	testing.expect(t, on != 0)
+	when ODIN_OS == .Linux {
+		idle: i32
+		posix.getsockopt(posix.FD(tcp), i32(posix.Protocol.TCP), posix.Sock_Option(4), &idle, &size)
+		testing.expect_value(t, idle, 60)
+	}
+}
+
+@(test)
+front_reads_the_engines_endpoint :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	u, ok := front_engine("http://localhost:6420/base/")
+	testing.expect(t, ok)
+	testing.expect_value(t, u.host, "localhost:6420")
+	testing.expect_value(t, u.name, "localhost")
+	testing.expect_value(t, u.port, 6420)
+	testing.expect_value(t, u.base, "/base")
+	u, ok = front_engine("http://10.0.0.1")
+	testing.expect(t, ok)
+	testing.expect_value(t, u.port, 80)
+	_, ok = front_engine("https://engine")
+	testing.expect(t, !ok)
+	// A name is looked up as it is dialled.
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		engine, dial_err := front_dial({host = "localhost", name = "localhost", port = at.port})
+		testing.expect(t, dial_err == nil, "localhost, looked up")
+		async.close(engine)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+// A device's connection through front_pass to an engine of the test's: what the engine got, and what the device got.
+@(private = "file")
+Through :: struct {
+	engine_got, device_got: [dynamic]byte,
+}
+
+@(private = "file")
+through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_engine: string) -> (got: Through, ok: bool) {
+	Engine :: struct {
+		listener:   net.TCP_Socket,
+		answer:     string,
+		then:       string,
+		got:        ^[dynamic]byte,
+	}
+	listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+	if listen_err != nil {
+		return
+	}
+	defer async.close(listener)
+	engine_at, _ := net.bound_endpoint(listener)
+	got.engine_got = make([dynamic]byte, context.temp_allocator)
+	got.device_got = make([dynamic]byte, context.temp_allocator)
+	engine := async.go(proc(e: Engine) {
+		// The front's connection: not another's that found the port (another process on this machine probing it).
+		async.timeout(20 * time.Second)
+		conn: net.TCP_Socket
+		buf: [4096]byte
+		n: int
+		for {
+			c, _, err := async.accept_tcp(e.listener)
+			if err != nil {
+				return
+			}
+			got, end, ok := read_head(c, buf[:], 5 * time.Second)
+			if ok && end >= 0 && strings.has_prefix(string(buf[:got]), "GET /gateway/") {
+				conn, n = c, got
+				break
+			}
+			async.close(c)
+		}
+		defer async.close(conn)
+		append(e.got, ..buf[:n])
+		// The answer and what follows it in one send, so that the front reads them together, as it may any time.
+		send_all(conn, transmute([]byte)strings.concatenate({e.answer, e.then}, context.temp_allocator))
+		// Whatever else comes, until the front is done.
+		async.timeout(2 * time.Second)
+		for {
+			got, recv_err := async.recv_tcp(conn, buf[:])
+			if recv_err != nil || got == 0 {
+				return
+			}
+			append(e.got, ..buf[:got])
+		}
+	}, Engine{listener, answer, then_engine, &got.engine_got})
+
+	front_listener, _ := async.listen_tcp({net.IP4_Loopback, 0})
+	defer async.close(front_listener)
+	front_at, _ := net.bound_endpoint(front_listener)
+	device, dial_err := async.dial_tcp(front_at)
+	if dial_err != nil {
+		return
+	}
+	defer async.close(device)
+	client, _ := accept_from(front_listener, device)
+	f := Front{token = "tok", namespace = "ns", pool = "pl", most = 8, per_client = 8}
+	f.upstream = {host = "engine", name = "127.0.0.1", port = engine_at.port}
+	f.counts = new(Front_Counts, context.temp_allocator)
+	f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+	f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+	from: Client_Address
+	front_admit(f, from)
+	passing := async.go(front_pass, client, from, false, f)
+	send_all(device, transmute([]byte)upgrade_head())
+	if then_device != "" {
+		async.sleep(50 * time.Millisecond) // after the request, as a client's frames come
+		send_all(device, transmute([]byte)then_device)
+	}
+	read_to_end(device, &got.device_got, 3 * time.Second)
+	net.shutdown(device, .Both)
+	async.await(passing)
+	async.await(engine)
+	testing.expect_value(t, f.counts.total, 0)
+	return got, true
+}
+
+@(test)
+front_passes_on_only_after_the_engine_switches :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		// Not switched: the answer as it is, so far as its length goes, and then the end; nothing of the device's after
+		// its request reaches the engine, nor anything the engine says after its answer the device.
+		refused := "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 5\r\n\r\nbusy!"
+		got, ok := through_front(t, refused, "GET /namespaces HTTP/1.1\r\nHost: x\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno")
+		testing.expect(t, ok)
+		testing.expect_value(t, string(got.device_got[:]), refused)
+		request := string(got.engine_got[:])
+		testing.expect(t, strings.has_prefix(request, "GET /gateway/zsp-relay" + SPACE + "?rvt-namespace=ns&rvt-method=getOrCreate&rvt-key=" + SPACE[1:] + "&rvt-runner=pl HTTP/1.1\r\n"), request)
+		testing.expect(t, strings.contains(request, "\r\nx-rivet-token: tok\r\n"), request)
+		testing.expect(t, strings.has_suffix(request, "\r\n\r\n") && strings.count(request, "\r\n\r\n") == 1, "the engine got the front's request and nothing more")
+
+		// Switched: what either end says passes, the 101 first.
+		SWITCHED :: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+		got, ok = through_front(t, SWITCHED, "frames up", "frames down")
+		testing.expect(t, ok)
+		testing.expect_value(t, string(got.device_got[:]), SWITCHED + "frames down")
+		testing.expect(t, strings.has_suffix(string(got.engine_got[:]), "\r\n\r\nframes up"), string(got.engine_got[:]))
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+// What the engine answers other than a 101: interim answers let go of, and a final one passed back only if it can be
+// whole and alone.
+@(test)
+front_passes_back_only_a_whole_answer :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		SWITCHED :: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+		OWN :: "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+		Case :: struct {
+			answer, device_got: string,
+		}
+		cases := []Case{
+			{"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n" + SWITCHED, SWITCHED + "frames down"},
+			{"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\n\r\nno", "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\n\r\nno"},
+			{"HTTP/1.1 204 No Content\r\n\r\n", "HTTP/1.1 204 No Content\r\n\r\n"},
+			{"HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nno\r\n0\r\n\r\n", OWN},
+			{"HTTP/1.1 500 Internal Server Error\r\n\r\nuntil the end", OWN},
+			{"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nno!", OWN},
+			{"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 70000\r\n\r\n", OWN},
+			{"HTTP/1.0 101 Switching Protocols\r\n\r\n", OWN},
+			{"SSH-2.0-nothing like it\r\n\r\n", OWN},
+		}
+		for c in cases {
+			got, ok := through_front(t, c.answer, "", "frames down")
+			testing.expect(t, ok)
+			testing.expect_value(t, string(got.device_got[:]), c.device_got)
+		}
+		testing.expect_value(t, status_code("HTTP/1.1 200 OK\r\n"), 200)
+		testing.expect_value(t, status_code("HTTP/1.1 101\r\n"), 101)
+		testing.expect_value(t, status_code("HTTP/1.1 2000 OK\r\n"), -1)
+		testing.expect_value(t, status_code("HTTP/2 200\r\n"), -1)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+// The acceptor, failing, tries again after a pause, said; cancelled, it ends at once, its listener closed.
+@(test)
+front_accept_waits_out_failures_and_ends_when_cancelled :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		q: testlog.Quiet
+		defer testlog.destroy(&q)
+		context.logger = testlog.quiet(t, &q, .Code_Under_Test, keep = true)
+		// A socket that is not listening: every accept fails.
+		socket, socket_err := net.create_socket(.IP4, .TCP)
+		testing.expect(t, socket_err == nil)
+		f := Front{listener = socket.(net.TCP_Socket), most = 8, per_client = 8}
+		f.counts = new(Front_Counts, context.temp_allocator)
+		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+		accepted, _ := async.chan_make(Accepted, 1, context.temp_allocator)
+		defer async.chan_destroy(accepted)
+		acceptor := async.go(front_accept, f, accepted)
+		async.sleep(300 * time.Millisecond)
+		testing.expect(t, !async.chan_is_closed(accepted), "a failure is no end")
+		said := testlog.kept(&q)
+		// Said as the pauses begin, and again only once they reach a second.
+		testing.expectf(t, strings.count(said, "accept failed") == 1, "%s", said)
+		began := time.tick_now()
+		async.cancel(acceptor)
+		async.await(acceptor)
+		testing.expectf(t, time.tick_since(began) < 100 * time.Millisecond, "ended in %v", time.tick_since(began))
+		testing.expect(t, async.chan_is_closed(accepted))
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+// The front, cancelled, lets go of every connection it held, and closes its listener.
+@(test)
+front_cancelled_lets_go_of_everything :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, _ := async.listen_tcp({net.IP4_Loopback, 0})
+		at, _ := net.bound_endpoint(listener)
+		f := Front{listener = listener, most = 8, per_client = 8}
+		f.counts = new(Front_Counts, context.temp_allocator)
+		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+		serving := async.go(front_serve, f)
+		devices: [3]net.TCP_Socket
+		for &d in devices {
+			d, _ = async.dial_tcp(at)
+		}
+		for i := 0; i < 100; i += 1 {
+			sync.mutex_lock(&f.counts.mutex)
+			total := f.counts.total
+			sync.mutex_unlock(&f.counts.mutex)
+			if total >= 3 {
+				break
+			}
+			async.sleep(10 * time.Millisecond)
+		}
+		// At least: another process on this machine may have found the port too.
+		testing.expectf(t, f.counts.total >= 3, "%d held", f.counts.total)
+		async.cancel(serving)
+		async.await(serving)
+		testing.expect_value(t, f.counts.total, 0)
+		testing.expect_value(t, len(f.counts.by_client), 0)
+		for d in devices {
+			n, recv_err := recv_within(d, 5 * time.Second)
+			testing.expectf(t, n == 0 && recv_err == nil, "closed, not %d bytes (%v)", n, recv_err)
+			async.close(d)
+		}
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+// The connection a listener of a test's has from `dialer`, its own: others that find the port (another process on the
+// machine probing it) closed.
+@(private = "file")
+accept_from :: proc(listener, dialer: net.TCP_Socket) -> (net.TCP_Socket, net.Accept_Error) {
+	mine, _ := net.bound_endpoint(dialer)
+	async.timeout(10 * time.Second)
+	for {
+		c, from, err := async.accept_tcp(listener)
+		if err != nil {
+			return {}, err
+		}
+		if from.port == mine.port {
+			return c, nil
+		}
+		async.close(c)
+	}
+}
+
+// What a connection says next, waited for so long at most: 0 bytes once it has ended.
+@(private = "file")
+recv_within :: proc(socket: net.TCP_Socket, within: time.Duration) -> (int, net.TCP_Recv_Error) {
+	async.timeout(within)
+	buf: [16]byte
+	return async.recv_tcp(socket, buf[:])
+}
+
+@(private = "file")
+read_to_end :: proc(socket: net.TCP_Socket, into: ^[dynamic]byte, within: time.Duration) {
+	async.timeout(within)
+	buf: [4096]byte
+	for {
+		n, err := async.recv_tcp(socket, buf[:])
+		if err != nil || n == 0 {
+			return
+		}
+		append(into, ..buf[:n])
+	}
+}
+
+// The PROXY protocol's header, either version, read whole or not yet, and anything else refused.
+@(test)
+front_reads_a_proxy_header :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	v4 := Client_Address{10 = 0xff, 11 = 0xff, 12 = 192, 13 = 0, 14 = 2, 15 = 7}
+	v1 := "PROXY TCP4 192.0.2.7 198.51.100.1 51000 443\r\nGET / HTTP/1.1\r\n"
+	n, named, result := proxy_header(transmute([]byte)v1)
+	testing.expect_value(t, result, Proxy_Read.Done)
+	testing.expect_value(t, n, strings.index(v1, "GET"))
+	testing.expect_value(t, named.? or_else {}, v4)
+	_, _, result = proxy_header(transmute([]byte)v1[:20])
+	testing.expect_value(t, result, Proxy_Read.More)
+	six := "PROXY TCP6 2001:db8::1 2001:db8::2 51000 443\r\n"
+	_, named, result = proxy_header(transmute([]byte)six)
+	testing.expect(t, result == .Done && named != nil && (named.?)[0] == 0x20 && (named.?)[15] == 1)
+	_, named, result = proxy_header(transmute([]byte)string("PROXY UNKNOWN\r\n"))
+	testing.expect(t, result == .Done && named == nil, "the proxy's own")
+	for bad in ([]string{
+		"GET / HTTP/1.1\r\n",
+		"PROXY TCP4 nonsense 1.2.3.4 1 2\r\n",
+		"PROXY TCP5 1.2.3.4 1.2.3.4 1 2\r\n",
+		"PROXZ",
+		"PROXY TCP4 192.0.2 198.51.100.1 51000 443\r\n", // short, as net's parser would take it
+		"PROXY TCP4 192.0.2.7 198.51.100 51000 443\r\n", // the destination too
+		"PROXY TCP4 192.0.2.7 2001:db8::2 51000 443\r\n", // of the other family
+		"PROXY TCP4 192.0.2.7 198.51.100.1 65536 443\r\n", // no port
+		"PROXY TCP4 192.0.2.7 198.51.100.1 51000 0443\r\n",
+		"PROXY TCP4 192.0.2.7 198.51.100.1 51000 -1\r\n",
+		"PROXY TCP6 2001:db8::1 192.0.2.7 51000 443\r\n",
+		"PROXY TCP6 [2001:db8::1] 2001:db8::2 51000 443\r\n",
+	}) {
+		_, _, result = proxy_header(transmute([]byte)bad)
+		testing.expectf(t, result == .Bad, "%q: %v", bad, result)
+	}
+
+	// Version 2: PROXY over TCP and IPv4, with a TLV after the addresses; LOCAL; and one cut short.
+	v2 := make([dynamic]byte, context.temp_allocator)
+	append(&v2, PROXY_V2_SIGNATURE)
+	append(&v2, 0x21, 0x11, 0, 12 + 4)
+	append(&v2, 192, 0, 2, 7, 198, 51, 100, 1, 0xc7, 0x38, 0x01, 0xbb)
+	append(&v2, 0x04, 0, 1, 0) // a TLV, passed over
+	whole := len(v2)
+	append(&v2, "GET")
+	n, named, result = proxy_header(v2[:])
+	testing.expect(t, result == .Done && n == whole && named != nil && named.? == v4, "v2, over IPv4")
+	_, _, result = proxy_header(v2[:20])
+	testing.expect_value(t, result, Proxy_Read.More)
+	local := make([dynamic]byte, context.temp_allocator)
+	append(&local, PROXY_V2_SIGNATURE)
+	append(&local, 0x20, 0x00, 0, 0)
+	n, named, result = proxy_header(local[:])
+	testing.expect(t, result == .Done && n == 16 && named == nil, "v2 LOCAL: the proxy's own")
+	local[12] = 0x31 // version 3
+	_, _, result = proxy_header(local[:])
+	testing.expect_value(t, result, Proxy_Read.Bad)
+
+	// PROXY from UNIX sockets: the proxy's own. UDP: refused.
+	unix := make([dynamic]byte, context.temp_allocator)
+	append(&unix, PROXY_V2_SIGNATURE)
+	append(&unix, 0x21, 0x31, 0, 216)
+	for _ in 0 ..< 216 {
+		append(&unix, 0)
+	}
+	n, named, result = proxy_header(unix[:])
+	testing.expect(t, result == .Done && n == 16 + 216 && named == nil, "v2 over UNIX: the proxy's own")
+	for family in ([]byte{0x12, 0x22, 0x32 + 0x10, 0x01}) {
+		v2[13] = family
+		_, _, result = proxy_header(v2[:])
+		testing.expectf(t, result == .Bad, "family %x: %v", family, result)
+	}
+	v2[13] = 0x11
+
+	// A header with TLVs past what the buffer holds is taken once its addresses have come, the rest let go of.
+	long := make([dynamic]byte, context.temp_allocator)
+	append(&long, PROXY_V2_SIGNATURE)
+	append(&long, 0x21, 0x11, 0xff, 0xff)
+	append(&long, 192, 0, 2, 7, 198, 51, 100, 1, 0xc7, 0x38, 0x01, 0xbb)
+	_, _, result = proxy_header(long[:20])
+	testing.expect_value(t, result, Proxy_Read.More)
+	n, named, result = proxy_header(long[:])
+	testing.expect(t, result == .Done && n == 16 + 65535 && named.? == v4, "the longest the spec allows")
+	result = through_proxy(t, long[:], 65535 - 12)
+	testing.expect_value(t, result, Proxy_Read.Done)
+}
+
+// A trusted proxy's connection through read_proxy, its header, then `rest` bytes of TLVs, then a request's first
+// bytes: .Done if read_proxy took the header and left the request's first bytes at the start of the buffer.
+@(private = "file")
+through_proxy :: proc(t: ^testing.T, header: []byte, rest: int) -> Proxy_Read {
+	Proxied :: struct {
+		header: []byte,
+		rest:   int,
+	}
+	got, err := async.run(proc(p: Proxied) -> Proxy_Read {
+		listener, _ := async.listen_tcp({net.IP4_Loopback, 0})
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		proxy, dial_err := async.dial_tcp(at)
+		if dial_err != nil {
+			return .Bad
+		}
+		defer async.close(proxy)
+		client, _ := accept_from(listener, proxy)
+		defer async.close(client)
+		async.timeout(10 * time.Second) // each wait here, and the sender's
+		sender := async.go(proc(p: Proxied, proxy: net.TCP_Socket) {
+			async.timeout(10 * time.Second)
+			send_all(proxy, p.header)
+			zeros: [4096]byte
+			for left := p.rest; left > 0; left -= min(left, len(zeros)) {
+				send_all(proxy, zeros[:min(left, len(zeros))])
+			}
+			send_all(proxy, transmute([]byte)string("GET"))
+		}, p, proxy)
+		f := Front{most = 8, per_client = 8}
+		f.counts = new(Front_Counts, context.temp_allocator)
+		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+		buf: [FRONT_HEAD_MOST]byte
+		n, _, ok := read_proxy(f, client, buf[:], {})
+		async.await(sender)
+		// What came after the header: what was left in buf, and what is still to come.
+		after := make([dynamic]byte, context.temp_allocator)
+		append(&after, ..buf[:n])
+		for len(after) < 3 {
+			more: [16]byte
+			got, recv_err := async.recv_tcp(client, more[:])
+			if recv_err != nil || got == 0 {
+				break
+			}
+			append(&after, ..more[:got])
+		}
+		return .Done if ok && string(after[:]) == "GET" else .Bad
+	}, Proxied{header, rest})
+	testing.expect(t, err == nil)
+	return got
+}
+
+// FRONT_TRUSTED's addresses and blocks; and the clients FRONT_PER_CLIENT counts by: an IPv6 address's /64.
+@(test)
+front_knows_its_proxies_and_clients :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	list, ok := parse_trusted("10.0.0.0/8, 127.0.0.1,fd00::/8", context.temp_allocator)
+	testing.expect(t, ok && len(list) == 3)
+	{
+		// An IPv4 block written as IPv6 is IPv4's, held to what follows the 96 bits before it; an IPv6 block holds no
+		// IPv4 address.
+		mapped, mapped_ok := parse_trusted("::ffff:10.0.0.0/104,::/0", context.temp_allocator)
+		testing.expect(t, mapped_ok && len(mapped) == 2)
+		g := Front{trusted = mapped}
+		testing.expect(t, is_trusted(g, client_address(net.parse_address("10.1.2.3"))))
+		testing.expect(t, !is_trusted(g, client_address(net.parse_address("11.1.2.3"))), "::/0 is IPv6's alone")
+		testing.expect(t, is_trusted(g, client_address(net.parse_address("2001:db8::1"))))
+	}
+	f := Front{trusted = list}
+	at :: proc(s: string) -> Client_Address {
+		return client_address(net.parse_address(s))
+	}
+	testing.expect(t, is_trusted(f, at("10.200.3.4")))
+	testing.expect(t, is_trusted(f, at("127.0.0.1")))
+	testing.expect(t, !is_trusted(f, at("127.0.0.2")))
+	testing.expect(t, !is_trusted(f, at("11.0.0.1")))
+	testing.expect(t, is_trusted(f, at("fd12::5")))
+	testing.expect(t, !is_trusted(f, at("fe80::1")))
+	for bad in ([]string{
+		"10.0.0.0/33", "nonsense", "::1/129", "10.0.0.0/x",
+		"::ffff:10.0.0.0/8", "::ffff:0:0/95", // IPv4's, reaching into IPv6's
+		"10.0.0.0/-0", "10.0.0.0/+8", "10.0.0.0/08", "10.0.0.0/", "fd00::/", "10.0.0.0/8/8",
+		"10.0.0.1:80", "[::1]:80", "[::1]", "fe80::1%eth0",
+		"10.100.1", "10.1", "10", "10.0.0.256", "010.0.0.1", "10.0.0.0.0", "::ffff:10.1",
+	}) {
+		_, parsed := parse_trusted(bad, context.temp_allocator)
+		testing.expectf(t, !parsed, "%q", bad)
+	}
+	testing.expect_value(t, client_group(at("2001:db8:1:2:aaaa::1")), client_group(at("2001:db8:1:2:bbbb::9")))
+	testing.expect(t, client_group(at("2001:db8:1:2::1")) != client_group(at("2001:db8:1:3::1")))
+	testing.expect_value(t, client_group(at("192.0.2.7")), at("192.0.2.7"))
+	testing.expect(t, client_group(at("192.0.2.7")) != client_group(at("192.0.2.8")))
+}
+
+@(test)
+front_holds_how_many_spaces_devices_connect_to :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	key :: proc(i: int) -> string {
+		digits := "0123456789abcdef"
+		k := make([]byte, 64, context.temp_allocator)
+		for &x, j in k {
+			x = digits[(i + j) % 16]
+		}
+		k[0] = digits[i / 16 % 16] // distinct for 256 of them
+		return string(k)
+	}
+	at :: proc(start: time.Tick, seconds: int) -> time.Tick {
+		return time.tick_add(start, time.Duration(seconds) * time.Second)
+	}
+	address :: proc(s: string) -> Client_Address {
+		return client_group(client_address(net.parse_address(s)))
+	}
+	start := time.tick_now()
+
+	// One client.
+	{
+		r := space_rate_make({client = 3, network = 5, all = 100})
+		defer space_rate_destroy(r)
+		a, b := address("192.0.2.1"), address("192.0.2.2")
+		for i in 0 ..< 3 {
+			refusal, _ := space_admit(r, a, key(i), at(start, i))
+			testing.expect_value(t, refusal, Space_Refusal.None)
+		}
+		refusal, say := space_admit(r, a, key(0), at(start, 10))
+		testing.expect(t, refusal == .None && !say, "a space it connected to counts once")
+		refusal, say = space_admit(r, a, key(3), at(start, 10))
+		testing.expect(t, refusal == .Client && say, "one more is turned away, and said")
+		refusal, say = space_admit(r, a, key(4), at(start, 20))
+		testing.expect(t, refusal == .Client && !say, "said once a minute")
+		refusal, _ = space_admit(r, b, key(3), at(start, 20))
+		testing.expect_value(t, refusal, Space_Refusal.None) // another address has its own, and IPv4 no /24's
+		// A minute after the first, one more may; and what is a minute old is let go of.
+		refusal, _ = space_admit(r, a, key(3), at(start, 60))
+		testing.expect_value(t, refusal, Space_Refusal.None)
+		refusal, _ = space_admit(r, a, key(4), at(start, 60))
+		testing.expect_value(t, refusal, Space_Refusal.Client)
+		refusal, _ = space_admit(r, b, key(5), at(start, 200))
+		testing.expect_value(t, refusal, Space_Refusal.None)
+		testing.expect_value(t, queue.len(r.records), 1)
+		testing.expect_value(t, len(r.counts[.Client]), 1)
+		testing.expect_value(t, len(r.seen[.Client]), 1)
+	}
+	// An IPv6 /48's /64s, each a client, are held together too.
+	{
+		r := space_rate_make({client = 3, network = 5, all = 100})
+		defer space_rate_destroy(r)
+		for i in 0 ..< 5 {
+			refusal, _ := space_admit(r, address(fmt.tprintf("2001:db8:1:%x::1", i)), key(i), start)
+			testing.expect_value(t, refusal, Space_Refusal.None)
+		}
+		refusal, _ := space_admit(r, address("2001:db8:1:ff::1"), key(5), start)
+		testing.expect_value(t, refusal, Space_Refusal.Network)
+		refusal, _ = space_admit(r, address("2001:db8:1:ff::1"), key(0), start)
+		testing.expect_value(t, refusal, Space_Refusal.None) // one the /48 connected to already
+		refusal, _ = space_admit(r, address("2001:db8:2::1"), key(5), start)
+		testing.expect_value(t, refusal, Space_Refusal.None)
+	}
+	// All of them, and what is remembered.
+	{
+		r := space_rate_make({client = 3, network = 5, all = 4})
+		defer space_rate_destroy(r)
+		for i in 0 ..< 4 {
+			refusal, _ := space_admit(r, address(fmt.tprintf("198.51.100.%d", i)), key(i), start)
+			testing.expect_value(t, refusal, Space_Refusal.None)
+		}
+		refusal, say := space_admit(r, address("198.51.100.9"), key(9), start)
+		testing.expect(t, refusal == .All && say)
+		refusal, _ = space_admit(r, address("198.51.100.9"), key(1), start)
+		testing.expect_value(t, refusal, Space_Refusal.None) // a space connected to already is no new one
+	}
+	{
+		r := space_rate_make({client = 3, tracked = 2})
+		defer space_rate_destroy(r)
+		space_admit(r, address("198.51.100.1"), key(1), start)
+		space_admit(r, address("198.51.100.2"), key(1), start)
+		refusal, say := space_admit(r, address("198.51.100.3"), key(1), start)
+		testing.expect(t, refusal == .Full && say)
+		refusal, _ = space_admit(r, address("198.51.100.1"), key(1), at(start, 1))
+		testing.expect_value(t, refusal, Space_Refusal.None) // remembered already
+		refusal, _ = space_admit(r, address("198.51.100.3"), key(1), at(start, 61))
+		testing.expect_value(t, refusal, Space_Refusal.None)
+	}
+}
+
+@(private = "file")
+looked_up: [2]int // IPv4's lookups, IPv6's, in front_dials_ipv4_then_ipv6
+
+// The engine's name: its IPv4 address first, its IPv6 one only once that fails; what was found kept a while.
+@(test)
+front_dials_ipv4_then_ipv6 :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		// The engine on IPv6 alone: its port, on IPv4, taken and not listened on, so that a connection there is refused.
+		// The IPv4 port first, as the system gives one free there; then the same on IPv6, where little else listens.
+		listener: net.TCP_Socket
+		taken: net.Any_Socket
+		port := 0
+		for attempt := 0; attempt < 20 && port == 0; attempt += 1 {
+			s, socket_err := net.create_socket(.IP4, .TCP)
+			if socket_err != nil {
+				continue
+			}
+			if net.bind(s, {net.IP4_Loopback, 0}) != nil {
+				net.close(s)
+				continue
+			}
+			at, _ := net.bound_endpoint(s)
+			l, listen_err := async.listen_tcp({net.IP6_Loopback, at.port})
+			if listen_err != nil {
+				net.close(s)
+				continue
+			}
+			listener, taken, port = l, s, at.port
+		}
+		if port == 0 {
+			testing.expect(t, false, "no port free on both IPv4's loopback and IPv6's")
+			return false
+		}
+		defer async.close(listener)
+		defer net.close(taken)
+
+		names := new(Names, context.temp_allocator)
+		names.lookup = proc(name: string, six: bool) -> (net.Address, net.Network_Error) {
+			looked_up[1 if six else 0] += 1
+			return net.IP6_Loopback if six else net.IP4_Loopback, nil
+		}
+		u := Upstream{name = "engine.example", port = port, names = names}
+		accepted := 0
+		for _ in 0 ..< 2 {
+			engine, dial_err := front_dial(u)
+			testing.expectf(t, dial_err == nil, "%v", dial_err)
+			if dial_err == nil {
+				if c, accept_err := accept_from(listener, engine); accept_err == nil {
+					accepted += 1 // on IPv6
+					async.close(c)
+				}
+				async.close(engine)
+			}
+		}
+		testing.expect_value(t, accepted, 2)
+		testing.expect_value(t, looked_up, [2]int{1, 1}) // each once: kept
+
+		// Once what was found is old, it is looked up again.
+		names.families[0].at = time.tick_add(time.tick_now(), -FRONT_NAME_MS * time.Millisecond)
+		names.families[1].at = names.families[0].at
+		front_dial_and_close(u)
+		testing.expect_value(t, looked_up, [2]int{2, 2})
+
+		// A lookup that fails keeps what was found before.
+		names.lookup = proc(name: string, six: bool) -> (net.Address, net.Network_Error) {
+			looked_up[1 if six else 0] += 1
+			return nil, net.Resolve_Error.Unable_To_Resolve
+		}
+		names.families[0].at = time.tick_add(time.tick_now(), -FRONT_NAME_MS * time.Millisecond)
+		names.families[1].at = names.families[0].at
+		engine, dial_err := front_dial(u)
+		testing.expectf(t, dial_err == nil, "%v", dial_err)
+		async.close(engine)
+		testing.expect_value(t, looked_up, [2]int{3, 3})
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(private = "file")
+front_dial_and_close :: proc(u: Upstream) {
+	if engine, err := front_dial(u); err == nil {
+		async.close(engine)
+	}
+}
+
+// Connections at once from an IPv6 /48, whose /64s are each a client, are held to so many times a client's.
+@(test)
+front_holds_a_48s_connections :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	f := Front{most = 1000, per_client = 2}
+	f.counts = new(Front_Counts, context.temp_allocator)
+	f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+	f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+	address :: proc(s: string) -> Client_Address {
+		return client_group(client_address(net.parse_address(s)))
+	}
+	for i in 0 ..< 2 * FRONT_NETWORK_TIMES {
+		testing.expect(t, front_admit(f, address(fmt.tprintf("2001:db8:1:%x::1", i / 2))))
+	}
+	testing.expect(t, !front_admit(f, address("2001:db8:1:ff::1")), "the /48's are full")
+	testing.expect(t, front_admit(f, address("2001:db8:2::1")), "another /48's are not")
+	testing.expect(t, !front_admit(f, address("2001:db8:1:0::2")), "nor is a full client let in")
+	front_release(f.counts, address("2001:db8:1:3::1"))
+	testing.expect(t, front_admit(f, address("2001:db8:1:ff::1")), "one let go of makes room")
+	for i in 0 ..< 2 * FRONT_NETWORK_TIMES + 2 {
+		testing.expect(t, front_admit(f, address(fmt.tprintf("198.51.%d.1", i / 2))), "IPv4 by address alone")
+	}
+}
