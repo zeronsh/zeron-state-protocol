@@ -18,10 +18,10 @@ test.py   devices through it, against a real engine; web.ts, web devices through
 ```
 
 This is an [opm](https://github.com/zeronsh/opm) project of its own. It depends on ZSP by path and on zeronsh/rivet by
-version, so ZSP itself never depends on Rivet. rivet v0.4.0 pins odinlibs v0.2.0, and ZSP pins v0.2.3:
-`[overrides]` in odin.toml makes it v0.2.3 for both, which rivet's own tests pass on. When ZSP's odin.toml moves to a new
-odinlibs, the override has to move with it. Its `[toolchain]` is ZSP's too (odinlibs v0.2.3 needs that Odin), so opm builds it
-with that Odin whichever `odin` is on the PATH.
+version, so ZSP itself never depends on Rivet. rivet v0.4.1 pins odinlibs v0.2.5, and ZSP pins v0.2.3: `[overrides]` in
+odin.toml makes it v0.2.5 for both, the later, which this relay's tests pass on. When either moves to a new odinlibs, the
+override moves to the later of the two. Its `[toolchain]` is ZSP's too (odinlibs v0.2.5 needs that Odin), so opm builds
+it with that Odin whichever `odin` is on the PATH.
 
 ## Running it
 
@@ -48,6 +48,7 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 | `QUIET_MS`, `QUIET_TAIL` | after that long with nothing arriving, a checkpoint, if the log has grown that much since the last (1000 ms, `zsp.QUIET_TAIL`) |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as the relay on Durable Objects has them: 15000 ms to have a session, 32 connections without one, 256 in all |
 | `PAGES_KEPT`, `LOG_KEPT` | 4 KiB pages (65536, 256 MiB) and bytes of the log (64 MiB) kept in memory by the whole process, shared evenly among the spaces open in it that hold anything (a roster, the log or a branch; one opened by a stranger, holding nothing, takes no share until it does), with no least for each: a space lets go of what it used least lately past its share as it syncs, and as soon as its share shrinks when another opens. Besides them: the two header pages each space keeps, and what a space has written since its last sync, which it holds until the database has it |
+| `RIVET_ENVOY_STATE` | a file where rivet's envoy keeps its key and the actors this process hosts, so that the process started after one that was killed (or crashed) is given those actors back at once, not once the engine holds the killed one lost (40 s, `node_lost_threshold`). One file per host, on its local disk, for one process at a time (a second given it refuses to start): never copied, nor on a network file system, and neither it nor `<file>.lock` ever deleted. One from another host or boot, or another engine, namespace or pool, is not taken back. Unset, every start takes a new key, and a crash costs those 40 s |
 | `LOG_DEBUG` | set, rivet's and the relay's debug lines too |
 
 Who may use it is an `Authenticate` proc in `relay.Config`, as `authenticate` is for the relay on Durable Objects: it runs
@@ -156,9 +157,8 @@ under the 16 MiB that ends the envoy's connection. rivetdev/engine 3.1.2 kept 8 
 ## Sleeping
 
 An actor stays awake while any device is connected: rivet counts raw WebSockets as connections. With none, and nothing
-due, it sleeps after `SLEEP_MS`; but not yet once the relay itself has closed a connection (a stranger let go of, one that
-never finished its handshake, one turned away): rivet v0.4.0 goes on counting those, so the actor stays awake until the
-process restarts. Before it sleeps it checkpoints, so waking replays nothing. It opens the space when the
+due, it sleeps after `SLEEP_MS`, as it does once the relay itself has let go of the last one (a stranger that never
+finished its handshake, say). Before it sleeps it checkpoints, so waking replays nothing. It opens the space when the
 first connection after waking arrives, not in `on_wake`, so a large space never runs into rivet's 30 s wake deadline.
 
 Hibernating WebSockets (keeping a device's connection open at the gateway while the actor sleeps) is not available: this
@@ -175,10 +175,9 @@ All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the 
   both its connections: without it the median was 46 ms, each small message waiting on the other end's delayed ACK.
 - Waking: an actor holding 200 rows opened its space in 11 to 17 ms. One holding 22 MB in 42 branches opened in 40 ms. A
   new device had all 200 rows 140 to 200 ms after starting.
-- After the relay's process was killed (`kill -9`), the engine gave its actors to the restarted process only once it held
-  the old one lost, about 46 s later. rivet's envoy tells the engine to wait 40 s (`envoy_lost_threshold`) and connects
-  under a new random envoy key each time it starts. Devices meanwhile retry, and catch up once it is back. Reopening after
-  the kill replayed 299 KB in one request and opened in 205 ms.
+- After the relay's process was killed (`kill -9`) and started again with its `RIVET_ENVOY_STATE`, the engine gave its
+  actors back 0.1 to 0.2 s after it started. Devices meanwhile retry, and catch up once it is back. Reopening after the kill
+  replayed 299 KB in one request and opened in 205 ms.
 - 20,000 rows of 1000 bytes, acknowledged through the relay, in 4.0 s.
 
 ## Tests
@@ -203,12 +202,13 @@ All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the 
   test removes the actors and pools it made. With neither, it skips. Devices connect through the front, but in one test
   through the gateway with a JWT held to it, which `GET /actors` refuses. It checks two zspd devices syncing, a call
   between them, and a new device catching up from the relay alone, with a device without the credential told nothing; a
-  device away and back; the relay's process killed mid-write three times, with everything another device was given through
-  it kept; the actor sleeping (and not while devices are connected) and waking with all it had, having replayed nothing;
-  latency; "ping" answered, other text and a wrong space's path closed, and a stranger let go of; one address held to
-  so many spaces a minute, and all to so many; keys that are no space's never reaching the engine through the front, and
-  destroyed through the gateway, as a space nobody gave a roster or anything else is; and
-  web devices with a zspd device, held to web/test/live.ts as through the other relays (web.ts).
+  device away and back; the relay's process killed mid-write three times, with everything another device was given
+  through it kept, and its actor back on the process started again within 10 s (its `RIVET_ENVOY_STATE`); the actor
+  sleeping (and not while devices are connected), and after letting go of a stranger, and waking with all it had, having
+  replayed nothing; latency; "ping" answered, other text and a wrong space's path closed, and a stranger let go of; one
+  address held to so many spaces a minute, and all to so many; keys that are no space's never reaching the engine
+  through the front, and destroyed through the gateway, as a space nobody gave a roster or anything else is; and web
+  devices with a zspd device, held to web/test/live.ts as through the other relays (web.ts).
 
 One difference from the relay on Durable Objects: when a device closes its WebSocket, the gateway closes the TCP
 connection without sending a close frame back, even when the actor answers the close, so the device sees 1006 rather

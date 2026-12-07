@@ -19,7 +19,7 @@ RELAY = os.environ.get("ZSP_RIVET_RELAY", os.path.join(HERE, "build", "zsp-relay
 ENDPOINT = os.environ.get("RIVET_ENDPOINT", "").rstrip("/")
 TOKEN = os.environ.get("RIVET_TOKEN", "dev")
 NAMESPACE = os.environ.get("RIVET_NAMESPACE", "default")
-ENVOY_LOST_MS = 40_000  # rivet's envoy.odin: how long the engine waits on an envoy it hears nothing from
+TAKEOVER_S = 10  # how long a restarted relay may take to be given back the actors a killed one hosted (RIVET_ENVOY_STATE)
 
 
 def api(method, path, body=None, token=None):
@@ -97,7 +97,8 @@ class Rivet:
             self.p = subprocess.Popen(
                 [RELAY], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(self.logged, "a"), text=True,
                 env={**os.environ, "RIVET_ENDPOINT": ENDPOINT, "RIVET_TOKEN": TOKEN, "RIVET_NAMESPACE": NAMESPACE, "RIVET_POOL": self.pool,
-                     "RELAY_SECRET": self.secret, "FRONT": f"127.0.0.1:{self.front}", **self.env},
+                     "RELAY_SECRET": self.secret, "FRONT": f"127.0.0.1:{self.front}",
+                     "RIVET_ENVOY_STATE": os.path.join(e.TMP, self.pool + ".envoy"), **self.env},
                 preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_NOFILE, limit)) if limit else None,
             )
             e.procs.append(self.p)
@@ -118,11 +119,11 @@ class Rivet:
         self.p.wait()
 
     def taken_over(self, began):
-        """Waits for the engine to give a killed process's actors to this one. It gives them once it holds the old one
-        lost: after the envoy_lost_threshold rivet's envoy tells it (ENVOY_LOST_MS), as nothing tells it sooner that a
-        process that was killed is gone."""
+        """Waits for the engine to give a killed process's actors to this one, which it does at once: the relay keeps
+        its envoy's key and the actors it hosts in its state file (RIVET_ENVOY_STATE), and the process started again
+        reports those stopped."""
         e.eventually("the engine gives the actor to the relay started again",
-                     lambda: "rivet: started zsp-relay" in self.log()[began:], timeout=ENVOY_LOST_MS / 1000 + 15)
+                     lambda: "rivet: started zsp-relay" in self.log()[began:], timeout=TAKEOVER_S)
 
     def url(self):
         """The relay's address, as spaces are given it: its front, with no token in it. Each device adds its space."""
@@ -293,6 +294,7 @@ def test_relay_killed_loses_nothing_it_passed_on():
     sid, (a, b) = space(relay, "ka", "kb")
     seen = set()
     written = 0
+    took = []
     for round in range(3):
         ca, cb = a.client(), b.client()
         cb.watch(1, 1, "chat")
@@ -322,9 +324,11 @@ def test_relay_killed_loses_nothing_it_passed_on():
         seen = now
         a.stop(), b.stop()
         began = len(relay.log())
+        restarted = time.monotonic()
         relay.start()
         a.start(), b.start()
         relay.taken_over(began)
+        took.append(time.monotonic() - restarted)
         if round == 2:
             a.stop(), b.stop()
     c = newcomer(relay, a, sid, "kc")
@@ -338,7 +342,8 @@ def test_relay_killed_loses_nothing_it_passed_on():
     cc.until(lambda: cc.scopes, 30)
     cc.watch(1, 1, "chat")
     cc.until(lambda: seen <= set(chat(cc)), 30)
-    print(f"     {written} written, {len(seen)} passed on before the kills, all of them kept", flush=True)
+    print(f"     {written} written, {len(seen)} passed on before the kills, all of them kept; the actor back on the relay "
+          f"started again {', '.join(f'{t:.1f}' for t in took)} s after it started", flush=True)
 
 
 def test_sleep_and_wake():
@@ -778,6 +783,23 @@ def test_ping_text_and_strangers():
     waited = time.monotonic() - began
     assert opcode == 0x8 and waited >= 1.4, (opcode, payload, waited)
     print(f"     a stranger let go of after {waited:.2f} s", flush=True)
+
+
+def test_sleeps_after_letting_go_of_a_stranger():
+    """An actor that let go of a connection itself, a stranger that never shook hands, is idle again once nobody else is
+    connected, and sleeps."""
+    relay = Rivet(SLEEP_MS="1000", HANDSHAKE_MS="1500").start()
+    sid, (a,) = space(relay, "st")
+    a.stop()
+    e.eventually("the actor sleeps once its device has gone", lambda: re.search(r"stopped zsp-relay \S+ \(Sleep\)", relay.log()), timeout=30)
+    slept = relay.log().count("(Sleep)")
+    stranger = Socket(relay.url() + "/" + sid)
+    began = time.monotonic()
+    opcode, payload = stranger.receive(timeout=15)
+    assert opcode == 0x8 and time.monotonic() - began >= 1.4, (opcode, payload)
+    let_go = time.monotonic()
+    e.eventually("the actor sleeps again, having let go of the stranger", lambda: relay.log().count("(Sleep)") > slept, timeout=15)
+    print(f"     slept {time.monotonic() - let_go:.1f} s after letting go of the stranger (SLEEP_MS 1000)", flush=True)
 
 
 def test_keys_that_are_no_space():

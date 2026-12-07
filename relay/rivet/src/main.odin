@@ -1,7 +1,8 @@
 /*
 The relay as a program: it serves Rivet actors of the name zsp-relay, one for each space, to the engine it is told of.
 
-	RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=dev RELAY_SECRET=$(openssl rand -hex 32) zsp-relay-rivet
+	RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=dev RELAY_SECRET=$(openssl rand -hex 32) \
+		RIVET_ENVOY_STATE=/var/lib/zsp-relay/envoy zsp-relay-rivet
 
 It says the relay's key, which devices pin, on its first line. With FRONT=host:port it also takes devices' connections
 itself, at ws://host:port, and passes them to the gateway with its own token (see ../relay/front.odin): the address
@@ -68,6 +69,13 @@ main :: proc() {
 	if !configured {
 		fmt.eprintln("say where the engine is: RIVET_ENDPOINT, and RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL as it wants them")
 		os.exit(2)
+	}
+	// The envoy's key and the actors it hosts, kept on this host's disk so that the process started after this one, were
+	// it killed, has them back at once: rivet reads RIVET_ENVOY_STATE itself, and refuses a file another process holds.
+	if config.state_path != "" {
+		log.infof("zsp-relay: the envoy's state in %s: a process started after this one is killed has its actors back at once", config.state_path)
+	} else {
+		log.info("zsp-relay: no RIVET_ENVOY_STATE: a process started after this one is killed has its actors back only once the engine holds this one lost (40 s)")
 	}
 	key := relay.public_key(secret)
 	front := relay.Front {
