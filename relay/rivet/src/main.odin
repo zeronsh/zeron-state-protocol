@@ -80,6 +80,15 @@ main :: proc() {
 		per_client = number("FRONT_PER_CLIENT"),
 		files      = files,
 	}
+	// Unset for the default; 0 for any number.
+	if spaces := os.get_env("FRONT_SPACES_PER_MINUTE", context.temp_allocator); spaces != "" {
+		n, parsed := strconv.parse_int(spaces, 10)
+		if !parsed || n < 0 {
+			fmt.eprintln("FRONT_SPACES_PER_MINUTE is how many spaces one address may connect to within a minute: 0 for any number")
+			os.exit(2)
+		}
+		front.spaces_per_minute = n if n > 0 else -1
+	}
 	if trusted := os.get_env("FRONT_TRUSTED", context.allocator); trusted != "" {
 		list, parsed := relay.parse_trusted(trusted)
 		if !parsed {

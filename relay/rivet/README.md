@@ -42,6 +42,7 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 | `FRONT` | `host:port` where devices connect, at `ws://<front>/<space id>` (see Addresses); unset, there is no front |
 | `FRONT_TRUSTED` | addresses or CIDR blocks of proxies before the front that send the PROXY protocol's header, comma separated (`10.0.0.0/8,::1`): their connections are counted by the client the header names (see Addresses) |
 | `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds at once, in all (4096) and from one client (128: an IPv4 address, an IPv6 /64, or behind a trusted proxy the client it names); one over either is closed as it is accepted. Each connection passed on takes two descriptors, so `FRONT_MOST` is held to (the descriptor limit - 256) / 2, the 256 kept for the engine's connection, rivet's requests and the rest; the relay raises its soft limit (`ulimit -n`, systemd's `LimitNOFILE=`) to its hard limit as it starts, and says what it holds to. 4096 needs 8448 descriptors |
+| `FRONT_SPACES_PER_MINUTE` | distinct spaces one client may connect to within a minute (256; 0 for any number): one more is answered 429 with `Retry-After: 60`, and a space it connected to within the minute counts once however often it connects again |
 | `SLEEP_MS` | how long an actor waits, with nobody connected and nothing due, before it sleeps (rivet's default if unset) |
 | `QUIET_MS`, `QUIET_TAIL` | after that long with nothing arriving, a checkpoint, if the log has grown that much since the last (1000 ms, `zsp.QUIET_TAIL`) |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as the relay on Durable Objects has them: 15000 ms to have a session, 32 connections without one, 256 in all |
@@ -84,10 +85,12 @@ keepalive, so that a peer that vanished is let go of. Out of descriptors, the fr
 second. On SIGTERM or SIGINT it closes its listener first, and rivet drains the actors after; connections it holds go
 on until the program ends.
 
-Its bounds are on connections, not on spaces: `HANDSHAKE_MS`, `UNREADY_MOST` and `SOCKETS_MOST` hold for one actor, and
-anyone can name as many spaces as they like (any 64 hex digits is one), each its own actor with its own bounds. What holds
-everything at once is `FRONT_MOST` and `FRONT_PER_CLIENT`: put limits of the network's before it (a rate per address, say)
-where that is not enough.
+`HANDSHAKE_MS`, `UNREADY_MOST` and `SOCKETS_MOST` hold for one actor, and anyone can name as many spaces as they like
+(any 64 hex digits is one), each its own actor with its own bounds. What holds everything at once is `FRONT_MOST` and
+`FRONT_PER_CLIENT`, and what holds how fast one client makes actors is `FRONT_SPACES_PER_MINUTE`. Every actor made
+leaves a record in the engine once destroyed (see below), and the front's bounds are per client: against many clients,
+holding how fast new keys are made is the operator's job, with limits of the network's before the front (a rate of new
+connections per address, say).
 
 That is so because a relay address is in the space's roster, which every member of the space holds, and keeps after it
 leaves, while Rivet's gateway lets nobody in without a token (1008, `auth.invalid_token`). On a self-hosted engine
@@ -119,7 +122,10 @@ An actor made for a key that is not a space's (anything else, through the gatewa
 nothing. One for a space with no roster and nothing in its log destroys itself once nobody is connected; and one woken by
 anything but a device of its space (a plain HTTP request through the gateway, say), which keeps nothing at all, once
 `HANDSHAKE_MS` has passed with none: it is kept awake that long each time it wakes, to see. So a key nobody made a space
-for costs nothing durable, however it was reached, and a space that keeps anything is never destroyed so.
+for keeps no SQLite and no actor, however it was reached, and a space that keeps anything is never destroyed so. The
+engine still keeps a record of every actor it destroyed (`GET /actors?include_destroyed=true` lists them), which nothing
+here clears: `FRONT_SPACES_PER_MINUTE` holds how fast one client makes them, and the rest is the operator's (see the
+front's bounds above).
 
 ## What it keeps
 
@@ -189,7 +195,8 @@ All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the 
   between them, and a new device catching up from the relay alone, with a device without the credential told nothing; a
   device away and back; the relay's process killed mid-write three times, with everything another device was given through
   it kept; the actor sleeping (and not while devices are connected) and waking with all it had, having replayed nothing;
-  latency; "ping" answered, other text and a wrong space's path closed, and a stranger let go of; keys that are no space's
+  latency; "ping" answered, other text and a wrong space's path closed, and a stranger let go of; one address held to
+  so many spaces a minute; keys that are no space's
   never reaching the engine through the front, and destroyed through the gateway, as a space nobody gave a roster or anything else is; and
   web devices with a zspd device, held to web/test/live.ts as through the other relays (web.ts).
 

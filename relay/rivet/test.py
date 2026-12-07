@@ -544,6 +544,36 @@ def test_front_bounds():
         s.close()
 
 
+def test_front_holds_new_spaces_per_address():
+    """Each key a device names is an actor the engine keeps a record of: one address connects to at most
+    FRONT_SPACES_PER_MINUTE distinct spaces within a minute, again to those as often as it likes, and others are told to
+    come back later."""
+    relay = Rivet(FRONT_SPACES_PER_MINUTE="3").start()
+    keys = [os.urandom(32).hex() for _ in range(5)]
+
+    def answer(key, source="127.0.0.1"):
+        s = connection(relay, source)
+        s.sendall(upgrade("/" + key))
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            head += chunk
+        s.close()
+        return head
+
+    for key in keys[:3]:
+        assert status(answer(key)) == b"HTTP/1.1 101 Switching Protocols", key
+    refused = answer(keys[3])
+    assert status(refused) == b"HTTP/1.1 429 Too Many Requests", refused
+    assert b"\r\nRetry-After: 60\r\n" in refused
+    assert status(answer(keys[0])) == b"HTTP/1.1 101 Switching Protocols", "one it connected to, it may again"
+    assert status(answer(keys[4], "127.0.0.2")) == b"HTTP/1.1 101 Switching Protocols", "another address has its own"
+    assert relay.log().count("as many as it may (FRONT_SPACES_PER_MINUTE)") == 1
+    assert "at most 3 spaces connected to from one address within a minute" in relay.log()
+
+
 def test_front_waits_for_a_head_only_so_long():
     """A connection that says nothing, or its head a byte at a time, is let go of once 5 s are up."""
     relay = Rivet().start()

@@ -386,3 +386,47 @@ front_knows_its_proxies_and_clients :: proc(t: ^testing.T) {
 	testing.expect_value(t, client_group(at("192.0.2.7")), at("192.0.2.7"))
 	testing.expect(t, client_group(at("192.0.2.7")) != client_group(at("192.0.2.8")))
 }
+
+@(test)
+front_holds_how_many_spaces_one_address_connects_to :: proc(t: ^testing.T) {
+	c := Front_Counts{spaces = make(map[Client_Address]Client_Spaces, context.temp_allocator)}
+	defer for _, spaces in c.spaces {
+		delete(spaces.seen)
+	}
+	a := client_address(net.parse_address("192.0.2.1"))
+	b := client_address(net.parse_address("192.0.2.2"))
+	key :: proc(i: int) -> string {
+		digits := "0123456789abcdef"
+		k := make([]byte, 64, context.temp_allocator)
+		for &x, j in k {
+			x = digits[(i + j) % 16]
+		}
+		return string(k)
+	}
+	start := time.tick_now()
+	at :: proc(start: time.Tick, seconds: int) -> time.Tick {
+		return time.tick_add(start, time.Duration(seconds) * time.Second)
+	}
+	for i in 0 ..< 3 {
+		ok, _ := admit_space(&c, 3, a, key(i), at(start, i))
+		testing.expect(t, ok)
+	}
+	ok, first := admit_space(&c, 3, a, key(0), at(start, 10))
+	testing.expect(t, ok && !first, "a space it connected to counts once")
+	ok, first = admit_space(&c, 3, a, key(3), at(start, 10))
+	testing.expect(t, !ok && first, "one more is turned away, and said")
+	ok, first = admit_space(&c, 3, a, key(4), at(start, 20))
+	testing.expect(t, !ok && !first, "said once")
+	ok, _ = admit_space(&c, 3, b, key(3), at(start, 20))
+	testing.expect(t, ok, "another address has its own")
+	// A minute after the first, one more may.
+	ok, _ = admit_space(&c, 3, a, key(3), at(start, 60))
+	testing.expect(t, ok)
+	ok, _ = admit_space(&c, 3, a, key(4), at(start, 60))
+	testing.expect(t, !ok)
+	// And addresses that connected to none within the minute are let go of.
+	ok, _ = admit_space(&c, 3, b, key(5), at(start, 200))
+	testing.expect(t, ok)
+	testing.expect_value(t, len(c.spaces), 1)
+	testing.expect_value(t, len(c.spaces[b].seen), 1)
+}

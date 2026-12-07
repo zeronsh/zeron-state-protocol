@@ -29,8 +29,8 @@ engine as a request of its own. It answers `GET /` with the relay's key, as the 
 anything that names no space with 404, so that a key that is no space's never reaches the engine.
 
 Every connection costs two descriptors and an actor's attention, and a valid key is anyone's to make up, so the front
-is where connections are bounded: so many at once in all (FRONT_MOST) and from one address (FRONT_PER_CLIENT), and a
-request said within FRONT_HEAD_MS. Told to stop, it takes no more, and those it has go on until the program ends.
+is where connections are bounded: so many at once in all (FRONT_MOST) and from one address (FRONT_PER_CLIENT), so many
+spaces connected to from one address within a minute (FRONT_SPACES_PER_MINUTE), and a request said within FRONT_HEAD_MS. Told to stop, it takes no more, and those it has go on until the program ends.
 
 The engine is reached as RIVET_ENDPOINT says, its name looked up at each connection, over plain HTTP: the front belongs
 where the relay's own connection to the engine is, beside it. Devices reach the front over plain WebSockets, as they do
@@ -47,6 +47,7 @@ Front :: struct {
 	key:        [32]byte, // the relay's, which GET / answers
 	most:       int, // connections at once, in all: 0 for FRONT_MOST
 	per_client: int, // and from one address: 0 for FRONT_PER_CLIENT
+	spaces_per_minute: int, // distinct spaces one address may connect to within a minute: 0 for FRONT_SPACES_PER_MINUTE, below 0 for any number
 	files:      int, // descriptors the process may have open (RLIMIT_NOFILE), which hold `most` lower: 0 for unknown
 	trusted:    []Trusted, // proxies whose connections begin with the PROXY protocol's header, saying whose they are (FRONT_TRUSTED)
 	stop:       Maybe(net.TCP_Socket), // readable once the program is told to stop: the front then takes no more, and says a byte on it once its listener is closed
@@ -65,6 +66,11 @@ FRONT_ENGINE_MS :: 30_000
 // Connections at once, in all and from one address.
 FRONT_MOST :: 4096
 FRONT_PER_CLIENT :: 128
+// Distinct spaces one address may connect to within a minute. Each key a device names is a space's actor, made the first
+// time and destroyed if it keeps nothing, and the engine keeps a record of every actor it destroyed: keys are anyone's to
+// make up, and this holds how fast one address makes them. A device connects to each of its spaces, as many as
+// FRONT_PER_CLIENT at once, and again to the same ones, which count once.
+FRONT_SPACES_PER_MINUTE :: 256
 // Descriptors kept for everything but the connections the front passes on, each of which takes two: the engine's
 // connection, rivet's HTTP requests, the listener, the event loops', and what the system and libcurl open. Connections
 // at once are held to (descriptors - this) / 2, so that devices holding the front full never starve the relay of its
@@ -78,6 +84,20 @@ Front_Counts :: struct {
 	mutex:     sync.Mutex,
 	total:     int,
 	by_client: map[Client_Address]int,
+	spaces:    map[Client_Address]Client_Spaces, // those connected to within the last minute, by client
+	swept:     time.Tick, // when spaces last let go of clients with none
+}
+
+@(private)
+Client_Spaces :: struct {
+	seen: [dynamic]Space_Seen, // oldest first
+	told: bool, // that the client has connected to as many as it may: said once until it may again
+}
+
+@(private)
+Space_Seen :: struct {
+	space: [64]byte,
+	at:    time.Tick,
 }
 
 // A client's address, as an IPv6 one (IPv4's mapped).
@@ -182,11 +202,15 @@ front_listen :: proc(f: ^Front) -> bool {
 	f.listener, f.upstream = listener, upstream
 	f.counts = new(Front_Counts, runtime.heap_allocator())
 	f.counts.by_client = make(map[Client_Address]int, runtime.heap_allocator())
+	f.counts.spaces = make(map[Client_Address]Client_Spaces, runtime.heap_allocator())
 	if f.most <= 0 {
 		f.most = FRONT_MOST
 	}
 	if f.per_client <= 0 {
 		f.per_client = FRONT_PER_CLIENT
+	}
+	if f.spaces_per_minute == 0 {
+		f.spaces_per_minute = FRONT_SPACES_PER_MINUTE
 	}
 	asked := f.most
 	if f.files > 0 {
@@ -196,6 +220,11 @@ front_listen :: proc(f: ^Front) -> bool {
 		log.warnf("zsp-relay front: at most %d connections at once, not %d (FRONT_MOST): %d descriptors may be open (RLIMIT_NOFILE), %d of them kept for the engine and the rest, and two for each connection", f.most, asked, f.files, FRONT_FILES_KEPT)
 	} else {
 		log.infof("zsp-relay front: at most %d connections at once, %d from one address (FRONT_MOST, FRONT_PER_CLIENT); %d descriptors may be open", f.most, f.per_client, f.files)
+	}
+	if f.spaces_per_minute > 0 {
+		log.infof("zsp-relay front: at most %d spaces connected to from one address within a minute (FRONT_SPACES_PER_MINUTE)", f.spaces_per_minute)
+	} else {
+		log.info("zsp-relay front: any number of spaces connected to from one address (FRONT_SPACES_PER_MINUTE)")
 	}
 	return true
 }
@@ -347,6 +376,74 @@ front_release :: proc(c: ^Front_Counts, from: Client_Address, by_client := true)
 		c.by_client[from] = n
 	} else {
 		delete_key(&c.by_client, from)
+	}
+}
+
+// Counts a connection to a space as one of those its client connected to within the last minute: false, counting
+// nothing, if it has connected to as many others in it as it may (Front.spaces_per_minute); and whether that is the first
+// time it is so since it last might.
+@(private)
+front_admit_space :: proc(f: Front, from: Client_Address, space: string) -> (ok, first_refused: bool) {
+	if f.spaces_per_minute <= 0 {
+		return true, false
+	}
+	return admit_space(f.counts, f.spaces_per_minute, from, space, time.tick_now())
+}
+
+@(private)
+admit_space :: proc(c: ^Front_Counts, most: int, from: Client_Address, space: string, now: time.Tick) -> (ok, first_refused: bool) {
+	sync.mutex_lock(&c.mutex)
+	defer sync.mutex_unlock(&c.mutex)
+	// Clients that connected to none within the minute, let go of once a minute: as many are held as connected in two.
+	if time.tick_diff(c.swept, now) >= time.Minute {
+		c.swept = now
+		gone := make([dynamic]Client_Address, context.temp_allocator)
+		for client, &spaces in c.spaces {
+			spaces_expire(&spaces.seen, now)
+			if len(spaces.seen) == 0 {
+				append(&gone, client)
+			}
+		}
+		for client in gone {
+			delete(c.spaces[client].seen)
+			delete_key(&c.spaces, client)
+		}
+	}
+	spaces, found := &c.spaces[from]
+	if !found {
+		c.spaces[from] = Client_Spaces{seen = make([dynamic]Space_Seen, runtime.heap_allocator())}
+		spaces = &c.spaces[from]
+	}
+	spaces_expire(&spaces.seen, now)
+	for &seen in spaces.seen {
+		if string(seen.space[:]) == space {
+			return true, false
+		}
+	}
+	if len(spaces.seen) >= most {
+		first_refused = !spaces.told
+		spaces.told = true
+		return false, first_refused
+	}
+	spaces.told = false
+	entry := Space_Seen{at = now}
+	copy(entry.space[:], space)
+	append(&spaces.seen, entry)
+	return true, false
+}
+
+// Lets go of those connected to a minute or more ago.
+@(private)
+spaces_expire :: proc(seen: ^[dynamic]Space_Seen, now: time.Tick) {
+	old := 0
+	for &s in seen {
+		if time.tick_diff(s.at, now) < time.Minute {
+			break
+		}
+		old += 1
+	}
+	if old > 0 {
+		remove_range(seen, 0, old)
 	}
 }
 
@@ -736,6 +833,13 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 		return
 	}
 	space := r.path[1:]
+	if admitted, first_refused := front_admit_space(f, from, space); !admitted {
+		if first_refused {
+			log.warnf("zsp-relay front: an address connected to %d spaces within a minute, as many as it may (FRONT_SPACES_PER_MINUTE): others are turned away until the minute has passed", f.spaces_per_minute)
+		}
+		front_answer(client, "429 Too Many Requests", "", "Retry-After: 60\r\n")
+		return
+	}
 	engine, err := front_dial(f.upstream)
 	if err != nil {
 		log.warnf("zsp-relay front: the engine at %s cannot be reached: %v", f.upstream.host, err)
@@ -862,8 +966,8 @@ send_all :: proc(socket: net.TCP_Socket, data: []byte) -> bool {
 }
 
 @(private)
-front_answer :: proc(client: net.TCP_Socket, status, body: string) {
-	answer := strings.concatenate({"HTTP/1.1 ", status, "\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: ", int_text(len(body) + (1 if body != "" else 0)), "\r\n\r\n", body, "\n" if body != "" else ""}, context.temp_allocator)
+front_answer :: proc(client: net.TCP_Socket, status, body: string, headers := "") {
+	answer := strings.concatenate({"HTTP/1.1 ", status, "\r\n", headers, "Content-Type: text/plain\r\nConnection: close\r\nContent-Length: ", int_text(len(body) + (1 if body != "" else 0)), "\r\n\r\n", body, "\n" if body != "" else ""}, context.temp_allocator)
 	send_all(client, transmute([]byte)answer)
 }
 
