@@ -516,15 +516,15 @@ def main():
     global ENDPOINT
     if not os.path.exists(RELAY):
         print(f"skip relay/rivet: no relay built at {RELAY} (opm build src -out:build/zsp-relay-rivet, in relay/rivet)")
-        return
+        return os.rmdir(e.TMP)  # made as end_to_end was imported, for tests that do not run
     engine = None
     if ENDPOINT:
         if not engine_answers():
             print(f"skip relay/rivet: no Rivet engine answers at RIVET_ENDPOINT {ENDPOINT}")
-            return
+            return os.rmdir(e.TMP)
     elif shutil.which("docker") is None:
         print("skip relay/rivet: no RIVET_ENDPOINT, and no docker to start an engine with")
-        return
+        return os.rmdir(e.TMP)
     else:
         try:
             engine, ENDPOINT = start_engine()
@@ -534,11 +534,13 @@ def main():
             print(f"FAIL relay/rivet: {failed}")
             if engine:
                 subprocess.run(["docker", "rm", "-f", engine], capture_output=True)
+            os.rmdir(e.TMP)
             sys.exit(1)
     try:
         if engine:
             # e.main ends a run of one test with os._exit, past any finally: so the tests run in a process of their own,
-            # and this one removes the engine whatever they do.
+            # and this one removes the engine whatever they do. It runs none itself, and keeps nothing in e.TMP.
+            os.rmdir(e.TMP)
             sys.exit(subprocess.run([sys.executable, __file__, *sys.argv[1:]]).returncode)
         e.main({name: cleaned(test) for name, test in globals().items() if name.startswith("test_")}, __file__)
     finally:
