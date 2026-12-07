@@ -184,12 +184,20 @@ These were seen along the way and not chased, on the user's call to stop hunting
 - **`tab_frozen_lets_go` (web/test/tabs.ts) races its worker** (seen once in the #206 runs, then 10/10): it reads the
   open-file counts as soon as the worker says "left", but the worker says it before it closes its files. Have it say
   "left" after, or have the test wait for the counts to fall.
-- **`tab_credential` (web/test/tabs.ts) fails on Windows CI only** (6823e76, 46d4e10, e61e0f3): "four" is not seen in
-  20 s, about 6.3 s into the test, where passing Windows runs take 8 to 9 s in all. Not reproduced: WING-PC 25/25
-  alone with zspd built as CI builds it, 4/4 in the full tabs.ts, 3/3 under load; Linux 12/12. Ruled out there: workerd
-  outliving its relay (gone 110 ms after the kill, the next binding 550 ms after), and load. fix/tab-credential mended
-  one hole on the way, a dial made before a change and refused before its handshake waiting out its backoff; the test
-  now says, on failing, whether "four" reached the device and the owner, which is where to look next.
+- **Fixed on branch `tab-credential-owner`, not yet merged: `tab_credential` (web/test/tabs.ts) failed on Windows CI
+  only** (6823e76, 46d4e10, e61e0f3, run 47927087507). The test's own hole, not the client's: "the device has
+  one,two,three,four; the owner one,two,four". Each rotation stops the owner and the relay and starts both again. Node's
+  kill() is SIGTERM on Linux and macOS, on which zspd stops as it should, and TerminateProcess on Windows, on which it
+  may lose what it took last and had yet to write (SPEC §8): the owner had shown "three" and lost it. The relay, a full
+  replica, had acknowledged "three", so the device had let go of it for good; but the relay was started again on new
+  storage (Miniflare's, in memory), and had none of it to give back. Seen on windows-latest: the old test failed 3 times
+  in 120 runs, each with that same message; with the fix it failed 0 times in 120 runs, `tab_credential_kept` run with
+  it each time. Now each relay the test starts again keeps the storage it had (PERSIST), as a real one's host would. The
+  owner is killed as Windows kills it, on every OS. `tab_credential_kept` writes while the owner is down and brings the
+  owner back only after the relay is started again: without the kept storage it fails every time, with CI's message.
+  The same change is in `tab_credential_unseen`, `_later` and `_clock`, which restart their relays the same way.
+  fix/tab-credential had already mended one hole on the way, a dial made before a change and refused before its
+  handshake waiting out its backoff.
 
 - **Web:**
   - a standby tab holding an older credential waits up to 15 s on a newer setCredential;
