@@ -131,7 +131,8 @@ header in a transaction of its own, after its pages, so a crash between any two 
 Pages stay in memory as `PAGES_KEPT` allows.
 Opening reads every branch page, 512 at a time; the log is read in 64 KiB blocks, up to 4 MiB in one request, so a replay
 is a few requests. The roster is saved with the one before it in one transaction of their own, as `roster` and `roster.old`,
-as the relay on Durable Objects keeps them; both at most 12 MiB together, which a roster (at most 4 MiB) always is.
+as the relay on Durable Objects keeps them: two rosters, each at most 4 MiB, are 8 MiB at most, one message to the engine
+under the 16 MiB that ends the envoy's connection. rivetdev/engine 3.1.2 kept 8 MiB, and 12 MiB, in one transaction so.
 
 ## Sleeping
 

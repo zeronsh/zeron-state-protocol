@@ -366,7 +366,7 @@ a_failed_commit_is_said :: proc(t: ^testing.T) {
 }
 
 // Named values are kept after everything written before, in a transaction of their own: all of them or none, however
-// much was written before them; and more than KEEP_MOST is refused, the disk going on.
+// much was written before them; KEEP_MOST of them too, two rosters at their largest.
 @(test)
 kept_all_or_none :: proc(t: ^testing.T) {
 	f: Fake
@@ -376,8 +376,7 @@ kept_all_or_none :: proc(t: ^testing.T) {
 	disk := as_disk(&d)
 	testing.expect(t, disk.log_write(&d, 0, {9, 9}))
 	f.requests = 0
-	ok, too_large := keep(&d, {"roster.old", "roster"}, {{1}, {2, 2}})
-	testing.expect(t, ok && !too_large)
+	testing.expect(t, keep(&d, {"roster.old", "roster"}, {{1}, {2, 2}}))
 	testing.expect_value(t, f.requests, 2) // the log, then the values
 	reopen(t, &d, &f)
 	old, found, got := kept(&d, "roster.old")
@@ -386,14 +385,15 @@ kept_all_or_none :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(roster, []byte{2, 2}))
 	end, _ := disk.log_end(&d)
 	testing.expect_value(t, end, 2)
-	ok, _ = keep(&d, {"roster.old"}, {nil})
-	testing.expect(t, ok)
+	testing.expect(t, keep(&d, {"roster.old"}, {nil}))
 	_, found, got = kept(&d, "roster.old")
 	testing.expect(t, got && !found)
-	big := make([]byte, KEEP_MOST / 2 + 1)
+	big := make([]byte, KEEP_MOST / 2)
 	defer delete(big)
-	ok, too_large = keep(&d, {"roster.old", "roster"}, {big, big})
-	testing.expect(t, !ok && too_large && !d.failed, "more than KEEP_MOST is refused, and the disk goes on")
+	big[len(big) - 1] = 7
+	testing.expect(t, keep(&d, {"roster.old", "roster"}, {big, big}))
+	roster, _, _ = kept(&d, "roster")
+	testing.expect(t, slice.equal(roster, big))
 	testing.expect(t, disk.log_sync(&d))
 	close(&d)
 	// With more written before them than one transaction holds, a failure at any commit leaves both values as they
@@ -405,11 +405,11 @@ kept_all_or_none :: proc(t: ^testing.T) {
 			g: Fake
 			defer fake_destroy(&g)
 			testing.expect(t, open(&d, fake_backend(&g)))
-			ok, _ = keep(&d, {"roster.old", "roster"}, {{1}, {2}})
+			ok := keep(&d, {"roster.old", "roster"}, {{1}, {2}})
 			testing.expect(t, ok)
 			testing.expect(t, disk.log_write(&d, 0, log))
 			g.failing = failing
-			ok, _ = keep(&d, {"roster.old", "roster"}, {{2}, {3}})
+			ok = keep(&d, {"roster.old", "roster"}, {{2}, {3}})
 			testing.expect_value(t, ok, failing > 5) // four for the log and one for the values
 			g.fail = false
 			reopen(t, &d, &g)

@@ -275,14 +275,11 @@ close_space :: proc(v: ^Vars) {
 @(private)
 save_roster :: proc(data: rawptr, _: u64, roster, _: []byte) -> zsp.Save {
 	v := (^Vars)(data)
-	ok, too_large: bool
+	ok: bool
 	if v.roster != nil {
-		ok, too_large = sd.keep(&v.disk, {"roster.old", "roster"}, {v.roster, roster})
+		ok = sd.keep(&v.disk, {"roster.old", "roster"}, {v.roster, roster}) // each at most zsp.MAX_ROSTER
 	} else {
-		ok, too_large = sd.keep(&v.disk, {"roster"}, {roster})
-	}
-	if too_large {
-		log.errorf("zsp-relay %s: a roster of %d bytes, with the one before of %d, is more than one transaction holds (%d)", hex(v.space[:]), len(roster), len(v.roster), sd.KEEP_MOST)
+		ok = sd.keep(&v.disk, {"roster"}, {roster})
 	}
 	if !ok {
 		return .Failed

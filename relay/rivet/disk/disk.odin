@@ -28,10 +28,10 @@ ROW_MOST :: 1 << 20
 // So much at most in one transaction: more, and a sync is several, one after another. Each request to the engine is one
 // message, and one of more than 16 MiB ends the envoy's connection (rivetdev/engine 3.1.2).
 BATCH_MOST :: 4 << 20
-// What one `keep` holds at most, in all: it is one transaction, which is one message to the engine. Two rosters, the one
-// before and the one now, and room to spare under 16 MiB for what the message says besides.
-KEEP_MOST :: 12 << 20
-#assert(2 * zsp.MAX_ROSTER <= KEEP_MOST)
+// What one `keep` holds at most, in all: two rosters, the one before and the one now. It is one transaction, which is
+// one message to the engine, under the 16 MiB that ends the envoy's connection: rivetdev/engine 3.1.2 kept 8 MiB in one
+// so, and 12 MiB, and gave both back whole.
+KEEP_MOST :: 2 * zsp.MAX_ROSTER
 // And in one read of the log at most, its rows given whole: one row may begin before what was asked and one end past it.
 READ_MOST :: 4 << 20
 // The log is read, and kept, in blocks of this.
@@ -308,17 +308,14 @@ as_disk :: proc(d: ^Sql_Disk) -> zsp.Disk {
 }
 
 // Keeps named values, all of them or none, in a transaction of their own once everything written before is durable:
-// durable once it returns true. A value of nil is none. Values of more than KEEP_MOST in all are refused, the disk going
-// on as it was (too_large); anything else that fails has failed the disk.
-keep :: proc(d: ^Sql_Disk, names: []string, values: [][]byte) -> (ok: bool, too_large: bool) {
+// durable once it returns true, and if not, the disk has failed. A value of nil is none. At most KEEP_MOST in all.
+keep :: proc(d: ^Sql_Disk, names: []string, values: [][]byte) -> bool {
 	assert(len(names) == len(values))
 	total := 0
 	for v in values {
 		total += len(v)
 	}
-	if total > KEEP_MOST {
-		return false, true
-	}
+	assert(total <= KEEP_MOST, "more than one keep holds")
 	sync(d) or_return
 	ops := make([dynamic]Op, 0, len(names) + 1, context.temp_allocator)
 	append(&ops, Op{kind = .Keep, name = FORMAT, bytes = transmute([]byte)string(FORMAT_VERSION)})
@@ -327,11 +324,11 @@ keep :: proc(d: ^Sql_Disk, names: []string, values: [][]byte) -> (ok: bool, too_
 	}
 	if !d.backend.commit(d.backend.data, ops[:]) {
 		d.failed = true
-		return false, false
+		return false
 	}
 	d.stats.commits += 1
 	d.stats.committed += total
-	return true, false
+	return true
 }
 
 // A named value kept, in the context's temporary memory.
