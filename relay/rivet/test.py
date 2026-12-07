@@ -169,6 +169,8 @@ def space(relay, *names, options=(), token=None):
         d.start()
     for d in devices:
         e.eventually("every device hears who belongs", lambda: os.path.exists(os.path.join(d.dir, sid, "roster")), timeout=30)
+        # Which the relay has kept: a device is admitted once it has.
+        e.eventually("every device is admitted by the relay", lambda: "admitted by the relay" in d.log(), timeout=30)
     return sid, devices
 
 
@@ -468,8 +470,8 @@ def test_ping_text_and_strangers():
 
 def test_keys_that_are_no_space():
     """The front says the relay's key, and takes nothing that names no space to the engine; an actor the gateway made for a
-    key that is no space's is gone at once; and one made for a space nobody gave a roster of, once nobody is connected:
-    neither keeps anything. One that holds a roster stays."""
+    key that is no space's is gone at once; and one made for a space nobody gave a roster or anything else, once nobody is
+    connected: neither keeps anything. One that holds a roster stays."""
     relay = Rivet().start()
     with urllib.request.urlopen(relay.url().replace("ws://", "http://") + "/", timeout=10) as r:
         assert r.read().decode().strip() == relay.key

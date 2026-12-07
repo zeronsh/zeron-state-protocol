@@ -509,10 +509,11 @@ settle :: proc(v: ^Vars) {
 	if left {
 		settle_soon(v)
 	}
-	// Nobody connected, and no roster ever given it: a space this relay serves no one of, perhaps none at all. It keeps
-	// nothing then, no more than an actor made for a key that is no space's: an actor that cost nothing durable.
-	if len(v.devices) == 0 && v.roster == nil {
-		log.infof("zsp-relay %s: nobody is connected, and nobody gave it a roster: destroyed", hex(v.space[:]))
+	// Nobody connected, no roster ever kept, and nothing in the log: a space this relay serves no one of, perhaps none at
+	// all, and which nobody has given anything (a device that sent anything before its roster was kept leaves it here).
+	// It keeps nothing then, no more than an actor made for a key that is no space's: an actor that cost nothing durable.
+	if len(v.devices) == 0 && v.roster == nil && zsp.store_tail(&v.node.store) == 0 {
+		log.infof("zsp-relay %s: nobody is connected, nobody gave it a roster, and its log is empty: destroyed", hex(v.space[:]))
 		close_space(v)
 		v.state = .Stopping
 		rivet.destroy_actor(v.ctx)

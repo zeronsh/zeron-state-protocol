@@ -92,8 +92,8 @@ resolving, creating and connecting to actors (its `ck_` tokens cannot create one
 here. Never put the admin token in an address.
 
 An actor made for a key that is not a space's (anything else, through the gateway) destroys itself as it starts, keeping
-nothing. One for a space with no roster destroys itself once nobody is connected, so that a key nobody made a space for
-costs nothing durable.
+nothing. One for a space with no roster and nothing in its log destroys itself once nobody is connected, so that a key nobody
+made a space for costs nothing durable.
 
 ## What it keeps
 
@@ -133,7 +133,7 @@ have to go through SQLite on every sleep and wake.
 All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the first two each run):
 
 - A small write from one device's client to another's, through the front, the engine's gateway and the actor: median 4.0 to
-  5.1 ms, 90th percentile 5.7 to 7.5 ms; directly through the gateway, median 3.5 to 4.8 ms. The front sets TCP_NODELAY on
+  5.6 ms, 90th percentile 5.7 to 7.9 ms; directly through the gateway, median 3.5 to 4.8 ms. The front sets TCP_NODELAY on
   both its connections: without it the median was 46 ms, each small message waiting on the other end's delayed ACK.
 - Waking: an actor holding 200 rows opened its space in 11 to 17 ms. One holding 22 MB in 42 branches opened in 40 ms. A
   new device had all 200 rows 140 to 200 ms after starting.
@@ -162,7 +162,7 @@ All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the 
   device away and back; the relay's process killed mid-write three times, with everything another device was given through
   it kept; the actor sleeping (and not while devices are connected) and waking with all it had, having replayed nothing;
   latency; "ping" answered, other text and a wrong space's path closed, and a stranger let go of; keys that are no space's
-  never reaching the engine through the front, and destroyed through the gateway, as a space nobody gave a roster is; and
+  never reaching the engine through the front, and destroyed through the gateway, as a space nobody gave a roster or anything else is; and
   web devices with a zspd device, held to web/test/live.ts as through the other relays (web.ts).
 
 One difference from the relay on Durable Objects: when a device closes its WebSocket, the gateway closes the TCP
