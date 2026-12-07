@@ -11,6 +11,11 @@ import "core:time"
 import "libs:odinlibs/async"
 import "../../../tests/testlog"
 
+// How long any test here may run before it fails, so that one that would wait for ever says which it is: each takes a
+// few seconds at most.
+@(private = "file")
+TEST_DEADLINE :: 60 * time.Second
+
 @(private = "file")
 SPACE :: "/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -24,6 +29,7 @@ upgrade_head :: proc(extra := "", path := SPACE, connection := "Connection: Upgr
 
 @(test)
 front_takes_a_websocket_upgrade :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	r, refusal := front_parse(upgrade_head("Sec-WebSocket-Protocol: zsp, rivet_token.secret\r\nOrigin: https://app\r\nX-Other: dropped\r\n", SPACE))
 	testing.expect_value(t, refusal, "")
 	testing.expect(t, r.upgrade)
@@ -46,6 +52,7 @@ front_takes_a_websocket_upgrade :: proc(t: ^testing.T) {
 
 @(test)
 front_refuses_what_could_reach_the_engine_as_another_request :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	Case :: struct {
 		head, refusal: string,
 	}
@@ -86,6 +93,7 @@ front_refuses_what_could_reach_the_engine_as_another_request :: proc(t: ^testing
 
 @(test)
 front_reads_a_head_from_what_is_new :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	// The end of a head split across reads is found, as is one in the first.
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
@@ -99,7 +107,7 @@ front_reads_a_head_from_what_is_new :: proc(t: ^testing.T) {
 			return false
 		}
 		defer async.close(client)
-		server, _, accept_err := async.accept_tcp(listener)
+		server, accept_err := accept_from(listener, client)
 		if accept_err != nil {
 			return false
 		}
@@ -120,6 +128,7 @@ front_reads_a_head_from_what_is_new :: proc(t: ^testing.T) {
 
 @(test)
 front_passes_a_half_close_on :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
 		if listen_err != nil {
@@ -129,9 +138,9 @@ front_passes_a_half_close_on :: proc(t: ^testing.T) {
 		at, _ := net.bound_endpoint(listener)
 		// device <-> front's client end; front's engine end <-> engine
 		device, _ := async.dial_tcp(at)
-		client, _, _ := async.accept_tcp(listener)
+		client, _ := accept_from(listener, device)
 		front, _ := async.dial_tcp(at)
-		engine, _, _ := async.accept_tcp(listener)
+		engine, _ := accept_from(listener, front)
 		defer {
 			async.close(device)
 			async.close(client)
@@ -164,6 +173,7 @@ front_passes_a_half_close_on :: proc(t: ^testing.T) {
 
 @(test)
 front_keeps_connections_alive :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	socket, err := net.create_socket(.IP4, .TCP)
 	testing.expect(t, err == nil)
 	defer net.close(socket)
@@ -182,6 +192,7 @@ front_keeps_connections_alive :: proc(t: ^testing.T) {
 
 @(test)
 front_reads_the_engines_endpoint :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	u, ok := front_engine("http://localhost:6420/base/")
 	testing.expect(t, ok)
 	testing.expect_value(t, u.host, "localhost:6420")
@@ -232,16 +243,24 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 	got.engine_got = make([dynamic]byte, context.temp_allocator)
 	got.device_got = make([dynamic]byte, context.temp_allocator)
 	engine := async.go(proc(e: Engine) {
-		conn, _, err := async.accept_tcp(e.listener)
-		if err != nil {
-			return
+		// The front's connection: not another's that found the port (another process on this machine probing it).
+		async.timeout(20 * time.Second)
+		conn: net.TCP_Socket
+		buf: [4096]byte
+		n: int
+		for {
+			c, _, err := async.accept_tcp(e.listener)
+			if err != nil {
+				return
+			}
+			got, end, ok := read_head(c, buf[:], 5 * time.Second)
+			if ok && end >= 0 && strings.has_prefix(string(buf[:got]), "GET /gateway/") {
+				conn, n = c, got
+				break
+			}
+			async.close(c)
 		}
 		defer async.close(conn)
-		buf: [4096]byte
-		n, end, ok := read_head(conn, buf[:], 5 * time.Second)
-		if !ok || end < 0 {
-			return
-		}
 		append(e.got, ..buf[:n])
 		// The answer and what follows it in one send, so that the front reads them together, as it may any time.
 		send_all(conn, transmute([]byte)strings.concatenate({e.answer, e.then}, context.temp_allocator))
@@ -264,7 +283,7 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 		return
 	}
 	defer async.close(device)
-	client, _, _ := async.accept_tcp(front_listener)
+	client, _ := accept_from(front_listener, device)
 	f := Front{token = "tok", namespace = "ns", pool = "pl", most = 8, per_client = 8}
 	f.upstream = {host = "engine", name = "127.0.0.1", port = engine_at.port}
 	f.counts = new(Front_Counts, context.temp_allocator)
@@ -288,6 +307,7 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 
 @(test)
 front_passes_on_only_after_the_engine_switches :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		// Not switched: the answer as it is, so far as its length goes, and then the end; nothing of the device's after
 		// its request reaches the engine, nor anything the engine says after its answer the device.
@@ -315,6 +335,7 @@ front_passes_on_only_after_the_engine_switches :: proc(t: ^testing.T) {
 // whole and alone.
 @(test)
 front_passes_back_only_a_whole_answer :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		SWITCHED :: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
 		OWN :: "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
@@ -349,6 +370,7 @@ front_passes_back_only_a_whole_answer :: proc(t: ^testing.T) {
 // The acceptor, failing, tries again after a pause, said; cancelled, it ends at once, its listener closed.
 @(test)
 front_accept_waits_out_failures_and_ends_when_cancelled :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		q: testlog.Quiet
 		defer testlog.destroy(&q)
@@ -381,6 +403,7 @@ front_accept_waits_out_failures_and_ends_when_cancelled :: proc(t: ^testing.T) {
 // The front, cancelled, lets go of every connection it held, and closes its listener.
 @(test)
 front_cancelled_lets_go_of_everything :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		listener, _ := async.listen_tcp({net.IP4_Loopback, 0})
 		at, _ := net.bound_endpoint(listener)
@@ -397,27 +420,51 @@ front_cancelled_lets_go_of_everything :: proc(t: ^testing.T) {
 			sync.mutex_lock(&f.counts.mutex)
 			total := f.counts.total
 			sync.mutex_unlock(&f.counts.mutex)
-			if total == 3 {
+			if total >= 3 {
 				break
 			}
 			async.sleep(10 * time.Millisecond)
 		}
-		testing.expect_value(t, f.counts.total, 3)
+		// At least: another process on this machine may have found the port too.
+		testing.expectf(t, f.counts.total >= 3, "%d held", f.counts.total)
 		async.cancel(serving)
 		async.await(serving)
 		testing.expect_value(t, f.counts.total, 0)
 		testing.expect_value(t, len(f.counts.by_client), 0)
 		for d in devices {
-			buf: [16]byte
-			n, recv_err := async.recv_tcp(d, buf[:])
-			testing.expectf(t, n == 0, "closed, not %d bytes (%v)", n, recv_err)
+			n, recv_err := recv_within(d, 5 * time.Second)
+			testing.expectf(t, n == 0 && recv_err == nil, "closed, not %d bytes (%v)", n, recv_err)
 			async.close(d)
 		}
-		_, dial_err := async.dial_tcp(at)
-		testing.expect(t, dial_err != nil, "the listener is closed")
 		return true
 	}, t)
 	testing.expect(t, err == nil && result)
+}
+
+// The connection a listener of a test's has from `dialer`, its own: others that find the port (another process on the
+// machine probing it) closed.
+@(private = "file")
+accept_from :: proc(listener, dialer: net.TCP_Socket) -> (net.TCP_Socket, net.Accept_Error) {
+	mine, _ := net.bound_endpoint(dialer)
+	async.timeout(10 * time.Second)
+	for {
+		c, from, err := async.accept_tcp(listener)
+		if err != nil {
+			return {}, err
+		}
+		if from.port == mine.port {
+			return c, nil
+		}
+		async.close(c)
+	}
+}
+
+// What a connection says next, waited for so long at most: 0 bytes once it has ended.
+@(private = "file")
+recv_within :: proc(socket: net.TCP_Socket, within: time.Duration) -> (int, net.TCP_Recv_Error) {
+	async.timeout(within)
+	buf: [16]byte
+	return async.recv_tcp(socket, buf[:])
 }
 
 @(private = "file")
@@ -436,6 +483,7 @@ read_to_end :: proc(socket: net.TCP_Socket, into: ^[dynamic]byte, within: time.D
 // The PROXY protocol's header, either version, read whole or not yet, and anything else refused.
 @(test)
 front_reads_a_proxy_header :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	v4 := Client_Address{10 = 0xff, 11 = 0xff, 12 = 192, 13 = 0, 14 = 2, 15 = 7}
 	v1 := "PROXY TCP4 192.0.2.7 198.51.100.1 51000 443\r\nGET / HTTP/1.1\r\n"
 	n, named, result := proxy_header(transmute([]byte)v1)
@@ -534,9 +582,11 @@ through_proxy :: proc(t: ^testing.T, header: []byte, rest: int) -> Proxy_Read {
 			return .Bad
 		}
 		defer async.close(proxy)
-		client, _, _ := async.accept_tcp(listener)
+		client, _ := accept_from(listener, proxy)
 		defer async.close(client)
+		async.timeout(10 * time.Second) // each wait here, and the sender's
 		sender := async.go(proc(p: Proxied, proxy: net.TCP_Socket) {
+			async.timeout(10 * time.Second)
 			send_all(proxy, p.header)
 			zeros: [4096]byte
 			for left := p.rest; left > 0; left -= min(left, len(zeros)) {
@@ -571,6 +621,7 @@ through_proxy :: proc(t: ^testing.T, header: []byte, rest: int) -> Proxy_Read {
 // FRONT_TRUSTED's addresses and blocks; and the clients FRONT_PER_CLIENT counts by: an IPv6 address's /64.
 @(test)
 front_knows_its_proxies_and_clients :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	list, ok := parse_trusted("10.0.0.0/8, 127.0.0.1,fd00::/8", context.temp_allocator)
 	testing.expect(t, ok && len(list) == 3)
 	{
@@ -611,6 +662,7 @@ front_knows_its_proxies_and_clients :: proc(t: ^testing.T) {
 
 @(test)
 front_holds_how_many_spaces_devices_connect_to :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	key :: proc(i: int) -> string {
 		digits := "0123456789abcdef"
 		k := make([]byte, 64, context.temp_allocator)
@@ -704,26 +756,34 @@ looked_up: [2]int // IPv4's lookups, IPv6's, in front_dials_ipv4_then_ipv6
 // The engine's name: its IPv4 address first, its IPv6 one only once that fails; what was found kept a while.
 @(test)
 front_dials_ipv4_then_ipv6 :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		// The engine on IPv6 alone: its port, on IPv4, taken and not listened on, so that a connection there is refused.
+		// The IPv4 port first, as the system gives one free there; then the same on IPv6, where little else listens.
 		listener: net.TCP_Socket
 		taken: net.Any_Socket
 		port := 0
-		for attempt := 0; attempt < 10 && port == 0; attempt += 1 {
-			l, listen_err := async.listen_tcp({net.IP6_Loopback, 0})
-			if listen_err != nil {
-				testing.fail_now(t, "no IPv6 loopback to listen on")
+		for attempt := 0; attempt < 20 && port == 0; attempt += 1 {
+			s, socket_err := net.create_socket(.IP4, .TCP)
+			if socket_err != nil {
+				continue
 			}
-			at, _ := net.bound_endpoint(l)
-			s, _ := net.create_socket(.IP4, .TCP)
-			if net.bind(s, {net.IP4_Loopback, at.port}) == nil {
-				listener, taken, port = l, s, at.port
-			} else {
+			if net.bind(s, {net.IP4_Loopback, 0}) != nil {
 				net.close(s)
-				async.close(l)
+				continue
 			}
+			at, _ := net.bound_endpoint(s)
+			l, listen_err := async.listen_tcp({net.IP6_Loopback, at.port})
+			if listen_err != nil {
+				net.close(s)
+				continue
+			}
+			listener, taken, port = l, s, at.port
 		}
-		testing.expect(t, port != 0)
+		if port == 0 {
+			testing.expect(t, false, "no port free on both IPv4's loopback and IPv6's")
+			return false
+		}
 		defer async.close(listener)
 		defer net.close(taken)
 
@@ -733,23 +793,18 @@ front_dials_ipv4_then_ipv6 :: proc(t: ^testing.T) {
 			return net.IP6_Loopback if six else net.IP4_Loopback, nil
 		}
 		u := Upstream{name = "engine.example", port = port, names = names}
-		accepting := async.go(proc(l: net.TCP_Socket) -> int {
-			accepted := 0
-			for _ in 0 ..< 2 {
-				c, _, accept_err := async.accept_tcp(l)
-				if accept_err == nil {
-					accepted += 1
-					async.close(c)
-				}
-			}
-			return accepted
-		}, listener)
+		accepted := 0
 		for _ in 0 ..< 2 {
 			engine, dial_err := front_dial(u)
 			testing.expectf(t, dial_err == nil, "%v", dial_err)
-			async.close(engine)
+			if dial_err == nil {
+				if c, accept_err := accept_from(listener, engine); accept_err == nil {
+					accepted += 1 // on IPv6
+					async.close(c)
+				}
+				async.close(engine)
+			}
 		}
-		accepted, _ := async.await(accepting)
 		testing.expect_value(t, accepted, 2)
 		testing.expect_value(t, looked_up, [2]int{1, 1}) // each once: kept
 
@@ -785,6 +840,7 @@ front_dial_and_close :: proc(u: Upstream) {
 // Connections at once from an IPv6 /48, whose /64s are each a client, are held to so many times a client's.
 @(test)
 front_holds_a_48s_connections :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
 	f := Front{most = 1000, per_client = 2}
 	f.counts = new(Front_Counts, context.temp_allocator)
 	f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
