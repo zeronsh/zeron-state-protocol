@@ -84,6 +84,9 @@ Disk_Op :: struct {
 	into:    ^Disk_Made, // where the loop is handed it, as it sees the making done
 	removed: bool, // of a directory, names removed from it: as dir_removed_durable keeps them
 	wait:    bool, // of a directory, nothing made: done once what was asked of it before is
+	// Of a directory's sync, a file of its being made (Disk_File.id), as the segment the log goes on in may still be:
+	// given once that file is made, so that its name is among those the sync keeps.
+	after:   u64,
 	// A write's, its own copy: read by the thread as it writes it, and by the loop as what it holds is read back
 	// (disk_overlay). Added to by the loop, as more is written after it, only while it is not yet given.
 	bytes:   [dynamic]byte,
@@ -105,6 +108,7 @@ Disk_Made :: struct {
 	number: u64, // of the segment
 	file:   ^os.File,
 	x:      ^Disk_File,
+	disk:   ^File_Disk, // whose log goes on in it already, which has it as soon as it is seen made (coming_had)
 	state:  enum u8 {
 		None,
 		Making,
@@ -259,6 +263,7 @@ Disk_Dir_Ask :: struct {
 	dir:     string,
 	removed: bool,
 	wait:    bool,
+	after:   u64, // a file being made there whose name it is to keep: see Disk_Op.after
 }
 
 // Asks an fsync of each of these files, after all asked of it before, and what it asks of the directory, if it names
@@ -266,7 +271,18 @@ Disk_Dir_Ask :: struct {
 // (host_deadline comes at once).
 @(private)
 disk_sync_ask :: proc(h: ^Host, token: u64, owner: u64, dir: Disk_Dir_Ask, files: ..^os.File) {
-	n := len(files) + int(dir.dir != "")
+	xs := make([]^Disk_File, len(files), context.temp_allocator)
+	for f, i in files {
+		xs[i] = disk_file(h, f, owner)
+	}
+	disk_sync_ask_of(h, token, owner, dir, xs)
+}
+
+// The same, of files as the queue knows them: one still being made among them, whose fsync is made once it is, and
+// what was asked of it before (see disk_make_ask).
+@(private)
+disk_sync_ask_of :: proc(h: ^Host, token: u64, owner: u64, dir: Disk_Dir_Ask, xs: []^Disk_File) {
+	n := len(xs) + int(dir.dir != "")
 	if n == 0 {
 		append(&h.disk.answers, Disk_Answer{token, !h.disk.failed[owner]})
 		return
@@ -274,8 +290,8 @@ disk_sync_ask :: proc(h: ^Host, token: u64, owner: u64, dir: Disk_Dir_Ask, files
 	if n > 1 {
 		h.disk.groups[token] = {left = n, ok = true}
 	}
-	for f in files {
-		x := disk_file(h, f, owner)
+	for x in xs {
+		x.owner = max(x.owner, owner)
 		op := new(Disk_Op)
 		op.file, op.sync, op.token, op.covers = x, true, token, x.written
 		disk_ask(h, x, op)
@@ -283,7 +299,7 @@ disk_sync_ask :: proc(h: ^Host, token: u64, owner: u64, dir: Disk_Dir_Ask, files
 	if dir.dir != "" {
 		x := disk_dir(h, dir.dir, owner)
 		op := new(Disk_Op)
-		op.file, op.sync, op.token, op.removed, op.wait = x, true, token, dir.removed, dir.wait
+		op.file, op.sync, op.token, op.removed, op.wait, op.after = x, true, token, dir.removed, dir.wait, dir.after
 		disk_ask(h, x, op)
 	}
 }
@@ -293,8 +309,15 @@ disk_sync_ask :: proc(h: ^Host, token: u64, owner: u64, dir: Disk_Dir_Ask, files
 // told by every fsync of the disk's after it, and by disk_owner_failed.
 @(private)
 disk_write_ask :: proc(h: ^Host, f: ^os.File, owner: u64, segment: u64, at: i64, bytes: []byte) {
+	disk_write_ask_of(h, disk_file(h, f, owner), owner, segment, at, bytes)
+}
+
+// The same, of a file as the queue knows it: one still being made, written once it is, by the same thread, after it
+// (see disk_make_ask). So the loop never waits for a segment's making to write the log, as the writer makes it.
+@(private)
+disk_write_ask_of :: proc(h: ^Host, x: ^Disk_File, owner: u64, segment: u64, at: i64, bytes: []byte) {
 	q := &h.disk
-	x := disk_file(h, f, owner)
+	x.owner = max(x.owner, owner)
 	q.queued += len(bytes)
 	x.written += u64(len(bytes))
 	// Behind one that waits its turn, and goes on from it: as one write, up to DISK_WRITE_MOST. Never one given, which the
@@ -317,6 +340,10 @@ disk_write_ask :: proc(h: ^Host, f: ^os.File, owner: u64, segment: u64, at: i64,
 
 // Asks the writer to make the file at `path` of a disk's, and hand it back by `into`: after all asked of it before, but
 // not waiting for any write. Nothing fails if it cannot be: `into` says so, and the loop makes it, if it still wants it.
+// What is asked of the file meanwhile (disk_write_ask_of, disk_sync_ask_of), as of the segment the log goes on in before
+// it is made, is given once it is, in the order asked: nothing of it is given before (disk_offer, the making being its
+// first, and given). Should it not be made, the loop makes it then, as it would have when it was needed; and should
+// that fail too, all asked of it fails, and its disk with it.
 @(private)
 disk_make_ask :: proc(h: ^Host, owner: u64, path: string, into: ^Disk_Made) {
 	x := new(Disk_File)
@@ -346,7 +373,7 @@ disk_held_back :: proc(h: ^Host) {
 		}
 		unsynced: u64
 		for x in q.files {
-			if x.file != nil && !x.failed && !q.failed[x.owner] {
+			if x.dir == "" && !x.failed && !q.failed[x.owner] { // a file's, made or being made
 				unsynced += x.written - x.kept
 			}
 		}
@@ -354,7 +381,7 @@ disk_held_back :: proc(h: ^Host) {
 			return
 		}
 		for x in q.files {
-			if x.file == nil || x.failed || q.failed[x.owner] || x.written == x.kept {
+			if x.dir != "" || x.failed || q.failed[x.owner] || x.written == x.kept {
 				continue
 			}
 			under_way := false
@@ -362,7 +389,7 @@ disk_held_back :: proc(h: ^Host) {
 				under_way ||= o.sync && o.covers > x.kept
 			}
 			if !under_way {
-				disk_sync_ask(h, 0, x.owner, {}, x.file) // said to none: what fails of it fails every sync of the disk's after
+				disk_sync_ask_of(h, 0, x.owner, {}, {x}) // said to none: what fails of it fails every sync of the disk's after
 			}
 		}
 		if unsynced <= DISK_UNSYNCED {
@@ -383,11 +410,11 @@ disk_overlay :: proc(h: ^Host, owner: u64, segment: u64, into: []byte, at: i64, 
 	}
 	end := at + i64(len(into))
 	for x in h.disk.files {
-		if x.owner != owner || x.file == nil {
+		if x.owner != owner || x.dir != "" { // and of a segment still being made: what is to be written there once it is
 			continue
 		}
 		for op in x.queue {
-			if op.sync || op.segment != segment {
+			if op.sync || op.make || op.segment != segment {
 				continue
 			}
 			from, to := max(op.at, at), min(op.at + i64(len(op.bytes)), end)
@@ -401,11 +428,11 @@ disk_overlay :: proc(h: ^Host, owner: u64, segment: u64, into: []byte, at: i64, 
 	for was := -1; got != was && got < len(into); {
 		was = got
 		for x in h.disk.files {
-			if x.owner != owner || x.file == nil {
+			if x.owner != owner || x.dir != "" {
 				continue
 			}
 			for op in x.queue {
-				if !op.sync && op.segment == segment && op.at <= at + i64(got) && op.at + i64(len(op.bytes)) > at + i64(got) {
+				if !op.sync && !op.make && op.segment == segment && op.at <= at + i64(got) && op.at + i64(len(op.bytes)) > at + i64(got) {
 					got = int(min(op.at + i64(len(op.bytes)), end) - at)
 				}
 			}
@@ -421,9 +448,9 @@ disk_overlay_end :: proc(h: ^Host, owner: u64) -> (end: u64) {
 		return
 	}
 	for x in h.disk.files {
-		if x.owner == owner && x.file != nil {
+		if x.owner == owner && x.dir == "" {
 			for op in x.queue {
-				if !op.sync {
+				if !op.sync && !op.make {
 					end = max(end, op.segment * zsp.SEGMENT + u64(op.at) + u64(len(op.bytes)))
 				}
 			}
@@ -458,6 +485,13 @@ disk_offer :: proc(h: ^Host, x: ^Disk_File) {
 	}
 	if op == nil {
 		return
+	}
+	if op.after != 0 {
+		for y in q.files {
+			if y.id == op.after && len(y.queue) > 0 && y.queue[0].make {
+				return // given once that file is made (disk_advance)
+			}
+		}
 	}
 	if !op.sync && !op.make {
 		for y in q.files {
@@ -617,14 +651,37 @@ disk_advanced :: proc(h: ^Host, ordered: []^Disk_Op) {
 		ordered_remove(&x.queue, at)
 		if op.make {
 			// Handed back, the file the disk's from now on, as one it opened itself would be; or not made, which fails
-			// nothing: the loop makes it, if it wants it still.
-			if op.ok {
-				x.file = op.made
-				op.into.file, op.into.state = op.made, .Made
+			// nothing: the loop makes it, if it wants it still. One something was asked of meanwhile is wanted now: made
+			// by the loop, as it would have been when the log went on in it, had nothing been handed over; and should
+			// that fail too, all asked of it fails, and its disk with it, as a write that failed fails it.
+			made := op.made if op.ok else nil
+			if made == nil && len(x.queue) > 0 {
+				there := disk_named_there(h, op.path)
+				if f, err := os.open(op.path, {.Read, .Write, .Create}, os.Permissions{.Read_User, .Write_User}); err == nil {
+					made = f
+					disk_named(h, f, op.path, made = !there)
+				}
+			}
+			if made != nil {
+				x.file = made
+				op.into.file, op.into.state = made, .Made
 			} else {
 				op.into.state = .Failed
+				if len(x.queue) > 0 {
+					x.failed = true
+					if x.owner != 0 {
+						q.failed[x.owner] = true
+					}
+					for o in x.queue {
+						o.given, o.ok = true, false
+						disk_done(h, o) // seen to as done, failed, in the order asked, as the loop goes round
+					}
+				}
 			}
 			op.into.x = nil
+			if d := op.into.disk; d != nil {
+				coming_had(d, wait = false)
+			}
 		} else {
 			x.failed ||= !op.ok
 			if op.sync && op.ok && x.file != nil {

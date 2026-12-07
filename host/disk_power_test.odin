@@ -1,6 +1,7 @@
 package host
 
 import "core:crypto"
+import "core:fmt"
 import "core:math/rand"
 import "core:os"
 import "core:path/filepath"
@@ -1155,6 +1156,119 @@ a_sync_made_at_once_waits_for_every_segment :: proc(t: ^testing.T) {
 	}
 }
 
+// How often the loop waited for the host's thread, in a_write_waits_not_for_its_segment_s_making.
+@(private = "file", thread_local)
+coming_waits: int
+
+// A store's first write, made as soon as it is opened, while the host's thread is still making the segment it goes in
+// (made ahead as the store opened: segment_ahead): the loop does not wait for the making, which on Windows, under the
+// suite's load, was seen to take 710 ms, and once longer than a store in client/live's pipes_say_all_a_turn_gives was
+// open before its first write, whose row then showed 109.6 ms late. What is written is read back meanwhile, as though it
+// were written; a sync begun meanwhile is of it once it is made, and its name, the directory's sync being given only
+// then; and it is written, after its making, by the same thread. Made by the loop where the thread could not make it,
+// as it was when it was needed; and where neither could, all asked of it fails, and the store's disk with it.
+@(test)
+a_write_waits_not_for_its_segment_s_making :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(base, "zsp-coming-*", context.allocator)
+	if !testing.expect(t, err == nil) {
+		return
+	}
+	defer delete(dir)
+	defer os.remove_all(dir)
+	defer power_reset()
+	How :: enum {
+		Made, // by the host's thread
+		By_The_Loop, // the thread could not: the loop made it
+		Never, // nor could the loop: something else is in the way
+		Again, // opened ahead, there already, holding what was written before the store was opened again
+	}
+	for how in How {
+		at := file_in(dir, fmt.tprint(how))
+		testing.expect(t, os.make_directory(at) == nil)
+		before := "old!!" if how == .Again else ""
+		if how == .Again {
+			there := File_Disk{dir = at}
+			testing.expect(t, os.write_entire_file(segment_path(&there, 0), transmute([]byte)before) == nil)
+		}
+		base := u64(len(before))
+		h: Host
+		h.disk.hook = power_give
+		h.disk.waiting = proc(h: ^Host, _: ^Disk_File) {
+			coming_waits += 1
+			if len(power.given) > 0 {
+				power_do(h, 0)
+			}
+		}
+		coming_waits = 0
+		d: File_Disk
+		testing.expect(t, file_disk_open(&d, at))
+		d.host = &h
+		file_disk_ahead(&d, base) // as a store just opened: segment 0 made ahead, or opened, by the thread
+		testing.expectf(t, len(power.given) == 1 && power.given[0].make, "%v: segment 0 is not being made ahead", how)
+		disk := file_disk(&d)
+		testing.expect(t, disk.log_write(disk.data, base, transmute([]byte)string("first")))
+		testing.expectf(t, coming_waits == 0, "%v: the store's first write waited %d times for its segment's making", how, coming_waits)
+		whole := strings.concatenate({before, "first"}, context.temp_allocator)
+		read := make([]byte, len(whole), context.temp_allocator)
+		testing.expectf(t, disk.log_read(disk.data, 0, read) == .Read && string(read) == whole, "%v: what was written is not read back before its segment is made: %q", how, string(read))
+		end, known := disk.log_end(disk.data)
+		testing.expectf(t, known && end == u64(len(whole)), "%v: the log ends at %d", how, end)
+		testing.expect(t, disk.log_sync_start(disk.data, 7))
+		testing.expect_value(t, coming_waits, 0)
+		// Nothing given but the making: neither the write, nor the fsync, nor the directory's sync, which is to keep the
+		// name of a file not yet made.
+		for op in power.given {
+			testing.expectf(t, op.make, "%v: given before its segment is made: a write %v, an fsync %v, of the directory %v", how, !op.sync, op.sync && op.file.dir == "", op.file.dir != "")
+		}
+		// The making done, or failed; and where it is never made, something else in its way by now.
+		if how == .Never {
+			testing.expect(t, os.make_directory(segment_path(&d, 0)) == nil)
+		}
+		for op, i in power.given {
+			if op.make {
+				if how == .Made {
+					power_do(&h, i)
+				} else {
+					unordered_remove(&power.given, i)
+					op.ok = false // as the thread could not make it
+					disk_done(&h, op)
+				}
+				break
+			}
+		}
+		disk_advance(&h)
+		for len(power.given) > 0 {
+			power_do(&h, 0)
+			disk_advance(&h)
+		}
+		answered, ok := false, false
+		for a in h.disk.answers {
+			if a.token == 7 {
+				answered, ok = true, a.ok
+			}
+		}
+		testing.expectf(t, answered && ok == (how != .Never), "%v: the sync was answered %v, ok %v", how, answered, ok)
+		if how == .Never {
+			testing.expect(t, !disk.log_write(disk.data, base + 5, transmute([]byte)string("next")), "a write after one that could not be made")
+		} else {
+			testing.expect(t, d.active != nil, "the segment made is not the one written to")
+			kept, rerr := os.read_entire_file(segment_path(&d, 0), context.temp_allocator)
+			testing.expectf(t, rerr == nil && string(kept) == whole, "%v: segment 0 holds %q", how, string(kept))
+			testing.expect(t, disk.log_write(disk.data, base + 5, transmute([]byte)string("next")))
+			testing.expect(t, disk.log_sync(disk.data))
+			kept, rerr = os.read_entire_file(segment_path(&d, 0), context.temp_allocator)
+			testing.expectf(t, rerr == nil && string(kept) == strings.concatenate({whole, "next"}, context.temp_allocator), "%v: segment 0 holds %q", how, string(kept))
+		}
+		clear(&h.disk.answers)
+		disk.close(disk.data)
+		for len(power.given) > 0 {
+			power_do(&h, 0)
+		}
+		disk_end(&h)
+	}
+}
+
 // Rolling from segment 0 to segment 1 makes segment 0 and its directory entry durable before anything is written to
 // 00000001.log, which may be there already, made ahead by the host's thread with nothing in it: so a power cut before the
 // first checkpoint can never leave what segment 1 holds without segment 0. Conversely, a store on disk with an empty
@@ -1975,6 +2089,14 @@ a_write_the_thread_could_not_make_fails_the_store :: proc(t: ^testing.T) {
 	power_drain(h)
 	power_commit(st, 1, 100)
 	testing.expect(t, zsp.store_flush(st))
+	// Segment 0 made, which the store, made by this first write, asked to be made as it wrote, the write handed over to
+	// be made after it (a_write_waits_not_for_its_segment_s_making).
+	for i := len(power.given) - 1; i >= 0; i -= 1 {
+		if power.given[i].make {
+			power_do(h, i)
+		}
+	}
+	power_collect(h)
 	// The write, given; beside it perhaps the next segment, being made before it is needed, which writes nothing.
 	first: ^Disk_Op
 	for op in power.given {
