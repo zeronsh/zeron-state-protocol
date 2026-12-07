@@ -34,7 +34,12 @@ ms) and passed with the fix. Now the log goes on in a segment still being made (
 and the syncs asked of it are queued behind its making, on the writer, and read back from the queue meanwhile; a
 directory sync waits until it is made (`Disk_Op.after`). Should the writer fail to make it, the loop makes it as it sees
 that; should that fail too, all asked of it fails, and the store with it. Segment 1 is still waited for, as segment 0 is
-made durable before it. `a_write_waits_not_for_its_segment_s_making` fails without it.
+made durable before it. `a_write_waits_not_for_its_segment_s_making` fails without it, and
+`what_needs_a_segment_still_being_made_has_it_first` covers what needs such a segment's file (a close, cut, drop, roll,
+read, each sync, a store opened again), failing without each of its guards. Past DISK_UNSYNCED or DISK_QUEUED the loop
+still waits for the making, as for any writes too many (`disk_held_back`). The power sweep did not guard the segment-1
+exception; one seed in eight now cuts power just after the log goes on to segment 1, nothing synced, and catches its
+removal by seed 3.
 
 ## TLS client (pipe/tls.odin), from Claude reviewer 3's TLS hunt: no security findings
 

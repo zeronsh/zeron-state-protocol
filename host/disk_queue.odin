@@ -49,10 +49,13 @@ import "../zsp"
 // failed fails its disk for good, as a file's does.
 //
 // The writer makes the log's files too, each before the log needs it (disk_make_ask, and segment_ahead in disk.odin): the
-// loop never makes one, which on Windows, with every core busy, was seen to take up to 690 ms. A file made is the loop's
-// once it is handed back (Disk_Made); one that could not be made is made by the loop, as it was before, when it is
-// needed, and fails nothing until then. What it holds is written, and kept by an fsync, as any file's is, and its name
-// by a sync of the directory asked only once it was made.
+// loop makes one only where the writer could not, which on Windows, with every core busy, was seen to take up to 690 ms.
+// A file made is the loop's once it is handed back (Disk_Made). The log may go on in one still being made, nor does the
+// loop wait for that (File_Disk.coming): what is asked of it meanwhile is given the writer once it is made, and its
+// name's sync once it is (Disk_Op.after). One the writer could not make is made by the loop: when it is needed, as it was
+// before, and fails nothing until then; or, where something was asked of it meanwhile, as soon as the loop sees the
+// writer could not (disk_advanced), which failing too fails all asked of it, and its disk. What it holds is written, and
+// kept by an fsync, as any file's is, and its name by a sync of the directory given only once it was made.
 //
 // What waits (disk_drain) is only what must: a sync the store cannot go on without, a cut of the log, the host's end,
 // or more handed over than may be held. It waits for the threads, never for the loop, whose callbacks would be the
@@ -359,6 +362,14 @@ disk_make_ask :: proc(h: ^Host, owner: u64, path: string, into: ^Disk_Made) {
 // Waits while more is handed over to be written than may be held, for the writer to write it; and while more is
 // written or handed over and not yet kept by an fsync than may be, for an fsync to keep it; having asked one, of each
 // file with nothing kept by one under way, at half that. Only of disks that have not failed, whose fsyncs keep nothing.
+//
+// Written to a segment still being made (File_Disk.coming), what is handed over counts as any write does, and past
+// either bound the loop waits for its making too, which comes first. That is the bound doing what it is for, and the
+// only way it can: log_write says at once what became of a write, so the loop is what a store writing faster than the
+// disk takes is held to. Not counting such writes would only put it off to DISK_QUEUED, which they count towards as they
+// must, and let what one fsync flushes past DISK_UNSYNCED by that much. It is reached only where more than DISK_UNSYNCED
+// (8 MB) of log, of all a host's stores, is handed over before the segment is made: below that, nothing written to a
+// segment still being made waits for its making, however long that takes.
 @(private = "file")
 disk_held_back :: proc(h: ^Host) {
 	q := &h.disk
@@ -667,15 +678,10 @@ disk_advanced :: proc(h: ^Host, ordered: []^Disk_Op) {
 				op.into.file, op.into.state = made, .Made
 			} else {
 				op.into.state = .Failed
-				if len(x.queue) > 0 {
-					x.failed = true
-					if x.owner != 0 {
-						q.failed[x.owner] = true
-					}
-					for o in x.queue {
-						o.given, o.ok = true, false
-						disk_done(h, o) // seen to as done, failed, in the order asked, as the loop goes round
-					}
+				for o in x.queue {
+					// Seen to as done, failed, in the order asked, as the loop goes round: which fails the file, and its disk.
+					o.given, o.ok = true, false
+					disk_done(h, o)
 				}
 			}
 			op.into.x = nil

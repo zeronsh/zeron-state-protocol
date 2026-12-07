@@ -34,9 +34,10 @@ File_Disk :: struct {
 	ahead:   Disk_Made,
 	// The segment the log goes on in (number) is the one made ahead, still being made: what is written to it, and asked
 	// of it, is handed to the host's thread meanwhile, to be done once it is (disk_write_ask_of), and `active` is nil
-	// until the loop sees it made (coming_had). So the loop never waits for a segment's making to write the log: a store's
+	// until the loop sees it made (coming_had). So a write of the log does not wait for its segment's making: a store's
 	// first write, as soon as it is opened, waited for segment 0's, which on Windows, under a test suite's load, was seen
-	// to take 710 ms.
+	// to take 710 ms. What needs the file itself does: going on from it, a cut, a sync had at once, the disk's close; and
+	// segment 1, which segment 0 is made durable before (log_write); and more handed over than may be (disk_held_back).
 	coming:  bool,
 	dirty:   bool,
 	named:   bool, // a name made, or perhaps made, or removed in the directory since it was last synced: see disk_names
@@ -153,9 +154,10 @@ file_disk_make :: proc(d: ^File_Disk) -> bool {
 }
 
 // Where the log of a store just opened goes on: so that the segment it goes on in is made, or opened, before it is
-// needed, by the host's thread (segment_ahead).
+// needed, by the host's thread (segment_ahead). Where the log goes on in one already, its own or one still being made
+// (File_Disk.coming), the next after that: never that one again.
 file_disk_ahead :: proc(d: ^File_Disk, tail: u64) {
-	d.next_no = d.number + 1 if d.active != nil else tail / zsp.SEGMENT
+	d.next_no = d.number + 1 if d.active != nil || d.coming else tail / zsp.SEGMENT
 	segment_ahead(d)
 }
 
@@ -836,8 +838,9 @@ file_disk_waiting :: proc(d: ^File_Disk) -> zsp.Disk {
 			if d.host != nil {
 				// Whatever the host's thread is still to write is written first, never after the cut, where it would
 				// be read as though it followed what is kept.
+				// And with it the making of the segment the log goes on in, if it was still being made: had as it was seen
+				// made (disk_advanced), or failed.
 				disk_owner_drain(d.host, d.id)
-				coming_had(d, wait = true) // made by now, as all asked of it is done
 			}
 			last := off / zsp.SEGMENT
 			segments_close(d, last + 1)
