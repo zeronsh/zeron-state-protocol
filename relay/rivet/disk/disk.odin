@@ -134,7 +134,8 @@ Sql_Disk :: struct {
 	page_count:  int, // len(pages), for other disks' threads to read (atomic)
 	blocks:      map[u64]^Block,
 	block_bytes: int, // in blocks (atomic: other disks' threads read it)
-	pool:        ^Pool, // the disk is among its disks while it is set
+	pool:        ^Pool, // whose budgets it shares
+	counted:     bool, // among the pool's disks, which its budgets are shared among (count)
 	trim_wanted: proc(data: rawptr),
 	trim_data:   rawptr,
 	trim_asked:  bool, // and not trimmed since (atomic)
@@ -153,8 +154,13 @@ Stats :: struct {
 
 Options :: struct {
 	pool:        ^Pool, // whose budgets the disk shares: nil for the process's
-	// Called on another disk's thread, as it opens, once this one holds more than its share: the disk is to be trimmed
-	// (trim) soon, on its own thread, between uses of it. Nil, and it lets go of what is past its share as it syncs.
+	// Not counted among the pool's disks until `count` is called: for one that may never hold anything, as a space's that
+	// a stranger's connection opened, so that strangers by the hundred do not shrink every other disk's share. Until
+	// then it is held to the share the counted ones have, and never asked to trim.
+	count_later: bool,
+	// Called on another disk's thread, as that one is counted, once this one holds more than its share: the disk is to
+	// be trimmed (trim) soon, on its own thread, between uses of it. Nil, and it lets go of what is past its share as it
+	// syncs.
 	trim_wanted: proc(data: rawptr),
 	trim_data:   rawptr,
 }
@@ -163,7 +169,10 @@ Options :: struct {
 // holds is of another format. `d` is the backend's to call back into until `close`.
 open :: proc(d: ^Sql_Disk, backend: Backend, options := Options{}) -> bool {
 	d^ = {backend = backend, trim_wanted = options.trim_wanted, trim_data = options.trim_data}
-	join(d, options.pool if options.pool != nil else &process_pool)
+	d.pool = options.pool if options.pool != nil else &process_pool
+	if !options.count_later {
+		count(d)
+	}
 	format, found, ok := backend.kept(backend.data, FORMAT, context.temp_allocator)
 	if !ok || found && string(format) != FORMAT_VERSION {
 		return false
@@ -199,16 +208,20 @@ open :: proc(d: ^Sql_Disk, backend: Backend, options := Options{}) -> bool {
 	return true
 }
 
-// Among the pool's disks; every other one now past its smaller share is asked to trim, once until it has.
-@(private)
-join :: proc(d: ^Sql_Disk, p: ^Pool) {
+// Counts the disk among its pool's, which the budgets are shared among, if it is not yet: every other one now past its
+// smaller share is asked to trim, once until it has.
+count :: proc(d: ^Sql_Disk) {
+	if d.counted {
+		return
+	}
+	d.counted = true
+	p := d.pool
 	atomics.mutex_lock(&p.mutex)
 	defer atomics.mutex_unlock(&p.mutex)
 	if p.disks == nil {
 		p.disks = make([dynamic]^Sql_Disk, runtime.heap_allocator())
 	}
 	append(&p.disks, d)
-	d.pool = p
 	atomics.atomic_store(&p.count, len(p.disks))
 	pages, blocks := budgets(p)
 	pages, blocks = pages / len(p.disks), blocks / len(p.disks)
@@ -223,8 +236,11 @@ join :: proc(d: ^Sql_Disk, p: ^Pool) {
 	}
 }
 
-// Lets go of what is past the disk's share of its pool now, as a sync does: on its own thread, between uses of it
-// (nothing `page` gave before is used again), as trim_wanted asked. Pages written since the last sync stay.
+// Lets go of what is past the disk's share of its pool now, as a sync does: on its own thread, between uses of it, as
+// trim_wanted asked. Pages written since the last sync stay. Between uses means between calls of the store's: it frees
+// pages, which is sound only because zsp holds no ^Page that `page` gave across calls into it, only between a call's
+// start and its page_sync (a scan, say, keeps the key it is at, not the page); were zsp to keep one, trimming here would
+// leave it pointing at freed memory.
 trim :: proc(d: ^Sql_Disk) {
 	atomics.atomic_store(&d.trim_asked, false)
 	if d.pool != nil {
@@ -233,9 +249,15 @@ trim :: proc(d: ^Sql_Disk) {
 	}
 }
 
+// What trim_wanted asked could not be done (the job that would have trimmed was not taken): it is asked again when
+// another disk is counted.
+trim_not_taken :: proc(d: ^Sql_Disk) {
+	atomics.atomic_store(&d.trim_asked, false)
+}
+
 // Lets go of everything; what was not synced is lost.
 close :: proc(d: ^Sql_Disk) {
-	if p := d.pool; p != nil {
+	if p := d.pool; p != nil && d.counted {
 		atomics.mutex_lock(&p.mutex)
 		if i, found := slice.linear_search(p.disks[:], d); found {
 			unordered_remove(&p.disks, i)

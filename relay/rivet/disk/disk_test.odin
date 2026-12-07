@@ -684,3 +684,45 @@ least_lately_used_go_first :: proc(t: ^testing.T) {
 	testing.expectf(t, slice.equal(kept, []u64{2, 3, 4}), "blocks %v kept", kept)
 	close(&d)
 }
+
+// Disks opened to be counted later shrink no share and are asked nothing until they are counted; counted, they do.
+@(test)
+a_disk_counted_later_shrinks_no_share :: proc(t: ^testing.T) {
+	PAGE :: size_of(zsp.Page)
+	pool := Pool{pages_most = 100}
+	defer pool_destroy(&pool)
+	f: Fake
+	defer fake_destroy(&f)
+	asked := 0
+	d: Sql_Disk
+	testing.expect(t, open(&d, fake_backend(&f), {pool = &pool, trim_wanted = proc(data: rawptr) {(^int)(data)^ += 1}, trim_data = &asked}))
+	disk := as_disk(&d)
+	for no in zsp.Page_No(10) ..< 90 {
+		pg: zsp.Page
+		testing.expect(t, disk.page_write(&d, no, ([^]byte)(&pg)[:PAGE]))
+	}
+	testing.expect(t, disk.page_sync(&d))
+	// Strangers' disks, by the dozen, holding nothing: the one that holds 80 pages keeps them all.
+	strangers: [12]Sql_Disk
+	stores: [12]Fake
+	for &s, i in strangers {
+		testing.expect(t, open(&s, fake_backend(&stores[i]), {pool = &pool, count_later = true}))
+	}
+	defer for &s, i in strangers {
+		close(&s)
+		fake_destroy(&stores[i])
+	}
+	testing.expect_value(t, asked, 0)
+	testing.expect_value(t, pool.count, 1)
+	testing.expect(t, disk.page_sync(&d))
+	testing.expect_value(t, len(d.pages), 80)
+	// One of them comes to hold something, and is counted: the share is halved, and the first asked to trim.
+	count(&strangers[0])
+	count(&strangers[0]) // once
+	testing.expect_value(t, pool.count, 2)
+	testing.expect_value(t, asked, 1)
+	trim(&d)
+	testing.expectf(t, len(d.pages) <= 50, "%d pages kept, of a share of 50", len(d.pages))
+	close(&d)
+	testing.expect_value(t, pool.count, 1)
+}

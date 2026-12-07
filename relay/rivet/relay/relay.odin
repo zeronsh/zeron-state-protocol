@@ -208,7 +208,9 @@ space_of :: proc(ctx: ^rivet.Context) -> (space: zsp.Key32, ok: bool) {
 open_space :: proc(v: ^Vars) -> bool {
 	began := time.tick_now()
 	v.ref = rivet.ref(v.ctx)
-	if !sd.open(&v.disk, sql_backend(v), {pool = config.pool, trim_wanted = trim_wanted, trim_data = v}) {
+	// Counted among the process's spaces, which its memory is shared among, once it holds anything (counted): not for
+	// every stranger's connection that opens it, holding nothing.
+	if !sd.open(&v.disk, sql_backend(v), {pool = config.pool, trim_wanted = trim_wanted, trim_data = v, count_later = true}) {
 		log.errorf("zsp-relay %s: its storage could not be read", hex(v.space[:]))
 		sd.close(&v.disk)
 		return false
@@ -231,6 +233,7 @@ open_space :: proc(v: ^Vars) -> bool {
 		zsp.node_resume(&v.node, old, roster)
 		v.roster = slice.clone(roster)
 	}
+	counted(v)
 	v.node.host.data = v
 	v.node.host.save = save_roster
 	v.node.host.authenticate = authenticate
@@ -240,18 +243,33 @@ open_space :: proc(v: ^Vars) -> bool {
 	return true
 }
 
-// Another space's disk opened, and this one's holds more than its share now: trimmed on its mailbox, between hooks, as
+// The space's disk counted among the process's, which its memory budgets are shared among, once the space holds
+// anything: a roster, or a log, or pages. One that holds nothing (a stranger's, with no session, or with one that has
+// given nothing yet) needs none of the memory, and shrinks nobody's share.
+@(private)
+counted :: proc(v: ^Vars) {
+	if !v.disk.counted && (v.roster != nil || zsp.store_tail(&v.node.store) > 0 || v.disk.stats.branches > 0) {
+		sd.count(&v.disk)
+	}
+}
+
+// Another space's disk counted, and this one's holds more than its share now: trimmed on its mailbox, between hooks, as
 // the disk asks. Called on the other's thread, while this disk is open.
 @(private)
 trim_wanted :: proc(data: rawptr) {
 	v := (^Vars)(data)
-	rivet.post(v.ref, proc(ctx: ^rivet.Context, v: ^Vars, _: struct {}) {
+	posted := rivet.post(v.ref, proc(ctx: ^rivet.Context, v: ^Vars, _: struct {}) {
 		if v.state == .Open {
 			before_pages, before_bytes := len(v.disk.pages), v.disk.block_bytes
 			sd.trim(&v.disk)
 			log.debugf("zsp-relay %s: trimmed to its share: %d pages kept of %d, %d bytes of the log of %d", hex(v.space[:]), len(v.disk.pages), before_pages, v.disk.block_bytes, before_bytes)
+		} else {
+			sd.trim_not_taken(&v.disk)
 		}
 	}, struct {}{})
+	if !posted {
+		sd.trim_not_taken(&v.disk)
+	}
 }
 
 // Lets go of the node and its storage: what was not synced was not acknowledged.
@@ -508,6 +526,7 @@ settle :: proc(v: ^Vars) {
 		fail(v)
 		return
 	}
+	counted(v)
 	overdue(v, true)
 	// One connection's end may give the others something to hear, so until nobody has anything.
 	given := make(map[u64]int, context.temp_allocator)

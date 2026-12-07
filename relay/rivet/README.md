@@ -45,7 +45,7 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 | `SLEEP_MS` | how long an actor waits, with nobody connected and nothing due, before it sleeps (rivet's default if unset) |
 | `QUIET_MS`, `QUIET_TAIL` | after that long with nothing arriving, a checkpoint, if the log has grown that much since the last (1000 ms, `zsp.QUIET_TAIL`) |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as the relay on Durable Objects has them: 15000 ms to have a session, 32 connections without one, 256 in all |
-| `PAGES_KEPT`, `LOG_KEPT` | 4 KiB pages (65536, 256 MiB) and bytes of the log (64 MiB) kept in memory by the whole process, shared evenly among the spaces open in it, with no least for each: a space lets go of what it used least lately past its share as it syncs, and as soon as its share shrinks when another opens. Besides them: the two header pages each space keeps, and what a space has written since its last sync, which it holds until the database has it |
+| `PAGES_KEPT`, `LOG_KEPT` | 4 KiB pages (65536, 256 MiB) and bytes of the log (64 MiB) kept in memory by the whole process, shared evenly among the spaces open in it that hold anything (a roster, the log or a branch; one opened by a stranger, holding nothing, takes no share until it does), with no least for each: a space lets go of what it used least lately past its share as it syncs, and as soon as its share shrinks when another opens. Besides them: the two header pages each space keeps, and what a space has written since its last sync, which it holds until the database has it |
 | `LOG_DEBUG` | set, rivet's and the relay's debug lines too |
 
 Who may use it is an `Authenticate` proc in `relay.Config`, as `authenticate` is for the relay on Durable Objects: it runs
@@ -180,7 +180,8 @@ All against rivetdev/engine 3.1.2 in docker, on one machine (test.py prints the 
   several transactions and the database fails between them, a checkpoint's header among them (at full size: some 170 syncs
   split, 60 killed partway, 14 of them at the header), with nothing acknowledged lost and the store reopening every time;
   how many round trips opening, syncing and reading take; a failed commit failing the disk; the roster kept all or none, and
-  one too large refused; memory shared among the disks open, pages least used let go of first.
+  one too large refused; memory shared among the disks open, pages least used let go of first, and a disk counted later
+  shrinking no share until it is.
 - `python3 relay/rivet/test.py`, against an engine. That is `RIVET_ENDPOINT`'s (token `RIVET_TOKEN`, else `dev`) if set,
   otherwise one of its own in docker, from the image the engine script names, on a free port, removed at the end; each
   test removes the actors and pools it made. With neither, it skips. Devices connect through the front, but in one test

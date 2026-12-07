@@ -812,7 +812,8 @@ def test_actors_no_device_came_to():
 
 def test_memory_is_shared_among_spaces():
     """What is kept in memory (PAGES_KEPT, LOG_KEPT) is the process's: a space holding more than its share as another
-    opens beside it lets go of what is past it, and reads it again when wanted."""
+    opens beside it lets go of what is past it, and reads it again when wanted. Spaces strangers opened, holding
+    nothing, take no share."""
     relay = Rivet(PAGES_KEPT="200", LOG_KEPT=str(1 << 20), LOG_DEBUG="1").start()
     sid, (a, b) = space(relay, "ma", "mb")
     ca = a.client()
@@ -823,6 +824,18 @@ def test_memory_is_shared_among_spaces():
     cb.until(lambda: len(cb.list(1, "chat")) == 1500, 60)
     trimmed = rf"zsp-relay {sid}: trimmed to its share: (\d+) pages kept of (\d+), (\d+) bytes of the log of (\d+)"
     assert not re.search(trimmed, relay.log()), "alone, it has the whole budget"
+    # Strangers, connected to spaces of keys of their own and holding nothing, are no spaces to share it with.
+    strangers = []
+    for _ in range(8):
+        stranger = Socket(relay.url() + "/" + os.urandom(32).hex())
+        stranger.send(0x1, b"ping")
+        assert stranger.receive() == (0x1, b"pong")
+        strangers.append(stranger)
+    assert relay.log().count("opened in") >= 9, "their spaces were opened"
+    time.sleep(1)
+    assert not re.search(trimmed, relay.log()), "strangers shrink no share"
+    for stranger in strangers:
+        stranger.s.close()
     space(relay, "mc")
     e.eventually("the space past its share as another opens is trimmed", lambda: re.search(trimmed, relay.log()), timeout=15)
     pages, pages_held, kept, held = map(int, re.search(trimmed, relay.log()).groups())
