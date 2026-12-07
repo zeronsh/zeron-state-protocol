@@ -8,7 +8,7 @@ another's. The relay is build/zsp-relay-rivet here (ZSP_RIVET_RELAY), zspd ZSP's
 tests/end_to_end.py, whose devices and harness these are.
 """
 
-import functools, json, os, re, secrets, shutil, socket, base64, struct, subprocess, sys, threading, time, urllib.error, urllib.request
+import functools, json, os, re, resource, secrets, shutil, signal, socket, base64, struct, subprocess, sys, threading, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -38,26 +38,25 @@ def engine_answers():
         return False
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def start_engine():
-    """An engine of this run's own, in docker, as rivet's scripts/engine.sh starts one, but on a free port and under a name
-    of its own: never one something else started. Its name, and its endpoint."""
+    """An engine of this run's own, in docker, as rivet's scripts/engine.sh starts one, but under a name of its own, on a
+    port docker chooses, labelled as this test's and removed as it stops: never one something else started. Its name,
+    and its endpoint."""
     script = os.path.join(HERE, ".opm", "pkg", "github.com", "zeronsh", "rivet", "scripts", "engine.sh")
     with open(script) as f:
         image = re.search(r"rivetdev/engine:[\w.-]+", f.read()).group(0)
-    name, port = f"zsp-test-rivet-{os.getpid()}", free_port()
+    name = f"zsp-test-rivet-{os.getpid()}"
     env = ["RIVET__AUTH__ADMIN_TOKEN=dev", "RIVET__STORAGE__LOG_DIRECTORY=/var/lib/rivet", "RIVET__STORAGE__AUTO_PROVISION_PARTITIONS=true",
            "RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH=/var/lib/rivet/objects", "RIVET__TELEMETRY__ENABLED=false"]
-    run = subprocess.run(["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:6420", *sum((["-e", v] for v in env), []), image],
-                         capture_output=True, text=True)
+    run = subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--label", "zsp-test=relay/rivet/test.py", "-p", "127.0.0.1::6420",
+                          *sum((["-e", v] for v in env), []), image], capture_output=True, text=True)
     if run.returncode != 0:
         raise RuntimeError(f"the engine did not start: {run.stderr}")
-    return name, f"http://127.0.0.1:{port}"
+    port = subprocess.run(["docker", "port", name, "6420/tcp"], capture_output=True, text=True).stdout.split()
+    if not port:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        raise RuntimeError("docker said no port for the engine")
+    return name, "http://" + port[0]
 
 
 def engine_ready():
@@ -88,19 +87,28 @@ class Rivet:
         Rivet.made.append(self)
         self.logged = os.path.join(e.TMP, self.pool + ".log")
         self.host = ENDPOINT.split("://", 1)[1]
-        self.front = free_port()
+        self.front = 0  # the system's choice, the first time: the same port after
+        self.files = None  # at most so many descriptors, if set
 
     def start(self):
-        self.p = subprocess.Popen(
-            [RELAY], stdout=subprocess.PIPE, stderr=open(self.logged, "a"), text=True,
-            env={**os.environ, "RIVET_ENDPOINT": ENDPOINT, "RIVET_TOKEN": TOKEN, "RIVET_NAMESPACE": NAMESPACE, "RIVET_POOL": self.pool,
-                 "RELAY_SECRET": self.secret, "FRONT": f"127.0.0.1:{self.front}", **self.env},
-        )
-        e.procs.append(self.p)
-        said = self.p.stdout.readline()
-        started = re.match(r"(\w{64}) serving", said)
+        # A port that was the front's a moment ago may be another's for a moment (an outgoing connection's): tried again.
+        for attempt in range(20):
+            limit = self.files
+            self.p = subprocess.Popen(
+                [RELAY], stdout=subprocess.PIPE, stderr=open(self.logged, "a"), text=True,
+                env={**os.environ, "RIVET_ENDPOINT": ENDPOINT, "RIVET_TOKEN": TOKEN, "RIVET_NAMESPACE": NAMESPACE, "RIVET_POOL": self.pool,
+                     "RELAY_SECRET": self.secret, "FRONT": f"127.0.0.1:{self.front}", **self.env},
+                preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))) if limit else None,
+            )
+            e.procs.append(self.p)
+            said = self.p.stdout.readline()
+            started = re.match(r"(\w{64}) serving .*, devices at ws://127\.0\.0\.1:(\d+)", said)
+            if started or self.front == 0 or "cannot listen" not in self.log():
+                break
+            self.p.wait()
+            time.sleep(0.25)
         assert started, f"the relay did not start: it said {said!r}, and {self.logged} says why"
-        self.key = started.group(1)
+        self.key, self.front = started.group(1), int(started.group(2))
         connected = self.log().count("rivet: connected to")
         e.eventually("the relay is connected to the engine", lambda: self.log().count("rivet: connected to") > connected, timeout=30)
         return self
@@ -397,6 +405,209 @@ def test_web_devices():
     assert done.returncode == 0, f"web.ts failed ({done.returncode}):\n{done.stdout[-4000:]}{done.stderr[-4000:]}"
 
 
+def upgrade(path, *headers, host="127.0.0.1", end=b""):
+    """A WebSocket upgrade to this path as a device asks for one, with these header lines besides (or instead of those of
+    the same name; "-" leaves one out), and these bytes after it."""
+    lines = {"Host": host, "Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
+             "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode()}
+    extra = []
+    for h in headers:
+        name, _, value = h.partition(": ")
+        if name in lines:
+            lines[name] = value
+        else:
+            extra.append(h)
+    said = [f"{n}: {v}" for n, v in lines.items() if v != "-"] + extra
+    return f"GET {path} HTTP/1.1\r\n".encode() + "".join(line + "\r\n" for line in said).encode() + b"\r\n" + end
+
+
+def connection(relay, source="127.0.0.1", timeout=10):
+    """A TCP connection to the front, from this address of the loopback's."""
+    s = socket.socket()
+    s.settimeout(timeout)
+    s.bind((source, 0))
+    s.connect(("127.0.0.1", relay.front))
+    return s
+
+
+def until_closed(s):
+    """All a connection is sent, to its end."""
+    got = b""
+    while True:
+        try:
+            chunk = s.recv(65536)
+        except ConnectionResetError:
+            break
+        if not chunk:
+            break
+        got += chunk
+    s.close()
+    return got
+
+
+def front_answer(relay, raw, source="127.0.0.1"):
+    """What the front answers to these bytes, said on a connection of their own: all of it, to the connection's end."""
+    s = connection(relay, source)
+    s.sendall(raw)
+    return until_closed(s)
+
+
+def status(answer):
+    return answer.split(b"\r\n", 1)[0]
+
+
+def test_front_takes_only_an_upgrade():
+    """The front takes to the engine only what the engine will read as one WebSocket upgrade, of a space, and nothing
+    after it: anything else is answered, and closed, and reaches no actor."""
+    relay = Rivet().start()
+    sid = os.urandom(32).hex()
+    path = "/" + sid
+    pipelined = b"GET /actors?namespace=default HTTP/1.1\r\nHost: x\r\n\r\n"
+    cases = [
+        # A head that is no upgrade, and then a request of its own: as the review had it reach the engine.
+        (b"GET " + path.encode() + b" HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n" + pipelined, b"400"),
+        (upgrade(path, end=pipelined), b"400"),  # an upgrade, and something after it before it is answered
+        (upgrade(path, end=b"\x81\x84"), b"400"),  # even the start of a frame
+        (upgrade(path, "Connection: keep-alive"), b"400"),
+        (upgrade(path, "Upgrade: h2c"), b"400"),
+        (upgrade(path, "Sec-WebSocket-Key: short"), b"400"),
+        (upgrade(path, "Sec-WebSocket-Key: -"), b"400"),  # no key
+        (upgrade(path, "Sec-WebSocket-Version: 8"), b"426"),
+        (upgrade(path, "X-Smuggled: a\rGET /actors HTTP/1.1"), b"400"),  # a bare CR
+        (upgrade(path, "X-Nul: a\x00b"), b"400"),
+        (upgrade(path).replace(b"\r\nUpgrade", b"\nUpgrade"), b"400"),  # a bare LF
+        (upgrade(path, " folded"), b"400"),  # obs-fold
+        (upgrade(path).replace(b"Upgrade: websocket", b"Host: y\r\nUpgrade: websocket"), b"400"),  # two hosts
+        (upgrade(path, "Content-Length: 4", end=b"abcd"), b"400"),
+        (upgrade(path, "Transfer-Encoding: chunked"), b"400"),
+        (upgrade(path).replace(b"GET ", b"POST ", 1), b"405"),
+        (upgrade(path).replace(b"HTTP/1.1", b"HTTP/1.0", 1), b"505"),
+        (upgrade("http://127.0.0.1" + path), b"400"),  # absolute-form
+        (upgrade("/x" + path), b"404"),
+        (upgrade(path + "/x"), b"404"),
+        (upgrade(path + "?rvt-key=other"), b"404"),
+        (upgrade(path.upper()), b"404"),
+        (upgrade(path, "Upgrade: -", "Connection: -", "Sec-WebSocket-Key: -", "Sec-WebSocket-Version: -"), b"426"),  # no upgrade at all
+    ]
+    for raw, code in cases:
+        said = status(front_answer(relay, raw))
+        assert said.startswith(b"HTTP/1.1 " + code + b" "), (raw, said)
+    time.sleep(1)
+    assert relay.actors() == {}, "nothing reached the engine"
+    assert "zsp-relay front:" not in relay.log(), relay.log()
+    # And what is one is taken: the device's own subprotocol goes with it, the engine's token never does.
+    s = connection(relay)
+    s.sendall(upgrade(path, "Sec-WebSocket-Protocol: rivet_token.stolen, zsp"))
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = s.recv(4096)
+        assert chunk, head
+        head += chunk
+    assert status(head) == b"HTTP/1.1 101 Switching Protocols", head
+    s.close()
+    e.eventually("the actor is made", lambda: sid in relay.actors())
+
+
+def test_front_bounds():
+    """The front holds at most FRONT_MOST connections at once, and FRONT_PER_CLIENT from one address; one over is closed
+    as it comes, and one let go of makes room."""
+    relay = Rivet(FRONT_MOST="5", FRONT_PER_CLIENT="3").start()
+    held = [connection(relay, "127.0.0.1") for _ in range(3)]
+
+    def turned_away(source):
+        s = connection(relay, source, timeout=3)
+        try:
+            return s.recv(1) == b""  # closed with nothing said
+        except socket.timeout:
+            return False  # held, waiting for a head
+        except ConnectionResetError:
+            return True
+        finally:
+            s.close()
+
+    def open_still(s):
+        s.settimeout(0.3)
+        try:
+            return s.recv(1) != b""
+        except socket.timeout:
+            return True
+        except ConnectionResetError:
+            return False
+
+    assert turned_away("127.0.0.1"), "a fourth from one address is turned away"
+    held += [connection(relay, "127.0.0.2") for _ in range(2)]
+    assert turned_away("127.0.0.3"), "a sixth in all is turned away"
+    assert all(open_still(s) for s in held), "those it took, it holds"
+    held.pop().close()
+    e.eventually("one let go of makes room", lambda: status(front_answer(relay, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", "127.0.0.3")) == b"HTTP/1.1 200 OK", timeout=3)
+    for s in held:
+        s.close()
+
+
+def test_front_waits_for_a_head_only_so_long():
+    """A connection that says nothing, or its head a byte at a time, is let go of once 5 s are up."""
+    relay = Rivet().start()
+    quiet, slow = connection(relay), connection(relay)
+    began = time.monotonic()
+    ended = {}
+
+    def trickle():
+        for c in b"GET / HTTP/1.1\r\nHost: x\r\nX-Slow: " + b"a" * 100:
+            try:
+                slow.send(bytes([c]))
+            except OSError:
+                break
+            time.sleep(0.25)
+
+    t = threading.Thread(target=trickle, daemon=True)
+    t.start()
+    for name, s in (("quiet", quiet), ("slow", slow)):
+        s.settimeout(15)
+        got = until_closed(s)
+        ended[name] = time.monotonic() - began
+        assert got == b"", (name, got)
+    for name, took in ended.items():
+        assert 4.5 <= took < 7, f"{name} let go of after {took:.2f} s"
+    print(f"     let go of after {ended['quiet']:.2f} s (saying nothing) and {ended['slow']:.2f} s (a byte at a time)", flush=True)
+
+
+def test_front_out_of_descriptors():
+    """Out of descriptors, the front waits before accepting again, saying so as it begins and as it waits a second, not
+    on every try; and once descriptors are free again, it answers."""
+    relay = Rivet()
+    relay.files = 64
+    relay.start()
+    many = []
+    for _ in range(80):
+        many.append(connection(relay))
+    e.eventually("accepting fails", lambda: "accept failed" in relay.log(), timeout=10)
+    time.sleep(2)  # the pause doubling from 10 ms to a second, and waiting it
+    failed = re.findall(r"accept failed: .* trying again in (\d+) ms", relay.log())
+    assert failed == ["10", "1000"], failed
+    for s in many:
+        s.close()
+    e.eventually("the front answers again", lambda: status(front_answer(relay, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")) == b"HTTP/1.1 200 OK", timeout=15)
+    assert relay.p.poll() is None, "the relay goes on"
+
+
+def test_front_stops_taking_connections_on_sigterm():
+    """SIGTERM: the front takes no more connections at once, and the process ends once rivet has drained."""
+    relay = Rivet().start()
+    relay.p.send_signal(signal.SIGTERM)
+    e.eventually("the front says it stops", lambda: "told to stop: taking no more connections" in relay.log())
+
+    def refused():
+        try:
+            connection(relay, timeout=2).close()
+            return False
+        except ConnectionRefusedError:
+            return True
+
+    e.eventually("the front is closed", refused)
+    relay.p.wait(timeout=45)
+    assert relay.p.returncode == 0, relay.p.returncode
+
+
 class Socket:
     """A WebSocket of its own, as a browser's: to see what the relay says to text and to a path."""
 
@@ -476,11 +687,8 @@ def test_keys_that_are_no_space():
     with urllib.request.urlopen(relay.url().replace("ws://", "http://") + "/", timeout=10) as r:
         assert r.read().decode().strip() == relay.key
     for path in ("/junk", "/" + "A" * 64, "/" + "0" * 63):
-        try:
-            Socket(relay.url() + path)
-            raise AssertionError(f"the front took {path}")
-        except AssertionError as refused:
-            assert b" 404 " in str(refused).encode() or "404" in str(refused), refused
+        said = status(front_answer(relay, upgrade(path)))
+        assert said == b"HTTP/1.1 404 Not Found", (path, said)
     assert relay.actors() == {}, "nothing reached the engine"
     junk = Socket(relay.gateway("junk", TOKEN).replace("?", "/junk?", 1))
     opcode, payload = junk.receive()
@@ -512,6 +720,10 @@ def cleaned(test):
     return run
 
 
+def ended(signum, frame):
+    raise SystemExit(128 + signum)
+
+
 def main():
     global ENDPOINT
     if not os.path.exists(RELAY):
@@ -536,14 +748,33 @@ def main():
                 subprocess.run(["docker", "rm", "-f", engine], capture_output=True)
             os.rmdir(e.TMP)
             sys.exit(1)
+    if not engine:
+        # Told to stop, a test ends as one that failed does: what it started is ended, and what it made in the engine
+        # removed (cleaned). Its processes are told too, being of its group.
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, ended)
+    tests = None
     try:
         if engine:
             # e.main ends a run of one test with os._exit, past any finally: so the tests run in a process of their own,
-            # and this one removes the engine whatever they do. It runs none itself, and keeps nothing in e.TMP.
+            # and this one removes the engine whatever they do. It runs none itself, and keeps nothing in e.TMP. Told to
+            # stop, it tells them, in a group of their own (so that a terminal's ^C reaches them only so), and waits.
             os.rmdir(e.TMP)
-            sys.exit(subprocess.run([sys.executable, __file__, *sys.argv[1:]]).returncode)
+            tests = subprocess.Popen([sys.executable, __file__, *sys.argv[1:]], start_new_session=True)
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, ended)
+            sys.exit(tests.wait())
         e.main({name: cleaned(test) for name, test in globals().items() if name.startswith("test_")}, __file__)
     finally:
+        if tests and tests.poll() is None:
+            try:
+                os.killpg(tests.pid, signal.SIGTERM)
+                tests.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                os.killpg(tests.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            tests.wait()
         if engine:
             subprocess.run(["docker", "rm", "-f", engine], capture_output=True)
 

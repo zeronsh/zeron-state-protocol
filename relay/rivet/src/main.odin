@@ -17,6 +17,8 @@ import "core:log"
 import "core:net"
 import "core:os"
 import "core:strconv"
+import "core:sys/posix"
+import "core:thread"
 import "libs:odinlibs/async"
 import "libs:rivet"
 import "libs:zsp/zsp"
@@ -26,6 +28,7 @@ token: string
 
 main :: proc() {
 	context.logger = log.create_file_logger(os.stderr, .Info if os.get_env("LOG_DEBUG", context.temp_allocator) == "" else .Debug)
+	stop, stopping := stop_signals() // before any thread is started
 	secret, ok := parse_secret(os.get_env("RELAY_SECRET", context.allocator))
 	if !ok {
 		fmt.eprintln("RELAY_SECRET must be 64 hex digits: openssl rand -hex 32")
@@ -55,7 +58,18 @@ main :: proc() {
 		os.exit(2)
 	}
 	key := relay.public_key(secret)
-	front := relay.Front{engine = config.endpoint, token = config.token, namespace = config.namespace, pool = config.pool, key = key}
+	front := relay.Front {
+		engine     = config.endpoint,
+		token      = config.token,
+		namespace  = config.namespace,
+		pool       = config.pool,
+		key        = key,
+		most       = number("FRONT_MOST"),
+		per_client = number("FRONT_PER_CLIENT"),
+	}
+	if stopping {
+		front.stop = stop
+	}
 	at := os.get_env("FRONT", context.allocator)
 	if at != "" {
 		listen, parsed := net.parse_endpoint(at)
@@ -65,21 +79,27 @@ main :: proc() {
 		}
 		front.listen = listen
 	}
-	fmt.printfln("%s serving %s actors through %s (namespace %s, pool %s)%s", relay.hex(key[:]), relay.NAME, config.endpoint, config.namespace, config.pool, at != "" ? fmt.tprintf(", devices at ws://%s", at) : "")
 	result, failed := async.run(serve, &registry, config, front, at != "")
 	if failed != nil || !result {
 		os.exit(1)
 	}
 }
 
-// The actors, and the front beside them should there be one: until the engine has stopped them.
+// The actors, and the front beside them should there be one: until the engine has stopped them. The first line it says
+// is the relay's key, and where devices connect: where the front listens (FRONT may say port 0, for one the system
+// chooses).
 serve :: proc(registry: ^rivet.Registry, config: rivet.Config, front: relay.Front, fronted: bool) -> bool {
 	front := front
 	f: async.Task(async.Nothing)
+	devices := ""
 	if fronted {
 		relay.front_listen(&front) or_return
+		at, _ := net.bound_endpoint(front.listener)
+		devices = fmt.tprintf(", devices at ws://%s", net.endpoint_to_string(at, context.temp_allocator))
 		f = async.go(relay.front_serve, front)
 	}
+	key := front.key
+	fmt.printfln("%s serving %s actors through %s (namespace %s, pool %s)%s", relay.hex(key[:]), relay.NAME, config.endpoint, config.namespace, config.pool, devices)
 	err := rivet.serve(registry, config)
 	if fronted {
 		async.cancel(f)
@@ -90,6 +110,53 @@ serve :: proc(registry: ^rivet.Registry, config: rivet.Config, front: relay.Fron
 		return false
 	}
 	return true
+}
+
+// SIGTERM and SIGINT are taken by a thread of this program's before rivet's handler has them: the front is told, through
+// the socket returned, and takes no more connections; then the signal is raised again, in that thread, for whatever
+// handles it then (rivet's, which drains, once serving). Both are blocked here, before any other thread is started, and
+// so in every thread but that one.
+stop_signals :: proc() -> (stop: net.TCP_Socket, ok: bool) {
+	pair: [2]posix.FD
+	if posix.socketpair(.UNIX, .STREAM, posix.Protocol(0), &pair) != .OK {
+		log.warnf("cannot watch for SIGTERM: %s; the front takes connections until the program ends", posix.strerror(posix.errno()))
+		return
+	}
+	set := stop_set()
+	if posix.pthread_sigmask(.BLOCK, &set, nil) != .NONE {
+		log.warn("cannot watch for SIGTERM; the front takes connections until the program ends")
+		return
+	}
+	watcher := thread.create_and_start_with_poly_data(pair[1], proc(tell: posix.FD) {
+		set := stop_set()
+		for {
+			signal: posix.Signal
+			if posix.sigwait(&set, &signal) != .NONE {
+				continue
+			}
+			one := u8(1)
+			posix.write(tell, &one, 1)
+			// Pending for this thread alone, and handled as this thread lets it through.
+			just: posix.sigset_t
+			posix.sigemptyset(&just)
+			posix.sigaddset(&just, signal)
+			posix.pthread_kill(posix.pthread_self(), signal)
+			posix.pthread_sigmask(.UNBLOCK, &just, nil)
+			posix.pthread_sigmask(.BLOCK, &just, nil)
+		}
+	})
+	if watcher == nil {
+		posix.pthread_sigmask(.UNBLOCK, &set, nil)
+		return
+	}
+	return net.TCP_Socket(pair[0]), true
+}
+
+stop_set :: proc() -> (set: posix.sigset_t) {
+	posix.sigemptyset(&set)
+	posix.sigaddset(&set, .SIGTERM)
+	posix.sigaddset(&set, .SIGINT)
+	return
 }
 
 parse_secret :: proc(text: string) -> (secret: zsp.Key32, ok: bool) {

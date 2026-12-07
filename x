@@ -104,7 +104,7 @@ end_to_end() {
 }
 
 # The relay as Rivet actors (relay/rivet, an opm project of its own): its disk over SQLite held to what a disk must do,
-# at full size and with small segments, built, and run with devices against a Rivet engine, RIVET_ENDPOINT's or one
+# at full size and with small segments, its front's tests, built, and run with devices against a Rivet engine, RIVET_ENDPOINT's or one
 # docker starts, or skipped with neither (relay/rivet/test.py says which). The web devices it runs are web_wasm's.
 relay_rivet() {
 	if [ -n "${ZSP_FAIL:-}" ]; then
@@ -112,7 +112,7 @@ relay_rivet() {
 		return 1
 	fi
 	(cd relay/rivet && mkdir -p build && "$OPM" -q sync --locked && "$OPM" test disk -out:build/disk-test && "$OPM" test disk $ROLL -out:build/disk-test-roll &&
-		"$OPM" build src -out:build/zsp-relay-rivet -debug) || return 1
+		"$OPM" test relay -out:build/relay-test && "$OPM" build src -out:build/zsp-relay-rivet -debug) || return 1
 	$PYTHON relay/rivet/test.py
 }
 

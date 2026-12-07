@@ -1,8 +1,13 @@
 package zsp_rivet
 
+import "base:runtime"
+import "core:encoding/base64"
 import "core:log"
 import "core:net"
+import "core:strconv"
 import "core:strings"
+import "core:sync"
+import "core:sys/posix"
 import "core:time"
 import "libs:odinlibs/async"
 import "libs:odinlibs/nbio"
@@ -14,33 +19,66 @@ space's actor and destroy it, and the JWTs it mints, which can be held to the ga
 space's relay address is in its roster, which every member of the space holds, and keeps.
 
 So the relay takes devices' connections itself, at `ws://<front>/<space>` as zspd's relay does, and passes each to the
-gateway with the token it serves the engine with, which never leaves it: the request it makes is its own, naming the
-space's actor in the relay's namespace and pool, and nothing else; what follows it, both ways, is passed on as it comes.
-It answers `GET /` with the relay's key, as the relay on Durable Objects does, and anything that names no space with 404,
-so that a key that is no space's never reaches the engine.
+gateway with the token it serves the engine with, which never leaves it. What reaches the engine is the front's own
+request and nothing of the device's but the WebSocket's: the front reads the device's request whole and judges it
+strictly (a WebSocket upgrade as RFC 6455 has it, for exactly `/<space>`, nothing after it, no byte a header may not
+hold), makes a request of its own naming the space's actor in the relay's namespace and pool, and reads the engine's
+answer: only once the engine has switched to the WebSocket does it pass what either end says to the other. Anything
+else the engine answers is passed back, and the connection ends, so that nothing a device sends is ever read by the
+engine as a request of its own. It answers `GET /` with the relay's key, as the relay on Durable Objects does, and
+anything that names no space with 404, so that a key that is no space's never reaches the engine.
 
-The engine is reached as RIVET_ENDPOINT says, over plain HTTP: the front belongs where the relay's own connection to the
-engine is, beside it. Devices reach the front over plain WebSockets, as they do zspd's relay; what they say is sealed to
-the relay's key whatever carries it. Put TLS before it for browsers on https pages, as for zspd's.
+Every connection costs two descriptors and an actor's attention, and a valid key is anyone's to make up, so the front
+is where connections are bounded: so many at once in all (FRONT_MOST) and from one address (FRONT_PER_CLIENT), and a
+request said within FRONT_HEAD_MS. Told to stop, it takes no more, and those it has go on until the program ends.
+
+The engine is reached as RIVET_ENDPOINT says, its name looked up at each connection, over plain HTTP: the front belongs
+where the relay's own connection to the engine is, beside it. Devices reach the front over plain WebSockets, as they do
+zspd's relay; what they say is sealed to the relay's key whatever carries it. Put TLS before it for browsers on https
+pages, as for zspd's.
 */
 
 Front :: struct {
-	listen:    net.Endpoint,
-	engine:    string, // RIVET_ENDPOINT: http://host:port, perhaps with a path
-	token:     string,
-	namespace: string,
-	pool:      string,
-	key:       [32]byte, // the relay's, which GET / answers
-	listener:  net.TCP_Socket, // front_listen's
-	upstream:  Upstream,
+	listen:     net.Endpoint,
+	engine:     string, // RIVET_ENDPOINT: http://host:port, perhaps with a path
+	token:      string,
+	namespace:  string,
+	pool:       string,
+	key:        [32]byte, // the relay's, which GET / answers
+	most:       int, // connections at once, in all: 0 for FRONT_MOST
+	per_client: int, // and from one address: 0 for FRONT_PER_CLIENT
+	stop:       Maybe(net.TCP_Socket), // readable once the program is told to stop: the front then takes no more
+	// front_listen's:
+	listener:   net.TCP_Socket,
+	upstream:   Upstream,
+	counts:     ^Front_Counts,
 }
 
-// Most a request's head may be, from a device.
+// Most a request's head may be, from a device, or an answer's, from the engine.
 FRONT_HEAD_MOST :: 16 << 10
-// How long a device has to say its request.
-FRONT_HEAD_MS :: 15_000
+// How long a device has to say its request: a WebSocket client says it at once.
+FRONT_HEAD_MS :: 5_000
+// How long the engine has to answer one, which may be starting the space's actor meanwhile.
+FRONT_ENGINE_MS :: 30_000
+// Connections at once, in all and from one address.
+FRONT_MOST :: 4096
+FRONT_PER_CLIENT :: 128
+// Of an answer the engine gives other than a 101, so much is passed back at most.
+FRONT_ANSWER_MOST :: 64 << 10
 
-// Listens where the front is to, having found the engine: on an async task. False, and said, if it cannot.
+@(private)
+Front_Counts :: struct {
+	mutex:     sync.Mutex,
+	total:     int,
+	by_client: map[Client_Address]int,
+}
+
+// A client's address, as an IPv6 one (IPv4's mapped).
+@(private)
+Client_Address :: [16]byte
+
+// Listens where the front is to, having understood the engine's endpoint: on an async task. False, and said, if it
+// cannot.
 front_listen :: proc(f: ^Front) -> bool {
 	upstream, ok := front_engine(f.engine)
 	if !ok {
@@ -53,33 +91,146 @@ front_listen :: proc(f: ^Front) -> bool {
 		return false
 	}
 	f.listener, f.upstream = listener, upstream
+	f.counts = new(Front_Counts, runtime.heap_allocator())
+	f.counts.by_client = make(map[Client_Address]int, runtime.heap_allocator())
+	if f.most <= 0 {
+		f.most = FRONT_MOST
+	}
+	if f.per_client <= 0 {
+		f.per_client = FRONT_PER_CLIENT
+	}
 	return true
 }
 
-// Serves devices until cancelled, on what front_listen made: on an async task.
+// Serves devices until cancelled, on what front_listen made: on an async task. Told to stop (Front.stop), it takes no
+// more, and serves those it has until cancelled.
 front_serve :: proc(f: Front) {
-	defer async.close(f.listener)
+	accepted, err := async.chan_make(Accepted, 1, runtime.heap_allocator())
+	if err != nil {
+		log.errorf("zsp-relay front: cannot start: %v", err)
+		async.close(f.listener)
+		return
+	}
+	defer async.chan_destroy(accepted)
+	acceptor := async.go(front_accept, f, accepted)
+	if stop, has := f.stop.?; has {
+		async.go(front_watch_stop, stop, acceptor)
+	}
+	// Each connection a task of this one's, not the acceptor's: it goes on once the acceptor has stopped.
 	for {
-		client, _, accept_err := async.accept_tcp(f.listener)
-		#partial switch accept_err {
+		a, recv_err := async.chan_recv(accepted)
+		if recv_err != nil {
+			return
+		}
+		async.go(front_pass, a.client, a.from, f)
+	}
+}
+
+@(private)
+Accepted :: struct {
+	client: net.TCP_Socket,
+	from:   Client_Address,
+}
+
+@(private)
+front_watch_stop :: proc(stop: net.TCP_Socket, acceptor: async.Task(async.Nothing)) {
+	if async.poll(stop, .Receive) == .Ready {
+		log.info("zsp-relay front: told to stop: taking no more connections")
+		async.cancel(acceptor)
+	}
+}
+
+// Takes connections, as many as the bounds let in, until cancelled; then closes the listener.
+@(private)
+front_accept :: proc(f: Front, accepted: async.Chan(Accepted)) {
+	defer {
+		async.close(f.listener)
+		async.chan_close(accepted)
+	}
+	pause := 0
+	turned_away := false
+	for {
+		client, source, err := async.accept_tcp(f.listener)
+		#partial switch err {
 		case nil:
+			pause = 0
+			from := client_address(source.address)
+			if !front_admit(f, from) {
+				if !turned_away {
+					log.warnf("zsp-relay front: turning connections away: %d at once in all, or %d from one address, at most (FRONT_MOST, FRONT_PER_CLIENT)", f.most, f.per_client)
+					turned_away = true
+				}
+				async.close(client)
+				continue
+			}
+			turned_away = false
 			// What either end says goes on at once: a device's message is one small send, and waiting to fill a
 			// segment would hold it until the other end's delayed acknowledgement, some 40 ms.
 			nbio.set_socket_option(client, .TCP_Nodelay, true)
-			async.go(front_pass, client, f, f.upstream)
+			if async.chan_send(accepted, Accepted{client, from}) != nil {
+				front_release(f.counts, from)
+				async.close(client)
+				return
+			}
 		case .Interrupted, .Timeout:
 			return
 		case:
-			log.warnf("zsp-relay front: accept failed: %v", accept_err)
-			async.sleep(10 * time.Millisecond)
+			// Out of descriptors, say (EMFILE): the connection waits in the backlog meanwhile. Tried again after a
+			// pause that doubles, to a second, said as it begins and as it reaches a second.
+			before := pause
+			pause = clamp(pause * 2, 10, 1000)
+			if pause != before && (pause == 10 || pause == 1000) {
+				log.warnf("zsp-relay front: accept failed: %v; trying again in %d ms", err, pause)
+			}
+			if async.sleep(time.Duration(pause) * time.Millisecond) != nil {
+				return
+			}
 		}
 	}
 }
 
 @(private)
+client_address :: proc(address: net.Address) -> (a: Client_Address) {
+	switch v in address {
+	case net.IP4_Address:
+		a[10], a[11] = 0xff, 0xff
+		a[12], a[13], a[14], a[15] = v[0], v[1], v[2], v[3]
+	case net.IP6_Address:
+		a = transmute(Client_Address)v
+	}
+	return
+}
+
+@(private)
+front_admit :: proc(f: Front, from: Client_Address) -> bool {
+	c := f.counts
+	sync.mutex_lock(&c.mutex)
+	defer sync.mutex_unlock(&c.mutex)
+	if c.total >= f.most || c.by_client[from] >= f.per_client {
+		return false
+	}
+	c.total += 1
+	c.by_client[from] += 1
+	return true
+}
+
+@(private)
+front_release :: proc(c: ^Front_Counts, from: Client_Address) {
+	sync.mutex_lock(&c.mutex)
+	defer sync.mutex_unlock(&c.mutex)
+	c.total -= 1
+	if n := c.by_client[from] - 1; n > 0 {
+		c.by_client[from] = n
+	} else {
+		delete_key(&c.by_client, from)
+	}
+}
+
+@(private)
 Upstream :: struct {
-	at:   net.Endpoint,
-	host: string, // as the Host header says it
+	host: string, // host[:port], as the Host header says it
+	name: string, // the host: a name, looked up at each connection, or an address
+	port: int,
 	base: string, // the endpoint's path, if any, without a trailing slash
 }
 
@@ -93,128 +244,351 @@ front_engine :: proc(endpoint: string) -> (u: Upstream, ok: bool) {
 	if i := strings.index_byte(rest, '/'); i >= 0 {
 		host, u.base = rest[:i], strings.trim_right(rest[i:], "/")
 	}
+	if host == "" {
+		return
+	}
 	u.host = host
-	at, parsed := net.parse_endpoint(host)
-	if !parsed {
-		resolved, err := net.resolve_ip4(host)
-		if err != nil {
-			return
-		}
-		at = resolved
+	name, port, split := net.split_port(host)
+	if !split {
+		return
 	}
-	if at.port == 0 {
-		at.port = 80
-	}
-	u.at = at
+	u.name = strings.trim_suffix(strings.trim_prefix(name, "["), "]")
+	u.port = port if port != 0 else 80
 	return u, true
 }
 
+// Connects to the engine, its name looked up now: an address that changes is followed.
 @(private)
-front_pass :: proc(client: net.TCP_Socket, f: Front, upstream: Upstream) {
-	defer async.close(client)
-	buf: [FRONT_HEAD_MOST]byte
-	n, end := 0, -1
-	{
-		async.timeout(FRONT_HEAD_MS * time.Millisecond)
-		for end < 0 {
-			if n == len(buf) {
-				front_answer(client, "431 Request Header Fields Too Large", "")
-				return
-			}
-			got, err := async.recv_tcp(client, buf[n:])
-			if err != nil || got == 0 {
-				return
-			}
-			n += got
-			if i := strings.index(string(buf[:n]), "\r\n\r\n"); i >= 0 {
-				end = i + 4
-			}
+front_dial :: proc(u: Upstream) -> (engine: net.TCP_Socket, err: net.Network_Error) {
+	if address := net.parse_address(u.name); address != nil {
+		return async.dial_tcp(net.Endpoint{address, u.port})
+	}
+	resolved, lookup_err, wait_err := async.blocking(proc(name: string) -> (net.Endpoint, net.Network_Error) {
+		return net.resolve_ip4(name)
+	}, u.name)
+	if wait_err != nil {
+		return {}, net.Dial_Error.Timeout
+	}
+	if lookup_err != nil {
+		return {}, lookup_err
+	}
+	return async.dial_tcp(net.Endpoint{resolved.address, u.port})
+}
+
+// What the front makes of a device's request.
+Front_Request :: struct {
+	path:    string, // the target as asked, a query and all: the front takes only `/` and `/<space id>`
+	upgrade: bool, // a WebSocket upgrade, as RFC 6455 has it
+	pass:    string, // the headers passed on to the engine, each line ended
+}
+
+// Judges a request's head, which ends with its empty line: what it asks, or the status it is refused with. Strict, as
+// whatever passes the front reaches the engine: one request line, GET of an origin-form target over HTTP/1.1; header
+// lines of a token, a colon, and a value with no byte a field may not hold (no CR or LF of its own, no other control
+// but HTAB); none folded, none of those that say a body follows, none of those that matter twice. An upgrade is one
+// with `Upgrade: websocket`, `Connection` naming upgrade, a key of 16 bytes and version 13; one that says Upgrade and
+// falls short of any is refused.
+front_parse :: proc(head: string, allocator := context.temp_allocator) -> (r: Front_Request, refusal: string) {
+	BAD :: "400 Bad Request"
+	if !strings.has_suffix(head, "\r\n\r\n") {
+		return r, BAD
+	}
+	for i in 0 ..< len(head) {
+		c := head[i]
+		if c == 0x7f || c < 0x20 && c != '\t' && c != '\r' && c != '\n' {
+			return r, BAD
 		}
 	}
-	head := string(buf[:end])
-	line_end := strings.index(head, "\r\n")
-	parts := strings.split(head[:line_end], " ", context.temp_allocator)
-	if len(parts) != 3 || parts[0] != "GET" {
-		front_answer(client, "405 Method Not Allowed", "")
-		return
-	}
-	path := parts[1]
-	if q := strings.index_byte(path, '?'); q >= 0 {
-		path = path[:q]
-	}
-	space := path[strings.last_index_byte(path, '/') + 1:]
-	upgrade := false
-	headers: strings.Builder
-	strings.builder_init(&headers, context.temp_allocator)
-	for line in strings.split_lines_iterator(&head) {
-		colon := strings.index_byte(line, ':')
-		if colon < 0 {
+	pass := strings.builder_make(allocator)
+	lines := head[:len(head) - 4]
+	first := true
+	upgrade_said, connection_upgrade, host_said: bool
+	key, version: Maybe(string)
+	upgrade_value: string
+	count := 0
+	for line in strings.split_iterator(&lines, "\r\n") {
+		if strings.index_byte(line, '\r') >= 0 || strings.index_byte(line, '\n') >= 0 {
+			return r, BAD // a CR or LF on its own
+		}
+		if first {
+			first = false
+			method, _, rest := strings.partition(line, " ")
+			target, _, protocol := strings.partition(rest, " ")
+			if method == "" || target == "" || strings.index_byte(protocol, ' ') >= 0 {
+				return r, BAD
+			}
+			if method != "GET" {
+				return r, "405 Method Not Allowed"
+			}
+			if protocol != "HTTP/1.1" {
+				return r, "505 HTTP Version Not Supported"
+			}
+			if !strings.has_prefix(target, "/") || strings.index_any(target, "#\t") >= 0 {
+				return r, BAD
+			}
+			r.path = target
 			continue
 		}
-		name := strings.to_lower(strings.trim_space(line[:colon]), context.temp_allocator)
-		value := strings.trim_space(line[colon + 1:])
-		switch name {
+		count += 1
+		if count > 64 {
+			return r, "431 Request Header Fields Too Large"
+		}
+		colon := strings.index_byte(line, ':')
+		if colon <= 0 {
+			return r, BAD // folded, or no name
+		}
+		name := line[:colon]
+		for i in 0 ..< len(name) {
+			if !is_token_char(name[i]) {
+				return r, BAD
+			}
+		}
+		value := strings.trim(line[colon + 1:], " \t")
+		switch strings.to_lower(name, context.temp_allocator) {
+		case "host":
+			if host_said {
+				return r, BAD
+			}
+			host_said = true
+		case "content-length", "transfer-encoding":
+			return r, BAD // a body, which nothing here reads
 		case "upgrade":
-			upgrade = strings.equal_fold(value, "websocket")
-			fallthrough
-		case "connection", "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "origin", "user-agent":
-			strings.write_string(&headers, line)
-			strings.write_string(&headers, "\r\n")
+			if upgrade_said {
+				return r, BAD
+			}
+			upgrade_said, upgrade_value = true, value
+		case "connection":
+			for token in strings.split_iterator(&value, ",") {
+				if strings.equal_fold(strings.trim(token, " \t"), "upgrade") {
+					connection_upgrade = true
+				}
+			}
+		case "sec-websocket-key":
+			if _, said := key.?; said {
+				return r, BAD
+			}
+			key = value
+		case "sec-websocket-version":
+			if _, said := version.?; said {
+				return r, BAD
+			}
+			version = value
 		case "sec-websocket-protocol":
 			// What a device asks of the relay, and never a token of its own: the front's is the only one that counts.
 			if !strings.contains(value, "rivet_token.") {
-				strings.write_string(&headers, line)
-				strings.write_string(&headers, "\r\n")
+				pass_line(&pass, name, value)
 			}
+		case "sec-websocket-extensions", "origin", "user-agent":
+			pass_line(&pass, name, value)
 		}
 	}
-	if !upgrade {
-		if path == "/" || path == "" {
-			key := f.key
-			front_answer(client, "200 OK", hex(key[:]))
-		} else {
-			front_answer(client, "404 Not Found", "")
+	if !host_said {
+		return r, BAD
+	}
+	if !upgrade_said {
+		return r, ""
+	}
+	key_text, has_key := key.?
+	version_text := version.? or_else ""
+	decoded, decode_err := base64.decode(key_text, allocator = context.temp_allocator)
+	switch {
+	case !strings.equal_fold(upgrade_value, "websocket"), !connection_upgrade:
+		return r, BAD
+	case !has_key || decode_err != nil || len(decoded) != 16:
+		return r, BAD
+	case version_text != "13":
+		return r, "426 Upgrade Required"
+	}
+	pass_line(&pass, "Upgrade", "websocket")
+	pass_line(&pass, "Connection", "Upgrade")
+	pass_line(&pass, "Sec-WebSocket-Key", key_text)
+	pass_line(&pass, "Sec-WebSocket-Version", "13")
+	r.upgrade, r.pass = true, strings.to_string(pass)
+	return r, ""
+}
+
+@(private)
+pass_line :: proc(b: ^strings.Builder, name, value: string) {
+	strings.write_string(b, name)
+	strings.write_string(b, ": ")
+	strings.write_string(b, value)
+	strings.write_string(b, "\r\n")
+}
+
+@(private)
+is_token_char :: proc(c: byte) -> bool {
+	switch c {
+	case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
+}
+
+// Reads a head, up to its empty line, within `within`: how much was read, and where the head ends (-1 for one larger
+// than the buffer). False if the connection ended first, or the time passed.
+@(private)
+read_head :: proc(socket: net.TCP_Socket, buf: []byte, within: time.Duration) -> (n, end: int, ok: bool) {
+	async.timeout(within)
+	for {
+		if n == len(buf) {
+			return n, -1, true
 		}
+		got, err := async.recv_tcp(socket, buf[n:])
+		if err != nil || got == 0 {
+			return
+		}
+		from := max(n - 3, 0) // only what is new, and the end of what came before it
+		n += got
+		if i := strings.index(string(buf[from:n]), "\r\n\r\n"); i >= 0 {
+			return n, from + i + 4, true
+		}
+	}
+}
+
+@(private)
+front_pass :: proc(client: net.TCP_Socket, from: Client_Address, f: Front) {
+	defer {
+		async.close(client)
+		front_release(f.counts, from)
+	}
+	buf: [FRONT_HEAD_MOST]byte
+	n, end, got := read_head(client, buf[:], FRONT_HEAD_MS * time.Millisecond)
+	if !got {
 		return
 	}
-	if !is_space(space) {
+	if end < 0 {
+		front_answer(client, "431 Request Header Fields Too Large", "")
+		return
+	}
+	r, refusal := front_parse(string(buf[:end]))
+	switch {
+	case refusal != "":
+		front_answer(client, refusal, "")
+		return
+	case n > end:
+		// Something after the request, before it is answered: a WebSocket client says nothing until it is, and what
+		// came would be the engine's to read as a request of its own.
+		front_answer(client, "400 Bad Request", "")
+		return
+	case r.path == "/" && !r.upgrade:
+		key := f.key
+		front_answer(client, "200 OK", hex(key[:]))
+		return
+	case len(r.path) != 65 || !is_space(r.path[1:]):
 		front_answer(client, "404 Not Found", "")
 		return
+	case !r.upgrade:
+		front_answer(client, "426 Upgrade Required", "")
+		return
 	}
-	engine, err := async.dial_tcp(upstream.at)
+	space := r.path[1:]
+	engine, err := front_dial(f.upstream)
 	if err != nil {
-		log.warnf("zsp-relay front: the engine at %s cannot be reached: %v", upstream.host, err)
+		log.warnf("zsp-relay front: the engine at %s cannot be reached: %v", f.upstream.host, err)
 		front_answer(client, "502 Bad Gateway", "")
 		return
 	}
 	defer async.close(engine)
 	nbio.set_socket_option(engine, .TCP_Nodelay, true)
 	request := strings.concatenate({
-		"GET ", upstream.base, "/gateway/", NAME, "/", space, "?rvt-namespace=", f.namespace, "&rvt-method=getOrCreate&rvt-key=",
-		space, "&rvt-runner=", f.pool, " HTTP/1.1\r\nHost: ", upstream.host, "\r\nx-rivet-token: ", f.token, "\r\n",
-		strings.to_string(headers), "\r\n",
+		"GET ", f.upstream.base, "/gateway/", NAME, "/", space, "?rvt-namespace=", f.namespace, "&rvt-method=getOrCreate&rvt-key=",
+		space, "&rvt-runner=", f.pool, " HTTP/1.1\r\nHost: ", f.upstream.host, "\r\nx-rivet-token: ", f.token, "\r\n",
+		r.pass, "\r\n",
 	}, context.temp_allocator)
-	if !send_all(engine, transmute([]byte)request) || !send_all(engine, buf[end:n]) {
+	if !send_all(engine, transmute([]byte)request) {
+		front_answer(client, "502 Bad Gateway", "")
 		return
 	}
-	// Both ways, as it comes, until either end is done: then both are.
+	// The engine's answer: only a 101 opens the way through. Anything else is passed back, and the connection ends.
+	answer: [FRONT_HEAD_MOST]byte
+	an, aend, answered := read_head(engine, answer[:], FRONT_ENGINE_MS * time.Millisecond)
+	if !answered || aend < 0 {
+		front_answer(client, "502 Bad Gateway", "")
+		return
+	}
+	status, _, _ := strings.partition(string(answer[:aend]), "\r\n")
+	if !strings.has_prefix(status, "HTTP/1.1 101 ") && status != "HTTP/1.1 101" {
+		front_relay_answer(client, engine, answer[:an], aend)
+		return
+	}
+	if !send_all(client, answer[:an]) {
+		return
+	}
+	keep_alive(client)
+	keep_alive(engine)
+	// Both ways, as it comes: an end done saying is told so, and the other way goes on until it is done too.
 	back := async.go(front_pump, engine, client)
 	front_pump(client, engine)
 	async.await(back)
 }
 
-// What one end says, said to the other, until it is done or the other is gone; and then neither says more.
+// An answer of the engine's other than a 101: its head and as much of its body as it says it has (to
+// FRONT_ANSWER_MOST), passed back as it is, and then the connection ends.
+@(private)
+front_relay_answer :: proc(client, engine: net.TCP_Socket, have: []byte, head_end: int) {
+	length := 0
+	head := string(have[:head_end])
+	for line in strings.split_lines_iterator(&head) {
+		name, _, value := strings.partition(line, ":")
+		if strings.equal_fold(strings.trim_space(name), "content-length") {
+			length, _ = strconv.parse_int(strings.trim_space(value))
+		}
+	}
+	if !send_all(client, have) {
+		return
+	}
+	left := clamp(length, 0, FRONT_ANSWER_MOST) - (len(have) - head_end)
+	async.timeout(FRONT_HEAD_MS * time.Millisecond)
+	buf: [16 << 10]byte
+	for left > 0 {
+		got, err := async.recv_tcp(engine, buf[:min(left, len(buf))])
+		if err != nil || got == 0 || !send_all(client, buf[:got]) {
+			return
+		}
+		left -= got
+	}
+}
+
+// What one end says, said to the other. Its end said, the other is told it will hear no more (half-closed) and may go
+// on saying; either failing, both are shut.
 @(private)
 front_pump :: proc(from, to: net.TCP_Socket) {
 	buf: [32 << 10]byte
 	for {
 		n, err := async.recv_tcp(from, buf[:])
-		if err != nil || n == 0 || !send_all(to, buf[:n]) {
-			break
+		if err == nil && n == 0 {
+			net.shutdown(to, .Send)
+			return
+		}
+		if err != nil || !send_all(to, buf[:n]) {
+			net.shutdown(from, .Both)
+			net.shutdown(to, .Both)
+			return
 		}
 	}
-	net.shutdown(from, .Both)
-	net.shutdown(to, .Both)
+}
+
+// TCP keepalive, sooner than the system's two hours: a peer gone without a word is let go of within two minutes or so.
+@(private)
+keep_alive :: proc(socket: net.TCP_Socket) {
+	fd := posix.FD(socket)
+	on, idle, interval, count := i32(1), i32(60), i32(10), i32(6)
+	posix.setsockopt(fd, posix.SOL_SOCKET, .KEEPALIVE, &on, size_of(on))
+	when ODIN_OS == .Linux {
+		TCP_KEEPIDLE :: 4
+		TCP_KEEPINTVL :: 5
+		TCP_KEEPCNT :: 6
+	} else when ODIN_OS == .Darwin {
+		TCP_KEEPIDLE :: 0x10 // TCP_KEEPALIVE
+		TCP_KEEPINTVL :: 0x101
+		TCP_KEEPCNT :: 0x102
+	}
+	when ODIN_OS == .Linux || ODIN_OS == .Darwin {
+		tcp := i32(posix.Protocol.TCP)
+		posix.setsockopt(fd, tcp, posix.Sock_Option(TCP_KEEPIDLE), &idle, size_of(idle))
+		posix.setsockopt(fd, tcp, posix.Sock_Option(TCP_KEEPINTVL), &interval, size_of(interval))
+		posix.setsockopt(fd, tcp, posix.Sock_Option(TCP_KEEPCNT), &count, size_of(count))
+	}
 }
 
 @(private)

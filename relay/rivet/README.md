@@ -40,6 +40,7 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 | `ACCESS_TOKEN` | the credential a device must present (`zspd ... --credential=`, `open({credential})`); unset, anyone may use the relay, as relay/src/worker.js has it |
 | `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE`, `RIVET_POOL` | the engine, as rivet's `config_from_env` reads them |
 | `FRONT` | `host:port` where devices connect, at `ws://<front>/<space id>` (see Addresses); unset, there is no front |
+| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds at once, in all (4096) and from one address (128); one over either is closed as it is accepted |
 | `SLEEP_MS` | how long an actor waits, with nobody connected and nothing due, before it sleeps (rivet's default if unset) |
 | `QUIET_MS`, `QUIET_TAIL` | after that long with nothing arriving, a checkpoint, if the log has grown that much since the last (1000 ms, `zsp.QUIET_TAIL`) |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as the relay on Durable Objects has them: 15000 ms to have a session, 32 connections without one, 256 in all |
@@ -64,6 +65,21 @@ takes the connection, and passes it to the engine's gateway as a request of its 
 namespace and pool, with `RIVET_TOKEN`, which never leaves the process; then it passes on what either end says. A path that
 names no space (64 lowercase hex digits) is answered 404 and never reaches the engine. Put TLS before it for browsers on
 https pages, as for zspd's relay.
+
+The front takes only what the engine will read as that one WebSocket upgrade: `GET /<space id>` over HTTP/1.1, with one
+`Host`, `Upgrade: websocket`, a `Connection` naming `upgrade`, a 16-byte `Sec-WebSocket-Key` and `Sec-WebSocket-Version:
+13`, no body, no control characters, and nothing sent after the head before it is answered. Anything else is answered
+(400, 404, 405, 426, 431, 505) and closed without reaching the engine. The engine is sent a request of the front's own,
+carrying only the upgrade's headers and the device's protocol, extensions, origin and user agent, and what it answers is
+read: only a 101 opens the way through, and anything else is passed back and the connection closed. A head must come
+within 5 s. Either end saying it is done (a TCP half-close) is passed on, and both connections are kept alive by TCP
+keepalive, so that a peer that vanished is let go of. Out of descriptors, the front waits before accepting again, up to a
+second. On SIGTERM or SIGINT it takes no more connections at once, while rivet drains the actors.
+
+Its bounds are on connections, not on spaces: `HANDSHAKE_MS`, `UNREADY_MOST` and `SOCKETS_MOST` hold for one actor, and
+anyone can name as many spaces as they like (any 64 hex digits is one), each its own actor with its own bounds. What holds
+everything at once is `FRONT_MOST` and `FRONT_PER_CLIENT`: put limits of the network's before it (a rate per address, say)
+where that is not enough.
 
 That is so because a relay address is in the space's roster, which every member of the space holds, and keeps after it
 leaves, while Rivet's gateway lets nobody in without a token (1008, `auth.invalid_token`). On a self-hosted engine
