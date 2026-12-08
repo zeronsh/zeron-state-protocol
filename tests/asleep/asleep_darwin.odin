@@ -1,5 +1,5 @@
 #+build darwin
-package host
+package asleep
 
 foreign import system "system:System"
 
@@ -10,16 +10,13 @@ foreign system {
 }
 
 // Whether thread_asleep asks the system, here.
-@(private)
-THREAD_ASLEEP_ASKS :: true
+ASKS :: true
 
 // A thread, as another thread asks the system of it (thread_asleep): its port, which this holds a reference to for as
 // long as the process runs.
-@(private)
 Thread_Of :: distinct u32
 
 // This thread.
-@(private)
 this_thread :: proc() -> Thread_Of {
 	return Thread_Of(mach_thread_self())
 }
@@ -27,7 +24,6 @@ this_thread :: proc() -> Thread_Of {
 // Whether the thread is asleep, waiting for something (THREAD_BASIC_INFO's run_state TH_STATE_WAITING, or
 // TH_STATE_UNINTERRUPTIBLE), not running nor waiting for a core (TH_STATE_RUNNING), as the system says at this moment;
 // and whether the system said.
-@(private)
 thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 	THREAD_BASIC_INFO :: 3
 	// struct thread_basic_info: user_time and system_time (two words each), cpu_usage, policy, run_state, flags,
