@@ -107,7 +107,7 @@ ws_readable :: proc(w: ^Ws) {
 	}
 	for _ in 0 ..< 16 { // then let others have a turn
 		at := len(w.input)
-		resize(&w.input, at + WS_READ)
+		non_zero_resize(&w.input, at + WS_READ) // not zeroed: the socket writes what is read, and nothing past it is kept
 		n, err := net.recv_tcp(w.socket, w.input[at:])
 		resize(&w.input, at + max(n, 0))
 		if err == .Would_Block {
@@ -125,6 +125,9 @@ ws_readable :: proc(w: ^Ws) {
 		}
 		if w.dead || c.ws != w {
 			return // let go of, by what came
+		}
+		if n < WS_READ {
+			break // all there was: asking again would only be told to wait, a system call for nothing, as the poll says when more comes
 		}
 	}
 	if len(w.input) == 0 && cap(w.input) > 4 * WS_READ {

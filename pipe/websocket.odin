@@ -253,11 +253,29 @@ ws_begin :: proc(w: ^[dynamic]byte, op: Opcode, size: int, client: bool) -> int 
 		append(w, ..b[:])
 	}
 	if client {
-		mask: [4]byte
-		crypto.rand_bytes(mask[:])
+		mask := mask_key()
 		append(w, ..mask[:])
 	}
 	return len(w)
+}
+
+// The system's randomness, as each masking key is drawn from: taken from it 64 keys at a time, not by a system call
+// (getrandom) for each message, which a client and a dialling host make one of for each message they send. Each key is
+// as unpredictable as before, as RFC 6455 10.3 asks: what is taken is the system's, and each byte of it is used once.
+@(private, thread_local)
+mask_pool: [256]byte
+@(private, thread_local)
+mask_left: int
+
+@(private)
+mask_key :: proc() -> (mask: [4]byte) {
+	if mask_left < len(mask) {
+		crypto.rand_bytes(mask_pool[:])
+		mask_left = len(mask_pool)
+	}
+	mask_left -= len(mask)
+	copy(mask[:], mask_pool[mask_left:][:len(mask)])
+	return
 }
 
 ws_end :: proc(w: ^[dynamic]byte, at: int, client: bool) {
