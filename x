@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything there is to do here: ./x [check|test|selftest|selftest crash|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|log|timers|stalls|aead]|nat|slow|odin-release]
+# Everything there is to do here: ./x [check|test|selftest|selftest crash|build|wasm|web|sim|crash|bench [find|edits|mirror|web|partial|streams|log|timers|stalls|aead|calls]|nat|slow|odin-release]
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
@@ -642,6 +642,12 @@ bench)
 		odin build host -build-mode:test -o:speed -out:build/bench-streams$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_BENCH_BYTES=${3:-268435456} -define:ODIN_TEST_NAMES=host.bench_streams
 		build/bench-streams$EXE >build/bench-streams.log 2>&1 || { sed '/^\[INFO/d' build/bench-streams.log; exit 1; }
 		sed '/^\[INFO/d' build/bench-streams.log
+	elif [ "${2:-}" = calls ]; then # what a call's round trip costs, in process, over zspd's local socket and through a relay on this machine: ./x bench calls [--help]
+		odin build zspd -o:speed -out:build/zspd-bench$EXE $STRICT -define:ZSP_BENCH=true
+		odin build bench/calls -o:speed -out:build/bench-calls$EXE $STRICT
+		case " $* " in *" --relay workerd "* | *" --relay both "* | *" --relay=workerd "* | *" --relay=both "*) relay_deps && wasm ;; esac
+		shift 2
+		$PYTHON bench/calls.py "$@"
 	elif [ "${2:-}" = client ]; then # what the Odin client costs in process: a write to durable, and a fetch, one at a time: ./x bench client [rounds]
 		odin build client/live -build-mode:test -o:speed -out:build/bench-client$EXE $STRICT -define:ZSP_BENCH=true -define:ZSP_BENCH_ROUNDS=${3:-2000} -define:ODIN_TEST_NAMES=live.bench_in_process
 		build/bench-client$EXE >build/bench-client.log 2>&1 || { sed '/^\[INFO/d' build/bench-client.log; exit 1; }
