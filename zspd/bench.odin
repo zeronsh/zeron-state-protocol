@@ -19,7 +19,8 @@ import "../zsp"
 //   ZSP_BULK=<device>,<MiB>     calls that device's sink once a direct link to it is ready, and pours that much in
 //   ZSP_CALLS=<device>,<calls>,<window>,<bytes>[+<bytes>...]
 //                               calls that device's "echo" once it answers, as bench/calls.py has it: of each size,
-//                               <calls> one after another, each timed, then <calls> with <window> under way at once;
+//                               <calls> one after another, each timed, then <calls> with <window> under way at once
+//                               (none, if <window> is 0);
 //                               each size's said on a line of standard error after "bench calls ", and then
 //                               "bench: calls over"
 //
@@ -233,7 +234,7 @@ calls_start :: proc(spec: string) {
 	key, kok := parse_hex(parts[0], 32)
 	n, nok := strconv.parse_int(parts[1])
 	w, wok := strconv.parse_int(parts[2])
-	if !kok || !nok || !wok || n <= 0 || w <= 0 {
+	if !kok || !nok || !wok || n <= 0 || w < 0 {
 		say(os.stderr, "bench: ZSP_CALLS makes no sense\n")
 		return
 	}
@@ -321,6 +322,10 @@ calls_answered :: proc() {
 			return
 		}
 		calls.sequential = calls_since(calls.began)
+		if calls.window == 0 {
+			calls_said(0) // none kept under way at once, as when profiling those one after another
+			return
+		}
 		samples := slice.clone(calls.samples[:], context.temp_allocator)
 		calls_phase(.Pipelined)
 		append(&calls.samples, ..samples)
@@ -333,23 +338,28 @@ calls_answered :: proc() {
 		if calls.done < calls.count {
 			return
 		}
-		pipelined := calls_since(calls.began)
-		d := calls.samples[:]
-		slice.sort(d)
-		us :: proc(d: time.Duration) -> f64 {return f64(d) / f64(time.Microsecond)}
-		at :: proc(d: []time.Duration, p: f64) -> time.Duration {return d[min(int(f64(len(d)) * p), len(d) - 1)]}
-		say(os.stderr, fmt.tprintf(
-			`bench calls {{"size":%d,"n":%d,"p50":%.2f,"p90":%.2f,"p99":%.2f,"max":%.2f,"seq_per_s":%.0f,"pipe_per_s":%.0f,"window":%d,"faults":%d}}`,
-			len(calls.payload), len(d), us(at(d, 0.5)), us(at(d, 0.9)), us(at(d, 0.99)), us(d[len(d) - 1]),
-			f64(calls.count) / time.duration_seconds(calls.sequential), f64(calls.count) / time.duration_seconds(pipelined),
-			calls.window, calls.faults,
-		), "\n")
-		calls.size_at += 1
-		if calls.size_at < len(calls.sizes) {
-			calls_phase(.Warm)
-			calls_next()
-			return
-		}
-		say(os.stderr, "bench: calls over\n")
+		calls_said(calls_since(calls.began))
 	}
+}
+
+// Says what one size's calls took, and goes on to the next.
+@(private = "file")
+calls_said :: proc(pipelined: time.Duration) {
+	d := calls.samples[:]
+	slice.sort(d)
+	us :: proc(d: time.Duration) -> f64 {return f64(d) / f64(time.Microsecond)}
+	at :: proc(d: []time.Duration, p: f64) -> time.Duration {return d[min(int(f64(len(d)) * p), len(d) - 1)]}
+	say(os.stderr, fmt.tprintf(
+		`bench calls {{"size":%d,"n":%d,"p50":%.2f,"p90":%.2f,"p99":%.2f,"max":%.2f,"seq_per_s":%.0f,"pipe_per_s":%.0f,"window":%d,"faults":%d}}`,
+		len(calls.payload), len(d), us(at(d, 0.5)), us(at(d, 0.9)), us(at(d, 0.99)), us(d[len(d) - 1]),
+		f64(calls.count) / time.duration_seconds(calls.sequential), f64(calls.count) / time.duration_seconds(pipelined) if pipelined > 0 else 0,
+		calls.window, calls.faults,
+	), "\n")
+	calls.size_at += 1
+	if calls.size_at < len(calls.sizes) {
+		calls_phase(.Warm)
+		calls_next()
+		return
+	}
+	say(os.stderr, "bench: calls over\n")
 }

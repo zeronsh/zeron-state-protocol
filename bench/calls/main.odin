@@ -121,10 +121,10 @@ window :: proc(s: string) -> int {
 	return 0 if s == "0" else number(s)
 }
 
-// Whether a row is to be run: all of them, unless BENCH_CALLS_ONLY names some part of its name.
+// Whether a row is to be run: all of them, unless BENCH_CALLS_ONLY names one.
 wanted :: proc(row: string) -> bool {
 	only := os.get_env("BENCH_CALLS_ONLY", context.temp_allocator)
-	return only == "" || strings.contains(row, only)
+	return only == "" || row == only
 }
 
 sizes :: proc(s: string) -> []int {
