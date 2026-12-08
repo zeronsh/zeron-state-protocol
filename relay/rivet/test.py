@@ -465,9 +465,12 @@ def test_front_takes_only_an_upgrade():
     """The front takes to the engine only what the engine will read as one WebSocket upgrade, of a space, and nothing
     after it: anything else is answered, and closed, and reaches no actor."""
     relay = Rivet().start()
+    # What the cases make it log, not what it logged as it started: an engine may turn a new envoy away for a moment
+    # (1013, retry_after_ms), which the relay logs as a warning and gets past before start() sees it connected.
+    began = len(relay.log())
     sid = os.urandom(32).hex()
     path = "/" + sid
-    pipelined = b"GET /actors?namespace=default HTTP/1.1\r\nHost: x\r\n\r\n"
+    pipelined =b"GET /actors?namespace=default HTTP/1.1\r\nHost: x\r\n\r\n"
     cases = [
         # A head that is no upgrade, and then a request of its own: as the review had it reach the engine.
         (b"GET " + path.encode() + b" HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n" + pipelined, b"400"),
@@ -499,7 +502,8 @@ def test_front_takes_only_an_upgrade():
         assert said.startswith(b"HTTP/1.1 " + code + b" "), (raw, said)
     time.sleep(1)
     assert relay.actors() == {}, "nothing reached the engine"
-    assert "[WARN" not in relay.log() and "[ERROR" not in relay.log(), relay.log()
+    logged = relay.log()[began:]
+    assert "[WARN" not in logged and "[ERROR" not in logged, logged
     # And what is one is taken: the device's own subprotocol goes with it, the engine's token never does.
     s = connection(relay)
     s.sendall(upgrade(path, "Sec-WebSocket-Protocol: rivet_token.stolen, zsp"))
