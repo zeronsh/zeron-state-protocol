@@ -2,6 +2,51 @@
 
 Work found and set aside, with what is known of it. Each item says where it stands.
 
+## The pipes test failed on Windows CI, its loop kept from a core (found and done 2026-12-08, windows-pipes-turn)
+
+Done. Main's run 47975841084 (687f87b6, #241, which changed only a test) failed `pipes_say_all_a_turn_gives` on Windows:
+the row showed in 311.2 ms, against 50. Nothing waited. Probed on windows-latest beside the suite
+(batch/pipes-turn-diag-1 to -5, 200 rows a run), 58 of 1,000 rows were 50 to 388 ms late, 4 to 9% a run. In each, the
+loop asked no wait of its two turns and waited for no thread of the disk's, and each tick returned in microseconds. The
+time fell inside a settle that otherwise takes 10 to 200 µs. In 22 of those rows a raised thread looked at the loop's
+thread about every 1.2 ms: each of 1,453 looks found it Ready and preempted (WrPreempted). In the other 36, no look
+found it asleep. On Linux, starved (16 busy processes on 8 cores, the test under SCHED_IDLE), 9 of 300 rows were 65 ms
+to 1.97 s late: none slept, and all but some 0.3 ms of each was spent waiting for a core (schedstat). On Linux and macOS
+CI no row was late (1,000 and 200 rows). The test now discounts the time the loop's thread waited for a core. On Linux
+the system counts it (/proc schedstat), and the rest must be under 50 ms. On Windows and macOS a raised thread looks at
+the loop's thread while the row is awaited. A late row passes only if a look found the thread awake and none found it
+asleep. The call's 500 ms bound is held the same way. tests/asleep holds what tests ask the system of a thread, moved
+from host/thread_asleep_*_test.odin so that client/live can ask it too. Its Windows query now has a buffer of words. One
+of bytes was refused as misaligned (0x80000002) in 1 of 420 looks of one probe; 17 looks of the earlier probes went
+unanswered, their cause not recorded. loop_loses_no_wake_said_as_it_goes_to_sleep fails on such a look, should it ask
+then; the pipes test takes it as no look. The test still fails if a first write waits for segment 0's making (#237's
+`ahead_wait` path, the making held for 0.9 or 20 seconds). It also fails if a write between turns wakes nothing (its
+flush put off to a 100 ms timer). Both fail by schedstat and by looks alone, on an idle machine and a starved one.
+
+## Tests that bound a turn, a wake or a delivery under 500 ms with a fixed figure (found 2026-12-08)
+
+Not done. Each can fail as the pipes test did, on a runner that keeps a thread from its core for 66 to 339 ms. The
+remedy is the pipes test's (tests/asleep), or a hook as in disk_writes_test.odin.
+
+- client/live/turns_test.odin, `waiting_within_a_turn_turns_nothing` (a fetch within a turn gives up within 100 ms),
+  `host_let_go_of_first` and `host_stopped_waits_not` (flushed gives up within 100 ms), `two_hosts_one_thread` (the
+  longest of many fetches within a turn under 100 ms; the most exposed of these).
+- host/timers_test.odin: `loop_with_nothing_under_way_waits` (a wake, a timeout asked from another thread and a queued
+  callback, each within 50 ms); `loop_keeps_a_wake_sent_before_it_sleeps` (a tick woken before it began returns within
+  50 ms); `host_with_nothing_under_way_sleeps` (an idle host's turn ends within 50 ms of a stop from another thread).
+- host/timers_windows_test.odin, `loop_woken_by_apcs_loses_no_wake`: a round unseen for 100 ms counts as a lost wake.
+  Its threads are raised, but it does not ask whether the loop was asleep, as
+  `loop_loses_no_wake_said_as_it_goes_to_sleep` now does.
+- relay/rivet/relay/front_test.odin, `front_accept_waits_out_failures_and_ends_when_cancelled`: cancelling and awaiting
+  the acceptor within 100 ms.
+- host/nbio_test.odin, `loop_keeps_an_operation_kqueue_may_still_name` and
+  `loop_counts_every_change_it_gives_kqueue`: what is sent right after `tick(0)` must be read before the read's own
+  300 ms timeout.
+- zspd/speak_posix_test.odin, `speak_waits_through_signals`: a signal sent every 20 ms must land within the node's
+  300 ms answer.
+- relay/rivet/test.py, `test_front_behind_a_proxy`: `time.sleep(0.3)`, then counts on the relay having read two
+  connections' headers.
+
 ## A failed `odin test` leaves the compiler's temporary folder on Windows (found 2026-12-06)
 
 Upstream's; no longer met by `./x test` (#231). A failed `odin test` on Windows leaves the compiler's `odin-<pid>-<n>`

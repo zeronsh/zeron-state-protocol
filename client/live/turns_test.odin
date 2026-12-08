@@ -3,13 +3,17 @@ package live
 // How the in-process client and its host turn the loop together: what one turn must send, what may not turn it again,
 // and what is left of a client once there is no loop to turn.
 
+import "core:log"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import zc "../"
 import "../../host"
+import "../../tests/asleep"
 import "../../tests/testlog"
 
 @(private)
@@ -54,9 +58,117 @@ slow_turn :: proc(data: rawptr, _: time.Duration) -> bool {
 	return host.host_turn((^host.Host)(data), 3 * time.Second)
 }
 
+// What is had of the loop's thread, the test's own, while something it is to do at once is awaited: how long it waited
+// for a core meanwhile, where the system counts that (Linux); and elsewhere, what another thread, run before others as
+// soon as it may, found it doing as it looked at it every millisecond or so, asleep or not, as the system says
+// (tests/asleep). The loop, which should wait for nothing, is late only for want of a core: never asleep, as it would
+// be on a wake that never came or blocked on something (the disk, a lock).
+@(private = "file")
+Looks :: struct {
+	loop:     asleep.Thread_Of,
+	since:    time.Tick, // atomic: when what is awaited was asked
+	waited:   time.Duration, // how long the loop's thread had waited for a core then, all told, where the system counts it
+	awaited:  bool, // atomic: from then until it is had, looked at
+	round:    int, // atomic: which time something is awaited
+	over:     bool, // atomic: no more to await
+	looks:    int, // atomic: at the thread, while it was awaited, that the system answered
+	asleep:   int, // atomic: of them, those that found it asleep
+	unsaid:   int, // atomic: and those it did not
+	first_at: time.Duration, // atomic: since it was asked, when it was first found asleep
+}
+
+@(private = "file")
+looks_begin :: proc(lk: ^Looks) -> ^thread.Thread {
+	lk.loop = asleep.this_thread()
+	return thread.create_and_start_with_poly_data(lk, proc(lk: ^Looks) {
+		asleep.look_first()
+		for !sync.atomic_load(&lk.over) {
+			time.sleep(time.Millisecond)
+			round := sync.atomic_load(&lk.round)
+			if !sync.atomic_load(&lk.awaited) {
+				continue
+			}
+			is_asleep, said := asleep.thread_asleep(lk.loop)
+			// Of what was still awaited once the system had said, as a thread done with it may well sleep.
+			if !sync.atomic_load(&lk.awaited) || sync.atomic_load(&lk.round) != round {
+				continue
+			}
+			if !said {
+				sync.atomic_add(&lk.unsaid, 1)
+				continue
+			}
+			sync.atomic_add(&lk.looks, 1)
+			if is_asleep && sync.atomic_add(&lk.asleep, 1) == 0 {
+				sync.atomic_store(&lk.first_at, time.tick_since(time.Tick{sync.atomic_load(&lk.since._nsec)}))
+			}
+		}
+	}, init_context = context)
+}
+
+@(private = "file")
+looks_end :: proc(lk: ^Looks, looker: ^thread.Thread) {
+	sync.atomic_store(&lk.over, true)
+	thread.join(looker)
+	thread.destroy(looker)
+}
+
+// What follows is awaited, from now until awaited_had. On the loop's thread.
+@(private = "file")
+awaiting :: proc(lk: ^Looks) {
+	sync.atomic_add(&lk.round, 1)
+	sync.atomic_store(&lk.looks, 0)
+	sync.atomic_store(&lk.asleep, 0)
+	sync.atomic_store(&lk.unsaid, 0)
+	lk.waited, _ = asleep.waited_for_a_core()
+	sync.atomic_store(&lk.since._nsec, time.tick_now()._nsec)
+	sync.atomic_store(&lk.awaited, true)
+}
+
+// Had, on the loop's thread: how long it took. Within `bound`, as all the loop does at once is. Or, past it, only for
+// the time its thread was kept from a core, as GitHub's runners keep one among the rest of the suite (66 to 339 ms on
+// Windows, up to 289 ms on macOS): where the system counts that, the rest of the time, which the thread ran or slept,
+// within `bound`; elsewhere, its thread looked at and never found asleep. Else it fails, and where nothing can say.
+@(private = "file")
+awaited_had :: proc(t: ^testing.T, lk: ^Looks, bound: time.Duration, what: string, loc := #caller_location) -> time.Duration {
+	took := time.tick_since(time.Tick{sync.atomic_load(&lk.since._nsec)})
+	sync.atomic_store(&lk.awaited, false)
+	waited, counted := asleep.waited_for_a_core()
+	if took < bound {
+		return took
+	}
+	looks, slept, unsaid := sync.atomic_load(&lk.looks), sync.atomic_load(&lk.asleep), sync.atomic_load(&lk.unsaid)
+	if counted {
+		waited -= lk.waited
+		if testing.expectf(t, took - waited < bound, "%s in %v, of which the loop's thread waited %v for a core, and the rest, %v, ran or slept (asleep at %d of %d looks): waiting for what it should not, a wake that never came or something it was blocked on (the disk, a lock)", what, took, waited, took - waited, slept, looks, loc = loc) {
+			log.infof("%s in %v, past %v: the loop's thread waited %v of it for a core", what, took, bound, waited)
+		}
+		return took
+	}
+	when !asleep.ASKS {
+		testing.expectf(t, false, "%s in %v: and nothing here can say whether the loop's thread slept meanwhile", what, took, loc = loc)
+		return took
+	}
+	ok := testing.expectf(t, slept == 0, "%s in %v: the loop's thread was found asleep %v on, by %d of %d looks: waiting for what it should not, a wake that never came or something it was blocked on (the disk, a lock)", what, took, sync.atomic_load(&lk.first_at), slept, looks, loc = loc)
+	ok &= testing.expectf(t, looks > 0, "%s in %v: and the system said nothing of the loop's thread meanwhile (asked %d times), to say whether it slept", what, took, unsaid, loc = loc)
+	if ok {
+		log.infof("%s in %v, past %v: the loop's thread was found awake by each of %d looks, woken and kept from a core", what, took, bound, looks)
+	}
+	return took
+}
+
 // All a turn gives the local clients in this process to say goes to them that turn, whichever pipe was opened first:
 // a call to a method served by the first, from the second, and a row the second writes into the first's window, come
 // at once, though the loop would wait 3 s for anything else to wake it, and the host's sync is 100 ms off.
+//
+// At once: within 50 ms (the call's answer, 500 ms), but for the time the loop's thread waited for a core meanwhile,
+// which is the machine's (Looks). The loop's two turns of it take some 0.3 ms, and wait for nothing. On GitHub's
+// Windows runner, among the rest of the suite, a row took 311 ms (run 47975841084). Probed there so, 4 to 9% of rows
+// were 50 to 388 ms late. In each, the loop asked no wait of its turns and waited for no thread of the disk's, and each
+// tick returned in microseconds. The time fell inside a settle that otherwise takes 10 to 200 µs, and every look at the
+// loop's thread then found it Ready and preempted (WrPreempted). On Linux, starved, rows were as late, up to 1.97 s,
+// with no sleep, and all but some 0.3 ms of each spent waiting for a core. A tick that sleeps on the write's wake, or a
+// first write that waits for segment 0's making (as before #237), is asleep meanwhile, and fails it however late the
+// row is.
 @(test)
 pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	q: testlog.Quiet
@@ -75,6 +187,10 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	zc.turn_with(second, slow_turn, &l.h)
 	testing.expect(t, zc.wait_ready(first, 10 * time.Second))
 	testing.expect(t, zc.wait_ready(second, 10 * time.Second))
+	lk := new(Looks)
+	defer free(lk)
+	looker := looks_begin(lk)
+	defer looks_end(lk, looker)
 
 	_, err := zc.serve(first, 1, "echo", proc(_: rawptr, call: ^zc.Call, first: []byte) {
 		zc.call_send(call, first)
@@ -82,11 +198,10 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	})
 	testing.expect(t, err == "", err)
 	expect_flushed(t, first) // the offer is had: what follows is ordered after it
-	start := time.tick_now()
+	awaiting(lk)
 	answer, fault, ok := zc.request(second, zc.me(first).id, 1, "echo", transmute([]byte)string("ping"), 10 * time.Second)
-	took := time.tick_since(start)
+	awaited_had(t, lk, 500 * time.Millisecond, "the answer came")
 	testing.expectf(t, ok && string(answer) == "ping", "no answer: %v", fault)
-	testing.expectf(t, took < 500 * time.Millisecond, "the answer took %v", took)
 	delete(answer)
 
 	Seen :: struct {
@@ -107,14 +222,13 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	for quiet := time.tick_now(); time.tick_since(quiet) < 500 * time.Millisecond; {
 		host.host_turn(&l.h, 100 * time.Millisecond)
 	}
-	start = time.tick_now()
+	awaiting(lk)
 	ok, err = zc.write(second, 1, proc(ch: ^zc.Change, _: rawptr) {
 		zc.insert(ch, Layout, "layout", 1, {{"panel", "left"}})
 	})
 	testing.expect(t, ok, err)
 	testing.expect(t, zc.wait_until(first, proc(data: rawptr) -> bool {return (^Seen)(data).rows == 1}, seen, 10 * time.Second))
-	took = time.tick_since(start)
-	testing.expectf(t, took < 50 * time.Millisecond, "the row showed in %v: as something else woke the loop, not as it was written", took)
+	awaited_had(t, lk, 50 * time.Millisecond, "the row showed")
 	zc.window_stop(w)
 
 	for c in ([]^zc.Client{first, second}) {

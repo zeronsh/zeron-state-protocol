@@ -1,6 +1,7 @@
 #+build windows
-package host
+package asleep
 
+import "core:time"
 import win "core:sys/windows"
 
 @(default_calling_convention = "system", private = "file")
@@ -18,15 +19,12 @@ foreign kernel32 {
 foreign import kernel32 "system:Kernel32.lib"
 
 // Whether thread_asleep asks the system, here.
-@(private)
-THREAD_ASLEEP_ASKS :: true
+ASKS :: true
 
 // A thread, as another thread asks the system of it (thread_asleep).
-@(private)
 Thread_Of :: distinct u32
 
 // This thread.
-@(private)
 this_thread :: proc() -> Thread_Of {
 	return Thread_Of(win.GetCurrentThreadId())
 }
@@ -34,7 +32,6 @@ this_thread :: proc() -> Thread_Of {
 // Whether the thread is asleep, waiting for something (KTHREAD_STATE Waiting), not running nor waiting for a core
 // (Ready, Running, Standby, DeferredReady), as the system says at this moment; and whether the system said. From the
 // system's list of processes and their threads (SystemProcessInformation), as Task Manager has it.
-@(private)
 thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 	SystemProcessInformation :: 5
 	STATUS_INFO_LENGTH_MISMATCH :: win.NTSTATUS(-1073741820) // 0xC0000004
@@ -49,11 +46,15 @@ thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 	WAITING :: 5
 	#assert(size_of(rawptr) == 8)
 	size := u32(1 << 20)
+	// Of words, not bytes: the system wants it aligned as what it writes there is, and refused one of bytes, which may be
+	// had at any address (STATUS_DATATYPE_MISALIGNMENT, 0x80000002), once in some 450 looks on windows-latest.
+	words: []u64
+	defer delete(words)
 	buf: []u8
-	defer delete(buf)
 	for {
-		delete(buf)
-		buf = make([]u8, size)
+		delete(words)
+		words = make([]u64, (size + 7) / 8)
+		buf = ([^]u8)(raw_data(words))[:size]
 		needed: u32
 		status := NtQuerySystemInformation(SystemProcessInformation, raw_data(buf), size, &needed)
 		if status == STATUS_INFO_LENGTH_MISMATCH {
@@ -87,4 +88,15 @@ thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 		at += next
 	}
 	return
+}
+
+// How long this thread has waited for a core, in all, as the system counts it; and whether it said: not here.
+waited_for_a_core :: proc() -> (waited: time.Duration, said: bool) {
+	return
+}
+
+// Has this thread run before others as soon as it may (THREAD_PRIORITY_HIGHEST, above the machine's other work), so
+// that what it looks at is looked at while they wait for a core.
+look_first :: proc() {
+	win.SetThreadPriority(win.GetCurrentThread(), win.THREAD_PRIORITY_HIGHEST)
 }

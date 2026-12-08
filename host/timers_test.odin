@@ -10,6 +10,7 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "../tests/asleep"
 import "../tests/testlog"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 
@@ -898,7 +899,7 @@ loop_keeps_a_wake_sent_before_it_sleeps :: proc(t: ^testing.T) {
 // each time the loop's thread is asleep in its tick on what was said, 100 ms after the wake of it was sent, and wakes it.
 // On Windows, before wakes were kept, 31 to 53 of 20,000 were lost.
 //
-// Lost, not late: what the guard counts is what the system says of the loop's thread (thread_asleep). A wake lost
+// Lost, not late: what the guard counts is what the system says of the loop's thread (tests/asleep). A wake lost
 // leaves it asleep in its tick for as long; one had leaves it woken, running or waiting for a core, however late it
 // then runs. Before, the guard counted every round unseen for 100 ms. Under the rest of the suite on GitHub's macOS
 // runners (3 cores), 1 or 2 rounds of 20,000 were so, and the macOS job failed in 2 of 61 runs to 2026-12-08, though
@@ -917,7 +918,7 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 	N :: 20_000
 	Said :: struct {
 		loop:         ^nbio.Event_Loop,
-		loop_thread:  Thread_Of,
+		loop_thread:  asleep.Thread_Of,
 		said:         bool, // said, and not yet seen
 		sent:         int, // the rounds whose wake has been sent, its wake_up returned
 		sent_at:      i64, // when the last of them returned, as a time.Tick
@@ -927,7 +928,7 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 		unsaid:       int, // times the system would not say whether the loop's thread was asleep
 		done, failed: bool,
 	}
-	s := Said{loop = nbio.current_thread_event_loop(), loop_thread = this_thread()}
+	s := Said{loop = nbio.current_thread_event_loop(), loop_thread = asleep.this_thread()}
 	sayer := thread.create_and_start_with_poly_data(&s, proc(s: ^Said) {
 		for i in 0 ..< N {
 			for sync.atomic_load(&s.seen) < i {
@@ -958,14 +959,14 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 			sent := sync.atomic_load(&s.sent) > seen
 			sent_ago := time.tick_since(time.Tick{sync.atomic_load(&s.sent_at)})
 			ticking := sync.atomic_load(&s.ticking)
-			asleep, said := thread_asleep(s.loop_thread)
+			is_asleep, said := asleep.thread_asleep(s.loop_thread)
 			if sync.atomic_load(&s.seen) != seen {
 				continue
 			}
 			switch {
 			case !said:
 				sync.atomic_add(&s.unsaid, 1)
-			case sent && sent_ago >= 100 * time.Millisecond && ticking && asleep:
+			case sent && sent_ago >= 100 * time.Millisecond && ticking && is_asleep:
 				sync.atomic_add(&s.lost, 1)
 			case:
 				// Late: woken, and waiting for a core; or not yet sent, or sent only just. Not woken again, so that
@@ -1007,53 +1008,6 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 	if s.late > 0 {
 		log.infof("%d of %d rounds were unseen for 100 ms, and not lost: the loop's thread woken, and waiting for a core, or the wake not yet sent", s.late, N)
 	}
-}
-
-// What loop_loses_no_wake_said_as_it_goes_to_sleep asks of the system: a thread waiting for a semaphore is asleep, and
-// one spinning is not, as the system says on each platform (thread_asleep). Else that test could count no lost wake.
-// Where the system is not asked, that test fails on any round unseen for 100 ms, and there is nothing here to check.
-@(test)
-thread_asleep_says_whether_a_thread_waits :: proc(t: ^testing.T) {
-	when !THREAD_ASLEEP_ASKS {
-		return
-	}
-	Other :: struct {
-		thread:      Thread_Of,
-		ready, go:   sync.Sema,
-		spin, done:  bool,
-	}
-	o: Other
-	other := thread.create_and_start_with_poly_data(&o, proc(o: ^Other) {
-		o.thread = this_thread()
-		sync.sema_post(&o.ready)
-		sync.sema_wait(&o.go)
-		sync.atomic_store(&o.spin, true)
-		for !sync.atomic_load(&o.done) {}
-	}, init_context = context)
-	sync.sema_wait(&o.ready)
-	// Waiting for the semaphore: asleep, once it has gone to sleep on it.
-	asleep, said: bool
-	for start := time.tick_now(); !asleep && time.tick_since(start) < 5 * time.Second; {
-		asleep, said = thread_asleep(o.thread)
-		if !said {
-			break
-		}
-		time.sleep(time.Millisecond)
-	}
-	testing.expectf(t, said && asleep, "a thread waiting for a semaphore: said %v, asleep %v", said, asleep)
-	// Spinning: never asleep, whether it runs or waits for a core.
-	sync.sema_post(&o.go)
-	for !sync.atomic_load(&o.spin) {}
-	for _ in 0 ..< 100 {
-		asleep, said = thread_asleep(o.thread)
-		if !said || asleep {
-			break
-		}
-	}
-	sync.atomic_store(&o.done, true)
-	thread.join(other)
-	thread.destroy(other)
-	testing.expectf(t, said && !asleep, "a thread spinning: said %v, asleep %v", said, asleep)
 }
 
 // An embedded host with nothing under way on its loop, as an app's with only local clients in its process
