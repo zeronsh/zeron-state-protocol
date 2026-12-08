@@ -82,7 +82,7 @@ lines ([docs/services.md](docs/services.md)).
 | two level replicas of 20,000 rows reconnecting | under 400 bytes |
 | one difference among 20,000 | under 6 KB |
 | a streamed token, device to relay to device's screen | 1 ms |
-| a call to another device through a relay | 0.15 ms on one machine; between continents, the ping |
+| a call to another device through a relay | 0.07 ms on one machine, node to node, and 0.09 ms from a local client (`./x bench calls`, below); between continents, the ping |
 | a link | 400 MB/s, one core doing both ends |
 | checking all six platforms | 1 s |
 | building the daemon | 1 s, or 10 s optimised; on an M5 Max, 0.3 s and 4.9 s |
@@ -108,6 +108,26 @@ lines ([docs/services.md](docs/services.md)).
 | opening it again | 11 to 19 ms |
 | a text in 8,000 pieces, opened and put together: unmerged, and as it is kept | 8 ms; 2 ms |
 | one word more in a text that is being written, of 200 words or 100,000 | 0.015 to 0.03 ms |
+
+`./x bench calls`, on a Ryzen 9 5900X that other work shares, each process pinned to an idle core of its own: a call's
+whole round trip, the median of 10,000 after 1,000 to warm, of 16 bytes and of 4 KiB each way. Where the machine was
+busier, every figure, the floors too, was up to twice as long:
+
+| | 16 B | 4 KiB |
+|---|---|---|
+| between two local clients of one embedded host | 3.4 µs | 5.5 µs |
+| from a local client to its host | 2.1 µs | 3.2 µs |
+| from a client in another process to zspd, over its local socket | 27 µs | 31 µs |
+| from that client to another local client of the same zspd | 43 µs | 51 µs |
+| from one node to another through a relay on the same machine, zspd serve | 68 µs | 104 µs |
+| the same, from a local client of the first node | 91 µs | 140 µs |
+| a bare round trip over a Unix socket; over TCP on loopback | 7.5 µs; 16 µs | 12.5 µs; 17 µs |
+
+A call over a socket is mostly the kernel's: a call to zspd is one TCP round trip, and to another of its clients two.
+Through a relay, a call is sealed and opened three times each way, end to end and on each of the two sessions it
+crosses, which at 4 KiB is most of what it adds. With 32 calls under way at once, two local clients make 700,000 a
+second, and a client and its host 1.2 million. The wasm relay under workerd, as the tests run it, takes 2 to 2.5
+times as long as zspd serve.
 
 `./x bench web`, a web device, on 8 cores of an EPYC 9455 under a virtual disk, Node 24 and headless Chrome 151; each figure the median of
 many, and where runs differed, both:
