@@ -5,7 +5,6 @@ package main
 @(require) import "core:strconv"
 @(require) import "core:strings"
 @(require) import "core:slice"
-@(require) import "core:sys/posix"
 import "core:time"
 import "../host"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
@@ -177,24 +176,6 @@ echo_answer :: proc(sp: ^host.Space, call: u64, from: host.Caller, scope: zsp.Sc
 	return &done, .Cancelled
 }
 
-// Each call timed by a clock read through the C library, from the vDSO, as bench/calls/main.odin's is: core:time's is a
-// system call each time on Linux, and would add some 0.8 µs to each.
-@(private = "file")
-calls_tick :: proc "contextless" () -> time.Tick {
-	when ODIN_OS == .Linux {
-		ts: posix.timespec
-		posix.clock_gettime(posix.Clock(4), &ts) // CLOCK_MONOTONIC_RAW, core:time's
-		return {_nsec = i64(ts.tv_sec) * 1e9 + i64(ts.tv_nsec)}
-	} else {
-		return time.tick_now()
-	}
-}
-
-@(private = "file")
-calls_since :: proc "contextless" (start: time.Tick) -> time.Duration {
-	return time.tick_diff(start, calls_tick())
-}
-
 // The calls ZSP_CALLS makes: to another device's "echo", through whatever path there is to it (a relay, run with
 // --no-udp), as bench/calls.py has it.
 @(private = "file")
@@ -278,7 +259,7 @@ calls_phase :: proc(phase: type_of(calls.phase)) {
 	for &b, i in calls.payload {
 		b = byte(i)
 	}
-	calls.began = calls_tick()
+	calls.began = host.tick_now()
 }
 
 // Begins the next call: false if none can be made now.
@@ -290,7 +271,7 @@ calls_next :: proc() -> bool {
 		return false
 	}
 	sp := h.spaces[0]
-	calls.call_at = calls_tick()
+	calls.call_at = host.tick_now()
 	call := host.host_call(sp, calls.to, 1, "echo", calls.payload, &calls.handler)
 	if call == 0 {
 		if calls.phase == .Probe {
@@ -316,12 +297,12 @@ calls_answered :: proc() {
 		}
 		calls_next()
 	case .Sequential:
-		append(&calls.samples, calls_since(calls.call_at))
+		append(&calls.samples, host.tick_since(calls.call_at))
 		if calls.done < calls.count {
 			calls_next()
 			return
 		}
-		calls.sequential = calls_since(calls.began)
+		calls.sequential = host.tick_since(calls.began)
 		if calls.window == 0 {
 			calls_said(0) // none kept under way at once, as when profiling those one after another
 			return
@@ -338,7 +319,7 @@ calls_answered :: proc() {
 		if calls.done < calls.count {
 			return
 		}
-		calls_said(calls_since(calls.began))
+		calls_said(host.tick_since(calls.began))
 	}
 }
 

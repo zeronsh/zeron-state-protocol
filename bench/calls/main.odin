@@ -14,7 +14,7 @@ so; and calls a second with `window` under way at once.
 		has to it
 	floor-serve unix|tcp <path or port>
 	clock
-		what reading the clock costs: core:time's, a system call on Linux, and the C library's, which is not
+		what reading the clock costs: core:time's, a system call on Linux, and host's, from the vDSO, which is not
 	floor unix|tcp <path or port> <calls> <bytes>[+<bytes>...]
 		the least a round trip between two processes can be: a blocking ping-pong of a message on a Unix or loopback TCP
 		socket, with nothing else in the way
@@ -37,17 +37,11 @@ import "../../zsp"
 
 WARM :: 1000
 
-// Each call is timed by a clock read through the C library, from the vDSO: core:time's, on Linux a system call each
-// time (see `clock`), would add some 0.8 µs to each. The same clock as core:time's, CLOCK_MONOTONIC_RAW.
-tick_now :: proc "contextless" () -> time.Tick {
-	ts: posix.timespec
-	posix.clock_gettime(posix.Clock(4), &ts)
-	return {_nsec = i64(ts.tv_sec) * 1e9 + i64(ts.tv_nsec)}
-}
+// Each call is timed by host's clock, as the host and client read it: core:time's is a system call each time on Linux
+// (see `clock`), and would add some 0.8 µs to each.
+tick_now :: host.tick_now
+tick_since :: host.tick_since
 
-tick_since :: proc "contextless" (start: time.Tick) -> time.Duration {
-	return time.tick_diff(start, tick_now())
-}
 WAIT :: 10 * time.Second
 
 main :: proc() {
@@ -504,8 +498,8 @@ floor :: proc(kind, at: string, count: int, sizes: []int) {
 	posix.close(fd)
 }
 
-// What reading the clock costs, in ns: core:time's tick_now, which on Linux is a system call, against the C library's
-// clock_gettime, which the vDSO answers without one.
+// What reading the clock costs, in ns: core:time's tick_now, which on Linux is a system call, against host's, which the
+// vDSO answers without one.
 clock :: proc() {
 	N :: 1_000_000
 	start := time.tick_now()
@@ -514,10 +508,9 @@ clock :: proc() {
 	}
 	odin := time.tick_since(start)
 	start = time.tick_now()
-	ts: posix.timespec
 	for _ in 0 ..< N {
-		posix.clock_gettime(.MONOTONIC, &ts)
+		_ = host.tick_now()
 	}
-	libc := time.tick_since(start)
-	fmt.printfln(`{{"row":"clock","core_time_ns":%.1f,"libc_ns":%.1f}}`, f64(odin) / N, f64(libc) / N)
+	ours := time.tick_since(start)
+	fmt.printfln(`{{"row":"clock","core_time_ns":%.1f,"host_ns":%.1f}}`, f64(odin) / N, f64(ours) / N)
 }

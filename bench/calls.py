@@ -12,7 +12,7 @@ again, --window (32) under way at once. Real processes on real sockets, where th
            Durable Objects under workerd (relay/dev.mjs), as tests/end_to_end.py runs it. From A's host itself
            (ZSP_CALLS, zspd/bench.odin), and from a client of A, as README.md's figure was had
   floor    the least a round trip between two processes can be here: a blocking ping-pong on a Unix socket and on
-           loopback TCP, with nothing else in the way; and what reading the clock costs, by core:time and by the C library
+           loopback TCP, with nothing else in the way; and what reading the clock costs, by core:time and by host (from the vDSO)
 
 --cpus 2,3,4,5 pins each process to a core of its own with taskset: the one calling to the first, zspd (or A) to the
 second, the relay to the third, B to the fourth. zspd and bench-calls are built with -o:speed by ./x bench calls.
@@ -307,7 +307,7 @@ def main():
         subprocess.run(["sudo", "-n", "rm", "-rf", root] if args.perf else ["rm", "-rf", root])
     table(rows)
     if "floor" in only:
-        print(f"  reading the clock: core:time's {clock['core_time_ns']:.0f} ns, the C library's {clock['libc_ns']:.0f} ns")
+        print(f"  reading the clock: core:time's {clock['core_time_ns']:.0f} ns, host's {clock['host_ns']:.0f} ns")
     if args.json:
         with open(args.json, "w") as f:
             json.dump(rows, f, indent=1)
