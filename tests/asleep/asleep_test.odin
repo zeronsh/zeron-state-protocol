@@ -6,8 +6,9 @@ import "core:thread"
 import "core:time"
 
 // What the tests that ask it count on (host's loop_loses_no_wake_said_as_it_goes_to_sleep, client/live's
-// pipes_say_all_a_turn_gives): a thread waiting for a semaphore is asleep, and one spinning is not, as the system says on
-// each platform. Else they could tell no thread asleep. Where the system is not asked, there is nothing here to check.
+// pipes_say_all_a_turn_gives): a thread waiting for a semaphore is asleep, and one spinning is not, as the system says
+// on each platform. Else they could tell no thread asleep. Where the system is not asked, there is nothing here to
+// check.
 @(test)
 says_whether_a_thread_waits :: proc(t: ^testing.T) {
 	when !ASKS {

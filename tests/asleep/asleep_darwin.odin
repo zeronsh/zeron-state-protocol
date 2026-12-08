@@ -1,12 +1,15 @@
 #+build darwin
 package asleep
 
+import "core:time"
+
 foreign import system "system:System"
 
 @(private = "file", default_calling_convention = "c")
 foreign system {
 	mach_thread_self :: proc() -> u32 ---
 	thread_info :: proc(thread: u32, flavor: u32, info: [^]i32, count: ^u32) -> i32 ---
+	pthread_set_qos_class_self_np :: proc(qos: u32, relative_priority: i32) -> i32 ---
 }
 
 // Whether thread_asleep asks the system, here.
@@ -34,4 +37,16 @@ thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 		return
 	}
 	return info[6] == 3 || info[6] == 4, true
+}
+
+// How long this thread has waited for a core, in all, as the system counts it; and whether it said: not here.
+waited_for_a_core :: proc() -> (waited: time.Duration, said: bool) {
+	return
+}
+
+// Has this thread run before others as soon as it may (QOS_CLASS_USER_INTERACTIVE, above the machine's other work),
+// so that what it looks at is looked at while they wait for a core.
+look_first :: proc() {
+	QOS_CLASS_USER_INTERACTIVE :: 0x21
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
 }

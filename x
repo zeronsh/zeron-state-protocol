@@ -318,6 +318,10 @@ test)
 	(tested tests/testlog build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
 	pids="$pids $!:testlog"
 	ran testlog
+	# And what the timing tests ask the system of a thread (tests/asleep): whether it is asleep, and how long it waited for a core.
+	(tested tests/asleep build/asleep-test$EXE $STRICT >build/asleep.log 2>&1 || echo asleep >>build/failed; cat build/asleep.log) &
+	pids="$pids $!:asleep"
+	ran asleep
 	# What a process a node's embedder starts is handed: alone, for it starts one, which shares every descriptor of the
 	# process it was forked from until it execs, the stores of the host's tests beside it among them.
 	(tested host/inherit build/host-inherit-test$EXE $STRICT >build/host-inherit.log 2>&1 || echo host-inherit >>build/failed; cat build/host-inherit.log) &
