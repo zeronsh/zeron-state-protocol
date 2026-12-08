@@ -894,9 +894,21 @@ loop_keeps_a_wake_sent_before_it_sleeps :: proc(t: ^testing.T) {
 }
 
 // Another thread says something, and then wakes the loop, again and again, as the loop's thread looks for it and ticks
-// until it is said: no wake is lost, however it falls against the loop's going to sleep. A guard counts each time the
-// loop sleeps on what was said for 100 ms, as a lost wake, and wakes it. On Windows, before wakes were kept, 31 to 53
-// of 20,000 were lost.
+// until it is said: no wake is lost, however it falls against the loop's going to sleep. A guard counts as a lost wake
+// each time the loop's thread is asleep in its tick on what was said, 100 ms after the wake of it was sent, and wakes it.
+// On Windows, before wakes were kept, 31 to 53 of 20,000 were lost.
+//
+// Lost, not late: what the guard counts is what the system says of the loop's thread (thread_asleep). A wake lost
+// leaves it asleep in its tick for as long; one had leaves it woken, running or waiting for a core, however late it
+// then runs. Before, the guard counted every round unseen for 100 ms. Under the rest of the suite on GitHub's macOS
+// runners (3 cores), 1 or 2 rounds of 20,000 were so, and the macOS job failed in 2 of 61 runs to 2026-12-08, though
+// kqueue keeps every wake (EVFILT_USER). An instrumented copy of this test, run on those runners beside the suite,
+// found what such rounds were: of 37, 34 had the loop's thread woken by its wake and waiting for a core, for up to 289
+// ms; 2 had the sayer's wake_up not yet returned, 140 and 187 ms after it said; and 1 had the loop's thread asleep 0.58
+// ms after its wake returned, the sayer having taken 147 ms to say, and the loop saw it 3 µs on. Of 720 million wakes
+// there none was lost, and checked as each of 184 million returned (36 million beside the suite), the loop's thread was
+// never still asleep. On Linux, whose eventfd keeps every wake, with the test's threads given a core's leftovers, the
+// old guard counted 21 rounds where this one counts none.
 @(test)
 loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -905,11 +917,17 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 	N :: 20_000
 	Said :: struct {
 		loop:         ^nbio.Event_Loop,
+		loop_thread:  Thread_Of,
 		said:         bool, // said, and not yet seen
+		sent:         int, // the rounds whose wake has been sent, its wake_up returned
+		sent_at:      i64, // when the last of them returned, as a time.Tick
+		ticking:      bool, // the loop's thread in a tick
 		seen, lost:   int,
+		late:         int, // rounds unseen for 100 ms, and not lost
+		unsaid:       int, // times the system would not say whether the loop's thread was asleep
 		done, failed: bool,
 	}
-	s := Said{loop = nbio.current_thread_event_loop()}
+	s := Said{loop = nbio.current_thread_event_loop(), loop_thread = this_thread()}
 	sayer := thread.create_and_start_with_poly_data(&s, proc(s: ^Said) {
 		for i in 0 ..< N {
 			for sync.atomic_load(&s.seen) < i {
@@ -919,25 +937,56 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 			}
 			sync.atomic_store(&s.said, true)
 			nbio.wake_up(s.loop)
+			sync.atomic_store(&s.sent_at, time.tick_now()._nsec)
+			sync.atomic_store(&s.sent, i + 1)
 		}
 	}, init_context = context)
 	guard := thread.create_and_start_with_poly_data(&s, proc(s: ^Said) {
-		last, since := sync.atomic_load(&s.seen), time.tick_now()
+		last, since, late := sync.atomic_load(&s.seen), time.tick_now(), false
 		for !sync.atomic_load(&s.done) {
 			time.sleep(10 * time.Millisecond)
-			if seen := sync.atomic_load(&s.seen); seen != last {
-				last, since = seen, time.tick_now()
-			} else if sync.atomic_load(&s.said) && time.tick_since(since) >= 100 * time.Millisecond {
-				sync.atomic_add(&s.lost, 1)
-				nbio.wake_up(s.loop)
-				since = time.tick_now()
+			seen := sync.atomic_load(&s.seen)
+			if seen != last {
+				last, since, late = seen, time.tick_now(), false
+				continue
 			}
+			if !sync.atomic_load(&s.said) || time.tick_since(since) < 100 * time.Millisecond {
+				continue
+			}
+			// Unseen for 100 ms. Lost if the wake of it was sent 100 ms ago, and the loop's thread is in its tick and
+			// asleep, and still on it once the system has said so.
+			sent := sync.atomic_load(&s.sent) > seen
+			sent_ago := time.tick_since(time.Tick{sync.atomic_load(&s.sent_at)})
+			ticking := sync.atomic_load(&s.ticking)
+			asleep, said := thread_asleep(s.loop_thread)
+			if sync.atomic_load(&s.seen) != seen {
+				continue
+			}
+			switch {
+			case !said:
+				sync.atomic_add(&s.unsaid, 1)
+			case sent && sent_ago >= 100 * time.Millisecond && ticking && asleep:
+				sync.atomic_add(&s.lost, 1)
+			case:
+				// Late: woken, and waiting for a core; or not yet sent, or sent only just. Not woken again, so that
+				// a wake lost meanwhile is counted when it has been for 100 ms.
+				if !late {
+					sync.atomic_add(&s.late, 1)
+					late = true
+				}
+				continue
+			}
+			nbio.wake_up(s.loop)
+			since = time.tick_now()
 		}
 	}, init_context = context)
 	start := time.tick_now()
 	for i in 0 ..< N {
 		for !sync.atomic_exchange(&s.said, false) {
-			if nbio.tick() != nil || time.tick_since(start) > 60 * time.Second {
+			sync.atomic_store(&s.ticking, true)
+			err := nbio.tick()
+			sync.atomic_store(&s.ticking, false)
+			if err != nil || time.tick_since(start) > 60 * time.Second {
 				sync.atomic_store(&s.failed, true)
 				break
 			}
@@ -953,7 +1002,58 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 	thread.join(guard)
 	thread.destroy(guard)
 	testing.expectf(t, !s.failed && s.seen == N, "the loop saw %d of %d said", s.seen, N)
-	testing.expectf(t, s.lost == 0, "%d of %d wakes were lost, each until another came 100 ms on", s.lost, N)
+	testing.expectf(t, s.lost == 0, "%d of %d wakes were lost: the loop's thread asleep in its tick 100 ms after the wake was sent, until another came", s.lost, N)
+	testing.expectf(t, s.unsaid == 0, "%d times the system would not say whether the loop's thread was asleep", s.unsaid)
+	if s.late > 0 {
+		log.infof("%d of %d rounds were unseen for 100 ms, and not lost: the loop's thread woken, and waiting for a core, or the wake not yet sent", s.late, N)
+	}
+}
+
+// What loop_loses_no_wake_said_as_it_goes_to_sleep asks of the system: a thread waiting for a semaphore is asleep, and
+// one spinning is not, as the system says on each platform (thread_asleep). Else that test could count no lost wake.
+// Where the system is not asked, that test fails on any round unseen for 100 ms, and there is nothing here to check.
+@(test)
+thread_asleep_says_whether_a_thread_waits :: proc(t: ^testing.T) {
+	when !THREAD_ASLEEP_ASKS {
+		return
+	}
+	Other :: struct {
+		thread:      Thread_Of,
+		ready, go:   sync.Sema,
+		spin, done:  bool,
+	}
+	o: Other
+	other := thread.create_and_start_with_poly_data(&o, proc(o: ^Other) {
+		o.thread = this_thread()
+		sync.sema_post(&o.ready)
+		sync.sema_wait(&o.go)
+		sync.atomic_store(&o.spin, true)
+		for !sync.atomic_load(&o.done) {}
+	}, init_context = context)
+	sync.sema_wait(&o.ready)
+	// Waiting for the semaphore: asleep, once it has gone to sleep on it.
+	asleep, said: bool
+	for start := time.tick_now(); !asleep && time.tick_since(start) < 5 * time.Second; {
+		asleep, said = thread_asleep(o.thread)
+		if !said {
+			break
+		}
+		time.sleep(time.Millisecond)
+	}
+	testing.expectf(t, said && asleep, "a thread waiting for a semaphore: said %v, asleep %v", said, asleep)
+	// Spinning: never asleep, whether it runs or waits for a core.
+	sync.sema_post(&o.go)
+	for !sync.atomic_load(&o.spin) {}
+	for _ in 0 ..< 100 {
+		asleep, said = thread_asleep(o.thread)
+		if !said || asleep {
+			break
+		}
+	}
+	sync.atomic_store(&o.done, true)
+	thread.join(other)
+	thread.destroy(other)
+	testing.expectf(t, said && !asleep, "a thread spinning: said %v, asleep %v", said, asleep)
 }
 
 // An embedded host with nothing under way on its loop, as an app's with only local clients in its process
