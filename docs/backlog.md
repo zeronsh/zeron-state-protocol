@@ -41,6 +41,23 @@ still waits for the making, as for any writes too many (`disk_held_back`). The p
 exception; one seed in eight now cuts power just after the log goes on to segment 1, nothing synced, and catches its
 removal by seed 3.
 
+## The stall test failed on Windows CI, its loop waiting for nothing (found and done 2026-12-08, windows-flush-stall)
+
+Done. Main's run 47940116519 (6a14c94d, #237) failed `the_loop_turns_while_the_log_is_flushed` on Windows: 5 turns while
+the log's flush was held for 300 ms, the longest 116 ms, against 100. Nothing waited for the flush. Probed on Linux,
+each turn of the window is a settle, commit and read of 10 to 50 µs, and a 1 ms wait for the network; no wait for the
+disk's threads, and the log's file is never written, read or flushed by the loop. Starved of its core (16 busy
+processes, the test under SCHED_IDLE), the test failed as on CI, 28 of 30 runs ("3 turns, the longest 109 ms"), every
+slow turn's time in that 1 ms wait, woken late. GitHub's Windows runner starves a thread so among the suite: find's
+budget test, with no wait or read at all, had a slowest turn of 66 to 339 ms in each of 27 Windows runs read (145 ms in
+the same job). #237 changed nothing in the window: the segment is had (`coming` false) before the flush begins, and the
+log does not roll. The real Windows suspect, an append or read waiting behind FlushFileBuffers of the same file, cannot
+be met here either: the hook holds the flush after the real one returned. The test now holds the flush until the loop
+has turned 20 times, however long that takes, and sees any wait for it as it begins (the loop writing, reading or
+flushing the file itself, or waiting for the disk's threads), failing at once; a hang guard of 10 s fails it if
+something no hook sees holds the loop. It fails, at once, with the loop writing the log itself, reading through the
+writer's handle, or draining the file before each write.
+
 ## TLS client (pipe/tls.odin), from Claude reviewer 3's TLS hunt: no security findings
 
 Done on branch `tls-cert-request` (03c56e3, rebased onto main of 2026-11-30, `./x test` passing there), not yet
