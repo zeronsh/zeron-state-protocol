@@ -90,7 +90,7 @@ stream_new :: proc(h: ^Host, socket: net.TCP_Socket) -> ^Stream {
 	net.set_blocking(socket, false)
 	nbio.set_socket_option(socket, .TCP_Nodelay, true)
 	append(&h.streams, s)
-	s.quiet_at = time.tick_now()
+	s.quiet_at = tick_now()
 	s.due = time.tick_add(s.quiet_at, HANDSHAKE_WAIT)
 	h.handshaking += 1
 	stream_listen(s)
@@ -107,7 +107,7 @@ stream_accepted :: proc(op: ^nbio.Operation, h: ^Host) {
 			report(.Warning, "the system has no room for another connection: accepting none for now")
 		}
 		h.accept_paused = true
-		h.accept_resume = time.tick_add(time.tick_now(), ACCEPT_PAUSE)
+		h.accept_resume = time.tick_add(tick_now(), ACCEPT_PAUSE)
 		return
 	}
 	h.accepting = nbio.accept_poly(op.accept.socket, h, stream_accepted)
@@ -268,7 +268,7 @@ stream_bound :: proc(s: ^Stream) {
 		s.dead = true // let go of at once
 		return
 	}
-	s.failing = time.tick_add(time.tick_now(), FAIL_WAIT)
+	s.failing = time.tick_add(tick_now(), FAIL_WAIT)
 	s.host.failing += 1
 }
 
@@ -334,7 +334,7 @@ stream_close :: proc(s: ^Stream) {
 	}
 	free(s.handshake)
 	net.close(s.socket)
-	accept_resume(h, time.tick_now(), closed = true) // a descriptor is free now
+	accept_resume(h, tick_now(), closed = true) // a descriptor is free now
 	delete(s.in_buf)
 	delete(s.pieces)
 	delete(s.out)
@@ -353,7 +353,7 @@ stream_readable :: proc(s: ^Stream) {
 			stream_close(s)
 			return
 		}
-		s.quiet_at = time.tick_now()
+		s.quiet_at = tick_now()
 		s.pinged = false
 		if s.shut {
 			continue // its Close said, or being said: what comes now is only taken off the socket, until the peer hangs up
@@ -851,7 +851,7 @@ dial :: proc(h: ^Host, s: ^Space, key: zsp.Key32, url: string, pinned := true) -
 	}
 	d := new(Dialer)
 	d.host, d.space, d.key, d.source, d.url, d.pinned = h, s, key, source, parsed, pinned
-	d.due = time.tick_now()
+	d.due = tick_now()
 	append(&h.dialers, d)
 	return true
 }
@@ -880,7 +880,7 @@ dialer_deadline :: proc(d: ^Dialer) -> (t: time.Tick, ok: bool) {
 	case .Resolving:
 		// Its thread wakes the loop when the name is known, by nbio.wake_up, which on Windows wakes a loop only if it is
 		// asleep already: so the loop looks again within a while, whatever it is told.
-		return time.tick_add(time.tick_now(), RESOLVE_LOOK), true
+		return time.tick_add(tick_now(), RESOLVE_LOOK), true
 	case .Dialling:
 	}
 	return
@@ -944,7 +944,7 @@ dialers_run :: proc(h: ^Host, now: time.Tick) {
 // time: through two, all that came in by one would go back by the other.
 @(private)
 dialer_twin :: proc(d: ^Dialer) -> bool {
-	now := time.tick_now()
+	now := tick_now()
 	for x in d.host.dialers {
 		if x != d && x.space == d.space && x.key == d.key && dialer_alive(x, now) {
 			return true
@@ -1046,9 +1046,9 @@ dialer_failed :: proc(d: ^Dialer, waited := false) {
 	} else {
 		d.failures += 1
 	}
-	wait += wait * time.Duration(time.tick_now()._nsec % 64) / 128
+	wait += wait * time.Duration(tick_now()._nsec % 64) / 128
 	d.state = .Waiting
-	d.due = time.tick_add(time.tick_now(), wait)
+	d.due = time.tick_add(tick_now(), wait)
 	if debugging() {
 		report(.Debug, "the relay at ", d.source, " again in ", fmt.tprint(wait))
 	}

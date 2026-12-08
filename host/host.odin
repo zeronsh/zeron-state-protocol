@@ -425,12 +425,12 @@ space_close :: proc(s: ^Space) {
 
 @(require_results)
 now_ms :: proc() -> u64 {
-	return u64(time.time_to_unix_nano(time.now()) / 1_000_000)
+	return u64(time.time_to_unix_nano(wall_now()) / 1_000_000)
 }
 
 @(private)
 now_us :: proc() -> pipe.Time {
-	return pipe.Time(time.tick_now()._nsec / 1000)
+	return pipe.Time(tick_now()._nsec / 1000)
 }
 
 // Holds the directory before anything in it is read or written, and lets go of it should anything fail: whoever comes
@@ -540,7 +540,7 @@ host_turn :: proc(h: ^Host, most := nbio.NO_TIMEOUT) -> bool {
 	}
 	wait := most if most == nbio.NO_TIMEOUT else max(most, 0)
 	if due, ok := host_deadline(h); ok {
-		until := max(time.tick_diff(time.tick_now(), due), 0)
+		until := max(time.tick_diff(tick_now(), due), 0)
 		wait = until if wait == nbio.NO_TIMEOUT else min(wait, until) // NO_TIMEOUT is -1: no less than any
 	}
 	if h.more {
@@ -631,7 +631,7 @@ session_end :: proc(session: ^zsp.Session) {
 // Everything that follows from the events of one tick, once.
 @(private)
 host_settle :: proc(h: ^Host) {
-	now := time.tick_now()
+	now := tick_now()
 	ms := now_ms()
 	// First, and then nothing more: whatever has failed may have let the store count as durable what is not, and what
 	// would be said of it is not said.
@@ -764,7 +764,7 @@ host_deadline :: proc(h: ^Host) -> (due: time.Tick, ok: bool) {
 		earliest(&due, &ok, h.sync_due)
 	}
 	if len(h.disk.answers) > 0 {
-		earliest(&due, &ok, time.tick_now())
+		earliest(&due, &ok, tick_now())
 	}
 	for d in h.dialers {
 		if t, set := dialer_deadline(d); set {
@@ -772,22 +772,22 @@ host_deadline :: proc(h: ^Host) -> (due: time.Tick, ok: bool) {
 		}
 	}
 	for s in stores(h) {
-		if t, set := found_deadline(s, time.tick_now()); set {
+		if t, set := found_deadline(s, tick_now()); set {
 			earliest(&due, &ok, t)
 		}
 		if s.retaining {
-			earliest(&due, &ok, time.tick_now())
+			earliest(&due, &ok, tick_now())
 		} else if at := zsp.node_retain_due(&s.node); at != 0 {
 			ms := now_ms()
 			wait := min(at - min(at, ms), 24 * 3600 * 1000) // and looked at again in a day, which is soon enough
-			earliest(&due, &ok, time.tick_add(time.tick_now(), time.Duration(wait) * time.Millisecond))
+			earliest(&due, &ok, time.tick_add(tick_now(), time.Duration(wait) * time.Millisecond))
 		}
 	}
 	if h.accept_paused {
 		earliest(&due, &ok, h.accept_resume)
 	}
 	if inprocs_due(h) {
-		earliest(&due, &ok, time.tick_now()) // said since the loop last looked, or to be said: at once
+		earliest(&due, &ok, tick_now()) // said since the loop last looked, or to be said: at once
 	}
 	if h.handshaking > 0 || h.failing > 0 {
 		for s in h.streams {

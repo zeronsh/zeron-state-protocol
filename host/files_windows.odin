@@ -42,7 +42,7 @@ read_file :: proc(path: string, allocator := context.allocator) -> (data: []byte
 // for all of those, which is no absence.
 file_there :: proc(path: string) -> Read {
 	name := win32.utf8_to_wstring(path, context.temp_allocator)
-	start := time.tick_now()
+	start := tick_now()
 	for {
 		if win32.GetFileAttributesW(name) != win32.INVALID_FILE_ATTRIBUTES {
 			return .Read
@@ -67,7 +67,7 @@ read_file_said :: proc(path: string, allocator := context.allocator) -> (data: [
 	name := win32.utf8_to_wstring(path, context.temp_allocator)
 	handle := win32.INVALID_HANDLE_VALUE
 	err: win32.DWORD
-	start := time.tick_now()
+	start := tick_now()
 	for {
 		handle = win32.CreateFileW(name, win32.GENERIC_READ, win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE | win32.FILE_SHARE_DELETE, nil, win32.OPEN_EXISTING, win32.FILE_ATTRIBUTE_NORMAL, nil)
 		if handle != win32.INVALID_HANDLE_VALUE {
@@ -80,7 +80,7 @@ read_file_said :: proc(path: string, allocator := context.allocator) -> (data: [
 			}
 			continue
 		}
-		if !file_busy(err) || time.tick_since(start) >= busy_wait() {
+		if !file_busy(err) || tick_since(start) >= busy_wait() {
 			break
 		}
 		win32.Sleep(1)
@@ -134,7 +134,7 @@ not_found :: proc(path: string, start: time.Tick) -> Read {
 	FIND_EX_INFO_BASIC :: 1
 	FIND_EX_SEARCH_NAME_MATCH :: 0
 	FIND_FIRST_EX_LARGE_FETCH :: 2
-	if time.tick_since(start) >= busy_wait() {
+	if tick_since(start) >= busy_wait() {
 		return .Failed
 	}
 	dir, base := filepath.split(path)
@@ -342,7 +342,7 @@ rename_file :: proc(handle: win32.HANDLE, to: []u16, replace := true) -> bool {
 	info.size = win32.DWORD(len(to) * 2)
 	copy(([^]u16)(&info.name)[:len(to)], to)
 	posix := true
-	start := time.tick_now()
+	start := tick_now()
 	for {
 		renamed: win32.BOOL
 		if posix {
@@ -360,7 +360,7 @@ rename_file :: proc(handle: win32.HANDLE, to: []u16, replace := true) -> bool {
 			posix = false // not on this system or file system: as Windows always did, then
 			continue
 		}
-		if !file_busy(err) || time.tick_since(start) >= busy_wait() || handle_deleted(handle) {
+		if !file_busy(err) || tick_since(start) >= busy_wait() || handle_deleted(handle) {
 			return false
 		}
 		win32.Sleep(1) // which the system's tick may make longer: the time waited is what is counted
@@ -438,11 +438,11 @@ dir_lock :: proc(path: string) -> (lock: Dir_Lock, held: Hold) {
 		}
 	}
 	handle := win32.INVALID_HANDLE_VALUE
-	start := time.tick_now()
+	start := tick_now()
 	for {
 		// The link itself, should it be one, which is then refused: never followed to wherever it leads.
 		handle = win32.CreateFileW(name, win32.GENERIC_READ | win32.GENERIC_WRITE, win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE, nil, win32.OPEN_ALWAYS, win32.FILE_ATTRIBUTE_NORMAL | win32.FILE_FLAG_OPEN_REPARSE_POINT, nil)
-		if handle != win32.INVALID_HANDLE_VALUE || !file_busy(win32.GetLastError()) || time.tick_since(start) >= FILE_BUSY_WAIT {
+		if handle != win32.INVALID_HANDLE_VALUE || !file_busy(win32.GetLastError()) || tick_since(start) >= FILE_BUSY_WAIT {
 			break
 		}
 		win32.Sleep(1)

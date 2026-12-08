@@ -3,6 +3,7 @@ package client
 import "core:slice"
 import "core:strings"
 import "core:time"
+import hp "../host"
 import "../zsp"
 
 // A call: a stream of messages each way. What comes is credited back, so that more may, once `on_data` is done with it;
@@ -69,7 +70,7 @@ call_make :: proc(c: ^Client, id: u64, side: u8, device: Device_Id, method: stri
 		method = strings.clone(method),
 		credit = CALL_WINDOW,
 		window = CALL_WINDOW,
-		since  = time.tick_now(),
+		since  = hp.tick_now(),
 	}
 	if side == 0 {
 		c.calls[id] = call
@@ -266,12 +267,12 @@ consume :: proc(c: ^Client, call: ^Call, n: int) {
 	credit := n
 	call.used += n
 	if call.used >= call.window {
-		if time.tick_since(call.since) < WINDOW_QUICK && call.window < WINDOW_MOST {
+		if hp.tick_since(call.since) < WINDOW_QUICK && call.window < WINDOW_MOST {
 			credit += call.window
 			call.window *= 2
 		}
 		call.used = 0
-		call.since = time.tick_now()
+		call.since = hp.tick_now()
 	}
 	w: [dynamic]byte
 	w.allocator = context.temp_allocator

@@ -78,7 +78,7 @@ host_call :: proc(sp: ^Space, device: zsp.Key32, scope: zsp.Scope, method: strin
 	}
 	call := zsp.node_call_method(&sp.node, device, scope, method, first, urgency)
 	if call != 0 {
-		append(&sp.calls, Host_Call{call = call, handler = handler, window = zsp.CALL_WINDOW, since = time.tick_now()})
+		append(&sp.calls, Host_Call{call = call, handler = handler, window = zsp.CALL_WINDOW, since = tick_now()})
 	}
 	return call
 }
@@ -140,12 +140,12 @@ call_consumed :: proc(sp: ^Space, call: u64, n: int) {
 	c.used += n
 	if c.used >= c.window {
 		// A reader that keeps up gets a longer window, so that a long path is kept full.
-		if time.tick_since(c.since) < WINDOW_QUICK && c.window < WINDOW_MOST {
+		if tick_since(c.since) < WINDOW_QUICK && c.window < WINDOW_MOST {
 			credit += c.window
 			c.window *= 2
 		}
 		c.used = 0
-		c.since = time.tick_now()
+		c.since = tick_now()
 	}
 	w: [10]byte
 	zsp.node_flow(&sp.node, call, .Credit, w[:varint_put(w[:], u64(credit))])
@@ -194,7 +194,7 @@ host_method :: proc(data: rawptr, call: u64, from: zsp.Caller_Info, scope: zsp.S
 		return .Unserved
 	}
 	// Recorded first: whatever the answer says at once is said within the call.
-	append(&sp.calls, Host_Call{call = call, window = zsp.CALL_WINDOW, since = time.tick_now()})
+	append(&sp.calls, Host_Call{call = call, window = zsp.CALL_WINDOW, since = tick_now()})
 	handler, fault := answer(sp, call, {from.device, from.local, from.who}, scope, first)
 	c := host_call_find(sp, call)
 	if handler == nil {

@@ -65,7 +65,7 @@ relayed_reach :: proc(data: rawptr, device: zsp.Key32) -> ^zsp.Session {
 	}
 	relayed_wire(r)
 	r.knocks = RELAY_KNOCKS
-	r.next_knock = time.tick_now()
+	r.next_knock = tick_now()
 	r.used = r.next_knock
 	append(&sp.relayed, r)
 	return r.session
@@ -144,7 +144,7 @@ relayed_input :: proc(data: rawptr, relay: u32, from: zsp.Key32, packet: []byte)
 		r.link = new(pipe.Link)
 		r.link^ = l
 		relayed_wire(r)
-		r.used = time.tick_now()
+		r.used = tick_now()
 		append(&sp.relayed, r)
 		relayed_hello(r)
 		return
@@ -165,7 +165,7 @@ relayed_input :: proc(data: rawptr, relay: u32, from: zsp.Key32, packet: []byte)
 			}
 			// Newest yet, and genuine: answer by the relay it came through.
 			r.via = relay
-			r.used = time.tick_now()
+			r.used = tick_now()
 			r.knocks = 0
 			if !r.proven {
 				r.proven = true
@@ -280,7 +280,7 @@ relayed_flush :: proc(r: ^Relayed) {
 			return
 		}
 		zsp.node_post_link(&r.space.node, r.via, r.device, packet) // or dropped, as a relay may
-		r.used = time.tick_now()
+		r.used = tick_now()
 	}
 }
 

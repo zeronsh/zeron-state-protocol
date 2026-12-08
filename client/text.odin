@@ -2,6 +2,7 @@ package client
 
 import "core:slice"
 import "core:time"
+import hp "../host"
 import "../zsp"
 
 // An editor of a text column of a row. What it types shows here at once, reaches everyone watching as it is typed, and
@@ -104,7 +105,7 @@ editor_sealed :: proc(e: ^Editor, timeout: time.Duration) -> (ok: bool, why: str
 	w := new(W)
 	defer free(w)
 	w.e = e
-	start := time.tick_now()
+	start := hp.tick_now()
 	// What was typed before the row was here is sealed once it is.
 	wait_until(c, proc(data: rawptr) -> bool {return !(^W)(data).e.waiting}, w, timeout)
 	if e.waiting {
@@ -122,7 +123,7 @@ editor_sealed :: proc(e: ^Editor, timeout: time.Duration) -> (ok: bool, why: str
 		w := (^W)(data)
 		w.told, w.out = true, out
 	}, w)
-	if wait_until(c, proc(data: rawptr) -> bool {return (^W)(data).told}, w, timeout - time.tick_since(start)) {
+	if wait_until(c, proc(data: rawptr) -> bool {return (^W)(data).told}, w, timeout - hp.tick_since(start)) {
 		return w.out.ok, w.out.why
 	}
 	for &b in c.barriers {
@@ -431,7 +432,7 @@ on_live :: proc(c: ^Client, r: ^zsp.Reader) {
 			return
 		}
 		ts := text_slot(row, slot)
-		ts.live_at = time.tick_now()
+		ts.live_at = hp.tick_now()
 		if !ts.expiring {
 			ts.expiring = true
 			expire(c, id, slot)
@@ -465,7 +466,7 @@ expire :: proc(c: ^Client, id: Id, slot: u8) {
 		if ts.text == nil || !provisional(ts.text) {
 			ts.expiring = false
 			ts.live_at = {}
-		} else if time.tick_since(ts.live_at) >= LIVE_WAIT {
+		} else if hp.tick_since(ts.live_at) >= LIVE_WAIT {
 			ts.expiring = false
 			rebuild(c, row, slot)
 			row_place(c, row)
