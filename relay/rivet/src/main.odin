@@ -17,9 +17,6 @@ import "core:fmt"
 import "core:log"
 import "core:net"
 import "core:os"
-import "core:strconv"
-import "core:sys/posix"
-import "core:thread"
 import "libs:odinlibs/async"
 import "libs:rivet"
 import "libs:zsp/zsp"
@@ -30,7 +27,7 @@ token: string
 
 main :: proc() {
 	context.logger = log.create_file_logger(os.stderr, .Info if os.get_env("LOG_DEBUG", context.temp_allocator) == "" else .Debug)
-	files_before, files := raise_file_limit()
+	files_before, files := relay.raise_file_limit()
 	if files_before != files {
 		log.infof("zsp-relay: descriptors: at most %d open, raised from %d", files, files_before)
 	}
@@ -38,24 +35,24 @@ main :: proc() {
 	stop: net.TCP_Socket
 	stopping := false
 	if at != "" {
-		stop, stopping = stop_signals() // before any thread is started
+		stop, stopping = relay.stop_signals() // before any thread is started
 	}
-	secret, ok := parse_secret(os.get_env("RELAY_SECRET", context.allocator))
+	secret, ok := relay.parse_key(os.get_env("RELAY_SECRET", context.allocator))
 	if !ok {
 		fmt.eprintln("RELAY_SECRET must be 64 hex digits: openssl rand -hex 32")
 		os.exit(2)
 	}
 	// Every space's disk in this process shares these budgets.
-	pool := sd.Pool{pages_most = number("PAGES_KEPT"), blocks_most = number("LOG_KEPT")}
+	pool := sd.Pool{pages_most = relay.env_number("PAGES_KEPT"), blocks_most = relay.env_number("LOG_KEPT")}
 	c := relay.Config {
 		secret       = secret,
-		quiet_ms     = number("QUIET_MS"),
-		quiet_tail   = u64(number("QUIET_TAIL")),
-		handshake_ms = number("HANDSHAKE_MS"),
-		unready_most = number("UNREADY_MOST"),
-		sockets_most = number("SOCKETS_MOST"),
+		quiet_ms     = relay.env_number("QUIET_MS"),
+		quiet_tail   = u64(relay.env_number("QUIET_TAIL")),
+		handshake_ms = relay.env_number("HANDSHAKE_MS"),
+		unready_most = relay.env_number("UNREADY_MOST"),
+		sockets_most = relay.env_number("SOCKETS_MOST"),
 		pool         = &pool,
-		options      = {sleep_timeout_ms = number("SLEEP_MS")},
+		options      = {sleep_timeout_ms = relay.env_number("SLEEP_MS")},
 	}
 	token = os.get_env("ACCESS_TOKEN", context.allocator)
 	if token != "" {
@@ -77,37 +74,20 @@ main :: proc() {
 	} else {
 		log.info("zsp-relay: no RIVET_ENVOY_STATE: a process started after this one is killed has its actors back only once the engine holds this one lost (40 s)")
 	}
-	key := relay.public_key(secret)
-	front := relay.Front {
-		engine     = config.endpoint,
-		token      = config.token,
-		namespace  = config.namespace,
-		pool       = config.pool,
-		key        = key,
-		most       = number("FRONT_MOST"),
-		per_client = number("FRONT_PER_CLIENT"),
-		files      = files,
-	}
-	front.spaces_per_minute = per_minute("FRONT_SPACES_PER_MINUTE", "one client")
-	front.all_spaces_per_minute = per_minute("FRONT_ALL_SPACES_PER_MINUTE", "devices in all")
-	if trusted := os.get_env("FRONT_TRUSTED", context.allocator); trusted != "" {
-		list, parsed := relay.parse_trusted(trusted)
-		if !parsed {
-			fmt.eprintln("FRONT_TRUSTED is the addresses of proxies before the front, as addresses or CIDR blocks: 10.0.0.0/8,::1, say")
-			os.exit(2)
-		}
-		front.trusted = list
-	}
-	if stopping {
-		front.stop = stop
-	}
+	front: relay.Front
 	if at != "" {
-		listen, parsed := net.parse_endpoint(at)
-		if !parsed {
-			fmt.eprintln("FRONT is where the front listens, as host:port: 0.0.0.0:8787, say")
+		problem: string
+		front, problem = relay.front_from_env(config, relay.public_key(secret))
+		if problem != "" {
+			fmt.eprintln(problem)
 			os.exit(2)
 		}
-		front.listen = listen
+		front.files = files
+		if stopping {
+			front.stop = stop
+		}
+	} else {
+		front.key = relay.public_key(secret)
 	}
 	result, failed := async.run(serve, &registry, config, front, at != "")
 	if failed != nil || !result {
@@ -140,92 +120,4 @@ serve :: proc(registry: ^rivet.Registry, config: rivet.Config, front: relay.Fron
 		return false
 	}
 	return true
-}
-
-// SIGTERM and SIGINT are taken by a thread of this program's before rivet's handler has them: the front is told, through
-// the socket returned, and takes no more connections; once it says its listener is closed (or STOP_ACK_MS has passed),
-// the signal is raised again, in that thread, for whatever handles it then (rivet's, which drains, once serving): so
-// the front has stopped taking connections before the actors drain, and before the program can end. A signal after the
-// first is raised again at once. Both are blocked here, before any other thread is started, and so in every thread but
-// that one.
-stop_signals :: proc() -> (stop: net.TCP_Socket, ok: bool) {
-	// How long the front has to close its listener before the program goes on stopping without it.
-	STOP_ACK_MS :: 5000
-	pair, made := stop_pair()
-	if !made {
-		log.warnf("cannot watch for SIGTERM: %s; the front takes connections until the program ends", posix.strerror(posix.errno()))
-		return
-	}
-	set := stop_set()
-	if posix.pthread_sigmask(.BLOCK, &set, nil) != .NONE {
-		log.warn("cannot watch for SIGTERM; the front takes connections until the program ends")
-		return
-	}
-	watcher := thread.create_and_start_with_poly_data(pair[1], proc(tell: posix.FD) {
-		set := stop_set()
-		told := false
-		for {
-			signal: posix.Signal
-			if posix.sigwait(&set, &signal) != .NONE {
-				continue
-			}
-			if !told {
-				told = true
-				one := u8(1)
-				posix.write(tell, &one, 1)
-				heard := posix.pollfd{fd = tell, events = {.IN}}
-				if posix.poll(&heard, 1, STOP_ACK_MS) == 1 {
-					posix.read(tell, &one, 1)
-				}
-			}
-			// Pending for this thread alone, and handled as this thread lets it through.
-			just: posix.sigset_t
-			posix.sigemptyset(&just)
-			posix.sigaddset(&just, signal)
-			posix.pthread_kill(posix.pthread_self(), signal)
-			posix.pthread_sigmask(.UNBLOCK, &just, nil)
-			posix.pthread_sigmask(.BLOCK, &just, nil)
-		}
-	})
-	if watcher == nil {
-		posix.pthread_sigmask(.UNBLOCK, &set, nil)
-		return
-	}
-	return net.TCP_Socket(pair[0]), true
-}
-
-stop_set :: proc() -> (set: posix.sigset_t) {
-	posix.sigemptyset(&set)
-	posix.sigaddset(&set, .SIGTERM)
-	posix.sigaddset(&set, .SIGINT)
-	return
-}
-
-parse_secret :: proc(text: string) -> (secret: zsp.Key32, ok: bool) {
-	if len(text) != 64 {
-		return
-	}
-	bytes := zsp.hex_decode(transmute([]byte)text, context.temp_allocator) or_return
-	copy(secret[:], bytes)
-	return secret, true
-}
-
-// A setting from the environment, or 0 for its default.
-// How many spaces may be connected to within a minute: 0 (the front's default) if unset, -1 for any number (0).
-per_minute :: proc(name, who: string) -> int {
-	text := os.get_env(name, context.temp_allocator)
-	if text == "" {
-		return 0
-	}
-	n, parsed := strconv.parse_int(text, 10)
-	if !parsed || n < 0 {
-		fmt.eprintfln("%s is how many spaces %s may connect to within a minute: 0 for any number", name, who)
-		os.exit(2)
-	}
-	return n if n > 0 else -1
-}
-
-number :: proc(name: string) -> int {
-	n, _ := strconv.parse_int(os.get_env(name, context.temp_allocator))
-	return max(n, 0)
 }

@@ -1,4 +1,4 @@
-package main
+package zsp_rivet
 
 import "core:sys/posix"
 

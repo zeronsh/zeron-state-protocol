@@ -3,12 +3,15 @@ package zsp_rivet
 import "core:container/queue"
 import "core:fmt"
 import "core:net"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "libs:odinlibs/async"
+import "libs:rivet"
+import "libs:zsp/zsp"
 import "../../../tests/testlog"
 
 // How long any test here may run before it fails, so that one that would wait for ever says which it is: each takes a
@@ -859,4 +862,55 @@ front_holds_a_48s_connections :: proc(t: ^testing.T) {
 	for i in 0 ..< 2 * FRONT_NETWORK_TIMES + 2 {
 		testing.expect(t, front_admit(f, address(fmt.tprintf("198.51.%d.1", i / 2))), "IPv4 by address alone")
 	}
+}
+
+// A front as its program's environment says: FRONT and the limits read, the engine and key given, and a setting that is
+// not one said rather than taken for its default.
+@(test)
+front_reads_its_environment :: proc(t: ^testing.T) {
+	NAMES :: [?]string{"FRONT", "FRONT_MOST", "FRONT_SPACES_PER_MINUTE", "FRONT_TRUSTED"}
+	before: [len(NAMES)]Maybe(string)
+	for name, i in NAMES {
+		if value, had := os.lookup_env(name, context.temp_allocator); had {
+			before[i] = value
+		}
+	}
+	defer for name, i in NAMES {
+		if value, had := before[i].?; had {
+			os.set_env(name, value)
+		} else {
+			os.unset_env(name)
+		}
+	}
+	key := zsp.Key32{1 = 7}
+	engine := rivet.Config{endpoint = "http://engine:6420", token = "t", namespace = "n", pool = "p"}
+
+	os.set_env("FRONT", "127.0.0.1:8787")
+	os.set_env("FRONT_MOST", "12")
+	os.set_env("FRONT_SPACES_PER_MINUTE", "0")
+	os.set_env("FRONT_TRUSTED", "10.0.0.0/8")
+	f, problem := front_from_env(engine, key, context.temp_allocator)
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, net.endpoint_to_string(f.listen, context.temp_allocator), "127.0.0.1:8787")
+	testing.expect_value(t, f.engine, "http://engine:6420")
+	testing.expect_value(t, f.token, "t")
+	testing.expect_value(t, f.pool, "p")
+	testing.expect_value(t, f.key, key)
+	testing.expect_value(t, f.most, 12)
+	testing.expect_value(t, f.spaces_per_minute, -1) // 0 is any number
+	testing.expect_value(t, len(f.trusted), 1)
+
+	os.set_env("FRONT_SPACES_PER_MINUTE", "-3")
+	_, problem = front_from_env(engine, key, context.temp_allocator)
+	testing.expect(t, problem != "", "a negative number of spaces is not taken for the default")
+	os.set_env("FRONT_SPACES_PER_MINUTE", "0")
+
+	os.set_env("FRONT", "nowhere")
+	_, problem = front_from_env(engine, key, context.temp_allocator)
+	testing.expect(t, problem != "", "FRONT that is no host:port is said")
+
+	k, ok := parse_key("0700000000000000000000000000000000000000000000000000000000000000")
+	testing.expect(t, ok && k[0] == 7)
+	_, ok = parse_key("07")
+	testing.expect(t, !ok)
 }

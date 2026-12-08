@@ -11,6 +11,7 @@ pieces, keeping a connection across sleeps) is [../conn](../conn), which the rel
 
 ```
 src/      the program: reads its environment, serves the actors, and the front
+front/    the front as a program of its own, in front of actors served elsewhere
 relay/    the actor: who may connect, when to settle, checkpoint and sleep; sql.odin, the SQL it keeps the space with;
           front.odin, the address devices are given
 disk/     zsp.Disk over a database a round trip away, with a fake one its tests use
@@ -54,6 +55,22 @@ systems only, as rivet does. Its first line is the relay's key, which devices pi
 Who may use it is an `Authenticate` proc in `relay.Config`, as `authenticate` is for the relay on Durable Objects: it runs
 on a task of its own and may wait, on an HTTP request say, while other devices' traffic goes on. src/main.odin's checks
 `ACCESS_TOKEN`.
+
+### The front on its own
+
+The front can run as a program of its own, beside actors that another program serves: zsp-relay-rivet, or an app's own
+that registers the relay (`relay.register`) among its actors. It is to the relay on Rivet what the Worker is to the relay
+on Durable Objects, and deploys as one would: a public service in front of the engine's pool, which itself takes no
+connection from devices.
+
+```sh
+cd relay/rivet && opm build front -out:build/zsp-relay-front
+RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=dev RELAY_KEY=<the relay's key> FRONT=0.0.0.0:8787 build/zsp-relay-front
+```
+
+`RELAY_KEY` is the relay's public key (64 hex digits, as the relay says it on its first line), which `GET /` answers:
+the front never needs the secret. It reads `RIVET_*`, `FRONT` and the `FRONT_*` settings below as zsp-relay-rivet does,
+from the same code (`relay.front_from_env`), and stops taking connections as it is told to stop (SIGTERM, SIGINT).
 
 ## Addresses
 
