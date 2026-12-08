@@ -86,7 +86,7 @@ ticks: Ticks
 @(private)
 ticks_woke :: #force_inline proc() {
 	when TICKS {
-		now := time.tick_now()
+		now := tick_now()
 		if !ticks.began {
 			ticks.began, ticks.first = true, now
 		}
@@ -102,7 +102,7 @@ ticks_woke :: #force_inline proc() {
 @(private)
 ticks_mark :: #force_inline proc(phase: Tick_Phase) {
 	when TICKS {
-		now := time.tick_now()
+		now := tick_now()
 		ticks.cur.phases[phase] += time.tick_diff(ticks.mark, now)
 		ticks.mark = now
 	}
@@ -175,7 +175,7 @@ ticks_end :: proc() {
 @(private)
 ticks_disk :: #force_inline proc(kind: Tick_Disk, since: time.Tick) {
 	when TICKS {
-		d := time.tick_since(since)
+		d := tick_since(since)
 		ticks.cur.disk[kind] += d
 		ticks.cur.asked[kind] += 1
 		ticks.disk[kind] += d
@@ -188,7 +188,7 @@ ticks_disk :: #force_inline proc(kind: Tick_Disk, since: time.Tick) {
 @(private)
 ticks_now :: #force_inline proc() -> (t: time.Tick) {
 	when TICKS {
-		t = time.tick_now()
+		t = tick_now()
 	}
 	return
 }

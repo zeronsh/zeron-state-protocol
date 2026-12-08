@@ -573,7 +573,7 @@ peer_heard :: proc(p: ^Peer, l: ^pipe.Link, from: pipe.Address, local: [16]byte,
 	}
 	pipe.path_answered(&p.path, l, from)
 	p.far = !address_near(p.space.host, p.path.address)
-	p.used = time.tick_now()
+	p.used = tick_now()
 	p.answered = p.used
 	if l.state == .Closed {
 		if l == p.link {
@@ -755,11 +755,11 @@ links_greet :: proc(s: ^Space, online: []zsp.Key32) {
 peer_offer :: proc(p: ^Peer) {
 	h := p.space.host
 	u := &h.udp
-	if p.ever_tried && time.tick_since(p.tried) < RETRY_AFTER {
+	if p.ever_tried && tick_since(p.tried) < RETRY_AFTER {
 		return
 	}
 	p.ever_tried = true
-	p.tried = time.tick_now()
+	p.tried = tick_now()
 	p.owed = true
 	u.v6_stale = true // read afresh before its candidates are told, or it is knocked on
 	if u.have_stun && !u.asking {
@@ -845,7 +845,7 @@ peer_knock :: proc(p: ^Peer) {
 		peer_untold(p)
 	}
 	p.knocks = KNOCKS
-	p.next_knock = time.tick_now()
+	p.next_knock = tick_now()
 }
 
 BEACON :: pipe.Type(0x44)
@@ -908,13 +908,13 @@ beacon_heard :: proc(h: ^Host, packet: []byte, from: pipe.Address) {
 			if new && len(p.candidates) < MAX_CANDIDATES {
 				append(&p.candidates, at)
 			}
-			if !peer_dials(p) && (new || time.tick_since(p.heard) >= ANNOUNCE_AFTER / 2) {
-				p.heard = time.tick_now()
+			if !peer_dials(p) && (new || tick_since(p.heard) >= ANNOUNCE_AFTER / 2) {
+				p.heard = tick_now()
 				beacon_send(s, at)
 			}
 			return
 		}
-		p.heard = time.tick_now()
+		p.heard = tick_now()
 		clear(&p.candidates)
 		append(&p.candidates, at)
 		if !peer_dials(p) {
@@ -936,7 +936,7 @@ peer_suspect :: proc(p: ^Peer, at: pipe.Address) {
 	if p.suspect != {} || p.link == nil {
 		return // being looked into already
 	}
-	p.suspect, p.suspect_at = time.tick_now(), at
+	p.suspect, p.suspect_at = tick_now(), at
 	pipe.link_poke(p.link)
 }
 
@@ -960,7 +960,7 @@ peer_silent :: proc(p: ^Peer) {
 		peer_untold(p)
 	}
 	p.reknocks = KNOCKS
-	p.next_reknock = time.tick_now()
+	p.next_reknock = tick_now()
 }
 
 // Announces this device to the local network. Call at start, and when the network changes. A broadcast may be
@@ -968,7 +968,7 @@ peer_silent :: proc(p: ^Peer) {
 links_announce :: proc(h: ^Host) {
 	if h.udp.open && !h.relay {
 		h.udp.announces = ANNOUNCES
-		h.udp.announce = time.tick_now()
+		h.udp.announce = tick_now()
 		h.udp.v6_stale = true
 	}
 }
@@ -1000,7 +1000,7 @@ links_run :: proc(h: ^Host) {
 	if u.v6_stale && !h.relay {
 		_ = udp_v6(h) // here, where no socket is being read, which it may let go of
 	}
-	now := time.tick_now()
+	now := tick_now()
 	announce_run(h, now)
 	if u.asking && time.tick_diff(u.asked, now) > STUN_WAIT {
 		u.asking = false
@@ -1109,7 +1109,7 @@ links_flush :: proc(h: ^Host) {
 			}
 			b.sizes[b.n] = len(packet)
 			b.n += 1
-			p.used = time.tick_now()
+			p.used = tick_now()
 			if b.n == UDP_BATCH {
 				udp_send_batch(h, &b, p.path.address, p.path.via)
 			}

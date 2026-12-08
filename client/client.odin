@@ -348,9 +348,9 @@ wait_until :: proc(c: ^Client, done: proc(data: rawptr) -> bool, data: rawptr, t
 	if !may_wait(c) {
 		return done(data)
 	}
-	start := time.tick_now()
+	start := hp.tick_now()
 	for !done(data) {
-		left := timeout - time.tick_since(start)
+		left := timeout - hp.tick_since(start)
 		if left <= 0 {
 			return false
 		}
@@ -974,7 +974,7 @@ heard :: proc(c: ^Client, stamp: [16]byte) {
 
 @(private)
 now_ms :: proc() -> u64 {
-	return u64(time.time_to_unix_nano(time.now()) / 1_000_000)
+	return u64(time.time_to_unix_nano(hp.wall_now()) / 1_000_000)
 }
 
 // A stamp, as of now, or of a time read once for many, as a change's are.
