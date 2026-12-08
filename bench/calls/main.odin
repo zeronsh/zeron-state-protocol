@@ -376,7 +376,7 @@ socket :: proc(address, token_file: string, count, window: int, sizes: []int, de
 floor_socket :: proc(kind, at: string) -> (fd: posix.FD, addr: posix.sockaddr_storage, size: posix.socklen_t) {
 	switch kind {
 	case "unix":
-		fd = posix.socket(.UNIX, .STREAM)
+		fd = floor_fd(.UNIX)
 		un := (^posix.sockaddr_un)(&addr)
 		un.sun_family = .UNIX
 		path := transmute([]byte)at
@@ -386,7 +386,7 @@ floor_socket :: proc(kind, at: string) -> (fd: posix.FD, addr: posix.sockaddr_st
 		mem.copy(&un.sun_path[0], raw_data(path), len(path))
 		size = posix.socklen_t(size_of(posix.sockaddr_un))
 	case "tcp":
-		fd = posix.socket(.INET, .STREAM)
+		fd = floor_fd(.INET)
 		in4 := (^posix.sockaddr_in)(&addr)
 		in4.sin_family = .INET
 		port := number(at)
@@ -447,7 +447,7 @@ floor_serve :: proc(kind, at: string) {
 	}
 	fmt.println("listening")
 	os.flush(os.stdout)
-	conn := posix.accept(fd, nil, nil)
+	conn := floor_accept(fd)
 	if conn < 0 {
 		fail("could not accept")
 	}

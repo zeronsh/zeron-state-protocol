@@ -32,8 +32,8 @@ a CreateProcess in another thread may come between. So this fails on:
 
 - core:os's `.Inheritable` (or `O_INHERITABLE`), wherever it is named;
 - a call of core:sys/posix or core:sys/linux that makes a descriptor and can make it close-on-exec (open, openat,
-  socket, socketpair, accept4, eventfd, pipe2, dup3, epoll_create1, inotify_init1, timerfd_create, memfd_create,
-  signalfd4, fanotify_init, userfaultfd, perf_event_open, posix_openpt, ...), or an accept, openat or socket of
+  socket, socketpair, accept4 (and core:sys/linux's accept, which is accept4), eventfd, pipe2, dup3, epoll_create1,
+  inotify_init1, timerfd_create, memfd_create, signalfd4, fanotify_init, userfaultfd, perf_event_open, posix_openpt, ...), or an accept, openat or socket of
   core:sys/linux/uring, whose flags do not add a CLOEXEC (CLOEXEC, SOCK_CLOEXEC, POSIX_SOCK_CLOEXEC, ...): in the call,
   or in what a name given there is assigned (or incl'd) in the same procedure or at the file's top; and on one that
   takes it away (`- {.CLOEXEC}`, `&~`, `-=`, excl) anywhere it is looked for. Not pidfd_open, pidfd_getfd,
@@ -602,6 +602,7 @@ def trunc_uses(toks, os_names):
 # Calls of core:sys/posix and core:sys/linux that make a descriptor and can make it close-on-exec as they do: each to
 # say so in its flags, by a name with CLOEXEC in it (CLOEXEC, O_CLOEXEC, SOCK_CLOEXEC, POSIX_SOCK_CLOEXEC, EPOLL_CLOEXEC,
 # IN_CLOEXEC, TFD_CLOEXEC, MFD_CLOEXEC, FAN_CLOEXEC, PERF_FLAG_FD_CLOEXEC, ...), added and not taken away.
+# core:sys/linux's accept is accept4, its flags the last argument (default none): one that can, then, as accept4.
 CLOEXEC_CALLS = {"open", "openat", "openat2", "socket", "socketpair", "accept4", "eventfd", "pipe2", "dup3",
                  "epoll_create1", "inotify_init1", "timerfd_create", "memfd_create", "signalfd4", "fanotify_init",
                  "userfaultfd", "perf_event_open", "posix_openpt", "open_by_handle_at", "mkostemp"}
@@ -752,6 +753,7 @@ def inherit_uses(path, toks, stmts, named, oses, lines=()):
     linker = any(("/" + rel).find("/" + d + "/") >= 0 for d in SOCKET_DIRS)
     os_names = set(n for n, p in named.items() if p == "core:os")
     sys_names = set(n for n, p in named.items() if p in ("core:sys/posix", "core:sys/linux"))
+    linux_names = set(n for n, p in named.items() if p == "core:sys/linux")
     net_names = set(n for n, p in named.items() if p == "core:net")
     win_names = set(n for n, p in named.items() if p == "core:sys/windows")
     uring_names = set(n for n, p in named.items() if p == "core:sys/linux/uring")
@@ -776,7 +778,7 @@ def inherit_uses(path, toks, stmts, named, oses, lines=()):
         scope = (body[0], body[1]) if body else None
         if owner in sys_names and text in CLOEXEC_CALLS | NO_CLOEXEC_CALLS and not call:
             what = f"{owner}.{text} named but to call it: what it makes through another name is not seen to be close-on-exec"
-        elif owner in sys_names and text in CLOEXEC_CALLS and call:
+        elif owner in sys_names and (text in CLOEXEC_CALLS or (owner in linux_names and text == "accept")) and call:
             close = matching(toks, i + 1)
             if not says_cloexec(toks, stmts, i + 2, close, scope):
                 if darwin and text in ("socket", "socketpair", "accept4") and not cloexec_in(toks, i + 2, close)[1]:
@@ -2424,6 +2426,10 @@ m1 :: proc(name: cstring) {
 	_, _ = linux.dup3(0, 1, {.CLOEXEC})
 	pair: [2]linux.Fd
 	_ = linux.socketpair(.UNIX, .STREAM, .HOPOPT, &pair) // use inherit
+	any_addr: linux.Sock_Addr_Any
+	_, _ = linux.accept(0, &any_addr) // use inherit
+	_, _ = linux.accept(0, &any_addr, {}) // use inherit
+	_, _ = linux.accept(0, &any_addr, {.CLOEXEC})
 	_ = linux.socketpair(.UNIX, linux.Socket_Type(u32(linux.Socket_Type.STREAM) | SOCK_CLOEXEC), .HOPOPT, &pair)
 	ppair: [2]posix.FD
 	_ = posix.socketpair(.UNIX, .STREAM, .IP, &ppair) // use inherit
