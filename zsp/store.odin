@@ -567,11 +567,24 @@ store_tail :: proc(s: ^Store) -> u64 {
 	return s.buf_base + u64(len(s.buf))
 }
 
+RECORD_EMPTY :: RECORD_HEAD + 1
+RECORD_CELL :: 48
+
+@(require_results)
+record_cost :: #force_inline proc "contextless" (body: int) -> int {
+	return RECORD_CELL + body
+}
+
+@(require_results)
+record_fits :: #force_inline proc "contextless" (size: int) -> bool {
+	return size <= MAX_COMMIT
+}
+
 @(require_results)
 record_size :: proc(cells: []Cell) -> int {
-	size := RECORD_HEAD + 1
+	size := RECORD_EMPTY
 	for &c in cells {
-		size += 48 + len(c.body)
+		size += record_cost(len(c.body))
 	}
 	return size
 }
@@ -772,7 +785,7 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 		if unseen {
 			origin = 0
 		}
-		ring_push(&s.events, {c.row, c.slot, c.kind, c.stamp, origin}, &before, &after, u32(48 + len(c.body)))
+		ring_push(&s.events, {c.row, c.slot, c.kind, c.stamp, origin}, &before, &after, u32(record_cost(len(c.body))))
 	}
 	return true
 }

@@ -228,6 +228,10 @@ Cells_Frame :: struct {
 
 @(private)
 Lag :: struct {
+	rough: u64,
+	room:  int,
+	most:  int,
+	wait:  bool,
 	rows: Lag_Index(Id),
 	keys: Lag_Index(Key),
 }
@@ -2542,7 +2546,7 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 cells_open :: proc(s: ^Session) {
 	if s.cells.start == 0 {
 		s.seq_out += 1
-		s.cells = {start = frame_begin(&s.out, .Cells)}
+		s.cells = {start = frame_begin(&s.out, .Cells), held = RECORD_EMPTY}
 		write_varint(&s.out, s.seq_out)
 	}
 }
@@ -2653,12 +2657,12 @@ emit_cell :: proc(s: ^Session, c: ^Cell) {
 		}
 		return
 	}
-	cost := 48 + len(c.body)
+	cost := record_cost(len(c.body))
 	by: By
 	if s.role == .Open && !cell_open(n.keys, &n.roster, c, &by if s.wants_authors else nil) {
 		return
 	}
-	if s.cells.start != 0 && s.cells.held + cost > MAX_COMMIT {
+	if s.cells.start != 0 && !record_fits(s.cells.held + cost) {
 		cells_close(s)
 	}
 	author, known := session_author(s, c, by)
@@ -2785,7 +2789,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		}
 		append(&cells, c)
 	}
-	if s.role == .Open && record_size(cells[:]) > MAX_COMMIT {
+	if s.role == .Open && !record_fits(record_size(cells[:])) {
 		refused = true
 	}
 	if refused {
@@ -2798,7 +2802,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		s.ack_at = store_tail(&n.store)
 		return
 	}
-	if record_size(cells[:]) > MAX_COMMIT {
+	if !record_fits(record_size(cells[:])) {
 		r.bad = true
 		return
 	}
@@ -3748,96 +3752,171 @@ flush_changes :: proc(s: ^Session, high := OUT_HIGH, windowed := true, first := 
 		return false
 	}
 	for s.cursor < n.events.next && len(s.out) - s.sent < high && (!windowed || window_open(s, first)) {
+		s.lag.room, s.lag.most = flush_room(s, high, windowed, first)
 		if !unit_step(s, flush_one) {
 			return false
+		}
+		if s.lag.wait {
+			s.lag.wait = false
+			break
 		}
 	}
 	return true
 }
 
 @(private)
-flush_one :: proc(s: ^Session, _: ^Task) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	until := s.cursor
-	covered: map[Id]bool
-	flush_commit(s, false, &until, &covered)
-	for s.cursor < until && s.cursor < s.node.events.next {
-		flush_commit(s, true, &until, &covered)
+flush_room :: proc(s: ^Session, high: int, windowed, first: bool) -> (room, most: int) {
+	room, most = high - (len(s.out) - s.sent), high
+	if windowed && window_held(s) {
+		size := s.window.size if s.window.size > 0 else WINDOW_START
+		open := size + (WINDOW_HEADROOM if first else 0) + u64(s.bulk_more)
+		room = min(room, int(open - min(open, window_in_flight(s))))
+		most = min(most, int(open))
 	}
-	s.atomic = false
-	if s.cells.start != 0 && len(s.out) - s.cells.start > CELLS_FRAME {
-		cells_close(s)
-	}
+	return clamp(room, 0, MAX_COMMIT - RECORD_EMPTY), clamp(most, 0, MAX_COMMIT - RECORD_EMPTY)
 }
 
 @(private)
-flush_commit :: proc(s: ^Session, held: bool, until: ^u64, covered: ^map[Id]bool) {
+commit_end :: proc(r: ^Ring, at: u64) -> u64 {
+	ring := u64(len(r.items))
+	e := at
+	for !r.items[e % ring].end && e + 1 < r.next {
+		e += 1
+	}
+	return e
+}
+
+@(private)
+flush_one :: proc(s: ^Session, _: ^Task) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	s.lag.wait = false
 	n := s.node
 	r := &n.events
 	ring := u64(len(r.items))
-	a, e := s.cursor, s.cursor
-	size := 0
-	for {
-		it := &r.items[e % ring]
-		size += int(it.size)
-		if it.end || e + 1 >= r.next {
+	a := s.cursor
+	e := commit_end(r, a)
+	z := e
+	alone := a < s.lag.rough
+	later := e + 1 < r.next
+	seen := make([dynamic]u8, context.temp_allocator)
+	whole: map[Id]bool
+	whole.allocator = context.temp_allocator
+	guess := 0
+	for i := a; i <= z; i += 1 {
+		it := &r.items[i % ring]
+		if i > e && !alone && !record_fits(RECORD_EMPTY + guess) {
+			alone = true
+			s.lag.rough = commit_end(r, i) + 1
 			break
 		}
-		e += 1
-	}
-	s.cursor = e + 1
-	seen := make([]u8, int(e - a + 1), context.temp_allocator)
-	wholes := 0
-	for i in a ..= e {
-		c := ring_at(r, i)
-		if c.origin == s.from || covered[c.row] {
+		append(&seen, 0)
+		if it.origin == s.from {
 			continue
 		}
+		c := ring_at(r, i)
 		was, now, level := change_seen(s, &c)
 		if !was && !now {
 			continue
 		}
 		seen[i - a] = 2 if !was || (!level && c.kind == .Place) else 1
-		wholes += int(seen[i - a] == 2)
-	}
-	whole: map[Id]bool
-	if wholes > 0 {
-		whole = make(map[Id]bool, wholes, context.temp_allocator)
-		if covered^ == nil {
-			covered^ = make(map[Id]bool, wholes, context.temp_allocator)
+		guess += int(it.size)
+		if seen[i - a] == 2 {
+			whole[it.row] = true
 		}
-		s.atomic = held
+		if alone || !later {
+			continue
+		}
+		last, ok := lag_rows(s, a)[it.row]
+		if !ok || last <= i || last <= z {
+			continue
+		}
+		if seen[i - a] == 2 {
+			z = commit_end(r, last)
+		} else if _, held := tree_get(&n.store, n.cells, cell_key(it.row, it.slot, it.kind, it.stamp)); !held {
+			z = commit_end(r, last)
+		}
+	}
+	size := 0
+	if !alone {
+		one, most := 0, 0
+		for i in a ..= z {
+			it := &r.items[i % ring]
+			if whole[it.row] || (seen[i - a] != 0 && it.origin != s.from) {
+				one += int(it.size)
+			}
+			if it.end || i == z {
+				size += one
+				most = max(most, one)
+				one = 0
+			}
+		}
+		if z > e && (size - most > s.lag.most || !record_fits(RECORD_EMPTY + size)) {
+			alone = true
+			s.lag.rough = z + 1
+		} else if z > e && size - most > s.lag.room {
+			s.lag.wait = true
+			return
+		}
+	}
+	stands: map[Id]bool
+	stands.allocator = context.temp_allocator
+	if alone {
+		z = e
+		size = 0
+		for row in whole {
+			scan := row_scan(&n.store, row, PLACE, PLACE)
+			for leaf in tree_next(&scan) {
+				if at, ok := lag_keys(s, a)[leaf.key]; ok && at > e {
+					stands[row] = true
+				}
+			}
+		}
 		for i in a ..= e {
-			row := r.items[i % ring].row
-			if seen[i - a] == 2 && !whole[row] {
-				whole[row] = true
-				emit_older(s, row, a)
+			it := &r.items[i % ring]
+			counted := !stands[it.row] if whole[it.row] else seen[i - a] != 0 && it.origin != s.from
+			if counted {
+				size += int(it.size)
 			}
 		}
 	}
-	if s.cells.start != 0 && (s.cells.held + size > MAX_COMMIT || (!held && len(s.out) - s.cells.start > CELLS_FRAME)) {
+	s.atomic = false
+	if len(whole) > 0 {
+		done := make(map[Id]bool, len(whole), context.temp_allocator)
+		for i in a ..= z {
+			row := r.items[i % ring].row
+			if whole[row] && !done[row] {
+				done[row] = true
+				if stands[row] {
+					emit_row(s, row)
+				} else {
+					emit_older(s, row, a)
+				}
+			}
+		}
+	}
+	if s.cells.start != 0 && (!record_fits(s.cells.held + size) || len(s.out) - s.cells.start > CELLS_FRAME) {
 		cells_close(s)
 	}
 	s.atomic = true
-	later := e + 1 < r.next
-	for i in a ..= e {
+	covered: map[Id]bool
+	covered.allocator = context.temp_allocator
+	for i in a ..= z {
 		it := &r.items[i % ring]
-		if covered[it.row] {
-			continue
-		}
 		if whole[it.row] {
-			covered[it.row] = true
-			emit_newer(s, it.row, a)
-		} else if it.origin == s.from || seen[i - a] == 0 {
-			continue
-		} else if cell, ok := store_cell(&n.store, it.row, it.slot, it.kind, it.stamp); ok {
-			emit_cell(s, &cell)
-		}
-		if later {
-			if last, ok := lag_rows(s, a)[it.row]; ok && last > e {
-				until^ = max(until^, last + 1)
+			if !covered[it.row] && !stands[it.row] {
+				covered[it.row] = true
+				emit_newer(s, it.row, a, z)
+			}
+		} else if it.origin != s.from && seen[i - a] != 0 {
+			if cell, ok := store_cell(&n.store, it.row, it.slot, it.kind, it.stamp); ok {
+				emit_cell(s, &cell)
 			}
 		}
+	}
+	s.cursor = z + 1
+	s.atomic = false
+	if s.cells.start != 0 && len(s.out) - s.cells.start > CELLS_FRAME {
+		cells_close(s)
 	}
 }
 
@@ -3858,12 +3937,12 @@ emit_older :: proc(s: ^Session, row: Id, from: u64) {
 }
 
 @(private)
-emit_newer :: proc(s: ^Session, row: Id, from: u64) {
+emit_newer :: proc(s: ^Session, row: Id, from, to: u64) {
 	n := s.node
 	keys := lag_keys(s, from)
 	scan := row_scan(&n.store, row)
 	for leaf in tree_next(&scan) {
-		if at, ok := keys[leaf.key]; !ok || at < from {
+		if at, ok := keys[leaf.key]; !ok || at < from || at > to {
 			continue
 		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()

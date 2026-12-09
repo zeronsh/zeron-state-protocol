@@ -380,14 +380,14 @@ a_full_pipe_waits_between_commits :: proc(t: ^testing.T) {
 
 @(test)
 a_commit_of_more_cells_than_the_ring_holds_comes_whole :: proc(t: ^testing.T) {
-	for lazy in LAZY {
+	for lazy in LAZY do for rows in ([]int{40, 16 * RING_GROWS / 2 + 50}) {
 		state := seeded(41)
 		context.random_generator = rand.default_random_generator(&state)
 		r: Run
 		run_init(t, &r, lazy, ring = 16)
 		defer run_destroy(&r)
 		cells := make([dynamic]Cell, context.temp_allocator)
-		for i in 0 ..< 40 {
+		for i in 0 ..< rows {
 			row := node_id(&r.a.node, 1)
 			append(&cells, Cell{row, PLACE, .Place, {}, place_in(LIST, u64(i))})
 			append(&cells, Cell{row, DATA, .Value, {}, filled(40, byte(i))})
@@ -424,9 +424,9 @@ a_commit_of_more_cells_than_the_ring_holds_comes_whole :: proc(t: ^testing.T) {
 			}
 			session_sent(r.ui, len(shown))
 		}
-		testing.expectf(t, r.torn == 0 && split(&r) == 0 && restarts == 0, "relay %v: a commit of 80 cells, in a ring of 16, was held in part %d times, shown in part %d, and begun again %d", lazy, r.torn, split(&r), restarts)
-		testing.expect_value(t, held_of(r.b, r.commits[0][:]), 80)
-		testing.expect_value(t, len(r.first), 80)
+		testing.expectf(t, r.torn == 0 && split(&r) == 0 && restarts == 0, "relay %v: a commit of %d cells, in a ring of 16, was held in part %d times, shown in part %d, and begun again %d", lazy, 2 * rows, r.torn, split(&r), restarts)
+		testing.expect_value(t, held_of(r.b, r.commits[0][:]), 2 * rows)
+		testing.expect_value(t, len(r.first), 2 * rows)
 	}
 }
 
@@ -557,7 +557,15 @@ an_author_told_within_a_frame_goes_before_it :: proc(t: ^testing.T) {
 	delete(one)
 	delete(two)
 	run_shown(&r)
-	testing.expectf(t, r.frames == 1 && split(&r) == 0, "two commits by two writers were sent in %d frames, %d of them in part", r.frames, split(&r))
+	testing.expectf(t, r.frames == 1, "two commits by two writers were sent in %d frames, so no Author was told within one", r.frames)
+	for c, i in r.commits {
+		sent := 0
+		for k in c {
+			sent += int(k in r.first)
+		}
+		testing.expectf(t, sent == len(c), "commit %d: the client was sent %d of its %d cells", i, sent, len(c))
+	}
+	testing.expectf(t, split(&r) == 0, "the client was sent %d commits cut in two", split(&r))
 	testing.expectf(t, r.unknown == 0 && len(r.authors) == 3, "the client was sent %d cells by an author it had not been told of, and told of %d", r.unknown, len(r.authors))
 }
 
@@ -604,5 +612,185 @@ a_link_behind_by_more_than_the_ring_still_gets_each_commit_whole :: proc(t: ^tes
 			run_deliver(&r)
 		}
 		testing.expectf(t, len(events.items) == 16, "relay %v: once no link was behind the ring of %d stayed at %d", lazy, grown, len(events.items))
+	}
+}
+
+@(private = "file")
+commit_of :: proc(r: ^Run, size, sealed: int, row := Id{}) -> []Cell {
+	left := size - RECORD_EMPTY
+	most := RECORD_CELL + sealed + (512 << 10)
+	n := (left + most - 1) / most
+	cells := make([]Cell, n, context.temp_allocator)
+	for &c, i in cells {
+		share := left / n + int(i < left % n)
+		c = {row, DATA + 1 + Slot(i), .Value, {}, filled(share - RECORD_CELL - sealed, byte(i))}
+		if row == {} {
+			c.row, c.slot = node_id(&r.a.node, 1), DATA
+		}
+	}
+	return cells
+}
+
+@(test)
+a_frame_of_commits_is_never_more_than_its_receiver_keeps :: proc(t: ^testing.T) {
+	for gap in 0 ..< RECORD_EMPTY {
+		state := seeded(59)
+		context.random_generator = rand.default_random_generator(&state)
+		r: Run
+		run_init(t, &r, .Quick)
+		defer run_destroy(&r)
+		small := []Cell{{node_id(&r.a.node, 1), DATA, .Value, {}, filled(10, 1)}}
+		run_write(&r, r.a, small)
+		kept := record_size(small)
+		sealed := kept - RECORD_EMPTY - RECORD_CELL - 10
+		big := commit_of(&r, MAX_COMMIT - kept + RECORD_EMPTY * 2 - gap, sealed)
+		run_write(&r, r.a, big)
+		testing.expect_value(t, record_size(big), MAX_COMMIT - kept + RECORD_EMPTY * 2 - gap)
+		l := s_link(&r, r.a)
+		out := take(r.a, l.a)
+		defer delete(out)
+		took := true
+		for f in frames_in(out[:]) {
+			if !session_input(l.b, f) {
+				took = false
+				break
+			}
+		}
+		testing.expectf(t, took && l.b.fault == .None, "commits of %d and %d bytes as kept, which a frame of %d holds only apart, were sent so that the relay found them %v", kept, record_size(big), MAX_COMMIT, l.b.fault)
+		testing.expect_value(t, held_of(r.relay, r.commits[1][:]), len(big))
+	}
+}
+
+@(test)
+a_link_far_behind_is_held_to_its_pipe :: proc(t: ^testing.T) {
+	for lazy in LAZY {
+		state := seeded(61)
+		context.random_generator = rand.default_random_generator(&state)
+		r: Run
+		run_init(t, &r, lazy, ring = 1024)
+		defer run_destroy(&r)
+		hot := node_id(&r.a.node, 1)
+		run_write(&r, r.a, {{hot, PLACE, .Place, {}, place_in(LIST, 0)}, {hot, DATA, .Value, {}, filled(10, 0)}})
+		run_pass(&r, r.a)
+		run_deliver(&r)
+		for round in 1 ..= 100 {
+			row := node_id(&r.a.node, 1)
+			run_write(&r, r.a, {{row, PLACE, .Place, {}, place_in(LIST, u64(round))}, {row, DATA, .Value, {}, filled(4 << 10, byte(round))}, {hot, DATA, .Value, {}, filled(10, byte(round))}})
+		}
+		run_pass(&r, r.a)
+		to_b := s_link(&r, r.b)
+		drive(r.relay)
+		first := session_output(to_b.b)
+		testing.expectf(t, len(first) <= OUT_HIGH + 8 << 10, "relay %v: a link 100 commits behind was handed %d bytes at once, against a pipe of %d", lazy, len(first), OUT_HIGH)
+		out := take(r.relay, to_b.b)
+		defer delete(out)
+		for f in frames_in(out[:]) {
+			assert(session_input(to_b.a, f))
+		}
+		sim_settle(&r.s)
+		for c in r.commits[1:] {
+			testing.expect_value(t, held_of(r.b, c[:2]), 2)
+		}
+		testing.expectf(t, row_print(&r.b.node.store, hot) == row_print(&r.a.node.store, hot), "relay %v: b's hot row is not as the last commit left it", lazy)
+	}
+}
+
+@(test)
+a_commit_behind_a_larger_one_is_cut_from_it_whole :: proc(t: ^testing.T) {
+	for lazy in LAZY do for large in ([]int{MAX_COMMIT - 209, MAX_COMMIT - 268}) {
+		state := seeded(67)
+		context.random_generator = rand.default_random_generator(&state)
+		r: Run
+		run_init(t, &r, lazy)
+		defer run_destroy(&r)
+		come, other, before := node_id(&r.a.node, 1), node_id(&r.a.node, 1), node_id(&r.a.node, 1)
+		first := []Cell{{other, PLACE, .Place, {}, place_in(LIST, 1)}, {other, DATA, .Value, {}, filled(10, 0)}}
+		run_write(&r, r.a, first)
+		sealed := (record_size(first) - RECORD_EMPTY - 2 * RECORD_CELL - 34) / 2
+		run_pass(&r, r.a)
+		run_deliver(&r)
+		run_write(&r, r.a, {{before, PLACE, .Place, {}, place_in(LIST, 3)}, {before, DATA, .Value, {}, filled(10, 1)}})
+		run_write(&r, r.a, {{come, PLACE, .Place, {}, place_in(LIST, 2)}, {come, DATA, .Value, {}, filled(10, 1)}, {other, DATA + 1, .Value, {}, filled(10, 1)}})
+		cells := commit_of(&r, large, sealed, come)
+		run_write(&r, r.a, cells)
+		testing.expect_value(t, record_size(cells), large)
+		run_pass(&r, r.a)
+		run_deliver(&r)
+		testing.expectf(t, r.torn == 0 && split(&r) == 0, "relay %v, a commit of %d bytes behind a row come into view: b held part of a commit after %d frames, and its client was sent %d commits in part", lazy, large, r.torn, split(&r))
+		for c in r.commits {
+			testing.expect_value(t, held_of(r.b, c[:]), len(c))
+		}
+	}
+}
+
+@(test)
+a_large_commit_no_one_waits_for_leaves_the_ring_as_it_was :: proc(t: ^testing.T) {
+	state := seeded(71)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 16)
+	defer sim_destroy(&s)
+	x := s.nodes[0]
+	x.node.now = sim_now(&s, x)
+	cells := make([dynamic]Cell, context.temp_allocator)
+	for i in 0 ..< 100 {
+		append(&cells, Cell{node_id(&x.node, 1), DATA, .Value, node_stamp(&x.node), filled(10, byte(i))})
+	}
+	testing.expect(t, node_write(&x.node, cells[:]))
+	testing.expect_value(t, len(x.node.store.events.items), 16)
+}
+
+@(test)
+a_link_a_little_behind_waits_for_room_rather_than_cut :: proc(t: ^testing.T) {
+	for lazy in LAZY {
+		state := seeded(73)
+		context.random_generator = rand.default_random_generator(&state)
+		r: Run
+		run_init(t, &r, lazy)
+		defer run_destroy(&r)
+		hot := node_id(&r.a.node, 1)
+		run_write(&r, r.a, {{hot, PLACE, .Place, {}, place_in(LIST, 0)}, {hot, DATA, .Value, {}, filled(10, 0)}})
+		run_pass(&r, r.a)
+		run_deliver(&r)
+		to_b := s_link(&r, r.b)
+		big := node_id(&r.a.node, 1)
+		run_write(&r, r.a, {{big, PLACE, .Place, {}, place_in(LIST, 1)}, {big, DATA, .Value, {}, filled(OUT_HIGH - (3 << 10), 1)}})
+		run_pass(&r, r.a)
+		drive(r.relay)
+		pending := len(session_output(to_b.b))
+		for round in 1 ..= 3 {
+			row := node_id(&r.a.node, 1)
+			run_write(&r, r.a, {{row, PLACE, .Place, {}, place_in(LIST, u64(10 + round))}, {row, DATA, .Value, {}, filled(4 << 10, byte(round))}, {hot, DATA, .Value, {}, filled(10, byte(round))}})
+			run_pass(&r, r.a)
+		}
+		drive(r.relay)
+		testing.expectf(t, pending > OUT_HIGH - (8 << 10) && pending < OUT_HIGH, "relay %v: the pipe to b held %d bytes, not near full", lazy, pending)
+		last := r.commits[len(r.commits) - 1][2]
+		torn := 0
+		for _ in 0 ..< 100 {
+			out := take(r.relay, to_b.b)
+			defer delete(out)
+			for f in frames_in(out[:]) {
+				assert(session_input(to_b.a, f))
+				rows := 0
+				for c in r.commits[len(r.commits) - 3:] {
+					rows += held_of(r.b, c[:2])
+				}
+				_, newest := tree_get(&r.b.node.store, r.b.node.cells, last)
+				if rows != 0 && (rows != 6 || !newest) {
+					torn += 1
+				}
+			}
+			back := take(r.b, to_b.a)
+			defer delete(back)
+			if len(back) > 0 {
+				assert(session_input(to_b.b, back[:]))
+			}
+			if len(out) == 0 && len(back) == 0 {
+				break
+			}
+		}
+		testing.expectf(t, torn == 0, "relay %v: b held some of three commits that overwrote one another, without the rest, after %d frames", lazy, torn)
+		testing.expect_value(t, held_of(r.b, r.commits[len(r.commits) - 1][:]), 3)
 	}
 }

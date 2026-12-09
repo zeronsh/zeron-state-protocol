@@ -128,7 +128,7 @@ MESSAGE_MOST :: 1 << 20
 @(private)
 MAX_FRAME :: zsp.MAX_FRAME
 @(private)
-MAX_COMMIT :: zsp.MAX_FRAME - 64
+MAX_COMMIT :: zsp.MAX_COMMIT
 @(private)
 SEALED, SEALED_SIGNED :: 20, 154
 @(private)

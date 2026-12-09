@@ -738,7 +738,7 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 	if len(restored) > 0 {
 		for i := 0; i < len(restored); {
 			j := i + 1
-			for j < len(restored) && record_size(restored[i:j + 1]) <= MAX_COMMIT {
+			for j < len(restored) && record_fits(record_size(restored[i:j + 1])) {
 				j += 1
 			}
 			node_commit(n, restored[i:j], nil)
@@ -881,7 +881,7 @@ node_write :: proc(n: ^Node, cells: []Cell, as: []byte = nil) -> bool {
 			return false
 		}
 	}
-	if record_size(cells) > MAX_COMMIT {
+	if !record_fits(record_size(cells)) {
 		return false
 	}
 	node_commit(n, cells, nil)
