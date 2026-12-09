@@ -3512,6 +3512,90 @@ unfilled_only_compared :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_value_and_a_bundle_of_one_stamp_settle_alike :: proc(t: ^testing.T) {
+	for way in 0 ..< 2 {
+		state := seeded(77 + u64(way))
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, full = 2, partial = 0, relays = 0, ring = 256)
+		defer sim_destroy(&s)
+		a, b := s.nodes[way], s.nodes[1 - way]
+		list := List{1 << 32 | 5, 5}
+		row := node_id(&a.node, 1)
+		place: [24]byte
+		put_u64(place[:], list[0])
+		put_u64(place[8:], list[1])
+		put_u64(place[16:], 1)
+		s.now += 3
+		a.node.now = sim_now(&s, a)
+		b.node.now = sim_now(&s, b)
+		body := []byte{1, 2, 3, 4}
+		testing.expect(t, node_write(&a.node, {{row, PLACE, .Place, node_stamp(&a.node), place[:]}}))
+		testing.expect(t, node_write(&a.node, {{row, DATA, .Value, node_stamp(&a.node), body}}))
+		first, second := node_stamp(&a.node), node_stamp(&a.node)
+		testing.expect(t, node_write(&a.node, {{row, DATA, .Piece, first, body}}))
+		testing.expect(t, node_write(&a.node, {{row, DATA, .Piece, second, body}}))
+		named := make([dynamic]byte, context.temp_allocator)
+		write_u32(&named, 2)
+		write_stamp(&named, first)
+		write_stamp(&named, second)
+		for stamp in ([]Stamp{first, second}) {
+			write_stamp(&named, stamp)
+			write_u64(&named, 0)
+			write_bytes(&named, body)
+		}
+		shared := node_stamp(&a.node)
+		testing.expect(t, node_write(&a.node, {{row, DATA, .Bundle, shared, named[:]}}))
+		b.node.clock = max(b.node.clock, shared.time)
+		testing.expect(t, node_write(&b.node, {{row, DATA, .Value, shared, body}}))
+		later := node_stamp(&a.node)
+		testing.expect(t, node_write(&a.node, {{row, DATA, .Piece, later, body}}))
+		testing.expect(t, row_print(&a.node.store, row) != row_print(&b.node.store, row))
+		sim_link(&s, 0, 1)
+		sim_settle(&s)
+		testing.expectf(t, row_print(&a.node.store, row) == row_print(&b.node.store, row), "the two nodes hold different cells, way %d", way)
+		for x in ([]^Sim_Node{a, b}) {
+			_, value := store_cell(&x.node.store, row, DATA, .Value, shared)
+			_, bundle := store_cell(&x.node.store, row, DATA, .Bundle, shared)
+			_, piece := store_cell(&x.node.store, row, DATA, .Piece, first)
+			_, after := store_cell(&x.node.store, row, DATA, .Piece, later)
+			testing.expectf(t, value && !bundle && !piece && after, "way %d: value %v, bundle %v, piece %v, later piece %v", way, value, bundle, piece, after)
+		}
+		l := s.links[0]
+		at := l.a if l.an == way else l.b
+		want := make([dynamic]byte, context.temp_allocator)
+		write_u8(&want, 1)
+		write_varint(&want, 1)
+		write_pair(&want, row)
+		scan := row_scan(&a.node.store, row)
+		held := make([dynamic]Cell, context.temp_allocator)
+		for leaf in tree_next(&scan) {
+			c, _ := cell_unkey(leaf)
+			if c.stamp == shared {
+				c.kind = .Bundle
+			}
+			append(&held, c)
+		}
+		write_varint(&want, u64(len(held)))
+		for c in held {
+			write_u8(&want, u8(c.kind))
+			write_u8(&want, u8(c.slot))
+			write_stamp(&want, c.stamp)
+		}
+		before := len(at.tasks)
+		r := Reader{buf = want[:]}
+		on_want(at, &r)
+		key := cell_key(row, DATA, .Value, shared)
+		asked := false
+		for x in at.tasks[before:] {
+			asked ||= x.kind == .Cell && x.row == row && !key_less(key, x.lo) && !key_less(x.hi, key)
+		}
+		testing.expectf(t, asked, "way %d: a peer that holds the bundle is not sent the value", way)
+		free_all(context.temp_allocator)
+	}
+}
+
+@(test)
 a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
 	state := seeded(123)
 	context.random_generator = rand.default_random_generator(&state)
