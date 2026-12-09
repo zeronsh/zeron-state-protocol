@@ -8,12 +8,6 @@ import "core:testing"
 import "../tests/testlog"
 import "../zsp"
 
-// A segment of the log that cannot be read is not one that is not there: the disk says it failed (zsp.Log_Read.Failed),
-// whether the file could not be opened, as one its process may not read, or reading it failed. Taken for nothing there,
-// as it was, the store opened short, cut the log where the failure began, and lost what was there for good.
-
-// A store's log over two segments, written and synced, its store let go of as a process killed lets go: replayed at the
-// next open, the second segment last.
 @(private = "file")
 two_segments :: proc(t: ^testing.T, dir: string) -> (cells: int) {
 	d: File_Disk
@@ -41,7 +35,6 @@ two_segments :: proc(t: ^testing.T, dir: string) -> (cells: int) {
 	return
 }
 
-// How many rows a store opened on the directory holds, or -1 if it does not open; and the log's size, as it then is.
 @(private = "file")
 rows_held :: proc(t: ^testing.T, dir: string) -> (rows: int, end: u64) {
 	d: File_Disk
@@ -69,7 +62,7 @@ rows_held :: proc(t: ^testing.T, dir: string) -> (rows: int, end: u64) {
 @(test)
 read_fail_segment_not_opened :: proc(t: ^testing.T) {
 	if posix.getuid() == 0 {
-		return // root may read what its mode says it may not
+		return
 	}
 	base, _ := os.temp_directory(context.temp_allocator)
 	dir, err := os.make_directory_temp(base, "zsp-unreadable-*", context.allocator)
@@ -108,7 +101,6 @@ read_fail_segment_read_fails :: proc(t: ^testing.T) {
 	rows := two_segments(t, dir)
 	_, end := rows_held(t, dir)
 
-	// A segment whose reads fail, as a disk's may: here a directory where its file was, which opens, and reads EISDIR.
 	second := segment_path(&File_Disk{dir = dir}, 1)
 	aside := strings.concatenate({second, ".aside"}, context.temp_allocator)
 	testing.expect(t, os.rename(second, aside) == nil)
@@ -129,14 +121,10 @@ read_fail_segment_read_fails :: proc(t: ^testing.T) {
 	testing.expectf(t, again == rows && now == end, "%d of %d rows held once it can be read again, the log %d of %d", again, rows, now, end)
 }
 
-// Whether there is a store in a directory that could not be looked up, as one whose parent this process may not search,
-// is not known: not taken for no store, as it was, to be opened as one, unheld, nor its time for 0, behind which
-// whatever was signed by it would be. And a segment that could not be removed, nor be looked at after, is not taken
-// for one removed.
 @(test)
 read_fail_store_not_looked_up :: proc(t: ^testing.T) {
 	if posix.getuid() == 0 {
-		return // root may look where its mode says it may not
+		return
 	}
 	base, _ := os.temp_directory(context.temp_allocator)
 	top, err := os.make_directory_temp(base, "zsp-unlooked-*", context.allocator)

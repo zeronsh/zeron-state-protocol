@@ -1,11 +1,4 @@
 name: sweep
-# Over many more seeds than a push can wait for, and other ones each night, as github.run_number has them:
-# - structured state held to its model: any seed that fails is named, and runs alone again with
-#   `lune run luau/tests/mirror_model.luau 1 [plain] <seed>`;
-# - every sim that kills, cuts power or fails a disk (./x crash), at sizes from the smallest that roll many times a
-#   second to those a relay runs with: any seed that fails says the one command that runs it alone, with every
-#   parameter it was built with, in the log and in the run's summary. One size alone once hid a window in which a host
-#   lost what it had counted on, which a quarter the segment showed at once.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -28,7 +21,6 @@ jobs:
           echo "$HOME/tools" >> "$GITHUB_PATH"
       - name: seeds
         run: |
-          # Each night its own seeds: 2000 with shortcuts and 500 without, in each of four shards.
           first=$(( (${{ github.run_number }} * 4 + ${{ matrix.shard }}) * 2000 + 1000000 ))
           echo "with shortcuts from $first, without from $first"
           lune run luau/tests/mirror_model.luau 2000 "" $first &
@@ -40,26 +32,6 @@ jobs:
           wait $long || failed=1
           [ -z "$failed" ]
 
-  # Each a set of sizes (see ./x crash), its seeds as many as fill some fifteen minutes there, with room to spare:
-  # - ci: what ./x test runs with, on seeds it never reaches;
-  # - roll: segments of 64 KiB and the rest as they follow from them, which roll four times as often as ci's;
-  # - edge: one extent a segment and one block an extent, a checkpoint whenever writing stops, packs reclaimed at once,
-  #   and a checkpoint for every 64 pages changed, the fewest ZSP_CHECKPOINT_DIRTY may be;
-  # - fine: segments no power of two, extents and blocks of one page, the host keeping only one, no checkpoint before the
-  #   most the log may be replayed, and one for every 100 pages changed;
-  # - mid: 1 MiB segments, the largest the host power sim is quick at, and 8192 pages changed before a checkpoint, so
-  #   that it is the log's length, not memory, that has one made;
-  # - full: the sizes a relay runs with.
-  # macOS and Windows have files, and fsyncs, of their own, and macOS an arm64: there, ci's and roll's, fewer of them.
-  #
-  # Each entry runs `./x <run> <first> <seeds> <sizes>`: which, as ./x crash does, fails if any seed did, having put in
-  # build/reruns each that failed as the one command that runs it alone, and its logs in build/<run>-*.log. Another
-  # seeded fuzz that keeps to that is one entry more, given Node and lld as any run but crash is; as #36's web tabs and
-  # workers will be, once `./x tabs <first> <seeds>` is on main:
-  #
-  #   - { id: 10, os: ubuntu-latest, name: tabs, run: tabs, seeds: 400, sizes: "" }
-  #
-  # Every id its own, below 16, as its seeds follow from it.
   crash:
     strategy:
       fail-fast: false
@@ -83,12 +55,10 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      # opm, what odin.toml depends on (odinlibs' nbio), and the compiler it pins, as odin.lock has them.
       - uses: ./.github/actions/opm
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # What a fuzz of the web client runs in, and builds its WebAssembly with: ./x crash wants neither.
       - if: matrix.run != 'crash'
         uses: actions/setup-node@v4
         with:
@@ -96,7 +66,6 @@ jobs:
       - if: matrix.run != 'crash' && runner.os == 'Linux'
         run: sudo apt-get install -y -q lld
       - name: seeds
-        # Its own bound, short of the job's: so that, should it be reached, the logs are kept all the same.
         timeout-minutes: 50
         env:
           RUN: ${{ matrix.run }}
@@ -106,11 +75,8 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           ID: ${{ matrix.id }}
         run: |
-          # Each night, and each set of sizes, seeds of its own: 100000 apart, more than any sim's share of them.
           first=$(( (RUN_NUMBER * 16 + ID) * 100000 + 1000000 ))
           echo "$NAME: $SEEDS from $first, at ${SIZES:-full size}"
-          # Unquoted, SIZES is the -define:s it holds.
-          # shellcheck disable=SC2086
           if ./x "$RUN" "$first" "$SEEDS" $SIZES; then
             echo "ok   $NAME: $SEEDS from $first" >>"$GITHUB_STEP_SUMMARY"
             exit 0

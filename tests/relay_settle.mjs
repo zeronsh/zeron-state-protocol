@@ -1,6 +1,3 @@
-// The relay's Durable Object, run in Node with the real relay.wasm, storage.js and index.js, and two web devices: what
-// it fails to keep it passes on to nobody. A device writes past STORAGE_LIMIT; the other never sees what was refused,
-// and the writer is let go of. Needs build/zspd, relay/src/relay.wasm and web/src/node.wasm: run by ./x test.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -10,7 +7,6 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const REPO = resolve(".");
@@ -20,7 +16,7 @@ class Sql {
   constructor() { this.db = new DatabaseSync(":memory:"); this.full = null; }
   get databaseSize() { return this.db.prepare("PRAGMA page_count").get().page_count * this.db.prepare("PRAGMA page_size").get().page_size; }
   exec(query, ...args) {
-    if (this.full?.(query, args)) throw new Error("SQLITE_FULL: database or disk is full"); // as the object's says it
+    if (this.full?.(query, args)) throw new Error("SQLITE_FULL: database or disk is full");
     const st = this.db.prepare(query);
     let rows = [], changes = 0;
     if (/^\s*(SELECT|PRAGMA)/i.test(query))
@@ -93,7 +89,7 @@ try {
     _emit(t, ev) { this["on" + t]?.(ev); for (const f of this._l.get(t) ?? []) f(ev); }
     addEventListener(t, f) { (this._l.get(t) ?? this._l.set(t, new Set()).get(t)).add(f); }
     send(d) { if (this.readyState === 1) { const b = typeof d === "string" ? d : new Uint8Array(d).slice(); queueMicrotask(() => doSpace.webSocketMessage(this._s, b)); } }
-    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } } // after what was sent before it, as a WebSocket's close comes
+    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } }
   }
 
   const mod = await loadModule();
@@ -115,7 +111,6 @@ try {
   clientB.window({ scope: 1, list: "items", table: schema, size: 100, from: "start" }, (s) => (stateB = s));
   await new Promise((r) => setTimeout(r, 120));
 
-  // Near STORAGE_LIMIT, 45 KiB, with a cell of 40 KiB; then one that does not fit.
   await clientA.write(1, (ch) => ch.insert(schema, "items", 1, { body: new Uint8Array(40_000).fill(0x11) }));
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(stateB.rows.length, 1);
@@ -137,8 +132,6 @@ try {
   console.log("ok   a relay that cannot keep a cell passes it on to nobody");
 } finally { rmSync(tmp, { recursive: true, force: true }); }
 
-// A device that sends a roster revoking itself to a relay with no room to keep it: the relay says nothing on the
-// strength of a roster it did not keep, and lets everyone go as full, rather than turning the device away.
 const tmp2 = mkdtempSync(join(tmpdir(), "zsp-r2-"));
 try {
   const spaceId = execFileSync(ZSPD, ["create", tmp2], { encoding: "utf8" }).trim();
@@ -160,7 +153,7 @@ try {
     _emit(t, ev) { this["on" + t]?.(ev); for (const f of this._l.get(t) ?? []) f(ev); }
     addEventListener(t, f) { (this._l.get(t) ?? this._l.set(t, new Set()).get(t)).add(f); }
     send(d) { if (this.readyState === 1) { const b = typeof d === "string" ? d : new Uint8Array(d).slice(); queueMicrotask(() => doSpace.webSocketMessage(this._s, b)); } }
-    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } } // after what was sent before it, as a WebSocket's close comes
+    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } }
   }
   const mod = await loadModule();
   const volA = new MemoryVolume();
@@ -193,8 +186,6 @@ try {
   console.log("ok   a relay that cannot keep a roster says nothing of it");
 } finally { rmSync(tmp2, { recursive: true, force: true }); }
 
-// Bug hunt. A policy that throws, and at once, as one that is not async may: the device is turned away as by any other
-// no, and nothing is thrown through the node, which was in the midst of that device's input, nor out of the object.
 const tmp3 = mkdtempSync(join(tmpdir(), "zsp-r2-"));
 try {
   relay({ authenticate: () => { throw new Error("no such account"); } });
@@ -220,7 +211,7 @@ try {
       const b = typeof d === "string" ? d : new Uint8Array(d).slice();
       queueMicrotask(() => { try { doSpace.webSocketMessage(this._s, b); } catch (e) { thrown.push(e.message); } });
     }
-    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } } // after what was sent before it, as a WebSocket's close comes
+    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } }
   }
   const mod = await loadModule();
   const vol = new MemoryVolume();
@@ -237,8 +228,6 @@ try {
   console.log("ok   a relay whose policy throws turns the device away");
 } finally { relay({}); rmSync(tmp3, { recursive: true, force: true }); }
 
-// Bug hunt. A roster kept as the latest, with the one before it: where there is no room for the next, neither is
-// changed, so that the one before is not lost to the latest standing in for it.
 const tmp4 = mkdtempSync(join(tmpdir(), "zsp-r2-"));
 try {
   const spaceId = execFileSync(ZSPD, ["create", tmp4], { encoding: "utf8" }).trim();
@@ -259,7 +248,7 @@ try {
     _emit(t, ev) { this["on" + t]?.(ev); for (const f of this._l.get(t) ?? []) f(ev); }
     addEventListener(t, f) { (this._l.get(t) ?? this._l.set(t, new Set()).get(t)).add(f); }
     send(d) { if (this.readyState === 1) { const b = typeof d === "string" ? d : new Uint8Array(d).slice(); queueMicrotask(() => doSpace.webSocketMessage(this._s, b)); } }
-    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } } // after what was sent before it, as a WebSocket's close comes
+    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } }
   }
   const mod = await loadModule();
   const vol = new MemoryVolume();
@@ -270,7 +259,7 @@ try {
   const other = await Node.open({ volume: new MemoryVolume(), module: mod, WebSocket: BridgeWS, log: () => {} });
   const roster = () => readFileSync(join(tmp4, spaceId, "roster"));
   const kept = (name) => {
-    if (!sql.exec("SELECT name FROM sqlite_master WHERE name = 'kept'").one()) return undefined; // nothing kept yet
+    if (!sql.exec("SELECT name FROM sqlite_master WHERE name = 'kept'").one()) return undefined;
     const row = sql.exec("SELECT data FROM kept WHERE name = ?", name).one();
     return row && Buffer.from(row.data);
   };
@@ -283,7 +272,7 @@ try {
   const second = roster();
   assert(node.adopt(second));
   assert(await until(() => kept("roster")?.equals(second) && kept("roster.old")?.equals(first)), "the second kept, the first before it");
-  sql.full = (query, args) => /INSERT INTO kept/.test(query) && args.includes("roster"); // no room for the latest
+  sql.full = (query, args) => /INSERT INTO kept/.test(query) && args.includes("roster");
   execFileSync(ZSPD, ["revoke", tmp4, other.key]);
   assert(node.adopt(roster()));
   await until(() => serverSockets[0].closed);
@@ -295,8 +284,6 @@ try {
   console.log("ok   a relay with no room for a roster keeps the two before it as they were");
 } finally { rmSync(tmp4, { recursive: true, force: true }); }
 
-// Bug hunt. A WebSocket asked for as RFC 6455 has it, in any case, and among other protocols: let through to its space,
-// and nothing else is.
 {
   const at = `https://relay.example/${"ab".repeat(32)}`;
   const env = { RELAY_SECRET: "11".repeat(32), SPACE: { idFromName: (name) => name, get: () => ({ fetch: async () => new Response("let through") }) } };
@@ -312,9 +299,6 @@ try {
   console.log("ok   a relay lets a WebSocket through however RFC 6455 lets it be asked for");
 }
 
-// Bug hunt. A message longer than a Noise message may be (SPEC §7: the handshake's 104 bytes first, then at most 65535)
-// is not taken in, before the handshake or after it: else one, from anyone, would grow the node's memory for good,
-// which never shrinks. The connection that sent it is let go of.
 {
   const sockets = new Set();
   const ctx = { storage: { sql: new Sql(), sync: async () => {} }, setWebSocketAutoResponse() {}, getWebSockets: () => [...sockets], acceptWebSocket: (w) => sockets.add(w), waitUntil() {} };
@@ -325,13 +309,12 @@ try {
   const { server } = nextPair;
   server._onSend = server._onClose = () => {};
   const before = await memory();
-  doSpace.webSocketMessage(server, new Uint8Array(16 << 20).buffer); // before any handshake
+  doSpace.webSocketMessage(server, new Uint8Array(16 << 20).buffer);
   const after = await memory();
   assert.equal(server.closed?.code, 1008, "the connection that sent it was not let go of");
   assert.ok(after - before < 1 << 20, `one message, before any handshake, grew the node's memory from ${before} to ${after}`);
   console.log("ok   a relay takes in no message longer than the handshake before it");
 }
-// And after it: nothing longer than a Noise message, from a device that has done the handshake.
 const tmp5 = mkdtempSync(join(tmpdir(), "zsp-r2-"));
 try {
   const spaceId = execFileSync(ZSPD, ["create", tmp5], { encoding: "utf8" }).trim();
@@ -352,7 +335,7 @@ try {
     _emit(t, ev) { this["on" + t]?.(ev); for (const f of this._l.get(t) ?? []) f(ev); }
     addEventListener(t, f) { (this._l.get(t) ?? this._l.set(t, new Set()).get(t)).add(f); }
     send(d) { if (this.readyState === 1) { const b = typeof d === "string" ? d : new Uint8Array(d).slice(); queueMicrotask(() => doSpace.webSocketMessage(this._s, b)); } }
-    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } } // after what was sent before it, as a WebSocket's close comes
+    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } }
   }
   const mod = await loadModule();
   const vol = new MemoryVolume();
@@ -363,11 +346,11 @@ try {
   execFileSync(ZSPD, ["relay", tmp5, relayPub, "ws://relay.local"]);
   assert(node.adopt(readFileSync(join(tmp5, spaceId, "roster"))));
   const memory = async () => JSON.parse(await (await doSpace.fetch(new Request(`http://relay.local/${spaceId}?stats`))).text()).memory;
-  for (let i = 0; i < 100 && !serverSockets[0]?.attachments.at(-1)?.state; i++) await new Promise((r) => setTimeout(r, 20)); // handshake done, kept
+  for (let i = 0; i < 100 && !serverSockets[0]?.attachments.at(-1)?.state; i++) await new Promise((r) => setTimeout(r, 20));
   const [ws] = serverSockets;
   assert(ws?.attachments.at(-1)?.state, "the device never connected");
   const before = await memory();
-  ws._onClose = () => {}; // its device does not hear of it, and reconnect, while this is measured
+  ws._onClose = () => {};
   doSpace.webSocketMessage(ws, new Uint8Array(16 << 20).buffer);
   const after = await memory();
   await node.close();
@@ -376,9 +359,6 @@ try {
   console.log("ok   a relay takes in no message longer than a Noise message after it");
 } finally { rmSync(tmp5, { recursive: true, force: true }); }
 
-// Bug hunt. A connection with no session ready HANDSHAKE_MS after it opened is let go of, as zspd lets go of one after
-// HANDSHAKE_WAIT: else anyone could hold sockets, and the node's memory for them, for as long as the object is awake.
-// One that is ready stays, however long it is quiet.
 const tmp6 = mkdtempSync(join(tmpdir(), "zsp-r2-"));
 try {
   const spaceId = execFileSync(ZSPD, ["create", tmp6], { encoding: "utf8" }).trim();
@@ -399,7 +379,7 @@ try {
     _emit(t, ev) { this["on" + t]?.(ev); for (const f of this._l.get(t) ?? []) f(ev); }
     addEventListener(t, f) { (this._l.get(t) ?? this._l.set(t, new Set()).get(t)).add(f); }
     send(d) { if (this.readyState === 1) { const b = typeof d === "string" ? d : new Uint8Array(d).slice(); queueMicrotask(() => doSpace.webSocketMessage(this._s, b)); } }
-    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } } // after what was sent before it, as a WebSocket's close comes
+    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } }
   }
   const mod = await loadModule();
   const vol = new MemoryVolume();
@@ -409,10 +389,10 @@ try {
   const node = await Node.open({ volume: vol, module: mod, WebSocket: BridgeWS, log: () => {} });
   execFileSync(ZSPD, ["relay", tmp6, relayPub, "ws://relay.local"]);
   assert(node.adopt(readFileSync(join(tmp6, spaceId, "roster"))));
-  for (let i = 0; i < 100 && !serverSockets[0]?.attachments.at(-1)?.state; i++) await new Promise((r) => setTimeout(r, 20)); // ready, kept
+  for (let i = 0; i < 100 && !serverSockets[0]?.attachments.at(-1)?.state; i++) await new Promise((r) => setTimeout(r, 20));
   const [device] = serverSockets;
   assert(device?.attachments.at(-1)?.state, "the device never connected");
-  doSpace.fetch(new Request(`http://relay.local/${spaceId}`)); // and someone who says nothing
+  doSpace.fetch(new Request(`http://relay.local/${spaceId}`));
   const { server: silent } = nextPair;
   silent._onSend = silent._onClose = () => {};
   await new Promise((r) => setTimeout(r, 150));
@@ -425,8 +405,6 @@ try {
   console.log("ok   a relay lets go of a connection with no session ready in HANDSHAKE_MS, and of no other");
 } finally { rmSync(tmp6, { recursive: true, force: true }); }
 
-// Bug hunt. Nothing keeps the object awake for connections no longer timed: one let go of for what it sent, or all of
-// them as the object is evicted, leaves no HANDSHAKE_MS timer behind.
 {
   const live = new Map(), st = globalThis.setTimeout, ct = globalThis.clearTimeout;
   globalThis.setTimeout = (f, ms, ...a) => { const h = st(() => { live.delete(h); f(...a); }, ms); live.set(h, ms); return h; };
@@ -441,7 +419,7 @@ try {
     const { server: bad } = nextPair;
     bad._onSend = bad._onClose = () => {};
     assert.equal(long(), 1, "a connection not ready was not timed");
-    doSpace.webSocketMessage(bad, new Uint8Array(50).buffer); // no handshake
+    doSpace.webSocketMessage(bad, new Uint8Array(50).buffer);
     assert.equal(bad.closed?.code, 1008);
     assert.equal(long(), 0, "a timer was left for a connection let go of");
     doSpace.fetch(new Request(at));
@@ -458,16 +436,12 @@ try {
   }
 }
 
-// Bug hunt. A web device that has joined, with no roster yet, waits at a relay that has none either; let go of only for
-// waiting so long, it dials again soon, not ever later: it failed at nothing, and the roster may come at any moment.
 const tmp7 = mkdtempSync(join(tmpdir(), "zsp-r2-"));
 try {
   const spaceId = execFileSync(ZSPD, ["create", tmp7], { encoding: "utf8" }).trim();
   const relaySecret = "11".repeat(32), relayPub = publicKey(relaySecret);
   const sockets = new Set(), dials = [];
   const ctx = { storage: { sql: new Sql(), sync: async () => {} }, setWebSocketAutoResponse() {}, getWebSockets: () => [...sockets], acceptWebSocket: (w) => sockets.add(w), waitUntil() {} };
-  // Long enough that the device has said hello before it is let go of, however slow the machine: one let go of before
-  // that has failed, and asks again sooner, ever later; so all of what is timed below is waiting.
   const HANDSHAKE_MS = 500;
   const doSpace = new Space(ctx, { RELAY_SECRET: relaySecret, HANDSHAKE_MS });
   class BridgeWS {
@@ -484,7 +458,7 @@ try {
     _emit(t, ev) { this["on" + t]?.(ev); for (const f of this._l.get(t) ?? []) f(ev); }
     addEventListener(t, f) { (this._l.get(t) ?? this._l.set(t, new Set()).get(t)).add(f); }
     send(d) { if (this.readyState === 1) { const b = typeof d === "string" ? d : new Uint8Array(d).slice(); queueMicrotask(() => doSpace.webSocketMessage(this._s, b)); } }
-    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } } // after what was sent before it, as a WebSocket's close comes
+    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } }
   }
   const mod = await loadModule();
   const node = await Node.open({ volume: new MemoryVolume(), module: mod, WebSocket: BridgeWS, log: () => {} });
@@ -497,10 +471,6 @@ try {
   worstLate = Math.max(worstLate, performance.now() - expected);
   await node.close();
   const gaps = dials.slice(1).map((t, i) => Math.round(t - dials[i]));
-  // Each gap is HANDSHAKE_MS waited, then about a second, WAITED_REDIAL, and no sooner: a relay that lets it go at once has
-  // it dial no faster than that. Counted failures, the first gaps would be shorter (0.7 to 1.1 s) and the last far
-  // longer. Less 50 ms below: the node and the relay time by Date.now(), in whole milliseconds that may step, and the
-  // gaps are measured by performance.now(). Above: past how late a timer beside it went off at worst.
   assert(dials.length >= 6 && gaps.every((g) => g >= HANDSHAKE_MS + 950 && g - worstLate < HANDSHAKE_MS + 2500), `dialled ${dials.length} times, at gaps of ${gaps.join(", ")} ms (timer ${worstLate.toFixed(0)} ms late at worst)`);
   console.log(`ok   a web device waiting at a relay for a roster neither has dials again soon (${gaps.join(", ")} ms)`);
 } finally { rmSync(tmp7, { recursive: true, force: true }); }

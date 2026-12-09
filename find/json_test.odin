@@ -5,8 +5,6 @@ import "core:math"
 import "core:testing"
 import "../zsp"
 
-// Repro from audit #3: Range(Number, slot 21, path "a") from 1 to 1 must not match duplicate keys where the last
-// wins, missing commas, trailing garbage, leading zeros, leading +, hex, or trailing commas.
 @(test)
 json_range_repro_matches_json_parse :: proc(t: ^testing.T) {
 	w: World
@@ -57,12 +55,11 @@ json_range_repro_matches_json_parse :: proc(t: ^testing.T) {
 		}))
 	}
 
-	// Range(Number, slot 21, path "a") from 1 to 1 (inclusive both ends).
 	q := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&q, 1)
 	append(&q, u8(Op.Range), u8(Kind.Number), 21)
 	zsp.write_bytes(&q, transmute([]byte)string("a"))
-	append(&q, 15) // has_lo | has_hi | lo_in | hi_in
+	append(&q, 15)
 	one: [8]byte
 	zsp.put_u64(one[:], transmute(u64)f64(1))
 	zsp.write_bytes(&q, one[:])
@@ -90,7 +87,6 @@ json_range_repro_matches_json_parse :: proc(t: ^testing.T) {
 	}
 }
 
-// Strict RFC 8259 grammar, UTF-8 validation, duplicate key resolution, and lone surrogate handling.
 @(test)
 json_strict_rfc8259 :: proc(t: ^testing.T) {
 	Hit :: struct {
@@ -122,7 +118,6 @@ json_strict_rfc8259 :: proc(t: ^testing.T) {
 		return hits[:]
 	}
 
-	// Invalid documents must match nothing (even if path "a" came before the invalid part).
 	invalid := [][]byte{
 		transmute([]byte)string(``),
 		transmute([]byte)string(`   `),
@@ -178,24 +173,21 @@ json_strict_rfc8259 :: proc(t: ^testing.T) {
 		transmute([]byte)string(`{"a":"\u_041"}`),
 		transmute([]byte)string(`{"a":1,"x":"\a"}`),
 		transmute([]byte)string(`{"\a":1,"a":1}`),
-		// Raw control characters inside strings (< 0x20)
 		{'{', '"', 'a', '"', ':', '"', 0x00, '"', '}'},
 		{'{', '"', 'a', '"', ':', '"', '\n', '"', '}'},
 		{'{', '"', 'a', '"', ':', '"', '\t', '"', '}'},
 		{'{', '"', 'a', '"', ':', '"', 0x1f, '"', '}'},
 		{'{', '"', 'a', '"', ':', '1', ',', '"', 'x', '"', ':', '"', 0x01, '"', '}'},
-		// Non-RFC-8259 whitespace (BOM, \v, \f)
 		{0xef, 0xbb, 0xbf, '{', '"', 'a', '"', ':', '1', '}'},
 		{'\v', '{', '"', 'a', '"', ':', '1', '}'},
 		{'\f', '{', '"', 'a', '"', ':', '1', '}'},
-		// Invalid UTF-8 inside matched string, unmatched string, and object key
 		{'{', '"', 'a', '"', ':', '"', 0xff, '"', '}'},
 		{'{', '"', 'a', '"', ':', '"', 0x80, '"', '}'},
 		{'{', '"', 'a', '"', ':', '"', 0xc0, 0xaf, '"', '}'},
 		{'{', '"', 'a', '"', ':', '"', 0xe0, 0x80, 0xaf, '"', '}'},
-		{'{', '"', 'a', '"', ':', '"', 0xed, 0xa0, 0x80, '"', '}'}, // UTF-8 encoded surrogate U+D800
-		{'{', '"', 'a', '"', ':', '"', 0xf4, 0x90, 0x80, 0x80, '"', '}'}, // > U+10FFFF
-		{'{', '"', 'a', '"', ':', '"', 0xe2, 0x82, '"', '}'}, // truncated 3-byte
+		{'{', '"', 'a', '"', ':', '"', 0xed, 0xa0, 0x80, '"', '}'},
+		{'{', '"', 'a', '"', ':', '"', 0xf4, 0x90, 0x80, 0x80, '"', '}'},
+		{'{', '"', 'a', '"', ':', '"', 0xe2, 0x82, '"', '}'},
 		{'{', '"', 'a', '"', ':', '1', ',', '"', 'x', '"', ':', '"', 0xff, '"', '}'},
 		{'{', '"', 0xff, '"', ':', '0', ',', '"', 'a', '"', ':', '1', '}'},
 	}
@@ -204,7 +196,6 @@ json_strict_rfc8259 :: proc(t: ^testing.T) {
 		testing.expectf(t, len(got) == 0, "invalid doc %x produced %d hits, want 0", doc, len(got))
 	}
 
-	// Duplicate keys: last wins.
 	{
 		got := collect(transmute([]byte)string(`{"a":1,"a":2}`), "a")
 		testing.expectf(t, len(got) == 1 && got[0].kind == .Number && got[0].num == 2, `{"a":1,"a":2} => %v`, got)
@@ -242,7 +233,6 @@ json_strict_rfc8259 :: proc(t: ^testing.T) {
 		testing.expectf(t, len(got) == 1 && got[0].kind == .String && got[0].text == "ok", `lone surrogate overwritten by ok => %v`, got)
 	}
 
-	// Lone surrogates: valid JSON, match nothing at their own path, do not break sibling paths.
 	for doc in ([]string{`{"a":"\ud800"}`, `{"a":"\udfff"}`, `{"a":"hi\ud800there"}`, `{"a":"\ud800\ud83d\ude00"}`}) {
 		got := collect(transmute([]byte)doc, "a")
 		testing.expectf(t, len(got) == 0, "lone surrogate %s => %v", doc, got)
@@ -264,7 +254,6 @@ json_strict_rfc8259 :: proc(t: ^testing.T) {
 		testing.expectf(t, len(got) == 1 && got[0].kind == .String && got[0].text == "\x00\b\f\n\r\t\"\\/", `all valid escapes => %v`, got)
 	}
 
-	// Valid numbers including exponent, negative zero, underflow, and overflow to ±Inf.
 	{
 		got := collect(transmute([]byte)string(" \t\n\r{\"a\" : [0, -0, 1.5, -2e+3, 3E-1, 1e309, -1e309, 1e-400, 1e99999999999999999999, 0e99999999999999999999]} \r\n"), "a")
 		testing.expectf(t, len(got) == 10, "valid numbers count = %d, want 10 (%v)", len(got), got)

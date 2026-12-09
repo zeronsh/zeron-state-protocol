@@ -1,11 +1,3 @@
-/*
-The relay as a WebAssembly module: package zsp, and nothing but, behind a handful of exports. The host
-gives it storage, a clock, entropy and an opinion on who may connect; it gives back bytes to send.
-
-Storage is two-tier (zsp/remote.odin): the host's own, synchronous, which holds the log's tail, a manifest and a
-cache; and object storage, asynchronous, which holds everything else. Operations on object storage are handed to
-the host with `start` and answered with `done`, whenever, in any order; after each, `settle` again.
-*/
 package relay
 
 import "base:runtime"
@@ -16,26 +8,22 @@ foreign import host "host"
 
 @(default_calling_convention = "contextless")
 foreign host {
-	// The host's own storage. Whether it was kept: storage may be full.
 	log_write :: proc(off: f64, ptr: [^]byte, len: int) -> bool ---
-	log_read :: proc(off: f64, ptr: [^]byte, len: int) -> i32 --- // 1 read whole, 0 not all there, -1 failed
-	log_end :: proc() -> f64 --- // -1 if it could not be told
+	log_read :: proc(off: f64, ptr: [^]byte, len: int) -> i32 ---
+	log_end :: proc() -> f64 ---
 	log_cut :: proc(lo, hi: f64) ---
-	manifest_size :: proc() -> int --- // -1 for none
+	manifest_size :: proc() -> int ---
 	manifest_read :: proc(ptr: [^]byte) ---
 	manifest_write :: proc(ptr: [^]byte, len: int) -> bool ---
 	cache_get :: proc(kind: u8, key: f64, ptr: [^]byte, len: int) -> bool ---
 	cache_put :: proc(kind: u8, key: f64, ptr: [^]byte, len: int) ---
 	cache_drop :: proc(kind: u8, lo, hi: f64) ---
-	// Object storage: copy what `ptr` points at before returning (a pack's bytes, or Remote_Objects), and answer with `done`.
 	start :: proc(id: u32, kind: u8, number, off, len: f64, ptr: [^]byte, size: int) ---
 	save_roster :: proc(ptr: [^]byte, len: int) ---
-	// Answered by `verdict`, now or later.
 	authenticate :: proc(conn: u32, device: ^zsp.Key32, ptr: [^]byte, len: int) ---
 	now :: proc() -> f64 ---
 }
 
-// A device's connection, as ../conn holds it, by the number the host knows it by.
 Conn :: struct {
 	id:          u32,
 	using state: rc.Conn,
@@ -45,7 +33,7 @@ node: zsp.Node
 remote: zsp.Remote
 secret: zsp.Key32
 conns: map[u32]^Conn
-message: [dynamic]byte // handed in and out
+message: [dynamic]byte
 
 @(export)
 init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len: int, roster: [^]byte, roster_len: int, page_budget, block_budget: int, local_keep, local_most, quiet_tail: f64) -> bool {
@@ -62,14 +50,13 @@ init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len
 			case 0:
 				return .Absent
 			}
-			return .Failed // never taken for nothing there: see zsp.Log_Read
+			return .Failed
 		},
 		log_end = proc(_: rawptr) -> (u64, bool) {
 			end := log_end()
-			return u64(max(end, 0)), end >= 0 // never taken for an empty log: see zsp.Disk
+			return u64(max(end, 0)), end >= 0
 		},
 		log_cut = proc(_: rawptr, lo, hi: u64) {log_cut(f64(lo), f64(hi))},
-		// What is written is durable before anything leaves, and before any operation starts: the host sees to it.
 		log_sync = proc(_: rawptr) -> bool {return true},
 		manifest_read = proc(_: rawptr) -> []byte {
 			n := manifest_size()
@@ -124,20 +111,17 @@ init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len
 				return
 			}
 		}
-		// Greeted while being opened, before anyone knows it by name: cannot be, for input comes later.
 		zsp.session_refuse(s)
 	}
 	free_all(context.temp_allocator)
 	return true
 }
 
-// Whether storage has failed, as when it is full: nothing more can be kept, and what was not kept was not acknowledged.
 @(export)
 failed :: proc "c" () -> bool {
 	return node.store.failed
 }
 
-// Where the host should put bytes for the next call.
 @(export)
 buffer :: proc "c" (size: int) -> [^]byte {
 	context = runtime.default_context()
@@ -159,22 +143,18 @@ opened :: proc "c" (id: u32) {
 	conns[id] = c
 }
 
-// The longest the next message from a connection may be: the handshake's, until it is done, then a Noise message.
-// The host takes in nothing longer, for what is put in the buffer grows memory that never shrinks.
 @(export)
 most :: proc "contextless" (id: u32) -> int {
 	c, ok := conns[id]
 	return 0 if !ok else rc.most(c)
 }
 
-// Whether a connection has a session ready: until it has, the host lets go of it after a while (HANDSHAKE_MS).
 @(export)
 ready :: proc "contextless" (id: u32) -> bool {
 	c, ok := conns[id]
 	return ok && rc.ready(c)
 }
 
-// A message from a connection lies in the buffer. False means close it.
 @(export)
 received :: proc "c" (id: u32, size: int) -> bool {
 	context = runtime.default_context()
@@ -186,7 +166,6 @@ received :: proc "c" (id: u32, size: int) -> bool {
 	return rc.received(c, &node, secret, message[:size])
 }
 
-// Some connections were lost while this slept: tells the rest.
 @(export)
 present :: proc "c" () {
 	context = runtime.default_context()
@@ -196,7 +175,7 @@ present :: proc "c" () {
 @(export)
 verdict :: proc "c" (id: u32, yes: bool) {
 	context = runtime.default_context()
-	node.now = u64(now()) // what it sends now is timed from now (see zsp's window)
+	node.now = u64(now())
 	c, ok := conns[id]
 	if !ok || c.session == nil {
 		return
@@ -220,13 +199,10 @@ closed :: proc "c" (id: u32) {
 	free(c)
 }
 
-// Makes what has been accepted durable, goes on with whatever waited for what has come, and starts whatever is due.
-// Call after each burst of input and after each `done`, before taking output. 1 if there is more to do at once, and
-// it should be called again soon, rather than when something comes.
 @(export)
 settle :: proc "c" () -> int {
 	context = runtime.default_context()
-	node.now = u64(now()) // what it sends now is timed from now (see zsp's window)
+	node.now = u64(now())
 	defer free_all(context.temp_allocator)
 	if !node.store.replaying {
 		zsp.store_sync(&node.store)
@@ -237,8 +213,6 @@ settle :: proc "c" () -> int {
 	return 1 if node.store.more else 0
 }
 
-// Whether a checkpoint would be worth one should nothing more happen: if so, the host calls `quiet` once nothing has
-// for a while, and settles.
 @(export)
 quiet_due :: proc "c" () -> bool {
 	context = runtime.default_context()
@@ -251,7 +225,6 @@ quiet :: proc "c" () {
 	zsp.remote_quiet(&remote)
 }
 
-// Starts fetching what producing output wanted. Call after taking output, before resting.
 @(export)
 ops :: proc "c" () {
 	context = runtime.default_context()
@@ -259,16 +232,14 @@ ops :: proc "c" () {
 	free_all(context.temp_allocator)
 }
 
-// An operation `start` began has finished; for a get, what it read lies in the buffer.
 @(export)
 done :: proc "c" (id: u32, ok, absent: bool, size: int) {
 	context = runtime.default_context()
-	node.now = u64(now()) // what it sends now is timed from now (see zsp's window)
+	node.now = u64(now())
 	zsp.remote_done(&remote, id, ok, absent, message[:size])
 	free_all(context.temp_allocator)
 }
 
-// What it has cost so far, and where its log stands, into the buffer: sixteen numbers.
 @(export)
 stats :: proc "c" () -> int {
 	context = runtime.default_context()
@@ -280,7 +251,6 @@ stats :: proc "c" () -> int {
 	return len(message)
 }
 
-// Takes the next message for a connection into the buffer; its size, zero for none, -1 to close.
 @(export)
 take :: proc "c" (id: u32) -> int {
 	context = runtime.default_context()
@@ -291,13 +261,11 @@ take :: proc "c" (id: u32) -> int {
 	return rc.take(c, &message)
 }
 
-// The start of the buffer, which may have moved.
 @(export)
 data :: proc "c" () -> [^]byte {
 	return raw_data(message)
 }
 
-// Everything needed to carry on with a connection after sleep, into the buffer; zero if nothing is.
 @(export)
 save :: proc "c" (id: u32) -> int {
 	context = runtime.default_context()
@@ -309,7 +277,6 @@ save :: proc "c" (id: u32) -> int {
 	return len(message)
 }
 
-// Revives a connection from what `save` gave.
 @(export)
 load :: proc "c" (id: u32, size: int) -> bool {
 	context = runtime.default_context()
@@ -323,7 +290,6 @@ load :: proc "c" (id: u32, size: int) -> bool {
 	return true
 }
 
-// Between bursts: temporary memory, and what is least lately used past the budget.
 @(export)
 rest :: proc "c" () {
 	context = runtime.default_context()

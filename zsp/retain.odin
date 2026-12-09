@@ -2,52 +2,35 @@ package zsp
 
 import "core:slice"
 
-// What a partial replica keeps of what it no longer watches, and for how long.
-//
-// A partial replica holds what its clients watch and ask about, and once they no longer do, it may let go of it, as
-// though it had never come: whatever it lets go of is had again, as anything is, by watching it. It never lets go of
-// what it wrote and no full replica is known to hold, of a row that any watch or question here covers, nor of one being
-// typed in. So, by list, it keeps when each was last watched; a list nobody has watched for `Keep.age` is let go of, and
-// when what is held comes to more than `Keep.bytes`, lists are let go of, those watched least lately first, until it
-// comes to three quarters of that, what lies outside watched ranges of those being watched last of all.
-//
-// The work is done a step at a time, and only when there is any: at the start, when a checkpoint leaves more held than
-// may be, and when the list watched least lately comes of age.
-
 Keep :: struct {
-	age:   u64, // milliseconds a list nobody watches is kept; 0 for ever
-	bytes: u64, // that may be held, about: of cells, and what each costs to keep; 0 for no bound
+	age:   u64,
+	bytes: u64,
 }
 
-// Here, by default: a month, and 256 MiB.
 KEEP_DEFAULT :: Keep{30 * 24 * 3600 * 1000, 256 << 20}
 
-// What may be said, beyond which it is as good as for ever, and no bound: so that nothing reckoned from it wraps.
 KEEP_MOST :: Keep{100 * 366 * 24 * 3600 * 1000, 1 << 60}
 
-// What a cell costs to keep beyond its body: its entry in a tree, and its head in the log, about.
 CELL_COST :: 64
 
 @(private)
-RETAIN_STEP :: 4096 // cells gone over at a time
+RETAIN_STEP :: 4096
 
 @(private)
 Retain :: struct {
-	due:     u64, // when next to look, in milliseconds; 0 for never
+	due:     u64,
 	running: bool,
-	over:    bool, // what is held is more than may be: lists are let go of by age, oldest first
-	cursor:  Key, // over the shelf, a list at a time
-	lists:   [dynamic]Aged, // of a pass over what is too much, oldest first; owned
-	at:      int, // of those, the one being let go of
-	row_at:  Key, // and how far in it
-	left:    u64, // what was held when it was last done, so that what is held and cannot go is not gone over again and again
-	ended:   u64, // when it was last done
-	forgot:  u64, // the store's count of what it forgot, as the pass began
-	unsaved: u64, // when lists' ages first changed since they were written down, if they have: see RETAIN_SAVE
+	over:    bool,
+	cursor:  Key,
+	lists:   [dynamic]Aged,
+	at:      int,
+	row_at:  Key,
+	left:    u64,
+	ended:   u64,
+	forgot:  u64,
+	unsaved: u64,
 }
 
-// How long after lists' ages change they are written down, by a checkpoint, however little else was: a browser's tab
-// may go at any moment, without the node being stopped, and a list read just now must not seem a month old after.
 @(private)
 RETAIN_SAVE :: 5000
 
@@ -57,20 +40,17 @@ Aged :: struct {
 	used: u64,
 }
 
-// How much a store holds, about, in bytes: what node_keep bounds.
 @(require_results)
 store_held :: proc(s: ^Store) -> u64 {
 	sum := tree_range(s, s.cells, KEY_MIN, KEY_MAX)
 	return sum.print[1] >> 8 + u64(sum.count) * CELL_COST
 }
 
-// Says what is kept, and looks again at once.
 node_keep :: proc(n: ^Node, keep: Keep) {
 	n.keep = {min(keep.age, KEEP_MOST.age), min(keep.bytes, KEEP_MOST.bytes)}
 	n.retain.due = n.now if n.now > 0 else 1
 }
 
-// When there is next something to let go of, in milliseconds: 0 for never.
 @(require_results)
 node_retain_due :: proc(n: ^Node) -> u64 {
 	switch {
@@ -89,13 +69,12 @@ retaining :: proc(n: ^Node) -> bool {
 	return !n.failed && !n.full && n.own && !store_lazy(&n.store) && (n.keep.age > 0 || n.keep.bytes > 0)
 }
 
-// When a client here begins or ceases to watch a range: the lists in it were watched just now.
 @(private)
 used_stamp :: proc(n: ^Node, lo, hi: Key) {
 	if !retaining(n) {
 		return
 	}
-	MOST :: 4096 // lists a range may name, beyond which the rest are not stamped: they will be when they are let go of
+	MOST :: 4096
 	at := lo
 	for _ in 0 ..< MOST {
 		if !key_less(at, hi) {
@@ -112,7 +91,6 @@ used_stamp :: proc(n: ^Node, lo, hi: Key) {
 	}
 }
 
-// A list was watched, or written in, just now; it is to be looked at again when that is long enough ago.
 @(private)
 used_now :: proc(n: ^Node, list: List) {
 	tree_put(n, &n.used, {list[0], list[1], 0, 0, 0}, {n.now, 0})
@@ -124,7 +102,6 @@ used_now :: proc(n: ^Node, list: List) {
 	}
 }
 
-// Its clients wrote: where they put rows, they have used.
 @(private)
 used_written :: proc(n: ^Node, cells: []Cell) {
 	if !retaining(n) {
@@ -137,7 +114,6 @@ used_written :: proc(n: ^Node, cells: []Cell) {
 	}
 }
 
-// Lets go of what is to be let go of, as far as one step goes. True if there is more to do at once.
 node_retain :: proc(n: ^Node) -> (more: bool) {
 	r := &n.retain
 	if !retaining(n) {
@@ -156,7 +132,7 @@ node_retain :: proc(n: ^Node) -> (more: bool) {
 			return false
 		}
 		if len(n.sweep.plans) > 0 {
-			r.due = n.now + 1000 // what a roster made unlawful is gone over first; then this
+			r.due = n.now + 1000
 			return false
 		}
 		r.running, r.over, r.cursor, r.forgot = true, false, KEY_MIN, n.forgot
@@ -180,7 +156,6 @@ node_retain :: proc(n: ^Node) -> (more: bool) {
 	return false
 }
 
-// A checkpoint was written: if what is held has grown past what may be, it is time to look.
 @(private)
 retain_grown :: proc(n: ^Node) {
 	if !retaining(n) || n.retain.running || n.keep.bytes == 0 {
@@ -191,7 +166,6 @@ retain_grown :: proc(n: ^Node) {
 	}
 }
 
-// A watch was let go of: what it held on to may go, if what is held is more than may be.
 @(private)
 retain_released :: proc(n: ^Node) {
 	if retaining(n) && !n.retain.running && n.keep.bytes > 0 && store_held(&n.store) > n.keep.bytes {
@@ -200,7 +174,6 @@ retain_released :: proc(n: ^Node) {
 	}
 }
 
-// At once, but no more than once a second, however much is let go of by however many.
 @(private)
 retain_soon :: proc(n: ^Node) {
 	at := max(n.now, n.retain.ended + 1000, 1)
@@ -209,12 +182,10 @@ retain_soon :: proc(n: ^Node) {
 	}
 }
 
-// Looks again when the list watched least lately comes of age.
 @(private)
 retain_done :: proc(n: ^Node) {
 	r := &n.retain
 	if n.forgot != r.forgot {
-		// Written down at once, so that what went stays gone however the node stops, and its room is had again.
 		if !store_checkpoint(&n.store) {
 			retain_reset(r)
 			r.due = 0
@@ -224,7 +195,7 @@ retain_done :: proc(n: ^Node) {
 	retain_reset(r)
 	r.due, r.left, r.ended = 0, store_held(&n.store), n.now
 	soonest := max(u64)
-	empty := make([dynamic]Key, context.temp_allocator) // lists nothing is held of any more, as when all moved away
+	empty := make([dynamic]Key, context.temp_allocator)
 	scan := tree_scan(n, n.used, KEY_MIN, KEY_MAX)
 	for leaf in tree_next(&scan) {
 		list := key_list(leaf.key)
@@ -248,8 +219,6 @@ retain_reset :: proc(r: ^Retain) {
 	r^ = {due = r.due, left = r.left, ended = r.ended, unsaved = r.unsaved}
 }
 
-// A step over the shelf, a list at a time, letting go of lists nobody has watched for long enough. True while there
-// is more of the shelf to go over.
 @(private)
 retain_by_age :: proc(n: ^Node) -> bool {
 	r := &n.retain
@@ -270,7 +239,6 @@ retain_by_age :: proc(n: ^Node) -> bool {
 				r.cursor = at
 				return true
 			}
-			// What could not be let go of is kept as though watched now: it will be looked at again in a while.
 			if store_range(&n.store, list_lo(list), list_hi(list)).count > 0 {
 				tree_put(n, &n.used, {list[0], list[1], 0, 0, 0}, {n.now, 0})
 			} else {
@@ -287,8 +255,6 @@ retain_by_age :: proc(n: ^Node) -> bool {
 	return true
 }
 
-// When a list was last watched. One that has never been said to be, as one held before lists' ages were kept, is
-// said to be now, and so is kept for as long as any.
 @(private)
 list_used :: proc(n: ^Node, list: List) -> u64 {
 	if v, ok := tree_get(n, n.used, {list[0], list[1], 0, 0, 0}); ok {
@@ -301,7 +267,6 @@ list_used :: proc(n: ^Node, list: List) -> u64 {
 	return n.now
 }
 
-// Every list held, and when each was last watched, oldest first.
 @(private)
 retain_collect :: proc(n: ^Node) {
 	r := &n.retain
@@ -327,8 +292,6 @@ retain_collect :: proc(n: ^Node) {
 	}
 }
 
-// A step of letting go of lists, oldest first, until what is held comes to three quarters of what may be. True while
-// there is more to do.
 @(private)
 retain_by_size :: proc(n: ^Node) -> bool {
 	r := &n.retain
@@ -354,15 +317,13 @@ retain_by_size :: proc(n: ^Node) -> bool {
 	return r.at < len(r.lists)
 }
 
-// Lets go of the rows of a list from a key on that may be let go of, for as long as `seen` allows. Returns where it got
-// to, and whether it got to the end.
 @(private)
 retain_list :: proc(n: ^Node, list: List, lo: Key, used: u64, seen: ^int) -> (at: Key, done: bool) {
 	hi := list_hi(list)
 	held := retain_held(n, list)
 	gone := make([dynamic]Id, context.temp_allocator)
 	at, done = hi, true
-	seen_rows := make(map[Id]bool, context.temp_allocator) // a row in several places of the list goes once
+	seen_rows := make(map[Id]bool, context.temp_allocator)
 	scan := tree_scan(n, n.shelf, lo, hi)
 	for leaf in tree_next(&scan) {
 		if seen^ >= RETAIN_STEP {
@@ -387,7 +348,6 @@ retain_list :: proc(n: ^Node, list: List, lo: Key, used: u64, seen: ^int) -> (at
 	return
 }
 
-// The ranges in a list that something here watches, or asks about.
 @(private)
 retain_held :: proc(n: ^Node, list: List) -> [dynamic][2]Key {
 	lo, hi := list_lo(list), list_hi(list)
@@ -408,8 +368,6 @@ retain_held :: proc(n: ^Node, list: List) -> [dynamic][2]Key {
 	return held
 }
 
-// Whether nothing holds on to a row: not the outbox, not a watch, not one typing, not a question; nor another list it is
-// in, watched since this one was.
 @(private)
 held_by_none :: proc(n: ^Node, row: Id, here: Key, held: [][2]Key, used: u64) -> bool {
 	if _, mine := tree_get(n, n.outbox, {row[0], row[1], 0, 0, 0}); mine {
@@ -442,7 +400,6 @@ held_by_none :: proc(n: ^Node, row: Id, here: Key, held: [][2]Key, used: u64) ->
 					}
 				}
 			}
-			// One never said to have been watched is as one watched now, as list_used says, whichever is gone over first.
 			other := key_list(k)
 			if v, ok := tree_get(n, n.used, {other[0], other[1], 0, 0, 0}); !ok || v[0] > used {
 				return false

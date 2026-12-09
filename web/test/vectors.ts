@@ -1,5 +1,3 @@
-// Agreement with vectors/vectors.json, as luau/tests/vectors.luau has it: node web/test/vectors.ts vectors/vectors.json
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -9,7 +7,6 @@ import { sha256 } from "../src/sha256.ts";
 import * as text from "../src/text.ts";
 import { random } from "./random.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 type Cell = { kind: number; stamp: string; body: string };
@@ -36,7 +33,6 @@ const rng = random(1);
 
 assert.equal(codec.hex(sha256(new Uint8Array(0))), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 assert.equal(codec.hex(sha256(new Uint8Array(1000).fill(97))), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
-// Every length about the block's edges, against OpenSSL.
 {
   const { createHash } = await import("node:crypto");
   const data = new Uint8Array(300);
@@ -47,7 +43,6 @@ assert.equal(codec.hex(sha256(new Uint8Array(1000).fill(97))), "41edece42d63e8d9
   }
 }
 
-// Frames a client says, byte for byte, length and all: a call it makes, and the credit it gives a call it answers.
 {
   const frames: Uint8Array[] = [];
   const deferred: (() => void)[] = [];
@@ -102,7 +97,6 @@ assert.equal(codec.hex(sha256(new Uint8Array(1000).fill(97))), "41edece42d63e8d9
   assert.ok(credit.callee && credit.id === 1);
   client.serve(call.scope, "take", () => {});
   run();
-  // A call to it, whose first message is the bytes it credits as it takes them.
   const incoming = codec.writer();
   codec.putVarint(incoming, credit.id);
   codec.put(incoming, codec.unhex(call.device));
@@ -134,7 +128,6 @@ for (const v of vectors.lists) {
 for (const [i, v] of vectors.texts.entries()) {
   const cells = v.cells.map((c) => ({ kind: c.kind, stamp: codec.binaryFromHex(c.stamp), body: codec.unhex(c.body) }));
   for (let round = 1; round <= 6; round++) {
-    // in any order: the text is of the cells alone
     if (round > 1) rng.shuffle(cells);
     const t = text.create();
     for (const c of cells) text.apply(t, c.kind, c.stamp, c.body);
@@ -143,8 +136,6 @@ for (const [i, v] of vectors.texts.entries()) {
   }
 }
 
-// What every implementation refuses: varints beyond 2^64 - 1 or of more than ten bytes, keys of more than 40 bytes; and a
-// text whose operation says such a varint comes to what it comes to without it, its piece waiting.
 for (const wire of vectors.varints_refused) assert.throws(() => codec.varint(codec.reader(codec.unhex(wire))), codec.Malformed, `the varint ${wire}`);
 for (const wire of vectors.keys_refused) assert.throws(() => codec.key(codec.reader(codec.unhex(wire))), codec.Malformed, `the key ${wire}`);
 for (const [i, v] of vectors.texts_refused_op.entries()) {
@@ -154,7 +145,6 @@ for (const [i, v] of vectors.texts_refused_op.entries()) {
   assert.equal(text.read(t), v.text, `refused text ${i + 1}`);
 }
 
-// Writers here agree with each other, live frames and all.
 const fresh = (): string => codec.u32Binary(rng.int(0, 2147483647) * 2 + 1) + codec.u32Binary(rng.int(0, 2147483647) * 2 + 1);
 for (let seed = 1; seed <= 60; seed++) {
   const r = random(seed);
@@ -195,7 +185,6 @@ for (let seed = 1; seed <= 60; seed++) {
   }
 }
 
-// However deep or wide someone makes a text, a place in it is found in a few steps.
 {
   const t = text.create();
   const ids: string[] = [];
@@ -218,7 +207,6 @@ for (let seed = 1; seed <= 60; seed++) {
   assert.ok(took[1] < 3 * took[0], `the last took ${took[1]} steps, the first ${took[0]}`);
 }
 
-// Strict RFC 8259 JSON path extraction, held to JSON.parse.
 {
   const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const hasLoneSurrogate = (s: string): boolean => {
@@ -272,7 +260,6 @@ for (let seed = 1; seed <= 60; seed++) {
       const parsed: unknown = JSON.parse(strictUtf8.decode(codec.unhex(v.input)));
       walk(parsed, v.path, got);
     } catch {
-      // Invalid UTF-8 or invalid JSON matches nothing.
     }
     assert.deepEqual(got, v.values, `json: ${v.name}`);
   }

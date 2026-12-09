@@ -1,104 +1,3 @@
-"""What `./x check` holds every .odin file here to, outside node_modules, and every package imported from a dependency
-(odinlibs' nbio, as opm installs it in .opm/pkg): no use of what odin-lang/Odin#8642 or #8646
-breaks, no test's logger set but through tests/testlog, and no descriptor or handle a process started is handed.
-
-#8642. The runtime's `__dynamic_map_entry` (`map_entry`) can give back the slot of another key, and the pointer an insertion
-gives back (`map_insert`, `map_upsert`) can be to it too: what is written through it lands on another key. Inserting
-itself is sound (`m[k] = v`, or `map_insert` with its pointer let go of), as is looking up. So this fails on:
-
-- `map_entry`, or the runtime's own `__dynamic_map_entry` and `__dynamic_map_set*`, named at all;
-- the pointer `map_insert` or `map_upsert` gives back, kept or used: each is to be called as a statement, or with that
-  result assigned to `_`; and neither may be named but to call it, as `alias :: map_insert` would hide it;
-- what of core uses them: `core:strings`'s `Intern` and `intern_*`; `core:os` in a file built for WASI (its environment
-  is kept with `map_entry`); `core:net`'s `enumerate_interfaces` in a file built for macOS, OpenBSD or NetBSD;
-  `core:nbio` (odinlibs' nbio is ours, with what it fixes of it: see its nbio/PATCHES.md);
-  `core:text/i18n` (it interns); `core:container/topological_sort` (it keeps `map_insert`'s pointer).
-
-#8646. On Windows, core:os opens a file with `.Trunc` but not `.Create` asking TRUNCATE_EXISTING with FILE_GENERIC_WRITE,
-which Windows refuses as an invalid parameter (87), wanting GENERIC_WRITE itself. So in a file that imports `core:os`
-and is built for Windows, flags made with `.Trunc` (or `O_TRUNC`) and not `.Create` (or `O_CREATE`) fail. Each flags
-expression is read as a whole, wherever it is given (an argument, a return, an assignment), across lines: a set's
-elements and the constants added, not those taken away (`-`, `&~`, `excl`) nor only asked of (`&`, a comparison,
-`in`). What is assigned to a name is taken with all else assigned to it in the file (`incl` too), as flags built up.
-
-core:net's set_option sets every integer option, and `bool` and `b8` ones, to the low bytes of a pointer (its type
-switch lists several types in one case, where the value stays an `any`). So `net.set_option` fails outright, wherever
-it is called: nbio's set_socket_option sets each option with the C type the system wants.
-
-A descriptor or handle a process opens is handed to every process it starts, unless it is close-on-exec (on Windows, not
-inheritable): a store's lock file so handed is held until that process ends, and a listening socket keeps its port (see
-host/inherit/inherit_test.odin). So outside tests, each is to be made so as it is made, never after, which a fork or
-a CreateProcess in another thread may come between. So this fails on:
-
-- core:os's `.Inheritable` (or `O_INHERITABLE`), wherever it is named;
-- a call of core:sys/posix or core:sys/linux that makes a descriptor and can make it close-on-exec (open, openat,
-  socket, socketpair, accept4 (and core:sys/linux's accept, which is accept4), eventfd, pipe2, dup3, epoll_create1,
-  inotify_init1, timerfd_create, memfd_create, signalfd4, fanotify_init, userfaultfd, perf_event_open, posix_openpt, ...), or an accept, openat or socket of
-  core:sys/linux/uring, whose flags do not add a CLOEXEC (CLOEXEC, SOCK_CLOEXEC, POSIX_SOCK_CLOEXEC, ...): in the call,
-  or in what a name given there is assigned (or incl'd) in the same procedure or at the file's top; and on one that
-  takes it away (`- {.CLOEXEC}`, `&~`, `-=`, excl) anywhere it is looked for. Not pidfd_open, pidfd_getfd,
-  io_uring_setup or shm_open, whose descriptor the system always makes close-on-exec;
-- one that cannot (accept, pipe, dup, dup2, epoll_create, inotify_init, signalfd, creat, mkstemp, and fcntl(.DUPFD)),
-  but accept, pipe, dup and dup2, and a socket, socketpair or accept4 without CLOEXEC, in a file built for macOS
-  alone, which has no other way, where what it makes is assigned to a name as a statement of its own (given by
-  `&name`, of a pipe or a socketpair) and fcntl(.SETFD, FD_CLOEXEC) is called on that very descriptor in one of the
-  two statements after (on both of a pipe's in the four after);
-- any of these named but to call it (`mk := posix.socket`), as what it makes through another name is not seen;
-- in host/, zspd/, examples/, bench/ and odinlibs' nbio/: core:net's create_socket, listen_tcp, dial_tcp,
-  make_bound_udp_socket, make_unbound_udp_socket and accept_tcp in a file built for anything but Linux (core:net makes
-  its sockets close-on-exec only there), and accept_tcp anywhere (not even there): nbio's are;
-- on Windows: ws2's `socket`, inheritable as it is made; WSASocketW without WSA_FLAG_NO_HANDLE_INHERIT; either named
-  but to call it; a SECURITY_ATTRIBUTES with `bInheritHandle = true`; HANDLE_FLAG_INHERIT; OBJ_INHERIT (as
-  NtCreateFile's OBJECT_ATTRIBUTES would have it); DuplicateHandle asked to make an inheritable one (its sixth argument
-  not `false`); and core:os's pipe in a file built for Windows, whose handles it makes inheritable.
-
-What these cannot tell exactly they fail on, and a line may say why it is fine, on it or the line before:
-`// lint-inherit: why` (as nbio's macOS accept, whose one caller makes it close-on-exec at once).
-
-A test's logger. core:testing counts a test's failures in the logger it runs the test with: a test that sets
-context.logger to another loses every failure it says, and passes having checked nothing. So a test sets it only to
-what testlog.quiet gives (tests/testlog/testlog.odin, which says why that loses none), as the whole of a statement:
-`context.logger = testlog.quiet(t, &q, .Code_Under_Test)`. In test code (a _test.odin file, or one that imports
-core:testing) this fails on anything else that sets it or a part of it (`context.logger.lowest_level = .Error`,
-`defer context.logger = saved`); on setting the whole context (`context = runtime.default_context()`), or a context's
-logger (`ctx.logger = ...`, `Context{logger = ...}`), or taking context's address. core:testing may be imported only by
-a _test.odin file, and testlog, so that every failure is said from a line of one, which quiet always passes on. In code
-a test runs that is not a test's own (the other files of a package `odin test` builds, and what they import from here),
-which may call back a test's own, as a hook does, this fails on the same, but in a package main's `main` and what only
-it calls, as `odin test` runs a main of its own; and the whole context may be set in a procedure of another calling
-convention, as the system calls, which has none to lose.
-
-Where a failure is said from. A location is had only from #caller_location and #location(): in test code and in code a
-test runs, this fails on any made by hand, which could say a test's failure from a line quiet does not pass on: on
-Source_Code_Location named (in code a test runs, but as the type of a parameter of a procedure with a body: not of a
-procedure type, a result, a field, a variable, a literal, a cast); on `#location(x)`, a declaration's, which may be
-another file's; on a location's type had by type_of; and on a location's file_path set. And in test code, on a location
-given a call, by name (`loc =`, `location =`) or by place to core:testing's procedures that say a failure, that is not
-#caller_location, #location() or a parameter given #caller_location by default.
-
-A thread started to say a test's failures and given no `context`: core:thread gives a thread not given one
-runtime.default_context(), whose logger says nothing. Each call of core:thread in test code given no `context` fails if
-its procedure may say a test's failures, or is one the lint cannot tell. Its procedure is followed wherever it is: a
-literal; a procedure named, of any file of its package or of another package here; a local's every value; a
-package variable's every value given it in any file; a field's every value given it in the file (`x.f = v`,
-`x := T{f = v}`); a parameter's every value given it, at each call of its procedure in its package and, but for a
-`@(private)` one, in each package here that imports it, or its default. A procedure may say a test's failures if it
-names core:testing, or names or calls one that may, or calls one through a value the lint cannot tell (the context's
-logger and allocator it can: they are runtime.default_context()'s, or what the rest of this holds them to). Where it
-cannot tell, a line may say why it is fine, on it or the line before: `// lint-thread: why`, on a thread's call for all
-of it, or on a call through a value within.
-
-Formatting is no way round it: comments and strings are taken out, and what is left is read as tokens, in statements
-split as Odin splits them. Each import is followed by the name it is given. A file is taken as built for an OS as Odin
-builds it, by its name and its `#+build` lines (./x selftest holds that to Odin itself, target by target);
-a package as built for WASI if a command here builds it so (`-target:wasi_...` in ./x or a workflow), with what it
-imports from here. The one exception is the repros in tests/upstream, there to use what is broken: each file there that
-says at its head what it reproduces ("// Reproduces ...").
-
-    python3 tests/odin_lint.py [root]   says each use, and fails if there is any
-    python3 tests/odin_lint.py --selftest   that it finds each use put in its fixtures, however written, and no other
-"""
-
 import os, re, sys, tempfile
 
 ISSUE = "odin-lang/Odin#8642"
@@ -107,15 +6,9 @@ OPTION_ISSUE = "core:net set_option (no issue)"
 LOGGER_ISSUE = "a test's logger (no issue)"
 INHERIT_ISSUE = "a descriptor handed to every process started (no issue)"
 DEPENDENCY_ISSUE = "a dependency imported, and not installed"
-# What is not walked: what npm installs, git's own, and opm's (.opm/, which links each dependency, but those imported
-# from it are linted as dependencies: see dependencies).
 SKIPPED = ("node_modules", ".git", ".opm")
-# Odin's target_os_names and target_arch_names (src/build_settings.cpp, as of the release CI builds with): there is no
-# `unix`, neither as a build tag nor as the end of a file's name.
 OSES = {"windows", "darwin", "linux", "freebsd", "openbsd", "netbsd", "wasi", "js", "orca", "freestanding"}
 ARCHES = {"amd64", "i386", "arm32", "arm64", "wasm32", "wasm64p32", "riscv64"}
-# The targets Odin builds for (`odin check -target:?`), as an OS and an arch: a file is built for an OS if it is for
-# any target of it.
 TARGETS = [
     "darwin_amd64", "darwin_arm64", "linux_i386", "linux_amd64", "linux_arm64", "linux_arm32", "linux_riscv64",
     "windows_i386", "windows_amd64", "freebsd_i386", "freebsd_amd64", "freebsd_arm64", "netbsd_amd64", "netbsd_arm64",
@@ -124,7 +17,7 @@ TARGETS = [
     "freestanding_arm64", "freestanding_arm32", "freestanding_riscv64",
 ]
 OS_ARCHES = sorted({tuple(t.split("_")[:2]) for t in TARGETS})
-BSDS = {"darwin", "openbsd", "netbsd"}  # core:net's enumerate_interfaces gathers with map_entry on these
+BSDS = {"darwin", "openbsd", "netbsd"}
 BANNED_IMPORTS = {
     "core:nbio": "core:nbio: import pkg:github.com/zeronsh/odinlibs/nbio, ours, which fixes what its nbio/PATCHES.md lists of it",
     "core:text/i18n": "core:text/i18n interns its strings with strings.Intern, which uses map_entry",
@@ -133,8 +26,6 @@ BANNED_IMPORTS = {
 
 
 def tokens(src):
-    """(kind, text, line) for each token of Odin source, comments and whitespace taken out; strings kept as one token,
-    their text what is between the quotes."""
     out, i, line, n = [], 0, 1, len(src)
     while i < n:
         c = src[i]
@@ -146,7 +37,7 @@ def tokens(src):
         elif src.startswith("//", i):
             j = src.find("\n", i)
             i = n if j < 0 else j
-        elif src.startswith("/*", i):  # they nest
+        elif src.startswith("/*", i):
             depth, i = 1, i + 2
             while i < n and depth:
                 if src.startswith("/*", i):
@@ -193,8 +84,6 @@ def tokens(src):
 
 
 def build_lines(src):
-    """The `#+build` tags of a file, each the text of its line after `#+build`, as Odin reads them: lines starting `#+`
-    before `package`, among comments, each ending where a `/` begins (a comment after it)."""
     out = []
     for t in tokens_before_package(src):
         m = re.match(r"#\+build(?:\s+|$)(.*)", t)
@@ -204,7 +93,6 @@ def build_lines(src):
 
 
 def tokens_before_package(src):
-    """Each `#+` tag before `package`, its text up to the end of its line or a `/`, as Odin's tokenizer takes it."""
     tags, i, n = [], 0, len(src)
     while i < n:
         if src.startswith("//", i):
@@ -228,13 +116,11 @@ def tokens_before_package(src):
         elif src[i].isspace():
             i += 1
         else:
-            break  # `package`, or whatever comes first that is not a comment or a tag
+            break
     return tags
 
 
 def tag_groups(text):
-    """A `#+build` line as Odin's parse_build_tag reads it: groups, separated by commas, any of which may hold; in each,
-    words, all of which must; a word `!` before a name to be not that; `ignore` a group that never holds."""
     groups, cur = [], []
     for w in re.findall(r"!?[A-Za-z0-9_:]+|,", text):
         if w == ",":
@@ -247,8 +133,6 @@ def tag_groups(text):
 
 
 def group_admits(group, os_name, arch):
-    """Whether a group holds for a target: each word for it (an `os:subtarget` word for some subtarget of the OS, so
-    that a negated one does not exclude the OS)."""
     for w in group:
         neg = w.startswith("!")
         name = w.lstrip("!").lower()
@@ -267,9 +151,6 @@ def group_admits(group, os_name, arch):
 
 
 def suffix_builds(path, os_name, arch):
-    """Whether a file's name lets it be built for a target, as Odin's is_excluded_target_filename reads it: by the
-    last part after `_` (an OS or an arch), or the last two (`_os_arch` or `_arch_os`); a name starting with `.` is
-    never built."""
     name = os.path.basename(path)[: -len(".odin")]
     if name.startswith("."):
         return False
@@ -289,22 +170,17 @@ def suffix_builds(path, os_name, arch):
 
 
 def admits(path, src):
-    """The set of OSes a file is built for, for some target of each, by Odin's rules: its name, and each of its
-    `#+build` lines, all of which must hold (see tag_groups)."""
     lines = [tag_groups(line) for line in build_lines(src)]
     return {o for o, a in OS_ARCHES if suffix_builds(path, o, a) and all(any(group_admits(g, o, a) for g in groups) for groups in lines)}
 
 
 def explicitly(path, src, os_name):
-    """Whether a file is meant for that OS by name: its name builds it for that OS only, or one of its `#+build` lines
-    (before `package`) names it, not negated."""
     if admits(path, "") == {os_name}:
         return True
     return any(os_name in [w.partition(":")[0].lower() for w in g] for line in build_lines(src) for g in tag_groups(line))
 
 
 def import_strings(toks):
-    """The token of each path a file imports, as imports() reads them, with its line."""
     out, i = [], 0
     while i < len(toks):
         if toks[i][1] == "import" and toks[i][0] == "ident":
@@ -326,12 +202,11 @@ def import_strings(toks):
 
 
 def imports(toks):
-    """{name: path} of a file's imports, each by the name it is given, or the last part of its path."""
     out, i = {}, 0
     while i < len(toks):
         if toks[i][1] == "import" and toks[i][0] == "ident":
             j = i + 1
-            if toks[j][1] == "(":  # import ( a "x"  "y" )
+            if toks[j][1] == "(":
                 j += 1
                 while j < len(toks) and toks[j][1] != ")":
                     alias = None
@@ -353,8 +228,6 @@ def imports(toks):
     return out
 
 
-# Odin's keywords. A line ends a statement, as Odin puts a semicolon there, after a name, a literal, `)`, `]`, `}`, `^`
-# or `?`, and after the keywords of ENDING: after any other token, or keyword, the statement goes on.
 KEYWORDS = {"import", "foreign", "package", "typeid", "when", "where", "if", "else", "for", "switch", "in", "not_in", "do",
             "case", "break", "continue", "fallthrough", "defer", "return", "proc", "struct", "union", "enum", "bit_set",
             "bit_field", "map", "dynamic", "auto_cast", "cast", "transmute", "distinct", "using", "context", "or_else",
@@ -363,25 +236,19 @@ ENDING = {"break", "continue", "fallthrough", "return", "or_return", "or_break",
 
 
 def ends_line(tok):
-    """Whether a statement ends at the end of a line that ends with this token (see KEYWORDS)."""
     kind, text, _ = tok
     if kind in ("number", "string", "rune"):
         return True
     if kind == "ident":
         return text not in KEYWORDS or text in ENDING
     return text in (")", "]", "}", "^", "?")
-# Words that, at the head of a statement, make the `{` that follows its block.
 BLOCK_HEADS = {"if", "for", "switch", "when", "else", "proc", "struct", "enum", "union", "foreign", "defer"}
 ASSIGN = {"=", ":=", "+=", "-=", "|=", "&=", "&~=", "~="}
 
 
 def statements(toks):
-    """Each statement as (start, end), indices of its tokens, end past its last: split at `;`, at a block's `{` and
-    `}`, and at the end of a line not inside brackets and not going on. A block's contents are statements of their own;
-    a literal's `{...}` is part of the expression it is in. A `{` is a block's if it begins a statement, or if a word of
-    BLOCK_HEADS is in the statement before it, outside brackets."""
     out, stack, start, n = [], [], 0, len(toks)
-    heads = False  # whether the statement so far has a word of BLOCK_HEADS outside brackets
+    heads = False
 
     def close(end):
         nonlocal start, heads
@@ -419,7 +286,6 @@ def statements(toks):
 
 
 def split_depth0(toks, s, e, seps):
-    """The parts of toks[s:e] between separators at depth 0, as (start, end)."""
     parts, depth, b = [], 0, s
     for k in range(s, e):
         t = toks[k][1]
@@ -435,7 +301,6 @@ def split_depth0(toks, s, e, seps):
 
 
 def matching(toks, i):
-    """The index of the bracket that closes the one at i."""
     depth = 0
     for j in range(i, len(toks)):
         if toks[j][0] == "punct" and toks[j][1] in "([{":
@@ -455,12 +320,9 @@ def statement_of(stmts, i):
 
 
 def pointer_let_go(toks, stmts, i):
-    """Whether the call whose name is the token at i gives back its pointer only to be let go of: the call the whole of
-    its statement (after `defer`, `if`, `for`, `when` or `switch`, and with `or_return` after it), or the whole of what
-    an assignment assigns, with the pointer's place `_`. map_insert gives the pointer first, map_upsert second."""
     name = toks[i][1]
     s, e = statement_of(stmts, i)
-    start = i - 2 if i >= 2 and toks[i - 1][1] == "." and toks[i - 2][0] == "ident" else i  # runtime.map_insert
+    start = i - 2 if i >= 2 and toks[i - 1][1] == "." and toks[i - 2][0] == "ident" else i
     end = matching(toks, i + 1) + 1
     if end < e and toks[end][1] == "or_return":
         end += 1
@@ -473,7 +335,6 @@ def pointer_let_go(toks, stmts, i):
     if toks[start - 1][1] not in ("=", ":="):
         return False
     lhs_end = start - 1
-    # Typed: `a, b: T = call`. The names are before the `:`.
     colon = [k for k in range(s, lhs_end) if toks[k][1] == ":" and toks[k][0] == "punct"]
     if colon and toks[start - 1][1] == "=":
         lhs_end = colon[0]
@@ -486,11 +347,7 @@ def pointer_let_go(toks, stmts, i):
 
 
 def flags_added(toks, s, e, consts):
-    """Of a flags expression, toks[s:e]: whether it adds .Trunc, and whether it adds .Create, as it reads: set elements
-    and O_* constants added (by `+`, `|` or in a set), not taken away (by `-` or `&~`) nor only asked of (`&`, a
-    comparison, `in`). consts names the core:os O_* constants: O_TRUNC is .Trunc, O_CREATE .Create. None if it is no
-    flags expression at all but a test."""
-    trunc, create = [], False  # the lines .Trunc is added on; whether .Create is
+    trunc, create = [], False
     sign, depth, k = 1, 0, s
     while k < e:
         kind, t, _ = toks[k]
@@ -528,10 +385,6 @@ def flags_added(toks, s, e, consts):
 
 
 def trunc_uses(toks, os_names):
-    """The lines on which flags with .Trunc and not .Create are made (see #8646 above). Each flags expression is read
-    as a whole (flags_added), wherever it is given: as an argument of a call, in a return, or assigned. What is
-    assigned to a name is taken with all else assigned to that name in the file, as one set of flags built up: it adds
-    .Trunc without .Create if some assignment adds .Trunc and none adds .Create (incl and excl count as assignments)."""
     consts = {"O_TRUNC", "O_CREATE"}
     stmts = statements(toks)
     found, by_name = [], {}
@@ -549,7 +402,6 @@ def trunc_uses(toks, os_names):
             entry[1] = entry[1] or r[1]
 
     for s, e in stmts:
-        # Calls in it, each argument.
         k = s
         while k < e:
             if toks[k][0] == "ident" and k + 1 < e and toks[k + 1][1] == "(":
@@ -557,7 +409,6 @@ def trunc_uses(toks, os_names):
                 args = split_depth0(toks, k + 2, close, {","})
                 callee = toks[k][1]
                 if callee in ("incl", "excl") and len(args) == 2:
-                    # incl(&flags, x) adds x to flags, as flags += x would; excl takes it away.
                     a0, b0 = args[0]
                     a1, b1 = args[1]
                     if toks[a0][1] == "&":
@@ -569,7 +420,6 @@ def trunc_uses(toks, os_names):
                         if b > a and not (b - a == 1 and toks[a][0] == "ident"):
                             note(a, b)
             k += 1
-        # Returns, and assignments.
         if toks[s][1] == "return":
             for a, b in split_depth0(toks, s + 1, e, {","}):
                 note(a, b)
@@ -586,10 +436,9 @@ def trunc_uses(toks, os_names):
         names = [" ".join(t[1] for t in toks[a:b]) for a, b in split_depth0(toks, s, lhs_end, {","})]
         values = split_depth0(toks, op + 1, e, {","})
         if toks[op][1] in ("-=", "&~=", "&="):
-            continue  # taken away, or asked of
+            continue
         for idx, (a, b) in enumerate(values):
             name = names[idx] if idx < len(names) and len(names) == len(values) else None
-            # A call assigned is read by its arguments above; a name assigned only as it stands is not a set built.
             if b - a >= 1 and toks[a][0] == "ident" and a + 1 < b and toks[a + 1][1] == "(" and matching(toks, a + 1) == b - 1:
                 continue
             note(a, b, name=name)
@@ -599,29 +448,51 @@ def trunc_uses(toks, os_names):
     return sorted(set(found))
 
 
-# Calls of core:sys/posix and core:sys/linux that make a descriptor and can make it close-on-exec as they do: each to
-# say so in its flags, by a name with CLOEXEC in it (CLOEXEC, O_CLOEXEC, SOCK_CLOEXEC, POSIX_SOCK_CLOEXEC, EPOLL_CLOEXEC,
-# IN_CLOEXEC, TFD_CLOEXEC, MFD_CLOEXEC, FAN_CLOEXEC, PERF_FLAG_FD_CLOEXEC, ...), added and not taken away.
-# core:sys/linux's accept is accept4, its flags the last argument (default none): one that can, then, as accept4.
 CLOEXEC_CALLS = {"open", "openat", "openat2", "socket", "socketpair", "accept4", "eventfd", "pipe2", "dup3",
                  "epoll_create1", "inotify_init1", "timerfd_create", "memfd_create", "signalfd4", "fanotify_init",
                  "userfaultfd", "perf_event_open", "posix_openpt", "open_by_handle_at", "mkostemp"}
-# Those that cannot: not to be called, but in a file built for macOS alone (which has no accept4, pipe2, dup3 or
-# SOCK_CLOEXEC), and there with fcntl(.SETFD, FD_CLOEXEC) on what it made at once after.
 NO_CLOEXEC_CALLS = {"accept", "pipe", "dup", "dup2", "epoll_create", "inotify_init", "signalfd", "creat", "mkstemp"}
-# Those whose descriptor the system always makes close-on-exec: pidfd_open and pidfd_getfd (pidfd_open(2),
-# pidfd_getfd(2)), io_uring_setup (io_uring_setup(2)), and shm_open (POSIX sets FD_CLOEXEC on it).
 ALWAYS_CLOEXEC_CALLS = {"pidfd_open", "pidfd_getfd", "io_uring_setup", "shm_open"}
-# Where a socket is made by what this repository ships: the host an embedder links, its nbio, zspd and the examples and
-# benches built on them. Not tests, nor tests/upstream's repros.
 SOCKET_DIRS = ("host", "nbio", "zspd", "examples", "bench")
 NET_MAKERS = {"create_socket", "listen_tcp", "dial_tcp", "make_bound_udp_socket", "make_unbound_udp_socket", "accept_tcp"}
-INHERIT_NOTE = re.compile(r"//\s*lint-inherit:\s*\S")
+PASSED_OVER = {
+    ("inherit", "github.com/zeronsh/odinlibs/nbio/impl_posix_darwin.odin", "posix_accept4", "accept"):
+        "posix_accept, its one caller, sets FD_CLOEXEC on it at once after",
+    ("thread", "host/stop_test.odin", "start_stopping", "create_and_start_with_poly_data"):
+        "given no T, it says none of the test's failures; what its host's loop calls back is the host's",
+}
+PASSED = set()
+
+
+def named_enclosing(bodies, i):
+    best = None
+    for b in bodies:
+        if b[2] and b[0] < i < b[1] and (best is None or b[0] > best[0]):
+            best = b
+    return best[2] if best else None
+
+
+def passed_over(rule, path, toks, bodies, i):
+    where = "/" + path.replace(os.sep, "/")
+    proc = named_enclosing(bodies, i)
+    for key in PASSED_OVER:
+        if key[0] == rule and where.endswith("/" + key[1]) and key[2] == proc and toks[i][1] == key[3]:
+            PASSED.add(key)
+            return True
+    return False
+
+
+def passed_over_nothing(root):
+    out = []
+    for key in sorted(PASSED_OVER):
+        there = [os.path.join(root, *key[1].split("/")), os.path.join(root, ".opm", "pkg", *key[1].split("/"))]
+        if key not in PASSED and any(os.path.isfile(t) for t in there):
+            issue = INHERIT_ISSUE if key[0] == "inherit" else LOGGER_ISSUE
+            out.append((os.path.join(*key[1].split("/")), 1, f"PASSED_OVER names {key[2]}'s {key[3]} for the {key[0]} rule, and it passes over nothing: take it out", issue))
+    return out
 
 
 def flag_terms(toks, s, e):
-    """The terms of the flags expression toks[s:e], as (start, end, added): split at its operators outside brackets, each
-    taken away if `-` or `&~` comes before it, else added."""
     terms, depth, start, added = [], 0, s, True
     k = s
     while k < e:
@@ -642,7 +513,6 @@ def flag_terms(toks, s, e):
 
 
 def cloexec_in(toks, s, e):
-    """Whether toks[s:e] name a CLOEXEC flag, added, and none taken away: (added, taken)."""
     added = taken = False
     for a, b, plus in flag_terms(toks, s, e):
         has = any(toks[k][0] == "ident" and "CLOEXEC" in toks[k][1] for k in range(a, b))
@@ -654,9 +524,6 @@ def cloexec_in(toks, s, e):
 
 
 def says_cloexec(toks, stmts, s, e, scope):
-    """Whether toks[s:e], the arguments of a call, add CLOEXEC: there, or, of a name given there, in what it is assigned
-    (or incl'd, or excl'd) in the procedure the call is in, or at the file's top, and never take it away. scope is
-    (open, close) of that procedure's body, or None at the top."""
     names = set()
     added = taken = False
     for a, b in split_depth0(toks, s, e, {","}):
@@ -671,7 +538,7 @@ def says_cloexec(toks, stmts, s, e, scope):
         return True
     for a, b in stmts:
         if not (scope is not None and scope[0] < a < scope[1] or toplevel_stmt(toks, a)):
-            continue  # another procedure's: a name there is not the one given here
+            continue
         if b - a < 3:
             continue
         if toks[a][1] in ("incl", "excl") and toks[a + 1][1] == "(":
@@ -700,7 +567,6 @@ _BODIES = {}
 
 
 def toplevel_stmt(toks, a):
-    """Whether the statement at toks[a] is at the file's top, outside every procedure."""
     key = id(toks)
     if key not in _BODIES:
         _BODIES.clear()
@@ -709,8 +575,6 @@ def toplevel_stmt(toks, a):
 
 
 def assigned_to(toks, stmts, i):
-    """The one name the call at toks[i] (a selector's name) is assigned to as a whole statement, `x := p.f(...)` or
-    `x = p.f(...)` (or `x, err := ...`'s first), or None."""
     st = next(((a, b) for a, b in stmts if a <= i < b), None)
     if st is None:
         return None, None
@@ -722,8 +586,6 @@ def assigned_to(toks, stmts, i):
 
 
 def fcntl_cloexec_on(toks, stmts, st, scope, names, within):
-    """Whether, of the `within` statements after st in the same procedure, fcntl(.SETFD, FD_CLOEXEC) is called on each of
-    names (as written: `fd`, `fds[0]`)."""
     after = [k for k, x in enumerate(stmts) if x == st]
     if not after:
         return False
@@ -744,9 +606,7 @@ def fcntl_cloexec_on(toks, stmts, st, scope, names, within):
     return not left
 
 
-def inherit_uses(path, toks, stmts, named, oses, lines=()):
-    """The lines on which a descriptor or handle is made that a process started is handed (see above). A line that says
-    why it is fine, on it or the line before (`// lint-inherit: why`), is passed over: for what the rules cannot tell."""
+def inherit_uses(path, toks, stmts, named, oses):
     found = []
     rel = path.replace(os.sep, "/")
     test = rel.endswith("_test.odin") or "/tests/" in "/" + rel
@@ -759,9 +619,6 @@ def inherit_uses(path, toks, stmts, named, oses, lines=()):
     uring_names = set(n for n, p in named.items() if p == "core:sys/linux/uring")
     bodies = proc_bodies(toks)
     darwin = oses == {"darwin"}
-
-    def note(line):
-        return any(0 < n <= len(lines) and INHERIT_NOTE.search(lines[n - 1]) for n in (line, line - 1))
 
     for i, (kind, text, line) in enumerate(toks):
         if kind != "ident":
@@ -819,15 +676,12 @@ def inherit_uses(path, toks, stmts, named, oses, lines=()):
                 what = "DuplicateHandle whose sixth argument is not false: the handle may be inheritable"
         elif text == "bInheritHandle" and i + 2 < len(toks) and toks[i + 1][1] in ("=", ":") and toks[i + 2][1] not in ("false", "FALSE"):
             what = "a SECURITY_ATTRIBUTES whose handle is inheritable"
-        if what and not note(line):
+        if what and not passed_over("inherit", path, toks, bodies, i):
             found.append((line, what))
     return found
 
 
 def macos_after(toks, stmts, i, close, text, scope, owner):
-    """What is wrong, or None, of a descriptor made in a file built for macOS alone by a call that cannot make it
-    close-on-exec: it is to be assigned to a name as the whole statement, and fcntl(.SETFD, FD_CLOEXEC) called on it in
-    one of the two statements after (on each of the two of a pipe, or a socketpair, in the four after)."""
     if text in ("pipe", "socketpair"):
         args = split_depth0(toks, i + 2, close, {","})
         last = args[-1] if args else None
@@ -847,10 +701,6 @@ def macos_after(toks, stmts, i, close, text, scope, owner):
 
 
 def proc_bodies(toks):
-    """Each procedure's body, as (open, close, name, convention, params, proc): the indices of its `{` and `}`, the name
-    it is declared with (`name :: proc`) or None, the calling convention written after `proc` (`proc "c"`) or None, the
-    index of the `(` of its parameters, and of its `proc`. A body is the `{` after a `proc`'s parameters and what it
-    gives back, on the line its head ends on; a procedure type has none."""
     out = []
     for i, (kind, text, _) in enumerate(toks):
         if kind != "ident" or text != "proc":
@@ -860,7 +710,7 @@ def proc_bodies(toks):
         if j < len(toks) and toks[j][0] == "string":
             convention, j = toks[j][1], j + 1
         if j >= len(toks) or toks[j][1] != "(":
-            continue  # proc groups, `proc{a, b}`
+            continue
         k = matching(toks, j) + 1
         body = None
         while k < len(toks):
@@ -884,7 +734,6 @@ def proc_bodies(toks):
 
 
 def innermost(bodies, i):
-    """The body of the procedure the token at i is in, innermost, or None."""
     best = None
     for b in bodies:
         if b[0] < i < b[1] and (best is None or b[0] > best[0]):
@@ -893,8 +742,6 @@ def innermost(bodies, i):
 
 
 def targets_begin(toks, i):
-    """Whether toks[i] begins one of the names a statement assigns to: before it, back to where the statement begins,
-    only names, fields of them and commas, `a, b.c, `; and not a field given in a literal, `{a = x, b`."""
     k = i - 1
     while k >= 0 and toks[k][1] == ",":
         k -= 1
@@ -909,8 +756,6 @@ def targets_begin(toks, i):
 
 
 def field_given(toks, i):
-    """Whether `name = value` at toks[i] gives a field of a literal, or an argument by name: what is given ends at a `,`
-    or a `)`, or a `}` on its line; not at the end of its line, as a statement in a block does."""
     depth = 0
     for k in range(i + 2, len(toks)):
         t = toks[k]
@@ -928,8 +773,6 @@ def field_given(toks, i):
 
 
 def assigned(toks, i, j):
-    """Whether what is at toks[i:j] is assigned to: toks[j] is an assignment, or a `,` of names an assignment further
-    on in the same statement assigns to, which begin a statement."""
     if j >= len(toks):
         return False
     if toks[j][0] == "punct" and toks[j][1] in ASSIGN:
@@ -955,7 +798,6 @@ def assigned(toks, i, j):
 
 
 def chain_end(toks, j):
-    """Past the fields and indices that follow toks[j - 1]: `.a.b[i]`."""
     while j < len(toks):
         if toks[j][1] == "." and j + 1 < len(toks) and toks[j + 1][0] == "ident":
             j += 2
@@ -967,8 +809,6 @@ def chain_end(toks, j):
 
 
 def logger_uses(toks, named, test_code, under_test, in_helper, main_only=frozenset(), unit=None, resolver=None):
-    """The lines on which a test's logger is set otherwise than through tests/testlog (see LOGGER_ISSUE above), each as
-    (line, what)."""
     found = []
     if not (test_code or under_test):
         return found
@@ -978,9 +818,6 @@ def logger_uses(toks, named, test_code, under_test, in_helper, main_only=frozens
     bodies = proc_bodies(toks)
 
     def excused(i, whole_context):
-        """In code a test runs that is not a test's: in a package main's main, or what only it calls, which `odin test`
-        never runs, as it makes a main of its own; or, for the whole context, in a procedure of another calling
-        convention, as the system calls, given none to lose."""
         if test_code:
             return False
         b = innermost(bodies, i)
@@ -993,7 +830,6 @@ def logger_uses(toks, named, test_code, under_test, in_helper, main_only=frozens
         return b[2] in main_only
 
     def quieted(i, j):
-        """Whether `context.logger = ` at toks[i:j+1] assigns exactly what testlog.quiet gives, and nothing else."""
         k = j + 1
         if not test_code or toks[j][1] != "=":
             return False
@@ -1044,13 +880,10 @@ def logger_uses(toks, named, test_code, under_test, in_helper, main_only=frozens
 
 
 LOCATION_DIRECTIVES = ("caller_location", "location")
-# The procedures of core:testing that say a failure, and how many arguments each takes before its location, by place.
 FAILING = {"expect": 4, "expect_value": 3, "fail": 1, "fail_now": 2, "expectf": None}
 
 
 def location_uses(toks, bodies, test_code):
-    """The lines on which a location is made by hand (see LOGGER_ISSUE above), each as (line, what): the only locations
-    are what #caller_location and #location() give."""
     found = []
     in_params = lambda i: any(b[4] < i < matching(toks, b[4]) for b in bodies)
     for i, (kind, text, line) in enumerate(toks):
@@ -1074,7 +907,6 @@ def location_uses(toks, bodies, test_code):
 
 
 def caller_param(toks, bodies, i, name):
-    """Whether name, at i, is a parameter of the procedure i is in, given by default where it is called from."""
     b = innermost(bodies, i)
     if b is None:
         return False
@@ -1086,9 +918,6 @@ def caller_param(toks, bodies, i, name):
 
 
 def location_arguments(toks, bodies, testing_names):
-    """In test code, each location given a call by name (`loc =`, `location =`), or by place to one of core:testing's
-    FAILING, that is not what #caller_location or #location() gives here, nor a parameter given by default where it is
-    called from: a failure said there would be said from wherever it was had, which quiet may not pass on."""
     found = []
 
     def fine(a, b):
@@ -1105,7 +934,7 @@ def location_arguments(toks, bodies, testing_names):
         args = split_depth0(toks, i + 2, close, {","}) if close > i + 2 else []
         for place, (a, b) in enumerate(args):
             if b == a:
-                continue  # after a trailing comma
+                continue
             if b - a >= 2 and toks[a][0] == "ident" and toks[a + 1][1] == "=":
                 if toks[a][1] in ("loc", "location") and not fine(a + 2, b):
                     found.append((toks[a][2], "a location given that is not where it is said from: a failure said with it may not be passed on"))
@@ -1114,8 +943,6 @@ def location_arguments(toks, bodies, testing_names):
     return found
 
 
-# Of core:thread's procedures, which argument, by place, is the procedure the thread runs (core/thread/thread.odin,
-# thread_pool.odin).
 THREAD_PROC = {"create": 0, "create_and_start": 0, "run": 0, "create_and_start_with_data": 1, "run_with_data": 1,
                "create_and_start_with_poly_data": 1, "run_with_poly_data": 1, "create_and_start_with_poly_data2": 2,
                "run_with_poly_data2": 2, "create_and_start_with_poly_data3": 3, "run_with_poly_data3": 3,
@@ -1124,8 +951,6 @@ UNRESOLVED = "unresolved"
 
 
 class Unit:
-    """A file, as the thread rule reads it."""
-
     def __init__(self, path, src):
         self.path, self.src = path, src
         self.toks = tokens(src)
@@ -1144,17 +969,13 @@ class Unit:
             elif t[0] == "punct" and t[1] in ")]}":
                 depth -= 1
             elif depth == 0 and t[0] == "ident" and i + 1 < len(self.toks) and self.toks[i + 1][1] in (":", ":=") and targets_begin(self.toks, i):
-                self.vars.add(t[1])  # a variable of the package's, whose value may be any procedure
+                self.vars.add(t[1])
 
-    def annotated(self, line):
-        """Whether the line, or the one before, says why what the thread rule cannot tell is fine: `// lint-thread: why`."""
-        lines = self.src.splitlines()
-        return any(0 < n <= len(lines) and re.search(r"//\s*lint-thread:\s*\S", lines[n - 1]) for n in (line, line - 1))
+    def passed_over(self, rule, i):
+        return passed_over(rule, self.path, self.toks, self.bodies, i)
 
 
 class Resolver:
-    """Every procedure of every package here, by name, across all its files, test or not: what the thread rule follows."""
-
     def __init__(self, root):
         self.root = root
         self.units, self.dirs, self.memo = {}, {}, {}
@@ -1175,7 +996,6 @@ class Resolver:
         return self.dirs[d]
 
     def procs(self, unit, name):
-        """The procedures of unit's package named so, each as (unit, body); and whether a variable of it is."""
         refs, var = [], False
         for u in self.package(os.path.dirname(unit.path)):
             refs += [(u, b) for b in u.procs.get(name, [])]
@@ -1183,15 +1003,12 @@ class Resolver:
         return refs, var
 
     def imported(self, unit, alias):
-        """The directory of a package unit imports from here by alias, or None for core's, or one not imported."""
         p = unit.imports.get(alias)
         if p is None or not p.startswith("."):
             return None
         return os.path.normpath(os.path.join(os.path.dirname(unit.path), p))
 
     def value(self, unit, a, depth):
-        """The procedures an expression at unit.toks[a] may be, as (unit, body) each, or UNRESOLVED: a literal, a name,
-        another package's, or a field of a name; anything else may be any."""
         toks = unit.toks
         b = a
         while b < len(toks) and toks[b][1] not in (",", ")", "}", ";") and not (b > a and toks[b][2] > toks[b - 1][2] and ends_line(toks[b - 1])):
@@ -1202,7 +1019,7 @@ class Resolver:
             return UNRESOLVED
         if toks[a][1] == "proc":
             lit = [x for x in unit.bodies if x[5] == a]
-            return [(unit, lit[0])] if lit else []  # with no body, foreign (`---`) or a type: none of ours
+            return [(unit, lit[0])] if lit else []
         if b - a == 1 and toks[a][1] == "nil":
             return []
         if b - a == 1 and toks[a][0] == "ident":
@@ -1216,15 +1033,13 @@ class Resolver:
     def external(self, unit, alias, name):
         d = self.imported(unit, alias)
         if d is None:
-            return []  # core's, which says no test's failures but through what is given it, followed where it is given
+            return []
         refs = [(u, b) for u in self.package(d) for b in u.procs.get(name, [])]
         if any(name in u.vars for u in self.package(d)):
             return UNRESOLVED
         return refs
 
     def name(self, unit, i, name, depth, strict=False):
-        """What a name at i may be, as procedures: a local's every value, a parameter's any, the package's procedures of
-        that name; nothing, if it is none of these (a type, a constant, the language's own), or UNRESOLVED if strict."""
         toks, refs = unit.toks, []
         b = innermost(unit.bodies, i)
         while b is not None:
@@ -1262,10 +1077,6 @@ class Resolver:
         return found
 
     def parameter(self, unit, b, place, name, params, depth):
-        """What a parameter may be, as procedures: what each call of its procedure gives it, by place or by name, or its
-        default where it is given nothing; UNRESOLVED if the procedure is a literal, called where the lint cannot see,
-        or is variadic there. Its calls are looked for in its package, and, but for one of the package's own
-        (`@(private)`), in each package here that imports it."""
         toks = unit.toks
         if depth > 12 or b[2] is None or innermost(unit.bodies, b[0]) is not None:
             return UNRESOLVED
@@ -1318,9 +1129,6 @@ class Resolver:
         return self._dirs
 
     def of_context(self, unit, a):
-        """Whether the owner at a is the context's logger or allocator, or a local copy of either: whose procedure, in a
-        thread given no context, is runtime.default_context()'s, and anywhere is the runner's, quiet's, or one set in a
-        package main's main, the lint holding everything else to that."""
         toks = unit.toks
         if a >= 2 and toks[a - 1][1] == "." and toks[a - 2][1] == "context" and toks[a][1] in ("logger", "allocator", "temp_allocator"):
             return True
@@ -1333,7 +1141,6 @@ class Resolver:
         return False
 
     def assigned_values(self, unit, name, depth):
-        """What a variable of unit's package may be, as procedures: each value it is given, in any of its files."""
         refs = []
         for u in self.package(os.path.dirname(unit.path)):
             toks = u.toks
@@ -1346,7 +1153,7 @@ class Resolver:
                 elif op == ":":
                     eq = next((x for x in range(k + 2, len(toks)) if toks[x][1] == "=" or toks[x][2] > toks[k][2]), None)
                     if eq is None or toks[eq][1] != "=":
-                        continue  # declared, given nothing: nil
+                        continue
                     r = self.value(u, eq + 1, depth + 1)
                 else:
                     continue
@@ -1356,7 +1163,6 @@ class Resolver:
         return refs
 
     def local(self, unit, i, name):
-        """Whether name, at i, is a parameter or a local of the procedures it is in."""
         toks = unit.toks
         b = innermost(unit.bodies, i)
         while b is not None:
@@ -1369,8 +1175,6 @@ class Resolver:
         return False
 
     def field(self, unit, i, owner, field, depth):
-        """What owner.field may be, as procedures: each value it is given in the file, `owner.field = v`, or in a literal
-        owner is made with, `owner := T{field = v}`; UNRESOLVED if it is given none there, or one that cannot be told."""
         toks, refs, given = unit.toks, [], False
         for k in range(len(toks) - 3):
             if toks[k][1] != owner or toks[k][0] != "ident" or (k and toks[k - 1][1] == "."):
@@ -1393,9 +1197,6 @@ class Resolver:
         return refs if given else UNRESOLVED
 
     def says(self, unit, body, seen=None):
-        """Whether a procedure may say a test's failures: as (where, why) if it may, else None. It may if it names
-        core:testing; or calls, or names, a procedure that may; or calls one through a value the lint cannot tell,
-        unless that line says why it is fine (`// lint-thread: why`)."""
         key = (unit.path, body[0])
         top = seen is None
         if key in self.memo:
@@ -1418,7 +1219,7 @@ class Resolver:
             if before == "#":
                 continue
             if before == "." and call and text == "procedure" and toks[a - 2][0] == "ident" and self.of_context(unit, a - 2):
-                continue  # the context's logger or allocator
+                continue
             if before == "." and toks[a - 2][0] == "ident" and (a < 3 or toks[a - 3][1] != "."):
                 owner = toks[a - 2][1]
                 if owner in unit.imports:
@@ -1428,17 +1229,17 @@ class Resolver:
                 else:
                     continue
             elif before == "." and call:
-                refs = UNRESOLVED  # a field of a field, or of what an expression gives
+                refs = UNRESOLVED
             elif before == ".":
                 continue
             elif call:
                 refs = self.name(unit, a, text, 0)
             elif toks[a + 1][1] in (":", "::", ":=", "=") or self.local(unit, a, text):
-                continue  # what is declared or given, or a local, called where it is called
+                continue
             else:
-                refs = self.procs(unit, text)[0]  # a procedure named, given to whatever may call it
+                refs = self.procs(unit, text)[0]
             if refs == UNRESOLVED:
-                if unit.annotated(line):
+                if unit.passed_over("thread", a):
                     continue
                 out = (f"{rel}:{line}", f"calls {text} through a value the lint cannot tell")
                 break
@@ -1449,15 +1250,11 @@ class Resolver:
             if out:
                 break
         if top:
-            self.memo[key] = out  # what is found within a cycle may want what it is in, not yet known
+            self.memo[key] = out
         return out
 
 
 def thread_failures(unit, resolver):
-    """A thread started that may say a test's failures, with no logger of the test's: core:thread starts a thread given
-    no context with runtime.default_context(), whose logger says nothing. Each call of core:thread given no `context`
-    itself, whose procedure may (Resolver.says), or is one the lint cannot tell, unless it says why it is fine
-    (`// lint-thread: why`)."""
     found, toks = [], unit.toks
     for i, (kind, text, line) in enumerate(toks):
         if kind != "ident" or text not in unit.thread or i + 3 >= len(toks) or toks[i + 1][1] != "." or toks[i + 3][1] != "(":
@@ -1476,23 +1273,22 @@ def thread_failures(unit, resolver):
         inner = [b for b in unit.bodies if k < b[0] < close]
         if any(toks[a][0] == "ident" and toks[a][1] == "context" and not any(b[0] < a < b[1] for b in inner) for a in range(k + 1, close)):
             continue
-        if unit.annotated(line):
+        if unit.passed_over("thread", i + 2):
             continue
         for a in procs:
             refs = resolver.value(unit, a, 0)
             if refs == UNRESOLVED:
-                found.append((line, f"a thread whose procedure the lint cannot tell is given no context: give it the test's (init_context = context), or say why it is fine (// lint-thread: why)"))
+                found.append((line, f"a thread whose procedure the lint cannot tell is given no context: give it the test's (init_context = context), or name it in PASSED_OVER (tests/odin_lint.py), with why it is fine"))
                 continue
             for u, b in refs:
                 says = resolver.says(u, b)
                 if says:
-                    found.append((line, f"a thread that may say a test's failures ({says[1]}, {says[0]}) is given no context, and so no logger of the test's: give it the test's (init_context = context), or say why it is fine (// lint-thread: why)"))
+                    found.append((line, f"a thread that may say a test's failures ({says[1]}, {says[0]}) is given no context, and so no logger of the test's: give it the test's (init_context = context), or name it in PASSED_OVER (tests/odin_lint.py), with why it is fine"))
                     break
     return found
 
 
 def lint_file(path, src, wasi_built, under_test=False, in_helper=False, main_only=frozenset(), resolver=None):
-    """Each use in a file, as (line, what, issue)."""
     toks = tokens(src)
     found = []
     named = imports(toks)
@@ -1529,7 +1325,7 @@ def lint_file(path, src, wasi_built, under_test=False, in_helper=False, main_onl
                 found.append((line, "net.enumerate_interfaces in a file built for macOS, OpenBSD or NetBSD: it gathers with map_entry there", ISSUE))
             if owner in all_net_names and text == "set_option":
                 found.append((line, "net.set_option sets integer and bool options to the bytes of a pointer: use nbio.set_socket_option", OPTION_ISSUE))
-    for line, what in inherit_uses(path, toks, stmts, named, oses, src.splitlines()):
+    for line, what in inherit_uses(path, toks, stmts, named, oses):
         found.append((line, what, INHERIT_ISSUE))
     if "windows" in oses:
         if "core:os" in by_path:
@@ -1547,7 +1343,6 @@ def lint_file(path, src, wasi_built, under_test=False, in_helper=False, main_onl
 
 
 def wasi_packages(root):
-    """The package directories some command here builds for WASI, and what they import from here, all the way down."""
     texts = []
     places = [os.path.join(root, "x")]
     workflows = os.path.join(root, ".github", "workflows")
@@ -1579,8 +1374,6 @@ def wasi_packages(root):
 
 
 def tested_packages(root):
-    """The package directories `odin test` builds: those with a _test.odin file, and what they import from here, all the
-    way down."""
     todo, seen = set(), set()
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if x not in SKIPPED]
@@ -1608,10 +1401,6 @@ def package_name(toks):
 
 
 def main_only(sources):
-    """Of a package main's files ({path: source}), main and the procedures declared in them that only main calls, or
-    another of these: each named somewhere in the package, and nowhere but in the body of one, outside its own. `odin
-    test` runs none of them, as it runs no main but its own; and no package main is imported. Of another package's,
-    none."""
     found = {}
     names = {}
     for path, src in sources.items():
@@ -1648,10 +1437,6 @@ def main_only(sources):
 
 
 def dependencies(root):
-    """The package directories imported from what odin.toml depends on (`pkg:...`), as opm installs them in
-    .opm/pkg, and what they import of their own, all the way down: built into ZSP as its own code is, and so held to all
-    of this as it is (odinlibs' nbio, whose nbio/PATCHES.md counts on these guards). And each import of one that is not
-    there, as (path, line): unlinted, it fails."""
     pkg = os.path.join(root, ".opm", "pkg")
     todo, seen, missing = [], set(), []
 
@@ -1661,7 +1446,7 @@ def dependencies(root):
         for t in import_strings(toks):
             if t[1].startswith("pkg:"):
                 todo.append((os.path.normpath(os.path.join(pkg, *t[1][len("pkg:"):].split("/"))), path, t[2]))
-            elif t[1].startswith(".") and own:  # a dependency's own, beside it
+            elif t[1].startswith(".") and own:
                 todo.append((os.path.normpath(os.path.join(d, t[1])), path, t[2]))
 
     for d, dirs, files in os.walk(root):
@@ -1684,14 +1469,14 @@ def dependencies(root):
 
 
 def is_repro(rel, src):
-    """Whether a file is one of the repros of what is broken, which must use it: in tests/upstream, and saying so in its
-    first line."""
     parts = rel.replace(os.sep, "/").split("/")
-    return parts[:2] == ["tests", "upstream"] and re.match(r"// Reproduces \S", src) is not None
+    toks = tokens(src)
+    declared = any(toks[k][:2] == ("ident", "REPRODUCES") and toks[k + 1][1] == "::" and toks[k + 2][0] == "string" and toks[k + 2][1].strip()
+                   for k in range(len(toks) - 2))
+    return parts[:2] == ["tests", "upstream"] and declared
 
 
 def lint(root):
-    """Each use under root, as (path, line, what, issue)."""
     wasi = wasi_packages(root)
     tested = tested_packages(root)
     helper = os.path.normpath(os.path.join(root, "tests", "testlog"))
@@ -1702,8 +1487,6 @@ def lint(root):
     for d, dirs, names in os.walk(root):
         dirs[:] = sorted(x for x in dirs if x not in SKIPPED)
         files += [(d, name) for name in sorted(names)]
-    # And each package imported from a dependency, as a package here is: one with a _test.odin file as one `odin test`
-    # builds, for it is built so where its own tests run.
     deps, missing = dependencies(root)
     for d in deps:
         names = sorted(os.listdir(d))
@@ -1730,10 +1513,9 @@ def lint(root):
             mains[pkg] = frozenset(main_only(sources))
         for line, what, issue in lint_file(path, src, pkg in wasi, pkg in tested, pkg == helper, mains.get(pkg, frozenset()), resolver):
             out.append((os.path.relpath(path, root), line, what, issue))
-    return out
+    return out + passed_over_nothing(root)
 
 
-# Each fixture: a file, and the lines on which it must be found to use what is broken (marked `// use`).
 FIXTURES = {
     "x": "odin build wasm_pkg -target:wasi_wasm32 -out:build/w.wasm\n",
     "a/entry.odin": """package a
@@ -1869,16 +1651,16 @@ import "core:os"
     "wasm_dep/dep.odin": """package wasm_dep
 import "core:os" // use
 """,
-    "tests/upstream/odin_1/main.odin": """// Reproduces odin-lang/Odin#1: what it shows.
-package odin_1
+    "tests/upstream/odin_1/main.odin": """package odin_1
+REPRODUCES :: "odin-lang/Odin#1: what it shows"
 e :: proc(m: ^map[int]int) { _, v, _, _ := map_entry(m, 1); v^ = 1 }
 """,
-    "tests/upstream/odin_2/main.odin": """// Not a repro, though it is where they are.
-package odin_2
+    "tests/upstream/odin_2/main.odin": """package odin_2
+REPRODUCES :: ""
 e :: proc(m: ^map[int]int) { _, v, _, _ := map_entry(m, 1); v^ = 1 } // use
 """,
-    "tests/other/main.odin": """// Reproduces odin-lang/Odin#1: but not where the repros are.
-package other
+    "tests/other/main.odin": """package other
+REPRODUCES :: "odin-lang/Odin#1: but not where the repros are"
 e :: proc(m: ^map[int]int) { _, v, _, _ := map_entry(m, 1); v^ = 1 } // use
 """,
     "b/trunc.odin": """package b
@@ -2149,14 +1931,12 @@ threads :: proc(t: ^testing.T, given: proc(t: ^testing.T)) {
 	})
 	_ = ee
 	f := thread.create_and_start_with_poly_data(t, pick()) // use logger
-	g := thread.create_and_start_with_poly_data(t, pick()) // lint-thread: pick gives one that says nothing
+	g := picked(t)
 
 	h := thread.create_and_start_with_poly_data(&w, proc(w: ^Work) { // use logger
 		w.go(w.t)
 	})
-	i := thread.create_and_start_with_poly_data(&w, proc(w: ^Work) {
-		w.go(w.t) // lint-thread: what is given go here says nothing
-	})
+	i := thread.create_and_start_with_poly_data(&w, go_given)
 	j := thread.create_and_start_with_poly_data(t, given) // use logger
 	q := quiet_elsewhere
 	k := thread.create_and_start_with_poly_data(t, q)
@@ -2187,6 +1967,8 @@ threads :: proc(t: ^testing.T, given: proc(t: ^testing.T)) {
 hooks: Work
 run_given :: proc(t: ^testing.T) { threads(t, fails_elsewhere) }
 pick :: proc() -> proc(t: ^testing.T) { return quiet_elsewhere }
+picked :: proc(t: ^testing.T) -> ^thread.Thread { return thread.create_and_start_with_poly_data(t, pick()) }
+go_given :: proc(w: ^Work) { w.go(w.t) }
 """,
     "d/elsewhere_test.odin": """package d
 import "core:testing"
@@ -2400,7 +2182,7 @@ m :: proc() {
 import "core:net"
 t :: proc() { _, _ = net.listen_tcp({}) }
 """,
-    "j/more.odin": """package j
+    "j/more.odin": """package j // use inherit
 import "core:sys/posix"
 import "core:sys/linux"
 import "core:os"
@@ -2440,9 +2222,10 @@ m1 :: proc(name: cstring) {
 	_ = posix.mkstemp(name) // use inherit
 	mk := posix.socket // use inherit
 	_ = mk
-	_ = posix.socket(.INET, .STREAM) // lint-inherit: a fixture of the annotation, which passes over what it says is fine
+	passed()
 	_ = os.pipe
 }
+passed :: proc() { _ = posix.socket(.INET, .STREAM) }
 m2 :: proc(name: cstring) {
 	flags := posix.O_Flags{.RDWR, .CLOEXEC}
 	_ = posix.open(name, flags)
@@ -2498,8 +2281,6 @@ d :: proc() {
     "node_modules/x/y.odin": """package y
 e :: proc(m: ^map[int]int) { map_entry(m, 1) }
 """,
-    # A dependency's package, imported, held to all of this as this repository's own are, and what it imports of its own;
-    # not one installed but not imported; and one imported but not installed, which fails, unlinted.
     "uses_dep/u.odin": """package uses_dep
 import "pkg:github.com/x/dep"
 import absent "pkg:github.com/x/absent" // use dependency
@@ -2522,7 +2303,6 @@ n :: proc(m: ^map[int]int) { map_entry(m, 1) }
 }
 
 
-# Files and their `#+build` lines, each to be built as Odin builds it (see selftest_tags).
 TAG_FIXTURES = {
     "tag_neg_first.odin": "#+build !arm64 windows\n",
     "tag_neg_second.odin": "#+build amd64 !windows\n",
@@ -2546,8 +2326,6 @@ TAG_TARGETS = TARGETS
 
 
 def selftest_tags():
-    """That admits() takes each of TAG_FIXTURES to be built for the OSes Odin builds it for: each checked with odin, for
-    each of TAG_TARGETS, as the one file beside a main, failing if it is built."""
     import shutil, subprocess
     from concurrent.futures import ThreadPoolExecutor
 
@@ -2590,6 +2368,12 @@ def selftest_tags():
 
 
 def selftest():
+    PASSED_OVER.update({
+        ("thread", "d/threads_test.odin", "picked", "create_and_start_with_poly_data"): "pick gives one that says nothing",
+        ("thread", "d/threads_test.odin", "go_given", "go"): "what is given go here says nothing",
+        ("inherit", "j/more.odin", "passed", "socket"): "a fixture of the exemption, which passes over what it names",
+        ("inherit", "j/more.odin", "m1", "nothing"): "a fixture of an exemption that passes over nothing",
+    })
     with tempfile.TemporaryDirectory() as root:
         want = set()
         for rel, src in FIXTURES.items():

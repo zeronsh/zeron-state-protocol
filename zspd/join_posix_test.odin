@@ -15,7 +15,7 @@ Seen :: struct {
 @(private = "file")
 seen: [1 << 12]Seen
 @(private = "file")
-seen_n: int // atomic
+seen_n: int
 
 @(private = "file")
 see :: proc(s: host.Durable_Sync) {
@@ -44,8 +44,6 @@ synced :: proc(path: string) -> bool {
 	return false
 }
 
-// Joining a space in a directory that was not there makes it, and the space's store in it, each kept as it is made,
-// with the one it was made in, as SPEC says: before join says it is done.
 @(test)
 join_keeps_what_it_makes :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)

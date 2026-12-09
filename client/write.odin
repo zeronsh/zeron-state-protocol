@@ -10,36 +10,28 @@ Written :: struct {
 	slot:  u8,
 	kind:  u8,
 	stamp: [16]byte,
-	body:  []byte, // temporary
+	body:  []byte,
 }
 
-// A change: several writes in one scope, made as one. All of it shows at once, in the same turn, and is durable together,
-// or none of it is.
 Change :: struct {
 	client: ^Client,
 	scope:  u32,
-	now:    u64, // when it is made, for all of it
-	mine:   ^Device, // whose what it writes is, where the scope says
+	now:    u64,
+	mine:   ^Device,
 	cells:  [dynamic]Written,
-	fresh:  [dynamic]Id, // rows made in it
-	rows:   [dynamic]Id, // touched in it
-	edited: [dynamic][17]byte, // texts edited in it, by row and slot
-	err:    string, // the first thing asked of it that cannot be done: it is not made, nor anything of it
+	fresh:  [dynamic]Id,
+	rows:   [dynamic]Id,
+	edited: [dynamic][17]byte,
+	err:    string,
 }
 
-// Applies several changes as one: `f` makes them on the change it is given (insert, set, place, delete_row, edit_text).
-// All of it shows at once, and `done` is told, once this turn is done, when it is durable on the node, or that it never
-// will be, or that it is Uncertain. False, and why, with nothing of it done, if any of it cannot be: in a scope this client
-// may not write in, of a row of another, a value too big, a column there is not, or once the client is closed, as it is
-// once there is no loop for it, its host let go of: `done` is not told then.
 write :: proc(c: ^Client, scope: u32, f: proc(ch: ^Change, data: rawptr), data: rawptr = nil, done: proc(data: rawptr, out: Outcome) = nil, done_data: rawptr = nil) -> (ok: bool, err: string) {
 	if c.gone {
-		return false, c.abandoned // as "the host went"
+		return false, c.abandoned
 	}
 	if c.closed {
 		return false, "this client is closed: it writes nothing more"
 	}
-	// Before the node has said where it may, it writes as it will be let: what it may not is refused once it is said.
 	if c.ready && !may(c, scope, .Write) {
 		return false, "this client may not write there"
 	}
@@ -52,7 +44,6 @@ write :: proc(c: ^Client, scope: u32, f: proc(ch: ^Change, data: rawptr), data: 
 		ch.mine = me(c)
 	}
 	f(&ch, data)
-	// A change is said in one frame, which a node applies whole or not at all.
 	if ch.err == "" {
 		size := 1 + 10
 		for w in ch.cells {
@@ -63,7 +54,6 @@ write :: proc(c: ^Client, scope: u32, f: proc(ch: ^Change, data: rawptr), data: 
 		}
 	}
 	if ch.err != "" {
-		// All or nothing: what it typed in texts is taken back, as they were before it; nothing else was done.
 		for &e in ch.edited {
 			id: Id
 			copy(id[:], e[:16])
@@ -85,7 +75,6 @@ write :: proc(c: ^Client, scope: u32, f: proc(ch: ^Change, data: rawptr), data: 
 	for &w in ch.cells {
 		row := row_get(c, w.row)
 		if w.kind == PIECE {
-			// Typed in its text already: only held, as an editor's sealed piece is.
 			if !merge(row, w.slot, held_make(w.kind, w.stamp, w.body, ch.mine)) {
 				continue
 			}
@@ -97,7 +86,6 @@ write :: proc(c: ^Client, scope: u32, f: proc(ch: ^Change, data: rawptr), data: 
 	if len(ch.cells) > 0 {
 		send_cells(c, ch.cells[:], done, done_data)
 	} else if done != nil {
-		// A change of nothing is a barrier: it is done once all written before it is durable.
 		barrier(c, done, done_data)
 	}
 	touched := make([dynamic]^Stored, context.temp_allocator)
@@ -117,8 +105,6 @@ change_fail :: proc(ch: ^Change, why: string) {
 	}
 }
 
-// What is first done to a row in a change: one of another scope, or not to be written, fails the change; what editors
-// have open in it is sealed first, their own writing, sent whatever becomes of the change.
 @(private)
 change_touch :: proc(ch: ^Change, id: Id) -> bool {
 	if ch.err != "" {
@@ -157,10 +143,8 @@ change_put :: proc(ch: ^Change, id: Id, slot: u8, kind: u8, body: []byte) {
 	append(&ch.cells, Written{id, slot, kind, stamp(ch.client, ch.now), slice.clone(body, context.temp_allocator)})
 }
 
-// Makes a row in a list, at an order, with these values; returns its id.
 insert :: proc(ch: ^Change, t: Table, list: string, order: u64, values: []Field) -> (id: Id) {
 	c := ch.client
-	// As late as anything heard of: later, then, than any right that is known to have ended.
 	if ch.now > c.clock_ms {
 		c.clock_ms, c.clock_n = ch.now, 0
 	}
@@ -174,7 +158,6 @@ insert :: proc(ch: ^Change, t: Table, list: string, order: u64, values: []Field)
 	return
 }
 
-// Sets values of a row, by column.
 set :: proc(ch: ^Change, id: Id, t: Table, values: []Field) {
 	c := ch.client
 	for f in values {
@@ -198,7 +181,6 @@ set :: proc(ch: ^Change, id: Id, t: Table, values: []Field) {
 				change_fail(ch, keep(c, fmt.tprintf("%s is a string", f.name)))
 				return
 			}
-			// Empty text is what a text is before anything is written: it need only be said to clear one.
 			if col.kind == .Text && v == "" && slice.contains(ch.fresh[:], id) {
 				continue
 			}
@@ -240,10 +222,8 @@ set :: proc(ch: ^Change, id: Id, t: Table, values: []Field) {
 	}
 }
 
-// As set: the others' name for it is set.
 update :: set
 
-// Puts a row in a list, or moves it there; slot 1 unless said, for a row may be in fifteen lists at once.
 place :: proc(ch: ^Change, id: Id, list: string, order: u64, slot: u8 = 1) {
 	if order > 9007199254740991 {
 		change_fail(ch, "an order is a whole number from 0 to 2^53")
@@ -269,8 +249,6 @@ delete_row :: proc(ch: ^Change, id: Id) {
 	change_put(ch, id, 0, GRAVE, nil)
 }
 
-// Edits a text column as one piece of this change: `f` is given the text, and types in it (zsp.text_insert, text_delete,
-// naming the piece it begins with `fresh`).
 edit_text :: proc(ch: ^Change, id: Id, col: Column, f: proc(t: ^zsp.Text, fresh: u64, data: rawptr), data: rawptr = nil) {
 	id := id
 	if col.slot < 16 {
@@ -302,7 +280,6 @@ edit_text :: proc(ch: ^Change, id: Id, col: Column, f: proc(t: ^zsp.Text, fresh:
 	append(&ch.cells, Written{id, col.slot, PIECE, st, slice.clone(body, context.temp_allocator)})
 }
 
-// A row this client may write in now, as far as it knows: "" if it may, else why not.
 @(private)
 may_write :: proc(c: ^Client, id: Id, scope: u32, asked := false) -> string {
 	if scope_of(id) != scope {
@@ -322,7 +299,6 @@ may_write :: proc(c: ^Client, id: Id, scope: u32, asked := false) -> string {
 	return ""
 }
 
-// Each cell of what a client wrote, as it says it in Cells.
 @(private)
 written_each :: proc(body: []byte, f: proc(c: ^Client, id: Id, kind, slot: u8, stamp: [16]byte, body: []byte, data: rawptr), c: ^Client, data: rawptr = nil) {
 	r := zsp.Reader{buf = body}
@@ -372,7 +348,6 @@ send_cells :: proc(c: ^Client, cells: []Written, done: proc(data: rawptr, out: O
 	}
 	p.body = w[:]
 	p.scope, p.cells, p.done, p.data = scope, len(cells), done, data
-	// What this client may no longer write in, since it began, is never said: a node refuses it.
 	if c.ready && !may(c, scope, .Write) {
 		c.owed = worse(c.owed, NOT_DELIVERED)
 		c.never = worse(c.never, NOT_DELIVERED)
@@ -407,8 +382,6 @@ pending_free :: proc(p: ^Pending) {
 	free(p)
 }
 
-// Each write acknowledged is let go of, and whoever waits for it is told: durable, all of it up to there, but for the
-// Cells the node refused, written where this client may no longer write, named by their sequence.
 @(private)
 on_ack :: proc(c: ^Client, r: ^zsp.Reader) {
 	seq := zsp.read_varint(r)
@@ -420,7 +393,7 @@ on_ack :: proc(c: ^Client, r: ^zsp.Reader) {
 	for len(c.pending) > 0 && c.pending[0].seq <= seq {
 		p := c.pending[0]
 		if slice.contains(refused[:], p.seq) {
-			fail(c, p, NO_LONGER_WRITES) // and let go of
+			fail(c, p, NO_LONGER_WRITES)
 			continue
 		}
 		ordered_remove(&c.pending, 0)
@@ -438,7 +411,6 @@ on_ack :: proc(c: ^Client, r: ^zsp.Reader) {
 	}
 }
 
-// What was written is pending no more: its rows are let go of, unless something else holds them.
 @(private)
 pending_settle :: proc(c: ^Client, p: ^Pending) {
 	for id in p.rows {
@@ -454,7 +426,6 @@ pending_settle :: proc(c: ^Client, p: ^Pending) {
 	}
 }
 
-// Tells `notify` once everything written so far is acknowledged, or that some of it never will be.
 @(private)
 barrier :: proc(c: ^Client, notify: proc(data: rawptr, out: Outcome), data: rawptr) {
 	owed := c.owed
@@ -476,7 +447,6 @@ unbar :: proc(c: ^Client) {
 	}
 }
 
-// What was written that can never be durable, or may or may not be, is pending no more, and whoever waits is told so.
 @(private)
 fail :: proc(c: ^Client, p: ^Pending, why: string) {
 	for x, i in c.pending {
@@ -495,7 +465,7 @@ fail :: proc(c: ^Client, p: ^Pending, why: string) {
 		}
 	}
 	if !told {
-		c.owed = worse(c.owed, why) // nobody waits for it yet: whoever next does is told
+		c.owed = worse(c.owed, why)
 	}
 	c.never = worse(c.never, why)
 	for t in p.texts {
@@ -506,7 +476,6 @@ fail :: proc(c: ^Client, p: ^Pending, why: string) {
 	unbar(c)
 }
 
-// What will never be acknowledged, for why: never durable, if never said to a pipe; else Uncertain. Let go of.
 @(private)
 lose :: proc(c: ^Client, p: ^Pending, why: string) {
 	fail(c, p, uncertain_of(c, why) if p.seq <= c.handed else keep(c, why))
@@ -514,7 +483,6 @@ lose :: proc(c: ^Client, p: ^Pending, why: string) {
 
 @(private)
 keep_given_up :: proc(c: ^Client, p: ^Pending) {
-	// Counted with anything given up on after, as what was given up: a copy, as fail lets the pending go.
 	q := new(Pending)
 	q^ = p^
 	q.body = slice.clone(p.body)
@@ -524,7 +492,6 @@ keep_given_up :: proc(c: ^Client, p: ^Pending) {
 	append(&c.given_up, q)
 }
 
-// All it holds is given up on, for why.
 @(private)
 give_up :: proc(c: ^Client, why: string) {
 	for len(c.pending) > 0 {
@@ -534,7 +501,6 @@ give_up :: proc(c: ^Client, why: string) {
 	}
 }
 
-// Gives up on all it holds, and anything sealed after: why it never will be delivered, counted, or as said.
 @(private)
 abandon :: proc(c: ^Client, why: string, counted: bool) -> string {
 	c.abandoned = keep(c, why if why != "" else "given up on")
@@ -544,7 +510,6 @@ abandon :: proc(c: ^Client, why: string, counted: bool) -> string {
 	return told
 }
 
-// How much is written and not yet acknowledged, as what is said of giving up on it.
 @(private)
 undelivered_said :: proc(c: ^Client, closed: bool, up_to: u64) -> string {
 	rows := make([dynamic]Id, context.temp_allocator)
@@ -572,8 +537,6 @@ undelivered_said :: proc(c: ^Client, closed: bool, up_to: u64) -> string {
 	return keep(c, fmt.tprintf("%s%s %d cells of %d rows, %d bytes, not yet acknowledged", UNDELIVERED, "the client was closed and gave up on" if closed else "gave up waiting for", cells, len(rows), bytes))
 }
 
-// What was written, and never will be durable, or may or may not be, is taken back from what is shown, cell by cell; and
-// the windows and questions of its scope are had again, as the node has them.
 @(private)
 unwrite :: proc(c: ^Client, scope: u32, body: []byte) {
 	U :: struct {
@@ -595,7 +558,7 @@ unwrite :: proc(c: ^Client, scope: u32, body: []byte) {
 			append(&u.touched, row)
 		}
 		if kind == GRAVE {
-			row.dead = false // what it killed is had again
+			row.dead = false
 			return
 		}
 		if slot_remove(row, slot, st) {
@@ -604,7 +567,6 @@ unwrite :: proc(c: ^Client, scope: u32, body: []byte) {
 			}
 		}
 	}, c, &u)
-	// What else is pending there, which this may have written over, or killed, is shown again as it was written.
 	for q in c.pending {
 		mine: ^Device
 		if s, ok := c.scopes[q.scope]; ok && s.rights & 128 != 0 {
@@ -635,7 +597,6 @@ unwrite :: proc(c: ^Client, scope: u32, body: []byte) {
 	later(c)
 }
 
-// Each window and question of a scope something written in was taken back from is had again, as the node has it.
 @(private)
 resynced :: proc(c: ^Client) {
 	if c.ready && !c.closed {
@@ -652,7 +613,6 @@ resynced :: proc(c: ^Client) {
 					}
 				}
 			}
-			// Asked again under other numbers, all of those before ended first.
 			again := make([dynamic]^Asked, context.temp_allocator)
 			for _, a in c.asked {
 				if !a.stopped && a.scope == scope {
@@ -678,7 +638,6 @@ resynced :: proc(c: ^Client) {
 	clear(&c.resync)
 }
 
-// What is yet to be said where this client may write no longer, as the node has just said, fails now, and is not said.
 @(private)
 refuse_unwritable :: proc(c: ^Client) {
 	if len(c.out) == 0 {
@@ -722,7 +681,6 @@ refuse_unwritable :: proc(c: ^Client) {
 	}
 	delete(was)
 	for p in unsaid {
-		lose(c, p, NO_LONGER_WRITES) // yet to be said here, though maybe said to a pipe before
+		lose(c, p, NO_LONGER_WRITES)
 	}
 }
-

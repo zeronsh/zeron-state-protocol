@@ -3,8 +3,6 @@ package find
 
 import "base:runtime"
 
-// Memory for one thing, given back all at once. In WebAssembly there is no address space to reserve, so blocks
-// of the heap, small ones, for most of what is put here is a question.
 @(private)
 Arena :: runtime.Arena
 

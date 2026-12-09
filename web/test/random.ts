@@ -1,7 +1,5 @@
-// A seeded generator for tests: xorshift128 on 32-bit words, seeded by splitmix32. Quick, and enough for tests.
-
 export type Random = {
-  int: (lo: number, hi: number) => number; // from lo to hi, both included, as Luau's math.random(lo, hi)
+  int: (lo: number, hi: number) => number;
   shuffle: <T>(list: T[]) => void;
 };
 

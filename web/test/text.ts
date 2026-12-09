@@ -1,8 +1,3 @@
-// Holds text.ts to text.luau: seeded writers type, delete, name elements, stream, seal, bundle and receive, here, and
-// text.luau does exactly the same; every step's outcome, the bodies sealed, and where every element ends up must be the
-// same byte for byte. node web/test/text.ts [seeds] [first] [long]: as many seeds again, each long enough for its texts to
-// run to many blocks of spans, unless said.
-
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative, sep } from "node:path";
@@ -12,13 +7,12 @@ import * as codec from "../src/codec.ts";
 import * as text from "../src/text.ts";
 import { random, type Random } from "./random.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const SEEDS = Number(process.argv[2] ?? 300);
 const FIRST = Number(process.argv[3] ?? 1);
 const STEPS = 250;
-const LONG = Number(process.argv[4] ?? 6); // seeds of many more steps, whose texts have many blocks of spans
+const LONG = Number(process.argv[4] ?? 6);
 const LONG_STEPS = 2000;
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -37,7 +31,6 @@ type Op =
 
 type Cell = { kind: number; stamp: string; body: Uint8Array };
 
-// The same as text.luau's replay: one world of three writers, what each step yields, and where everything ends up.
 class World {
   writers = [text.create(), text.create(), text.create()];
   had: number[][] = [[], [], []];
@@ -137,8 +130,6 @@ class World {
   }
 }
 
-// ---------------------------------------------------------------- what is done
-
 const utf8 = new TextEncoder();
 const LETTERS = ["a", "b", "c", "d", "e", "x", "y", "z", "é", "ß", "中", "😀", "﻿"];
 
@@ -149,7 +140,6 @@ function generate(r: Random, steps = STEPS): { ops: Op[]; world: World } {
   let clock = 0;
   const salt = (): string => codec.u32Binary(r.int(0, 0xffffffff)) + codec.u32Binary(r.int(0, 0xffffffff));
   const fresh = (): string => {
-    // Now and then an id already used, as by two writers that were once one virtual machine.
     const id = used.length > 0 && r.int(1, 40) === 1 ? used[r.int(0, used.length - 1)] : salt();
     used.push(id);
     return codec.hex(id);
@@ -203,7 +193,6 @@ function generate(r: Random, steps = STEPS): { ops: Op[]; world: World } {
         op = r.int(1, 50) === 1 ? { o: "apply", w, c, cut: r.int(0, world.cells[c].body.length) } : { o: "apply", w, c };
       }
     } else if (pick <= 98) {
-      // A bundle of pieces, as whoever wrote them may make at any time.
       const pieces = world.cells.filter((c) => c.kind === 4);
       if (pieces.length > 0) {
         const chosen = new Map<string, Cell>();
@@ -223,7 +212,6 @@ function generate(r: Random, steps = STEPS): { ops: Op[]; world: World } {
         op = { o: "cell", w, kind: 5, stamp: codec.hex(stamp()), body: codec.hex(codec.written(b)) };
       }
     } else if (pick === 99) {
-      // A piece as no writer makes one, as a forger may: more after its operations, or one of their bytes changed.
       const pieces = world.cells.filter((c) => c.kind === 4 && c.body.length > 8);
       if (pieces.length > 0) {
         const body = pieces[r.int(0, pieces.length - 1)].body.slice();
@@ -244,7 +232,6 @@ function generate(r: Random, steps = STEPS): { ops: Op[]; world: World } {
     ops.push(op);
     world.step(op);
   }
-  // Everyone seals, and has everything.
   for (let w = 0; w < 3; w++) {
     const op: Op = { o: "close", w, stamp: codec.hex(stamp()) };
     ops.push(op);
@@ -264,8 +251,6 @@ function generate(r: Random, steps = STEPS): { ops: Op[]; world: World } {
   return { ops, world };
 }
 
-// ---------------------------------------------------------------- side by side
-
 const began = performance.now();
 const seeds: { seed: number; ops: Op[]; out: string[] }[] = [];
 for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
@@ -276,11 +261,6 @@ for (let seed = FIRST; seed < FIRST + LONG; seed++) {
   const { ops, world } = generate(random(1_000_000 + seed), LONG_STEPS);
   seeds.push({ seed: 1_000_000 + seed, ops, out: world.out });
 }
-// What does not read as operations is nothing, and waits for nothing, since nothing that comes could make it read: an
-// operation there is none of, a reference of no kind, a deletion from the start, an extension of nothing, a reference
-// to what its own piece has yet to make. What refers to what is not here waits for it, and once that has come is done as
-// far as it reads. And a bundle is only what it names: nothing in it later than the last of those, nor anything at all
-// if it names none. Held to text.luau as every seed is.
 {
   const world = new World();
   const ops: Op[] = [];
@@ -296,9 +276,9 @@ for (let seed = FIRST; seed < FIRST + LONG; seed++) {
     [4, "e".repeat(8) + insert(ref("d".repeat(8)), "y") + "\x03\0\x01"],
     [4, "f".repeat(8) + "\x02\x01z"],
     [4, "d".repeat(8) + insert("\0", "d")],
-    [4, "g".repeat(8) + insert("\x01\x05", "b")], // after what this piece has not made
-    [4, "h".repeat(8) + insert(ref("h".repeat(8), 3), "b")], // and so, named
-    [4, "i".repeat(8) + insert("\0", "q") + "\x03\x01\x03\x01"], // the deletion of it
+    [4, "g".repeat(8) + insert("\x01\x05", "b")],
+    [4, "h".repeat(8) + insert(ref("h".repeat(8), 3), "b")],
+    [4, "i".repeat(8) + insert("\0", "q") + "\x03\x01\x03\x01"],
     [5, "\0\0\0\x01" + stamp(9) + entry(9, "j".repeat(8) + insert("\0", "J")) + entry(10, "k".repeat(8) + insert("\0", "K"))],
     [5, "\0\0\0\0" + entry(11, "l".repeat(8) + insert("\0", "L"))],
   ];
@@ -318,8 +298,6 @@ for (let seed = FIRST; seed < FIRST + LONG; seed++) {
   assert(read.length === 7 && read.includes("q") && read.includes("J") && !read.includes("K") && !read.includes("L"), `the text is ${read}`);
   seeds.push({ seed: 0, ops, out: world.out });
 }
-// A sealed piece whose id (or re-keyed salt on collision) names the piece still open here asks for a rebuild rather
-// than taking over the open piece or being dropped. Held to text.luau as every seed is.
 {
   const world = new World();
   const ops: Op[] = [];
@@ -333,7 +311,6 @@ for (let seed = FIRST; seed < FIRST + LONG; seed++) {
   const s1 = codec.u64(1 * 65536) + "1".repeat(8);
   const s2 = codec.u64(2 * 65536) + "2".repeat(8);
   const s3 = codec.u64(3 * 65536) + openId;
-  // Writer 0 opens openId; incoming piece with id === openId must rebuild.
   run({ o: "insert", w: 0, pos: 0, bytes: codec.hex(utf8.encode("alice")), fresh: codec.hex(openId) });
   run({ o: "cell", w: 0, kind: 4, stamp: codec.hex(s2), body: codec.hex(codec.bytesOf(openId + insert("evil"))) });
   const direct = text.apply(world.writers[0], 4, s2, codec.bytesOf(openId + insert("evil")));
@@ -342,7 +319,6 @@ for (let seed = FIRST; seed < FIRST + LONG; seed++) {
   assert.equal(world.writers[0].pieces.get(openId)?.stamp, "", "open piece was stamped by incoming cell");
   assert.equal(text.read(world.writers[0]), "alice", "open piece was corrupted by incoming cell");
   run({ o: "apply", w: 0, c: 0 });
-  // Writer 1 has sealed baseId and open openId; incoming piece with id === baseId and salt === openId must rebuild.
   run({ o: "cell", w: 1, kind: 4, stamp: codec.hex(s1), body: codec.hex(codec.bytesOf(baseId + insert("base"))) });
   run({ o: "apply", w: 1, c: 1 });
   run({ o: "insert", w: 1, pos: 4, bytes: codec.hex(utf8.encode("alice")), fresh: codec.hex(openId) });
@@ -357,11 +333,10 @@ for (let seed = FIRST; seed < FIRST + LONG; seed++) {
 const ran = performance.now();
 
 const input = JSON.stringify({ seeds: seeds.map((s) => ({ ops: s.ops.map((op) => ({ ...op, w: op.w + 1, ...(op.o === "apply" || op.o === "live" ? lua(op) : {}) })) })) });
-const luau = relative(here, join(root, "luau/zsp/text")).split(sep).join("/"); // as require takes it, on Windows too
+const luau = relative(here, join(root, "luau/zsp/text")).split(sep).join("/");
 const theirs = execFileSync("lune", ["run", join(here, "text.luau"), luau], { input, maxBuffer: 1 << 30 }).toString().replace(/\n$/, "").split("\n");
 const replayed = performance.now();
 
-// Luau counts from one.
 function lua(op: Op): object {
   if (op.o === "apply") return { c: op.c + 1 };
   if (op.o === "live") return { f: op.f + 1 };
@@ -389,8 +364,6 @@ console.log(
   `${SEEDS} seeds and ${LONG} long ones, ${ops} steps (${threw} throwing in both), ${steps} steps in finding places: text.ts ${(ran - began).toFixed(0)} ms, ` +
     `text.luau ${(replayed - ran).toFixed(0)} ms`,
 );
-// Typing in a long text, anywhere in it, looks at a few of its spans, however many it has: where a place is, is found by
-// way of blocks of them, not by counting them all. What is counted is how often whether a span is dead is asked.
 {
   const r = random(7);
   let n = 0;

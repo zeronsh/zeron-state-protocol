@@ -1,4 +1,3 @@
-// What one edit in the middle of a document costs the index, and where that goes: ./x bench edits
 package main
 
 import "core:crypto"
@@ -82,7 +81,6 @@ run :: proc(words, pieces: int) {
 	zsp.put_u64(place[8:], 1)
 	_ = zsp.node_write(&node, {{row, 1, .Place, zsp.node_stamp(&node), place[:]}})
 
-	// Others, so that the index is not all this one.
 	text := make([dynamic]byte)
 	for i in 0 ..< 20_000 {
 		node.now += 10
@@ -117,7 +115,6 @@ run :: proc(words, pieces: int) {
 		for _ in 0 ..< n {
 			word(&text)
 		}
-		// Most writing goes on from where it left off; some is put in anywhere.
 		for lo := 0; lo < len(text); lo += 30_000 {
 			part := text[lo:min(lo + 30_000, len(text))]
 			at := length if rand.int_max(5) > 0 else rand.int_max(length + 1)
@@ -142,7 +139,7 @@ run :: proc(words, pieces: int) {
 	size := int(x.next) - len(x.free)
 
 	EDITS :: 40
-	kept: zsp.Text // as it would be held by what had read it once
+	kept: zsp.Text
 	{
 		scan := zsp.row_scan(&node.store, row, 20, 20)
 		for cell in zsp.row_next(&node.store, &scan) {
@@ -165,7 +162,6 @@ run :: proc(words, pieces: int) {
 				last = {leaf.key[3], leaf.key[4]}
 			}
 		}
-		// All of it, as it is.
 		c.writes = 0
 		t := time.tick_now()
 		find.index_finish(&x)
@@ -176,7 +172,6 @@ run :: proc(words, pieces: int) {
 		}
 		writes += c.writes
 
-		// Its parts.
 		t = time.tick_now()
 		cells := make([dynamic]zsp.Cell)
 		scan := zsp.row_scan(&node.store, row, 20, 20)
@@ -210,7 +205,6 @@ run :: proc(words, pieces: int) {
 		_ = zsp.sha256(out[:])
 		hashed = min(hashed, us(t))
 
-		// What it might be: the one piece put into what is held, and the words about it made and unmade.
 		t = time.tick_now()
 		cell := zsp.Cell{row = row, slot = 20, kind = .Piece, stamp = last, body = body}
 		zsp.text_apply(&kept, &cell)

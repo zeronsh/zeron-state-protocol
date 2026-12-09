@@ -2,8 +2,6 @@ package zsp
 
 import "core:crypto/sha2"
 
-// HMAC and HKDF over SHA-256 alone; core:crypto/hkdf would compile every hash there is.
-
 sha256 :: proc(parts: ..[]byte) -> (out: Key32) {
 	ctx: sha2.Context_256 = ---
 	sha2.init_256(&ctx)
@@ -34,7 +32,6 @@ hmac256 :: proc(key: []byte, parts: ..[]byte) -> (out: Key32) {
 	return sha256(opad[:], inner[:])
 }
 
-// One block of HKDF output.
 hkdf256 :: proc(salt, secret, info: []byte) -> Key32 {
 	zero: Key32
 	prk := hmac256(salt if salt != nil else zero[:], secret)

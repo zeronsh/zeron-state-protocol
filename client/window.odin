@@ -9,14 +9,14 @@ Page :: struct {
 	id:      u64,
 	window:  ^Window,
 	lo, hi:  [40]byte,
-	open:    bool, // still owed its first sync
+	open:    bool,
 	settled: bool,
 	before:  int,
 	after:   int,
-	limit:   int, // as first asked for, until the node says what the page spans
+	limit:   int,
 	back:    bool,
-	stale:   ^Said, // while being sent afresh: rows, and which cells of each are there still
-	acked:   ^Said, // and of those rows, cells this client wrote that were acknowledged meanwhile
+	stale:   ^Said,
+	acked:   ^Said,
 }
 
 @(private)
@@ -26,12 +26,12 @@ Window :: struct {
 	list:      string,
 	table:     Table,
 	size:      int,
-	back:      bool, // it begins at the end
+	back:      bool,
 	bare:      bool,
 	pages:     [dynamic]^Page,
-	keys:      [dynamic][40]byte, // of the rows it holds, in order,
-	held:      [dynamic]^Stored, // and the rows, each where its key is
-	at:        map[^Stored][40]byte, // where each of them is among them
+	keys:      [dynamic][40]byte,
+	held:      [dynamic]^Stored,
+	at:        map[^Stored][40]byte,
 	observers: [dynamic]^Window_Observer,
 	state:     ^State,
 	changed:   bool,
@@ -39,7 +39,6 @@ Window :: struct {
 	linger:    ^Timer,
 }
 
-// One observer of a window: what it was opened with gives this, and it is what moves the window and stops it.
 Window_Observer :: struct {
 	client:   ^Client,
 	window:   ^Window,
@@ -52,13 +51,11 @@ Query :: struct {
 	scope: u32,
 	list:  string,
 	table: Table,
-	size:  int, // rows to a page: 50 if 0; -1 for all of them, as one page
-	from_start: bool, // where to begin: the end, unless this
-	bare:  bool, // observers are only told that it changed, with a nil state
+	size:  int,
+	from_start: bool,
+	bare:  bool,
 }
 
-// Observes a list: the observer hears the current state at once, and every change after, at most once a turn. What it
-// is given is valid until it is next told, or stopped. Returns what moves it, and stops it.
 window :: proc(c: ^Client, q: Query, observer: proc(data: rawptr, state: ^State), data: rawptr = nil) -> ^Window_Observer {
 	size := q.size
 	if size == 0 {
@@ -96,7 +93,6 @@ window :: proc(c: ^Client, q: Query, observer: proc(data: rawptr, state: ^State)
 	return o
 }
 
-// The rows now on screen, by position from 1. Loads what is near, lets go of what is far.
 window_visible :: proc(o: ^Window_Observer, first, last: int) {
 	if !o.stopped {
 		visible(o.client, o.window, first, last)
@@ -115,7 +111,6 @@ window_load_after :: proc(o: ^Window_Observer) {
 	}
 }
 
-// Stops observing. Whoever comes back to the same window soon finds it still warm.
 window_stop :: proc(o: ^Window_Observer) {
 	if o.stopped {
 		return
@@ -134,7 +129,7 @@ window_stop :: proc(o: ^Window_Observer) {
 			forget(c, (^Window)(data))
 		}, w, owner = &w.linger)
 		if w.linger == nil {
-			forget(c, w) // a client closed keeps nothing for later
+			forget(c, w)
 		}
 	}
 }
@@ -164,7 +159,6 @@ tag :: proc(c: ^Client, scope: u32, list: string) -> (out: [16]byte) {
 	return
 }
 
-// The least key above every key beginning with the prefix.
 @(private)
 key_after :: proc(prefix: []byte) -> (k: [40]byte) {
 	n := len(prefix)
@@ -257,7 +251,6 @@ read_key :: proc(r: ^zsp.Reader) -> (k: [40]byte) {
 	return
 }
 
-// What is not mentioned before the next sync is gone.
 @(private)
 mark :: proc(c: ^Client, p: ^Page) {
 	said_free(p.stale)
@@ -299,7 +292,7 @@ on_synced :: proc(c: ^Client, r: ^zsp.Reader) {
 	}
 	was_lo, was_hi := p.lo, p.hi
 	p.lo, p.hi = read_key(r), read_key(r)
-	p.limit = 0 // from here on it is a range, however many are in it
+	p.limit = 0
 	p.before, p.after = int(zsp.read_varint(r)), int(zsp.read_varint(r))
 	p.settled = flags & 1 != 0
 	p.open = false
@@ -320,8 +313,6 @@ on_synced :: proc(c: ^Client, r: ^zsp.Reader) {
 	}
 	said_free(stale)
 	said_free(acked)
-	// A page at an end of the window may come to end short of where it was first said to: what the window showed
-	// beyond it is had again by the page that follows, rather than let go of unseen.
 	cut :: proc(w: ^Window, lo, hi: [40]byte) -> bool {
 		lo, hi := lo, hi
 		if string(lo[:]) >= string(hi[:]) {
@@ -335,7 +326,7 @@ on_synced :: proc(c: ^Client, r: ^zsp.Reader) {
 		return false
 	}
 	if c.pages[p.id] != p {
-		return // let go of meanwhile, as what was pruned let go of its window
+		return
 	}
 	later_after := p == w.pages[len(w.pages) - 1] && cut(w, p.hi, was_hi)
 	later_before := p == w.pages[0] && cut(w, was_lo, p.lo)
@@ -382,7 +373,6 @@ load_after :: proc(c: ^Client, w: ^Window) {
 
 @(private)
 visible :: proc(c: ^Client, w: ^Window, first, last: int) {
-	// A window of all of a list is one page, however long it grows, and has nothing beyond it to load.
 	if len(w.pages) == 0 || !c.ready || w.size == 0 {
 		return
 	}
@@ -394,11 +384,10 @@ visible :: proc(c: ^Client, w: ^Window, first, last: int) {
 	if last > len(w.keys) - near {
 		load_after(c, w)
 	}
-	// A page that has grown far past its size is two pages.
 	for p, i in w.pages {
 		lo, hi := span(w, p)
 		if !p.open && hi - lo > w.size * 2 {
-			middle := w.keys[(lo + hi) / 2 - 1] // positions count from 1, as Luau's
+			middle := w.keys[(lo + hi) / 2 - 1]
 			upper := page_make(c, w, middle, p.hi)
 			upper.open, upper.settled, upper.after = false, p.settled, p.after
 			p.hi = middle
@@ -408,7 +397,6 @@ visible :: proc(c: ^Client, w: ^Window, first, last: int) {
 			break
 		}
 	}
-	// And pages far from anything visible are let go, outermost first.
 	for len(w.pages) > 1 {
 		_, hi := span(w, w.pages[0])
 		if w.pages[0].open || hi + w.size * 2 >= first {
@@ -437,13 +425,11 @@ visible :: proc(c: ^Client, w: ^Window, first, last: int) {
 	}
 }
 
-// Positions [lo, hi) of a page's entries, from 1.
 @(private)
 span :: proc(w: ^Window, p: ^Page) -> (int, int) {
 	return find(w, p.lo) + 1, find(w, p.hi) + 1
 }
 
-// Position, from 0, of the first entry at or past a key.
 @(private)
 find :: proc(w: ^Window, key: [40]byte) -> int {
 	key := key
@@ -538,8 +524,6 @@ release :: proc(c: ^Client, row: ^Stored) {
 	}
 }
 
-// That a window is to be told again. What it was told stands, for whoever was told it, until it is told anew: let go of
-// once everything changed is told (see flush).
 @(private)
 touch :: proc(c: ^Client, w: ^Window) {
 	w.changed = true
@@ -555,7 +539,6 @@ state_of :: proc(c: ^Client, w: ^Window) -> ^State {
 	if w.state != nil {
 		return w.state
 	}
-	// One allocation: the state, and its rows after it.
 	raw := make([]byte, size_of(State) + len(w.keys) * size_of(^Row))
 	s := (^State)(raw_data(raw))
 	rows := ([^]^Row)(rawptr(uintptr(raw_data(raw)) + size_of(State)))[:len(w.keys)]
@@ -589,7 +572,6 @@ state_of :: proc(c: ^Client, w: ^Window) -> ^State {
 publish :: proc(c: ^Client, w: ^Window) {
 	w.changed = false
 	state := nil if w.bare else state_of(c, w)
-	// Only to those observing still, and only while it is so: once it changes, the rest are told of it as it is then.
 	observers := make([dynamic]^Window_Observer, context.temp_allocator)
 	append(&observers, ..w.observers[:])
 	for o in observers {
@@ -606,7 +588,6 @@ publish :: proc(c: ^Client, w: ^Window) {
 	}
 }
 
-// The rows as a window holds them, in order: for what is built on the client.
 window_rows :: proc(o: ^Window_Observer) -> []Id {
 	out := make([]Id, len(o.window.held), context.temp_allocator)
 	for row, i in o.window.held {

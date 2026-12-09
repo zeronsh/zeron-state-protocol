@@ -6,8 +6,6 @@ import "core:math/rand"
 import "core:testing"
 import "../zsp"
 
-// Each a reproduction from adversarial review, kept so that what it found stays found.
-
 @(private)
 seal_data_packet :: proc(from: ^Link, number: u64, plain: []byte, dst: []byte) -> []byte {
 	dst[0] = u8(Type.Data)
@@ -19,8 +17,6 @@ seal_data_packet :: proc(from: ^Link, number: u64, plain: []byte, dst: []byte) -
 	return dst[:HEAD + len(out)]
 }
 
-// A packet not wholly taken is no proof that its sender is where it came from, nor its datagrams anything but
-// replayed, however often it comes.
 @(test)
 review_unkept_packet_is_not_newest :: proc(t: ^testing.T) {
 	state := rand.create(1)
@@ -31,7 +27,7 @@ review_unkept_packet_is_not_newest :: proc(t: ^testing.T) {
 	datagrams := 0
 	n.links[1].data = &datagrams
 	n.links[1].on_datagram = proc(l: ^Link, bytes: []byte) {(^int)(l.data)^ += 1}
-	plain := []byte{u8(Frame.Datagram), 2, 'h', 'i', u8(Frame.Stream)} // a stream frame cut short
+	plain := []byte{u8(Frame.Datagram), 2, 'h', 'i', u8(Frame.Stream)}
 	wire: [PACKET_MAX]byte
 	pkt := seal_data_packet(&n.links[0], 1, plain, wire[:])
 	buf: [PACKET_MAX]byte
@@ -45,8 +41,6 @@ review_unkept_packet_is_not_newest :: proc(t: ^testing.T) {
 	testing.expectf(t, accepted == 0, "an unkept packet was newest %d times (datagrams %d)", accepted, datagrams)
 }
 
-// The peer may open as many more streams as are done with, whichever they are: one long-lived stream does not
-// hold up all the rest.
 @(test)
 review_stream_limit_with_an_early_stream_open :: proc(t: ^testing.T) {
 	state := rand.create(4)
@@ -80,7 +74,6 @@ review_stream_limit_with_an_early_stream_open :: proc(t: ^testing.T) {
 	testing.expectf(t, ok_next, "no stream could be opened with one open (opened %v, may %v)", n.links[0].opened, n.links[0].may_open)
 }
 
-// A stream whose header says it is bulk, put back to wait for stream 0 when held pieces are many: not lost.
 @(test)
 review_bulk_header_put_back_is_kept :: proc(t: ^testing.T) {
 	state := rand.create(5)
@@ -135,7 +128,6 @@ review_bulk_header_put_back_is_kept :: proc(t: ^testing.T) {
 	testing.expectf(t, !acked || string(recv.got[:]) == "HELLO", "acknowledged (%v), and got %q", acked, string(recv.got[:]))
 }
 
-// A stream stopped after its end came out of order and was acknowledged: let go of all the same.
 @(test)
 review_stop_after_an_acknowledged_end :: proc(t: ^testing.T) {
 	state := rand.create(6)
@@ -189,7 +181,6 @@ review_stop_after_an_acknowledged_end :: proc(t: ^testing.T) {
 	testing.expectf(t, !link_has(&n.links[1], id), "stream %v was never let go of", id)
 }
 
-// The last packet number there can be is not taken: past it, the range of what was seen would wrap.
 @(test)
 review_last_packet_number_refused :: proc(t: ^testing.T) {
 	state := rand.create(3)
@@ -204,7 +195,6 @@ review_last_packet_number_refused :: proc(t: ^testing.T) {
 	}
 }
 
-// A packet with a frame not understood is not acknowledged.
 @(test)
 review_unknown_frame_not_acknowledged :: proc(t: ^testing.T) {
 	state := rand.create(2)
@@ -217,7 +207,6 @@ review_unknown_frame_not_acknowledged :: proc(t: ^testing.T) {
 	testing.expect(t, !range_contains(n.links[1].seen[:], 1), "a packet with an unknown frame was acknowledged")
 }
 
-// A timeout is no measure of congestion.
 @(test)
 review_timeout_is_not_congestion :: proc(t: ^testing.T) {
 	state := rand.create(7)
@@ -233,7 +222,6 @@ review_timeout_is_not_congestion :: proc(t: ^testing.T) {
 	testing.expectf(t, n.links[0].round_lost == 0, "a timeout counted as %d bytes lost", n.links[0].round_lost)
 }
 
-// A stream that is only its header and its end ends no earlier than stream 0 has delivered what it waits for.
 @(test)
 review_empty_stream_ends_after_stream_0 :: proc(t: ^testing.T) {
 	state := rand.create(8)
@@ -258,8 +246,6 @@ review_empty_stream_ends_after_stream_0 :: proc(t: ^testing.T) {
 	testing.expectf(t, fin_at == max(u64), "its end was told with stream 0 at %v, short of 10", fin_at)
 }
 
-// Round 2. Streams the peer has done with, beyond the first it has not, are remembered in runs: however many it opens
-// and ends while one stays open, what is kept of them stays small.
 @(test)
 review_streams_done_with_are_kept_in_runs :: proc(t: ^testing.T) {
 	state := rand.create(201)
@@ -293,7 +279,6 @@ review_streams_done_with_are_kept_in_runs :: proc(t: ^testing.T) {
 	testing.expectf(t, n.links[1].peer_retired >= 3900, "only %d retired", n.links[1].peer_retired)
 }
 
-// A link with its handshake done, both ends quiet.
 @(private)
 review_pair :: proc(t: ^testing.T, a, b: ^Link, now: Time) {
 	a_sec := zsp.Key32{0 = 1}
@@ -306,7 +291,6 @@ review_pair :: proc(t: ^testing.T, a, b: ^Link, now: Time) {
 	review_exchange(a, b, now)
 }
 
-// Each end sends what it has, until neither has anything.
 @(private)
 review_exchange :: proc(a, b: ^Link, now: Time) {
 	buf: [PACKET_MAX]byte
@@ -326,8 +310,6 @@ review_exchange :: proc(a, b: ^Link, now: Time) {
 	}
 }
 
-// Round 4. A stream this end opened is of the urgency it gave it, whatever the peer's header says: nor is anything left
-// of it in the classes it was scheduled in once it is let go.
 @(test)
 review_urgency_is_the_openers :: proc(t: ^testing.T) {
 	a, b: Link
@@ -345,7 +327,6 @@ review_urgency_is_the_openers :: proc(t: ^testing.T) {
 	testing.expect(t, len(pkt) > 0)
 	testing.expect(t, len(a.classes[6].fresh) + len(a.classes[6].old) > 0)
 	testing.expect(t, link_input(&b, pkt, now))
-	// The peer answers with another urgency, its end, and word of all it was sent.
 	bs := stream_find(&b, id)
 	testing.expect(t, bs != nil)
 	bs.urgency = 0
@@ -365,8 +346,6 @@ review_urgency_is_the_openers :: proc(t: ^testing.T) {
 	}
 }
 
-// Round 4. Packets that only acknowledge are not remembered for ever: a peer that makes this end acknowledge, and
-// acknowledges that, leaves nothing growing here.
 @(test)
 review_acks_alone_are_forgotten :: proc(t: ^testing.T) {
 	a, b: Link
@@ -393,8 +372,6 @@ review_acks_alone_are_forgotten :: proc(t: ^testing.T) {
 	testing.expectf(t, len(a.sent) - a.sent_head < 64, "%d remembered", len(a.sent) - a.sent_head)
 }
 
-// What a peer says it held an acknowledgement for is a count of microseconds, never negative: one with its top bit set
-// neither lengthens the round trip to decades, nor wraps the time a probe is due to before now.
 @(test)
 review_ack_delay_is_unsigned :: proc(t: ^testing.T) {
 	for delay in ([]u64{1 << 63, transmute(u64)i64(-1_000_000_000_000_000), max(u64)}) {
@@ -423,8 +400,6 @@ review_ack_delay_is_unsigned :: proc(t: ^testing.T) {
 	}
 }
 
-// A frame about a stream the peer may not have opened is refused, whatever its number: the last there is too, which
-// counted from 1 is not the first.
 @(test)
 review_last_stream_id_refused :: proc(t: ^testing.T) {
 	for dialler in ([]bool{true, false}) {

@@ -4,8 +4,6 @@ import "core:testing"
 import "../pipe"
 import "../zsp"
 
-// Someone on the path rewrites where B's knock came from to a third party V, and then B's first packet of the link: the
-// link must not open at V proven, for nothing ever came back from there.
 @(test)
 a_link_opens_at_no_address_only_a_rewritten_knock_came_from :: proc(t: ^testing.T) {
 	mine, theirs, root: zsp.Key32
@@ -50,8 +48,8 @@ a_link_opens_at_no_address_only_a_rewritten_knock_came_from :: proc(t: ^testing.
 	defer pipe.link_destroy(&b)
 	knock_buf: [pipe.PACKET]byte
 	knock := pipe.link_hello(&b, knock_buf[:])
-	peer_answer(&h, knock, victim) // rewritten
-	peer_answer(&h, knock, real) // the same knock, from where B is
+	peer_answer(&h, knock, victim)
+	peer_answer(&h, knock, real)
 	if !testing.expect_value(t, len(h.udp.links), 1) {
 		return
 	}
@@ -63,13 +61,10 @@ a_link_opens_at_no_address_only_a_rewritten_knock_came_from :: proc(t: ^testing.
 	first_buf: [pipe.PACKET_MAX]byte
 	first := pipe.link_output(&b, first_buf[:], now_us())
 	testing.expect(t, len(first) > 0)
-	udp_input(&h, first, victim) // rewritten too
+	udp_input(&h, first, victim)
 	testing.expectf(t, !(p.path.address == victim && p.path.trusted), "the link opened at a third party's address, proven, though nothing came back from there")
 }
 
-// Where a handshake of another link was sent proves nothing of this one: A dialled B at X alone, and B's own knock,
-// answered, opens a link at X. The answer went to a knock's source, which anyone may rewrite, and X was told of another
-// handshake: the link opens unproven, and checks.
 @(test)
 a_link_opens_unproven_where_only_another_handshake_was_sent :: proc(t: ^testing.T) {
 	mine, theirs, root: zsp.Key32
@@ -115,12 +110,12 @@ a_link_opens_unproven_where_only_another_handshake_was_sent :: proc(t: ^testing.
 	p.link = new(pipe.Link)
 	testing.expect(t, pipe.link_dial(p.link, h.secret, other.device, s.node.space, 50))
 	peer_wire(p, p.link)
-	peer_hello(&h, p, p.link, there) // A's own handshake, to there alone
+	peer_hello(&h, p, p.link, there)
 	b: pipe.Link
 	testing.expect(t, pipe.link_dial(&b, theirs, zsp.x25519_public(h.secret), s.node.space, 100))
 	defer pipe.link_destroy(&b)
 	knock_buf: [pipe.PACKET]byte
-	peer_answer(&h, pipe.link_hello(&b, knock_buf[:]), there) // and B's, which A answers
+	peer_answer(&h, pipe.link_hello(&b, knock_buf[:]), there)
 	if !testing.expect(t, p.answer != nil) {
 		return
 	}
@@ -133,11 +128,6 @@ a_link_opens_unproven_where_only_another_handshake_was_sent :: proc(t: ^testing.
 	testing.expectf(t, p.path.address == there && !p.path.trusted, "the link's path is %v, trusted %v", p.path.address, p.path.trusted)
 }
 
-// A link to B proven at old_A was let go of. B knocks again from where it is now, is answered, and its first packet, which
-// carries its first bytes and so makes the link the peer's as it is taken in, seems to come from old_A: rewritten, or
-// old_A someone else's now. The link opens unproven there, with a check, as any link opens: what was proven of the one
-// before is nothing to it. It opened trusted at old_A with no check: the path was the old link's, kept through peer_drop,
-// and peer_heard took the link for open already, the packet having made it the peer's.
 @(test)
 a_link_opens_unproven_where_the_one_before_was_proven :: proc(t: ^testing.T) {
 	mine, theirs, root: zsp.Key32
@@ -181,7 +171,7 @@ a_link_opens_unproven_where_the_one_before_was_proven :: proc(t: ^testing.T) {
 	if !testing.expect(t, p != nil) {
 		return
 	}
-	p.path = {address = old, proven = old, trusted = true} // of a link to B that was, now let go of
+	p.path = {address = old, proven = old, trusted = true}
 	peer_drop(p)
 	b: pipe.Link
 	testing.expect(t, pipe.link_dial(&b, theirs, zsp.x25519_public(h.secret), s.node.space, 100))
@@ -193,7 +183,7 @@ a_link_opens_unproven_where_the_one_before_was_proven :: proc(t: ^testing.T) {
 	}
 	answer_buf: [pipe.PACKET]byte
 	testing.expect(t, pipe.link_input(&b, pipe.link_hello(p.answer, answer_buf[:], now_us()), now_us()))
-	pipe.link_write(&b, 0, {1, 2, 3}) // its first bytes, with what proves the link
+	pipe.link_write(&b, 0, {1, 2, 3})
 	first_buf: [pipe.PACKET_MAX]byte
 	first := pipe.link_output(&b, first_buf[:], now_us())
 	testing.expect(t, len(first) > 0)
@@ -202,10 +192,6 @@ a_link_opens_unproven_where_the_one_before_was_proven :: proc(t: ^testing.T) {
 	testing.expectf(t, !(p.path.address == old && p.path.trusted), "the link opened at %v, trusted %v, with no check", p.path.address, p.path.trusted)
 }
 
-// A link to B is live, its path proven at old_A, and B knocks anew: the new link, answered, takes the old one's place as
-// its first packet is taken in (its first bytes make it the peer's), with no peer_drop between them. That packet seems to
-// come from old_A. The new link opens unproven there, with a check: it is the packet's link that is opening, whatever the
-// peer's link is by the time peer_heard looks. It opened trusted at old_A, taken for the old link, open already.
 @(test)
 a_new_link_opens_unproven_where_the_one_it_replaces_was_proven :: proc(t: ^testing.T) {
 	mine, theirs, root: zsp.Key32
@@ -266,7 +252,7 @@ a_new_link_opens_unproven_where_the_one_it_replaces_was_proven :: proc(t: ^testi
 		return
 	}
 	first_link := p.link
-	p.path = {address = old, proven = old, trusted = true} // proven there, as it came to be
+	p.path = {address = old, proven = old, trusted = true}
 	b2: pipe.Link
 	testing.expect(t, pipe.link_dial(&b2, theirs, zsp.x25519_public(h.secret), s.node.space, 200))
 	defer pipe.link_destroy(&b2)

@@ -10,22 +10,6 @@ import "../host"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
-// What bench/stalls.py runs zspd with, built with -define:ZSP_BENCH=true, and nothing otherwise: every procedure here
-// is empty unless so built. A node so built serves "sink", which takes whatever it is told and counts it; and, as its
-// environment says,
-//
-//   ZSP_STALL=<ms>,<every ms>   holds its loop that long, that often, as a tick that does that much work would
-//   ZSP_BULK=<device>,<MiB>     calls that device's sink once a direct link to it is ready, and pours that much in
-//   ZSP_CALLS=<device>,<calls>,<window>,<bytes>[+<bytes>...]
-//                               calls that device's "echo" once it answers, as bench/calls.py has it: of each size,
-//                               <calls> one after another, each timed, then <calls> with <window> under way at once
-//                               (none, if <window> is 0);
-//                               each size's said on a line of standard error after "bench calls ", and then
-//                               "bench: calls over"
-//
-// and says, as it stops, what it did and what its loop did, as JSON on one line of standard error after "bench ". It
-// serves "echo" too, which answers a call's first message with itself and ends.
-
 BENCH :: #config(ZSP_BENCH, false)
 
 @(private = "file")
@@ -35,13 +19,11 @@ Bench :: struct {
 	stall, every: time.Duration,
 	stalls:       int,
 	stalled:      time.Duration,
-	// The bulk call this node makes.
 	to:           zsp.Key32,
 	total, sent:  int,
 	call:         u64,
-	began, ended: time.Tick, // the first byte sent, and the other side's end heard
+	began, ended: time.Tick,
 	done:         bool,
-	// What its sink was told.
 	sunk:         int,
 	first, last:  time.Tick,
 }
@@ -102,7 +84,6 @@ sink_took :: proc(n: int) {
 	bench.last = now
 }
 
-// Holds the loop as a long tick would: busy, not asleep, as work is.
 @(private = "file")
 stall_now :: proc(_: ^nbio.Operation) {
 	start := time.tick_now()
@@ -124,7 +105,7 @@ bulk_try :: proc(_: ^nbio.Operation) {
 	bench.on_end = proc(_: ^host.Call_Handler, _: u64) {
 		bench.done = true
 		bench.ended = time.tick_now()
-		say(os.stderr, "bench: bulk over\n") // for whoever waits for it
+		say(os.stderr, "bench: bulk over\n")
 	}
 	bench.on_fault = proc(_: ^host.Call_Handler, _: u64, _: zsp.Call_Fault) {bench.done = true}
 	bench.call = host.host_call(h.spaces[0], bench.to, 1, "sink", nil, &bench.handler, 6)
@@ -167,17 +148,14 @@ bench_report :: proc(h: ^host.Host) {
 	}
 }
 
-// "echo": a call's first message, said back, and the call ended.
 @(private = "file")
 echo_answer :: proc(sp: ^host.Space, call: u64, from: host.Caller, scope: zsp.Scope, first: []byte) -> (^host.Call_Handler, zsp.Call_Fault) {
-	@(static) done: host.Call_Handler // nothing more is waited for: the caller's End lets the call go
+	@(static) done: host.Call_Handler
 	host.call_send(sp, call, first)
 	host.call_end(sp, call)
 	return &done, .Cancelled
 }
 
-// The calls ZSP_CALLS makes: to another device's "echo", through whatever path there is to it (a relay, run with
-// --no-udp), as bench/calls.py has it.
 @(private = "file")
 Calls :: struct {
 	using handler: host.Call_Handler,
@@ -187,18 +165,18 @@ Calls :: struct {
 	sizes:     [dynamic]int,
 	size_at:   int,
 	phase:     enum {
-		Probe, // until one is answered
+		Probe,
 		Warm,
 		Sequential,
 		Pipelined,
 	},
 	payload:   []byte,
-	started:   int, // of this phase
+	started:   int,
 	done:      int,
-	call_at:   time.Tick, // the call under way, one at a time
-	began:     time.Tick, // the phase
+	call_at:   time.Tick,
+	began:     time.Tick,
 	samples:   [dynamic]time.Duration,
-	sequential: time.Duration, // all of them, one after another
+	sequential: time.Duration,
 	faults:    int,
 }
 
@@ -262,7 +240,6 @@ calls_phase :: proc(phase: type_of(calls.phase)) {
 	calls.began = host.tick_now()
 }
 
-// Begins the next call: false if none can be made now.
 @(private = "file")
 calls_next :: proc() -> bool {
 	h := bench.h
@@ -304,7 +281,7 @@ calls_answered :: proc() {
 		}
 		calls.sequential = host.tick_since(calls.began)
 		if calls.window == 0 {
-			calls_said(0) // none kept under way at once, as when profiling those one after another
+			calls_said(0)
 			return
 		}
 		samples := slice.clone(calls.samples[:], context.temp_allocator)
@@ -323,7 +300,6 @@ calls_answered :: proc() {
 	}
 }
 
-// Says what one size's calls took, and goes on to the next.
 @(private = "file")
 calls_said :: proc(pipelined: time.Duration) {
 	d := calls.samples[:]

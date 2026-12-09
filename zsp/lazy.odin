@@ -3,29 +3,12 @@ package zsp
 import "base:runtime"
 import "core:slice"
 
-// Storage that may answer "not yet".
-//
-// A relay whose store lives in object storage holds only some of it at hand. A read of what is not at hand does not
-// wait: it is counted (Disk.missed), returns something harmless in its place (an empty page, zeroes), and the host
-// starts fetching it. Whatever was being done when it was read is a step, and a step that read something not yet
-// at hand is undone, entirely, and done again once the host has fetched what it asked for. Nothing is ever blocked
-// and nothing polls: the host says when what was missing has come, and the steps that wanted it run again.
-//
-// A step is one frame from a peer, one unit of what is sent to one (a change, a task), one record replayed on
-// opening, or one piece of a larger piece of work (a job). Undoing it undoes its store transaction (the trees are
-// copy-on-write: pages dirty before the step are copied, never changed, until the step is kept), the log it wrote,
-// the changes it announced, and what it did to its session (Session_Mark). Steps are written so that what they do
-// beyond their session and the store, they do only after every read: to another session, to interests, to the node.
-//
-// Storage that always answers (Disk.missed is nil) never begins a step, and none of this costs it anything.
-
-// What a page that is not yet at hand reads as: an empty leaf. Nothing is ever written to it.
 EMPTY_PAGE: Page
 
 @(private)
 Step :: struct {
-	active:  bool, // this began the step; else an enclosing one decides
-	missed:  int, // reads answered "not yet" before it began
+	active:  bool,
+	missed:  int,
 	roots:   [6]Page_No,
 	next:    Page_No,
 	pending: int,
@@ -33,12 +16,11 @@ Step :: struct {
 	forgot:  u64,
 	tail:    u64,
 	base:    u64,
-	used:    int, // of the log buffer
+	used:    int,
 	flushed: int,
 	ring:    u64,
 }
 
-// Whether reads may answer "not yet".
 @(require_results)
 store_lazy :: #force_inline proc(s: ^Store) -> bool {
 	return s.disk.missed != nil
@@ -49,7 +31,6 @@ store_misses :: #force_inline proc(s: ^Store) -> int {
 	return s.disk.missed(s.disk.data) if s.disk.missed != nil else 0
 }
 
-// Begins a step, or a part of the step already begun.
 @(private)
 store_begin :: proc(s: ^Store) -> (t: Step) {
 	if !store_lazy(s) {
@@ -74,20 +55,16 @@ store_begin :: proc(s: ^Store) -> (t: Step) {
 	return
 }
 
-// Whether something read in the step under way was not yet at hand: then whatever else it reads may be nonsense, as it
-// may have been asked for by what stood in.
 @(private, require_results)
 step_doubtful :: proc(s: ^Store) -> bool {
 	return store_lazy(s) && s.pager.step && store_misses(s) != s.step_missed
 }
 
-// Whether something read since the step, or this part of it, began was not yet at hand.
 @(private, require_results)
 store_missed :: #force_inline proc(s: ^Store, t: ^Step) -> bool {
 	return store_lazy(s) && store_misses(s) != t.missed
 }
 
-// Keeps the step or undoes it. A part of a step leaves that to the step.
 @(private)
 store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 	if !t.active {
@@ -96,8 +73,6 @@ store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 	p := &s.pager
 	p.step = false
 	if keep {
-		// Given up, and never written: gone. (Not to be used again either: where reads may answer "not yet", pages are
-		// numbered afresh, and the numbers would only pile up.)
 		for no in p.retired {
 			if pg, ok := p.dirty[no]; ok {
 				free(pg)
@@ -124,7 +99,6 @@ store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 	if s.buf_base == t.base && s.flushed <= t.used {
 		resize(&s.buf, t.used)
 	} else {
-		// It went on into another segment, and wrote what it left behind: that goes too.
 		s.disk.log_truncate(s.disk.data, t.tail)
 		s.buf_base = t.tail
 		clear(&s.buf)
@@ -147,7 +121,6 @@ store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 	}
 }
 
-// What a step may change of its session, to be put back should the step be undone.
 @(private)
 Session_Mark :: struct {
 	out, tasks, task_head, peer_tasks, refused, refused_cells, unacked, first, first_head, hurried, said, heard: int,
@@ -224,15 +197,11 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 	resize(&s.hurried, m.hurried)
 	resize(&s.said_names, m.said)
 	resize(&s.heard_names, m.heard)
-	// Where Fills were queued, as they were; and their index, which may have let go of one for a Fill taken back, made
-	// again. (One it holds of a Fill taken back is let go of when come upon: see fill_entry_task.)
 	for which in 0 ..< 2 {
 		resize(&s.fills[which], m.fills[which])
 	}
 	s.fills_head = m.fills_head
-	s.restart_at = m.restart_at // what says a window begins again, as it was: one taken back leaves the one before
-	// The index as it was: to be made again if it was to be then, or if it let go of what it held since. (Made again in
-	// the step, it was made behind what says a window begins again, which may now be taken back.)
+	s.restart_at = m.restart_at
 	s.fill_stale = m.fill_stale
 	if s.fill_gen != m.fill_gen {
 		s.fill_stale = {true, true}
@@ -247,11 +216,9 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 	s.seq_out, s.cursor, s.whole_to, s.seq_in, s.ack_at = m.seq_out, m.cursor, m.whole_to, m.seq_in, m.ack_at
 	s.whole, s.ack_prior, s.judged = m.whole, m.ack_prior, m.judged
 	s.fault, s.closing, s.ready, s.settled, s.told = m.fault, m.closing, m.ready, m.settled, m.told
-	s.missed ||= m.missed // and whatever fell off the ring meanwhile, which the cursor is behind again
+	s.missed ||= m.missed
 }
 
-// Runs one frame as a step. False if it read something not yet at hand: then it is as though it had not been run,
-// and it is run again when that has come.
 @(private)
 frame_step :: proc(s: ^Session, frame: []byte) -> bool {
 	n := s.node
@@ -262,10 +229,8 @@ frame_step :: proc(s: ^Session, frame: []byte) -> bool {
 		return true
 	}
 	if n.store.replaying || remote_full(n.store.remote) {
-		return false // when the store has caught up
+		return false
 	}
-	// Cells being gathered are ended first: a frame closed in the step may be cut short where it lies, before the mark,
-	// which rolling back to the mark would not undo.
 	cells_close(s)
 	m := session_mark(s)
 	t := store_begin(&n.store)
@@ -296,15 +261,12 @@ frame_step :: proc(s: ^Session, frame: []byte) -> bool {
 	return true
 }
 
-// Tells the step under way that what it read and was not yet at hand was not relied on: the step is kept. Only for
-// a step that does nothing after the read that missed, as when a lossy frame is dropped rather than held up.
 step_consume :: proc(n: ^Node) {
 	if n.current != nil {
 		n.current.missed = store_misses(&n.store)
 	}
 }
 
-// Runs one unit of a session's output as a step. False if it was undone.
 @(private)
 unit_step :: proc(s: ^Session, unit: proc(s: ^Session, t: ^Task), t: ^Task = nil) -> bool {
 	n := s.node
@@ -315,7 +277,7 @@ unit_step :: proc(s: ^Session, unit: proc(s: ^Session, t: ^Task), t: ^Task = nil
 	if n.store.replaying {
 		return false
 	}
-	cells_close(s) // as frame_step's
+	cells_close(s)
 	m := session_mark(s)
 	step := store_begin(&n.store)
 	unit(s, t)
@@ -328,8 +290,6 @@ unit_step :: proc(s: ^Session, unit: proc(s: ^Session, t: ^Task), t: ^Task = nil
 	return true
 }
 
-// After the host has brought what was missing: everything that waited for it goes on. Returns whether anything is
-// still waiting.
 node_retry :: proc(n: ^Node) -> (waiting: bool) {
 	if !store_lazy(&n.store) {
 		return false
@@ -348,7 +308,6 @@ node_retry :: proc(n: ^Node) -> (waiting: bool) {
 	return
 }
 
-// Work that is done a step at a time where storage may answer "not yet". Returns whether some of it waits.
 @(private)
 store_work :: proc(s: ^Store) -> (waiting: bool) {
 	if s.replaying {
@@ -356,7 +315,6 @@ store_work :: proc(s: ^Store) -> (waiting: bool) {
 	}
 	for {
 		if len(s.dropped) > 0 {
-			// What is said of segments dropped goes in a step of its own, as it reads the tree it is in.
 			t := store_begin(s)
 			for seg in s.dropped {
 				tree_delete(s, &s.waste, {0, 0, 0, 0, seg})
@@ -377,14 +335,11 @@ store_work :: proc(s: ^Store) -> (waiting: bool) {
 		if len(s.dropped) == 0 {
 			return false
 		}
-		// Evacuation dropped again, at once, what a durable checkpoint said was gone: forgotten now too.
 	}
 }
 
-SWEEP_STEP :: 2048 // cells gone over in a step
+SWEEP_STEP :: 2048
 
-// Goes over what a roster has made unlawful, a step at a time. Once all of it has been, the store says it is held
-// against that roster, and sessions compare again whatever may have changed.
 @(private)
 sweep_work :: proc(n: ^Node) -> (waiting: bool) {
 	w := &n.sweep
@@ -411,17 +366,15 @@ sweep_work :: proc(n: ^Node) -> (waiting: bool) {
 	return false
 }
 
-EVAC_STEP :: 64 << 10 // bytes of a segment's records moved in a step
+EVAC_STEP :: 64 << 10
 
-// Where storage may answer "not yet", a segment is evacuated a step at a time rather than within a checkpoint:
-// what lives in it is copied to the tail, a few records a step, and the checkpoint after the last step drops it.
 @(private)
 Evacuation :: struct {
 	seg:      u64,
 	active:   bool,
-	pos:      int, // how far through it
-	damaged:  bool, // something in it could not be read
-	scanning: bool, // and the cells that lay there are being sought
+	pos:      int,
+	damaged:  bool,
+	scanning: bool,
 	cursor:   Key,
 }
 
@@ -435,7 +388,7 @@ evac_steps :: proc(s: ^Store) -> (waiting: bool) {
 		e := &s.evac
 		if !e.active {
 			if len(s.evacuated) > 0 {
-				return false // one at a time: the next checkpoint drops it first
+				return false
 			}
 			t := store_begin(s)
 			seg, found, gone := evac_victim(s)
@@ -448,7 +401,6 @@ evac_steps :: proc(s: ^Store) -> (waiting: bool) {
 				return false
 			}
 			if gone {
-				// Dropped again, unread, at once, and forgotten in a step of its own: see WASTE_GONE.
 				s.disk.log_drop(s.disk.data, seg)
 				append(&s.dropped, seg)
 				continue
@@ -459,7 +411,7 @@ evac_steps :: proc(s: ^Store) -> (waiting: bool) {
 		t := store_begin(s)
 		finished := evac_scan_step(s) if e.scanning else evac_step(s)
 		if finished {
-			waste_gone(s, e.seg) // in the same step, and so in the trees of the checkpoint that drops it
+			waste_gone(s, e.seg)
 		}
 		if store_missed(s, &t) {
 			store_end(s, &t, false)
@@ -477,7 +429,6 @@ evac_steps :: proc(s: ^Store) -> (waiting: bool) {
 	}
 }
 
-// The segment worst wasted, if any is at least half dead; or first, one said to be gone already (WASTE_GONE).
 @(private)
 evac_victim :: proc(s: ^Store) -> (seg: u64, ok: bool, gone: bool) {
 	scan := tree_scan(s, s.waste, KEY_MIN, KEY_MAX)
@@ -487,11 +438,10 @@ evac_victim :: proc(s: ^Store) -> (seg: u64, ok: bool, gone: bool) {
 			continue
 		}
 		if leaf.val[1] == WASTE_GONE && s.remote == nil {
-			// (Where storage is remote, the checkpoint that drops a segment forgets its waste itself: never seen there.)
 			return leaf.key[4], true, true
 		}
 		if s.remote != nil && (leaf.key[4] + 1) * SEGMENT > s.remote.uploaded {
-			continue // not yet wholly in object storage, where it is let go of from
+			continue
 		}
 		if leaf.val[0] >= SEGMENT / 2 && leaf.key[4] != store_tail(s) / SEGMENT && leaf.val[0] > worst {
 			worst, seg, ok = leaf.val[0], leaf.key[4], true
@@ -500,14 +450,13 @@ evac_victim :: proc(s: ^Store) -> (seg: u64, ok: bool, gone: bool) {
 	return
 }
 
-// Moves the next few records. True when the whole segment has been gone over.
 @(private)
 evac_step :: proc(s: ^Store) -> bool {
 	e := &s.evac
 	base := e.seg * SEGMENT
 	sized, failed := log_size(s.disk, base, SEGMENT)
 	if failed {
-		s.failed = true // what could not be read is not the end of the segment
+		s.failed = true
 		return false
 	}
 	size := int(sized)
@@ -531,7 +480,7 @@ evac_step :: proc(s: ^Store) -> bool {
 	part := make([]byte, window, context.temp_allocator)
 	if read := s.disk.log_read(s.disk.data, base + u64(e.pos), part); read != .Read {
 		if read == .Failed || !step_doubtful(s) {
-			s.failed = true // not "not yet", but never
+			s.failed = true
 		}
 		return false
 	}
@@ -540,11 +489,10 @@ evac_step :: proc(s: ^Store) -> bool {
 		n := record_at(part[pos:])
 		if n == 0 {
 			if !e.damaged && len(part) - pos == RECORD_HEAD && e.pos + pos + RECORD_HEAD == size && get_u64(part[pos:]) == ROLLED {
-				e.pos = size // the mark it ends with
+				e.pos = size
 				return evac_end(s, size)
 			}
 			if len(part) < size - e.pos {
-				// Perhaps a record that runs past the window: the next window begins with it.
 				if pos + RECORD_HEAD > len(part) {
 					break
 				}
@@ -565,15 +513,13 @@ evac_step :: proc(s: ^Store) -> bool {
 	return e.pos >= size && evac_end(s, size)
 }
 
-// The end of a segment's records: whole, or cut short, or with damage in it, and then what lay there is sought.
 @(private)
 evac_end :: proc(s: ^Store, size: int) -> bool {
 	e := &s.evac
 	if !e.damaged && size >= SEGMENT - RECORD_HEAD {
-		return true // full to the brim, with no room for the mark
+		return true
 	}
 	if !e.damaged && size >= RECORD_HEAD {
-		// Whole only if it ends with the mark; a segment cut short lost what followed.
 		mark: [RECORD_HEAD]byte
 		if e.pos == size {
 			switch s.disk.log_read(s.disk.data, e.seg * SEGMENT + u64(size - RECORD_HEAD), mark[:]) {
@@ -583,7 +529,7 @@ evac_end :: proc(s: ^Store, size: int) -> bool {
 				}
 			case .Absent:
 			case .Failed:
-				s.failed = true // not "cut short", but unknown
+				s.failed = true
 				return false
 			}
 		}
@@ -598,7 +544,6 @@ evac_end :: proc(s: ^Store, size: int) -> bool {
 	return false
 }
 
-// Seeks the cells that lay where nothing was found, and forgets them, a step at a time.
 @(private)
 evac_scan_step :: proc(s: ^Store) -> bool {
 	e := &s.evac
@@ -620,10 +565,8 @@ evac_scan_step :: proc(s: ^Store) -> bool {
 	return true
 }
 
-REPAIR_STEP :: 4096 // shelf entries looked over in a step
+REPAIR_STEP :: 4096
 
-// Rows lost where they lay could not be read may be shelved where nothing now says: the shelf is gone over, a
-// step at a time, for entries of theirs that are no longer where they are.
 @(private)
 repair_steps :: proc(s: ^Store) -> (waiting: bool) {
 	for s.repair.root != 0 {
@@ -631,7 +574,7 @@ repair_steps :: proc(s: ^Store) -> (waiting: bool) {
 		t := store_begin(s)
 		cursor := s.repair_at
 		if cursor == {} {
-			clear(&s.repair_added) // a pass begins: whatever is waiting now waits for all of it
+			clear(&s.repair_added)
 		}
 		stale := make([dynamic]Key, context.temp_allocator)
 		scan := tree_scan(s, s.shelf, cursor, KEY_MAX)
@@ -655,7 +598,6 @@ repair_steps :: proc(s: ^Store) -> (waiting: bool) {
 			tree_delete(s, &s.shelf, k)
 		}
 		if done {
-			// Each row that was waiting the whole way over is done with; one that came along meanwhile goes again.
 			rows := make([dynamic]Key, context.temp_allocator)
 			all := tree_scan(s, s.repair, KEY_MIN, KEY_MAX)
 			for leaf in tree_next(&all) {
@@ -680,25 +622,22 @@ repair_steps :: proc(s: ^Store) -> (waiting: bool) {
 	return false
 }
 
-REPLAY_AHEAD :: 256 // records replayed past one that missed, to find what else is missing
+REPLAY_AHEAD :: 256
 
-// Replays the log past the checkpoint, a record at a time, each record a step, as replay does all at once. The log
-// there is always at hand: the host keeps what lies past the checkpoint in its own storage. Returns whether a record
-// waits for something that is not.
 @(private)
 replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 	WINDOW :: 1 << 20
 	end, known := s.disk.log_end(s.disk.data)
 	if !known {
-		s.failed = true // nor is where the log ends, should it not be known
+		s.failed = true
 		return false
 	}
 	for s.replay_at < end {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		next_seg := (s.replay_at / SEGMENT + 1) * SEGMENT
-		sized, failed := log_size(s.disk, s.replay_at, min(end, next_seg) - s.replay_at) // only the last segment reaches the end
+		sized, failed := log_size(s.disk, s.replay_at, min(end, next_seg) - s.replay_at)
 		if failed {
-			s.failed = true // what could not be read is not where the log ends: the store does not open, and nothing is cut
+			s.failed = true
 			return false
 		}
 		limit := int(sized)
@@ -706,7 +645,6 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 			s.replay_at = next_seg
 			continue
 		}
-		// A window, grown to hold whole the record that seems to begin it.
 		size := min(limit, WINDOW)
 		head: [RECORD_HEAD]byte
 		if limit >= RECORD_HEAD {
@@ -726,8 +664,6 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 			s.failed = true
 			return false
 		}
-		// Once a record reads what is not at hand, those after it are replayed too, though they are to be undone with it:
-		// what they read and miss is fetched at the same time, rather than a round trip at a time.
 		missed: Step
 		missed_at: u64
 		ahead := 0
@@ -736,7 +672,6 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 			n := record_at(part[pos:])
 			if n == 0 {
 				if size < limit {
-					// Perhaps a record that runs past the window: the next window begins with it.
 					if pos + RECORD_HEAD > size {
 						break scan
 					}
@@ -744,7 +679,7 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 						break scan
 					}
 				}
-				pos += 1 // damaged, whatever was damaged in it: stepped over
+				pos += 1
 				continue
 			}
 			at := s.replay_at + u64(pos)
@@ -757,8 +692,6 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 				break scan
 			}
 			if s.remote != nil && (len(s.dirty) > CHECKPOINT_HARD || (len(s.dirty) > CHECKPOINT_DIRTY && s.remote.inflight == nil)) {
-				// As much as a checkpoint should hold: the rest after one, which remote_work begins at once, or, with one
-				// under way, once that is durable, which is heard of.
 				s.replay_at = at
 				s.more = s.remote.inflight == nil
 				return true
@@ -780,8 +713,6 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 			return true
 		}
 		if pos >= size && size == limit && size >= RECORD_HEAD && s.replay_tail + RECORD_HEAD <= s.replay_at + u64(size) && rolled(part[size - RECORD_HEAD:size]) {
-			// Whole, and gone on from, its last sound record replayed and any damage before the mark stepped over: the
-			// log goes on in the next segment, and never here again (see log_scan).
 			s.replay_tail = max(s.replay_tail, next_seg)
 		}
 		s.replay_at += u64(pos)
@@ -789,7 +720,6 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 			s.replay_at = next_seg if s.replay_at < end else s.replay_at
 		}
 	}
-	// Only what follows the last good record, and so is torn or nothing, is cut off.
 	if s.replay_tail < end {
 		s.disk.log_truncate(s.disk.data, s.replay_tail)
 	}
@@ -799,6 +729,3 @@ replay_steps :: proc(s: ^Store) -> (waiting: bool) {
 	s.replaying = false
 	return false
 }
-
-
-

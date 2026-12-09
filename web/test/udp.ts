@@ -1,15 +1,10 @@
-// UDP for links in Node: an error on a socket, once it is bound, is no reason for the process to end, nor for packets to
-// stop.
-
 import assert from "node:assert/strict";
 import dgram, { type Socket } from "node:dgram";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
-// Every socket made, that an error can be said on it as the system would.
 const made: Socket[] = [];
 const create = dgram.createSocket;
 dgram.createSocket = ((...args: Parameters<typeof create>) => {
@@ -20,8 +15,6 @@ dgram.createSocket = ((...args: Parameters<typeof create>) => {
 syncBuiltinESMExports();
 const { nodeDatagrams, v6States } = await import("../src/udp-node.ts");
 
-// What the system says of each IPv6 address, where Node can read it, on Linux: of ::1, wherever the machine has IPv6,
-// that it is none of temporary, deprecated, tentative or duplicate. Elsewhere Node is told nothing of any.
 {
   const states = v6States();
   if (process.platform !== "linux") assert.equal(states.size, 0);
@@ -39,8 +32,6 @@ loopback.set([127, 0, 0, 1], 12);
 udp.send(loopback, udp.port, Uint8Array.of(1, 2, 3));
 assert.deepEqual([...(await heard)], [1, 2, 3]);
 
-// What goes to a peer goes by a socket that may not broadcast, so that no address a member names, as its network's own
-// broadcast address, reaches everyone on it; beacons go by one that may. Where the loopback network has one: Linux's.
 if (process.platform === "linux") {
   const everyone = create("udp4");
   await new Promise<void>((done) => everyone.bind(0, "0.0.0.0", done));
@@ -53,8 +44,6 @@ if (process.platform === "linux") {
   assert.deepEqual(got, ["to everyone"]);
   everyone.close();
 }
-// By IPv6: to ::1 from ::1; and to another address of this machine's, which the system says is told of, from that
-// address only once it is bound (bind6), and not at all without a source, which the system would pick.
 {
   const v6 = (hex: string) => Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16));
   const first = (s: Socket) => new Promise<{ data: string; from: string }>((done) => s.once("message", (m, r) => done({ data: String(m), from: r.address })));
@@ -87,9 +76,6 @@ if (process.platform === "linux") {
     ours.close();
   }
 }
-// A socket asked for (bind6) that cannot be bound, as at an address not this machine's (EADDRNOTAVAIL) or at one whose
-// port another holds (EADDRINUSE: ::1's, held by the socket already there), sends nothing: neither while it is being
-// bound, when Node would bind it to :: and an ephemeral port as it sent, the system picking the source, nor after.
 {
   const v6 = (hex: string) => Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16));
   for (const at of ["20010db8000000000000000000dead01", "0".repeat(31) + "1"]) {

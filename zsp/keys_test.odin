@@ -75,14 +75,12 @@ roster_grants_and_revokes :: proc(t: ^testing.T) {
 	testing.expect_value(t, list_tag(keyring_scope(&a, home), "x"), list_tag(keyring_scope(&b, home), "x"))
 	testing.expect_value(t, list_scope(list_tag(keyring_scope(&a, home), "x")), home)
 
-	// A read-only member of an unsigned scope would be a lie, and no roster may tell it.
 	bad := draft_from(&r1, 100)
 	draft_grant(&bad, c.device, c.signer, home, {.Read})
 	bytes, signed := roster_sign(&a, root, &bad, context.temp_allocator)
 	_, parsed := roster_parse(bytes, space)
 	testing.expect(t, signed && !parsed)
 
-	// Sealing: only the granted can open, and nothing in the clear can be altered.
 	cell := test_cell(home)
 	open := string(cell.body)
 	testing.expect(t, cell_seal(&a, &r1, &cell))
@@ -95,7 +93,6 @@ roster_grants_and_revokes :: proc(t: ^testing.T) {
 	testing.expect(t, !cell_open(&b, &r1, &got))
 	cell.body[20] ~= 1
 
-	// Signing: a reader can open, and cannot write, even with a colluding relay.
 	post := test_cell(shown)
 	testing.expect(t, cell_seal(&a, &r1, &post) && cell_authentic(&r1, &post))
 	got = post
@@ -106,7 +103,6 @@ roster_grants_and_revokes :: proc(t: ^testing.T) {
 	testing.expect(t, !cell_authentic(&r1, &post))
 	post.stamp.time -= 1
 
-	// Revocation: b learns nothing sealed afterwards; a still reads the past.
 	d = draft_from(&r1, 100)
 	draft_revoke(&d, b.device)
 	draft_revoke(&d, a.device, shown)
@@ -120,9 +116,8 @@ roster_grants_and_revokes :: proc(t: ^testing.T) {
 	later.stamp.time = 200
 	testing.expect(t, cell_seal(&a, &r2, &later))
 	testing.expect(t, !cell_open(&b, &r2, &later))
-	// What a wrote before losing the right still stands, and nothing after does.
 	testing.expect(t, cell_authentic(&r2, &post))
-	testing.expect(t, keyring_scope(&a, shown) != nil) // an owner's rights do not end
+	testing.expect(t, keyring_scope(&a, shown) != nil)
 	testing.expect(t, roster_unwrap(&c, &r2))
 	got = post
 	testing.expect(t, cell_open(&c, &r2, &got))
@@ -154,7 +149,6 @@ channel_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, !wrong)
 }
 
-// Byte for byte what core:crypto/noise says, payload and all.
 @(test)
 handshake_is_noise :: proc(t: ^testing.T) {
 	i, r, ie, re, space: Key32
@@ -193,7 +187,6 @@ handshake_is_noise :: proc(t: ^testing.T) {
 	testing.expect(t, opened && string(plain) == string(payload[:]))
 }
 
-// A scope that is made is had by all who rule, so that they go on ruling.
 @(test)
 those_who_rule_have_every_scope :: proc(t: ^testing.T) {
 	root: Key32
@@ -228,8 +221,6 @@ those_who_rule_have_every_scope :: proc(t: ^testing.T) {
 	roster_destroy(&r)
 }
 
-// A roster is zsp-r1 and nothing else, and its rights are those §3 names: another version, or a right nobody knows,
-// is refused however soundly it is signed.
 @(test)
 rosters_are_what_they_were :: proc(t: ^testing.T) {
 	root, space := test_root()
@@ -247,7 +238,6 @@ rosters_are_what_they_were :: proc(t: ^testing.T) {
 	testing.expect(t, sound)
 	roster_destroy(&r)
 
-	// The same, signed afresh by the space, under another version.
 	resign :: proc(root: Key32, bytes: []byte) -> []byte {
 		root := root
 		sk: ed25519.Private_Key
@@ -261,7 +251,7 @@ rosters_are_what_they_were :: proc(t: ^testing.T) {
 	testing.expect(t, !sound)
 	copy(other, "zsp-r1")
 	r, sound = roster_parse(resign(root, other), space)
-	testing.expect(t, sound) // and so it is the version alone that was refused
+	testing.expect(t, sound)
 	roster_destroy(&r)
 
 	for bit in ([]u8{16, 32, 64, 128}) {
@@ -300,11 +290,9 @@ rosters_fit_in_a_frame :: proc(t: ^testing.T) {
 	testing.expect(t, !sound)
 }
 
-// Points of small order share nothing with any secret, whichever their top bit; and no roster names one where a secret
-// is to be shared, as its ephemeral key or a device, for nothing could be wrapped for it, nor any roster signed again.
 @(test)
 small_order_keys_share_nothing :: proc(t: ^testing.T) {
-	near: [3]Key32 // p - 1, p and p + 1
+	near: [3]Key32
 	for &k, i in near {
 		k[0] = 0xec + byte(i)
 		slice.fill(k[1:31], 0xff)
@@ -334,7 +322,6 @@ small_order_keys_share_nothing :: proc(t: ^testing.T) {
 			}
 		}
 	}
-	// And whatever else is of one byte, or one short of these, shares something.
 	for first in 0 ..< 256 {
 		for k in ([]Key32{{}, near[0]}) {
 			k := k
@@ -354,14 +341,12 @@ small_order_keys_share_nothing :: proc(t: ^testing.T) {
 	d := draft_from(&none, 100)
 	home := draft_scope(&d)
 	draft_grant(&d, a.device, a.signer, home, {.Write}).owner = true
-	// One with no grant has nothing wrapped for it, and so the roster can be signed.
 	append(&d.members, Member{device = {}, signer = secrets[0].signer})
 	bytes, signed := roster_sign(&a, root, &d, context.temp_allocator)
 	_, sound := roster_parse(bytes, space)
 	testing.expect(t, signed && !sound)
 }
 
-// The most made at once through it.
 @(private)
 Largest :: struct {
 	backing: mem.Allocator,
@@ -377,8 +362,6 @@ largest_allocator :: proc(l: ^Largest) -> mem.Allocator {
 		}, l}
 }
 
-// Anyone may bring a roster, made up but for the charter, which is the space's own: until its signature is found to be
-// bad, what is made of it is not much larger than it, and nothing is done that takes much longer than reading it.
 @(test)
 made_up_rosters_cost_little :: proc(t: ^testing.T) {
 	root, space := test_root()
@@ -431,10 +414,9 @@ made_up_rosters_cost_little :: proc(t: ^testing.T) {
 		crypto.rand_bytes(eph[:])
 		append(&w, ..eph[:])
 		write_varint(&w, 0)
-		resize(&w, len(w) + 64) // no signature
+		resize(&w, len(w) + 64)
 		return w[:]
 	}
-	// So many members said to be there, as there are bytes.
 	big := forge(&r, {claimed = 200_000, padding = 200_000})
 	l := Largest{backing = context.allocator}
 	{
@@ -443,11 +425,6 @@ made_up_rosters_cost_little :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, !sound)
 	testing.expectf(t, l.most <= 2 * len(big), "made %d bytes at once of a roster of %d", l.most, len(big))
-	// A great many members, and a great many scopes each with a grant: what is done is counted, not timed. Each part is
-	// looked at once, and each grant's scope found among the scopes in a few looks, so that there are fewer steps than
-	// bytes; no more signatures are checked than the charter's and the roster's, and once that fails, or what it
-	// signs is found wanting first, nothing compares the parts with one another. (Each member's owners looked through for each, or each grant's scope among them all, would be
-	// thousands of times as many steps.)
 	for f in ([]Forged{{members = 60_000, claimed = 60_000}, {scopes = 60_000, grants = 60_000, members = 1, claimed = 1}}) {
 		forged := forge(&r, f)
 		roster_work = {}
@@ -458,8 +435,6 @@ made_up_rosters_cost_little :: proc(t: ^testing.T) {
 	}
 }
 
-// Taking Call away, or Vouch where cells are nobody's, ends no grant, and the roster that does so extends the one
-// before: nothing held is looked at again as if the one had lost to another. What does end a grant is not so taken.
 @(test)
 call_is_taken_away_in_place :: proc(t: ^testing.T) {
 	root, space := test_root()
@@ -483,13 +458,11 @@ call_is_taken_away_in_place :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(roster_member(&r2, b.device).grants), len(roster_member(&r1, b.device).grants))
 	testing.expect(t, member_rights(roster_member(&r2, b.device), home) == {.Read, .Write})
 	testing.expect(t, roster_extends(&r1, &r2))
-	// Vouch in a signed scope ends the grant, and that extends it too.
 	d = draft_from(&r2, 300)
 	draft_grant(&d, b.device, b.signer, shown, {.Write})
 	r3 := test_publish(t, &a, root, space, &d)
 	defer roster_destroy(&r3)
 	testing.expect(t, roster_extends(&r2, &r3) && len(roster_member(&r3, b.device).grants) == 3)
-	// But not one that took Write, or Vouch where it is signed, away in place, as no draft does.
 	for scope in ([]Scope{home, shown}) {
 		d = draft_from(&r2, 300)
 		for &m in d.members {
@@ -502,7 +475,7 @@ call_is_taken_away_in_place :: proc(t: ^testing.T) {
 		bytes, signed := roster_sign(&a, root, &d, context.temp_allocator)
 		r, sound := roster_parse(bytes, space)
 		if scope == home {
-			testing.expect(t, signed && !sound) // and one who may read and not write where it is not signed is none
+			testing.expect(t, signed && !sound)
 		} else {
 			testing.expect(t, signed && sound && !roster_extends(&r2, &r))
 			roster_destroy(&r)
@@ -510,8 +483,6 @@ call_is_taken_away_in_place :: proc(t: ^testing.T) {
 	}
 }
 
-// An admin whose rights end in a scope is an admin no longer, since it could not draw up a roster without that scope's
-// keys; and only an owner can unmake one, so another admin cannot do that either.
 @(test)
 an_admin_holds_every_scope :: proc(t: ^testing.T) {
 	root, space := test_root()
@@ -540,8 +511,6 @@ an_admin_holds_every_scope :: proc(t: ^testing.T) {
 	testing.expect(t, roster_member(&r2, c.device).admin)
 }
 
-// Roster member subjects are UTF-8 on write: invalid sequences (like 616cff or 616cfe) are refused by roster_sign,
-// while legacy signed rosters carrying non-UTF-8 subjects still parse and open their space on read.
 @(test)
 roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 	root, space := test_root()
@@ -550,7 +519,6 @@ roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 	defer keyring_destroy(&b)
 	none: Roster
 
-	// Valid UTF-8 containing U+FFFD ("al\uFFFD" = 616cefbfbd) is accepted.
 	d := draft_from(&none, 100)
 	scope := draft_scope(&d, {.Signed})
 	draft_grant(&d, a.device, a.signer, scope, {.Write}).owner = true
@@ -565,7 +533,6 @@ roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 		roster_destroy(&r)
 	}
 
-	// Signing refuses invalid UTF-8 subjects.
 	for bad in ([][]byte{{0x61, 0x6c, 0xff}, {0x61, 0x6c, 0xfe}, {0x61, 0xc3, 0x20}}) {
 		d2 := draft_from(&none, 100)
 		s2 := draft_scope(&d2, {.Signed})
@@ -575,7 +542,6 @@ roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 		testing.expectf(t, !ok, "roster_sign accepted invalid UTF-8 subject %x", bad)
 	}
 
-	// A legacy roster signed at the lower level with a non-UTF-8 subject still parses and its space opens.
 	d3 := draft_from(&none, 100)
 	s3 := draft_scope(&d3, {.Signed})
 	draft_grant(&d3, a.device, a.signer, s3, {.Write}).owner = true
@@ -613,4 +579,3 @@ roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 		memory_disk_destroy(&disk)
 	}
 }
-

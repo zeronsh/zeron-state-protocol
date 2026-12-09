@@ -1,6 +1,3 @@
-// UDP for a device in Node, for links (SPEC.md §14): a socket for each family on one port, and one that hears the local
-// network's beacons, shared with whoever else on this machine hears them.
-
 import { createSocket, type Socket } from "node:dgram";
 import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
@@ -9,7 +6,6 @@ import type { Datagrams, V6State } from "./node.ts";
 
 const BEACON_PORT = 9083;
 
-// An address as 16 bytes, IPv4 mapped.
 function bytesOf(address: string): Uint8Array {
   const out = new Uint8Array(16);
   const v4 = address.startsWith("::ffff:") && address.includes(".") ? address.slice(7) : address.includes(".") ? address : undefined;
@@ -36,9 +32,6 @@ function stringOf(ip: Uint8Array): { address: string; v4: boolean } {
   return { address: groups.join(":"), v4 };
 }
 
-// What Linux says of each of this machine's IPv6 addresses, by address as 32 hex digits, from /proc/net/if_inet6: its
-// IFA_F_* flags (temporary 0x01, dadfailed 0x08, deprecated 0x20, tentative 0x40, optimistic 0x04). Elsewhere Node is
-// told none of it: so there no IPv6 address is told of, nor sent from (see Datagrams).
 export function v6States(): Map<string, V6State> {
   const out = new Map<string, V6State>();
   if (process.platform !== "linux") return out;
@@ -59,7 +52,6 @@ export function v6States(): Map<string, V6State> {
       deprecated: (flags & 0x20) !== 0,
       tentative: (flags & 0x44) !== 0,
     };
-    // On two interfaces at once: what either says against it stands.
     out.set(hex, old ? { temporary: old.temporary && v.temporary, duplicate: old.duplicate || v.duplicate, deprecated: old.deprecated || v.deprecated, tentative: old.tentative || v.tentative } : v);
   }
   return out;
@@ -68,15 +60,11 @@ export function v6States(): Map<string, V6State> {
 const hexOf = (ip: Uint8Array) => Array.from(ip, (b) => b.toString(16).padStart(2, "0")).join("");
 
 export interface UdpOptions {
-  /** The port links use; any if not said. */
   port?: number;
-  /** host:port of a STUN server, by which this machine learns its outside address. */
   stun?: string;
 }
 
-/** Sockets for links, in Node. */
 export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams> {
-  // What it is told is looked at before anything is bound, so that nothing is left bound when it is refused.
   let stunAt: { host: string; port: number } | undefined;
   if (options.stun !== undefined) {
     const at = options.stun.lastIndexOf(":");
@@ -89,10 +77,7 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
   }
   let receive: (ip: Uint8Array, port: number, data: Uint8Array, local?: Uint8Array) => void = () => {};
   const hear = (msg: Buffer, from: { address: string; port: number }) => receive(bytesOf(from.address), from.port, new Uint8Array(msg));
-  // What comes to a socket bound to one IPv6 address, said to have come to it.
   const hearAt = (local: Uint8Array) => (msg: Buffer, from: { address: string; port: number }) => receive(bytesOf(from.address), from.port, new Uint8Array(msg), local);
-  // A socket's error is a packet that did not go, or a network that went: links notice what that means, and the process
-  // goes on.
   const bind = (s: Socket, port: number, address?: string) =>
     new Promise<boolean>((done) => {
       s.on("error", () => {});
@@ -106,15 +91,10 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
   }
   v4.on("message", hear);
   const port = v4.address().port;
-  // IPv6 by sockets each bound to one address, and so sending from no other (SPEC.md §14): ::1's, to this machine, and
-  // those the node asks for (bind6), each bound as it asks, by address as 32 hex digits. Where the machine has no IPv6
-  // ::1's bind fails, harmlessly.
   const loopback6 = bytesOf("::1");
   let loop6: Socket | undefined = createSocket({ type: "udp6", ipv6Only: true });
   if (await bind(loop6, port, "::1")) loop6.on("message", hearAt(loopback6));
   else loop6.close(), (loop6 = undefined);
-  // Only sockets seen bound where they were asked to be, listening, are sent by: one still binding, or that failed to,
-  // which Node would bind to :: and an ephemeral port as it sent, so that the system picked the source, is not.
   const bound6 = new Map<string, Socket>();
   const binding6 = new Map<string, Socket>();
   const boundAt = (s: Socket, ip: Uint8Array) => {
@@ -122,12 +102,9 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
       const at = s.address();
       return at.port === port && hexOf(bytesOf(at.address)) === hexOf(ip);
     } catch {
-      return false; // not bound
+      return false;
     }
   };
-  // Beacons go out by a socket of their own, the only one that may broadcast: so that nothing sent where a peer says
-  // reaches everyone on a network, as its own broadcast address would, which only the system knows to refuse. It hears
-  // those nearby, at BEACON_PORT, which others here share; or where it cannot, it has a port of its own, and only says.
   let beacon: Socket | undefined = createSocket({ type: "udp4", reuseAddr: true });
   if (!(await bind(beacon, BEACON_PORT))) {
     beacon.close();
@@ -139,7 +116,6 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
   let stun: { ip: Uint8Array; port: number } | undefined;
   if (stunAt) {
     try {
-      // Resolved once, up front; a host without a name server still has its local addresses.
       const { address } = await lookup(stunAt.host, { family: 4 });
       stun = { ip: bytesOf(address), port: stunAt.port };
     } catch {
@@ -151,16 +127,13 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
     stun,
     listen: (f) => (receive = f),
     send: (ip, to, data, from) => {
-      // Nowhere, as a peer may say it is, is not sent to: a packet that cannot go is the link's to notice, as one lost is.
       if (!isPort(to)) return;
       const { address, v4: four } = stringOf(ip);
-      // By IPv6 only from where the node says, by a socket seen bound there; to ::1, from ::1.
       const s = four ? v4 : address === "0:0:0:0:0:0:0:1" ? loop6 : from && bound6.get(hexOf(from));
       if (!s) return;
       try {
-        s?.send(data, to, address, () => {}); // an unreachable peer is the link's to notice
+        s?.send(data, to, address, () => {});
       } catch {
-        // as unreachable
       }
     },
     bind6: (sources) => {
@@ -169,7 +142,6 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
       for (const ip of sources) {
         const hex = hexOf(ip);
         if (bound6.has(hex) || binding6.has(hex)) continue;
-        // Sent by only once seen bound there; let go of at once where it cannot be. Nothing sent meanwhile goes.
         const s = createSocket({ type: "udp6", ipv6Only: true });
         binding6.set(hex, s);
         s.on("error", () => {
@@ -178,7 +150,6 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
           try {
             s.close();
           } catch {
-            // closed already
           }
         });
         s.bind({ port, address: stringOf(ip).address, exclusive: false }, () => {
@@ -194,7 +165,6 @@ export async function nodeDatagrams(options: UdpOptions = {}): Promise<Datagrams
       try {
         beacon?.send(data, to, stringOf(ip).address, () => {});
       } catch {
-        // as lost
       }
     },
     interfaces: () => {

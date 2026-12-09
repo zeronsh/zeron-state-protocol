@@ -6,8 +6,6 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 
-// The first link says something, the second answers at once, and the first, held up for `held` (a busy machine's
-// process, stopped), hears the answer only then: to it a round trip of `held`, which is what it expects of the next.
 @(private)
 held_up :: proc(n: ^Net, held: Time) {
 	a, b := &n.links[0], &n.links[1]
@@ -42,8 +40,6 @@ held_up :: proc(n: ^Net, held: Time) {
 	}
 }
 
-// As net_step, through a stall: what the first link sends is lost until `until`, and what the second sends waits until
-// then, as when a path stops carrying anything for a while, or its peer stops, and then says all it held at once.
 @(private)
 held_step :: proc(n: ^Net, until: Time) -> bool {
 	loss, fast := n.loss, n.delay
@@ -55,14 +51,10 @@ held_step :: proc(n: ^Net, until: Time) -> bool {
 	return net_step(n)
 }
 
-// The peer dies just after a round trip made long by a stall (this machine held up for seconds, the answer waiting
-// for it), on a link in use on a fast path or one just opened: the link gives up within LINK_GIVE_UP of what it sent
-// going unanswered, whatever the stall made of its estimate of the round trip. It gave up after some 31, 63 and 168
-// seconds when each probe waited out a whole timeout, however long that had come to be.
 @(test)
 link_gives_up_in_time_after_a_stall :: proc(t: ^testing.T) {
 	Case :: struct {
-		warm: bool, // the link had been in use on a fast path, rather than just opened
+		warm: bool,
 		held: Time,
 	}
 	for c in ([]Case{{true, 4000 * MS}, {true, 8000 * MS}, {false, 8000 * MS}}) {
@@ -71,7 +63,7 @@ link_gives_up_in_time_after_a_stall :: proc(t: ^testing.T) {
 		n: Net
 		net_init(t, &n)
 		defer net_destroy(&n)
-		n.delay = 250 // a quarter of a millisecond: a local network
+		n.delay = 250
 		if c.warm {
 			for i in 0 ..< 50 {
 				link_write(&n.links[i % 2], 0, {1, 2, 3})
@@ -85,20 +77,16 @@ link_gives_up_in_time_after_a_stall :: proc(t: ^testing.T) {
 		}
 		pto := Time(l.srtt + max(4 * l.rttvar, 1000)) + ACK_DELAY
 		testing.expectf(t, l.state == .Open && pto > 4 * PROBE_MOST / 2, "%v: open %v, a timeout of %v ms", c, l.state == .Open, pto / MS)
-		// And then it is gone.
 		n.loss = 1
 		link_write(l, 0, {7, 8, 9})
 		start := n.now
 		for l.state == .Open && net_step(&n) {
 		}
-		// (Each timeout falls a microsecond past its time.)
 		testing.expectf(t, l.state == .Closed && n.now - start <= LINK_GIVE_UP + MS, "%v: closed %v after %v ms, at most %v; srtt %v ms, rttvar %v ms, a timeout of %v ms", c, l.state == .Closed, (n.now - start) / MS, LINK_GIVE_UP / MS, l.srtt / 1000, l.rttvar / 1000, pto / MS)
 		testing.expectf(t, n.now - start >= LINK_DEAD, "%v: closed after %v ms, short of LINK_DEAD", c, (n.now - start) / MS)
 	}
 }
 
-// A stall short of LINK_DEAD is outlasted, however often the link asked after the peer meanwhile: a path that carries
-// nothing for seconds, or a peer stopped that long, and then all it held said at once.
 @(test)
 link_outlasts_a_stall :: proc(t: ^testing.T) {
 	for stall, i in ([]Time{4000 * MS, 8000 * MS, 9500 * MS, 8000 * MS}) {
@@ -126,9 +114,6 @@ link_outlasts_a_stall :: proc(t: ^testing.T) {
 	}
 }
 
-// A slow path is not given up on, even one slower than PROBE_MOST: probes go more often than it answers, and its
-// answers, though to probes given up for lost, say it is there. A satellite's, a path through a queue seconds long, and
-// one nearly as slow as LINK_DEAD.
 @(test)
 link_keeps_a_slow_path :: proc(t: ^testing.T) {
 	for rtt in ([]Time{600 * MS, 3000 * MS, 9000 * MS}) {
@@ -141,7 +126,6 @@ link_keeps_a_slow_path :: proc(t: ^testing.T) {
 		n.jitter = int(rtt / 20)
 		sent: [dynamic]byte
 		defer delete(sent)
-		// Spoken to now and then, and left idle between, for a minute.
 		start := n.now
 		for i := 0; n.now - start < 60_000 * MS && n.links[0].state == .Open; i += 1 {
 			chunk := [3]byte{byte(i), byte(i >> 8), 7}
@@ -151,7 +135,6 @@ link_keeps_a_slow_path :: proc(t: ^testing.T) {
 			for n.now < until && net_step(&n) {
 			}
 		}
-		// And then, all said, it falls quiet, soon and for good: an idle link sends nothing, however slow its path.
 		said, packets := n.now, n.packets
 		for net_step(&n) && n.now - said < 600_000 * MS {
 		}
@@ -161,10 +144,6 @@ link_keeps_a_slow_path :: proc(t: ^testing.T) {
 	}
 }
 
-// Someone on the path holds back all the peer says, while it is there and after it is gone, and lets it go one packet
-// every 8 seconds: each is a peer's word, sealed, that no one else could have said. The link hears the peer by the first,
-// which acknowledges what was sent since it last heard it, but by none after: each acknowledges only what was sent before
-// the link heard the first. So the link is given up within LINK_GIVE_UP of the first, not 14 seconds more for each.
 @(test)
 link_gives_up_though_acknowledgements_are_held_back :: proc(t: ^testing.T) {
 	state := rand.create(13)
@@ -187,7 +166,7 @@ link_gives_up_though_acknowledgements_are_held_back :: proc(t: ^testing.T) {
 		delete(held)
 	}
 	start := n.now
-	gone := start + 1000 * MS // the peer, there for a second more, says what it would; then it is gone
+	gone := start + 1000 * MS
 	released, next_write, first := 0, start, start + 8000 * MS
 	for a.state == .Open && n.now - start < 600_000 * MS {
 		if n.now >= next_write && n.now < gone {
@@ -197,7 +176,7 @@ link_gives_up_though_acknowledgements_are_held_back :: proc(t: ^testing.T) {
 		n.loss = 0 if n.now < gone else 1
 		net_push(&n, 0)
 		if a.state != .Open {
-			break // given up as it sent, and now
+			break
 		}
 		for n.now < gone {
 			buf: [PACKET_MAX]byte

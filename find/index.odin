@@ -6,32 +6,25 @@ import "core:slice"
 import "core:strings"
 import "../zsp"
 
-// What is kept of a space so that questions about it are quick. Rows go by a number of their own here. A column
-// that is compared is kept twice: by row, to be read, and by value, to be searched, ordered, counted and summed.
-// One that is searched for words keeps, for every word, the texts it is in.
-//
-// It follows the store: by its recent changes when there are few, and by reading on in its log when there are
-// many. It remembers how far it has read, and forgets nothing it needs to know by being deleted.
-
 Index :: struct {
 	using pager: Pager,
 	n:          ^zsp.Node,
 	scopes:     [dynamic]^Scope,
 	generation: u64,
-	upto:       u64, // the log has been read this far
-	serial:     u64, // under this roster
-	forgot:     u64, // and the store had forgotten so much
-	checking:   bool, // for rows that were forgotten: in this scope, from this row on
+	upto:       u64,
+	serial:     u64,
+	forgot:     u64,
+	checking:   bool,
 	check_scope: int,
 	check_row:  u32,
-	check_slots: Slots, // of every row, those that may read otherwise
-	said:       [dynamic]u64, // of each member: whom it goes by, and may vouch for
-	cursor:     u64, // into the node's recent changes
-	tailing:    bool, // which are all that has happened since
-	unsaved:    int, // rows gone over since it was last written
-	blob:       [dynamic]u32, // pages the catalogue is in
-	kept:       [dynamic]Kept, // where the marks of pages are
-	hot:        [dynamic]^Hot, // texts that are being edited
+	check_slots: Slots,
+	said:       [dynamic]u64,
+	cursor:     u64,
+	tailing:    bool,
+	unsaved:    int,
+	blob:       [dynamic]u32,
+	kept:       [dynamic]Kept,
+	hot:        [dynamic]^Hot,
 	watchers:   [dynamic]Watcher,
 }
 
@@ -45,7 +38,6 @@ slots_add :: #force_inline proc(s: ^Slots, slot: zsp.Slot) {
 @(private)
 EVERY_SLOT :: Slots{max(u64), max(u64), max(u64), max(u64)}
 
-// Told of every row gone over, before and after. Sets are of what rows are called here.
 Watcher :: struct {
 	data:   rawptr,
 	before: proc(data: rawptr, s: ^Scope, row: u32),
@@ -53,7 +45,6 @@ Watcher :: struct {
 	done:   proc(data: rawptr),
 }
 
-// A page of what marks pages.
 @(private)
 Kept :: struct {
 	no, mark: u32,
@@ -62,57 +53,54 @@ Kept :: struct {
 Scope :: struct {
 	x:       ^Index,
 	id:      zsp.Scope,
-	next:    u32, // the number the next row will have
-	ids:     Tree, // row id, number
-	rows:    Tree, // number and most of the id
+	next:    u32,
+	ids:     Tree,
+	rows:    Tree,
 	columns: [dynamic]^Held,
-	edits:   [2][dynamic]Edit, // of ids and rows
-	all:     Set, // every row
-	built:   bool, // every row is in it
-	filling: ^Filling, // until then
+	edits:   [2][dynamic]Edit,
+	all:     Set,
+	built:   bool,
+	filling: ^Filling,
 }
 
-// Going over everything, a little at a time.
 @(private)
 Filling :: struct {
 	bulk:  [4]Bulk,
-	id:    zsp.Id, // gone over so far,
-	begun: bool, // once one has been: before, the least id there can be may be a row's
-	row:   u32, // the next
-	merging: bool, // all of them are, and
-	ended: int, // so many trees are whole
-	again: map[zsp.Id]Slots, // what has changed meanwhile,
-	gone:  map[u32]bool, // and rows that are no more
+	id:    zsp.Id,
+	begun: bool,
+	row:   u32,
+	merging: bool,
+	ended: int,
+	again: map[zsp.Id]Slots,
+	gone:  map[u32]bool,
 }
 
 Held :: struct {
-	using column: Column, // the path is owned
+	using column: Column,
 	scope: ^Scope,
-	built: bool, // every row is in it
+	built: bool,
 	filling: ^Filling,
-	by_row: Tree, // number and value
-	by_key: Tree, // value, number
-	// For words: by_key is word, text; by_row is number, a hash of the text, and text; texts says whose each is.
-	texts: Array, // how many words a text has, and one more than the row it is of
-	alive: int, // texts that are of a row
-	lexicon:     Tree, // every word there has been
-	lexicon_ver: u64, // incremented whenever lexicon changes
+	by_row: Tree,
+	by_key: Tree,
+	texts: Array,
+	alive: int,
+	lexicon:     Tree,
+	lexicon_ver: u64,
 	next_text: u32,
-	length: u64, // words in all the texts there are
-	dead:   int, // texts that are gone, and whose words are yet to go
+	length: u64,
+	dead:   int,
 	edits:  [4][dynamic]Edit,
-	asked:  u64, // when last of use
-	uses:   int, // questions now asking of it
+	asked:  u64,
+	uses:   int,
 }
 
-// Columns nobody has asked of for so many seconds are not kept.
 @(private)
 UNASKED :: 30 * 24 * 3600
 
 @(private)
-DEAD :: #config(ZSP_FIND_DEAD, 4096) // texts that are gone, and whose words are put up with
+DEAD :: #config(ZSP_FIND_DEAD, 4096)
 @(private)
-BATCH :: 1 << 17 // edits gathered before they are made
+BATCH :: 1 << 17
 
 @(private)
 HEADERS :: 2
@@ -128,8 +116,8 @@ Header :: struct {
 	forgot:     u64,
 	salt:       [16]byte,
 	next:       u32,
-	blob:       u32, // the first page of the catalogue,
-	mark:       u32, // and what marks it
+	blob:       u32,
+	mark:       u32,
 	size:       u32,
 }
 
@@ -143,7 +131,7 @@ index_open :: proc(x: ^Index, n: ^zsp.Node, disk: Disk, key: zsp.Key32) {
 		if !x.failed && h.magic == MAGIC && h.generation >= best.generation {
 			best = h
 		}
-		x.failed = false // one that is not there, or cannot be read, is no header
+		x.failed = false
 		frame_free(x, no)
 	}
 	x.generation = best.generation
@@ -151,9 +139,6 @@ index_open :: proc(x: ^Index, n: ^zsp.Node, disk: Disk, key: zsp.Key32) {
 		pager_salt(x, best.salt)
 	}
 	whole := best.generation > 0 && catalogue_read(x, &best)
-	// The header read may be one only the system holds, written as its process was killed before it was made durable:
-	// power lost later would fall back to the other, whose pages free_find would let be written over. So it is made
-	// durable first; and an index that cannot be is made again.
 	if whole && !x.disk.sync(x.disk.data) {
 		whole = false
 	}
@@ -161,7 +146,7 @@ index_open :: proc(x: ^Index, n: ^zsp.Node, disk: Disk, key: zsp.Key32) {
 		x.forgot = best.forgot
 		x.upto, x.serial, x.next = best.upto, best.serial, best.next
 		if x.serial != n.roster.serial {
-			x.serial = max(u64) // what the roster has changed is not known
+			x.serial = max(u64)
 		}
 		free_find(x)
 	}
@@ -171,7 +156,6 @@ index_open :: proc(x: ^Index, n: ^zsp.Node, disk: Disk, key: zsp.Key32) {
 	authors_check(x)
 }
 
-// Forgets everything. It is made again as it is asked for.
 @(private)
 index_reset :: proc(x: ^Index) {
 	hot_clear(x)
@@ -257,9 +241,6 @@ held_trees :: proc(h: ^Held) -> [4]^Tree {
 	return {&h.by_row, &h.by_key, &h.texts.blocks, &h.lexicon}
 }
 
-// ---------------------------------------------------------------- resting
-
-// Writes what is new, so that it need not be made again. The log must be durable so far.
 index_save :: proc(x: ^Index) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	if x.upto > x.n.synced || x.failed || x.checking {
@@ -274,12 +255,10 @@ index_save :: proc(x: ^Index) -> bool {
 	}
 	for s in x.scopes {
 		if !s.built {
-			return false // not yet
+			return false
 		}
 	}
 	w := make([dynamic]byte, context.temp_allocator)
-	// Everything else first, so that it is known what marks it; then the marks; and then the catalogue, which says
-	// where those are. Those two are marked by what leads to them.
 	pager_write(x) or_return
 	for stretch in x.altered {
 		for len(x.kept) <= int(stretch) {
@@ -335,7 +314,6 @@ index_save :: proc(x: ^Index) -> bool {
 	}
 	append(&x.pending, ..x.blob[:])
 	clear(&x.blob)
-	// From the last page to the first, each naming the next.
 	ROOM :: LEAF_ROOM - 8
 	next, mark: u32
 	for at := (len(w) + ROOM - 1) / ROOM - 1; at >= 0; at -= 1 {
@@ -354,7 +332,6 @@ index_save :: proc(x: ^Index) -> bool {
 	x.generation += 1
 	h := Header{MAGIC, x.generation, x.upto, x.serial, x.forgot, x.salt, x.next, next, mark, u32(len(w))}
 	at := u32(x.generation % HEADERS)
-	// Written as any page is, so that it too is sealed.
 	f := new(Frame)
 	f.no = at
 	(^Header)(&f.page.data)^ = h
@@ -442,7 +419,6 @@ catalogue_read :: proc(x: ^Index, best: ^Header) -> bool {
 	return !r.bad && !x.failed
 }
 
-// Every page nothing leads to may be used. Only branches are read.
 @(private)
 free_find :: proc(x: ^Index) {
 	used := make([]bool, x.next)
@@ -501,8 +477,6 @@ free_find :: proc(x: ^Index) {
 	}
 }
 
-// ---------------------------------------------------------------- scopes, rows and columns
-
 @(private)
 scope_make :: proc(x: ^Index, id: zsp.Scope) -> ^Scope {
 	s := new(Scope)
@@ -531,7 +505,6 @@ row_key :: proc(row: u32, id: zsp.Id) -> Key {
 	return {u64(row) << 32 | id[0] & 0xffff_ffff, id[1]}
 }
 
-// What a row goes by.
 @(require_results)
 row_number :: proc(s: ^Scope, id: zsp.Id) -> (row: u32, ok: bool) {
 	if zsp.row_scope(id) != s.id {
@@ -580,14 +553,13 @@ rows_each :: proc(s: ^Scope, each: proc(s: ^Scope, row: u32)) {
 	})
 }
 
-// The first entry not less than a key.
 @(require_results)
 tree_first :: proc(p: ^Pager, t: Tree, key: Key, sub: u32 = 0) -> (e: Entry, ok: bool) {
 	if t.root == 0 {
 		return
 	}
 	pg := page_get(p, t.root)
-	next: u32 // the leaf after, should this one have nothing
+	next: u32
 	for pg.level > 0 {
 		cs := children(pg)
 		at := child_find(cs, key, sub)
@@ -640,7 +612,6 @@ index_column :: proc(x: ^Index, scope: zsp.Scope, c: ^Column) -> ^Held {
 	return nil
 }
 
-// Has a scope kept, if it is not.
 index_want_scope :: proc(x: ^Index, id: zsp.Scope) -> ^Scope {
 	s := index_scope(x, id)
 	if s == nil {
@@ -650,7 +621,6 @@ index_want_scope :: proc(x: ^Index, id: zsp.Scope) -> ^Scope {
 	return s
 }
 
-// Has a column of a scope kept, if it is not. It may not be whole for a while: see index_step.
 index_want :: proc(x: ^Index, scope: zsp.Scope, c: ^Column) -> ^Held {
 	s := index_want_scope(x, scope)
 	for h in s.columns {
@@ -705,7 +675,6 @@ scope_begin :: proc(s: ^Scope) {
 	bulk_begin(&s.filling.bulk[1], s.x, &s.rows)
 }
 
-// Numbers rows, for about so many. True once every one has been.
 @(private)
 scope_step :: proc(s: ^Scope, budget: int) -> bool {
 	f := s.filling
@@ -734,7 +703,7 @@ scope_step :: proc(s: ^Scope, budget: int) -> bool {
 			}
 		}
 	}
-	f.merging = true // what is written from now on is gone over again once it is made
+	f.merging = true
 	for f.ended < 2 {
 		if !bulk_end(&f.bulk[f.ended], left * 16) {
 			return false
@@ -766,7 +735,6 @@ held_begin :: proc(h: ^Held) {
 	}
 }
 
-// Reads a column of rows, for about so many. True once it has been read of every one. Its scope must be built.
 @(private)
 held_step :: proc(h: ^Held, budget: int) -> bool {
 	s, f := h.scope, h.filling
@@ -828,7 +796,6 @@ held_step :: proc(h: ^Held, budget: int) -> bool {
 	return true
 }
 
-// A row is there to be found while it has a place, and is not in its grave.
 @(private)
 row_there :: proc(s: ^Scope, id: zsp.Id) -> bool {
 	if _, dead := zsp.row_grave(&s.x.n.store, id); dead {
@@ -848,7 +815,6 @@ row_admit :: proc(s: ^Scope, id: zsp.Id) -> u32 {
 	return row
 }
 
-// Goes over a row again, in so far as these slots can have changed it.
 @(private)
 row_reread :: proc(s: ^Scope, id: zsp.Id, slots: ^Slots, new: ^Arrived = nil) {
 	if s.filling != nil {
@@ -909,9 +875,6 @@ row_reread :: proc(s: ^Scope, id: zsp.Id, slots: ^Slots, new: ^Arrived = nil) {
 	}
 }
 
-// ---------------------------------------------------------------- columns
-
-// The values a column has for a row, from the index. Temporary memory.
 @(require_results)
 held_values :: proc(h: ^Held, row: u32) -> []Value {
 	out := make([dynamic]Value, context.temp_allocator)
@@ -932,7 +895,6 @@ held_values :: proc(h: ^Held, row: u32) -> []Value {
 			return out[:]
 		}
 	}
-	// Perhaps more of them in the next leaf.
 	c := cursor_make(h.scope.x, h.by_row)
 	cursor_seek(&c, lo.key, lo.sub)
 	clear(&out)
@@ -945,7 +907,6 @@ held_values :: proc(h: ^Held, row: u32) -> []Value {
 	return out[:]
 }
 
-// A row's number and a value make twenty bytes, which is a key and a sub.
 @(private)
 by_row_split :: proc(row: u32, k: Key) -> (e: Entry) {
 	e.key = {u64(row) << 32 | k.hi >> 32, k.hi << 32 | k.lo >> 32}
@@ -974,7 +935,6 @@ held_read :: proc(h: ^Held, row: u32, r: ^Row, fresh: bool) {
 	}
 }
 
-// An edit that undoes another in the same batch replaces it: see edits_settle.
 @(private)
 held_edit :: proc(h: ^Held, row: u32, v: Value, gone: bool) {
 	e := by_row_split(row, v.key)
@@ -994,7 +954,6 @@ held_unread :: proc(h: ^Held, row: u32) {
 	}
 }
 
-// The text of a row, as it is known here.
 @(private)
 held_text :: proc(h: ^Held, row: u32) -> (text: u32, ok: bool) {
 	e := tree_first(h.scope.x, h.by_row, {u64(row) << 32, 0}) or_return
@@ -1068,7 +1027,6 @@ words_read :: proc(h: ^Held, row: u32, r: ^Row, fresh: bool) {
 	if !have {
 		return
 	}
-	// Each word once, and how often.
 	Seen :: struct {
 		key:  Key,
 		long: bool,
@@ -1107,7 +1065,6 @@ words_read :: proc(h: ^Held, row: u32, r: ^Row, fresh: bool) {
 	h.alive += 1
 }
 
-// Puts by what has changed of a text's words.
 @(private)
 words_change :: proc(h: ^Held, row: u32, text: u32, old: u64, all: []Delta) -> bool {
 	slice.sort_by(all, proc(a, b: Delta) -> bool {return key_less(a.key, b.key)})
@@ -1118,7 +1075,7 @@ words_change :: proc(h: ^Held, row: u32, text: u32, old: u64, all: []Delta) -> b
 		hash += word_hash(c.key) * u64(c.by)
 	}
 	if length <= 0 {
-		return false // it has no words, and so is nothing
+		return false
 	}
 	x := h.scope.x
 	for i := 0; i < len(all); {
@@ -1148,9 +1105,6 @@ words_change :: proc(h: ^Held, row: u32, text: u32, old: u64, all: []Delta) -> b
 	return true
 }
 
-// ---------------------------------------------------------------- making edits
-
-// Puts edits in order. Of several to one entry the last stands.
 @(private)
 edits_settle :: proc(edits: []Edit) -> []Edit {
 	ordered := true
@@ -1175,7 +1129,6 @@ edits_settle :: proc(edits: []Edit) -> []Edit {
 	return edits[:n]
 }
 
-// Stable, and fast where much is in order already: runs are found, and merged two by two.
 @(private)
 edits_sort :: proc(edits: []Edit) {
 	less :: #force_inline proc(a, b: ^Edit) -> bool {
@@ -1195,7 +1148,6 @@ edits_sort :: proc(edits: []Edit) {
 			run[j] = e
 		}
 	}
-	// Not from the heap when it is much: that would be kept.
 	arena: Arena
 	mapped := n > 4096 && arena_reserve(&arena, uint(n + 64) * size_of(Edit))
 	spare := make([]Edit, n, arena_allocator(&arena) if mapped else context.allocator)
@@ -1267,7 +1219,6 @@ held_flush :: proc(h: ^Held) {
 	index_relieve(h.scope.x)
 }
 
-// Reads every text again, leaving out the words of those that are gone.
 @(private)
 words_renew :: proc(h: ^Held) {
 	{
@@ -1290,8 +1241,6 @@ scope_flush :: proc(s: ^Scope) {
 	index_relieve(s.x)
 }
 
-// Lets go of pages made and not yet written, when there are many. They are written where nothing committed
-// points, so it does not matter what becomes of them.
 @(private)
 index_relieve :: proc(x: ^Index) {
 	if len(x.dirty) > 2 * CACHE {
@@ -1299,10 +1248,6 @@ index_relieve :: proc(x: ^Index) {
 	}
 }
 
-// ---------------------------------------------------------------- following the store
-
-// Does some of what there is to do: following the store, and going over what is wanted and not yet kept. True
-// when there is nothing left. Costs nothing when nothing has happened.
 index_step :: proc(x: ^Index, budget := 2000) -> bool {
 	if !index_follow(x, budget) {
 		return false
@@ -1322,7 +1267,6 @@ index_step :: proc(x: ^Index, budget := 2000) -> bool {
 	return true
 }
 
-// Until there is nothing left.
 index_finish :: proc(x: ^Index) {
 	for !index_step(x, 1 << 16) {}
 }
@@ -1331,29 +1275,25 @@ index_finish :: proc(x: ^Index) {
 Dirty :: struct {
 	x:    ^Index,
 	rows: map[zsp.Id]Slots,
-	new:  map[zsp.Id]Arrived, // pieces
+	new:  map[zsp.Id]Arrived,
 }
 
-// Whether it says what the store does.
 @(require_results)
 index_level :: proc(x: ^Index) -> bool {
 	return x.tailing && !x.checking && x.cursor == x.n.events.next
 }
 
-// Brings the index level with the store, or so far towards it. True when it is.
 index_follow :: proc(x: ^Index, budget := max(int) / 1024) -> bool {
 	n := x.n
 	if x.serial != n.roster.serial {
 		authors_check(x)
 	}
 	if len(x.scopes) == 0 {
-		// Nothing is kept, so there is nothing to bring up.
 		x.upto, x.serial = zsp.store_tail(&n.store), n.roster.serial
 		x.cursor, x.tailing = n.events.next, true
 		return true
 	}
 	if x.forgot != n.forgot || x.serial == max(u64) {
-		// Rows may be gone that nothing said were.
 		x.forgot = n.forgot
 		check_begin(x, EVERY_SLOT)
 	}
@@ -1384,7 +1324,7 @@ index_follow :: proc(x: ^Index, budget := max(int) / 1024) -> bool {
 				new = {slot = c.slot}
 			}
 			if new.slot != c.slot {
-				continue // of one text only: another is read again
+				continue
 			}
 			switch {
 			case !is_text:
@@ -1399,7 +1339,6 @@ index_follow :: proc(x: ^Index, budget := max(int) / 1024) -> bool {
 		}
 		x.upto = zsp.store_tail(&n.store)
 	} else {
-		// More than is remembered: what the log says, in pieces.
 		x.tailing = false
 		zsp.store_flush(&n.store)
 		x.upto = zsp.store_since(&n.store, x.upto, budget * 1024, &d, proc(data: rawptr, c: ^zsp.Cell) {
@@ -1449,8 +1388,6 @@ check_begin :: proc(x: ^Index, slots: Slots) {
 	hot_clear(x)
 }
 
-// What was written is another's, by the roster as it is, if who wrote it goes by another name, or is believed about
-// others, or no more.
 @(private)
 authors_check :: proc(x: ^Index) {
 	changed := false
@@ -1476,15 +1413,12 @@ authors_check :: proc(x: ^Index) {
 	}
 }
 
-// Looks for rows the store no longer has, or has otherwise, without its having been said: a roster may make cells
-// unlawful, and damage take them.
 @(private)
 index_check :: proc(x: ^Index, budget: int) {
 	left := budget
 	for x.check_scope < len(x.scopes) {
 		s := x.scopes[x.check_scope]
 		if s.filling != nil {
-			// It begins again: what it has gone over may be gone too, and so may what it has made of that already.
 			filling_free(&s.filling)
 			tree_clear(x, &s.ids)
 			tree_clear(x, &s.rows)

@@ -21,7 +21,6 @@ websocket_round_trip :: proc(t: ^testing.T) {
 			testing.expect(t, fin && op == .Binary && result == .Message && used == len(w) && string(got) == string(payload))
 		}
 	}
-	// The example in RFC 6455.
 	response := ws_response("dGhlIHNhbXBsZSBub25jZQ==")
 	h, ok := http_head(transmute([]byte)response)
 	testing.expect(t, ok && h.size == len(response))
@@ -40,7 +39,6 @@ urls :: proc(t: ^testing.T) {
 	testing.expect(t, ok && !u.secure && u.port == 8787 && u.name == "127.0.0.1" && u.host == "127.0.0.1:8787" && u.path == "/")
 	_, ok = url_parse("http://x/")
 	testing.expect(t, !ok)
-	// An IPv6 address is named without its brackets, which are only the URL's, and kept in the Host header.
 	u, ok = url_parse("ws://[::1]:8787/abc")
 	testing.expect(t, ok && u.name == "::1" && u.port == 8787 && u.host == "[::1]:8787" && u.path == "/abc")
 	u, ok = url_parse("wss://[2001:db8::1]")
@@ -48,7 +46,7 @@ urls :: proc(t: ^testing.T) {
 	u, ok = url_parse("ws://example.com:65535/x?y")
 	testing.expect(t, ok && u.port == 65535 && u.path == "/x?y")
 	for bad in ([]string{
-		"ws://example.com:18446744073709551696/abc", // 2^64 + 80, which wrapped to 80
+		"ws://example.com:18446744073709551696/abc",
 		"ws://example.com:65536/",
 		"ws://example.com:/",
 		"ws://example.com:80:80/",
@@ -86,7 +84,6 @@ stun_round_trip :: proc(t: ^testing.T) {
 	}
 }
 
-// Anyone can send a machine anything.
 @(test)
 parsers_survive_noise :: proc(t: ^testing.T) {
 	state := rand.create(3)
@@ -119,7 +116,6 @@ parsers_survive_noise :: proc(t: ^testing.T) {
 		delete(plain)
 		delete(w)
 
-		// Frames from a genuine peer that has lost its mind.
 		l: Link
 		link_init(&l)
 		l.state = .Open
@@ -143,8 +139,6 @@ parsers_survive_noise :: proc(t: ^testing.T) {
 	}
 }
 
-// A control frame is short (RFC 6455 5.5), and an opcode nobody negotiated is no frame: either is broken from its head
-// alone, as is any frame longer than its reader takes, before any of its payload need be held.
 @(test)
 websocket_frames_are_bounded :: proc(t: ^testing.T) {
 	head :: proc(op: byte, n: u64) -> [10]byte {
@@ -177,8 +171,6 @@ websocket_frames_are_bounded :: proc(t: ^testing.T) {
 	testing.expect_value(t, result, Ws_Result.Broken)
 }
 
-// A server that asks again and again for a key update, and reads nothing, is owed one update, sent before what is next
-// written: not one record for every asking.
 @(test)
 tls_key_updates_are_answered_once :: proc(t: ^testing.T) {
 	tls: Tls
@@ -205,7 +197,6 @@ tls_key_updates_are_answered_once :: proc(t: ^testing.T) {
 	testing.expectf(t, len(w) == update + 5 + 1 + 1 + 16, "%d bytes for one update and one byte", len(w))
 }
 
-// A server reached by its address is not named in the hello: a name may not be an address (RFC 6066 3).
 @(test)
 tls_names_no_address :: proc(t: ^testing.T) {
 	named, unnamed: Tls
@@ -219,14 +210,12 @@ tls_names_no_address :: proc(t: ^testing.T) {
 	tls_start(&named, "example.com", &w)
 	tls_start(&unnamed, "", &v)
 	testing.expect_value(t, len(w) - len(v), 9 + len("example.com"))
-	// Each still says how long it is, as a record and as a message, rightly.
 	for b in ([][dynamic]byte{w, v}) {
 		testing.expect_value(t, int(b[3]) << 8 | int(b[4]), len(b) - 5)
 		testing.expect_value(t, int(b[6]) << 16 | int(b[7]) << 8 | int(b[8]), len(b) - 9)
 	}
 }
 
-// Nothing is sealed before the handshake gives a key to seal it with: not under the zeros a key is before then.
 @(test)
 tls_writes_nothing_before_open :: proc(t: ^testing.T) {
 	tls: Tls
@@ -241,9 +230,6 @@ tls_writes_nothing_before_open :: proc(t: ^testing.T) {
 	testing.expectf(t, len(w) == hello && tls.send.n == 0, "%d bytes written in state %v", len(w) - hello, tls.state)
 }
 
-// An address packets can go to as to one peer: never port 0, nor nobody, nor a group, nor everyone; nor an IPv6 address
-// that is one only on a link or site these bytes do not name, nor IPv4 in IPv6's deprecated form. An IPv4 link-local
-// one is, as two machines on a cable have.
 @(test)
 addresses_usable :: proc(t: ^testing.T) {
 	v6: Address
@@ -257,7 +243,7 @@ addresses_usable :: proc(t: ^testing.T) {
 	link, site, below := v6, v6, v6
 	link.ip[0], link.ip[1] = 0xfe, 0x80
 	site.ip[0], site.ip[1] = 0xfe, 0xc0
-	below.ip[0], below.ip[1] = 0xfe, 0x7f // fe00::/9, which is neither
+	below.ip[0], below.ip[1] = 0xfe, 0x7f
 	compatible := Address{ip = {12 = 192, 13 = 168, 14 = 1, 15 = 2}, port = 9}
 	for a, i in ([]Address{address_v4(192, 168, 1, 2, 9), address_v4(127, 0, 0, 1, 1), v6, this_machine, address_v4(169, 254, 3, 4, 9), below}) {
 		testing.expectf(t, address_usable(a), "%d: %v refused", i, a)
@@ -267,8 +253,6 @@ addresses_usable :: proc(t: ^testing.T) {
 	}
 }
 
-// A Close is answered with the code it gave only where that may be said in a Close (RFC 6455 7.4.1): never 1005, 1006 or
-// 1015, nor one reserved or out of range, nor a lone byte; and with the code alone, not the reason after it.
 @(test)
 ws_close_code_said_only_if_it_may_be :: proc(t: ^testing.T) {
 	code :: proc(c: u16) -> [2]byte {return {byte(c >> 8), byte(c)}}
@@ -286,9 +270,6 @@ ws_close_code_said_only_if_it_may_be :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(ws_close_code(with_reason)), 2)
 }
 
-// A client masks all it sends, a server nothing (RFC 6455 5.1): a frame not as it must be is broken, and the connection
-// failed with 1002; as is one with a reserved bit, or a 64-bit length with its most significant bit set (5.2), however
-// long it says it is. Only a frame as it must be in all else, but longer than is taken, is failed as too big (1009).
 @(test)
 websocket_masked_as_it_must_be :: proc(t: ^testing.T) {
 	for client in ([]bool{false, true}) {

@@ -3,7 +3,6 @@
 #+build !windows
 package host
 
-// Where no address is told of (pipe.v6_choose: the system says nothing of any), nothing need tell of their changes.
 @(private)
 V6_Watch :: struct {}
 

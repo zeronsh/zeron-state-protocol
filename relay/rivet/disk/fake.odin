@@ -4,17 +4,15 @@ import "base:runtime"
 import "core:slice"
 import "libs:zsp/zsp"
 
-// A database in memory, as ../relay's SQL has it, row for row: what tests open a disk on. It holds only what was
-// committed, so a disk let go of without a sync is a process killed; and it can be made to fail.
 Fake :: struct {
-	rows:         map[u64][]byte, // the log, by where each row begins
+	rows:         map[u64][]byte,
 	pages:        map[zsp.Page_No]Fake_Page,
 	kept:         map[string][]byte,
-	fail:         bool, // every request, from now on
-	failing:      int, // the commit that fails, counted from 1 from when this is set, and every request after it: 0 for none
-	requests:     int, // round trips, as each is one to the engine
+	fail:         bool,
+	failing:      int,
+	requests:     int,
 	commits:      int,
-	header_lost:  int, // commits made to fail that would have put a header page
+	header_lost:  int,
 }
 
 Fake_Page :: struct {
@@ -44,7 +42,6 @@ fake_backend :: proc(f: ^Fake) -> Backend {
 					return false
 				}
 			}
-			// All or nothing: as the database refuses a row where one begins already, and then commits none of them.
 			for op in ops {
 				if op.kind == .Log_Put && op.at in f.rows && !fake_cut_before(ops, op) {
 					return false
@@ -58,7 +55,7 @@ fake_backend :: proc(f: ^Fake) -> Backend {
 					fake_rows_drop(f, op.at, max(u64))
 					for off, &row in f.rows {
 						if off < op.at && off + u64(len(row)) > op.at {
-							row = row[:op.at - off] // the rest leaks, as is no matter in a test
+							row = row[:op.at - off]
 						}
 					}
 				case .Log_Drop:
@@ -105,7 +102,6 @@ fake_backend :: proc(f: ^Fake) -> Backend {
 			if f.fail {
 				return false
 			}
-			// From the row `lo` is in, should one begin before it, as the database's lower bound has it.
 			start := lo
 			found := false
 			for off, _ in f.rows {
@@ -172,7 +168,6 @@ fake_backend :: proc(f: ^Fake) -> Backend {
 	}
 }
 
-// Whether a cut or a drop earlier in the same transaction takes away the row a put would find where it begins.
 @(private = "file")
 fake_cut_before :: proc(ops: []Op, put: Op) -> bool {
 	for o in ops {

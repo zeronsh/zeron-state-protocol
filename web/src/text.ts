@@ -1,37 +1,27 @@
-// The text column of SPEC.md 5, operation for operation, as luau/zsp/text.luau has it. See zsp/text.odin for the reasoning.
-//
-// Positions and elements are bytes of UTF-8. Piece ids, stamps and element names are binary strings (see codec.ts); what
-// is typed is bytes, or a string to be typed as UTF-8. A text may keep views of what it is given rather than copies, so a
-// body passed to apply or live must not be changed afterwards.
-
 import * as codec from "./codec.ts";
 
-// Elements of one piece, one after another both there and in the document. Its bytes are its piece's, from its offset.
 type Span = {
   piece: string;
-  home: Piece; // that piece
+  home: Piece;
   offset: number;
   len: number;
   dead: boolean;
-  label: number; // greater than that of any span before it: so where two elements are is found in a few steps
-  block: Block; // that holds it
+  label: number;
+  block: Block;
 };
 
-// Some of the spans, in document order, dead ones included: so a span's place, and where a position falls, are found by
-// way of the blocks, as zsp/text.odin has it, rather than along every span.
 type Block = {
   spans: Span[];
-  at: number; // among the blocks
-  visible: number; // bytes
+  at: number;
+  visible: number;
 };
 const BLOCK = 64;
-const NOWHERE: Block = { spans: [], at: -1, visible: 0 }; // where a span is until it is put somewhere
+const NOWHERE: Block = { spans: [], at: -1, visible: 0 };
 
-// Elements made at once: the first hangs beneath what its operation says, and each of the rest beneath the one before.
 type Run = {
   piece: string;
-  offset: number; // of its first element; it lasts until the piece's next run
-  ppiece: string; // what the first hangs beneath: "" for the start of the document
+  offset: number;
+  ppiece: string;
   poffset: number;
   right: boolean;
   depth: number;
@@ -42,42 +32,41 @@ type Run = {
 
 type Piece = {
   count: number;
-  rpiece: string; // the last insertion's right neighbour
+  rpiece: string;
   roffset: number;
   fed: number;
-  stamp: string; // "" while only live
-  shown: Uint8Array[]; // what was consumed while only live, to hold the sealed piece to
+  stamp: string;
+  shown: Uint8Array[];
   runs: Run[];
-  spans: Span[]; // its spans, by offset
-  data: Uint8Array; // its bytes, by offset: what arrived itself while it came in one go, and a copy once it did not
-  owned: boolean; // data is a copy, which may grow in place
+  spans: Span[];
+  data: Uint8Array;
+  owned: boolean;
 };
 
 type Waiting = { piece: string; rest: Uint8Array; at: number };
 
 export type Text = {
   blocks: Block[];
-  count: number; // spans
-  counts: number[]; // of spans in the blocks, and
-  visibles: number[]; // of their bytes, each as a Fenwick tree: how many come before a block is a few steps away
+  count: number;
+  counts: number[];
+  visibles: number[];
   pieces: Map<string, Piece>;
   waiting: Waiting[];
   base: string;
-  near: Block; // the block last looked in, and
-  nearFrom: number; // the place of its first span
-  open: string; // the piece being written here, or ""
-  ops: codec.Writer; // its id and then its operations
-  size: number; // bytes of operations
+  near: Block;
+  nearFrom: number;
+  open: string;
+  ops: codec.Writer;
+  size: number;
   flushed: number;
   cache: string | null;
-  content: Uint8Array<ArrayBuffer> | null; // the bytes that are there, once asked for
-  visible: number; // how many
-  version: number; // counts changes, that whoever reads it may know whether to again
+  content: Uint8Array<ArrayBuffer> | null;
+  visible: number;
+  version: number;
 };
 
 export type Result = "same" | "changed" | "waiting" | "rebuild";
 
-// What has been written since the last flush.
 export type Flushed = [piece: string, offset: number, bytes: Uint8Array<ArrayBuffer>];
 
 const INSERT = 1;
@@ -131,7 +120,6 @@ function present(t: Text, piece: string, offset: number, n: number): boolean {
   return p !== undefined && offset + n <= p.count;
 }
 
-// Takes a piece's next bytes. Its first are kept as they came; after that, its bytes are copied into room of its own.
 function hold(p: Piece, bytes: Uint8Array): void {
   const at = p.count;
   const n = bytes.length;
@@ -149,13 +137,11 @@ function hold(p: Piece, bytes: Uint8Array): void {
   copy(p.data, at, bytes, 0, n);
 }
 
-// Copies n bytes from one place to another. A few are quicker by hand than by set.
 function copy(to: Uint8Array, at: number, from: Uint8Array, start: number, n: number): void {
   if (n > 32) to.set(from.subarray(start, start + n), at);
   else for (let k = 0; k < n; k++) to[at + k] = from[start + k];
 }
 
-// Where the span holding an element is among its piece's; if none does, ~ where the search for it ended.
 function seat(p: Piece, offset: number): number {
   const list = p.spans;
   let lo = 0;
@@ -170,29 +156,22 @@ function seat(p: Piece, offset: number): number {
   return ~lo;
 }
 
-// A piece's span holding an element, or null.
 function spanOf(p: Piece | undefined, offset: number): Span | null {
   if (p === undefined) return null;
   const at = seat(p, offset);
   return at >= 0 ? p.spans[at] : null;
 }
 
-// ---------------------------------------------------------------- the document, in blocks
-
-// Adds to a block's entry in a Fenwick tree.
 function grow(tree: number[], at: number, n: number): void {
   for (let i = at + 1; i < tree.length; i += i & -i) tree[i] += n;
 }
 
-// The sum of the first so many blocks' entries.
 function sum(tree: number[], blocks: number): number {
   let n = 0;
   for (let i = blocks; i > 0; i -= i & -i) n += tree[i];
   return n;
 }
 
-// How many whole blocks come before the entry that first takes the sum past n, or that reaches it, and setting `rest` to
-// what is left of n in that block.
 let rest = 0;
 function blockAt(tree: number[], n: number, reach: boolean): number {
   let b = 0;
@@ -207,7 +186,6 @@ function blockAt(tree: number[], n: number, reach: boolean): number {
   return b;
 }
 
-// Both trees made again, as when a block is put among the others.
 function remake(t: Text): void {
   const blocks = t.blocks;
   const counts: number[] = [0], visibles: number[] = [0];
@@ -224,7 +202,6 @@ function remake(t: Text): void {
   t.visibles = visibles;
 }
 
-// The span at a place in the document, from 0: in the first block, as all of a short text is, at once.
 function spanAt(t: Text, i: number): Span {
   const k = i - t.nearFrom;
   const near = t.near.spans;
@@ -235,8 +212,6 @@ function spanAt(t: Text, i: number): Span {
   return t.near.spans[rest];
 }
 
-// Where a span is in the document: its block's place, and then its label among the labels of that block, which go up
-// along it.
 function indexOf(t: Text, s: Span): number {
   const b = s.block;
   const spans = b.spans, label = s.label;
@@ -252,13 +227,11 @@ function indexOf(t: Text, s: Span): number {
   throw new Error("a span is not where its label says");
 }
 
-// A visible span's bytes have grown, or shrunk, by n, or gone.
 function shown(t: Text, s: Span, n: number): void {
   s.block.visible += n;
   grow(t.visibles, s.block.at, n);
 }
 
-// Labels go up along the document, with room between them; when there is none, they are made again.
 const GAP = 2 ** 20;
 function label(t: Text, b: Block, k: number): void {
   const spans = b.spans;
@@ -284,11 +257,9 @@ function label(t: Text, b: Block, k: number): void {
   spans[k].label = l;
 }
 
-// Puts a span at a place in the document, from 0, and labels it.
 function put(t: Text, i: number, s: Span): void {
   const blocks = t.blocks;
   if (blocks.length === 1 && blocks[0].spans.length < BLOCK) {
-    // All of a short text, in one block with room.
     const b = blocks[0], spans = b.spans;
     if (i === spans.length) spans.push(s);
     else spans.splice(i, 0, s);
@@ -319,7 +290,6 @@ function put(t: Text, i: number, s: Span): void {
   }
   let whole = false;
   if (b.spans.length === BLOCK) {
-    // What is written at the end fills blocks, and elsewhere halves them.
     const keep = k === BLOCK ? BLOCK : BLOCK / 2;
     const more: Block = { spans: b.spans.splice(keep), at: b.at + 1, visible: 0 };
     for (const x of more.spans) {
@@ -348,16 +318,12 @@ function put(t: Text, i: number, s: Span): void {
   label(t, b, k);
 }
 
-// The span found by find, rightOf or seek.
 let found: Span | null = null;
 
 function find(t: Text, piece: string, offset: number): number {
-  // By the piece's spans, and the block of the one found.
   const s = spanOf(t.pieces.get(piece), offset);
   found = s;
   if (s !== null) return indexOf(t, s);
-  // Not there only if the piece's spans are out of order, which typing nothing with `after` brings about: as text.luau
-  // does, it is looked for along the whole document.
   let i = 0;
   for (const b of t.blocks) {
     for (const x of b.spans) {
@@ -371,8 +337,6 @@ function find(t: Text, piece: string, offset: number): number {
   throw new Error("a reference that was checked is missing");
 }
 
-// The first span at or after which the visible bytes reach pos (from 1), or one past the last; and `rest`, the visible
-// bytes before it. By the blocks' bytes, and then along one block.
 function seek(t: Text, pos: number): number {
   const b = t.blocks.length > 0 && pos <= t.blocks[0].visible ? ((rest = pos), 0) : blockAt(t.visibles, pos, true);
   if (b === t.blocks.length) {
@@ -380,11 +344,10 @@ function seek(t: Text, pos: number): number {
     return t.count;
   }
   const block = t.blocks[b], spans = block.spans;
-  const start = pos - rest; // the visible bytes before the block
+  const start = pos - rest;
   let k: number;
   let before: number;
   if (rest <= block.visible / 2) {
-    // From the start of the block, as it is the nearer,
     before = start;
     for (k = 0; ; k++) {
       const s = spans[k];
@@ -393,7 +356,6 @@ function seek(t: Text, pos: number): number {
       before += n;
     }
   } else {
-    // or from its end, to the first span whose bytes reach the position.
     let after = start + block.visible;
     k = spans.length - 1;
     for (;;) {
@@ -412,7 +374,6 @@ function seek(t: Text, pos: number): number {
   return (b > 0 ? sum(t.counts, b) : 0) + k;
 }
 
-// Splits the span at a place in the document, s, so that its first n bytes stand alone. Returns what follows them.
 function split(t: Text, i: number, n: number, s: Span): Span {
   if (n === 0 || n >= s.len) return s;
   const tail: Span = { piece: s.piece, home: s.home, offset: s.offset + n, len: s.len - n, dead: s.dead, label: 0, block: s.block };
@@ -421,11 +382,10 @@ function split(t: Text, i: number, n: number, s: Span): Span {
   put(t, i + 1, tail);
   const p = s.home;
   const at = seat(p, s.offset);
-  p.spans.splice((at >= 0 ? at : ~at) + 1, 0, tail); // as text.luau has it, should the piece's spans be out of order
+  p.spans.splice((at >= 0 ? at : ~at) + 1, 0, tail);
   return tail;
 }
 
-// Index of the span ending with the element; -1 for the document's start.
 function leftOf(t: Text, piece: string, offset: number): number {
   if (piece === "") return -1;
   const i = find(t, piece, offset);
@@ -434,7 +394,6 @@ function leftOf(t: Text, piece: string, offset: number): number {
   return i;
 }
 
-// Index of the span beginning with the element, which is `found`; one past the last for the document's end.
 function rightOf(t: Text, piece: string, offset: number): number {
   if (piece === "") return t.count;
   const i = find(t, piece, offset);
@@ -446,8 +405,6 @@ function rightOf(t: Text, piece: string, offset: number): number {
   }
   return i;
 }
-
-// ---------------------------------------------------------------- the tree
 
 function runOf(t: Text, piece: string, offset: number): Run {
   const runs = t.pieces.get(piece)!.runs;
@@ -467,10 +424,8 @@ function depthOf(t: Text, piece: string, offset: number): number {
   return r.depth + offset - r.offset;
 }
 
-let taken = 0; // steps taken in finding places, which tests count
+let taken = 0;
 
-// What an element hangs beneath at a depth no greater than its own, in a few steps however deep: its piece, and
-// ancestorOffset its offset.
 let ancestorOffset = 0;
 function ancestor(t: Text, piece: string, offset: number, depth: number): string {
   if (depth === 0) {
@@ -487,7 +442,6 @@ function ancestor(t: Text, piece: string, offset: number, depth: number): string
   return r.piece;
 }
 
-// Whether one element hangs beneath another; everything beneath the start, and nothing beneath the end.
 function below(t: Text, xp: string, xo: number, ap: string, ao: number): boolean {
   if (xp === "") return false;
   if (ap === "") return true;
@@ -497,15 +451,12 @@ function below(t: Text, xp: string, xo: number, ap: string, ao: number): boolean
   return ancestor(t, xp, xo, da) === ap && ancestorOffset === ao;
 }
 
-// Siblings go by piece and then by number.
 function keyLess(ap: string, ao: number, bp: string, bo: number): boolean {
   return ap < bp || (ap === bp && ao < bo);
 }
 
 type Probe = { piece: string; offset: number; depth: number; kpiece: string; koffset: number; right: boolean };
 
-// Whether a span hangs beneath the parent, beneath a sibling before what is inserted on the right, or after it on the
-// left. Going away from the parent such spans come first, and then none.
 function probe(t: Text, i: number, q: Probe): boolean {
   taken++;
   const s = spanAt(t, i);
@@ -516,7 +467,6 @@ function probe(t: Text, i: number, q: Probe): boolean {
   return keyLess(q.kpiece, q.koffset, cp, co);
 }
 
-// The first index from i on of which the probe is false (or one past the last), by doubling and halving.
 function seekForward(t: Text, i: number, q: Probe): number {
   const n = t.count;
   if (i >= n || !probe(t, i, q)) return i;
@@ -535,7 +485,6 @@ function seekForward(t: Text, i: number, q: Probe): number {
   return hi;
 }
 
-// The last index from i back of which the probe is false, or -1.
 function seekBack(t: Text, i: number, q: Probe): number {
   if (i < 0 || !probe(t, i, q)) return i;
   let hi = i;
@@ -562,7 +511,6 @@ function insertRun(t: Text, id: string, bytes: Uint8Array, lpiece: string, loffs
   p.rpiece = rpiece;
   p.roffset = roffset;
 
-  // Beneath the right neighbour if that is beneath the left, and otherwise beneath the left.
   const under = below(t, rpiece, roffset, lpiece, loffset);
   const ppiece = under ? rpiece : lpiece;
   const poffset = under ? roffset : loffset;
@@ -581,7 +529,6 @@ function insertRun(t: Text, id: string, bytes: Uint8Array, lpiece: string, loffs
     p.runs.push(run);
   }
 
-  // Among its siblings, each with all beneath it: on the right, after the parent; on the left, before it.
   const q: Probe = { piece: ppiece, offset: poffset, depth: depthOf(t, ppiece, poffset), kpiece: id, koffset: offset, right: !under };
   const at = under ? seekBack(t, rightOf(t, ppiece, poffset) - 1, q) + 1 : seekForward(t, leftOf(t, ppiece, poffset) + 1, q);
   if (at > 0 && chain) {
@@ -596,7 +543,7 @@ function insertRun(t: Text, id: string, bytes: Uint8Array, lpiece: string, loffs
   const made: Span = { piece: id, home: p, offset, len: bytes.length, dead: false, label: 0, block: NOWHERE };
   put(t, at, made);
   t.visible += bytes.length;
-  p.spans.push(made); // the newest of its piece, so the last
+  p.spans.push(made);
 }
 
 function kill(t: Text, piece: string, offset: number, count: number): void {
@@ -612,10 +559,8 @@ function kill(t: Text, piece: string, offset: number, count: number): void {
   }
 }
 
-// No offset or count is so large: what says one is nonsense, as zsp/text.odin has it.
 const MOST = 2 ** 30;
 
-// A reference: its piece, and refOffset its offset.
 let refOffset = 0;
 function readRef(r: codec.Reader, id: string): string {
   const tag = codec.u8(r);
@@ -631,14 +576,11 @@ function readRef(r: codec.Reader, id: string): string {
   return piece;
 }
 
-// What a reference to what is not here says: to wait for another piece, or, of this one, nonsense.
 function own(piece: string, id: string): false {
   if (piece === id) throw new codec.Malformed("a reference to what this piece has not made");
   return false;
 }
 
-// One operation: the reader is left after it, or false is returned if it refers to what is not here. What is not an
-// operation at all throws Malformed.
 function applyOp(t: Text, id: string, r: codec.Reader): boolean {
   const op = codec.u8(r);
   if (op === INSERT) {
@@ -647,14 +589,13 @@ function applyOp(t: Text, id: string, r: codec.Reader): boolean {
     const rp = readRef(r, id);
     const ro = refOffset;
     const bytes = codec.bytes(r);
-    // What this piece has yet to make, it never will before it is wanted: that is nonsense, not something to wait for.
     if (!present(t, lp, lo, 1)) return own(lp, id);
     if (!present(t, rp, ro, 1)) return own(rp, id);
     if (bytes.length > 0) insertRun(t, id, bytes, lp, lo, rp, ro);
   } else if (op === EXTEND) {
     const bytes = codec.bytes(r);
     const p = pieceOf(t, id);
-    if (p.count === 0) throw new codec.Malformed("nothing to extend"); // what it would extend comes before it, or never
+    if (p.count === 0) throw new codec.Malformed("nothing to extend");
     if (bytes.length > 0) insertRun(t, id, bytes, id, p.count - 1, p.rpiece, p.roffset);
   } else if (op === DELETE) {
     const fp = readRef(r, id);
@@ -669,8 +610,6 @@ function applyOp(t: Text, id: string, r: codec.Reader): boolean {
   return true;
 }
 
-// Whether the last applyOps stopped at what does not read as an operation: the rest of its piece is nothing, and waits
-// for nothing, since nothing that comes could make it read.
 let malformed = false;
 
 function applyOps(t: Text, id: string, ops: Uint8Array): number {
@@ -701,14 +640,12 @@ function retry(t: Text): void {
     const w = t.waiting[i];
     const n = applyOps(t, w.piece, w.rest.subarray(w.at));
     w.at += n;
-    // Done, or the rest is nothing: what was after it is looked at next, rather than passed over until the next time.
     if (w.at === w.rest.length || malformed) t.waiting.splice(i, 1);
     else if (n === 0) i++;
     if (n > 0) i = 0;
   }
 }
 
-// Whether what was shown of a piece is where its operations begin.
 function shownIs(p: Piece, ops: Uint8Array): boolean {
   let at = 0;
   for (const part of p.shown) {
@@ -720,8 +657,8 @@ function shownIs(p: Piece, ops: Uint8Array): boolean {
 
 function applyPiece(t: Text, name: string, stamp: string, ops: Uint8Array): Result {
   let id = name;
-  if (id === NOBODY) return "same"; // the edge of the document is nobody's piece
-  if (id === t.open) return "rebuild"; // a sealed piece cannot claim the writer's own open piece
+  if (id === NOBODY) return "same";
+  if (id === t.open) return "rebuild";
   const p = t.pieces.get(id);
   if (p !== undefined && p.stamp === stamp) return "same";
   if (p !== undefined && p.stamp !== "") {
@@ -736,13 +673,12 @@ function applyPiece(t: Text, name: string, stamp: string, ops: Uint8Array): Resu
   piece.shown = [];
   piece.stamp = stamp;
   const at = piece.fed + applyOps(t, id, ops.subarray(piece.fed));
-  if (at < ops.length && !malformed) t.waiting.push({ piece: id, rest: ops.subarray(at), at: 0 }); // only what refers to what is not here waits
+  if (at < ops.length && !malformed) t.waiting.push({ piece: id, rest: ops.subarray(at), at: 0 });
   retry(t);
   for (const w of t.waiting) if (w.piece === id) return "waiting";
   return "changed";
 }
 
-// Applies the body of a cell in this text's slot. Kinds are the protocol's: 3 value, 4 piece, 5 bundle.
 export function apply(t: Text, kind: number, stamp: string, body: Uint8Array): Result {
   if (stamp <= t.base) return "same";
   if (kind === 3) {
@@ -757,13 +693,10 @@ export function apply(t: Text, kind: number, stamp: string, body: Uint8Array): R
     if (body.length < 8) return "same";
     return applyPiece(t, codec.binary(body, 0, 8), stamp, body.subarray(8));
   } else if (kind === 5) {
-    // Its entries, in order, up to the first that does not say all it should: the rest is nothing, the same for everyone.
     if (body.length < 4) return "same";
     const r = codec.reader(body);
     const n = codec.u32(r);
     if (n === 0 || 4 + n * 16 > body.length) return "same";
-    // Nor anything later than the last it names, as nothing put together of what it names is: it would be taken for
-    // written before the bundle was.
     const last = codec.binary(body, 4 + (n - 1) * 16, 4 + n * 16);
     r.pos = 4 + n * 16;
     let out: Result = "same";
@@ -788,7 +721,6 @@ export function apply(t: Text, kind: number, stamp: string, body: Uint8Array): R
   return "same";
 }
 
-// Operations of a piece still being written, from a byte offset in its stream (SPEC.md 11).
 export function live(t: Text, piece: string, offset: number, bytes: Uint8Array): Result {
   const p = t.pieces.get(piece);
   const fed = p !== undefined ? p.fed : 0;
@@ -798,13 +730,11 @@ export function live(t: Text, piece: string, offset: number, bytes: Uint8Array):
   return "changed";
 }
 
-// Whether anything here rests on frames no cell has confirmed.
 export function provisional(t: Text): boolean {
   for (const [id, p] of t.pieces) if (p.stamp === "" && id !== t.open && p.fed > 0) return true;
   return false;
 }
 
-// The bytes that are there, in order: a view kept until the text changes, not to be written to.
 export function content(t: Text): Uint8Array<ArrayBuffer> {
   if (t.content !== null) return t.content;
   const out = new Uint8Array(len(t));
@@ -824,7 +754,6 @@ export function content(t: Text): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-// The text, decoded once until it changes. Bytes that are not UTF-8 read as U+FFFD; content has them as they are.
 export function read(t: Text): string {
   if (t.cache !== null) return t.cache;
   const s = utf8.decode(content(t));
@@ -832,7 +761,6 @@ export function read(t: Text): string {
   return s;
 }
 
-// How many bytes are there.
 export function len(t: Text): number {
   return t.visible;
 }
@@ -861,8 +789,6 @@ function putRef(w: codec.Writer, id: string, piece: string, offset: number): voi
   }
 }
 
-// Writes an insertion of bytes between two elements, and yields the bytes as written, which the text then holds: so
-// nothing the caller has can change it.
 function recordInsert(t: Text, bytes: Uint8Array | string, lp: string, lo: number, rp: string, ro: number): Uint8Array {
   const id = t.open;
   const p = pieceOf(t, id);
@@ -882,7 +808,7 @@ function recordInsert(t: Text, bytes: Uint8Array | string, lp: string, lo: numbe
   return w.buf.subarray(w.pos - n, w.pos);
 }
 
-const DELETE_MOST = 1 + 1 + 8 + 5 + 5; // bytes of a deletion's operation, at most
+const DELETE_MOST = 1 + 1 + 8 + 5 + 5;
 
 function recordDelete(t: Text, s: Span): void {
   const w = t.ops;
@@ -893,7 +819,6 @@ function recordDelete(t: Text, s: Span): void {
   t.size += w.pos - from;
 }
 
-// Types bytes, or a string as UTF-8, before the visible byte at `pos` (zero-based). `fresh` draws eight random bytes.
 export function insert(t: Text, pos: number, bytes: Uint8Array | string, fresh: () => string): void {
   if (bytes.length === 0) return;
   begin(t, fresh);
@@ -903,7 +828,6 @@ export function insert(t: Text, pos: number, bytes: Uint8Array | string, fresh: 
   let ro = 0;
   let i = 0;
   if (pos > 0) {
-    // The span the byte before it is in; past the end, it is put between the start and the end.
     i = seek(t, pos);
     const s = found;
     if (s !== null) {
@@ -922,13 +846,10 @@ export function insert(t: Text, pos: number, bytes: Uint8Array | string, fresh: 
   insertRun(t, t.open, held, lp, lo, rp, ro);
 }
 
-// Deletes visible bytes from `pos` (zero-based); short of `most` bytes of the open piece's operations, if said, when it
-// stops there and says how many it has yet to delete.
 export function erase(t: Text, pos: number, count: number, fresh: () => string, most = Infinity): number {
   if (count <= 0) return 0;
   begin(t, fresh);
   touch(t);
-  // From the span the first byte is in.
   let i = seek(t, pos + 1);
   let next = found;
   if (next !== null) pos -= rest;
@@ -958,14 +879,10 @@ export function erase(t: Text, pos: number, count: number, fresh: () => string, 
   return 0;
 }
 
-// ---------------------------------------------------------------- elements by name
-
-// An element's name: its piece, and its offset in it.
 function eid(piece: string, offset: number): string {
   return piece + codec.u32Binary(offset);
 }
 
-// The elements that are there, in order: one name for each visible byte.
 export function ids(t: Text): string[] {
   const out: string[] = [];
   for (const b of t.blocks) {
@@ -977,7 +894,6 @@ export function ids(t: Text): string[] {
   return out;
 }
 
-// Where every element is, deleted or not, by name, counting from 1: what was inserted next to one stays next to it.
 export function order(t: Text): Map<string, number> {
   const out = new Map<string, number>();
   let n = 0;
@@ -989,9 +905,8 @@ export function order(t: Text): Map<string, number> {
   return out;
 }
 
-// Types bytes just after an element, deleted or not ("" for the start), and says what the first is called.
 export function after(t: Text, after: string, bytes: Uint8Array | string, fresh: () => string): string {
-  if (bytes.length === 0) return ""; // nothing is put, and nothing named
+  if (bytes.length === 0) return "";
   begin(t, fresh);
   let lp = "";
   let lo = 0;
@@ -1015,7 +930,6 @@ export function after(t: Text, after: string, bytes: Uint8Array | string, fresh:
   return eid(id, first);
 }
 
-// Deletes elements by name: so many from one on, of one piece, those still there.
 export function remove(t: Text, id: string, count: number, fresh: () => string): void {
   begin(t, fresh);
   touch(t);
@@ -1036,7 +950,6 @@ export function remove(t: Text, id: string, count: number, fresh: () => string):
   }
 }
 
-// Where an element is, deleted or not, as two numbers to compare in order; null if it is not here.
 export function position(t: Text, id: string): [label: number, offset: number] | null {
   const p = t.pieces.get(id.slice(0, 8));
   if (p === undefined) return null;
@@ -1046,10 +959,6 @@ export function position(t: Text, id: string): [label: number, offset: number] |
   return [s.label, offset];
 }
 
-/**
- * Where elements are along the text, deleted ones counted, as whole numbers from 1, and how many there are: for asking of
- * many at once, made once. Each is null for an element not here.
- */
 export function ordinals(t: Text): [ordinal: (id: string) => number | null, total: number] {
   const start = new Map<Span, number>();
   let n = 0;
@@ -1067,19 +976,16 @@ export function ordinals(t: Text): [ordinal: (id: string) => number | null, tota
   return [ordinal, n];
 }
 
-// Whether an element is here, and not deleted.
 export function standing(t: Text, id: string): boolean {
   const p = t.pieces.get(id.slice(0, 8));
   const s = spanOf(p, codec.u32Of(id, 8));
   return s !== null && !s.dead;
 }
 
-// Whether an element is here, deleted or not.
 export function has(t: Text, id: string): boolean {
   return present(t, id.slice(0, 8), codec.u32Of(id, 8), 1);
 }
 
-// What has been written since the last call: piece, offset, bytes. The bytes are a view that stays true.
 export function flush(t: Text): Flushed {
   if (t.open === "") return ["", 0, EMPTY];
   const from = t.flushed;
@@ -1087,7 +993,6 @@ export function flush(t: Text): Flushed {
   return [t.open, from, t.ops.buf.subarray(8 + from, 8 + t.size)];
 }
 
-// Ends the open piece and yields its cell's body, or null if nothing is open.
 export function close(t: Text, stamp: string): Uint8Array<ArrayBuffer> | null {
   if (t.open === "") return null;
   const p = pieceOf(t, t.open);
@@ -1101,7 +1006,6 @@ export function close(t: Text, stamp: string): Uint8Array<ArrayBuffer> | null {
   return out;
 }
 
-// Steps taken so far in finding places: for tests.
 export function steps(): number {
   return taken;
 }

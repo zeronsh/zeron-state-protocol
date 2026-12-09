@@ -1,9 +1,3 @@
-/*
-Package find answers questions about what a node holds: filters, search, order, joins and sums, live.
-
-It is made from the store and adds nothing to it. An index is local, sealed, never replicated and never in
-the log; deleting one costs the time to make it again, and one that nobody asks of costs nothing.
-*/
 package find
 
 import "base:runtime"
@@ -11,19 +5,15 @@ import "core:crypto"
 import "core:crypto/aegis"
 import "../zsp"
 
-// Pages of an index, copied on write and sealed where they rest. A few are kept open.
-
 PAGE_SIZE :: 4096
 @(private)
 NONCE :: 16
 @(private)
 TAG :: 16
-CACHE :: 256 // pages kept open, at most, besides those being written
+CACHE :: 256
 
-// Where pages rest. Nothing need survive: what is lost is made again.
 Disk :: struct {
 	data:  rawptr,
-	// A page as it rests, good until the next write; or nil.
 	view:  proc(data: rawptr, no: u32) -> []byte,
 	write: proc(data: rawptr, no: u32, bytes: []byte) -> bool,
 	sync:  proc(data: rawptr) -> bool,
@@ -34,8 +24,8 @@ Disk :: struct {
 Page :: struct #align (8) {
 	nonce: [NONCE]byte,
 	tag:   [TAG]byte,
-	level: u16, // zero for leaves
-	count: u16, // branches: children. Leaves: restarts
+	level: u16,
+	count: u16,
 	used:  u16,
 	_:     u16,
 	data:  [PAGE_SIZE - 40]byte,
@@ -46,27 +36,27 @@ Page :: struct #align (8) {
 Frame :: struct {
 	page:       Page,
 	no:         u32,
-	prev, next: ^Frame, // by when they were last asked for; nil in those being written
+	prev, next: ^Frame,
 }
 
 Pager :: struct {
 	disk:    Disk,
 	key:     zsp.Key32,
-	salt:    [16]byte, // of this index, and never of another
-	cipher:  aegis.Context, // of headers,
-	pages:   aegis.Context, // and of everything else
-	marks:   [dynamic]u32, // of each page as it was last written: one that was written before is not it
-	altered: map[u32]bool, // stretches of those since they were last kept
-	open:    map[u32]^Frame, // as they rest on the disk
+	salt:    [16]byte,
+	cipher:  aegis.Context,
+	pages:   aegis.Context,
+	marks:   [dynamic]u32,
+	altered: map[u32]bool,
+	open:    map[u32]^Frame,
 	newest, oldest: ^Frame,
-	dirty:   map[u32]^Frame, // not there yet
-	next:    u32, // the first page never used
-	free:    [dynamic]u32, // may be used now,
-	pending: [dynamic]u32, // and once the next commit is made
-	fresh:   Set, // made since the last: nothing that was committed leads to them
-	spare:   [dynamic]^Frame, // to be had again
+	dirty:   map[u32]^Frame,
+	next:    u32,
+	free:    [dynamic]u32,
+	pending: [dynamic]u32,
+	fresh:   Set,
+	spare:   [dynamic]^Frame,
 	failed:  bool,
-	unwritten: bool, // for there was no writing
+	unwritten: bool,
 }
 
 @(private)
@@ -79,7 +69,6 @@ pager_open :: proc(p: ^Pager, disk: Disk, key: zsp.Key32) {
 	pager_salt(p)
 }
 
-// Takes a salt, or a new one, and with it what pages are sealed by.
 @(private)
 pager_salt :: proc(p: ^Pager, salt: Maybe([16]byte) = nil) {
 	s, given := salt.?
@@ -127,7 +116,6 @@ page_bind :: proc(no: u32) -> (b: [4]byte) {
 	return
 }
 
-// A page for reading. It stays where it is while fewer than CACHE others are asked for.
 @(private)
 page_get :: proc(p: ^Pager, no: u32) -> ^Page {
 	if len(p.dirty) > 0 {
@@ -163,7 +151,6 @@ page_get :: proc(p: ^Pager, no: u32) -> ^Page {
 	return &f.page
 }
 
-// A page from where it rests, if that is it. Where a mark is given, it is the one that was written under that.
 @(private)
 page_read :: proc(p: ^Pager, no: u32, mark: Maybe(u32), into: ^Page) -> bool {
 	bind := page_bind(no)
@@ -180,7 +167,6 @@ page_read :: proc(p: ^Pager, no: u32, mark: Maybe(u32), into: ^Page) -> bool {
 	return true
 }
 
-// Writes a page, and says what marks it.
 @(private)
 page_write :: proc(p: ^Pager, no: u32, pg: ^Page) -> (mark: u32, ok: bool) {
 	sealed := new(Page, context.temp_allocator)
@@ -200,13 +186,12 @@ page_write :: proc(p: ^Pager, no: u32, pg: ^Page) -> (mark: u32, ok: bool) {
 	return mark, true
 }
 
-MARKS :: 1000 // to a page
+MARKS :: 1000
 
-// Notes what marks a page.
 @(private)
 mark_set :: proc(p: ^Pager, no, mark: u32) {
 	if int(no) >= len(p.marks) {
-		reserve(&p.marks, (int(no) | 0x3fff) + 1) // a step at a time, neither copied for each nor doubled
+		reserve(&p.marks, (int(no) | 0x3fff) + 1)
 		resize(&p.marks, int(no) + 1)
 	}
 	p.marks[no] = mark
@@ -267,7 +252,6 @@ page_new :: proc(p: ^Pager) -> (no: u32, pg: ^Page) {
 	return no, &f.page
 }
 
-// A page that nothing is kept of here.
 @(private)
 page_take :: proc(p: ^Pager) -> (no: u32) {
 	if len(p.free) > 0 {
@@ -276,7 +260,7 @@ page_take :: proc(p: ^Pager) -> (no: u32) {
 		no = p.next
 		p.next += 1
 	}
-	frame_free(p, no) // what it was before it was given up
+	frame_free(p, no)
 	return
 }
 
@@ -293,7 +277,6 @@ page_drop :: proc(p: ^Pager, no: u32) {
 	}
 }
 
-// Writes what is new. The caller then says where it begins.
 @(private)
 pager_write :: proc(p: ^Pager) -> bool {
 	for no, f in p.dirty {
@@ -309,8 +292,6 @@ pager_write :: proc(p: ^Pager) -> bool {
 	clear(&p.dirty)
 	return true
 }
-
-// ---------------------------------------------------------------- a disk in memory
 
 Memory_Disk :: struct {
 	pages:  map[u32]^[PAGE_SIZE]byte,

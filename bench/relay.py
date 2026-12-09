@@ -1,8 +1,3 @@
-"""What keeping a space costs a relay on Durable Objects and R2, and how fast it serves it: python3 bench/relay.py [rows]
-
-Under workerd here, or, given ZSP_CLOUD=https://... and ZSP_CLOUD_TOKEN, against a relay deployed with STATS set.
-Devices are zspd, here; the relay counts what it did, and this prices it."""
-
 import json, os, statistics, sys, time, urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
@@ -10,7 +5,6 @@ import end_to_end as e
 
 ROWS = int(sys.argv[1]) if len(sys.argv) > 1 else 1500
 VALUE = 16 << 10
-# Cloudflare's prices, as given.
 CLASS_A, CLASS_B, ROW_WRITTEN = 4.50e-6, 0.36e-6, 1.00e-6
 R2_GB_MONTH, DO_GB_MONTH = 0.015, 0.20
 
@@ -51,7 +45,6 @@ def main():
     print(f"a relay {where}, {ROWS} rows of {VALUE >> 10} KiB")
     results = {}
 
-    # One small write, from one device through the relay to another's screen.
     s0 = stats(cloud, sid)
     took = []
     for i in range(60):
@@ -65,14 +58,13 @@ def main():
     print(f"small write seen on the other device: p50 {results['small write']['p50_ms']:.1f} ms, p90 {results['small write']['p90_ms']:.1f} ms")
     line("60 small writes", d, True, 60)
 
-    # Much at once.
     s0 = stats(cloud, sid)
     t = time.monotonic()
     for i in range(ROWS):
         ca.put(1, "bench", 1000 + i, [os.urandom(VALUE)])
     cb.until(lambda: len(cb.list(1, "bench")) == 60 + ROWS, timeout=600)
     took = time.monotonic() - t
-    time.sleep(5)  # what it puts in R2 once the burst is over
+    time.sleep(5)
     s1 = stats(cloud, sid)
     d = spent(s0, s1)
     mb = ROWS * VALUE / 1e6
@@ -81,7 +73,6 @@ def main():
     line(f"{mb:.0f} MB in bulk", d)
     print(f"  per MB: ${d['dollars'] / mb:.6f}; checkpoints {s1['node']['checkpoints'] - s0['node']['checkpoints']}, extents {s1['node']['extents'] - s0['node']['extents']}")
 
-    # A device that has none of it.
     s0 = stats(cloud, sid)
     c = e.Node("rc", "run", "--credential=" + cloud.token, "--no-udp")
     e.zspd("admit", a.dir, e.zspd("key", c.dir), "1")
@@ -99,16 +90,13 @@ def main():
     print(f"a new device has all {mb:.0f} MB in {took:.1f} s: {mb / took:.1f} MB/s")
     line("catching up", d)
 
-    # Only the writer stays: what follows is what a window costs, not what devices reconnecting cost.
     b.stop()
     c.stop()
 
-    # A device that keeps only what its screen shows, new each time, served a window of 50 by a relay woken from
-    # eviction: with its own cache, as it is, or with nothing at hand but its manifest and its log's tail.
     ways = [("latest", True, "warm"), ("earliest", False, "warm"), ("latest", True, "cold"), ("earliest", False, "cold")]
-    if os.environ.get("ZSP_EMPTY"):  # and with not even the trees' tops kept, where the relay keeps them apart
+    if os.environ.get("ZSP_EMPTY"):
         ways += [("latest", True, "empty"), ("earliest", False, "empty")]
-    ways = ways * int(os.environ.get("ZSP_REPEAT", "1"))  # windows vary with R2: measured again, for medians
+    ways = ways * int(os.environ.get("ZSP_REPEAT", "1"))
     for i, (which, back, how) in enumerate(ways):
         p = e.Node(f"rp{i}", "run", "--credential=" + cloud.token, "--no-udp", "--partial")
         e.zspd("admit", a.dir, e.zspd("key", p.dir), "1")
@@ -132,7 +120,6 @@ def main():
         cw.sock.close()
         p.stop()
 
-    # A device that has it all already, back: one fingerprint, and what that costs the relay.
     s0 = stats(cloud, sid)
     c.start()
     time.sleep(3)

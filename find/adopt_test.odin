@@ -8,15 +8,11 @@ import "../zsp"
 @(private = "file", thread_local)
 asked_token: u64
 
-// All that has been made for a session to say, sent or not.
 @(private = "file")
 produced :: proc(s: ^zsp.Session) -> u64 {
 	return s.taken + u64(len(s.out) - s.sent)
 }
 
-// A local client whose device a roster taken would let read less, while that roster is kept, is answered nothing: what
-// an answer would show of what it is to read no more would be made for it, and would end it once the roster is kept
-// rather than go. Once kept, it goes on, answered as the roster allows.
 @(test)
 answers_wait_while_a_narrowing_roster_is_kept :: proc(t: ^testing.T) {
 	state := rand.create(79)
@@ -46,7 +42,6 @@ answers_wait_while_a_narrowing_roster_is_kept :: proc(t: ^testing.T) {
 	}
 	told, answered := c.answers[1]
 	testing.expect(t, answered && len(told.ids) > 0, "the question was not answered")
-	// The owner takes scope 1 from the partial replica's device; the replica's host keeps it later.
 	d := zsp.draft_from(&p.node.roster, max(p.node.clock, p.node.now << 16) + 1 << 16)
 	zsp.draft_revoke(&d, p.keys.device, 1)
 	r2, signed := zsp.roster_sign(&w.keys, w.root, &d, context.temp_allocator)
@@ -67,10 +62,6 @@ answers_wait_while_a_narrowing_roster_is_kept :: proc(t: ^testing.T) {
 	testing.expectf(t, c.session.fault == .None && !c.session.closing, "a client asked about what its device may no longer read was ended as the roster was kept: %v", c.session.fault)
 }
 
-// An answer from afar, as a partial replica has a full one answer what it does not hold, is said to a local client only
-// once it may be told: while a roster taken would let its device read less, the answer waits, still due, and is said
-// once the roster is kept. Said meanwhile, it would be made for the client past what it may be told, and the client
-// ended for it at the switch.
 @(test)
 far_answers_wait_while_a_narrowing_roster_is_kept :: proc(t: ^testing.T) {
 	state := rand.create(80)
@@ -101,7 +92,6 @@ far_answers_wait_while_a_narrowing_roster_is_kept :: proc(t: ^testing.T) {
 	if len(g.live) != 1 {
 		return
 	}
-	// The owner takes from the device scope 2, not the one asked about, in a roster its host keeps later.
 	d := zsp.draft_from(&p.node.roster, max(p.node.clock, p.node.now << 16) + 1 << 16)
 	zsp.draft_revoke(&d, p.keys.device, 2)
 	r2, signed := zsp.roster_sign(&w.keys, w.root, &d, context.temp_allocator)
@@ -111,7 +101,6 @@ far_answers_wait_while_a_narrowing_roster_is_kept :: proc(t: ^testing.T) {
 		return .Asked
 	}
 	testing.expect(t, zsp.node_adopt(&p.node, r2) && c.session.narrowed)
-	// An answer from afar has come, whole, and is due: nothing in it, which is all it takes to say one.
 	l := g.live[0]
 	answer := make([dynamic]byte)
 	append(&answer, 0)

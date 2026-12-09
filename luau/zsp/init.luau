@@ -1,5 +1,4 @@
 --!strict
--- The Zeron State Protocol, for Luau.
 
 local ask = require("@self/ask")
 local client = require("@self/client")
@@ -24,10 +23,6 @@ return table.freeze({
 	authors = client.columns.authors,
 	Text = text,
 	mirror = mirror,
-	-- Whether what flushed(), close() or an editor says of what was written is that it may or may not be durable: said to a
-	-- node that may have taken it, and never acknowledged. Look before writing it again.
 	uncertain = client.uncertain,
-	-- Whether it says that what was written was given up on before it was ever said to a node: not done, and, of a client
-	-- closed, never to be. (What was said, and not acknowledged, is said to be uncertain instead.)
 	undelivered = client.undelivered,
 })

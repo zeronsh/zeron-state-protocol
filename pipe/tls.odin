@@ -5,12 +5,6 @@ import "core:crypto/sha2"
 import "core:encoding/endian"
 import "../zsp"
 
-// A TLS 1.3 client (RFC 8446), for reaching WebSockets where only port 443 gets through.
-//
-// It offers one suite and does not judge certificates, because nothing here rests on them: the Noise
-// channel inside authenticates the relay by its key, which came with the space's roster, and carries
-// every secret. TLS is the envelope that middleboxes expect to see.
-
 Tls :: struct {
 	state:      Tls_State,
 	secret:     zsp.Key32,
@@ -21,14 +15,14 @@ Tls :: struct {
 	client_app: zsp.Key32,
 	server_app: zsp.Key32,
 	send, recv: Tls_Key,
-	input:      [dynamic]byte, // an incomplete record
-	messages:   [dynamic]byte, // an incomplete handshake message
-	update_due: bool, // the server asked for a key update: one is sent before what is next written
+	input:      [dynamic]byte,
+	messages:   [dynamic]byte,
+	update_due: bool,
 }
 
 Tls_State :: enum {
-	Hello, // awaiting the server's
-	Flight, // and the rest of its first flight
+	Hello,
+	Flight,
 	Open,
 	Closed,
 }
@@ -51,7 +45,6 @@ tls_destroy :: proc(t: ^Tls) {
 @(private)
 hello_head := [?]byte{0x03, 0x03}
 
-// Appends the client's hello, naming the server unless the name is empty: an address is never named (RFC 6066 3).
 tls_start :: proc(t: ^Tls, name: string, w: ^[dynamic]byte) {
 	crypto.rand_bytes(t.secret[:])
 	public := zsp.x25519_public(t.secret)
@@ -61,26 +54,26 @@ tls_start :: proc(t: ^Tls, name: string, w: ^[dynamic]byte) {
 	crypto.rand_bytes(random[:])
 	crypto.rand_bytes(session[:])
 	m := make([dynamic]byte, context.temp_allocator)
-	append(&m, 1, 0, 0, 0) // client_hello
+	append(&m, 1, 0, 0, 0)
 	append(&m, ..hello_head[:])
 	append(&m, ..random[:])
 	append(&m, 32)
 	append(&m, ..session[:])
-	append(&m, 0, 2, 0x13, 0x03) // TLS_CHACHA20_POLY1305_SHA256
+	append(&m, 0, 2, 0x13, 0x03)
 	append(&m, 1, 0)
 	ext := len(m)
 	append(&m, 0, 0)
-	if n := len(name); n > 0 { // server_name
+	if n := len(name); n > 0 {
 		append(&m, 0, 0, byte((n + 5) >> 8), byte(n + 5), byte((n + 3) >> 8), byte(n + 3), 0, byte(n >> 8), byte(n))
 		append(&m, name)
 	}
-	append(&m, 0, 10, 0, 4, 0, 2, 0, 29) // supported_groups: x25519
-	append(&m, 0, 13, 0, 14, 0, 12, 4, 3, 8, 4, 8, 5, 8, 7, 4, 1, 5, 3) // signature_algorithms
-	append(&m, 0, 16, 0, 11, 0, 9, 8) // ALPN
+	append(&m, 0, 10, 0, 4, 0, 2, 0, 29)
+	append(&m, 0, 13, 0, 14, 0, 12, 4, 3, 8, 4, 8, 5, 8, 7, 4, 1, 5, 3)
+	append(&m, 0, 16, 0, 11, 0, 9, 8)
 	append(&m, "http/1.1")
-	append(&m, 0, 43, 0, 3, 2, 3, 4) // supported_versions: 1.3
-	append(&m, 0, 45, 0, 2, 1, 1) // psk_key_exchange_modes
-	append(&m, 0, 51, 0, 38, 0, 36, 0, 29, 0, 32) // key_share
+	append(&m, 0, 43, 0, 3, 2, 3, 4)
+	append(&m, 0, 45, 0, 2, 1, 1)
+	append(&m, 0, 51, 0, 38, 0, 36, 0, 29, 0, 32)
 	append(&m, ..public[:])
 	put_u16(m[ext:], len(m) - ext - 2)
 	put_u24(m[1:], len(m) - 4)
@@ -90,7 +83,6 @@ tls_start :: proc(t: ^Tls, name: string, w: ^[dynamic]byte) {
 	append(w, ..m[:])
 }
 
-// Consumes bytes from the wire. Plaintext is appended to `plain`, replies to `w`.
 tls_input :: proc(t: ^Tls, bytes: []byte, plain, w: ^[dynamic]byte) -> bool {
 	append(&t.input, ..bytes)
 	used := 0
@@ -119,7 +111,7 @@ tls_input :: proc(t: ^Tls, bytes: []byte, plain, w: ^[dynamic]byte) -> bool {
 			if t.state == .Open {
 				return false
 			}
-			continue // change_cipher_spec, for appearances
+			continue
 		}
 		if t.state != .Hello {
 			if type != 23 {
@@ -158,8 +150,6 @@ tls_input :: proc(t: ^Tls, bytes: []byte, plain, w: ^[dynamic]byte) -> bool {
 	return true
 }
 
-// Appends plaintext as records: once the handshake is done, before which there is no key to seal it with, and nothing
-// is written.
 tls_write :: proc(t: ^Tls, plain: []byte, w: ^[dynamic]byte) {
 	if t.state != .Open {
 		return
@@ -215,13 +205,11 @@ tls_messages :: proc(t: ^Tls, w: ^[dynamic]byte) -> bool {
 				sha2.update(&t.transcript, m)
 			}
 		case .Open:
-			if m[0] == 24 && n == 1 { // key_update
+			if m[0] == 24 && n == 1 {
 				t.server_app = tls_expand(t.server_app, "traffic upd", nil)
 				tls_key(&t.recv, t.server_app)
-				// Answered once, before what is next written (RFC 8446 4.6.3), however often asked meanwhile: so that a
-				// server that asks and does not read is owed one record, not one for every asking.
 				t.update_due ||= m[4] == 1
-			} // else a session ticket, not wanted
+			}
 		case .Closed:
 			return false
 		}
@@ -296,8 +284,6 @@ tls_finished :: proc(t: ^Tls, m: []byte, w: ^[dynamic]byte) -> bool {
 	return true
 }
 
-// Whether the server's encrypted extensions are what they say they are: each as long as it says, and an ALPN
-// answer one protocol, the one offered.
 @(private)
 tls_extensions_sound :: proc(m: []byte) -> bool {
 	r := zsp.Reader{buf = m}
@@ -323,7 +309,6 @@ tls_hash :: proc(t: ^Tls) -> (out: zsp.Key32) {
 	return
 }
 
-// HKDF-Expand-Label to 32 bytes.
 @(private)
 tls_expand :: proc(secret: zsp.Key32, label: string, ctx: []byte) -> zsp.Key32 {
 	return tls_expand_to(secret, label, ctx, 32)

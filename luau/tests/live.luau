@@ -1,5 +1,4 @@
 --!strict
--- Two clients on two devices: lune run live <address> <token> <address> <token>
 
 local datetime = require("@lune/datetime")
 local net = require("@lune/net")
@@ -26,8 +25,6 @@ end
 math.randomseed(os.time())
 local sockets: { any } = {}
 
--- What the client is given to run later, or as sockets say things, run so that an error in it is a failure of the
--- test: Lune says such an error and goes on, and this test ends with process.exit(0), which would let it pass.
 local failures = 0
 local function guarded(f: any): any
 	return function(...)
@@ -39,10 +36,8 @@ local function guarded(f: any): any
 	end
 end
 
--- A node that is slow to say what it holds is durable, as on a slow disk, is had by holding back what it says so with,
--- its Ack frames, for `ack_delay` seconds: all else it says comes at once, in order, and every Ack as late as any other.
 local function acks_held(self: any, receive: (any) -> ()): (any) -> ()
-	local carry = "" -- of a frame not yet whole: always split, so that what the delay is set to may change at any time
+	local carry = ""
 	return function(message: any)
 		local s = carry .. (if type(message) == "string" then message else buffer.tostring(message))
 		local at = 1
@@ -62,16 +57,16 @@ local function acks_held(self: any, receive: (any) -> ()): (any) -> ()
 				scale *= 128
 			end
 			if not whole or p + n - 1 > #s then
-				break -- the rest of it is yet to come
+				break
 			end
 			local frame, kind = string.sub(s, at, p + n - 1), if n > 0 then string.byte(s, p) else nil
 			at = p + n
-			if kind == 8 and self.ack_delay > 0 then -- Ack
+			if kind == 8 and self.ack_delay > 0 then
 				task.delay(self.ack_delay, guarded(function()
 					receive(frame)
 				end))
 			else
-				receive(frame) -- what is no frame too, as the client takes it, and fails on it
+				receive(frame)
 			end
 		end
 		carry = string.sub(s, at)
@@ -138,7 +133,6 @@ local function eventually(what: string, f: () -> boolean)
 	process.exit(1)
 end
 
--- The test itself: a failure in it ends the process at once (see run.luau).
 run(function()
 	local args = process.args
 	local a = zsp.connect(host(args[1], args[2]))
@@ -147,10 +141,8 @@ run(function()
 	eventually("both connect", function()
 		return a.ready and b.ready
 	end)
-	-- What end_to_end sets, to see that a failure here, with every socket waiting, ends the test at once.
 	assert(not process.env.ZSP_FAIL_CONNECTED, "failing once connected, as ZSP_FAIL_CONNECTED asks")
 
-	-- A window opens at the end, follows it, and knows what lies before.
 	local ids = {}
 	for i = 1, 300 do
 		a:write(1, function(change)
@@ -177,7 +169,7 @@ run(function()
 	end)
 	all.stop()
 	task.wait(0.3)
-	local shown: (() -> ())? = nil -- looks at what is shown, as it is
+	local shown: (() -> ())? = nil
 	local window = b:window({ scope = 1, list = "chat", table = Message, size = 50 }, function(s)
 		state = s
 		told += 1
@@ -191,7 +183,6 @@ run(function()
 	assert(state.rows[50].stars == 1000 and state.rows[1].stars == 251 and state.after == 0)
 	assert(told < 20, `one turn, one telling, not {told}`)
 
-	-- Scrolling up loads before; far enough, and the bottom is let go.
 	local seen = {}
 	local top = 1
 	for _ = 1, 40 do
@@ -200,7 +191,7 @@ run(function()
 		for _, row in state.rows do
 			seen[row.stars] = true
 		end
-		if state.before == 0 and state.status == "ready" then -- as a full replica has said: a partial one shows what it holds sooner
+		if state.before == 0 and state.status == "ready" then
 			break
 		end
 	end
@@ -213,7 +204,6 @@ run(function()
 	for i = 2, #state.rows do
 		assert(state.rows[i].order > state.rows[i - 1].order, "out of order")
 	end
-	-- What lies beyond is kept true, though none of it is here.
 	local beyond = state.after
 	a:write(1, function(change)
 		change.insert(Message, "chat", 250.0, { author = "far", stars = 0.5 })
@@ -221,7 +211,6 @@ run(function()
 	eventually("a row out of sight is counted", function()
 		return state.after == beyond + 1
 	end)
-	-- And back down again.
 	for _ = 1, 40 do
 		window.visible(#state.rows - 20, #state.rows)
 		task.wait(0.02)
@@ -232,7 +221,6 @@ run(function()
 	assert(state.after == 0 and state.rows[#state.rows].stars == 1000, "the bottom came back")
 	assert(state.before == 301 - #state.rows)
 
-	-- Rows that have not changed are the same tables.
 	local before = state.rows[#state.rows - 1]
 	a:write(1, function(change)
 		change.set(ids[300], Message, { author = "edited" })
@@ -242,7 +230,6 @@ run(function()
 	end)
 	assert(state.rows[#state.rows - 1] == before, "identity is kept")
 
-	-- Text streams live, before any of it is durable, and ends up the same on both sides.
 	local id
 	a:write(1, function(change)
 		id = change.insert(Message, "chat", 301, { author = "model" })
@@ -258,15 +245,13 @@ run(function()
 		said ..= token
 		editor.append(token)
 		if i == 10 then
-			-- By live frames, before the piece is sealed, a second after it began: what is first shown of them is live yet. (A
-			-- piece is sealed after it is said live, and both come the same way, in order; so however slow the machine, it is.)
 			local clock = os.clock()
 			local live: boolean? = nil
 			local want = said
 			shown = function()
 				if live == nil and state.rows[#state.rows].body == want then
 					local row = b.rows[id]
-					local t = row and row.texts and row.texts[Message.body.slot] -- texts: none until one is made
+					local t = row and row.texts and row.texts[Message.body.slot]
 					live = t ~= nil and zsp.Text.provisional(t)
 				end
 			end
@@ -289,7 +274,6 @@ run(function()
 	editor.close()
 	print(string.format("     a streamed token shows on the other device in %.1f ms", started * 1000))
 
-	-- Both edit at once, each watching.
 	local theirs = a:window({ scope = 1, list = "chat", table = Message, size = 10 }, function() end)
 	task.wait(0.1)
 	local ea, eb = a:text(id, Message.body), b:text(id, Message.body)
@@ -306,7 +290,6 @@ run(function()
 	end)
 	assert(string.find(eb2.read(), "[a]", 1, true) and string.find(eb2.read(), "[b]", 1, true))
 
-	-- Moves and deletions.
 	a:write(1, function(change)
 		change.place(ids[250], "chat", 999)
 		change.delete(ids[299])
@@ -319,7 +302,6 @@ run(function()
 		return gone and state.rows[#state.rows].id == ids[250]
 	end)
 
-	-- Calls.
 	b:serve(1, "shout", function(call, data)
 		call.send(string.upper(data))
 		call.finish()
@@ -331,9 +313,6 @@ run(function()
 		end
 		call.finish()
 	end)
-	-- Served once b's node has answered what was asked after the offer: it takes a client's frames in order, and nothing
-	-- else orders the offer before a's call, which may otherwise find nobody serving it. A fetch answered here, unsent
-	-- (denied or closed), would prove nothing: only the node's answer is ready or stale.
 	local heard = b:fetch({ scope = 1, table = Message, limit = 1 })
 	assert(heard.status == "ready" or heard.status == "stale", `b's node did not answer: {heard.status}`)
 	eventually("b is reachable", function()
@@ -348,8 +327,6 @@ run(function()
 	local self_answer = b:request(b.devices[1].id, 1, "shout", "me")
 	assert(self_answer == "ME")
 
-	-- As many methods as a node lets one client serve, 256: all taken, the client not refused (as a 257th said to the node
-	-- would have it be, and again each time it dialled), and the last answers; the 257th is refused here, at once.
 	local stops = {}
 	for i = 1, 256 do
 		table.insert(stops, a:serve(1, `echo{i}`, function(call, data)
@@ -369,7 +346,6 @@ run(function()
 		stop()
 	end
 
-	-- The pipe breaks; nothing is lost and nothing needs saying again.
 	for _, s in sockets do
 		pcall(s.close, s)
 	end
@@ -381,7 +357,6 @@ run(function()
 	end)
 	assert(b:request(b.devices[1].id, 1, "shout", "again") == "AGAIN")
 
-	-- Questions, asked of one device about what another writes.
 	do
 		local w = zsp.where
 		local serde = require("@lune/serde")
@@ -422,7 +397,6 @@ run(function()
 		local function text_of(t: any): string
 			return string.lower(t.words or "")
 		end
-		-- Each condition against what it means.
 		local checks: { { any } } = {
 			{ w.is("name", "Alpha"), function(t)
 				return string.lower(t.name) == "alpha"
@@ -572,7 +546,6 @@ run(function()
 		eventually("another stretch", function()
 			return got.status == "ready" and got.first == 0 and #got.rows == 1 and got.rows[1].id == tracks[60]
 		end)
-		-- And it stays true.
 		a:write(1, function(change)
 			change.set(tracks[60], Track, { name = "zeta" })
 		end)
@@ -600,7 +573,7 @@ run(function()
 		counted.stop()
 		asked.stop()
 		local best: any
-		local answered: (() -> ())? = nil -- looks at what is answered, as it is
+		local answered: (() -> ())? = nil
 		local searched = b:ask({ scope = 1, table = Track, where = w.matches("words", "quick foxes", { any = true }), order = { "best" }, limit = 20 }, function(s)
 			best = s
 			if answered then
@@ -612,7 +585,6 @@ run(function()
 		end)
 		local typed = best.rows[1].id
 		assert(not a.rows[typed])
-		-- Once, with what was written just before, and no more than once.
 		a:write(1, function(change)
 			change.insert(Track, "tracks", 61, { name = "just now", length = 7000 })
 		end)
@@ -626,13 +598,11 @@ run(function()
 		end)
 		assert(once.rows[1].name == "just now" and a:fetch({ scope = 1, table = Track, where = w.is("name", "just now") }).total == 0)
 		local editor = a:text(typed, Track.words)
-		editor.append(" ju") -- before it is here
+		editor.append(" ju")
 		eventually("what is being edited is had", function()
 			return editor.read() == "The quick brown foxes ju"
 		end)
 		task.wait(0.1)
-		-- By live frames, before the piece is sealed: what an answer first shows of them is live yet, however slow the machine,
-		-- as with the streamed tokens above.
 		local live: boolean? = nil
 		answered = function()
 			if live ~= nil then
@@ -678,7 +648,6 @@ run(function()
 		end)
 	end
 
-	-- Whose a row is, on the other device, and as a question.
 	do
 		local News = { title = zsp.string(16), by = zsp.author(16), body = zsp.text(17), writers = zsp.authors(17) }
 		eventually("both may write there", function()
@@ -722,9 +691,6 @@ run(function()
 		w.stop()
 	end
 
-	-- A window nobody observes is let go: what it showed, once what was written there is durable, however late the node
-	-- says so. Rows written in it are held until then, as they must be: so first that, and only then the window's linger.
-	-- (On a slow disk, as Windows runners have, what b wrote last was said to be durable after the window had lingered.)
 	b_host.ack_delay = 0.5
 	b:write(1, function(change)
 		change.insert(Message, "chat", 999, { author = "bob", stars = 1 })

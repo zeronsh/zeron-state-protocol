@@ -1,11 +1,3 @@
-// Bytes on the wire, big-endian as SPEC.md 2 says. Identifiers, stamps, tags, keys and element names are kept as binary
-// strings, one char to a byte: they compare bytewise with <, which is exactly the protocol's order, and serve as Map keys.
-// Everything else is a Uint8Array.
-//
-// Numbers are exact to 2^53. A varint may have ten bytes, and a value up to 2^64 − 1; one beyond 2^53 − 1 is refused as
-// Malformed when read, and cannot be written, rather than come out as some other number. Nothing a client reads as a varint
-// comes near: lengths, counts, offsets, sequence numbers. Ids, stamps and orders are never varints, and stay binary strings.
-
 export interface Reader {
   buf: Uint8Array;
   pos: number;
@@ -17,7 +9,6 @@ export interface Writer {
   pos: number;
 }
 
-// What does not decode: read past the end, a varint too long or too large, a key too long.
 export class Malformed extends Error {
   override name = "Malformed";
 }
@@ -29,38 +20,29 @@ const utf8 = new TextEncoder();
 const scratch = new DataView(new ArrayBuffer(8));
 const scratchBytes = new Uint8Array(scratch.buffer);
 
-// ---------------------------------------------------------------- binary strings
+const CHUNK = 8192;
 
-const CHUNK = 8192; // the most decoded through units that are kept for it
-
-// Bytes widened to UTF-16 code units, which decode to themselves: a string made at once, natively, which is half what
-// String.fromCharCode.apply costs; and of a byte each, as V8 keeps any string whose code units are all below 256.
 const asUnits = new TextDecoder("utf-16le");
 let units = new Uint16Array(256);
 
-// The bytes as a binary string.
 export function binary(bytes: Uint8Array, from = 0, to = bytes.length): string {
   const n = to - from;
   if (n <= 0) return "";
   if (n <= 24) {
-    // As ids and stamps are: what a plain array of so few is made into costs less than either.
     const a = new Array<number>(n);
     for (let i = 0; i < n; i++) a[i] = bytes[from + i];
     return String.fromCharCode.apply(null, a);
   }
   if (n <= CHUNK) {
     if (units.length < n) units = new Uint16Array(Math.max(n, units.length * 2));
-    units.set(bytes.subarray(from, to)); // widened natively
+    units.set(bytes.subarray(from, to));
     return asUnits.decode(units.subarray(0, n));
   }
-  // More, at once too, in units of its own that are not kept: pieces put together would be a rope, which V8 reads a
-  // character at a time only by going down it, each time.
   const wide = new Uint16Array(n);
   wide.set(bytes.subarray(from, to));
   return asUnits.decode(wide);
 }
 
-// A binary string's bytes.
 export function bytesOf(s: string): Uint8Array {
   const out = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
@@ -79,12 +61,10 @@ export function hex(data: string | Uint8Array): string {
   return s;
 }
 
-// Hex as a binary string: a row's id as the public API has it, as it is kept.
 export function binaryFromHex(s: string): string {
   return binary(unhex(s));
 }
 
-// The value of each hex digit by its char code, and 255 for what is none.
 const NIBBLE = (() => {
   const t = new Uint8Array(128).fill(255);
   for (let i = 0; i < 16; i++) t["0123456789abcdef".charCodeAt(i)] = t["0123456789ABCDEF".charCodeAt(i)] = i;
@@ -101,8 +81,6 @@ export function unhex(s: string): Uint8Array {
   }
   return out;
 }
-
-// ---------------------------------------------------------------- reading
 
 export function reader(data: Uint8Array): Reader {
   return { buf: data, pos: 0, len: data.length };
@@ -132,7 +110,7 @@ export function varint(r: Reader): number {
     if (n === 10) throw new Malformed("a varint of more than ten bytes");
     if (pos >= r.len) short();
     b = buf[pos++];
-    v += (b & 127) * scale; // exact while below 2^53, and past it no less than 2^53
+    v += (b & 127) * scale;
     if (b < 128) break;
     scale *= 128;
   }
@@ -141,7 +119,6 @@ export function varint(r: Reader): number {
   return v;
 }
 
-// The next n bytes, as a view of what is being read: nothing is copied.
 export function take(r: Reader, n: number): Uint8Array {
   const at = r.pos;
   if (!(n >= 0 && at + n <= r.len)) short();
@@ -149,7 +126,6 @@ export function take(r: Reader, n: number): Uint8Array {
   return r.buf.subarray(at, at + n);
 }
 
-// The next n bytes as a binary string.
 export function takeBinary(r: Reader, n: number): string {
   const at = r.pos;
   if (!(n >= 0 && at + n <= r.len)) short();
@@ -185,14 +161,10 @@ export function f64(r: Reader): number {
   return scratch.getFloat64(0);
 }
 
-// ---------------------------------------------------------------- writing
-
 export function writer(size = 128): Writer {
   return { buf: new Uint8Array(size), pos: 0 };
 }
 
-// What a writer only ever appends to, it never writes over: so a view of what is written stays true, even once the
-// writer has grown into another buffer.
 export function room(w: Writer, n: number): void {
   const need = w.pos + n;
   const have = w.buf.length;
@@ -210,7 +182,7 @@ export function putU8(w: Writer, v: number): void {
 
 export function putVarint(w: Writer, v: number): void {
   if (!Number.isSafeInteger(v) || v < 0) throw new RangeError(`no varint for ${v}`);
-  room(w, 8); // 7 × 8 bits hold everything below 2^53
+  room(w, 8);
   const buf = w.buf;
   let pos = w.pos;
   while (v > 0x7fffffff) {
@@ -245,9 +217,6 @@ export function putBytes(w: Writer, data: Uint8Array): void {
   put(w, data);
 }
 
-// Where a UTF-16 index of what bytes read as falls in them: the reading being a TextDecoder's, which keeps a leading byte
-// order mark, and gives U+FFFD for each stretch that is not UTF-8 (the WHATWG decoder, step by step). An index within
-// two UTF-16 units of one character is no place to be.
 export function utf8Offset(bytes: Uint8Array, index: number): number {
   if (!(index >= 0)) throw new RangeError("no such position");
   let units = 0, needed = 0, seen = 0, lower = 0x80, upper = 0xbf;
@@ -269,7 +238,6 @@ export function utf8Offset(bytes: Uint8Array, index: number): number {
       else done = emit(i + 1, 1);
       i++;
     } else if (b < lower || b > upper) {
-      // What was begun is one U+FFFD, and this byte begins afresh.
       (needed = 0), (seen = 0), (lower = 0x80), (upper = 0xbf);
       done = emit(i, 1);
     } else {
@@ -286,7 +254,6 @@ export function utf8Offset(bytes: Uint8Array, index: number): number {
   throw new RangeError("no such position");
 }
 
-// How many bytes a string takes in UTF-8, a lone surrogate being U+FFFD as TextEncoder makes it.
 export function utf8Length(s: string): number {
   let n = s.length;
   for (let i = 0; i < s.length; i++) {
@@ -299,7 +266,6 @@ export function utf8Length(s: string): number {
   return n;
 }
 
-// A string as bytes: a varint length and its UTF-8, encoded in place. Says how many bytes the UTF-8 took.
 export function putUtf8(w: Writer, s: string): number {
   const n = utf8Length(s);
   putVarint(w, n);
@@ -336,21 +302,15 @@ export function putF64(w: Writer, v: number): void {
   put(w, scratchBytes);
 }
 
-// What has been written, as a view: nothing is copied, and it stays true (see room).
 export function written(w: Writer): Uint8Array<ArrayBuffer> {
   return w.buf.subarray(0, w.pos);
 }
 
-// ---------------------------------------------------------------- helpers
-
-// A whole number below 2^53 as eight big-endian bytes.
 export function u64(v: number): string {
   if (!Number.isSafeInteger(v) || v < 0) throw new RangeError(`no u64 for ${v}`);
   return u64HiLo(Math.floor(v / 4294967296), v % 4294967296);
 }
 
-// Eight big-endian bytes from `at` as a number: exact below 2^53, and the nearest double above, as in Luau. fromU64Big
-// is exact.
 export function fromU64(s: string, at = 0): number {
   return u32Of(s, at) * 4294967296 + u32Of(s, at + 4);
 }
@@ -368,7 +328,6 @@ function u64HiLo(hi: number, lo: number): string {
   return String.fromCharCode(hi >>> 24, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255, lo >>> 24, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
 }
 
-// Four big-endian bytes of a binary string from `at`.
 export function u32Of(s: string, at = 0): number {
   return ((s.charCodeAt(at) << 24) | (s.charCodeAt(at + 1) << 16) | (s.charCodeAt(at + 2) << 8) | s.charCodeAt(at + 3)) >>> 0;
 }
@@ -377,12 +336,10 @@ export function u32Binary(v: number): string {
   return String.fromCharCode(v >>> 24, (v >>> 16) & 255, (v >>> 8) & 255, v & 255);
 }
 
-// A stamp's time: milliseconds and counter.
 export function clock(stamp: string): [ms: number, n: number] {
   return [u32Of(stamp, 0) * 65536 + ((stamp.charCodeAt(4) << 8) | stamp.charCodeAt(5)), (stamp.charCodeAt(6) << 8) | stamp.charCodeAt(7)];
 }
 
-// The least key above every key beginning with the prefix.
 export function after(prefix: string): string {
   let n = prefix.length;
   while (n > 0 && prefix.charCodeAt(n - 1) === 255) n--;

@@ -6,27 +6,24 @@ import "core:strconv"
 import "core:unicode/utf8"
 import "../zsp"
 
-// What can be asked about: a slot read some way, or something true of every row.
-
 Kind :: enum u8 {
-	Bytes    = 1, // compared as they are
-	Fold     = 2, // as text, without case or marks
-	Number   = 3, // eight bytes, big-endian, or a number in JSON
+	Bytes    = 1,
+	Fold     = 2,
+	Number   = 3,
 	Bool     = 4,
-	Id       = 5, // of another row
-	Words    = 6, // text, to be searched
-	Created  = 7, // seconds, from the row's id
-	Modified = 8, // seconds, from its latest stamp
-	Order    = 9, // its place in a list
-	Author   = 10, // whose what is in a slot is: whom those who wrote it go by
+	Id       = 5,
+	Words    = 6,
+	Created  = 7,
+	Modified = 8,
+	Order    = 9,
+	Author   = 10,
 }
 
-// A path reaches into JSON: names with dots between. An array along the way stands for all it holds.
 Column :: struct {
 	kind: Kind,
 	slot: zsp.Slot,
 	path: string,
-	list: zsp.List, // of Order
+	list: zsp.List,
 }
 
 @(require_results)
@@ -41,18 +38,16 @@ column_sorted :: proc(k: Kind) -> bool {
 
 Value :: struct {
 	key:  Key,
-	rest: u64, // 0 if that is all there is of it; or else, a hash of the whole; or SEVERAL, of which one or more are longer
+	rest: u64,
 }
 
 SEVERAL :: 1
 
-// Whether a column's keys may be only how its values begin.
 @(private)
 kind_long :: proc(k: Kind) -> bool {
 	return k == .Bytes || k == .Fold || k == .Author
 }
 
-// Whether what changed in a slot may change a column.
 @(private)
 column_reads :: proc(c: ^Column, slot: zsp.Slot) -> bool {
 	switch c.kind {
@@ -68,21 +63,19 @@ column_reads :: proc(c: ^Column, slot: zsp.Slot) -> bool {
 	return false
 }
 
-// A row's cells, opened as they are asked for. Temporary memory.
 Row :: struct {
 	n:     ^zsp.Node,
-	x:     ^Index, // which may have some of it open
+	x:     ^Index,
 	id:    zsp.Id,
 	slots: [8]struct {
 		slot:  zsp.Slot,
 		bytes: []byte,
 		have:  bool,
-	}, // lately read
+	},
 	next:  int,
-	new:   ^Arrived, // pieces that have come since it was last read, where that is known
+	new:   ^Arrived,
 }
 
-// What a slot holds, as bytes: a value, or a text as it stands. Temporary memory.
 row_slot :: proc(r: ^Row, slot: zsp.Slot) -> (bytes: []byte, have: bool) {
 	for &s in r.slots[:min(r.next, len(r.slots))] {
 		if s.slot == slot {
@@ -135,7 +128,6 @@ row_slot :: proc(r: ^Row, slot: zsp.Slot) -> (bytes: []byte, have: bool) {
 	return
 }
 
-// Whom those who wrote what is in a slot go by, perhaps more than once. Temporary memory.
 row_authors :: proc(r: ^Row, slot: zsp.Slot) -> [][]byte {
 	out := make([dynamic][]byte, context.temp_allocator)
 	scan := zsp.row_scan(&r.n.store, r.id, slot, slot)
@@ -153,8 +145,6 @@ row_authors :: proc(r: ^Row, slot: zsp.Slot) -> [][]byte {
 	return out[:]
 }
 
-// The values a row has in a column: none, one, or for what reaches into arrays any number. Ascending, each
-// once. Temporary memory.
 row_values :: proc(r: ^Row, c: ^Column) -> []Value {
 	out := make([dynamic]Value, context.temp_allocator)
 	switch c.kind {
@@ -208,7 +198,6 @@ row_values :: proc(r: ^Row, c: ^Column) -> []Value {
 	return out[:]
 }
 
-// What a value written by a client comes to. False when it is not one of its kind.
 @(require_results)
 value_key :: proc(kind: Kind, bytes: []byte) -> (v: Value, ok: bool) {
 	switch kind {
@@ -248,10 +237,8 @@ value_add :: proc(out: ^[dynamic]Value, kind: Kind, bytes: []byte) {
 	}
 }
 
-// ---------------------------------------------------------------- JSON
-
 Json :: enum u8 {
-	String, // between its quotes, still escaped
+	String,
 	Number,
 	True,
 	False,
@@ -260,8 +247,6 @@ Json :: enum u8 {
 	Array,
 }
 
-// Calls `each` for every value a path reaches. What is not valid RFC 8259 JSON reaches nothing; where an object has
-// duplicate keys, the last wins; a string containing a lone surrogate matches nothing at its path.
 json_each :: proc(s: []byte, path: string, each: proc(data: rawptr, kind: Json, raw: []byte, c: ^Column), data: rawptr, c: ^Column) {
 	j := Json_Reader{
 		s    = s,
@@ -514,7 +499,6 @@ json_walk :: proc(j: ^Json_Reader, path: string, skip: bool, depth: int) {
 			j.pos += 1
 			hit := !skip && path != "" && !key_lone && string(json_unescape(key)) == name
 			if hit {
-				// Last duplicate key wins: drop hits collected from any earlier occurrence of `name`.
 				resize(&j.hits, mark)
 			}
 			json_walk(j, rest if hit else "", !hit, depth + 1)
@@ -599,7 +583,6 @@ json_walk :: proc(j: ^Json_Reader, path: string, skip: bool, depth: int) {
 	}
 }
 
-// Parses a validated RFC 8259 JSON number token to f64, matching JSON.parse (including overflow to ±Inf).
 json_number_f64 :: proc(raw: []byte) -> (v: f64, ok: bool) {
 	nr: int
 	v, nr, ok = strconv.parse_f64_prefix(string(raw))
@@ -628,7 +611,6 @@ json_value :: proc(out: ^[dynamic]Value, kind: Kind, is: Json, raw: []byte) {
 	}
 }
 
-// Temporary memory, when there was anything to unescape.
 json_unescape :: proc(raw: []byte) -> []byte {
 	if !slice.contains(raw, '\\') {
 		return raw

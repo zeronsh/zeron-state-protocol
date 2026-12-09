@@ -1,16 +1,3 @@
-// What structured state costs on a client, without a network, as luau/tests/mirror_bench.luau measures it, case for case,
-// from what it wrote down of what a node sends (the clients read each other's writing):
-//
-//   node --expose-gc web/test/mirror_bench.ts [rows...]               every case once, timed, with what it holds after
-//   node --expose-gc web/test/mirror_bench.ts rows CASE FILE COUNT    one case, COUNT times (0: only what leads to it)
-//
-//   node --expose-gc web/test/mirror_bench.ts rows CASE FILE COUNT memory   and what the heap holds after, collected
-//   node --expose-gc web/test/mirror_bench.ts rows CASE FILE COUNT alloc    and what the case made
-//
-// Where ZSP_PERF_CTL and ZSP_PERF_ACK name perf's control and answering fifos, perf counts only the case itself.
-//
-// bench/mirror.py runs each case as a process of its own; see there.
-
 import * as v8 from "node:v8";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
@@ -24,12 +11,11 @@ import * as codec from "../src/codec.ts";
 const CELLS = 7, ACK = 8, ROSTER = 2, ASK = 32, UNASK = 33, ANSWER = 34;
 const KEY = "k".repeat(32);
 const TIMES = 200;
-const PART = 10000; // items to a change, as luau/tests/mirror_bench.luau makes them
+const PART = 10000;
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 type Data = Map<string, Uint8Array[]>;
 
-// The same numbers every run: a xorshift of 32 bits, as the Luau bench has.
 let seed = 2463534242;
 function next(lo: number, hi: number): number {
   seed = (seed ^ (seed << 13)) >>> 0;
@@ -43,9 +29,9 @@ interface Peer {
   receive: (data: Uint8Array) => void;
   deferred: (() => void)[];
   asks: Uint8Array[];
-  sent: number; // the last of what it wrote
+  sent: number;
   acked: number;
-  unasks: number[]; // questions no longer asked, to be let go of
+  unasks: number[];
 }
 
 function frame(body: Uint8Array): Uint8Array {
@@ -79,7 +65,6 @@ function peer(): Peer {
       let rest = new Uint8Array(0);
       return {
         send: (data) => {
-          // A stream of bytes, sent in pieces of at most a MiB: a frame may be cut, and is read once it is whole.
           let all = data;
           if (rest.length > 0) {
             all = new Uint8Array(rest.length + data.length);
@@ -123,7 +108,6 @@ function peer(): Peer {
   return self;
 }
 
-// What is deferred, done; and then, as a node would, what was written acknowledged and what was no longer asked let go of.
 function run(p: Peer): void {
   for (;;) {
     while (p.deferred.length > 0) p.deferred.shift()!();
@@ -147,8 +131,6 @@ const Notes = m.map({ items: m.list(18, m.map({ n: c.number(16), body: c.text(17
 const Plain = { n: c.number(16), label: c.string(17) };
 
 function readData(path: string): Data {
-  // As a plain Uint8Array: of a Node Buffer, slice is a view, and each frame would be one of the whole file, held already,
-  // and so would whatever a client kept of it as it is sliced; of a Uint8Array, slice is a copy, as a frame from a pipe is.
   const raw = readFileSync(path);
   const r = codec.reader(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
   const out: Data = new Map();
@@ -163,9 +145,6 @@ function readData(path: string): Data {
 
 const rowsOf = (data: Data) => Number(new TextDecoder().decode(data.get("rows")![0]));
 
-// What the heap holds once collected, and the bytes of array buffers with it: what a buffer holds is not in the heap,
-// and is held all the same. Not code, nor what V8 keeps beside it (its trusted spaces, as bytecode): what V8 compiles
-// while a case is done is how V8 goes about it, not anything the client holds.
 function settled(): number {
   const gc = (globalThis as { gc?: () => void }).gc;
   if (!gc) throw new Error("run with --expose-gc");
@@ -177,8 +156,6 @@ function settled(): number {
   return m.heapUsed - code + m.arrayBuffers;
 }
 
-// Counting by perf, when bench/mirror.py runs it so (perf stat -D -1 --control): only what is between counting(true) and
-// counting(false), each told and answered before going on, so that what leads to a case costs it nothing.
 const ctl = process.env.ZSP_PERF_CTL ? openSync(process.env.ZSP_PERF_CTL, "w") : undefined;
 const ack = process.env.ZSP_PERF_ACK ? openSync(process.env.ZSP_PERF_ACK, "r") : undefined;
 function counting(on: boolean) {
@@ -187,14 +164,11 @@ function counting(on: boolean) {
   readSync(ack, new Uint8Array(5));
 }
 
-// Answers a question as a node would, with the rows it was given: by ids, those; anything else, what the document's
-// question finds.
 function answer(q: Peer, data: Data): void {
   while (q.asks.length > 0) {
     const r = codec.reader(q.asks.shift()!);
     const id = codec.varint(r);
     codec.varint(r);
-    // By ids, or all of: the list (16 bytes) and ids.
     const op = codec.u8(r);
     let byIds = op === 11;
     if (op === 1) {
@@ -244,7 +218,6 @@ const cases: Record<string, Case> = {
       return { p, doc, items: Array.from({ length: rowsOf(data) }, (_, i) => ({ n: i + 1, label: `item ${i + 1}` })) };
     },
     step: (s) => {
-      // A change may be 4 MiB at most (SPEC.md 8): made in changes of so many, each the items there are and so many more.
       for (let at = 0; at < s.items.length; at += PART) {
         void s.doc.set({ items: [...s.doc.state.items, ...s.items.slice(at, at + PART)] });
         run(s.p);
@@ -411,9 +384,7 @@ if (args.length >= 3 && cases[args[1]]) {
   const count = Number(args[3] ?? "1");
   const memory = args[4] === "memory";
   const s = one.setup(data);
-  settled(); // what opening left for the collector is collected now, whether the case is then done or not
-  // Done some times first, not counted (ZSP_WARM), so that what is counted is a change as it is once the client has been
-  // going a while: in V8, compiled as it will be; and not what is let go of only once, after what led to it.
+  settled();
   const warm = Number(process.env.ZSP_WARM ?? "0");
   for (let k = 1; k <= warm; k++) one.step(s, data, k);
   if (warm > 0) settled();
@@ -421,9 +392,6 @@ if (args.length >= 3 && cases[args[1]]) {
   counting(true);
   const t = performance.now();
   if (args[4] === "alloc") {
-    // What the case made, where nothing is collected while it is done (bench/mirror.py gives V8 a young space big enough
-    // for that); had anything been, the heap would have been less than it was a step before.
-    // (With what array buffers were made, which is not in the heap; nothing of either is let go of but by collecting.)
     const usage = () => {
       const m = process.memoryUsage();
       return m.heapUsed + m.arrayBuffers;
@@ -442,7 +410,7 @@ if (args.length >= 3 && cases[args[1]]) {
   counting(false);
   const after = memory ? settled() : 0;
   console.log(`seconds ${took.toFixed(6)} heap_kb ${Math.round((after - before) / 1024)}`);
-  (globalThis as { kept?: unknown }).kept = s; // held until measured
+  (globalThis as { kept?: unknown }).kept = s;
 } else {
   for (const rows of args.length > 0 ? args.map(Number) : [2000, 20000]) {
     const data = readData(dataFor(rows));

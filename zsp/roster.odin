@@ -7,51 +7,35 @@ import "core:hash"
 import "core:slice"
 import "core:unicode/utf8"
 
-// Who may do what, as a document.
-//
-// A space is named by an Ed25519 public key. Whoever holds the private one owns it, for good: nothing can
-// take back a name. Owners sign a charter, which says who are its admins; and any admin may sign the roster,
-// which lists scopes and the members granted rights in them, and carries each scope's sealing key wrapped
-// for each reader. An admin can be unmade like any other member, by a new charter. A relay can verify and
-// enforce it all while unwrapping nothing.
-//
-// The protocol proves that a peer holds a key and enforces what the roster grants that key. Deciding
-// that a key belongs to some person, or that a person may use some relay, is authentication, and is
-// the host's: see Host.authenticate.
-
-MAX_ROSTER :: MAX_FRAME - 64 // bytes: it is sent whole
+MAX_ROSTER :: MAX_FRAME - 64
 
 Right :: enum u8 {
 	Read,
-	Write, // implies Read
-	Call, // make and answer calls; needs neither, yet comes with Read, as every grant does
-	Vouch, // be believed about whom it writes and calls for: its host knows its users, and is trusted to
+	Write,
+	Call,
+	Vouch,
 }
 Rights :: distinct bit_set[Right;u8]
-RIGHTS_ALL :: Rights{.Read, .Write, .Call, .Vouch} // a grant with any other bit is invalid
+RIGHTS_ALL :: Rights{.Read, .Write, .Call, .Vouch}
 
 ROSTER_MAGIC :: "zsp-r1"
 
 Grant :: struct {
 	scope:  Scope,
 	rights: Rights,
-	until:  u64, // when revoked, the stamp time past which the member's cells are refused; else zero
+	until:  u64,
 }
 
 Member :: struct {
-	device:  Key32, // X25519: proves itself to peers, unwraps keys
-	signer:  Key32, // Ed25519: signs cells in signed scopes
-	owner:   bool, // holds the space's signing key, and keeps it
-	admin:   bool, // may sign rosters
-	subject: []byte, // whom the host says this is; opaque here
-	// In the order given. At most one per scope is in force; the rest say what was once allowed, and so
-	// what was rightly written.
+	device:  Key32,
+	signer:  Key32,
+	owner:   bool,
+	admin:   bool,
+	subject: []byte,
 	grants:  []Grant,
 }
 
 Scope_Flag :: enum u8 {
-	// Every cell is signed by its writer. Only such scopes may have members who read but do not
-	// write: elsewhere, holding the sealing key is what it means to be a writer.
 	Signed,
 }
 Scope_Flags :: distinct bit_set[Scope_Flag;u8]
@@ -60,13 +44,10 @@ Scope_Info :: struct {
 	id:    Scope,
 	flags: Scope_Flags,
 	epoch: u32,
-	// When each earlier epoch ended, as stamp times. A key that was given up cannot seal what is later. One that
-	// ended no later than the epoch before is void: nothing sealed under it is taken.
-	closed: []u64, // owned
-	commits: []Key32, // owned; to each epoch's key, so that nobody can be handed another unawares
+	closed: []u64,
+	commits: []Key32,
 }
 
-// Whether an epoch, counted from one, is void.
 @(require_results)
 epoch_void :: proc(info: ^Scope_Info, epoch: int) -> bool {
 	if epoch > len(info.closed) {
@@ -80,7 +61,6 @@ Relay :: struct {
 	url: string,
 }
 
-// In the charter, so that no admin can leave one out.
 Owner :: struct {
 	device: Key32,
 	signer: Key32,
@@ -88,37 +68,36 @@ Owner :: struct {
 }
 
 Roster :: struct {
-	bytes:   []byte, // owned; subjects and urls point into it
+	bytes:   []byte,
 	space:   Key32,
-	serial:  u64, // the higher wins: see serial_next
+	serial:  u64,
 	charter: []byte,
-	term:    u64, // the charter's
-	owners:  []Owner, // owned
-	admins:  []Key32, // owned; signers
-	scopes:  []Scope_Info, // owned, ascending
-	// Never shrinks, so that a signed cell's author is an index that stays valid.
-	members: []Member, // owned, as are their grants
-	relays:  []Relay, // owned
+	term:    u64,
+	owners:  []Owner,
+	admins:  []Key32,
+	scopes:  []Scope_Info,
+	members: []Member,
+	relays:  []Relay,
 	eph:     Key32,
 	wraps:   []byte,
 	history: []byte,
 }
 
 Keyring :: struct {
-	secret: Key32, // this device's X25519 private key
+	secret: Key32,
 	device: Key32,
-	seed:   Key32, // its Ed25519 seed, derived from the secret
+	seed:   Key32,
 	signer: Key32,
 	scopes: [dynamic]Scope_Keys,
-	before: [dynamic]Scope_Keys, // as they were under the last roster, while what was sealed then is looked over
-	root:   Maybe(Key32), // the space's signing seed, on owners' devices
+	before: [dynamic]Scope_Keys,
+	root:   Maybe(Key32),
 }
 
 Scope_Keys :: struct {
 	scope:    Scope,
 	list_key: Key32,
-	epochs:   [dynamic]Key32, // sealing keys, by epoch - 1; zero where one was never learnt
-	ids:      [dynamic]u32, // what cells call each by: see scope_keys_index
+	epochs:   [dynamic]Key32,
+	ids:      [dynamic]u32,
 }
 
 keyring_init :: proc(k: ^Keyring, secret: Key32) {
@@ -135,7 +114,6 @@ keyring_destroy :: proc(k: ^Keyring) {
 	crypto.zero_explicit(k, size_of(Keyring))
 }
 
-// A copy of a keyring's own keys, and none of `before`: what a roster taken is unwrapped onto, leaving these as they are.
 @(private)
 keyring_copy :: proc(k: ^Keyring) -> (c: Keyring) {
 	c = {secret = k.secret, device = k.device, seed = k.seed, signer = k.signer, root = k.root}
@@ -148,7 +126,6 @@ keyring_copy :: proc(k: ^Keyring) -> (c: Keyring) {
 	return
 }
 
-// To be called once the keys are in place.
 scope_keys_index :: proc(k: ^Scope_Keys) {
 	resize(&k.ids, len(k.epochs))
 	for e, i in k.epochs {
@@ -203,7 +180,6 @@ ed25519_verify :: proc(public: Key32, msg, sig: []byte) -> bool {
 	return ed25519.verify(&pk, msg, sig)
 }
 
-// The serial a roster claims, unverified: enough to know that it is not news.
 @(require_results)
 roster_claims :: proc(bytes: []byte, space: Key32) -> (serial: u64, ok: bool) {
 	rd := Reader{buf = bytes}
@@ -215,14 +191,11 @@ roster_claims :: proc(bytes: []byte, space: Key32) -> (serial: u64, ok: bool) {
 	return serial, !rd.bad
 }
 
-// What parsing a roster did, which tests count: a step for each part looked at, and for each look among the scopes;
-// and how many signatures were checked, and whether its parts were compared with one another.
 @(private, thread_local)
 roster_work: struct {
 	steps, verified, compared: int,
 }
 
-// What is already known to be genuine in a roster held need not be proven again.
 @(require_results)
 roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Roster, ok: bool) {
 	if len(bytes) < 64 || len(bytes) > MAX_ROSTER {
@@ -246,9 +219,6 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	}
 	history, wraps := 0, 0
 
-	// Whoever brings a roster may have made it up. Until its signature is known to be good, nothing is made larger
-	// than a few times the bytes that say what it is, and nothing is done that takes more than a look at each part: what
-	// compares parts with one another comes after.
 	r.scopes = make([]Scope_Info, read_count(&rd, 35))
 	last: Scope
 	for &s in r.scopes {
@@ -258,7 +228,6 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 		s.id = Scope(read_varint(&rd))
 		s.flags = transmute(Scope_Flags)read_u8(&rd)
 		epoch := read_varint(&rd)
-		// Each epoch has its commitment, and each but the last a time it was closed.
 		if rd.bad || s.id <= last || s.id == max(Scope) || epoch == 0 || epoch > u64(len(rd.buf) - rd.pos + 1) / 33 {
 			return
 		}
@@ -293,7 +262,6 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 		}
 		m.device = read_key32(&rd)
 		m.signer = read_key32(&rd)
-		// Nothing could be wrapped for it, and no roster be signed again.
 		if !x25519_sound(m.device) {
 			return
 		}
@@ -335,7 +303,6 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 		l.key = read_key32(&rd)
 		l.url = string(read_bytes(&rd))
 	}
-	// One of small order shares nothing with anyone: no wrap could be made under it, nor opened.
 	r.eph = read_key32(&rd)
 	if !x25519_sound(r.eph) {
 		return
@@ -353,7 +320,6 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	return
 }
 
-// What a roster must be that compares its parts with one another, each in about the time it takes to sort them.
 @(private)
 roster_sound :: proc(r: ^Roster) -> bool {
 	when ODIN_TEST {
@@ -364,7 +330,6 @@ roster_sound :: proc(r: ^Roster) -> bool {
 		a, b := a, b
 		return string(a[:]) < string(b[:])
 	}
-	// No two epochs' keys are called alike.
 	for s in r.scopes {
 		ids := make([]u32, len(s.commits), context.temp_allocator)
 		for c, i in s.commits {
@@ -377,7 +342,6 @@ roster_sound :: proc(r: ^Roster) -> bool {
 			}
 		}
 	}
-	// No two members share a device or a signer.
 	keys := make([]Key32, len(r.members), context.temp_allocator)
 	for which in 0 ..< 2 {
 		for m, i in r.members {
@@ -390,7 +354,6 @@ roster_sound :: proc(r: ^Roster) -> bool {
 			}
 		}
 	}
-	// A member has at most one grant in force in a scope.
 	scopes := make([dynamic]Scope, context.temp_allocator)
 	for m in r.members {
 		clear(&scopes)
@@ -406,8 +369,6 @@ roster_sound :: proc(r: ^Roster) -> bool {
 			}
 		}
 	}
-	// An owner may read and write everywhere, whoever signs: as every grant's scope is there, and is in force only
-	// once, it has as many such grants as there are scopes.
 	for &o in r.owners {
 		m := roster_member(r, o.device)
 		if m == nil {
@@ -467,7 +428,6 @@ charter_signed :: proc(space: Key32, body: []byte) -> []byte {
 TERM_SHIFT :: 44
 COUNT_SHIFT :: 20
 
-// The charter's term, then a count, then chance: of two rosters drawn up at once, all agree which it is.
 @(private)
 serial_next :: proc(d: ^Draft, term: u64) -> (serial: u64, ok: bool) {
 	last := d.last
@@ -496,8 +456,6 @@ roster_destroy :: proc(r: ^Roster) {
 	r^ = {}
 }
 
-// Halving, as every roster's scopes are in order: one made up may have a great many. Of a few, as most have, one
-// after another is quicker.
 @(require_results)
 roster_scope :: proc(r: ^Roster, scope: Scope) -> ^Scope_Info {
 	if len(r.scopes) <= 8 {
@@ -526,7 +484,6 @@ roster_scope :: proc(r: ^Roster, scope: Scope) -> ^Scope_Info {
 	return &r.scopes[lo] if lo < len(r.scopes) && r.scopes[lo].id == scope else nil
 }
 
-// Of whom a member goes by and whom it is believed about: another, if that is another.
 @(require_results)
 member_name :: proc(m: ^Member) -> u64 {
 	h := hash.fnv64a(m.subject, hash.fnv64a(m.device[:]))
@@ -548,7 +505,6 @@ roster_member :: proc(r: ^Roster, device: Key32) -> ^Member {
 	return nil
 }
 
-// Whether a roster only adds to another, as one drawn up from it does.
 @(private, require_results)
 roster_extends :: proc(old, new: ^Roster) -> bool {
 	for &was in old.scopes {
@@ -577,8 +533,6 @@ roster_extends :: proc(old, new: ^Roster) -> bool {
 		}
 		for g, j in was.grants {
 			now := m.grants[j]
-			// Call, and Vouch where cells are nobody's, are taken away without ending the grant: nothing written
-			// hangs on them.
 			info := roster_scope(old, g.scope)
 			kept := Rights{.Read, .Write, .Vouch} if info != nil && .Signed in info.flags else Rights{.Read, .Write}
 			if now.scope != g.scope || (now.until != g.until && g.until != 0) || (g.rights - now.rights) & kept != {} {
@@ -612,16 +566,15 @@ member_active :: proc(m: ^Member) -> bool {
 	return false
 }
 
-// What an admin intends the next roster to say.
 Draft :: struct {
-	last:    u64, // the serial it follows
+	last:    u64,
 	space:   Key32,
-	charter: []byte, // the one in force, while nothing about it changes
+	charter: []byte,
 	term:    u64,
 	owners:  []Owner,
 	admins:  []Key32,
-	now:     u64, // stamp time at which this takes effect
-	random:  proc(into: []byte), // defaults to the operating system
+	now:     u64,
+	random:  proc(into: []byte),
 	scopes:  [dynamic]Draft_Scope,
 	members: [dynamic]Member,
 	relays:  [dynamic]Relay,
@@ -630,15 +583,13 @@ Draft :: struct {
 Draft_Scope :: struct {
 	id:     Scope,
 	flags:  Scope_Flags,
-	rotate: bool, // draw a new sealing key
+	rotate: bool,
 	closed: []u64,
 	commits: []Key32,
-	known:  bool, // there is one already
-	keys:   []Key32, // by epoch, as far as the signer has them
+	known:  bool,
+	keys:   []Key32,
 }
 
-// The current roster as a draft, in temporary memory. `now` should be no less than any stamp the admin
-// has seen: what others wrote before then stands.
 @(require_results)
 draft_from :: proc(r: ^Roster, now: u64, allocator := context.temp_allocator) -> (d: Draft) {
 	d.space, d.last, d.charter, d.term, d.owners, d.admins = r.space, r.serial, r.charter, r.term, r.owners, r.admins
@@ -669,7 +620,6 @@ draft_scope :: proc(d: ^Draft, flags: Scope_Flags = {}) -> (id: Scope) {
 	}
 	id += 1
 	append(&d.scopes, Draft_Scope{id = id, flags = flags})
-	// Whoever draws up rosters must hold every scope.
 	for m in d.members {
 		if m.owner || m.admin {
 			draft_grant(d, m.device, m.signer, id, {.Read, .Write})
@@ -678,7 +628,6 @@ draft_scope :: proc(d: ^Draft, flags: Scope_Flags = {}) -> (id: Scope) {
 	return
 }
 
-// Gives a device rights in a scope, admitting it to the space if need be.
 draft_grant :: proc(d: ^Draft, device, signer: Key32, scope: Scope, rights: Rights, allocator := context.temp_allocator) -> ^Member {
 	m: ^Member
 	for &x in d.members {
@@ -699,7 +648,7 @@ draft_grant :: proc(d: ^Draft, device, signer: Key32, scope: Scope, rights: Righ
 			continue
 		}
 		if card((g.rights & {.Write, .Vouch}) - rights) > 0 && (.Write not_in rights || draft_signed(d, scope)) {
-			g.until = d.now // ended, not unmade: what it allowed stays allowed
+			g.until = d.now
 			break
 		}
 		g.rights = rights + {.Read}
@@ -722,8 +671,6 @@ draft_signed :: proc(d: ^Draft, scope: Scope) -> bool {
 	return false
 }
 
-// Ends a device's rights in a scope, or everywhere, and rotates what it could read. An owner's do not end; and an admin
-// whose rights end anywhere is one no longer, for whoever draws up rosters must hold every scope's keys.
 draft_revoke :: proc(d: ^Draft, device: Key32, scope: Scope = 0) {
 	for &m in d.members {
 		if m.device != device || m.owner {
@@ -748,15 +695,11 @@ draft_revoke :: proc(d: ^Draft, device: Key32, scope: Scope = 0) {
 	}
 }
 
-// Whether these keys may sign the next roster after this one.
 @(require_results)
 keyring_rules :: proc(k: ^Keyring, r: ^Roster) -> bool {
 	return k.root != nil || slice.contains(r.admins, k.signer)
 }
 
-// Signs a draft: as an owner, given the space's seed, and otherwise as an admin. Only an owner may change
-// who are owners and admins. An admin must hold every existing scope's keys. An owner need not: an epoch whose
-// key was kept from it is declared void, and those who can open what was sealed under it seal that again.
 @(require_results)
 roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := context.allocator) -> (bytes: []byte, ok: bool) {
 	fault: Sign_Fault
@@ -764,18 +707,16 @@ roster_sign :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := con
 	return bytes, fault == .None
 }
 
-// Why a draft could not be signed.
 Sign_Fault :: enum u8 {
 	None,
-	Not_Owner, // only an owner may change who are owners and admins, or sign without every scope's keys
-	Not_Admin, // these keys may not sign the space's rosters
-	Bad_Key, // a device key no key can be wrapped for: one of the points of small order
-	Bad_Subject, // a subject that is not UTF-8
-	Serial_Exhausted, // as many rosters as one term may have, signed since its owners and admins last changed
-	Too_Large, // bigger than a roster may be, which is sent whole
+	Not_Owner,
+	Not_Admin,
+	Bad_Key,
+	Bad_Subject,
+	Serial_Exhausted,
+	Too_Large,
 }
 
-// roster_sign, saying why not.
 @(require_results)
 roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := context.allocator) -> (bytes: []byte, fault: Sign_Fault) {
 	seed, owner := root.?
@@ -944,7 +885,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 	ed25519.sign(&sk, w[:], sig[:])
 	append(&w, ..sig[:])
 	if len(w) > MAX_ROSTER {
-		return nil, .Too_Large // let go of as it is deferred, once
+		return nil, .Too_Large
 	}
 	return w[:], .None
 }
@@ -1021,10 +962,8 @@ charter_sign :: proc(sk: ^ed25519.Private_Key, space, root: Key32, d: ^Draft, te
 	return w[:], list[:], true
 }
 
-// Recovers this device's keys from a verified roster. False if it is no longer a member.
 @(require_results)
 roster_unwrap :: proc(k: ^Keyring, r: ^Roster) -> bool {
-	// Ownership does not hang on membership, so that no admin can end it.
 	k.root = nil
 	for o in r.owners {
 		if o.device == k.device {
@@ -1041,7 +980,6 @@ roster_unwrap :: proc(k: ^Keyring, r: ^Roster) -> bool {
 	if me == nil || !member_active(me) {
 		return false
 	}
-	// A wrap that cannot be made, like one that does not open, is garbled, and takes nothing away.
 	wrap, _ := wrap_key(k.secret, r.eph, r.eph, k.device)
 	at := 0
 	for &m in r.members {
@@ -1052,7 +990,6 @@ roster_unwrap :: proc(k: ^Keyring, r: ^Roster) -> bool {
 			at += 48 if g.until == 0 else 0
 		}
 	}
-	// What was learnt before is not unlearnt because someone garbles it now.
 	keyring_forget(k)
 	before := k.scopes
 	k.before = before
@@ -1097,7 +1034,6 @@ roster_unwrap :: proc(k: ^Keyring, r: ^Roster) -> bool {
 					}
 				}
 			}
-			// List tags outlive rotation: they hang off the first epoch.
 			if keys.epochs[0] != {} {
 				keys.list_key = derive(keys.epochs[0], "zsp-list")
 			}
@@ -1109,8 +1045,6 @@ roster_unwrap :: proc(k: ^Keyring, r: ^Roster) -> bool {
 	return true
 }
 
-// What a device has learnt, sealed for itself alone: rosters may be lost, or garbled by an admin gone bad.
-// Temporary memory.
 @(require_results)
 keyring_save :: proc(k: ^Keyring) -> []byte {
 	w := make([dynamic]byte, context.temp_allocator)
@@ -1131,7 +1065,6 @@ keyring_save :: proc(k: ^Keyring) -> []byte {
 	return out[:]
 }
 
-// Before any roster is adopted.
 keyring_load :: proc(k: ^Keyring, bytes: []byte) -> bool {
 	if len(bytes) < 24 {
 		return false
@@ -1146,7 +1079,7 @@ keyring_load :: proc(k: ^Keyring, bytes: []byte) -> bool {
 		s: Scope_Keys
 		s.scope = Scope(read_varint(&r))
 		s.list_key = read_key32(&r)
-		epochs := read_count(&r, 32) // once: a range's end is found anew at each turn
+		epochs := read_count(&r, 32)
 		for _ in 0 ..< epochs {
 			append(&s.epochs, read_key32(&r))
 		}

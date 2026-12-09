@@ -11,21 +11,18 @@ import "core:time"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
-// A relay and two devices, A and B, in one process and on one event loop, over loopback: the whole of the host,
-// sockets and all, under a test's eye. A owns the space; both may call in scope 1.
-
 @(private)
 World :: struct {
 	t:      ^testing.T,
-	root:   string, // a directory of its own, removed after
-	hosts:  [4]Host, // the relay, A, B, and a second relay if asked for
+	root:   string,
+	hosts:  [4]Host,
 	space:  zsp.Key32,
 	url:    string,
 	urls:   [2]string,
 	keys:   [4]zsp.Keyring,
 	dirs:   [4]string,
-	count:  int, // hosts
-	dead:   [4]bool, // destroyed already
+	count:  int,
+	dead:   [4]bool,
 }
 
 @(private)
@@ -44,7 +41,7 @@ world_init :: proc(t: ^testing.T, w: ^World, udp := true, grant_b: zsp.Rights = 
 	names := [4]string{"relay", "a", "b", "relay2"}
 	dirs := &w.dirs
 	for name, i in names[:w.count] {
-		dirs[i], _ = filepath.join({w.root, name}) // the hosts keep them
+		dirs[i], _ = filepath.join({w.root, name})
 		secret, ok := device_secret(dirs[i])
 		if !ok {
 			return false
@@ -59,7 +56,7 @@ world_init :: proc(t: ^testing.T, w: ^World, udp := true, grant_b: zsp.Rights = 
 	home := zsp.draft_scope(&d)
 	zsp.draft_grant(&d, w.keys[1].device, w.keys[1].signer, home, {.Read, .Write, .Call}).owner = true
 	zsp.draft_grant(&d, w.keys[2].device, w.keys[2].signer, home, grant_b)
-	zsp.draft_scope(&d) // scope 2, which B has no part of
+	zsp.draft_scope(&d)
 	roster, signed := zsp.roster_sign(&w.keys[1], root, &d, context.temp_allocator)
 	if !signed {
 		return false
@@ -68,7 +65,7 @@ world_init :: proc(t: ^testing.T, w: ^World, udp := true, grant_b: zsp.Rights = 
 	for i in 1 ..= 2 {
 		dir, _ := filepath.join({dirs[i], name}, context.temp_allocator)
 		os.make_directory_all(dir)
-		if i != 2 || !bare_b { // b, bare, has joined: it has the space's id and its relay's, and no roster yet
+		if i != 2 || !bare_b {
 			save(file_in(dir, "roster"), roster) or_return
 		}
 	}
@@ -122,7 +119,6 @@ world_space :: proc(w: ^World, i: int) -> ^Space {
 	return w.hosts[i].spaces[0]
 }
 
-// Runs every host until `done` says so, or the time is up. Returns whether it was done.
 @(private)
 world_run :: proc(w: ^World, done: proc(w: ^World, data: rawptr) -> bool, data: rawptr = nil, within := 20 * time.Second) -> bool {
 	start := time.tick_now()
@@ -152,7 +148,6 @@ world_run :: proc(w: ^World, done: proc(w: ^World, data: rawptr) -> bool, data: 
 	return false
 }
 
-// A and B can call each other, directly or through the relay.
 @(private)
 world_ready :: proc(w: ^World, direct: bool) -> bool {
 	direct := direct
@@ -180,23 +175,18 @@ world_ready :: proc(w: ^World, direct: bool) -> bool {
 	}, &direct)
 }
 
-// ---------------------------------------------------------------- a service on calls, and a caller that fills it
-
-// Calls whose end is a host, and calls, no longer under way on A or B.
 @(private)
 nobody_left :: proc(w: ^World, _: rawptr) -> bool {
 	return len(world_space(w, 1).calls) + len(world_space(w, 2).calls) + len(world_space(w, 1).node.calls) + len(world_space(w, 2).node.calls) == 0
 }
 
-// B's end of "echo": says back whatever it is told, as fast as credit allows, and credits what it is told only once it
-// has said it back, so that a caller that does not read holds the echo up, and the echo the caller, and nothing piles up.
 @(private)
 Echoer :: struct {
 	using handler: Call_Handler,
 	sp:       ^Space,
 	call:     u64,
-	held:     [dynamic]byte, // told, not yet said back
-	owed:     int, // of that, credit not yet given
+	held:     [dynamic]byte,
+	owed:     int,
 	heard_end: bool,
 }
 
@@ -205,7 +195,7 @@ echo_serve :: proc(h: ^Host) {
 	host_serve(h, "echo", proc(sp: ^Space, call: u64, from: Caller, scope: zsp.Scope, first: []byte) -> (^Call_Handler, zsp.Call_Fault) {
 		e := new(Echoer)
 		e.sp, e.call, e.data = sp, call, e
-		append(&e.held, ..first) // the first message is credited as it is taken
+		append(&e.held, ..first)
 		e.on_data = proc(h: ^Call_Handler, call: u64, bytes: []byte) -> bool {
 			e := (^Echoer)(h.data)
 			append(&e.held, ..bytes)
@@ -241,7 +231,7 @@ echoer_flush :: proc(e: ^Echoer) {
 		call_consumed(e.sp, e.call, credit)
 	}
 	if e.heard_end && len(e.held) == 0 {
-		call_end(e.sp, e.call) // over for both, so nothing more is said to it
+		call_end(e.sp, e.call)
 		echoer_free(e)
 	}
 }
@@ -252,7 +242,6 @@ echoer_free :: proc(e: ^Echoer) {
 	free(e)
 }
 
-// A's end: sends `total` bytes of a pattern as credit allows, then ends, and checks what comes back byte for byte.
 @(private)
 Pump :: struct {
 	using handler: Call_Handler,
@@ -261,8 +250,8 @@ Pump :: struct {
 	total:   int,
 	sent:    int,
 	got:     int,
-	wrong:   bool, // something came back that was not what was sent
-	ended:   bool, // the other side has said all
+	wrong:   bool,
+	ended:   bool,
 	faulted: bool,
 	fault:   zsp.Call_Fault,
 }
@@ -272,7 +261,6 @@ pump_byte :: proc(i: int) -> byte {
 	return byte(i * 7 + i / 251)
 }
 
-// Begins a pump of `total` bytes from A to "echo" at B. False if the call cannot be made.
 @(private)
 pump_start :: proc(p: ^Pump, w: ^World, total: int, urgency: u8 = zsp.URGENCY) -> bool {
 	p.sp, p.total, p.data = world_space(w, 1), total, p
@@ -325,7 +313,6 @@ pump_fill :: proc(p: ^Pump) {
 	}
 }
 
-// Whether a pump is over: all of it back, as it was, and both sides done; or failed.
 @(private)
 pump_done :: proc(w: ^World, data: rawptr) -> bool {
 	p := (^Pump)(data)
@@ -337,7 +324,6 @@ pump_whole :: proc(p: ^Pump) -> bool {
 	return !p.faulted && !p.wrong && p.ended && p.got == p.total && p.sent == p.total
 }
 
-// A relay goes, as a process that dies does: every connection to it closed at once.
 @(private)
 world_kill :: proc(w: ^World, i: int) {
 	w.dead[i] = true

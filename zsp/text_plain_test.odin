@@ -1,21 +1,9 @@
 #+build !js
 package zsp
 
-// The text as simply as it can be put, to hold the other to.
-
-
-// A collaborative text column: a sequence CRDT over UTF-8 bytes.
-//
-// A piece is an append-only stream of operations by one writer. Because it only ever grows, a piece
-// still being written can be streamed as suffixes (live frames) and integrated as they arrive; when it
-// is sealed into a cell, whatever was already integrated is skipped. A text is a pure function of the
-// set of pieces in its slot, plus at most one Value beneath them.
-//
-// Placement is Fugue's: each element hangs in a tree by what its operation says, and the text is the tree read in
-// order. Here an element at a time, and every ancestor by walking up to it.
 
 Plain_Ref :: struct {
-	piece:  u64, // zero for the edge of the document
+	piece:  u64,
 	offset: u32,
 }
 
@@ -24,27 +12,26 @@ Plain_NO_REF :: Plain_Ref{}
 
 @(private)
 Plain_Op :: enum u8 {
-	Insert = 1, // left, right, bytes
-	Extend = 2, // bytes, continuing this piece's last insertion
-	Delete = 3, // first, count
+	Insert = 1,
+	Extend = 2,
+	Delete = 3,
 }
 
 Plain_Span :: struct {
-	id:   Plain_Ref, // of its first byte; the rest follow
+	id:   Plain_Ref,
 	len:  u32,
-	at:   u32, // in Plain_Text.data
+	at:   u32,
 	dead: bool,
 }
 
 Plain_Text :: struct {
 	data:    [dynamic]byte,
-	spans:   [dynamic]Plain_Span, // in document order, dead ones included
+	spans:   [dynamic]Plain_Span,
 	pieces:  map[u64]Plain_Piece,
-	waiting: [dynamic]Plain_Waiting, // pieces whose references have not arrived
-	base:    Stamp, // of the Value beneath
-	hint:    int, // a span near the last one touched
-	under:   map[Plain_Ref]Plain_Under, // what each element hangs beneath
-	// The piece being written here.
+	waiting: [dynamic]Plain_Waiting,
+	base:    Stamp,
+	hint:    int,
+	under:   map[Plain_Ref]Plain_Under,
 	open:    u64,
 	ops:     [dynamic]byte,
 	flushed: int,
@@ -56,17 +43,17 @@ Plain_Under :: struct {
 }
 
 Plain_Piece :: struct {
-	count: u32, // bytes inserted so far
-	last:  Plain_Ref, // the last insertion's right neighbour
-	fed:   int, // bytes of the operation stream consumed
-	stamp: Stamp, // zero while only live
-	shown: [dynamic]byte, // what was consumed while only live, to hold the sealed piece to
+	count: u32,
+	last:  Plain_Ref,
+	fed:   int,
+	stamp: Stamp,
+	shown: [dynamic]byte,
 }
 
 @(private)
 Plain_Waiting :: struct {
 	piece: u64,
-	rest:  []byte, // owned
+	rest:  []byte,
 	at:    int,
 }
 
@@ -89,11 +76,10 @@ plain_text_destroy :: proc(t: ^Plain_Text) {
 Plain_Text_Result :: enum {
 	Same,
 	Changed,
-	Waiting, // for a piece it refers to
-	Rebuild, // apply everything again to an empty text, in stamp order
+	Waiting,
+	Rebuild,
 }
 
-// Applies the open body of a cell in this text's slot.
 plain_text_apply :: proc(t: ^Plain_Text, c: ^Cell) -> Plain_Text_Result {
 	if !stamp_less(t.base, c.stamp) {
 		return .Same
@@ -143,7 +129,6 @@ plain_text_apply :: proc(t: ^Plain_Text, c: ^Cell) -> Plain_Text_Result {
 	return .Same
 }
 
-// Applies a suffix of a piece still being written. Gaps are ignored: the sealed piece will follow.
 plain_text_live :: proc(t: ^Plain_Text, piece: u64, offset: int, bytes: []byte) -> Plain_Text_Result {
 	p := t.pieces[piece]
 	if p.stamp != {} || piece == t.open || piece == 0 || offset > p.fed || offset + len(bytes) <= p.fed {
@@ -160,17 +145,16 @@ plain_text_live :: proc(t: ^Plain_Text, piece: u64, offset: int, bytes: []byte) 
 plain_text_piece :: proc(t: ^Plain_Text, id: u64, stamp: Stamp, ops: []byte) -> Plain_Text_Result {
 	id := id
 	if id == 0 {
-		return .Same // the edge of the document is nobody's piece
+		return .Same
 	}
 	if id == t.open {
-		return .Rebuild // a sealed piece cannot claim the writer's own open piece
+		return .Rebuild
 	}
 	p, known := t.pieces[id]
 	if known && p.stamp == stamp {
 		return .Same
 	}
 	if known && p.stamp != {} {
-		// Two writers were once one machine. The earlier stamp keeps the name.
 		if stamp_less(stamp, p.stamp) {
 			return .Rebuild
 		}
@@ -187,7 +171,7 @@ plain_text_piece :: proc(t: ^Plain_Text, id: u64, stamp: Stamp, ops: []byte) -> 
 		p = {}
 	}
 	if p.fed > len(ops) || string(p.shown[:]) != string(ops[:p.fed]) {
-		return .Rebuild // what was seen live is not what was sealed
+		return .Rebuild
 	}
 	delete(p.shown)
 	p.shown = {}
@@ -208,7 +192,6 @@ plain_text_piece :: proc(t: ^Plain_Text, id: u64, stamp: Stamp, ops: []byte) -> 
 	return .Changed
 }
 
-// Resumes pieces that were waiting for one another.
 @(private)
 plain_text_retry :: proc(t: ^Plain_Text) {
 	for i := 0; i < len(t.waiting); {
@@ -223,7 +206,6 @@ plain_text_retry :: proc(t: ^Plain_Text) {
 	}
 }
 
-// Integrates operations in order until one refers to what is not here yet. Returns the bytes consumed.
 @(private)
 plain_text_ops :: proc(t: ^Plain_Text, id: u64, ops: []byte) -> int {
 	r := Reader{buf = ops}
@@ -306,13 +288,11 @@ plain_write_ref :: proc(w: ^[dynamic]byte, id: u64, ref: Plain_Ref) {
 	}
 }
 
-// Index of the span holding an element that is known to exist.
 @(private)
 plain_text_find :: proc(t: ^Plain_Text, ref: Plain_Ref) -> int {
 	holds :: #force_inline proc(s: ^Plain_Span, ref: Plain_Ref) -> bool {
 		return s.id.piece == ref.piece && ref.offset - s.id.offset < s.len && ref.offset >= s.id.offset
 	}
-	// Edits cluster.
 	for i in max(t.hint - 2, 0) ..< min(t.hint + 3, len(t.spans)) {
 		if holds(&t.spans[i], ref) {
 			return i
@@ -327,7 +307,6 @@ plain_text_find :: proc(t: ^Plain_Text, ref: Plain_Ref) -> int {
 	return -1
 }
 
-// Splits span i so that its first n bytes stand alone.
 @(private)
 plain_text_split :: proc(t: ^Plain_Text, i: int, n: u32) {
 	if n == 0 || n >= t.spans[i].len {
@@ -342,7 +321,6 @@ plain_text_split :: proc(t: ^Plain_Text, i: int, n: u32) {
 	inject_at(&t.spans, i + 1, tail)
 }
 
-// Index of the span ending with ref, split so that one does; -1 for the document's start.
 @(private)
 plain_text_left :: proc(t: ^Plain_Text, ref: Plain_Ref) -> int {
 	if ref.piece == 0 {
@@ -353,7 +331,6 @@ plain_text_left :: proc(t: ^Plain_Text, ref: Plain_Ref) -> int {
 	return i
 }
 
-// Index of the span beginning with ref; the number of spans for the document's end.
 @(private)
 plain_text_right :: proc(t: ^Plain_Text, ref: Plain_Ref) -> int {
 	if ref.piece == 0 {
@@ -367,7 +344,6 @@ plain_text_right :: proc(t: ^Plain_Text, ref: Plain_Ref) -> int {
 	return i
 }
 
-// Whether one element hangs beneath another, however far down.
 @(private)
 plain_below :: proc(t: ^Plain_Text, x, a: Plain_Ref) -> bool {
 	if x.piece == 0 {
@@ -385,7 +361,6 @@ plain_below :: proc(t: ^Plain_Text, x, a: Plain_Ref) -> bool {
 	return false
 }
 
-// What hangs beneath an element and has another beneath it, or is it.
 @(private)
 plain_child :: proc(t: ^Plain_Text, x, a: Plain_Ref) -> Plain_Ref {
 	at := x
@@ -418,10 +393,8 @@ plain_text_insert_run :: proc(t: ^Plain_Text, id: u64, bytes: []byte, left, righ
 	element :: proc(t: ^Plain_Text, span, at: int) -> Plain_Ref {
 		return {t.spans[span].id.piece, t.spans[span].id.offset + u32(at)}
 	}
-	// Where it goes: before an element, as a span and an offset into it.
 	span, at := len(t.spans), 0
 	if under {
-		// Going back from the parent: past its left children that come after it, each with all beneath it.
 		span = plain_text_right(t, parent)
 		for {
 			ps, pa := span, at - 1
@@ -439,7 +412,6 @@ plain_text_insert_run :: proc(t: ^Plain_Text, id: u64, bytes: []byte, left, righ
 			span, at = ps, pa
 		}
 	} else {
-		// Going on from the parent: past its right children that come before it.
 		span = plain_text_left(t, parent) + 1
 		for span < len(t.spans) {
 			e := element(t, span, at)
@@ -456,7 +428,6 @@ plain_text_insert_run :: proc(t: ^Plain_Text, id: u64, bytes: []byte, left, righ
 		plain_text_split(t, span, u32(at))
 		span += 1
 	}
-	// A run that continues the one before it, in the tree, the document and in memory, joins it.
 	if span > 0 {
 		b := &t.spans[span - 1]
 		if !under && parent == {id, run.id.offset - 1} && b.id.piece == id && b.id.offset + b.len == run.id.offset && b.at + b.len == run.at && !b.dead {
@@ -482,7 +453,6 @@ plain_text_kill :: proc(t: ^Plain_Text, first: Plain_Ref, count: u32) {
 	}
 }
 
-// The visible text, appended.
 plain_text_read :: proc(t: ^Plain_Text, into: ^[dynamic]byte) {
 	for s in t.spans {
 		if !s.dead {
@@ -499,15 +469,11 @@ plain_text_len :: proc(t: ^Plain_Text) -> (n: int) {
 	return
 }
 
-// ---------------------------------------------------------------- writing
-
-// Types bytes at a visible position. `fresh` names the piece this begins, if none is open.
 plain_text_insert :: proc(t: ^Plain_Text, pos: int, bytes: []byte, fresh: u64) {
 	if len(bytes) == 0 {
 		return
 	}
 	plain_text_begin(t, fresh)
-	// The element before the position, and whatever follows it, living or dead.
 	left, right: Plain_Ref
 	seen := 0
 	i := 0
@@ -541,7 +507,6 @@ plain_text_insert :: proc(t: ^Plain_Text, pos: int, bytes: []byte, fresh: u64) {
 	plain_text_insert_run(t, t.open, bytes, left, right)
 }
 
-// Deletes visible bytes.
 plain_text_delete :: proc(t: ^Plain_Text, pos, count: int, fresh: u64) {
 	if count <= 0 {
 		return
@@ -580,14 +545,12 @@ plain_text_begin :: proc(t: ^Plain_Text, fresh: u64) {
 	}
 }
 
-// What has been written since the last call, as a live suffix.
 @(require_results)
 plain_text_flush :: proc(t: ^Plain_Text) -> (piece: u64, offset: int, bytes: []byte) {
 	defer t.flushed = len(t.ops)
 	return t.open, t.flushed, t.ops[t.flushed:]
 }
 
-// Ends the open piece, yielding the open body of its cell, in temporary memory.
 @(require_results)
 plain_text_close :: proc(t: ^Plain_Text, stamp: Stamp) -> (body: []byte, ok: bool) {
 	if t.open == 0 {
@@ -605,4 +568,3 @@ plain_text_close :: proc(t: ^Plain_Text, stamp: Stamp) -> (body: []byte, ok: boo
 	clear(&t.ops)
 	return w[:], true
 }
-

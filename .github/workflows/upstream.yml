@@ -1,14 +1,4 @@
 name: upstream
-# Each night, two things of the Odin we build with, against the release we pin (in odin.toml) as the
-# control, the newest Odin release and the newest nightly:
-# - suite: ./x check and ./x test, on all three platforms, built with each. A failure with the release or the nightly
-#   is ours to deal with before we move the pin to it (docs/odin.md), and fails the run loudly.
-# - repros: each of tests/upstream, of what upstream gets wrong outside core:nbio that we work round (core:net, core:os),
-#   on the platforms it means something on. Against stock with the pinned release it must still say BROKEN (the
-#   control: else the repro shows nothing any more): failing fails the run. Against stock with the nightly it is
-#   information only, never red: "FIXED UPSTREAM" says what we may simplify. core:nbio's repros, and our nbio against
-#   them, are odinlibs', whose own workflow runs them each night.
-# What each said is in the run's summary. tests/upstream/run.sh says what each repro is held to.
 on:
   schedule:
     - cron: "41 4 * * *"
@@ -30,7 +20,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      # opm, nbio for what a repro reads back (in .opm/pkg), and the release odin.toml pins.
       - uses: ./.github/actions/opm
       - name: repros
         run: |
@@ -44,7 +33,7 @@ jobs:
           failed=
           for d in $(ls tests/upstream); do
             [ -f "tests/upstream/$d/main.odin" ] || continue
-            grep -Eq "^// Platform:(.*[ ,])? *$here *(,|$)" "tests/upstream/$d/main.odin" || continue
+            sed -n 's/^#+build //p' "tests/upstream/$d/main.odin" | tr ',' '\n' | tr -d ' ' | grep -qx "$here" || continue
             echo "::group::$d"
             tests/upstream/run.sh "$d" pinned || failed="$failed $d:pinned"
             ODIN="$latest" tests/upstream/run.sh "$d" latest
@@ -68,7 +57,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      # opm and what odin.toml depends on, and the release it pins: on PATH, but where another is put before it below.
       - uses: ./.github/actions/opm
       - if: matrix.odin == 'release'
         uses: laytan/setup-odin@v2
@@ -111,11 +99,10 @@ jobs:
       - run: ./x test
       - if: runner.os == 'Linux'
         run: ./x selftest
-      # Loudly: an annotation on the run, and a line in its summary, naming the toolchain that broke what.
       - if: failure()
         run: |
           version=$(odin version | sed 's/.* version //')
-          echo "::error title=ZSP does not pass with Odin ${{ matrix.odin }} ($version) on $RUNNER_OS::./x check, ./x test or ./x selftest failed with it: see this job's log and its logs artifact. The pin is not to move to it until this passes (docs/odin.md)."
+          echo "::error title=ZSP does not pass with Odin ${{ matrix.odin }} ($version) on $RUNNER_OS::./x check, ./x test or ./x selftest failed with it: see this job's log and its logs artifact. The pin is not to move to it until this passes (README.md, Working on it)."
           echo "- **FAILED**: the suite on $RUNNER_OS with ${{ matrix.odin }} ($version). The pin is not to move to it until it passes." >>"$GITHUB_STEP_SUMMARY"
       - if: failure()
         uses: actions/upload-artifact@v4

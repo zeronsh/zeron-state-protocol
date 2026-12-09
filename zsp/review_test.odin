@@ -6,9 +6,6 @@ import "core:slice"
 import "core:crypto"
 import "core:testing"
 
-// Each a reproduction from adversarial review, kept so that what it found stays found.
-
-// What comes on lanes before the session is ready is bounded, as what comes on its own stream is.
 @(test)
 review_lane_input_before_ready_is_bounded :: proc(t: ^testing.T) {
 	state := seeded(101)
@@ -35,7 +32,6 @@ review_lane_input_before_ready_is_bounded :: proc(t: ^testing.T) {
 	testing.expectf(t, !ok && held <= MAX_FRAME + 16, "%d bytes held before the session was ready (ok %v)", held, ok)
 }
 
-// A lane whose other end has finished it, and on which no call goes on, is over here too.
 @(test)
 review_lane_with_no_call_is_let_go :: proc(t: ^testing.T) {
 	state := seeded(102)
@@ -61,7 +57,6 @@ review_lane_with_no_call_is_let_go :: proc(t: ^testing.T) {
 @(private, thread_local)
 lane_called: int
 
-// Calls that came whole on a lane the other end finished before the session was ready are answered once it is.
 @(test)
 review_lane_finished_before_ready_is_taken :: proc(t: ^testing.T) {
 	state := seeded(104)
@@ -71,7 +66,7 @@ review_lane_finished_before_ready_is_taken :: proc(t: ^testing.T) {
 	defer sim_destroy(&s)
 	sim_level(&s)
 	a, b := s.nodes[0], s.nodes[1]
-	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {_ = draft_scope(d)})) // so that b waits for it
+	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {_ = draft_scope(d)}))
 	lane_called = 0
 	b.node.host.method = proc(_: rawptr, call: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {
 		lane_called += 1
@@ -105,7 +100,6 @@ review_lane_finished_before_ready_is_taken :: proc(t: ^testing.T) {
 	frame_end(&w, at)
 	testing.expect(t, session_lane_input(sb, 2, URGENCY, w[:]))
 	session_lane_heard(sb, 2, given_up = false)
-	// And on another, a whole call and then a frame cut short: the call is taken, and what was cut short ends the lane.
 	clear(&w)
 	at = frame_begin(&w, .Call)
 	write_varint(&w, 2)
@@ -115,7 +109,7 @@ review_lane_finished_before_ready_is_taken :: proc(t: ^testing.T) {
 	write_bytes(&w, nil)
 	append(&w, "again")
 	frame_end(&w, at)
-	append(&w, 9, u8(Message.Flow), 2 << 1 | CALLER) // of nine bytes, three
+	append(&w, 9, u8(Message.Flow), 2 << 1 | CALLER)
 	testing.expect(t, session_lane_input(sb, 6, URGENCY, w[:]))
 	session_lane_heard(sb, 6, given_up = false)
 	testing.expect(t, !sb.ready && lane_called == 0)
@@ -130,7 +124,6 @@ review_lane_finished_before_ready_is_taken :: proc(t: ^testing.T) {
 	testing.expect_value(t, sb.lane_held, 0)
 }
 
-// A relay holds no more than LINK_QUEUE for a device, whatever kind of signal, however large.
 @(test)
 review_relay_signals_are_bounded :: proc(t: ^testing.T) {
 	for kind in ([]Post{.Link, .Plain}) {
@@ -165,8 +158,6 @@ review_relay_signals_are_bounded :: proc(t: ^testing.T) {
 	}
 }
 
-// A burst of a link's packets that comes all in one read is forwarded whole when the pipe onward takes it at once: a
-// relay drops only what would wait, not what came together.
 @(test)
 review_relay_burst_is_forwarded :: proc(t: ^testing.T) {
 	state := seeded(104)
@@ -189,7 +180,6 @@ review_relay_burst_is_forwarded :: proc(t: ^testing.T) {
 	@(static) forwarded: int
 	forwarded = 0
 	relay.node.host.flush = proc(data: rawptr, s: ^Session) {
-		// A pipe that takes everything at once, as loopback does.
 		out := session_queued(s)
 		forwarded += len(out)
 		session_sent(s, len(out))
@@ -197,7 +187,7 @@ review_relay_burst_is_forwarded :: proc(t: ^testing.T) {
 	defer relay.node.host.flush = nil
 	packet := make([]byte, 8000, context.temp_allocator)
 	w := make([dynamic]byte, context.temp_allocator)
-	COUNT :: 64 // half a MiB, twice what a relay holds for anyone
+	COUNT :: 64
 	for _ in 0 ..< COUNT {
 		at := frame_begin(&w, .Signal)
 		append(&w, ..b.keys.device[:])
@@ -210,8 +200,6 @@ review_relay_burst_is_forwarded :: proc(t: ^testing.T) {
 	testing.expectf(t, forwarded >= COUNT * len(packet), "forwarded %d of %d", forwarded, COUNT * len(packet))
 }
 
-// Round 2. What a relay sends onward in the midst of a session's work is whole frames: the changes of a watch let go
-// of, still being gathered, are closed first, and nothing is left pointing past what was sent.
 @(test)
 review_relay_flush_takes_whole_frames :: proc(t: ^testing.T) {
 	state := seeded(201)
@@ -267,7 +255,6 @@ review_relay_flush_takes_whole_frames :: proc(t: ^testing.T) {
 	append(&sig, ..filler)
 	frame_end(&sig, sat)
 	_ = session_input(to_a, sig[:])
-	// All that went, and all that is left, parses as whole frames.
 	append(&taken, ..session_output(to_b))
 	r := Reader{buf = taken[:]}
 	for r.pos < len(r.buf) && !r.bad {
@@ -278,8 +265,6 @@ review_relay_flush_takes_whole_frames :: proc(t: ^testing.T) {
 	testing.expect(t, !r.bad, "what went onward is not whole frames")
 }
 
-// Round 2. What lanes given up held is no longer counted against what lanes may hold: calls cut short, however many,
-// do not use up what a healthy one needs.
 @(test)
 review_lanes_given_up_hold_nothing :: proc(t: ^testing.T) {
 	state := seeded(202)
@@ -307,9 +292,6 @@ review_lanes_given_up_hold_nothing :: proc(t: ^testing.T) {
 	testing.expectf(t, ok && !b_sess.closing && b_sess.lane_held == len(partial), "held %d, ok %v, closing %v", b_sess.lane_held, ok, b_sess.closing)
 }
 
-// Round 8. A signal a relay drops for a session with too much waiting leaves no frame of that session's open, to be
-// cut short in place and then rolled back over by a step that missed in a lazy store: what the peer is sent stays
-// whole frames, and the change it was owed comes.
 @(test)
 review_dropped_signal_leaves_frames_whole :: proc(t: ^testing.T) {
 	state := seeded(801)
@@ -369,7 +351,6 @@ review_dropped_signal_leaves_frames_whole :: proc(t: ^testing.T) {
 		frame_end(&sig, sat)
 		testing.expect(t, session_input(to_a, sig[:]))
 	}
-	// One small change, owed to b.
 	s.now += 3
 	a.node.now = sim_now(&s, a)
 	small_row := node_id(&a.node, 1)
@@ -389,7 +370,6 @@ review_dropped_signal_leaves_frames_whole :: proc(t: ^testing.T) {
 		}
 		node_retry(&relay.node)
 	}
-	// A signal that takes b's session past what a relay holds for it: dropped.
 	sig := make([dynamic]byte, context.temp_allocator)
 	sat := frame_begin(&sig, .Signal)
 	append(&sig, ..b.keys.device[:])
@@ -397,7 +377,6 @@ review_dropped_signal_leaves_frames_whole :: proc(t: ^testing.T) {
 	append(&sig, ..make([]byte, 9000, context.temp_allocator))
 	frame_end(&sig, sat)
 	testing.expect(t, session_input(to_a, sig[:]))
-	// Then a frame on b's session that answers in part and misses in part, so is rolled back.
 	forget(relay, r)
 	want := make([dynamic]byte, context.temp_allocator)
 	wat := frame_begin(&want, .Want)
@@ -431,8 +410,6 @@ review_dropped_signal_leaves_frames_whole :: proc(t: ^testing.T) {
 	testing.expectf(t, ok && whole && !rd.bad && has, "frames whole %v, b has the change %v", whole && !rd.bad, has)
 }
 
-// A store not yet held to its roster resumes with it, whatever roster.old says: the one before it, which says what
-// it changed; or the same one, which says nothing, as hosts once kept it at every start.
 @(test)
 review_resume_with_the_same_roster_before :: proc(t: ^testing.T) {
 	mine, root: Key32
@@ -471,9 +448,6 @@ review_resume_with_the_same_roster_before :: proc(t: ^testing.T) {
 @(private, thread_local)
 reached: ^Session
 
-// Calls a host makes on a session it has begun for them, before it is ready, as through a relay before the link is
-// open, wait there until it is: what they say is then had after the roster that makes the other end ready, however
-// much they say and in whatever order the pipe allows. None is lost, nor the session failed, for an honest caller.
 @(test)
 review_calls_said_before_ready_wait_for_it :: proc(t: ^testing.T) {
 	for lanes in ([]bool{true, false}) {
@@ -484,7 +458,7 @@ review_calls_said_before_ready_wait_for_it :: proc(t: ^testing.T) {
 		defer sim_destroy(&s)
 		sim_level(&s)
 		a, b := s.nodes[0], s.nodes[1]
-		testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {_ = draft_scope(d)})) // so that b waits for it
+		testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {_ = draft_scope(d)}))
 		lane_called = 0
 		b.node.host.method = proc(_: rawptr, call: u64, _: Caller_Info, _: Scope, _: string, _: []byte) -> Maybe(Call_Fault) {
 			lane_called += 1
@@ -509,13 +483,11 @@ review_calls_said_before_ready_wait_for_it :: proc(t: ^testing.T) {
 		reached = sa
 		a.node.host.reach = proc(_: rawptr, _: Key32) -> ^Session {return reached}
 		body := make([]byte, CALL_WINDOW, context.temp_allocator)
-		calls :: 15 // up to CALL_BACKLOG, all told
+		calls :: 15
 		for _ in 0 ..< calls {
 			testing.expect(t, node_call_method(&a.node, b.keys.device, 1, "ping", body, urgency = 1) != 0)
 		}
 		testing.expect(t, !sa.ready)
-		// Each way, all of the session's own stream that is ready, then of each lane all that the pipe may deliver: once
-		// what it comes after has been, and ahead of what the session says after that, as an urgent lane goes.
 		said: [2]u64
 		pass :: proc(from, to: ^Session, said: ^u64) {
 			for l in session_lanes(from) {
@@ -538,8 +510,7 @@ review_calls_said_before_ready_wait_for_it :: proc(t: ^testing.T) {
 		for _ in 0 ..< 6 {
 			pass(sa, sb, &said[0])
 			pass(sb, sa, &said[1])
-			pass(sa, sb, &said[0]) // what a's own stream said lets its lanes go
-			// Nothing of an honest caller's ever waits on a lane for the session to be ready: what makes it so is had first.
+			pass(sa, sb, &said[0])
 			testing.expectf(t, sb.lane_held == 0, "lanes %v: %d bytes waiting on lanes", lanes, sb.lane_held)
 		}
 		testing.expectf(t, sb.fault == .None && sa.fault == .None, "lanes %v: b's end %v, a's %v", lanes, sb.fault, sa.fault)
@@ -548,9 +519,6 @@ review_calls_said_before_ready_wait_for_it :: proc(t: ^testing.T) {
 	}
 }
 
-// A watch asked for again while its comparison is on its way begins another, under another name: the watcher's reply to
-// the one before, still to come, says nothing of the one now. Taken for it, it would have the window, as asked for
-// now, said to be level with none of what it now covers sent. (Neon 2's review, on main since #19.)
 @(test)
 review_a_reply_to_a_comparison_begun_again_goes_for_nothing :: proc(t: ^testing.T) {
 	state := seeded(140)
@@ -566,7 +534,6 @@ review_a_reply_to_a_comparison_begun_again_goes_for_nothing :: proc(t: ^testing.
 	ui := sim_client(&s, x)
 	defer session_close(ui)
 	sim_drain(ui)
-	// The client says it holds something of the window, not what this end holds: they compare.
 	watch :: proc(t: ^testing.T, ui: ^Session, lo, hi: Key) -> (name: u64) {
 		f: [dynamic]byte
 		defer delete(f)
@@ -592,7 +559,6 @@ review_a_reply_to_a_comparison_begun_again_goes_for_nothing :: proc(t: ^testing.
 		testing.expect(t, name != 0, "nothing was compared: the test does not test")
 		return
 	}
-	// A reply that agrees with everything; and whether the window was then said to be level.
 	agree :: proc(t: ^testing.T, ui: ^Session, name: u64, lo: Key) -> (level: bool) {
 		f: [dynamic]byte
 		defer delete(f)
@@ -612,17 +578,12 @@ review_a_reply_to_a_comparison_begun_again_goes_for_nothing :: proc(t: ^testing.
 		return
 	}
 	one := watch(t, ui, list_lo(list), {list[0], list[1], 10, 0, 0})
-	two := watch(t, ui, list_lo(list), list_hi(list)) // before the client has replied to the first
+	two := watch(t, ui, list_lo(list), list_hi(list))
 	testing.expect(t, one != two, "the comparison begun again is called as the one before")
 	testing.expect(t, !agree(t, ui, one, list_lo(list)), "the window was said to be level by a reply to what it was before")
 	testing.expect(t, agree(t, ui, two, list_lo(list)), "the window was not said to be level by a reply to what it is")
 }
 
-// Cells a partial replica holds of a row it has no placement of are seen by nobody, and compared by nobody; once the
-// placement comes, and they are seen, they may be what no full replica holds (who gave them lost them since). Told to
-// its full peers only as a change, they are lost should that change be missed, as by a session that fell off a ring of
-// changes it took more of at once than it holds: the outbox names the row, and offers it until it is acknowledged.
-// (The crash sweep's network_converges seed 2800023 and network_converges_through_slow_relays seed 70200093.)
 @(test)
 review_cells_seen_once_placed_reach_a_full_replica :: proc(t: ^testing.T) {
 	state := seeded(138)
@@ -631,7 +592,6 @@ review_cells_seen_once_placed_reach_a_full_replica :: proc(t: ^testing.T) {
 	sim_init(t, &s, full = 2, partial = 1, relays = 0, ring = 8)
 	defer sim_destroy(&s)
 	f, gone, p := s.nodes[0], s.nodes[1], s.nodes[2]
-	// A row on the full replica, among more than the partial one's ring holds changes of.
 	row := node_id(&f.node, 1)
 	body: [24]byte
 	put_u64(body[:], 1 << 32 | 5)
@@ -640,14 +600,12 @@ review_cells_seen_once_placed_reach_a_full_replica :: proc(t: ^testing.T) {
 	for i in 1 ..< 40 {
 		sim_put(&s, f, u64(i))
 	}
-	// A piece of it, written elsewhere, that the partial one was given alone, and that whoever wrote it no longer holds.
 	stamp := node_stamp(&gone.node)
 	testing.expect(t, node_write(&gone.node, {{row, DATA + 9, .Piece, stamp, transmute([]byte)string("p")}}))
 	piece, ok := store_cell(&gone.node.store, row, DATA + 9, .Piece, stamp)
 	testing.expect(t, ok)
 	testing.expect_value(t, store_commit(&p.node.store, {piece}, origin = 99), 1)
 	testing.expect_value(t, row_places(&p.node.store, row).count, 0)
-	// The partial one looks at the list: the row comes to it, and with it, what it held of it is seen.
 	sim_link(&s, 2, 0)
 	sim_settle(&s)
 	ui := sim_client(&s, p)
@@ -663,8 +621,6 @@ review_cells_seen_once_placed_reach_a_full_replica :: proc(t: ^testing.T) {
 	testing.expect(t, p.node.outbox.root == 0, "what the full replica took is still offered")
 }
 
-// However many rows are seen at once so, each is named in the outbox once, and let go of as soon as a full replica
-// acknowledges it: the outbox holds no more than the rows seen, and nothing once they are taken.
 @(test)
 review_rows_seen_at_once_are_let_go_of_once_taken :: proc(t: ^testing.T) {
 	state := seeded(139)
@@ -729,10 +685,6 @@ review_rows_seen_at_once_are_let_go_of_once_taken :: proc(t: ^testing.T) {
 	}
 }
 
-// Cells a partial replica held of a row before it was placed, and then lost power before a full replica took them: the
-// outbox it named the row in is as it was last written down, before, and replay names the row again, as the store
-// opens, once there is a roster to judge it by. Without that, only a client asking for the window again would have it
-// compared, and found. (Claude reviewer's review of #88 at 5433fd0.)
 @(test)
 cells_seen_then_lost_to_a_crash_are_offered_again :: proc(t: ^testing.T) {
 	for rewatch in ([]bool{true, false}) {
@@ -755,13 +707,12 @@ cells_seen_then_lost_to_a_crash_are_offered_again :: proc(t: ^testing.T) {
 		piece, ok := store_cell(&gone.node.store, row, DATA + 9, .Piece, stamp)
 		testing.expect(t, ok)
 		testing.expect_value(t, store_commit(&p.node.store, {piece}, origin = 99), 1)
-		testing.expect(t, store_sync(&p.node.store) && store_checkpoint(&p.node.store)) // the orphan, checkpointed
+		testing.expect(t, store_sync(&p.node.store) && store_checkpoint(&p.node.store))
 		sim_link(&s, 2, 0)
 		sim_settle(&s)
 		ui := sim_client(&s, p)
 		list := List{1 << 32 | 5, 5}
 		sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true})
-		// Until the row is placed at the partial replica, and no further.
 		placed := false
 		for round := 0; round < 1000 && !placed; round += 1 {
 			for l in s.links {
@@ -777,7 +728,6 @@ cells_seen_then_lost_to_a_crash_are_offered_again :: proc(t: ^testing.T) {
 			sim_drain(ui)
 		}
 		testing.expect(t, placed, "the row never came to the partial replica: the test does not test")
-		// Power lost: the log as synced, and nothing checkpointed since the orphan.
 		testing.expect(t, store_sync(&p.node.store))
 		session_close(ui)
 		for len(s.links) > 0 {
@@ -810,12 +760,6 @@ cells_seen_then_lost_to_a_crash_are_offered_again :: proc(t: ^testing.T) {
 	}
 }
 
-// Cells held so of a scope that is not signed, which the partial replica may not write: no peer would take them from
-// it, and no full replica may ever hold them by it. They are let go of as the row is placed, rather than kept as what
-// the partial replica alone holds; what of them a full replica holds comes again, as the rest of the row does. (A state
-// no real roster makes, live: Write is taken away here in memory, on both sides. A roster that takes the grant away
-// rotates the scope's key, and then nothing of the scope is taken at all. So this holds the rule as defence in depth;
-// cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of is the way real rosters reach it.)
 @(test)
 cells_seen_that_none_would_take_are_let_go_of :: proc(t: ^testing.T) {
 	state := seeded(142)
@@ -829,10 +773,9 @@ cells_seen_that_none_would_take_are_let_go_of :: proc(t: ^testing.T) {
 	put_u64(body[:], 1 << 32 | 5)
 	put_u64(body[8:], 5)
 	testing.expect(t, node_write(&f.node, {{row, PLACE, .Place, node_stamp(&f.node), body[:]}, {row, DATA, .Value, node_stamp(&f.node), transmute([]byte)string("v")}}))
-	// Two pieces it was given alone: one the full replica holds, and one nobody else does.
 	held_stamp := node_stamp(&f.node)
 	testing.expect(t, node_write(&f.node, {{row, DATA + 9, .Piece, held_stamp, transmute([]byte)string("h")}}))
-	gone.node.now, gone.node.clock = f.node.now, max(gone.node.clock, f.node.clock) // nothing is older than its row
+	gone.node.now, gone.node.clock = f.node.now, max(gone.node.clock, f.node.clock)
 	lone_stamp := node_stamp(&gone.node)
 	testing.expect(t, node_write(&gone.node, {{row, DATA + 9, .Piece, lone_stamp, transmute([]byte)string("p")}}))
 	for x in ([]struct {
@@ -843,10 +786,9 @@ cells_seen_that_none_would_take_are_let_go_of :: proc(t: ^testing.T) {
 		testing.expect(t, ok)
 		testing.expect_value(t, store_commit(&p.node.store, {c}, origin = 99), 1)
 	}
-	// Scope 1 is not signed; and the partial replica may read it, not write it.
 	info := roster_scope(&p.node.roster, 1)
 	testing.expect(t, info != nil && .Signed not_in info.flags)
-	for x in ([]^Sim_Node{p, f}) { // as it says, and as the full replica takes it
+	for x in ([]^Sim_Node{p, f}) {
 		m := roster_member(&x.node.roster, p.keys.device)
 		for &g in m.grants {
 			if g.scope == 1 {
@@ -874,9 +816,6 @@ cells_seen_that_none_would_take_are_let_go_of :: proc(t: ^testing.T) {
 	testing.expect(t, !f_lone, "the full replica took what the partial one may not give")
 }
 
-// And where the placement came alone, as a change that takes the row to be held already: what of the cells let go of its
-// sender holds, it is asked for, and sends again; what it does not hold is not had again. (As above, a state only
-// memory makes.)
 @(test)
 cells_seen_that_none_would_take_by_a_change_are_asked_for :: proc(t: ^testing.T) {
 	state := seeded(143)
@@ -893,7 +832,7 @@ cells_seen_that_none_would_take_by_a_change_are_asked_for :: proc(t: ^testing.T)
 	testing.expect(t, node_write(&f.node, {{row, PLACE, .Place, place_stamp, body[:]}}))
 	held_stamp := node_stamp(&f.node)
 	testing.expect(t, node_write(&f.node, {{row, DATA + 9, .Piece, held_stamp, transmute([]byte)string("h")}}))
-	gone.node.now, gone.node.clock = f.node.now, max(gone.node.clock, f.node.clock) // nothing is older than its row
+	gone.node.now, gone.node.clock = f.node.now, max(gone.node.clock, f.node.clock)
 	lone_stamp := node_stamp(&gone.node)
 	testing.expect(t, node_write(&gone.node, {{row, DATA + 9, .Piece, lone_stamp, transmute([]byte)string("p")}}))
 	for x in ([]struct {
@@ -914,7 +853,6 @@ cells_seen_that_none_would_take_by_a_change_are_asked_for :: proc(t: ^testing.T)
 	}
 	sim_link(&s, 2, 0)
 	sim_settle(&s)
-	// The placement alone, from the full replica, as a change would bring it.
 	place, ok := store_cell(&f.node.store, row, PLACE, .Place, place_stamp)
 	testing.expect(t, ok)
 	testing.expect_value(t, node_commit(&p.node, {place}, s.links[0].a), 1)
@@ -925,10 +863,6 @@ cells_seen_that_none_would_take_by_a_change_are_asked_for :: proc(t: ^testing.T)
 	testing.expect(t, held, "what the full replica holds of it was not asked for again")
 }
 
-// What replay finds so, in a scope the partial replica may not write, is let go of whole: which of those cells came
-// again with the placement it cannot tell. So the first full replica it reaches is asked for the row, as holding the rest,
-// and what of them that one holds comes again. (Claude reviewer's re-check of #88 at 9242f67. A quick check of what
-// node_take does, Write taken away in memory: see cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of for real.)
 @(test)
 cells_let_go_of_on_replay_are_asked_for :: proc(t: ^testing.T) {
 	state := seeded(142)
@@ -944,7 +878,7 @@ cells_let_go_of_on_replay_are_asked_for :: proc(t: ^testing.T) {
 	testing.expect(t, node_write(&f.node, {{row, PLACE, .Place, node_stamp(&f.node), body[:]}, {row, DATA, .Value, node_stamp(&f.node), transmute([]byte)string("v")}}))
 	held_stamp := node_stamp(&f.node)
 	testing.expect(t, node_write(&f.node, {{row, DATA + 9, .Piece, held_stamp, transmute([]byte)string("h")}}))
-	gone.node.now, gone.node.clock = f.node.now, max(gone.node.clock, f.node.clock) // nothing is older than its row
+	gone.node.now, gone.node.clock = f.node.now, max(gone.node.clock, f.node.clock)
 	lone_stamp := node_stamp(&gone.node)
 	testing.expect(t, node_write(&gone.node, {{row, DATA + 9, .Piece, lone_stamp, transmute([]byte)string("p")}}))
 	for x in ([]struct {
@@ -974,11 +908,9 @@ cells_let_go_of_on_replay_are_asked_for :: proc(t: ^testing.T) {
 	session_close(ui)
 	sim_settle(&s)
 	held := cell_key(row, DATA + 9, .Piece, held_stamp)
-	// What replay finds as the placement is applied again, dealt with as node_take does once there is a roster.
 	node_revealed(&p.node, {held, cell_key(row, DATA + 9, .Piece, lone_stamp)})
 	_, kept := tree_get(&p.node, p.node.cells, held)
 	testing.expect(t, !kept, "nothing was let go of: the test does not test")
-	// And the full replica reached again.
 	for len(s.links) > 0 {
 		sim_cut(&s, 0)
 	}
@@ -989,11 +921,6 @@ cells_let_go_of_on_replay_are_asked_for :: proc(t: ^testing.T) {
 	testing.expect(t, len(p.node.rewant) == 0, "what was asked for is still to be asked")
 }
 
-// With real rosters, the one way a partial replica comes to hold cells it held before their row was placed in a scope
-// that is not signed and that it may not write: its grant there revoked, the roster kept (as node_take keeps it first),
-// and power lost before the checkpoint after it, the reveal not yet checkpointed. Replay then finds them under the
-// revoking roster: they are let go of, the row is wanted of the first full replica reached, and nothing a full replica
-// holds is lost. (Live, the revoking roster takes the scope's key with it, and cell_welcome refuses every cell of it.)
 @(test)
 cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of :: proc(t: ^testing.T) {
 	state := seeded(142)
@@ -1021,7 +948,6 @@ cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of :: proc(t: ^testing.T)
 		testing.expect_value(t, store_commit(&p.node.store, {c}, origin = 99), 1)
 	}
 	testing.expect(t, store_sync(&p.node.store) && store_checkpoint(&p.node.store))
-	// The roster that ends the partial replica's grant in scope 1, which it stays a member by scope 2.
 	f.node.now = sim_now(&s, f)
 	d := draft_from(&f.node.roster, max(f.node.clock, f.node.now << 16))
 	d.random = sim_random
@@ -1034,18 +960,15 @@ cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of :: proc(t: ^testing.T)
 	ui := sim_client(&s, p)
 	list := List{1 << 32 | 5, 5}
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true})
-	// Placed, and its cells seen, while it may still write.
 	sim_settle(&s)
 	sim_drain(ui)
 	sim_settle(&s)
 	placed := row_places(&p.node.store, row).count > 0
-	// The roster kept, as node_take keeps it first, and power lost before the checkpoint after it.
 	delete(p.roster_old)
 	p.roster_old = p.roster
 	p.roster = slice.clone(bytes)
 	_, live_lone := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, lone_stamp))
 	_, live_held := tree_get(&p.node, p.node.cells, cell_key(row, DATA + 9, .Piece, held_stamp))
-	// Power lost: the log synced, nothing checkpointed since the orphans; the revoking roster kept.
 	testing.expect(t, store_sync(&p.node.store))
 	session_close(ui)
 	for len(s.links) > 0 {
@@ -1079,34 +1002,28 @@ signalled: struct {
 	links, plain: int,
 }
 
-// A member passes another a signal only where both hold what its kind needs in a scope they share: .Call for a link's
-// packet, which carries calls, and any right for a plain one, which asks for a direct link. A member only in a scope of
-// its own reaches nobody else's host with either, the relay passing on neither, nor the other taking either
-// from a relay that did; and those who share a scope go on as before (Neon 3, relay #5).
 @(test)
 review_signals_only_between_who_share :: proc(t: ^testing.T) {
 	s: Sim
 	sim_init(t, &s, full = 4, partial = 0, relays = 1, ring = 64)
 	defer sim_destroy(&s)
-	// b is the third: not the owner nor an admin, who hold every scope, so it shares nothing with c.
 	a, b, c, relay := s.nodes[0], s.nodes[2], s.nodes[3], s.nodes[4]
 	for i in 0 ..< 4 {
 		sim_link(&s, i, 4)
 	}
 	sim_settle(&s)
-	// c may now only read and write in a scope of its own, which b is not in.
 	a.node.now = sim_now(&s, a)
 	d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
 	d.random = sim_random
 	own := draft_scope(&d)
 	draft_revoke(&d, c.keys.device, 0)
-	draft_grant(&d, c.keys.device, c.keys.signer, own, {.Read, .Write}) // no .Call: and none shared with b
+	draft_grant(&d, c.keys.device, c.keys.signer, own, {.Read, .Write})
 	roster, signed := roster_sign(&a.keys, s.root, &d)
 	defer delete(roster)
 	testing.expect(t, signed)
 	testing.expect(t, node_adopt(&a.node, roster))
 	for _ in 0 ..< 3 {
-		sim_settle(&s) // and all hear of it
+		sim_settle(&s)
 	}
 	for x in s.nodes {
 		testing.expectf(t, x.node.roster.serial == a.node.roster.serial, "a node has not heard of the roster")
@@ -1136,7 +1053,6 @@ review_signals_only_between_who_share :: proc(t: ^testing.T) {
 		return w[:]
 	}
 	knock := []byte{0, 0x41, 1, 2, 3, 4}
-	// c's, through the relay: passed on to nobody.
 	from_c := at_relay(relay, c)
 	testing.expect(t, from_c != nil)
 	to_b := at_relay(relay, b)
@@ -1148,7 +1064,6 @@ review_signals_only_between_who_share :: proc(t: ^testing.T) {
 	}
 	sim_settle(&s)
 	testing.expectf(t, signalled.links == 0 && signalled.plain == 0, "c reached b: %d link packets, %d signals", signalled.links, signalled.plain)
-	// And from a relay that passed them on regardless, b takes neither.
 	for x in b.node.sessions {
 		if x.peer_relay && x.ready {
 			w := make([dynamic]byte, context.temp_allocator)
@@ -1161,7 +1076,6 @@ review_signals_only_between_who_share :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, signalled.links == 0, "b took a link's packet from c, passed on by a relay: %d", signalled.links)
-	// a's still reach b.
 	from_a := at_relay(relay, a)
 	testing.expect(t, from_a != nil)
 	if from_a != nil {
@@ -1171,10 +1085,6 @@ review_signals_only_between_who_share :: proc(t: ^testing.T) {
 	testing.expectf(t, signalled.links == 1, "a's link packet to b, which they may pass each other: %d", signalled.links)
 }
 
-// Before its Hello, a peer that has finished a handshake with a key of its own may say a frame no longer than MAX_HELLO,
-// and no more is held of what it says: not a frame of MAX_FRAME, which a relay's Durable Object, whose memory never
-// shrinks, held for good, 17 such sockets past its 128 MiB (Neon 3). A Hello with a credential of some kilobytes, as a
-// signed token is, is taken.
 @(test)
 review_nothing_held_before_hello :: proc(t: ^testing.T) {
 	s: Sim
@@ -1185,14 +1095,13 @@ review_nothing_held_before_hello :: proc(t: ^testing.T) {
 	crypto.rand_bytes(stranger[:])
 	big := session_open(&relay.node, .Peer, false, stranger)
 	head := make([dynamic]byte, context.temp_allocator)
-	write_varint(&head, 1 << 20) // a frame of a mebibyte, its head alone
+	write_varint(&head, 1 << 20)
 	append(&head, u8(Message.Hello))
 	took := session_input(big, head[:])
 	testing.expectf(t, !took && big.closing, "a frame of a mebibyte said before any Hello was waited for")
 	testing.expectf(t, len(big.input) <= MAX_HELLO, "%d bytes held before any Hello", len(big.input))
 	session_close(big)
 
-	// And a Hello whose credential is 4 KiB is taken whole, though it comes a byte at a time.
 	hello := session_open(&relay.node, .Peer, false, stranger)
 	defer session_close(hello)
 	w := make([dynamic]byte, context.temp_allocator)
@@ -1209,10 +1118,6 @@ review_nothing_held_before_hello :: proc(t: ^testing.T) {
 	testing.expect(t, hello.greeted, "a Hello with a credential of 4 KiB was not taken")
 }
 
-// What sixteen strangers' sessions hold, between them, at a relay: each finishes a handshake with a key of its own, as
-// anyone may, and says a Hello; then either a roster it says is newer than the relay's, 4 MiB less a byte of it, which
-// never comes whole (A), or, its credential being judged meanwhile, 4 MiB of whatever (B). Held, each 8 MiB, they took a
-// relay's Durable Object from 4.56 to 131.81 MiB of its 128 (Neon 3). And a Hello of exactly MAX_HELLO is taken.
 @(test)
 review_strangers_hold_little_in_all :: proc(t: ^testing.T) {
 	s: Sim
@@ -1241,7 +1146,7 @@ review_strangers_hold_little_in_all :: proc(t: ^testing.T) {
 	for path in ([]string{"A", "B"}) {
 		strangers := make([dynamic]^Session, context.temp_allocator)
 		if path == "B" {
-			relay.node.host.authenticate = proc(_: rawptr, _: ^Session, _: []byte) {} // judged, and no verdict yet
+			relay.node.host.authenticate = proc(_: rawptr, _: ^Session, _: []byte) {}
 		}
 		before := held(&relay.node)
 		for _ in 0 ..< 16 {
@@ -1267,31 +1172,25 @@ review_strangers_hold_little_in_all :: proc(t: ^testing.T) {
 	}
 	relay.node.host.authenticate = nil
 
-	// A Hello of exactly MAX_HELLO, in pieces as a WebSocket's messages may be, is taken.
 	key: Key32
 	crypto.rand_bytes(key[:])
 	x := session_open(&relay.node, .Peer, false, key)
 	defer session_close(x)
 	w := make([dynamic]byte, context.temp_allocator)
 	hello(&w, relay.node.space, a.node.roster.serial, 0)
-	extra := MAX_HELLO - (len(w) - 2) // to its length's two bytes, and its credential's own
+	extra := MAX_HELLO - (len(w) - 2)
 	clear(&w)
 	hello(&w, relay.node.space, a.node.roster.serial, extra - 2)
 	r := Reader{buf = w[:]}
 	n := read_varint(&r)
 	testing.expectf(t, n == MAX_HELLO, "a Hello of %d, not MAX_HELLO", n)
-	// All of it but its last byte, and then that: what is held meanwhile is longer than MAX_HELLO, by its head.
 	session_input(x, w[:len(w) - 1])
 	if !x.closing {
 		session_input(x, w[len(w) - 1:])
 	}
-	// Taken, and the stranger then turned away as one the roster does not name: not refused as too long.
 	testing.expectf(t, x.greeted && x.fault != .Malformed, "a Hello of exactly MAX_HELLO was not taken: %v", x.fault)
 }
 
-// A frame come in many pieces is copied as its room doubles, O(log n) times, not once a piece: one stranger whose
-// credential is being judged says a Hello, a roster of nothing, and then 4000 pieces of a KiB, and its room had been
-// grown, and all it held copied, at each of them (Neon 3).
 @(test)
 review_held_grows_by_doubling :: proc(t: ^testing.T) {
 	s: Sim
@@ -1300,7 +1199,7 @@ review_held_grows_by_doubling :: proc(t: ^testing.T) {
 	relay := s.nodes[1]
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	relay.node.host.authenticate = proc(_: rawptr, _: ^Session, _: []byte) {} // judged, and no verdict yet
+	relay.node.host.authenticate = proc(_: rawptr, _: ^Session, _: []byte) {}
 	defer relay.node.host.authenticate = nil
 	key: Key32
 	crypto.rand_bytes(key[:])
@@ -1333,9 +1232,6 @@ review_held_grows_by_doubling :: proc(t: ^testing.T) {
 	testing.expectf(t, cap(x.input) <= MAX_STALLED, "room of %d held", cap(x.input))
 }
 
-// A frame's head is no claim on room for all of it: three strangers saying, after a Hello, the 5 bytes that begin a
-// roster of 4 MiB were each given 4 MiB of room, which filled MAX_UNREADY_HELD, and every roster uploaded after them
-// was refused (Neon 3).
 @(test)
 review_headers_hold_no_room :: proc(t: ^testing.T) {
 	s: Sim
@@ -1370,7 +1266,6 @@ review_headers_hold_no_room :: proc(t: ^testing.T) {
 	defer for x in strangers {
 		session_close(x)
 	}
-	// A roster of a MiB, half of it come, is still waited for.
 	up := begin(&relay.node, 1 << 20)
 	defer session_close(up)
 	session_input(up, make([]byte, 512 << 10, context.temp_allocator))
@@ -1380,9 +1275,6 @@ review_headers_hold_no_room :: proc(t: ^testing.T) {
 	}
 }
 
-// Relay #7: a revoked device whose unready session promised a serial higher than the revoking roster ends at once
-// with .Denied and is not sent the new roster; a newly admitted/unknown device with a higher promised serial still
-// waits for the roster it is bringing.
 @(test)
 review_revoked_unready_high_promised_ends_at_once :: proc(t: ^testing.T) {
 	s: Sim
@@ -1393,9 +1285,6 @@ review_revoked_unready_high_promised_ends_at_once :: proc(t: ^testing.T) {
 	sim_link(&s, 2, 3)
 	sim_settle(&s)
 
-	// Open two unready peer sessions at the relay, each promising a huge serial:
-	// - rb: member b (soon to be revoked)
-	// - rc: unknown device c (not in the roster, simulating a newly admitted peer bringing a newer roster)
 	make_hello :: proc(space: Key32, promised: u64) -> []byte {
 		space := space
 		w := make([dynamic]byte, context.temp_allocator)
@@ -1419,7 +1308,6 @@ review_revoked_unready_high_promised_ends_at_once :: proc(t: ^testing.T) {
 	testing.expect(t, rc.greeted && rc.accepted && !rc.ready && !rc.closing)
 	clear(&rc.out)
 
-	// Revoke b in a new roster and adopt it at the relay.
 	a.node.now = sim_now(&s, a)
 	d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
 	d.random = sim_random
@@ -1430,7 +1318,6 @@ review_revoked_unready_high_promised_ends_at_once :: proc(t: ^testing.T) {
 	testing.expect(t, node_adopt(&relay.node, roster))
 
 	testing.expectf(t, rb.closing && rb.fault == .Denied && !rb.ready, "revoked unready session lingered: closing=%v fault=%v ready=%v", rb.closing, rb.fault, rb.ready)
-	// Check that rb.out did not get the new Roster frame (only Error(.Denied)).
 	has_roster := false
 	r := Reader{buf = rb.out[:]}
 	for r.pos < len(r.buf) && !r.bad {
@@ -1445,6 +1332,5 @@ review_revoked_unready_high_promised_ends_at_once :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, !has_roster, "revoked unready session was sent the new roster")
 
-	// Unknown device c (not in roster at all) still waits for the newer roster it promised.
 	testing.expectf(t, !rc.closing && rc.fault == .None && !rc.ready, "unknown peer bringing a newer roster was denied prematurely: closing=%v fault=%v", rc.closing, rc.fault)
 }

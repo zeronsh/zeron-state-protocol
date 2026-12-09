@@ -23,7 +23,7 @@ udp_receive :: proc(h: ^Host, socket: net.UDP_Socket) {
 			break
 		}
 		if err != nil {
-			continue // an unreachable peer, reported late; the link will notice
+			continue
 		}
 		udp_input(h, h.shared[:n], address_from(from), local)
 	}

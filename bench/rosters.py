@@ -1,9 +1,3 @@
-"""Loop stalls of roster changes on a running device: python3 rosters.py <zspd, built with -define:ZSP_BENCH=true
--define:ZSP_TICKS=true> <repo> <mode> <n> [dir]. A client writes 4 KiB rows at 1 MiB/s throughout. mode: single (n
-`zspd scope`, 200 ms apart), admit (n devices admitted back to back), revoke (the n admitted, then revoked back to back).
-Prints, as JSON: the ticks in which the node took a roster (each change is one), what they took all told, the longest,
-and how many were over 2/5/10/20 ms; the share of each burst the loop was held by them; the loop's long ticks and the
-longest. See bench/relay_rosters.py for a relay serving many spaces."""
 import json, os, re, signal, shutil, subprocess, sys, tempfile, threading, time
 BIN, ROOT, MODE, N = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 where = sys.argv[5] if len(sys.argv) > 5 else None
@@ -20,7 +14,7 @@ if MODE in ("admit", "revoke"):
     for i in range(N):
         keys.append(z("key", os.path.join(tmp, f"k{i}")))
 log = open(os.path.join(tmp, "a.log"), "w")
-nt = os.name == "nt"  # where a node is stopped politely by Ctrl+Break, to its own process group
+nt = os.name == "nt"
 p = subprocess.Popen([BIN, "run", d, "--listen=127.0.0.1:0", "--no-udp"], stdout=subprocess.PIPE, stderr=log, text=True,
                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if nt else 0)
 m = re.match(r"(\w{64}) listening on ws://(\S+)", p.stdout.readline())
@@ -70,8 +64,6 @@ r = loop["rosters"]
 out = {"mode": MODE, "n": N, "roster_ticks": r["ticks"], "roster_mean_ms": round(r["busy_ms"] / max(r["ticks"], 1), 3),
        "roster_most_ms": r["most_ms"], "roster_long": r["long"], "long": loop["long"], "worst_ms": [w["ms"] for w in loop["worst"][:3]],
        "saves_ms": {k: loop["disk"].get(k, 0) for k in ("Keys_Save", "Roster_Save")}, **burst}
-# The share of each burst the loop spent in its roster changes, each one tick, in order: the burst's are the last N
-# (admit), or the N before the last N and the last N (revoke).
 each = [ms for _, ms in r["each"]]
 if "admit_s" in burst and len(each) >= N * (2 if MODE == "revoke" else 1):
     admits = each[-2 * N:-N] if MODE == "revoke" else each[-N:]

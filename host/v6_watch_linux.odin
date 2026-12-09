@@ -5,10 +5,6 @@ import "core:net"
 import "core:sys/linux"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 
-// What tells the host that this machine's addresses changed: a netlink socket that hears every change to an IPv6
-// address (RTMGRP_IPV6_IFADDR: one made, let go of, deprecated, or settled by DAD) and to a link (RTMGRP_LINK: one up or
-// down, which addresses on it come and go with). It wakes the loop only when the network changes: nothing while it is
-// still. What it says is not read: only that something changed, and the host reads the system afresh (udp_v6).
 @(private)
 V6_Watch :: struct {
 	fd: linux.Fd,
@@ -19,11 +15,10 @@ V6_Watch :: struct {
 @(private)
 v6_watch_open :: proc(h: ^Host) {
 	w := &h.udp.watch
-	fd, err := linux.socket(.NETLINK, .RAW, {.CLOEXEC, .NONBLOCK}, .UNSPECIFIED) // NETLINK_ROUTE
+	fd, err := linux.socket(.NETLINK, .RAW, {.CLOEXEC, .NONBLOCK}, .UNSPECIFIED)
 	if err != .NONE {
 		return
 	}
-	// sockaddr_nl: family, a pad, the port (0: the kernel's to give), the groups heard.
 	Sockaddr_Nl :: struct {
 		family: u16,
 		pad:    u16,
@@ -49,7 +44,6 @@ v6_watch_listen :: proc(h: ^Host) {
 		if op.poll.result != .Ready {
 			return
 		}
-		// All that came, let go of: one change or many, the system is read once, as links next run.
 		buf: [8192]byte
 		for {
 			_, err := linux.recv(w.fd, buf[:], {.DONTWAIT})

@@ -1,6 +1,3 @@
-// The store's journal, case by case: what is dropped or cut short stays so through a crash, and what a segment's file
-// was given after the journal last spoke of it is not written over. Files open in their own time here, as a browser's do.
-
 import assert from "node:assert/strict";
 import { Store } from "../src/store.ts";
 import fs, { mkdtempSync, rmSync } from "node:fs";
@@ -10,14 +7,12 @@ import { join } from "node:path";
 import { MemoryVolume, type File, type Volume } from "../src/volume.ts";
 import { NodeVolume } from "../src/volume-node.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const SEGMENT = 1000;
 const bytes = (ch: string, n: number) => new TextEncoder().encode(ch.repeat(n));
 const turn = () => new Promise((done) => setTimeout(done, 0));
 
-// Opens a store, letting what it waits to open be opened meanwhile.
 async function opened(volume: Volume): Promise<Store> {
   const settling = setInterval(() => (volume as MemoryVolume).settle?.(), 1);
   try {
@@ -27,7 +22,6 @@ async function opened(volume: Volume): Promise<Store> {
   }
 }
 
-// What a segment holds, as the store reads it.
 function read(s: Store, n: number): string {
   let length = 0;
   const end = s.logEnd();
@@ -46,7 +40,6 @@ async function crashed(volume: MemoryVolume, s: Store): Promise<Store> {
   return opened(volume);
 }
 
-// A held segment that is dropped does not come back.
 {
   const volume = new MemoryVolume({ slow: true });
   let s = await opened(volume);
@@ -59,15 +52,13 @@ async function crashed(volume: MemoryVolume, s: Store): Promise<Store> {
   assert.equal(read(s, 0), "a".repeat(100));
 }
 
-// A segment whose file has what was held of it, cut short and written again while another is still held: a replay does
-// not write the old bytes over the new.
 {
   const volume = new MemoryVolume({ slow: true });
   let s = await opened(volume);
   assert(s.logWrite(0, bytes("a", 100)));
   assert(s.logWrite(SEGMENT, bytes("b", 50)));
   assert(s.logSync());
-  volume.settle(); // the first file opens, and only that
+  volume.settle();
   for (let i = 0; i < 5; i++) await turn();
   assert.equal(s.settled, false, "the second is still held");
   s.logTruncate(40);
@@ -78,7 +69,6 @@ async function crashed(volume: MemoryVolume, s: Store): Promise<Store> {
   assert.equal(s.logEnd(), 70, "what was cut short came back");
 }
 
-// A held segment cut short stays short, and what is written after stands.
 {
   const volume = new MemoryVolume({ slow: true });
   let s = await opened(volume);
@@ -91,7 +81,6 @@ async function crashed(volume: MemoryVolume, s: Store): Promise<Store> {
   assert.equal(read(s, 0), "a".repeat(30) + "d".repeat(20));
 }
 
-// And a journal that says nothing once nothing is held: what settles is not played again at every start.
 {
   const volume = new MemoryVolume({ slow: true });
   let s = await opened(volume);
@@ -105,7 +94,6 @@ async function crashed(volume: MemoryVolume, s: Store): Promise<Store> {
   assert.equal(read(s, 0), "a".repeat(10));
 }
 
-// Opening one file at a time, until what was held of a segment is in its file.
 async function settleOnce(volume: MemoryVolume, s: Store): Promise<void> {
   let settled = false;
   s.onSettled = () => (settled = true);
@@ -114,24 +102,20 @@ async function settleOnce(volume: MemoryVolume, s: Store): Promise<void> {
   s.onSettled = undefined;
 }
 
-// A segment cut to nothing, then opened while another is still held: the journal says it is held no longer, though it
-// had nothing in it when it went; and what is written to its file after is not wiped by a replay.
 {
   const volume = new MemoryVolume({ slow: true });
   let s = await opened(volume);
   assert(s.logWrite(5 * SEGMENT, bytes("x", 100)));
-  assert(s.logWrite(4 * SEGMENT, bytes("w", 50))); // asked to open after the fifth
+  assert(s.logWrite(4 * SEGMENT, bytes("w", 50)));
   assert(s.logSync());
   s.logTruncate(5 * SEGMENT);
-  await settleOnce(volume, s); // the fifth opens; the fourth is still held
+  await settleOnce(volume, s);
   assert(s.logWrite(5 * SEGMENT, bytes("n", 500)));
   assert(s.logSync());
   s = await crashed(volume, s);
   assert.equal(read(s, 5), "n".repeat(500), "what was written after was wiped");
 }
 
-// Written over at its start before its file opens: the journal says it is held no longer, and old bytes do not come back
-// over new ones.
 {
   const volume = new MemoryVolume({ slow: true });
   let s = await opened(volume);
@@ -146,7 +130,6 @@ async function settleOnce(volume: MemoryVolume, s: Store): Promise<void> {
   assert.equal(read(s, 5), "y".repeat(20) + "x".repeat(80) + "z".repeat(10), "old bytes came back");
 }
 
-// Written, dropped, and written again, all while its file is being opened: what was written last is kept.
 {
   const volume = new MemoryVolume({ slow: true });
   let s = await opened(volume);
@@ -164,8 +147,6 @@ async function settleOnce(volume: MemoryVolume, s: Store): Promise<void> {
   assert.equal(read(s, 9), "b".repeat(40), "and it was lost when the store closed");
 }
 
-// Cut short, so that its file is to go, and written again at once where files open at once: the file that is written to
-// is not removed after, whichever kind of volume it is.
 for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir(), "zsp-store-")))]) {
   let s = await opened(volume);
   assert(s.logWrite(1 * SEGMENT, bytes("a", 30)));
@@ -182,8 +163,6 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   if (volume instanceof NodeVolume) rmSync(volume.path, { recursive: true, force: true });
 }
 
-// Let go of, as when storage fails, with files still being opened and removed: what was queued is not done after, when
-// another store has the files.
 {
   class Gated extends MemoryVolume {
     gate?: Promise<void>;
@@ -193,15 +172,15 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
     }
   }
   const volume = new Gated();
-  volume.openNow = undefined; // through open, which is gated
+  volume.openNow = undefined;
   const a = await Store.open(volume, SEGMENT);
   assert(a.logWrite(1 * SEGMENT, bytes("a", 30)));
   assert(a.logSync());
   for (let i = 0; i < 50 && !a.settled; i++) await turn();
   let release!: () => void;
   volume.gate = new Promise((done) => (release = done));
-  assert(a.logWrite(4 * SEGMENT, bytes("x", 10))); // whose file is held up, and those after it queued behind
-  a.logDrop(1); // and the removal of this one too
+  assert(a.logWrite(4 * SEGMENT, bytes("x", 10)));
+  a.logDrop(1);
   a.letGo();
   const b = await Store.open(volume, SEGMENT);
   assert(b.logWrite(1 * SEGMENT, bytes("b", 40)));
@@ -218,14 +197,11 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   await c.close();
 }
 
-// Storage failed as a segment queued to be opened fails to open: nothing queued behind it is done after, as a crash would
-// have left the store. No segment after it is opened or made, nothing held is written to one, the journal is told nothing
-// more, and a segment dropped is not removed.
 {
   const name = (n: number) => n.toString(16).padStart(8, "0") + ".log";
   class Failing extends MemoryVolume {
     failed = false;
-    after: string[] = []; // all that was done to the files once the open failed
+    after: string[] = [];
     override async open(n: string, create: boolean): Promise<File | undefined> {
       if (this.failed) this.after.push(`open ${n}`);
       const f = await super.open(n, create);
@@ -251,10 +227,10 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   assert(s.logSync());
   for (let i = 0; i < 50 && !s.settled; i++) volume.settle(), await turn();
   assert(s.settled);
-  assert(s.logWrite(50 * SEGMENT, bytes("x", 100))); // well past what was opened ahead: held, and opened in turn
-  assert(s.logWrite(51 * SEGMENT, bytes("y", 100))); // and this after it
+  assert(s.logWrite(50 * SEGMENT, bytes("x", 100)));
+  assert(s.logWrite(51 * SEGMENT, bytes("y", 100)));
   assert(s.logSync(), "what is held is durable in the journal");
-  s.logDrop(1); // and this removed after that
+  s.logDrop(1);
   for (let i = 0; i < 50 && volume.waiting + (volume.failed ? 0 : 1) > 0; i++) volume.settle(), await turn();
   for (let i = 0; i < 20; i++) volume.settle(), await turn();
   assert(volume.failed && s.failure !== undefined, "storage did not fail");
@@ -264,12 +240,10 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   clearInterval(settling);
 }
 
-// A held segment cut short and then written past its end reads nothing but zeroes between, as a file does: not what was
-// there before it was cut short.
 {
   const volume = new MemoryVolume({ slow: true });
   const s = await opened(volume);
-  const at = 50 * SEGMENT; // well past what was opened ahead: held
+  const at = 50 * SEGMENT;
   assert(s.logWrite(at, bytes("a", 64)));
   s.logTruncate(at + 8);
   assert(s.logWrite(at + 32, bytes("b", 8)));
@@ -278,7 +252,7 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   assert(s.logRead(at + 8, between));
   assert.deepEqual([...between], new Array(24).fill(0), "what was cut short came back");
   assert(s.logSync());
-  for (let i = 0; i < 50 && !s.settled; i++) volume.settle(), await turn(); // and so once its file has it
+  for (let i = 0; i < 50 && !s.settled; i++) volume.settle(), await turn();
   assert(s.settled);
   assert(s.logRead(at + 8, between));
   assert.deepEqual([...between], new Array(24).fill(0), "what was cut short came back, written");
@@ -287,9 +261,6 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   clearInterval(settling);
 }
 
-// Files are closed whatever goes wrong: each holds itself until closed, as a browser's do, and would keep the store from
-// the next to open it. When opening fails partway, what was opened is closed; and so is a segment's file that could not
-// be given what was held of it.
 {
   class Counting extends MemoryVolume {
     open_ = 0;
@@ -318,7 +289,7 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
 
   const volume = new Counting({ slow: true });
   const s = await opened(volume);
-  assert(s.logWrite(50 * SEGMENT, bytes("a", 10))); // held, its file not open
+  assert(s.logWrite(50 * SEGMENT, bytes("a", 10)));
   volume.failFlush = true;
   for (let i = 0; i < 50 && !s.failure; i++) volume.settle(), await turn();
   assert(s.failure, "it says that storage failed");
@@ -326,7 +297,6 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   assert.equal(volume.closed_, volume.open_, "a segment's file that could not be given what was held was left open");
 }
 
-// Nor is a segment's file that was given what was held of it, but whose journal could not then be told so.
 {
   class Journal extends MemoryVolume {
     open_ = 0;
@@ -344,8 +314,8 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   }
   const volume = new Journal({ slow: true });
   const s = await opened(volume);
-  assert(s.logWrite(50 * SEGMENT, bytes("a", 10))); // held
-  assert(s.logSync()); // and so journaled
+  assert(s.logWrite(50 * SEGMENT, bytes("a", 10)));
+  assert(s.logSync());
   volume.failing = true;
   for (let i = 0; i < 50 && !s.failure; i++) volume.settle(), await turn();
   assert(s.failure, "it says that storage failed");
@@ -353,7 +323,6 @@ for (const volume of [new MemoryVolume(), new NodeVolume(mkdtempSync(join(tmpdir
   assert.equal(volume.closed_, volume.open_, "a segment's file whose journal could not be told was left open");
 }
 
-// A volume whose journal fails, once told to: as a full disk, or one that cannot be written any more.
 class Unjournaled extends MemoryVolume {
   failing = false;
   override async open(name: string, create: boolean): Promise<File | undefined> {
@@ -370,14 +339,12 @@ class Unjournaled extends MemoryVolume {
   }
 }
 
-// A held segment dropped while the journal cannot be told so: storage has failed, and the segment is held still, as the next
-// start finds it; nothing more is made durable, a checkpoint no more than the log.
 {
   const volume = new Unjournaled({ slow: true });
   let s = await opened(volume);
-  assert(s.logWrite(50 * SEGMENT, bytes("a", 10))); // held, as is the next, their files not open
+  assert(s.logWrite(50 * SEGMENT, bytes("a", 10)));
   assert(s.logWrite(51 * SEGMENT, bytes("b", 10)));
-  assert(s.logSync()); // and so journaled
+  assert(s.logSync());
   volume.failing = true;
   assert.throws(() => s.logDrop(50), /cannot be written/);
   assert(s.failure, "it did not say that storage failed");
@@ -388,7 +355,6 @@ class Unjournaled extends MemoryVolume {
   assert.equal(read(s, 50), "a".repeat(10), "as the next start finds it");
 }
 
-// Nor is a held segment cut short where the journal cannot be told so: it is as long as the next start finds it.
 {
   const volume = new Unjournaled({ slow: true });
   let s = await opened(volume);
@@ -404,13 +370,11 @@ class Unjournaled extends MemoryVolume {
   assert.equal(read(s, 50), "a".repeat(100));
 }
 
-// Once something has failed in the background, as a segment's file that could not be given what was held of it, nothing
-// more is made durable: no checkpoint, no more than the log; and nothing more is written, dropped, cut short or kept.
 {
   const volume = new MemoryVolume({ slow: true });
   const s = await opened(volume);
   assert(s.logWrite(0, bytes("a", 10)));
-  assert(s.logWrite(50 * SEGMENT, bytes("b", 10))); // held, its file not open
+  assert(s.logWrite(50 * SEGMENT, bytes("b", 10)));
   let told = 0;
   s.onSettled = () => told++;
   const open = volume.open.bind(volume);
@@ -431,8 +395,6 @@ class Unjournaled extends MemoryVolume {
   s.letGo();
 }
 
-// A store's directory that cannot be listed, as with too many files open, is not opened as an empty one, which would have
-// none of the log: it fails to open. One that is not there yet is empty.
 {
   const dir = mkdtempSync(join(tmpdir(), "zsp-store-"));
   let s = await opened(new NodeVolume(dir));
@@ -462,10 +424,8 @@ class Unjournaled extends MemoryVolume {
   rmSync(dir, { recursive: true, force: true });
 }
 
-// Power lost, as on a disk that tears what it was writing: what was written to a file and not flushed is lost, and whatever
-// it was written over with it. And a process killed: what it wrote and did not flush is in the system's keeping still.
 class Tearing extends MemoryVolume {
-  killFlush?: RegExp; // the files whose flush never comes, the process killed first
+  killFlush?: RegExp;
   #unflushed = new Set<string>();
   constructor() {
     super();
@@ -499,12 +459,10 @@ class Tearing extends MemoryVolume {
   }
 }
 
-// A process killed as it kept something, the latest written but not flushed, then started again and killed as it kept the
-// next, over the one before; then power lost: what was kept is not lost, for the latest was made durable as it started.
 {
   const volume = new Tearing();
   let s = await opened(volume);
-  s.keep("roster", bytes("A", 8)); // durable
+  s.keep("roster", bytes("A", 8));
   volume.killFlush = /^roster\./;
   assert.throws(() => s.keep("roster", bytes("B", 8)), /killed/);
   s.abandon();
@@ -512,7 +470,7 @@ class Tearing extends MemoryVolume {
   s = await opened(volume);
   assert.deepEqual(s.kept("roster").latest, bytes("B", 8));
   volume.killFlush = /^roster\./;
-  assert.throws(() => s.keep("roster", bytes("C", 8)), /killed/); // over A, which was all the disk had
+  assert.throws(() => s.keep("roster", bytes("C", 8)), /killed/);
   s.abandon();
   volume.killFlush = undefined;
   await volume.cut();
@@ -521,12 +479,10 @@ class Tearing extends MemoryVolume {
   s.letGo();
 }
 
-// A process killed with what it wrote to the log not yet flushed, then started again: what the node finds there, and so
-// counts on once the log is synced, is durable once it is, though nothing more was written to its segment.
 {
   const volume = new Tearing();
   let s = await opened(volume);
-  assert(s.logWrite(0, bytes("a", 10))); // never synced
+  assert(s.logWrite(0, bytes("a", 10)));
   s.abandon();
   s = await opened(volume);
   assert.equal(read(s, 0), "a".repeat(10));
@@ -538,8 +494,6 @@ class Tearing extends MemoryVolume {
   s.letGo();
 }
 
-// And so on a disk: as a store opens, the latest of each thing kept is made durable; and the next sync of the log makes
-// durable every segment it found.
 {
   const dir = mkdtempSync(join(tmpdir(), "zsp-store-"));
   let s = await opened(new NodeVolume(dir));
@@ -568,11 +522,6 @@ class Tearing extends MemoryVolume {
   rmSync(dir, { recursive: true, force: true });
 }
 
-// A store's directory made, and each above it made with it, is kept in the one it was made in as it is made: each synced,
-// deepest first, and so is the one they were made in. Windows flushes no directory, and NTFS keeps one with the first file
-// flushed in it.
-// What is kept read short, as a disk may give less than a file holds: a failure, not a slot of nothing, and the store
-// does not open; nor is anything kept anew over what is there.
 {
   class Short extends MemoryVolume {
     short = false;
@@ -597,11 +546,9 @@ class Tearing extends MemoryVolume {
   await s.close();
 }
 
-// And on a disk, what is kept that this process may not read, or a directory in its place: the store does not open, and
-// what is there is left as it is.
 if (process.platform !== "win32") {
   for (const how of ["mode", "directory"]) {
-    if (how === "mode" && process.getuid?.() === 0) continue; // root may read what its mode says it may not
+    if (how === "mode" && process.getuid?.() === 0) continue;
     const dir = mkdtempSync(join(tmpdir(), "zsp-kept-"));
     let s = await opened(new NodeVolume(dir));
     s.keep("device", bytes("k", 32));
@@ -650,7 +597,6 @@ if (process.platform !== "win32") {
   rmSync(base, { recursive: true, force: true });
 }
 
-// Short writes record failure across log, pages, kept files, journal records, segment settling, and journal replay.
 {
   class ShortWrite extends MemoryVolume {
     shortOn?: RegExp;
@@ -676,7 +622,6 @@ if (process.platform !== "win32") {
     }
   }
 
-  // logWrite short write sets failure and blocks subsequent syncs.
   {
     const volume = new ShortWrite();
     volume.openNow = undefined;
@@ -693,7 +638,6 @@ if (process.platform !== "win32") {
     await s.letGo();
   }
 
-  // pageWrite short write sets failure and blocks subsequent syncs.
   {
     const volume = new ShortWrite();
     volume.openNow = undefined;
@@ -706,7 +650,6 @@ if (process.platform !== "win32") {
     await s.letGo();
   }
 
-  // keep short write fails, records failure, and leaves prior kept value intact.
   {
     const volume = new ShortWrite();
     volume.openNow = undefined;
@@ -719,7 +662,6 @@ if (process.platform !== "win32") {
     await s.letGo();
   }
 
-  // #record short write in logSync fails, records failure, and does not claim durability.
   {
     const volume = new ShortWrite({ slow: true });
     const s = await opened(volume);
@@ -732,7 +674,6 @@ if (process.platform !== "win32") {
     clearInterval(settling);
   }
 
-  // #openSegment short write closes the file, records failure, and keeps the segment held.
   {
     const volume = new ShortWrite({ slow: true });
     const s = await opened(volume);
@@ -747,7 +688,6 @@ if (process.platform !== "win32") {
     assert.equal(volume.closed_, volume.open_, "file leaked after short write while settling");
   }
 
-  // #replay short write rejects open and leaves the journal intact for recovery.
   {
     const volume = new ShortWrite({ slow: true });
     let s = await opened(volume);
@@ -766,7 +706,6 @@ if (process.platform !== "win32") {
   }
 }
 
-// A short read of the journal during #replay rejects open and never truncates the journal.
 {
   class ShortJournalRead extends MemoryVolume {
     short = false;
@@ -795,8 +734,6 @@ if (process.platform !== "win32") {
   clearInterval(settling);
 }
 
-// Segment removals are durable before logSync returns true: on an async volume, an immediate crash before volume.remove
-// runs does not resurrect a dropped/truncated segment.
 {
   const volume = new MemoryVolume({ slow: true });
   let s = await opened(volume);
@@ -807,7 +744,6 @@ if (process.platform !== "win32") {
   assert(s.settled);
   s.logTruncate(50);
   assert(s.logSync());
-  // Crash immediately without letting pending volume.remove() settle.
   s = await crashed(volume, s);
   assert.equal(s.logEnd(), 50, "truncated segment came back after crash before async remove finished");
   assert.equal(read(s, 1), "", "truncated segment bytes survived crash");
@@ -817,9 +753,6 @@ if (process.platform !== "win32") {
   clearInterval(settling);
 }
 
-// A browser's volume with removal stalled before power loss: segment 0 filled, segment 1 written and settled, then
-// logTruncate cuts back into segment 0 and syncs while volume.remove never completes. After crash and reopen, segment 1's
-// cut tail does not resurrect as log. (Claude reviewer 3's #174 probe.)
 {
   const SEG = 4096;
   const volume = new MemoryVolume({ slow: true });
@@ -839,7 +772,7 @@ if (process.platform !== "win32") {
   assert(s.settled);
   assert(s.logSync());
   const remove = volume.remove.bind(volume);
-  volume.remove = () => new Promise<void>(() => {}); // power goes before any removal completes
+  volume.remove = () => new Promise<void>(() => {});
   s.logTruncate(1000);
   assert(s.logSync());
   volume.crash();
@@ -853,8 +786,6 @@ if (process.platform !== "win32") {
   clearInterval(settling);
 }
 
-// On NodeVolume, segment removal runs synchronously before logSync returns and fsyncs the directory; and NodeVolume.openNow
-// closes both the file and directory fds if directory fsync or open fails.
 if (process.platform !== "win32") {
   const dir = mkdtempSync(join(tmpdir(), "zsp-remove-"));
   const volume = new NodeVolume(dir);
@@ -876,10 +807,8 @@ if (process.platform !== "win32") {
   try {
     s.logTruncate(50);
     assert(s.logSync());
-    // Without awaiting any microtask turn, 00000001.log is already gone and the directory was fsynced.
     assert(!fs.existsSync(join(dir, "00000001.log")), "00000001.log still exists when logSync returned");
     assert(synced.includes(real), `directory was not fsynced on segment removal: ${synced}`);
-    // Direct volume.remove also fsyncs the directory.
     fs.writeFileSync(join(dir, "extra.tmp"), "x");
     synced.length = 0;
     await volume.remove("extra.tmp");
@@ -891,10 +820,9 @@ if (process.platform !== "win32") {
   }
   await s.close();
 
-  // openNow fd leak check: if opening or fsyncing the directory throws, no fd is left open.
   for (const failAt of ["dirOpen", "dirFsync"] as const) {
     const v2 = new NodeVolume(dir);
-    await v2.list(); // holds the directory
+    await v2.list();
     const openedFds = new Set<number>();
     const closedFds = new Set<number>();
     let dirFd: number | undefined;
@@ -926,8 +854,6 @@ if (process.platform !== "win32") {
   rmSync(dir, { recursive: true, force: true });
 }
 
-// Rolling from segment 0 to segment 1 flushes segment 0 before segment 1 receives any bytes, so a crash before the first
-// checkpoint cannot leave segment 0 empty while segment 1 has bytes; later rolls (1 -> 2) do not flush eagerly.
 {
   const events: string[] = [];
   const wrap = (name: string, f: File | undefined) => {
@@ -949,7 +875,6 @@ if (process.platform !== "win32") {
   assert.deepEqual(events, ["write 00000002.log"]);
   await s.close();
 
-  // Same when segments are pre-opened asynchronously (as in OPFS, without openNow).
   events.length = 0;
   const opfs = new MemoryVolume();
   opfs.openNow = undefined;

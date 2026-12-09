@@ -1,70 +1,52 @@
-/*
-Package zsp is the Zeron State Protocol: a local-first replicated map of sealed cells.
-
-It performs no I/O, starts no threads, and reads no clocks. Bytes go in, bytes come out.
-See SPEC.md for the protocol this package implements.
-*/
 package zsp
 
 import "base:intrinsics"
 
-// The unit of sharing: one sealing key, one set of grants. A scope's number leads every row id and
-// list tag within it, so a scope is a contiguous range of every index.
 Scope :: distinct u32
 
-// Row identity: scope (32 bits), creation time in seconds (32), entropy (64). New rows cluster.
 Id :: distinct [2]u64
 
-// Scope (32 bits), then an opaque tag (96) derived from the list's name with a key no relay sees.
-// Tag zero is the scope's graveyard.
 List :: distinct [2]u64
 
-// A hybrid logical clock reading plus 64 bits of fresh entropy. Simultaneously a cell's version,
-// its tie-break, and its AEAD nonce: never reused, not even by a forked virtual machine.
 Stamp :: struct {
-	time: u64, // 48 bits of milliseconds, 16 bits of counter
+	time: u64,
 	salt: u64,
 }
 
-// Position of a row within a list, or of a cell within a row. Compared as a 40-byte big-endian string.
 Key :: distinct [5]u64
 
-// A multiset hash: two independent sums modulo 2^64. Addition commutes and inverts.
 Print :: distinct [2]u64
 
 Slot :: distinct u8
 
 GRAVE :: Slot(0)
-PLACE :: Slot(1) // ..= PLACE_LAST
+PLACE :: Slot(1)
 PLACE_LAST :: Slot(15)
-DATA :: Slot(16) // ..= 255
+DATA :: Slot(16)
 
 Kind :: enum u8 {
-	Grave  = 1, // kills its row, permanently
-	Place  = 2, // shelves its row in a list; replaces older cells in its slot
-	Value  = 3, // replaces older cells in its slot
-	Piece  = 4, // joins the set of pieces in its slot
-	Bundle = 5, // a piece that replaces exactly the pieces it names
+	Grave  = 1,
+	Place  = 2,
+	Value  = 3,
+	Piece  = 4,
+	Bundle = 5,
 }
 
-// One immutable write.
 Cell :: struct {
 	row:   Id,
 	slot:  Slot,
 	kind:  Kind,
 	stamp: Stamp,
-	body:  []byte, // clear prefix, then sealed bytes
+	body:  []byte,
 }
 
 KEY_MIN :: Key{}
-KEY_MAX :: Key{max(u64), max(u64), max(u64), max(u64), max(u64)} // reserved: exclusive upper bound
+KEY_MAX :: Key{max(u64), max(u64), max(u64), max(u64), max(u64)}
 
-MAX_CELL :: 1 << 20 // a body at rest and between devices
-MAX_OPEN :: MAX_CELL - 192 // and before it is sealed, and perhaps signed
-MAX_AS :: 64 // bytes of a name that a device vouches for
+MAX_CELL :: 1 << 20
+MAX_OPEN :: MAX_CELL - 192
+MAX_AS :: 64
 
-// A stamp further ahead of the clock than this is refused. Clocks follow stamps, so what one device's clock
-// may be off by, every device's may; and it is how long a right may outlive its revocation.
 LEAP_MS :: 15 * 60 * 1000
 MAX_PLACES :: int(PLACE_LAST)
 
@@ -99,11 +81,10 @@ row_scope :: #force_inline proc "contextless" (row: Id) -> Scope {
 	return Scope(row[0] >> 32)
 }
 
-MAX_INTERESTS :: 16384 // watches a peer may be asked to keep; and what a node may ask its peers for, for all its sessions at once
-MAX_WATCHES :: 1024 // a local client's windows standing
-MAX_SESSION_INTERESTS :: MAX_INTERESTS / 4 // of what a node asks its peers for, what one peer's watches may come to: no one peer has them all
+MAX_INTERESTS :: 16384
+MAX_WATCHES :: 1024
+MAX_SESSION_INTERESTS :: MAX_INTERESTS / 4
 
-// The least stamp time a cell of this row may have.
 @(require_results)
 row_born :: #force_inline proc "contextless" (row: Id) -> u64 {
 	return (row[0] & 0xffff_ffff) * 1000 << 16
@@ -134,7 +115,6 @@ scope_lo :: proc "contextless" (scope: Scope) -> Key {
 	return {u64(scope) << 32, 0, 0, 0, 0}
 }
 
-// Exclusive.
 @(require_results)
 scope_hi :: proc "contextless" (scope: Scope) -> Key {
 	return {(u64(scope) + 1) << 32, 0, 0, 0, 0}
@@ -145,7 +125,6 @@ list_lo :: proc "contextless" (list: List) -> Key {
 	return {list[0], list[1], 0, 0, 0}
 }
 
-// Exclusive upper bound of a list.
 @(require_results)
 list_hi :: proc "contextless" (list: List) -> Key {
 	if list[1] == max(u64) {
@@ -166,7 +145,6 @@ key_next :: proc "contextless" (key: Key) -> (next: Key) {
 	return
 }
 
-// The key key_next was of: any but the least.
 @(require_results)
 key_prev :: proc "contextless" (key: Key) -> (prev: Key) {
 	prev = key
@@ -189,13 +167,12 @@ key_row :: proc "contextless" (key: Key) -> Id {
 	return {key[3], key[4]}
 }
 
-// Length of a cell body's unsealed prefix, or of as much of it as must be there to tell.
 @(require_results)
 clear_size :: proc "contextless" (kind: Kind, body: []byte) -> int {
 	#partial switch kind {
 	case .Place:
 		return 24
-	case .Bundle: // how many stamps, then the stamps, ascending
+	case .Bundle:
 		if len(body) < 4 {
 			return 4
 		}
@@ -213,8 +190,6 @@ cell_valid :: proc(c: ^Cell) -> bool {
 	if scope := row_scope(c.row); scope == 0 || scope == max(Scope) {
 		return false
 	}
-	// Nothing is older than its row. So whoever has lost the right to write, and can only pretend to have
-	// written earlier, cannot touch what was made since.
 	if c.stamp.time < row_born(c.row) {
 		return false
 	}
@@ -229,7 +204,6 @@ cell_valid :: proc(c: ^Cell) -> bool {
 		if c.slot < DATA || get_u32(c.body) == 0 {
 			return false
 		}
-		// No more can it hold what is older than its row, for it may be taken for as old as that.
 		if bundle_at(c.body, 0).time < row_born(c.row) {
 			return false
 		}
@@ -238,7 +212,6 @@ cell_valid :: proc(c: ^Cell) -> bool {
 				return false
 			}
 		}
-		// It absorbs what came before it, and so nothing absorbs it in turn.
 		return stamp_less(bundle_at(c.body, int(get_u32(c.body)) - 1), c.stamp)
 	}
 	return false
@@ -259,7 +232,6 @@ cell_order :: proc(c: ^Cell) -> u64 {
 	return get_u64(c.body[16:])
 }
 
-// Everything in the cell's slot at or below this stamp, other than the cell itself, is dead.
 @(require_results)
 cell_floor :: proc(c: ^Cell) -> Stamp {
 	switch c.kind {
@@ -270,14 +242,11 @@ cell_floor :: proc(c: ^Cell) -> Stamp {
 	return {}
 }
 
-// When what a cell says was written. A bundle is stamped when it is made, and its author must still be allowed to
-// write then.
 @(require_results)
 cell_written :: proc(c: ^Cell) -> u64 {
 	return c.stamp.time
 }
 
-// When the latest of what a cell writes or kills was: of a bundle, the last of what it names, for it kills them all.
 @(require_results)
 cell_reach :: proc(c: ^Cell) -> u64 {
 	return bundle_at(c.body, int(get_u32(c.body)) - 1).time if c.kind == .Bundle else c.stamp.time
@@ -303,7 +272,6 @@ bundle_has :: proc "contextless" (body: []byte, stamp: Stamp) -> bool {
 	return lo < int(get_u32(body)) && bundle_at(body, lo) == stamp
 }
 
-// Whether every stamp named in bundle a's clear prefix is also named in bundle b's.
 @(require_results)
 bundle_subset :: proc "contextless" (a, b: []byte) -> bool {
 	if len(a) < 4 || len(b) < 4 {
@@ -328,8 +296,6 @@ bundle_subset :: proc "contextless" (a, b: []byte) -> bool {
 	return i == na
 }
 
-// Whether an open bundle's payload contains an entry for every stamp named in its clear prefix,
-// in the same strictly ascending order, with no missing, extra, or malformed entries.
 @(require_results)
 bundle_body_valid :: proc(body: []byte) -> bool {
 	if len(body) < 4 {

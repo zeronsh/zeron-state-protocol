@@ -4,15 +4,9 @@ import "core:crypto"
 import "core:crypto/x25519"
 import "core:encoding/endian"
 
-// Every untrusted byte pipe is wrapped in Noise_IK_25519_ChaChaPoly_SHA256, whose one round trip
-// authenticates both ends. The prologue binds the channel to one space. Payloads are empty.
-//
-// core:crypto/noise is complete, and compiling all of it dominates the build; this is the one
-// pattern, checked against it.
-
 NOISE :: "Noise_IK_25519_ChaChaPoly_SHA256"
-HANDSHAKE_1 :: 104 // e, es, s, ss: 32 + (32 + 16) + (8 + 16)
-HANDSHAKE_2 :: 48 // e, ee, se:    32 + 16
+HANDSHAKE_1 :: 104
+HANDSHAKE_2 :: 48
 
 Handshake :: struct {
 	hash, chain, key: Key32,
@@ -20,12 +14,11 @@ Handshake :: struct {
 	secret, eph:      Key32,
 }
 
-// Transport keys, small and plain so that a hibernating host can persist them.
 Channel :: struct {
 	send, recv:     Key32,
 	send_n, recv_n: u64,
 	peer:           Key32,
-	began: u64, // when the initiator says it did
+	began: u64,
 }
 
 @(require_results)
@@ -43,8 +36,6 @@ x25519_shared :: proc(secret, public: Key32) -> (shared: Key32, ok: bool) {
 	return
 }
 
-// Whether a public key is one a secret can be shared with: not one of the few points of small order, with which
-// every secret shares nothing. They are as libsodium lists them. Public, so not in constant time.
 @(require_results)
 x25519_sound :: proc "contextless" (public: Key32) -> bool {
 	ORDER_8 :: [2]Key32 {
@@ -52,17 +43,17 @@ x25519_sound :: proc "contextless" (public: Key32) -> bool {
 		{0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83, 0xef, 0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f, 0x11, 0x57},
 	}
 	k := public
-	k[31] &= 0x7f // not part of the number
+	k[31] &= 0x7f
 	zeros, ones := true, true
 	for b in k[1:31] {
 		zeros &&= b == 0
 		ones &&= b == 0xff
 	}
 	if zeros && k[31] == 0 && k[0] <= 1 {
-		return false // 0 and 1
+		return false
 	}
 	if ones && k[31] == 0x7f && k[0] >= 0xec && k[0] <= 0xee {
-		return false // p - 1, p and p + 1, which are -1, 0 and 1
+		return false
 	}
 	return k != ORDER_8[0] && k != ORDER_8[1]
 }
@@ -124,8 +115,6 @@ handshake_split :: proc(h: ^Handshake, initiator: bool) -> (c: Channel) {
 	return
 }
 
-// The initiator's half. `peer` is the responder's expected key. Where an old first message may be sent again by
-// anyone, `when_` tells it from a new one.
 @(require_results)
 handshake_start :: proc(h: ^Handshake, secret, peer, space: Key32, eph: Maybe(Key32) = nil, when_: u64 = 0) -> (first: [HANDSHAKE_1]byte, ok: bool) {
 	handshake_init(h, secret, peer, space)
@@ -151,7 +140,7 @@ handshake_finish :: proc(h: ^Handshake, second: []byte, peer: Key32) -> (c: Chan
 	if len(second) != HANDSHAKE_2 {
 		return
 	}
-	h := h^ // a forged answer must not spoil the real one
+	h := h^
 	re: Key32
 	copy(re[:], second)
 	handshake_mix_hash(&h, re[:])
@@ -163,7 +152,6 @@ handshake_finish :: proc(h: ^Handshake, second: []byte, peer: Key32) -> (c: Chan
 	return c, true
 }
 
-// The responder's whole part.
 @(require_results)
 handshake_answer :: proc(secret, space: Key32, first: []byte, eph: Maybe(Key32) = nil) -> (second: [HANDSHAKE_2]byte, c: Channel, ok: bool) {
 	if len(first) != HANDSHAKE_1 {
@@ -204,7 +192,6 @@ channel_nonce :: proc(n: u64) -> (iv: [12]byte) {
 	return
 }
 
-// Appends ciphertext and tag for the next message in order.
 channel_seal :: proc(c: ^Channel, w: ^[dynamic]byte, plain: []byte, ad: []byte = nil) {
 	channel_seal_at(c, w, c.send_n, plain, ad)
 	c.send_n += 1
@@ -217,14 +204,12 @@ channel_seal_at :: proc(c: ^Channel, w: ^[dynamic]byte, n: u64, plain, ad: []byt
 	chacha_seal(c.send[:], iv[:], w[at:][:len(plain)], w[at + len(plain):], ad, plain)
 }
 
-// Seals all but the last TAG bytes of `buf` where they lie, and puts the tag after them.
 channel_seal_in_place :: proc(c: ^Channel, n: u64, buf, ad: []byte) {
 	body := buf[:len(buf) - TAG]
 	iv := channel_nonce(n)
 	chacha_seal(c.send[:], iv[:], body, buf[len(body):], ad, body)
 }
 
-// Opens the next message in order, in place.
 @(require_results)
 channel_open :: proc(c: ^Channel, sealed: []byte, ad: []byte = nil) -> (plain: []byte, ok: bool) {
 	plain = channel_open_at(c, c.recv_n, sealed, ad) or_return

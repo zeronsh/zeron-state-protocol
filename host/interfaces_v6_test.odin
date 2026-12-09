@@ -8,14 +8,8 @@ import "core:strings"
 import "core:testing"
 import "../pipe"
 
-_ :: strconv // Linux's own way is read with it
+_ :: strconv
 
-// What the system says of each of this machine's IPv6 addresses, as v6_addresses reads it (netlink on Linux,
-// SIOCGIFAFLAG_IN6 on macOS, GetAdaptersAddresses on Windows), held to what another of the system's ways says of it:
-// /proc/net/if_inet6 on Linux, ifconfig on macOS, netsh on Windows. Every address read is told of, temporary,
-// deprecated, tentative and duplicate as the other says. Where the machine has temporary addresses (as home-laptop and
-// WING-PC do), this is where it shows that they are read as such. An address whose flags changed between two reads (a
-// temporary one aged meanwhile) is passed over. Run on each machine at hand, it says what pipe.v6_choose makes of them.
 @(test)
 v6_addresses_are_the_systems :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux && ODIN_OS != .Darwin && ODIN_OS != .Windows {
@@ -52,7 +46,6 @@ v6_addresses_are_the_systems :: proc(t: ^testing.T) {
 		testing.expectf(t, found, "%s: read, and not among what the system says: %v", show(a.ip), theirs)
 		listed += 1
 	}
-	// Loopback's is up wherever the machine has IPv6.
 	if s, err := net.make_unbound_udp_socket(.IP6); err == nil {
 		net.close(s)
 		has_loopback := false
@@ -92,12 +85,10 @@ parse6 :: proc(s: string) -> (ip: [16]byte, ok: bool) {
 	return ip, true
 }
 
-// What the system's other way says of each address: temporary, deprecated, tentative, duplicate.
 @(private = "file")
 system_v6 :: proc(t: ^testing.T) -> (out: [dynamic]pipe.V6_Address, ok: bool) {
 	out = make([dynamic]pipe.V6_Address, context.temp_allocator)
 	when ODIN_OS == .Linux {
-		// address (32 hex digits), index, prefix length, scope, IFA_F_* flags, name
 		table, err := os.read_entire_file("/proc/net/if_inet6", context.temp_allocator)
 		if err != nil {
 			return
@@ -130,7 +121,6 @@ system_v6 :: proc(t: ^testing.T) -> (out: [dynamic]pipe.V6_Address, ok: bool) {
 		}
 		return out, len(out) > 0
 	} else when ODIN_OS == .Darwin {
-		// "inet6 2001:db8::1 prefixlen 64 deprecated autoconf temporary", of every interface's.
 		said := run(t, {"/sbin/ifconfig", "-a"}) or_return
 		for line in strings.split_lines_iterator(&said) {
 			f := strings.fields(line, context.temp_allocator)
@@ -151,8 +141,6 @@ system_v6 :: proc(t: ^testing.T) -> (out: [dynamic]pipe.V6_Address, ok: bool) {
 		}
 		return out, len(out) > 0
 	} else when ODIN_OS == .Windows {
-		// Per interface: "Addr Type  DAD State  Valid Life  Pref. Life  Address", as "Temporary  Deprecated  4h4m4s
-		// 0s  2001:db8::1"; the address types are Public, Temporary, Other, Manual, Dhcp.
 		said := run(t, {"netsh", "interface", "ipv6", "show", "addresses"}) or_return
 		for line in strings.split_lines_iterator(&said) {
 			f := strings.fields(line, context.temp_allocator)

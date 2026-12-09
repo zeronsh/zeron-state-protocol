@@ -7,7 +7,6 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 
-// A piece that puts a word at the beginning.
 @(private)
 tidy_write :: proc(t: ^testing.T, s: ^Sim, x: ^Sim_Node, row: Id, word: string, as := "") -> Cell {
 	s.now += 500
@@ -20,7 +19,7 @@ tidy_write :: proc(t: ^testing.T, s: ^Sim, x: ^Sim_Node, row: Id, word: string, 
 	write_bytes(&body, transmute([]byte)word)
 	c := Cell{row, DATA, .Piece, node_stamp(&x.node), body[:]}
 	plain := c
-	x.node.now += 60_000 // it is written down later than it was written
+	x.node.now += 60_000
 	testing.expect(t, node_write(&x.node, {c}, transmute([]byte)as))
 	return plain
 }
@@ -65,7 +64,6 @@ tidy_plain :: proc(cells: []Cell) -> string {
 	return string(out[:])
 }
 
-// However much is written in a text it is a few cells, which say what was written, and whose it is.
 @(test)
 long_texts_are_kept_short :: proc(t: ^testing.T) {
 	for scope in Scope(1) ..= 2 {
@@ -103,7 +101,6 @@ long_texts_are_kept_short :: proc(t: ^testing.T) {
 		for x in ([]^Sim_Node{a, b, e}) {
 			said, cells := tidy_read(x, row)
 			testing.expect_value(t, said, want)
-			// Three write, in a signed scope: each has what is loose, by and by, and what is not.
 			testing.expectf(t, cells < 3 * (LOOSE + LOOSE / 2 + 8), "%d cells", cells)
 		}
 		scan := row_scan(&e.node.store, row, DATA, DATA)
@@ -125,7 +122,6 @@ long_texts_are_kept_short :: proc(t: ^testing.T) {
 			}
 			by["zoe" if vouched else ""] += zoes
 			if scope == 2 {
-				// All of it is of the one whose it is said to be.
 				name := "zoe" if vouched else "bob" if device == b.keys.device else "ann"
 				testing.expect(t, strings.count(string(inner[:]), " ") == strings.count(string(inner[:]), name))
 			}
@@ -134,12 +130,11 @@ long_texts_are_kept_short :: proc(t: ^testing.T) {
 		for c in all {
 			latest = max(latest, c.stamp.time)
 		}
-		testing.expect(t, modified >> 16 == latest >> 16) // it is no later for having been tidied
+		testing.expect(t, modified >> 16 == latest >> 16)
 		testing.expect_value(t, by["zoe"], mine if scope == 2 else 0)
 	}
 }
 
-// What was rightly written is not lost because it was put together with what was not, by someone who had not heard.
 @(test)
 tidying_takes_nothing_with_it :: proc(t: ^testing.T) {
 	state := seeded(92)
@@ -154,7 +149,7 @@ tidying_takes_nothing_with_it :: proc(t: ^testing.T) {
 	row := tidy_row(t, b, 2)
 	old := Cell{row, DATA, .Bundle, node_stamp(&b.node), make([]byte, 20, context.temp_allocator)}
 	put_u32(old.body, 1)
-	testing.expect(t, !cell_valid(&old)) // nothing in it can be older than its row
+	testing.expect(t, !cell_valid(&old))
 	put_u64(old.body[4:], row_born(row))
 	testing.expect(t, cell_valid(&old))
 	all := make([dynamic]Cell, context.temp_allocator)
@@ -171,7 +166,6 @@ tidying_takes_nothing_with_it :: proc(t: ^testing.T) {
 		}
 	}
 	sim_link(&s, 1, 2)
-	// Some that nobody else has, when it ends.
 	for i in 0 ..< LOOSE / 2 {
 		append(&all, tidy_write(t, &s, b, row, fmt.tprintf("late %d ", i)))
 	}
@@ -204,7 +198,6 @@ tidying_takes_nothing_with_it :: proc(t: ^testing.T) {
 	sim_check(&s)
 }
 
-// And what a local client types is as well, which hears that it was.
 @(test)
 clients_are_tidied_after :: proc(t: ^testing.T) {
 	state := seeded(93)

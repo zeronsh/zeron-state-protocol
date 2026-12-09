@@ -1,20 +1,4 @@
 #+build windows
-// On NTFS, a file a rename is replacing is not there by its name for a while, though only one rename of it is under way:
-// from when the rename takes the name from the file it replaces until it gives it to the one renamed, as the call
-// returns. Which can be a hundred milliseconds or more where the disk is busy. Only Windows calls: no zsp.
-//
-//     odin run tests/vanish -- <dir> <seconds> [none|rd] [open|attr]
-//
-// One thread saves a file again and again as host/files_windows.odin's save does: a staging file made (sharing nothing,
-// or read and delete, as STAGING_SHARE does now), written, flushed, renamed over the file with POSIX semantics, flushed
-// again, and closed. Another looks the name up all the while: opening it, sharing everything, as read_file_said does;
-// or only its attributes, as file_there does, which holds nothing open. Each stretch of looks that find nothing is
-// said, with the rename it fell in, if it fell in one that took over 2 ms (one that took less is not timed), and
-// whether a staging file was there by its own name meanwhile, as host/files_windows.odin's not_found takes it to be.
-//
-// On WING-PC, 16 of these at once for 90 s each, every stretch fell in a rename: up to 4 a run, of 10 to 125 ms, each
-// ending as its rename did. A staging file was there at all but one of over 200 looks that found nothing, and that one
-// waited until the rename ended. Alone, on a disk nothing else was using, none in four minutes.
 package vanish
 
 import "core:fmt"
@@ -34,7 +18,7 @@ Rename_Info :: struct {
 }
 
 Rename :: struct {
-	at, took: time.Duration, // since the run began
+	at, took: time.Duration,
 }
 
 Saver :: struct {
@@ -44,7 +28,7 @@ Saver :: struct {
 	done:    bool,
 	saves:   int,
 	lock:    sync.Mutex,
-	renames: [dynamic]Rename, // that took over 2 ms
+	renames: [dynamic]Rename,
 }
 
 saving :: proc(s: ^Saver) {
@@ -55,7 +39,7 @@ saving :: proc(s: ^Saver) {
 	}
 	room := make([]u64, (size_of(Rename_Info) + n * 2 + 7) / 8)
 	info := (^Rename_Info)(raw_data(room))
-	info.flags = 0x1 | 0x2 // REPLACE_IF_EXISTS | POSIX_SEMANTICS
+	info.flags = 0x1 | 0x2
 	info.size = win.DWORD(n * 2)
 	copy(([^]u16)(&info.name)[:n], to[:n])
 	data: [4096]byte
@@ -79,7 +63,6 @@ saving :: proc(s: ^Saver) {
 			if renamed {
 				break
 			}
-			// Refused while the reader has the file open, where sharing delete does not let it be replaced in place.
 			if err := win.GetLastError(); err != win.ERROR_ACCESS_DENIED && err != win.ERROR_SHARING_VIOLATION {
 				fmt.eprintln("a rename failed:", err)
 				os.exit(1)
@@ -96,7 +79,7 @@ saving :: proc(s: ^Saver) {
 Stretch :: struct {
 	at, took: time.Duration,
 	looks:    int,
-	staged:   int, // of the looks, those that found a staging file there
+	staged:   int,
 }
 
 main :: proc() {
@@ -140,7 +123,7 @@ main :: proc() {
 			continue
 		}
 		if err := win.GetLastError(); err != win.ERROR_FILE_NOT_FOUND {
-			continue // as a sharing violation, without sharing delete: there, but busy
+			continue
 		}
 		if missing == nil {
 			append(&stretches, Stretch{at = time.tick_diff(s.origin, at)})

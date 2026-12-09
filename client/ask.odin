@@ -7,15 +7,13 @@ import "core:strings"
 import "core:time"
 import "../zsp"
 
-// ---------------------------------------------------------------- questions, as values to be composed: SPEC.md 15
-
 Where_Op :: enum u8 {
 	All,
 	Any,
 	None,
-	Is, // a value that is this, whatever the case of text
-	Exactly, // byte for byte
-	Between, // both included; either may be nil
+	Is,
+	Exactly,
+	Between,
 	Over,
 	Under,
 	Among,
@@ -25,20 +23,18 @@ Where_Op :: enum u8 {
 	Matches,
 	In_List,
 	Ids,
-	Refers, // refers, by a column of row ids, to a row of a scope that ...
-	Referred, // is referred to, by so many of a scope that ...
+	Refers,
+	Referred,
 }
 
 Match :: struct {
-	any:    bool, // one of the words will do
-	phrase: bool, // in a row
-	prefix: bool, // the last may be only begun
-	inside: bool, // they may be parts of words
-	typos:  int, // letters that may be wrong in each: 0 to 3
+	any:    bool,
+	phrase: bool,
+	prefix: bool,
+	inside: bool,
+	typos:  int,
 }
 
-// A condition. Made by the procedures below, which put what they are given in temporary memory: a question is
-// written down as it is asked.
 Where :: struct {
 	op:      Where_Op,
 	column:  string,
@@ -49,7 +45,7 @@ Where :: struct {
 	text:    string,
 	ids:     []Id,
 	scope:   u32,
-	columns: Table, // of what refers or is referred to, if not the question's
+	columns: Table,
 	least:   u64,
 	most:    u64,
 }
@@ -88,18 +84,17 @@ Total :: struct {
 	name:   string,
 	fn:     Total_Fn,
 	column: string,
-	n:      int, // of a facet, how many values at most: 100 if 0
+	n:      int,
 }
 
 Question :: struct {
 	scope:    u32,
 	table:    Table,
-	filter:   Maybe(Where), // all, if nil
-	// "best", "newest", "oldest", a column, or one after a minus for the greatest first: in order of weight. Newest if none.
+	filter:   Maybe(Where),
 	order:    []string,
 	offset:   int,
-	limit:    int, // 50 if 0
-	from_end: bool, // offset and limit count back from the end
+	limit:    int,
+	from_end: bool,
 	totals:   []Total,
 }
 
@@ -108,14 +103,14 @@ BYTES, FOLD, NUMBER, BOOL, ID, WORDS, CREATED, MODIFIED, ORDER, BY_AUTHOR :: u8(
 
 @(private)
 Patch :: struct {
-	at:    int, // where in the head a list's tag goes
+	at:    int,
 	scope: u32,
-	name:  string, // owned
+	name:  string,
 }
 
 @(private)
 Told :: struct {
-	name:  string, // the table's, or the question's: kept as the question is
+	name:  string,
 	facet: bool,
 	kind:  u8,
 }
@@ -124,7 +119,7 @@ Told :: struct {
 Writing :: struct {
 	w:       ^[dynamic]byte,
 	columns: Table,
-	scope:   u32, // whose lists are named
+	scope:   u32,
 	patches: ^[dynamic]Patch,
 	err:     string,
 }
@@ -210,7 +205,6 @@ kind_of_value :: proc(is: string, v: Value) -> u8 {
 	return FOLD
 }
 
-// Writes a column, read as a kind of value, and says which.
 @(private)
 put_column :: proc(x: ^Writing, name: string, v: Value, want: u8 = 0) -> u8 {
 	slot, path, is, ok := find_column(x, name)
@@ -327,7 +321,6 @@ put_where :: proc(x: ^Writing, c: Where) {
 		}
 	case .Begins, .Contains:
 		append(w, 6 if c.op == .Begins else 7)
-		// A column of bytes is compared byte for byte; any other as text, without case or marks.
 		_, _, is, _ := find_column(x, c.column)
 		put_column(x, c.column, c.text, BYTES if is == "bytes" else FOLD)
 		zsp.write_bytes(w, transmute([]byte)c.text)
@@ -370,15 +363,13 @@ put_where :: proc(x: ^Writing, c: Where) {
 	}
 }
 
-// ---------------------------------------------------------------- asking
-
 @(private)
 Asked :: struct {
 	id:       u64,
 	scope:    u32,
 	table:    Table,
-	head:     []byte, // the question to its order, with room for its lists' tags
-	tail:     []byte, // its totals
+	head:     []byte,
+	tail:     []byte,
 	patches:  [dynamic]Patch,
 	from_end: bool,
 	offset:   int,
@@ -387,29 +378,27 @@ Asked :: struct {
 	observer: proc(data: rawptr, a: ^Answer),
 	data:     rawptr,
 	ids:      [dynamic]Id,
-	said:     ^Said, // while being sent afresh
+	said:     ^Said,
 	acked:    ^Said,
-	once:     bool, // to be answered once
-	fetched:  bool, // and it has been
-	stopped:  bool, // though the node may not know yet, and count on its rows being held
-	for_row:  ^Stored, // asked for an editor's row: kept while it is edited
+	once:     bool,
+	fetched:  bool,
+	stopped:  bool,
+	for_row:  ^Stored,
 	answer:   ^Answer,
 	status:   Answer_Status,
 	progress: f64,
 	total:    int,
 	first:    int,
-	totals:   rawptr, // the block the latest totals are in
+	totals:   rawptr,
 	totals_n: int,
 	changed:  bool,
 }
 
-// What an ask gives: what moves it and stops it.
 Asking :: struct {
 	client: ^Client,
 	asked:  ^Asked,
 }
 
-// Writes a question down, as an Asked: nil, and why not, if it cannot be asked.
 @(private)
 question_write :: proc(c: ^Client, q: Question) -> (a: ^Asked, err: string) {
 	a = new(Asked)
@@ -492,8 +481,6 @@ asked_free :: proc(c: ^Client, a: ^Asked) {
 	free(a)
 }
 
-// Asks a question, which stays asked: the observer hears the answer at once, and again whenever it changes, at most once
-// a turn. What it is given is valid until it is next told. Nil, and why, if it cannot be asked.
 ask :: proc(c: ^Client, q: Question, observer: proc(data: rawptr, a: ^Answer), data: rawptr = nil) -> (asking: ^Asking, err: string) {
 	a: ^Asked
 	a, err = question_write(c, q)
@@ -515,7 +502,6 @@ ask :: proc(c: ^Client, q: Question, observer: proc(data: rawptr, a: ^Answer), d
 	return
 }
 
-// Another stretch of what was asked. One that cannot be asked for is refused, and what was asked stands.
 ask_move :: proc(x: ^Asking, offset: int, limit := 0) -> bool {
 	a := x.asked
 	if a.stopped || offset < 0 || limit < 0 {
@@ -547,9 +533,6 @@ ask_stop :: proc(x: ^Asking) {
 	frame(c, UNASK, w[:])
 }
 
-// Asks a question once, and waits for the answer, turning the loop: for a connection, should there be none, and for the
-// index to be made. Nothing is kept up afterwards. The answer is valid until the loop next turns; nil, and why, if the
-// question cannot be asked, or `timeout` passes first.
 fetch :: proc(c: ^Client, q: Question, timeout: time.Duration) -> (answer: ^Answer, err: string) {
 	a: ^Asked
 	a, err = question_write(c, q)
@@ -584,7 +567,7 @@ fetch :: proc(c: ^Client, q: Question, timeout: time.Duration) -> (answer: ^Answ
 			a.status = .Faulty if a.status == .Loading else a.status
 		}
 		answer = answer_of(c, a)
-		a.answer = nil // the answer stands, for whoever has it, until the loop next turns
+		a.answer = nil
 		append(&c.retired_states, answer)
 		unasked_quiet(c, a)
 		if !done {
@@ -595,7 +578,6 @@ fetch :: proc(c: ^Client, q: Question, timeout: time.Duration) -> (answer: ^Answ
 	return nil, "no answer came"
 }
 
-// Says a question, as it is to be now: faulty, alone and at once, if it cannot be.
 @(private)
 ask_send :: proc(c: ^Client, a: ^Asked, again := false) {
 	may := a.scope in c.scopes
@@ -673,7 +655,6 @@ on_answer :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 	said_free(again)
 	said_free(acked)
 	sweep(c)
-	// Its totals: one block, with the names and what each holds.
 	Raw :: struct {
 		some:   bool,
 		number: f64,
@@ -696,7 +677,7 @@ on_answer :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 				count: int,
 				value: []byte,
 			}, context.temp_allocator)
-		facets := zsp.read_count(r) // once: a range's end is read again each time round
+		facets := zsp.read_count(r)
 		for _ in 0 ..< facets {
 			k := int(zsp.read_varint(r))
 			v := zsp.read_bytes(r)
@@ -735,12 +716,11 @@ on_answer :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 			if t.facet {
 				values[i].facets = facets
 			} else if len(facets) > 0 {
-				values[i].value = facets[0].value // the least or the most, as it is
+				values[i].value = facets[0].value
 			} else if x.some {
 				values[i].value = x.number
 			}
 		}
-		// Bytes facets hold are copied into the block, after the facets.
 		for &v in values {
 			for &f in v.facets {
 				if s, is := f.value.(string); is {
@@ -778,14 +758,12 @@ total_read :: proc(kind: u8, b: []byte) -> Value {
 	return string(b)
 }
 
-// What was asked once has been answered: of no more concern but to whoever waits for it.
 @(private)
 fetched :: proc(c: ^Client, a: ^Asked) {
 	if a.once && !a.fetched {
 		a.fetched = true
 		a.stopped = true
 	}
-	// An editor's row is here, or known not to be anywhere: what its editors typed before is typed in it.
 	if row := a.for_row; row != nil && len(row.awaited) > 0 {
 		if len(a.ids) > 0 || a.status == .Ready || a.status == .Denied || a.status == .Faulty || c.closed {
 			editors_arrived(c, row)
@@ -793,7 +771,6 @@ fetched :: proc(c: ^Client, a: ^Asked) {
 	}
 }
 
-// Holds the rows of an answer, and lets go of those of the last.
 @(private)
 show :: proc(c: ^Client, a: ^Asked, got: []Id) {
 	old := a.ids
@@ -810,7 +787,6 @@ show :: proc(c: ^Client, a: ^Asked, got: []Id) {
 	delete(old)
 }
 
-// A question is no more, here or at the node.
 @(private)
 unasked :: proc(c: ^Client, a: ^Asked) {
 	unasked_quiet(c, a)
@@ -830,7 +806,6 @@ unasked_quiet :: proc(c: ^Client, a: ^Asked) {
 		a.stopped = true
 	}
 	if a.once && c.ready {
-		// The node forgets a fetch once it has answered it; one given up on before, it is told to.
 		w := make([dynamic]byte, context.temp_allocator)
 		zsp.write_varint(&w, a.id)
 		frame(c, UNASK, w[:])
@@ -838,7 +813,6 @@ unasked_quiet :: proc(c: ^Client, a: ^Asked) {
 	asked_free(c, a)
 }
 
-// What a question shows is to be read again, as it was all sent afresh.
 @(private)
 said_all :: proc(c: ^Client, a: ^Asked) {
 	said_free(a.said)
@@ -880,7 +854,6 @@ answer_of :: proc(c: ^Client, a: ^Asked) -> ^Answer {
 		if !held || row.dead {
 			continue
 		}
-		// A row's order is that of its first place.
 		order: u64
 		for slot in u8(1) ..= 15 {
 			if cells := slot_cells(slot_find(row, slot)); len(cells) > 0 {
@@ -902,7 +875,6 @@ answer_of :: proc(c: ^Client, a: ^Asked) -> ^Answer {
 	return ans
 }
 
-// Has a row that is being edited shown, if nothing else shows it, so that what others write in it is heard of too.
 @(private)
 keep_row :: proc(c: ^Client, row: ^Stored) {
 	if row.pages > 0 || row.editors == 0 || row.asking != nil {
@@ -924,7 +896,6 @@ keep_row :: proc(c: ^Client, row: ^Stored) {
 	}
 }
 
-// Lets go of what keeps a row for its editors, once none edits it.
 @(private)
 unkeep_row :: proc(c: ^Client, row: ^Stored) {
 	a := row.asking

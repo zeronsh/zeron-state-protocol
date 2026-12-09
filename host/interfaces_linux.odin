@@ -6,8 +6,6 @@ import "../pipe"
 
 foreign import libc "system:c"
 
-// core:net does not enumerate interfaces on Linux.
-
 @(private = "file")
 Ifaddrs :: struct {
 	next:    ^Ifaddrs,
@@ -31,7 +29,6 @@ Interface :: struct {
 	broadcast: Maybe(net.IP4_Address),
 }
 
-// Temporary memory.
 @(private, require_results)
 interfaces :: proc() -> []Interface {
 	UP_AND_RUNNING :: 0x1 | 0x40
@@ -65,11 +62,6 @@ interfaces :: proc() -> []Interface {
 	return out[:]
 }
 
-// This machine's IPv6 addresses on interfaces that are up, each with what the system says of it, and its cards' hardware
-// addresses: for pipe.v6_choose; not ok if the system would not say.
-// What the system says is had from netlink (RTM_GETADDR), as getifaddrs has it but drops: IFA_F_TEMPORARY,
-// IFA_F_DEPRECATED, IFA_F_TENTATIVE and IFA_F_OPTIMISTIC, IFA_F_DADFAILED. Where netlink says nothing of an address, it is not .Told.
-// Temporary memory.
 @(private, require_results)
 v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
 	UP_AND_RUNNING :: 0x1 | 0x40
@@ -92,9 +84,6 @@ v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok
 				append(&out, v)
 			}
 		case 17:
-			// AF_PACKET: a sockaddr_ll, whose sll_halen is at 11 and its address at 12, as long as that says (glibc's
-			// and musl's getifaddrs hold up to 24 bytes there); of every card, up or not. Of FireWire's 16 bytes the
-			// first 8 are its EUI-64, of InfiniBand's 20 the last 8 its port's GUID, an identifier is made from.
 			raw := ([^]byte)(a.addr)
 			h: pipe.Hardware
 			switch n := int(raw[11]); n {
@@ -113,8 +102,6 @@ v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok
 			}
 		}
 	}
-	// Where netlink lists one address more than once (on two interfaces), what any says against it stands: temporary
-	// only if every one says so.
 	told := v6_flags(context.temp_allocator)
 	for &v in out {
 		temporary := true
@@ -127,7 +114,7 @@ v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok
 			if f.flags & IFA_F_DEPRECATED != 0 {
 				v.flags += {.Deprecated}
 			}
-			if f.flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC) != 0 { // Linux sends from an optimistic one meanwhile
+			if f.flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC) != 0 {
 				v.flags += {.Tentative}
 			}
 			if f.flags & IFA_F_DADFAILED != 0 {
@@ -155,10 +142,9 @@ IFA_F_TENTATIVE :: 0x40
 @(private)
 V6_Told :: struct {
 	ip:    [16]byte,
-	flags: u32, // IFA_F_*
+	flags: u32,
 }
 
-// Every IPv6 address netlink has, with its flags; nil if it would not say.
 @(private, require_results)
 v6_flags :: proc(allocator := context.allocator) -> []V6_Told {
 	RTM_NEWADDR :: 20
@@ -168,12 +154,11 @@ v6_flags :: proc(allocator := context.allocator) -> []V6_Told {
 	IFA_ADDRESS :: 1
 	IFA_LOCAL :: 2
 	IFA_FLAGS :: 8
-	fd, err := linux.socket(.NETLINK, .RAW, {.CLOEXEC}, .UNSPECIFIED) // NETLINK_ROUTE
+	fd, err := linux.socket(.NETLINK, .RAW, {.CLOEXEC}, .UNSPECIFIED)
 	if err != .NONE {
 		return nil
 	}
 	defer linux.close(fd)
-	// nlmsghdr, and an ifaddrmsg that asks for IPv6's.
 	Request :: struct #packed {
 		len:    u32,
 		type:   u16,
@@ -186,7 +171,7 @@ v6_flags :: proc(allocator := context.allocator) -> []V6_Told {
 		scope:  u8,
 		index:  u32,
 	}
-	request := Request{len = size_of(Request), type = RTM_GETADDR, flags = 0x1 | 0x300, seq = 1, family = 10} // NLM_F_REQUEST | NLM_F_DUMP
+	request := Request{len = size_of(Request), type = RTM_GETADDR, flags = 0x1 | 0x300, seq = 1, family = 10}
 	for {
 		n, e := linux.send(fd, ([^]byte)(&request)[:size_of(request)], {})
 		if e == .EINTR {
@@ -225,8 +210,6 @@ v6_flags :: proc(allocator := context.allocator) -> []V6_Told {
 				if size < 24 || buf[at + 16] != 10 {
 					break
 				}
-				// ifa_flags, of which IFA_FLAGS, if there, says all; and the address: IFA_LOCAL's where there is one, as
-				// of a point-to-point link's (local X peer Y), whose IFA_ADDRESS is the other end's.
 				told := V6_Told{flags = u32(buf[at + 18])}
 				has, local := false, false
 				for r := at + 24; r + 4 <= at + size; {

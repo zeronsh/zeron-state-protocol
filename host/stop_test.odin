@@ -14,19 +14,16 @@ import "../zsp"
 Stopping :: struct {
 	dir:     string,
 	how:     enum {
-		Storage_Failed, // before the loop runs, as a callback marks it
-		Sync_Failed, // when the loop syncs what it has written: the fsync it begins fails, once it is done
-		Sync_Refused, // the same, but where the fsync cannot even be begun
-		Stopped_Meanwhile, // by another thread, as a signal's does, while the loop is about to wait
+		Storage_Failed,
+		Sync_Failed,
+		Sync_Refused,
+		Stopped_Meanwhile,
 	},
-	h:       ^Host, // atomic
-	ran:     bool, // atomic: host_run returned
-	started: bool, // atomic
+	h:       ^Host,
+	ran:     bool,
+	started: bool,
 }
 
-// However the host is told to stop, its loop ends: whether settling found storage failed, as it does before anything
-// more is said, with nothing armed to wake the loop; or another thread asked it to just before the loop waited, which
-// on Windows core:nbio's wake did not wake it from.
 @(test)
 host_stops_however_told :: proc(t: ^testing.T) {
 	for how in ([]type_of(Stopping{}.how){.Storage_Failed, .Sync_Failed, .Sync_Refused, .Stopped_Meanwhile}) {
@@ -34,54 +31,7 @@ host_stops_however_told :: proc(t: ^testing.T) {
 		dir, err := os.make_directory_temp(base, "zsp-stop-*", context.allocator)
 		testing.expect(t, err == nil)
 		st := Stopping{dir = dir, how = how}
-		// What the host says of its failing is meant, and not heard: core:thread gives a thread not given a context
-		// runtime.default_context(), whose logger says nothing.
-		// lint-thread: given no T, it says none of the test's failures; what its host's loop calls back is the host's
-		runner := thread.create_and_start_with_poly_data(&st, proc(st: ^Stopping) {
-			h: Host
-			// Listening, so that the loop has something to wait for, and would wait for ever.
-			if !host_init(&h, {dir = st.dir, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}}) {
-				sync.atomic_store(&st.started, true)
-				return
-			}
-			defer host_destroy(&h)
-			space: zsp.Key32
-			crypto.rand_bytes(space[:])
-			s := space_open(&h, space)
-			switch st.how {
-			case .Storage_Failed:
-				s.node.failed = true
-			case .Sync_Failed:
-				body := [1]byte{1}
-				cell := zsp.Cell{row = zsp.Id{1, 100}, slot = 1, kind = .Value, stamp = zsp.Stamp{1000, 1}, body = body[:]}
-				zsp.store_commit(&s.node.store, []zsp.Cell{cell}, 0, own = false)
-				s.node.store.disk.log_sync = proc(_: rawptr) -> bool {return false}
-				// As the disk would say it, once the loop goes on: begun, and failed.
-				s.node.store.disk.log_sync_start = proc(data: rawptr, token: u64) -> bool {
-					h := (^File_Disk)(data).host
-					append(&h.disk.answers, Disk_Answer{token, false})
-					return true
-				}
-				h.syncing, h.sync_due = true, time.tick_now()
-			case .Sync_Refused:
-				body := [1]byte{1}
-				cell := zsp.Cell{row = zsp.Id{1, 100}, slot = 1, kind = .Value, stamp = zsp.Stamp{1000, 1}, body = body[:]}
-				zsp.store_commit(&s.node.store, []zsp.Cell{cell}, 0, own = false)
-				s.node.store.disk.log_sync_start = proc(_: rawptr, _: u64) -> bool {return false}
-				h.syncing, h.sync_due = true, time.tick_now()
-			case .Stopped_Meanwhile:
-				// Called back first thing in the loop's next wait, before it sleeps: there another thread stops it.
-				nbio.timeout_poly(0, &h, proc(_: ^nbio.Operation, h: ^Host) {
-					other := thread.create_and_start_with_poly_data(h, proc(h: ^Host) {host_stop(h)})
-					thread.join(other)
-					thread.destroy(other)
-				})
-			}
-			sync.atomic_store(&st.h, &h)
-			sync.atomic_store(&st.started, true)
-			host_run(&h)
-			sync.atomic_store(&st.ran, true)
-		})
+		runner := start_stopping(&st)
 		for !sync.atomic_load(&st.started) {
 			time.sleep(time.Millisecond)
 		}
@@ -92,7 +42,7 @@ host_stops_however_told :: proc(t: ^testing.T) {
 		ran := sync.atomic_load(&st.ran)
 		testing.expectf(t, ran, "%v: the host's loop goes on", how)
 		if h := sync.atomic_load(&st.h); !ran && h != nil {
-			host_stop(h) // a wake now finds it waiting, and the test ends
+			host_stop(h)
 		}
 		thread.join(runner)
 		thread.destroy(runner)
@@ -101,8 +51,53 @@ host_stops_however_told :: proc(t: ^testing.T) {
 	}
 }
 
-// The log's fsync is the disk's to make while the loop goes on: a sync that is due is begun, not waited for, and what
-// it makes durable is counted on only once the system says it has; then the loop hears of it, and counts it.
+start_stopping :: proc(st: ^Stopping) -> ^thread.Thread {
+	return thread.create_and_start_with_poly_data(st, stopping_run)
+}
+
+stopping_run :: proc(st: ^Stopping) {
+	h: Host
+	if !host_init(&h, {dir = st.dir, full = true, listen = net.Endpoint{net.IP4_Loopback, 0}}) {
+		sync.atomic_store(&st.started, true)
+		return
+	}
+	defer host_destroy(&h)
+	space: zsp.Key32
+	crypto.rand_bytes(space[:])
+	s := space_open(&h, space)
+	switch st.how {
+	case .Storage_Failed:
+		s.node.failed = true
+	case .Sync_Failed:
+		body := [1]byte{1}
+		cell := zsp.Cell{row = zsp.Id{1, 100}, slot = 1, kind = .Value, stamp = zsp.Stamp{1000, 1}, body = body[:]}
+		zsp.store_commit(&s.node.store, []zsp.Cell{cell}, 0, own = false)
+		s.node.store.disk.log_sync = proc(_: rawptr) -> bool {return false}
+		s.node.store.disk.log_sync_start = proc(data: rawptr, token: u64) -> bool {
+			h := (^File_Disk)(data).host
+			append(&h.disk.answers, Disk_Answer{token, false})
+			return true
+		}
+		h.syncing, h.sync_due = true, time.tick_now()
+	case .Sync_Refused:
+		body := [1]byte{1}
+		cell := zsp.Cell{row = zsp.Id{1, 100}, slot = 1, kind = .Value, stamp = zsp.Stamp{1000, 1}, body = body[:]}
+		zsp.store_commit(&s.node.store, []zsp.Cell{cell}, 0, own = false)
+		s.node.store.disk.log_sync_start = proc(_: rawptr, _: u64) -> bool {return false}
+		h.syncing, h.sync_due = true, time.tick_now()
+	case .Stopped_Meanwhile:
+		nbio.timeout_poly(0, &h, proc(_: ^nbio.Operation, h: ^Host) {
+			other := thread.create_and_start_with_poly_data(h, proc(h: ^Host) {host_stop(h)})
+			thread.join(other)
+			thread.destroy(other)
+		})
+	}
+	sync.atomic_store(&st.h, &h)
+	sync.atomic_store(&st.started, true)
+	host_run(&h)
+	sync.atomic_store(&st.ran, true)
+}
+
 @(test)
 loop_does_not_wait_for_the_log_fsync :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -137,8 +132,6 @@ loop_does_not_wait_for_the_log_fsync :: proc(t: ^testing.T) {
 	testing.expect(t, !zsp.store_flying(&s.node.store) && !s.node.failed)
 }
 
-// A checkpoint too: its pages are written as it is begun, and the fsyncs it waits for, the log's and the page file's
-// and then its header's, are the disk's to make while the loop goes on. The store counts on it only once all are done.
 @(test)
 loop_does_not_wait_for_a_checkpoint :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -176,9 +169,6 @@ loop_does_not_wait_for_a_checkpoint :: proc(t: ^testing.T) {
 	testing.expect(t, s.node.store.checkpoint == s.node.store.synced && !s.node.failed)
 }
 
-// A segment the log goes on from is made durable with the next sync of the log, not as the log goes on from it: and
-// what was written to it is counted on only once that sync is done, as what is written to the last is. Only the very
-// first roll (0 -> 1) makes segment 0 durable first, so segment 1 can never exist durably without segment 0.
 @(test)
 loop_does_not_wait_for_a_segment_it_goes_on_from :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -200,13 +190,13 @@ loop_does_not_wait_for_a_segment_it_goes_on_from :: proc(t: ^testing.T) {
 		zsp.store_commit(&s.node.store, []zsp.Cell{cell}, 0, own = false)
 		zsp.store_flush(&s.node.store)
 	}
-	testing.expect_value(t, len(s.disk.rolled), 0) // 0 -> 1 made segment 0 durable before creating segment 1
+	testing.expect_value(t, len(s.disk.rolled), 0)
 	for ; zsp.store_tail(&s.node.store) < 2 * zsp.SEGMENT + 4096; i += 1 {
 		cell := zsp.Cell{row = zsp.Id{1, 100 + i}, slot = 16, kind = .Value, stamp = zsp.Stamp{1000 + i, 1}, body = body}
 		zsp.store_commit(&s.node.store, []zsp.Cell{cell}, 0, own = false)
 		zsp.store_flush(&s.node.store)
 	}
-	testing.expect_value(t, len(s.disk.rolled), 1) // 1 -> 2: written, and not yet made durable
+	testing.expect_value(t, len(s.disk.rolled), 1)
 	testing.expect(t, s.node.store.synced < 2 * zsp.SEGMENT)
 	testing.expect(t, zsp.store_sync_start(&s.node.store))
 	tail := zsp.store_tail(&s.node.store)
@@ -220,10 +210,6 @@ loop_does_not_wait_for_a_segment_it_goes_on_from :: proc(t: ^testing.T) {
 	testing.expect(t, !disk_busy(&h, s.disk.active) && !s.node.failed)
 }
 
-// A host let go of leaves nothing of its own on its thread's loop, which may outlive it, as an embedder's does that uses
-// the loop for more than the host: nothing waiting on a socket of its, which would hold the socket, call back to the host
-// let go of, or, not yet given the system, be given it by the socket's number, by then whatever was opened next. Its UDP
-// sockets were closed with what waited on each left there.
 @(test)
 host_leaves_nothing_on_its_threads_loop :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)

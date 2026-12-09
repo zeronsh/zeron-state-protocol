@@ -6,30 +6,27 @@ import "core:time"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../pipe"
 
-// A WebSocket to a node, as the other clients' are: dialled, upgraded, and then binary messages carrying the session's
-// bytes each way, as a stream. Pings are answered; anything wrong ends it, and the client is told it was lost.
 @(private)
 Ws :: struct {
 	c:        ^Client,
 	socket:   net.TCP_Socket,
-	has:      bool, // a socket
+	has:      bool,
 	dial_op:  ^nbio.Operation,
 	recv_op:  ^nbio.Operation,
 	send_op:  ^nbio.Operation,
-	hello:    []byte, // owned: said once the node has upgraded
-	open:     bool, // upgraded, and the Hello said
+	hello:    []byte,
+	open:     bool,
 	input:    [dynamic]byte,
-	message:  [dynamic]byte, // fragments, of a message not yet whole
+	message:  [dynamic]byte,
 	out:      [dynamic]byte,
 	sent:     int,
 	reading:  bool,
-	dead:     bool, // let go of while it was reading: freed once it is done
+	dead:     bool,
 }
 
 @(private)
 WS_READ :: 64 << 10
 
-// Polls on one socket meet on Windows, as the host's streams know (host.POLLS_MEET).
 @(private)
 WS_POLLS_MEET :: ODIN_OS == .Windows
 
@@ -37,7 +34,6 @@ WS_POLLS_MEET :: ODIN_OS == .Windows
 ws_dial :: proc(c: ^Client, hello: []byte) {
 	ep, parsed := net.parse_endpoint(c.address)
 	if !parsed {
-		// A name, as "localhost:4000" is: resolved here, which a name of this machine is at once.
 		found, err := net.resolve_ip4(c.address)
 		if err != nil {
 			found, err = net.resolve_ip6(c.address)
@@ -105,9 +101,9 @@ ws_readable :: proc(w: ^Ws) {
 			ws_free(w)
 		}
 	}
-	for _ in 0 ..< 16 { // then let others have a turn
+	for _ in 0 ..< 16 {
 		at := len(w.input)
-		non_zero_resize(&w.input, at + WS_READ) // not zeroed: the socket writes what is read, and nothing past it is kept
+		non_zero_resize(&w.input, at + WS_READ)
 		n, err := net.recv_tcp(w.socket, w.input[at:])
 		resize(&w.input, at + max(n, 0))
 		if err == .Would_Block {
@@ -124,10 +120,10 @@ ws_readable :: proc(w: ^Ws) {
 			return
 		}
 		if w.dead || c.ws != w {
-			return // let go of, by what came
+			return
 		}
 		if n < WS_READ {
-			break // all there was: asking again would only be told to wait, a system call for nothing, as the poll says when more comes
+			break
 		}
 	}
 	if len(w.input) == 0 && cap(w.input) > 4 * WS_READ {
@@ -136,7 +132,6 @@ ws_readable :: proc(w: ^Ws) {
 	ws_listen(w)
 }
 
-// What came, as far as it is whole: false if it is nonsense, or the node closed.
 @(private)
 ws_take :: proc(w: ^Ws) -> bool {
 	c := w.c
@@ -152,14 +147,14 @@ ws_take :: proc(w: ^Ws) -> bool {
 			return len(w.input) < 16 << 10
 		}
 		if !strings.contains(head.first, " 101 ") {
-			return false // refused: as a pipe that never came up
+			return false
 		}
 		used = head.size
 		w.open = true
 		ws_send(c, w.hello)
 		delete(w.hello)
 		w.hello = nil
-		later(c) // what the client has to say goes once the node knows who it is
+		later(c)
 	}
 	for {
 		op, payload, n, fin, result := pipe.ws_take(w.input[used:], false)
@@ -210,14 +205,12 @@ ws_pushed :: proc(w: ^Ws) {
 		return
 	}
 	if w.reading {
-		// Found by what reads next, as nothing may be let go of beneath it.
 		_ = net.shutdown(w.socket, .Both)
 	} else {
 		ws_gone(w)
 	}
 }
 
-// Bytes for the node, framed as messages each at most MESSAGE_MOST.
 @(private)
 ws_send :: proc(c: ^Client, bytes: []byte) {
 	w := c.ws
@@ -231,7 +224,6 @@ ws_send :: proc(c: ^Client, bytes: []byte) {
 	ws_pushed(w)
 }
 
-// What is queued goes, as far as the socket takes it: false if the socket failed.
 @(private)
 ws_push :: proc(w: ^Ws) -> bool {
 	for w.sent < len(w.out) && w.send_op == nil {
@@ -270,7 +262,6 @@ ws_push :: proc(w: ^Ws) -> bool {
 	return true
 }
 
-// The WebSocket broke, or the node closed it: the client is told it is lost.
 @(private)
 ws_gone :: proc(w: ^Ws) {
 	c := w.c
@@ -281,7 +272,6 @@ ws_gone :: proc(w: ^Ws) {
 	lost(c)
 }
 
-// Lets go of the WebSocket, from this end.
 @(private)
 ws_close :: proc(c: ^Client) {
 	w := c.ws
@@ -302,7 +292,6 @@ ws_close :: proc(c: ^Client) {
 		w.send_op = nil
 	}
 	if w.has && w.open && len(w.out) == w.sent {
-		// Said, as far as the socket takes it at once: a Close, so the node knows it was let go of, not lost.
 		pipe.ws_put(&w.out, .Close, {0x03, 0xe8}, true)
 		_, _ = net.send_tcp(w.socket, w.out[w.sent:])
 	}

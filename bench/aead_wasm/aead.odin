@@ -1,5 +1,3 @@
-// ChaCha20-Poly1305 in WebAssembly, as the relay runs it: zsp's held to core's on random keys, ivs and messages, and
-// each timed. Built and run by run.mjs: node bench/aead_wasm/run.mjs [simd]
 package aead_wasm
 
 import "base:runtime"
@@ -12,7 +10,6 @@ other: [1 << 17]byte
 key: [32]byte
 iv: [12]byte
 
-// Whether zsp's seal and open agree with core's on `rounds` random cases.
 @(export)
 check :: proc "c" (seed: u64, rounds: int) -> bool {
 	context = runtime.default_context()

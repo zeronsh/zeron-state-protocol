@@ -17,8 +17,6 @@ seeded :: proc(seed: u64) -> rand.Default_Random_State {
 	return rand.create(seed)
 }
 
-// Keys put in order before others already there, as the end of a list had first and then all that comes before it, fill
-// their pages, as keys put at the end do: not each page left half empty, as splitting in halves would leave it.
 @(test)
 tree_runs_fill_their_pages :: proc(t: ^testing.T) {
 	m: Memory_Disk
@@ -34,7 +32,6 @@ tree_runs_fill_their_pages :: proc(t: ^testing.T) {
 	for i in 0 ..< N {
 		tree_put(&s, &tr, Key{u64(i), 0, 0, 0, 0}, {})
 	}
-	// Pages of each level, the leaves first.
 	pages :: proc(p: ^Pager, no: Page_No, count: ^[8]int) {
 		pg := page(p, no)
 		count[pg.level] += 1
@@ -148,13 +145,13 @@ census :: proc(s: ^Store, shelved := false, reader: ^Sim_Node = nil) -> (c: Cens
 	for leaf in tree_next(&scan) {
 		cell, at := cell_unkey(leaf)
 		if shelved && row_places(s, cell.row).count == 0 {
-			continue // it is nowhere, and may differ there
+			continue
 		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		cell.body = log_bytes(s, at.off, at.len)
 		c.cells.print += cell_print(&cell)
 		if reader != nil {
-			_ = cell_open(&reader.keys, &reader.node.roster, &cell) // what it says, however it was sealed
+			_ = cell_open(&reader.keys, &reader.node.roster, &cell)
 		}
 		c.bodies += xxhash.XXH64(cell.body) * cell.stamp.salt
 		c.cells.count += 1
@@ -162,7 +159,6 @@ census :: proc(s: ^Store, shelved := false, reader: ^Sim_Node = nil) -> (c: Cens
 	return
 }
 
-// Merge is commutative, associative and idempotent: any order, any batching, any repetition.
 @(test)
 merge_is_order_free :: proc(t: ^testing.T) {
 	state := seeded(2)
@@ -172,10 +168,8 @@ merge_is_order_free :: proc(t: ^testing.T) {
 		defer delete(cells)
 		for &c in cells {
 			c = random_cell(6, 50)
-			// Equal identity implies equal content, as stamps guarantee in real use.
 			c.stamp.salt = rand.uint64()
 		}
-		// Bundle some pieces, sometimes twice over.
 		pieces: [dynamic]Stamp
 		defer delete(pieces)
 		for &c, i in cells {
@@ -224,7 +218,6 @@ merge_is_order_free :: proc(t: ^testing.T) {
 	}
 }
 
-// Every shelf entry's fingerprint equals its row's cells, and rows sit exactly where they say.
 @(private)
 check_shelf :: proc(t: ^testing.T, s: ^Store) {
 	expect := 0
@@ -272,7 +265,7 @@ store_survives_crashes :: proc(t: ^testing.T) {
 				store_close(&s)
 				testing.expect(t, store_open(&s, memory_disk(&m)))
 				testing.expect_value(t, census(&s), want)
-				check_waste(t, &s, &m) // replayed, and evacuated again what a crash had it evacuate again
+				check_waste(t, &s, &m)
 			}
 			if round % 50 == 0 {
 				check_shelf(t, &s)
@@ -304,7 +297,6 @@ torn_tail_is_discarded :: proc(t: ^testing.T) {
 	resize(seg, len(seg) - 3)
 	testing.expect(t, store_open(&s, memory_disk(&m)))
 	testing.expect_value(t, census(&s), want)
-	// And the store goes on writing where the torn record was.
 	store_commit(&s, {two})
 	store_flush(&s)
 	want = census(&s)
@@ -323,7 +315,7 @@ waste_is_reclaimed :: proc(t: ^testing.T) {
 	s: Store
 	testing.expect(t, store_open(&s, memory_disk(&m)))
 	body: [SEGMENT / 256]byte
-	for i in 0 ..< 3000 { // a dozen segments of overwrites of 32 rows
+	for i in 0 ..< 3000 {
 		body[0] = byte(i)
 		c := Cell{{1 << 32 | u64(i % 32), 1}, DATA, .Value, {u64(i) + 1, 0}, body[:]}
 		store_commit(&s, {c})
@@ -342,7 +334,6 @@ waste_is_reclaimed :: proc(t: ^testing.T) {
 	store_close(&s)
 }
 
-// A store written in an earlier format, whose pages cannot be read as these are, is made again from its log.
 @(test)
 older_store_is_made_again :: proc(t: ^testing.T) {
 	state := seeded(6)
@@ -365,7 +356,6 @@ older_store_is_made_again :: proc(t: ^testing.T) {
 	testing.expect(t, store_checkpoint(&s))
 	want := census(&s)
 	store_close(&s)
-	// As the last format left it: other magic, and pages laid out otherwise.
 	for no, pg in m.pages {
 		bytes := ([^]byte)(pg)[:size_of(Page)]
 		if no < HEADER_PAGES {
@@ -388,14 +378,11 @@ older_store_is_made_again :: proc(t: ^testing.T) {
 	store_close(&s)
 }
 
-// Where the disk syncs without the store waiting, a sync counts only what was written before it began, and only once
-// the disk says it is done: what is written meanwhile waits for the next, begun as soon as that one is done; and one
-// that fails fails the store, counting nothing.
 @(test)
 async_sync_counts_only_what_it_began_with :: proc(t: ^testing.T) {
 	Asked :: struct {
 		using m: Memory_Disk,
-		tokens:  [dynamic]u64, // begun, not yet answered
+		tokens:  [dynamic]u64,
 	}
 	a: Asked
 	defer memory_disk_destroy(&a.m)
@@ -415,15 +402,15 @@ async_sync_counts_only_what_it_began_with :: proc(t: ^testing.T) {
 	testing.expect(t, store_sync_start(&s))
 	first := store_tail(&s)
 	testing.expect_value(t, len(a.tokens), 1)
-	testing.expect(t, store_flying(&s) && s.synced < first) // nothing counted on yet
+	testing.expect(t, store_flying(&s) && s.synced < first)
 	testing.expect(t, store_commit(&s, {cell(2, body[:])}) == 1)
-	testing.expect(t, store_sync_start(&s)) // one at a time: this waits for the first to be done
+	testing.expect(t, store_sync_start(&s))
 	testing.expect_value(t, len(a.tokens), 1)
-	testing.expect(t, store_disk_synced(&s, a.tokens[0] + 1000, true)) // another's: passed over
+	testing.expect(t, store_disk_synced(&s, a.tokens[0] + 1000, true))
 	testing.expect(t, s.synced < first)
 	testing.expect(t, store_disk_synced(&s, pop(&a.tokens), true))
-	testing.expect_value(t, s.synced, first) // as far as it reached, and no further
-	testing.expect_value(t, len(a.tokens), 1) // and the next begun at once
+	testing.expect_value(t, s.synced, first)
+	testing.expect_value(t, len(a.tokens), 1)
 	testing.expect(t, store_disk_synced(&s, pop(&a.tokens), true))
 	testing.expect_value(t, s.synced, store_tail(&s))
 	testing.expect(t, !store_flying(&s))
@@ -434,7 +421,6 @@ async_sync_counts_only_what_it_began_with :: proc(t: ^testing.T) {
 	testing.expect(t, s.failed && s.synced == before)
 }
 
-// A client's writes are acknowledged as far as a sync under way reaches, once it is done, though more came meanwhile:
 @(private = "file")
 ack_write :: proc(x: ^Sim_Node, c: ^Reader_Client, seq: u64) {
 	x.node.now += 1000
@@ -466,7 +452,6 @@ ack_heard :: proc(c: ^Reader_Client) -> (seq: u64) {
 	return
 }
 
-// else, where something more comes before every sync is done, as from a client writing steadily, nothing would be.
 @(test)
 acknowledged_as_far_as_a_sync_reaches :: proc(t: ^testing.T) {
 	state := seeded(41)
@@ -486,18 +471,15 @@ acknowledged_as_far_as_a_sync_reaches :: proc(t: ^testing.T) {
 	_ = ack_heard(&c)
 	ack_write(x, &c, 1)
 	testing.expect(t, store_sync_start(&x.node.store) && len(tokens) == 1)
-	ack_write(x, &c, 2) // while the sync is under way
+	ack_write(x, &c, 2)
 	testing.expect_value(t, ack_heard(&c), 0)
 	testing.expect(t, store_disk_synced(&x.node.store, pop(&tokens), true))
-	testing.expect_value(t, ack_heard(&c), 1) // what the sync reached, and not what came after
+	testing.expect_value(t, ack_heard(&c), 1)
 	testing.expect(t, store_sync_start(&x.node.store))
 	testing.expect(t, store_disk_synced(&x.node.store, pop(&tokens), true))
 	testing.expect_value(t, ack_heard(&c), 2)
 }
 
-// Each of a client's Cells refused is named by the Ack that covers it, and by no other, though an Ack covers what a sync
-// under way reaches, and the one after it the rest: two refused for one row, either side of that line, are each named by
-// their own. Named by the row once, as the first was, the second would be said to be durable.
 @(test)
 refused_each_by_the_ack_that_covers_it :: proc(t: ^testing.T) {
 	state := seeded(44)
@@ -517,7 +499,7 @@ refused_each_by_the_ack_that_covers_it :: proc(t: ^testing.T) {
 	defer reader_close(&other)
 	reader_hear(t, &c)
 	reader_hear(t, &other)
-	nowhere := Id{u64(Scope(77)) << 32, 1} // a scope this node may not write in
+	nowhere := Id{u64(Scope(77)) << 32, 1}
 	refused :: proc(x: ^Sim_Node, c: ^Reader_Client, row: Id) {
 		x.node.now += 1000
 		c.seq += 1
@@ -531,9 +513,9 @@ refused_each_by_the_ack_that_covers_it :: proc(t: ^testing.T) {
 	}
 	_ = reader_write(x, &c, 1, "taken")
 	testing.expect(t, store_sync_start(&x.node.store) && len(tokens) == 1)
-	refused(x, &c, nowhere) // 2, which that sync makes as durable as all before it
-	_ = reader_write(x, &other, 1, "another's") // after it began: so 3, below, waits for the next
-	refused(x, &c, nowhere) // 3
+	refused(x, &c, nowhere)
+	_ = reader_write(x, &other, 1, "another's")
+	refused(x, &c, nowhere)
 	reader_hear(t, &c)
 	testing.expect_value(t, c.acked, 0)
 	testing.expect(t, store_disk_synced(&x.node.store, pop(&tokens), true))
@@ -545,8 +527,6 @@ refused_each_by_the_ack_that_covers_it :: proc(t: ^testing.T) {
 	testing.expect(t, !c.s.closing)
 }
 
-// A client's Cells are numbered each after the one before, from 1: one numbered otherwise is malformed, and ends its
-// session, rather than have an Ack say less than was taken, name what it refused twice, or what an Ack said already.
 @(test)
 cells_numbered_out_of_turn_are_malformed :: proc(t: ^testing.T) {
 	state := seeded(45)
@@ -555,7 +535,7 @@ cells_numbered_out_of_turn_are_malformed :: proc(t: ^testing.T) {
 	sim_init(t, &s, full = 1, partial = 0, relays = 0, ring = 64)
 	defer sim_destroy(&s)
 	x := s.nodes[0]
-	nowhere := Id{u64(Scope(77)) << 32, 1} // a scope this node may not write in
+	nowhere := Id{u64(Scope(77)) << 32, 1}
 	refused :: proc(x: ^Sim_Node, c: ^Reader_Client, row: Id) {
 		x.node.now += 1000
 		c.seq += 1
@@ -573,13 +553,13 @@ cells_numbered_out_of_turn_are_malformed :: proc(t: ^testing.T) {
 		reader_hear(t, &c)
 		switch how {
 		case "0":
-			c.seq = max(u64) // so that it is 0, as one more wraps
+			c.seq = max(u64)
 			_ = reader_write(x, &c, 1, "zero")
 		case "lower, refused":
 			c.seq = 9
 			_ = reader_write(x, &c, 1, "ten")
 			c.seq = 4
-			refused(x, &c, nowhere) // 5
+			refused(x, &c, nowhere)
 		case "the same, refused":
 			refused(x, &c, nowhere)
 			c.seq -= 1
@@ -595,14 +575,12 @@ cells_numbered_out_of_turn_are_malformed :: proc(t: ^testing.T) {
 			reader_hear(t, &c)
 			testing.expect_value(t, c.acked, 20)
 			c.seq = 14
-			refused(x, &c, nowhere) // 15
+			refused(x, &c, nowhere)
 		}
 		testing.expectf(t, c.s.closing && c.s.fault == .Malformed, "%s: %v, %v", how, c.s.closing, c.s.fault)
 	}
 }
 
-// Once storage has failed, nothing more is said: no acknowledgement, of what was synced before or not, and nothing else,
-// whatever path asks, as what was written may be lost.
 @(test)
 nothing_is_said_once_storage_failed :: proc(t: ^testing.T) {
 	state := seeded(42)
@@ -617,14 +595,11 @@ nothing_is_said_once_storage_failed :: proc(t: ^testing.T) {
 	session_sent(c.s, len(session_output(c.s)))
 	reader_write(x, &c, 1, "one")
 	testing.expect(t, store_sync(&x.node.store))
-	x.node.failed = true // as a checkpoint after it might find
+	x.node.failed = true
 	testing.expect_value(t, len(session_output(c.s)), 0)
 	testing.expect_value(t, len(session_queued(c.s)), 0)
 }
 
-// What is durable is acknowledged at the next output, though more came in the meanwhile, as the loop has it: a sync
-// done, then what the network brought, then what is said. A writer whose next frame always comes before that is
-// acknowledged as each sync is done, never left waiting on one that is overtaken in turn.
 @(test)
 acknowledged_once_durable_though_more_came :: proc(t: ^testing.T) {
 	state := seeded(43)
@@ -648,18 +623,15 @@ acknowledged_once_durable_though_more_came :: proc(t: ^testing.T) {
 		testing.expect(t, store_sync_start(&x.node.store) && len(tokens) == 1)
 		testing.expect(t, store_disk_synced(&x.node.store, pop(&tokens), true))
 		seq += 1
-		ack_write(x, &c, seq) // before anything is said
+		ack_write(x, &c, seq)
 		testing.expectf(t, ack_heard(&c) == seq - 1, "round %d: what was durable is acknowledged", round)
 	}
-	// And so when the sync was one waited for.
 	testing.expect(t, store_sync(&x.node.store))
 	seq += 1
 	ack_write(x, &c, seq)
 	testing.expect_value(t, ack_heard(&c), seq - 1)
 }
 
-// Mirrors host/disk.odin's mapping contract: pages written by page_write are only visible through disk.page
-// once page_sync or page_sync_start succeeds and remaps the file.
 @(private)
 Mapped_Disk :: struct {
 	m:           Memory_Disk,
@@ -735,8 +707,6 @@ mapped_disk :: proc(d: ^Mapped_Disk, async: bool) -> Disk {
 	return disk
 }
 
-// When page_sync_start or page_sync fails right after point_write, the mapping does not cover the newly written
-// pages yet: s.dirty must still hold them so subsequent page() / tree reads do not return nil.
 @(test)
 checkpoint_sync_fail_keeps_dirty_pages :: proc(t: ^testing.T) {
 	for async in ([]bool{true, false}) {
@@ -768,15 +738,12 @@ checkpoint_sync_fail_keeps_dirty_pages :: proc(t: ^testing.T) {
 	}
 }
 
-// A truncated or corrupted tree page must fail store_open cleanly instead of segfaulting or reading out of bounds
-// inside find_free.
 @(test)
 truncated_tree_fails_cleanly_on_open :: proc(t: ^testing.T) {
 	make_tree :: proc(t: ^testing.T, m: ^Memory_Disk) -> Page_No {
 		s: Store
 		testing.expect(t, store_open(&s, memory_disk(m)))
 		defer store_close(&s)
-		// Enough cells to make a 2-level tree (root is a branch).
 		for i in u64(1) ..= 100 {
 			c := Cell{{1, i}, 16, .Value, {i, 1}, transmute([]byte)string("val")}
 			testing.expect(t, store_commit(&s, {c}) > 0)
@@ -787,7 +754,6 @@ truncated_tree_fails_cleanly_on_open :: proc(t: ^testing.T) {
 		return root
 	}
 
-	// 1. Truncated root page (page() returns nil).
 	{
 		m: Memory_Disk
 		defer memory_disk_destroy(&m)
@@ -800,7 +766,6 @@ truncated_tree_fails_cleanly_on_open :: proc(t: ^testing.T) {
 		store_close(&s)
 	}
 
-	// 2. Corrupt branch count (> BRANCH_CAP).
 	{
 		m: Memory_Disk
 		defer memory_disk_destroy(&m)
@@ -812,7 +777,6 @@ truncated_tree_fails_cleanly_on_open :: proc(t: ^testing.T) {
 		store_close(&s)
 	}
 
-	// 3. Corrupt branch level (>= MAX_DEPTH) and cycle (child points back to root).
 	for kind in ([]string{"level", "cycle", "header_child", "oob_child", "zero_branch"}) {
 		m: Memory_Disk
 		defer memory_disk_destroy(&m)
@@ -836,8 +800,6 @@ truncated_tree_fails_cleanly_on_open :: proc(t: ^testing.T) {
 	}
 }
 
-// A truncated leaf or corrupted page reached during tree reads/writes must fail the store cleanly instead of
-// segfaulting or panicking out of bounds.
 @(test)
 corrupt_or_truncated_tree_ops_fail_cleanly :: proc(t: ^testing.T) {
 	for kind in ([]string{"missing_leaf", "bad_leaf_count", "bad_child_level", "bad_branch_count", "cycle_branch"}) {
@@ -897,7 +859,6 @@ corrupt_or_truncated_tree_ops_fail_cleanly :: proc(t: ^testing.T) {
 		store_close(&s)
 	}
 
-	// Specifically exercise tree_next stepping onto a missing second leaf after tree_scan succeeded on the first.
 	{
 		m: Memory_Disk
 		defer memory_disk_destroy(&m)
@@ -927,8 +888,6 @@ corrupt_or_truncated_tree_ops_fail_cleanly :: proc(t: ^testing.T) {
 }
 
 
-// Once a store has failed, store_flush and store_sync must return false even when caught up,
-// and store_commit must refuse new cells without mutating the buffer or trees.
 @(test)
 store_commit_and_sync_fail_when_store_failed :: proc(t: ^testing.T) {
 	m: Memory_Disk
@@ -957,7 +916,6 @@ store_commit_and_sync_fail_when_store_failed :: proc(t: ^testing.T) {
 	testing.expect(t, !found)
 }
 
-// If flushing the ROLLED marker fails inside log_roll, the marker must not stay dangling in s.buf.
 @(test)
 log_roll_flush_failure_leaves_no_dangling_rolled :: proc(t: ^testing.T) {
 	Roll_Disk :: struct {
@@ -1011,7 +969,6 @@ log_roll_flush_failure_leaves_no_dangling_rolled :: proc(t: ^testing.T) {
 	testing.expect(t, store_open(&s, disk))
 	defer store_close(&s)
 
-	// Fill segment 0 until fewer than 200 bytes remain, leaving room for RECORD_HEAD (8 bytes) so log_roll appends ROLLED.
 	payload := make([]byte, 4096, context.temp_allocator)
 	seq := u64(1)
 	for SEGMENT - store_tail(&s) % SEGMENT > 5000 {
@@ -1034,10 +991,8 @@ log_roll_flush_failure_leaves_no_dangling_rolled :: proc(t: ^testing.T) {
 	testing.expect_value(t, store_tail(&s), tail_before)
 }
 
-// store_checkpoint failures in node_retain, retain_done, and node_level must not be ignored.
 @(test)
 checkpoint_failure_checked_in_retain_and_node_level :: proc(t: ^testing.T) {
-	// 1. node_retain: if the unsaved-ages checkpoint fails, do not proceed to prune data.
 	{
 		state := seeded(61)
 		context.random_generator = rand.default_random_generator(&state)
@@ -1059,7 +1014,6 @@ checkpoint_failure_checked_in_retain_and_node_level :: proc(t: ^testing.T) {
 		used_now(&x.node, list)
 		testing.expect(t, x.node.retain.unsaved != 0)
 
-		// Advance past both RETAIN_SAVE and keep.age, then fail disk syncs.
 		x.node.now = t0 + 20_000
 		x.disk.fail = true
 		testing.expect(t, !node_retain(&x.node))
@@ -1069,7 +1023,6 @@ checkpoint_failure_checked_in_retain_and_node_level :: proc(t: ^testing.T) {
 		testing.expect_value(t, node_retain_due(&x.node), u64(0))
 	}
 
-	// 2. retain_done: if the post-prune checkpoint fails, do not clear n.used or schedule another due time.
 	{
 		state := seeded(62)
 		context.random_generator = rand.default_random_generator(&state)
@@ -1090,15 +1043,12 @@ checkpoint_failure_checked_in_retain_and_node_level :: proc(t: ^testing.T) {
 		cell := Cell{row, PLACE, .Place, {t0, 1}, body[:]}
 		testing.expect_value(t, store_commit(&x.node.store, {cell}), 1)
 		used_now(&x.node, list)
-		// Save used ages cleanly first so node_retain proceeds to retain_by_age -> retain_done.
 		x.node.now = t0 + RETAIN_SAVE
 		testing.expect(t, !node_retain(&x.node))
 		testing.expect(t, !x.node.failed && x.node.retain.unsaved == 0)
 
-		// Add an empty list in n.used that retain_done would delete if it continued past the failed checkpoint.
 		tree_put(&x.node.store, &x.node.used, {other[0], other[1], 0, 0, 0}, {t0, 0})
 
-		// Now expire list and make the checkpoint in retain_done fail.
 		x.node.now = t0 + 20_000
 		x.disk.fail = true
 		for node_retain(&x.node) {}
@@ -1108,7 +1058,6 @@ checkpoint_failure_checked_in_retain_and_node_level :: proc(t: ^testing.T) {
 		testing.expect(t, other_still_there, "retain_done mutated n.used after store_checkpoint failed")
 	}
 
-	// 3. node_level: if store_checkpoint fails, n.whole must revert to n.whole_kept.
 	{
 		state := seeded(63)
 		context.random_generator = rand.default_random_generator(&state)
@@ -1129,4 +1078,3 @@ checkpoint_failure_checked_in_retain_and_node_level :: proc(t: ^testing.T) {
 		testing.expect(t, !x.node.whole, "node_level left n.whole=true after store_checkpoint failed")
 	}
 }
-

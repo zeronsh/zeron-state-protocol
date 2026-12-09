@@ -1,14 +1,6 @@
 --!strict
 --!native
 --!optimize 2
--- Structured state as plain tables: maps, lists, records and trees, nested as deep as wanted, and texts in them. What
--- an application sets is compared with what there was, and only what differs is written; what others write comes back
--- as new tables where something changed and the very same ones where nothing did. See docs/mirror.md.
---
--- Nothing here is new to the protocol. A document is the rows of one list. Each row says, in a column of its own,
--- what it is in. A list keeps its order, and a tree each node's children's, as a text of markers in a column of the
--- row that holds them, so that order merges as text does: whoever inserts where, nothing interleaves and nothing runs
--- out of room. A list of values is a text of the values themselves.
 
 local codec = require("./codec")
 local cells = require("./client")
@@ -26,39 +18,32 @@ export type Column = {
 }
 export type Schema = any
 
-local WHERE = 255 -- the slot that says what a row is in
+local WHERE = 255
 local W = "\0where"
 local ZERO = string.rep("\0", 16)
-local NIL = table.freeze({}) -- in place of nothing, where something must be
+local NIL = table.freeze({})
 local MAP, ITEM, ENTRY, NODE = 0, 1, 2, 3
-local MARK = "\0" -- a marker in a list's order
-local NOWHERE = string.rep("\0", 12) -- no marker
+local MARK = "\0"
+local NOWHERE = string.rep("\0", 12)
 
 local function same(v: any): any
 	return v
 end
 
--- Whether two values are one: as the very same, and so NaN with NaN, which a writer may put in any number column.
 local function alike(a: any, b: any): boolean
 	return rawequal(a, b) or (a ~= a and b ~= b)
 end
 
 local WHERE_COLUMN: Column = table.freeze({ slot = WHERE, text = false, is = "string", encode = same, decode = same, who = nil })
-local WINDOW = table.freeze({ [W] = WHERE_COLUMN }) -- one shape, so that all who open a document share its window
+local WINDOW = table.freeze({ [W] = WHERE_COLUMN })
 
 local mirror = {}
 
--- For tests: every shortcut off, so that what is read and written is read and written the long way, to be held to the
--- same as the short.
 local plain = false
 function mirror._plain(on: boolean)
 	plain = on
 end
 
--- ---------------------------------------------------------------- schemas
-
--- Named columns, and whatever is nested under other names. Each column has a slot of its own, from 16 to 254, as has
--- each list and tree, which keeps its order there.
 function mirror.map(fields: { [string]: any }): Schema
 	local columns, boxes, names, slots = {}, {}, {}, {}
 	local function claim(slot: number, name: string)
@@ -75,7 +60,6 @@ function mirror.map(fields: { [string]: any }): Schema
 			end
 		else
 			assert(f.encode, `{name} is neither a column nor a schema`)
-			-- Whose what is in a slot is says so of another's slot: it has none of its own.
 			if not f.who then
 				claim(f.slot, name)
 			end
@@ -87,43 +71,34 @@ function mirror.map(fields: { [string]: any }): Schema
 	return table.freeze({ kind = "map", columns = columns, boxes = boxes, names = names, slots = slots })
 end
 
--- Maps or values in an order, which may be moved about; its order is kept in `slot` of the row that holds it. Maps in
--- it have their ids, by which they are known when it is set again; values are kept in that slot themselves.
 function mirror.list(slot: number, of: any): Schema
 	assert(type(slot) == "number", "a list says which slot keeps its order")
 	assert(of.kind == "map" or (not of.kind and of.encode), "a list is of maps or of values")
 	return table.freeze({ kind = "list", slot = slot, of = of })
 end
 
--- Maps or values by keys that are not known beforehand.
 function mirror.record(of: any): Schema
 	assert(of.kind == "map" or (not of.kind and of.encode), "a record is of maps or of values")
 	return table.freeze({ kind = "record", of = of })
 end
 
--- Maps, each with its children, in order, kept in `slot` of the row of each node, and of the row that holds the tree;
--- any node may be moved under any other.
 function mirror.tree(slot: number, node: Schema): Schema
 	assert(type(slot) == "number" and node.kind == "map", "a tree says which slot keeps its order, and is of maps")
 	assert(not node.slots[slot], "a tree's nodes keep their children's order in that slot")
 	return table.freeze({ kind = "tree", slot = slot, of = node })
 end
 
--- ---------------------------------------------------------------- what a row is in
-
--- Each row's word on what it is in, as little as it says: only what its kind has, the rest as WHERE_NONE has it. Nothing
--- of the cell itself is kept, which is read again whenever the row changes.
 type Where = {
 	owner: string,
 	field: string,
 	kind: number,
-	marker: string, -- of an item or a node: its place in the order
-	present: boolean, -- of an entry
-	key: string, -- of an entry
-	parent: string, -- of a node: ZERO for the top
-	from: string, -- of a node: what it was moved from,
-	back: string, -- and its marker there
-	stamp: string, -- of a node: of the cell, the later of two moves that make a loop being undone
+	marker: string,
+	present: boolean,
+	key: string,
+	parent: string,
+	from: string,
+	back: string,
+	stamp: string,
 }
 local WHERE_NONE = table.freeze({ marker = "", present = false, key = "", parent = ZERO, from = ZERO, back = "", stamp = "" })
 local WHERE_META = table.freeze({ __index = WHERE_NONE })
@@ -137,7 +112,6 @@ local function where_encode(owner: string, field: string, kind: number, extra: s
 	return codec.string(w)
 end
 
--- What a cell in slot 255 says, from byte `at` of `c` on (the cell's body), or nil if it says nothing that can be read.
 local function where_decode(c: string, at: number, stamp: string): Where?
 	local n = #c
 	if n < at + 17 then
@@ -149,7 +123,7 @@ local function where_decode(c: string, at: number, stamp: string): Where?
 	for k = 1, 11 do
 		local b = string.byte(c, p)
 		if not b or k == 11 then
-			return nil -- no more, or a length of more than ten bytes
+			return nil
 		end
 		p += 1
 		len += bit32.band(b, 127) * scale
@@ -158,7 +132,7 @@ local function where_decode(c: string, at: number, stamp: string): Where?
 		end
 		scale *= 128
 	end
-	if len > 9007199254740991 or p + len > n then -- the field, and the kind after it
+	if len > 9007199254740991 or p + len > n then
 		return nil
 	end
 	local field = string.sub(c, p, p + len - 1)
@@ -190,8 +164,6 @@ local function where_decode(c: string, at: number, stamp: string): Where?
 	return (setmetatable :: any)(out, WHERE_META)
 end
 
--- Whether two say the same: as their bodies would, but for how a writer chose to write a length; and, of a node, when it was
--- said, for of two moves that make a loop the later is undone.
 local function same_where(a: Where, b: Where): boolean
 	return a.kind == b.kind
 		and (a.kind ~= NODE or a.stamp == b.stamp)
@@ -205,12 +177,10 @@ local function same_where(a: Where, b: Where): boolean
 		and a.back == b.back
 end
 
--- A marker's name, and the one after it in the same piece.
 local function next_marker(id: string, by: number): string
 	return string.sub(id, 1, 8) .. string.pack(">I4", (string.unpack(">I4", id, 9) :: any) + by)
 end
 
--- Values in a list, each as long as it is.
 local function frame(c: Column, v: any): string
 	local body = c.encode(v)
 	local w = codec.writer()
@@ -218,10 +188,8 @@ local function frame(c: Column, v: any): string
 	return codec.string(w)
 end
 
--- A value's elements: as one run, which is how anyone who minds writes it; or, as a forger may, scattered, each named.
 type Frame = { value: any, first: string, count: number, last: string, scattered: { string }? }
 
--- The values of a list from its text, with where each is. What does not read as one is not.
 local function frames_of(c: Column, t: text.Text?): ({ any }, { Frame }, { string })
 	local values, frames, junk = {}, {}, {}
 	if not t then
@@ -264,7 +232,6 @@ local function frames_of(c: Column, t: text.Text?): ({ any }, { Frame }, { strin
 	return values, frames, junk
 end
 
--- The longest run of a sequence, by places it had before, that is still in order: those stay where they are.
 local function staying(seq: { string }, before: { [string]: number }): { [number]: boolean }
 	local tails, prev = {}, {}
 	for i, id in seq do
@@ -292,8 +259,6 @@ local function staying(seq: { string }, before: { [string]: number }): { [number
 	return keep
 end
 
--- ---------------------------------------------------------------- the document
-
 export type Doc = {
 	read state: () -> any,
 	read status: () -> string,
@@ -305,19 +270,14 @@ export type Doc = {
 function mirror.open(client: any, options: { scope: number, name: string, schema: Schema, _held: boolean? }, observer: ((any) -> ())?): Doc
 	local scope, schema = options.scope, options.schema
 	assert(schema.kind == "map", "a document is a map")
-	-- Read over whatever rows the client holds, not over the whole document: what is not held is not known, rather than
-	-- gone. So it is for what is asked about (mirror.ask), which is read and not written.
 	local held = options._held == true
 	local list = "mirror/" .. options.name
 
-	-- Ids that are the same for everyone: of the document, of a map within a map, and of a record's entry.
-	-- The document's own is asked for at every read: it is made once, while the scope's key is the same. (A map within a
-	-- map keeps its own with what is read of it.)
 	local root_id, root_from = ZERO, ""
 	local function derive(...: string): string
 		local s = client.scopes[scope]
 		if not s then
-			return ZERO -- not yet known, or not to be read here: there is nothing, until there is
+			return ZERO
 		end
 		local parts = table.concat({ ... }, "\0")
 		if parts == "" and root_from == s.key then
@@ -333,17 +293,16 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return owner .. field
 	end
 
-	-- What is known of the document's rows, kept as they change.
 	local wheres: { [string]: Where } = {}
-	local members: { [string]: { [string]: boolean } } = {} -- of each list, record or tree, and map: what says it is in it
-	local owned: { [string]: { [string]: boolean } } = {} -- of each row: the keys of what is in it
-	local hangs: { [string]: { [string]: boolean } } = {} -- of each tree node: what says it hangs from it
-	local schema_of: { [string]: Schema } = {} -- of each map row, as last read
-	local tree_up: { [string]: string } = {} -- of each tree node, as last read: the node it hangs from
-	local losing: { [string]: boolean } = {} -- trees with nodes beneath what is not there
-	local standing_in: { [string]: string } = {} -- of each map within a map: where it is, which its id says, row or no row
-	local versions: { [string]: { [number]: any } } = {} -- of each row, of each text in it that keeps an order, by slot, as last read
-	local remade: { [string]: { [number]: boolean } } = {} -- of each row, texts of order made anew: what was in them may be gone
+	local members: { [string]: { [string]: boolean } } = {}
+	local owned: { [string]: { [string]: boolean } } = {}
+	local hangs: { [string]: { [string]: boolean } } = {}
+	local schema_of: { [string]: Schema } = {}
+	local tree_up: { [string]: string } = {}
+	local losing: { [string]: boolean } = {}
+	local standing_in: { [string]: string } = {}
+	local versions: { [string]: { [number]: any } } = {}
+	local remade: { [string]: { [number]: boolean } } = {}
 	local function set_version(id: string, slot: number, t: any)
 		local of = versions[id]
 		if not of then
@@ -352,7 +311,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		end
 		of[slot] = { t = t, v = if t then t.version else 0 }
 	end
-	-- Whether a text was made anew since it was last read: once, as it is read.
 	local function was_remade(id: string, slot: number): boolean
 		local of = remade[id]
 		if not (of and of[slot]) then
@@ -364,17 +322,13 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		end
 		return true
 	end
-	local seen: { [string]: number } = {} -- of each map row: the version of it last read
-	-- The document, and maps within maps, are there for everyone whether their own rows have come or not: what is in
-	-- them is. Whatever else holds anything holds it only while it is there itself.
+	local seen: { [string]: number } = {}
 	local standing: { [string]: boolean } = {}
 	local dirty_rows: { [string]: boolean } = {}
-	local moved_in: { [string]: { [string]: any } } = {} -- of each list: what came, went or moved, and from which marker
-	local garbage: { [string]: { [string]: boolean } } = {} -- of each list: markers nothing has
-	local dead_rows: { [string]: boolean } = {} -- seen to be deleted: what is in them is no longer anywhere
-	local cleaning: { [string]: boolean } = {} -- of those, any that may still have something in them, to let go of
-	-- Keys let go of that something is in, put there meanwhile, which is not anywhere either: the next write empties them.
-	-- Only those: a key let go of with nothing in it costs the next write nothing, however many there are.
+	local moved_in: { [string]: { [string]: any } } = {}
+	local garbage: { [string]: { [string]: boolean } } = {}
+	local dead_rows: { [string]: boolean } = {}
+	local cleaning: { [string]: boolean } = {}
 	local stuffed: { [string]: boolean } = {}
 	local function filled(id: string): boolean
 		for k in owned[id] or {} :: any do
@@ -385,15 +339,15 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return false
 	end
 	local dirty_node: { [string]: boolean } = {}
-	local dirty_box: { [string]: boolean } = {} -- true if what is in it or its order may have changed; false if only its members
-	local nodes: { [string]: any } = {} -- maps, as last read, by id
-	local boxes: { [string]: any } = {} -- lists, records and trees, as last read
-	local tnodes: { [string]: any } = {} -- tree nodes with their children
+	local dirty_box: { [string]: boolean } = {}
+	local nodes: { [string]: any } = {}
+	local boxes: { [string]: any } = {}
+	local tnodes: { [string]: any } = {}
 	local current: any = nil
 	local stopped = false
 	local tag: string? = nil
 
-	local rows_held: { [string]: any } = client.rows -- as the client holds them, read straight
+	local rows_held: { [string]: any } = client.rows
 	local taken_back: { [string]: boolean } = client.taken_back or {}
 	local function ours(id: string): boolean
 		if wheres[id] ~= nil then
@@ -427,13 +381,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return false
 	end
 
-	-- ------------------------------------------------ what has changed
-
 	local mark_node: any
-	local changed_in: { [string]: { [string]: boolean } } = {} -- of each list and record: members that changed
+	local changed_in: { [string]: { [string]: boolean } } = {}
 	local function mark_box(key: string, structural: boolean, member: string?)
-		-- Of a box not read yet, everything is read when it is: only of one that has been is anything marked. Which members
-		-- changed is read only by a list of maps or a record.
 		local st = boxes[key]
 		if st then
 			if member and (st.ids or st.keys) then
@@ -452,14 +402,14 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		end
 		mark_node(string.sub(key, 1, 16))
 	end
-	local marked: { [string]: boolean } = {} -- in this pass: passed on to what it is in already
+	local marked: { [string]: boolean } = {}
 	mark_node = function(id: string)
 		if id == ZERO or marked[id] then
 			return
 		end
 		marked[id] = true
 		if nodes[id] ~= nil or tnodes[id] ~= nil then
-			dirty_node[id] = true -- of one not read yet, everything is read when it is
+			dirty_node[id] = true
 		end
 		local up = tree_up[id]
 		if up and up ~= ZERO then
@@ -470,7 +420,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		if box then
 			mark_box(box, false, id)
 		end
-		-- A map within a map is there whether its own row has come or not, and is where its id says.
 		local within = standing_in[id]
 		if within and within ~= box then
 			mark_box(within, false, id)
@@ -485,14 +434,12 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return if c then where_decode(c, 18, string.sub(c, 2, 17)) else nil
 	end
 
-	-- Whether a text that keeps an order has changed since it was last read.
 	local function moved(id: string, slot: number): boolean
 		local t = client:held_text(id, slot)
 		local of = versions[id]
 		local was = if of then of[slot] else nil
 		if not was or was.t ~= t or was.v ~= (if t then t.version else 0) then
 			if not was or was.t ~= t then
-				-- A text made again is another, as when a value was written over it.
 				local r = remade[id]
 				if not r then
 					r = {}
@@ -506,8 +453,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return false
 	end
 
-	-- Where it was when the list was last read, to find it there: true if it was not in it then. Only of a list of maps
-	-- that has been read: one that has not is read whole.
 	local function moving(k: string, id: string, from: any)
 		local st = boxes[k]
 		if st and st.ids then
@@ -522,15 +467,12 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		end
 	end
 
-	-- What was read of a row that is in nothing any more, and gone, and of what was in it: none of it is shown, and should the
-	-- row come again it is read anew. (What says what was in it is kept, for whoever writes next to let go of.)
 	local function clear(t: { [string]: any }, k: string)
 		if t[k] ~= nil then
 			t[k] = nil
 		end
 	end
 	local forget_map: (id: string, s: Schema) -> ()
-	-- What was read of what is in a row, or a map within one, by its schema: its lists, records, trees and maps.
 	local function forget_boxes(id: string, s: Schema)
 		for name, b in s.boxes do
 			local k = key_of(id, name)
@@ -547,7 +489,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			clear(t, id)
 		end
 	end
-	-- A map within a map of what is gone, which is there only while that is: whether its own row has come or not.
 	forget_map = function(id: string, s: Schema)
 		if standing[id] then
 			clear(standing, id)
@@ -568,7 +509,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			end
 		end
 	end
-	-- What is deleted needs, once nothing is in it, nothing more than to be known to be deleted.
 	local function cleaned(id: string)
 		local any = hangs[id] ~= nil
 		for k in owned[id] or {} :: any do
@@ -579,7 +519,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			clear(owned, id)
 		end
 	end
-	local forgotten: { [string]: Where } = {} -- in this pass: let go of once all that came has been read
+	local forgotten: { [string]: Where } = {}
 
 	local function absorb()
 		table.clear(marked)
@@ -598,7 +538,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				hangs[w.parent] = hangs[w.parent] or {}
 				hangs[w.parent][id] = true
 				if dead_rows[w.parent] then
-					cleaning[w.parent] = true -- hung from what is deleted: let go of by whoever next writes
+					cleaning[w.parent] = true
 				end
 			end
 			local differs = old ~= nil and (w == nil or not same_where(old, w))
@@ -609,7 +549,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				if m then
 					m[id] = nil
 					if next(m) == nil then
-						-- Nothing says it is in it: neither it nor its owner need say so.
 						members[k] = nil
 						local ks = owned[o.owner]
 						if ks then
@@ -622,7 +561,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				end
 				moving(k, id, if o.kind == ITEM then o.marker else true)
 				if o.kind == ITEM and (not w or w.marker ~= o.marker) then
-					-- A marker no longer anyone's, if it is still there: let go of when the list is next written.
 					local box = boxes[k]
 					local t = if box and box.ids and box.slot then client:held_text(o.owner, box.slot) else nil
 					if t and text.standing(t, o.marker) then
@@ -633,8 +571,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				mark_box(k, true)
 			end
 			wheres[id] = w :: any
-			-- A row that is here is not gone, whatever was seen of it, as when it was let go of from memory while it was
-			-- elsewhere, and is back.
 			if row and not row.dead and dead_rows[id] then
 				dead_rows[id] = nil
 				cleaning[id] = nil
@@ -656,10 +592,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				m[id] = true
 				local ow = wheres[w.owner]
 				if ow and ow.kind == ENTRY and not ow.present then
-					stuffed[w.owner] = true -- put in a key let go of: emptied by whoever next writes
+					stuffed[w.owner] = true
 				end
 				if dead_rows[w.owner] then
-					cleaning[w.owner] = true -- put in what is deleted: let go of by whoever next writes
+					cleaning[w.owner] = true
 				end
 				local o = owned[w.owner]
 				if not o then
@@ -670,8 +606,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				moving(k, id, true)
 				mark_box(k, true)
 			end
-			-- What is in it is marked as having changed, and so on up. A row heard of for the first time is in nothing yet
-			-- but what it says, which is marked already, unless it is a map within a map or a node.
 			if old ~= nil or nodes[id] ~= nil or tnodes[id] ~= nil or standing_in[id] ~= nil or tree_up[id] ~= nil then
 				mark_node(id)
 			end
@@ -689,20 +623,14 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					mark_box(key_of(w.owner, w.field), true)
 				end
 			end
-			-- What was in a row that is gone is gone with it, wherever it is. Where only some rows are held, one that is not
-			-- held is not known to be gone.
-			-- Not one had no longer only as what was written in it was taken back (refused, or uncertain): it may be at the
-			-- node all the same, or be made again, as the document's own is by the next write; and what another write put in
-			-- it, the node took, and is not to be let go of for good.
 			local taken = row == nil and taken_back[id] == true
 			if row then
-				taken_back[id] = nil -- had again
+				taken_back[id] = nil
 			end
 			if old and not w and not taken and (if held then row ~= nil and row.dead else (not row or row.dead)) then
-				dead_rows[id] = true -- deleted, and perhaps let go of from memory already
+				dead_rows[id] = true
 				cleaning[id] = true
 			end
-			-- What is in a row that comes or goes is there or not with it.
 			if (old == nil) ~= (w == nil) then
 				local ks = owned[id]
 				if ks then
@@ -716,7 +644,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			end
 		end
 		table.clear(dirty_rows)
-		-- What was in what went may have been marked as it went, too.
 		for id, old in forgotten do
 			forget(id, old)
 		end
@@ -726,7 +653,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				cleaned(id)
 			end
 		end
-		-- A key let go of that has nothing in it any more needs nothing more of the next write.
 		for id in table.clone(stuffed) do
 			if not filled(id) then
 				stuffed[id] = nil
@@ -734,12 +660,8 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		end
 	end
 
-	-- ------------------------------------------------ reading
-
-	-- A value as a column holds it: a text is always one, empty or not; otherwise what is empty is nothing.
 	local function decode(c: Column, row: any): any
 		if c.who then
-			-- Whose what is in the slot is, as the client says it: whoever wrote there last, or all who have, by name.
 			return cells.whose(row, c.slot, c.who == "all")
 		elseif c.text then
 			return client:_read_text(row, c.slot)
@@ -752,7 +674,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		if how == as_is then
 			return string.sub(cell, 18)
 		elseif how == as_number then
-			-- As the column reads its value: the first eight bytes, which there must be.
 			return if #cell >= 25 then string.unpack(">d", cell, 18) else nil
 		end
 		local ok, v = pcall(how, string.sub(cell, 18))
@@ -764,18 +685,12 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return if row and not row.dead then row else nil
 	end
 
-	-- The document, and maps within maps, are there for everyone whether their own rows have come or not: what is in
-	-- them is. Whatever else holds anything holds it only while it is there itself.
 	local function holds(owner: string): boolean
 		return standing[owner] == true or alive(owner) ~= nil
 	end
 
 	local build_box: any
 
-	-- A map: the same table as before if nothing in it is other than it was. What is in its own row is read again only if the
-	-- row has changed since it was last read, which its version says: versions are never the same for two states of rows.
-	-- A table with room for every field of a map and its id, and nothing in it: what a map is made from, so that it is made
-	-- once, as big as it will be, rather than grown field by field.
 	local shapes: { [Schema]: { [string]: any } } = {}
 	local function shape_of(s: Schema): { [string]: any }
 		local shape = shapes[s]
@@ -785,14 +700,13 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				shape[name] = false
 			end
 			for name in shape do
-				shape[name] = nil -- the room stays
+				shape[name] = nil
 			end
 			shapes[s] = shape
 		end
 		return shape :: any
 	end
 	local function build_map(s: Schema, id: string): any
-		-- A map read as another's schema, as every map is while the scope is not known and all ids are nothing, is not this one.
 		local was = if schema_of[id] == s then nodes[id] else nil
 		if was and not dirty_node[id] and not plain then
 			return was
@@ -807,11 +721,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		if row and row.dead then
 			row = nil
 		end
-		local again = row ~= nil and (was == nil or plain or seen[id] ~= row.version) -- read the long way, read again
+		local again = row ~= nil and (was == nil or plain or seen[id] ~= row.version)
 		seen[id] = if row then row.version else nil
 		local names, inner, columns = s.names, s.boxes, s.columns
 		if was == nil then
-			-- Made for the first time: straight into what is given, which is made as big as it will be.
 			local out: { [string]: any } = table.clone(shape_of(s))
 			out.id = id
 			for _, name in names do
@@ -862,8 +775,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return out
 	end
 
-	-- Items that share a marker with the one before them, which only a writer who minds nothing makes: whoever writes
-	-- the list next gives each one of its own, so that anything can be put between them.
 	local function sharing(ids: { string }): { [string]: boolean }
 		local out = {}
 		for i = 2, #ids do
@@ -875,9 +786,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return out
 	end
 
-	-- Where each is in a list of ids.
-	-- Where an item is among a list's ids, found by where its marker is, as they are in order: by place, and then by id. Nil
-	-- if it cannot be found so, as when what it is compared with has no place.
 	local function seek(ids: { string }, id: string, t: any): number?
 		local w = wheres[id]
 		if not (t and w and w.kind == ITEM) then
@@ -912,7 +820,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return nil
 	end
 
-	-- The last found, which is found again first: what is typed in, or heard of, is often the same item again and again.
 	local last_ids: { string }?, last_id, last_at = nil, "", 0
 	local function find_in(ids: { string }, id: string, t: any): number?
 		if ids == last_ids and id == last_id and ids[last_at] == id then
@@ -945,7 +852,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return true
 	end
 
-	-- A record's entry, or a map or a value as it is in a row, whether that is in anything or not.
 	local function build_value(of: any, id: string): any
 		if of.kind then
 			return build_map(of, id)
@@ -954,9 +860,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		return if row then decode(of, row) else nil
 	end
 
-	-- The items of a list from nothing, in order: by where their markers are, and then by id. Each one's place is made one
-	-- number, the place of its marker's span among the text's spans and the offset in it, so that they are sorted as numbers
-	-- are, with no call for each comparison; and so are the few that share a place, by id.
 	local function order_of(mine: { [string]: boolean }, t: any): ({ string }, { [string]: boolean }, { [string]: boolean })
 		local hidden, dups = {}, {}
 		local ordinal: ((string) -> number?)?, total = nil, 0
@@ -978,9 +881,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				end
 			end
 		end
-		-- Each where its marker is: in an array as long as the text, if that is not much longer than the list; or else by
-		-- those places sorted, as numbers. Those that share a marker, which only a writer who minds nothing makes, by id.
-		-- (Made as long as they will be, as what is kept and copied is all of an array, however much of it is used.)
 		local ids: { string } = table.create(n) :: any
 		local by: { [number]: any }
 		local places: { number }
@@ -1011,7 +911,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				j += 1
 				ids[j] = x
 			else
-				-- Sharing a marker: all but the first are given one of their own when the list is next written.
 				table.sort(x)
 				for i, id in x do
 					j += 1
@@ -1065,7 +964,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			local living = holds(owner)
 			if structural then
 				local t = if living then client:held_text(owner, b.slot) else nil
-				-- The text read, to know later whether it is still the one.
 				set_version(owner, b.slot, t)
 				local function pos(id: string): (number?, number)
 					local w = wheres[id]
@@ -1089,18 +987,15 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				local mine = members[key] or {}
 				local again = was_remade(owner, b.slot)
 				if st and st.living == living and not again and not plain then
-					-- What did not move keeps its order, for the order of what is there never changes; what came,
-					-- moved, or had nowhere to be yet, is taken out and put in its place, in arrays as they were.
 					for id in hidden do
 						redo[id] = true
 					end
-					-- Each is found where it was, by the marker it had: that still has its place, gone or not.
 					local index = st.index or nil
 					local function at_of(id: string, was: any): number?
 						if index then
 							return index[id]
 						elseif was == true then
-							return nil -- it was not in the list as last read
+							return nil
 						end
 						if type(was) == "string" and t then
 							local lw, ow = text.position(t :: any, was)
@@ -1112,7 +1007,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 									if m == id then
 										return mid
 									end
-									-- In the order as it was: what moved is where it was.
 									local lm, om
 									if type(redo[m]) == "string" then
 										lm, om = text.position(t :: any, redo[m])
@@ -1144,7 +1038,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					table.sort(gone, function(x: number, y: number): boolean
 						return x > y
 					end)
-					-- The ids are this list's own, and changed where they are; what is shown is a new array.
 					local count = #ids
 					local new_ids = ids
 					local parts = table.clone(st.out)
@@ -1153,7 +1046,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 						table.remove(parts, at)
 					end
 					hidden = {}
-					-- Where each put back is, so long as they are few enough to keep count of as more go in.
 					local put: { number }? = {}
 					for id in redo do
 						if mine[id] and alive(id) then
@@ -1186,10 +1078,8 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 							end
 						end
 					end
-					-- What changed in place, too; where things are is known again when next it is asked.
 					local touched = changed_in[key]
 					changed_in[key] = nil
-					-- Each found where it is, by its marker; failing that, by a table of where each is, made once.
 					local fresh_index = nil
 					for id in touched or {} :: any do
 						if not redo[id] and not hidden[id] then
@@ -1204,13 +1094,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 						end
 					end
 					local out = if #gone == 0 and #new_ids == count and same_list(st.out, parts) then st.out else table.freeze(parts)
-					-- Sharing a marker is looked for only beside what was put back: what moved is looked at again.
 					local dups = table.clone(st.dups or {})
 					for id in redo do
 						dups[id] = nil
 					end
-					-- What shared a marker with one that is gone, or has moved, may not now: each, of those few, is looked at again
-					-- beside what is before it now.
 					for id in dups do
 						local i = find_in(new_ids, id, t)
 						local before_it = if i and i > 1 then wheres[new_ids[i - 1]] else nil
@@ -1245,8 +1132,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			local touched = changed_in[key]
 			changed_in[key] = nil
 			if not structural and st then
-				-- In the same order: only what changed is read again, each found where it is by its marker, in the text as it was
-				-- read; failing that, by a table of where each is, made once and kept.
 				local index = st.index or nil
 				local read = if versions[owner] then versions[owner][b.slot] else nil
 				local t = if read then read.t else nil
@@ -1274,7 +1159,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				boxes[key] = { out = out, ids = ids, hidden = hidden, living = living, index = index or false, slot = b.slot, dups = st.dups }
 				return out
 			end
-			local parts = table.create(#ids) -- as long as it will be: a copy of it is all of it, used or not
+			local parts = table.create(#ids)
 			for i, id in ids do
 				parts[i] = build_map(b.of, id)
 			end
@@ -1341,12 +1226,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			boxes[key] = { out = result, keys = keys }
 			return result
 		else
-			-- A tree. Each node says what it hangs from; where that makes a loop, the node of the loop that moved last
-			-- goes back to where it came from, and failing that to the top. What hangs from nothing there is, is not.
 			local kids = if st then st.kids else {}
 			local up = if st then st.up else {}
 			local sits = if st then st.sits else {}
-			local lost: { [string]: string } = if st then st.lost else {} -- of each node not shown: the node, not there, it is beneath
+			local lost: { [string]: string } = if st then st.lost else {}
 			if structural then
 				local here: { [string]: Where } = {}
 				if holds(owner) then
@@ -1370,7 +1253,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				table.sort(ids)
 				local reverted: { [string]: boolean } = {}
 				while true do
-					local state: { [string]: number } = {} -- 1 on the way up, 2 reaches the top, 3 hangs from nothing
+					local state: { [string]: number } = {}
 					local loop: { string }? = nil
 					lost = {}
 					for _, start in ids do
@@ -1425,12 +1308,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 							last = id
 						end
 					end
-					-- Back where it was, by the marker it left there; or, if that will not do either, last at the top.
 					parent[last] = if reverted[last] then ZERO else here[last].from
 					marker[last] = if reverted[last] then "" else here[last].back
 					reverted[last] = true
 				end
-				-- Children, in the order of their markers in what they hang from.
 				local by: { [string]: { any } } = {}
 				local texts: { [string]: any } = {}
 				for id in here do
@@ -1482,7 +1363,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				for i, id in kids[under] or {} do
 					local was0 = tnodes[id]
 					if not structural and was0 and not dirty_node[id] then
-						parts[i] = was0.out -- nothing in it, nor beneath it, has changed
+						parts[i] = was0.out
 						continue
 					end
 					local node = build_map(b.of, id)
@@ -1503,7 +1384,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				fresh_levels[under] = out
 				return out
 			end
-			-- Levels not reached again are as they were.
 			if not structural then
 				for under, l in levels do
 					fresh_levels[under] = l
@@ -1518,7 +1398,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 
 	local function read(): any
 		absorb()
-		-- What is not reached now stays to be read when it is.
 		standing[derive("")] = true
 		return build_map(schema, derive(""))
 	end
@@ -1549,9 +1428,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	end
 	refresh()
 
-	-- ------------------------------------------------ writing
-
-	-- A column that writes what it is given as it is: an empty value is no value.
 	local raws: { [number]: Column } = {}
 	local function raw(slot: number): Column
 		local c = raws[slot]
@@ -1583,15 +1459,12 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		assert(not stopped, "the document is closed")
 		assert(client:may(scope, "write"), "this client may not write there, or does not know yet that it may")
 		refresh()
-		-- Markers nothing has, let go of in what is written: forgotten here only once it is written, as a write that throws
-		-- part way is undone, and they are in the text still.
 		local markers_gone: { [string]: boolean } = {}
 		client:write(scope, function(change)
-			-- A row and everything in it, wherever that is, shown or not.
 			local deleting: { [string]: boolean } = {}
-			local spared: { [string]: boolean } = {} -- nodes the new state has, wherever they hung before
-			local written: { [string]: boolean } = {} -- rows the new state has, as written here: none is let go of after
-			local emptying: { [string]: boolean } = {} -- each once, whatever says it is in what
+			local spared: { [string]: boolean } = {}
+			local written: { [string]: boolean } = {}
+			local emptying: { [string]: boolean } = {}
 			local function delete_row(id: string)
 				if deleting[id] or spared[id] then
 					return
@@ -1604,7 +1477,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					end
 				end
 				for m in hangs[id] or {} :: any do
-					delete_row(m) -- and what hangs from it, as a node of a tree
+					delete_row(m)
 				end
 			end
 			local function delete_derived(id: string, s: Schema)
@@ -1656,7 +1529,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			write_map = function(s: Schema, old: any, new: any, id: string, made: boolean, where: string?)
 				written[id] = true
 				if rawequal(old, new) and not made and not where and not plain then
-					return -- the very table that was read: nothing in it has changed
+					return
 				end
 				new = new or {}
 				local values: { [string]: any } = {}
@@ -1668,7 +1541,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					if c.who then
 						continue
 					elseif c.text and not made and (nv == nil or type(nv) == "string") then
-						-- As edits, so that what others type meanwhile is kept. A text left out is empty, as it reads.
 						nv = nv or ""
 						if nv ~= (ov or "") then
 							change.edit(id, c.slot, function(t, fresh)
@@ -1677,7 +1549,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 								while a < #was and a < #nv and string.byte(was, a + 1) == string.byte(nv, a + 1) do
 									a += 1
 								end
-								-- Never parting a character's bytes: what others write meanwhile is of whole characters too.
 								while
 									a > 0
 									and (
@@ -1702,8 +1573,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 							end)
 						end
 					elseif c.text and made and (nv == nil or nv == "") and (ov == nil or ov == "") then
-						-- Nor is an empty text written where the row is made here: one with no cells is empty, and an empty
-						-- value written over one not come yet would wipe what another typed in it meanwhile.
 						continue
 					elseif not alike(nv, ov) or made then
 						if nv ~= nil then
@@ -1741,13 +1610,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					local oldl: { any } = (old or {}) :: any
 					local dups = st.dups or {}
 					local shared = next(dups) ~= nil
-					-- What is the same at either end stays where it is, and is only written if it changed; what is
-					-- between is compared, and only what moved there moves.
 					local function same_at(n: number, o: number): boolean
 						local item = new[n]
 						return rawequal(item, oldl[o]) or (type(item) == "table" and item.id ~= nil and item.id == old_ids[o])
 					end
-					-- The very same tables first, which is most of them when a state is built from the last.
 					local a, z = 0, 0
 					local nn, no = #new, #old_ids
 					local least = if shared or plain then 0 else math.min(nn, no)
@@ -1780,11 +1646,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 							write_map(b.of, oldl[o], new[n], old_ids[o], false)
 						end
 					end
-					-- One moved from one end of what is between to the other: it alone moves.
 					local mid_old, mid_new = #old_ids - z - a, #new - z - a
 					if mid_old == mid_new and mid_old >= 2 and next(garbage[key] or {}) == nil and not shared and not plain then
-						local first = same_at(a + mid_new, a + 1) -- the first went last
-						local last = same_at(a + 1, a + mid_old) -- the last went first
+						local first = same_at(a + mid_new, a + 1)
+						local last = same_at(a + 1, a + mid_old)
 						for k = 1, mid_old - 1 do
 							if not (first and same_at(a + k, a + k + 1)) then
 								first = false
@@ -1838,12 +1703,11 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					end
 					local dirt = next(garbage[key] or {}) ~= nil
 					if #seq == 0 and #old_ids - z == a and not dirt then
-						return -- nothing between
+						return
 					end
 					local stay = staying(seq, before)
 					local markers: { [string]: string } = {}
 					change.edit(owner, b.slot, function(t, fresh)
-						-- What is no longer, or is to move, gives up its marker; and markers nothing has are let go.
 						for mid in garbage[key] or {} :: any do
 							if text.has(t, mid) then
 								text.remove(t, mid, 1, fresh)
@@ -1934,7 +1798,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					local keys = st.keys or {}
 					for k, id in keys do
 						if new[k] == nil then
-							-- Gone, and what it held with it, so that it takes no room and comes back as it is set.
 							write_value(b.of, old[k], if b.of.kind then {} else nil, id, false, where_encode(owner, field, ENTRY, "\0" .. k))
 						end
 					end
@@ -1948,13 +1811,11 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 							if not held then
 								change.place(id, list, 0)
 							end
-							-- What it held before, if it was once, is written over.
 							local stale = if held then build_value(b.of, id) else nil
 							write_value(b.of, stale, v, id, true, where_encode(owner, field, ENTRY, "\1" .. k))
 						end
 					end
 				else
-					-- A tree: every node where the new one has it, those not in it gone with all in them, and new ones made.
 					new = new or {}
 					local kids: { [string]: { string } } = st.kids or {}
 					local up: { [string]: string } = st.up or {}
@@ -1982,7 +1843,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					for id in kept do
 						spared[id] = true
 					end
-					local gone: { [string]: { string } } = {} -- markers to let go, by the row whose order they are in
+					local gone: { [string]: { string } } = {}
 					local function let_go(parent: string, marker: string)
 						local row = if parent == ZERO then owner else parent
 						gone[row] = gone[row] or {}
@@ -1997,7 +1858,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 							delete_row(id)
 						end
 					end
-					-- Where each kept node is to be, to see which move.
 					local target: { [string]: string } = {}
 					local function aim(level: any, parent: string)
 						for _, n in level or {} do
@@ -2020,7 +1880,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 						local before: { [string]: number } = {}
 						local siblings = kids[parent] or {}
 						for i, id in siblings do
-							-- One without a marker of its own, or sharing one, is given one.
 							if sits[id] ~= "" and not (i > 1 and sits[siblings[i - 1]] == sits[id]) then
 								before[id] = i
 							end
@@ -2081,12 +1940,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 								local where = nil
 								local w = wheres[id]
 								if not marker and w and (w.parent ~= parent or w.marker ~= sits[id]) then
-									-- It shows where it does because a move of it was undone: it is written there, so
-									-- that it stays there whatever becomes of where it was moved to.
 									where = where_encode(owner, field, NODE, parent .. sits[id] .. ZERO .. NOWHERE)
 								end
 								if marker then
-									-- Where it came from goes with it: should this make a loop, it goes back.
 									local back = if up[id] and sits[id] ~= "" then sits[id] else NOWHERE
 									where = where_encode(owner, field, NODE, parent .. marker .. (up[id] or ZERO) .. back)
 								end
@@ -2114,12 +1970,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				change.set(root, writing_of(schema), { [W] = where_encode(ZERO, "", MAP) })
 				change.place(root, list, 0)
 			end
-			-- What is in the document is there whether its own row is or not, so what is written is what differs from that.
 			write_map(schema, current, state, root, not exists)
-			-- What others put in keys that were being let go of meanwhile goes too; but not a map within it, which
-			-- is that key's for ever, and only emptied. A key of a record within is let go of as any key is, and not
-			-- deleted, which would be for ever, as its id is its key's: so that it can be set again. Nothing the new state
-			-- has is let go of, as a key set again here is not.
 			local function empty(id: string)
 				if written[id] or emptying[id] then
 					return
@@ -2146,8 +1997,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			for id in stuffed do
 				empty(id)
 			end
-			-- What others put in rows that were being deleted meanwhile is let go of too: of those that may have anything in
-			-- them, not of every row ever deleted.
 			for id in cleaning do
 				for k in owned[id] or {} :: any do
 					for m in members[k] or {} :: any do
@@ -2158,8 +2007,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					delete_row(m)
 				end
 			end
-			-- And what is beneath a deleted node only where loops are undone, which shows nowhere and never will. What is
-			-- beneath a node that has not come yet waits for it.
 			for key in losing do
 				local st = boxes[key]
 				for id, missing in if st and st.lost then st.lost else {} do
@@ -2172,8 +2019,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		for key in markers_gone do
 			garbage[key] = nil
 		end
-		-- The write is made, and will be sent: what the observer throws now is its own, and is thrown on a turn of its own,
-		-- not from here, which would say the write was not made.
 		local ok, why = pcall(refresh)
 		if not ok then
 			client.host.defer(function()
@@ -2182,18 +2027,11 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		end
 	end
 
-	-- ------------------------------------------------ drafts
-
-	-- A draft is the state as it is, until something in it is changed: then that, and what leads to it, is copied.
-	-- So what was not changed is the very same table, and costs nothing to write.
-	-- Each draft keeps, under keys no one else has, what it is a draft of and what has been done to it: in itself, not in tables
-	-- on the side, which would cost a lookup each time and the collector a weak table of every draft.
 	local ORIGIN, WRITTEN = {}, {}
 	local thawed: { [any]: any } = setmetatable({}, { __mode = "k" }) :: any
 	local metas: { [Schema]: { [any]: any } } = {}
 	local drafted: { [any]: boolean } = {}
 	local thaw: any
-	-- One empty table to each map of the state that is looked at, and nothing more until it is changed.
 	local function meta(s: Schema, tree: Schema?): any
 		local by = metas[s]
 		if not by then
@@ -2294,7 +2132,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local finish: any
 	local function finish_map(v: any, s: Schema, tree: Schema?): any
 		if type(v) ~= "table" or not drafted[getmetatable(v) :: any] then
-			-- Made anew; but what is in it may be drafts, moved there.
 			if type(v) ~= "table" then
 				return v
 			end
@@ -2349,7 +2186,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				whole = whole and orig ~= nil and rawequal(orig[k], x)
 			end
 		else
-			-- A draft of a map no one changed is what it is a draft of: seen to here, without a call.
 			local mt = meta(b.of, if b.kind == "tree" then b else nil)
 			local tree = if b.kind == "tree" then b else nil
 			for k, x in v do
@@ -2383,7 +2219,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		end,
 		set = set,
 		update = function(f: (draft: any) -> ())
-			-- From the state as it is now, with all that has come read: a draft of an older one would write it back.
 			assert(not held, "what is asked about is read, not written")
 			assert(not stopped, "the document is closed")
 			refresh()
@@ -2398,13 +2233,11 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				window.stop()
 			end
 		end,
-		-- For mirror.ask: read again what has changed among the rows held; the ids that are the same for everyone.
 		_refresh = refresh,
 		_derive = derive,
 		_mark = function(id: string)
 			dirty_rows[id] = true
 		end,
-		-- For tests: how much is kept of what was read, that it may be seen not to grow without end.
 		_sizes = function(): { [string]: number }
 			local out = {}
 			for name, t in { nodes = nodes, schema_of = schema_of, seen = seen, tnodes = tnodes, boxes = boxes, changed_in = changed_in, moved_in = moved_in, dirty_box = dirty_box, versions = versions, dirty_node = dirty_node, owned = owned, members = members, hangs = hangs, cleaning = cleaning, stuffed = stuffed, standing = standing, standing_in = standing_in, tree_up = tree_up, garbage = garbage, remade = remade } :: { [string]: { [string]: any } } do
@@ -2426,16 +2259,12 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	})
 end
 
--- ---------------------------------------------------------------- asking
-
--- The list, record or tree at a path: names of fields; a record's key or an item's or node's id after the name of what
--- holds it. As { "tasks" }, { "people", "ann", "pets" }, { "tasks", id, "subtasks" }.
 type Place = {
-	owner: string, -- the row that holds it
+	owner: string,
 	field: string,
 	box: Schema,
-	chain: { string }, -- the rows on the way to it, the document's first
-	trees: { { owner: string, field: string } }, -- trees on the way, or it, all of whose nodes are needed to know which are there
+	chain: { string },
+	trees: { { owner: string, field: string } },
 }
 
 local function place_of(schema: Schema, path: { string }, derive: (...string) -> string): Place
@@ -2475,7 +2304,6 @@ local function place_of(schema: Schema, path: { string }, derive: (...string) ->
 	end
 end
 
--- What a path comes to in a state: the list, record or tree, if it is there.
 local function at_path(schema: Schema, state: any, path: { string }): any
 	local s, v = schema, state
 	local i = 1
@@ -2512,12 +2340,10 @@ end
 
 local BYTES_COLUMN: Column = table.freeze({ slot = WHERE, text = false, is = "bytes", encode = same, decode = same, who = nil })
 
--- Whether what is under a name is of rows of its own, which are asked about by their path rather than given with what holds them.
 local function of_rows(b: Schema): boolean
 	return b.kind == "record" or b.kind == "tree" or (b.kind == "list" and b.of.kind ~= nil)
 end
 
--- The ids of the maps within a map, and within those, made from its id.
 local function maps_within(s: Schema, id: string, derive: (...string) -> string, into: { string })
 	for name, b in s.boxes do
 		if b.kind == "map" then
@@ -2530,7 +2356,7 @@ end
 local KIND_OF = { list = ITEM, record = ENTRY, tree = NODE }
 
 export type Asking = {
-	read where: any?, -- conditions on the columns of what is asked about, by their names: zsp.where
+	read where: any?,
 	read order: { string }?,
 	read offset: number?,
 	read limit: number?,
@@ -2538,12 +2364,6 @@ export type Asking = {
 	read totals: { [string]: any }?,
 }
 
--- What is in a list, record or tree of a document, as a node finds it: the rows that answer, as the maps (or values) the
--- document shows, in the order asked for, and kept up as they change. Nothing needs to be open, nor is anything more held
--- than the rows on the way and those that answer. A list's items are found by what their rows say they are in; whether
--- they are, the rows on the way say, as they do when the document is open: what a node finds that the document would not
--- show (rows written by one who minds nothing, or in what was deleted and not yet let go of) is not given, though a node
--- counts it in `total` and `totals`. For a record, `keys` says whose each is.
 function mirror.ask(
 	client: any,
 	options: { scope: number, name: string, schema: Schema },
@@ -2555,8 +2375,6 @@ function mirror.ask(
 	local list = "mirror/" .. options.name
 	local doc: any = mirror.open(client, { scope = scope, name = options.name, schema = schema, _held = true })
 	local stopped = false
-	-- What is given of a map: what is in its own row and its maps, its children if it is a node; not its lists, records
-	-- and trees of rows. The same table for the same map.
 	local given: { [any]: any } = setmetatable({}, { __mode = "k" }) :: any
 	local function give(s: Schema, v: any, tree: Schema?): any
 		if type(v) ~= "table" then
@@ -2585,8 +2403,8 @@ function mirror.ask(
 		given[v] = out
 		return out
 	end
-	local questions: { any } = {} -- what is asked, to be stopped
-	local answers: { [string]: any } = {} -- the latest of each: the rows that answer, the rows on the way, all of a tree's
+	local questions: { any } = {}
+	local answers: { [string]: any } = {}
 	local place: Place? = nil
 	local last: any = nil
 	local was_named: { [string]: boolean } = {}
@@ -2596,7 +2414,6 @@ function mirror.ask(
 			return
 		end
 		local p = place :: Place
-		-- What the answers name is read again, come or gone: a row held already is not necessarily sent again.
 		local named: { [string]: boolean } = {}
 		for _, a in answers do
 			for _, r in a.rows do
@@ -2619,7 +2436,6 @@ function mirror.ask(
 			end
 			local _ = name
 		end
-		-- What the document shows there, by row id.
 		local shown: { [string]: any } = {}
 		local key_of: { [string]: string } = {}
 		local box = at_path(schema, doc.state(), path)
@@ -2687,7 +2503,6 @@ function mirror.ask(
 		return codec.string(w)
 	end
 
-	-- A question asked, kept to be stopped; or stopped at once, where what answered at once had this stopped.
 	local function kept(into: { any }, q: any): any
 		if stopped then
 			q.stop()
@@ -2697,7 +2512,6 @@ function mirror.ask(
 		return q
 	end
 
-	-- Rows asked for by id, a thousand to a question, asked again only when they change.
 	local by_id: { any } = {}
 	local by_id_of: { string } = {}
 	local function within_maps(ids: { string })
@@ -2728,8 +2542,6 @@ function mirror.ask(
 			end
 		end
 	end
-	-- The maps within each that answers, which are there whether their rows are or not, but say what they hold; and, in a
-	-- tree, within every node, since a node is given with all beneath it.
 	local function maps_of_given()
 		local p = place
 		if not p or not p.box.of.kind then
@@ -2752,7 +2564,7 @@ function mirror.ask(
 		within_maps(ids)
 	end
 	local found_handle: any = nil
-	local moved: { offset: number, limit: number? }? = nil -- asked for before there was anything to move
+	local moved: { offset: number, limit: number? }? = nil
 	local function start(): boolean
 		if place or stopped then
 			return true
@@ -2794,7 +2606,6 @@ function mirror.ask(
 		if moved then
 			found_handle.move(moved.offset, moved.limit)
 		end
-		-- The rows on the way: whether what answers is there is theirs to say.
 		local on_the_way: any = client:ask({ scope = scope, table = { ["\0where"] = BYTES_COLUMN }, where = where.all(where.in_list(list), where.ids(p.chain)), limit = 1000 }, function(a: any)
 			answers.chain = a
 			tell()
@@ -2803,7 +2614,6 @@ function mirror.ask(
 		if stopped then
 			return true
 		end
-		-- Every node of a tree on the way: which are there, and where, is known only from all of them.
 		for i, t in p.trees do
 			local pages: { any } = {}
 			local function page(n: number)
@@ -2836,16 +2646,13 @@ function mirror.ask(
 		return true
 	end
 
-	-- Ids are made with the scope's key: what is on the way is known once that is. A client that knows what it may do, and
-	-- may not read there, is told so, as a question of its own would be; and what answers comes should that change.
-	-- Said first, before what answers, which may come at once: as a record's are, with its keys.
 	local kind = place_of(schema, path, function()
 		return string.rep("\0", 16)
-	end).box.kind -- or an error, here rather than later
+	end).box.kind
 	local none = if kind == "record" then table.freeze({}) else nil
 	local loading = table.freeze({ rows = table.freeze({}), keys = none, status = "loading", total = 0, first = 0, totals = table.freeze({}) })
 	local refused = table.freeze({ rows = table.freeze({}), keys = none, status = "denied", total = 0, first = 0, totals = table.freeze({}) })
-	local function say(what: any) -- and what is said is what what answers is the same as or not
+	local function say(what: any)
 		last = what
 		observer(what)
 	end
@@ -2876,7 +2683,6 @@ function mirror.ask(
 	end
 
 	return table.freeze({
-		-- Another stretch of what answers.
 		move = function(offset: number, limit: number?)
 			if found_handle then
 				found_handle.move(offset, limit)

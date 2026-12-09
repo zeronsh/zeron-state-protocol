@@ -20,7 +20,6 @@ Flight :: struct {
 	bytes: [PACKET_MAX]byte,
 }
 
-// Two links across a path that drops, reorders and duplicates, with a bottleneck and virtual time.
 @(private)
 Net :: struct {
 	links:    [2]Link,
@@ -30,12 +29,12 @@ Net :: struct {
 	loss:     f32,
 	delay:    Time,
 	jitter:   int,
-	rate:     f64, // bytes per microsecond
+	rate:     f64,
 	free_at:  [2]f64,
 	mtu:      int,
 	packets:  int,
 	got:      [2][dynamic]byte,
-	gotten:   [2]int, // datagrams
+	gotten:   [2]int,
 }
 
 @(private)
@@ -84,7 +83,6 @@ net_push :: proc(n: ^Net, from: int) {
 	for net_push_one(n, from) {}
 }
 
-// Sends one packet, if there is one to send.
 @(private)
 net_push_one :: proc(n: ^Net, from: int) -> bool {
 	buf: [PACKET_MAX]byte
@@ -101,7 +99,7 @@ net_push_one :: proc(n: ^Net, from: int) -> bool {
 		n.free_at[from] = max(n.free_at[from], at) + f64(len(out)) / n.rate
 		if n.free_at[from] - at > 100_000 {
 			n.free_at[from] -= f64(len(out)) / n.rate
-			return true // the bottleneck's queue is full
+			return true
 		}
 		at = n.free_at[from]
 	}
@@ -116,7 +114,6 @@ net_push_one :: proc(n: ^Net, from: int) -> bool {
 	return true
 }
 
-// Advances to the next event; false when nothing will ever happen again.
 @(private)
 net_step :: proc(n: ^Net) -> bool {
 	net_push(n, 0)
@@ -183,7 +180,6 @@ link_delivers :: proc(t: ^testing.T) {
 		testing.expect(t, string(n.got[0][:]) == string(sent[1][:]))
 		testing.expect_value(t, n.links[0].state, Link_State.Open)
 		testing.expect_value(t, n.links[0].mtu, PACKET_MAX if n.mtu == 1500 else PACKET)
-		// Idle means idle: no deadline, no packet, whatever time does.
 		packets := n.packets
 		n.now += 10_000_000 * MS
 		testing.expect_value(t, link_deadline(&n.links[0]), 0)
@@ -191,7 +187,6 @@ link_delivers :: proc(t: ^testing.T) {
 	}
 }
 
-// A long fat bottleneck is filled, and a lossy one is not abandoned.
 @(test)
 link_fills_the_pipe :: proc(t: ^testing.T) {
 	state := rand.create(7)
@@ -200,7 +195,7 @@ link_fills_the_pipe :: proc(t: ^testing.T) {
 		n: Net
 		net_init(t, &n)
 		defer net_destroy(&n)
-		n.rate = 2.5 // 20 Mbit/s
+		n.rate = 2.5
 		n.delay = 20 * MS
 		n.loss = loss
 		chunk: [16 << 10]byte
@@ -235,7 +230,6 @@ link_notices_death :: proc(t: ^testing.T) {
 	testing.expectf(t, n.now - start < 20_000 * MS, "took %v ms", (n.now - start) / MS)
 }
 
-// A packet counts once, from wherever and whenever it comes again.
 @(test)
 link_ignores_replays :: proc(t: ^testing.T) {
 	state := rand.create(9)
@@ -263,7 +257,6 @@ link_ignores_replays :: proc(t: ^testing.T) {
 		copy(b, p)
 		return link_input(&n.links[1], b, n.now)
 	}
-	// Every other one, then the gaps, so that ranges are evicted and then merge.
 	for i := 0; i < 200; i += 2 {
 		feed(&n, kept[i])
 	}
@@ -277,7 +270,7 @@ link_ignores_replays :: proc(t: ^testing.T) {
 	for i := 0; i < 150; i += 2 {
 		testing.expect(t, !feed(&n, kept[i]))
 	}
-	testing.expectf(t, got - before <= 64, "%d", got - before) // the odd ones still within the window
+	testing.expectf(t, got - before <= 64, "%d", got - before)
 	again := got
 	for p in kept {
 		testing.expect(t, !feed(&n, p))
@@ -285,7 +278,6 @@ link_ignores_replays :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, again)
 }
 
-// A full datagram leaves no room, and that is fine.
 @(test)
 link_packs_to_the_brim :: proc(t: ^testing.T) {
 	n: Net
@@ -300,7 +292,6 @@ link_packs_to_the_brim :: proc(t: ^testing.T) {
 	}
 }
 
-// Out of order, overlapping, in crumbs: all that was accepted arrives, and what is held is bounded.
 @(test)
 link_holds_what_it_accepts :: proc(t: ^testing.T) {
 	state := rand.create(11)
@@ -344,8 +335,6 @@ link_holds_what_it_accepts :: proc(t: ^testing.T) {
 	testing.expect(t, n.links[1].early <= MAX_EARLY && refused > 0)
 }
 
-// A pause of a second or two on a fast path, as a busy machine or a relay's has, is outlasted: a link waits LINK_DEAD
-// with nothing heard before it gives up, however short its probes were. Else every call on it would be lost.
 @(test)
 link_outlasts_a_pause :: proc(t: ^testing.T) {
 	state := rand.create(9)
@@ -353,7 +342,7 @@ link_outlasts_a_pause :: proc(t: ^testing.T) {
 	n: Net
 	net_init(t, &n)
 	defer net_destroy(&n)
-	n.delay = 500 // half a millisecond: a relay on this machine, or nearby
+	n.delay = 500
 	for i in 0 ..< 50 {
 		link_write(&n.links[i % 2], 0, {1, 2, 3})
 		for net_step(&n) {
@@ -372,8 +361,6 @@ link_outlasts_a_pause :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(string(n.got[1][:]), "\x04\x05\x06"))
 }
 
-// Acknowledgements late past a probe's time, as a busy machine's are, with nothing lost: the probe carries what was never
-// sent, and nothing is sent twice. Sending the oldest again instead cost a packet each time; through a relay, 8 KB.
 @(test)
 link_probes_with_what_is_new :: proc(t: ^testing.T) {
 	state := rand.create(10)
@@ -381,7 +368,7 @@ link_probes_with_what_is_new :: proc(t: ^testing.T) {
 	n: Net
 	net_init(t, &n)
 	defer net_destroy(&n)
-	n.delay = 500 // a relay on this machine
+	n.delay = 500
 	for i in 0 ..< 50 {
 		link_write(&n.links[i % 2], 0, {1, 2, 3})
 		for net_step(&n) {
@@ -389,7 +376,6 @@ link_probes_with_what_is_new :: proc(t: ^testing.T) {
 	}
 	a := &n.links[0]
 	s := a.streams[0]
-	// More than its window: some in flight, and more to send once it hears of that.
 	sent := make([dynamic]byte, context.temp_allocator)
 	append(&sent, ..n.got[1][:])
 	chunk: [8 << 10]byte
@@ -402,7 +388,6 @@ link_probes_with_what_is_new :: proc(t: ^testing.T) {
 	}
 	net_push(&n, 0)
 	testing.expect(t, a.in_flight > 0 && link_sendable(a), "nothing in flight, or nothing more to send")
-	// Nothing comes back until the probe is due: what is in flight is late, not lost.
 	n.now = link_timeout(a)
 	next, first := s.out_next, link_next(a)
 	net_push(&n, 0)
@@ -423,7 +408,6 @@ link_probes_with_what_is_new :: proc(t: ^testing.T) {
 	testing.expect(t, string(n.got[1][:]) == string(sent[:]))
 }
 
-// A tail lost, with more to send: the probe carries the new, and what it is answered with says the rest was lost.
 @(test)
 link_probe_finds_a_lost_tail :: proc(t: ^testing.T) {
 	state := rand.create(11)
@@ -449,7 +433,7 @@ link_probe_finds_a_lost_tail :: proc(t: ^testing.T) {
 		append(&sent, ..chunk[:])
 	}
 	n.loss = 1
-	net_push(&n, 0) // all of it lost
+	net_push(&n, 0)
 	n.loss = 0
 	testing.expect(t, a.in_flight > 0 && link_sendable(a))
 	steps := 0
@@ -461,9 +445,6 @@ link_probe_finds_a_lost_tail :: proc(t: ^testing.T) {
 	testing.expect_value(t, a.state, Link_State.Open)
 }
 
-// A probe of what is new that the peer cannot take, its table of what came early being full, is not answered: the
-// next probe sends the oldest again, which fills the first hole and is answered. Else every probe was the same refused
-// packet, and a link that lost nothing more died for want of an answer.
 @(test)
 link_probe_unanswered_sends_the_oldest :: proc(t: ^testing.T) {
 	secrets: [2]zsp.Key32
@@ -484,7 +465,6 @@ link_probe_unanswered_sends_the_oldest :: proc(t: ^testing.T) {
 	testing.expect(t, link_dial(&a, secrets[0], zsp.x25519_public(secrets[1]), space))
 	testing.expect(t, link_answer(&b, secrets[1], space, link_hello(&a, buf[:])))
 	testing.expect(t, link_input(&a, link_hello(&b, buf[:]), now))
-	// Each way, all there is, arriving half a round trip of 10 ms later.
 	exchange :: proc(a, b: ^Link, now: ^Time, buf: []byte) -> (moved: bool) {
 		for p := link_output(a, buf, now^); p != nil; p = link_output(a, buf, now^) {
 			link_input(b, p, now^ + 5 * MS)
@@ -498,7 +478,6 @@ link_probe_unanswered_sends_the_oldest :: proc(t: ^testing.T) {
 		now^ += 5 * MS
 		return
 	}
-	// A bulk stream, its windows grown by a while of sending.
 	s, opened := link_open(&a, 5)
 	testing.expect(t, opened)
 	chunk: [4096]byte
@@ -513,8 +492,6 @@ link_probe_unanswered_sends_the_oldest :: proc(t: ^testing.T) {
 	for i := 0; i < 5000 && (exchange(&a, &b, &now, buf[:]) || a.in_flight > 0); i += 1 {
 	}
 	testing.expect_value(t, got, written)
-	// Then more than the window, of which every other packet is lost and every answer too: the peer holds as many
-	// pieces come early as it takes, and the first hole is the oldest packet in flight.
 	for _ in 0 ..< 2500 {
 		testing.expect(t, link_write(&a, s, chunk[:]))
 		written += len(chunk)
@@ -533,7 +510,6 @@ link_probe_unanswered_sends_the_oldest :: proc(t: ^testing.T) {
 	now += 10 * MS
 	testing.expectf(t, b.early == MAX_EARLY * 3 / 4, "%d pieces held early, not as many as are taken", b.early)
 	testing.expect(t, link_sendable(&a), "nothing more to send")
-	// And from then on nothing is lost.
 	for i := 0; i < 50_000 && a.state == .Open && got < written; i += 1 {
 		next := now + 10 * MS
 		for d in ([2]Time{link_deadline(&a), link_deadline(&b)}) {
@@ -547,9 +523,6 @@ link_probe_unanswered_sends_the_oldest :: proc(t: ^testing.T) {
 	testing.expectf(t, a.state == .Open && got == written, "%v, %d of %d delivered, %d held early", a.state, got, written, b.early)
 }
 
-// A probe that sends the oldest again carries it, whatever else there is to send. Else a more urgent stream's new data
-// filled it, which the peer may be unable to take, its table of what came early being full, as it was the probe before:
-// each probe was refused alike, and what would have filled the first hole never went.
 @(test)
 link_probe_carries_the_oldest :: proc(t: ^testing.T) {
 	state := rand.create(12)
@@ -568,21 +541,17 @@ link_probe_carries_the_oldest :: proc(t: ^testing.T) {
 	testing.expect(t, opened)
 	more, opened_too := link_open(a, 4)
 	testing.expect(t, opened_too)
-	// The less urgent in flight, all of it lost: what it sent first is the oldest in flight.
 	chunk: [8 << 10]byte
 	testing.expect(t, link_write(a, less, chunk[:]))
 	n.loss = 1
 	net_push(&n, 0)
 	n.loss = 0
 	testing.expect(t, stream_find(a, less).out_next > 0 && a.in_flight > 0)
-	// Then the more urgent has much to say, which only a probe may carry: the window is full.
 	for link_room(a, more) >= len(chunk) && f64(a.held) < 4 * a.window {
 		testing.expect(t, link_write(a, more, chunk[:]))
 	}
 	a.window = f64(a.in_flight)
 	buf: [PACKET_MAX]byte
-	// The first probe carries what is new; the second, the first one being unanswered, the oldest again, though what a
-	// stream has to say of itself is due too.
 	for probe in 1 ..= 2 {
 		if probe == 2 {
 			a.limit_due = true
@@ -604,8 +573,6 @@ link_probe_carries_the_oldest :: proc(t: ^testing.T) {
 	}
 }
 
-// And what it carries again is what still has to be: not the data of a stream reset since, which the oldest packet
-// carried first, with another's after it.
 @(test)
 link_probe_carries_what_is_still_lost :: proc(t: ^testing.T) {
 	state := rand.create(13)
@@ -626,7 +593,6 @@ link_probe_carries_what_is_still_lost :: proc(t: ^testing.T) {
 	testing.expect(t, opened_too)
 	more, opened_three := link_open(a, 4)
 	testing.expect(t, opened_three)
-	// One packet, with a little of the one and then of the other, lost.
 	testing.expect(t, link_write(a, gone, []byte{1, 2, 3}))
 	some: [500]byte
 	testing.expect(t, link_write(a, less, some[:]))
@@ -666,8 +632,6 @@ link_probe_carries_what_is_still_lost :: proc(t: ^testing.T) {
 	}
 }
 
-// What comes in order is taken, however full the table of what came early: else, when that filled behind a hole of more
-// than one packet, the packet that would begin to fill it was refused like any other, and nothing more came.
 @(test)
 link_takes_what_comes_in_order :: proc(t: ^testing.T) {
 	state := rand.create(14)
@@ -688,7 +652,6 @@ link_takes_what_comes_in_order :: proc(t: ^testing.T) {
 	for &x, i in chunk {
 		x = byte(i)
 	}
-	// Its windows grown by a while of sending, so that it may send as many packets as the table takes, and more.
 	for sent := 0; sent < 64 << 20; {
 		for link_room(a, s) >= len(chunk) && a.held < 8 << 20 {
 			testing.expect(t, link_write(a, s, chunk[:]))
@@ -701,7 +664,6 @@ link_takes_what_comes_in_order :: proc(t: ^testing.T) {
 	for link_room(a, s) >= len(chunk) && a.held < 6 << 20 {
 		testing.expect(t, link_write(a, s, chunk[:]))
 	}
-	// Packets as they were sent, of which the first two are lost and every other one after: the table fills.
 	packets: [dynamic][]byte
 	defer {
 		for p in packets {
@@ -710,7 +672,7 @@ link_takes_what_comes_in_order :: proc(t: ^testing.T) {
 		delete(packets)
 	}
 	buf: [PACKET_MAX]byte
-	a.window = 1e12 // as many as it may send
+	a.window = 1e12
 	for p := link_output(a, buf[:], n.now); p != nil && len(packets) < 4 * MAX_EARLY; p = link_output(a, buf[:], n.now) {
 		append(&packets, slice.clone(p))
 	}
@@ -719,8 +681,6 @@ link_takes_what_comes_in_order :: proc(t: ^testing.T) {
 		link_input(b, packets[i], n.now)
 	}
 	testing.expectf(t, b.early == cap, "%d held early of %d packets, not as many as are taken", b.early, len(packets))
-	// Then what the first carried, sent again as a probe sends it, with nothing new to send: in order, it is taken, and
-	// delivered, though the table is full.
 	testing.expect(t, !link_sendable(a), "more to send")
 	a.window = f64(a.in_flight)
 	before := stream_find(b, s).in_next
@@ -731,8 +691,6 @@ link_takes_what_comes_in_order :: proc(t: ^testing.T) {
 	testing.expectf(t, stream_find(b, s).in_next > before, "nothing more delivered: still at %v", before)
 }
 
-// A link a relay carries, whose packets are larger than a datagram's, outlasts a pause with much in flight and then
-// sends all of it: its window, cut down while it waited and after, still holds one of its packets.
 @(test)
 link_relayed_recovers_from_a_pause :: proc(t: ^testing.T) {
 	space, sa, sb: zsp.Key32
@@ -746,7 +704,7 @@ link_relayed_recovers_from_a_pause :: proc(t: ^testing.T) {
 	second: [SECOND_SIZE]byte
 	testing.expect(t, link_input(&a, link_hello(&b, second[:]), 1000))
 	RELAY :: 8192
-	a.mtu, b.mtu = RELAY, RELAY // as host/relayed.odin has them
+	a.mtu, b.mtu = RELAY, RELAY
 	a.path_probes, b.path_probes = MAX_PATH_PROBES, MAX_PATH_PROBES
 	got := 0
 	b.data = &got
@@ -757,7 +715,6 @@ link_relayed_recovers_from_a_pause :: proc(t: ^testing.T) {
 	}
 	now: Time = 2000
 	buf: [RELAY]byte
-	// Each way, half a millisecond, until neither has anything to say; or one way dropped.
 	both :: proc(a, b: ^Link, now: ^Time, buf: []byte) {
 		for _ in 0 ..< 200 {
 			said := false
@@ -815,7 +772,6 @@ link_relayed_recovers_from_a_pause :: proc(t: ^testing.T) {
 	testing.expectf(t, got == want, "%d of %d bytes, window %v, ceiling %v", got, want, a.window, a.ceiling)
 }
 
-// Nobody is there any more, and it is found out, however often there is more to say to them, and however slow the path was.
 @(test)
 link_to_nobody_is_closed :: proc(t: ^testing.T) {
 	for every, n_th in ([]Time{50 * MS, 300 * MS, 1000 * MS, 1700 * MS, 5000 * MS, 1000 * MS}) {
@@ -848,15 +804,12 @@ link_to_nobody_is_closed :: proc(t: ^testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------- many streams
-
-// What one end of a link was told, stream by stream.
 @(private)
 Heard :: struct {
 	got:     map[u64][dynamic]byte,
-	ends:    map[u64]Stream_Event, // Fin or Reset, the first said
+	ends:    map[u64]Stream_Event,
 	stopped: map[u64]bool,
-	first:   map[u64]int, // how much of stream 0 had been delivered when a stream's first bytes were
+	first:   map[u64]int,
 	events:  int,
 }
 
@@ -894,19 +847,16 @@ heard_destroy :: proc(h: ^Heard) {
 	delete(h.first)
 }
 
-// Streams opened, written, finished, reset and stopped at random from both ends, over a path that loses, reorders,
-// duplicates and delays: each stream arrives whole and in order, apart from the rest, and no earlier than what
-// was written to stream 0 before it; each end is told; and once all are over, nothing is held.
 @(test)
 streams_arrive_apart :: proc(t: ^testing.T) {
 	Mine :: struct {
 		from:    int,
 		id:      u64,
-		sent:    [dynamic]byte, // by its opener
-		back:    [dynamic]byte, // by the other end
-		after:   int, // stream 0 written by its opener when it began
+		sent:    [dynamic]byte,
+		back:    [dynamic]byte,
+		after:   int,
 		back_after: int,
-		ended, back_ended: bool, // finished, or given up
+		ended, back_ended: bool,
 		reset, back_reset, stopped, back_stopped: bool,
 	}
 	for seed in 0 ..< 24 {
@@ -963,14 +913,13 @@ streams_arrive_apart :: proc(t: ^testing.T) {
 					break
 				}
 				m := rand.choice(streams[:])
-				// Either end of it speaks.
 				opener := rand.int_max(2) == 0
 				end := m.from if opener else 1 - m.from
 				if opener ? m.ended : m.back_ended {
 					break
 				}
 				if !opener && !(m.id in heard[1 - m.from].got) {
-					break // the other end does not know of it yet
+					break
 				}
 				room := link_room(&n.links[end], m.id)
 				size := min(rand.int_max(len(chunk)), room)
@@ -1000,7 +949,6 @@ streams_arrive_apart :: proc(t: ^testing.T) {
 					link_reset(&n.links[end], m.id)
 					(&m.reset if opener else &m.back_reset)^ = true
 				case 1:
-					// Wants no more of the other side's, and is finished with its own.
 					link_stop(&n.links[end], m.id)
 					(&m.back_stopped if opener else &m.stopped)^ = true
 					link_finish(&n.links[end], m.id)
@@ -1014,7 +962,6 @@ streams_arrive_apart :: proc(t: ^testing.T) {
 			}
 			_ = step
 		}
-		// Whatever is left, each end finishes.
 		for m in streams {
 			if !m.ended {
 				link_finish(&n.links[m.from], m.id)
@@ -1039,7 +986,6 @@ streams_arrive_apart :: proc(t: ^testing.T) {
 		testing.expectf(t, string(heard[0].got[0][:]) == string(zero[1][:]), "seed %d: stream 0 back", seed)
 		for m in streams {
 			there, here := &heard[1 - m.from], &heard[m.from]
-			// What the opener said, as the other end heard it.
 			got := there.got[m.id][:] if m.id in there.got else nil
 			if m.stopped || m.reset {
 				testing.expectf(t, len(got) <= len(m.sent) && string(got) == string(m.sent[:len(got)]), "seed %d stream %d: a prefix", seed, m.id)
@@ -1058,7 +1004,6 @@ streams_arrive_apart :: proc(t: ^testing.T) {
 					testing.expectf(t, here.first[m.id] >= m.back_after, "seed %d stream %d back came before stream 0 had", seed, m.id)
 				}
 			}
-			// Each end heard how the other's side ended, unless it had stopped it.
 			if !m.stopped {
 				testing.expectf(t, there.ends[m.id] == (.Reset if m.reset else .Fin), "seed %d stream %d: %v", seed, m.id, there.ends[m.id])
 			}
@@ -1074,8 +1019,6 @@ streams_arrive_apart :: proc(t: ^testing.T) {
 	}
 }
 
-// Keystrokes on one stream while another carries all a lossy bottleneck will take: they arrive about as soon as the
-// path allows, for nothing lost from the bulk holds them, and they go ahead of it.
 @(test)
 interactive_is_not_held_by_bulk :: proc(t: ^testing.T) {
 	for seed in 0 ..< 4 {
@@ -1089,7 +1032,7 @@ interactive_is_not_held_by_bulk :: proc(t: ^testing.T) {
 		defer heard_destroy(&heard[1])
 		heard_wire(&n.links[0], &heard[0])
 		heard_wire(&n.links[1], &heard[1])
-		n.rate = 2.5 // 20 Mbit/s
+		n.rate = 2.5
 		n.delay = 20 * MS
 		n.loss = 0.02 * f32(seed % 2 + 1)
 		for net_step(&n) && n.now < 100 * MS {}
@@ -1104,13 +1047,12 @@ interactive_is_not_held_by_bulk :: proc(t: ^testing.T) {
 		sent_at: [dynamic]Time
 		defer delete(sent_at)
 		start := n.now
-		next_key := start + 500 * MS // once the bulk has filled the pipe
+		next_key := start + 500 * MS
 		for n.now - start < 6000 * MS {
 			for link_room(&n.links[0], bulk) >= len(chunk) {
 				link_write(&n.links[0], bulk, chunk[:])
 			}
 			if n.now >= next_key {
-				// Each keystroke is its number, so its arrival can be timed.
 				k: [8]byte
 				endian.unchecked_put_u64le(k[:], u64(len(sent_at)))
 				testing.expect(t, link_write(&n.links[0], keys, k[:]))
@@ -1135,13 +1077,6 @@ interactive_is_not_held_by_bulk :: proc(t: ^testing.T) {
 	}
 }
 
-// Stream 0, the session's own, is never held back for long by streams said to be more urgent, or as urgent, that never
-// run dry, as a call's may, and that were handed all the link would hold before it: while it has something to send, it
-// has an eighth of what is sent at least, and a packet a round trip. What a session writes to it, as the link has room,
-// is delivered within a quarter more than it would take at that share of the bottleneck, a packet at least, and four
-// round trips as the link measured them, queue and all; and the
-// streams beside it keep most of the rest. So too over a slow path whose short queue drops what comes last of each
-// burst, and beside a peer that gives the link's window back a little at a time and loses what is sent.
 @(test)
 stream_0_has_its_share :: proc(t: ^testing.T) {
 	Case :: struct {
@@ -1151,46 +1086,33 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		rate:    f64,
 		delay:   Time,
 		jitter:  int,
-		rest:    f64, // of the bottleneck, that the rest have at least meanwhile
-		size:    int, // written to stream 0, if not 256 KiB
-		share:   int, // stream 0 has one byte in this many at least, if not SHARE: where a window is as many packets
-		trickle: u64, // what of the link's window the peer gives back each round trip, if it is so mean
-		ahead:   enum u8 {None, Limit, Datagram}, // what goes first after each packet that comes in, before what streams send
-		within:  f64, // of the bound, what it must arrive within, if less than all of it
+		rest:    f64,
+		size:    int,
+		share:   int,
+		trickle: u64,
+		ahead:   enum u8 {None, Limit, Datagram},
+		within:  f64,
 	}
 	cases := []Case {
-		{urgency = 0, streams = 1, rate = 12.5, delay = 5 * MS, rest = 0.75}, // 100 Mbit/s
-		{urgency = 0, streams = 1, rate = 12.5, delay = 5 * MS, loss = 0.02}, // where loss, not stream 0, holds the rest back
+		{urgency = 0, streams = 1, rate = 12.5, delay = 5 * MS, rest = 0.75},
+		{urgency = 0, streams = 1, rate = 12.5, delay = 5 * MS, loss = 0.02},
 		{urgency = 1, streams = 4, rate = 12.5, delay = 5 * MS, rest = 0.75},
 		{urgency = 3, streams = 40, rate = 12.5, delay = 5 * MS, rest = 0.75},
-		// Where the link's room for what it holds, not its turns, is what stream 0 would want: so much is in flight.
 		{urgency = 0, streams = 1, rate = 12.5, delay = 40 * MS, rest = 0.75},
-		{urgency = 0, streams = 1, rate = 2.5, delay = 20 * MS, rest = 0.75}, // 20 Mbit/s
-		// And where the window is so few packets that a packet a round trip is more than an eighth.
-		{urgency = 0, streams = 1, rate = 0.0625, delay = 1 * MS, rest = 0.6, size = 64 << 10, share = 6}, // 500 kbit/s
-		// Where 100 ms of queue is fewer packets than a window's least, so that the last of each burst is dropped: were
-		// stream 0's turn to fall there, and its turn again once that was found lost, it would never arrive.
-		{urgency = 0, streams = 1, rate = 0.0125, delay = 5 * MS, size = 32 << 10, share = 4}, // 100 kbit/s
+		{urgency = 0, streams = 1, rate = 2.5, delay = 20 * MS, rest = 0.75},
+		{urgency = 0, streams = 1, rate = 0.0625, delay = 1 * MS, rest = 0.6, size = 64 << 10, share = 6},
+		{urgency = 0, streams = 1, rate = 0.0125, delay = 5 * MS, size = 32 << 10, share = 4},
 		{urgency = 0, streams = 1, rate = 0.0125, delay = 20 * MS, jitter = 5000, size = 8 << 10, share = 4},
-		{urgency = 0, streams = 1, rate = 0.025, delay = 5 * MS, jitter = 5000, size = 8 << 10, share = 4}, // 200 kbit/s
+		{urgency = 0, streams = 1, rate = 0.025, delay = 5 * MS, jitter = 5000, size = 8 << 10, share = 4},
 		{urgency = 0, streams = 1, rate = 0.025, delay = 20 * MS, size = 32 << 10, share = 4},
-		// And where a turn a packet in so many would fall on what is dropped, each time: it takes the head of a burst.
 		{urgency = 0, streams = 1, rate = 0.0125, delay = 50 * MS, size = 32 << 10, share = 4},
-		{urgency = 0, streams = 1, rate = 0.058, delay = 20 * MS, jitter = 5000, size = 200, share = 4}, // 465 kbit/s
-		// A peer that gives back the link's window a few packets at a time, all of which the rest would take, and
-		// loses some of each burst, so that what is sent again is theirs. The rest keep their seven eighths: stream 0,
-		// held back by the window, is not let off what it was ahead by.
+		{urgency = 0, streams = 1, rate = 0.058, delay = 20 * MS, jitter = 5000, size = 200, share = 4},
 		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, size = 64 << 10, trickle = 6 << 10, rest = 0.82},
 		{urgency = 0, streams = 5, rate = 12.5, delay = 5 * MS, loss = 0.02, size = 64 << 10, trickle = 6 << 10, rest = 0.82},
-		// Where a packet of stream 0's is lost to the queue, it goes again in the next: so well within its bound, which,
-		// waiting for its turn to come round instead, it takes half as long again to reach.
-		{urgency = 0, streams = 1, rate = 0.0375, delay = 5 * MS, size = 8 << 10, share = 4, within = 0.55}, // 300 kbit/s
-		// The head of a burst is the first packet of what streams send in it, though a Limit or a datagram goes before.
+		{urgency = 0, streams = 1, rate = 0.0375, delay = 5 * MS, size = 8 << 10, share = 4, within = 0.55},
 		{urgency = 0, streams = 1, rate = 0.0125, delay = 5 * MS, size = 32 << 10, share = 4, ahead = .Limit},
 		{urgency = 0, streams = 1, rate = 0.0125, delay = 5 * MS, size = 32 << 10, share = 4, ahead = .Datagram},
-		// And they go in it, not ahead of it alone: else, where 100 ms of queue holds a packet, what follows them, stream
-		// 0's turn, is what it drops.
-		{urgency = 0, streams = 1, rate = 0.025, delay = 5 * MS, size = 8 << 10, share = 4, ahead = .Limit}, // 200 kbit/s
+		{urgency = 0, streams = 1, rate = 0.025, delay = 5 * MS, size = 8 << 10, share = 4, ahead = .Limit},
 		{urgency = 0, streams = 1, rate = 0.025, delay = 5 * MS, size = 8 << 10, share = 4, ahead = .Datagram},
 	}
 	for c, i in cases {
@@ -1230,14 +1152,14 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 		for steps := 0; steps < 4_000_000 && len(n.got[1]) < Z && n.now < 30_000 * MS; steps += 1 {
 			for id in ids {
 				for {
-					k := min(len(chunk), link_room(a, id)) // all there is room for, as a host hands a call's
+					k := min(len(chunk), link_room(a, id))
 					if k <= 0 {
 						break
 					}
 					link_write(a, id, chunk[:k])
 				}
 			}
-			if a.burst { // something came in, and nothing of what streams have to send has gone out since
+			if a.burst {
 				switch c.ahead {
 				case .None:
 				case .Limit:
@@ -1248,10 +1170,10 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 					}
 				}
 			}
-			if begun == 0 && n.now >= 500 * MS + 40 * c.delay { // once they fill the pipe
+			if begun == 0 && n.now >= 500 * MS + 40 * c.delay {
 				begun, before, round = n.now, app(b, ids), Time(a.srtt)
 				if c.trickle > 0 {
-					granted, given_at = a.out_total, n.now // none of the window left but what the peer gives back from now on
+					granted, given_at = a.out_total, n.now
 				}
 			}
 			for begun != 0 && written < Z {
@@ -1266,17 +1188,16 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 				if c.trickle == 0 {
 					break
 				}
-				n.now = max(n.now, given_at + 2 * c.delay) // nothing happens meanwhile
+				n.now = max(n.now, given_at + 2 * c.delay)
 			}
 			if c.trickle > 0 {
-				// The peer's Limit, as this one would have it: so much more each round trip.
 				if n.now - given_at >= 2 * c.delay {
 					granted, given_at = granted + c.trickle, n.now
 					for s in a.streams {
 						stream_wake(a, s)
 					}
 				}
-				peer = max(peer, a.out_max) // what the peer would let it send, as its own Limits said
+				peer = max(peer, a.out_max)
 				a.out_max = min(peer, granted)
 			}
 		}
@@ -1290,8 +1211,6 @@ stream_0_has_its_share :: proc(t: ^testing.T) {
 	}
 }
 
-// A peer that gives the link's window back a few bytes at a time, once it is all taken, has the rest send no more than
-// that a packet: stream 0 still has an eighth of it, for each byte counts toward what it is owed, however few.
 @(test)
 stream_0_has_its_share_of_a_window_given_back_a_few_bytes_at_a_time :: proc(t: ^testing.T) {
 	state := rand.create(61)
@@ -1313,7 +1232,6 @@ stream_0_has_its_share_of_a_window_given_back_a_few_bytes_at_a_time :: proc(t: ^
 			link_write(a, id, chunk[:k])
 		}
 	}
-	// The window, all of it, taken.
 	granted, peer := a.out_max, a.out_max
 	for steps := 0; steps < 100_000 && a.out_total < granted; steps += 1 {
 		fill(a, id, chunk[:])
@@ -1328,7 +1246,7 @@ stream_0_has_its_share_of_a_window_given_back_a_few_bytes_at_a_time :: proc(t: ^
 	before := stream_find(b, id).in_next
 	for _ in 0 ..< 6000 {
 		fill(a, id, chunk[:])
-		granted += 4 // the peer's Limit, a few bytes more each time
+		granted += 4
 		peer = max(peer, a.out_max)
 		a.out_max = min(peer, granted)
 		for s in a.streams {
@@ -1343,9 +1261,6 @@ stream_0_has_its_share_of_a_window_given_back_a_few_bytes_at_a_time :: proc(t: ^
 		"stream 0 had %d B, the rest %d: less than an eighth, by more than a packet", zero, rest)
 }
 
-// Keystrokes beside stream 0 pouring out over a slow path arrive as soon as they do beside nothing else that is more
-// urgent: no later than the path, a full queue, and a packet. Stream 0's turns, of its share or for what it lost, leave
-// room for them.
 @(test)
 interactive_is_not_held_by_stream_0 :: proc(t: ^testing.T) {
 	state := rand.create(67)
@@ -1353,7 +1268,7 @@ interactive_is_not_held_by_stream_0 :: proc(t: ^testing.T) {
 	n: Net
 	net_init(t, &n)
 	defer net_destroy(&n)
-	n.rate = 0.0625 // 500 kbit/s
+	n.rate = 0.0625
 	n.delay = 20 * MS
 	for net_step(&n) && n.now < 100 * MS {}
 	a, b := &n.links[0], &n.links[1]
@@ -1381,7 +1296,7 @@ interactive_is_not_held_by_stream_0 :: proc(t: ^testing.T) {
 		}
 		net_step(&n)
 		if s := stream_find(b, keys); s != nil {
-			for (len(latencies) + 1) * 8 + 2 <= int(s.in_next) { // after its header, of 2 bytes
+			for (len(latencies) + 1) * 8 + 2 <= int(s.in_next) {
 				append(&latencies, n.now - sent_at[len(latencies)])
 			}
 		}
@@ -1396,9 +1311,6 @@ interactive_is_not_held_by_stream_0 :: proc(t: ^testing.T) {
 	testing.expectf(t, p95 <= most, "keystrokes took %v ms at the 95th centile, beyond %v", p95 / MS, most / MS)
 }
 
-// What stream 0 lost goes again in its turn all together, as much as a packet holds, though it is lost in many pieces
-// apart, and with streams more urgent than it that never run dry: not a piece a turn, an eighth of a share. And once
-// its turn has left it nothing to send, it is out of line, so that what is written to it next puts it in line afresh.
 @(test)
 stream_0_sends_all_it_lost_in_its_turn :: proc(t: ^testing.T) {
 	state := rand.create(59)
@@ -1411,7 +1323,6 @@ stream_0_sends_all_it_lost_in_its_turn :: proc(t: ^testing.T) {
 	for net_step(&n) && n.now < 50 * MS {}
 	a, b := &n.links[0], &n.links[1]
 	zero := a.streams[0]
-	// Each piece alone in a packet; every other one lost.
 	PIECES :: 48
 	piece: [32]byte
 	buf: [PACKET_MAX]byte
@@ -1432,7 +1343,7 @@ stream_0_sends_all_it_lost_in_its_turn :: proc(t: ^testing.T) {
 		}
 		return
 	}
-	most, times, carried := 0, 0, 0 // the most pieces lost at once, how many times any were, and the packets that took them
+	most, times, carried := 0, 0, 0
 	for steps := 0; steps < 200_000 && len(n.got[1]) < PIECES * len(piece); steps += 1 {
 		for {
 			k := min(len(chunk), link_room(a, id))
@@ -1462,8 +1373,6 @@ stream_0_sends_all_it_lost_in_its_turn :: proc(t: ^testing.T) {
 	testing.expectf(t, most > 1 && carried == times, "what stream 0 lost, %d pieces at the most at once, %d times, took %d packets to send again", most, times, carried)
 }
 
-// One stream alone fills a long fat pipe: its window, and the link's, grow until they are not what limits it; and
-// what the sender holds, and the receiver, stays bounded all the while.
 @(test)
 stream_fills_the_pipe :: proc(t: ^testing.T) {
 	state := rand.create(17)
@@ -1477,8 +1386,8 @@ stream_fills_the_pipe :: proc(t: ^testing.T) {
 		defer heard_destroy(&heard[1])
 		heard_wire(&n.links[0], &heard[0])
 		heard_wire(&n.links[1], &heard[1])
-		n.rate = 12.5 // 100 Mbit/s
-		n.delay = 40 * MS // a bandwidth-delay product of 1 MB
+		n.rate = 12.5
+		n.delay = 40 * MS
 		n.loss = loss
 		id, ok := link_open(&n.links[0], 6)
 		testing.expect(t, ok)
@@ -1500,7 +1409,6 @@ stream_fills_the_pipe :: proc(t: ^testing.T) {
 	}
 }
 
-// The peer lets so many streams be open, and lets more be opened as they are done with.
 @(test)
 streams_are_limited :: proc(t: ^testing.T) {
 	state := rand.create(18)
@@ -1526,7 +1434,6 @@ streams_are_limited :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(ids), STREAMS)
 	for net_step(&n) {}
 	testing.expect_value(t, len(heard[1].got), STREAMS)
-	// Done with, both ways.
 	for id in ids {
 		link_finish(&n.links[0], id)
 		link_finish(&n.links[1], id)
@@ -1536,13 +1443,11 @@ streams_are_limited :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(n.links[1].streams), 1)
 	_, ok := link_open(&n.links[0], 3)
 	testing.expect(t, ok)
-	// A stream beyond what was let open is not taken, and what is done with does not come back.
 	testing.expect(t, !link_stream(&n.links[1], u64(4 * STREAMS + 8), 0, {3, 0, 1}, false))
 	testing.expect(t, link_stream(&n.links[1], ids[0], 0, {3, 0, 1}, false))
 	testing.expect_value(t, len(n.links[1].streams), 1)
 }
 
-// A stream begun after stream 0 was written to is delivered after it, though stream 0 is what is lost.
 @(test)
 stream_waits_for_stream_0 :: proc(t: ^testing.T) {
 	state := rand.create(19)
@@ -1559,7 +1464,7 @@ stream_waits_for_stream_0 :: proc(t: ^testing.T) {
 	l := &n.links[0]
 	link_write(l, 0, {1, 2, 3, 4, 5})
 	buf: [PACKET_MAX]byte
-	_ = link_output(l, buf[:], n.now) // lost
+	_ = link_output(l, buf[:], n.now)
 	id, _ := link_open(l, 1)
 	link_write(l, id, {9})
 	out := link_output(l, buf[:], n.now)
@@ -1571,29 +1476,21 @@ stream_waits_for_stream_0 :: proc(t: ^testing.T) {
 	testing.expect_value(t, heard[1].first[id], 5)
 }
 
-// Streams begun after much of stream 0, which they are delivered after, pour out more than the link's window, at an
-// urgency above stream 0's, beside it, and below it: the window they take is never what stream 0 needs to reach them,
-// which the peer would give back only as it delivered what it cannot deliver until stream 0 has. All of it arrives.
 @(test)
 streams_leave_stream_0_its_window :: proc(t: ^testing.T) {
 	Case :: struct {
 		urgency: u8,
 		streams: int,
-		zero:    int, // of stream 0, that each stream is to wait for
-		first:   bool, // written whole before they begin, so that each waits for all of it by default; else each is said
-		// to wait for it all, and it is handed over as the link has room, as a session's is
-		late:    Time, // handed over from then on only, as a session's own may lag what it said its calls come after
+		zero:    int,
+		first:   bool,
+		late:    Time,
 	}
 	cases := []Case {
-		// Above stream 0, which has no turn until they have taken the whole window.
 		{urgency = 1, streams = 5, zero = 100 << 10, first = true},
 		{urgency = 1, streams = 5, zero = 100 << 10},
-		// Beside it, as a call's lane is: so many go ahead of it, each having lately had nothing to send, that its share
-		// falls short; or, where it lags, it has none.
 		{urgency = 3, streams = 15, zero = 100 << 10, first = true},
 		{urgency = 3, streams = 60, zero = 100 << 10},
 		{urgency = 3, streams = 15, zero = 100 << 10, late = 200 * MS},
-		// Below it, where RESERVE is all bulk leaves, and it lags by more than that.
 		{urgency = 6, streams = 5, zero = 200 << 10},
 		{urgency = 6, streams = 5, zero = 200 << 10, late = 200 * MS},
 	}
@@ -1608,13 +1505,13 @@ streams_leave_stream_0_its_window :: proc(t: ^testing.T) {
 		defer heard_destroy(&heard[1])
 		heard_wire(&n.links[0], &heard[0])
 		heard_wire(&n.links[1], &heard[1])
-		n.rate = 12.5 // 100 Mbit/s
+		n.rate = 12.5
 		n.delay = 5 * MS
 		for net_step(&n) && n.now < 50 * MS {}
 		a := &n.links[0]
 		start := n.now
 		chunk: [16 << 10]byte
-		zero := 0 // of stream 0, handed to the link
+		zero := 0
 		after: Maybe(u64)
 		if c.first {
 			link_write(a, 0, make([]byte, c.zero, context.temp_allocator))
@@ -1629,7 +1526,7 @@ streams_leave_stream_0_its_window :: proc(t: ^testing.T) {
 			id, ok = link_open(a, c.urgency, after)
 			testing.expect(t, ok)
 		}
-		each := int(STREAM_WINDOW) // as much as each may send before the peer has delivered any of it
+		each := int(STREAM_WINDOW)
 		for steps := 0; steps < 200_000; steps += 1 {
 			for n.now - start >= c.late && zero < c.zero {
 				k := min(c.zero - zero, len(chunk), link_room(a, 0))
@@ -1657,7 +1554,7 @@ streams_leave_stream_0_its_window :: proc(t: ^testing.T) {
 				if n.now - start >= c.late {
 					break
 				}
-				n.now = start + c.late // nothing happens meanwhile
+				n.now = start + c.late
 			}
 		}
 		got := 0
@@ -1680,11 +1577,6 @@ streams_leave_stream_0_its_window :: proc(t: ^testing.T) {
 	}
 }
 
-// A stream given up once it has sent something keeps no window for stream 0 once its Reset is acknowledged, for the
-// peer has then let go of all of it: whether the peer then finishes its own half, and the stream is let go of, or keeps
-// it open, as one that ignores Stop may. Stream 0 is kept behind, as though its Window were on its way, with more
-// written than half the link's window: kept for it still, that would be more than the peer could ever raise the
-// window past, and a stream that waits for nothing would have only what is left.
 @(private)
 given_up_owes_nothing :: proc(t: ^testing.T, seed: u64, peer_finishes: bool) {
 	state := rand.create(seed)
@@ -1704,7 +1596,7 @@ given_up_owes_nothing :: proc(t: ^testing.T, seed: u64, peer_finishes: bool) {
 	zero.out_limit = zero.out_next
 	Z :: 600 << 10
 	link_write(a, 0, make([]byte, Z, context.temp_allocator))
-	id, _ := link_open(a, 1) // after all of it
+	id, _ := link_open(a, 1)
 	link_write(a, id, {1})
 	for net_step(&n) && stream_find(a, id).out_next == 0 {}
 	testing.expectf(t, a.out_after == Z, "%v: %d of stream 0 kept", peer_finishes, a.out_after)
@@ -1738,10 +1630,6 @@ stream_given_up_owes_stream_0_nothing :: proc(t: ^testing.T) {
 	given_up_owes_nothing(t, 31, peer_finishes = false)
 }
 
-// Streams let go of both ways, their Fins acknowledged, while the peer still holds what they sent for stream 0 to reach
-// it, are still owed what stream 0 has yet to send of that: though the streams left are counted again, as a Reset
-// acknowledged has them be, and one that waits for nothing pours out. Else it would take all the window, and stream 0,
-// whose Window comes at last, have none left to reach what they wait for, and they none ever raised for them.
 @(test)
 streams_let_go_still_owe_stream_0 :: proc(t: ^testing.T) {
 	state := rand.create(53)
@@ -1759,14 +1647,13 @@ streams_let_go_still_owe_stream_0 :: proc(t: ^testing.T) {
 	for net_step(&n) && n.now < 50 * MS {}
 	a, b := &n.links[0], &n.links[1]
 	zero := a.streams[0]
-	// As though the peer's Window for stream 0 were still on its way: stream 0 sends nothing meanwhile.
 	limit := zero.out_limit
 	zero.out_limit = zero.out_next
 	Z :: 64 << 10
 	link_write(a, 0, make([]byte, Z, context.temp_allocator))
 	held: [3]u64
 	for &id in held {
-		id, _ = link_open(a, 1) // after all of stream 0 written
+		id, _ = link_open(a, 1)
 		link_write(a, id, make([]byte, 200 << 10, context.temp_allocator))
 		link_finish(a, id)
 	}
@@ -1786,7 +1673,6 @@ streams_let_go_still_owe_stream_0 :: proc(t: ^testing.T) {
 		testing.expectf(t, !link_has(a, id), "stream %d not let go of", id)
 	}
 	testing.expectf(t, zero.out_next < Z, "stream 0 sent %d", zero.out_next)
-	// One more that waits for as much, given up once it has sent: its Reset acknowledged, what is owed is counted again.
 	r, _ := link_open(a, 1)
 	link_write(a, r, {1})
 	for net_step(&n) && stream_find(a, r).out_next == 0 {}
@@ -1817,7 +1703,7 @@ streams_let_go_still_owe_stream_0 :: proc(t: ^testing.T) {
 			if window_back {
 				break
 			}
-			window_back = true // nothing moves: the Window comes at last
+			window_back = true
 			zero.out_limit = limit
 			stream_wake(a, zero)
 		}
@@ -1829,8 +1715,6 @@ streams_let_go_still_owe_stream_0 :: proc(t: ^testing.T) {
 	}
 }
 
-// Nor does one that is never given up: a stream that waits for nothing has the whole window, and more as it is
-// delivered, beside one said to wait for what stream 0 never has, which sends nothing meanwhile.
 @(test)
 stream_waiting_for_what_never_comes_keeps_nothing :: proc(t: ^testing.T) {
 	state := rand.create(37)
@@ -1850,7 +1734,7 @@ stream_waiting_for_what_never_comes_keeps_nothing :: proc(t: ^testing.T) {
 	link_write(a, 0, make([]byte, 10 << 10, context.temp_allocator))
 	Never :: struct {
 		urgency: u8,
-		after:   u64, // more of stream 0 than it is ever given
+		after:   u64,
 	}
 	for x in ([]Never{{1, 20 << 10}, {3, LINK_WINDOW_MAX}, {6, max(u64)}}) {
 		never, ok := link_open(a, x.urgency, x.after)
@@ -1884,9 +1768,6 @@ stream_waiting_for_what_never_comes_keeps_nothing :: proc(t: ^testing.T) {
 	testing.expectf(t, a.out_after == 0, "%d of stream 0 kept for streams that sent nothing", a.out_after)
 }
 
-// What the peer holds of a stream, waiting for stream 0, is what the window is kept for: no longer once its Reset is
-// acknowledged, for then the peer has let go of it all, though it keeps its own half open; and still once both halves
-// are over and the stream let go of, if what it sent was not yet given up.
 @(test)
 stream_owes_stream_0_while_the_peer_may_hold_it :: proc(t: ^testing.T) {
 	for reset in ([]bool{true, false}) {
@@ -1904,12 +1785,11 @@ stream_owes_stream_0_while_the_peer_may_hold_it :: proc(t: ^testing.T) {
 		a, b := &n.links[0], &n.links[1]
 		zero :: 64 << 10
 		link_write(a, 0, make([]byte, zero, context.temp_allocator))
-		id, _ := link_open(a, 1) // ahead of stream 0, and waiting for all of it
+		id, _ := link_open(a, 1)
 		link_write(a, id, {1, 2, 3})
 		if !reset {
 			link_finish(a, id)
 		}
-		// By hand, a packet at a time, so that stream 0 stays behind.
 		buf: [PACKET_MAX]byte
 		across :: proc(from, to: ^Link, buf: []byte, now: Time) {
 			if out := link_output(from, buf, now); out != nil {
@@ -1931,7 +1811,7 @@ stream_owes_stream_0_while_the_peer_may_hold_it :: proc(t: ^testing.T) {
 		if reset {
 			testing.expectf(t, a.out_after == 0, "%d of stream 0 kept for a stream the peer has let go of", a.out_after)
 		} else {
-			testing.expect(t, !link_has(a, id)) // over both ways, and let go of
+			testing.expect(t, !link_has(a, id))
 			testing.expectf(t, a.out_after == zero, "%d of stream 0 kept for a stream the peer still holds", a.out_after)
 		}
 		for net_step(&n) {}
@@ -1942,8 +1822,6 @@ stream_owes_stream_0_while_the_peer_may_hold_it :: proc(t: ^testing.T) {
 	}
 }
 
-// What a stream this end opened comes after is what it was last told before its first bytes: so that a session's lane,
-// opened before the session was ready, comes after all the session said by then, its roster among it.
 @(test)
 stream_comes_after_what_it_was_last_told :: proc(t: ^testing.T) {
 	state := rand.create(43)
@@ -1961,7 +1839,7 @@ stream_comes_after_what_it_was_last_told :: proc(t: ^testing.T) {
 	id, _ := link_open(l, 1, 0)
 	link_write(l, 0, {1, 2, 3, 4, 5})
 	buf: [PACKET_MAX]byte
-	_ = link_output(l, buf[:], n.now) // lost
+	_ = link_output(l, buf[:], n.now)
 	link_after(l, id, 5)
 	link_write(l, id, {9})
 	for net_step(&n) {}
@@ -1969,8 +1847,6 @@ stream_comes_after_what_it_was_last_told :: proc(t: ^testing.T) {
 	testing.expect_value(t, heard[1].first[id], 5)
 }
 
-// Both ends pour bytes into one stream at once, as an echo does, as fast as the link lets them: every byte arrives,
-// in order, both ways.
 @(test)
 stream_carries_both_ways :: proc(t: ^testing.T) {
 	for seed in 0 ..< 6 {
@@ -2025,7 +1901,6 @@ stream_carries_both_ways :: proc(t: ^testing.T) {
 	}
 }
 
-// The packet vectors.json gives opens, by its key and counter, to the frames it says.
 @(test)
 link_packet_as_vectors_say :: proc(t: ^testing.T) {
 	c: zsp.Channel
@@ -2042,7 +1917,6 @@ link_packet_as_vectors_say :: proc(t: ^testing.T) {
 	zsp.channel_seal_in_place(&sealer, 77, packet[13:], packet[:13])
 	plain, ok := zsp.channel_open_at(&c, 77, packet[13:], packet[:13])
 	testing.expect(t, ok && string(plain) == string(frames[:]))
-	// And it is what the vectors hold.
 	text, err := os.read_entire_file("vectors/vectors.json", context.temp_allocator)
 	if err != nil {
 		text, err = os.read_entire_file("../vectors/vectors.json", context.temp_allocator)
@@ -2068,8 +1942,6 @@ seal_test_frames :: proc(from: ^Link, frames: []byte) -> []byte {
 	return out
 }
 
-// An Ack with a zero run, an impossible gap, or a truncated tail is refused whole: nothing of the link changes before
-// the frame is proved sound, so a malformed Ack cannot advance largest_acked, end silence, or ack an earlier range.
 @(test)
 link_rejects_empty_and_malformed_acks :: proc(t: ^testing.T) {
 	state := rand.create(201)
@@ -2080,7 +1952,6 @@ link_rejects_empty_and_malformed_acks :: proc(t: ^testing.T) {
 	for net_step(&n) {}
 	a, b := &n.links[0], &n.links[1]
 
-	// Send 5 packets from a without delivering them to b.
 	buf: [PACKET_MAX]byte
 	for i in 0 ..< 5 {
 		link_write(a, 0, {byte(i + 1)})
@@ -2092,51 +1963,47 @@ link_rejects_empty_and_malformed_acks :: proc(t: ^testing.T) {
 	before_largest := a.largest_acked
 	before_flight := a.in_flight
 
-	// 1. run == 0: must be refused without advancing largest_acked, heard_from, or clearing probes.
 	f1 := make([dynamic]byte, context.temp_allocator)
 	append(&f1, byte(Frame.Ack))
 	zsp.write_varint(&f1, newest)
-	zsp.write_varint(&f1, 0) // delay
-	zsp.write_varint(&f1, 0) // run == 0
-	zsp.write_varint(&f1, 0) // gap == 0
+	zsp.write_varint(&f1, 0)
+	zsp.write_varint(&f1, 0)
+	zsp.write_varint(&f1, 0)
 	testing.expect(t, !link_input(a, seal_test_frames(b, f1[:]), n.now + MS), "Ack with run == 0 was accepted")
 	testing.expect_value(t, a.largest_acked, before_largest)
 	testing.expect_value(t, a.heard_from, newest)
 	testing.expect_value(t, a.probes, 2)
 	testing.expect_value(t, a.in_flight, before_flight)
 
-	// 2. Range 1 valid (run == 1), followed by gap > hi - run: range 1 must NOT mutate in_flight or sent slots.
 	slot_before := link_sent(a)[newest - a.sent_base].time
 	testing.expect(t, slot_before != 0)
 	f2 := make([dynamic]byte, context.temp_allocator)
 	append(&f2, byte(Frame.Ack))
 	zsp.write_varint(&f2, newest)
 	zsp.write_varint(&f2, 0)
-	zsp.write_varint(&f2, 1) // valid first range
-	zsp.write_varint(&f2, newest + 100) // impossible gap
+	zsp.write_varint(&f2, 1)
+	zsp.write_varint(&f2, newest + 100)
 	testing.expect(t, !link_input(a, seal_test_frames(b, f2[:]), n.now + 2 * MS), "Ack with impossible gap was accepted")
 	testing.expect_value(t, a.in_flight, before_flight)
 	testing.expect_value(t, link_sent(a)[newest - a.sent_base].time, slot_before)
 	testing.expect_value(t, a.largest_acked, before_largest)
 
-	// 3. Range 1 valid, truncated gap (EOF right after run): must NOT mutate anything.
 	f3 := make([dynamic]byte, context.temp_allocator)
 	append(&f3, byte(Frame.Ack))
 	zsp.write_varint(&f3, newest)
 	zsp.write_varint(&f3, 0)
-	zsp.write_varint(&f3, 1) // no trailing gap varint
+	zsp.write_varint(&f3, 1)
 	testing.expect(t, !link_input(a, seal_test_frames(b, f3[:]), n.now + 3 * MS), "Ack with truncated gap was accepted")
 	testing.expect_value(t, a.in_flight, before_flight)
 	testing.expect_value(t, link_sent(a)[newest - a.sent_base].time, slot_before)
 	testing.expect_value(t, a.largest_acked, before_largest)
 
-	// 4. Range 1 valid, gap == hi - run (no packet numbers remain below the gap): must be refused without mutation.
 	f4 := make([dynamic]byte, context.temp_allocator)
 	append(&f4, byte(Frame.Ack))
 	zsp.write_varint(&f4, newest)
 	zsp.write_varint(&f4, 0)
 	zsp.write_varint(&f4, 1)
-	zsp.write_varint(&f4, newest) // hi - run == newest; gap leaves hi == 0
+	zsp.write_varint(&f4, newest)
 	zsp.write_varint(&f4, 1)
 	zsp.write_varint(&f4, 0)
 	testing.expect(t, !link_input(a, seal_test_frames(b, f4[:]), n.now + 4 * MS), "Ack with gap == hi - run was accepted")
@@ -2144,7 +2011,6 @@ link_rejects_empty_and_malformed_acks :: proc(t: ^testing.T) {
 	testing.expect_value(t, link_sent(a)[newest - a.sent_base].time, slot_before)
 }
 
-// A stream frame refused by stream_hold (as when MAX_EARLY is reached) must not advance in_total, in_high, or ended.
 @(test)
 link_stream_keeps_nothing_of_refused_frame :: proc(t: ^testing.T) {
 	state := rand.create(202)
@@ -2155,12 +2021,9 @@ link_stream_keeps_nothing_of_refused_frame :: proc(t: ^testing.T) {
 	for net_step(&n) {}
 	a, b := &n.links[0], &n.links[1]
 
-	// Open a peer stream (urgent so it reaches full MAX_EARLY) and fill early pieces to MAX_EARLY.
 	id, ok := link_open(b, 1)
 	testing.expect(t, ok)
-	// Deliver stream header (urgency 1, after 0) at offset 0.
 	testing.expect(t, link_stream(a, id, 0, {1, 0}, false))
-	// Insert MAX_EARLY non-adjacent 1-byte pieces (offsets 4, 6, 8, ...).
 	for i in 0 ..< MAX_EARLY {
 		off := u64(4 + i * 2)
 		testing.expect(t, link_stream(a, id, off, {byte(i)}, false))
@@ -2172,7 +2035,6 @@ link_stream_keeps_nothing_of_refused_frame :: proc(t: ^testing.T) {
 	before_high := s.in_high
 	testing.expect(t, !s.ended)
 
-	// Send an out-of-order Fin frame beyond in_high while early is full: must fail and leave accounting untouched.
 	payload := make([]byte, 400, context.temp_allocator)
 	testing.expect(t, !link_stream(a, id, before_high + 1000, payload, true), "Fin frame past MAX_EARLY was accepted")
 	testing.expect_value(t, a.in_total, before_total)
@@ -2180,4 +2042,3 @@ link_stream_keeps_nothing_of_refused_frame :: proc(t: ^testing.T) {
 	testing.expect(t, !s.ended, "refused Fin frame set s.ended")
 	testing.expect_value(t, s.in_end, u64(0))
 }
-

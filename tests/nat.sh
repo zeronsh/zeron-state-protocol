@@ -1,6 +1,4 @@
 #!/bin/sh
-# Two devices, each behind its own NAT, a relay on the public side that also answers STUN. They must find
-# a direct path, use it, and still agree when the NATs forbid one. Needs root: ./x nat
 set -eu
 BIN=${ZSPD:-$(dirname "$0")/../build/zspd}
 BIN=$(readlink -f "$BIN")
@@ -12,7 +10,7 @@ trap clean EXIT
 for n in $NS; do ip netns del $n 2>/dev/null || true; ip netns add $n; ip -n $n link set lo up; done
 
 ip -n zpub link add br0 type bridge; ip -n zpub link set br0 up; ip -n zpub addr add 198.51.100.1/24 dev br0
-house() { # nat host public private
+house() {
 	ip link add v$1 netns zpub type veth peer name wan netns $1
 	ip -n zpub link set v$1 master br0; ip -n zpub link set v$1 up
 	ip -n $1 addr add $3/24 dev wan; ip -n $1 link set wan up

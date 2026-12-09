@@ -1,18 +1,3 @@
-"""What holds a node's event loop, and what that costs a link: python3 bench/stalls.py [options], run by ./x bench stalls.
-
-Real processes on real sockets, each zspd with a loop of its own: a relay R, and devices A and B, linked directly over
-UDP. A has a store already (--prefill MiB of rows); B starts empty, and is brought level with A as everything else
-goes on. Meanwhile a client of A writes rows and edits them (--write MiB/s), each acknowledged once durable, and A
-pours a bulk call (--bulk MiB) into B over the link; a client of B watches the list. B's loop may be made to stall, as
-a tick that does that much work would (--stall ms,every ms, as many as wanted: one run each).
-
-zspd is built with -define:ZSP_BENCH=true -define:ZSP_TICKS=true (see zspd/bench.odin, host/ticks.odin): each says, as
-it stops, how long its ticks were and what the longest were doing, and what its links sent and lost. This says, for
-each run and each process: ticks over 2, 5, 10 and 20 ms and the longest, of what the loop's time went to in the long
-ones; the bulk's throughput, and the packets the link from A lost and sent again; CPU, the most memory resident, and
-wakeups a second while idle; how long a write waited to be acknowledged, and B to be level.
-"""
-
 import argparse, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,7 +5,7 @@ sys.path.insert(0, os.path.join(ROOT, "clients", "python"))
 import zsp
 
 BIN = os.environ.get("ZSPD", os.path.join(ROOT, "build", "zspd-bench"))
-ROW = 4 << 10  # each row's value
+ROW = 4 << 10
 
 
 def zspd(*args):
@@ -53,7 +38,6 @@ class Node:
             return what in f.read()
 
     def switches(self):
-        """Voluntary context switches so far, which is to say waits: Linux only."""
         try:
             with open(f"/proc/{self.p.pid}/status") as f:
                 return int(re.search(r"voluntary_ctxt_switches:\s+(\d+)", f.read()).group(1))
@@ -61,7 +45,6 @@ class Node:
             return None
 
     def peak(self):
-        """The most it has had resident, where the system says so: rusage's would be the Python it was forked from."""
         try:
             with open(f"/proc/{self.p.pid}/status") as f:
                 return int(re.search(r"VmHWM:\s+(\d+) kB", f.read()).group(1)) << 10
@@ -69,7 +52,6 @@ class Node:
             return None
 
     def stop(self):
-        """Politely, so that it says what it did: then its usage, as the system counted it."""
         peak = self.peak()
         self.p.send_signal(signal.SIGTERM)
         _, status, ru = os.wait4(self.p.pid, 0)
@@ -78,7 +60,7 @@ class Node:
         with open(self.log_path) as f:
             lines = [l for l in f if l.startswith("bench {")]
         self.report = json.loads(lines[-1][6:]) if lines else {}
-        mul = 1 if sys.platform == "darwin" else 1024  # bytes there, KiB here
+        mul = 1 if sys.platform == "darwin" else 1024
         self.usage = dict(cpu=ru.ru_utime + ru.ru_stime, rss=peak or ru.ru_maxrss * mul, nvcsw=ru.ru_nvcsw, nivcsw=ru.ru_nivcsw)
 
 
@@ -92,10 +74,8 @@ def eventually(what, f, timeout=60):
 
 
 def write_rows(c, rows, rate, acks, seconds=None, count=None, edits=0):
-    """Writes new rows at `rate` bytes a second, for `seconds` or `count` writes, and edits an earlier one every `edits`
-    writes, keeping no more than a few hundred unacknowledged: each write's wait to be acknowledged is put in `acks`."""
     value = os.urandom(ROW)
-    sent = {}  # seq -> when
+    sent = {}
     start, n = time.monotonic(), 0
     while (time.monotonic() - start < seconds) if seconds is not None else n < count:
         due = start + n * ROW / rate
@@ -113,7 +93,7 @@ def write_rows(c, rows, rate, acks, seconds=None, count=None, edits=0):
             acks.append(time.monotonic() - sent.pop(seq))
     c.until(lambda: c.acked == c.seq, 60)
     now = time.monotonic()
-    acks.extend(now - t for t in sent.values())  # at most when, as all were acknowledged by now
+    acks.extend(now - t for t in sent.values())
     return n
 
 
@@ -138,7 +118,6 @@ def run(args, stall):
         a = Node(root, "a", "run", "--udp=0", env={"ZSP_BULK": f"{b_key},{args.bulk}"}).start()
         nodes.append(a)
 
-        # What B has to be brought level with.
         ca = a.client()
         rows, acks = [], []
         t = time.monotonic()
@@ -152,21 +131,18 @@ def run(args, stall):
 
         def watch():
             cb = b.client()
-            cb.until(lambda: 1 in cb.scopes, 60)  # once B has a roster
+            cb.until(lambda: 1 in cb.scopes, 60)
             cb.watch(1, 1, "w", limit=50)
             while not watched.is_set():
                 cb.drain(0.1)
 
         watcher = threading.Thread(target=watch)
         watcher.start()
-        # The writes go on until the bulk is over, and for --seconds at least.
         writing = threading.Thread(target=lambda: write_rows(ca, rows, args.write << 20, acks, seconds=args.seconds, edits=4))
         writing.start()
         eventually("the bulk call is over", lambda: a.said("bench: bulk over"), 600)
         bulk_s = time.monotonic() - began
         writing.join()
-        # Level: B holds what A does, as their logs' ends say once B's store is synced. Judged by B's client instead, a
-        # window of every row would cost this process more than both nodes.
         expect = len(rows)
         cb = b.client()
         cb.until(lambda: 1 in cb.scopes, 60)
@@ -181,7 +157,6 @@ def run(args, stall):
         watched.set()
         watcher.join()
 
-        # Idle: what each wakes for when there is nothing to do.
         time.sleep(2)
         before = [n.switches() for n in nodes]
         time.sleep(args.idle)
@@ -232,8 +207,6 @@ def show(r, bulk):
 
 
 def acks(args):
-    """A device alone and a client of it writing steadily: how long each write waits to be acknowledged, timed as the
-    acknowledgement arrives, by a thread that does nothing but read; and how often the node syncs."""
     root = tempfile.mkdtemp(prefix="zsp-acks-", dir=args.dir)
     try:
         a = Node(root, "a", "run", "--no-udp")
@@ -242,7 +215,7 @@ def acks(args):
         c = a.client()
         c.until(lambda: 1 in c.scopes, 60)
         value = os.urandom(ROW)
-        sent, heard = {}, []  # seq -> when sent; (acked seq, when heard)
+        sent, heard = {}, []
         stop = threading.Event()
 
         def read():
@@ -266,7 +239,7 @@ def acks(args):
                 time.sleep(max(due - time.perf_counter(), 0) / 2)
             seq = c.seq + 1
             sent[seq] = time.perf_counter()
-            c.put(1, "w", n, [value])  # sends, and bumps c.seq: only this thread does
+            c.put(1, "w", n, [value])
             n += 1
         deadline = time.perf_counter() + 30
         while (not heard or heard[-1][0] < c.seq) and time.perf_counter() < deadline:
@@ -288,7 +261,7 @@ def acks(args):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description="What holds a node's event loop, and what that costs a link: python3 bench/stalls.py [options], run by ./x bench stalls.")
     ap.add_argument("--stall", action="append", help="B's loop held so many ms, every so many: 5,50; none for none")
     ap.add_argument("--bulk", type=int, default=1024, help="MiB A calls B with")
     ap.add_argument("--prefill", type=int, default=32, help="MiB of rows A has before B starts")
@@ -303,19 +276,14 @@ def main():
     ap.add_argument("--in-namespace", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.forced and not args.in_namespace:
-        # The same as root makes it, run as this user with CAP_NET_ADMIN alone, as a systemd unit's
-        # AmbientCapabilities=CAP_NET_ADMIN gives it: SO_RCVBUFFORCE is allowed.
         uid, gid = str(os.getuid()), str(os.getgid())
         os.execvp("sudo", ["sudo", "-n", "unshare", "--net", "--", "setpriv", "--reuid=" + uid, "--regid=" + gid, "--init-groups",
                            "--inh-caps=+net_admin", "--ambient-caps=+net_admin", "env", "PATH=" + os.environ["PATH"], "HOME=" + os.environ.get("HOME", "/"), "ZSPD=" + BIN,
                            sys.executable, *sys.argv, "--in-namespace"])
     if args.delay and not args.in_namespace:
-        # A loopback of its own, slowed, that nothing else on the machine shares: a user namespace needs no privilege,
-        # and grants none outside it, so a socket here is refused SO_RCVBUFFORCE as any unprivileged one is.
         os.execvp("unshare", ["unshare", "--user", "--map-root-user", "--net", sys.executable, *sys.argv, "--in-namespace"])
     if args.in_namespace:
         subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
-        # A queue long enough for all a fast link has on its way: netem's own, of 1000, would drop.
         if args.delay:
             subprocess.run(["tc", "qdisc", "add", "dev", "lo", "root", "netem", "delay", f"{args.delay}ms", "limit", "1000000"], check=True)
         print(f"  on a loopback of its own, each packet delayed {args.delay} ms each way" + (", SO_RCVBUFFORCE allowed" if args.forced else ""))

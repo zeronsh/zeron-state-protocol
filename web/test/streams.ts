@@ -1,12 +1,7 @@
-// Calls' credit, both ways, against a node made of nothing: what the client says, byte for byte, and what it makes of what
-// it is told. Credit goes back only as what came is taken, and what is sent goes only as there is room, in order, its end
-// after it. Faults and cancelling end a call for good; and a call it answers is held to the same. `node test/streams.ts`
-
 import assert from "node:assert/strict";
 import * as codec from "../src/codec.ts";
 import { CallFault, Client, columns, type Call, type Fault } from "../src/client.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const ROSTER = 2, CALL = 15, FLOW = 16;
@@ -24,7 +19,6 @@ interface Flow {
   payload: Uint8Array;
 }
 
-// A client, and the node it speaks to: what it said, and a way to say things to it.
 async function harness() {
   const said: { kind: number; body: Uint8Array }[] = [];
   let receive!: (data: Uint8Array) => void;
@@ -51,11 +45,9 @@ async function harness() {
     codec.putBytes(w, framed);
     receive(codec.written(w).slice());
   };
-  // Scope 1, in which it may read, write and call.
   tell(ROSTER, Uint8Array.from([...new Uint8Array(8), 1, 7, ...new Uint8Array(32)]));
   await tick();
   assert.ok(client.ready);
-  // The calls it made, as a local client says them: an urgency after for whom, then the first message.
   const calls = () =>
     said.filter((s) => s.kind === CALL).map((s) => {
       const r = codec.reader(s.body);
@@ -73,7 +65,6 @@ async function harness() {
       const tag = codec.varint(r);
       return { id: Math.floor(tag / 2), side: tag % 2, kind: codec.u8(r), payload: codec.rest(r).slice() };
     });
-  // What one side of a call says to the client: the callee (1) in a call it made, the caller (0) in one it answers.
   const flow = async (id: number, side: number, kind: number, payload: Uint8Array = new Uint8Array()) => {
     const w = codec.writer();
     codec.putVarint(w, id * 2 + side);
@@ -84,7 +75,6 @@ async function harness() {
   };
   const answer = (id: number, kind: number, payload?: Uint8Array) => flow(id, 1, kind, payload);
   const caller = (id: number, kind: number, payload?: Uint8Array) => flow(id, 0, kind, payload);
-  // A call to the client, as the node says it: no urgency, which is the caller's to say to its own node.
   const incoming = async (id: number, scope: number, method: string, subject: string, first: Uint8Array) => {
     const w = codec.writer();
     codec.putVarint(w, id);
@@ -101,15 +91,12 @@ async function harness() {
     codec.putVarint(w, n);
     return codec.written(w).slice();
   };
-  // What the client says in a call: in one it made (side 0), or one it answers (side 1).
   const of = (id: number, side = 0) => flows().filter((f) => f.id === id && f.side === side);
   const credited = (id: number, side = 0) => of(id, side).filter((f) => f.kind === F_CREDIT).reduce((n, f) => n + codec.varint(codec.reader(f.payload)), 0);
   const sent = (id: number, side = 0) => of(id, side).filter((f) => f.kind === F_DATA);
   return { client, said, calls, flows, of, answer, caller, incoming, credit, credited, sent };
 }
 
-// Credit goes back as messages are taken: at once, unless the taker keeps them; and a taker that keeps up is given a longer
-// window. Room says what may go now, and onroom when more may.
 {
   const h = await harness();
   const call = h.client.call(DEVICE, 1, "m", "x");
@@ -129,11 +116,9 @@ async function harness() {
   call.ondata = () => {};
   await h.answer(id, F_DATA, new Uint8Array(500));
   assert.equal(h.credited(id), 1500, "what is taken at once is credited at once");
-  // A window used up quickly grows: credited once more, ahead.
   call.consumed(2000);
   for (let i = 0; i < 4; i++) await h.answer(id, F_DATA, new Uint8Array(65536));
   assert.equal(h.credited(id), 3500 + 4 * 65536 + WINDOW, "a reader that keeps up has a longer window");
-  // Sending: as much as there is room for, and the rest when there is.
   assert.equal(call.room, WINDOW - 1);
   call.send(new Uint8Array(WINDOW - 1));
   assert.equal(call.room, 0);
@@ -150,9 +135,6 @@ async function harness() {
   assert.equal(call.room, 95);
 }
 
-// A call as it is said: its urgency, 3 unless said, and its first message, which the window counts. Then what is sent goes
-// in order as there is room, its end only after all of it, and nothing after its end; and once both sides have ended, the
-// call is over, and nothing more of it is heard.
 {
   const h = await harness();
   const plain = h.client.call(DEVICE, 1, "plain", "");
@@ -179,7 +161,6 @@ async function harness() {
   const said = h.of(c.id).map((f) => (f.kind === F_DATA ? text(f.payload).slice(0, 5) : f.kind));
   assert.deepEqual(said, ["\x01".repeat(5), "\x02".repeat(5), "third", F_END], "in order, and then its end, and nothing sent after it");
   assert.equal(roomy, 1);
-  // The other side's answer, and its end.
   const heard: string[] = [];
   let ended = 0;
   call.ondata = (d) => void heard.push(text(d));
@@ -191,7 +172,6 @@ async function harness() {
   assert.deepEqual(heard, ["done"], "a call both sides have ended is over");
   assert.equal(call.room, 0);
   assert.equal(h.credited(c.id), 4, "and what came before was credited");
-  // One whose other side ends first goes on sending until it ends too.
   plain.onend = () => ended++;
   await h.answer(p.id, F_END);
   assert.equal(ended, 2);
@@ -201,7 +181,6 @@ async function harness() {
   assert.deepEqual(h.of(p.id).map((f) => f.kind), [F_DATA, F_END]);
 }
 
-// Faults: each, as the other side says it, ends the call; whatever waits is dropped, and nothing more goes.
 {
   const h = await harness();
   const faults: [number, Fault][] = [[1, "denied"], [2, "unreachable"], [3, "unserved"], [4, "lost"], [5, "overrun"], [6, "busy"], [0, "cancelled"]];
@@ -222,7 +201,6 @@ async function harness() {
     await tick();
     assert.deepEqual(h.of(id).map((f) => f.kind), [F_DATA], "nothing more goes of a call that is over");
   }
-  // And cancelled by the other side, a request is rejected with it.
   const asked = h.client.request(DEVICE, 1, "m", "q", { urgency: 2 });
   await tick();
   const id = h.calls().at(-1)!.id;
@@ -231,7 +209,6 @@ async function harness() {
   const rejected = assert.rejects(asked, (e: unknown) => e instanceof CallFault && e.fault === "cancelled");
   await h.answer(id, F_CANCEL);
   await rejected;
-  // And one that is answered resolves to all of what came.
   const answered = h.client.request(DEVICE, 1, "m", "q");
   await tick();
   const next = h.calls().at(-1)!.id;
@@ -241,7 +218,6 @@ async function harness() {
   assert.equal(text(await answered), "an answer");
 }
 
-// Cancelled here: the other side is told, and from then on nothing is said or heard of it.
 {
   const h = await harness();
   const call = h.client.call(DEVICE, 1, "m", "");
@@ -266,8 +242,6 @@ async function harness() {
   assert.deepEqual(heard, [], "nor heard");
 }
 
-// A call it answers: told who calls, its first message credited at once, and what comes after as it is taken; what is sent
-// back goes as the caller has room for it, and its end after; and a method not served is said to be so.
 {
   const h = await harness();
   let served!: Call;
@@ -288,7 +262,6 @@ async function harness() {
   served.consumed(3000);
   await tick();
   assert.equal(h.credited(5, 1), 4000, "until it is consumed");
-  // Sending back: as much as the caller has room for.
   assert.equal(served.room, WINDOW);
   served.send(new Uint8Array(WINDOW));
   served.send("rest");
@@ -302,13 +275,11 @@ async function harness() {
   await h.caller(5, F_END);
   assert.ok(ended, "and once the caller ends too, it is over");
   assert.equal((served as Call).room, 0, "and has no room");
-  // A call the caller faults: told so.
   let fault: Fault | undefined;
   await h.incoming(6, 1, "work", "", new Uint8Array());
   served.onfault = (f) => (fault = f);
   await h.caller(6, F_CANCEL);
   assert.equal(fault, "cancelled");
-  // A method not served, in that scope or at all, or no longer.
   await h.incoming(7, 2, "work", "", new Uint8Array());
   await h.incoming(8, 1, "play", "", new Uint8Array());
   stop();
@@ -318,8 +289,6 @@ async function harness() {
 }
 
 
-// A handler that throws ends the call it answers, cancelled, rather than leaving whoever called waiting for good; and what
-// it threw is thrown on a turn of its own, as it was.
 {
   const h = await harness();
   const thrown: unknown[] = [];
@@ -336,19 +305,16 @@ async function harness() {
   assert.equal(thrown.length, 1, "what the handler threw was not thrown");
 }
 
-// No more than MAX_SERVED methods are served at once, as a node refuses the next, and the client with it, for good: the
-// 257th throws, and stopping one makes room.
 {
   const h = await harness();
   const stops: (() => void)[] = [];
   for (let i = 0; i < 256; i++) stops.push(h.client.serve(1, `m${i}`, () => {}));
   assert.throws(() => h.client.serve(1, "one too many", () => {}), /256 methods at most/);
-  h.client.serve(1, "m0", () => {}); // serving one served already takes no more room
+  h.client.serve(1, "m0", () => {});
   stops[1]();
   h.client.serve(1, "in its place", () => {});
 }
 
-// An End said twice is heard once.
 {
   const h = await harness();
   const call = h.client.call(DEVICE, 1, "m", "x");
@@ -361,7 +327,6 @@ async function harness() {
   assert.equal(ends, 1, `onend fired ${ends} times`);
 }
 
-// A call's room is none once it is finished, as nothing more may be sent; and consumed takes only a whole number of bytes.
 {
   const h = await harness();
   const call = h.client.call(DEVICE, 1, "m", "x");
@@ -372,15 +337,13 @@ async function harness() {
   for (const n of [-1, 1.5, Number.NaN]) assert.throws(() => call.consumed(n), RangeError, `consumed(${n}) was taken`);
 }
 
-// Calls around close(): a call open as the client closes hears the rest of it, its answer and its end, rather than being
-// dropped; and once close() is called, call() and serve() refuse, as write() does, and a call made to it is unserved.
 {
   const h = await harness();
   const answer = h.client.request(DEVICE, 1, "m", "question");
   void h.client.write(1, (change) => void change.insert({ title: columns.string(18) }, "a", 1, { title: "to deliver" }));
   await tick();
   const id = h.calls()[0].id;
-  void h.client.close(); // which waits for what it wrote to be acknowledged
+  void h.client.close();
   await tick();
   assert.throws(() => h.client.call(DEVICE, 1, "m", "x"), /closed/);
   assert.throws(() => h.client.serve(1, "late", () => {}), /closed/);
@@ -391,7 +354,6 @@ async function harness() {
   assert.deepEqual(h.of(11, 1).map((f) => [f.kind, ...f.payload]), [[F_FAULT, 3]], "a call to a client closing was not refused");
 }
 
-// A request given up on by its signal cancels the call and rejects with the signal's reason.
 {
   const h = await harness();
   const quit = new AbortController();
@@ -404,9 +366,6 @@ async function harness() {
   assert(h.of(id, 0).some((f) => f.kind === F_CANCEL), "the call given up on was not cancelled");
 }
 
-// A handler that awaits something before it sets what hears its call: what the caller sends meanwhile is held, uncredited,
-// and heard in order once the handler has set ondata and onend, its End too. (It was credited and dropped, and its End
-// with it: the caller took it for heard, and whoever waited for the End waited for good.)
 {
   const h = await harness();
   let open!: () => void;
@@ -435,7 +394,6 @@ async function harness() {
   assert.ok(h.of(7, 1).some((f) => f.kind === F_END), "the handler's own End was not said");
 }
 
-// One that sets only ondata, and is done: what came is heard once it is done.
 {
   const h = await harness();
   const got: string[] = [];

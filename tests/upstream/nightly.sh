@@ -1,7 +1,4 @@
 #!/bin/sh
-# The newest Odin nightly for this platform, fetched into the directory given, and the path of its odin printed:
-#   tests/upstream/nightly.sh <dir>
-# The newest night that has this platform's: a night's may lack one, as it is built.
 set -eu
 dest=$1
 case "$(uname -s)" in
@@ -11,7 +8,7 @@ MINGW* | MSYS* | CYGWIN*) want=windows-amd64 ;;
 *) echo "no nightly for $(uname -s)" >&2; exit 1 ;;
 esac
 python=python3
-python3 -c "" 2>/dev/null || python=python # Windows may have a python3 that only offers to install one
+python3 -c "" 2>/dev/null || python=python
 mkdir -p "$dest"
 curl -fsSLo "$dest/nightly.json" https://f001.backblazeb2.com/file/odin-binaries/nightly.json
 url=$($python -c 'import json, sys

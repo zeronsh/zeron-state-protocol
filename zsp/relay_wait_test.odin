@@ -5,7 +5,6 @@ import "base:runtime"
 import "core:slice"
 import "core:testing"
 
-// b, of a world of a, b and a relay, as having joined: it has the keys it had, and nothing of the space but its id.
 @(private = "file")
 bare_b :: proc(t: ^testing.T, s: ^Sim) {
 	sim_init(t, s, full = 2, partial = 0, relays = 1, ring = 64)
@@ -21,11 +20,9 @@ bare_b :: proc(t: ^testing.T, s: ^Sim) {
 	b.bare = true
 	sim_boot(s, b)
 	testing.expect(t, b.node.roster.serial == 0)
-	sim_link(s, 1, 2) // b dials the relay, before anyone who has the roster does
+	sim_link(s, 1, 2)
 	sim_settle(s)
 	b_to_relay, relay_to_b := s.links[0].a, s.links[0].b
-	// Neither end can judge the other, and neither says anything it could only say ready: no watch of a scope b has
-	// a key of, which the relay would refuse.
 	testing.expectf(t, relay_to_b.fault == .None && !relay_to_b.closing, "the relay turned b away: %v", relay_to_b.fault)
 	testing.expectf(t, b_to_relay.fault == .None && !b_to_relay.closing, "b gave up on the relay: %v", b_to_relay.fault)
 	testing.expect(t, !relay_to_b.ready, "the relay took b for a member with no roster to say so")
@@ -33,9 +30,6 @@ bare_b :: proc(t: ^testing.T, s: ^Sim) {
 	testing.expect(t, session_waited(b_to_relay) && session_waited(relay_to_b))
 }
 
-// A relay that knows no roster yet cannot say who belongs, and so says nothing yet: a device that has joined, with no
-// roster either, waits there until a member brings one, and is admitted the moment it comes. Turned away instead, it
-// would ask again only after a while that grows each time, however soon the roster came.
 @(test)
 review_relay_without_roster_waits :: proc(t: ^testing.T) {
 	s: Sim
@@ -43,7 +37,7 @@ review_relay_without_roster_waits :: proc(t: ^testing.T) {
 	defer sim_destroy(&s)
 	a, b := s.nodes[0], s.nodes[1]
 	b_to_relay, relay_to_b := s.links[0].a, s.links[0].b
-	sim_link(&s, 0, 2) // a brings the roster
+	sim_link(&s, 0, 2)
 	sim_settle(&s)
 	testing.expect(t, relay_to_b.ready && relay_to_b.fault == .None, "b was not admitted when the roster came")
 	testing.expect(t, b_to_relay.ready && b_to_relay.fault == .None, "b did not take itself for admitted when the roster came")
@@ -51,8 +45,6 @@ review_relay_without_roster_waits :: proc(t: ^testing.T) {
 	testing.expect(t, node_member(&b.node), "b is not a member by it")
 }
 
-// And one that comes to have the roster itself, as given it here, says so to the relay it waits at, and both are ready
-// at once, on the one connection.
 @(test)
 review_device_brings_the_roster_it_waited_for :: proc(t: ^testing.T) {
 	s: Sim
@@ -67,15 +59,13 @@ review_device_brings_the_roster_it_waited_for :: proc(t: ^testing.T) {
 	testing.expect(t, s.nodes[2].node.roster.serial == b.node.roster.serial, "the relay did not take the roster b brought")
 }
 
-// What the relay has handed its pipe to b, of the roster, by the time it keeps it.
 @(private = "file", thread_local)
 handed: struct {
 	to:          ^Session,
-	on_its_way:  bool, // a Roster frame, handed to the pipe to b
-	before_kept: bool, // and that, before the relay kept the roster
+	on_its_way:  bool,
+	before_kept: bool,
 }
 
-// Whether what is queued for a peer says a roster.
 @(private = "file")
 says_roster :: proc(out: []byte) -> bool {
 	r := Reader{buf = out}
@@ -92,10 +82,6 @@ says_roster :: proc(out: []byte) -> bool {
 	return false
 }
 
-// And a device waiting there has the roster as soon as the relay has it: not only once the relay has kept it, and made
-// a checkpoint, which take three flushes of a disk that may be slow. Behind them, a device that reached the relay first
-// (as CI's Windows runners' did, in test_questions_passed_on and test_call_outlasts_a_pause) waited 12 s, and the test
-// gave up on it after 10.
 @(test)
 review_roster_passed_on_before_it_is_kept :: proc(t: ^testing.T) {
 	s: Sim
@@ -117,7 +103,7 @@ review_roster_passed_on_before_it_is_kept :: proc(t: ^testing.T) {
 		x.roster = slice.clone(bytes)
 		return .Kept
 	}
-	sim_link(&s, 0, 2) // a brings the roster
+	sim_link(&s, 0, 2)
 	sim_settle(&s)
 	testing.expect(t, relay.node.roster.serial == a.node.roster.serial, "the relay did not take the roster a brought")
 	testing.expect(t, handed.before_kept, "the relay kept the roster before handing it to b, who waited for it")
@@ -125,8 +111,6 @@ review_roster_passed_on_before_it_is_kept :: proc(t: ^testing.T) {
 	testing.expect(t, b.node.roster.serial == a.node.roster.serial && node_member(&b.node), "b does not have the roster, or is no member by it")
 }
 
-// But a roster made here goes nowhere until it is kept: should keeping it fail, the node stops, and whoever made it is
-// told it failed; which it must not then have done, by its having gone to a peer meanwhile.
 @(test)
 review_roster_made_here_goes_only_once_kept :: proc(t: ^testing.T) {
 	s: Sim
@@ -181,13 +165,12 @@ roster_frame :: proc(bytes: []byte) -> []byte {
 	return w[:]
 }
 
-// Rosters for these tests: three members of scope 1, and then one that revokes the second.
 @(private = "file")
 Three :: struct {
 	root, space:  Key32,
 	keys:         [3]Keyring,
 	r1, r2_b:     []byte,
-	serial:       u64, // of the second that revokes
+	serial:       u64,
 }
 
 @(private = "file")
@@ -226,9 +209,6 @@ three_destroy :: proc(x: ^Three) {
 	delete(x.r2_b)
 }
 
-// A relay that sleeps keeps only sessions that are ready: one that has not yet said hello, or whose peer said it has a
-// roster newer than the relay's and has not yet shown it, is not taken for ready when the relay wakes, by the roster the
-// relay has then or by an older one the peer shows; it connects again.
 @(test)
 review_hibernation_keeps_only_ready_sessions :: proc(t: ^testing.T) {
 	x: Three
@@ -253,14 +233,13 @@ review_hibernation_keeps_only_ready_sessions :: proc(t: ^testing.T) {
 	clear(&saved)
 	testing.expect(t, !session_save(waiting, &saved), "a session waiting for the roster its peer promised was kept")
 
-	// And one saved so, as by an earlier version, is not woken; saved ready, it is.
 	ready := session_open(&n, .Peer, false, x.keys[1].device)
 	ready.greeted, ready.accepted, ready.ready, ready.cursor = true, true, true, n.events.next
 	session_sent(ready, len(session_output(ready)))
 	clear(&saved)
 	testing.expect(t, session_save(ready, &saved))
 	session_close(ready)
-	flags := 1 // after the id's varint
+	flags := 1
 	for saved[flags - 1] & 0x80 != 0 {
 		flags += 1
 	}
@@ -275,8 +254,6 @@ review_hibernation_keeps_only_ready_sessions :: proc(t: ^testing.T) {
 	}
 }
 
-// A device judges, by the roster its peer itself shows, both the peer and whether it still belongs: one that waits for a
-// peer's roster is not taken for ready by another's, as one revoking this device.
 @(test)
 review_device_waits_for_its_peers_roster :: proc(t: ^testing.T) {
 	x: Three
@@ -295,17 +272,14 @@ review_device_waits_for_its_peers_roster :: proc(t: ^testing.T) {
 	testing.expect(t, session_input(owner, hello_frame(x.space, x.serial)))
 	testing.expect(t, session_input(peer, hello_frame(x.space, x.serial)))
 	testing.expect(t, session_input(calls, hello_frame(x.space, x.serial, calls = true)))
-	_ = session_input(owner, roster_frame(x.r2_b)) // which revokes this device, and so ends this session
+	_ = session_input(owner, roster_frame(x.r2_b))
 	testing.expect(t, !node_member(&n))
 	testing.expectf(t, !peer.ready, "a peer's session was taken for ready on a device no longer a member")
 	testing.expectf(t, !calls.ready, "a session for calls was taken for ready on a device no longer a member")
-	// And each is let go of, the session for calls as the peer's: none waits on for a roster that has come.
 	testing.expectf(t, peer.closing && peer.fault == .Denied, "a peer's session waits on: %v", peer.fault)
 	testing.expectf(t, calls.closing && calls.fault == .Denied, "a session for calls waits on: %v", calls.fault)
 }
 
-// A device the roster no longer admits has no peers: not one it was with when it heard so, which is told the roster
-// and let go of, nor a relay it dials after, which never needs to tell it, having the same roster.
 @(test)
 review_device_no_longer_a_member_has_no_peers :: proc(t: ^testing.T) {
 	x: Three
@@ -325,7 +299,7 @@ review_device_no_longer_a_member_has_no_peers :: proc(t: ^testing.T) {
 	testing.expect(t, peer.ready, "a member's session with a member was not ready")
 	session_sent(peer, len(session_output(peer)))
 
-	_ = node_adopt(&n, x.r2_b) // which revokes this device
+	_ = node_adopt(&n, x.r2_b)
 	testing.expect(t, !node_member(&n))
 	testing.expectf(t, !peer.ready || peer.closing, "a session went on with a device no longer a member")
 	testing.expectf(t, peer.fault == .Denied, "and ended %v", peer.fault)
@@ -349,7 +323,7 @@ call_frame :: proc(call: u64, to: Key32, scope: Scope, method: string, body: str
 	append(&w, ..to[:])
 	write_varint(&w, u64(scope))
 	write_bytes(&w, transmute([]byte)method)
-	write_bytes(&w, nil) // whose
+	write_bytes(&w, nil)
 	append(&w, body)
 	frame_end(&w, at)
 	return w[:]
@@ -370,8 +344,6 @@ pump :: proc(a, b: ^Session) {
 	}
 }
 
-// A session for calls between two devices that know no roster yet waits at both ends, as a peers' does, and is ready
-// at both once either has a roster: a call from either end is then taken.
 @(test)
 review_calls_wait_for_a_roster_as_peers_do :: proc(t: ^testing.T) {
 	x: Three
@@ -397,8 +369,6 @@ review_calls_wait_for_a_roster_as_peers_do :: proc(t: ^testing.T) {
 	testing.expectf(t, to_b.fault == .None && !to_b.closing, "a's end failed: %v", to_b.fault)
 }
 
-// What came on a lane of a session waiting for a roster, as a call, is taken once the roster comes, whoever brings it:
-// not left until the session next hears something, which may be never.
 @(test)
 review_lane_held_while_waiting_is_taken :: proc(t: ^testing.T) {
 	x: Three
@@ -418,13 +388,11 @@ review_lane_held_while_waiting_is_taken :: proc(t: ^testing.T) {
 	testing.expect(t, s.greeted && s.accepted && !s.ready, "not waiting for a roster")
 	testing.expect(t, session_lane_input(s, 1, 0, call_frame(1, x.keys[0].device, 1, "", "world")))
 	testing.expect(t, called == 0, "a call taken before the session was ready")
-	testing.expect(t, node_adopt(&n, x.r1)) // the roster comes, not from this peer
+	testing.expect(t, node_adopt(&n, x.r1))
 	testing.expect(t, s.ready, "not ready once the roster came")
 	testing.expectf(t, called == 1, "the call held on a lane was taken %d times, once the session was ready", called)
 }
 
-// Waiting is for a roster neither end has: a device with none, at one that said it has one, waits only for that one
-// to send it, and if let go of meanwhile, failed as anyone the other end lets go of without a word.
 @(test)
 review_waited_only_for_a_roster_neither_has :: proc(t: ^testing.T) {
 	x: Three
@@ -452,12 +420,8 @@ Victim :: struct {
 	closed: bool,
 }
 
-// What is done for one session made ready by a roster may let go of another made ready with it, as a method its call
-// came to may close it: that other is passed over, not read after it is gone.
 @(test)
 review_a_woken_session_let_go_of_meanwhile_is_passed_over :: proc(t: ^testing.T) {
-	// From the heap itself, rather than the test's own allocator, which keeps what is let go of: so that under
-	// AddressSanitizer, as ./x test runs this, what is read after it is let go of is caught.
 	context.allocator = runtime.heap_allocator()
 	x: Three
 	three_init(&x)
@@ -487,8 +451,6 @@ review_a_woken_session_let_go_of_meanwhile_is_passed_over :: proc(t: ^testing.T)
 	testing.expect(t, len(n.sessions) == 1 && n.sessions[0] == first, "the one let go of is still there")
 }
 
-// A relay tells the others a device has gone as soon as its session fails, not when its host lets it go: by then it is
-// no longer ready, and told nobody. Whether it failed as it was made ready, or was ready and the roster ended it.
 @(test)
 review_presence_told_as_a_session_fails :: proc(t: ^testing.T) {
 	x: Three
@@ -520,12 +482,10 @@ review_presence_told_as_a_session_fails :: proc(t: ^testing.T) {
 		pump(to_a, at_a)
 		if revoked {
 			testing.expect(t, slice.contains(at_a.online[:], x.keys[1].device), "a was not told b is there")
-			testing.expect(t, node_adopt(&a, x.r2_b)) // which revokes b, and goes to the relay
+			testing.expect(t, node_adopt(&a, x.r2_b))
 			pump(to_a, at_a)
 			testing.expectf(t, to_b.closing && to_b.fault == .Denied, "b's session at the relay: %v", to_b.fault)
 		} else {
-			// b waits at a relay with no roster, with a call on a lane its rights will not allow: made ready by the
-			// roster, it fails at once.
 			testing.expect(t, session_lane_input(to_b, 1, 3, call_frame(1, x.keys[0].device, 1, "ping", "")))
 			testing.expect(t, node_adopt(&r, x.r1))
 			testing.expectf(t, to_b.closing && !to_b.ready, "b's session at the relay did not fail: %v", to_b.fault)

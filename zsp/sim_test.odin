@@ -8,9 +8,6 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 
-// Whole networks in one thread, under a seeded scheduler that fragments, delays, partitions and
-// crashes. Every run must end with every replica identical.
-
 @(private)
 Sim_Node :: struct {
 	node:   Node,
@@ -19,24 +16,22 @@ Sim_Node :: struct {
 	secret: Key32,
 	relay:  bool,
 	full:   bool,
-	slow:   ^Slow_Disk, // a relay whose storage may answer "not yet"; else disk
-	remote: ^Remote_Store, // or one kept in object storage
-	missed: int, // reads it missed, before it last crashed
-	roster, roster_old, kept: []byte, // as persisted
-	skew:   i64, // of its clock, in milliseconds
-	ui:     ^Session, // of a partial replica: a client of its own, watching this and that
-	relayed: [dynamic]Sim_Relayed, // sessions for calls, carried through a relay
-	bare:   bool, // joined, and given no roster yet: as one that has only its space's id and its relay's
+	slow:   ^Slow_Disk,
+	remote: ^Remote_Store,
+	missed: int,
+	roster, roster_old, kept: []byte,
+	skew:   i64,
+	ui:     ^Session,
+	relayed: [dynamic]Sim_Relayed,
+	bare:   bool,
 }
 
-// A session for calls with a device reached only through a relay, its bytes carried in links' packets there. (The
-// host carries them in a link, with its loss recovery; here the relay drops nothing it is not made to.)
 @(private)
 Sim_Relayed :: struct {
 	device: Key32,
 	session: ^Session,
-	mine:   bool, // this end began it
-	via:    u32, // the session with the relay
+	mine:   bool,
+	via:    u32,
 }
 
 @(private)
@@ -49,7 +44,6 @@ sim_relayed_find :: proc(x: ^Sim_Node, device: Key32, mine: bool) -> ^Sim_Relaye
 	return nil
 }
 
-// A session with the relay where a device is present.
 @(private)
 sim_relay_with :: proc(x: ^Sim_Node, device: Key32) -> u32 {
 	for s in x.node.sessions {
@@ -60,7 +54,6 @@ sim_relay_with :: proc(x: ^Sim_Node, device: Key32) -> u32 {
 	return max(u32)
 }
 
-// Moves what relayed sessions have to say into their relays; lets go of those no relay can carry any longer.
 @(private)
 sim_relayed_pump :: proc(s: ^Sim) -> (busy: bool) {
 	for x in s.nodes {
@@ -79,7 +72,7 @@ sim_relayed_pump :: proc(s: ^Sim) -> (busy: bool) {
 			if len(out) == 0 {
 				continue
 			}
-			n := min(len(out), 8192) // as large as a link's packet through a relay, at most
+			n := min(len(out), 8192)
 			blob := make([]byte, n + 1, context.temp_allocator)
 			blob[0] = 0 if r.mine else 1
 			copy(blob[1:], out[:n])
@@ -94,26 +87,24 @@ sim_relayed_pump :: proc(s: ^Sim) -> (busy: bool) {
 
 @(private)
 Sim_Storage :: enum u8 {
-	Quick, // a disk that always answers
-	Slow, // one that answers "not yet" until fetched
-	Remote, // object storage, under a host that crashes and fails
+	Quick,
+	Slow,
+	Remote,
 }
 
 @(private)
 Sim_Link :: struct {
-	a, b:   ^Session, // a dialled
+	a, b:   ^Session,
 	an, bn: int,
-	lanes:  ^Sim_Lanes, // when the pipe carries many streams
+	lanes:  ^Sim_Lanes,
 }
 
-// A pipe of many streams, as a link is: each lane's bytes arrive in order, in any order with the others', but
-// never before as much of the session's own stream as its first bytes said.
 @(private)
 Sim_Lanes :: struct {
 	ends:    [2]Sim_Lane_End,
-	moved:   [2]u64, // of the sessions' own streams, delivered each way
-	flight:  [2][dynamic]Sim_Chunk, // each way
-	opened:  int, // lanes, ever
+	moved:   [2]u64,
+	flight:  [2][dynamic]Sim_Chunk,
+	opened:  int,
 }
 
 @(private)
@@ -128,7 +119,7 @@ Sim_Chunk :: struct {
 	id:      u64,
 	urgency: u8,
 	after:   u64,
-	bytes:   []byte, // owned
+	bytes:   []byte,
 	end:     bool,
 }
 
@@ -144,8 +135,8 @@ Sim :: struct {
 	rows:   [dynamic]Id,
 	ring:   int,
 	bytes:  int,
-	lazy:   Sim_Storage, // what relays keep things in
-	lanes:  bool, // links between devices carry many streams
+	lazy:   Sim_Storage,
+	lanes:  bool,
 }
 
 @(private)
@@ -184,9 +175,7 @@ sim_init :: proc(t: ^testing.T, s: ^Sim, full, partial, relays, ring: int) {
 		append(&s.nodes, x)
 		if !x.relay {
 			m := draft_grant(&d, x.keys.device, x.keys.signer, home, {.Write, .Call})
-			// The first owns the space, and the second helps run it.
 			m.owner, m.admin = i == 0, i == 1
-			// The first two devices publish; the others only read.
 			draft_grant(&d, x.keys.device, x.keys.signer, shown, {.Write} if i < 2 else {.Read})
 		}
 	}
@@ -229,7 +218,7 @@ sim_boot :: proc(s: ^Sim, x: ^Sim_Node) {
 	}
 	x.node.now = sim_now(s, x)
 	if !x.full {
-		node_keep(&x.node, {age = 300, bytes = 3000}) // and so lets go of a great deal, often
+		node_keep(&x.node, {age = 300, bytes = 3000})
 	}
 	if x.roster != nil {
 		assert(node_resume(&x.node, x.roster_old, x.roster) && !x.node.failed)
@@ -256,12 +245,11 @@ sim_boot :: proc(s: ^Sim, x: ^Sim_Node) {
 			if len(packet) == 0 {
 				return
 			}
-			// What the other end began comes to the session this end answers with, and the other way about.
 			mine := packet[0] == 1
 			r := sim_relayed_find(x, from, mine)
 			if r == nil {
 				if mine {
-					return // this end has let it go
+					return
 				}
 				append(&x.relayed, Sim_Relayed{from, session_open(&x.node, .Calls, false, from), false, relay})
 				r = &x.relayed[len(x.relayed) - 1]
@@ -295,7 +283,6 @@ sim_now :: proc(s: ^Sim, x: ^Sim_Node) -> u64 {
 	return u64(i64(s.now) + x.skew)
 }
 
-// One of those who may changes who may do what, or draws new keys, perhaps both at once; the others hear of it when they hear of it.
 @(private)
 sim_rotate :: proc(s: ^Sim, restore := false) {
 	x := s.nodes[0] if restore || len(s.nodes) < 2 || s.nodes[1].relay else s.nodes[rand.int_max(2)]
@@ -321,7 +308,6 @@ sim_rotate :: proc(s: ^Sim, restore := false) {
 	case r == 3 && !who.relay:
 		draft_grant(&d, who.keys.device, who.keys.signer, 2, {.Write})
 	case r == 4 && !who.relay:
-		// All but the scope it stays a member by.
 		draft_revoke(&d, who.keys.device, 1)
 	case r == 5 && len(d.scopes) < 4:
 		id := draft_scope(&d)
@@ -339,7 +325,6 @@ sim_rotate :: proc(s: ^Sim, restore := false) {
 	}
 	bytes, ok := roster_sign(&x.keys, root, &d)
 	defer delete(bytes)
-	// The second cannot while it is shut out of something.
 	testing.expect(s.t, ok || x != s.nodes[0])
 	if ok {
 		testing.expect(s.t, node_adopt(&x.node, bytes))
@@ -412,8 +397,6 @@ sim_link :: proc(s: ^Sim, a, b: int) {
 	append(&s.links, l)
 }
 
-// Moves some of what lanes have to say one way, and delivers some of what is on its way, in any order the pipe
-// allows. Returns whether anything moved.
 @(private)
 sim_lanes :: proc(s: ^Sim, l: ^Sim_Lanes, from, to: ^Session, way: int) -> (busy: bool) {
 	lanes := session_lanes(from)
@@ -435,7 +418,6 @@ sim_lanes :: proc(s: ^Sim, l: ^Sim_Lanes, from, to: ^Session, way: int) -> (busy
 	}
 	flight := &l.flight[way]
 	for _ in 0 ..< len(flight) {
-		// Any chunk that is first of its lane, and whose lane may be delivered.
 		i := rand.int_max(len(flight))
 		c := flight[i]
 		first := true
@@ -474,7 +456,6 @@ sim_cut :: proc(s: ^Sim, i: int) {
 	}
 }
 
-// Moves some bytes one way. Returns whether there were any.
 @(private)
 sim_pass :: proc(s: ^Sim, from, to: ^Session, lanes: ^Sim_Lanes = nil, way := 0) -> bool {
 	out := session_output(from)
@@ -506,7 +487,6 @@ sim_pass :: proc(s: ^Sim, from, to: ^Session, lanes: ^Sim_Lanes = nil, way := 0)
 sim_settle :: proc(s: ^Sim) {
 	for round := 0; ; round += 1 {
 		busy := false
-		// What was fetched has come, and what waited for it goes on, before bytes move: what it says moves with them.
 		for x in s.nodes {
 			if x.remote != nil {
 				answered := model_tick(&x.remote.host, &x.remote.remote, 1 << 20)
@@ -515,7 +495,6 @@ sim_settle :: proc(s: ^Sim) {
 				busy |= waiting || answered > 0
 			}
 			if x.slow != nil {
-				// The host brings what was asked for, and what waited for it goes on; and its cache lets things go.
 				if rand.int_max(4) == 0 {
 					slow_evict(x.slow, 64)
 				}
@@ -571,7 +550,7 @@ sim_settle :: proc(s: ^Sim) {
 @(private)
 sim_write :: proc(s: ^Sim, x: ^Sim_Node) {
 	s.now += u64(rand.int_max(30))
-	x.node.now = sim_now(s, x) // clocks disagree
+	x.node.now = sim_now(s, x)
 	body := make([]byte, 24 + rand.int_max(200), context.temp_allocator)
 	for &b in body {
 		b = byte(rand.uint32())
@@ -598,7 +577,6 @@ sim_write :: proc(s: ^Sim, x: ^Sim_Node) {
 		}
 	} else {
 		row := rand.choice(s.rows[:])
-		// Nobody edits what they have never seen.
 		if row_places(&x.node.store, row).count == 0 || !node_may_write(&x.node, row_scope(row)) {
 			return
 		}
@@ -611,7 +589,6 @@ sim_write :: proc(s: ^Sim, x: ^Sim_Node) {
 		case r < 12:
 			append(&cells, value)
 		case r == 12:
-			// Bundle whatever valid pieces/bundles this node can see (its own in a signed scope).
 			info := roster_scope(&x.node.roster, row_scope(row))
 			signed := info != nil && .Signed in info.flags
 			me, has_me := author_index(&x.keys, &x.node.roster)
@@ -657,7 +634,6 @@ sim_write :: proc(s: ^Sim, x: ^Sim_Node) {
 	testing.expect(s.t, node_write(&x.node, cells[:]))
 }
 
-// Brings everything a relay keeps in object storage to hand, so that it may be looked at outside any step.
 @(private)
 sim_fetch_all :: proc(s: ^Sim, x: ^Sim_Node) {
 	st := &x.node.store
@@ -666,7 +642,6 @@ sim_fetch_all :: proc(s: ^Sim, x: ^Sim_Node) {
 		_ = census(st, shelved = true, reader = s.nodes[0])
 		scan := tree_scan(st, st.shelf, KEY_MIN, KEY_MAX)
 		for _ in tree_next(&scan) {}
-		// And every cell's body, shelved or not, as sim_check reads them all: a row shelved nowhere is skipped by census.
 		cells := tree_scan(st, st.cells, KEY_MIN, KEY_MAX)
 		for leaf in tree_next(&cells) {
 			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -711,13 +686,11 @@ sim_check :: proc(s: ^Sim, looked := false) {
 			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 			c, at := cell_unkey(leaf)
 			c.body = log_bytes(&x.node.store, at.off, at.len)
-			// Signatures are checked once: the others hold the very same bytes, as will be seen.
 			sound := cell_valid(&c) && (cell_authentic(&x.node.roster, &c) if i == 0 else cell_lawful(&x.node.roster, &c))
 			sound &&= (x.relay || (cell_open(&x.keys, &x.node.roster, &c) && (c.kind != .Bundle || bundle_body_valid(c.body))))
 			testing.expectf(s.t, sound, "node %d holds what nobody may", i)
 		}
 		if !x.full && !looked {
-			// A partial replica may lag a full one, but never knows better.
 			scan = tree_scan(&x.node, x.node.cells, KEY_MIN, KEY_MAX)
 			for leaf in tree_next(&scan) {
 				runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -739,9 +712,6 @@ sim_check :: proc(s: ^Sim, looked := false) {
 	}
 }
 
-// Has every partial replica look at everything, which is to say that it must come to hold the same as a full one.
-// What it only happens to have cached may be more than anyone else has kept: a writer that died before its
-// disk had what it had already said.
 @(private)
 sim_look :: proc(s: ^Sim) {
 	lookers := make([dynamic]^Session, context.temp_allocator)
@@ -788,7 +758,6 @@ sim_chaos :: proc(s: ^Sim, steps: int) {
 		case r < 50 && rand.int_max(4) == 0:
 			sim_rotate(s)
 		case r >= 95 && rand.int_max(2) == 0:
-			// A partial replica's client looks at something, or no longer, and it lets go of what it may.
 			if x := rand.choice(s.nodes[:]); !x.full {
 				if x.ui == nil {
 					x.ui = sim_client(s, x)
@@ -813,7 +782,6 @@ sim_chaos :: proc(s: ^Sim, steps: int) {
 				for node_retain(&x.node) {}
 			}
 		case r < 50:
-			// Power loss: the last synced state comes back, and nothing after it was acknowledged.
 			i := rand.int_max(n)
 			#reverse for l, j in s.links {
 				if l.an == i || l.bn == i {
@@ -828,7 +796,6 @@ sim_chaos :: proc(s: ^Sim, steps: int) {
 				store_flush(&x.node.store)
 			}
 			if x.remote != nil {
-				// Mid-checkpoint, perhaps: its pack under way, and landing after.
 				if rand.int_max(2) == 0 {
 					x.remote.remote.want_checkpoint = true
 					remote_work(&x.remote.remote)
@@ -837,19 +804,17 @@ sim_chaos :: proc(s: ^Sim, steps: int) {
 				model_crash(&x.remote.host)
 			}
 			node_destroy(&x.node)
-			x.ui = nil // gone with it
+			x.ui = nil
 			if x.remote != nil {
 				x.missed += x.remote.remote.missed
 				remote_close(&x.remote.remote)
 			}
-			// Of what was written and not synced, some may be there and some not.
 			m := &x.slow.m if x.slow != nil else &x.disk
 			if end := memory_disk_end(m); end > m.kept && m.kept / SEGMENT == end / SEGMENT {
 				d := memory_disk(m)
 				d.log_truncate(m, m.kept + u64(rand.int_max(int(end - m.kept) + 1)))
 			}
 			if x.slow != nil {
-				// What was fetched was in memory, and is gone with it.
 				clear(&x.slow.pages)
 				clear(&x.slow.blocks)
 				clear(&x.slow.want_pages)
@@ -859,17 +824,14 @@ sim_chaos :: proc(s: ^Sim, steps: int) {
 			newest := &s.nodes[0].node.roster
 			if x != s.nodes[0] && newest.serial > 0 && rand.int_max(3) == 0 {
 				if serial, _ := roster_claims(x.roster, s.space); serial < newest.serial {
-					// And someone gave it a later roster meanwhile.
 					delete(x.roster_old)
 					x.roster_old = x.roster
 					x.roster = slice.clone(newest.bytes)
 				}
 			}
-			// And it may come back the other kind of replica: what it wrote as the one, the other must not lose.
 			if i != 0 && !x.relay && rand.int_max(3) == 0 {
 				x.full = !x.full
 			}
-			// What it had learnt, it has kept.
 			keyring_destroy(&x.keys)
 			keyring_init(&x.keys, x.secret)
 			if x.kept != nil {
@@ -890,7 +852,6 @@ sim_chaos :: proc(s: ^Sim, steps: int) {
 				case 0:
 					slow_evict(x.slow, 3)
 				case 1:
-					// What it holds goes out to where it must be fetched from.
 					store_sync(&x.node.store)
 					store_checkpoint(&x.node.store)
 				}
@@ -916,16 +877,11 @@ network_converges :: proc(t: ^testing.T) {
 	sim_worlds(t, .Quick)
 }
 
-// A world in which a device becoming partial was acknowledged what it had still to send of a row, which, its cell
-// killed meanwhile, sent nothing: the row stayed in its outbox, though held, until it next connected.
 @(test)
 network_converges_seed_98 :: proc(t: ^testing.T) {
 	sim_worlds(t, .Slow, 98, 1)
 }
 
-// Worlds in which a partial device fell behind its ring of changes by what its full peer had sent it alone, and was
-// acknowledged meanwhile: it went on, rather than comparing all again, and so it must know then what it may let go
-// of, or what was acknowledged stays in its outbox for good.
 @(test)
 network_converges_seed_1038 :: proc(t: ^testing.T) {
 	sim_worlds(t, .Quick, 1038, 1)
@@ -936,22 +892,16 @@ network_converges_seed_1056 :: proc(t: ^testing.T) {
 	sim_worlds(t, .Slow, 1056, 1)
 }
 
-// And through relays whose storage holds only some of what they keep at hand, fetching the rest as it is wanted.
 @(test)
 network_converges_through_slow_relays :: proc(t: ^testing.T) {
 	sim_worlds(t, .Slow)
 }
 
-// And through relays that keep everything in object storage, under hosts that fail and crash.
 @(test)
 network_converges_through_remote_relays :: proc(t: ^testing.T) {
 	sim_worlds(t, .Remote)
 }
 
-// A relay keeps a cell of a row it shelves nowhere (census passes it over: "it is nowhere"), and the host's own storage
-// lets the log under it go, object storage having it. sim_check reads every cell a node keeps, outside any step: what
-// sim_fetch_all brought to hand must be all of them, or the read misses, fails the store, and the zeroes that stood in
-// look like a cell nobody may hold (the fine sizes' seed 12501783).
 @(test)
 a_relays_row_shelved_nowhere_is_fetched_to_be_looked_at :: proc(t: ^testing.T) {
 	state := seeded(23)
@@ -965,9 +915,6 @@ a_relays_row_shelved_nowhere_is_fetched_to_be_looked_at :: proc(t: ^testing.T) {
 	remote_limits(r, 0, 1)
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	// Around it, a row shelved somewhere, its value written over and over: what it was is dead, and nothing reads it. A
-	// read of the log fetches a block (LOG_BLOCK) at least, and one fetched for a cell that is looked at would bring the
-	// other to hand by the way.
 	kept := node_id(&a.node, 1)
 	place: [24]byte
 	put_u64(place[:], 1 << 32 | 5)
@@ -994,12 +941,10 @@ a_relays_row_shelved_nowhere_is_fetched_to_be_looked_at :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	mark := store_tail(&relay.node.store)
 	write_over(t, &s, kept, big, mark + 2 * LOG_BLOCK)
-	// Until the log under it is the host's no longer.
 	for i := 0; r.local_from < mark + 2 * LOG_BLOCK; i += 1 {
 		testing.expect(t, i < 1000, "the host lets none of the log go")
 		write_over(t, &s, kept, big, store_tail(&relay.node.store) + LOG_BLOCK)
 	}
-	// What the relay read of the log went the way its budget lets blocks go, and its host kept none of it.
 	for _, b in r.blocks {
 		delete(b.bytes)
 	}
@@ -1009,7 +954,6 @@ a_relays_row_shelved_nowhere_is_fetched_to_be_looked_at :: proc(t: ^testing.T) {
 	}
 	clear(&relay.remote.host.cache[.Log])
 	sim_check(&s)
-	// (Asked after: sim_check has brought it all to hand.)
 	scan := tree_scan(&relay.node, relay.node.cells, {nowhere[0], nowhere[1], 0, 0, 0}, {nowhere[0], nowhere[1] + 1, 0, 0, 0})
 	leaf, held := tree_next(&scan)
 	c, at := cell_unkey(leaf)
@@ -1018,9 +962,6 @@ a_relays_row_shelved_nowhere_is_fetched_to_be_looked_at :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.unguarded, 0)
 }
 
-// Worlds in which a relay started again with more than one roster still to look over, the one it held its cells against
-// being neither of the two its host kept: and so not known to have been drawn up at once with another that won. Cells
-// sealed under a key only that one had were kept.
 @(test)
 network_converges_seeds_3136_and_3951 :: proc(t: ^testing.T) {
 	sim_worlds(t, .Slow, 3136, 1)
@@ -1042,7 +983,6 @@ sim_worlds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_
 		s.lanes = seed % 5 == 2
 		defer sim_destroy(&s)
 		sim_chaos(&s, 800)
-		// Heal, through the relays alone, or with them hushed.
 		direct := seed % 4 == 3
 		for i in 0 ..< len(s.nodes) {
 			for j in 0 ..< len(s.nodes) {
@@ -1051,12 +991,10 @@ sim_worlds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_
 				}
 			}
 		}
-		// Whichever roster won is known to all, and then the owner's is the only one drawn up.
 		sim_settle(&s)
 		sim_rotate(&s, restore = true)
 		sim_settle(&s)
 		sim_look(&s)
-		// And go on, whole, through changes of everything.
 		for _ in 0 ..< 30 {
 			switch rand.int_max(8) {
 			case 0:
@@ -1074,7 +1012,6 @@ sim_worlds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_
 		sim_rotate(&s, restore = true)
 		sim_settle(&s)
 		sim_look(&s)
-		// The relays' storage was put to work: reads missed, and object storage was written and read.
 		for x in s.nodes {
 			if x.slow != nil {
 				missed += x.slow.missed
@@ -1094,8 +1031,6 @@ sim_worlds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_
 	}
 }
 
-// Reconnecting two equal replicas of any size costs one fingerprint; one difference among thousands
-// costs a logarithmic exchange.
 @(test)
 reconcile_is_logarithmic :: proc(t: ^testing.T) {
 	state := seeded(9)
@@ -1133,7 +1068,6 @@ reconcile_is_logarithmic :: proc(t: ^testing.T) {
 	testing.expectf(t, s.bytes < 6000, "one difference in 20000 took %d bytes (all took %d)", s.bytes, first)
 }
 
-// A partial replica holds exactly what it watches, keeps it live, and its own writes reach everyone.
 @(test)
 partial_replica :: proc(t: ^testing.T) {
 	state := seeded(11)
@@ -1150,15 +1084,14 @@ partial_replica :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	testing.expect_value(t, store_range(&phone.node.store, KEY_MIN, KEY_MAX).count, 0)
 
-	// A client on the phone opens the tail of the list.
 	ui := sim_client(&s, phone)
 	defer session_close(ui)
 	sim_watch(ui, 1, list_lo({1 << 32 | 5, 5}), list_hi({1 << 32 | 5, 5}), 50, {data = true, live = true, back = true, known = true})
 	sim_settle(&s)
 	testing.expect_value(t, store_range(&phone.node.store, KEY_MIN, KEY_MAX).count, 50)
 
-	sim_put(&s, big, 2000) // into view
-	sim_put(&s, big, 3) // far above it
+	sim_put(&s, big, 2000)
+	sim_put(&s, big, 3)
 	sim_put(&s, phone, 2001)
 	sim_put(&s, phone, 4)
 	sim_settle(&s)
@@ -1167,7 +1100,6 @@ partial_replica :: proc(t: ^testing.T) {
 	sim_check(&s)
 	testing.expect_value(t, phone.node.outbox.root, 0)
 
-	// Scrolling away ends the subscription.
 	at := frame_begin(&ui.input, .Unwatch)
 	write_varint(&ui.input, 1)
 	frame_end(&ui.input, at)
@@ -1177,8 +1109,6 @@ partial_replica :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	testing.expect_value(t, store_range(&phone.node.store, KEY_MIN, KEY_MAX).count, 53)
 
-	// What a page says lies beyond it is what a full replica says, and stays true as it changes; and
-	// what is cached here with gaps in it never shows beside what is whole.
 	session_sent(ui, len(session_output(ui)))
 	last :: proc(ui: ^Session, watch: u64) -> (lo: Key, before, after: int, settled: bool) {
 		out := session_output(ui)
@@ -1202,7 +1132,7 @@ partial_replica :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	sim_watch(ui, 3, list_lo({1 << 32 | 5, 5}), list_hi({1 << 32 | 5, 5}), 50, {data = true, back = true, counts = true})
 	_, early, _, whole := last(ui, 3)
-	testing.expect(t, early < 1055 && !whole) // cached, and said to be so
+	testing.expect(t, early < 1055 && !whole)
 	sim_settle(&s)
 	lo, before, after, sure := last(ui, 3)
 	testing.expect(t, sure && before == 1055 && after == 0)
@@ -1213,7 +1143,6 @@ partial_replica :: proc(t: ^testing.T) {
 	_, before, _, _ = last(ui, 3)
 	testing.expect_value(t, before, 1057)
 
-	// A relay that dies owing an answer leaves the client with what there is, and told so: that it is no more than that.
 	session_sent(ui, len(session_output(ui)))
 	sim_watch(ui, 2, list_lo({1 << 32 | 6, 5}), list_hi({1 << 32 | 6, 5}), 50, {data = true})
 	settled :: proc(ui: ^Session, watch: u64) -> (said, settled: bool) {
@@ -1240,7 +1169,6 @@ partial_replica :: proc(t: ^testing.T) {
 	said, done = settled(ui, 2)
 	testing.expect(t, said && !done)
 
-	// So does one that dies having said so; and one that comes back says so again.
 	sim_link(&s, 0, 2)
 	sim_link(&s, 1, 2)
 	sim_settle(&s)
@@ -1251,7 +1179,6 @@ partial_replica :: proc(t: ^testing.T) {
 	}
 	said, done = settled(ui, 3)
 	testing.expect(t, said && !done)
-	// Nor is a window first watched with nobody to ask settled.
 	sim_watch(ui, 4, list_lo({1 << 32 | 5, 5}), list_hi({1 << 32 | 5, 5}), 10, {data = true, back = true})
 	said, done = settled(ui, 4)
 	testing.expect(t, said && !done)
@@ -1276,9 +1203,6 @@ partial_replica :: proc(t: ^testing.T) {
 	}
 }
 
-// A device that was a full replica and is now a partial one loses nothing it wrote meanwhile, however long ago its store
-// was checkpointed, for it goes on as a full replica until it is level with another, and is partial from its next start;
-// and the other way about. So does one whose store was kept before there were outboxes.
 @(test)
 partial_after_full :: proc(t: ^testing.T) {
 	state := seeded(12)
@@ -1291,8 +1215,6 @@ partial_after_full :: proc(t: ^testing.T) {
 		return store_range(&x.node.store, KEY_MIN, KEY_MAX).count
 	}
 
-	// A full replica writes while it reaches nobody, its store is checkpointed, and it starts again as a partial one: a
-	// full one until it is level, and partial at its next start.
 	for i in 0 ..< 20 {
 		sim_put(&s, laptop, u64(i))
 	}
@@ -1307,7 +1229,6 @@ partial_after_full :: proc(t: ^testing.T) {
 	testing.expect(t, !laptop.node.full && !laptop.node.becoming)
 	testing.expect_value(t, laptop.node.outbox.root, 0)
 
-	// A partial replica writes while it reaches nobody, and starts again as a full one, and then as a partial one.
 	for len(s.links) > 0 {
 		sim_cut(&s, 0)
 	}
@@ -1322,7 +1243,6 @@ partial_after_full :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	testing.expect_value(t, count(big), 30)
 
-	// A store kept as a full replica's before there were outboxes, which writes while it reaches nobody.
 	for len(s.links) > 0 {
 		sim_cut(&s, 0)
 	}
@@ -1332,7 +1252,7 @@ partial_after_full :: proc(t: ^testing.T) {
 	}
 	clear_map_outbox(&laptop.node)
 	sim_restart(&s, laptop, full = false, older = true)
-	testing.expect(t, laptop.node.full && laptop.node.becoming && !laptop.node.whole) // full until level with one
+	testing.expect(t, laptop.node.full && laptop.node.becoming && !laptop.node.whole)
 	sim_link(&s, 0, 2)
 	sim_link(&s, 1, 2)
 	sim_settle(&s)
@@ -1350,10 +1270,6 @@ partial_after_full :: proc(t: ^testing.T) {
 	testing.expect_value(t, count(big), 36)
 }
 
-// One becoming partial is level with a full replica, and partial from its next start, only once it has said all that
-// came to it since it reached it: not once its pipe is full with more still to say, nor its window shut. What another
-// full one gave it meanwhile, and which its outbox does not name, it would otherwise let go of once it starts again,
-// while the one it said it was level with never had it.
 @(test)
 becoming_is_level_once_all_is_said :: proc(t: ^testing.T) {
 	becoming_level(t, window = false)
@@ -1364,8 +1280,6 @@ becoming_is_level_once_all_is_said_through_a_shut_window :: proc(t: ^testing.T) 
 	becoming_level(t, window = true)
 }
 
-// Of the window: what the laptop is given goes on to the big one as it comes, while what the big one says, and what it
-// took with it, is still on its way. So the laptop's window is shut, and its pipe empty, when it hears it is level.
 @(private)
 becoming_level :: proc(t: ^testing.T, window: bool) {
 	state := seeded(41)
@@ -1384,7 +1298,6 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 			}
 		}
 	}
-	// Whether a frame says this end is level with a full replica.
 	settling :: proc(frame: []byte) -> bool {
 		if Message(frame[0]) != .Synced {
 			return false
@@ -1392,8 +1305,6 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 		f := Reader{buf = frame[1:]}
 		return read_varint(&f) < INTEREST && Synced_Flags(read_u8(&f)).settled
 	}
-	// All one end has to say, to the other, whole, a frame at a time: but for, if `held`, what says it is level, and
-	// all after it, which is still on its way (and is the caller's). Whether there was anything.
 	pass :: proc(t: ^testing.T, from, to: ^Session, held := false) -> (busy: bool, rest: []byte) {
 		out := slice.clone(session_output(from))
 		defer delete(out)
@@ -1410,16 +1321,13 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 		}
 		return len(out) > 0, nil
 	}
-	ROWS := 40 if window else 12 // of 10 KiB: more than a window, or than a pipe holds
+	ROWS := 40 if window else 12
 
 	sim_restart(&s, laptop, full = false)
 	testing.expect(t, laptop.node.full && laptop.node.becoming && !laptop.node.whole)
 	sim_link(&s, 1, 0)
 	la, lb := s.links[0].a, s.links[0].b
 
-	// The laptop and the big one go back and forth until the big one says the laptop is level with it. Then, before it
-	// hears so, another full one gives the laptop what it wrote, more than a pipe holds, and is gone before it says the
-	// laptop is level with it too.
 	late: []byte
 	defer delete(late)
 	for round := 0; ; round += 1 {
@@ -1443,12 +1351,12 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 		a, _ := pass(t, ob, oa)
 		sync(&s)
 		if window {
-			sent, _ := pass(t, la, lb) // and nothing comes back
+			sent, _ := pass(t, la, lb)
 			a |= sent
 		}
 		b, gone := pass(t, oa, ob, held = true)
 		if gone != nil {
-			delete(gone) // never comes: the other is gone
+			delete(gone)
 			break
 		}
 		if !a && !b || round > 1000 {
@@ -1458,20 +1366,18 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 	sim_cut(&s, 1)
 	testing.expect(t, !laptop.node.whole)
 	testing.expect_value(t, count(laptop), ROWS)
-	testing.expect_value(t, laptop.node.outbox.root, 0) // what it was given, it names nowhere
+	testing.expect_value(t, laptop.node.outbox.root, 0)
 	if window {
 		testing.expect(t, window_held(la) && !window_open(la) && la.cursor < laptop.node.events.next)
 	} else {
 		testing.expect(t, laptop.node.events.next - la.cursor >= 2 * u64(ROWS))
 	}
 
-	// What the big one said comes at last, and they go on. All is said only once all is, and the laptop is level only
-	// once the big one holds all it does.
 	testing.expect(t, session_input(la, late))
 	if window {
-		testing.expect(t, len(session_output(la)) < OUT_HIGH) // not a full pipe that holds it back
+		testing.expect(t, len(session_output(la)) < OUT_HIGH)
 	} else {
-		testing.expect(t, window_open(la)) // not a shut window
+		testing.expect(t, window_open(la))
 	}
 	told := false
 	for round := 0; round < 1000; round += 1 {
@@ -1496,9 +1402,6 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 	testing.expect_value(t, count(big), ROWS)
 }
 
-// What a full replica watches whole is level once every scope of it is: not once one of them is said to be level
-// twice, as a peer that compares it all afresh says it, while the other is still on its way. Else one becoming partial
-// would be partial from its next start, what it wrote in the other scope never compared.
 @(test)
 roots_are_level_each_once :: proc(t: ^testing.T) {
 	state := seeded(43)
@@ -1514,7 +1417,6 @@ roots_are_level_each_once :: proc(t: ^testing.T) {
 	testing.expect(t, laptop.node.becoming && !laptop.node.whole)
 	sim_link(&s, 1, 0)
 	la, lb := s.links[0].a, s.links[0].b
-	// Which root a frame says is level, if it says one is.
 	root_level :: proc(frame: []byte) -> (scope: u64, ok: bool) {
 		if Message(frame[0]) != .Synced {
 			return
@@ -1523,7 +1425,6 @@ roots_are_level_each_once :: proc(t: ^testing.T) {
 		id := read_varint(&f)
 		return id % ROOT, id < INTEREST && id % ROOT != 0 && Synced_Flags(read_u8(&f)).settled
 	}
-	// Back and forth until nothing more is said, all the big one says passed on but what says `held` is level.
 	held := max(u64)
 	settle :: proc(t: ^testing.T, s: ^Sim, la, lb: ^Session, held: ^u64) {
 		for round := 0; round < 1000; round += 1 {
@@ -1563,22 +1464,17 @@ roots_are_level_each_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, la.roots_due, 1)
 	testing.expect(t, !la.settled && !la.told)
 
-	// The big one compares all it is watched for afresh, and says again that the first is level.
 	lb.recompare = true
 	settle(t, &s, la, lb, &held)
 	testing.expectf(t, !la.settled && !la.told && la.level_at == 0, "level with %d of %d roots answered", len(la.roots) - 1, len(la.roots))
 	testing.expect(t, !laptop.node.whole)
 
-	// And then that the other is.
 	held = max(u64) - 1
 	lb.recompare = true
 	settle(t, &s, la, lb, &held)
 	testing.expect(t, la.settled && la.told && laptop.node.whole)
 }
 
-// A partial replica lets go of what it no longer watches: of a list nobody has watched for long enough, and, when it
-// holds more than it may, of the lists watched least lately first. Never of what it wrote and nobody else is known to
-// hold, nor of what is watched; and whatever it let go of comes again once it is watched again.
 @(test)
 partial_lets_go :: proc(t: ^testing.T) {
 	state := seeded(13)
@@ -1641,7 +1537,6 @@ partial_lets_go :: proc(t: ^testing.T) {
 		session_input(ui, f[:])
 		sim_settle(s)
 	}
-	// It reads all of list 0, then all of list 1, and keeps the end of list 2 open.
 	look(&s, ui, 1, list(0), 0)
 	unlook(&s, ui, 1)
 	retain(&s, phone, 6 * HOUR)
@@ -1651,30 +1546,25 @@ partial_lets_go :: proc(t: ^testing.T) {
 	testing.expect_value(t, held(phone, list(0)), 300)
 	testing.expect_value(t, held(phone, list(1)), 300)
 	testing.expect_value(t, held(phone, list(2)), 20)
-	// It writes in list 3 while it reaches nobody.
 	for len(s.links) > 0 {
 		sim_cut(&s, 0)
 	}
 	for i in 0 ..< 5 {
 		put(&s, phone, list(3), u64(i), 100)
 	}
-	// A day after it last looked at list 0, that goes; list 1, looked at later, stays, and so does all the rest.
 	retain(&s, phone, 18 * HOUR + 1)
 	testing.expect_value(t, held(phone, list(0)), 0)
 	testing.expect_value(t, held(phone, list(1)), 300)
 	testing.expect_value(t, held(phone, list(2)), 20)
 	testing.expect_value(t, held(phone, list(3)), 5)
-	// And when it holds more than it may, the lists looked at least lately go first, and what is watched stays.
 	node_keep(&phone.node, {age = 24 * HOUR, bytes = u64(store_held(&phone.node.store)) / 2})
 	retain(&s, phone, 1)
 	testing.expect_value(t, held(phone, list(1)), 0)
 	testing.expect_value(t, held(phone, list(2)), 20)
 	testing.expect_value(t, held(phone, list(3)), 5)
-	// Days later, what it wrote is still there, for nobody has it yet; what is watched is there however long.
 	retain(&s, phone, 72 * HOUR)
 	testing.expect_value(t, held(phone, list(2)), 20)
 	testing.expect_value(t, held(phone, list(3)), 5)
-	// Once its writing is held elsewhere, that goes too, in its time; and what went comes back when it is looked at.
 	sim_link(&s, 0, 2)
 	sim_link(&s, 1, 2)
 	sim_settle(&s)
@@ -1686,8 +1576,6 @@ partial_lets_go :: proc(t: ^testing.T) {
 	look(&s, ui, 4, list(0), 0)
 	testing.expect_value(t, held(phone, list(0)), 300)
 	sim_check(&s)
-	// It holds more than it may, all of it watched: once it has found that, it does not go over it again and again,
-	// at every checkpoint, but only once it has grown by much since.
 	grow :: proc(s: ^Sim, x: ^Sim_Node, rows: int) {
 		for i in 0 ..< rows {
 			put(s, x, list(2), u64(1000 + i), 10)
@@ -1703,12 +1591,9 @@ partial_lets_go :: proc(t: ^testing.T) {
 	grow(&s, phone, 2000)
 	testing.expect(t, node_retain_due(&phone.node) <= phone.node.now)
 	retain(&s, phone, 1)
-	// It has nothing to do until the next list comes of age.
 	testing.expectf(t, node_retain_due(&phone.node) > phone.node.now, "due %v now %v running %v", node_retain_due(&phone.node), phone.node.now, phone.node.retain.running)
 }
 
-// A full replica that has said it holds what a partial one wrote, which therefore forgets it, and then starts again
-// as a partial one itself, still offers it: nobody else may have it. (Review 1, 1.)
 @(test)
 review_full_takes_what_it_acks :: proc(t: ^testing.T) {
 	state := seeded(41)
@@ -1717,7 +1602,7 @@ review_full_takes_what_it_acks :: proc(t: ^testing.T) {
 	sim_init(t, &s, full = 2, partial = 1, relays = 1, ring = 256)
 	defer sim_destroy(&s)
 	big, laptop, phone := s.nodes[0], s.nodes[1], s.nodes[2]
-	sim_link(&s, 2, 1) // the phone and the laptop, directly, and no relay
+	sim_link(&s, 2, 1)
 	sim_settle(&s)
 	sim_put(&s, phone, 7)
 	sim_settle(&s)
@@ -1731,8 +1616,6 @@ review_full_takes_what_it_acks :: proc(t: ^testing.T) {
 	testing.expect_value(t, store_range(&big.node.store, KEY_MIN, KEY_MAX).count, 1)
 }
 
-// What says a window is settled is a full replica that was asked, with bounds within it; nothing else is believed, nor
-// passed on. (Review 1, 2.)
 @(test)
 review_settled_is_not_forged :: proc(t: ^testing.T) {
 	state := seeded(42)
@@ -1753,7 +1636,7 @@ review_settled_is_not_forged :: proc(t: ^testing.T) {
 	defer delete(f)
 	at := frame_begin(&f, .Synced)
 	write_varint(&f, victim.node.interests[0].id)
-	write_u8(&f, 1) // settled
+	write_u8(&f, 1)
 	write_key(&f, list_hi(list))
 	write_key(&f, list_lo(list))
 	write_varint(&f, 0)
@@ -1771,7 +1654,6 @@ review_settled_is_not_forged :: proc(t: ^testing.T) {
 	}
 }
 
-// What a partial replica lets go of stays gone, though it is stopped at once after, as a host stops it. (Review 1, 3.)
 @(test)
 review_letting_go_is_kept :: proc(t: ^testing.T) {
 	state := seeded(43)
@@ -1798,7 +1680,6 @@ review_letting_go_is_kept :: proc(t: ^testing.T) {
 	phone.node.now = sim_now(&s, phone)
 	for node_retain(&phone.node) {}
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 0)
-	// Stopped as a host stops it, with nothing written since but what letting go did.
 	for len(s.links) > 0 {
 		sim_cut(&s, 0)
 	}
@@ -1813,8 +1694,6 @@ review_letting_go_is_kept :: proc(t: ^testing.T) {
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 0)
 }
 
-// A full replica's outbox, filled again from its log when it starts, is emptied once it is level with another: it does
-// not grow from one start to the next. (Review 1, 7A.)
 @(test)
 review_full_outbox_empties :: proc(t: ^testing.T) {
 	state := seeded(44)
@@ -1847,8 +1726,6 @@ review_full_outbox_empties :: proc(t: ^testing.T) {
 	testing.expect_value(t, laptop.node.outbox.root, 0)
 }
 
-// A window a full replica has said is settled, and which then goes before the client has been told so, is told that it
-// is not, last of all. (Review 1, 8A.)
 @(test)
 review_settled_race :: proc(t: ^testing.T) {
 	state := seeded(45)
@@ -1866,7 +1743,6 @@ review_settled_race :: proc(t: ^testing.T) {
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true})
 	session_sent(ui, len(session_output(ui)))
 	sim_link(&s, 1, 2)
-	// What the relay says reaches the phone, which has yet to tell its client.
 	for _ in 0 ..< 50 {
 		for l in s.links {
 			sim_pass(&s, l.a, l.b)
@@ -1892,8 +1768,6 @@ review_settled_race :: proc(t: ^testing.T) {
 	testing.expectf(t, last == false, "last said of the window: settled %v", last)
 }
 
-// When a roster leaves nobody who can read a scope among those a partial replica reaches, its windows there are told
-// that they are no longer settled. (Review 1, 8B.)
 @(test)
 review_settled_roster :: proc(t: ^testing.T) {
 	state := seeded(46)
@@ -1935,8 +1809,6 @@ review_settled_roster :: proc(t: ^testing.T) {
 	testing.expectf(t, last == false, "last said of the window: settled %v", last)
 }
 
-// A device becoming partial is not level with one that cannot read a scope it holds keys for, though it may no longer
-// write there: it may have before. (Review 1, 9A.)
 @(test)
 review_level_in_every_scope :: proc(t: ^testing.T) {
 	state := seeded(50)
@@ -1966,7 +1838,6 @@ review_level_in_every_scope :: proc(t: ^testing.T) {
 	testing.expect(t, laptop.node.whole)
 }
 
-// An Ack of more than was sent makes no sense, and the session ends: it is not believed. (Review 1, 9B.)
 @(test)
 review_ack_beyond :: proc(t: ^testing.T) {
 	state := seeded(47)
@@ -1984,8 +1855,6 @@ review_ack_beyond :: proc(t: ^testing.T) {
 	testing.expect(t, !session_input(s.links[0].a, f[:]), "an Ack of what was never sent was taken")
 }
 
-// What is kept, however long it is said to be, is no longer than may be reckoned with: nothing wraps, and nothing is
-// looked at again and again for having wrapped. (Review 1, 10.)
 @(test)
 review_keep_bounds :: proc(t: ^testing.T) {
 	state := seeded(48)
@@ -1997,7 +1866,6 @@ review_keep_bounds :: proc(t: ^testing.T) {
 	node_keep(&phone.node, {age = max(u64), bytes = max(u64)})
 	for node_retain(&phone.node) {}
 	sim_put(&s, phone, 1)
-	// What it wrote is written down a little after, as when lists were last used is; and then nothing for a long while.
 	s.now += 10_000
 	phone.node.now = sim_now(&s, phone)
 	for node_retain(&phone.node) {}
@@ -2005,7 +1873,6 @@ review_keep_bounds :: proc(t: ^testing.T) {
 	testing.expectf(t, due == 0 || due > phone.node.now + 24 * 3600 * 1000, "due %v at %v", due, phone.node.now)
 }
 
-// Once nothing holds on to what is held beyond what may be, it is let go of soon, and not a month later. (Review 1, 11.)
 @(test)
 review_over_when_let_go :: proc(t: ^testing.T) {
 	state := seeded(49)
@@ -2036,8 +1903,6 @@ review_over_when_let_go :: proc(t: ^testing.T) {
 	testing.expect(t, store_held(&phone.node.store) <= phone.node.keep.bytes)
 }
 
-// Brings a device becoming partial to the point where it has sent all it had to a relay, and waits to hear that it is
-// durable there: true if it got there before hearing, as is wanted.
 @(private)
 sim_to_level :: proc(s: ^Sim, l: Sim_Link) -> bool {
 	for _ in 0 ..< 10_000 {
@@ -2060,8 +1925,6 @@ sim_to_level :: proc(s: ^Sim, l: Sim_Link) -> bool {
 	return false
 }
 
-// What a device becoming partial is written, or given by a partial peer, while it waits to hear that all it sent is
-// durable, is not lost when it hears, and goes on to be partial. (Review 2, 1A.)
 @(test)
 review2_becoming_window :: proc(t: ^testing.T) {
 	for given in ([]bool{false, true}) {
@@ -2077,7 +1940,6 @@ review2_becoming_window :: proc(t: ^testing.T) {
 		sim_link(&s, 1, 3)
 		testing.expect(t, sim_to_level(&s, s.links[0]), "never got to the point where it waits")
 		if given {
-			// A partial peer gives it something, and forgets it once told it is held.
 			sim_link(&s, 2, 1)
 			sim_put(&s, phone, 2)
 			l := s.links[1]
@@ -2089,7 +1951,6 @@ review2_becoming_window :: proc(t: ^testing.T) {
 		} else {
 			sim_put(&s, dev, 2)
 		}
-		// It hears that what it sent is durable, and the link goes before it says more.
 		l := s.links[0]
 		for _ in 0 ..< 20 {
 			node_sync(l.b.node)
@@ -2109,8 +1970,6 @@ review2_becoming_window :: proc(t: ^testing.T) {
 	}
 }
 
-// A device becoming partial is not level for an Ack that refuses something, for the whole-scope watches of a roster
-// since let go of, nor for watches the other refuses. (Review 2, 1B, 1C, 1D.)
 @(test)
 review2_level_is_earned :: proc(t: ^testing.T) {
 	for way in 0 ..< 3 {
@@ -2144,7 +2003,6 @@ review2_level_is_earned :: proc(t: ^testing.T) {
 			}
 			session_input(l.a, f[:])
 		case 2:
-			// Before anything is compared, the other says it holds none of what is watched.
 			for _ in 0 ..< 50 {
 				if len(l.a.roots) > 0 {
 					break
@@ -2157,7 +2015,7 @@ review2_level_is_earned :: proc(t: ^testing.T) {
 			for scope in l.a.roots {
 				at := frame_begin(&f, .Synced)
 				write_varint(&f, l.a.roots_gen * ROOT + u64(scope))
-				write_u8(&f, 4) // denied
+				write_u8(&f, 4)
 				write_key(&f, {})
 				write_key(&f, {})
 				write_varint(&f, 0)
@@ -2171,8 +2029,6 @@ review2_level_is_earned :: proc(t: ^testing.T) {
 	}
 }
 
-// Two devices becoming partial, that meet only each other, are not level with each other: neither holds for good what
-// the other has. (Review 2, 2.)
 @(test)
 review2_becoming_pair :: proc(t: ^testing.T) {
 	state := seeded(53)
@@ -2202,8 +2058,6 @@ review2_becoming_pair :: proc(t: ^testing.T) {
 	testing.expect_value(t, store_range(&relay.node.store, KEY_MIN, KEY_MAX).count, 2)
 }
 
-// What a full peer says of a window is believed only of what was asked for, and only when it says it is settled.
-// (Review 2, 3A, 3B.)
 @(test)
 review2_settled_from_a_full_peer :: proc(t: ^testing.T) {
 	for way in 0 ..< 2 {
@@ -2220,7 +2074,7 @@ review2_settled_from_a_full_peer :: proc(t: ^testing.T) {
 		list, other := List{1 << 32 | 5, 5}, List{1 << 32 | 6, 6}
 		sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true, live = true})
 		for _ in 0 ..< 3 {
-			sim_pass(&s, s.links[0].a, s.links[0].b) // the watch reaches the peer, which has not answered
+			sim_pass(&s, s.links[0].a, s.links[0].b)
 		}
 		it := &victim.node.interests[0]
 		f: [dynamic]byte
@@ -2251,8 +2105,6 @@ review2_settled_from_a_full_peer :: proc(t: ^testing.T) {
 	}
 }
 
-// A row in two lists, of which one was never said to be watched, as one held before lists' ages were kept, is kept as
-// long as any, whichever list is gone over first. (Review 2, 6.)
 @(test)
 review2_unstamped_list :: proc(t: ^testing.T) {
 	state := seeded(55)
@@ -2280,7 +2132,7 @@ review2_unstamped_list :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	session_close(ui)
 	sim_settle(&s)
-	clear_used(&phone.node) // as though held before lists' ages were kept
+	clear_used(&phone.node)
 	ui = sim_client(&s, phone)
 	sim_watch(ui, 1, list_lo(a), list_hi(a), 0, {data = true})
 	sim_settle(&s)
@@ -2292,8 +2144,6 @@ review2_unstamped_list :: proc(t: ^testing.T) {
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(b), list_hi(b)).count, 1)
 }
 
-// What a peer refused is not made up for by a later Ack that refuses nothing: a device becoming partial is not level on
-// that session, and offers the row again. (Review 3, 1.)
 @(test)
 review3_refused_then_clean :: proc(t: ^testing.T) {
 	state := seeded(61)
@@ -2318,7 +2168,6 @@ review3_refused_then_clean :: proc(t: ^testing.T) {
 	frame_end(&f, at)
 	session_input(l.a, f[:])
 	testing.expect(t, !dev.node.whole)
-	// Then something more is written, sent, and acknowledged with nothing refused.
 	sim_put(&s, dev, 2)
 	for _ in 0 ..< 10 {
 		sim_pass(&s, l.a, l.b)
@@ -2332,8 +2181,6 @@ review3_refused_then_clean :: proc(t: ^testing.T) {
 	testing.expectf(t, !dev.node.whole || offered, "level, with what was refused offered nowhere")
 }
 
-// A window a full peer is asked for with a limit, narrowed here to what is held, is not emptied by bounds the peer says
-// that meet what was asked but not the window. (Review 3, 2.)
 @(test)
 review3_limit_window :: proc(t: ^testing.T) {
 	state := seeded(62)
@@ -2363,7 +2210,7 @@ review3_limit_window :: proc(t: ^testing.T) {
 		append(&keys, leaf.key)
 	}
 	testing.expect_value(t, len(keys), 20)
-	sim_link(&s, 1, 0) // to a full peer, which is not to be believed of more than it was asked
+	sim_link(&s, 1, 0)
 	sim_settle(&s)
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 5, {data = true})
 	for _ in 0 ..< 3 {
@@ -2402,8 +2249,6 @@ review3_limit_window :: proc(t: ^testing.T) {
 	}
 }
 
-// A device becoming partial that is brought level by a full peer that is not a relay does not record all it was sent as
-// though it were its own: it can let go of it once partial, and does not send it all back. (Review 3, 3.)
 @(test)
 review3_becoming_takes_only_its_own :: proc(t: ^testing.T) {
 	state := seeded(63)
@@ -2422,7 +2267,6 @@ review3_becoming_takes_only_its_own :: proc(t: ^testing.T) {
 	testing.expect_value(t, laptop.node.outbox.root, 0)
 }
 
-// A device becoming partial, dialled by a full peer, is brought level as well as one that dials. (Review 3, 5.)
 @(test)
 review3_becoming_dialled :: proc(t: ^testing.T) {
 	state := seeded(64)
@@ -2434,15 +2278,13 @@ review3_becoming_dialled :: proc(t: ^testing.T) {
 	sim_put(&s, desk, 1)
 	sim_put(&s, laptop, 2)
 	sim_restart(&s, laptop, full = false)
-	sim_link(&s, 0, 1) // the desk dials
+	sim_link(&s, 0, 1)
 	sim_settle(&s)
 	testing.expect_value(t, store_range(&desk.node.store, KEY_MIN, KEY_MAX).count, 2)
 	testing.expect_value(t, store_range(&laptop.node.store, KEY_MIN, KEY_MAX).count, 2)
 	testing.expect(t, laptop.node.whole)
 }
 
-// Something refused before a device becoming partial has sent all it has, however early, means it is not level on that
-// session; and what a peer says it refused is not taken on trust into the outbox. (Review 4, 1, 2.)
 @(test)
 review4_refused_early :: proc(t: ^testing.T) {
 	for way in 0 ..< 2 {
@@ -2471,7 +2313,6 @@ review4_refused_early :: proc(t: ^testing.T) {
 		f: [dynamic]byte
 		defer delete(f)
 		if way == 0 {
-			// The first cells have gone, and there is more to send.
 			for _ in 0 ..< 1000 {
 				if l.a.seq_out > 0 || l.a.level_at > 0 {
 					break
@@ -2480,7 +2321,6 @@ review4_refused_early :: proc(t: ^testing.T) {
 				sim_pass(&s, l.b, l.a)
 			}
 			testing.expect(t, l.a.seq_out > 0 && l.a.level_at == 0, "never between")
-			// Whatever of a frame from the relay is on its way arrives whole first: frames are cut up as they go.
 			for len(l.a.input) > 0 {
 				out := session_output(l.b)
 				if len(out) == 0 {
@@ -2519,8 +2359,6 @@ review4_refused_early :: proc(t: ^testing.T) {
 	}
 }
 
-// When lists were last watched is written down soon after, though the node is never stopped, as a browser's tab may go
-// without stopping it: a list read the day before is not let go of after, and one read long ago is. (Review 5, 2.)
 @(test)
 review5_ages_are_kept :: proc(t: ^testing.T) {
 	state := seeded(81)
@@ -2540,7 +2378,7 @@ review5_ages_are_kept :: proc(t: ^testing.T) {
 		for y in s.nodes {
 			y.node.now = sim_now(s, y)
 		}
-		for node_retain(&x.node) {} // as a host does, when it is due
+		for node_retain(&x.node) {}
 	}
 	look :: proc(s: ^Sim, x: ^Sim_Node, list: List) {
 		ui := sim_client(s, x)
@@ -2549,7 +2387,6 @@ review5_ages_are_kept :: proc(t: ^testing.T) {
 		session_close(ui)
 		sim_settle(s)
 	}
-	// Gone without being stopped: what was synced is there, and what was checkpointed.
 	gone :: proc(s: ^Sim, x: ^Sim_Node) {
 		#reverse for l, j in s.links {
 			if l.a.node == &x.node || l.b.node == &x.node {
@@ -2568,23 +2405,20 @@ review5_ages_are_kept :: proc(t: ^testing.T) {
 	}
 	node_keep(&phone.node, {age = 30 * DAY, bytes = 0})
 	look(&s, phone, list)
-	testing.expect(t, store_checkpoint(&phone.node.store)) // as it was, on the first day
+	testing.expect(t, store_checkpoint(&phone.node.store))
 	tick(&s, phone, 10_000)
 	tick(&s, phone, 29 * DAY)
-	look(&s, phone, list) // read again on the 29th day
+	look(&s, phone, list)
 	tick(&s, phone, 10_000)
 	gone(&s, phone)
 	tick(&s, phone, 2 * DAY)
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 1)
-	// And one not read again goes when its time is up, however often the device comes and goes.
 	tick(&s, phone, 10_000)
 	gone(&s, phone)
 	tick(&s, phone, 29 * DAY)
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 0)
 }
 
-// A row in several places of one list that is let go of is let go of once: what it left behind is counted once.
-// (Review 5, 3.)
 @(test)
 review5_let_go_once :: proc(t: ^testing.T) {
 	state := seeded(82)
@@ -2625,9 +2459,6 @@ review5_let_go_once :: proc(t: ^testing.T) {
 	_ = held
 }
 
-// After a crash, what a partial replica's log has to say of what it held since its last checkpoint is replayed: what it
-// was given by others it may let go of, offline, as anything; only what its own clients wrote is kept until a full
-// replica holds it.
 @(test)
 crash_tail_lets_go :: proc(t: ^testing.T) {
 	state := seeded(91)
@@ -2650,7 +2481,6 @@ crash_tail_lets_go :: proc(t: ^testing.T) {
 	session_close(ui)
 	sim_settle(&s)
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 20)
-	// It writes, while it reaches nobody, and then loses its power: none of this was checkpointed.
 	for len(s.links) > 0 {
 		sim_cut(&s, 0)
 	}
@@ -2669,14 +2499,12 @@ crash_tail_lets_go :: proc(t: ^testing.T) {
 		n += 1
 	}
 	testing.expectf(t, n == 1, "%d rows in the outbox, of which one is its own", n)
-	// Days later, still offline: what others wrote goes, and what it wrote stays.
 	node_keep(&phone.node, {age = 1000, bytes = 0})
-	for node_retain(&phone.node) {} // as it starts: when it last watched the list was lost with the rest, and is now
+	for node_retain(&phone.node) {}
 	s.now += 100_000
 	phone.node.now = sim_now(&s, phone)
 	for node_retain(&phone.node) {}
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 1)
-	// And once it reaches a full replica, that is had there too.
 	sim_link(&s, 1, 2)
 	sim_link(&s, 0, 2)
 	sim_settle(&s)
@@ -2684,10 +2512,6 @@ crash_tail_lets_go :: proc(t: ^testing.T) {
 	testing.expect_value(t, phone.node.outbox.root, 0)
 }
 
-// A full replica that is being brought level, and is asked meanwhile for the end of a list, shows the end of the list,
-// as the one it is brought level by says it is: not as much as it happened to hold of the list when it was asked, and
-// all that comes after into the bargain. Its window is settled once that one has said so; and one with nobody to ask
-// is the one that says so.
 @(test)
 full_window_while_catching_up :: proc(t: ^testing.T) {
 	state := seeded(92)
@@ -2705,7 +2529,6 @@ full_window_while_catching_up :: proc(t: ^testing.T) {
 	ui := sim_client(&s, fresh)
 	defer session_close(ui)
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 50, {data = true, live = true, back = true})
-	// Alone, it is all there is: settled.
 	out := session_output(ui)
 	settled_now := false
 	r := Reader{buf = out}
@@ -2727,9 +2550,6 @@ full_window_while_catching_up :: proc(t: ^testing.T) {
 	testing.expect(t, w.settled)
 }
 
-// A window of limited size that waits for a full replica to bound it is, meanwhile, what is held: as rows come, from
-// wherever, it is bounded again, and stays about its size, rather than growing with all that comes, all of it sent to
-// the client (again, whole, whenever the client falls behind), as in a browser being brought level it did.
 @(test)
 waiting_window_stays_its_size :: proc(t: ^testing.T) {
 	state := seeded(93)
@@ -2745,7 +2565,6 @@ waiting_window_stays_its_size :: proc(t: ^testing.T) {
 	defer session_close(ui)
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 50, {data = true, live = true, back = true, counts = true})
 	session_sent(ui, len(session_output(ui)))
-	// The relay is asked, and its answer does not come: nothing passes between them until they settle.
 	widest := 0
 	for i in 0 ..< 2000 {
 		sim_put(&s, device, u64(i))
@@ -2758,7 +2577,6 @@ waiting_window_stays_its_size :: proc(t: ^testing.T) {
 	testing.expectf(t, widest <= 2 * 50 + 40, "a window of 50 came to span %d rows", widest)
 	w := ui.watches[0]
 	testing.expect(t, !w.settled)
-	// Once answered, it is as the answer says, and grows with its list from then on.
 	sim_settle(&s)
 	for len(session_output(ui)) > 0 {
 		session_sent(ui, len(session_output(ui)))
@@ -2776,8 +2594,6 @@ waiting_window_stays_its_size :: proc(t: ^testing.T) {
 	testing.expect(t, store_range(&device.node.store, w.lo, w.hi).count > 200, "an answered window stopped growing with its list")
 }
 
-// A full replica being brought level by another that holds much, asked meanwhile for the end of a list, has it at
-// once, before the rest: what the other answers a window of limited size with goes before the rest of what it sends.
 @(test)
 window_goes_before_the_rest :: proc(t: ^testing.T) {
 	state := seeded(94)
@@ -2822,7 +2638,6 @@ window_goes_before_the_rest :: proc(t: ^testing.T) {
 	testing.expect_value(t, store_range(&fresh.node.store, w.lo, w.hi).count, 50)
 }
 
-// A row of a list, `tag`, with a value of so many bytes.
 @(private)
 sim_put_big :: proc(s: ^Sim, x: ^Sim_Node, tag, order: u64, size: int) {
 	s.now += 3
@@ -2838,7 +2653,6 @@ sim_put_big :: proc(s: ^Sim, x: ^Sim_Node, tag, order: u64, size: int) {
 	free_all(context.temp_allocator)
 }
 
-// Draws all a client is said, until it is said nothing more.
 @(private)
 sim_drain :: proc(ui: ^Session) {
 	for len(session_output(ui)) > 0 {
@@ -2846,8 +2660,6 @@ sim_drain :: proc(ui: ^Session) {
 	}
 }
 
-// What answers a window hurried goes first, but in its own order: the rows it found the watcher lacked go before what
-// says the window is level, however many of them there are, and however the comparing of it went.
 @(test)
 review6_hurried_window_settles_after_its_rows :: proc(t: ^testing.T) {
 	state := seeded(95)
@@ -2884,11 +2696,6 @@ review6_hurried_window_settles_after_its_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, held_when_settled, 21)
 }
 
-// What says a window hurried is level waits for what has changed in it to be said first, though what goes first may
-// go past a shut window and what has changed may not: else a row moved, while the window was being filled, from what was
-// still to be filled to what was filled already would be in neither, and once the window was level only its move would
-// be said of it, not what it holds. What has changed goes with it as far as what goes first may: what it all fits in is
-// not held back a round trip; and what it does not, waits, all of it.
 @(test)
 hurried_level_waits_for_what_changed :: proc(t: ^testing.T) {
 	hurried_level(t, more = false)
@@ -2908,7 +2715,7 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 	defer sim_destroy(&s)
 	owner, phone := s.nodes[0], s.nodes[1]
 	list := List{1 << 32 | 5, 5}
-	ROWS :: 100 // of 1000 bytes: what shuts the window, as small as it is (see below), and the rest less than what goes first may go past it
+	ROWS :: 100
 	put :: proc(s: ^Sim, x: ^Sim_Node, order: u64, id: Id = {}) -> Id {
 		s.now += 3
 		x.node.now = sim_now(s, x)
@@ -2917,7 +2724,7 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 		put_u64(place[8:], 5)
 		put_u64(place[16:], order)
 		if id != {} {
-			_ = node_write(&x.node, {{id, PLACE, .Place, node_stamp(&x.node), place[:]}}) // moved, and nothing else
+			_ = node_write(&x.node, {{id, PLACE, .Place, node_stamp(&x.node), place[:]}})
 			free_all(context.temp_allocator)
 			return id
 		}
@@ -2935,7 +2742,7 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 	sim_link(&s, 1, 0)
 	sim_settle(&s)
 	pt, at := s.links[0].a, s.links[0].b
-	testing.expect(t, window_held(at) && at.window.size == WINDOW_MIN) // the way is quick: as small as it is
+	testing.expect(t, window_held(at) && at.window.size == WINDOW_MIN)
 	ui := sim_client(&s, phone)
 	defer session_close(ui)
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 1000, {data = true})
@@ -2946,7 +2753,6 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 	delete(out)
 	testing.expect_value(t, len(at.hurried), 1)
 
-	// The owner fills the window until it is shut, the phone saying nothing of what it took.
 	for window_open(at) {
 		out = slice.clone(session_output(at))
 		session_sent(at, len(out))
@@ -2955,7 +2761,6 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 	}
 	testing.expect(t, at.first_head < len(at.first))
 	if more {
-		// More changes than what goes first may take past the window: the move cannot go with them all.
 		value: [1000]byte
 		for row in rows[:90] {
 			s.now += 3
@@ -2964,7 +2769,6 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 			free_all(context.temp_allocator)
 		}
 	}
-	// The last row, still to be filled, moves to what was filled first.
 	put(&s, owner, 5, last)
 	testing.expect(t, at.cursor < owner.node.events.next)
 	out = slice.clone(session_output(at))
@@ -2972,12 +2776,10 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 	testing.expect(t, session_input(pt, out))
 	delete(out)
 	for task in at.first[at.first_head:] {
-		testing.expect(t, task.kind != .Fill) // all it was filled with went past the shut window
+		testing.expect(t, task.kind != .Fill)
 	}
 	for w in at.watches {
 		testing.expectf(t, !w.level || at.cursor == owner.node.events.next, "level with %d of %d changes said", at.cursor, owner.node.events.next)
-		// And it is not held back a round trip for that, if the move could go with it, as what goes first may; and if not,
-		// it waits.
 		testing.expect(t, w.level != more)
 	}
 
@@ -2994,9 +2796,6 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 	testing.expectf(t, count(phone, last) == count(owner, last), "the row moved has %d of its %d cells", count(phone, last), count(owner, last))
 }
 
-// What says a window hurried is level, waiting for what has changed to be said first, has for it the room live text
-// given this turn took, as all else made beside live text has (see pump): live text overtakes what has changed, and never
-// takes its place, so the window is not left a turn unlevel for it.
 @(test)
 hurried_level_has_the_room_live_text_took :: proc(t: ^testing.T) {
 	state := seeded(99)
@@ -3011,7 +2810,7 @@ hurried_level_has_the_room_live_text_took :: proc(t: ^testing.T) {
 	}
 	sim_link(&s, 1, 0)
 	sim_settle(&s)
-	at := s.links[0].b // the owner's end
+	at := s.links[0].b
 	ui := sim_client(&s, phone)
 	defer session_close(ui)
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 1000, {data = true})
@@ -3025,15 +2824,13 @@ hurried_level_has_the_room_live_text_took :: proc(t: ^testing.T) {
 	}
 	w := at.watches[0]
 
-	// Something changes in the window, and what says it is level is next to go first: once what has changed is said.
 	sim_put_big(&s, owner, 5, 100, 100)
 	testing.expect(t, at.cursor < owner.node.events.next)
 	queue(at, true, {kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, settled = true})
 	for &x in at.watches {
 		x.level = false
 	}
-	// The pipe holds a little more than OUT_HIGH: what was there, and live text given this turn, 8 KiB of it.
-	at.peer_took = false // no window: what bounds it is the pipe alone
+	at.peer_took = false
 	resize(&at.out, len(at.out) + OUT_HIGH + 100)
 	at.bulk_more = 8 << 10
 	testing.expect(t, run_tasks(at))
@@ -3042,7 +2839,6 @@ hurried_level_has_the_room_live_text_took :: proc(t: ^testing.T) {
 	testing.expect(t, at.watches[0].level, "the window was left unlevel for live text")
 }
 
-// A watch replaced is not hurried for the one it was: what replaces it, however large, waits its turn.
 @(test)
 review6_replaced_watch_is_not_hurried :: proc(t: ^testing.T) {
 	state := seeded(96)
@@ -3057,19 +2853,16 @@ review6_replaced_watch_is_not_hurried :: proc(t: ^testing.T) {
 	}
 	sim_link(&s, 1, 0)
 	sim_settle(&s)
-	at := s.links[0].b // the owner's end
+	at := s.links[0].b
 	a, b := List{1 << 32 | 5, 5}, List{1 << 32 | 6, 6}
 	sim_watch(at, 10, list_lo(a), list_hi(a), 200, {data = true})
 	testing.expect(t, slice.contains(at.hurried[:], 10))
-	_ = session_output(at) // some of it, not all
+	_ = session_output(at)
 	sim_watch(at, 10, list_lo(b), list_hi(b), 0, {data = true, known = true})
 	_ = session_output(at)
 	testing.expect(t, !slice.contains(at.hurried[:], 10), "a watch replaced stayed hurried for what replaced it")
 }
 
-// A full replica alone says a window is settled: it is all there is. Once it asks another, it says so no longer until
-// that one answers; and a window that its client has gone on from with a page before it is not cut short there, before
-// the answer or after, or what lay between the two would be in neither.
 @(test)
 review6_window_gone_on_from_is_not_cut :: proc(t: ^testing.T) {
 	state := seeded(97)
@@ -3087,11 +2880,9 @@ review6_window_gone_on_from_is_not_cut :: proc(t: ^testing.T) {
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 50, {data = true, live = true, back = true, counts = true})
 	sim_drain(ui)
 	testing.expect(t, ui.watches[0].settled)
-	// The page before it, as a client asks for it when it is scrolled to.
 	page := ui.watches[0]
 	sim_watch(ui, 2, list_lo(list), page.lo, 50, {data = true, live = true, back = true, counts = true})
 	sim_drain(ui)
-	// And more, after.
 	for i in 200 ..< 300 {
 		sim_put(&s, owner, u64(i))
 	}
@@ -3107,7 +2898,6 @@ review6_window_gone_on_from_is_not_cut :: proc(t: ^testing.T) {
 	testing.expect(t, find(ui, 1).lo == page.lo)
 	sim_link(&s, 0, 1)
 	up := s.links[0]
-	// Until both are ready, and no more: what the relay says once its end is ready is held back, its answer too.
 	for !up.a.ready || !up.b.ready {
 		sim_pass(&s, up.a, up.b)
 		if !up.a.ready {
@@ -3124,8 +2914,6 @@ review6_window_gone_on_from_is_not_cut :: proc(t: ^testing.T) {
 	testing.expect(t, find(ui, 1).lo == find(ui, 2).hi, "a window gone on from was cut short by the answer")
 }
 
-// A relay hushed, as one is once every other device it carries is reached directly, owes nothing more: what it was
-// asked and never answered is not waited for for ever.
 @(test)
 review6_hushed_relay_owes_nothing :: proc(t: ^testing.T) {
 	state := seeded(98)
@@ -3142,7 +2930,6 @@ review6_hushed_relay_owes_nothing :: proc(t: ^testing.T) {
 	ui := sim_client(&s, a)
 	defer session_close(ui)
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 50, {data = true, live = true, back = true})
-	// Asked of the relay; and, before it answers, the other is reached directly, and the relay hushed.
 	to_relay: ^Session
 	for l in s.links {
 		if l.an == 0 && l.bn == 2 {
@@ -3163,13 +2950,12 @@ review6_hushed_relay_owes_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, !to_relay.paused || len(to_relay.owed) == 0, "a relay hushed was still owed")
 }
 
-// A new roster asks again of whoever can answer; of a full replica alone, nobody: its windows stay settled.
 @(test)
 review6_roster_leaves_alone_settled :: proc(t: ^testing.T) {
 	state := seeded(99)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim
-	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256) // the relay is never reached
+	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
 	defer sim_destroy(&s)
 	owner := s.nodes[0]
 	list := List{1 << 32 | 5, 5}
@@ -3186,8 +2972,6 @@ review6_roster_leaves_alone_settled :: proc(t: ^testing.T) {
 	testing.expect(t, ui.watches[0].settled, "a new roster unsettled a full replica's window, with nobody to settle it again")
 }
 
-// A row offered again, once all that was to be sent of it has been, is offered then: not when something else is next
-// to be said.
 @(test)
 review6_reoffer_goes_at_once :: proc(t: ^testing.T) {
 	state := seeded(100)
@@ -3207,7 +2991,6 @@ review6_reoffer_goes_at_once :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	ps := s.links[0].a
 	testing.expect(t, len(session_output(ps)) == 0)
-	// As though it had been acknowledged while a cell of it, killed since, was still to be sent.
 	tree_put(&phone.node, &phone.node.outbox, {id[0], id[1], 0, 0, 0}, {})
 	append(&ps.tasks, Task{kind = .Cell, row = id, lo = {id[0], id[1], u64(DATA) << 8, 0, 1}})
 	append(&ps.reoffer, id)
@@ -3215,8 +2998,6 @@ review6_reoffer_goes_at_once :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A row offered again is queued where queue says it is: so that, still to be sent, it is not queued again. (Neon 2, on
-// HIGH 3: what bypassed queue.)
 @(test)
 reoffered_is_queued_once :: proc(t: ^testing.T) {
 	state := seeded(152)
@@ -3234,7 +3015,7 @@ reoffered_is_queued_once :: proc(t: ^testing.T) {
 	put_u64(place[8:], 5)
 	_ = node_write(&phone.node, {{id, PLACE, .Place, node_stamp(&phone.node), place[:]}})
 	value := make([]byte, 4096, context.temp_allocator)
-	for i in 0 ..< 120 { // more than goes at once
+	for i in 0 ..< 120 {
 		_ = node_write(&phone.node, {{id, DATA + Slot(i), .Value, node_stamp(&phone.node), value}})
 	}
 	sim_settle(&s)
@@ -3249,7 +3030,6 @@ reoffered_is_queued_once :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// Nor is what awaits its first full replica, offered on a connection where it is still to be sent.
 @(test)
 outbox_is_queued_once :: proc(t: ^testing.T) {
 	state := seeded(153)
@@ -3282,8 +3062,6 @@ outbox_is_queued_once :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A window that its client has gone on from below is not cut short there; and what a full replica said of less than it,
-// is not taken for the whole of it: the whole is asked for, and kept up, before it is said to be settled.
 @(test)
 review7_uncut_window_is_asked_for_whole :: proc(t: ^testing.T) {
 	state := seeded(101)
@@ -3296,7 +3074,6 @@ review7_uncut_window_is_asked_for_whole :: proc(t: ^testing.T) {
 	for i in 100 ..< 200 {
 		sim_put(&s, phone, u64(i))
 	}
-	// Held by both, and then the phone is away.
 	sim_link(&s, 1, 0)
 	sim_settle(&s)
 	sim_cut(&s, 0)
@@ -3326,7 +3103,6 @@ review7_uncut_window_is_asked_for_whole :: proc(t: ^testing.T) {
 	testing.expect(t, w.lo == page.lo)
 	testing.expect(t, w.settled)
 	testing.expect_value(t, store_range(&phone.node.store, w.lo, w.hi).count, store_range(&owner.node.store, w.lo, w.hi).count)
-	// And kept up, all of it.
 	sim_put(&s, owner, 166)
 	sim_settle(&s)
 	sim_drain(ui)
@@ -3334,7 +3110,6 @@ review7_uncut_window_is_asked_for_whole :: proc(t: ^testing.T) {
 	testing.expect_value(t, store_range(&phone.node.store, w.lo, w.hi).count, store_range(&owner.node.store, w.lo, w.hi).count)
 }
 
-// A relay does not sleep with what goes first still to be done.
 @(test)
 review7_no_sleep_with_first :: proc(t: ^testing.T) {
 	state := seeded(102)
@@ -3347,7 +3122,7 @@ review7_no_sleep_with_first :: proc(t: ^testing.T) {
 	}
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the relay's end
+	at := s.links[0].b
 	list := List{1 << 32 | 5, 5}
 	sim_watch(at, 7, list_lo(list), list_hi(list), 50, {data = true, back = true})
 	testing.expect(t, len(at.first) > 0)
@@ -3356,8 +3131,6 @@ review7_no_sleep_with_first :: proc(t: ^testing.T) {
 	testing.expect(t, !session_save(at, &saved), "a relay would sleep with a window's answer still to give")
 }
 
-// A full replica that was all there was, asked of another once it reaches it, bounds its window as rows come, though
-// what it said of it before has yet to be told.
 @(test)
 review7_bounded_before_told :: proc(t: ^testing.T) {
 	state := seeded(103)
@@ -3377,7 +3150,6 @@ review7_bounded_before_told :: proc(t: ^testing.T) {
 	testing.expect(t, ui.watches[0].settled)
 	sim_link(&s, 0, 1)
 	up := s.links[0]
-	// Until both are ready, and no more: what the relay says once its end is ready is held back, its answer too.
 	for !up.a.ready || !up.b.ready {
 		sim_pass(&s, up.a, up.b)
 		if !up.a.ready {
@@ -3393,7 +3165,6 @@ review7_bounded_before_told :: proc(t: ^testing.T) {
 	testing.expect(t, !w.settled)
 }
 
-// A relay hushed is forgotten as one gone is: what it said stands for nothing once it no longer keeps it up.
 @(test)
 review7_hushed_relay_said_nothing :: proc(t: ^testing.T) {
 	state := seeded(104)
@@ -3425,7 +3196,6 @@ review7_hushed_relay_said_nothing :: proc(t: ^testing.T) {
 			testing.expect(t, r.session != to_relay.id, "a relay hushed still stood for a window")
 		}
 	}
-	// The other goes: the relay is asked again, and until it answers the window is not settled.
 	sim_cut(&s, len(s.links) - 1)
 	sim_drain(ui)
 	testing.expect(t, !to_relay.paused)
@@ -3435,8 +3205,6 @@ review7_hushed_relay_said_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, ui.watches[0].settled)
 }
 
-// A peer that says, again and again, that a window gone on from is less than it is, is not believed: the window is not
-// asked for again on its word, nor are what others said of it forgotten.
 @(test)
 review8_narrow_answers_not_believed :: proc(t: ^testing.T) {
 	state := seeded(105)
@@ -3470,7 +3238,6 @@ review8_narrow_answers_not_believed :: proc(t: ^testing.T) {
 	}
 	id, reports := it.id, len(it.reports)
 	testing.expect_value(t, reports, 2)
-	// A key within the window, past where it begins.
 	inside: Key
 	scan := tree_scan(&phone.node, phone.node.shelf, page.lo, page.hi)
 	seen := 0
@@ -3481,7 +3248,7 @@ review8_narrow_answers_not_believed :: proc(t: ^testing.T) {
 		}
 		seen += 1
 	}
-	rogue := s.links[1].a // the phone's end of the link to the second
+	rogue := s.links[1].a
 	for _ in 0 ..< 5 {
 		f: [dynamic]byte
 		at := frame_begin(&f, .Synced)
@@ -3503,9 +3270,6 @@ review8_narrow_answers_not_believed :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A full replica brought level by a relay while the relay is still taking in what was written, both falling behind
-// what comes in (rings of 256 changes): what it is sent is what there is, about once; not all it lacks again whenever
-// either falls behind, and again, while what it lacked is still on its way.
 @(test)
 catching_up_is_sent_once :: proc(t: ^testing.T) {
 	state := seeded(106)
@@ -3520,7 +3284,7 @@ catching_up_is_sent_once :: proc(t: ^testing.T) {
 	}
 	sim_link(&s, 0, 2)
 	up := s.links[0]
-	for _ in 0 ..< 4 { // the writing on its way to the relay, and some there
+	for _ in 0 ..< 4 {
 		sim_pass(&s, up.a, up.b)
 		sim_pass(&s, up.b, up.a)
 	}
@@ -3530,16 +3294,13 @@ catching_up_is_sent_once :: proc(t: ^testing.T) {
 	sent: u64
 	for l in s.links {
 		if l.an == 1 {
-			sent = l.b.taken // what the relay said to it
+			sent = l.b.taken
 		}
 	}
-	whole := u64(3000 * 300) // about what the rows come to, said
+	whole := u64(3000 * 300)
 	testing.expectf(t, sent < 2 * whole, "%d bytes were sent to bring level %d bytes' worth", sent, whole)
 }
 
-// A full replica taking in much from one peer, faster than its ring of changes keeps, misses only what came from that
-// peer, which it would never send back: it goes on, rather than asking for everything afresh as though it had missed
-// what it should send.
 @(test)
 missing_only_theirs_is_missing_nothing :: proc(t: ^testing.T) {
 	state := seeded(107)
@@ -3564,8 +3325,6 @@ missing_only_theirs_is_missing_nothing :: proc(t: ^testing.T) {
 	}
 }
 
-// What is queued to be sent is not queued again: a row, nor what a Fill still to come will send; but what a step undone
-// took back is, and so is what one begun has passed, and what goes first is not taken to be sent by what goes after it.
 @(test)
 queued_once :: proc(t: ^testing.T) {
 	state := seeded(108)
@@ -3575,7 +3334,7 @@ queued_once :: proc(t: ^testing.T) {
 	defer sim_destroy(&s)
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the relay's end: its peer is a full replica, to which every row may be pushed
+	at := s.links[0].b
 	list := List{1 << 32 | 5, 5}
 	key := Key{list_lo(list)[0], list_lo(list)[1], 7, 1, 2}
 	other := Key{list_lo(list)[0], list_lo(list)[1], 9, 3, 4}
@@ -3583,24 +3342,19 @@ queued_once :: proc(t: ^testing.T) {
 	push_row(at, key_row(key), false)
 	push_row(at, key_row(key), false)
 	testing.expect_value(t, len(at.tasks) - base, 1)
-	// Taken back, as by a step undone: then queued again.
 	resize(&at.tasks, base)
 	push_row(at, key_row(key), false)
 	testing.expect_value(t, len(at.tasks) - base, 1)
-	// Begun, it sent some of the row as it was then: the rest is not all of it.
 	at.tasks[base].lo = key_next(Key{key[0], key[1], 0, 0, 0})
 	push_row(at, key_row(key), false)
 	testing.expect_value(t, len(at.tasks) - base, 2)
-	// What a Fill still to come will send.
 	queue(at, false, {kind = .Fill, lo = list_lo(list), hi = list_hi(list)})
 	push_range(at, other, key_next(other), 0, false)
 	push_range(at, key, list_hi(list), 0, false)
 	testing.expect_value(t, len(at.tasks) - base, 3)
-	// But not what it has gone past.
 	at.tasks[len(at.tasks) - 1].lo = key_next(other)
 	push_range(at, key, list_hi(list), 0, false)
 	testing.expect_value(t, len(at.tasks) - base, 4)
-	// Hurried: only what goes first counts.
 	at.hurrying = true
 	push_row(at, key_row(other), true)
 	push_range(at, other, key_next(other), 0, false)
@@ -3611,9 +3365,6 @@ queued_once :: proc(t: ^testing.T) {
 	at.task_head, at.first_head = 0, 0
 }
 
-// What was done of a queue still being added to is let go of, once it is most of it: a session drained a turn at a time
-// while its peer asks more is seldom idle, and held every task it ever had, and what said where each was, until it was.
-// What is still to do is still found where it is: a row queued is not queued again, nor what a Fill still to come sends.
 @(test)
 tasks_done_let_go_of :: proc(t: ^testing.T) {
 	state := seeded(109)
@@ -3631,19 +3382,17 @@ tasks_done_let_go_of :: proc(t: ^testing.T) {
 		push_row(at, row(i), false)
 	}
 	queue(at, false, {kind = .Fill, lo = list_lo(list), hi = list_hi(list)})
-	at.task_head = base + 150 // done, as if sent, with more yet to do
-	// Its pipe full, so that nothing more is done now: only what is done is let go of.
+	at.task_head = base + 150
 	sent := len(at.out)
 	resize(&at.out, len(at.out) + OUT_HIGH + 1)
 	_ = session_output(at)
 	testing.expectf(t, len(at.tasks) == 51 && at.task_head == 0, "%d tasks held, %d of them done, of 51 still to do", len(at.tasks), at.task_head)
 	testing.expectf(t, len(at.queued[0]) <= 50, "%d rows said to be queued, of 50 still to be sent", len(at.queued[0]))
-	// What is still to do is found where it is now.
 	n := len(at.tasks)
 	push_row(at, row(170), false)
 	testing.expect_value(t, len(at.tasks), n)
 	testing.expect(t, fill_covers(at, list_lo(list), list_hi(list), false), "what a Fill still to come sends is not found")
-	push_row(at, row(10), false) // done: queued again
+	push_row(at, row(10), false)
 	testing.expect_value(t, len(at.tasks), n + 1)
 	resize(&at.out, sent)
 	clear(&at.tasks)
@@ -3653,9 +3402,6 @@ tasks_done_let_go_of :: proc(t: ^testing.T) {
 	at.fill_stale[0] ||= at.fill_ready
 }
 
-// Letting go of what was done of one queue costs what that queue holds, not what the other does: a big first sync's
-// rows in `tasks`, while windows asked meanwhile are hurried in `first`, each of whose compactions walked all of them
-// before, and had the other's index made again. Counted as work, not as time.
 @(test)
 tasks_compacted_alone :: proc(t: ^testing.T) {
 	state := seeded(110)
@@ -3668,16 +3414,16 @@ tasks_compacted_alone :: proc(t: ^testing.T) {
 	at := s.links[0].b
 	row :: proc(i: int) -> Id {return {1 << 32 | 5, u64(1000 + i)}}
 	for i in 0 ..< 5000 {
-		push_row(at, row(i), false) // still to do, in `tasks`
+		push_row(at, row(i), false)
 	}
 	sent := len(at.out)
-	resize(&at.out, len(at.out) + OUT_HIGH + 1) // its pipe full: nothing more is done now
+	resize(&at.out, len(at.out) + OUT_HIGH + 1)
 	most := 0
 	for round in 0 ..< 10 {
 		for i in 0 ..< 128 {
 			push_row(at, row(100_000 + round * 128 + i), true)
 		}
-		at.first_head = len(at.first) // done, as if sent
+		at.first_head = len(at.first)
 		at.task_head = 0
 		work := tasks_compact_work
 		_ = session_output(at)
@@ -3693,9 +3439,6 @@ tasks_compacted_alone :: proc(t: ^testing.T) {
 	at.task_head, at.first_head = 0, 0
 }
 
-// A queue drained a few at a time, never enough to be compacted, while the other stays busy, keeps no more of where its
-// tasks were than it holds; and what says where a queue's Fills are is made again only of the queue looked at. (Neon 2's
-// audit of #123: a MEDIUM and a LOW.)
 @(test)
 a_queue_emptied_keeps_nothing :: proc(t: ^testing.T) {
 	state := seeded(151)
@@ -3707,19 +3450,18 @@ a_queue_emptied_keeps_nothing :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	at := s.links[0].b
 	row :: proc(i: int) -> Id {return {1 << 32 | 5, u64(1000 + i)}}
-	push_row(at, row(0), false) // still to do, in `tasks`
+	push_row(at, row(0), false)
 	sent := len(at.out)
-	resize(&at.out, len(at.out) + OUT_HIGH + 1) // its pipe full: nothing more is done now
+	resize(&at.out, len(at.out) + OUT_HIGH + 1)
 	for round in 0 ..< 200 {
 		for i in 0 ..< 10 {
 			push_row(at, row(1 + round * 10 + i), true)
 		}
-		at.first_head = len(at.first) // done, as if sent
+		at.first_head = len(at.first)
 		_ = session_output(at)
 	}
 	testing.expectf(t, len(at.queued[1]) <= 10, "%d rows said to be queued in `first`, which is empty", len(at.queued[1]))
 
-	// Both queues' Fills to be indexed again: looking at one makes its own index again, not the other's.
 	list := List{1 << 32 | 5, 5}
 	queue(at, false, {kind = .Fill, lo = list_lo(list), hi = list_hi(list)})
 	queue(at, true, {kind = .Fill, lo = list_lo(list), hi = list_hi(list)})
@@ -3739,7 +3481,6 @@ a_queue_emptied_keeps_nothing :: proc(t: ^testing.T) {
 	at.fill_stale = {at.fill_ready, at.fill_ready}
 }
 
-// A watch compared afresh is not compared where a Fill still to come will send all of it.
 @(test)
 unfilled_only_compared :: proc(t: ^testing.T) {
 	state := seeded(109)
@@ -3756,7 +3497,7 @@ unfilled_only_compared :: proc(t: ^testing.T) {
 	at: ^Session
 	for l in s.links {
 		if l.an == 1 {
-			at = l.b // the relay's end of the second's link: the second watches it whole
+			at = l.b
 		}
 	}
 	testing.expect(t, len(at.watches) > 0)
@@ -3770,9 +3511,6 @@ unfilled_only_compared :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A row of the outbox that a Fill left off in the midst of, for want of room, stays in the outbox when what was sent of
-// it is acknowledged: the rest is still to be sent, and would otherwise be lost with the session. (Review of #16 at
-// 7803ee4, 1.)
 @(test)
 a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
 	state := seeded(123)
@@ -3781,10 +3519,10 @@ a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
 	sim_init(t, &s, full = 1, partial = 1, relays = 0, ring = 256)
 	defer sim_destroy(&s)
 	desk, dev := s.nodes[0], s.nodes[1]
-	sim_link(&s, 0, 1) // the desk dials
+	sim_link(&s, 0, 1)
 	sim_settle(&s)
 	l := s.links[0]
-	at := l.b // the partial replica's end: its peer is full, and is sent what its outbox holds
+	at := l.b
 	list := List{1 << 32 | 5, 5}
 	row := node_id(&dev.node, 1)
 	place: [24]byte
@@ -3795,7 +3533,7 @@ a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
 	dev.node.now = sim_now(&s, dev)
 	testing.expect(t, node_write(&dev.node, {{row, PLACE, .Place, node_stamp(&dev.node), place[:]}}))
 	value := make([]byte, 4096, context.temp_allocator)
-	for i in 0 ..< 120 { // a write at a time, as no segment holds them all at once where segments are small
+	for i in 0 ..< 120 {
 		testing.expect(t, node_write(&dev.node, {{row, DATA + Slot(i), .Value, node_stamp(&dev.node), value}}))
 	}
 	in_outbox :: proc(x: ^Sim_Node, row: Id) -> bool {
@@ -3803,7 +3541,6 @@ a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
 		return ok
 	}
 	testing.expect(t, in_outbox(dev, row), "the row is not in the outbox")
-	// Sent by a Fill, as after a resync, which passes over what changed and compares afresh.
 	at.cursor = dev.node.store.events.next
 	key := place_key(list, 1, row)
 	queue(at, false, {kind = .Fill, lo = key, hi = key_next(key)})
@@ -3814,7 +3551,6 @@ a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
 		left_off ||= x.kind == .Fill && x.at != {}
 	}
 	testing.expect(t, left_off, "the Fill did not leave off in the midst of the row: the test does not test")
-	// What came of it is kept, and acknowledged.
 	testing.expect(t, session_input(l.a, out))
 	testing.expect(t, node_sync(&desk.node))
 	ack := slice.clone(session_output(l.a), context.temp_allocator)
@@ -3826,8 +3562,6 @@ a_row_left_off_stays_in_the_outbox :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A Fill that answers a partial peer's watch sends it only what it still watches when each row is sent: let go of the
-// watch, and the rest is not sent. (Review of #16 at 7803ee4, 2.)
 @(test)
 a_fill_sends_only_what_is_still_watched :: proc(t: ^testing.T) {
 	state := seeded(124)
@@ -3838,13 +3572,12 @@ a_fill_sends_only_what_is_still_watched :: proc(t: ^testing.T) {
 	for i in 0 ..< 300 {
 		sim_put_big(&s, s.nodes[0], 5, u64(i), 2000)
 	}
-	sim_link(&s, 1, 0) // the partial replica dials
+	sim_link(&s, 1, 0)
 	sim_settle(&s)
-	at := s.links[0].b // the full replica's end: its peer is partial
+	at := s.links[0].b
 	testing.expect(t, !at.peer_full)
-	at.peer_took = false // as with a peer that says nothing of what it took: nothing is held to a window
+	at.peer_took = false
 	list := List{1 << 32 | 5, 5}
-	// Said to hold nothing of it: what answers is a Fill.
 	sim_watch(at, 7, list_lo(list), list_hi(list), 0, {data = true, known = true})
 	first := len(session_output(at))
 	session_sent(at, first)
@@ -3865,8 +3598,6 @@ a_fill_sends_only_what_is_still_watched :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A watch asked for over and over, said to hold nothing of what it watches, is answered by one Fill while that one is
-// still to come. (Review of #16 at 7803ee4, 2.)
 @(test)
 watched_again_is_filled_once :: proc(t: ^testing.T) {
 	state := seeded(125)
@@ -3879,7 +3610,7 @@ watched_again_is_filled_once :: proc(t: ^testing.T) {
 	}
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the relay's end: its peer is a full replica
+	at := s.links[0].b
 	list := List{1 << 32 | 5, 5}
 	fills :: proc(s: ^Session) -> (n: int) {
 		for x in s.tasks[s.task_head:] {
@@ -3898,8 +3629,6 @@ watched_again_is_filled_once :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// Whether a Fill still to come will send all of a range is known however many are queued: more than one list holds
-// (LIST_MAX), and whatever a step undone took back. (Review of #16 at 7803ee4, 3.)
 @(test)
 fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	state := seeded(126)
@@ -3909,20 +3638,19 @@ fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	defer sim_destroy(&s)
 	GAPS :: LIST_MAX + 10
 	for i in 0 ..= GAPS {
-		sim_put(&s, s.nodes[0], u64(2 * i)) // with a key it does not list between each two
+		sim_put(&s, s.nodes[0], u64(2 * i))
 	}
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the relay's end: its peer is a full replica
+	at := s.links[0].b
 	list := List{1 << 32 | 5, 5}
 	tasks :: proc(s: ^Session) -> int {
 		return len(s.tasks) - s.task_head + len(s.first) - s.first_head
 	}
-	// Listing a key between each two it holds: a range it lacks at each, in reply to a comparison begun again.
 	sim_compare_again(t, at, 1)
 	recon := make([dynamic]byte, context.temp_allocator)
 	at_ := frame_begin(&recon, .Recon)
-	write_varint(&recon, sim_compared(t, at, 1) << 1) // a reply to its comparison of the scope
+	write_varint(&recon, sim_compared(t, at, 1) << 1)
 	write_key(&recon, scope_lo(1))
 	write_key(&recon, scope_hi(1))
 	append(&recon, u8(Part.List))
@@ -3938,7 +3666,6 @@ fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	before := tasks(at)
 	testing.expect(t, session_input(at, recon[:]))
 	testing.expect_value(t, tasks(at) - before, GAPS + 1)
-	// And then that it holds nothing of the scope, over and over: one Fill, however many are before it.
 	whole := make([dynamic]byte, context.temp_allocator)
 	at_ = frame_begin(&whole, .Recon)
 	write_varint(&whole, sim_compared(t, at, 1) << 1)
@@ -3959,12 +3686,11 @@ fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	at.task_head, at.first_head = 0, 0
 	free_all(context.temp_allocator)
 
-	// A step undone takes back a Fill for which one within it was let go of: that one is still to come, and found.
 	ranges :: proc(i: int) -> (lo, hi: Key) {
 		lo = Key{1 << 32 | 5, 5, u64(10 * i), 0, 0}
 		return lo, key_next(lo)
 	}
-	queue(at, false, {kind = .Synced, watch = 999}) // under way, and no Fill
+	queue(at, false, {kind = .Synced, watch = 999})
 	small_lo, small_hi := ranges(1)
 	push_range(at, small_lo, small_hi, 0, false)
 	m := session_mark(at)
@@ -3973,7 +3699,6 @@ fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	session_restore(at, &m)
 	push_range(at, small_lo, small_hi, 0, false)
 	testing.expect_value(t, len(at.tasks), 2)
-	// Fills taken back, and their places taken by Rows: what is queued after them is found.
 	m = session_mark(at)
 	for i in 2 ..< 18 {
 		lo, hi := ranges(i)
@@ -3992,9 +3717,6 @@ fills_queued_are_all_looked_at :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A client's window begun again, as when it fell behind, is sent what it is asked for after that, though a Fill queued
-// before would send it all: that goes before what says the window begins again, and the client lets go of what came
-// of it. (Neon's review of #16 at 5c8c38b, P16R2-1.)
 @(test)
 a_window_begun_again_is_filled_after :: proc(t: ^testing.T) {
 	state := seeded(128)
@@ -4015,8 +3737,8 @@ a_window_begun_again_is_filled_after :: proc(t: ^testing.T) {
 	for &w in ui.watches {
 		testing.expect(t, w.id != 7 || w.level, "the window was never level")
 	}
-	queue(ui, false, {kind = .Fill, watch = 8, owed = true, lo = list_lo(list), hi = list_hi(list)}) // of another window
-	resync(ui) // it fell behind
+	queue(ui, false, {kind = .Fill, watch = 8, owed = true, lo = list_lo(list), hi = list_hi(list)})
+	resync(ui)
 	restart := -1
 	for x, i in ui.tasks[ui.task_head:] {
 		if x.kind == .Synced && x.restart && x.watch == 7 {
@@ -4024,7 +3746,7 @@ a_window_begun_again_is_filled_after :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, restart >= 0, "nothing says the window begins again: the test does not test")
-	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true}) // and asks for more of it
+	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true})
 	after := false
 	for x, i in ui.tasks[ui.task_head:] {
 		at := ui.task_head + i
@@ -4035,9 +3757,6 @@ a_window_begun_again_is_filled_after :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// While what says a window begins again is still to be said, a Row queued before it counts for nothing asked for after
-// it, in `first` or in `tasks`; nor is a window a client asks for taken to be level with what it says it holds, which it
-// lets go of then; but the Fill that says the window over, after it, counts. (Review of #16 at d6b8bed, 2, 3.)
 @(test)
 nothing_before_a_window_begun_again_counts :: proc(t: ^testing.T) {
 	state := seeded(129)
@@ -4064,7 +3783,6 @@ nothing_before_a_window_begun_again_counts :: proc(t: ^testing.T) {
 	push_row(ui, row, true)
 	testing.expect_value(t, len(ui.tasks), tasks + 1)
 	testing.expect_value(t, len(ui.first), first + 1)
-	// Asked for again as it was, and said to hold what it held: compared, not taken to be level.
 	mine := store_range(&x.node.store, list_lo(list), list_hi(list))
 	f: [dynamic]byte
 	defer delete(f)
@@ -4081,8 +3799,6 @@ nothing_before_a_window_begun_again_counts :: proc(t: ^testing.T) {
 	out := len(ui.out)
 	tasks = len(ui.tasks)
 	testing.expect(t, session_input(ui, f[:]))
-	// Nor compared, which would be said at once, before that: sent whole, after it, by resync's Fill, which counts.
-	// (Neon 2's review at 426440f, 1.)
 	testing.expect_value(t, len(ui.out), out)
 	testing.expect(t, fill_covers(ui, list_lo(list), list_hi(list), false), "the window was taken to be level with what the client held before it began again")
 	synced := false
@@ -4091,7 +3807,6 @@ nothing_before_a_window_begun_again_counts :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, synced, "nothing says the window asked for is level")
 	tasks = len(ui.tasks)
-	// Asked for again as it was, holding nothing: the Fill after what says it begins again sends it.
 	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true})
 	fills := 0
 	for x in ui.tasks[tasks:] {
@@ -4102,7 +3817,6 @@ nothing_before_a_window_begun_again_counts :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// All a client is told from now on, drawn as it is made.
 @(private)
 sim_said :: proc(ui: ^Session) -> []byte {
 	said := make([dynamic]byte, context.temp_allocator)
@@ -4117,8 +3831,6 @@ sim_said :: proc(ui: ^Session) -> []byte {
 	return said[:]
 }
 
-// Of what a client was told, in order: whether watch 7 was compared before it began again (if it did), how many rows
-// were sent since (or from the first) before it was first said to be level with [lo, hi), and whether it was.
 @(private)
 sim_rows_by_level :: proc(said: []byte, lo, hi: Key, restart: bool) -> (compared_before: bool, rows: int, level: bool) {
 	begun := !restart
@@ -4158,10 +3870,6 @@ sim_rows_by_level :: proc(said: []byte, lo, hi: Key, restart: bool) -> (compared
 	return compared_before, len(seen), level
 }
 
-// A window a client asks for again while what says its windows begin again is still to be said, saying what it holds of
-// it, is not compared: a Recon would be said at once, before that, and answered from what the client lets go of then,
-// and the window found level with what it was, not what it is. It is sent whole, after. (Neon 2's review of #16 at
-// 426440f, 1.)
 @(test)
 a_window_asked_for_while_begun_again_is_sent_whole :: proc(t: ^testing.T) {
 	state := seeded(135)
@@ -4178,9 +3886,8 @@ a_window_asked_for_while_begun_again_is_sent_whole :: proc(t: ^testing.T) {
 	defer session_close(ui)
 	sim_watch(ui, 7, list_lo(list), {list[0], list[1], 10, 0, 0}, 0, {data = true, live = true})
 	sim_drain(ui)
-	resync(ui) // it fell behind
+	resync(ui)
 	testing.expect(t, restart_pending(ui) >= 0, "nothing says the window begins again: the test does not test")
-	// Before that is said, it asks for all of the list, saying it holds what it held, and all of it.
 	f: [dynamic]byte
 	defer delete(f)
 	at := frame_begin(&f, .Watch)
@@ -4202,8 +3909,6 @@ a_window_asked_for_while_begun_again_is_sent_whole :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A window asked for again over more, while what was said of it as it was is still to go, is said to be level only once
-// all of it is sent: not by what was to say it of what it was, which comes after only so much. (Found with Neon 2's 1.)
 @(test)
 a_window_asked_for_over_more_is_level_once_all_is_sent :: proc(t: ^testing.T) {
 	state := seeded(136)
@@ -4219,17 +3924,13 @@ a_window_asked_for_over_more_is_level_once_all_is_sent :: proc(t: ^testing.T) {
 	ui := sim_client(&s, x)
 	defer session_close(ui)
 	sim_watch(ui, 7, list_lo(list), {list[0], list[1], 10, 0, 0}, 0, {data = true, live = true})
-	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true}) // before any of that is sent
+	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true, live = true})
 	_, rows, level := sim_rows_by_level(sim_said(ui), list_lo(list), list_hi(list), restart = false)
 	testing.expect(t, level, "the window was never said to be level with all of the list")
 	testing.expectf(t, rows == 20, "%d rows sent before the window was said to be level with all 20", rows)
 	free_all(context.temp_allocator)
 }
 
-// A Fill is listed among those still to come, whenever the index is made again: resync's, and one queued while what says
-// a window begins again is still to be said, which goes first, where nothing is looked at before it is queued. So it is
-// owed no longer once its watch is let go of. Listed before it was in its place, the index made again took it for done.
-// (Neon's review of #16 at 75115dd, P16R3-1.)
 @(test)
 a_fill_is_listed_however_the_index_was_left :: proc(t: ^testing.T) {
 	state := seeded(133)
@@ -4263,22 +3964,17 @@ a_fill_is_listed_however_the_index_was_left :: proc(t: ^testing.T) {
 		}
 		return
 	}
-	// The index to be made again, as a step undone may leave it, and the window begun again.
 	ui.fill_stale = {true, true}
 	resync(ui)
 	testing.expect(t, restart_pending(ui) >= 0, "nothing says the window begins again: the test does not test")
 	testing.expect_value(t, listed(ui, false), 1)
 	testing.expect(t, fill_covers(ui, list_lo(list), list_hi(list), false), "resync's Fill was not found to send the window")
-	// Then one that goes first, the index again to be made again: what goes first counts for nothing until the window
-	// has begun again, and is not looked at before it is queued.
 	ui.fill_stale = {true, true}
 	queue(ui, true, {kind = .Fill, watch = 7, owed = true, lo = list_lo(list), hi = list_hi(list)})
 	testing.expect_value(t, listed(ui, true), 1)
 	testing.expect_value(t, owed(ui), 2)
 	on_unwatch(ui, 7)
 	testing.expect_value(t, owed(ui), 0)
-	// And one listed as the index is made again with it there lets go of nothing: it does not lie within itself. (Taken
-	// to, it would have whatever step is undone next make the index again for nothing.)
 	ui.fill_stale = {true, true}
 	append(&ui.tasks, Task{kind = .Fill, lo = key_next(list_lo(list)), hi = list_hi(list)})
 	gen := ui.fill_gen
@@ -4289,8 +3985,6 @@ a_fill_is_listed_however_the_index_was_left :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A row whose last cell fills the room there is is sent once: nothing is left of it, and nothing says there is.
-// (Review of #16 at d6b8bed, 4.)
 @(test)
 a_row_that_just_fits_is_done :: proc(t: ^testing.T) {
 	state := seeded(130)
@@ -4298,22 +3992,20 @@ a_row_that_just_fits_is_done :: proc(t: ^testing.T) {
 	s: Sim
 	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
 	defer sim_destroy(&s)
-	sim_put(&s, s.nodes[0], 1) // a row of one cell
+	sim_put(&s, s.nodes[0], 1)
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the relay's end
+	at := s.links[0].b
 	list := List{1 << 32 | 5, 5}
 	scan := tree_scan(&s.nodes[1].node, s.nodes[1].node.shelf, list_lo(list), list_hi(list))
 	leaf, ok := tree_next(&scan)
 	testing.expect(t, ok)
 	row := key_row(leaf.key)
-	// So much waiting that its one cell fills the room.
 	pad := OUT_HIGH - 1 - (len(at.out) - at.sent)
 	resize(&at.out, len(at.out) + pad)
 	_, more := emit_run(at, row, {}, {row[0], row[1], 256 << 8, 0, 0})
 	testing.expect(t, len(at.out) - at.sent >= OUT_HIGH, "the room was not filled: the test does not test")
 	testing.expect(t, !more, "a row with nothing left of it was said to have more")
-	// And a Fill of it is not left in the midst of it, to be counted as still sending it.
 	queue(at, false, {kind = .Fill, lo = leaf.key, hi = key_next(leaf.key)})
 	resize(&at.out, len(at.out) - pad)
 	pad = OUT_HIGH - 1 - (len(at.out) - at.sent)
@@ -4327,9 +4019,6 @@ a_row_that_just_fits_is_done :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A window's last row, sent in part for want of room, its place now and its value after: what the watch was owed has
-// all come only once Synced says so, which comes after the value, as a reader that holds a row whole only then needs.
-// (SPEC §9: a row's cells may come apart.)
 @(test)
 a_last_row_sent_in_part_is_whole_by_synced :: proc(t: ^testing.T) {
 	state := seeded(132)
@@ -4339,13 +4028,12 @@ a_last_row_sent_in_part_is_whole_by_synced :: proc(t: ^testing.T) {
 	defer sim_destroy(&s)
 	x := s.nodes[0]
 	for i in 0 ..< 2 {
-		sim_put_big(&s, x, 5, u64(i), 70_000) // each more than the room there is
+		sim_put_big(&s, x, 5, u64(i), 70_000)
 	}
 	list := List{1 << 32 | 5, 5}
 	ui := sim_client(&s, x)
 	defer session_close(ui)
 	sim_drain(ui)
-	// Frames said since `from`: whether Synced of watch 7 was said, and how many bytes of cells came before it.
 	said :: proc(out: []byte) -> (synced: bool, cells: int) {
 		r := Reader{buf = out}
 		for r.pos < len(r.buf) {
@@ -4365,7 +4053,6 @@ a_last_row_sent_in_part_is_whole_by_synced :: proc(t: ^testing.T) {
 		return
 	}
 	turn :: proc(ui: ^Session, room: int) -> []byte {
-		// So much waits that only `room` is left; then what is made, all of it but that.
 		said := make([dynamic]byte, context.temp_allocator)
 		append(&said, ..ui.out[ui.sent:])
 		pad := max(0, OUT_HIGH - room - (len(ui.out) - ui.sent))
@@ -4377,14 +4064,13 @@ a_last_row_sent_in_part_is_whole_by_synced :: proc(t: ^testing.T) {
 		return said[:]
 	}
 	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true})
-	one := turn(ui, OUT_HIGH) // the first row, and no room left
+	one := turn(ui, OUT_HIGH)
 	synced, cells := said(one)
 	testing.expect(t, !synced && cells > 70_000, "the first row did not go alone")
-	two := turn(ui, 16) // room for the last row's place, and not its value
+	two := turn(ui, 16)
 	synced, cells = said(two)
 	testing.expect(t, !synced, "the window was said to be level with its last row's value still to come")
 	testing.expect(t, cells > 0 && cells < 70_000, "the last row was not sent in part: the test does not test")
-	// Then the rest, in as many turns as it takes: the value, and only after it, Synced.
 	rest := make([dynamic]byte, context.temp_allocator)
 	for _ in 0 ..< 4 {
 		append(&rest, ..turn(ui, OUT_HIGH))
@@ -4394,8 +4080,6 @@ a_last_row_sent_in_part_is_whole_by_synced :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A Fill that goes on with a row it left off in the midst of, and so fills the room, begins no other: that would go out
-// in part, its first cell now and the rest after, where whoever is shown the row would see it without them.
 @(test)
 a_row_gone_on_with_begins_no_other :: proc(t: ^testing.T) {
 	state := seeded(131)
@@ -4408,7 +4092,7 @@ a_row_gone_on_with_begins_no_other :: proc(t: ^testing.T) {
 	}
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the relay's end
+	at := s.links[0].b
 	x := &s.nodes[1].node
 	list := List{1 << 32 | 5, 5}
 	scan := tree_scan(x, x.shelf, list_lo(list), list_hi(list))
@@ -4417,10 +4101,8 @@ a_row_gone_on_with_begins_no_other :: proc(t: ^testing.T) {
 	row := key_row(one.key)
 	cells := tree_scan(x, x.cells, {row[0], row[1], 0, 0, 0}, {row[0], row[1], 256 << 8, 0, 0})
 	_, _ = tree_next(&cells)
-	last, ok := tree_next(&cells) // its value, which is left to send
+	last, ok := tree_next(&cells)
 	testing.expect(t, ok)
-	// Left off in the midst of the first row, with its value still to send, and with so much waiting that the value
-	// fills the room.
 	queue(at, false, {kind = .Fill, lo = key_next(one.key), hi = list_hi(list), row = row, at = last.key})
 	pad := OUT_HIGH - 30_000 - (len(at.out) - at.sent)
 	resize(&at.out, len(at.out) + pad)
@@ -4436,8 +4118,6 @@ a_row_gone_on_with_begins_no_other :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A row a Fill left off in the midst of is gone on with only while the peer would still keep it, as any row it reaches
-// is: once a client lets go of the window, not the rest of it. (Neon 2's review of #16 at 426440f, 2.)
 @(test)
 a_row_let_go_of_is_not_gone_on_with :: proc(t: ^testing.T) {
 	state := seeded(137)
@@ -4460,7 +4140,7 @@ a_row_let_go_of_is_not_gone_on_with :: proc(t: ^testing.T) {
 	defer session_close(ui)
 	sim_drain(ui)
 	sim_watch(ui, 7, list_lo(list), list_hi(list), 0, {data = true})
-	first := session_output(ui) // the row, as far as there is room for it
+	first := session_output(ui)
 	testing.expectf(t, len(first) < 120 * len(value), "%d bytes at once: the row was not left off in its midst, and the test does not test", len(first))
 	session_sent(ui, len(first))
 	f: [dynamic]byte
@@ -4479,11 +4159,6 @@ a_row_let_go_of_is_not_gone_on_with :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A row sent as there is room for it has for it the room live text given this turn took, as all else made beside live
-// text has (see pump): whether it is left off in its midst, and whether a row is begun after one gone on with. Else live
-// text would take the place of the rows, which it only overtakes. (So with a window that shuts as a task begins, for
-// then what it stops at is not gone on with this turn: with the window open, run_tasks, held to OUT_HIGH + bulk_more,
-// would go on with it at once.)
 @(test)
 rows_have_the_room_live_text_took :: proc(t: ^testing.T) {
 	state := seeded(134)
@@ -4496,7 +4171,7 @@ rows_have_the_room_live_text_took :: proc(t: ^testing.T) {
 	}
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the relay's end
+	at := s.links[0].b
 	took := at.peer_took
 	x := &s.nodes[1].node
 	list := List{1 << 32 | 5, 5}
@@ -4507,8 +4182,6 @@ rows_have_the_room_live_text_took :: proc(t: ^testing.T) {
 	_, _ = tree_next(&cells)
 	value, ok := tree_next(&cells)
 	testing.expect(t, ok)
-	// What a task makes with 4 KiB of room left in the pipe and a window shut by its first byte, and so much live text
-	// given beside what waits, which bulk_more says.
 	made :: proc(at: ^Session, task: Task, live: int) -> int {
 		cells_close(at)
 		session_sent(at, len(at.out) - at.sent)
@@ -4516,7 +4189,7 @@ rows_have_the_room_live_text_took :: proc(t: ^testing.T) {
 		at.peer_took = true
 		at.window.size = window_in_flight(at) - u64(live) + 1
 		from := len(at.out)
-		at.task_head = len(at.tasks) // nothing else queued
+		at.task_head = len(at.tasks)
 		queue(at, false, task)
 		at.bulk_more = live
 		_ = run_tasks(at)
@@ -4525,9 +4198,9 @@ rows_have_the_room_live_text_took :: proc(t: ^testing.T) {
 		return len(at.out) - from
 	}
 	tasks := []Task {
-		{kind = .Row, row = row}, // left off in its midst, or not
-		{kind = .Fill, lo = list_lo(list), hi = list_hi(list)}, // so too, and a row begun after
-		{kind = .Fill, lo = key_next(one.key), hi = list_hi(list), row = row, at = value.key}, // one gone on with first
+		{kind = .Row, row = row},
+		{kind = .Fill, lo = list_lo(list), hi = list_hi(list)},
+		{kind = .Fill, lo = key_next(one.key), hi = list_hi(list), row = row, at = value.key},
 	}
 	for task, i in tasks {
 		without := made(at, task, 0)
@@ -4543,12 +4216,8 @@ rows_have_the_room_live_text_took :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// Whether a Fill still to come will send all of a range is what going over every one would say, whatever is queued,
-// done, gone on with, or taken back by a step undone, and with nothing counted that goes before what says a window
-// begins again while that is still to be said.
 @(test)
 fills_covered_as_all_would_say :: proc(t: ^testing.T) {
-	// So many worlds of so many steps each: ./x sim asks for more.
 	first, seeds := #config(ZSP_FIRST_SEED, 0), max(50, #config(ZSP_SEEDS, 6))
 	for seed in first ..< first + seeds {
 		fills_covered_world(t, u64(seed))
@@ -4564,7 +4233,7 @@ fills_covered_world :: proc(t: ^testing.T, seed: u64) {
 	defer sim_destroy(&s)
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the relay's end: its peer is a full replica
+	at := s.links[0].b
 	key :: proc(i: int) -> Key {
 		return {1 << 32 | 5, 5, u64(i), 0, 0}
 	}
@@ -4573,7 +4242,6 @@ fills_covered_world :: proc(t: ^testing.T, seed: u64) {
 		return key(a), key(a + 1 + rand.int_max(min(64 - a, 1 + rand.int_max(64))))
 	}
 	every :: proc(s: ^Session, lo, hi: Key, first: bool) -> bool {
-		// Nothing before what says a window begins again counts while that is still to be said: in `first`, nothing.
 		barrier := -1
 		for x, i in s.tasks[s.task_head:] {
 			if x.kind == .Synced && x.restart {
@@ -4610,7 +4278,6 @@ fills_covered_world :: proc(t: ^testing.T, seed: u64) {
 		case 6:
 			queue(at, rand.int_max(2) == 0, {kind = .Row, row = {1 << 32, u64(rand.int_max(1000))}})
 		case 7, 8:
-			// The one under way goes on, or is done: of `first` while there is any, as run_tasks does.
 			first := at.first_head < len(at.first)
 			list, head := &at.tasks, &at.task_head
 			if first {
@@ -4635,20 +4302,18 @@ fills_covered_world :: proc(t: ^testing.T, seed: u64) {
 			}
 			session_restore(at, &m)
 		case 10:
-			// What says a window begins again, and the Fill after it, as resync queues them.
 			lo, hi := range()
 			queue_begun_again(at, 1, lo, hi)
 		case:
 			lo, hi := range()
 			first := rand.int_max(3) == 0
 			testing.expectf(t, fill_covers(at, lo, hi, first) == every(at, lo, hi, first), "seed %d: covered %v, %v going over every one", seed, fill_covers(at, lo, hi, first), every(at, lo, hi, first))
-			// And every Fill still to come is listed as one (fills_pending), as on_unwatch and recon_unfilled need.
 			for which in 0 ..< 2 {
 				list, head := at.tasks[:], at.task_head
 				if which == 1 {
 					list, head = at.first[:], at.first_head
 				}
-				pending, j := fills_pending(at, which == 1), 0 // in order, as they were queued
+				pending, j := fills_pending(at, which == 1), 0
 				for x, i in list[head:] {
 					if x.kind == .Fill {
 						for j < len(pending) && pending[j] < head + i {
@@ -4666,20 +4331,18 @@ fills_covered_world :: proc(t: ^testing.T, seed: u64) {
 	at.task_head, at.first_head = 0, 0
 }
 
-// A way between two sessions as a network is: so many bytes a round at most, arriving so many rounds after they went.
 @(private)
 Sim_Way :: struct {
 	line:   [dynamic]Sim_Held,
-	queued: int, // bytes on the way, not yet arrived
+	queued: int,
 }
 
 @(private)
 Sim_Held :: struct {
-	due:   int, // the round from which it may arrive
+	due:   int,
 	bytes: []byte,
 }
 
-// What the session has to say goes onto the way, all of it, as onto a socket that takes it.
 @(private)
 sim_way_send :: proc(from: ^Session, way: ^Sim_Way, round, latency: int) {
 	out := session_output(from)
@@ -4690,7 +4353,6 @@ sim_way_send :: proc(from: ^Session, way: ^Sim_Way, round, latency: int) {
 	}
 }
 
-// And comes off it, so many bytes a round, in order.
 @(private)
 sim_way_deliver :: proc(way: ^Sim_Way, to: ^Session, round, rate: int) {
 	budget := rate
@@ -4719,8 +4381,6 @@ sim_way_destroy :: proc(way: ^Sim_Way) {
 	delete(way.line)
 }
 
-// A full replica brought level over a slow way (8 KiB a round of 10 ms, 150 ms each way: 10 MB takes some 1,200 rounds): whether a window its client
-// asks for meanwhile is answered soon, and when it holds everything.
 @(private)
 slow_way_run :: proc(t: ^testing.T, held: bool) -> (answered, whole: int) {
 	state := seeded(112)
@@ -4734,7 +4394,7 @@ slow_way_run :: proc(t: ^testing.T, held: bool) -> (answered, whole: int) {
 		sim_put_big(&s, big, 5, u64(i), 2000)
 	}
 	sim_link(&s, 1, 0)
-	l := s.links[0] // fresh dials: l.a is its, l.b the other's
+	l := s.links[0]
 	ui := sim_client(&s, fresh)
 	defer session_close(ui)
 	up, down: Sim_Way
@@ -4746,7 +4406,7 @@ slow_way_run :: proc(t: ^testing.T, held: bool) -> (answered, whole: int) {
 		big.node.now = sim_now(&s, big)
 		fresh.node.now = sim_now(&s, fresh)
 		if !held {
-			l.a.peer_took, l.b.peer_took = false, false // as with a peer that says nothing of what it took
+			l.a.peer_took, l.b.peer_took = false, false
 		}
 		sim_way_send(l.a, &up, round, 15)
 		sim_way_send(l.b, &down, round, 15)
@@ -4772,9 +4432,6 @@ slow_way_run :: proc(t: ^testing.T, held: bool) -> (answered, whole: int) {
 	return
 }
 
-// What is made for a peer is held to a window, so that a window asked for in the midst of bringing it level goes ahead
-// of what was made before, within a few round trips, rather than after all that lay on the way; and so that it is
-// brought level no later.
 @(test)
 held_to_a_window :: proc(t: ^testing.T) {
 	answered, whole := slow_way_run(t, held = true)
@@ -4784,8 +4441,6 @@ held_to_a_window :: proc(t: ^testing.T) {
 	testing.expectf(t, whole >= 0 && f64(whole) <= 1.05 * f64(whole_unheld), "brought level in %d rounds, %d without a window", whole, whole_unheld)
 }
 
-// Both ends count the same bytes: a sender, once all is said, is said to have had all it made taken; and one whose
-// peer says nothing of what it took holds nothing back, and is sent no Took.
 @(test)
 took_counts_alike :: proc(t: ^testing.T) {
 	state := seeded(110)
@@ -4807,7 +4462,6 @@ took_counts_alike :: proc(t: ^testing.T) {
 		testing.expect_value(t, l.a.acked, window_made(l.a))
 		testing.expect_value(t, l.b.acked, window_made(l.b))
 	}
-	// One that says nothing of what it took.
 	l := s.links[0]
 	l.b.peer_took = false
 	l.b.window.size = WINDOW_MIN
@@ -4820,9 +4474,6 @@ took_counts_alike :: proc(t: ^testing.T) {
 	testing.expect_value(t, l.b.took_out, before)
 }
 
-// A relay does not sleep owing a peer word of what it took, which it holds what it sends to a window by; and woken, it
-// goes on saying what it takes to a peer that says what it took. It may sleep with what it sent yet to be said to have
-// come: woken, that much is yet to be said, and what the peer says of it is taken for it, not for what is sent after.
 @(test)
 sleeps_having_said_what_it_took :: proc(t: ^testing.T) {
 	state := seeded(113)
@@ -4833,10 +4484,9 @@ sleeps_having_said_what_it_took :: proc(t: ^testing.T) {
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
 	l := s.links[0]
-	at := l.b // the relay's end
+	at := l.b
 	saved := make([dynamic]byte, context.temp_allocator)
 	testing.expect(t, session_save(at, &saved))
-	// Something comes, which asks for nothing back, and is taken in, but not yet said to have been.
 	f: [dynamic]byte
 	defer delete(f)
 	frame := frame_begin(&f, .Unwatch)
@@ -4850,10 +4500,9 @@ sleeps_having_said_what_it_took :: proc(t: ^testing.T) {
 		testing.expect(t, session_input(to, out))
 		session_sent(from, len(out))
 	}
-	exchange(t, at, l.a) // it says so
+	exchange(t, at, l.a)
 	clear(&saved)
 	testing.expect(t, session_save(at, &saved))
-	// Cells come, are kept, and are acknowledged: and it may sleep before the peer says that has come.
 	sim_put(&s, s.nodes[0], 2)
 	exchange(t, l.a, at)
 	testing.expect(t, node_sync(&s.nodes[1].node))
@@ -4869,8 +4518,7 @@ sleeps_having_said_what_it_took :: proc(t: ^testing.T) {
 	if ok {
 		testing.expect(t, revived.peer_took)
 		testing.expect_value(t, window_in_flight(revived), in_flight)
-		testing.expect_value(t, revived.window.held, 0) // nothing timed: a round trip across a sleep is not the way's
-		// The peer says it took it: and then nothing is on its way.
+		testing.expect_value(t, revived.window.held, 0)
 		took: [dynamic]byte
 		defer delete(took)
 		at := frame_begin(&took, .Took)
@@ -4883,8 +4531,6 @@ sleeps_having_said_what_it_took :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// What is not a frame, before anything is agreed, fails the session, and does nothing more: it is not walked as frames
-// to see what of it is of Took frames, by lengths that would lead backwards, or nowhere.
 @(test)
 nonsense_is_not_walked :: proc(t: ^testing.T) {
 	state := seeded(114)
@@ -4893,9 +4539,9 @@ nonsense_is_not_walked :: proc(t: ^testing.T) {
 	sim_init(t, &s, full = 1, partial = 0, relays = 1, ring = 256)
 	defer sim_destroy(&s)
 	for bytes in ([][]byte{
-		{0x80, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00}, // a length of 2^64 - 256
-		{0xf6, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00}, // of 2^64 - 10
-		{0xfb, 0xff, 0xff, 0xff, 0x0f, 0x00}, // of 2^32 - 5
+		{0x80, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00},
+		{0xf6, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00},
+		{0xfb, 0xff, 0xff, 0xff, 0x0f, 0x00},
 		{0x00, 0x12, 0x01, 0x00},
 	}) {
 		x := session_open(&s.nodes[1].node, .Peer, false)
@@ -4905,7 +4551,6 @@ nonsense_is_not_walked :: proc(t: ^testing.T) {
 	}
 }
 
-// One whose peer says nothing of what it took sleeps as ever: it owes no word of what it took, which it does not say.
 @(test)
 sleeps_beside_a_peer_that_says_nothing_of_it :: proc(t: ^testing.T) {
 	state := seeded(115)
@@ -4924,8 +4569,6 @@ sleeps_beside_a_peer_that_says_nothing_of_it :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A watch compared afresh is compared where a Fill for another watch is still to come: that says nothing of this one,
-// nor is what says this one is level queued after it.
 @(test)
 another_watchs_fill_says_nothing :: proc(t: ^testing.T) {
 	state := seeded(116)
@@ -4955,8 +4598,6 @@ another_watchs_fill_says_nothing :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A Fill this end queued as a watcher, of its own watch, says nothing of the peer's watch of the same number, though it
-// is 0; nor does one queued for a watch since let go of, of a watch by the same name after.
 @(test)
 fills_are_owed_by_name_and_standing :: proc(t: ^testing.T) {
 	state := seeded(117)
@@ -4969,7 +4610,7 @@ fills_are_owed_by_name_and_standing :: proc(t: ^testing.T) {
 	}
 	sim_link(&s, 1, 0)
 	sim_settle(&s)
-	at := s.links[0].b // the first's end; the second dialled
+	at := s.links[0].b
 	list := List{1 << 32 | 5, 5}
 	find :: proc(s: ^Session, id: u64) -> ^Watch {
 		for &w in s.watches {
@@ -4979,7 +4620,6 @@ fills_are_owed_by_name_and_standing :: proc(t: ^testing.T) {
 		}
 		return nil
 	}
-	// The peer's watch 0, and a Fill of this end's own, as a watcher, also numbered 0.
 	sim_watch(at, 0, list_lo(list), list_hi(list), 0, {data = true})
 	for len(session_output(at)) > 0 {
 		session_sent(at, len(session_output(at)))
@@ -4990,7 +4630,6 @@ fills_are_owed_by_name_and_standing :: proc(t: ^testing.T) {
 	testing.expect(t, len(at.out) > before, "a Fill of this end's own watch 0 was taken for the peer's")
 	clear(&at.tasks)
 	at.task_head = 0
-	// The peer's watch 5, let go of with its Fill still to come, and asked for again.
 	sim_watch(at, 5, list_lo(list), list_hi(list), 0, {data = true})
 	f: [dynamic]byte
 	defer delete(f)
@@ -5006,9 +4645,6 @@ fills_are_owed_by_name_and_standing :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A client's session that falls behind the ring as its replica takes in, from a peer, more than the ring holds, of
-// what lies in none of its windows, missed nothing it would have been told: it goes on, rather than have what it shows
-// said over whole, as a text it shows would be, every time. Had anything fallen off that lay in a window, it is.
 @(test)
 behind_on_what_it_never_sees :: proc(t: ^testing.T) {
 	state := seeded(118)
@@ -5054,10 +4690,6 @@ behind_on_what_it_never_sees :: proc(t: ^testing.T) {
 	testing.expect(t, drained(ui) > 20_000, "what it shows was not said over, though something in it changed")
 }
 
-// A replica with an outbox, partial or becoming so, dialled by a full peer, that writes again what it sent while the
-// peer's acknowledgment of it is on its way, sends it: as it would to a full peer it dialled, at once, whatever window of
-// the peer's it lies in or none; and, should the ring let go of it first, again, for it is not known to have been sent.
-// Neither is taken out of the outbox when what came before is acknowledged. (Review 4 of the window, 1; review 5, 1.)
 @(test)
 dialled_outbox_survives_the_ring :: proc(t: ^testing.T) {
 	for way in 0 ..< 4 {
@@ -5076,15 +4708,14 @@ dialled_outbox_survives_the_ring :: proc(t: ^testing.T) {
 		leaf, _ := tree_next(&scan)
 		row := key_row(leaf.key)
 		if way % 2 == 0 {
-			sim_restart(&s, dev, full = false) // becoming partial
+			sim_restart(&s, dev, full = false)
 		}
 		overflow := way < 2
-		sim_link(&s, 0, 1) // the desk dials
+		sim_link(&s, 0, 1)
 		l := s.links[0]
 		has :: proc(x: ^Sim_Node, row: Id) -> bool {
 			return row_print(&x.node.store, row) != {}
 		}
-		// Until the desk has the row; and what it says of it, its acknowledgment, waits.
 		for _ in 0 ..< 1000 {
 			sim_pass(&s, l.a, l.b)
 			sim_pass(&s, l.b, l.a)
@@ -5109,9 +4740,6 @@ dialled_outbox_survives_the_ring :: proc(t: ^testing.T) {
 	}
 }
 
-// A client that says it is a full replica is not taken for one: only a peer may be. Else a partial replica would send it
-// its outbox, and take out of it whatever the client acknowledged, never to reach a full replica. (Review 6 of the
-// window: peer_full, given weight on any session of a replica with an outbox.)
 @(test)
 a_client_is_no_replica :: proc(t: ^testing.T) {
 	state := seeded(120)
@@ -5127,7 +4755,7 @@ a_client_is_no_replica :: proc(t: ^testing.T) {
 	hello: [dynamic]byte
 	defer delete(hello)
 	at := frame_begin(&hello, .Hello)
-	append(&hello, VERSION, 1) // a full replica, it says
+	append(&hello, VERSION, 1)
 	zero: Key32
 	append(&hello, ..zero[:])
 	write_varint(&hello, 0)
@@ -5138,7 +4766,6 @@ a_client_is_no_replica :: proc(t: ^testing.T) {
 	testing.expect(t, ui.ready, "the client was not let in")
 	testing.expect(t, !ui.peer_full, "a client was taken for a full replica")
 	testing.expect_value(t, len(ui.unacked), 0)
-	// Nor told of what it watches nothing of, as a full replica is.
 	for len(session_output(ui)) > 0 {
 		session_sent(ui, len(session_output(ui)))
 	}
@@ -5146,9 +4773,6 @@ a_client_is_no_replica :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(session_output(ui)), 0)
 }
 
-// Woken with what was sent before a sleep yet to be said to have come, a relay times nothing until it has: what the peer
-// says of that, said after what is sent next, would be taken for what was delivered in a round trip of it. Nor does it
-// sleep with more on its way than it would take back. (Review 9 of the window, 1, 3.)
 @(test)
 woken_times_only_what_is_sent_after :: proc(t: ^testing.T) {
 	state := seeded(121)
@@ -5159,7 +4783,7 @@ woken_times_only_what_is_sent_after :: proc(t: ^testing.T) {
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
 	l := s.links[0]
-	at := l.b // the relay's end
+	at := l.b
 	out := session_output(l.a)
 	testing.expect(t, session_input(at, slice.clone(out, context.temp_allocator)))
 	session_sent(l.a, len(out))
@@ -5193,7 +4817,6 @@ woken_times_only_what_is_sent_after :: proc(t: ^testing.T) {
 		frame_end(&f, at)
 		testing.expect(t, session_input(s, f[:]))
 	}
-	// Something small goes once it wakes, before word of what went before.
 	relay.now = 2000
 	session_post(revived, u8(Message.Presence), {})
 	small := len(session_output(revived))
@@ -5205,17 +4828,12 @@ woken_times_only_what_is_sent_after :: proc(t: ^testing.T) {
 	took(t, revived, u64(small))
 	testing.expect_value(t, revived.window.rate, 0)
 	testing.expect_value(t, revived.window.size, 0)
-	// What is sent once that has come is timed.
 	session_post(revived, u8(Message.Presence), {})
 	session_sent(revived, len(session_output(revived)))
 	testing.expect_value(t, revived.window.held, 1)
 	free_all(context.temp_allocator)
 }
 
-// What the peer counts, as the host takes it, is less than before while less has been taken of what was made than a Took
-// frame made with it, that being counted out whole as it is made: the most it was is kept, so that what is timed next
-// is not taken to begin before it.
-// (Review 9 of the window, 2.)
 @(test)
 counted_goes_on :: proc(t: ^testing.T) {
 	state := seeded(122)
@@ -5231,13 +4849,13 @@ counted_goes_on :: proc(t: ^testing.T) {
 	out := session_output(l.a)
 	testing.expect(t, session_input(at, slice.clone(out, context.temp_allocator)))
 	session_sent(l.a, len(out))
-	session_post(at, u8(Message.Presence), {}) // something counted, and then what it took, which is not
+	session_post(at, u8(Message.Presence), {})
 	before := at.took_out
 	out = session_output(at)
 	took := int(at.took_out - before)
 	testing.expect(t, took > 1 && len(out) > took, "no Took after something else")
 	most := at.window.counted
-	session_sent(at, 1) // less than the Took frame, which is counted out whole already
+	session_sent(at, 1)
 	testing.expect(t, at.taken - min(at.took_out, at.taken) < most, "what the peer counts was not less for a while")
 	testing.expect(t, at.window.counted >= most, "what the peer counts went back")
 	session_sent(at, len(out) - 1)
@@ -5257,7 +4875,6 @@ clear_used :: proc(n: ^Node) {
 	}
 }
 
-// Forgets what is in the outbox, as a store kept before full replicas kept one would never have had it.
 @(private)
 clear_map_outbox :: proc(n: ^Node) {
 	keys := make([dynamic]Key, context.temp_allocator)
@@ -5270,8 +4887,6 @@ clear_map_outbox :: proc(n: ^Node) {
 	}
 }
 
-// Stops a device cleanly, its store checkpointed, and starts it again, as a full replica or a partial one; and, if
-// `older`, as though its store had been kept by a node that knew nothing of the tail of its header.
 @(private)
 sim_restart :: proc(s: ^Sim, x: ^Sim_Node, full: bool, older := false) {
 	i := 0

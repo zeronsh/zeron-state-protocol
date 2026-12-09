@@ -1,7 +1,6 @@
 --!strict
 --!native
 --!optimize 2
--- FIPS 180-4, for naming lists and documents. Nothing secret passes through here twice. Called, it hashes a string.
 
 local K = buffer.create(256)
 do
@@ -15,7 +14,6 @@ do
 			end
 		end
 		if prime then
-			-- The first 32 bits of the fraction of its cube root, by integer bisection.
 			local lo, hi = 0, 4294967296
 			local whole = math.floor(n ^ (1 / 3) + 1e-9)
 			while hi - lo > 1 do
@@ -37,7 +35,6 @@ end
 local W = buffer.create(256)
 local rr, bx, ba, bn = bit32.rrotate, bit32.bxor, bit32.band, bit32.bnot
 
--- The state, as eight words, taken through the 64-byte blocks of `data` from `from` to `to`.
 local function blocks(state: buffer, data: buffer, from: number, to: number)
 	local h0, h1, h2, h3 = buffer.readu32(state, 0), buffer.readu32(state, 4), buffer.readu32(state, 8), buffer.readu32(state, 12)
 	local h4, h5, h6, h7 = buffer.readu32(state, 16), buffer.readu32(state, 20), buffer.readu32(state, 24), buffer.readu32(state, 28)

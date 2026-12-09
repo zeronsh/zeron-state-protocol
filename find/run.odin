@@ -6,10 +6,6 @@ import "core:math"
 import "core:slice"
 import "../zsp"
 
-// Answering from the index. How many rows each part of a question holds for is known before anything is read,
-// exactly, so the part that leaves least is done first, and the rest are asked of what it leaves.
-
-// Has the index keep whatever a question needs. Level with the store, please.
 query_prepare :: proc(x: ^Index, q: ^Query) {
 	pred_prepare(x, q.scope, &q.where_)
 	for &s in q.order {
@@ -25,7 +21,6 @@ query_prepare :: proc(x: ^Index, q: ^Query) {
 	index_want_scope(x, q.scope)
 }
 
-// Says that a question is asking of its columns, or no longer is.
 query_uses :: proc(q: ^Query, by: int) {
 	preds :: proc(p: ^Pred, by: int) {
 		if p.held != nil {
@@ -48,7 +43,6 @@ query_uses :: proc(q: ^Query, by: int) {
 	}
 }
 
-// Whether all that a question needs is whole.
 @(require_results)
 query_ready :: proc(x: ^Index, q: ^Query) -> bool {
 	ready :: proc(x: ^Index, scope: zsp.Scope, p: ^Pred) -> bool {
@@ -74,7 +68,6 @@ query_ready :: proc(x: ^Index, q: ^Query) -> bool {
 	return true
 }
 
-// Grave and place slots (< DATA): a row coming or going, or changing list, can affect any predicate.
 @(private)
 EXIST_SLOTS :: Slots{0xffff, 0, 0, 0}
 
@@ -124,9 +117,6 @@ pred_prepare :: proc(x: ^Index, scope: zsp.Scope, p: ^Pred) {
 	}
 }
 
-// ---------------------------------------------------------------- how many
-
-// A range of keys that has in it every value a predicate can hold for.
 @(private)
 leaf_span :: proc(p: ^Pred) -> (lo, hi: Key) {
 	lo, hi = KEY_MIN, KEY_MAX
@@ -157,14 +147,12 @@ leaf_span :: proc(p: ^Pred) -> (lo, hi: Key) {
 	return
 }
 
-// Seconds as the keys of row ids: as many as there may be rows of, the rest judged one by one. What is not a number
-// comes after every number, as its key does, and so after every row.
 @(private)
 created_span :: proc(p: ^Pred) -> (lo, hi: Key) {
 	to :: proc(k: Key) -> Key {
 		v := key_number(k)
 		if v != v {
-			return KEY_MAX if k.hi >> 63 != 0 else KEY_MIN // a key past every number's, or before
+			return KEY_MAX if k.hi >> 63 != 0 else KEY_MIN
 		}
 		if !(v > 0) {
 			return KEY_MIN
@@ -174,7 +162,7 @@ created_span :: proc(p: ^Pred) -> (lo, hi: Key) {
 	lo, hi = leaf_span(p)
 	lo = to(lo) if lo != KEY_MIN else KEY_MIN
 	if lo == KEY_MAX {
-		return KEY_MAX, KEY_MIN // from past every row: none
+		return KEY_MAX, KEY_MIN
 	}
 	if hi != KEY_MAX {
 		k := to(hi)
@@ -183,7 +171,6 @@ created_span :: proc(p: ^Pred) -> (lo, hi: Key) {
 	return
 }
 
-// At most how many rows a predicate holds for.
 @(private)
 pred_most :: proc(s: ^Scope, p: ^Pred) -> int {
 	x := s.x
@@ -248,7 +235,6 @@ pred_most :: proc(s: ^Scope, p: ^Pred) -> int {
 	return all
 }
 
-// A word asked for just as it is.
 @(private)
 word_plain :: proc(w: ^Word_Query, i: int) -> bool {
 	f := w.flags
@@ -261,9 +247,6 @@ word_span :: proc(w: ^Word) -> (lo, hi: Key) {
 	return leaf_span(&p)
 }
 
-// ---------------------------------------------------------------- which
-
-// The rows a predicate holds for.
 @(require_results)
 pred_rows :: proc(s: ^Scope, p: ^Pred) -> (out: Set) {
 	x := s.x
@@ -311,8 +294,6 @@ pred_rows :: proc(s: ^Scope, p: ^Pred) -> (out: Set) {
 				return
 			}
 			most := part.most if !part.not else pred_most(s, part.p)
-			// To ask it of each row that is left, or to find all that it holds for? Never the first where it joins: a
-			// join asked row by row asks again of every row that reaches the same ones, and joined again, again.
 			if most / ASK_COST > out.count && !pred_joins(part.p) {
 				gone: [dynamic]u32
 				defer delete(gone)
@@ -385,7 +366,6 @@ pred_rows :: proc(s: ^Scope, p: ^Pred) -> (out: Set) {
 		other := index_scope(x, p.scope)
 		some := pred_rows(other, &p.kids[0])
 		defer set_destroy(&some)
-		// Those referring lie together, by whom they refer to.
 		c := cursor_make(x, p.held.by_key, context.allocator)
 		defer cursor_destroy(&c)
 		cursor_seek(&c, {u64(s.id) << 32, 0})
@@ -421,7 +401,6 @@ pred_rows :: proc(s: ^Scope, p: ^Pred) -> (out: Set) {
 	return
 }
 
-// Asking a row a question from the index costs about as much as reading so many entries in a row.
 @(private)
 ASK_COST :: #config(ZSP_FIND_ASK, 64)
 
@@ -437,7 +416,6 @@ Gather :: struct {
 leaf_rows :: proc(s: ^Scope, p: ^Pred) -> Set {
 	x := s.x
 	if p.held == nil {
-		// The time a row was made is in its id.
 		g := Gather{s = s, p = p}
 		lo, hi := created_span(p)
 		tree_each(x, s.ids, lo, hi, &g, proc(data: rawptr, e: ^Entry) {
@@ -469,9 +447,8 @@ leaf_rows :: proc(s: ^Scope, p: ^Pred) -> Set {
 	} else {
 		lo, hi := leaf_span(p)
 		if p.op == .Range && ((p.range.has_lo && lo == KEY_MAX) || (p.range.has_hi && p.range.hi.key == KEY_MAX)) {
-			tree_each(x, p.held.by_key, lo, KEY_MAX, &g, each) // no key lies beyond, to part those there from
+			tree_each(x, p.held.by_key, lo, KEY_MAX, &g, each)
 		} else if p.op == .Range || p.op == .Exists {
-			// Only what lies at a bound needs judging; all that lies between holds.
 			inner_lo, inner_hi := lo, hi
 			if p.range.has_lo {
 				inner_lo = key_next(lo)
@@ -499,7 +476,6 @@ leaf_rows :: proc(s: ^Scope, p: ^Pred) -> Set {
 	return g.out
 }
 
-// What the cells themselves say: of `r`, where given, which holds what has been read of the row already.
 @(private)
 row_cells :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row = nil) -> bool {
 	r := r
@@ -517,8 +493,6 @@ row_cells :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row = nil) -> bool {
 	return leaf_cells(p, r)
 }
 
-// Whether a predicate holds for one row: each of its cells read once, however many leaves ask of it, and what a join
-// reaches asked once, however many ways it is reached. Temporary memory.
 @(require_results)
 pred_holds :: proc(s: ^Scope, p: ^Pred, row: u32) -> bool {
 	h := Holds{work = -1}
@@ -526,8 +500,6 @@ pred_holds :: proc(s: ^Scope, p: ^Pred, row: u32) -> bool {
 	return row_holds(s, p, row, &r, &h)
 }
 
-// The same, doing no more than `work` (each part asked, each referrer gone over, counting one): ok false if that was
-// not enough. Says how much it did.
 @(require_results)
 pred_holds_within :: proc(s: ^Scope, p: ^Pred, row: u32, work: int) -> (holds, ok: bool, used: int) {
 	h := Holds{work = work}
@@ -536,7 +508,6 @@ pred_holds_within :: proc(s: ^Scope, p: ^Pred, row: u32, work: int) -> (holds, o
 	return holds && !h.over, !h.over, work - h.work
 }
 
-// Whether a predicate joins another scope, or this one again, anywhere in it.
 @(private)
 pred_joins :: proc(p: ^Pred) -> bool {
 	if p.op == .Ref || p.op == .Back {
@@ -550,15 +521,13 @@ pred_joins :: proc(p: ^Pred) -> bool {
 	return false
 }
 
-// What asking a row of a predicate has found of what its joins reach, and may yet do.
 @(private)
 Holds :: struct {
-	known: map[[2]uintptr]bool, // whether the part of a join holds, by the part and the row of its scope
-	work:  int, // left; -1: as much as it takes
-	over:  bool, // it ran out, and what was said means nothing
+	known: map[[2]uintptr]bool,
+	work:  int,
+	over:  bool,
 }
 
-// Whether the inner part of a join holds for a row of its scope: asked once, however many ways it is reached.
 @(private)
 joined_holds :: proc(s: ^Scope, p: ^Pred, row: u32, h: ^Holds) -> bool {
 	key := [2]uintptr{uintptr(p), uintptr(row)}
@@ -686,9 +655,6 @@ row_holds :: proc(s: ^Scope, p: ^Pred, row: u32, r: ^Row, h: ^Holds) -> bool {
 	return false
 }
 
-// ---------------------------------------------------------------- words
-
-// The keys of the lexicon that a word asked for may be. Temporary memory.
 @(private)
 word_keys :: proc(h: ^Held, w: ^Word_Query, i: int) -> []Key {
 	out := make([dynamic]Key, context.temp_allocator)
@@ -717,7 +683,6 @@ word_keys :: proc(h: ^Held, w: ^Word_Query, i: int) -> []Key {
 		for n > 0 && b[n - 1] == 0 {
 			n -= 1
 		}
-		// A word that fills its key may go on: whether it answers is then for the text to say.
 		if n == 16 || word_answers(l.w, l.i, b[:n]) {
 			append(l.out, e.key)
 		}
@@ -725,7 +690,6 @@ word_keys :: proc(h: ^Held, w: ^Word_Query, i: int) -> []Key {
 	return out[:]
 }
 
-// Whether what postings say of a word is all there is to it.
 @(private)
 word_sure :: proc(h: ^Held, w: ^Word_Query, i: int, keys: []Key) -> bool {
 	asked := &w.words[i]
@@ -740,7 +704,6 @@ word_sure :: proc(h: ^Held, w: ^Word_Query, i: int, keys: []Key) -> bool {
 	return true
 }
 
-// Texts that have any of these words. `sums` gathers what each makes a text worth.
 @(private)
 word_texts :: proc(h: ^Held, keys: []Key) -> Set {
 	out: Set
@@ -859,9 +822,6 @@ match_holds :: proc(s: ^Scope, p: ^Pred, row: u32) -> bool {
 	return w.mode != .Any
 }
 
-// ---------------------------------------------------------------- how well
-
-// Every Match that counts towards how well a row answers.
 @(private)
 pred_matches :: proc(p: ^Pred, out: ^[dynamic]^Pred) {
 	#partial switch p.op {
@@ -874,8 +834,6 @@ pred_matches :: proc(p: ^Pred, out: ^[dynamic]^Pred) {
 	}
 }
 
-// How well rows answer (BM25): words count for more the rarer they are and the shorter the text, and for less
-// the more often they are said.
 @(private)
 rows_scores :: proc(s: ^Scope, q: ^Query, rows: ^Set, scores: ^map[u32]f32, match_keys: ^map[^Pred]Match_Keys = nil) {
 	matches := make([dynamic]^Pred, context.temp_allocator)
@@ -907,7 +865,6 @@ rows_scores :: proc(s: ^Scope, q: ^Query, rows: ^Set, scores: ^map[u32]f32, matc
 				}
 			}
 		}
-		// A word asked for twice counts twice; one that answers two ways, once for each.
 		one := rows.count * len(keys) * 8 < postings
 		texts := make(map[u32]Scored)
 		defer delete(texts)
@@ -952,7 +909,7 @@ rows_scores :: proc(s: ^Scope, q: ^Query, rows: ^Set, scores: ^map[u32]f32, matc
 @(private)
 Scored :: struct {
 	row:   u32,
-	size:  f32, // how long the text is, against the others
+	size:  f32,
 	worth: f32,
 }
 
@@ -962,8 +919,6 @@ worth :: proc(often: u64, size: f32) -> f32 {
 	return n * 2.2 / (n + 1.2 * size)
 }
 
-// ---------------------------------------------------------------- in what order
-
 Hit :: struct {
 	row:   u32,
 	id:    zsp.Id,
@@ -971,7 +926,6 @@ Hit :: struct {
 }
 
 
-// What a row is ordered by: its first value that way, or that it has none, which is last either way.
 @(private)
 Sort_Key :: struct {
 	using value: Value,
@@ -1002,8 +956,6 @@ sort_keys :: proc(s: ^Scope, q: ^Query, hit: ^Hit) -> []Sort_Key {
 	return keys
 }
 
-// Less than zero when `a` comes first. Made in the same breath, the earlier id comes first, unless it is asked
-// otherwise.
 @(private)
 sorted_compare :: proc(s: ^Scope, q: ^Query, a, b: ^Sorted) -> int {
 	for &o, i in q.order {
@@ -1042,7 +994,6 @@ sorted_compare :: proc(s: ^Scope, q: ^Query, a, b: ^Sorted) -> int {
 	return -1 if id_less(a.hit.id, b.hit.id) else 1 if id_less(b.hit.id, a.hit.id) else 0
 }
 
-// Values whose keys are alike, in full.
 @(private)
 long_compare :: proc(s: ^Scope, o: ^Sort, a, b: zsp.Id) -> int {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -1075,11 +1026,9 @@ rank :: proc(s: ^Scope, q: ^Query, all: []Sorted) {
 	})
 }
 
-// So few rows are best put in order.
 @(private)
 WALK :: #config(ZSP_FIND_WALK, 64)
 
-// A stretch of the rows, in order. Temporary memory.
 @(require_results)
 query_page :: proc(s: ^Scope, q: ^Query, rows: ^Set, match_keys: ^map[^Pred]Match_Keys = nil) -> []Hit {
 	out := make([dynamic]Hit, context.temp_allocator)
@@ -1094,7 +1043,6 @@ query_page :: proc(s: ^Scope, q: ^Query, rows: ^Set, match_keys: ^map[^Pred]Matc
 	if count <= 0 {
 		return nil
 	}
-	// From whichever end is nearer.
 	backward := first + count / 2 > rows.count / 2
 	skip := rows.count - first - count if backward else first
 
@@ -1109,11 +1057,9 @@ query_page :: proc(s: ^Scope, q: ^Query, rows: ^Set, match_keys: ^map[^Pred]Matc
 	}
 
 	lead := q.order[0] if len(q.order) > 0 else Sort{by = .Created}
-	// Looking for them in order reads all that lies between; having them all reads each.
 	between := (skip + count) * s.all.count / max(rows.count, 1)
 	walk := !relevance && rows.count > WALK && between / ASK_COST < rows.count
 	if !walk {
-		// All of them, put in order.
 		all := make([]Sorted, rows.count, context.temp_allocator)
 		n := 0
 		it := set_iterator(rows)
@@ -1131,7 +1077,6 @@ query_page :: proc(s: ^Scope, q: ^Query, rows: ^Set, match_keys: ^map[^Pred]Matc
 	}
 
 	if lead.by == .Created || lead.held == nil {
-		// Ids are in that order already, and no two are alike.
 		desc := lead.desc != backward
 		c := cursor_make(s.x, s.ids, context.allocator)
 		defer cursor_destroy(&c)
@@ -1153,10 +1098,9 @@ query_page :: proc(s: ^Scope, q: ^Query, rows: ^Set, match_keys: ^map[^Pred]Matc
 		return out[:]
 	}
 
-	// By the first thing it is ordered by, a group of equals at a time; those without it are last.
 	h := lead.held
 	desc := lead.desc != backward
-	many := false // a row may come up more than once
+	many := false
 	seen: Set
 	defer set_destroy(&seen)
 	many = h.path != "" || h.kind == .Order || h.kind == .Author
@@ -1210,7 +1154,6 @@ query_page :: proc(s: ^Scope, q: ^Query, rows: ^Set, match_keys: ^map[^Pred]Matc
 		take(s, q, &group, &out, &skip, count, backward)
 	}
 	if many && backward {
-		// Where a row has several values the one it is ordered by comes last this way: have it the plain way.
 		clear(&out)
 		return query_all(s, q, rows, first, count)
 	}
@@ -1261,21 +1204,18 @@ query_all :: proc(s: ^Scope, q: ^Query, rows: ^Set, first, count: int) -> []Hit 
 	return out
 }
 
-// ---------------------------------------------------------------- what they come to
-
 Facet :: struct {
 	using value: Value,
 	count: int,
-	row:   u32, // one that has it, should the key not be all of it
+	row:   u32,
 }
 
 Sum_Of :: struct {
-	number: f64, // or how many
+	number: f64,
 	some:   bool,
 	facets: []Facet,
 }
 
-// Temporary memory.
 @(require_results)
 query_totals :: proc(s: ^Scope, q: ^Query, rows: ^Set) -> []Sum_Of {
 	out := make([]Sum_Of, len(q.totals), context.temp_allocator)
@@ -1289,7 +1229,6 @@ query_totals :: proc(s: ^Scope, q: ^Query, rows: ^Set) -> []Sum_Of {
 aggregate :: proc(s: ^Scope, a: ^Aggregate, rows: ^Set) -> (out: Sum_Of) {
 	x := s.x
 	if a.held == nil {
-		// When rows were made: every row has it once, and ids are in its order.
 		out.some = rows.count > 0
 		#partial switch a.fn {
 		case .Count:
@@ -1423,12 +1362,11 @@ aggregate :: proc(s: ^Scope, a: ^Aggregate, rows: ^Set) -> (out: Sum_Of) {
 	return
 }
 
-// The commonest, in order.
 @(private)
 Best :: struct {
 	top:   int,
 	all:   [dynamic]Facet,
-	kinds: int, // however common
+	kinds: int,
 }
 
 @(private)
@@ -1449,14 +1387,13 @@ best_put :: proc(b: ^Best, f: Facet) {
 	}
 }
 
-// Those that share a key, told apart by what comes after.
 @(private)
 Group :: struct {
 	s:     ^Scope,
 	a:     ^Aggregate,
 	rows:  ^Set,
 	key:   Key,
-	short: Facet, // whose key is all of it
+	short: Facet,
 	longs: [dynamic]Long,
 	at:    int,
 }
@@ -1503,7 +1440,6 @@ group_put :: proc(g: ^Group, rest: u64, row: u32) {
 	g.short.count += 1
 }
 
-// Those that go on beyond the key, by how they do; and then the group is empty.
 @(private)
 group_next :: proc(g: ^Group) -> (f: Facet, ok: bool) {
 	if g.at == len(g.longs) {
@@ -1523,7 +1459,6 @@ group_next :: proc(g: ^Group) -> (f: Facet, ok: bool) {
 	return f, true
 }
 
-// The least or the greatest of those that share a key.
 @(private)
 long_extreme :: proc(s: ^Scope, a: ^Aggregate, rows: ^Set, key: Key) -> (best: Facet) {
 	g := Group{s = s, a = a, rows = rows, key = key}
@@ -1533,7 +1468,7 @@ long_extreme :: proc(s: ^Scope, a: ^Aggregate, rows: ^Set, key: Key) -> (best: F
 	}, through = true)
 	best = g.short
 	if best.count > 0 && (a.fn == .Min || len(g.longs) == 0) {
-		return // it ends where the others go on
+		return
 	}
 	most: [dynamic]byte
 	defer delete(most)
@@ -1552,7 +1487,6 @@ long_extreme :: proc(s: ^Scope, a: ^Aggregate, rows: ^Set, key: Key) -> (best: F
 	return
 }
 
-// A value as its kind is written. Temporary memory.
 @(private)
 facet_bytes :: proc(s: ^Scope, a: ^Aggregate, facet: Facet) -> []byte {
 	b := make([]byte, 16, context.temp_allocator)

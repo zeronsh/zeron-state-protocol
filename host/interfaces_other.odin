@@ -13,7 +13,6 @@ Interface :: struct {
 	broadcast: Maybe(net.IP4_Address),
 }
 
-// Temporary memory.
 @(private, require_results)
 interfaces :: proc() -> []Interface {
 	out := make([dynamic]Interface, context.temp_allocator)
@@ -36,12 +35,6 @@ interfaces :: proc() -> []Interface {
 	return out[:]
 }
 
-// This machine's IPv6 addresses on adapters that are up, each with what the system says of it, and its cards' hardware
-// addresses: for pipe.v6_choose; not ok if the system would not say. On Windows, GetAdaptersAddresses says it, as core:net hands it on: an address is
-// temporary whose SuffixOrigin is IpSuffixOriginRandom and its PrefixOrigin IpPrefixOriginRouterAdvertisement (the
-// public one, randomized or not, is IpSuffixOriginLinkLayerAddress; netsh calls these Temporary and Public), and its
-// DadState says whether it is deprecated, tentative or duplicate (or invalid, taken as that). On FreeBSD core:net says
-// none of this: no address there is .Told. Temporary memory.
 @(private, require_results)
 v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
 	out := make([dynamic]pipe.V6_Address, context.temp_allocator)
@@ -86,7 +79,6 @@ v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok
 	return out[:], cards[:], true
 }
 
-// A card's address as core:net writes it, its bytes in hex with something between each.
 @(private = "file", require_results)
 hardware_parse :: proc(s: string) -> (h: pipe.Hardware, ok: bool) {
 	digit :: proc(c: byte) -> (int, bool) {

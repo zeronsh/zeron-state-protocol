@@ -1,8 +1,5 @@
 package find
 
-// Values as keys that sort as they do.
-
-// A number, so that keys compare as numbers do; -0 is 0, and what is not a number comes last.
 @(require_results)
 number_key :: proc "contextless" (v: f64) -> Key {
 	v := v

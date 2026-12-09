@@ -1,11 +1,9 @@
 --!strict
--- The client against a node made of nothing: what it says, and what it makes of what it is told.
 
 local codec = require("../zsp/codec")
 local zsp = require("../zsp")
 local zsp_client = require("../zsp/client")
 
--- `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if require("@lune/process").env.ZSP_FAIL then
 	error("failing, as ZSP_FAIL asks")
 end
@@ -40,7 +38,6 @@ local function harness()
 			table.insert(self.deferred, f)
 		end,
 		after = function(seconds: number, f: () -> ())
-			-- Of what is to be done later, how much is neither done nor cancelled.
 			local live = true
 			self.timers += 1
 			table.insert(self.later, function()
@@ -60,16 +57,15 @@ local function harness()
 		end,
 		connect = function(receive: any, closed: any)
 			if self.refuse then
-				return nil -- no pipe can be had, as with no node to dial
+				return nil
 			end
 			if self.throws then
-				error("no pipe here", 0) -- as a host's connect may
+				error("no pipe here", 0)
 			end
 			self.connects += 1
 			self.receive, self.closed = receive, closed
 			return {
 				send = function(data: buffer)
-					-- A stream of bytes, in pieces of no more than a mebibyte, and frames whole only once all of each has come.
 					assert(buffer.len(data) <= 1048576, `a message of {buffer.len(data)} bytes`)
 					table.insert(self.sizes, buffer.len(data))
 					local all = self.partial .. buffer.tostring(data)
@@ -149,7 +145,6 @@ local function synced(h: any, id: number, flags: number, lo: string, hi: string,
 	h.tell(SYNCED, codec.string(w))
 end
 
--- A pipe that breaks while a page is still owed is asked for the same page, not for everything.
 do
 	local h = harness()
 	h.run()
@@ -169,7 +164,6 @@ do
 	assert(limit == 50 and bit32.btest(flags, 4), `asked for {limit}`)
 end
 
--- A window begins at the end unless it is said to begin at the start, whatever its list is called.
 do
 	local h = harness()
 	h.run()
@@ -184,7 +178,6 @@ do
 	assert(not bit32.btest(flags, 4), "it began at the end")
 end
 
--- A range said over again without a row takes it from that window and no other, and spares what is typed.
 do
 	local h = harness()
 	h.run()
@@ -229,8 +222,6 @@ do
 	assert(mine, "another shape of row is another window")
 end
 
--- A page a partial replica answered at once, from what it held, may end sooner once a full replica has said where it ends:
--- what the window showed beyond it is not let go of unseen, but asked for again as the page that follows.
 do
 	local h = harness()
 	h.run()
@@ -250,7 +241,7 @@ do
 	codec.put_varint(w, 3)
 	h.tell(ACK, codec.string(w))
 	local page, _, lo, hi = watch_of(h.last(WATCH))
-	synced(h, page, 0, lo, hi) -- what is held: all three, to the end
+	synced(h, page, 0, lo, hi)
 	assert(#st.rows == 3)
 	local keys = {}
 	for i, e in window.entries() do
@@ -266,14 +257,13 @@ do
 		return out
 	end
 	local before = #watches()
-	synced(h, page, 1, keys[1], keys[3], 0, 1) -- as a full replica says: two, and one more after
+	synced(h, page, 1, keys[1], keys[3], 0, 1)
 	local asked = watches()
 	assert(#asked == before + 1, "the rest is asked for")
 	local _, _, from = watch_of(asked[#asked])
 	assert(from == keys[3], "from where the page now ends")
 end
 
--- A window of all of a list is one page, however long: nothing of it is split, loaded or let go of as it is scrolled.
 do
 	local h = harness()
 	h.run()
@@ -310,8 +300,6 @@ do
 	assert(#st.rows == 10, "rows were let go of")
 end
 
--- Many rows placed at once, while a follower moves or deletes one of them as it hears of it: every row is where it is held
--- to be, once, and the one deleted nowhere.
 do
 	for _, what in { "move", "delete" } do
 		local h = harness()
@@ -362,8 +350,6 @@ do
 	end
 end
 
--- More said at once than a WebSocket of zspd's takes in one message, 8 MiB, goes in pieces, and arrives whole; and so it
--- does again on a pipe dialled anew, which would otherwise break every time it was said.
 do
 	local h = harness()
 	h.run()
@@ -398,8 +384,6 @@ do
 	assert(cells() == 24, "and again, whole, on the next pipe")
 end
 
--- A pipe that breaks as the first piece of a long burst is sent is sent no more of it, and the burst goes, whole, to the
--- pipe dialled next.
 do
 	local sends, connects = 0, 0
 	local closed: any, receive: any = nil, nil
@@ -432,7 +416,7 @@ do
 				send = function(data: buffer)
 					sends += 1
 					if first and buffer.len(data) == 1048576 then
-						closed() -- as the pipe breaks, there and then
+						closed()
 					end
 				end,
 				close = function() end,
@@ -462,8 +446,6 @@ do
 	assert(sends - before >= 2, "the burst went again, to the next pipe")
 end
 
--- A text of a row not held, that nobody can say more of than that it is not held here, as a partial replica with nobody
--- to ask who can read says: what is typed is kept, and written once it is closed, not held back for ever.
 do
 	local h = harness()
 	h.run()
@@ -477,7 +459,7 @@ do
 	assert(fetched, "the row was not asked for once")
 	local w = codec.writer()
 	codec.put_varint(w, codec.varint(codec.reader(fetched.body)))
-	codec.put_u8(w, 32) -- the last, and not settled: what is held, which is nothing
+	codec.put_u8(w, 32)
 	for _ = 1, 4 do
 		codec.put_varint(w, 0)
 	end
@@ -496,9 +478,6 @@ do
 	assert(cells() > before, "what was typed was never written")
 end
 
--- An editor of a row not yet here, closed before it came: what is no place in any text is refused at once; an edit at a
--- place the text did not have once it came is not made, and the rest are; and the row is then let go of, and nothing
--- is left asked for its sake.
 local function cell_of(row: string, kind: number, slot: number, n: number, body: string): string
 	local w = codec.writer()
 	codec.put(w, string.char(kind) .. row .. string.char(slot) .. string.rep("\0", 15) .. string.char(n))
@@ -539,7 +518,6 @@ do
 	assert(written, "and was not written")
 end
 
--- Two editors of a row not yet here: what each does waits for it, and is done, in turn, to the text that came.
 do
 	local h = harness()
 	h.run()
@@ -561,9 +539,6 @@ do
 	two.close()
 end
 
--- What a node refuses for good is refused here, at once, and nothing is said of it: a change bigger than one frame of a
--- node's, a text in a slot no text goes in, a value or an edit in a slot that is not a whole one, a page of a size that is
--- none, a scope that is none, a device that is none, a method of no name or of one too long.
 do
 	local h = harness()
 	h.run()
@@ -623,8 +598,6 @@ do
 	assert(#h.self.said == said, "and something was said")
 end
 
--- An editor's pieces are no longer than a live frame a node carries, however much is typed or deleted at once: they are
--- sealed as they fill, and what is typed is all there, as typed.
 do
 	local h = harness()
 	h.run()
@@ -638,7 +611,7 @@ do
 	h.run()
 	local editor = h.client:text(id, Note.body)
 	for i = 0, 3999 do
-		editor.insert(if i % 2 == 0 then 0 else i // 2, if i % 2 == 0 then "a" else "b") -- spans, many
+		editor.insert(if i % 2 == 0 then 0 else i // 2, if i % 2 == 0 then "a" else "b")
 		editor.commit()
 	end
 	editor.append(string.rep("x", 1048576))
@@ -671,7 +644,6 @@ do
 	assert(pieces > 4000 + 16, "it was said in too few pieces")
 end
 
--- The pieces of a text's slot an editor said, in order: their stamps and bodies.
 local function pieces_of(h: any, slot: number): { { string } }
 	local out = {}
 	for _, x in h.self.said do
@@ -695,9 +667,6 @@ local function pieces_of(h: any, slot: number): { { string } }
 	return out
 end
 
--- A piece ends where a character does, wherever what is typed or deleted at once is cut: whoever has the pieces so far
--- reads whole characters, and what they type after the last goes after a whole one. Typed in one go, a character at a
--- time, and deleted across many spans, with every place a cut can fall in one.
 do
 	local text = require("../zsp/text")
 	local function fresh(): string
@@ -726,7 +695,6 @@ do
 			editor.commit()
 			local left = typed
 			if p == 0 then
-				-- And one at a time, each a span of its own, and all of it deleted at once.
 				for _ = 1, 8000 do
 					editor.insert(0, one)
 				end
@@ -747,7 +715,6 @@ do
 				if i == 1 then
 					assert(#now > 0 and string.sub(typed, 1, #now) == now, "the first piece is not what was typed")
 				end
-				-- Who had this piece last, and typed after it, typed after a whole character, as all the rest find it.
 				local other = text.new()
 				for k = 1, i do
 					text.apply(other, 4, pieces[k][1], pieces[k][2])
@@ -764,9 +731,6 @@ do
 	end
 end
 
--- A stretch of a question that cannot be asked for is refused at once, connected or not, and what was asked stands: it
--- and every other question are asked again down the next pipe, as they were. One whose asker made it nonsense since is
--- faulty, alone, and the rest are asked all the same.
 do
 	local ASK = 32
 	local h = harness()
@@ -778,7 +742,6 @@ do
 		status = x.status
 	end)
 	local later = h.client:ask({ scope = 1, table = Note, limit = 6 }, function() end)
-	-- A list that is no list is refused as it is asked for, before it is said to anyone, as is a window of one.
 	for _, name in { false, 5, {} } do
 		assert(not pcall(function()
 			h.client:window({ scope = 1, list = name :: any, table = Note }, function() end)
@@ -844,8 +807,6 @@ do
 	later.stop()
 end
 
--- What hears of the pipe hears all of it, whatever one of them does: one that throws does so on a turn of its own, and
--- what came after it down the pipe, the questions asked again and the others that hear, are all as they would be.
 do
 	local ASK = 32
 	local h = harness()
@@ -867,7 +828,7 @@ do
 	end
 	local chunk = frame(ROSTER, string.rep("\0", 8) .. "\1\7" .. string.rep("k", 32)) .. frame(12, string.rep("d", 32) .. "\3who")
 	local from = #h.self.said
-	h.self.receive(chunk) -- the roster and what followed it, at once
+	h.self.receive(chunk)
 	assert(h.client.ready and table.concat(heard, ",") == "false,true", `heard {table.concat(heard, ",")}`)
 	assert(#h.client.devices == 1 and h.client.devices[1].subject == "who", "what came after it was lost")
 	local fine, why = pcall(h.run)
@@ -882,9 +843,6 @@ do
 	assert(#h.client.devices == 0, "the pipe was not read on")
 end
 
--- Code told of anything is told after all this client does of its own, each alone: what one throws it throws on a turn of
--- its own, and leaves nothing half done, nor anyone else untold. And whatever else is thrown while a frame is read, as by a
--- host, the pipe is read on from the frame after, on a turn of its own, rather than losing the rest.
 local function frame_of(kind: number, body: string): string
 	local w = codec.writer()
 	codec.put_bytes(w, string.char(kind) .. body)
@@ -906,7 +864,6 @@ local function cell_of(row: string, kind: number, slot: number, n: number, body:
 	codec.put_bytes(w, body)
 	return codec.string(w)
 end
--- Runs what was put off, and says how many of those threw.
 local function thrown(h: any, what: string): number
 	local n = 0
 	while true do
@@ -920,8 +877,6 @@ local function thrown(h: any, what: string): number
 end
 local DEVICE = string.rep("d", 32)
 do
-	-- A follower that throws: every row is put where it goes, and every other follower hears of each, whether the rows
-	-- came down the pipe or were written here.
 	local h = harness()
 	h.run()
 	h.greet()
@@ -952,8 +907,6 @@ do
 	assert(shown == 3)
 end
 do
-	-- A call told it is lost that throws: every other call is told, the windows and questions are stale, "status" is told,
-	-- and the pipe is dialled again.
 	local h = harness()
 	h.run()
 	h.greet()
@@ -990,8 +943,6 @@ do
 	assert(h.self.connects == 2)
 end
 do
-	-- An observer that throws: every other observer, window and question is told, now and later; and a client closed
-	-- while one would throw is closed whole, its pipe let go of and what was asked once answered.
 	local ASK = 32
 	local h = harness()
 	h.run()
@@ -1048,11 +999,10 @@ do
 	h.client:close()
 	assert(h.self.closes == closes + 1, "the pipe was not let go of")
 	assert(h.self.timers == 0, "something was left to be done later")
-	assert(thrown(h, "an observer's own") == 2) -- as it was when closed, and once its pipe was let go of
+	assert(thrown(h, "an observer's own") == 2)
 	assert(fetched, "what was asked once was not answered")
 end
 do
-	-- A reader of a call that throws keeps nothing: what came is credited back, so the call goes on.
 	local FLOW = 16
 	local h = harness()
 	h.run()
@@ -1084,8 +1034,6 @@ do
 	assert(credited == 1010, "what came was not credited back")
 end
 do
-	-- Whoever waits for a write that throws: every write acknowledged is let go of, whoever waits for each is told, and
-	-- none of them is said again down the next pipe.
 	local h = harness()
 	h.run()
 	h.greet()
@@ -1118,7 +1066,6 @@ do
 	end
 end
 do
-	-- What a host throws while a frame is read: the pipe is read on from the frame after it.
 	local CALL = 15
 	local h = harness()
 	h.run()
@@ -1149,10 +1096,7 @@ do
 	h.self.receive(call_of(2) .. frame_of(12, ""))
 	assert(h.client.ready and #h.client.devices == 0 and served == 1 and h.self.closes == 0, "the pipe was not read on")
 end
--- Nothing is told to what was stopped, cancelled or closed since, even while others are being told, nor told as it was
--- once it is otherwise.
 do
-	-- An observer that closes the client: the rest hear of it as it is then, once, and never as it was.
 	local h = harness()
 	h.run()
 	h.greet()
@@ -1199,7 +1143,6 @@ do
 	assert(seen["other stale"] and (seen["one stale"] and seen["two stale"]), table.concat(log, ","))
 end
 do
-	-- A listener of "status" that closes the client: the rest are told it is down, not that it is up.
 	local h = harness()
 	h.run()
 	local log: { string } = {}
@@ -1209,7 +1152,6 @@ do
 			h.client:close()
 		end
 	end
-	-- Whichever is told first closes the client; the other is told it is down.
 	h.client:on("status", function(up)
 		listener(up, "a")
 	end)
@@ -1228,8 +1170,6 @@ do
 	assert(string.find(log[#log], "false", 1, true), `told {table.concat(log, ",")}`)
 end
 do
-	-- Observers, listeners and followers stopped by one told before them are not told; and followers are told nothing more
-	-- of what a frame says once one of them closes the client.
 	local h = harness()
 	h.run()
 	h.greet()
@@ -1240,7 +1180,7 @@ do
 		handles[i] = h.client:window({ scope = 1, list = "a", table = Note }, function()
 			if armed then
 				told[i] += 1
-				handles[3 - i].stop() -- whichever is told first stops the other
+				handles[3 - i].stop()
 			end
 		end)
 	end
@@ -1283,8 +1223,6 @@ do
 	assert(heard == 1, `{heard} heard it was down`)
 end
 do
-	-- A call that could not be made is told so on a turn of its own, unless it is cancelled first; and a client closed
-	-- first tells it then, as it does every call it had.
 	local h = harness()
 	h.run()
 	local told: { string } = {}
@@ -1299,7 +1237,7 @@ do
 	end
 	h.run()
 	assert(table.concat(told, ",") == "two unreachable", table.concat(told, ","))
-	h.self.closed() -- and with no pipe to let go of, as while one is dialled again
+	h.self.closed()
 	h.run()
 	local three = h.client:call(DEVICE, 1, "m", "x")
 	three.on_fault = function(f)
@@ -1311,7 +1249,6 @@ do
 	assert(#told == 2, "it was told again")
 end
 do
-	-- Nor is a call that is lost told so once cancelled by another told first.
 	local h = harness()
 	h.run()
 	h.greet()
@@ -1320,7 +1257,7 @@ do
 	for i = 1, 2 do
 		calls[i].on_fault = function(f)
 			table.insert(told, `{i} {f}`)
-			calls[3 - i].cancel() -- whichever is told first
+			calls[3 - i].cancel()
 		end
 	end
 	h.run()
@@ -1329,7 +1266,6 @@ do
 	assert(#told == 1, table.concat(told, ","))
 end
 do
-	-- What waits for this client and is let be by whoever ran it, closed or cancelled, is let be by this client too.
 	local h = harness()
 	h.run()
 	h.greet()
@@ -1356,7 +1292,6 @@ do
 	h.run()
 end
 do
-	-- A window stopped, and let go of, asks for nothing more of what it was stopped on.
 	local h = harness()
 	h.run()
 	h.greet()
@@ -1383,7 +1318,6 @@ do
 	assert(#h.self.said == from, "a window let go of asked for more")
 end
 do
-	-- Questions asked meanwhile, as by code that waited for one asked once, are asked once each.
 	local ASK = 32
 	local h = harness()
 	h.run()
@@ -1419,8 +1353,6 @@ do
 	end
 end
 do
-	-- What waited for this client goes on on a turn of its own, as a promise kept: and what it throws then is thrown,
-	-- rather than lost with the thread.
 	local h = harness()
 	h.run()
 	h.greet()
@@ -1443,8 +1375,6 @@ do
 	assert(went)
 end
 do
-	-- Nor is one asked meanwhile by this client itself, as for an editor's row that nothing shows once its question is
-	-- denied on the pipe come up.
 	local ASK = 32
 	local h = harness()
 	h.run()
@@ -1495,8 +1425,6 @@ do
 	editor.close()
 end
 
--- A row an editor has open that moves within its window, or from one window to another, is never without one to show
--- it: no question is asked for it, as one would be once nothing shows it.
 do
 	local ASK, UNASK = 32, 33
 	local h = harness()
@@ -1526,7 +1454,6 @@ do
 		assert(kind ~= ASK and kind ~= FETCH, `said {kind}`)
 	end
 	assert(next(h.client.asked) == nil)
-	-- And one that goes from every window is asked for, while it is open.
 	h.client:write(1, function(change)
 		change.place(id, "c", 1)
 	end)
@@ -1537,8 +1464,6 @@ do
 	assert(h.last(UNASK))
 end
 
--- An editor of a row held for nothing but what this client wrote in another of its columns waits, as for one not held at
--- all, for the row: what it does is done to the text the row has.
 do
 	local h = harness()
 	h.run()
@@ -1559,7 +1484,6 @@ do
 	editor.close()
 end
 
--- Writing nothing is still done; clearing a text says so.
 do
 	local h = harness()
 	h.run()
@@ -1588,8 +1512,6 @@ do
 	end), "too much is refused before it is written")
 end
 
--- Nonsense from the pipe ends the pipe and nothing else: a length longer than any frame's, a frame of nothing, a frame cut
--- short, a varint of more bytes than any. And it is as lost as any pipe: dialled again, and all is as it was.
 do
 	for _, nonsense in { string.rep("\128", 310) .. "\0", "\0", "\3\2\0\0", "\12\8" .. string.rep("\129", 10) .. "\1" } do
 		local h = harness()
@@ -1606,7 +1528,6 @@ do
 		local call = h.client:call(string.rep("d", 32), 1, "m", "")
 		assert(not pcall(call.send, string.rep("x", 262145)), "a message too big for any window is refused at once")
 	end
-	-- What does not decode is said to be so, as nothing else is: so that it is told from a fault of the reader's own.
 	local function malformed(f: (codec.Reader) -> any, bytes: string): boolean
 		local fine, why = pcall(f, codec.reader(bytes))
 		return not fine and why == codec.Malformed
@@ -1623,8 +1544,6 @@ do
 	assert(codec.varint({ buf = w.buf, pos = 120, len = w.pos }) == 2 ^ 53 - 1)
 end
 
--- What a pipe says after it was let go of, as by whoever was told of an error, is not heard: a client that was closed is
--- not connected again by a roster that followed.
 do
 	local h = harness()
 	h.run()
@@ -1642,9 +1561,6 @@ do
 	assert(not h.client.ready, "connected by what was said after it was closed")
 end
 
--- A cell no node could have sent is nonsense, and ends the pipe rather than be looked through: a bundle that says it holds
--- more stamps than it has, or is too short to say how many; a placement too short to say where; a value where only
--- placements go. What came before it is shown, as it is held.
 do
 	local function cell(row: string, kind: number, slot: number, n: number, body: string): string
 		local w = codec.writer()
@@ -1681,8 +1597,6 @@ do
 	end
 end
 
--- A client that is closed leaves nothing to be done later, whatever was to be: a window to let go of, a piece to seal,
--- live text to give up on. What an editor had typed is said first, sealed.
 do
 	local h = harness()
 	h.run()
@@ -1697,7 +1611,6 @@ do
 	local editor = h.client:text(id, Note.body)
 	editor.append("typed")
 	h.run()
-	-- Live text, which is given up on if never sealed.
 	h.tell(9, id .. "\17" .. string.rep("v", 8) .. "\0" .. string.rep("\0", 16) .. "\1\0\0\2hi")
 	list.stop()
 	assert(h.self.timers >= 3, `{h.self.timers} things to do`)
@@ -1714,8 +1627,6 @@ do
 	assert(cells() == before + 1, "what was typed was not said")
 end
 
--- A node that refuses this client, or speaks another language, closes it: questions asked once are answered as far as
--- they got, and nothing is left to be done later, nor dialled again.
 do
 	for _, code in { 2, 3 } do
 		local h = harness()
@@ -1735,8 +1646,6 @@ do
 	end
 end
 
--- A call made before the node has said what this client may do cannot be made, and is told so as it was when it was
--- made, though the node says it before the call is told.
 do
 	local h = harness()
 	h.run()
@@ -1749,8 +1658,6 @@ do
 	assert(fault == "unreachable", `told {fault}`)
 end
 
--- A client that is closed is not connected, says so, and what it was calling is lost, at once: whether or not its host
--- says the pipe closed, as this one does not.
 do
 	local h = harness()
 	h.run()
@@ -1775,7 +1682,6 @@ do
 	assert(h.self.connects == 1, "and it dials again")
 end
 
--- One function that observes, hears or follows twice is two that do: stopping one leaves the other.
 do
 	local h = harness()
 	h.run()
@@ -1809,7 +1715,6 @@ do
 	assert(heard == 1 and seen == 1 and followed == 1, `heard {heard}, seen {seen}, followed {followed}`)
 end
 
--- What is sent for an answer waits for it, and what another answer shows outlives the one that stops.
 do
 	local ASK, UNASK, ANSWER = 32, 33, 34
 	local h = harness()
@@ -1817,7 +1722,7 @@ do
 	h.greet()
 	local function row(id: string, n: number): string
 		local w = codec.writer()
-		codec.put_u8(w, 3) -- a value, and a row first named
+		codec.put_u8(w, 3)
 		codec.put(w, id)
 		codec.put_u8(w, 16)
 		codec.put(w, string.rep("\0", 15) .. string.char(n))
@@ -1861,11 +1766,10 @@ do
 	first.stop()
 	h.run()
 	assert(h.last(UNASK))
-	answer(2, { one }) -- the node says this before it knows, so it does not send the row
+	answer(2, { one })
 	assert(b.rows[1].title == "title 9")
 	flags(1, 16)
 	assert(b.rows[1].title == "title 9" and h.client.rows[one])
-	-- Asked again down a new pipe, and over what was.
 	h.self.closed()
 	h.run()
 	assert(b.status == "stale" and #b.rows == 1)
@@ -1890,7 +1794,6 @@ do
 	second.stop()
 	flags(2, 16)
 	assert(next(h.client.asked) == nil)
-	-- One that is stopped is not asked again when it might have been.
 	local third = h.client:ask({ scope = 1, table = Note }, function(s)
 		a = s
 	end)
@@ -1913,7 +1816,6 @@ do
 	end
 	flags(3, 17)
 	assert(next(h.client.asked) == nil)
-	-- One that needs to read what cannot be is denied, and asked once it can.
 	local w = zsp.where
 	local joined = h.client:ask({ scope = 1, table = Note, where = w.refers("title", 2, w.in_list("inbox"), Note) }, function(s)
 		a = s
@@ -1926,12 +1828,10 @@ do
 	assert(h.self.said[#h.self.said].kind == ASK and #h.self.said == said + 1)
 	joined.stop()
 	flags(4, 16)
-	-- A question that makes no sense here is an error here.
 	assert(not pcall(function()
 		h.client:ask({ scope = 1, table = Note, where = zsp.where.is("nothing", 1) }, function() end)
 	end))
 	assert(next(h.client.asked) == nil)
-	-- What is asked once is answered once, down whichever pipe, and let go of.
 	local got: any
 	local function fetch()
 		coroutine.wrap(function()
@@ -1971,14 +1871,12 @@ do
 		got = h.client:fetch({ scope = 5, table = Note })
 	end)()
 	assert(got.status == "denied")
-	-- A scope that cannot be read is known to be.
 	h.client:ask({ scope = 5, table = Note }, function(s)
 		a = s
 	end)
 	assert(a.status == "denied")
 end
 
--- Whose a row is, is shown and can be asked about; and when it is another's after all, or by another name, so shown.
 do
 	local AUTHOR, CALL, SERVE, ASK = 17, 15, 14, 32
 	local Signed = { title = zsp.string(16), by = zsp.author(16), body = zsp.text(17), writers = zsp.authors(17) }
@@ -2015,7 +1913,6 @@ do
 	editor.close()
 	h.run()
 	assert(shown.rows[1].writers[1] == "me")
-	-- And in a document: whose its title and its text are, by name, not what is in them.
 	local doc = zsp.mirror.open(h.client, {
 		scope = 2,
 		name = "signed",
@@ -2078,7 +1975,6 @@ do
 	assert(h.last(SERVE))
 end
 
--- What a change types in a text, in a scope that says whose things are, is this client's at once, as what it sets is.
 do
 	local Signed = { title = zsp.string(16), by = zsp.author(16), body = zsp.text(17), writers = zsp.authors(17) }
 	local h = harness()
@@ -2102,7 +1998,6 @@ do
 	assert(#row.writers == 1 and row.writers[1] == "me", "what was typed is nobody's until the node says")
 end
 
--- What a roster has made unlawful goes from the rows it was in, as they are said over again; and no more than that.
 do
 	local ANSWER = 34
 	local h = harness()
@@ -2143,13 +2038,11 @@ do
 	assert(#shown.rows == 2 and #found.rows == 2 and shown.rows[1].body == "gone" and #shown.rows[2].body == 2)
 	local page, _, lo, hi = watch_of(h.last(WATCH))
 	synced(h, page, 1, lo, hi)
-	-- A range, from its beginning.
 	synced(h, page, 2, lo, hi)
 	h.tell(CELLS, "\0" .. place(one) .. cell(one, 3, 16, 2, "kept"))
 	h.tell(CELLS, "\0" .. place(two) .. cell(two, 3, 16, 2, "gone") .. cell(two, 5, 17, 9, piece(4, "a", "b")))
 	synced(h, page, 1, lo, hi)
 	assert(shown.rows[1].title == "kept" and shown.rows[1].body == "" and shown.rows[2].title == "gone")
-	-- An answer, when what may be read has changed. One that says nothing over again says nothing of what is gone.
 	h.greet()
 	answer(one, two)
 	assert(found.rows[2].title == "gone")
@@ -2163,7 +2056,6 @@ do
 	assert(found.rows[1].title == "kept" and found.rows[1].body == "new", "it is as it was before from then on")
 end
 
--- A change is all or nothing: one that fails partway leaves nothing of itself, here or anywhere.
 do
 	local h = harness()
 	h.greet()
@@ -2197,7 +2089,6 @@ do
 	for k = said + 1, #h.self.said do
 		assert(h.self.said[k].kind ~= CELLS, "and nothing of it was sent")
 	end
-	-- And what is written after is written as if it never was.
 	h.client:write(1, function(change)
 		change.edit(id, 17, function(t, fresh)
 			zsp.Text.insert(t, 5, "!", fresh)
@@ -2206,8 +2097,6 @@ do
 	h.run()
 	assert(shown.rows[1].body == "hello!", shown.rows[1].body)
 
-	-- What an editor typed and had not yet sealed is its own: a change that fails after touching that text does not take
-	-- it back, here or anywhere.
 	local editor = h.client:text(id, Note.body)
 	editor.insert(6, "typed")
 	local before = #h.self.said
@@ -2224,7 +2113,6 @@ do
 		sent = sent or h.self.said[k].kind == CELLS
 	end
 	assert(sent, "and sent, as typing is")
-	-- And so when another slot of the row was touched first.
 	editor.insert(11, "more")
 	assert(not pcall(function()
 		h.client:write(1, function(change)
@@ -2239,7 +2127,6 @@ do
 	h.run()
 	assert(shown.rows[1].body == "hello!typedmore", shown.rows[1].body)
 
-	-- A value that cannot be read as its column's kind is no value, and all else is shown as ever.
 	local Strict = { title = zsp.string(16), body = zsp.text(17), n = zsp.custom(18, function(v: any): string
 		return tostring(v)
 	end, function(s: string): any
@@ -2256,12 +2143,11 @@ do
 	assert(strict.rows[1].n == nil and strict.rows[1].title == "kept", "what is not a number is nothing")
 	assert(shown.rows[1].title == "kept", "and the rest goes on")
 
-	-- A bundle whose piece runs past its end: what does not fit is not read, and nothing else is the worse for it.
 	local w = codec.writer()
-	codec.put(w, "\0\0\0\0") -- no pieces before
-	codec.put(w, string.rep("\254", 15) .. "\9") -- a piece's stamp, later than anything,
-	codec.put(w, string.rep("\7", 8)) -- its name,
-	codec.put_varint(w, 100) -- and a hundred bytes of it, of which there are three
+	codec.put(w, "\0\0\0\0")
+	codec.put(w, string.rep("\254", 15) .. "\9")
+	codec.put(w, string.rep("\7", 8))
+	codec.put_varint(w, 100)
 	codec.put(w, "abc")
 	local body = codec.string(w)
 	local c = codec.writer()
@@ -2274,9 +2160,6 @@ do
 	assert(shown.rows[1].body == "hello!typedmore", "the text is as it was")
 end
 
--- What a node would refuse, and end the pipe for, never leaves the client, and throws where it is asked for: a row of
--- another scope, whatever this client may do there; one made later than any clock may yet say; a cell where a column made
--- by hand puts one that no node takes; a place no row goes in. Nothing of the change is done.
 do
 	local h = harness()
 	h.run()
@@ -2290,7 +2173,6 @@ do
 	h.run()
 	local theirs, other = "\0\0\0\2" .. string.pack(">I4", 1800000000) .. "12345678", "\0\0\0\3" .. string.pack(">I4", 1800000000) .. "12345678"
 	local said = #h.self.said
-	-- What is held of the rows, cell by cell.
 	local function held(): string
 		local out = {}
 		for _, id in { mine, theirs, other } do
@@ -2354,8 +2236,6 @@ do
 		assert(h.self.said[k].kind ~= CELLS, "and something was written")
 	end
 	assert(h.client:held(later) == nil, "and is held")
-	-- A row made a little later than this client's clock, as by a device whose clock runs ahead, is written at a stamp
-	-- no earlier than it was made.
 	local soon = "\0\0\0\1" .. string.pack(">I4", 1800000060) .. "12345678"
 	h.client:write(1, function(change)
 		change.set(soon, Note, { title = "x" })
@@ -2365,8 +2245,6 @@ do
 	assert(codec.from_u64(string.sub(written, 20, 27)) >= 1800000060000 * 65536, "it was written before it was made")
 end
 
--- What was written where this client may no longer write, since it was written, is not said again to the next pipe:
--- a node would refuse it, and this client with it, for good.
 do
 	local h = harness()
 	h.run()
@@ -2382,7 +2260,7 @@ do
 	h.laters()
 	h.run()
 	local said = #h.self.said
-	h.tell(ROSTER, string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32)) -- read and call, and no more
+	h.tell(ROSTER, string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32))
 	for k = said + 1, #h.self.said do
 		assert(h.self.said[k].kind ~= CELLS, "it was said")
 	end
@@ -2396,8 +2274,6 @@ do
 	end
 end
 
--- A pipe the node found fault with is dialled again later and later, as what this client says it would say again; one
--- that was well, soon.
 do
 	local h = harness()
 	h.run()
@@ -2418,8 +2294,6 @@ do
 	assert(h.self.waits[#h.self.waits] == 0.1, "and was slow to after a pipe that was well")
 end
 
--- A change that edits a row not held, and fails, leaves nothing held of it; and one that writes over what an editor has
--- typed and not sealed writes over it here as at the node, where what the editor typed comes first.
 do
 	local h = harness()
 	h.run()
@@ -2457,7 +2331,6 @@ do
 	editor.close()
 end
 
--- Before the scope is known every map's id is nothing: two maps are not taken for one another meanwhile.
 do
 	local h = harness()
 	local m = zsp.mirror
@@ -2472,7 +2345,6 @@ do
 	doc.stop()
 end
 
--- How many letters may be wrong is a whole number: a part of one is not another flag.
 do
 	local ask = require("../zsp/ask")
 	local function asked(how: any): string
@@ -2484,8 +2356,6 @@ do
 	assert(asked({ typos = 1.5 }) ~= asked({ typos = 1, inside = true }), "and not one inside words")
 end
 
--- Typing in a long text, anywhere in it, looks at a few of its spans, however many it has: where a place is, is found by
--- way of blocks of them, not by counting them all. What is counted is how often whether a span is dead is asked.
 do
 	local Text = zsp.Text
 	local seed = 7
@@ -2547,7 +2417,6 @@ do
 
 end
 
--- What a document has read of what is gone is let go of: it keeps what is there, however much has come and gone.
 do
 	local h = harness()
 	h.run()
@@ -2568,14 +2437,13 @@ do
 		nest = m.tree(20, m.map({ name = zsp.string(16), inner = m.tree(17, m.map({ v = zsp.string(16) })) })),
 	})
 	local doc: any = m.open(h.client, { scope = 1, name = "churn", schema = Doc })
-	-- And one that only watches: it writes nothing, and so never has a write to tidy up after.
 	local watcher: any = m.open(h.client, { scope = 1, name = "churn", schema = Doc })
 	h.run()
 	local seq = 0
 	local function acked()
 		local w = codec.writer()
 		seq += 1
-		codec.put_varint(w, 1000000) -- everything written so far is durable
+		codec.put_varint(w, 1000000)
 		h.tell(ACK, codec.string(w))
 	end
 	local function full(round: number): any
@@ -2586,11 +2454,11 @@ do
 				steps = { { n = 1 }, { n = 2 } },
 				tags = { a = "x", b = "y" },
 				plan = { { label = "r", children = { { label = "c1" } } } },
-				meta = if i % 2 == 0 then { note = "n", marks = { { label = "m" } } } else {}, -- some maps within never written
+				meta = if i % 2 == 0 then { note = "n", marks = { { label = "m" } } } else {},
 			}
 			outline[i] = { name = `n{round}.{i}`, children = { { name = "leaf" } } }
-			people[`p{i}`] = { title = `who {round}`, steps = { { n = round } } } -- the same keys, which keep their rows
-			nest[i] = { name = `o{i}`, inner = { { v = "r", children = { { v = "c1" } } } }, children = {} } -- a tree within a tree
+			people[`p{i}`] = { title = `who {round}`, steps = { { n = round } } }
+			nest[i] = { name = `o{i}`, inner = { { v = "r", children = { { v = "c1" } } } }, children = {} }
 		end
 		return { tasks = tasks, outline = outline, people = people, nest = nest }
 	end
@@ -2601,7 +2469,6 @@ do
 		h.run()
 		acked()
 		assert(#doc.state().tasks == 40 and #doc.state().outline == 40, "all of it is there")
-		-- A node given another child, so that the order of what hangs from it is read.
 		doc.update(function(d)
 			for _, task in d.tasks do
 				table.insert(task.plan[1].children, { label = "c2" })
@@ -2612,8 +2479,6 @@ do
 		end)
 		h.run()
 		acked()
-		-- Rows that say they are in a field of the document no schema has, as a writer who minds nothing may write: made, and
-		-- deleted below.
 		local raw = zsp.custom(255, function(v)
 			return v
 		end, function(v)
@@ -2630,7 +2495,6 @@ do
 		end)
 		h.run()
 		acked()
-		-- Half of what holds anything deleted on its own first, as another might: what was in it is let go of next.
 		h.client:write(1, function(change)
 			for i, task in doc.state().tasks do
 				if i % 2 == 0 then
@@ -2660,7 +2524,6 @@ do
 			end
 		end
 	end
-	-- No more than of what is held: the document's rows, and those of keys let go of, which keep theirs to be set again.
 	local held = 0
 	for _ in h.client.rows do
 		held += 1
@@ -2674,8 +2537,6 @@ do
 	doc.stop()
 end
 
--- A place is in slots 1 to 15: one written in slot 0, where only a deletion is, is nonsense, and ends the pipe; the row
--- stays where it was put.
 do
 	local h = harness()
 	h.run()
@@ -2703,8 +2564,6 @@ do
 	assert(#state.rows == 1, "and the row was let go of")
 end
 
--- What a node could have sent but would not keep is passed over, as it would be, and is the end of nothing here. (What no
--- node could have sent ends the pipe: see above.)
 do
 	local h = harness()
 	h.run()
@@ -2732,11 +2591,9 @@ do
 	local function row(k: number): string
 		return string.pack(">I4I4", 1, 1) .. string.rep(string.char(64 + k), 8)
 	end
-	-- Places in another scope's list, or the graveyard.
 	h.tell(CELLS, frame({ { id = row(4), kind = 2, slot = 1, body = string.pack(">I4", 2) .. string.sub(tag, 5) .. codec.u64(1) } }))
 	h.tell(CELLS, frame({ { id = row(5), kind = 2, slot = 1, body = string.pack(">I4", 1) .. string.rep("\0", 12) .. codec.u64(1) } }))
 	assert(#state.rows == 0, "none of those is a place")
-	-- Bundles that hold no stamps, or hold them out of order.
 	local piece = string.rep("p", 8) .. "\1" .. string.rep("\0", 12) .. "\2hi"
 	local s1 = string.pack(">I4I2I2", 27466, n + 2, 0) .. string.rep("s", 8)
 	h.tell(CELLS, frame({
@@ -2752,8 +2609,6 @@ do
 	assert(h.self.closes == 0, "and the pipe is as it was")
 end
 
--- Nonsense in cells, too, ends the pipe and nothing else, as it does in TypeScript: a cell of the row before it with no row
--- before it, a length of more than ten bytes, a cell that runs past the end of its message.
 for _, body in { "\0" .. string.char(2 + 128, 1) .. string.rep("\0", 16) .. "\0", "\0" .. "\2" .. string.rep("r", 16) .. "\1" .. string.rep("\0", 16) .. string.rep("\128", 160) .. "\0", "\0" .. "\2" .. string.rep("r", 16) .. "\1" .. string.rep("\0", 16) .. "\40abc" } do
 	local h = harness()
 	h.run()
@@ -2771,7 +2626,6 @@ for _, body in { "\0" .. string.char(2 + 128, 1) .. string.rep("\0", 16) .. "\0"
 	end
 end
 
--- A length may be padded, to ten bytes and no more (SPEC.md 2): what says where a row is, with more, says nothing.
 do
 	local h = harness()
 	h.run()
@@ -2803,8 +2657,6 @@ do
 	doc.stop()
 end
 
--- Of two moves that make a loop, the later is undone: a node's word on where it is, said again as it was, is later, and
--- what is shown follows it, as it does for whoever reads it all afresh.
 do
 	local h = harness()
 	h.run()
@@ -2831,7 +2683,6 @@ do
 		end)
 		h.run()
 	end
-	-- Each under the other, by a marker that is nowhere, and back where it was should that be undone.
 	local head = string.sub(wa, 1, 25)
 	local function under(parent: string, back: string): string
 		return head .. parent .. string.rep("x", 12) .. string.rep("\0", 16) .. string.sub(back, 42, 53)
@@ -2849,8 +2700,6 @@ do
 	doc.stop()
 end
 
--- Whose a cell is, is the cell's: two of one row with the same stamp in two slots, as two writers may have, are each their
--- own writer's; and a place said over again as gone takes whose it was with it.
 do
 	local AUTHOR = 17
 	local h = harness()
@@ -2892,7 +2741,6 @@ do
 	cell(w, 3, 17, 3, "z", 2)
 	h.tell(CELLS, codec.string(w))
 	assert(first.rows[1].wa == "zoe" and first.rows[1].wb == "ann", "and stays so when the other is written over")
-	-- The first window's range said over again without the row: its place there is gone, and whose that was.
 	local page, lo, hi = nil, nil, nil
 	for _, said in h.self.said do
 		if said.kind == WATCH and not page then
@@ -2907,8 +2755,6 @@ do
 	end
 end
 
--- In a scope that says whose what is written is, a text edited in a change is this client's; and so is what it types, once
--- sealed, which whoever shows the row is told, though the text is as it was.
 do
 	local AUTHOR = 17
 	local h = harness()
@@ -2944,7 +2790,7 @@ do
 	end)
 	told = 0
 	for _, f in table.clone(h.self.later) do
-		f() -- the piece is sealed once a second has passed
+		f()
 	end
 	h.run()
 	assert(told > 0, "whoever shows the row is told")
@@ -2952,8 +2798,6 @@ do
 	typing.close()
 end
 
--- A row let go of while it was out of a document is not deleted, and when it is held again, saying nothing that can be read
--- of where it is, what is in it is not let go of, as what was in a row deleted is.
 do
 	local h = harness()
 	h.run()
@@ -2973,16 +2817,14 @@ do
 	acked()
 	local task = doc.state().tasks[1].id
 	local step = doc.state().tasks[1].steps[1].id
-	-- Out of the document's list, and let go of from memory.
 	h.client:write(1, function(change)
 		change.place(task, "elsewhere", 0)
 	end)
 	h.run()
 	acked()
 	assert(h.client:held(task) == nil, "let go of")
-	doc._mark(task) -- read again, as mirror.ask has a row read: it is not held, and so as good as gone
+	doc._mark(task)
 	doc._refresh()
-	-- Back, saying nothing of where it is that can be read.
 	local raw = zsp.custom(255, function(v)
 		return v
 	end, function(v)
@@ -3000,8 +2842,6 @@ do
 	assert(held and not held.dead, "what is in it is not deleted")
 end
 
--- Whoever follows rows may write as it hears of them, while many come at once: what it deletes goes, what it makes comes,
--- and what was there stays.
 do
 	local h = harness()
 	h.run()
@@ -3062,8 +2902,6 @@ do
 	assert(seen[innocent], "and what was there stays")
 end
 
--- An item that shared a marker with one before it, which is then deleted, shares it with nothing: writing the list again
--- leaves it where it is, rather than give it a marker of its own it no longer needs.
 do
 	local h = harness()
 	h.run()
@@ -3077,7 +2915,7 @@ do
 	local items = doc.state().items
 	local first, second = items[1].id, items[2].id
 	if second < first then
-		first, second = second, first -- the later by id is the one that shares
+		first, second = second, first
 	end
 	local function where_of(id: string): string
 		return zsp_client.latest(h.client:held(id), 255) :: string
@@ -3111,8 +2949,6 @@ do
 	doc.stop()
 end
 
--- A change that fails undoes what it did, but not what an editor had open in a row it touched, which it seals first: that
--- stands, and is shown, with whose it is.
 do
 	local AUTHOR = 17
 	local h = harness()
@@ -3148,7 +2984,6 @@ do
 	typing.close()
 end
 
--- An edit of a row not held, in a change that fails, leaves nothing held.
 do
 	local h = harness()
 	h.run()
@@ -3166,8 +3001,6 @@ do
 	assert(h.client:held(ghost) == nil, "nothing is held of it")
 end
 
--- A cell said again with less of it, as a node says one whose writer may no longer have written all of it, is of the same
--- kind: another kind with the same stamp is no shorter bundle, nor makes one that names what came after it.
 do
 	local h = harness()
 	h.run()
@@ -3195,13 +3028,11 @@ do
 	local ops = "\1\0\0\2ab"
 	h.tell(CELLS, frame(2, 1, 1, h.client:_tag(1, "a") .. codec.u64(1)))
 	h.tell(CELLS, frame(4, 17, 2, string.rep("p", 8) .. ops))
-	-- A bundle of that piece, then a value with the bundle's stamp that would name a piece still to come.
 	h.tell(CELLS, frame(5, 17, 3, string.pack(">I4", 1) .. stamp(2) .. stamp(2) .. string.rep("p", 8) .. string.char(#ops) .. ops))
 	h.tell(CELLS, frame(3, 17, 3, string.pack(">I4", 1) .. stamp(9)))
 	h.tell(CELLS, frame(4, 17, 9, string.rep("q", 8) .. "\1\0\0\5hello"))
 	assert(string.find(state.rows[1].body, "hello", 1, true), "what came after is not taken for bundled")
 	assert(string.find(state.rows[1].body, "ab", 1, true), "and what was is there")
-	-- And of anything but a bundle, another body for what is held is no news (SPEC.md 4), whatever its length.
 	local Titled = { title = zsp.string(16) }
 	local titled: any = nil
 	h.client:window({ scope = 1, list = "a", table = Titled }, function(s)
@@ -3214,7 +3045,6 @@ do
 	assert(titled.rows[1].title == "kept", "a value said again otherwise is as it was first said")
 end
 
--- A change that edits nothing still has what editors had open sealed, and shown; and of a row not held, leaves nothing held.
 do
 	local AUTHOR = 17
 	local h = harness()
@@ -3250,7 +3080,6 @@ do
 	assert(h.client:held(ghost) == nil, "nothing is held of a row not held that nothing was written in")
 end
 
--- A message that ends in nonsense leaves nothing held of what it began.
 do
 	local h = harness()
 	h.run()
@@ -3261,8 +3090,6 @@ do
 	assert(h.client:held(ghost) == nil, "and nothing is held of the row it began")
 end
 
--- A place said again in a shape no node keeps, while a range is said over again, is not said: the row goes from the range,
--- as in TypeScript.
 do
 	local h = harness()
 	h.run()
@@ -3293,23 +3120,16 @@ do
 	end
 	synced(h, page, 1, lo, hi)
 	synced(h, page, 2, lo, hi)
-	h.tell(CELLS, place(string.pack(">I4", 2) .. string.sub(h.client:_tag(1, "a"), 5) .. codec.u64(1))) -- in another scope's list
+	h.tell(CELLS, place(string.pack(">I4", 2) .. string.sub(h.client:_tag(1, "a"), 5) .. codec.u64(1)))
 	synced(h, page, 1, lo, hi)
 	assert(#state.rows == 0, "what was not said is gone")
 end
-
--- ---------------------------------------------------------------- calls
-
--- Calls against a node made of nothing, which plays the device called and whoever calls this client: what the client
--- says, what it makes of what it is told, and that it credits only what is done with, so that a reader that never reads
--- holds no more than its window.
 
 local CALL, FLOW, AUTHOR = 15, 16, 17
 local F_DATA, F_END, F_FAULT, F_CANCEL, F_CREDIT = 0, 1, 2, 3, 4
 local WINDOW = 262144
 local DEVICE = string.rep("d", 32)
 
--- A call as the other end sees it: one the client made, or one made of it.
 type Remote = {
 	id: number,
 	device: string,
@@ -3317,15 +3137,15 @@ type Remote = {
 	method: string,
 	urgency: number,
 	first: string,
-	granted: number, -- what it may send yet
-	got: { string }, -- what the client sent, in order
-	taken: number, -- of those, looked at
-	credited: number, -- all the client has credited
-	ended: boolean, -- the client said End
+	granted: number,
+	got: { string },
+	taken: number,
+	credited: number,
+	ended: boolean,
 	cancelled: boolean,
-	fault: number?, -- the client faulted it, with this code
-	over: boolean, -- this side said End or faulted
-	side: number, -- what this end speaks as: 1 for a call the client made, 0 for one made of it
+	fault: number?,
+	over: boolean,
+	side: number,
 }
 
 local function remote(id: number, side: number): Remote
@@ -3354,9 +3174,9 @@ local function call_harness()
 		closed = nil :: any,
 		deferred = {} :: { () -> () },
 		remotes = {} :: { Remote },
-		mine = {} :: { [number]: Remote }, -- calls the client made, by id
-		theirs = {} :: { [number]: Remote }, -- calls made of the client, by id
-		calls = 0, -- frames that opened one
+		mine = {} :: { [number]: Remote },
+		theirs = {} :: { [number]: Remote },
+		calls = 0,
 		pumps = {} :: { () -> boolean },
 		clock = 1800000000,
 	}
@@ -3422,7 +3242,6 @@ local function call_harness()
 		end,
 	})
 	local h = {}
-	-- Runs what was put off, and whatever plays the other end, until nothing more happens.
 	function h.run()
 		while true do
 			local moved = false
@@ -3457,7 +3276,6 @@ local function call_harness()
 		codec.put(w, payload)
 		h.tell(FLOW, codec.string(w))
 	end
-	-- What the other end says: only what it has credit for.
 	function h.reply(r: Remote, message: string)
 		assert(not r.over, "said after the end")
 		assert(#message <= r.granted, `overrun: {#message} with {r.granted} granted`)
@@ -3481,7 +3299,6 @@ local function call_harness()
 		codec.put_varint(w, n)
 		flow(r, F_CREDIT, codec.string(w))
 	end
-	-- Someone calls the client, as the node passes a call on: with no urgency, which was the caller's to say.
 	function h.call_in(id: number, scope: number, method: string, subject: string, first: string): Remote
 		local c = remote(id, 0)
 		c.scope, c.method, c.first = scope, method, first
@@ -3497,7 +3314,6 @@ local function call_harness()
 		h.tell(CALL, codec.string(w))
 		return c
 	end
-	-- The next of what the client sent that has not been looked at.
 	function h.next(r: Remote): string?
 		if r.taken < #r.got then
 			r.taken += 1
@@ -3516,7 +3332,6 @@ local function call_harness()
 	function h.pump(f: () -> boolean)
 		table.insert(self.pumps, f)
 	end
-	-- Runs f as a coroutine, as an application would, and says whether it is done and what it returned.
 	function h.spawn(f: () -> ...any): { done: boolean, values: { any } }
 		local out = { done = false, values = {} :: { any } }
 		local thread = coroutine.create(function()
@@ -3532,7 +3347,6 @@ local function call_harness()
 	return h
 end
 
--- What on_data keeps is not credited until it is done with; what it is done with is, at once.
 do
 	local h = call_harness()
 	h.greet()
@@ -3555,13 +3369,12 @@ do
 	call.consumed(65536)
 	h.run()
 	assert(r.credited == 65536 and r.granted == 65536)
-	call.on_data = nil -- told to nobody: done with
+	call.on_data = nil
 	h.reply(r, piece)
 	h.run()
 	assert(r.credited == 2 * 65536)
 end
 
--- A reader that keeps up has its window grown, to 4 MiB ahead and no more.
 do
 	local h = call_harness()
 	h.greet()
@@ -3579,7 +3392,6 @@ do
 	end
 	assert(got == 400 * 65536)
 	assert(r.credited - got == 16 * WINDOW - WINDOW, `ahead by {r.credited - got}`)
-	-- One that is slow does not.
 	local slow = h.client:call(DEVICE, 1, "m", "")
 	slow.on_data = function() end
 	h.run()
@@ -3592,7 +3404,6 @@ do
 	assert(s.credited == 40 * 65536, `credited {s.credited}`)
 end
 
--- What is sent waits for credit, and room says how much may go at once.
 do
 	local h = call_harness()
 	h.greet()
@@ -3616,8 +3427,6 @@ do
 	assert(#r.got == 5 and r.ended and roomed == 1)
 end
 
--- The other end sends all it may, as fast as it may; a reader that never reads holds no more than its window, and one
--- that reads slowly is given no more than it reads. Then each end says it is done, in turn.
 do
 	local h = call_harness()
 	h.greet()
@@ -3625,7 +3434,7 @@ do
 	local got, ended, faulted = 0, false, false
 	call.on_data = function(d: string)
 		got += #d
-		return false -- a reader that never reads
+		return false
 	end
 	call.on_end = function()
 		ended = true
@@ -3633,7 +3442,7 @@ do
 	call.on_fault = function()
 		faulted = true
 	end
-	call.send("what speaks first need not wait") -- for an answer, before it
+	call.send("what speaks first need not wait")
 	h.run()
 	local r = h.last("m")
 	assert(r.first == "hello" and h.next(r) == "what speaks first need not wait")
@@ -3649,7 +3458,7 @@ do
 	end)
 	h.run()
 	assert(got == WINDOW and sent == got, `held {got}`)
-	h.self.clock += 1 -- slowly: its window stays as it is
+	h.self.clock += 1
 	call.consumed(got)
 	h.run()
 	assert(got == 2 * WINDOW, `held {got}`)
@@ -3657,7 +3466,6 @@ do
 	call.consumed(WINDOW)
 	h.run()
 	assert(sent == 8 * WINDOW)
-	-- Half-closed each way, in turn: the call is over once both have said so.
 	h.finish(r)
 	h.run()
 	assert(ended and not r.ended and h.client.calls[r.id], "theirs is done, and not mine")
@@ -3670,7 +3478,6 @@ do
 	assert(h.next(r) == nil, "nothing is sent after the end")
 end
 
--- A request: every message that came, put together however it was divided; or nil and why not.
 do
 	local h = call_harness()
 	h.greet()
@@ -3705,14 +3512,12 @@ do
 	h.cancel(h.last("list"))
 	h.run()
 	assert(run.done and run.values[1] == nil and run.values[2] == "cancelled")
-	-- Before there is a pipe, there is nobody to ask.
 	local h2 = call_harness()
 	run = h2.spawn(function()
 		return h2.client:request(DEVICE, 1, "list", "")
 	end)
 	h2.run()
 	assert(run.done and run.values[1] == nil and run.values[2] == "unreachable" and h2.self.calls == 0)
-	-- And a first message too big for any window is overrun, and never sent.
 	run = h.spawn(function()
 		return h.client:request(DEVICE, 1, "list", string.rep("x", WINDOW + 1))
 	end)
@@ -3721,8 +3526,6 @@ do
 	assert(run.done and run.values[2] == "overrun" and h.self.calls == calls)
 end
 
--- How urgent a call is, is the caller's to say, 0 to 7: 3 if it says nothing. What is not one of those is refused at
--- once, and nothing is sent.
 do
 	local h = call_harness()
 	h.greet()
@@ -3760,8 +3563,6 @@ do
 	assert(h.self.calls == calls, "and nothing was sent")
 end
 
--- Calls made of the client: the handler is given the call, its first message and whom its caller goes by; it answers as
--- far as it is credited; what it is sent is credited as it is done with; a method nobody serves is unserved.
 do
 	local h = call_harness()
 	h.greet()
@@ -3796,7 +3597,6 @@ do
 	h.finish(r)
 	h.run()
 	assert(h.client.answers[5] == nil, "over both ways, and let go of")
-	-- Cancelled by the caller: told so, and nothing more goes.
 	local why: string? = nil
 	r = h.call_in(6, 1, "echo", "", "")
 	h.run()
@@ -3809,7 +3609,6 @@ do
 	served.send("gone")
 	h.run()
 	assert(#r.got == 0)
-	-- Another scope, another method, or one no longer served: unserved.
 	for i, c in { { scope = 2, method = "echo" }, { scope = 1, method = "other" } } do
 		r = h.call_in(10 + i, c.scope, c.method, "", "x")
 		h.run()
@@ -3822,7 +3621,6 @@ do
 	assert(r.fault == 3, "no longer served")
 end
 
--- The pipe breaks: every call, made or answered, is lost to it; and what is served is served again down the next one.
 do
 	local h = call_harness()
 	h.greet()
@@ -3845,9 +3643,7 @@ do
 	assert(table.concat(faults, ", ") == "answered lost, made lost", table.concat(faults, ", "))
 	assert(next(h.client.calls) == nil and next(h.client.answers) == nil)
 end
--- ---------------------------------------------------------------- what is written, as a client ends
 
--- The cells a client said, of every frame of Cells from the given one on: by what kind each is.
 local function cells_said(h: any, from: number?): { { seq: number, kinds: { number } } }
 	local out = {}
 	for i = (from or 0) + 1, #h.self.said do
@@ -3876,7 +3672,6 @@ local function ack(h: any, seq: number)
 	codec.put_varint(w, seq)
 	h.tell(ACK, codec.string(w))
 end
--- What a yielding call comes to, called in a coroutine of its own: nil while it waits.
 local function waited(f: () -> (boolean, string?)): { any }
 	local out: { any } = {}
 	coroutine.wrap(function()
@@ -3894,9 +3689,6 @@ local function kinds_of(sent: { { seq: number, kinds: { number } } }): string
 	return table.concat(parts, ",")
 end
 
--- A client closed while its pipe is down, as while zspd starts again or a relay blinks: what an editor typed is sealed all
--- the same, and what it wrote, and the piece, are kept, the client dialling again to deliver them; and it lets go of the
--- pipe once they are acknowledged, flushed() saying so then.
 do
 	local h = harness()
 	h.run()
@@ -3921,7 +3713,7 @@ do
 	end)
 	h.run()
 	assert(not flushed.done, "said to be flushed with what it wrote undelivered")
-	h.laters() -- dialled again
+	h.laters()
 	h.run()
 	assert(h.self.connects == 2, "a client closed with what it wrote undelivered did not dial again")
 	local from = #h.self.said
@@ -3937,7 +3729,6 @@ do
 	assert(h.self.timers == 0, "a client closed keeps something awake")
 end
 
--- One closed with nothing to deliver lets go of its pipe at once, as before; and flushed() does not wait.
 do
 	local h = harness()
 	h.run()
@@ -3950,8 +3741,6 @@ do
 	assert(flushed.done and flushed.ok)
 end
 
--- And one closed with what it wrote never to be acknowledged says so, rather than nothing: with no node to dial, or a scope
--- it may no longer write in once the pipe is up again. Said before the pipe went, it may be durable: it is Uncertain.
 for _, why in { "no node", "no right" } do
 	local h = harness()
 	h.run()
@@ -3973,7 +3762,7 @@ for _, why in { "no node", "no right" } do
 	if why == "no right" then
 		h.laters()
 		h.run()
-		h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32)) -- read only
+		h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32))
 	end
 	h.run()
 	assert(flushed.done and flushed.ok == false and type(flushed.why) == "string", `{why}: flushed() did not say it failed`)
@@ -3981,8 +3770,6 @@ for _, why in { "no node", "no right" } do
 	assert(h.self.timers == 0, `{why}: a client closed keeps something awake`)
 end
 
--- A client closed with a write unacknowledged, whose pipe throws as it is let go of once that write is acknowledged:
--- flushed() says so, rather than waiting for ever, and nothing is thrown into the host's turn.
 do
 	local h = harness()
 	h.run()
@@ -4008,8 +3795,6 @@ do
 	assert(h.self.timers == 0, "a client closed whose pipe threw as it was let go of keeps something awake")
 end
 
--- And one whose pipe says nonsense, as a frame longer than any, and throws as it is let go of for it: flushed() says so,
--- nothing is thrown into the pipe's own turn, and the client dials no more.
 do
 	local h = harness()
 	h.run()
@@ -4037,9 +3822,6 @@ do
 	assert(h.self.timers == 0, "a client closed whose pipe threw as it was let go of keeps something awake")
 end
 
--- A client closed with a write unacknowledged, whose pipe is lost, dials again for it as it would open: and should asking
--- for the pipe throw then, as a host's connect may, flushed() says so, rather than the timer it was dialled by throwing it
--- at nobody; and the client is ended, nothing kept awake.
 do
 	local h = harness()
 	h.run()
@@ -4066,10 +3848,6 @@ do
 	assert(h.self.timers == 0, "a client closed, its pipe throwing as it dialled again, keeps something awake")
 end
 
--- What was written and failed, or may not have been durable, is taken back from what is shown, and what it wrote over or
--- killed is had again as the node has it: a set over a row, a row inserted, and a row deleted, refused as the right to
--- write ends before they are said, refused by the node's Ack, or Uncertain as the pipe goes before the Ack, leave the
--- window as the node has it, not as they would have made it. What else is pending stays.
 for _, how in { "before said", "refused by its Ack", "uncertain" } do
 	local h = harness()
 	h.run()
@@ -4087,7 +3865,6 @@ for _, how in { "before said", "refused by its Ack", "uncertain" } do
 		end
 		return table.concat(out, ",")
 	end
-	-- As the node has them, whenever it is asked.
 	local function truth()
 		local page, _, lo, hi = watch_of(h.last(WATCH))
 		local cells = ""
@@ -4121,7 +3898,7 @@ for _, how in { "before said", "refused by its Ack", "uncertain" } do
 		kept = true
 	end)
 	if how == "before said" then
-		local w = codec.writer() -- the roster, heard before the writes are said
+		local w = codec.writer()
 		codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32))
 		h.self.receive(codec.string(w))
 		h.run()
@@ -4130,13 +3907,13 @@ for _, how in { "before said", "refused by its Ack", "uncertain" } do
 		assert(#cells_said(h) == 2)
 		assert(titles() == "GHOST,PHANTOM,kept", `shown at once, as written: {titles()}`)
 		if how == "refused by its Ack" then
-			h.tell(ACK, "\1\1") -- the first refused, the second yet to be acknowledged
+			h.tell(ACK, "\1\1")
 		else
 			h.self.closed()
 			h.run()
 			h.laters()
 			h.run()
-			h.tell(ROSTER, string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32)) -- read and call, as the pipe comes up again
+			h.tell(ROSTER, string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32))
 		end
 	end
 	if how ~= "uncertain" then
@@ -4148,7 +3925,6 @@ for _, how in { "before said", "refused by its Ack", "uncertain" } do
 	assert(not kept)
 end
 
--- And what else is pending in a row a refused write wrote over or killed is shown again as written, not lost with it.
 do
 	local h = harness()
 	h.run()
@@ -4168,11 +3944,11 @@ do
 	h.client:write(1, function(change)
 		change.set(r1, Note, { title = "mine" })
 	end)
-	h.run() -- said, and not yet acknowledged
+	h.run()
 	h.client:write(1, function(change)
 		change.delete(r1)
 	end)
-	local w = codec.writer() -- and the roster, heard before the delete is said
+	local w = codec.writer()
 	codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32))
 	h.self.receive(codec.string(w))
 	h.run()
@@ -4180,17 +3956,13 @@ do
 	assert(#st.rows == 1 and st.rows[1].title == "mine", "what is pending under what was refused was lost with it")
 end
 
--- What was said to a pipe that went before the node acknowledged it may be durable, the node having taken it: should it
--- never be acknowledged, as the next pipe says the client may no longer write there, says the client is refused, or the
--- roster narrows before it is said again, it is Uncertain, never said to have failed. What was never said to a pipe is
--- plainly never durable.
 for _, how in { "revoked as it dials", "revoked before said again", "refused as it dials" } do
 	for _, said in { true, false } do
 		local h = harness()
 		h.run()
 		h.greet()
 		if not said then
-			h.self.closed() -- written as the pipe is down
+			h.self.closed()
 			h.run()
 		end
 		local wrote = false
@@ -4202,18 +3974,17 @@ for _, how in { "revoked as it dials", "revoked before said again", "refused as 
 		h.run()
 		assert(#cells_said(h) == (if said then 1 else 0))
 		if said then
-			h.self.closed() -- and the pipe goes before the node acknowledges it
+			h.self.closed()
 			h.run()
 		end
 		h.laters()
 		h.run()
 		local from = #h.self.said
 		if how == "revoked as it dials" then
-			h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32)) -- read only
+			h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32))
 		elseif how == "refused as it dials" then
 			h.tell(ERROR, "\2")
 		else
-			-- Said again as the pipe comes up, and then, heard with it before that is sent, read only.
 			local w = codec.writer()
 			codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\7" .. string.rep("k", 32))
 			codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32))
@@ -4236,8 +4007,6 @@ for _, how in { "revoked as it dials", "revoked before said again", "refused as 
 	end
 end
 
--- And what an editor typed before its row was here, the client closed at once after: it is typed in the row as it is
--- looked for, as far as that got, and sealed, and delivered.
 do
 	local h = harness()
 	h.run()
@@ -4255,8 +4024,6 @@ do
 	assert(h.self.closes == 1)
 end
 
--- A change of nothing is a barrier, done once everything written before it is acknowledged, not before; and an editor's
--- sealed() yields until what it typed is.
 do
 	local h = harness()
 	h.run()
@@ -4300,9 +4067,6 @@ do
 	assert(flushed.done and flushed.ok, "flushed() with nothing to wait for waited")
 end
 
--- A client closed while the node it speaks to does not come back, which nobody can tell from one that will: it goes on
--- trying, nothing dropped, until flushed() gives up after so long, when it says how much was never delivered, and the
--- client dials no more. sealed() given up on says so too.
 do
 	local h = harness()
 	h.run()
@@ -4321,10 +4085,9 @@ do
 	end)
 	h.run()
 	assert(not flushed.done, "flushed() said so while it was still trying")
-	h.laters() -- thirty seconds on
+	h.laters()
 	h.run()
 	assert(flushed.done and flushed.ok == false and string.find(flushed.why, "2 cells of 1 rows", 1, true), tostring(flushed.why))
-	-- Said to a node, on both pipes, and never acknowledged: it may be durable, and so it is said, not that it was not done.
 	assert(zsp.uncertain(flushed.why) and not zsp.undelivered(flushed.why), `given up on, what was said was said to be {flushed.why}`)
 	assert(h.self.closes == 1, "the pipe was not let go of once it was given up on")
 	h.laters()
@@ -4333,8 +4096,6 @@ do
 	assert(h.self.timers == 0, "a client given up on keeps something awake")
 end
 
--- A text sealed in a scope this client may no longer write in, its right to taken away as it typed: it is not delivered,
--- and sealed() and flushed() say so, never that it is durable; and nothing is sent of it.
 do
 	local h = harness()
 	h.run()
@@ -4358,7 +4119,7 @@ do
 	editor.append("typed as the right went")
 	h.run()
 	local from = #h.self.said
-	h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32)) -- read only, now
+	h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32))
 	local sealed = waited(function()
 		return editor.sealed()
 	end)
@@ -4372,7 +4133,6 @@ do
 	assert(flushed.done and flushed.ok == false, "flushed() said all the client wrote was delivered")
 end
 
--- What a fetch of a row is answered with, as a partial replica with nobody to ask answers it: what is held, nothing.
 local function fetched_nothing(h: any)
 	local w = codec.writer()
 	codec.put_varint(w, codec.varint(codec.reader((h.last(FETCH) :: any).body)))
@@ -4383,8 +4143,6 @@ local function fetched_nothing(h: any)
 	h.tell(ANSWER, codec.string(w))
 end
 
--- And what such a text sealed is taken back from the row, as any write refused is: what is shown of it, by the editor
--- and in the window, is what the node holds, and nothing typed is said to be there that never will be.
 do
 	local h = harness()
 	h.run()
@@ -4408,8 +4166,8 @@ do
 	local sent = cells_said(h)
 	ack(h, sent[#sent].seq)
 	h.run()
-	editor.append(" GHOST") -- typed, and yet to be sealed,
-	h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32)) -- as it may no longer write there
+	editor.append(" GHOST")
+	h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32))
 	local sealed = waited(function()
 		return editor.sealed()
 	end)
@@ -4419,9 +4177,6 @@ do
 	assert(st.rows[1] and st.rows[1].body == "real", "what was sealed and refused stays in the window")
 end
 
--- A text a piece of which was said before the pipe went, and may be durable, and another sealed after, never said, both
--- refused as the next pipe says it may no longer write there: what waits on the text is told it is Uncertain, not that
--- it plainly failed, for some of it may have been done.
 do
 	local h = harness()
 	h.run()
@@ -4438,15 +4193,15 @@ do
 	h.run()
 	editor.append("one")
 	editor.commit()
-	h.run() -- said
-	h.self.closed() -- and the pipe goes before it is acknowledged
+	h.run()
+	h.self.closed()
 	h.run()
 	editor.append(" two")
-	editor.commit() -- sealed with no pipe, never said
+	editor.commit()
 	h.run()
 	h.laters()
 	h.run()
-	h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32)) -- read only, as the pipe comes up
+	h.tell(ROSTER, string.rep("\0", 8) .. "\1\1" .. string.rep("k", 32))
 	local sealed = waited(function()
 		return editor.sealed()
 	end)
@@ -4454,9 +4209,6 @@ do
 	assert(sealed.done and sealed.ok == false and zsp.uncertain(sealed.why), `the editor was told it plainly failed: {sealed.why}`)
 end
 
--- A row sent afresh, as a page is had again, written by this client meanwhile and acknowledged before the page is all
--- sent: the page does not say what this client wrote, as a node never says back what it was written, so what was
--- acknowledged is kept, durable as it is, not taken to be gone.
 do
 	local h = harness()
 	h.run()
@@ -4478,9 +4230,9 @@ do
 	h.run()
 	h.laters()
 	h.run()
-	h.greet() -- and the page is asked for afresh
+	h.greet()
 	page, _, lo, hi = watch_of(h.last(WATCH))
-	said() -- the first of it
+	said()
 	local durable = false
 	h.client:write(1, function(change)
 		change.set(r0, Note, { title = "ACKED-DURABLE" })
@@ -4489,15 +4241,13 @@ do
 	end)
 	h.run()
 	local sent = cells_said(h)
-	ack(h, sent[#sent].seq) -- acknowledged before the rest of the page
+	ack(h, sent[#sent].seq)
 	h.run()
 	assert(durable)
 	synced(h, page, 1, lo, hi)
 	assert(#st.rows == 1 and st.rows[1].title == "ACKED-DURABLE", `what was acknowledged was let go of as the page ended: {st.rows[1] and st.rows[1].title}`)
 end
 
--- And a row a page sent afresh no longer holds, moved away meanwhile, which this client wrote to and had acknowledged as
--- it was being sent: it leaves the page, and nothing else of it is lost, what an editor has in it least of all.
 do
 	local h = harness()
 	h.run()
@@ -4530,14 +4280,14 @@ do
 	h.run()
 	h.laters()
 	h.run()
-	h.greet() -- the page asked for afresh, which, the row moved away meanwhile, will not hold it
+	h.greet()
 	page, _, lo, hi = watch_of(h.last(WATCH))
 	h.client:write(1, function(change)
 		change.set(id, Noted, { note = "ACKED" })
 	end)
 	h.run()
 	sent = cells_said(h)
-	ack(h, sent[#sent].seq) -- before the page is all said
+	ack(h, sent[#sent].seq)
 	h.run()
 	synced(h, page, 1, lo, hi)
 	h.run()
@@ -4545,8 +4295,6 @@ do
 	assert(editor.read() == "base text", `what was had in the row was let go of with its place: {editor.read()}`)
 end
 
--- The questions of a scope had again, as something written there is taken back, are all ended before any is asked again:
--- a node sends a row whole only to a question none still asked shows it to, and two may show the same row.
 do
 	local h = harness()
 	h.run()
@@ -4558,7 +4306,7 @@ do
 		change.insert(Note, "a", 1, { title = "t" })
 	end)
 	local from = #h.self.said
-	local w = codec.writer() -- the roster, heard before the write is said
+	local w = codec.writer()
 	codec.put_bytes(w, string.char(ROSTER) .. string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32))
 	h.self.receive(codec.string(w))
 	h.run()
@@ -4572,7 +4320,6 @@ do
 	assert(table.concat(order, ",") == "unask,unask,ask,ask", `a question was asked again while another that shows its rows was still asked: {table.concat(order, ",")}`)
 end
 
--- An editor of a row of scope 2, as fetched, for the tests after.
 local function editing(h: any): any
 	local function both(rights: string)
 		h.tell(ROSTER, string.rep("\0", 8) .. "\1\7" .. string.rep("k", 32) .. "\2" .. rights .. string.rep("k", 32))
@@ -4597,15 +4344,13 @@ local function editing(h: any): any
 	return editor, both
 end
 
--- A text refused in one scope, as the client closes, never cuts short the delivery of what it wrote in another, with its
--- pipe up or down: the pipe is kept until that is acknowledged, and flushed() then says what was refused.
 for _, up in { true, false } do
 	local h = harness()
 	h.run()
 	local editor, both = editing(h)
 	editor.append("typed as the right went")
 	h.run()
-	both("\1") -- read only, now, in the editor's scope
+	both("\1")
 	local sealed = waited(function()
 		return editor.sealed()
 	end)
@@ -4640,8 +4385,6 @@ for _, up in { true, false } do
 	assert(h.self.closes == closes + 1)
 end
 
--- And a text refused as the pipe came up again, sealed while it was down, is told so by its editor for as long as it is
--- asked, whatever else was told it first.
 do
 	local h = harness()
 	h.run()
@@ -4656,7 +4399,7 @@ do
 	h.run()
 	h.laters()
 	h.run()
-	both("\1") -- read only, as the pipe comes up
+	both("\1")
 	h.run()
 	assert(first.done and first.ok == false, "sealed() said what was refused was durable")
 	local again = waited(function()
@@ -4666,8 +4409,6 @@ do
 	assert(again.done and again.ok == false, "sealed() asked again said what was refused was durable")
 end
 
--- flushed() called as a close waits for an editor's row to come is told however the close then ends: with nothing to
--- deliver, or refused for good.
 for _, how in { "nothing typed", "refused" } do
 	local h = harness()
 	h.run()
@@ -4697,8 +4438,6 @@ for _, how in { "nothing typed", "refused" } do
 	assert(flushed.ok == (how == "nothing typed"), `{how}: {flushed.why}`)
 end
 
--- A right to write in one scope ends while what was written there, and in another, is yet to be said: what is there fails
--- at once, and is never said, for a node would refuse it; the rest is said, and delivered, and the client goes on.
 do
 	local h = harness()
 	h.run()
@@ -4718,7 +4457,7 @@ do
 		two = true
 	end)
 	local from = #h.self.said
-	both("\5") -- read and call in scope 1, and no more, before either was said
+	both("\5")
 	local sent = cells_said(h, from)
 	assert(#sent == 1 and sent[1].seq == 2, "what may no longer be written was said, or what may was not")
 	ack(h, 2)
@@ -4733,9 +4472,6 @@ do
 	assert(flushed.done and flushed.ok == false and string.find(flushed.why, "no longer write", 1, true), `{flushed.why}`)
 end
 
--- What was said in a scope this client may no longer write in, its right having ended on the way, the node refuses, and
--- names it in the Ack, by its sequence: never durable, and so told; what was written elsewhere, acknowledged with it, is
--- delivered.
 do
 	local h = harness()
 	h.run()
@@ -4754,7 +4490,7 @@ do
 	h.run()
 	local sent = cells_said(h)
 	assert(#sent == 2 and sent[1].seq == 1 and sent[2].seq == 2)
-	h.tell(ACK, "\2\1") -- all up to 2, but for 1
+	h.tell(ACK, "\2\1")
 	h.run()
 	assert(two and not one, `delivered: {one}, {two}`)
 	assert(h.client.ready and h.self.closes == 0, "the client was let go of")
@@ -4766,10 +4502,6 @@ do
 	assert(flushed.done and flushed.ok == false and string.find(flushed.why, "no longer write", 1, true), `{flushed.why}`)
 end
 
--- A row written, said, and written and said again, its right to write there ending between the two, as the node then says:
--- what the node took before that is durable, and is told so, though the same row was refused after it under the same Ack.
--- Neither the roster nor the Ack says it failed: the roster cannot tell what the node took of what was said before it, and
--- the Ack names what it refused, not its rows. Only what was refused fails.
 for _, order in { "roster first", "ack first" } do
 	local h = harness()
 	h.run()
@@ -4791,7 +4523,7 @@ for _, order in { "roster first", "ack first" } do
 	local sent = cells_said(h)
 	assert(#sent == 2 and sent[1].seq == 1 and sent[2].seq == 2, "both said, before the client heard")
 	local function revoke()
-		h.tell(ROSTER, string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32)) -- read and call in scope 1, and no more
+		h.tell(ROSTER, string.rep("\0", 8) .. "\1\5" .. string.rep("k", 32))
 	end
 	if order == "roster first" then
 		revoke()
@@ -4799,7 +4531,7 @@ for _, order in { "roster first", "ack first" } do
 		assert(not before and not after, "what was said was told durable before its Ack")
 		assert(#h.client.pending == 2, `{order}: what was said was let go of before its Ack: {#h.client.pending} left`)
 	end
-	h.tell(ACK, "\2\2") -- both, the second refused
+	h.tell(ACK, "\2\2")
 	if order == "ack first" then
 		revoke()
 	end
@@ -4815,8 +4547,6 @@ for _, order in { "roster first", "ack first" } do
 	assert(flushed.done and flushed.ok == false and string.find(flushed.why, "no longer write", 1, true), `{order}: {flushed.why}`)
 end
 
--- A client closed and given up on as it dials again to deliver what it wrote says nothing on the pipe it dialled: not even
--- what it framed before it was given up on.
 do
 	local h = harness()
 	h.run()
@@ -4827,19 +4557,17 @@ do
 	h.run()
 	h.self.closed()
 	h.run()
-	h.client:close() -- which dials at once, to deliver it
+	h.client:close()
 	local flushed = waited(function()
 		return h.client:flushed(1)
 	end)
 	local from = #h.self.said
-	h.laters() -- and gives up before it has said anything
+	h.laters()
 	h.run()
 	assert(flushed.done and flushed.ok == false, "flushed() said what was given up on was delivered")
 	assert(#h.self.said == from, `a client given up on said {#h.self.said - from} frames more`)
 end
 
--- A client a node refuses for good, with what an editor typed before its row was here still to be sealed: it never dials
--- again, and flushed() says it never delivered it.
 do
 	local h = harness()
 	h.run()
@@ -4858,8 +4586,6 @@ do
 	assert(flushed.done and flushed.ok == false, "flushed() said all it wrote was delivered")
 end
 
--- Two clients that hear what each other writes, as a node would send it; and a way to make one's writing later than the
--- other's, at the same time, by writing as much more elsewhere first.
 local function pair()
 	local a, b = harness(), harness()
 	for _, h in { a, b } do
@@ -4883,7 +4609,6 @@ local function pair()
 	end
 	return a, b, share
 end
--- How many rows a client deleted, in what it said from `since` on.
 local function graves(h: any, since: number): number
 	local n = 0
 	for i = since + 1, #h.self.said do
@@ -4916,8 +4641,6 @@ local function later(h: any)
 	h.run()
 end
 
--- A text not given where the document has not come yet is not written: an empty one over it, newer, would wipe what
--- another typed in it meanwhile.
 do
 	local m = zsp.mirror
 	local Doc = m.map({ title = zsp.string(16), notes = zsp.text(17) })
@@ -4929,7 +4652,7 @@ do
 	da.set({ notes = "what a typed" })
 	a.run()
 	later(b)
-	db.set({ title = "hello" }) -- b has heard nothing of the document
+	db.set({ title = "hello" })
 	b.run()
 	share()
 	assert(da.state().title == "hello")
@@ -4939,8 +4662,6 @@ do
 	db.stop()
 end
 
--- A key of a record within a key let go of is let go of as a key is, not deleted, which would be for ever: so that it can
--- be set again, in the change that sets its key again or any after.
 do
 	local m = zsp.mirror
 	local Doc = m.map({ title = zsp.string(16), outer = m.record(m.map({ inner = m.record(zsp.number(17)) })) })
@@ -4958,7 +4679,6 @@ do
 	end
 	d.stop()
 end
--- And one another put in it while it was let go of here, let go of by what this writes next, is too.
 do
 	local m = zsp.mirror
 	local Doc = m.map({ groups = m.record(m.map({ members = m.record(zsp.string(16)) })) })
@@ -4973,11 +4693,11 @@ do
 	db.set({ groups = { team = { members = { alice = "lead", bob = "eng" } } } })
 	b.run()
 	later(a)
-	da.set({ groups = {} }) -- after what b did, which a has not heard
+	da.set({ groups = {} })
 	a.run()
 	share()
 	local since = #a.self.said
-	da.set({ groups = { other = { members = {} } } }) -- and so bob, in team let go of, is let go of too
+	da.set({ groups = { other = { members = {} } } })
 	a.run()
 	assert(graves(a, since) == 0, "a key was deleted, for ever, at a node, which keeps what is deleted")
 	share()
@@ -4992,7 +4712,6 @@ do
 	db.stop()
 end
 
--- And the key set again with it, here, has it as it is set: what is set again is not let go of after.
 do
 	local m = zsp.mirror
 	local Doc = m.map({ groups = m.record(m.map({ members = m.record(zsp.string(16)) })) })
@@ -5020,7 +4739,6 @@ do
 	db.stop()
 end
 
--- Concurrent edits of a character of more than one byte are of whole characters: what they make is UTF-8 still.
 do
 	local m = zsp.mirror
 	local Doc = m.map({ body = zsp.text(16) })
@@ -5044,7 +4762,6 @@ do
 	db.stop()
 end
 
--- What is asked of a scope this client may not read says so, as a question of its own does, rather than load for ever.
 do
 	local m = zsp.mirror
 	local h = harness()
@@ -5065,8 +4782,6 @@ do
 	q.stop()
 end
 
--- What answers at once, as a record asked about does once what this client may do is known, is said after loading and
--- not before it: so what is said last is what answers, with its keys.
 do
 	local m = zsp.mirror
 	local h = harness()
@@ -5082,8 +4797,6 @@ do
 	q.stop()
 end
 
--- Each key let go of is let go of once, however many keys let go of it is within: no row is written twice in one place by
--- one change.
 local function twice(h: any, since: number): boolean
 	for i = since + 1, #h.self.said do
 		local x = h.self.said[i]
@@ -5126,13 +4839,12 @@ do
 	p1.run()
 	share()
 	local since = #p1.self.said
-	d1.set({ a = { other = { b = {} } } }) -- and so k4, in k2 in k1, both let go of, is let go of too
+	d1.set({ a = { other = { b = {} } } })
 	p1.run()
 	assert(not twice(p1, since), "a row written twice in one place, by one change")
 	d1.stop()
 	d2.stop()
 end
--- Nor is any gone into for ever, where rows say each is in the other: a map in a key of a record in it.
 do
 	local m = zsp.mirror
 	local h = harness()
@@ -5157,8 +4869,8 @@ do
 	local b = "\0\0\0\1" .. string.rep("b", 12)
 	local e = d._derive(b, "rec", "k")
 	h.client:write(1, function(change)
-		change.set(b, { ["\0where"] = raw }, { ["\0where"] = where(e, "m", 0, "") }) -- a map, in e
-		change.set(e, { ["\0where"] = raw }, { ["\0where"] = where(b, "rec", 2, "\0k") }) -- a key of b's, let go of
+		change.set(b, { ["\0where"] = raw }, { ["\0where"] = where(e, "m", 0, "") })
+		change.set(e, { ["\0where"] = raw }, { ["\0where"] = where(b, "rec", 2, "\0k") })
 		change.place(b, "mirror/loop", 0)
 		change.place(e, "mirror/loop", 0)
 	end)
@@ -5169,7 +4881,6 @@ do
 	d.stop()
 end
 
--- What is said first is said once: what answers at once, the same, is not said again.
 do
 	local m = zsp.mirror
 	local h = harness()
@@ -5185,7 +4896,6 @@ do
 	q.stop()
 end
 
--- What is asked about and stopped by what answers at once, as it is asked, is stopped: every question with it.
 do
 	local m = zsp.mirror
 	local h = harness()
@@ -5217,14 +4927,12 @@ do
 			q.stop()
 		end
 	end)
-	h.greet() -- and so it is asked, and denied at once
+	h.greet()
 	h.run()
 	assert(table.find(statuses, "denied"), `said {table.concat(statuses, ",")}`)
 	assert(made > 0 and stopped == made, `{made} asked and {stopped} stopped`)
 end
 
--- A cell that is nonsense, or one a node would not keep, makes no row and tells no one of any: not a row not held, which
--- would be held then for nothing (for good, while a question is asked), nor one held and shown, which is as it was.
 do
 	local ghost, y = string.pack(">I4I4", 1, 1) .. string.rep("g", 8), string.pack(">I4I4", 1, 1) .. string.rep("y", 8)
 	local n = 0
@@ -5270,7 +4978,7 @@ do
 		h.run()
 		local tag = h.client:_tag(1, "a")
 		h.tell(CELLS, "\0" .. cell(y, 2, 1, tag .. codec.u64(1)) .. cell(y, 3, 16, "titled"))
-		h.client:ask({ scope = 1, table = Note, limit = 5 }, function() end) -- while which a row let go of is kept a while
+		h.client:ask({ scope = 1, table = Note, limit = 5 }, function() end)
 		h.run()
 		local followed = 0
 		h.client:follow(function()
@@ -5285,8 +4993,6 @@ do
 	end
 end
 
--- A change that fails, in rows where no editor had anything open, tells nothing of them: they are as they were, and were
--- shown so.
 do
 	local h = harness()
 	h.run()
@@ -5317,8 +5023,6 @@ do
 	assert(shown == before, "what is shown was shown again")
 end
 
--- What an editor seals by sealed() is shown as this client's, in a scope that says whose things are, as what commit() seals
--- is: not left as nobody's until something else shows the row.
 do
 	local AUTHOR = 17
 	local Body = { body = zsp.text(17), by = zsp.author(17), writers = zsp.authors(17) }
@@ -5351,8 +5055,6 @@ do
 	local _ = sealed
 end
 
--- A write once close() has been called throws: it would never be sent, and nothing would say so. A second close() is the
--- first's.
 do
 	local h = harness()
 	h.run()
@@ -5376,14 +5078,13 @@ do
 	assert(flushed.done and flushed.ok, `close() said {flushed.why}`)
 end
 
--- What was written and never said to a node, given up on by whoever waits, is said to be undelivered, not uncertain.
 do
 	local h = harness()
 	h.run()
 	h.greet()
 	h.self.closed()
 	h.run()
-	h.self.refuse = true -- no pipe to say it on
+	h.self.refuse = true
 	h.client:write(1, function(change)
 		change.insert(Note, "a", 1, { title = "never said" })
 	end)
@@ -5398,28 +5099,23 @@ do
 	assert(zsp.undelivered(flushed.why) and not zsp.uncertain(flushed.why), `what was never said was said to be {flushed.why}`)
 end
 
--- A frame announced longer than MAX_FRAME, which no node says, is nonsense: the pipe is let go of at once, nothing held
--- for it.
 do
 	local h = harness()
 	h.run()
 	h.greet()
 	local closes = h.self.closes
-	h.self.receive("\x81\x80\x80\x02") -- 4 MiB and a byte
+	h.self.receive("\x81\x80\x80\x02")
 	h.run()
 	assert(h.self.closes == closes + 1, "a pipe announcing a frame longer than any node says was read on")
 end
 
--- A frame as large as a node says, 4 MiB, in pieces of 4 KiB, is joined once, when it is all there: not again with each
--- piece, which took over a second for one frame. Counted by how often its input pieces are joined and how many are held
--- at peak rather than timed, so a busy machine does not flake it.
 do
 	local h = harness()
 	h.run()
 	h.greet()
 	local body = string.rep("x", 4 * 1048576 - 16)
 	local w = codec.writer()
-	codec.put_bytes(w, string.char(ERROR) .. "\0" .. body) -- an Error of no consequence: what matters is its size
+	codec.put_bytes(w, string.char(ERROR) .. "\0" .. body)
 	local frame = codec.string(w)
 	local pieces = (h.client :: any).input :: { string }
 	local joins, peak = 0, 0
@@ -5438,8 +5134,6 @@ do
 	assert(joins == 1 and peak == want_peak and #pieces == 0, `a 4 MiB frame in 4 KiB pieces was joined {joins} times (peak {peak} of {want_peak} held, {#pieces} left)`)
 end
 
--- A handler that throws ends the call it answers, cancelled, rather than leaving whoever called waiting for good; what it
--- threw is thrown on a turn of its own.
 do
 	local h = call_harness()
 	h.greet()
@@ -5453,8 +5147,6 @@ do
 	assert(c.cancelled, "the call a throwing handler answers is left open")
 end
 
--- A handler that yields, as one that asks another device first does, holds up nothing: the client reads on, and the
--- handler goes on when it is resumed, its call answered in order.
 do
 	local h = call_harness()
 	h.greet()
@@ -5467,7 +5159,6 @@ do
 		call.finish()
 	end)
 	h.run()
-	-- As a socket's reader would: the client's reading is its coroutine, which must not be left suspended.
 	local reader = coroutine.create(function()
 		h.call_in(4, 1, "slow", "", "q")
 	end)
@@ -5481,8 +5172,6 @@ do
 	assert(h.next(c) == "then q" and c.ended, "the handler's call was not answered in order")
 end
 
--- No more than 256 methods are served at once, as a node refuses the next, and the client with it, every time it dials
--- again: the 257th throws, and stopping one makes room.
 do
 	local h = call_harness()
 	h.greet()
@@ -5492,12 +5181,11 @@ do
 	end
 	local fine, why = pcall(h.client.serve, h.client, 1, "one too many", function() end)
 	assert(not fine and string.find(tostring(why), "256 methods at most", 1, true), `the 257th was served: {why}`)
-	h.client:serve(1, "m1", function() end) -- serving one served already takes no more room
+	h.client:serve(1, "m1", function() end)
 	stops[2]()
 	h.client:serve(1, "in its place", function() end)
 end
 
--- An End said twice is heard once.
 do
 	local h = call_harness()
 	h.greet()
@@ -5515,8 +5203,6 @@ do
 	assert(ends == 1, `on_end fired {ends} times`)
 end
 
--- on_room only once nothing waits for credit, as what waits goes first; consumed() after the other side's End credits
--- nothing; and consumed takes only a whole number of bytes.
 do
 	local h = call_harness()
 	h.greet()
@@ -5530,10 +5216,10 @@ do
 	end
 	h.run()
 	local r = h.last("m")
-	call.send(string.rep("x", WINDOW)) -- all there is room for
-	call.send("more") -- which waits
+	call.send(string.rep("x", WINDOW))
+	call.send("more")
 	h.run()
-	h.credit(r, 2) -- not enough for it
+	h.credit(r, 2)
 	h.run()
 	assert(rooms == 0, `on_room fired {rooms} times while a message still waited`)
 	h.credit(r, 2)
@@ -5551,8 +5237,6 @@ do
 	end
 end
 
--- Calls around close(): a call open as the client closes hears the rest of it, its answer and its end, rather than being
--- dropped; once close() is called, call() and serve() refuse, as write() does; and a call made to it is unserved.
 do
 	local h = call_harness()
 	h.greet()
@@ -5564,7 +5248,7 @@ do
 	end)
 	h.run()
 	local r = h.last("m")
-	h.client:close() -- which waits for what it wrote to be acknowledged
+	h.client:close()
 	h.run()
 	assert(not pcall(h.client.call, h.client, DEVICE, 1, "m", "x"), "call() after close() was taken")
 	assert(not pcall(h.client.serve, h.client, 1, "late", function() end), "serve() after close() was taken")
@@ -5577,8 +5261,6 @@ do
 	assert(c.fault == 3, "a call to a client closing was not refused")
 end
 
--- A host whose connect yields, as one over a real socket does (net.socket): each dial waits until the test gives it its
--- pipe. Everything the client is given to run later, or soon, runs as a task of its own, so that a dial in it may yield.
 local function yielding()
 	local self: any = { dials = {}, later = {}, deferred = {}, client = nil }
 	local function spawn(f: () -> ())
@@ -5634,7 +5316,7 @@ local function yielding()
 		connect = function(receive: any, closed: any): any
 			local d = { receive = receive, closed = closed, said = {}, partial = "", closes = 0, co = coroutine.running() }
 			table.insert(self.dials, d)
-			coroutine.yield() -- until the test gives it its pipe
+			coroutine.yield()
 			return {
 				send = function(data: buffer)
 					frames(d, data)
@@ -5658,7 +5340,6 @@ local function yielding()
 		end
 		self.run()
 	end
-	-- The dial's connect returns its pipe.
 	function self.give(d: any)
 		local ok, why = coroutine.resume(d.co)
 		assert(ok, why)
@@ -5678,19 +5359,15 @@ local function yielding()
 	spawn(function()
 		self.client = zsp.connect(host)
 	end)
-	-- The first dial given its pipe, and the node's roster: the client is up.
 	self.give(self.dials[1])
 	self.tell(self.dials[1], ROSTER, string.rep("\0", 8) .. "\1\7" .. string.rep("k", 32))
 	return self
 end
 
--- A client closed while a dial's connect yields, with nothing to deliver: the pipe that dial is given once the client is
--- done is let go of at once, and nothing is said on it, not even HELLO; nor is its end anything of the client's, which
--- dials no more. (A closed client held it open for good, saying HELLO on it.)
 do
 	local y = yielding()
 	local first = y.dials[1]
-	first.closed() -- the pipe lost: the client dials again, later
+	first.closed()
 	y.laters()
 	assert(#y.dials == 2, `{#y.dials} dials`)
 	local second = y.dials[2]
@@ -5704,10 +5381,6 @@ do
 	assert(#y.dials == 2, `a client done dialled again: {#y.dials} dials`)
 end
 
--- A client closed with a write to deliver, while a dial's connect yields: close() waits for that dial rather than dialling
--- again, and delivers on its pipe; and every pipe it opened is let go of once it is done. (It dialled a second, both
--- were given pipes, and the one it went on without read into the same input as the other, its half frame swallowing the
--- other's Ack, and lost the client the pipe it was using when it closed.)
 do
 	local y = yielding()
 	local first = y.dials[1]
@@ -5738,15 +5411,13 @@ do
 	assert(second.closes == 1, `the pipe delivered on was closed {second.closes} times`)
 end
 
--- A pipe told closed while its connect still yields is never the client's: the pipe connect then gives back is let go of,
--- nothing is said on it, and the client dials again, once.
 do
 	local y = yielding()
 	local first = y.dials[1]
 	first.closed()
 	y.laters()
 	local second = y.dials[2]
-	second.closed() -- before connect returns
+	second.closed()
 	y.give(second)
 	assert(second.closes == 1 and #second.said == 0, `a pipe told closed as it was had was used: {second.closes} closes, {#second.said} frames`)
 	y.laters()
@@ -5755,9 +5426,6 @@ do
 	assert(y.dials[3].said[1] == HELLO, "the next pipe did not say HELLO")
 end
 
--- A handler that yields before it sets what hears its call, as one waiting on something else does: what the caller sends
--- meanwhile is held, uncredited, and heard in order once the handler has set on_data and on_end, its End too. (It was
--- credited and dropped, and its End with it: the caller took it for heard, and whoever waited for the End waited for good.)
 do
 	local h = call_harness()
 	h.greet()
@@ -5767,7 +5435,7 @@ do
 	h.client:serve(1, "gated", function(call, first)
 		table.insert(got, first)
 		gate = coroutine.running()
-		coroutine.yield() -- until the gate opens
+		coroutine.yield()
 		call.on_data = function(d)
 			table.insert(got, d)
 		end
@@ -5793,7 +5461,6 @@ do
 	assert(c.ended, "the handler's own End was not said")
 end
 
--- One that sets only on_data, and is done: what came is heard once it is done, and an End with no on_end is nothing.
 do
 	local h = call_harness()
 	h.greet()
@@ -5818,9 +5485,6 @@ do
 	assert(#got == 2 and got[1] == "a" and got[2] == "b", `heard {#got}, in another order or none`)
 end
 
--- A client of the device's local space says so in its Hello (32), and writes there only once the node's Hello has said
--- it is that space: a node that does not, as one that predates it, binding the client to the device's space instead, is
--- written nothing, and the client dials no more.
 do
 	for _, said_local in { true, false } do
 		local h = harness()
@@ -5832,7 +5496,6 @@ do
 		h.tell(HELLO, "\1" .. string.char(if said_local then 32 else 0) .. string.rep("\0", 32) .. "\0\0")
 		h.greet()
 		local before = #h.self.said
-		-- Closed, it says so to whoever writes, rather than take what it will never deliver.
 		local took = pcall(mine.write, mine, 1, function(change)
 			change.insert(Note, "drafts", 1, { title = "kept here" })
 		end)
@@ -5850,7 +5513,6 @@ do
 			assert(h.self.connects == dialled, "it dialled again")
 		end
 	end
-	-- And one of the device's space, told it is of the local one, goes no further either.
 	local h = harness()
 	h.run()
 	h.tell(HELLO, "\1\32" .. string.rep("\0", 32) .. "\0\0")

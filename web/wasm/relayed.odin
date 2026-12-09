@@ -5,15 +5,11 @@ import "core:time"
 import "../../pipe"
 import "../../zsp"
 
-// Each call on a link on a stream of its own, and links through relays for calls between devices with no link of
-// their own: as zspd does it (host/links.odin and host/relayed.odin), on this node's one thread.
-
 @(private)
 relayed: [dynamic]^Relayed
 @(private)
-knocked: map[zsp.Key32]u64 // the newest knock heard from each device through relays: its dialler's stamp time
+knocked: map[zsp.Key32]u64
 
-// Lets a session over a link send each call on a stream of its own.
 @(private)
 session_link :: proc(session: ^zsp.Session, l: ^pipe.Link) {
 	session.datagram_data = l
@@ -26,12 +22,11 @@ session_link :: proc(session: ^zsp.Session, l: ^pipe.Link) {
 	}
 }
 
-// What came on a link's streams: the session's own, or a call's.
 @(private)
 link_heard :: proc(session: ^zsp.Session, l: ^pipe.Link, id: u64, bytes: []byte, event: pipe.Stream_Event) {
 	if id == 0 {
 		if event == .Data {
-			zsp.session_input(session, bytes) // its owner closes it, once it has heard why
+			zsp.session_input(session, bytes)
 		}
 		return
 	}
@@ -47,7 +42,6 @@ link_heard :: proc(session: ^zsp.Session, l: ^pipe.Link, id: u64, bytes: []byte,
 	}
 }
 
-// Hands a link what a session has to say, on its own stream and its calls', as far as the link has room.
 @(private)
 link_feed :: proc(session: ^zsp.Session, l: ^pipe.Link) {
 	if room := pipe.link_room(l, 0); room > 0 {
@@ -61,7 +55,6 @@ link_feed :: proc(session: ^zsp.Session, l: ^pipe.Link) {
 	for i := 0; i < len(lanes); i += 1 {
 		lane := lanes[i]
 		if !pipe.link_has(l, lane.id) {
-			// The link has let it go, so both ends are done with it.
 			lane.heard = true
 			zsp.session_lane_closed(session, lane)
 			lanes = zsp.session_lanes(session)
@@ -86,7 +79,7 @@ link_feed :: proc(session: ^zsp.Session, l: ^pipe.Link) {
 	}
 }
 
-RELAY_PACKET :: 8192 // no path between here and a relay fragments, nor drops for size
+RELAY_PACKET :: 8192
 RELAY_KNOCK_EVERY :: 500 * time.Millisecond
 RELAY_KNOCKS :: 20
 RELAY_IDLE :: 30 * time.Second
@@ -94,22 +87,19 @@ RELAY_IDLE :: 30 * time.Second
 @(private)
 Relayed :: struct {
 	device:     zsp.Key32,
-	mine:       bool, // this end dialled
+	mine:       bool,
 	link:       ^pipe.Link,
 	session:    ^zsp.Session,
-	via:        u32, // the session with the relay it goes through
-	knocks:     int, // left, while dialling
+	via:        u32,
+	knocks:     int,
 	next_knock: time.Tick,
-	used:       time.Tick, // last heard from, or said to
-	began:      u64, // the dialler's stamp time of its first message
-	proven:     bool, // the other end has been heard from over it, genuinely
+	used:       time.Tick,
+	began:      u64,
+	proven:     bool,
 }
 
-// A session for calls to a device, through a relay: the one there is, or one begun now.
 @(private)
 relayed_reach :: proc(data: rawptr, device: zsp.Key32) -> ^zsp.Session {
-	// One this end dialled, or has heard from: never one only knocked for, which may be a knock played again and go
-	// nowhere, and whose calls would wait on it for ever. Without such a one, another is dialled.
 	for r in relayed {
 		if r.device == device && r.session != nil && !r.session.closing && r.link.state != .Closed && (r.proven || r.mine) {
 			return r.session
@@ -136,7 +126,6 @@ relayed_reach :: proc(data: rawptr, device: zsp.Key32) -> ^zsp.Session {
 	return r.session
 }
 
-// A relay both devices are present at, and dialled by this one.
 @(private)
 relay_with :: proc(device: zsp.Key32) -> (via: u32, ok: bool) {
 	for s in node.sessions {
@@ -151,7 +140,7 @@ relay_with :: proc(device: zsp.Key32) -> (via: u32, ok: bool) {
 relayed_wire :: proc(r: ^Relayed) {
 	l := r.link
 	l.mtu = RELAY_PACKET
-	l.path_probes = pipe.MAX_PATH_PROBES // its size is known
+	l.path_probes = pipe.MAX_PATH_PROBES
 	l.data = r
 	l.on_stream = proc(l: ^pipe.Link, id: u64, bytes: []byte, event: pipe.Stream_Event) {
 		r := (^Relayed)(l.data)
@@ -161,17 +150,15 @@ relayed_wire :: proc(r: ^Relayed) {
 	}
 	r.session = zsp.session_open(&node, .Calls, r.mine, r.device)
 	session_link(r.session, l)
-	r.session.datagram = nil // a relay is no faster for them, and they are only hints
+	r.session.datagram = nil
 }
 
-// A link's packet, from a device, through a relay.
 @(private)
 relayed_input :: proc(data: rawptr, relay: u32, from: zsp.Key32, packet: []byte) {
 	if len(packet) == 0 {
 		return
 	}
 	if pipe.Type(packet[0]) == .First {
-		// The same knock again: its answer was lost, or is on its way; it goes back the way this one came.
 		for r in relayed {
 			if !r.mine && r.device == from && pipe.link_answers(r.link, packet) {
 				r.via = relay
@@ -187,15 +174,11 @@ relayed_input :: proc(data: rawptr, relay: u32, from: zsp.Key32, packet: []byte)
 			pipe.link_destroy(&l)
 			return
 		}
-		// A knock no newer than the newest heard from that device, however long ago, is anyone's to have kept:
-		// ignored. A newer one is answered with a link beside any there is, which goes on until the new one proves
-		// itself: a knock alone proves nothing, for one kept back may be played later.
 		if began, heard := knocked[from]; heard && l.channel.began <= began {
 			pipe.link_destroy(&l)
 			return
 		}
 		knocked[from] = l.channel.began
-		// One knocked for before and not yet heard from gives way: at most one waits to prove itself at a time.
 		for i := len(relayed) - 1; i >= 0; i -= 1 {
 			if x := relayed[i]; !x.mine && !x.proven && x.device == from {
 				ordered_remove(&relayed, i)
@@ -222,11 +205,10 @@ relayed_input :: proc(data: rawptr, relay: u32, from: zsp.Key32, packet: []byte)
 		}
 		if pipe.link_input(r.link, packet, now_us()) {
 			if r.link.state == .Closed {
-				ordered_remove(&relayed, i) // told so: its session ends now, and no call is put on it meanwhile
+				ordered_remove(&relayed, i)
 				relayed_drop(r)
 				return
 			}
-			// Newest yet, and genuine: answer by the relay it came through.
 			r.via = relay
 			r.used = time.tick_now()
 			r.knocks = 0
@@ -239,7 +221,6 @@ relayed_input :: proc(data: rawptr, relay: u32, from: zsp.Key32, packet: []byte)
 	}
 }
 
-// A link the other end has now spoken over replaces any it knocked for before, whose calls are lost: it began again.
 @(private)
 relayed_supersede :: proc(r: ^Relayed) {
 	for i := len(relayed) - 1; i >= 0; i -= 1 {
@@ -251,7 +232,6 @@ relayed_supersede :: proc(r: ^Relayed) {
 	}
 }
 
-// Its handshake packet, to go through the relay.
 @(private)
 relayed_hello :: proc(r: ^Relayed) {
 	buf: [pipe.SECOND_SIZE + pipe.FIRST_SIZE]byte
@@ -284,21 +264,18 @@ relayed_close :: proc() {
 	knocked = nil
 }
 
-// What each has to say, said; what is over, let go.
 @(private)
 relayed_run :: proc(now: time.Tick) {
 	for i := len(relayed) - 1; i >= 0; i -= 1 {
 		r := relayed[i]
 		over := r.link.state == .Closed || r.session == nil
 		if r.link.state == .Dialling && r.knocks == 0 && time.tick_diff(r.next_knock, now) >= 0 {
-			over = true // nobody answered
+			over = true
 		}
 		calling := r.session != nil && zsp.node_calling(&node, r.session)
-		// A session that has ended, as one that failed has, is done with once its last word is heard: what its calls still
-		// had on their way goes with them. And the other end is told, rather than left to find the link dead.
 		ended := !over && r.session.closing && len(zsp.session_output(r.session)) == 0 && pipe.link_said(r.link)
 		if ended || (!over && !calling && time.tick_diff(r.used, now) >= RELAY_IDLE) {
-			pipe.link_close(r.link) // said once, below, and then let go
+			pipe.link_close(r.link)
 			relayed_flush(r)
 			over = true
 		}
@@ -307,11 +284,10 @@ relayed_run :: proc(now: time.Tick) {
 			ordered_remove(&relayed, i)
 			continue
 		}
-		// The relay it went through is gone, or the device from it: another both are at, if there is one.
 		if s := zsp.node_session(&node, r.via); s == nil || !s.ready || !slice.contains(s.online[:], r.device) {
 			if via, ok := relay_with(r.device); ok {
 				r.via = via
-				pipe.link_poke(r.link) // find out at once whether it goes on
+				pipe.link_poke(r.link)
 			}
 		}
 		if calling && time.tick_diff(r.used, now) >= CALL_ALIVE {
@@ -330,20 +306,17 @@ relayed_flush :: proc(r: ^Relayed) {
 	buf: [RELAY_PACKET]byte
 	now := now_us()
 	for {
-		// While its own way to the relay is full, what the link would send waits in it, unsent: dropped here, it would
-		// be taken for the path's congestion. It goes when the pipe has drained, as the host wakes the node then.
 		if zsp.node_link_backlogged(&node, r.via, RELAY_PACKET) {
 			return
 		}
 		if r.session != nil {
-			link_feed(r.session, r.link) // closing too: it ends once it has said why, and its calls with it
+			link_feed(r.session, r.link)
 		}
 		packet := pipe.link_output(r.link, buf[:], now)
 		if packet == nil {
 			return
 		}
 		if !zsp.node_post_link(&node, r.via, r.device, packet) {
-			// Dropped, as a relay may drop it: said, as it is never what a way that is full does, waited for above.
 			report(.Debug, "a link's packet was dropped, its way to the relay gone")
 		}
 		r.used = time.tick_now()
@@ -364,15 +337,13 @@ relayed_deadline :: proc() -> (due: pipe.Time) {
 		if r.link.state == .Dialling {
 			nearer(&due, at(r.next_knock, 0))
 		}
-		// Held back by its own pipe, it can send nothing when these come, and r.used stands still: the pipe draining
-		// wakes the node, which then sees to them.
 		if zsp.node_link_backlogged(&node, r.via, RELAY_PACKET, flush = false) {
 			continue
 		}
 		nearer(&due, pipe.link_deadline(r.link))
 		if r.session != nil && zsp.node_calling(&node, r.session) {
 			if pipe.link_pokeable(r.link) {
-				nearer(&due, at(r.used, CALL_ALIVE)) // else its own deadline is what comes next: a poke would do nothing
+				nearer(&due, at(r.used, CALL_ALIVE))
 			}
 		} else {
 			nearer(&due, at(r.used, RELAY_IDLE))
@@ -380,4 +351,3 @@ relayed_deadline :: proc() -> (due: pipe.Time) {
 	}
 	return
 }
-

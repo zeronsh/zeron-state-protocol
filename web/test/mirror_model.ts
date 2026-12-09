@@ -1,13 +1,3 @@
-// Structured state, held to what it should be: clients that hear each other's writing in any order and any number of
-// times, each of whose documents is at every step what a reading of its rows from nothing says it is; that come to the
-// same; and in which each change reads back as what was set. The same as luau/tests/mirror_model.luau.
-//
-// And what is asked about, without opening anything, is what the document shows there of what a node finds.
-//
-// node web/test/mirror_model.ts [seeds] [quick|plain|both] [first]: with the shortcuts, with every one of them off, or, as
-// unless said, both side by side. Each seed is gone over from the same start, so that any one can be gone back to alone.
-// Cases that are gone over once come first, in either.
-
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { where as q, type Where } from "../src/ask.ts";
@@ -19,18 +9,16 @@ import { board, derive, document, hostile, latest, mutate, rows, words } from ".
 import { admit, drain, evaluate, hear, peer, rowsOf, run, sendCells, store, type Peer } from "./peers.ts";
 import { random, type Random } from "./random.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const SEEDS = Number(process.argv[2] ?? 40);
 const MODE = process.argv[3] ?? "both";
 const FIRST = Number(process.argv[4] ?? 1);
 if (!["quick", "plain", "both"].includes(MODE)) throw new Error("the mode is quick, plain or both");
-// And with every shortcut off, held to the same.
 if (MODE === "plain") m._plain(true);
 
 let rng: Random = random(1);
-const R = (n: number) => rng.int(1, n); // as Luau's math.random(n)
+const R = (n: number) => rng.int(1, n);
 const RR = (lo: number, hi: number) => rng.int(lo, hi);
 const bytes = (n: number) => Uint8Array.from({ length: n }, () => rng.int(0, 255));
 let clock = 0;
@@ -39,8 +27,6 @@ const utf8 = new TextEncoder();
 const strict = new TextDecoder("utf-8", { fatal: true });
 const ZERO = "\0".repeat(16);
 const hex = codec.hex;
-
-// ---------------------------------------------------------------- what a document should be, from nothing
 
 const name = (s: string) => codec.binary(utf8.encode(s));
 
@@ -58,7 +44,6 @@ interface Said {
   back: string;
 }
 
-// Every row's word on what it is in, read plainly.
 function wheres(client: Client): Map<string, Said> {
   const out = new Map<string, Said>();
   for (const [id, row] of rows(client)) {
@@ -106,13 +91,13 @@ function model(client: Client, schema: m.MapSchema): Any {
     const cell = latest(r, col.slot);
     if (!cell || cell.body.length === 0) return undefined;
     try {
-      return col.decode(cell.body); // what does not read as one of its kind is nothing
+      return col.decode(cell.body);
     } catch {
       return undefined;
     }
   };
   const seq = (id: string, slot: number): text.Text | undefined => (row(id) ? client.heldText(hex(id), slot) : undefined);
-  const standing = new Set([derive("")]); // there for everyone, come or not
+  const standing = new Set([derive("")]);
   const box = (b: m.Schema, owner: string, field: string): Any => {
     if (b.kind === "map") {
       standing.add(derive(owner, name(field)));
@@ -168,7 +153,6 @@ function model(client: Client, schema: m.MapSchema): Any {
       }
       return out;
     } else {
-      // Undo, one at a time, the latest move of each loop, until there is none.
       const nodes = new Map<string, Said>(), parent = new Map<string, string>(), marker = new Map<string, string>();
       for (const [id, w] of ws) {
         if (w.owner === owner && w.field === name(field) && w.kind === 3 && w.back.length === 12) {
@@ -231,7 +215,6 @@ function model(client: Client, schema: m.MapSchema): Any {
   return map(schema, derive(""));
 }
 
-// An empty string is no value, and no text is an empty one.
 function equal(a: unknown, b: unknown, ids = true): boolean {
   if (a === "") a = undefined;
   if (b === "") b = undefined;
@@ -242,7 +225,6 @@ function equal(a: unknown, b: unknown, ids = true): boolean {
   return true;
 }
 
-// Where two differ first.
 function differ(a: unknown, b: unknown, path: string): string | undefined {
   if (equal(a, b)) return undefined;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return `${path}: ${String(a)} / ${String(b)}`;
@@ -263,7 +245,6 @@ function show(v: unknown): string {
   return "{" + parts.join(", ") + "}";
 }
 
-// A copy as plain objects, as a draft is once it is done with.
 function plain(v: unknown): unknown {
   if (typeof v !== "object" || v === null) return v;
   if (Array.isArray(v)) return v.map(plain);
@@ -272,15 +253,12 @@ function plain(v: unknown): unknown {
   return out;
 }
 
-// ---------------------------------------------------------------- held to it
-
 class Failed extends Error {}
 
 const Board = board();
 let hostileClock = 0;
-let asks = 0, given = 0; // questions asked of what is in a document, and rows given in answer
+let asks = 0, given = 0;
 
-// Both, side by side, each in a process of its own.
 async function both(): Promise<void> {
   const self = fileURLToPath(import.meta.url);
   const results = await Promise.all(
@@ -300,8 +278,6 @@ async function both(): Promise<void> {
   console.log("ok");
 }
 
-// ---------------------------------------------------------------- cases, each once
-
 function must(ok: unknown, what: string): asserts ok {
   if (!ok) throw new Failed(what);
 }
@@ -309,7 +285,6 @@ function must(ok: unknown, what: string): asserts ok {
 function cases(): void {
   rng = random(0);
   clock = 1800000000;
-  // Sent by a node, and not yet read by the document.
   const unread = (p: Peer, cells: Uint8Array) => sendCells(p, rowsOf(p, store(p, cells)));
   const pass = (from: Peer, to: Peer, since: number, read: boolean) => {
     for (let k = since; k < from.out.length; k++) {
@@ -320,7 +295,6 @@ function cases(): void {
   const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
   const doc = { scope: 1, name: document, schema: Board };
   const da = m.open(a.client, doc), db = m.open(b.client, doc);
-  // As each is when asked, which what was asked before says nothing of.
   const A = (): m.Doc<typeof Board> => da.state, B = (): m.Doc<typeof Board> => db.state;
   run(a);
   run(b);
@@ -329,7 +303,6 @@ function cases(): void {
   pass(a, b, 0, true);
   must(B().tasks[0]?.title === "first" && B().tasks[0].steps.length === 1, "b has what a set");
 
-  // An update is drafted from what has come, read or not: what another wrote meanwhile is not written back over.
   let since = a.out.length;
   void da.update((d) => void (d.tasks[0].title = "second"));
   run(a);
@@ -341,7 +314,6 @@ function cases(): void {
   must(B().tasks[0].title === "second", `b wrote back what it had not read: ${B().tasks[0].title}`);
   must(A().tasks[0].title === "second" && A().title === "renamed", "and a has both");
 
-  // A row put in another list, and back, was only away: what is in it is not let go of when next anyone writes.
   const task = A().tasks[0].id;
   since = a.out.length;
   void a.client.write(1, (change) => change.place(task, "elsewhere", 0));
@@ -360,7 +332,6 @@ function cases(): void {
   must(B().tasks[0].steps.length === 1, "b let go of what is in a row that came back");
   must(A().tasks[0].steps.length === 1, "and so a has lost it");
 
-  // NaN, as anyone may write in a number, is what it was: a state that has it, set again, writes nothing.
   void da.update((d) => void (d.count = NaN));
   run(a);
   since = a.out.length;
@@ -370,7 +341,6 @@ function cases(): void {
   da.close();
   db.close();
 
-  // Another stretch asked for before the client is told its scopes is the stretch it is given once it is.
   {
     const w = peer(bytes, () => clock * 1000);
     const dw = m.open(w.client, doc);
@@ -389,7 +359,6 @@ function cases(): void {
     dw.close();
   }
 
-  // Nothing put after an element is nothing written.
   const t = text.create();
   must(text.after(t, "", new Uint8Array(0), () => "\x01\x02\x03\x04\x05\x06\x07\x08") === "", "nothing is named");
   must(text.close(t, "\x01".repeat(16)) === null, "and nothing is written");
@@ -409,7 +378,7 @@ function quick(): void {
       docs[i] = m.open(peers[i].client, { scope: 1, name: "board", schema: Board });
       others[i] = m.open(peers[i].client, { scope: 1, name: "another", schema: Board });
     }
-    const log: Uint8Array[] = []; // every write, in the order written
+    const log: Uint8Array[] = [];
     const check = (i: number, what: string) => {
       const want = model(peers[i].client, Board);
       if (!equal(docs[i].state, want)) {
@@ -417,8 +386,6 @@ function quick(): void {
         throw new Failed(`seed ${seed}, client ${i + 1}, ${what}: ${differ(docs[i].state, want, "")}\n  mirror ${ids(docs[i].state.tasks)}\n  model  ${ids(want.tasks)}`);
       }
     };
-    // What is asked about is what the document shows there that answers, as a node orders it; given without its own
-    // lists, records and trees of rows.
     const checkAsk = (i: number, what: string, asker?: Peer) => {
       const want = model(peers[i].client, Board);
       const by = asker ?? peers[i];
@@ -454,7 +421,6 @@ function quick(): void {
         path = ["tasks", t ? t.id : "01".repeat(16), "steps"];
         if (R(2) === 1) cond = q.is("name", word());
       }
-      // What the model says.
       let box: Any = want;
       let s: m.MapSchema = Board;
       for (let k = 0; box !== undefined && k < path.length; k += 2) {
@@ -493,8 +459,6 @@ function quick(): void {
       const asking = { where: cond, order: byTitle ? [orderBy] : undefined, limit: 1000 };
       const asked = m.ask(by.client, { scope: 1, name: document, schema: Board }, path as unknown as m.Path<typeof Board>, asking, (a) => (got = a));
       run(by);
-      // Which rows answer is the node's to say, by the bytes in them, as it orders them; that they are what the document
-      // shows, and are given as it shows them, the mirror's.
       const first = Math.min(...by.asked.keys());
       const byId = new Map(members.map((x) => [x.id, x]));
       const expected = evaluate(by, by.asked.get(first)!)[0].flatMap((rid) => byId.get(hex(rid)) ?? []);
@@ -517,12 +481,10 @@ function quick(): void {
     };
     for (let step = 1; step <= 30; step++) {
       clock += (rng.int(0, 2 ** 30) / 2 ** 30) * 3;
-      // Some write; each change reads back as what was set.
       for (let i = 0; i < n; i++) {
         if (R(3) === 1) continue;
         const before = peers[i].out.length;
         if (R(3) === 1) {
-          // Another document, of the same shape, in the same scope: nothing of it is in this one.
           void others[i].update((d) => mutate(d, rng));
           run(peers[i]);
         }
@@ -531,8 +493,6 @@ function quick(): void {
           mutate(d, rng);
           draft = plain(d);
         });
-        // As written, before the node sends anything back: what comes back with it (others' writing, in rows this one put
-        // in the list) is news, and is held to the model below.
         drain(peers[i]);
         if (!equal(docs[i].state, draft, false)) {
           throw new Failed(`seed ${seed} step ${step}, client ${i + 1}: what was set is not what is read: ${differ(draft, docs[i].state, "")}\n  set  ${show(draft)}\n  read ${show(docs[i].state)}`);
@@ -543,7 +503,6 @@ function quick(): void {
         for (let k = before; k < peers[i].out.length; k++) log.push(peers[i].out[k]);
       }
       if (seed % 3 === 0 && R(3) === 1) log.push(hostile(peers[0].client, rng, clock, ++hostileClock));
-      // Some of what was written reaches some, in any order, some of it twice.
       for (let i = 0; i < n; i++) {
         for (let times = RR(0, 4); times > 0; times--) {
           if (log.length === 0) continue;
@@ -552,7 +511,6 @@ function quick(): void {
         }
       }
     }
-    // Then all of it, everywhere: one document.
     for (let i = 0; i < n; i++) {
       const order = log.map((_, k) => k);
       rng.shuffle(order);
@@ -560,8 +518,6 @@ function quick(): void {
       check(i, "at the end");
       checkAsk(i, "at the end");
     }
-    // Each writes once more, which lets go of what nothing shows; and once that is everywhere, nothing is kept that is not
-    // shown, but keys that were let go of, which hold nothing.
     if (seed % 3 !== 0) {
       const before = peers.map((p) => p.out.length);
       for (let i = 0; i < n; i++) {
@@ -583,7 +539,7 @@ function quick(): void {
           const row = rows(peers[i].client).get(id)!;
           let here = false;
           for (const cell of cells(row, 1)) here ||= codec.binary(cell.body, 0, 16) === tag;
-          let empty = true; // a key that holds nothing, however it came to: as a deleted one is
+          let empty = true;
           for (const slot of slotsHeld(row)) {
             if (slot >= 16 && slot < 255) {
               const cell = latest(row, slot);
@@ -602,7 +558,6 @@ function quick(): void {
         }
       }
     }
-    // One that has heard it all and opened nothing: it holds only what it asks about, and finds the same.
     {
       const reader = peer(bytes, () => clock * 1000);
       for (const cells of log) hear(reader, cells);
@@ -612,7 +567,6 @@ function quick(): void {
     for (let i = 1; i < n; i++) {
       if (!equal(docs[i].state, docs[0].state)) throw new Failed(`seed ${seed}: clients 1 and ${i + 1} differ: ${differ(docs[0].state, docs[i].state, "")}`);
     }
-    // No loops, no node twice.
     const seen = new Set<string>();
     const walk = (level: readonly Any[]) => {
       for (const node of level) {

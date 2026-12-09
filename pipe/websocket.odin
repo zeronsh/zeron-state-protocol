@@ -6,8 +6,6 @@ import "core:encoding/base64"
 import "core:encoding/endian"
 import "core:strings"
 
-// RFC 6455, both ends, binary messages only.
-
 Opcode :: enum u8 {
 	Continue = 0,
 	Text     = 1,
@@ -18,13 +16,13 @@ Opcode :: enum u8 {
 }
 
 Ws_Result :: enum {
-	More, // the buffer holds less than a message
+	More,
 	Message,
 	Broken,
 }
 
 MAX_MESSAGE :: 8 << 20
-CONTROL_MAX :: 125 // a control frame's payload, at most (RFC 6455 5.5)
+CONTROL_MAX :: 125
 
 @(private)
 ws_key :: proc() -> string {
@@ -33,7 +31,6 @@ ws_key :: proc() -> string {
 	return base64.encode(b[:], allocator = context.temp_allocator)
 }
 
-// Temporary memory.
 @(require_results)
 ws_request :: proc(host, path: string) -> string {
 	return strings.concatenate(
@@ -46,7 +43,6 @@ ws_request :: proc(host, path: string) -> string {
 	)
 }
 
-// Temporary memory.
 @(require_results)
 ws_response :: proc(key: string) -> string {
 	ctx: sha1.Context
@@ -66,13 +62,12 @@ ws_response :: proc(key: string) -> string {
 }
 
 Http :: struct {
-	first:  string, // the request or status line
+	first:  string,
 	key:    string,
 	origin: string,
-	size:   int, // of the whole head
+	size:   int,
 }
 
-// The head of an HTTP message, when it has all arrived.
 @(require_results)
 http_head :: proc(buf: []byte) -> (h: Http, ok: bool) {
 	text := string(buf)
@@ -103,7 +98,6 @@ http_head :: proc(buf: []byte) -> (h: Http, ok: bool) {
 	return h, true
 }
 
-// The path of a GET request.
 @(require_results)
 http_path :: proc(h: ^Http) -> (path: string, ok: bool) {
 	parts := strings.fields(h.first, context.temp_allocator)
@@ -113,11 +107,6 @@ http_path :: proc(h: ^Http) -> (path: string, ok: bool) {
 	return parts[1], true
 }
 
-// Takes one frame off the front of a buffer, unmasking it in place. `masked`: whether this end is a server, to which a
-// client masks all it sends, as a server masks nothing (RFC 6455 5.1): what a client sends is masked so that no proxy on
-// the way takes it for a request of its own, and caches what it is answered with; a frame that is not as it must be is
-// broken. One whose payload would be larger than `most` is broken, known so from its head alone, before any of it need
-// be held.
 @(require_results)
 ws_take :: proc(buf: []byte, masked: bool, most := MAX_MESSAGE) -> (op: Opcode, payload: []byte, used: int, fin: bool, result: Ws_Result) {
 	if len(buf) < 2 {
@@ -142,14 +131,13 @@ ws_take :: proc(buf: []byte, masked: bool, most := MAX_MESSAGE) -> (op: Opcode, 
 		}
 		long := endian.unchecked_get_u64be(buf[2:])
 		if long >> 63 != 0 || long > u64(most) {
-			result = .Broken // its most significant bit is never set (5.2)
+			result = .Broken
 			return
 		}
 		n = int(long)
 		at = 10
 	}
 	fin = buf[0] & 0x80 != 0
-	// Control frames are never in pieces, nor long.
 	if n > most || (op >= .Close && (!fin || n > CONTROL_MAX)) {
 		result = .Broken
 		return
@@ -172,8 +160,6 @@ ws_take :: proc(buf: []byte, masked: bool, most := MAX_MESSAGE) -> (op: Opcode, 
 	return op, payload, at + n, fin, .Message
 }
 
-// Whether a frame's first two bytes alone make it broken: an opcode or a bit no extension negotiated, or masked as it must
-// not be, or not as it must be.
 @(private)
 ws_head_broken :: proc(buf: []byte, masked: bool) -> bool {
 	switch Opcode(buf[0] & 15) {
@@ -184,11 +170,6 @@ ws_head_broken :: proc(buf: []byte, masked: bool) -> bool {
 	return buf[0] & 0x70 != 0 || (buf[1] & 0x80 != 0) != masked
 }
 
-// What of a Close's payload an answer to it may give again: its status code, if it has one that may be said in a Close
-// (RFC 6455 7.4.1, and IANA's registry for 1012 to 1014), else nothing, and a Close with no code. Never 1005, 1006 or
-// 1015, which stand for no code, a connection lost and TLS failing and are never sent; nor one below 1000, nor 1004 or
-// 1016 to 2999, reserved; nor a lone byte, which is no code at all (5.5.1). Answered with one of those, a strict client
-// fails the connection with 1002.
 @(require_results)
 ws_close_code :: proc(payload: []byte) -> []byte {
 	if len(payload) < 2 {
@@ -201,14 +182,11 @@ ws_close_code :: proc(payload: []byte) -> []byte {
 	return nil
 }
 
-// Why a WebSocket connection is failed, said in the Close that fails it (RFC 6455 7.4.1).
 WS_PROTOCOL_ERROR :: 1002
-WS_UNSUPPORTED :: 1003 // a kind of message this end does not take
-WS_NOT_UTF8 :: 1007 // text that is not UTF-8
+WS_UNSUPPORTED :: 1003
+WS_NOT_UTF8 :: 1007
 WS_TOO_BIG :: 1009
 
-// Why ws_take found a frame broken: too big, only for a message frame as it must be in all else but longer than `most`;
-// else a frame RFC 6455 does not allow.
 @(require_results)
 ws_fault :: proc(buf: []byte, masked: bool, most := MAX_MESSAGE) -> u16 {
 	if len(buf) < 2 || ws_head_broken(buf, masked) {
@@ -216,7 +194,7 @@ ws_fault :: proc(buf: []byte, masked: bool, most := MAX_MESSAGE) -> u16 {
 	}
 	op := Opcode(buf[0] & 15)
 	if op != .Continue && op != .Text && op != .Binary {
-		return WS_PROTOCOL_ERROR // a control frame long or in pieces
+		return WS_PROTOCOL_ERROR
 	}
 	n := u64(buf[1] & 0x7f)
 	if n == 126 && len(buf) >= 4 {
@@ -236,7 +214,6 @@ ws_put :: proc(w: ^[dynamic]byte, op: Opcode, payload: []byte, client: bool) {
 	ws_end(w, at, client)
 }
 
-// Begins a message whose payload of known size the caller appends itself.
 @(require_results)
 ws_begin :: proc(w: ^[dynamic]byte, op: Opcode, size: int, client: bool) -> int {
 	bit := byte(0x80) if client else 0
@@ -259,9 +236,6 @@ ws_begin :: proc(w: ^[dynamic]byte, op: Opcode, size: int, client: bool) -> int 
 	return len(w)
 }
 
-// The system's randomness, as each masking key is drawn from: taken from it 64 keys at a time, not by a system call
-// (getrandom) for each message, which a client and a dialling host make one of for each message they send. Each key is
-// as unpredictable as before, as RFC 6455 10.3 asks: what is taken is the system's, and each byte of it is used once.
 @(private, thread_local)
 mask_pool: [256]byte
 @(private, thread_local)
@@ -302,14 +276,12 @@ ws_mask :: proc(b: []byte, mask: [4]byte) {
 
 Url :: struct {
 	secure: bool,
-	host:   string, // with port, as given
-	name:   string, // without
+	host:   string,
+	name:   string,
 	port:   int,
 	path:   string,
 }
 
-// ws://host[:port]/path and wss://, the host a name or an address, an IPv6 one in brackets. Nothing in it may be a
-// space or a control character, which would end the request line or a header it is put in.
 @(require_results)
 url_parse :: proc(url: string) -> (u: Url, ok: bool) {
 	for c in transmute([]byte)url {
@@ -336,7 +308,7 @@ url_parse :: proc(url: string) -> (u: Url, ok: bool) {
 		u.host, u.path = rest[:slash], rest[slash:]
 	}
 	if strings.index_any(u.host, "?#@") >= 0 {
-		return // a query or a fragment with no path before it, or a user: none is a host
+		return
 	}
 	u.name = u.host
 	port := ""
@@ -359,7 +331,7 @@ url_parse :: proc(url: string) -> (u: Url, ok: bool) {
 	} else if colon := strings.index_byte(u.host, ':'); colon >= 0 {
 		u.name, port, has_port = u.host[:colon], u.host[colon + 1:], true
 		if strings.index_any(u.host, "[]") >= 0 || strings.index_byte(port, ':') >= 0 {
-			return // an IPv6 address, which only brackets would tell from a port
+			return
 		}
 	}
 	if has_port {
@@ -370,7 +342,7 @@ url_parse :: proc(url: string) -> (u: Url, ok: bool) {
 			}
 			u.port = u.port * 10 + int(c - '0')
 			if u.port > 65535 {
-				return // and so before it can wrap
+				return
 			}
 		}
 	}

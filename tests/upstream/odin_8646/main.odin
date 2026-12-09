@@ -1,19 +1,3 @@
-// Reproduces odin-lang/Odin#8646: on Windows, core:os's open with .Trunc but not .Create always fails, with
-// Platform: windows
-// INVALID_PARAMETER (error 87).
-//
-// core:os asks CreateFileW for TRUNCATE_EXISTING with FILE_GENERIC_READ and FILE_GENERIC_WRITE, and Windows wants the
-// GENERIC_WRITE bit itself for TRUNCATE_EXISTING. Here a file of three bytes is opened {.Write, .Trunc} and
-// {.Read, .Write, .Trunc}, each expected to succeed and leave it empty, as on Linux and macOS; and, to show the file is
-// one that can be so opened, {.Write, .Create, .Trunc}, which works, and CreateFileW with TRUNCATE_EXISTING and
-// GENERIC_READ | GENERIC_WRITE, which works too.
-//
-// Prints one line and exits 0: "BROKEN: ..." if either opening without .Create failed or left the file as it was, or
-// "FIXED: ..." if both emptied it. Anything else (a file that could not be written, the ways that work not working)
-// is the repro's own failure. Built for Windows only.
-//
-// Run by .github/workflows/upstream.yml, not by ./x test, through tests/upstream/run.sh, against stock Odin. ./x
-// check fails on any open so here (tests/odin_lint.py).
 #+build windows
 package odin_8646
 
@@ -22,7 +6,8 @@ import "core:os"
 import "core:strings"
 import win "core:sys/windows"
 
-// The file, in a directory of its own made for it, which fail and main remove whatever the end.
+REPRODUCES :: "odin-lang/Odin#8646: on Windows, core:os's open with .Trunc but not .Create always fails, with INVALID_PARAMETER (error 87)"
+
 dir, path: string
 
 fail :: proc(args: ..any) {
@@ -31,7 +16,6 @@ fail :: proc(args: ..any) {
 	os.exit(2)
 }
 
-// The file of three bytes, opened so: what open said, and how long the file is after.
 opened :: proc(flags: os.File_Flags) -> (err: os.Error, size: i64) {
 	if werr := os.write_entire_file(path, []byte{1, 2, 3}); werr != nil {
 		fail("the file could not be written:", werr)

@@ -1,24 +1,18 @@
 --!strict
--- Structured state, held to what it should be: clients that hear each other's writing in any order and any number of
--- times, each of whose documents is at every step what a reading of its rows from nothing says it is; that come to the
--- same; and in which each change reads back as what was set. lune run luau/tests/mirror_model.luau
 
 local codec = require("../zsp/codec")
-local held_cells = require("../zsp/client").cells -- a row's cells, each as a table, however it is held
+local held_cells = require("../zsp/client").cells
 local sha256 = require("../zsp/sha256")
 local text = require("../zsp/text")
 local zsp = require("../zsp")
 local m = zsp.mirror
 
--- `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed: run beside the rest, by what it waits for.
 if require("@lune/process").env.ZSP_FAIL then
 	error("failing, as ZSP_FAIL asks")
 end
 
 local CELLS, ROSTER, ASK, UNASK, ANSWER, FETCH, WATCH, ACK, SYNCED = 7, 2, 32, 33, 34, 35, 3, 8, 10
 local KEY = string.rep("k", 32)
-
--- ---------------------------------------------------------------- clients that hear only each other
 
 type Peer = {
 	client: any,
@@ -27,18 +21,15 @@ type Peer = {
 	out: { string },
 	asked: { [number]: any },
 	said: { [number]: string },
-	entered: { [string]: boolean }, -- rows its own writing put in the list, which the node then sends whole
-	watches: { any }, -- windows it asked for, to be answered (where `answer_watches`)
+	entered: { [string]: boolean },
+	watches: { any },
 }
 local store: (Peer, string) -> { [string]: boolean }
 local parse_question: (string) -> any
 
 local clock = 1800000000
--- What a client writes may be held on its way to the node (`holding`), there to be taken or refused, in an Ack; and a
--- window it watches may be answered, as a node answers it, with the rows it holds there and Synced (`answer_watches`).
 local holding, answer_watches = false, false
 local held_writes: { { peer: Peer, seq: number, cells: string } } = {}
--- One told its scopes at once; or, `later`, when the function it is given back is called.
 local function peer(later: boolean?): (Peer, () -> ())
 	local self: Peer = { client = nil, receive = function() end, deferred = {}, out = {}, asked = {}, said = {}, entered = {}, watches = {} }
 	self.client = zsp.connect({
@@ -68,7 +59,6 @@ local function peer(later: boolean?): (Peer, () -> ())
 						local body = codec.bytes(r)
 						local kind = string.byte(body)
 						if kind == CELLS then
-							-- What it writes, as another would be sent it; and its own node has it.
 							local f = codec.reader(string.sub(body, 2))
 							local seq = codec.varint(f)
 							local cells = codec.rest(f)
@@ -119,7 +109,6 @@ end
 local answer: (Peer) -> boolean
 local enter: (Peer) -> boolean
 local synced: (Peer) -> boolean
--- What the client itself defers, and nothing a node sends back.
 local function drain(p: Peer)
 	while #p.deferred > 0 do
 		(table.remove(p.deferred, 1) :: any)()
@@ -133,7 +122,6 @@ local function run(p: Peer)
 	until not enter(p) and not answer(p) and not synced(p)
 end
 
--- As a node would send it: whole rows, of what it holds; and nothing of a row it holds deleted, but a later deletion.
 type Held = { rows: { [string]: { [string]: string } }, dead: { [string]: string } }
 local nodes: { [Peer]: Held } = setmetatable({}, { __mode = "k" }) :: any
 store = function(p: Peer, cells: string): { [string]: boolean }
@@ -172,7 +160,6 @@ store = function(p: Peer, cells: string): { [string]: boolean }
 	return touched
 end
 
--- Whole rows, as a node sends them, of those it holds that have a place.
 local function rows_of(node: Held, ids: { [string]: boolean }): string
 	local out = {}
 	for t in ids do
@@ -202,8 +189,6 @@ local function send_cells(p: Peer, cells: string)
 	p.receive(codec.string(framed))
 end
 
--- A row the client's own writing gives a place, or keeps in one, is sent whole, as a node sends what comes into what is
--- watched: with what others wrote in it that was nowhere until then.
 enter = function(p: Peer): boolean
 	if next(p.entered) == nil then
 		return false
@@ -217,12 +202,10 @@ end
 local function hear(p: Peer, cells: string)
 	local touched = store(p, cells)
 	local node = nodes[p]
-	-- Only what is in the list, as a watch of it is sent: a row with no place yet is nowhere until it has one.
 	send_cells(p, rows_of(node, touched))
 	run(p)
 end
 
--- A window watched, answered as a node answers it: every row it holds in the list, and then that the window is synced.
 synced = function(p: Peer): boolean
 	if #p.watches == 0 then
 		return false
@@ -255,7 +238,6 @@ synced = function(p: Peer): boolean
 	return true
 end
 
--- The node's Ack of what it was sent, to `seq`, naming what it refused.
 local function ack(p: Peer, seq: number, refused: { number })
 	local w = codec.writer()
 	codec.put_u8(w, ACK)
@@ -268,8 +250,6 @@ local function ack(p: Peer, seq: number, refused: { number })
 	p.receive(codec.string(framed))
 	run(p)
 end
-
--- ---------------------------------------------------------------- a node that answers questions (SPEC 15), of what it holds
 
 parse_question = function(body: string): any
 	local r = codec.reader(body)
@@ -339,7 +319,6 @@ parse_question = function(body: string): any
 	return q
 end
 
--- A row's cells, read from how the node keeps them.
 local function cells_of(row: { [string]: string }): { { kind: number, slot: number, stamp: string, body: string } }
 	local out = {}
 	for _, c in row do
@@ -357,10 +336,9 @@ local function fold(s: string): string
 	return string.lower(s)
 end
 
--- A column's value in a row, as the kind says it is compared; nil if it has none.
 local function value_of(cells: any, id: string, c: any): any
 	if c.kind == 7 or c.kind == 8 then
-		return nil -- not asked here
+		return nil
 	end
 	local best = nil
 	for _, cell in cells do
@@ -465,7 +443,6 @@ local function holds(q: any, cond: any, id: string, cells: any): boolean
 	return false
 end
 
--- What answers a question, in its order, of the rows a node holds: the stretch asked for, and how many in all.
 local function evaluate(node: Held, q: any): ({ string }, number)
 	local found: { { id: string, cells: any } } = {}
 	for rid, row in node.rows do
@@ -486,7 +463,7 @@ local function evaluate(node: Held, q: any): ({ string }, number)
 			if o.how == 0 then
 				a, b = value_of(x.cells, x.id, o.column), value_of(y.cells, y.id, o.column)
 			elseif o.how == 2 then
-				a, b = x.id, y.id -- when made, and then by the rest of the id
+				a, b = x.id, y.id
 			else
 				a, b = nil, nil
 			end
@@ -512,7 +489,6 @@ local function evaluate(node: Held, q: any): ({ string }, number)
 	return ids, #found
 end
 
--- Answers anything asked whose answer is not what was last said: rows first, then which. Whether anything was said.
 answer = function(p: Peer): boolean
 	local node = nodes[p] or { rows = {}, dead = {} }
 	nodes[p] = node
@@ -520,7 +496,6 @@ answer = function(p: Peer): boolean
 	for id, q in p.asked do
 		local ids, total = evaluate(node, q)
 		local first = q.offset
-		-- What would be said, and the rows themselves as they are now.
 		local set = {}
 		for _, rid in ids do
 			set[rid] = true
@@ -552,8 +527,6 @@ answer = function(p: Peer): boolean
 	return said
 end
 
--- ---------------------------------------------------------------- what a document should be, from nothing
-
 local ZERO = string.rep("\0", 16)
 
 local document = "board"
@@ -571,7 +544,6 @@ local function latest(row: any, slot: number): any
 	return best
 end
 
--- Every row's word on what it is in, read plainly.
 local function wheres(client: any): { [string]: any }
 	local out = {}
 	for id, row in client.rows do
@@ -628,7 +600,7 @@ local function model(client: any, schema: any): any
 		if not cell or cell.body == "" then
 			return nil
 		end
-		local ok, v = pcall(c.decode, cell.body) -- what does not read as one of its kind is nothing
+		local ok, v = pcall(c.decode, cell.body)
 		return if ok then v else nil
 	end
 	local function seq(id: string, slot: number): text.Text?
@@ -636,7 +608,7 @@ local function model(client: any, schema: any): any
 		return if r then client:held_text(id, slot) else nil
 	end
 	local map: (s: any, id: string) -> any
-	local standing = { [derive("")] = true } -- there for everyone, come or not
+	local standing = { [derive("")] = true }
 	local function box(b: any, owner: string, field: string): any
 		if b.kind == "map" then
 			standing[derive(owner, field)] = true
@@ -698,7 +670,6 @@ local function model(client: any, schema: any): any
 			end
 			return out
 		else
-			-- Undo, one at a time, the latest move of each loop, until there is none.
 			local nodes, parent, marker = {}, {}, {}
 			for id, w in ws do
 				if w.owner == owner and w.field == field and w.kind == 3 and #w.back == 12 then
@@ -794,7 +765,6 @@ local function model(client: any, schema: any): any
 	return map(schema, derive(""))
 end
 
--- An empty string is no value, and no text is an empty one.
 local function equal(a: any, b: any, ids: boolean?): boolean
 	if a == "" then
 		a = nil
@@ -803,7 +773,7 @@ local function equal(a: any, b: any, ids: boolean?): boolean
 		b = nil
 	end
 	if type(a) ~= "table" or type(b) ~= "table" then
-		return a == b or (a ~= a and b ~= b) -- NaN, which a writer may put in a number column, is itself
+		return a == b or (a ~= a and b ~= b)
 	end
 	for k, v in a do
 		if (ids ~= false or k ~= "id") and not equal(v, b[k], ids) then
@@ -818,7 +788,6 @@ local function equal(a: any, b: any, ids: boolean?): boolean
 	return true
 end
 
--- Where two differ first.
 local function where_differ(a: any, b: any, path: string): string?
 	if equal(a, b) then
 		return nil
@@ -855,7 +824,6 @@ local function show(v: any): string
 	return "{" .. table.concat(parts, ", ") .. "}"
 end
 
--- A copy as plain tables, as a draft is once it is done with.
 local function plain(v: any): any
 	if type(v) ~= "table" then
 		return v
@@ -866,8 +834,6 @@ local function plain(v: any): any
 	end
 	return out
 end
-
--- ---------------------------------------------------------------- changes of every kind
 
 local Step = m.map({ name = zsp.string(16) })
 local Task = m.map({ title = zsp.string(16), done = zsp.boolean(17), notes = zsp.text(18), tags = m.list(19, zsp.string(16)), steps = m.list(20, Step), plan = m.map({ due = zsp.number(16) }) })
@@ -932,7 +898,6 @@ local function mutate(d: any)
 				d.people[k] = { role = word(), bio = word(), pets = { { name = word() } } }
 			end
 		elseif r <= 9 then
-			-- A node, new or moved, anywhere; or deleted, with all beneath it.
 			local all = {}
 			local function collect(level: any)
 				for _, n in level do
@@ -997,7 +962,6 @@ local function mutate(d: any)
 		elseif r == 15 and #d.tasks > 0 then
 			d.tasks[math.random(#d.tasks)].tags = {}
 		elseif r == 16 then
-			-- A whole new list, some of it the old.
 			local keep = {}
 			for _, t in d.tasks do
 				if math.random(2) == 1 then
@@ -1010,11 +974,6 @@ local function mutate(d: any)
 	end
 end
 
--- ---------------------------------------------------------------- someone who minds nothing
-
--- Cells as a writer who may write there could send them, saying anything at all: rows that claim to be in any part of the
--- document, records with keys that are not theirs, values of any length in any slot, markers that are no one's, and
--- pieces of order that refer to what they like.
 local hostile_clock = 0
 local function hostile(client: any): string
 	local fields = { "tasks", "scores", "people", "outline", "numbers", "meta", "pets", "marks", "tags", "x" }
@@ -1030,7 +989,7 @@ local function hostile(client: any): string
 	end
 	local function any_id(): string
 		if math.random(3) == 1 then
-			return derive("") -- most of what there is hangs from the top
+			return derive("")
 		end
 		if #ids > 0 and math.random(4) > 1 then
 			return ids[math.random(#ids)]
@@ -1050,7 +1009,6 @@ local function hostile(client: any): string
 		local r = math.random(5)
 		local row, slot, kind, body
 		if r <= 2 then
-			-- A row anywhere, saying it is in anything.
 			row = string.pack(">I4I4", 1, math.floor(clock)) .. string.rep(string.char(math.random(0, 255)), 8)
 			codec.put_u8(w, 2)
 			codec.put(w, row)
@@ -1074,11 +1032,9 @@ local function hostile(client: any): string
 			end
 			body = codec.string(where)
 		elseif r == 3 then
-			-- A value of any length in any slot of what there is.
 			row, slot, kind = any_id(), if math.random(3) > 1 then math.random(16, 20) else math.random(16, 255), 3
 			body = string.rep(string.char(math.random(0, 255)), math.random(0, 9))
 		else
-			-- A piece of order, of any order.
 			row, slot, kind = any_id(), ({ 18, 19, 20 })[math.random(3)], 4
 			local p = codec.writer()
 			codec.put(p, string.rep(string.char(math.random(1, 255)), 8))
@@ -1105,13 +1061,8 @@ local function hostile(client: any): string
 	return codec.string(w)
 end
 
--- ---------------------------------------------------------------- held to it
-
--- ---------------------------------------------------------------- cases, each once
-
 do
 	math.randomseed(0)
-	-- Sent by a node, and not yet read by the document.
 	local function unread(p: Peer, cells: string)
 		send_cells(p, rows_of(nodes[p], store(p, cells)))
 	end
@@ -1134,7 +1085,6 @@ do
 	pass(a, b, 0, true)
 	assert(db.state().tasks[1].title == "first" and #db.state().tasks[1].steps == 1)
 
-	-- An update is drafted from what has come, read or not: what another wrote meanwhile is not written back over.
 	local since = #a.out
 	da.update(function(d)
 		d.tasks[1].title = "second"
@@ -1150,7 +1100,6 @@ do
 	assert(db.state().tasks[1].title == "second", `b wrote back what it had not read: {db.state().tasks[1].title}`)
 	assert(da.state().tasks[1].title == "second" and da.state().title == "renamed", "and a has both")
 
-	-- A row put in another list, and back, was only away: what is in it is not let go of when next anyone writes.
 	local task = da.state().tasks[1].id
 	since = #a.out
 	a.client:write(1, function(change)
@@ -1175,7 +1124,6 @@ do
 	assert(#db.state().tasks[1].steps == 1, "b let go of what is in a row that came back")
 	assert(#da.state().tasks[1].steps == 1, "and so a has lost it")
 
-	-- A text left out of what is set is empty, as it reads, and is emptied as an edit: what another types meanwhile is kept.
 	since = #a.out
 	da.update(function(d)
 		d.tasks[1].notes = "draft"
@@ -1197,7 +1145,6 @@ do
 	assert(da.state().tasks[1].notes == ", and more", `a has {da.state().tasks[1].notes}`)
 	assert(db.state().tasks[1].notes == ", and more", `b has {db.state().tasks[1].notes}`)
 
-	-- NaN, as anyone may write in a number, is what it was: a state that has it, set again, writes nothing.
 	da.update(function(d)
 		d.count = 0 / 0
 	end)
@@ -1210,7 +1157,6 @@ do
 	db.stop()
 end
 
--- Another stretch asked for before the client is told its scopes is the stretch it is given once it is.
 do
 	local w, _ = peer()
 	local dw = m.open(w.client, { scope = 1, name = document, schema = Board })
@@ -1233,7 +1179,6 @@ do
 	dw.stop()
 end
 
--- Nothing put after an element is nothing written.
 do
 	local t = text.new()
 	local function fresh(): string
@@ -1243,9 +1188,6 @@ do
 	assert(text.close(t, string.rep("\1", 16)) == nil, "and nothing is written")
 end
 
--- A write refused, its row taken back from the writer, and another of the writer's taken that put a map in that row: the
--- writer's next write lets go of nothing that other write put there, which the node took. Here a map within the document,
--- whose row's id is the same for ever: deleted, nobody could ever set it again. (Claude reviewer's client hunt 2b, 1.)
 do
 	math.randomseed(1)
 	answer_watches = true
@@ -1273,7 +1215,6 @@ do
 		end
 		return out
 	end
-	-- Three writes on their way: the first makes the document's row, the second puts meta in it, the third a number.
 	holding = true
 	da.update(function(d)
 		d.title = "a"
@@ -1291,14 +1232,11 @@ do
 	local w1, w2, w3 = held_writes[1], held_writes[2], held_writes[3]
 	held_writes = {}
 	assert(w1 and w2 and w3, "three writes")
-	-- The node refuses the first and the third, the right to write having ended as they came, and takes the second; and
-	-- sends the window again, as a refusal has it watched again.
 	table.insert(a.out, w2.cells)
 	for id in store(a, w2.cells) do
 		a.entered[id] = true
 	end
 	ack(a, w3.seq, { w1.seq, w3.seq })
-	-- And a writes again, of its title only.
 	local since = #a.out
 	da.update(function(d)
 		d.title = "again"
@@ -1324,8 +1262,6 @@ do
 	answer_watches = false
 end
 
--- Keys let go of cost a write nothing, however many there are, but those something was put in meanwhile, which it empties.
--- (Claude reviewer's client hunt 2b, 2.)
 do
 	math.randomseed(2)
 	local a, b = peer(), peer()
@@ -1352,7 +1288,6 @@ do
 	end)
 	run(a)
 	assert(da._sizes().stuffed == 0, `the next write goes over {da._sizes().stuffed} keys let go of with nothing in them`)
-	-- One of them, given a pet by b, which had not heard yet that it was let go of: emptied by a's next write.
 	local mine = #b.out
 	db.update(function(d)
 		table.insert(d.people.p7.pets, { name = "rex" })
@@ -1375,8 +1310,6 @@ do
 	db.stop()
 end
 
--- A write that throws part way is undone: markers no item has, which it let go of in what it wrote, are still in the text,
--- and still known to be let go of by the next. (Claude reviewer's client hunt 2b, 3.)
 do
 	math.randomseed(3)
 	local a, b = peer(), peer()
@@ -1397,7 +1330,6 @@ do
 	for _, cells in a.out do
 		hear(b, cells)
 	end
-	-- Both move x at once, each elsewhere: one of the two markers they make is no one's.
 	local sa, sb = #a.out, #b.out
 	da.update(function(d)
 		table.insert(d.tasks, table.remove(d.tasks, 1))
@@ -1415,7 +1347,6 @@ do
 		hear(a, b.out[k])
 	end
 	assert(da._sizes().garbage > 0, "no marker is no one's: the test does not test")
-	-- An item added, and in the same update a record given a key that is not a string: the write throws, and is undone.
 	local threw = not pcall(function()
 		da.update(function(d)
 			table.insert(d.tasks, { title = "w", tags = {}, steps = {}, plan = {} })
@@ -1434,8 +1365,6 @@ do
 	db.stop()
 end
 
--- An observer that throws as a write is made says nothing of the write, which is made, and will be sent: what it threw
--- is thrown on a turn of its own, not from set, which would have whoever set take the write for not made.
 do
 	local a = peer()
 	local calls = 0
@@ -1463,17 +1392,15 @@ end
 
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
--- And with every shortcut off, held to the same.
 if require("@lune/process").args[2] == "plain" then
 	m._plain(true)
 end
-local FIRST = tonumber(require("@lune/process").args[3] or "") or 1 -- to go back to one seed
-local now = 0 -- the seed being gone over, to say if anything fails in it
+local FIRST = tonumber(require("@lune/process").args[3] or "") or 1
+local now = 0
 local ok, why = xpcall(function()
 	for seed = FIRST, FIRST + SEEDS - 1 do
 		now = seed
 		math.randomseed(seed)
-		-- Each seed from the same start, so that any one of them can be gone back to alone.
 		clock, hostile_clock = 1800000000, 0
 		local n = 2 + seed % 2
 		local peers, docs, others = {}, {}, {}
@@ -1482,7 +1409,7 @@ local ok, why = xpcall(function()
 			docs[i] = m.open(peers[i].client, { scope = 1, name = "board", schema = Board })
 			others[i] = m.open(peers[i].client, { scope = 1, name = "another", schema = Board })
 		end
-		local log: { string } = {} -- every write, in the order written
+		local log: { string } = {}
 		local heard: { [number]: { [number]: boolean } } = {}
 		for i = 1, n do
 			heard[i] = {}
@@ -1501,8 +1428,6 @@ local ok, why = xpcall(function()
 				error(`seed {seed}, client {i}, {what}: {where_differ(docs[i].state(), want, "")}\n  mirror {ids(docs[i].state().tasks)}\n  model  {ids(want.tasks)}`)
 			end
 		end
-		-- What is asked about is what the document shows there that answers, as a node orders it; given without its own
-		-- lists, records and trees of rows.
 		local function check_ask(i: number, what: string, asker: Peer?)
 			local want = model(peers[i].client, Board)
 			local by = asker or peers[i]
@@ -1568,7 +1493,6 @@ local ok, why = xpcall(function()
 			if kind ~= "list" and kind ~= "tree" and kind ~= "record" then
 				error("no kind")
 			end
-			-- What the model says.
 			local box: any = want
 			local s: any = Board
 			local k = 1
@@ -1631,8 +1555,6 @@ local ok, why = xpcall(function()
 				got = a
 			end)
 			run(by)
-			-- Which rows answer is the node's to say, by the bytes in them, as it orders them; that they are what the
-			-- document shows, and are given as it shows them, the mirror's.
 			local first_asked = math.huge
 			for qid in by.asked do
 				first_asked = math.min(first_asked, qid)
@@ -1679,12 +1601,10 @@ local ok, why = xpcall(function()
 		end
 		for step = 1, 30 do
 			clock += math.random() * 3
-			-- Some write; each change reads back as what was set.
 			for i = 1, n do
 				if math.random(3) > 1 then
 					local before = #peers[i].out
 					if math.random(3) == 1 then
-						-- Another document, of the same shape, in the same scope: nothing of it is in this one.
 						others[i].update(mutate)
 						run(peers[i])
 					end
@@ -1693,8 +1613,6 @@ local ok, why = xpcall(function()
 						mutate(d)
 						draft = plain(d)
 					end)
-					-- As written, before the node sends anything back: what comes back with it (others' writing, in rows
-					-- this one put in the list) is news, and is held to the model below.
 					drain(peers[i])
 					if not equal(docs[i].state(), draft, false) then
 						failures += 1
@@ -1726,7 +1644,6 @@ local ok, why = xpcall(function()
 			if seed % 3 == 0 and math.random(3) == 1 then
 				table.insert(log, hostile(peers[1].client))
 			end
-			-- Some of what was written reaches some, in any order, some of it twice.
 			for i = 1, n do
 				for _ = 1, math.random(0, 4) do
 					if #log > 0 then
@@ -1738,7 +1655,6 @@ local ok, why = xpcall(function()
 				end
 			end
 		end
-		-- Then all of it, everywhere: one document.
 		for i = 1, n do
 			local order = {}
 			for k = 1, #log do
@@ -1754,8 +1670,6 @@ local ok, why = xpcall(function()
 			check(i, "at the end")
 			check_ask(i, "at the end")
 		end
-		-- Each writes once more, which lets go of what nothing shows; and once that is everywhere, nothing is kept that is not
-		-- shown, but keys that were let go of, which hold nothing.
 		if seed % 3 ~= 0 then
 			local before = {}
 			for i = 1, n do
@@ -1791,7 +1705,7 @@ local ok, why = xpcall(function()
 					for _, c in held_cells(row, 1) do
 						here = here or string.sub(c.body, 1, 16) == tag
 					end
-					local empty = true -- a key that holds nothing, however it came to: as a deleted one is
+					local empty = true
 					for slot in row do
 						if type(slot) == "number" and slot >= 16 and slot < 255 then
 							local c = latest(row, slot)
@@ -1807,7 +1721,6 @@ local ok, why = xpcall(function()
 				end
 			end
 		end
-		-- One that has heard it all and opened nothing: it holds only what it asks about, and finds the same.
 		do
 			local reader = peer()
 			for k = 1, #log do
@@ -1828,7 +1741,6 @@ local ok, why = xpcall(function()
 				error(`seed {seed}: clients 1 and {i} differ: {where_differ(docs[1].state(), docs[i].state(), "")}`)
 			end
 		end
-		-- No loops, no node twice.
 		local seen = {}
 		local function walk(level: any)
 			for _, node in level do
@@ -1846,9 +1758,6 @@ if not ok then
 	error(why, 0)
 end
 
--- And with writes held on their way, some of them refused by the node, as when a right to write ends and comes back while
--- they are: each written over what it had heard, and what was taken back had again from the node. Over as many seeds; and
--- those that once found what a refused write's row left behind deleted for good, or shown nowhere.
 local REFUSED_AGAIN = if require("@lune/process").args[2] == "plain" then { 1040, 1054 } else { 5193, 5301, 5324 }
 local function refused_world(seed: number)
 	now = seed
@@ -1874,7 +1783,6 @@ local function refused_world(seed: number)
 		local i = math.random(2)
 		local p, d = peers[i], docs[i]
 		if math.random(3) == 1 then
-			-- Written, and held on the way, perhaps hearing what the other wrote meanwhile; then each taken or refused.
 			holding = true
 			for _ = 1, math.random(1, 3) do
 				d.update(mutate)
@@ -1915,7 +1823,6 @@ local function refused_world(seed: number)
 			ack(p, p.client.seq, {})
 			check(i, `step {step}, written`)
 		end
-		-- Some of what the other wrote reaches each.
 		for j = 1, 2 do
 			local out = peers[3 - j].out
 			local upto = math.random(delivered[j], #out)

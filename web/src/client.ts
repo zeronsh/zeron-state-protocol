@@ -1,10 +1,3 @@
-// A client of a node: it keeps what is on screen, live, and nothing else. Windows over ordered lists that grow in either
-// direction, shared between whoever observes them and let go when nobody does; questions, answered and kept true; texts
-// typed into by many at once; calls between devices. Writes show at once and survive reconnection. It speaks SPEC.md §8
-// for local clients over whatever pipe its host gives it: to a node in this very process, or to zspd on this machine.
-//
-// A port of luau/zsp/client.luau, which says the same in the same order; what one does, the other does.
-
 import * as ask from "./ask.ts";
 import * as codec from "./codec.ts";
 import { sha256 } from "./sha256.ts";
@@ -18,29 +11,27 @@ const ASK = 32, UNASK = 33, ANSWER = 34, FETCH = 35;
 const LIVE = 9, SYNCED = 10, PRESENCE = 12, ERROR = 13, SERVE = 14, CALL = 15, FLOW = 16, AUTHOR = 17;
 const GRAVE = 1, PLACE = 2, VALUE = 3, PIECE = 4, BUNDLE = 5;
 const W_DATA = 1, W_LIVE = 2, W_BACK = 4, W_ADOPT = 8, W_COUNTS = 32;
-const MESSAGE_MOST = 1 << 20; // bytes sent down the pipe at a time
-const MAX_FRAME = 4 << 20; // the most a node reads as one frame
+const MESSAGE_MOST = 1 << 20;
+const MAX_FRAME = 4 << 20;
 const F_DATA = 0, F_END = 1, F_FAULT = 2, F_CANCEL = 3, F_CREDIT = 4;
 const CALL_WINDOW = 262144;
-// The most methods a node lets one client serve at once (zsp/rpc.odin, MAX_SERVED): the next is refused, and the client
-// with it, which serves all it serves again as it dials again, and is refused again, for good.
 const MAX_SERVED = 256;
-const WINDOW_MOST = 16 * CALL_WINDOW; // what the protocol lets a receiver credit ahead
-const WINDOW_QUICK = 250; // ms: a window used up within this grows
+const WINDOW_MOST = 16 * CALL_WINDOW;
+const WINDOW_QUICK = 250;
 const MAX_OPEN = 1048576 - 192;
 const ZERO16 = "\0".repeat(16);
 const ZERO24 = "\0".repeat(24);
 const ZERO40 = "\0".repeat(40);
 
-const PIECE_BYTES = 4096; // a piece is sealed at this size,
-const PIECE_MOST = 65536 - 128; // and is never more, as no live frame a node carries is;
-const INSERT_MOST = 1 + 2 * (1 + 8 + 5) + 5; // what an insertion's operation is besides its bytes, at most
-const PIECE_MS = 1000; // or this long after it began,
-const LIVE_MS = 10000; // and live text unconfirmed for this long is dropped
-const LEAP_MS = 15 * 60 * 1000; // a node refuses a stamp further ahead of its clock than this
+const PIECE_BYTES = 4096;
+const PIECE_MOST = 65536 - 128;
+const INSERT_MOST = 1 + 2 * (1 + 8 + 5) + 5;
+const PIECE_MS = 1000;
+const LIVE_MS = 10000;
+const LEAP_MS = 15 * 60 * 1000;
 
 const utf8 = new TextEncoder();
-const fromUtf8 = new TextDecoder("utf-8", { ignoreBOM: true }); // a byte order mark, if one was written, is read
+const fromUtf8 = new TextDecoder("utf-8", { ignoreBOM: true });
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function decodeStrictUtf8(b: Uint8Array): string {
   try {
@@ -51,43 +42,24 @@ function decodeStrictUtf8(b: Uint8Array): string {
 }
 const ROW_ID = /^[0-9a-fA-F]{32}$/, DEVICE_ID = /^[0-9a-fA-F]{64}$/;
 
-// A row's id, as the protocol keeps it.
 function rowId(id: string): string {
   if (!ROW_ID.test(id)) throw new RangeError("a row's id is 32 hex digits");
   return codec.binary(codec.unhex(id));
 }
 const toBytes = (data: Uint8Array | string): Uint8Array => (typeof data === "string" ? utf8.encode(data) : data);
 
-// A scope's number, as one is: else it is refused here, rather than said, and refused for good, later.
 function whole(scope: number): void {
   if (!Number.isInteger(scope) || scope < 0 || scope > 0xffffffff) throw new RangeError("a scope is a whole number below 2^32");
 }
 
-// ---------------------------------------------------------------- what the host lends
-
 export interface Host {
-  /** Opens a pipe to the node. */
   connect: Connect;
-  /** Presented to the node, whose host decides by it whether to serve this client and as whom. */
   credential?: string | Uint8Array;
-  /** Milliseconds a window nobody observes stays warm: 5000. */
   linger?: number;
-  /** Cryptographic randomness: crypto.getRandomValues by default. */
   random?: (bytes: number) => Uint8Array;
-  /** Milliseconds since 1970: Date.now by default. */
   now?: () => number;
-  /** Runs f soon, once the current work is done: queueMicrotask by default. */
   defer?: (f: () => void) => void;
-  /**
-   * Runs f later, and returns a way to cancel it. By default setTimeout; but in a browser page, a worker's, which is not
-   * held back while the tab is hidden, as the page's own are: so what is typed is sealed when it should be, unseen.
-   */
   after?: (ms: number, f: () => void) => () => void;
-  /**
-   * This device's local space, rather than the space the node is of: a space of its own, never sent anywhere, of which this
-   * device is the only member, scope 1 its only scope. A node that does not say its session is of it, as one older than
-   * local spaces would not, is let go of before anything is written: the client fails, with "the node has no local space".
-   */
   local?: boolean;
 }
 
@@ -102,19 +74,14 @@ interface Lent {
   after: (ms: number, f: () => void) => () => void;
 }
 
-// ---------------------------------------------------------------- columns
-
-/** What a column can be asked about as. */
 export type Is = "string" | "number" | "boolean" | "id" | "text" | "author" | "bytes";
 
-/** A column of a table: a data slot, and how what is in it is written and read. */
 export interface Column<T = unknown> {
   readonly slot: number;
   readonly text: boolean;
   readonly is: Is;
   readonly encode: (value: T) => Uint8Array;
   readonly decode: (bytes: Uint8Array) => T;
-  /** Not what is in the slot, but who wrote it. */
   readonly who?: "last" | "all";
 }
 
@@ -122,12 +89,9 @@ export type Table = { readonly [name: string]: Column<any> };
 
 declare const textBrand: unique symbol;
 declare const allBrand: unique symbol;
-/** A column of collaborative text, always a string, empty when nothing is in it. */
 export type TextColumn = Column<string> & { readonly [textBrand]: true };
-/** Everyone who has written in a slot, by the names they go by. */
 export type AuthorsColumn = Column<readonly string[]> & { readonly [allBrand]: true };
 
-/** A row as the application sees it: one frozen object, the very same one until something in it changes. */
 export type Row<T extends Table = Table> = {
   readonly id: string;
   readonly order: number;
@@ -144,7 +108,6 @@ const unwritable = (): never => {
   throw new Error("whose a row is cannot be written");
 };
 
-// How the columns that are not made up write and read, one function each, by which what reads cells knows them.
 const encodeString = (v: string): Uint8Array => utf8.encode(v);
 const decodeString = (b: Uint8Array): string => fromUtf8.decode(b);
 const encodeNumber = (v: number): Uint8Array => {
@@ -152,58 +115,40 @@ const encodeNumber = (v: number): Uint8Array => {
   new DataView(b.buffer).setFloat64(0, v);
   return b;
 };
-// As Luau reads it: eight bytes or more, the first eight; fewer, nothing.
 const decodeNumber = (b: Uint8Array): number => (b.length >= 8 ? new DataView(b.buffer, b.byteOffset, 8).getFloat64(0) : (undefined as unknown as number));
 
 export const columns = Object.freeze({
-  /** Text, as UTF-8. */
   string: (slot: number): Column<string> => column(slot, "string", encodeString, decodeString),
-  /** Bytes as they are, and asked about byte for byte. */
   bytes: (slot: number): Column<Uint8Array> => column<Uint8Array>(slot, "bytes", (v) => v, (b) => b.slice()),
   number: (slot: number): Column<number> => column(slot, "number", encodeNumber, decodeNumber),
   boolean: (slot: number): Column<boolean> => column(slot, "boolean", (v: boolean) => Uint8Array.of(v ? 1 : 0), (b) => b.length === 1 && b[0] === 1),
-  /** Another row, by its id. */
   row: (slot: number): Column<string> => column(slot, "id", (v: string) => codec.unhex(v), (b) => codec.hex(b)),
-  /** Anything, given a way to write it down. What is written as JSON can be asked about by path. */
   custom: <T>(slot: number, encode: (v: T) => Uint8Array, decode: (b: Uint8Array) => T): Column<T> => column(slot, "string", encode, decode),
-  /** Anything JSON can say, which can then be asked about by path. */
   json: <T = unknown>(slot: number): Column<T> =>
     column(slot, "string", (v: T) => utf8.encode(JSON.stringify(v)), (b) => JSON.parse(fromUtf8.decode(b)) as T),
-  /** Whose what is in a slot is: whom the last to write there goes by, where the scope says. */
   author: (slot: number): Column<string> => column(slot, "author", unwritable, (b) => fromUtf8.decode(b), "last"),
-  /** And everyone who has written there, in order of their names, for texts. */
   authors: (slot: number): AuthorsColumn => column<readonly string[]>(slot, "author", unwritable, () => [], "all") as unknown as AuthorsColumn,
-  /** Collaborative, streamable text. */
   text: (slot: number): TextColumn => column(slot, "text", (v: string) => utf8.encode(v), (b) => fromUtf8.decode(b)) as TextColumn,
 });
-
-// ---------------------------------------------------------------- what is told
 
 export type Status = "loading" | "stale" | "ready" | "denied";
 
 export interface State<T extends Table = Table> {
   readonly rows: readonly Row<T>[];
   readonly status: Status;
-  /** Rows of the list that lie before these, */
   readonly before: number;
-  /** and after. */
   readonly after: number;
 }
 
 export interface Answer<T extends Table = Table> {
   readonly rows: readonly Row<T>[];
   readonly status: "loading" | "indexing" | "ready" | "stale" | "denied" | "faulty";
-  /** Of indexing, from 0 to 1. */
   readonly progress: number;
-  /** Rows there are in all, */
   readonly total: number;
-  /** and how many come before these. */
   readonly first: number;
-  /** As named: numbers, or lists of { value, count }. */
   readonly totals: { readonly [name: string]: unknown };
 }
 
-/** A device, and whom it, or this client, goes by. */
 export interface Device {
   readonly id: string;
   readonly subject: string;
@@ -215,33 +160,19 @@ const FAULTS: Fault[] = ["cancelled", "denied", "unreachable", "unserved", "lost
 export interface Call {
   readonly device: string;
   readonly method: string;
-  /** Of one that is answered: whom whoever calls goes by. */
   readonly subject?: string;
-  /** Bytes that may be sent now and go at once, beyond what waits already: what the other side has room for. */
   readonly room: number;
-  /** Sends a message, at once if the other side has room for it, and otherwise when it has. */
   send(data: Uint8Array | string): void;
-  /** No more will be sent. */
   finish(): void;
   cancel(): void;
-  /** Says that bytes kept from ondata are done with: the other side may send as many more. */
   consumed(n: number): void;
-  /**
-   * A message. It is done with when this returns, unless this returns false: then it is kept from the other side's credit
-   * until consumed says so, and a reader that is slow so slows whoever sends, with nothing piling up between them.
-   */
   ondata?: (data: Uint8Array) => boolean | void;
   onend?: () => void;
   onfault?: (fault: Fault) => void;
-  /** More may be sent: room grew, and nothing waits for it. */
   onroom?: () => void;
 }
 
 export interface CallOptions {
-  /**
-   * How urgent the call is, from 0, the most, to 7, the least: 3 unless said. It is the urgency of the stream between
-   * devices that carries it, so what is interactive, as keystrokes, goes ahead of what is bulk, as a copy (1 and 6, say).
-   */
   urgency?: number;
 }
 
@@ -249,53 +180,38 @@ export interface Query<T extends Table = Table> {
   scope: number;
   list: string;
   table: T;
-  /** Rows to a page: 50; 0 for all of them. */
   size?: number;
-  /** Where to begin: the end. */
   from?: "start" | "end";
-  /** Observers are only told that it changed, as what is built on the client wants. */
   bare?: boolean;
 }
 
 export interface Window {
-  /** The rows now on screen, by position from 1. Loads what is near, lets go of what is far. */
   visible(first: number, last: number): void;
   loadBefore(): void;
   loadAfter(): void;
-  /** The rows as they are held, in order: for what is built on the client, such as a mirror. */
   entries(): readonly Entry[];
   stop(): void;
 }
 
 export interface Asking {
-  /** Another stretch of it. */
   move(offset: number, limit?: number): void;
   stop(): void;
 }
 
 export interface Editor {
   read(): string;
-  /** Positions count UTF-16 code units, as a string's indices do, and never fall inside a character. */
   insert(index: number, s: string): void;
   append(s: string): void;
   delete(index: number, count: number): void;
-  /**
-   * Makes what has been written durable now rather than shortly. Resolves once it is acknowledged, durable on the node this
-   * client speaks to, and all this client wrote before it; rejects only should that never be (Client.close).
-   */
   commit(): Promise<void>;
-  /** Ends the editor, sealing what was typed: resolves, or rejects, as commit does. */
   close(): Promise<void>;
 }
 
 export interface Change {
-  /** Makes a row in a list, at an order, with these values; returns its id. */
   insert<T extends Table>(table: T, list: string, order: number, values: Partial<Values<T>>): string;
   set<T extends Table>(id: string, table: T, values: Partial<Values<T>>): void;
-  /** Puts a row in a list, or moves it there; slot 1 unless said, for a row may be in fifteen lists at once. */
   place(id: string, list: string, order: number, slot?: number): void;
   delete(id: string): void;
-  /** Edits a text column as one piece of this change: f is given the text, and a way to name pieces. */
   edit(id: string, slot: number, f: (t: text.Text, fresh: () => string) => void): void;
 }
 
@@ -304,9 +220,6 @@ export type Values<T extends Table> = { [K in keyof T]: T[K] extends Column<infe
 export type Event = "status" | "devices" | "self" | "error";
 type Told = { status: boolean; devices: readonly Device[]; self: Device; error: number };
 
-// ---------------------------------------------------------------- what is held
-
-/** A cell, read plainly: what cells(row, slot) gives. */
 export interface Cell {
   kind: number;
   stamp: string;
@@ -314,34 +227,24 @@ export interface Cell {
   author?: Device;
 }
 
-/**
- * A cell as it is held: one binary string, its kind (1 byte), its stamp (16) and its body, the rest. One string rather than
- * an object, a string and bytes, which is a fraction of the memory and of the work, and made from what came in one go.
- */
 type Held = string;
-/** What a slot holds: its one cell, which is what almost every slot holds; or, of a text's pieces, several, by stamp. */
 type Cells = Held | Map<string, Held>;
 
-/**
- * A row as it is held: its cells, by slot, as pairs in one array (slot, cells, slot, cells, …). Not to be changed. Its
- * fields are all there from the first, so that every row has the same shape; what only some rows need is undefined until
- * they need it.
- */
 export interface Stored {
   readonly id: string;
-  hex: string | undefined; // its id as an application sees it, once that has been asked for
+  hex: string | undefined;
   slots: (number | Cells | undefined)[];
-  pages: number; // that hold it
-  version: number; // counts changes to what it holds, that whoever reads it may know whether to again
+  pages: number;
+  version: number;
   dead: boolean;
-  authors: Map<string, Device> | undefined; // who wrote each cell, by its slot (a char) and stamp, where that is known
+  authors: Map<string, Device> | undefined;
   texts: Map<number, text.Text> | undefined;
-  held: Map<number, number> | undefined; // open editors, by slot
-  asking: (() => void) | undefined; // for the sake of those, while nothing else shows it: ends that
-  awaited: (() => void)[] | undefined; // by those, until it is here
-  lives: Map<number, number> | undefined; // when live text was last heard, by slot
-  views: Map<Table, Row<any>> | undefined; // by table, until the row changes
-  dirty: Set<number> | undefined; // slots with live text to send
+  held: Map<number, number> | undefined;
+  asking: (() => void) | undefined;
+  awaited: (() => void)[] | undefined;
+  lives: Map<number, number> | undefined;
+  views: Map<Table, Row<any>> | undefined;
+  dirty: Set<number> | undefined;
 }
 
 export interface Entry {
@@ -356,15 +259,15 @@ interface Page {
   window: Win;
   lo: string;
   hi: string;
-  open: boolean; // still owed its first sync
+  open: boolean;
   settled: boolean;
   before: number;
   after: number;
-  limit: number; // as first asked for, until the node says what the page spans
+  limit: number;
   back: boolean;
-  keeps?: boolean; // asked for to have again what the window showed beyond the page next to it
-  stale?: Said; // while being sent afresh: rows, and which cells of each are there still
-  acked?: Said; // and of those rows, cells this client wrote that were acknowledged meanwhile, which are there too
+  keeps?: boolean;
+  stale?: Said;
+  acked?: Said;
 }
 
 interface Win {
@@ -373,12 +276,12 @@ interface Win {
   list: string;
   schema: Table;
   size: number;
-  back: boolean; // it begins at the end
+  back: boolean;
   pages: Page[];
-  keys: string[]; // of the rows it holds, in order,
-  held: Stored[]; // and the rows, each where its key is
-  at: Map<Stored, string>; // where each of them is among them
-  bare: boolean; // its observers want to know when it changes, not how it is
+  keys: string[];
+  held: Stored[];
+  at: Map<Stored, string>;
+  bare: boolean;
   observers: Set<(state: State<any>) => void>;
   watching: number;
   state?: State<any>;
@@ -394,11 +297,11 @@ interface Asked {
   totalsOf: ask.Told[];
   observer: (answer: Answer<any>) => void;
   ids: string[];
-  said?: Said; // while being sent afresh
-  acked?: Said; // and cells of its rows this client wrote that were acknowledged meanwhile, which are there too
+  said?: Said;
+  acked?: Said;
   shown: Set<string>;
-  once?: (answer: Answer<any>) => void; // it is to be answered once, and this told
-  stopped: boolean; // though the node may not know yet, and count on its rows being held
+  once?: (answer: Answer<any>) => void;
+  stopped: boolean;
   answer?: Answer<any>;
   status: Answer["status"];
   progress: number;
@@ -410,23 +313,21 @@ interface Asked {
 
 interface Follower {
   readonly f: (row: Stored) => void;
-  on: boolean; // until it is stopped, even while the rest are being told
+  on: boolean;
 }
 
 interface LiveCall {
   call: Call;
   side: number;
-  finishing: boolean; // no more will be sent,
-  mineEnded: boolean; // and the other side has been told so
+  finishing: boolean;
+  mineEnded: boolean;
   theirsEnded: boolean;
   credit: number;
-  queue: Uint8Array[]; // awaiting credit
-  queued: number; // bytes of it
-  window: number; // what the other side may have outstanding with us
-  used: number; // of it, consumed since the window last grew
-  since: number; // when it last grew, or was used up
-  // Of a call answered, while its handler has not set what hears it: what came meanwhile, Data and End, in order, to be
-  // heard once it has (see #heldHeard). Not credited until ondata takes it, so what is held is within the window granted.
+  queue: Uint8Array[];
+  queued: number;
+  window: number;
+  used: number;
+  since: number;
   holding: boolean;
   held: { kind: number; data: Uint8Array }[];
 }
@@ -445,12 +346,11 @@ interface Pending {
   body: Uint8Array;
   rows: string[];
   cells: number;
-  texts: string[]; // editors' texts sealed in it, by row and slot: told why, should it never be durable
+  texts: string[];
   done: () => void;
-  fail: (e: Error) => void; // should it never be durable
+  fail: (e: Error) => void;
 }
 
-// Whoever waits for everything written up to a sequence number: told once each is acknowledged, or that one never will be.
 interface Barrier {
   seq: number;
   failed?: Error;
@@ -458,51 +358,26 @@ interface Barrier {
   reject: (e: Error) => void;
 }
 
-const handled = <T>(p: Promise<T>): Promise<T> => (p.catch(() => {}), p); // whoever does not wait for it is not thrown at
-// Why what was written in a scope never will be durable: its right there ended, as the node said, before it took it.
+const handled = <T>(p: Promise<T>): Promise<T> => (p.catch(() => {}), p);
 const noLongerWrites = () => new Error("this client may no longer write there");
-// What was said on a pipe and not acknowledged, and is given up on for something else than its Ack: the node may have taken
-// it, and it may be durable, or not. Never said to have failed.
-// Of two things to say of what was written, the first, unless only the second says it may have been done.
 const worse = (was: Error | undefined, e: Error): Error => (was === undefined || (e instanceof Uncertain && !(was instanceof Uncertain)) ? e : was);
 const uncertain = (e: Error) => new Uncertain(`${e.message}, after this was said and before the node acknowledged it: it may or may not be durable`);
 
-/**
- * Seals what every editor of a client has typed and sends it, there and then: for a browser's device, as its tab is put
- * away, which leaves no time for anything to wait. Not for applications, which close or commit.
- */
 export const sealNow = Symbol("seal now");
 
-/** Whether a client has written what is not yet acknowledged: for a browser's device, as its tab is put away. */
 export const unacknowledged = Symbol("unacknowledged");
 
-/**
- * A node runs now, to be dialled: a client waiting to dial again, its pipe broken, dials at once rather than on its timer.
- * For a browser's device, as the store changes hands and the next runs it. Not for applications.
- */
 export const dialNow = Symbol("dial now");
 
-/**
- * On a host's connect: called with every client made on it, and whether it is of the local space, as a browser's device
- * keeps those of its own, to seal what they typed as its tab is put away and deliver what they wrote before it closes.
- */
 export const madeOn = Symbol("made on");
 
-/**
- * On a host's connect: the timers of whatever the pipes lead to, as a browser's device keeps its clients' by its worker,
- * which nothing holds back while the tab is hidden. A client made on it, given no `after` of its own, keeps time by them.
- */
 export const keepsTime = Symbol("keeps time");
 
-const LOCAL_FLAG = 32; // in a Hello: the local space, asked for by a client, and said to be the one by its node
+const LOCAL_FLAG = 32;
 
-/** What a client had written, and not seen acknowledged, when whoever waited for it gave up: never to be delivered by a client closed. */
 export class Undelivered extends Error {
-  /** Rows written to, of cells... */
   readonly rows: number;
-  /** ...cells... */
   readonly cells: number;
-  /** ...and bytes, as they were said. */
   readonly bytes: number;
   constructor(rows: number, cells: number, bytes: number, closed: boolean) {
     super(`${closed ? "the client was closed and gave up on" : "gave up waiting for"} ${cells} cells of ${rows} rows, ${bytes} bytes, not yet acknowledged`);
@@ -513,17 +388,13 @@ export class Undelivered extends Error {
   }
 }
 
-// ---------------------------------------------------------------- what is held, and merging
-
-// Versions of rows, of every client here: no two states of any rows have the same, so that one is known again only as
-// itself, though the row be let go of and come again.
 let versions = 0;
 
 function newRow(id: string): Stored {
   return {
     id,
     hex: undefined,
-    slots: new Array(8), // room for four
+    slots: new Array(8),
     pages: 0,
     version: ++versions,
     dead: false,
@@ -538,12 +409,10 @@ function newRow(id: string): Stored {
   };
 }
 
-/** A row's id as an application sees it. */
 export function hexOf(row: Stored): string {
   return (row.hex ??= codec.hex(row.id));
 }
 
-/** What a slot of a row holds. */
 function slotOf(row: Stored, slot: number): Cells | undefined {
   const a = row.slots;
   for (let i = 0; i < a.length; i += 2) {
@@ -554,7 +423,6 @@ function slotOf(row: Stored, slot: number): Cells | undefined {
   return undefined;
 }
 
-/** Puts what a slot holds, or with undefined takes it away. */
 function setSlot(row: Stored, slot: number, v: Cells | undefined): void {
   const a = row.slots;
   let i = 0;
@@ -564,7 +432,6 @@ function setSlot(row: Stored, slot: number, v: Cells | undefined): void {
       a[i + 1] = v;
       return;
     }
-    // The last pair takes its place.
     let last = i;
     while (last + 2 < a.length && a[last + 2] !== undefined) last += 2;
     a[i] = a[last];
@@ -577,13 +444,11 @@ function setSlot(row: Stored, slot: number, v: Cells | undefined): void {
   a[i + 1] = v;
 }
 
-/** The slots a row has something in, and what. */
 function eachSlot(row: Stored, f: (slot: number, v: Cells) => void): void {
   const a = row.slots;
   for (let i = 0; i < a.length && a[i] !== undefined; i += 2) f(a[i] as number, a[i + 1] as Cells);
 }
 
-/** The slots a row has something in: for what reads cells plainly, as tests do. */
 export function slotsHeld(row: Stored): number[] {
   return slotsOf(row);
 }
@@ -595,14 +460,11 @@ function slotsOf(row: Stored): number[] {
 }
 
 const kindOf = (c: Held): number => c.charCodeAt(0);
-// A cell's stamp, as a string of its own. Cut from the cell, it would be a slice of it, which V8 compares with others
-// only through its runtime, slowly: as a Map does its keys, when a set of cells is copied.
 const stampOf = (c: Held): string =>
   String.fromCharCode(
     c.charCodeAt(1), c.charCodeAt(2), c.charCodeAt(3), c.charCodeAt(4), c.charCodeAt(5), c.charCodeAt(6), c.charCodeAt(7), c.charCodeAt(8),
     c.charCodeAt(9), c.charCodeAt(10), c.charCodeAt(11), c.charCodeAt(12), c.charCodeAt(13), c.charCodeAt(14), c.charCodeAt(15), c.charCodeAt(16),
   );
-// How sixteen characters of one string compare with sixteen of another, read where they are: less than 0, 0, or more.
 function cmp16(a: string, at: number, b: string, bt: number): number {
   for (let i = 0; i < 16; i++) {
     const d = a.charCodeAt(at + i) - b.charCodeAt(bt + i);
@@ -610,11 +472,7 @@ function cmp16(a: string, at: number, b: string, bt: number): number {
   }
   return 0;
 }
-// A cell's body for its text, which keeps it as long as the text is: cut from a slab shared with others, so that each is
-// only a view, with no buffer of its own. (A text only reads what it is given; where it would add to it, it copies.) A
-// slab is kept while any body cut from it is, so it is small, and a body of more than a quarter of one has its own.
 const SLAB = 1024;
-// Of the bodies of long cells of texts just heard, kept as the bytes they came in (see Client's heardBodies), the most.
 const HEARD_MOST = 1 << 24;
 let slab = new Uint8Array(0);
 let slabAt = 0;
@@ -640,7 +498,6 @@ function addTo(said: Said, id: string, stamp: string): void {
   s.add(stamp);
 }
 
-// Each cell of what a client wrote, as it says it in Cells.
 function written(body: Uint8Array, f: (row: string, kind: number, slot: number, stamp: string, body: Uint8Array) => void): void {
   const r = codec.reader(body);
   let id = "";
@@ -652,17 +509,15 @@ function written(body: Uint8Array, f: (row: string, kind: number, slot: number, 
   }
 }
 
-/** The latest value in a slot, if any. */
 export function latest(row: Stored, slot: number): Held | undefined {
   const v = slotOf(row, slot);
   if (typeof v === "string") return v.charCodeAt(0) === VALUE ? v : undefined;
   if (v === undefined) return undefined;
   let best: Held | undefined;
-  for (const c of v.values()) if (c.charCodeAt(0) === VALUE && (best === undefined || c > best)) best = c; // of one kind, the stamp decides
+  for (const c of v.values()) if (c.charCodeAt(0) === VALUE && (best === undefined || c > best)) best = c;
   return best;
 }
 
-/** Each cell of a slot, read plainly: for what reads cells as they are, as tests do. */
 export function cells(row: Stored, slot: number): Cell[] {
   const v = slotOf(row, slot);
   const all = typeof v === "string" ? [v] : v === undefined ? [] : [...v.values()];
@@ -673,7 +528,6 @@ export function cells(row: Stored, slot: number): Cell[] {
   });
 }
 
-/** Whose what is in a slot is: whom the last to write there goes by; or, `all`, everyone who has, in order of their names. */
 export function whose(row: Stored, slot: number, all: boolean): string | readonly string[] | undefined {
   const v = slotOf(row, slot);
   const authors = row.authors;
@@ -699,7 +553,6 @@ function forgetAuthor(row: Stored, slot: number, stamp: string): void {
   }
 }
 
-// A slot's cells as compact as they go: one held as itself, none not at all.
 function compact(row: Stored, slot: number): void {
   const v = slotOf(row, slot);
   if (v === undefined || typeof v === "string") return;
@@ -707,7 +560,6 @@ function compact(row: Stored, slot: number): void {
   else if (v.size === 1) setSlot(row, slot, v.values().next().value!);
 }
 
-// That it holds something other than it did: what was read of it is to be read again.
 function unview(row: Stored): void {
   row.version = ++versions;
   row.views = undefined;
@@ -717,17 +569,14 @@ const MAX_CELL = 1048576;
 const u32At = (s: string, at: number): number =>
   ((s.charCodeAt(at) << 24) | (s.charCodeAt(at + 1) << 16) | (s.charCodeAt(at + 2) << 8) | s.charCodeAt(at + 3)) >>> 0;
 
-// Whether a cell has the shape a node keeps (SPEC.md 1, as zsp/types.odin's cell_valid has it): a kind there is, in a slot
-// for it, with all of its clear prefix, and a bundle whose stamps are in order and before its own. What has not is passed
-// over, as a node would pass it over; whether whoever wrote it might is for the node to say.
 function shaped(id: string, slot: number, c: Held): boolean {
   const n = c.length - 17;
-  if (n > MAX_CELL || c.charCodeAt(1) >= 128) return false; // a body too long, or a time of 2^63 or more
+  if (n > MAX_CELL || c.charCodeAt(1) >= 128) return false;
   const kind = c.charCodeAt(0);
   if (kind === GRAVE) return slot === 0;
   if (kind === PLACE) {
     if (slot < 1 || slot > 15 || n < 24 || u32At(c, 17) !== u32At(id, 0)) return false;
-    return u32At(c, 21) !== 0 || u32At(c, 25) !== 0 || u32At(c, 29) !== 0; // not the scope's graveyard
+    return u32At(c, 21) !== 0 || u32At(c, 25) !== 0 || u32At(c, 29) !== 0;
   }
   if (kind === VALUE || kind === PIECE) return slot >= 16;
   if (kind === BUNDLE) {
@@ -740,20 +589,17 @@ function shaped(id: string, slot: number, c: Held): boolean {
   return false;
 }
 
-// Whether a place's body, at pos in what came, is of the row's scope and not the scope's graveyard, as a node keeps it.
 function placeFine(buf: Uint8Array, pos: number, size: number, id: string): boolean {
   if (size < 24 || ((buf[pos] << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3]) >>> 0 !== u32At(id, 0)) return false;
   for (let i = 4; i < 16; i++) if (buf[pos + i] !== 0) return true;
   return false;
 }
 
-// Whether a held cell's body is the size bytes at pos in what came.
 function sameBody(held: Held, buf: Uint8Array, pos: number, size: number): boolean {
   for (let i = 0; i < size; i++) if (held.charCodeAt(17 + i) !== buf[pos + i]) return false;
   return true;
 }
 
-// Whether a bundle (a cell, its body from char 17) holds a piece of the stamp in s at at. One too short to say holds none.
 function bundleHas(c: Held, s: string, at: number): boolean {
   if (c.length < 21) return false;
   const n = ((c.charCodeAt(17) << 24) | (c.charCodeAt(18) << 16) | (c.charCodeAt(19) << 8) | c.charCodeAt(20)) >>> 0;
@@ -768,7 +614,6 @@ function bundleHas(c: Held, s: string, at: number): boolean {
   return false;
 }
 
-// The merge rule, for a cell. Returns whether it was news.
 function merge(row: Stored, slot: number, c: Held, author?: Device): boolean {
   if (row.dead) return false;
   const kind = c.charCodeAt(0);
@@ -779,11 +624,10 @@ function merge(row: Stored, slot: number, c: Held, author?: Device): boolean {
     return true;
   }
   const v = slotOf(row, slot);
-  // Stamps are compared where they are in the cells, and made strings of their own only to be kept as keys.
   if (v === undefined) {
     setSlot(row, slot, c);
   } else if (typeof v === "string") {
-    const d = cmp16(c, 1, v, 1); // this stamp against the one held
+    const d = cmp16(c, 1, v, 1);
     if (d === 0) return false;
     const k = v.charCodeAt(0);
     if ((k === PLACE || k === VALUE) && d < 0) return false;
@@ -842,23 +686,20 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-// A stamp's time, ms × 2^16 + counter, as eight bytes.
 function stampTime(ms: number, n: number): string {
   return codec.u32Binary(Math.floor(ms / 65536)) + String.fromCharCode((ms % 65536) >> 8, ms % 256, n >> 8, n & 255);
 }
 
-// A place's key: the first 24 bytes of its body, and the row's id.
 function placeKey(c: Held, id: string): string {
   return c.slice(17, 41) + id;
 }
 
-// Where a row is to be in a window: the least of its places in what the window spans.
 function wanted(row: Stored, lo: string, hi: string): string | undefined {
   if (row.dead) return undefined;
   let want: string | undefined;
   const a = row.slots;
   for (let i = 0; i < a.length && a[i] !== undefined; i += 2) {
-    if ((a[i] as number) > 15 || a[i] === 0) continue; // places are in slots 1 to 15
+    if ((a[i] as number) > 15 || a[i] === 0) continue;
     const v = a[i + 1] as Cells;
     if (typeof v === "string") {
       const key = placeKey(v, row.id);
@@ -873,82 +714,71 @@ function wanted(row: Stored, lo: string, hi: string): string | undefined {
   return want;
 }
 
-// Where cells are made from what came, one at a time, to be made one string each: their kind, stamp and body side by side.
 let scratch = new Uint8Array(4096);
-
-// ---------------------------------------------------------------- the client
 
 export class Client {
   #host: Lent;
-  #given: Host; // as it was, for a client of the local space made from this one
-  #letTimersGo?: () => void; // the page's timer worker, which this client had a share of
+  #given: Host;
+  #letTimersGo?: () => void;
   #wire?: Wire;
   #hangUp: () => void = () => {};
   #ready = false;
   #closed = false;
-  #failures = 0; // pipes in a row that never came up, or that the node found fault with
-  #redial: (() => void) | undefined; // cancels the dialling again it waits to do, its pipe broken
-  #faulted = false; // this pipe has: the node said so, or said nonsense
-  // Of a frame not yet all here, what has come: in the pieces it came in, joined once it has all come, and not each
-  // time another comes, which, of a frame of a large text coming a little at a time, would be the text over and over.
+  #failures = 0;
+  #redial: (() => void) | undefined;
+  #faulted = false;
   #input: Uint8Array[] = [];
   #inputBytes = 0;
-  #inputWants = 0; // so many bytes at least, before a frame is whole
-  // The bodies of long cells of texts just heard, as the bytes they came in: what a text made before what was heard is
-  // shown is made of, rather than of each character of the cell, read again one at a time. Let go of once it is shown.
+  #inputWants = 0;
   #heardBodies = new Map<Held, Uint8Array>();
   #heardBytes = 0;
   #clockMs = 0;
   #clockN = 0;
   #scopes = new Map<number, { rights: number; key: Uint8Array }>();
-  #authors = new Map<number, Device>(); // by what this pipe calls them: 0 is this client
+  #authors = new Map<number, Device>();
   #devices: readonly Device[] = Object.freeze([]);
   #watchers = new Map<Event, Set<(value: any) => void>>();
   #rows = new Map<string, Stored>();
-  // Rows something written was taken back from, as refused or uncertain: gone from here, if they are, for that, and not
-  // known to be gone at the node. Until they are had again (see the mirror).
   #takenBack = new Set<string>();
   #windows = new Map<string, Win>();
   #pages = new Map<number, Page>();
   #nextPage = 0;
   #asked = new Map<number, Asked>();
   #nextAsk = 0;
-  #loose = new Set<string>(); // rows sent for an answer still to come
+  #loose = new Set<string>();
   #shapes = new WeakMap<Table, number>();
   #nextShape = 0;
   #seq = 0;
-  #resync = new Set<number>(); // scopes something written in failed, or may have, since: shown as the node has them, next
-  #framed = 0; // the latest of what is pending framed for the pipe there is, in order
-  #handed = 0; // and of it handed to a pipe, this one or one before: what the node may have taken, and not yet acknowledged
+  #resync = new Set<number>();
+  #framed = 0;
+  #handed = 0;
   #pending: Pending[] = [];
-  #barriers: Barrier[] = []; // by sequence number
-  #closing: Promise<void> | undefined; // once closed: until all it wrote is acknowledged
-  #early = new Set<Promise<void>>(); // editors' typing before their rows were here: until it is typed in them
-  // Given up on, or refused for good: nothing more is delivered, nor dialled for, and why.
+  #barriers: Barrier[] = [];
+  #closing: Promise<void> | undefined;
+  #early = new Set<Promise<void>>();
   #abandoned: Error | undefined;
-  #givenUp: Pending[] = []; // what it was given up on with, to be counted with anything sealed after
-  #owed: Error | undefined; // what was never to be delivered, with nobody waiting to be told: the next to wait is told
-  #neverDelivered: Error | undefined; // anything it wrote that never will be delivered, as its close says
-  #refusedTexts = new Map<string, Error>(); // editors' texts, by row and slot, sealed where it may no longer write
-  #unacked = new Map<string, number>(); // rows in pending, and how often
+  #givenUp: Pending[] = [];
+  #owed: Error | undefined;
+  #neverDelivered: Error | undefined;
+  #refusedTexts = new Map<string, Error>();
+  #unacked = new Map<string, number>();
   #out = codec.writer();
   #flushing = false;
-  #tells = new Map<Event, number>(); // what was told of each, so far: one told again within another is told afresh
-  #faults = new Map<LiveCall, Fault>(); // calls to be told of their end, unless cancelled first
-  #calls = new Map<number, LiveCall>(); // ours
-  #answers = new Map<number, LiveCall>(); // of others
+  #tells = new Map<Event, number>();
+  #faults = new Map<LiveCall, Fault>();
+  #calls = new Map<number, LiveCall>();
+  #answers = new Map<number, LiveCall>();
   #nextCall = 0;
   #handlers = new Map<string, (call: Call, data: Uint8Array) => void>();
-  #followers: readonly Follower[] = []; // made anew as they change: what is being told stays as it was
-  #typing = new Set<Stored>(); // rows with live text to send
-  #tags = new Map<string, string>(); // of lists, by their scope, its key and their name
-  #bulk?: Map<Win, Stored[]>; // rows to add to windows, all at once
-  #timers = new Set<() => void>(); // what is to be done later, by the ways to cancel each
-  #done = false; // let go of for good: it asks for no time, and dials no more
+  #followers: readonly Follower[] = [];
+  #typing = new Set<Stored>();
+  #tags = new Map<string, string>();
+  #bulk?: Map<Win, Stored[]>;
+  #timers = new Set<() => void>();
+  #done = false;
 
   constructor(host: Host) {
     this.#given = { ...host };
-    // All that is given read first, whatever reading it throws: only then is a share of the page's timer worker taken.
     const credential = host.credential ?? new Uint8Array();
     const connect = host.connect as Connect & { [madeOn]?: (client: Client, local: boolean) => void; [keepsTime]?: Host["after"] };
     const given = {
@@ -962,7 +792,6 @@ export class Client {
       after: host.after ?? connect[keepsTime],
       made: connect[madeOn],
     };
-    // Time kept as it was given, or by what the pipes lead to, as a browser's device; else, in a page, by its timer worker.
     const page = given.after ? undefined : pageTimers();
     this.#letTimersGo = page?.release;
     const { made, ...lent } = given;
@@ -980,17 +809,14 @@ export class Client {
       made?.call(connect, this, given.local);
       this.#dial();
     } catch (e) {
-      // No client comes of it: nor does it keep anything awake, or its share of the page's timer worker.
       this.#closed = true;
       this.#letGo();
       throw e;
     }
   }
 
-  // ---------------------------------------------------------------- the pipe
-
   #dial(): void {
-    if (this.#done || this.#wire || this.#abandoned || (this.#closed && this.#pending.length === 0)) return; // a client closed dials only to deliver what it wrote
+    if (this.#done || this.#wire || this.#abandoned || (this.#closed && this.#pending.length === 0)) return;
     let over = false;
     const closed = (again?: boolean) => {
       if (over) return;
@@ -1005,23 +831,21 @@ export class Client {
       if (!over) this.#receive(data);
     }, closed);
     if (!wire) {
-      // No node to hand it to: what a client closed wrote can never be delivered, and it is told so, not dropped unsaid.
       if (this.#closed) this.#giveUp(new Error("the client was closed with no node to deliver what it wrote to"));
       closed();
       return;
     }
     this.#wire = wire;
-    // A pipe let go of from this end is as lost as one that broke: nothing says so but this.
     this.#hangUp = () => {
       try {
         wire.close();
       } finally {
-        closed(); // lost all the same, whatever closing it threw
+        closed();
       }
     };
     const w = codec.writer();
     codec.putU8(w, 1);
-    codec.putU8(w, 4 | (this.#host.local ? LOCAL_FLAG : 0)); // telling who wrote what; and of which space, if local
+    codec.putU8(w, 4 | (this.#host.local ? LOCAL_FLAG : 0));
     codec.putBinary(w, ZERO16 + ZERO16);
     codec.putVarint(w, 0);
     codec.putBytes(w, this.#host.credential);
@@ -1034,7 +858,6 @@ export class Client {
     this.#wire = undefined;
     this.#ready = false;
     this.#authors.clear();
-    // All of this client's own first, the next pipe asked for too: then those told of it, whatever they do.
     for (const set of [this.#calls, this.#answers]) {
       for (const live of set.values()) this.#faults.set(live, "lost");
       set.clear();
@@ -1052,8 +875,6 @@ export class Client {
     }
     this.#sweep();
     if (!this.#closed || this.#pending.length > 0) {
-      // Soon after a pipe that was well, and at once should a node be there now, as it is told; later and later after each
-      // that never came up, or that the node found fault with, since what this client says it would say again.
       if (well) this.#failures = 0;
       const wait = well && again ? 0 : Math.min(100 * 2 ** this.#failures, 10000);
       this.#failures++;
@@ -1063,22 +884,10 @@ export class Client {
     this.#tell("status", false);
   }
 
-  /**
-   * Ends the client, saying first whatever is still to be said: what editors have typed is sealed, pipe or none, and nothing
-   * it wrote is dropped. The pipe is let go of once all of that is acknowledged, durable on the node this client speaks to,
-   * at once when nothing waits; until then the client dials again should the pipe be lost, as an open one does, and does
-   * nothing else. Resolves then. Rejects only should what it wrote never be durable: no node to dial, one that refuses this
-   * client for good, or a scope it may no longer write in; with Uncertain, should any of that have been said to a node that
-   * may have taken it before its pipe went, and never acknowledged; or should `signal` give up on it, when the client dials no more,
-   * and the error, Undelivered, says how much was never delivered. A promise that has not settled is the client still
-   * trying: nothing is ever dropped unsaid. Questions asked once are answered as far as they got.
-   */
   close(options: { signal?: AbortSignal } = {}): Promise<void> {
     const signal = options.signal;
     let forget = () => {};
     if (signal) {
-      // Given up on, now or later: what it holds is told it never will be delivered, and it dials no more.
-      // Given up on before it was closed, nothing is sealed, sent or dialled for first.
       const giveUp = () => this.#abandon(new Undelivered(0, 0, 0, true));
       if (signal.aborted) giveUp();
       else signal.addEventListener("abort", giveUp, { once: true }), (forget = () => signal.removeEventListener("abort", giveUp));
@@ -1089,55 +898,46 @@ export class Client {
     const deliver = (): Promise<void> => {
       this.#sealAll();
       if (this.#abandoned) {
-        // Given up on, or refused, before it got here: what was sealed since is given up too, and said to be, with the rest,
-        // never sent, though it was framed.
         this.#out = codec.writer();
         const why = this.#abandon(this.#abandoned);
         try {
           this.#hangUp();
-        } catch {} // what was not delivered says more than that
+        } catch {}
         after();
-        // Given up on with nothing to give up, nothing is lost: unless something it wrote never was delivered.
         if (why instanceof Undelivered && why.cells === 0) {
           if (this.#owed) this.#take();
           return this.#neverDelivered ? Promise.reject(this.#neverDelivered) : Promise.resolve();
         }
-        // Refused, what it said before may be durable: so said, rather than that it never will be.
         return Promise.reject(this.#neverDelivered instanceof Uncertain && !(why instanceof Undelivered) ? this.#neverDelivered : why);
       }
       this.#flush();
       if (this.#pending.length === 0) {
         this.#hangUp();
         after();
-        // At once: nothing to deliver; unless something it wrote never will be.
         if (this.#owed) this.#take();
         return this.#neverDelivered ? Promise.reject(this.#neverDelivered) : Promise.resolve();
       }
       after();
       const lost = () => {
-        if (this.#neverDelivered) throw this.#neverDelivered; // the rest delivered, but not all
+        if (this.#neverDelivered) throw this.#neverDelivered;
       };
       const end = () => {
         for (const cancel of [...this.#timers]) cancel();
         if (this.#wire) this.#hangUp();
       };
-      // Settled once all is delivered, or never will be, and the pipe let go of: rejecting with what letting go of it
-      // threw, should it throw, though all was delivered, as it does when nothing waits.
       const ended = handled(
         this.#barrier()
           .then(lost)
           .then(end, (e) => {
             try {
               end();
-            } catch {} // what was not delivered says more than that
+            } catch {}
             throw e;
           }),
       );
-      if (!this.#wire) this.#dial(); // now, rather than as an open client would have later
+      if (!this.#wire) this.#dial();
       return ended;
     };
-    // Should the pipe throw as it is had or used here, as connect or send may, or let go of with nothing to wait for: it
-    // is ended, and all the client holds given up on with what was thrown, which closing it rejects with.
     const safely = (): Promise<void> => {
       try {
         return deliver();
@@ -1145,29 +945,22 @@ export class Client {
         return this.#broken(e as Error);
       }
     };
-    // Questions are answered as far as they got: so are those for rows editors typed in before they were here, and what
-    // they typed is typed in them, to be sealed with the rest.
     const early = [...this.#early];
     if (early.length > 0) after();
     this.#closing = handled(early.length === 0 ? safely() : Promise.all(early).then(safely));
     this.#closing.then(forget, forget);
-    // Done once all it wrote is delivered, or never will be, however that ends: and then it keeps nothing awake, nor its
-    // share of the page's timer worker.
     const letGo = () => this.#letGo();
     this.#closing.then(letGo, letGo);
     return this.#closing;
   }
 
-  // What its pipe threw as the client was closed: it is ended, no more said or dialled, and all it holds given up on, so
-  // that every write waiting on it is told.
   #broken(e: Error): Promise<void> {
-    this.#done = true; // nothing more is dialled, nor any time asked for, whatever giving up does
+    this.#done = true;
     try {
       this.#out = codec.writer();
       this.#abandon(e);
       if (this.#wire) this.#hangUp();
     } catch {
-      // a pipe that threw again says no more than it did
     } finally {
       try {
         this.#quiet();
@@ -1175,19 +968,15 @@ export class Client {
         this.#letGo();
       }
     }
-    // What it said before, and given up on with the rest, may be durable: so said, rather than that it never will be.
     return Promise.reject(this.#neverDelivered instanceof Uncertain ? this.#neverDelivered : e);
   }
 
-  // Nothing else is left to be done later: a closed client keeps nothing awake but the delivery of what it wrote.
   #quiet(): void {
     for (const cancel of [...this.#timers]) cancel();
     for (const a of [...this.#asked.values()]) this.#fetched(a);
-    for (const live of [...this.#faults.keys()]) this.#fault(live); // calls never made end here, as those made do
+    for (const live of [...this.#faults.keys()]) this.#fault(live);
   }
 
-  // Nothing is left to be done later: a closed client keeps nothing awake, nor its share of the page's timer worker, which
-  // it lets go of whatever a cancelling throws; nor, from now on, asks for any time, or dials.
   #letGo(): void {
     this.#done = true;
     try {
@@ -1199,7 +988,6 @@ export class Client {
     }
   }
 
-  // Gives up on all it holds, and anything sealed after: why it never will be delivered, Undelivered counting all of it.
   #abandon(why: Error): Error {
     this.#abandoned = why;
     const told = why instanceof Undelivered ? this.#undelivered(true) : why;
@@ -1208,14 +996,12 @@ export class Client {
     return told;
   }
 
-  // What was never to be delivered, and nobody was told: told now, once.
   #take(): Error {
     const e = this.#owed!;
     this.#owed = undefined;
     return e;
   }
 
-  // How much is written and not yet acknowledged, as an error to give up on it with: and, closed, what was given up already.
   #undelivered(closed: boolean, upTo = Infinity): Undelivered {
     const rows = new Set<string>();
     let cells = 0, bytes = 0;
@@ -1234,16 +1020,14 @@ export class Client {
 
   [dialNow](): void {
     const waiting = this.#redial;
-    if (!waiting) return; // dialled, or nothing to dial for
+    if (!waiting) return;
     this.#redial = undefined;
     waiting();
     this.#dial();
   }
 
   [sealNow](): void {
-    if (this.#abandoned) return; // nothing more is delivered
-    // What editors typed before their rows were here is typed in them now, as held, as it would be were they looked for and
-    // not found: there is no time to wait for them, the tab going.
+    if (this.#abandoned) return;
     for (const row of this.#rows.values()) {
       const awaited = row.awaited;
       if (awaited === undefined || awaited.length === 0) continue;
@@ -1254,25 +1038,19 @@ export class Client {
     this.#flush();
   }
 
-  // What editors have typed and not yet sealed, sealed, as the client ends or its tab is put away; and, of a client still
-  // open, the rows shown as they now are, as whose what is in them is may not be what it was. (All sealed first, as what
-  // is told of them may write, or let rows go.)
   #sealAll(): void {
     const sealed = new Set<Stored>();
     for (const row of this.#rows.values()) for (const [slot, t] of row.texts ?? []) if (t.open !== "" && this.#seal(row, slot)) sealed.add(row);
     if (!this.#closed && sealed.size > 0) this.#placeAll(sealed);
   }
 
-  // Resolves once everything written so far is acknowledged; rejects should any of it never be, once the rest is: what was
-  // refused never cuts short the delivery of anything else.
   #barrier(): Promise<void> {
-    const owed = this.#owed && this.#take(); // something written before it never will be
+    const owed = this.#owed && this.#take();
     const last = this.#pending[this.#pending.length - 1];
     if (!last) return owed ? Promise.reject(owed) : Promise.resolve();
     return new Promise((resolve, reject) => this.#barriers.push({ seq: last.seq, failed: owed, resolve, reject }));
   }
 
-  // Those waiting for what is no longer pending are told: all written before them is acknowledged, or some never will be.
   #unbar(): void {
     const lowest = this.#pending.length > 0 ? this.#pending[0].seq : Infinity;
     while (this.#barriers.length > 0 && this.#barriers[0].seq < lowest) {
@@ -1282,35 +1060,27 @@ export class Client {
     }
   }
 
-  // What was written that can never be durable, or may or may not be, is pending no more, and whoever waits for it is told
-  // so. Whoever waits for that and more is told it is Uncertain should any of it be: told it failed, it might do again what
-  // was done.
   #fail(p: Pending, e: Error): void {
     this.#pending.splice(this.#pending.indexOf(p), 1);
     this.#unwrite(p.scope, p.body);
     this.#settle(p);
     let told = false;
     for (const b of this.#barriers) if (b.seq >= p.seq) (b.failed = worse(b.failed, e)), (told = true);
-    if (!told) this.#owed = worse(this.#owed, e); // nobody waits for it yet: whoever next does is told
+    if (!told) this.#owed = worse(this.#owed, e);
     this.#neverDelivered = worse(this.#neverDelivered, e);
-    for (const t of p.texts) this.#refusedTexts.set(t, worse(this.#refusedTexts.get(t), e)); // and each text's editor, whoever else is told
+    for (const t of p.texts) this.#refusedTexts.set(t, worse(this.#refusedTexts.get(t), e));
     p.fail(e);
     this.#unbar();
   }
 
   #giveUp(e: Error): void {
-    // All it holds is given up on, for e: what was never said to a node, never to be done (Undelivered, given up on by
-    // whoever waits); what was, and never acknowledged, Uncertain, however it is given up on, for the node may have taken it.
     for (const p of [...this.#pending]) this.#givenUp.push(p), this.#lose(p, e);
   }
 
-  // What will never be acknowledged, for e: never durable, if never said to a pipe; else Uncertain, for the node may have
-  // taken it, and whether it holds it cannot be known here.
   #lose(p: Pending, e: Error): void {
     this.#fail(p, p.seq <= this.#handed ? uncertain(e) : e);
   }
 
-  // Runs f later, unless the client is closed first, with nothing it wrote still to deliver; returns a way to cancel it.
   #after(ms: number, f: () => void): () => void {
     if (this.#done || (this.#closed && this.#pending.length === 0)) return () => {};
     let stop = (): void => {};
@@ -1325,9 +1095,6 @@ export class Client {
     return cancel;
   }
 
-  // Runs what is done later, as a client's timers and deferred turns are. What the pipe throws then, as connect or send may,
-  // as a client closing goes on dialling and saying what it has to: it ends it, as it would were it thrown there and then,
-  // and closing it says so. (An open one's pipe that throws is its host's to see to, and thrown at.)
   #closingSafely(f: () => void): void {
     try {
       f();
@@ -1345,7 +1112,6 @@ export class Client {
     this.#later();
   }
 
-  // Everything said and shown in one turn goes out, and is told to observers, together.
   #later(): void {
     if (!this.#flushing) {
       this.#flushing = true;
@@ -1355,18 +1121,14 @@ export class Client {
 
   #flush(): void {
     this.#flushing = false;
-    // Rows with live text to send: only those, however many rows are held.
     const typing = this.#typing;
     this.#typing = new Set();
     for (const row of typing) if (row.dirty && row.dirty.size > 0) this.#sendLive(row);
     if (this.#resync.size > 0) this.#resynced();
     const out = this.#out;
-    if (this.#abandoned) out.pos = 0; // a client given up on, or refused for good, sends nothing more
+    if (this.#abandoned) out.pos = 0;
     if (out.pos > 0 && this.#wire) {
-      // A piece at a time, for a pipe is a stream of bytes, and its messages may be no bigger than zspd's WebSockets take,
-      // 8 MiB: a burst of writes bigger than that, said again every time the pipe is dialled, would break it every time.
-      // Emptied first, for sending may break the pipe, or say more, there and then: what is left is for the pipe it was for.
-      const written = codec.written(out).slice(); // a piece of its own each, which a pipe may hand on as it is
+      const written = codec.written(out).slice();
       out.pos = 0;
       this.#handed = Math.max(this.#handed, this.#framed);
       const wire = this.#wire;
@@ -1385,23 +1147,17 @@ export class Client {
     }
   }
 
-  // Keeps what has come of a frame not yet whole, which needs so many bytes at least to be: or, of none, nothing. A copy:
-  // what is given may be given again, written over, once taken.
   #hold(rest?: Uint8Array, wants = 0): void {
     this.#input = rest && rest.length > 0 ? [rest.slice()] : [];
     this.#inputBytes = rest?.length ?? 0;
     this.#inputWants = wants;
   }
 
-  // The bodies of long cells just heard are let go of: once what was heard is shown, or the pipe is ended without it being
-  // so. (A text made later reads them from their cells.)
   #forgetHeard(): void {
     if (this.#heardBytes > 0) this.#heardBodies.clear(), (this.#heardBytes = 0);
   }
 
   #receive(data: Uint8Array): void {
-    // As a plain Uint8Array, whatever the host gave: of a Node Buffer, slice is a view of what the host may write over or
-    // keep as long as anything is cut from it, where of a Uint8Array it is a copy, which is what what is kept is made of.
     let s = data.constructor === Uint8Array ? data : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     if (this.#input.length > 0) {
       this.#input.push(s.slice());
@@ -1414,7 +1170,6 @@ export class Client {
     }
     let at = 0;
     while (at < s.length) {
-      // A frame's length, if it is all there.
       let n = 0, scale = 1, p = at;
       for (;;) {
         if (p >= s.length) {
@@ -1423,7 +1178,6 @@ export class Client {
         }
         const b = s[p++];
         if (p - at > 5) {
-          // no frame is so long
           this.#hold();
           this.#faulted = true;
           this.#closingSafely(() => this.#hangUp());
@@ -1434,7 +1188,6 @@ export class Client {
         scale *= 128;
       }
       if (n > MAX_FRAME) {
-        // More than any node says in one frame: nonsense, and not to be held for, however much is announced.
         this.#hold();
         this.#faulted = true;
         this.#closingSafely(() => this.#hangUp());
@@ -1451,35 +1204,27 @@ export class Client {
         this.#handle(codec.u8(r), r);
       } catch (e) {
         if (!(e instanceof codec.Malformed)) {
-          // What is thrown while a frame is read, as by a host, which no code of an application can be: the pipe is read on
-          // from the frame after, on a turn of its own, rather than losing the rest and reading on from inside a frame.
           if (this.#wire === wire) {
             this.#hold(s.subarray(at));
             this.#host.defer(() => this.#closingSafely(() => void (this.#wire === wire && this.#receive(new Uint8Array(0)))));
           }
           throw e;
         }
-        // Nonsense from the pipe ends the pipe and nothing else: should letting go of it throw, of a client closing, that
-        // ends the client, as it would anywhere else.
         this.#hold();
         this.#faulted = true;
         this.#closingSafely(() => this.#hangUp());
         return;
       }
-      if (this.#wire !== wire) return; // let go of, by what it said or by whoever was told of it: nothing more is read from it
+      if (this.#wire !== wire) return;
     }
     this.#hold();
     this.#later();
   }
 
   #handle(kind: number, r: codec.Reader): void {
-    // Closed, it only delivers what it wrote, and ends the calls it has (a call made to it is refused).
     if (this.#closed && kind !== HELLO && kind !== ACK && kind !== ROSTER && kind !== ERROR && kind !== FLOW && kind !== CALL) return;
     switch (kind) {
       case HELLO: {
-        // The node's, first of all it says, before Roster: so before anything is written. A client of the local space lets
-        // go of a node that does not say it is, which would take what is written for the space it is of, and send it on; and
-        // a client of the space a node is of lets go of one that says it is the local space, never sent anywhere.
         codec.u8(r);
         const local = (codec.u8(r) & LOCAL_FLAG) !== 0;
         if (local !== this.#host.local) {
@@ -1530,8 +1275,6 @@ export class Client {
         this.#faulted = true;
         this.#tell("error", code);
         if (code === 2 || code === 3) {
-          // Refused, or speaking another language: trying again is no use, and what is pending never will be durable, nor
-          // anything it seals as it closes: it dials no more.
           this.#abandon(new Error(code === 2 ? "the node refused this client" : "the node speaks another version"));
           void this.close();
         }
@@ -1555,12 +1298,8 @@ export class Client {
       this.#scopes.set(scope, { rights, key: codec.take(r, 32).slice() });
     }
     if (this.#ready) {
-      // Rights have changed. What is yet to be said where this client may no longer write is let go of at once, never to
-      // be durable, and not said: a node refuses it, and only it. What was said already the node may have taken before
-      // the change, and its Ack says which. What it wrote elsewhere goes on.
       this.#refuseUnwritable();
       if (this.#closed) return;
-      // Windows waiting for this one open.
       for (const window of this.#windows.values()) {
         if (window.denied && this.#scopes.has(window.scope)) {
           for (const page of window.pages) this.#watch(page);
@@ -1574,8 +1313,6 @@ export class Client {
       return;
     }
     this.#ready = true;
-    // Say again whatever the last pipe was told: what is served, unacknowledged and watched. What this client may no
-    // longer write in is let go of, never to be durable: a node would refuse it.
     if (!this.#closed) for (const key of this.#handlers.keys()) this.#serve(key, true);
     for (const p of [...this.#pending]) {
       if (!this.may(p.scope, "write")) {
@@ -1588,25 +1325,21 @@ export class Client {
       this.#frame(CELLS, w);
       this.#framed = p.seq;
     }
-    if (this.#closed) return; // and nothing more
-    this.#resync.clear(); // all is had again, here
+    if (this.#closed) return;
+    this.#resync.clear();
     for (const window of this.#windows.values()) {
       if (window.pages.length === 0) this.#open(window);
       else for (const page of window.pages) this.#watch(page);
     }
-    for (const a of [...this.#asked.values()]) this.#ask(a, a.question, true); // and none asked meanwhile, twice
+    for (const a of [...this.#asked.values()]) this.#ask(a, a.question, true);
     this.#tell("status", true);
   }
 
-  // What is yet to be said where this client may write no longer, as the node has just said, fails now, and is not said:
-  // the rest goes on as it was. What was said already waits for its Ack, as the node may have taken it before the change,
-  // and then it is durable: said to have failed, it would be something done said never to be.
   #refuseUnwritable(): void {
     if (this.#out.pos === 0) return;
     const unwritable = new Map<number, Pending>();
     for (const p of this.#pending) if (!this.may(p.scope, "write")) unwritable.set(p.seq, p);
     if (unwritable.size === 0) return;
-    // Frames are whole in what is yet to be said: those Cells are left out, and the rest kept as it was, in order.
     const was = codec.written(this.#out);
     const out = codec.writer(was.length);
     const r = codec.reader(was);
@@ -1621,14 +1354,9 @@ export class Client {
       else codec.put(out, was.subarray(at, r.pos));
     }
     this.#out = out;
-    for (const p of unsaid) this.#lose(p, noLongerWrites()); // yet to be said here, though maybe said to a pipe before
+    for (const p of unsaid) this.#lose(p, noLongerWrites());
   }
 
-  // ---------------------------------------------------------------- observing things that are not windows
-
-  // Calls code that is not this client's own, once all that this client does of its own is done: what it throws is its
-  // own, thrown on a turn of its own, so that whoever else was to hear does, and nothing of this client is left half done.
-  // A call's own callbacks are called on it, as its methods.
   #hand<A>(f: (a: A) => unknown, a: A, that?: unknown): unknown {
     try {
       return f.call(that, a);
@@ -1640,8 +1368,6 @@ export class Client {
     }
   }
 
-  // Each hears, whatever another does, if it is hearing still; and once something else is told of the same, as "status" is
-  // by close(), the rest hear that, rather than what is no longer so.
   #tell<E extends Event>(what: E, value: Told[E]): void {
     const set = this.#watchers.get(what);
     if (!set) return;
@@ -1653,51 +1379,34 @@ export class Client {
     }
   }
 
-  /**
-   * Hears of "status" (connected or not), "devices" (those reachable, this one first), "self" (this device, and whom this
-   * client goes by) or "error" (a code from the node). Told at once of what is known. Returns a way to stop.
-   */
   on<E extends Event>(what: E, f: (value: Told[E]) => void): () => void {
     let set = this.#watchers.get(what);
     if (!set) this.#watchers.set(what, (set = new Set()));
-    // Each is its own, though the same function hear twice: stopping one stops no other.
     const own = (value: Told[E]) => f(value);
     set.add(own);
-    // What is known is told at once, and what that throws is thrown later: the caller has the way to stop it first.
     if (what === "status") this.#hand(f as (v: boolean) => void, this.#ready);
     else if (what === "devices") this.#hand(f as (v: readonly Device[]) => void, this.#devices);
     else if (what === "self" && this.#authors.has(0)) this.#hand(f as (v: Device) => void, this.#authors.get(0)!);
     return () => void set.delete(own);
   }
 
-  /**
-   * A client of this device's local space, on the same node as this one: a space of its own, kept on this device and never
-   * sent anywhere, of which it is the only member, scope 1 its only scope. Given as this client was, but for what `host`
-   * says. See Host's `local`, and docs/web.md.
-   */
   local(host: Partial<Omit<Host, "connect" | "local">> = {}): Client {
     return new Client({ ...this.#given, ...host, local: true });
   }
 
-  /** Whether the pipe is up and the node has said what this client may do. */
   get ready(): boolean {
     return this.#ready;
   }
 
-  /** Those reachable, this device first. */
   get devices(): readonly Device[] {
     return this.#devices;
   }
 
-  // ---------------------------------------------------------------- windows
-
-  /** Whether what is written in a scope may be read here, or written, or its methods called. "status" is told when it changes. */
   may(scope: number, what: "read" | "write" | "call"): boolean {
     const s = this.#scopes.get(scope);
     return s !== undefined && (s.rights & (what === "read" ? 1 : what === "write" ? 2 : 4)) !== 0;
   }
 
-  /** The tag of a list, as a binary string. */
   tag(scope: number, list: string): string {
     const s = this.#scopes.get(scope);
     if (!s) throw new Error("no such scope");
@@ -1714,7 +1423,6 @@ export class Client {
     return tag;
   }
 
-  /** Observes a list. The observer hears the current state at once, and every change after, at most once a turn. */
   window<T extends Table>(query: Query<T>, observer: (state: State<T>) => void): Window {
     const from = query.from ?? "end";
     let shape = this.#shapes.get(query.table);
@@ -1722,8 +1430,6 @@ export class Client {
     const size = query.size ?? 50;
     if (!Number.isSafeInteger(size) || size < 0) throw new RangeError("a page's size is a whole number");
     whole(query.scope);
-    // A list is named by a string, as its tag is made of one: else it is refused here, not once it is opened, maybe on a
-    // pipe come up, where it would stop all that comes after it.
     if (typeof query.list !== "string") throw new TypeError("a list's name is a string");
     const key = `${query.scope}/${from}/${size}/${shape}/${query.bare === true}/${query.list}`;
     let window = this.#windows.get(key);
@@ -1753,15 +1459,12 @@ export class Client {
       win.linger();
       win.linger = undefined;
     }
-    // Each observer is its own, though the same function observe twice.
     const own = (state: State<any>) => observer(state);
     win.observers.add(own);
     win.watching++;
     this.#hand(own, win.bare ? (undefined as unknown as State<T>) : this.#state(win));
     let stopped = false;
     return Object.freeze({
-      // A window stopped is looked at no more by whoever stopped it: what they ask of it then asks for nothing, as it may
-      // be let go of already, and a page asked for of it would be watched for good.
       visible: (first: number, last: number) => void (stopped || this.#visible(win, first, last)),
       loadBefore: () => void (stopped || this.#loadBefore(win)),
       loadAfter: () => void (stopped || this.#loadAfter(win)),
@@ -1772,7 +1475,6 @@ export class Client {
         win.observers.delete(own);
         win.watching--;
         if (win.watching === 0) {
-          // Whoever comes back soon finds it still warm.
           win.linger = this.#after(this.#host.linger, () => this.#forget(win));
         }
       },
@@ -1810,7 +1512,6 @@ export class Client {
     this.#frame(WATCH, w);
   }
 
-  // What is not mentioned before the next sync is gone.
   #mark(page: Page): void {
     const stale: Said = new Map();
     const { keys, held } = page.window;
@@ -1843,7 +1544,7 @@ export class Client {
     const was = [page.lo, page.hi];
     page.lo = codec.key(r);
     page.hi = codec.key(r);
-    page.limit = 0; // from here on it is a range, however many are in it
+    page.limit = 0;
     page.before = codec.varint(r);
     page.after = codec.varint(r);
     page.settled = (flags & 1) !== 0;
@@ -1857,25 +1558,14 @@ export class Client {
         else if (row && !this.#isPending(id)) this.#unplace(row, page.lo, page.hi, acked?.get(id));
       }
     }
-    // A page at an end of the window may come to end short of where it was first said to, as one a partial replica
-    // answered at once from what it held ends where a full one says: what the window showed beyond it is had again by
-    // the page that follows, rather than let go of unseen. By that page, and no more: what it was asked for to have
-    // again may lie anywhere beyond, and it may itself be answered at once with more from anywhere beyond, and be cut
-    // short in turn; a page after it, and after that, would follow what is held a page at a time, as far as it went, the
-    // window never settled, and growing all the while, as when a replica is being brought level from the far end of
-    // the list.
     const cut = (lo: string, hi: string) => !page.keeps && lo < hi && window.keys.some((key) => key >= lo && key < hi);
     const after = page === window.pages[window.pages.length - 1] && cut(page.hi, was[1]);
     const before = page === window.pages[0] && cut(was[0], page.lo);
-    // Where a full replica says the page ends, what lay past it was never known to be whole.
     this.#trim(window);
     if (after) this.#loadAfter(window, true);
     if (before) this.#loadBefore(window, true);
   }
 
-  // A range was said over again and this row was not in it: it was moved away, or deleted, while this client was not
-  // listening. Only its place there is known to be wrong. Where else it is, and what is being typed in it, stand.
-  // What this client wrote and was acknowledged meanwhile (acked) stands: it is there, though the node does not say so back.
   #unplace(row: Stored, lo: string, hi: string, acked?: Set<string>): void {
     for (const slot of slotsOf(row)) {
       if (slot > 15 || slot === 0) continue;
@@ -1900,13 +1590,9 @@ export class Client {
     this.#place(row);
   }
 
-  // A row was said over again, whole: what was not said is there no longer, and nothing has said that it went. What is
-  // yet to be acknowledged may not have been there to say; and what this client wrote, acknowledged meanwhile (acked), was
-  // not said back, as nothing it writes is.
   #prune(row: Stored, said: Set<string>, acked?: Set<string>): void {
     if (this.#isPending(row.id)) return;
     const there = (stamp: string) => said.has(stamp) || acked?.has(stamp) === true;
-    // Which slots lost something, first: what is done for each may write in the row.
     const gone: number[] = [];
     eachSlot(row, (slot, v) => {
       if (typeof v === "string" ? !there(stampOf(v)) : [...v.keys()].some((stamp) => !there(stamp))) gone.push(slot);
@@ -1959,12 +1645,10 @@ export class Client {
   }
 
   #visible(window: Win, first: number, last: number): void {
-    // A window of all of a list is one page, however long it grows, and has nothing beyond it to load.
     if (window.pages.length === 0 || !this.#ready || window.size === 0) return;
     const near = Math.floor(window.size / 2);
     if (first <= near) this.#loadBefore(window);
     if (last > window.keys.length - near) this.#loadAfter(window);
-    // A page that has grown far past its size is two pages.
     for (let i = 0; i < window.pages.length; i++) {
       const page = window.pages[i];
       const [lo, hi] = this.#span(window, page);
@@ -1981,7 +1665,6 @@ export class Client {
         break;
       }
     }
-    // And pages far from anything visible are let go, outermost first.
     while (window.pages.length > 1) {
       const [, hi] = this.#span(window, window.pages[0]);
       if (window.pages[0].open || hi + window.size * 2 >= first) break;
@@ -2005,12 +1688,10 @@ export class Client {
     }
   }
 
-  // Positions [lo, hi) of a page's entries, from 1.
   #span(window: Win, page: Page): [number, number] {
     return [this.#find(window, page.lo), this.#find(window, page.hi)];
   }
 
-  // Position, from 1, of the first entry at or past a key.
   #find(window: Win, key: string): number {
     const keys = window.keys;
     let lo = 0, hi = keys.length;
@@ -2025,7 +1706,6 @@ export class Client {
   #trim(window: Win): void {
     const lo = window.pages[0].lo, hi = window.pages[window.pages.length - 1].hi;
     const { keys, held } = window;
-    // What lies outside is let go of; what is kept stays where it is, and is known where it was.
     let n = 0;
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i], row = held[i];
@@ -2053,8 +1733,6 @@ export class Client {
     if (row.pages === 0 && !row.held && !this.#isPending(row.id)) this.#rows.delete(row.id);
   }
 
-  // Has a row that is being edited shown, if nothing else shows it, so that what others write in it is heard of too. Calls
-  // back once it is here, or known not to be anywhere.
   #keep(row: Stored, here?: () => void): void {
     if (row.pages > 0 || !row.held) {
       here?.();
@@ -2069,8 +1747,6 @@ export class Client {
     if (here) {
       const awaited = (row.awaited ??= []);
       awaited.push(here);
-      // Once, too: answered by one who holds everything if one can be reached, and otherwise with what is held, as a
-      // partial replica with nobody to ask that can read answers it, never "ready". What waits for the row goes on then.
       if (awaited.length === 1) void this.fetch(question).then(release, release);
     }
     if (row.asking) return;
@@ -2115,14 +1791,12 @@ export class Client {
   #publish(window: Win): void {
     window.changed = false;
     const state = window.bare ? (undefined as unknown as State<any>) : this.#state(window);
-    // Only to those observing still, and only while it is so: once it changes, the rest are told of it as it is then.
     for (const f of [...window.observers]) {
       if (window.changed) return;
       if (window.observers.has(f)) this.#hand(f, state);
     }
   }
 
-  // A row as the application sees it: one frozen object, the same one until something in it changes.
   #view(row: Stored, schema: Table, key: string): Row<any> {
     const view = row.views?.get(schema);
     const order = codec.fromU64(key, 16);
@@ -2138,7 +1812,6 @@ export class Client {
       } else {
         const cell = latest(row, c.slot);
         if (cell !== undefined) {
-          // What cannot be read is no value: anyone may write anything in a slot.
           let value: unknown;
           try {
             value = c.decode(bodyOf(cell));
@@ -2154,10 +1827,6 @@ export class Client {
     return made as Row<any>;
   }
 
-  /**
-   * What a text column of a held row reads as. One that nothing has been typed in, only set, is what was set: there is no
-   * text to make of it until someone types, or reads it as a text. For what is built on the client.
-   */
   readText(row: Stored, slot: number): string {
     const t = row.texts?.get(slot);
     if (t) return text.read(t);
@@ -2167,15 +1836,12 @@ export class Client {
     return text.read(this.#text(row, slot));
   }
 
-  // ---------------------------------------------------------------- rows
-
   #row(id: string): Stored {
     let row = this.#rows.get(id);
     if (!row) this.#rows.set(id, (row = newRow(id)));
     return row;
   }
 
-  // Whether anything listens for what is said again, as a page or a question being sent afresh does.
   #saying(): boolean {
     for (const page of this.#pages.values()) if (page.stale) return true;
     for (const a of this.#asked.values()) if (a.said) return true;
@@ -2183,12 +1849,11 @@ export class Client {
   }
 
   #onCells(r: codec.Reader): void {
-    // What came before any nonsense in a message is placed, as it is held; and so is let go of what has nothing in it.
     const touched = new Set<Stored>();
     try {
       this.#readCells(r, touched);
     } catch (e) {
-      this.#forgetHeard(); // nonsense ends the pipe, and nothing may be shown soon
+      this.#forgetHeard();
       throw e;
     } finally {
       this.#placeAll(touched);
@@ -2202,10 +1867,8 @@ export class Client {
     const rows = this.#rows;
     const saying = this.#saying();
     let id = "";
-    // The row, once held: one is made, and is touched, only for a cell that is kept, so that nothing is made or told of
-    // for what is nonsense or passed over.
     let row: Stored | undefined;
-    let last: Stored | undefined; // touched last
+    let last: Stored | undefined;
     while (pos < len) {
       const tag = buf[pos++];
       if (tag < 128) {
@@ -2214,7 +1877,7 @@ export class Client {
         pos += 16;
         row = rows.get(id);
       } else if (id === "") {
-        throw new codec.Malformed(); // the same row as no row before it
+        throw new codec.Malformed();
       }
       if (pos + 17 > len) throw new codec.Malformed();
       const slot = buf[pos];
@@ -2223,9 +1886,6 @@ export class Client {
       const size = codec.varint(r);
       pos = r.pos;
       if (pos + size > len) throw new codec.Malformed();
-      // What no node could have sent is nonsense, and ends the pipe: a kind there is not, in a slot not its kind's, a place
-      // too short to say where, a bundle too short to hold what it says it does. What a node could have sent but would not
-      // keep, as a place of another scope, is passed over, as it would be (see shaped).
       const kind = tag % 64;
       if (
         kind === VALUE || kind === PIECE
@@ -2237,29 +1897,22 @@ export class Client {
               : kind !== BUNDLE || slot < 16 || size < 4 || 4 + (((buf[pos] << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3]) >>> 0) * 16 > size
       )
         throw new codec.Malformed();
-      // One held already, as a node says whole rows again when any of them changes: known by its stamp and kind, and passed
-      // over without anything made of it. Another body for what is held is no news (SPEC.md 4), but of a bundle, which a node
-      // may say again with less of it: that is looked at where it is.
       if (!(tag & 64) && row !== undefined && !row.dead) {
         const v = slotOf(row, slot);
         if (v !== undefined) {
           const stamp = codec.binary(buf, at, at + 16);
           const held = typeof v === "string" ? (cmp16(v, 1, stamp, 0) === 0 ? v : undefined) : v.get(stamp);
-          // Of the shape a node keeps, as everything heard is looked at first in Luau: of a place, its prefix, the rest held.
-          // (Nothing here loops but this loop, each cell once: V8, compiling a loop within it while it runs, would leave
-          // that compiled code each time that loop ended, at a cost each time.)
           const fine = size <= MAX_CELL && (tag % 64 !== PLACE || placeFine(buf, pos, size, id));
           if (fine && held !== undefined && held.charCodeAt(0) === tag % 64 && (tag % 64 !== BUNDLE || held.length === 17 + size)) {
             if (tag % 64 !== BUNDLE || sameBody(held, buf, pos, size)) {
               pos += size;
-              if (row !== last) touched.add((last = row)); // said again, it is placed again, as where it is may be news
+              if (row !== last) touched.add((last = row));
               if (saying) this.#said(id, stamp);
               continue;
             }
           }
         }
       }
-      // The cell, one string: its kind, its stamp and its body, put side by side and read as one.
       if (scratch.length < 17 + size) scratch = new Uint8Array(Math.max(scratch.length * 2, 17 + size));
       scratch[0] = tag % 64;
       scratch.set(buf.subarray(at, at + 16), 1);
@@ -2273,20 +1926,18 @@ export class Client {
         author = this.#authors.get(codec.varint(r));
         pos = r.pos;
       }
-      if (!shaped(id, slot, c)) continue; // what a node would not keep is passed over, as it would be
+      if (!shaped(id, slot, c)) continue;
       if (row === undefined) rows.set(id, (row = newRow(id)));
       if (row !== last) touched.add((last = row));
       if ((tag % 64 === PIECE || tag % 64 === BUNDLE) && size > SLAB / 4 && this.#heardBytes + size <= HEARD_MOST) {
         this.#heardBodies.set(c, buf.slice(from, from + size));
         this.#heardBytes += size;
       }
-      // What it says of the time, as late as anything heard of.
       const time = u32At(c, 1) * 65536 + ((c.charCodeAt(5) << 8) | c.charCodeAt(6));
       const n = (c.charCodeAt(7) << 8) | c.charCodeAt(8);
       if (time > this.#clockMs || (time === this.#clockMs && n > this.#clockN)) (this.#clockMs = time), (this.#clockN = n);
-      if (saying) this.#said(id, c.slice(1, 17)); // only looked for again, once: so not made a string of its own
+      if (saying) this.#said(id, c.slice(1, 17));
       if (author === undefined && !row.dead && !row.texts && tag % 64 !== GRAVE && slotOf(row, slot) === undefined) {
-        // What almost every cell of a row heard for the first time is: one where there was none.
         setSlot(row, slot, c);
         row.version = ++versions;
         row.views = undefined;
@@ -2297,9 +1948,6 @@ export class Client {
     r.pos = pos;
   }
 
-  // A stamp of a row said again, for the pages and questions being sent afresh that listen for what is.
-  // That a cell this client wrote was acknowledged, of a row a page or a question is being sent afresh: never said back, it
-  // is there all the same. Kept apart from what was said, which says whether the row was sent at all.
   #acked(id: string, stamp: string): void {
     for (const page of this.#pages.values()) if (page.stale?.has(id)) addTo((page.acked ??= new Map()), id, stamp);
     for (const a of this.#asked.values()) if (a.said?.has(id)) addTo((a.acked ??= new Map()), id, stamp);
@@ -2312,7 +1960,6 @@ export class Client {
 
   #accept(row: Stored, slot: number, c: Held, author?: Device): boolean {
     if (!merge(row, slot, c, author)) {
-      // Known already; but perhaps not whose it is, or by what name they go now.
       const stamp = stampOf(c);
       const v = slotOf(row, slot);
       const held = typeof v === "string" ? (cmp16(v, 1, c, 1) === 0 ? v : undefined) : v?.get(stamp);
@@ -2323,8 +1970,6 @@ export class Client {
         authors.set(String.fromCharCode(slot) + stamp, author);
       }
       if (held !== undefined && held.charCodeAt(0) === BUNDLE && c.charCodeAt(0) === BUNDLE && held !== c && held.slice(17) !== c.slice(17)) {
-        // A bundle with less of it, since its author may no longer have written the rest (SPEC.md 4): another body for what
-        // is held is otherwise no news.
         const less = held.slice(0, 17) + c.slice(17);
         if (typeof v === "string") setSlot(row, slot, less);
         else v!.set(stamp, less);
@@ -2341,7 +1986,6 @@ export class Client {
     return true;
   }
 
-  // The text in a slot, made from its cells when first wanted.
   #text(row: Stored, slot: number): text.Text {
     let t = row.texts?.get(slot);
     if (!t) {
@@ -2356,7 +2000,7 @@ export class Client {
 
   #rebuild(row: Stored, slot: number): void {
     const old = row.texts?.get(slot);
-    if (old && old.open !== "") this.#seal(row, slot); // nothing typed here may be lost with it
+    if (old && old.open !== "") this.#seal(row, slot);
     if (row.texts) {
       row.texts.delete(slot);
       if (row.texts.size === 0) row.texts = undefined;
@@ -2368,21 +2012,17 @@ export class Client {
     unview(row);
   }
 
-  // Puts a row where its placements say, in every window, and takes it from where they do not. Followers hear of it
-  // first, unless they have been told already.
   #place(row: Stored, told = false): void {
     if (!told) this.#follow(row);
-    let left = false; // some window it was in, which is let go of only once where it now is is known
+    let left = false;
     for (const window of this.#windows.values()) {
       if (window.pages.length === 0) continue;
       const want = wanted(row, window.pages[0].lo, window.pages[window.pages.length - 1].hi);
       const keys = window.keys;
-      // Where it is now, found by where it was: keys are in order, and each is a row's own.
       const was = window.at.get(row);
       let have: number | undefined = was !== undefined ? this.#find(window, was) - 1 : undefined;
       const queued = this.#bulk?.get(window);
       if (have !== undefined && keys[have] !== was && queued) {
-        // Not among them yet, but among those to be put in all at once: there it stays, or is taken out.
         if (want !== undefined) {
           window.at.set(row, want);
           continue;
@@ -2420,7 +2060,6 @@ export class Client {
         this.#touch(window);
       }
     }
-    // A row moved within a window, or from one to another, never left what shows it: an editor of it needs no question.
     if (left && row.pages === 0 && !row.asking && !row.dead) this.#keep(row);
     this.#touchAsked(row);
     if (row.pages <= 0 && !row.held && (row.dead || !this.#isPending(row.id))) {
@@ -2429,9 +2068,6 @@ export class Client {
     }
   }
 
-  // Places rows, each once. Many at once go into windows at once: sorted among themselves, and merged with what was there.
-  // Followers hear of them all first, so that whatever they do of it is done before any row is half put, as one held
-  // where it goes and not yet among the rows there.
   #placeAll(rows: Set<Stored>): void {
     if (rows.size <= 64 || this.#bulk) {
       for (const row of rows) this.#place(row);
@@ -2453,7 +2089,6 @@ export class Client {
       let sorted = true;
       for (let i = 1; i < keys.length && sorted; i++) sorted = keys[i - 1] < keys[i];
       if (!sorted) {
-        // By their keys, compared as they are in an array, not looked up for each comparison.
         const order = keys.map((_, i) => i).sort((x, y) => (keys[x] < keys[y] ? -1 : 1));
         placed = order.map((i) => add[i]);
         keys = order.map((i) => keys[i]);
@@ -2478,21 +2113,13 @@ export class Client {
     }
   }
 
-  // ---------------------------------------------------------------- questions
-
-  /**
-   * Asks a question, which stays asked: the observer hears the answer, and again whenever it changes, at most once a turn.
-   * Returns ways to look at another stretch of it, and to stop.
-   */
   ask<T extends Table>(question: ask.Question & { table: T }, observer: (answer: Answer<T>) => void): Asking {
-    ask.write(question, () => ZERO16); // or an error, here rather than later
+    ask.write(question, () => ZERO16);
     const a = this.#newAsked(question, observer as (answer: Answer<any>) => void);
     this.#asked.set(a.id, a);
     if (this.#ready) this.#ask(a);
     this.#hand(observer, this.#answer(a) as Answer<T>);
     return Object.freeze({
-      // A stretch that cannot be asked for is refused at once, and what was asked stands: else it is said again on every
-      // pipe, and refused there.
       move: (offset: number, limit?: number) => {
         const q = { ...a.question, offset, limit: limit ?? a.question.limit };
         if (this.#ready && !a.stopped) this.#ask(a, q);
@@ -2511,10 +2138,6 @@ export class Client {
     });
   }
 
-  /**
-   * Asks a question once, and waits for the answer: for a connection, should there be none, and for the index to be made.
-   * Nothing is kept up afterwards, and the rows are as they were.
-   */
   fetch<T extends Table>(question: ask.Question & { table: T }): Promise<Answer<T>> {
     ask.write(question, () => ZERO16);
     return new Promise((resolve) => {
@@ -2545,8 +2168,6 @@ export class Client {
     };
   }
 
-  // Asks a question, or asks it now as it is to be, which it is only once it can be said. One asked again, for a pipe come
-  // up or rights that came, that cannot be said, as one whose asker changed it since, is faulty: it alone, and at once.
   #ask(a: Asked, q = a.question, again = false): void {
     let may = this.#scopes.has(q.scope);
     let said: [Uint8Array, ask.Told[]];
@@ -2627,7 +2248,7 @@ export class Client {
       }
       let out: unknown = some ? number : undefined;
       if (of?.facet) out = Object.freeze(facets);
-      else if (facets.length > 0) out = facets[0].value; // the least or the most, as it is
+      else if (facets.length > 0) out = facets[0].value;
       if (of) totals[of.name] = out;
     }
     a.totals = Object.freeze(totals);
@@ -2635,7 +2256,6 @@ export class Client {
     this.#fetched(a);
   }
 
-  // What was asked once has been answered, and is of no more concern.
   #fetched(a: Asked): void {
     const once = a.once;
     if (once) {
@@ -2647,7 +2267,6 @@ export class Client {
     }
   }
 
-  // Holds the rows of an answer, and lets go of those of the last.
   #show(a: Asked, ids: string[]): void {
     const old = a.ids;
     a.ids = ids;
@@ -2659,14 +2278,12 @@ export class Client {
     }
   }
 
-  // A question is no more, here or at the node.
   #unasked(a: Asked): void {
     this.#asked.delete(a.id);
     this.#show(a, []);
     this.#sweep();
   }
 
-  // Lets go of what was sent for an answer and is not in it.
   #sweep(): void {
     for (const id of this.#loose) {
       const row = this.#rows.get(id);
@@ -2691,7 +2308,6 @@ export class Client {
     for (const id of a.ids) {
       const row = this.#rows.get(id);
       if (row && !row.dead) {
-        // A row's order is that of its first place.
         let key = ZERO40;
         for (let slot = 1; slot <= 15; slot++) {
           const v = slotOf(row, slot);
@@ -2716,8 +2332,6 @@ export class Client {
     return made;
   }
 
-  // ---------------------------------------------------------------- live text
-
   #onLive(r: codec.Reader): void {
     const id = codec.takeBinary(r, 16);
     const slot = codec.u8(r);
@@ -2736,7 +2350,6 @@ export class Client {
     }
   }
 
-  // Live text whose writer vanished before sealing it is not text.
   #expire(row: Stored, slot: number): void {
     this.#after(LIVE_MS, () => {
       const last = row.lives?.get(slot);
@@ -2777,18 +2390,15 @@ export class Client {
     }
   }
 
-  /** This device, and whom this client goes by, once that is known: "self" is told when it changes. */
   me(): Device | undefined {
     return this.#authors.get(0);
   }
 
-  // Whose what is written here is, in a scope that says.
   #mine(scope: number): Device | undefined {
     const s = this.#scopes.get(scope);
     return s && s.rights & 128 ? this.#authors.get(0) : undefined;
   }
 
-  // Seals what is typed, and has it shown: the text is as it was, but whose it is may not be.
   #sealShown(row: Stored, slot: number): void {
     if (this.#seal(row, slot)) this.#place(row);
   }
@@ -2807,28 +2417,23 @@ export class Client {
     return false;
   }
 
-  /** An editor for a text column. Edits show here at once, reach everyone watching as they are made, and become durable a piece at a time. */
   text(id: string, col: Column<string>): Editor {
     if (!col.text) throw new Error("not a text column");
     const slot = col.slot;
-    if (!Number.isInteger(slot) || slot < 16 || slot > 255) throw new RangeError("data slots are 16 to 255"); // as a column made by hand may say
+    if (!Number.isInteger(slot) || slot < 16 || slot > 255) throw new RangeError("data slots are 16 to 255");
     const bin = rowId(id);
     const scope = codec.u32Of(bin);
-    // What is done before there is a row to do it to: none is held as the node has it, in a window or an answer, or another
-    // editor of it waits for it still. A row held for nothing but what this client wrote to it may have more to it.
     const was = this.#rows.get(bin);
     let early: (() => void)[] | undefined = was === undefined || was.pages === 0 || (was.awaited !== undefined && was.awaited.length > 0) ? [] : undefined;
     const row = this.#row(bin);
     const holding = (row.held ??= new Map());
     holding.set(slot, (holding.get(slot) ?? 0) + 1);
     let closed = false, ended = false;
-    let sealed: Promise<void> | undefined; // as it was closed
-    // Should what it typed have been sealed where the client may no longer write, that is what any commit and close say.
+    let sealed: Promise<void> | undefined;
     const refused = (): Promise<void> | undefined => {
       const e = this.#refusedTexts.get(bin + "/" + slot);
       return e && Promise.reject(e);
     };
-    // What is typed before the row is here is typed in it once it is: until then, commit and close wait for it.
     let applied: Promise<void> | undefined, apply = () => {};
     if (early) this.#early.add((applied = new Promise<void>((done) => (apply = done))));
     const fresh = () => codec.binary(this.#host.random(8));
@@ -2884,8 +2489,6 @@ export class Client {
         if (todo && todo.length > 0 && !row.dead) {
           let made = false;
           for (const f of todo) {
-            // An edit at a place the text did not have once it came was asked of a text not yet here: it is not made,
-            // and those after it are made as if it had not been asked for.
             try {
               f();
               made = true;
@@ -2900,23 +2503,17 @@ export class Client {
         if (applied) this.#early.delete(applied), apply();
       }
     });
-    // Where a UTF-16 index of what is shown falls in its bytes, whatever they are.
     const at = (t: text.Text, index: number) => codec.utf8Offset(text.content(t), index);
-    // What is no place in any text is refused at once, whether or not the text is here yet.
     const place = (n: number) => {
       if (!Number.isSafeInteger(n) || n < 0) throw new RangeError("no such position");
     };
-    // Types bytes in as many pieces as they need, each sealed once full: a live frame says the whole of what an open piece
-    // says, and a node passes over one longer than it carries. A piece ends where a character does, and one that has no
-    // room for the next is sealed without it: else whoever saw the piece alone would read half a character, and what they
-    // typed after it would go between its halves, for good.
     const type = (t: text.Text, from: number, bytes: Uint8Array) => {
       for (let k = 0; k < bytes.length; ) {
         let n = bytes.length - k;
         const room = PIECE_MOST - INSERT_MOST - t.size;
         if (n > room) {
           n = room > 0 ? room : 0;
-          for (let back = 0; back < 3 && n > 0 && (bytes[k + n] & 0xc0) === 0x80; back++) n--; // to where it begins
+          for (let back = 0; back < 3 && n > 0 && (bytes[k + n] & 0xc0) === 0x80; back++) n--;
           if (n === 0) {
             this.#seal(row, slot);
             continue;
@@ -2952,22 +2549,17 @@ export class Client {
           closed = true;
           finish();
         }
-        // What it typed before its row was here is sealed once the row comes, and waited for from then.
         return (sealed ??= handled(early ? applied!.then(() => refused() ?? this.#barrier()) : (refused() ?? this.#barrier())));
       },
     });
   }
 
-  // ---------------------------------------------------------------- for what is built on the client
-
-  /** Hears of every row that changes, here or anywhere, by its id. Returns a way to stop. */
   follow(f: (id: string) => void): () => void {
     return this.followRows((row) => f(hexOf(row)));
   }
 
-  /** Hears of every row that changes, here or anywhere, as it is held. Returns a way to stop. */
   followRows(f: (row: Stored) => void): () => void {
-    const own: Follower = { f, on: true }; // its own, though the same function follow twice
+    const own: Follower = { f, on: true };
     this.#followers = [...this.#followers, own];
     return () => {
       own.on = false;
@@ -2975,46 +2567,35 @@ export class Client {
     };
   }
 
-  // Followers hear of a row, those following still, while the client is open: one closed within it tells no more.
   #follow(row: Stored): void {
     for (const x of this.#followers) if (x.on && !this.#closed) this.#hand(x.f, row);
   }
 
-  /** A row as it is held: its cells by slot and stamp, or undefined. Not to be changed. */
   held(id: string): Stored | undefined {
     return this.#rows.get(rowId(id));
   }
 
-  /** The same, by its id as it is held: for what is built on the client. */
   heldRow(id: string): Stored | undefined {
     return this.#rows.get(id);
   }
 
-  /**
-   * Whether something written in a row was taken back, as refused or uncertain, since the row was last had: for what is
-   * built on the client, to which a row no longer had for that is not known to be gone. `had` says it is had again.
-   */
   takenBack(id: string, had = false): boolean {
     return had ? this.#takenBack.delete(id) : this.#takenBack.has(id);
   }
 
-  /** A text column of a held row, as it is; undefined if the row is not held. */
   heldText(id: string, slot: number): text.Text | undefined {
     const row = this.held(id);
     return row ? this.#text(row, slot) : undefined;
   }
 
-  /** The same, of a row as it is held. */
   textOf(row: Stored, slot: number): text.Text {
     return this.#text(row, slot);
   }
 
-  /** The key of a scope, of which its lists' tags are made, once it is known; undefined until then. Not to be changed. */
   scopeKey(scope: number): Uint8Array | undefined {
     return this.#scopes.get(scope)?.key;
   }
 
-  /** What is held, for tests: rows, questions, windows and pages, by what this client and its node call them. */
   static internals(c: Client): {
     rows: ReadonlyMap<string, Stored>;
     asked: ReadonlyMap<number, unknown>;
@@ -3025,14 +2606,11 @@ export class Client {
     return { rows: c.#rows, asked: c.#asked, windows: c.#windows, pages: c.#pages, heardBytes: c.#heardBytes };
   }
 
-  // ---------------------------------------------------------------- writing
-
   #heard(stamp: string): void {
     const [ms, n] = codec.clock(stamp);
     if (ms > this.#clockMs || (ms === this.#clockMs && n > this.#clockN)) (this.#clockMs = ms), (this.#clockN = n);
   }
 
-  // A stamp, as of now, or of a time read once for many, as a change's are.
   #stamp(now?: number): string {
     const ms = now ?? Math.floor(this.#host.now());
     if (ms > this.#clockMs) (this.#clockMs = ms), (this.#clockN = 0);
@@ -3041,9 +2619,6 @@ export class Client {
     return stampTime(this.#clockMs, this.#clockN) + codec.binary(this.#host.random(8));
   }
 
-  // A row this client may write in now, as far as it knows: what a node refuses never is durable, and is refused here
-  // rather than said. One made later than a stamp of this client's may be ahead of the clock is never written; one made
-  // a little ahead of this client's clock sets it on, as no cell is older than its row.
   #mayWrite(bin: string, scope: number, may = false): void {
     if (codec.u32Of(bin) !== scope) throw new RangeError("that row is of another scope");
     if (!may && this.#ready && !this.may(scope, "write")) throw new Error("this client may not write there");
@@ -3072,9 +2647,6 @@ export class Client {
       last = c.row;
     }
     const body = codec.written(w).slice();
-    // What this client may no longer write in, since it began, is never said: a node refuses it. It is not delivered, and
-    // whoever waits for it is told so, or, should nobody yet, whoever next waits for what was written; and it is taken
-    // back from what is shown, as anything written that failed is, a text sealed there as much as anything.
     if (this.#ready && !this.may(scope, "write")) {
       const e = new Error("this client may no longer write there: what it wrote there is not delivered");
       this.#owed = worse(this.#owed, e);
@@ -3096,9 +2668,6 @@ export class Client {
     }
   }
 
-  // Durable, all of it up to there, but for the Cells the node refused, written where this client may no longer write, its
-  // right having ended as they came, and named by their sequence. Those never will be, and are said so; the rest is. (Not
-  // by their rows: what wrote a row before the right ended, under the same Ack, is durable.)
   #onAck(r: codec.Reader): void {
     const seq = codec.varint(r);
     let refused: Set<number> | undefined;
@@ -3113,8 +2682,6 @@ export class Client {
         continue;
       }
       this.#pending.shift();
-      // Durable, and so what is had again of its rows, as a page or a question is sent afresh, is not to lose it, though it
-      // may come before what is sent afresh does, which will not say it: whatever this client writes is not said back.
       if (refetching) written(p.body, (id, _kind, _slot, stamp) => this.#acked(id, stamp));
       this.#settle(p);
       p.done();
@@ -3122,10 +2689,6 @@ export class Client {
     if (this.#barriers.length > 0) this.#unbar();
   }
 
-  // What was written, and never will be durable, or may or may not be, is taken back from what is shown, cell by cell: its
-  // rows as they were but for it, as far as they are known here. As far as they are not, what it wrote over, or a row it
-  // killed, they are had again as the node has them, as are all the windows and questions of its scope. What else is
-  // pending stays, whoever wrote it, and whatever is had again of what it touched merges under it.
   #unwrite(scope: number, body: Uint8Array): void {
     const touched = new Set<Stored>(), ids = new Set<string>();
     written(body, (id, kind, slot, stamp) => {
@@ -3135,7 +2698,7 @@ export class Client {
       if (!row) return;
       touched.add(row);
       if (kind === GRAVE) {
-        row.dead = false; // what it killed is had again
+        row.dead = false;
         return;
       }
       const v = slotOf(row, slot);
@@ -3147,12 +2710,11 @@ export class Client {
       forgetAuthor(row, slot, stamp);
       if (row.texts?.has(slot)) this.#rebuild(row, slot);
     });
-    // What else is pending there, which this may have written over, or killed, is shown again as it was written.
     for (const q of this.#pending) {
       const mine = this.#mine(q.scope);
       written(q.body, (id, kind, slot, stamp, body) => {
         if (!ids.has(id)) return;
-        const row = this.#rows.get(id) ?? this.#row(id); // as one deleted here is let go of
+        const row = this.#rows.get(id) ?? this.#row(id);
         touched.add(row);
         this.#accept(row, slot, cellOf(kind, stamp, body), mine);
       });
@@ -3162,8 +2724,6 @@ export class Client {
     this.#later();
   }
 
-  // Each window and question of a scope something written in was taken back from is had again, as the node has it: what
-  // the node did not say is let go of, as it is when a pipe comes up again, and what it says merges under what is pending.
   #resynced(): void {
     if (!this.#ready || this.#closed) return this.#resync.clear();
     for (const scope of this.#resync) {
@@ -3172,9 +2732,6 @@ export class Client {
         if (window.pages.length === 0) this.#open(window);
         else for (const page of window.pages) this.#watch(page);
       }
-      // Asked again under other numbers, all of those before ended first: the node sends whole only a row no question it
-      // has still shows, and it has shown all of these, some maybe to two questions. Ended first, they are not two at once
-      // either, beyond as many as a client may ask.
       const again = [...this.#asked.values()].filter((a) => !a.stopped && a.question.scope === scope);
       for (const a of again) {
         const said: Said = new Map();
@@ -3195,7 +2752,6 @@ export class Client {
     this.#resync.clear();
   }
 
-  // What was written is pending no more: its rows are let go of, unless something else holds them.
   #settle(p: Pending): void {
     for (const id of p.rows) {
       const n = this.#unacked.get(id)! - 1;
@@ -3206,40 +2762,25 @@ export class Client {
     }
   }
 
-  /**
-   * Applies several changes as one: all visible in the same turn, all durable together or not at all. Resolves when they
-   * are durable on the node this client speaks to, and all this client wrote before them; a change of nothing is so a
-   * barrier, resolving once all written before it is durable. Should they never be, the scope being one it may no longer
-   * write in, or the client closed with no node to deliver them to, it does not resolve, as it never did: close() says so,
-   * and says Uncertain should they have been said to a node that may have taken them, before its pipe went.
-   * Should `signal` give up on it first, it rejects with Undelivered, saying how much was not yet acknowledged; what it
-   * wrote is not given up, but delivered still. Throws once close() has been called.
-   */
   write(scope: number, f: (change: Change) => void, options: { signal?: AbortSignal } = {}): Promise<void> {
-    // A client closing, or closed, delivers what it wrote before, and writes nothing more: what it was given now would
-    // never be sent, and close() would say nothing of it.
     if (this.#closed) throw new Error("this client is closed: it writes nothing more");
     const s = this.#scopes.get(scope);
     if (!s || !(s.rights & 2)) throw new Error("this client may not write there");
     const cells: Written[] = [];
-    const fresh = new Set<string>(); // rows made here
+    const fresh = new Set<string>();
     const rows = new Set<string>();
-    // How each row was before this touched it, so that a change that throws leaves nothing behind.
     const before = new Map<
       string,
       { existed: boolean; slots: (number | Cells | undefined)[]; authors: Map<string, Device> | undefined; dead: boolean; texts: Set<number>; sealed: boolean }
     >();
-    const mine = this.#mine(scope); // whose what this change writes is, the same throughout,
-    const now = Math.floor(this.#host.now()); // and when
+    const mine = this.#mine(scope);
+    const now = Math.floor(this.#host.now());
     const touch = (id: string, slot: number): Stored => {
       let was = before.get(id);
-      // First touched: what is done to a row of another scope is refused, and the whole change with it, by any node.
-      if (!was && !fresh.has(id)) this.#mayWrite(id, scope, true); // as was asked of the scope, above
+      if (!was && !fresh.has(id)) this.#mayWrite(id, scope, true);
       const existed = this.#rows.get(id);
       const row = existed ?? this.#row(id);
       if (!was) {
-        // What editors have open in it goes first, and stands, whatever becomes of this change: so what is put back is
-        // as it was with that, and nothing the node has heard is taken back here.
         let sealed = false;
         if (row.texts) for (const [s, t] of row.texts) if (t.open && this.#seal(row, s)) sealed = true;
         const slots = row.slots.map((v) => (v instanceof Map ? new Map(v) : v));
@@ -3257,8 +2798,6 @@ export class Client {
         row.slots = was.slots;
         row.authors = was.authors;
         row.dead = was.dead;
-        // What was made of the slots' texts is made again from their cells, when wanted: whatever this change typed in
-        // them goes with it. (An editor's own typing that was open was sealed before this touched the row, and stands.)
         for (const slot of was.texts) {
           row.texts?.delete(slot);
           row.lives?.delete(slot);
@@ -3269,8 +2808,6 @@ export class Client {
         if (!was.existed && row.pages === 0 && !row.held && !this.#isPending(id)) this.#rows.delete(id);
         else if (was.sealed) back.add(row);
       }
-      // What editors had open in the rows it touched was sealed, and stands: those rows are shown as they now are. The rest
-      // are as they were, and were shown so: nothing is told of them.
       this.#placeAll(back);
     };
     const put = (row: string, slot: number, kind: number, body: Uint8Array) => {
@@ -3286,9 +2823,8 @@ export class Client {
         const value = values[name];
         const c = schema[name];
         if (!c || c.who) throw new Error(`no column ${name} to write`);
-        if (!(Number.isInteger(c.slot) && c.slot >= 16 && c.slot <= 255)) throw new RangeError(`no value goes in slot ${c.slot}`); // as a column made by hand may say
+        if (!(Number.isInteger(c.slot) && c.slot >= 16 && c.slot <= 255)) throw new RangeError(`no value goes in slot ${c.slot}`);
         if (value === undefined) continue;
-        // Empty text is what a text is before anything is written: it need only be said to clear one.
         const row = this.#rows.get(bin);
         if (value !== "" || !c.text || (row && slotOf(row, c.slot) !== undefined) || !fresh.has(bin)) put(bin, c.slot, VALUE, c.encode(value));
       }
@@ -3300,14 +2836,11 @@ export class Client {
       put(bin, slot ?? 1, PLACE, codec.bytesOf(tag + codec.u64(order)));
     };
     const idOf = rowId;
-    // Done here, so that what is refused throws here; and should it throw, as if it had never been.
     let resolve!: () => void, reject!: (e: Error) => void;
-    // Rejected only as `signal` gives up on it, which whoever passed it is waiting for.
     const result: Promise<void> = new Promise<void>((done, failed) => ((resolve = done), (reject = (e) => (handled(result), failed(e)))));
     try {
       f({
         insert: (schema, list, order, values) => {
-          // As late as anything heard of: later, then, than any right that is known to have ended.
           if (now > this.#clockMs) (this.#clockMs = now), (this.#clockN = 0);
           const bin = codec.u32Binary(scope) + codec.u32Binary(Math.floor(this.#clockMs / 1000)) + codec.binary(this.#host.random(8));
           fresh.add(bin);
@@ -3321,8 +2854,8 @@ export class Client {
         edit: (id, slot, f) => {
           if (!Number.isInteger(slot) || slot < 16 || slot > 255) throw new RangeError("data slots are 16 to 255");
           const bin = idOf(id);
-          const row = touch(bin, slot); // and what an editor has open in it goes first, and stands
-          rows.add(bin); // and it is shown as it is, though nothing be edited, or let go of if there is nothing
+          const row = touch(bin, slot);
+          rows.add(bin);
           const t = this.#text(row, slot);
           f(t, () => codec.binary(this.#host.random(8)));
           const stamp = this.#stamp(now);
@@ -3336,7 +2869,6 @@ export class Client {
           }
         },
       });
-      // A change is said in one frame, which a node applies whole or not at all: one bigger than a node reads is refused here.
       let size = 1 + 10;
       for (const c of cells) size += 1 + 16 + 1 + 16 + 5 + c.body.length;
       if (size > MAX_FRAME) throw new RangeError("a change may be 4 MiB at most, as it is said");
@@ -3345,7 +2877,7 @@ export class Client {
       throw e;
     }
     if (cells.length > 0) this.#sendCells(cells, resolve);
-    else this.#barrier().then(resolve, reject); // something written before it never will be
+    else this.#barrier().then(resolve, reject);
     const signal = options.signal;
     if (signal) {
       const upTo = this.#seq;
@@ -3363,8 +2895,6 @@ export class Client {
     this.#placeAll(placing);
     return result;
   }
-
-  // ---------------------------------------------------------------- calls
 
   #flow(id: number, side: number, kind: number, payload?: Uint8Array): void {
     const w = codec.writer();
@@ -3400,7 +2930,7 @@ export class Client {
         }
       },
       cancel: () => {
-        if (this.#faults.delete(live)) return; // ended already, and not yet told: it is not told now
+        if (this.#faults.delete(live)) return;
         if (!over()) {
           set.delete(id);
           this.#flow(id, side, F_CANCEL);
@@ -3430,7 +2960,6 @@ export class Client {
     return live;
   }
 
-  // Tells a call of its end, if it is to be told still.
   #fault(live: LiveCall): void {
     const fault = this.#faults.get(live);
     if (fault === undefined) return;
@@ -3438,8 +2967,6 @@ export class Client {
     if (live.call.onfault) this.#hand(live.call.onfault, fault, live.call);
   }
 
-  // Credits what was taken: the other side may send as much more. A reader that keeps up gets a longer window, as the host
-  // gives one (host/calls.odin), so that a long path is kept full; one that does not keep up never gets one.
   #consumed(id: number, live: LiveCall, n: number): void {
     if (n <= 0 || live.theirsEnded) return;
     let credit = n;
@@ -3458,7 +2985,6 @@ export class Client {
     this.#flow(id, live.side, F_CREDIT, codec.written(w));
   }
 
-  // Sends what the other side has room for, and then, if there is no more, says so.
   #drain(id: number, live: LiveCall): void {
     while (live.queue.length > 0 && live.credit >= live.queue[0].length) {
       const data = live.queue.shift()!;
@@ -3473,7 +2999,6 @@ export class Client {
     }
   }
 
-  /** Calls a method on a device, by its id. Set ondata, onend and onfault on the result before the turn is out. */
   call(device: string, scope: number, method: string, data: Uint8Array | string = new Uint8Array(), options: CallOptions = {}): Call {
     if (this.#closed) throw new Error("this client is closed: it calls nothing more");
     if (!DEVICE_ID.test(device)) throw new RangeError("a device's id is 64 hex digits");
@@ -3485,8 +3010,6 @@ export class Client {
     const first = toBytes(data);
     if (!this.#ready || first.length > CALL_WINDOW) {
       this.#calls.delete(id);
-      // Told on a turn of its own, once it can have been given its callbacks: unless it is cancelled first, or the client
-      // is closed, which tells it at once.
       this.#faults.set(live, this.#ready ? "overrun" : "unreachable");
       this.#host.defer(() => this.#fault(live));
       return live.call;
@@ -3497,17 +3020,13 @@ export class Client {
     codec.put(w, codec.unhex(device));
     codec.putVarint(w, scope);
     codec.putBytes(w, utf8.encode(method));
-    codec.putBytes(w, new Uint8Array()); // for whom is for the node to say
+    codec.putBytes(w, new Uint8Array());
     codec.putU8(w, urgency);
     codec.put(w, first);
     this.#frame(CALL, w);
     return live.call;
   }
 
-  /**
-   * One question, one answer. Rejects with the fault, as a CallFault, if there is one; and should `signal` give up on it
-   * first, cancels the call and rejects with the signal's reason.
-   */
   request(device: string, scope: number, method: string, data: Uint8Array | string = new Uint8Array(), options: CallOptions & { signal?: AbortSignal } = {}): Promise<Uint8Array> {
     const signal = options.signal;
     if (signal?.aborted) return Promise.reject(signal.reason);
@@ -3524,19 +3043,8 @@ export class Client {
     });
   }
 
-  /** Answers a method within a scope. The handler gets the call and its first message. Returns a way to stop.
-   *
-   * What the caller sends after its first message, and its End, are heard once the handler has set both ondata and onend,
-   * or has returned (an async one: once its promise settles), whichever is first: until then they are held, in order, and
-   * not credited, so a handler may wait on something else before it listens, and miss nothing. One that throws, or whose
-   * promise rejects, ends the call, cancelled.
-   *
-   * The node takes the offer in order with what this client says after it: what this client writes or asks after
-   * serve() is had there after the offer, so a device that calls once it has seen that finds the method served. A call
-   * from another device that nothing orders so may come first, and fault "unserved". */
   serve(scope: number, method: string, handler: (call: Call, data: Uint8Array) => void): () => void {
     whole(scope);
-    // A node refuses a method of no name, or of a longer one, for good: so here, at once.
     const n = codec.utf8Length(method);
     if (n === 0 || n > 255) throw new RangeError("a method's name is 1 to 255 bytes");
     if (this.#closed) throw new Error("this client is closed: it serves nothing more");
@@ -3569,14 +3077,12 @@ export class Client {
     const subject = fromUtf8.decode(codec.bytes(r));
     const handler = this.#handlers.get(`${scope}/${method}`);
     if (!handler || this.#closed) {
-      this.#flow(id, 1, F_FAULT, Uint8Array.of(3)); // unserved: and by a client closing, which answers nothing more
+      this.#flow(id, 1, F_FAULT, Uint8Array.of(3));
       return;
     }
     const data = codec.rest(r).slice();
     const live = this.#call(id, 1, device, method, subject);
-    this.#consumed(id, live, data.length); // the first message is always taken
-    // What the caller sends before the handler has set what hears it is held, not dropped: until it has set both ondata and
-    // onend, or is done (an async one once its promise settles), and then heard in order.
+    this.#consumed(id, live, data.length);
     live.holding = true;
     const call = live.call as { ondata?: Call["ondata"]; onend?: Call["onend"] };
     let ondata: Call["ondata"], onend: Call["onend"];
@@ -3585,8 +3091,6 @@ export class Client {
       ondata: { get: () => ondata, set: (f) => ((ondata = f), listening()), enumerable: true, configurable: true },
       onend: { get: () => onend, set: (f) => ((onend = f), listening()), enumerable: true, configurable: true },
     });
-    // A handler that throws, or whose promise rejects, ends the call, cancelled, so that whoever called is not left
-    // waiting for good; and what it threw is thrown on a turn of its own.
     const failed = (e: unknown) => {
       if (this.#answers.get(id) === live) this.#answers.delete(id), this.#flow(id, 1, F_CANCEL);
       this.#host.defer(() => {
@@ -3603,28 +3107,23 @@ export class Client {
     else this.#heldHeard(id, live);
   }
 
-  // Hears what an answered call held while its handler set what hears it, in order: once the handler has set both ondata
-  // and onend, or is done, whichever is first. What ondata does not take stays uncredited, as anything it keeps does.
   #heldHeard(id: number, live: LiveCall): void {
     if (!live.holding) return;
     live.holding = false;
     const held = live.held;
     live.held = [];
     for (const x of held) {
-      if (this.#answers.get(id) !== live) return; // ended meanwhile, by what heard the rest
+      if (this.#answers.get(id) !== live) return;
       this.#callHeard(id, live, this.#answers, x.kind, x.data);
     }
   }
 
-  // Data, or End, heard by a call.
   #callHeard(id: number, live: LiveCall, set: Map<number, LiveCall>, kind: number, data: Uint8Array): void {
     const call = live.call;
     if (kind === F_DATA) {
-      // Kept only if the reader says so, and one that threw kept nothing: else what it was sent would never be credited
-      // back, and the call would wait for good.
       if ((!call.ondata || this.#hand(call.ondata, data, call) !== false) && set.get(id) === live) this.#consumed(id, live, data.length);
     } else {
-      if (live.theirsEnded) return; // told once: an End said again is nothing more
+      if (live.theirsEnded) return;
       live.theirsEnded = true;
       if (live.mineEnded) set.delete(id);
       if (call.onend) this.#hand(call.onend, undefined, call);
@@ -3642,7 +3141,7 @@ export class Client {
     const call = live.call;
     if (kind === F_DATA || kind === F_END) {
       const data = kind === F_DATA ? codec.rest(r).slice() : new Uint8Array(0);
-      if (live.holding) live.held.push({ kind, data }); // until its handler has set what hears it
+      if (live.holding) live.held.push({ kind, data });
       else this.#callHeard(id, live, set, kind, data);
     } else if (kind === F_CREDIT) {
       live.credit += codec.varint(r);
@@ -3656,7 +3155,6 @@ export class Client {
   }
 }
 
-/** Why a call did not end as it should have. */
 export class CallFault extends Error {
   readonly fault: Fault;
 

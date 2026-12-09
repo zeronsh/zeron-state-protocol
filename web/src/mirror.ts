@@ -1,79 +1,54 @@
-// Structured state as plain objects: maps, lists, records and trees, nested as deep as wanted, and texts in them. What
-// an application sets is compared with what there was, and only what differs is written; what others write comes back
-// as new objects where something changed and the very same ones where nothing did. See docs/mirror.md.
-//
-// Nothing here is new to the protocol. A document is the rows of one list. Each row says, in a column of its own,
-// what it is in. A list keeps its order, and a tree each node's children's, as a text of markers in a column of the
-// row that holds them, so that order merges as text does: whoever inserts where, nothing interleaves and nothing runs
-// out of room. A list of values is a text of the values themselves.
-//
-// A port of luau/zsp/mirror.luau, which says the same in the same order; what one does, the other does, and each reads
-// what the other writes. Row ids are hex where an application sees them, and binary strings within, as the client's are.
-
 import { where, type Total, type Where as Condition } from "./ask.ts";
 import * as codec from "./codec.ts";
 import { sha256 } from "./sha256.ts";
 import * as text from "./text.ts";
 import { columns, hexOf, latest, whose, type Answer, type Asking, type AuthorsColumn, type Change, type Client, type Column, type Stored, type Table, type TextColumn } from "./client.ts";
 
-const WHERE = 255; // the slot that says what a row is in
+const WHERE = 255;
 const W = "\0where";
 const ZERO = "\0".repeat(16);
 const MAP = 0, ITEM = 1, ENTRY = 2, NODE = 3;
-const MARK = "\0"; // a marker in a list's order
-const NOWHERE = "\0".repeat(12); // no marker
+const MARK = "\0";
+const NOWHERE = "\0".repeat(12);
 const EMPTY = new Uint8Array(0);
-const NONE: readonly never[] = Object.freeze([]); // to read from, never to show
-const NOBODY: readonly string[] = Object.freeze([]); // who has written in a row that is not there
+const NONE: readonly never[] = Object.freeze([]);
+const NOBODY: readonly string[] = Object.freeze([]);
 const utf8 = new TextEncoder();
 const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const same = (v: Uint8Array): Uint8Array => v;
 
 const WHERE_COLUMN: Column<Uint8Array> = Object.freeze({ slot: WHERE, text: false, is: "string", encode: same, decode: same });
-const WINDOW: Table = Object.freeze({ [W]: WHERE_COLUMN }); // one shape, so that all who open a document share its window
+const WINDOW: Table = Object.freeze({ [W]: WHERE_COLUMN });
 
-// For tests: every shortcut off, so that what is read and written is read and written the long way, to be held to the
-// same as the short.
 let plain = false;
 export function _plain(on: boolean): void {
   plain = on;
 }
 
-// ---------------------------------------------------------------- schemas
-
-/** Named columns, and whatever is nested under other names. */
 export interface MapSchema<F extends Fields = Fields> {
   readonly kind: "map";
   readonly fields: F;
-  /** Its fields' names, in order, */
   readonly names: readonly string[];
-  /** and each as it is written down, in UTF-8, as a binary string; */
   readonly keys: readonly string[];
-  /** where each name is among them; */
   readonly at: ReadonlyMap<string, number>;
-  /** and by place in names, each column, or list, record, map or tree. */
   readonly columns: readonly (Column<any> | undefined)[];
   readonly boxes: readonly (Schema | undefined)[];
   readonly slots: ReadonlySet<number>;
-  /** Its columns as they are written: by name, and by "\x01" and name as bytes, to write nothing in. */
   readonly writing: Table;
 }
 
-/** Maps or values in an order, which may be moved about; its order is kept in `slot` of the row that holds it. */
 export interface ListSchema<O extends Of = Of> {
   readonly kind: "list";
   readonly slot: number;
   readonly of: O;
 }
 
-/** Maps or values by keys that are not known beforehand. */
 export interface RecordSchema<O extends Of = Of> {
   readonly kind: "record";
   readonly of: O;
 }
 
-/** Maps, each with its children; any may be moved under any other. */
 export interface TreeSchema<N extends MapSchema<any> = MapSchema> {
   readonly kind: "tree";
   readonly slot: number;
@@ -81,7 +56,6 @@ export interface TreeSchema<N extends MapSchema<any> = MapSchema> {
 }
 
 export type Schema = MapSchema<any> | ListSchema<any> | RecordSchema<any> | TreeSchema<any>;
-/** What a list or a record is of. */
 export type Of = Column<any> | MapSchema<any>;
 export type Fields = { readonly [name: string]: Column<any> | Schema };
 
@@ -93,7 +67,6 @@ function isMap(of: Of): of is MapSchema<any> {
   return (of as MapSchema).kind === "map";
 }
 
-// A column that writes what it is given as it is: an empty value is no value.
 const raws = new Map<number, Column<Uint8Array>>();
 function raw(slot: number): Column<Uint8Array> {
   let c = raws.get(slot);
@@ -101,11 +74,6 @@ function raw(slot: number): Column<Uint8Array> {
   return c;
 }
 
-/**
- * Named columns, and whatever is nested under other names. Each column has a slot of its own, from 16 to 254, as has
- * each list and tree, which keeps its order there; but one that says whose what is in a slot is (columns.author and
- * columns.authors), which names another's.
- */
 export function map<F extends Fields>(fields: F): MapSchema<F> {
   const slots = new Set<number>();
   const claim = (slot: number, name: string) => {
@@ -118,7 +86,6 @@ export function map<F extends Fields>(fields: F): MapSchema<F> {
   const columns: (Column<any> | undefined)[] = [];
   const boxes: (Schema | undefined)[] = [];
   for (const name of names) {
-    // Plain objects are what documents are, so a field may be named nothing that every object already has.
     if (name === "id" || name === "children" || name in Object.prototype) throw new Error(`${name} is not a name for a field`);
     const f = fields[name];
     if (isSchema(f)) {
@@ -127,7 +94,6 @@ export function map<F extends Fields>(fields: F): MapSchema<F> {
       columns.push(undefined);
     } else {
       if (typeof f?.encode !== "function") throw new Error(`${name} is neither a column nor a schema`);
-      // Whose what is in a slot is says so of another's slot: it has none of its own.
       if (!f.who) claim(f.slot, name);
       columns.push(f);
       boxes.push(undefined);
@@ -150,41 +116,28 @@ export function map<F extends Fields>(fields: F): MapSchema<F> {
   });
 }
 
-/**
- * Maps or values in an order, which may be moved about; its order is kept in `slot` of the row that holds it. Maps in
- * it have their ids, by which they are known when it is set again; values are kept in that slot themselves.
- */
 export function list<O extends Of>(slot: number, of: O): ListSchema<O> {
   if (typeof slot !== "number") throw new Error("a list says which slot keeps its order");
   if (!(isMap(of) || (!isSchema(of) && typeof of?.encode === "function"))) throw new Error("a list is of maps or of values");
   return Object.freeze({ kind: "list", slot, of });
 }
 
-/** Maps or values by keys that are not known beforehand. */
 export function record<O extends Of>(of: O): RecordSchema<O> {
   if (!(isMap(of) || (!isSchema(of) && typeof of?.encode === "function"))) throw new Error("a record is of maps or of values");
   return Object.freeze({ kind: "record", of });
 }
 
-/**
- * Maps, each with its children, in order, kept in `slot` of the row of each node, and of the row that holds the tree;
- * any node may be moved under any other.
- */
 export function tree<N extends MapSchema<any>>(slot: number, node: N): TreeSchema<N> {
   if (typeof slot !== "number" || node?.kind !== "map") throw new Error("a tree says which slot keeps its order, and is of maps");
   if (node.slots.has(slot)) throw new Error("a tree's nodes keep their children's order in that slot");
   return Object.freeze({ kind: "tree", slot, of: node });
 }
 
-// ---------------------------------------------------------------- what documents are, to TypeScript
-
 type ValueOf<C> = C extends TextColumn ? string : C extends AuthorsColumn ? readonly string[] : C extends Column<infer V> ? V : never;
-// Fields that are always there: what holds anything, texts, and who has written.
 type Always<F> = { [K in keyof F]: F[K] extends Schema | TextColumn | AuthorsColumn ? K : never }[keyof F];
 type Boxes<F> = { [K in keyof F]: F[K] extends Schema ? K : never }[keyof F];
 type Flat<T> = { [K in keyof T]: T[K] } & {};
 
-/** A document, or what is in one, as it is read: frozen, and the very same objects wherever nothing changed. */
 export type Doc<S> =
   S extends MapSchema<infer F>
     ? MapDoc<F>
@@ -202,7 +155,6 @@ type MapDoc<F> = Flat<
 >;
 type NodeDoc<N> = N extends MapSchema<infer F> ? Flat<MapDoc<F> & { readonly children: readonly NodeDoc<N>[] }> : never;
 
-/** A document, or what is in one, as it may be set: a map without an id is a new one, as is one whose id is not known. */
 export type Input<S> =
   S extends MapSchema<infer F>
     ? MapInput<F>
@@ -217,7 +169,6 @@ type ItemInput<O> = O extends MapSchema<any> ? Input<O> : ValueOf<O>;
 type MapInput<F> = Flat<{ readonly id?: string } & { readonly [K in keyof F]?: F[K] extends Schema ? Input<F[K]> : ValueOf<F[K]> }>;
 type NodeInput<N> = N extends MapSchema<infer F> ? Flat<MapInput<F> & { readonly children?: readonly NodeInput<N>[] }> : never;
 
-/** A document, or what is in one, as `update` hands it out: to be changed as plain objects and arrays are. */
 export type Draft<S> =
   S extends MapSchema<infer F>
     ? MapDraft<F>
@@ -232,38 +183,28 @@ type ItemDraft<O> = O extends MapSchema<any> ? Draft<O> : ValueOf<O>;
 type MapDraft<F> = Flat<{ readonly id?: string } & { [K in Boxes<F>]: Draft<F[K]> } & { [K in Exclude<keyof F, Boxes<F>>]?: ValueOf<F[K]> }>;
 type NodeDraft<N> = N extends MapSchema<infer F> ? Flat<MapDraft<F> & { children: NodeDraft<N>[] }> : never;
 
-/** An open document. */
 export interface Mirror<S extends MapSchema<any>> {
-  /** As it is now. */
   readonly state: Doc<S>;
   readonly status: "loading" | "ready";
-  /** Writes a whole new state: what differs from this one. Resolves when that is durable on this device. */
   set(state: Input<S>): Promise<void>;
-  /** Hands f a draft of the state, which it changes as it likes, and writes that. */
   update(f: (draft: Draft<S>) => void): Promise<void>;
   close(): void;
 }
 
-// What a document holds, whatever its schema says it is.
 type Obj = { readonly [name: string]: any };
 
-// Every object a mirror has made for a state: what is one of these is as it was read, and nothing in it is a draft.
 const built = new WeakSet<object>();
 function frozen<T extends object>(v: T): T {
   built.add(v);
   return Object.freeze(v);
 }
 
-// A value read from a column, unchangeable all the way down, so that what is shown cannot be changed in place and differ
-// from what is held; for a change is made by setting, or in a draft, which hands out a copy. Bytes cannot be frozen, and
-// each reading of them is a copy of its own.
 function settled<T>(v: T): T {
   if (typeof v !== "object" || v === null || ArrayBuffer.isView(v) || Object.isFrozen(v)) return v;
   for (const x of Object.values(v)) settled(x);
   return Object.freeze(v);
 }
 
-// Whether a column holds the same with these two as it does: the very same, or what is written of them is.
 function sameValue(c: Column<any>, a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
@@ -274,19 +215,17 @@ function sameValue(c: Column<any>, a: unknown, b: unknown): boolean {
   }
 }
 
-// ---------------------------------------------------------------- what a row is in
-
 interface Where {
   owner: string;
   field: string;
   kind: number;
-  marker: string; // of an item or a node: its place in the order
-  present: boolean; // of an entry
-  key: string; // of an entry, as written,
-  name: string | undefined; // and as read: none if it is not UTF-8
-  parent: string; // of a node: ZERO for the top
-  from: string; // of a node: what it was moved from,
-  back: string; // and its marker there
+  marker: string;
+  present: boolean;
+  key: string;
+  name: string | undefined;
+  parent: string;
+  from: string;
+  back: string;
   stamp: string;
 }
 
@@ -300,19 +239,18 @@ function whereEncode(owner: string, field: string, kind: number, extra = ""): Ui
   return codec.written(w).slice();
 }
 
-// What a cell in slot 255 says, from char 17 of it (its body) on, or undefined if it says nothing that can be read.
 function whereDecode(c: string): Where | undefined {
   const n = c.length;
   if (n < 17 + 18) return undefined;
   let p = 17 + 16, len = 0, scale = 1;
   for (;;) {
-    if (p >= n || p - 33 >= 10) return undefined; // a varint of ten bytes at most
+    if (p >= n || p - 33 >= 10) return undefined;
     const b = c.charCodeAt(p++);
     len += (b & 127) * scale;
     if (b < 128) break;
     scale *= 128;
   }
-  if (len > Number.MAX_SAFE_INTEGER || p + len >= n) return undefined; // the field, and the kind after it
+  if (len > Number.MAX_SAFE_INTEGER || p + len >= n) return undefined;
   const out: Where = {
     owner: c.slice(17, 33),
     field: c.slice(p, p + len),
@@ -336,7 +274,7 @@ function whereDecode(c: string): Where | undefined {
     try {
       out.name = strict.decode(codec.bytesOf(out.key));
     } catch {
-      out.name = undefined; // a key that is not text is no key a document can have
+      out.name = undefined;
     }
   } else if (out.kind === NODE && rest === 56) {
     out.parent = c.slice(at, at + 16);
@@ -349,18 +287,14 @@ function whereDecode(c: string): Where | undefined {
   return out;
 }
 
-// Whether two say the same: as their bodies would, but for how a writer chose to write a length; and, of a node, when it was
-// said, for of two moves that make a loop the later is undone.
 function sameWhere(a: Where, b: Where): boolean {
   return a.kind === b.kind && (a.kind !== NODE || a.stamp === b.stamp) && a.owner === b.owner && a.field === b.field && a.marker === b.marker && a.present === b.present && a.key === b.key && a.parent === b.parent && a.from === b.from && a.back === b.back;
 }
 
-// A marker's name, and the one so many after it in the same piece.
 function nextMarker(id: string, by: number): string {
   return id.slice(0, 8) + codec.u32Binary(codec.u32Of(id, 8) + by);
 }
 
-// A value's elements: as one run, which is how anyone who minds writes it; or, as a forger may, scattered, each named.
 interface Frame {
   value: unknown;
   first: string;
@@ -369,7 +303,6 @@ interface Frame {
   scattered: string[] | undefined;
 }
 
-// The values of a list from its text, with where each is. What does not read as one is not.
 function framesOf(c: Column<any>, t: text.Text | undefined): { values: unknown[]; frames: Frame[]; junk: string[] } {
   const values: unknown[] = [], frames: Frame[] = [], junk: string[] = [];
   if (!t) return { values, frames, junk };
@@ -414,7 +347,6 @@ function framesOf(c: Column<any>, t: text.Text | undefined): { values: unknown[]
   return { values, frames, junk };
 }
 
-// The longest run of a sequence, by places it had before, that is still in order: those stay where they are.
 function staying(seq: readonly string[], before: ReadonlyMap<string, number>): Uint8Array {
   const tails: number[] = [];
   const prev = new Int32Array(seq.length);
@@ -439,14 +371,12 @@ function staying(seq: readonly string[], before: ReadonlyMap<string, number>): U
   return keep;
 }
 
-// A cell's body, from char 17 of it, as bytes.
 function bodyOf(c: string): Uint8Array {
   const out = new Uint8Array(c.length - 17);
   for (let i = 0; i < out.length; i++) out[i] = c.charCodeAt(17 + i);
   return out;
 }
 
-// How the columns that are not made up read, to read them straight from a cell.
 const AS_NUMBER = columns.number(16).decode;
 const AS_STRING = columns.string(16).decode;
 const eight = new DataView(new ArrayBuffer(8));
@@ -457,7 +387,6 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
-// Ids as the client gives them, as they are kept here: only ever of hex the client, or this, has written.
 const NIBBLE = new Uint8Array(128);
 for (let i = 0; i < 16; i++) NIBBLE["0123456789abcdef".charCodeAt(i)] = i;
 function binaryOf(hex: string): string {
@@ -466,7 +395,6 @@ function binaryOf(hex: string): string {
   return s;
 }
 
-// What a record's key is written as.
 const SURROGATE = /[\uD800-\uDFFF]/;
 function keyBytes(k: string): string {
   const out = codec.binary(utf8.encode(k));
@@ -474,8 +402,6 @@ function keyBytes(k: string): string {
   return out;
 }
 
-// A copy of an array to change. Not by slice, which of a frozen array makes one that is slow to change in V8: ten times
-// what this costs, for twenty thousand items.
 function copy<T>(a: readonly T[]): T[] {
   return [...a];
 }
@@ -486,7 +412,6 @@ function sameList(a: readonly unknown[] | undefined, b: readonly unknown[]): boo
   return true;
 }
 
-// Where each is in a list of ids.
 function indexOf(ids: readonly string[]): Map<string, number> {
   const out = new Map<string, number>();
   for (let i = 0; i < ids.length; i++) out.set(ids[i], i);
@@ -496,8 +421,6 @@ function indexOf(ids: readonly string[]): Map<string, number> {
 function own(o: object, k: string): any {
   return Object.hasOwn(o, k) ? (o as Obj)[k] : undefined;
 }
-
-// ---------------------------------------------------------------- the document
 
 type BoxState =
   | { kind: "map"; out: Obj }
@@ -525,11 +448,6 @@ type BoxState =
     };
 type Items = Extract<BoxState, { kind: "items" }>;
 
-/**
- * Opens a document: the observer hears it at once, and again whenever anything in it changes, at most once a turn, with
- * whatever did not change the very same object as before.
- */
-// For tests: how much each open document keeps of what it has read, that it may be seen not to grow without end.
 const sizes = new WeakMap<object, () => Record<string, number>>();
 export function _sizes(mirror: Mirror<any>): Record<string, number> {
   return sizes.get(mirror)!();
@@ -539,9 +457,6 @@ export function open<S extends MapSchema<any>>(client: Client, options: { scope:
   return opened(client, options, observer, false).mirror;
 }
 
-// An open document, and for ask, what it reads with: read again what has changed among the rows held; the ids that are the
-// same for everyone; a row to read again; the state as last read. One opened for ask (heldOnly) is read over whatever rows
-// the client holds, not over the whole document: what is not held is not known, rather than gone. It is read, not written.
 interface Opened<S extends MapSchema<any>> {
   mirror: Mirror<S>;
   refresh: () => void;
@@ -560,14 +475,12 @@ function opened<S extends MapSchema<any>>(
   if (schema?.kind !== "map") throw new Error("a document is a map");
   const list = "mirror/" + options.name;
 
-  // Ids that are the same for everyone: of the document, of a map within a map, and of a record's entry, by what makes
-  // them, joined by zero bytes.
   const salt = utf8.encode("zsp-mirror\0" + options.name + "\0");
   const derived = new Map<string, string>();
   let derivedFrom: Uint8Array | undefined;
   const derive = (parts: string): string => {
     const key = client.scopeKey(scope);
-    if (!key) return ZERO; // not yet known, or not to be read here: there is nothing, until there is
+    if (!key) return ZERO;
     if (key !== derivedFrom) {
       if (!derivedFrom || !sameBytes(key, derivedFrom)) derived.clear();
       derivedFrom = key;
@@ -586,23 +499,20 @@ function opened<S extends MapSchema<any>>(
   };
   const keyOf = (owner: string, field: string): string => owner + field;
   const hex = codec.hex;
-  // Rows as the client holds them, by their ids as it holds them.
   const held = (id: string): Stored | undefined => client.heldRow(id);
   const heldText = (id: string, slot: number): text.Text | undefined => {
     const row = client.heldRow(id);
     return row ? client.textOf(row, slot) : undefined;
   };
 
-  // What is known of the document's rows, kept as they change.
   const wheres = new Map<string, Where>();
-  const members = new Map<string, Set<string>>(); // of each list, record or tree, and map: what says it is in it
-  const owned = new Map<string, Set<string>>(); // of each row: the keys of what is in it
-  const hangs = new Map<string, Set<string>>(); // of each tree node: what says it hangs from it
-  const schemaOf = new Map<string, MapSchema>(); // of each map row, as last read
-  const treeUp = new Map<string, string>(); // of each tree node, as last read: the node it hangs from
-  const losing = new Set<string>(); // trees with nodes beneath what is not there
-  const standingIn = new Map<string, string>(); // of each map within a map: where it is, which its id says, row or no row
-  // Of each row, of each text in it that keeps an order, by slot, as last read; and those made anew, whose items may be gone.
+  const members = new Map<string, Set<string>>();
+  const owned = new Map<string, Set<string>>();
+  const hangs = new Map<string, Set<string>>();
+  const schemaOf = new Map<string, MapSchema>();
+  const treeUp = new Map<string, string>();
+  const losing = new Set<string>();
+  const standingIn = new Map<string, string>();
   const versions = new Map<string, Map<number, { t: text.Text | undefined; v: number }>>();
   const remade = new Map<string, Set<number>>();
   const setVersion = (id: string, slot: number, t: text.Text | undefined): void => {
@@ -610,7 +520,6 @@ function opened<S extends MapSchema<any>>(
     if (!of) versions.set(id, (of = new Map()));
     of.set(slot, { t, v: t ? t.version : 0 });
   };
-  // Whether a text was made anew since it was last read: once, as it is read.
   const wasRemade = (id: string, slot: number): boolean => {
     const of = remade.get(id);
     if (!of || !of.delete(slot)) return false;
@@ -618,24 +527,22 @@ function opened<S extends MapSchema<any>>(
     return true;
   };
   const dirtyRows = new Set<string>();
-  const movedIn = new Map<string, Map<string, string | true>>(); // of each list: what came, went or moved, and from which marker
-  const garbage = new Map<string, Set<string>>(); // of each list: markers nothing has
-  const markersGone = new Set<string>(); // of those, the lists' let go of in what is being written
-  const deadRows = new Set<string>(); // seen to be deleted: what is in them is no longer anywhere
-  const cleaning = new Set<string>(); // of those, any that may still have something in them, to let go of
-  // Keys let go of that something is in, put there meanwhile, which is not anywhere either: the next write empties them.
-  // Only those: a key let go of with nothing in it costs the next write nothing, however many there are.
+  const movedIn = new Map<string, Map<string, string | true>>();
+  const garbage = new Map<string, Set<string>>();
+  const markersGone = new Set<string>();
+  const deadRows = new Set<string>();
+  const cleaning = new Set<string>();
   const stuffed = new Set<string>();
   const filled = (id: string): boolean => {
     for (const k of owned.get(id) ?? NONE) if (members.has(k)) return true;
     return false;
   };
   const dirtyNode = new Set<string>();
-  const dirtyBox = new Map<string, boolean>(); // true if what is in it or its order may have changed; false if only its members
-  const nodes = new Map<string, Obj>(); // maps, as last read, by id
-  const seen = new Map<string, number>(); // of each map row: the version of it last read
-  const boxes = new Map<string, BoxState>(); // lists, records and trees, as last read
-  const tnodes = new Map<string, { node: Obj; out: Obj }>(); // tree nodes with their children
+  const dirtyBox = new Map<string, boolean>();
+  const nodes = new Map<string, Obj>();
+  const seen = new Map<string, number>();
+  const boxes = new Map<string, BoxState>();
+  const tnodes = new Map<string, { node: Obj; out: Obj }>();
   let current: Obj = undefined as unknown as Obj;
   let stopped = false;
   let tag: string | undefined;
@@ -648,7 +555,7 @@ function opened<S extends MapSchema<any>>(
     }
     const a = row.slots;
     for (let i = 0; i < a.length && a[i] !== undefined; i += 2) {
-      if ((a[i] as number) > 15 || a[i] === 0) continue; // places are in slots 1 to 15
+      if ((a[i] as number) > 15 || a[i] === 0) continue;
       const v = a[i + 1] as string | Map<string, string>;
       if (typeof v === "string") {
         if (v.startsWith(tag, 17)) return true;
@@ -659,13 +566,9 @@ function opened<S extends MapSchema<any>>(
     return false;
   };
 
-  // ------------------------------------------------ what has changed
-
-  const changedIn = new Map<string, Set<string>>(); // of each list and record: members that changed
-  const marked = new Set<string>(); // in this pass: passed on to what it is in already
+  const changedIn = new Map<string, Set<string>>();
+  const marked = new Set<string>();
   const markBox = (key: string, structural: boolean, member?: string): void => {
-    // Of a box not read yet, everything is read when it is: only of one that has been is anything marked. Which members
-    // changed is read only by a list of maps or a record.
     const st = boxes.get(key);
     if (st) {
       if (member !== undefined && (st.kind === "items" || st.kind === "record")) {
@@ -681,13 +584,12 @@ function opened<S extends MapSchema<any>>(
   const markNode = (id: string): void => {
     if (id === ZERO || marked.has(id)) return;
     marked.add(id);
-    if (nodes.has(id) || tnodes.has(id)) dirtyNode.add(id); // of one not read yet, everything is read when it is
+    if (nodes.has(id) || tnodes.has(id)) dirtyNode.add(id);
     const up = treeUp.get(id);
     if (up !== undefined && up !== ZERO) markNode(up);
     const w = wheres.get(id);
     const box = w ? keyOf(w.owner, w.field) : undefined;
     if (box !== undefined) markBox(box, false, id);
-    // A map within a map is there whether its own row has come or not, and is where its id says.
     const within = standingIn.get(id);
     if (within !== undefined && within !== box) markBox(within, false, id);
   };
@@ -697,14 +599,12 @@ function opened<S extends MapSchema<any>>(
     return c !== undefined ? whereDecode(c) : undefined;
   };
 
-  // Whether a text that keeps an order has changed since it was last read.
   const moved = (id: string, slot: number): boolean => {
     const t = heldText(id, slot);
     const was = versions.get(id)?.get(slot);
     const v = t ? t.version : 0;
     if (!was || was.t !== t || was.v !== v) {
       if (!was || was.t !== t) {
-        // A text made again is another, as when a value was written over it.
         let of = remade.get(id);
         if (!of) remade.set(id, (of = new Set()));
         of.add(slot);
@@ -715,8 +615,6 @@ function opened<S extends MapSchema<any>>(
     return false;
   };
 
-  // Where it was when the list was last read, to find it there: true if it was not in it then. Only of a list of maps that
-  // has been read: one that has not is read whole.
   const moving = (k: string, id: string, from: string | true): void => {
     if (boxes.get(k)?.kind !== "items") return;
     let mv = movedIn.get(k);
@@ -724,10 +622,7 @@ function opened<S extends MapSchema<any>>(
     if (!mv.has(id)) mv.set(id, from);
   };
 
-  // What was read of a row that is in nothing any more, and gone, and of what was in it: none of it is shown, and should the
-  // row come again it is read anew. (What says what was in it is kept, for whoever writes next to let go of.)
-  const forgotten = new Map<string, Where>(); // in this pass: let go of once all that came has been read
-  // What was read of what is in a row, or a map within one, by its schema: its lists, records, trees and maps.
+  const forgotten = new Map<string, Where>();
   const forgetBox = (k: string): void => {
     boxes.delete(k);
     dirtyBox.delete(k);
@@ -756,7 +651,6 @@ function opened<S extends MapSchema<any>>(
     versions.delete(id);
     remade.delete(id);
   };
-  // A map within a map of what is gone, which is there only while that is: whether its own row has come or not.
   const forgetMap = (id: string, s: MapSchema): void => {
     if (!standing.delete(id)) return;
     standingIn.delete(id);
@@ -769,7 +663,6 @@ function opened<S extends MapSchema<any>>(
     if (s) forgetBoxes(id, s);
     for (const k of owned.get(id) ?? NONE) forgetBox(k);
   };
-  // What is deleted needs, once nothing is in it, nothing more than to be known to be deleted.
   const cleaned = (id: string): void => {
     let any = hangs.has(id);
     for (const k of owned.get(id) ?? NONE) any ||= members.has(k);
@@ -796,7 +689,7 @@ function opened<S extends MapSchema<any>>(
         let set = hangs.get(w.parent);
         if (!set) hangs.set(w.parent, (set = new Set()));
         set.add(id);
-        if (deadRows.has(w.parent)) cleaning.add(w.parent); // hung from what is deleted: let go of by whoever next writes
+        if (deadRows.has(w.parent)) cleaning.add(w.parent);
       }
       if (old && (!w || !sameWhere(old, w))) {
         const k = keyOf(old.owner, old.field);
@@ -804,7 +697,6 @@ function opened<S extends MapSchema<any>>(
         if (mk) {
           mk.delete(id);
           if (mk.size === 0) {
-            // Nothing says it is in it: neither it nor its owner need say so.
             members.delete(k);
             const ks = owned.get(old.owner);
             if (ks) {
@@ -815,7 +707,6 @@ function opened<S extends MapSchema<any>>(
         }
         moving(k, id, old.kind === ITEM ? old.marker : true);
         if (old.kind === ITEM && (!w || w.marker !== old.marker)) {
-          // A marker no longer anyone's, if it is still there: let go of when the list is next written.
           const box = boxes.get(k);
           const t = box && box.kind === "items" ? heldText(old.owner, box.slot) : undefined;
           if (t && text.standing(t, old.marker)) {
@@ -837,16 +728,14 @@ function opened<S extends MapSchema<any>>(
         if (!m) members.set(k, (m = new Set()));
         m.add(id);
         const ow = wheres.get(w.owner);
-        if (ow && ow.kind === ENTRY && !ow.present) stuffed.add(w.owner); // put in a key let go of: emptied by whoever next writes
-        if (deadRows.has(w.owner)) cleaning.add(w.owner); // put in what is deleted: let go of by whoever next writes
+        if (ow && ow.kind === ENTRY && !ow.present) stuffed.add(w.owner);
+        if (deadRows.has(w.owner)) cleaning.add(w.owner);
         let o = owned.get(w.owner);
         if (!o) owned.set(w.owner, (o = new Set()));
         o.add(k);
         moving(k, id, true);
         markBox(k, true);
       }
-      // What is in it is marked as having changed, and so on up. A row heard of for the first time is in nothing yet but
-      // what it says, which is marked already, unless it is a map within a map or a node.
       if (old !== undefined || nodes.has(id) || tnodes.has(id) || standingIn.has(id) || treeUp.has(id)) markNode(id);
       const s = schemaOf.get(id);
       if (s) {
@@ -860,22 +749,15 @@ function opened<S extends MapSchema<any>>(
         const t = boxes.get(k);
         if (t && t.kind === "tree" && moved(id, t.slot)) markBox(k, true);
       }
-      // What was in a row that is gone is gone with it, wherever it is; and a row that is here is not gone, whatever was
-      // seen of it, as when it was let go of from memory while it was elsewhere, and is back. Where only some rows are
-      // held, one that is not held is not known to be gone.
-      // Not one had no longer only as what was written in it was taken back (refused, or uncertain): it may be at the node
-      // all the same, or be made again, as the document's own is by the next write; and what another write put in it, the
-      // node took, and is not to be let go of for good.
       const taken = row === undefined && client.takenBack(id);
-      if (row) client.takenBack(id, true); // had again
+      if (row) client.takenBack(id, true);
       const gone = heldOnly ? row !== undefined && row.dead : !taken && (!row || row.dead);
       if (old && !w && gone) {
-        deadRows.add(id); // deleted, and perhaps let go of from memory already
+        deadRows.add(id);
         cleaning.add(id);
       } else if (row && !row.dead && deadRows.delete(id)) {
         cleaning.delete(id);
       }
-      // What is in a row that comes or goes is there or not with it.
       if ((old === undefined) !== (w === undefined)) {
         const ks = owned.get(id);
         if (ks) for (const k of ks) markBox(k, true);
@@ -883,18 +765,12 @@ function opened<S extends MapSchema<any>>(
       if (old && !w && (!row || row.dead) && !standing.has(id)) forgotten.set(id, old);
     }
     dirtyRows.clear();
-    // What was in what went may have been marked as it went, too.
     for (const [id, old] of forgotten) forget(id, old);
     forgotten.clear();
     if (cleaning.size > 0) for (const id of [...cleaning]) cleaned(id);
-    // A key let go of that has nothing in it any more needs nothing more of the next write.
     for (const id of stuffed) if (!filled(id)) stuffed.delete(id);
   };
 
-  // ------------------------------------------------ reading
-
-  // A value as a column holds it: a text is always one, empty or not; otherwise what is empty is nothing. Who wrote it,
-  // of a column that says so, is as the client tells it of any row.
   const decode = (c: Column<any>, row: Stored): unknown => {
     if (c.who) return whose(row, c.slot, c.who === "all");
     if (c.text) return client.readText(row, c.slot);
@@ -902,13 +778,11 @@ function opened<S extends MapSchema<any>>(
     if (cell === undefined || cell.length === 17) return undefined;
     const how = c.decode;
     if (how === AS_NUMBER) {
-      // As the column reads its value: the first eight bytes, which there must be.
       if (cell.length < 25) return undefined;
       for (let i = 0; i < 8; i++) eight.setUint8(i, cell.charCodeAt(17 + i));
       return eight.getFloat64(0);
     }
     if (how === AS_STRING) {
-      // UTF-8 that is all ASCII is itself.
       let ascii = true;
       for (let i = 17; i < cell.length && ascii; i++) ascii = cell.charCodeAt(i) < 128;
       if (ascii) return cell.slice(17);
@@ -916,10 +790,9 @@ function opened<S extends MapSchema<any>>(
     try {
       return settled(how(bodyOf(cell)));
     } catch {
-      return undefined; // what does not read as one of its kind is nothing
+      return undefined;
     }
   };
-  // What a column of a map whose row is not here reads as.
   const absent = (c: Column<any> | undefined): unknown => (c?.text ? "" : c?.who === "all" ? NOBODY : undefined);
 
   const alive = (id: string): Stored | undefined => {
@@ -927,29 +800,21 @@ function opened<S extends MapSchema<any>>(
     return row && !row.dead ? row : undefined;
   };
 
-  // The document, and maps within maps, are there for everyone whether their own rows have come or not: what is in
-  // them is. Whatever else holds anything holds it only while it is there itself.
   const standing = new Set<string>();
   const holds = (owner: string): boolean => standing.has(owner) || alive(owner) !== undefined;
 
-  // A map: the same object as before if nothing in it is other than it was.
   const buildMap = (s: MapSchema, id: string): Obj => {
-    // What was made of the row for another shape of map is not this one, though they share an id: as maps do before the
-    // scope's key is known, when there is nothing in any of them.
     const was = schemaOf.get(id) === s ? nodes.get(id) : undefined;
     if (was !== undefined && !dirtyNode.has(id) && !plain) return was;
     dirtyNode.delete(id);
     schemaOf.set(id, s);
     const row = alive(id);
-    // What is in its own row is read again only if the row has changed since it was last read, which its version says:
-    // versions are never the same for two states of rows.
-    const again = row !== undefined && (was === undefined || plain || seen.get(id) !== row.version); // read the long way, read again
+    const again = row !== undefined && (was === undefined || plain || seen.get(id) !== row.version);
     if (row) seen.set(id, row.version);
     else seen.delete(id);
     const n = s.names.length;
     const names = s.names;
     if (was === undefined) {
-      // Made for the first time: straight into what is given.
       const out: Record<string, unknown> = { id: row ? hexOf(row) : hex(id) };
       for (let i = 0; i < n; i++) {
         const b = s.boxes[i];
@@ -976,8 +841,6 @@ function opened<S extends MapSchema<any>>(
     return out;
   };
 
-  // Items that share a marker with the one before them, which only a writer who minds nothing makes: whoever writes
-  // the list next gives each one of its own, so that anything can be put between them.
   const sharing = (ids: readonly string[]): Set<string> => {
     const out = new Set<string>();
     for (let i = 1; i < ids.length; i++) {
@@ -987,20 +850,15 @@ function opened<S extends MapSchema<any>>(
     return out;
   };
 
-  // A record's entry, or a map or a value as it is in a row, whether that is in anything or not.
   const buildValue = (of: Of, id: string): unknown => {
     if (isMap(of)) return buildMap(of, id);
     const row = alive(id);
     return row ? decode(of, row) : undefined;
   };
 
-  // Which of two items, each with where its marker is, goes first: by place, and then by id.
   const less = (lx: number, ox: number, x: string, ly: number, oy: number, y: string): boolean =>
     lx !== ly ? lx < ly : ox !== oy ? ox < oy : x < y;
 
-  // Where an item is among a list's ids, found by where its marker is, as they are in order: by place, and then by id.
-  // Undefined if it cannot be found so, as when what it is compared with has no place.
-  // The last found, which is found again first: what is typed in, or heard of, is often the same item again and again.
   let lastIds: readonly string[] | undefined, lastId = "", lastAt = -1;
   const findIn = (ids: readonly string[], id: string, t: text.Text | undefined): number | undefined => {
     if (ids === lastIds && id === lastId && ids[lastAt] === id) return lastAt;
@@ -1027,9 +885,6 @@ function opened<S extends MapSchema<any>>(
     return undefined;
   };
 
-  // The items of a list from nothing, in order: by where their markers are, and then by id; what has nowhere to be yet; and
-  // those that share a marker with the one before them. Each is put where its marker is along the text: in an array as
-  // long as the text, if that is not much longer than the list, or else by those places sorted, as numbers are.
   const orderOf = (mine: ReadonlySet<string>, t: text.Text | undefined): [string[], Set<string>, Set<string>] => {
     const ids: string[] = [], hidden = new Set<string>(), dups = new Set<string>();
     const [ordinal, total] = t ? text.ordinals(t) : [undefined, 0];
@@ -1057,7 +912,6 @@ function opened<S extends MapSchema<any>>(
     }
     const put = (x: string | string[]) => {
       if (typeof x === "string") return void ids.push(x);
-      // Sharing a marker: all but the first are given one of their own when the list is next written.
       x.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       for (let i = 0; i < x.length; i++) {
         ids.push(x[i]);
@@ -1099,9 +953,7 @@ function opened<S extends MapSchema<any>>(
       const living = holds(owner);
       if (structural) {
         const t = living ? heldText(owner, b.slot) : undefined;
-        // The text read, to know later whether it is still the one.
         setVersion(owner, b.slot, t);
-        // Where an item's marker is, if it is one there is: asked once of each, as nothing moves while it is read.
         const places = new Map<string, [label: number, offset: number] | null>();
         const pos = (id: string): [label: number, offset: number] | null => {
           let p = places.get(id);
@@ -1117,14 +969,11 @@ function opened<S extends MapSchema<any>>(
         const mine = members.get(key) ?? new Set<string>();
         const again = wasRemade(owner, b.slot);
         if (prior && prior.living === living && !again && !plain) {
-          // What did not move keeps its order, for the order of what is there never changes; what came, moved, or had
-          // nowhere to be yet, is taken out and put in its place, in arrays as they were.
           for (const id of hidden) redo.set(id, true);
-          // Each is found where it was, by the marker it had: that still has its place, gone or not.
           let index = prior.index;
           const atOf = (id: string, was: string | true): number | undefined => {
             if (index) return index.get(id);
-            if (was === true) return undefined; // it was not in the list as last read
+            if (was === true) return undefined;
             if (typeof was === "string" && t) {
               const p = text.position(t, was);
               if (p) {
@@ -1134,7 +983,6 @@ function opened<S extends MapSchema<any>>(
                   const mid = (lo + hi) >> 1;
                   const m = ids[mid];
                   if (m === id) return mid;
-                  // In the order as it was: what moved is where it was.
                   const r = redo.get(m);
                   const q = typeof r === "string" ? text.position(t, r) : pos(m);
                   if (q === null) break;
@@ -1151,16 +999,14 @@ function opened<S extends MapSchema<any>>(
             const at = atOf(id, was);
             if (at !== undefined) gone.push(at);
           }
-          // The ids are this list's own, and changed where they are; what is shown is a new array.
           const count = ids.length;
           let newIds: string[] = ids, parts: Obj[];
           if (gone.length === 0) {
             parts = copy(prior.out);
           } else {
-            // Taken out all at once, the rest keeping their order.
             const out = new Uint8Array(count);
             for (const at of gone) out[at] = 1;
-            parts = copy(prior.out); // and changed where it is, read as an array of its own rather than one frozen
+            parts = copy(prior.out);
             let j = 0;
             for (let i = 0; i < count; i++) {
               if (out[i]) continue;
@@ -1171,8 +1017,6 @@ function opened<S extends MapSchema<any>>(
             parts.length = j;
           }
           hidden = new Set();
-          // Where each put back is, so long as they are few enough to keep count of as more go in; and past that, all
-          // put back at once, in order, between the rest: where each is is the same, the order being whole.
           let put: number[] | undefined = [];
           const back: string[] = [];
           for (const id of redo.keys()) {
@@ -1226,14 +1070,12 @@ function opened<S extends MapSchema<any>>(
             newIds = ids2;
             parts = parts2;
           }
-          // What changed in place, too; where things are is known again when next it is asked.
           const touched = changedIn.get(key);
           changedIn.delete(key);
           let freshIndex: Map<string, number> | undefined;
           if (touched) {
             for (const id of touched) {
               if (!redo.has(id) && !hidden.has(id)) {
-                // Found where it is, by its marker; failing that, by a table of where each is, made once.
                 let at = findIn(newIds, id, t);
                 if (at === undefined) at = (freshIndex ??= indexOf(newIds)).get(id);
                 if (at !== undefined) parts[at] = buildMap(of, id);
@@ -1241,11 +1083,8 @@ function opened<S extends MapSchema<any>>(
             }
           }
           const out = gone.length === 0 && newIds.length === count && sameList(prior.out, parts) ? prior.out : frozen(parts);
-          // Sharing a marker is looked for only beside what was put back: what moved is looked at again.
           const dups = new Set(prior.dups);
           for (const id of redo.keys()) dups.delete(id);
-          // What shared a marker with one that is gone, or has moved, may not now: each, of those few, is looked at again
-          // beside what is before it now.
           for (const id of [...dups]) {
             const i = findIn(newIds, id, t);
             const beforeIt = i !== undefined && i > 0 ? wheres.get(newIds[i - 1]) : undefined;
@@ -1269,8 +1108,6 @@ function opened<S extends MapSchema<any>>(
       const touched = changedIn.get(key);
       changedIn.delete(key);
       if (!structural && prior) {
-        // In the same order: only what changed is read again, each found where it is by its marker, in the text as it was
-        // read; failing that, by a table of where each is, made once and kept.
         let index = prior.index;
         const t = versions.get(owner)?.get(b.slot)?.t;
         let parts: Obj[] | undefined;
@@ -1319,7 +1156,6 @@ function opened<S extends MapSchema<any>>(
             }
           }
         }
-        // In the order of their keys, so that a record is the same everywhere, to the order of its keys.
         found.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
         keys = new Map(found);
       }
@@ -1344,7 +1180,6 @@ function opened<S extends MapSchema<any>>(
         boxes.set(key, { kind: "record", out: result, keys });
         return result;
       }
-      // Without a prototype, so that any key is only a key.
       const out: Record<string, unknown> = Object.create(null);
       let changed = prior === undefined;
       let count = 0;
@@ -1361,13 +1196,11 @@ function opened<S extends MapSchema<any>>(
       boxes.set(key, { kind: "record", out: result, keys });
       return result;
     } else {
-      // A tree. Each node says what it hangs from; where that makes a loop, the node of the loop that moved last goes
-      // back to where it came from, and failing that to the top. What hangs from nothing there is, is not.
       const prior = st as Extract<BoxState, { kind: "tree" }> | undefined;
       let kids = prior ? prior.kids : new Map<string, string[]>();
       let up = prior ? prior.up : new Map<string, string>();
       let sits = prior ? prior.sits : new Map<string, string>();
-      let lost = prior ? prior.lost : new Map<string, string>(); // of each node not shown: the node, not there, it is beneath
+      let lost = prior ? prior.lost : new Map<string, string>();
       if (structural) {
         const here = new Map<string, Where>();
         if (holds(owner)) {
@@ -1385,7 +1218,7 @@ function opened<S extends MapSchema<any>>(
         const ids = [...here.keys()].sort();
         const reverted = new Set<string>();
         for (;;) {
-          const state = new Map<string, number>(); // 1 on the way up, 2 reaches the top, 3 hangs from nothing
+          const state = new Map<string, number>();
           let loop: string[] | undefined;
           lost = new Map();
           for (const start of ids) {
@@ -1423,12 +1256,10 @@ function opened<S extends MapSchema<any>>(
           }
           let last = loop[0];
           for (const id of loop) if (here.get(id)!.stamp > here.get(last)!.stamp) last = id;
-          // Back where it was, by the marker it left there; or, if that will not do either, last at the top.
           parent.set(last, reverted.has(last) ? ZERO : here.get(last)!.from);
           marker.set(last, reverted.has(last) ? "" : here.get(last)!.back);
           reverted.add(last);
         }
-        // Children, in the order of their markers in what they hang from.
         const by = new Map<string, { id: string; at: number; off: number }[]>();
         const texts = new Map<string, text.Text | null>();
         for (const id of here.keys()) {
@@ -1473,7 +1304,7 @@ function opened<S extends MapSchema<any>>(
         for (const id of kids.get(under) ?? NONE) {
           const was0 = tnodes.get(id);
           if (!structural && was0 && !dirtyNode.has(id)) {
-            parts.push(was0.out); // nothing in it, nor beneath it, has changed
+            parts.push(was0.out);
             continue;
           }
           const node = buildMap(b.of, id);
@@ -1492,7 +1323,6 @@ function opened<S extends MapSchema<any>>(
         freshLevels.set(under, out);
         return out;
       };
-      // Levels not reached again are as they were.
       if (!structural) for (const [under, l] of levels) freshLevels.set(under, l);
       const out = level(ZERO);
       boxes.set(key, { kind: "tree", out, kids, up, sits, lost, levels: freshLevels, slot: b.slot });
@@ -1504,7 +1334,6 @@ function opened<S extends MapSchema<any>>(
 
   const read = (): Obj => {
     absorb();
-    // What is not reached now stays to be read when it is.
     const root = derive("");
     standing.add(root);
     return buildMap(schema, root);
@@ -1524,9 +1353,6 @@ function opened<S extends MapSchema<any>>(
   for (const e of watching?.entries() ?? NONE) dirtyRows.add(e.row.id);
   refresh();
 
-  // ------------------------------------------------ writing
-
-  // Writing what a record of values holds, under names of its own: its value, or nothing.
   const valueTables = new WeakMap<Column<any>, Table>();
   const valueTable = (of: Column<any>): Table => {
     let t = valueTables.get(of);
@@ -1539,14 +1365,10 @@ function opened<S extends MapSchema<any>>(
     if (stopped) throw new Error("the document is closed");
     if (!client.may(scope, "write")) throw new Error("this client may not write there, or does not know yet that it may");
     refresh();
-    // Markers nothing has, let go of in what is written: forgotten here only once it is written, as a write that throws
-    // part way is undone, and they are in the text still.
     markersGone.clear();
     const done = client.write(scope, (change) => write(change, state));
     for (const key of markersGone) garbage.delete(key);
     markersGone.clear();
-    // The write is made, and will be sent: what the observer throws now is its own, and is thrown on a turn of its own,
-    // not from here, which would say the write was not made.
     try {
       refresh();
     } catch (e) {
@@ -1558,18 +1380,17 @@ function opened<S extends MapSchema<any>>(
   };
 
   const write = (change: Change, state: Input<S>): void => {
-    // A row and everything in it, wherever that is, shown or not.
     const deleting = new Set<string>();
-    const spared = new Set<string>(); // nodes the new state has, wherever they hung before
-    const written = new Set<string>(); // rows the new state has, as written here: none of them is let go of after
-    const emptying = new Set<string>(); // each once, whatever says it is in what
+    const spared = new Set<string>();
+    const written = new Set<string>();
+    const emptying = new Set<string>();
     const deleteRow = (id: string): void => {
       if (deleting.has(id) || spared.has(id)) return;
       deleting.add(id);
       change.delete(hex(id));
       const ks = owned.get(id);
       if (ks) for (const k of ks) for (const m of members.get(k) ?? NONE) deleteRow(m);
-      for (const m of hangs.get(id) ?? NONE) deleteRow(m); // and what hangs from it, as a node of a tree
+      for (const m of hangs.get(id) ?? NONE) deleteRow(m);
     };
 
     const writeValue = (of: Of, old: any, nv: any, id: string, made: boolean, where?: Uint8Array): void => {
@@ -1601,8 +1422,6 @@ function opened<S extends MapSchema<any>>(
       return binaryOf(change.insert(valueTable(of), list, 0, { [W]: where, v: value }));
     };
 
-    // A text column, as edits, so that what others type meanwhile is kept: what is between what is the same at either
-    // end is written, never parting a character's bytes.
     const edit = (id: string, slot: number, nv: string): void => {
       change.edit(hex(id), slot, (t, fresh) => {
         const was = text.content(t);
@@ -1619,7 +1438,7 @@ function opened<S extends MapSchema<any>>(
 
     const writeMap = (s: MapSchema, old: Obj | undefined, nv: Obj | undefined, id: string, made: boolean, where?: Uint8Array): void => {
       written.add(id);
-      if (old === nv && !made && !where && !plain) return; // the very object that was read: nothing in it has changed
+      if (old === nv && !made && !where && !plain) return;
       const n: Obj = nv ?? {};
       const values: Record<string, unknown> = {};
       let some = false;
@@ -1631,11 +1450,7 @@ function opened<S extends MapSchema<any>>(
         const c = s.columns[i];
         if (!c || c.who) continue;
         const name = s.names[i];
-        // A text is always a string, and one not given is empty: written as an edit, so that what others type meanwhile
-        // is kept, as for any other.
         const v = c.text && !made && n[name] === undefined ? "" : n[name], ov = old ? old[name] : undefined;
-        // Nor is an empty text written where the row is made here: one with no cells is empty, and an empty value written
-        // over one not come yet would wipe what another typed in it meanwhile.
         if (c.text && made && (v === undefined || v === "") && (ov === undefined || ov === "")) continue;
         if (c.text && !made && typeof v === "string") {
           if (v !== ov && !(v === "" && ov === undefined)) edit(id, c.slot, v);
@@ -1698,7 +1513,6 @@ function opened<S extends MapSchema<any>>(
         const keys = st && st.kind === "record" ? st.keys : new Map<string, string>();
         for (const [k, id] of keys) {
           if (own(nw, k) === undefined) {
-            // Gone, and what it held with it, so that it takes no room and comes back as it is set.
             writeValue(b.of, own(od, k), isMap(b.of) ? {} : undefined, id, false, whereEncode(owner, field, ENTRY, "\0" + keyBytes(k)));
           }
         }
@@ -1713,7 +1527,6 @@ function opened<S extends MapSchema<any>>(
             const entry = derive(owner + "\0" + field + "\0" + kb);
             const there = alive(entry) !== undefined;
             if (!there) change.place(hex(entry), list, 0);
-            // What it held before, if it was once, is written over.
             const stale = there ? buildValue(b.of, entry) : undefined;
             writeValue(b.of, stale, v, entry, true, whereEncode(owner, field, ENTRY, "\x01" + kb));
           }
@@ -1730,15 +1543,11 @@ function opened<S extends MapSchema<any>>(
       const shared = dups.size > 0;
       const gc = garbage.get(key);
       const dirt = gc !== undefined && gc.size > 0;
-      // An old item's id as an application has it.
       const hexAt = (o: number): string => (oldl[o] !== undefined ? oldl[o].id : hex(oldIds[o]));
-      // What is the same at either end stays where it is, and is only written if it changed; what is between is
-      // compared, and only what moved there moves.
       const sameAt = (n: number, o: number): boolean => {
         const item = nw[n];
         return item === oldl[o] || (typeof item === "object" && item !== null && item.id !== undefined && item.id === hexAt(o));
       };
-      // The very same objects first, which is most of them when a state is built from the last.
       const nn = nw.length, no = oldIds.length;
       const least = shared || plain ? 0 : Math.min(nn, no);
       let a = 0, z = 0;
@@ -1757,11 +1566,10 @@ function opened<S extends MapSchema<any>>(
         const n = nn - 1 - k, o = no - 1 - k;
         if (nw[n] !== oldl[o]) writeMap(of, oldl[o], nw[n], oldIds[o], false);
       }
-      // One moved from one end of what is between to the other: it alone moves.
       const mid = no - z - a;
       if (mid === nn - z - a && mid >= 2 && !dirt && !shared && !plain) {
-        let first = sameAt(a + mid - 1, a); // the first went last
-        let last = sameAt(a, a + mid - 1); // the last went first
+        let first = sameAt(a + mid - 1, a);
+        let last = sameAt(a, a + mid - 1);
         for (let k = 1; k < mid && (first || last); k++) {
           first &&= sameAt(a + k - 1, a + k);
           last &&= sameAt(a + k, a + k - 1);
@@ -1784,7 +1592,6 @@ function opened<S extends MapSchema<any>>(
           return;
         }
       }
-      // By the ids an application has: what was there, its own id, and its place.
       const was = new Map<string, Obj>();
       const ownId = new Map<string, string>();
       const before = new Map<string, number>();
@@ -1806,11 +1613,10 @@ function opened<S extends MapSchema<any>>(
           seq.push("\x01" + n);
         }
       }
-      if (seq.length === 0 && no - z === a && !dirt) return; // nothing between
+      if (seq.length === 0 && no - z === a && !dirt) return;
       const stay = staying(seq, before);
       const markers = new Map<string, string>();
       change.edit(hex(owner), slot, (t, fresh) => {
-        // What is no longer, or is to move, gives up its marker; and markers nothing has are let go.
         if (gc) for (const m of gc) if (text.has(t, m)) text.remove(t, m, 1, fresh);
         markersGone.add(key);
         for (const h of was.keys()) if (!kept.has(h)) text.remove(t, wheres.get(ownId.get(h)!)!.marker, 1, fresh);
@@ -1842,7 +1648,6 @@ function opened<S extends MapSchema<any>>(
       }
     };
 
-    // A tree: every node where the new one has it, those not in it gone with all in them, and new ones made.
     const writeTree = (
       b: TreeSchema,
       old: readonly Obj[] | undefined,
@@ -1855,7 +1660,6 @@ function opened<S extends MapSchema<any>>(
       const kids = st ? st.kids : new Map<string, string[]>();
       const up = st ? st.up : new Map<string, string>();
       const sits = st ? st.sits : new Map<string, string>();
-      // What was there, by its own id; and the ids an application has, for the same.
       const was = new Map<string, Obj>();
       const byHex = new Map<string, string>();
       const walk = (level: readonly Obj[] | undefined): void => {
@@ -1878,7 +1682,7 @@ function opened<S extends MapSchema<any>>(
       };
       mark(nw);
       for (const id of kept) spared.add(id);
-      const gone = new Map<string, string[]>(); // markers to let go, by the row whose order they are in
+      const gone = new Map<string, string[]>();
       const letGo = (parent: string, marker: string): void => {
         const row = parent === ZERO ? owner : parent;
         let g = gone.get(row);
@@ -1893,7 +1697,6 @@ function opened<S extends MapSchema<any>>(
           deleteRow(id);
         }
       }
-      // Where each kept node is to be, to see which move.
       const target = new Map<string, string>();
       const aim = (level: readonly any[] | undefined, parent: string): void => {
         for (const n of level ?? NONE) {
@@ -1916,7 +1719,6 @@ function opened<S extends MapSchema<any>>(
         const before = new Map<string, number>();
         const siblings = kids.get(parent) ?? NONE;
         for (let i = 0; i < siblings.length; i++) {
-          // One without a marker of its own, or sharing one, is given one.
           const s = sits.get(siblings[i]);
           if (s !== "" && !(i > 0 && sits.get(siblings[i - 1]) === s)) before.set(siblings[i], i);
         }
@@ -1966,12 +1768,9 @@ function opened<S extends MapSchema<any>>(
             let where: Uint8Array | undefined;
             const w = wheres.get(id);
             if (marker === undefined && w && (w.parent !== parent || w.marker !== sits.get(id))) {
-              // It shows where it does because a move of it was undone: it is written there, so that it stays there
-              // whatever becomes of where it was moved to.
               where = whereEncode(owner, field, NODE, parent + sits.get(id)! + ZERO + NOWHERE);
             }
             if (marker !== undefined) {
-              // Where it came from goes with it: should this make a loop, it goes back.
               const u = up.get(id), s = sits.get(id);
               const back = u !== undefined && s !== "" ? s! : NOWHERE;
               where = whereEncode(owner, field, NODE, parent + marker + (u ?? ZERO) + back);
@@ -1997,12 +1796,7 @@ function opened<S extends MapSchema<any>>(
       change.set(hex(root), schema.writing, { [W]: whereEncode(ZERO, "", MAP) });
       change.place(hex(root), list, 0);
     }
-    // What is in the document is there whether its own row is or not, so what is written is what differs from that.
     writeMap(schema, current, state as Obj, root, !exists);
-    // What others put in keys that were being let go of meanwhile goes too; but not a map within it, which is that
-    // key's for ever, and only emptied.
-    // A key of a record within is let go of as any key is, and not deleted, which would be for ever, as its id is its key's:
-    // so that it can be set again. Nothing the new state has is let go of, as a key set again here is not.
     const empty = (id: string): void => {
       if (written.has(id) || emptying.has(id)) return;
       emptying.add(id);
@@ -2019,14 +1813,10 @@ function opened<S extends MapSchema<any>>(
       }
     };
     for (const id of stuffed) empty(id);
-    // What others put in rows that were being deleted meanwhile is let go of too: of those that may have anything in them,
-    // not of every row ever deleted.
     for (const id of cleaning) {
       for (const k of owned.get(id) ?? NONE) for (const m of members.get(k) ?? NONE) deleteRow(m);
       for (const m of hangs.get(id) ?? NONE) deleteRow(m);
     }
-    // And what is beneath a deleted node only where loops are undone, which shows nowhere and never will. What is beneath
-    // a node that has not come yet waits for it.
     for (const key of losing) {
       const st = boxes.get(key);
       if (st && st.kind === "tree") for (const [id, missing] of st.lost) if (deadRows.has(missing)) deleteRow(id);
@@ -2042,7 +1832,6 @@ function opened<S extends MapSchema<any>>(
     },
     set,
     update(f: (draft: Draft<S>) => void): Promise<void> {
-      // From the state as it is now, with all that has come read: a draft of an older one would write it back.
       if (heldOnly) throw new Error("what is asked about is read, not written");
       if (stopped) throw new Error("the document is closed");
       refresh();
@@ -2067,12 +1856,6 @@ function opened<S extends MapSchema<any>>(
   return { mirror, refresh, derive, mark: (id) => void dirtyRows.add(id), current: () => current };
 }
 
-// ---------------------------------------------------------------- asking
-
-/**
- * The path of a list, record or tree in a document: names of fields; a record's key, or an item's or node's id, after the
- * name of what holds it. As ["tasks"], ["people", "ann", "pets"], ["tasks", id, "steps"].
- */
 export type Path<S extends MapSchema<any>> = S extends MapSchema<infer F> ? PathIn<F> : never;
 type PathIn<F> = {
   [K in keyof F & string]: F[K] extends MapSchema<infer G>
@@ -2081,10 +1864,9 @@ type PathIn<F> = {
       ? readonly [K] | readonly [K, string, ...PathIn<G>]
       : F[K] extends RecordSchema<any>
         ? readonly [K]
-        : never; // a list of values is in one row: it is read, not asked about
+        : never;
 }[keyof F & string];
 
-/** What is at a path: the list, record or tree. */
 export type At<S extends MapSchema<any>, P> = S extends MapSchema<infer F> ? BoxAt<F, P> : never;
 type BoxAt<F, P> = P extends readonly [infer K extends keyof F, ...infer R]
   ? R extends readonly []
@@ -2098,7 +1880,6 @@ type BoxAt<F, P> = P extends readonly [infer K extends keyof F, ...infer R]
         : never
   : never;
 
-// Fields of rows of their own, which are asked about by their paths rather than given with what holds them.
 type OfRows<F> = { [K in keyof F]: F[K] extends RecordSchema<any> | TreeSchema<any> | ListSchema<MapSchema<any>> ? K : never }[keyof F];
 type GivenField<X> = X extends MapSchema<infer G> ? GivenMap<G> : FieldDoc<X>;
 type GivenMap<F> = Flat<
@@ -2108,10 +1889,6 @@ type GivenMap<F> = Flat<
 >;
 type GivenNode<N> = N extends MapSchema<infer F> ? Flat<GivenMap<F> & { readonly children: readonly GivenNode<N>[] }> : never;
 
-/**
- * What is given of each row that answers: its map, with what is in its own row and in its maps, and a node's children;
- * not its own lists, records and trees of rows. A record of values gives its values.
- */
 export type Given<B> =
   B extends ListSchema<infer O>
     ? O extends MapSchema<infer F>
@@ -2125,40 +1902,30 @@ export type Given<B> =
         ? GivenNode<N>
         : never;
 
-/** What is asked of what is at a path. */
 export interface Asked {
-  /** Conditions on the columns of what is asked about, by their names, or `value` in a record of values: `where`. */
   readonly where?: Condition;
-  /** As a question's: "newest" unless said; a column's name, after a minus for the greatest first; "best", "oldest". */
   readonly order?: readonly string[];
   readonly offset?: number;
-  /** 50 unless said. */
   readonly limit?: number;
   readonly fromEnd?: boolean;
   readonly totals?: { readonly [name: string]: Total };
 }
 
-/** What a node finds, as the document shows it. */
 export interface Found<B = Schema> {
-  /** What answers, in the order asked for: each as the document shows it. */
   readonly rows: readonly Given<B>[];
-  /** Of a record: whose each row is, by its key. */
   readonly keys: B extends RecordSchema<any> ? readonly string[] : undefined;
   readonly status: Answer["status"];
-  /** What a node counts, given or not, */
   readonly total: number;
-  /** and how many of those come before these. */
   readonly first: number;
   readonly totals: Answer["totals"];
 }
 
-// What is at a path, and how it is reached.
 interface Place {
-  owner: string; // the row that holds it
+  owner: string;
   field: string;
   box: ListSchema | RecordSchema | TreeSchema;
-  chain: string[]; // the rows on the way to it, the document's first
-  trees: { owner: string; field: string }[]; // trees on the way, or it, all of whose nodes are needed to know which are there
+  chain: string[];
+  trees: { owner: string; field: string }[];
 }
 
 const ID = /^[0-9a-f]{32}$/;
@@ -2188,7 +1955,6 @@ function placeOf(schema: MapSchema, path: readonly string[], derive: (parts: str
       if (!isMap(b.of)) throw new Error(`what is in ${name} holds nothing`);
       const k = path[i + 1];
       if (typeof k !== "string") throw new Error(`${name} is followed by a key or an id`);
-      // An item or a node by its id, in hex, as the document has it.
       if (b.kind !== "record" && !ID.test(k)) throw new Error(`${k} is no id of what is in ${name}`);
       const id = b.kind === "record" ? derive(owner + "\0" + field + "\0" + keyBytes(k)) : binaryOf(k);
       if (b.kind === "tree") trees.push({ owner, field });
@@ -2200,7 +1966,6 @@ function placeOf(schema: MapSchema, path: readonly string[], derive: (parts: str
   }
 }
 
-// What a path comes to in a state: the list, record or tree, if it is there.
 function atPath(schema: MapSchema, state: Obj, path: readonly string[]): unknown {
   const find = (level: readonly Obj[] | undefined, id: string): Obj | undefined => {
     for (const n of level ?? NONE) {
@@ -2235,12 +2000,10 @@ function atPath(schema: MapSchema, state: Obj, path: readonly string[]): unknown
 const BYTES_COLUMN: Column<Uint8Array> = Object.freeze({ slot: WHERE, text: false, is: "bytes", encode: same, decode: same });
 const BY_WHERE: Table = Object.freeze({ [W]: BYTES_COLUMN });
 
-// Whether what is under a name is of rows of its own, which are asked about by their path rather than given with what holds them.
 function ofRows(b: Schema): boolean {
   return b.kind === "record" || b.kind === "tree" || (b.kind === "list" && isMap(b.of));
 }
 
-// The ids of the maps within a map, and within those, made from its id.
 function mapsWithin(s: MapSchema, id: string, derive: (parts: string) => string, into: string[]): void {
   for (let i = 0; i < s.names.length; i++) {
     const b = s.boxes[i];
@@ -2255,17 +2018,6 @@ function mapsWithin(s: MapSchema, id: string, derive: (parts: string) => string,
 const KIND_OF = { list: ITEM, record: ENTRY, tree: NODE } as const;
 const LOADING: Found<any> = Object.freeze({ rows: NONE, keys: undefined, status: "loading", total: 0, first: 0, totals: Object.freeze({}) });
 
-/**
- * What is in a list, record or tree of a document, as a node finds it: the rows that answer, as the maps (or values) the
- * document shows, in the order asked for, and kept up as they change. Nothing needs to be open, nor is anything more held
- * than the rows on the way and those that answer, and for a tree all its nodes. A list's items are found by what their
- * rows say they are in; whether they are, the rows on the way say, as they do when the document is open: what a node
- * finds that the document would not show (rows written by one who minds nothing, or in what was deleted and not yet let
- * go of) is not given, though a node counts it in `total` and `totals`. For a record, `keys` says whose each is.
- *
- * The observer hears at once, and again whenever what is given, or what is counted, changes. Returns ways to look at
- * another stretch of it, and to stop.
- */
 export function ask<S extends MapSchema<any>, const P extends Path<S>>(
   client: Client,
   options: { scope: number; name: string; schema: S },
@@ -2276,13 +2028,11 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
   const { scope, schema } = options;
   if (schema?.kind !== "map") throw new Error("a document is a map");
   const steps: readonly string[] = path;
-  const kind = placeOf(schema, steps, () => ZERO).box.kind; // or an error, here rather than later
+  const kind = placeOf(schema, steps, () => ZERO).box.kind;
   const list = "mirror/" + options.name;
   const doc = opened(client, options, undefined, true);
   const say = observer as (found: Found<any>) => void;
   let stopped = false;
-  // What is given of a map: what is in its own row and its maps, its children if it is a node; not its lists, records and
-  // trees of rows. The same object for the same map.
   const given = new WeakMap<Obj, Obj>();
   const give = (s: MapSchema, v: Obj, tree: TreeSchema | undefined): Obj => {
     let out = given.get(v);
@@ -2299,8 +2049,8 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
     given.set(v, out);
     return out;
   };
-  const questions: Asking[] = []; // what is asked, to be stopped
-  const answers = new Map<string, Answer<any>>(); // the latest of each: what answers, the rows on the way, all of a tree's nodes, the maps within
+  const questions: Asking[] = [];
+  const answers = new Map<string, Answer<any>>();
   let place: Place | undefined;
   let last: Found<any> = kind === "record" ? Object.freeze({ ...LOADING, keys: NOBODY }) : LOADING;
   let wasNamed = new Set<string>();
@@ -2308,7 +2058,6 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
   const tell = (): void => {
     if (stopped || !place) return;
     const p = place;
-    // What the answers name is read again, come or gone: a row held already is not necessarily sent again.
     const named = new Set<string>();
     for (const a of answers.values()) {
       for (const r of a.rows) {
@@ -2325,7 +2074,6 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
     for (const a of answers.values()) {
       if (a.status !== "ready" && status === "ready") status = a.status === "denied" || a.status === "faulty" ? a.status : "loading";
     }
-    // What the document shows there, by row id.
     const shown = new Map<string, unknown>();
     const keyOf = new Map<string, string>();
     const box = atPath(schema, doc.current(), steps);
@@ -2377,14 +2125,12 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
     say(answer);
   };
 
-  // A question asked, kept to be stopped; or stopped at once, where what answered at once had this stopped.
   const kept = (into: Asking[], q: Asking): Asking => {
     if (stopped) q.stop();
     else into.push(q);
     return q;
   };
 
-  // Rows asked for by id, a thousand to a question, asked again only when they change.
   let byId: Asking[] = [];
   let byIdOf = "";
   const withinMaps = (ids: string[]): void => {
@@ -2399,7 +2145,6 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
       const part = ids.slice(n * 1000, (n + 1) * 1000).map((id) => codec.hex(id));
       kept(
         byId,
-        // In the document's list, as every row of it is: so a node that has to fetch what a question is about knows where.
         client.ask({ scope, table: BY_WHERE, where: where.all(where.inList(list), where.ids(part)), limit: 1000 }, (a) => {
           answers.set(`maps ${n}`, a);
           tell();
@@ -2409,8 +2154,6 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
     }
   };
 
-  // The maps within each that answers, which are there whether their rows are or not, but say what they hold; and, in a
-  // tree, within every node, since a node is given with all beneath it.
   const mapsOfGiven = (): void => {
     const p = place;
     if (!p || !isMap(p.box.of)) return;
@@ -2424,7 +2167,7 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
   };
 
   let found: Asking | undefined;
-  let moved: { offset: number; limit: number | undefined } | undefined; // asked for before there was anything to move
+  let moved: { offset: number; limit: number | undefined } | undefined;
   const start = (): boolean => {
     if (place || stopped) return true;
     if (!client.scopeKey(scope)) return false;
@@ -2463,7 +2206,6 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
     );
     if (stopped) return true;
     if (moved) found.move(moved.offset, moved.limit);
-    // The rows on the way: whether what answers is there is theirs to say.
     kept(
       questions,
       client.ask({ scope, table: BY_WHERE, where: where.all(where.inList(list), where.ids(p.chain.map((id) => codec.hex(id)))), limit: 1000 }, (a) => {
@@ -2472,7 +2214,6 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
       }),
     );
     if (stopped) return true;
-    // Every node of a tree on the way: which are there, and where, is known only from all of them.
     p.trees.forEach((t, i) => {
       const pages = new Set<number>();
       const page = (n: number): void => {
@@ -2502,13 +2243,10 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
     return true;
   };
 
-  // Ids are made with the scope's key: what is on the way is known once that is. A client that knows what it may do, and
-  // may not read there, is told so, as a question of its own would be; and what answers comes should that change.
   const loading = last;
   const refused = Object.freeze({ ...loading, status: "denied" as const });
   const denied = () => client.ready && !client.scopeKey(scope);
   let saidDenied = denied();
-  // What is said is what what answers is the same as or not.
   say((last = saidDenied ? refused : loading));
   let unwait: (() => void) | undefined;
   if (!start()) {
@@ -2528,7 +2266,6 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
   }
 
   return Object.freeze({
-    // Another stretch of what answers.
     move(offset: number, limit?: number): void {
       if (found) found.move(offset, limit);
       else moved = { offset, limit };
@@ -2545,12 +2282,6 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
   });
 }
 
-// ---------------------------------------------------------------- drafts
-
-// A draft is the state as it is, until something in it is changed: then that, and what leads to it, is copied. So what
-// was not changed is the very same object, and costs nothing to write. Lists are drafted as they are used: what reads
-// an item copies nothing, and what changes a list copies the array, not what is in it.
-
 const STATE = Symbol("draft");
 const DELETED: unique symbol = Symbol("deleted");
 
@@ -2559,9 +2290,9 @@ interface MapDraftState {
   drafts: Drafts;
   orig: Obj;
   schema: MapSchema;
-  tree: TreeSchema | undefined; // of a node: its children are of this
-  writes: Map<string, unknown> | undefined; // what has been done to it
-  kids: Map<string, object> | undefined; // drafts of what is in it, as they were read
+  tree: TreeSchema | undefined;
+  writes: Map<string, unknown> | undefined;
+  kids: Map<string, object> | undefined;
   done: Obj | undefined;
 }
 
@@ -2569,12 +2300,12 @@ interface ListDraftState {
   kind: "list";
   drafts: Drafts;
   orig: readonly unknown[];
-  elem: MapSchema | undefined; // of maps, or of nodes; or of values
+  elem: MapSchema | undefined;
   tree: TreeSchema | undefined;
-  target: unknown[]; // once changed, what it is: what was there as it was, and whatever has been put in it
+  target: unknown[];
   copied: boolean;
-  touched: Set<number> | undefined; // until then, the items read
-  was?: Set<unknown>; // of values, what it held that may be changed in place
+  touched: Set<number> | undefined;
+  was?: Set<unknown>;
 }
 
 interface RecordDraftState {
@@ -2592,7 +2323,6 @@ function stateOf(v: unknown): DraftState | undefined {
   return typeof v === "object" && v !== null ? ((v as { [STATE]?: DraftState })[STATE] ?? undefined) : undefined;
 }
 
-// A string that names an item of an array, as a number; -1 if it names none.
 function indexOfKey(key: string): number {
   const n = key.length;
   if (n === 0 || n > 10) return -1;
@@ -2694,7 +2424,6 @@ const recordHandler: ProxyHandler<{ [STATE]: RecordDraftState }> = {
   },
 };
 
-// What changes a list, done to the array it then is: at once, rather than an item at a time through the proxy.
 type Listy = { [STATE]: ListDraftState };
 function changed(self: Listy): unknown[] {
   const st = self[STATE];
@@ -2803,9 +2532,7 @@ const listHandler: ProxyHandler<unknown[] & Listy> = {
   },
 };
 
-// The drafts of one update, and what each comes to.
 class Drafts {
-  // Drafts of the items of lists and records, by what each is a draft of: so an item read twice, or moved, is one draft.
   #of = new Map<object, object>();
 
   map(s: MapSchema, orig: Obj, tree: TreeSchema | undefined): object {
@@ -2825,7 +2552,6 @@ class Drafts {
     return new Proxy(target, listHandler);
   }
 
-  // An item as a draft hands it out: one that was there is drafted, and anything else is as it was put there.
   item(st: ListDraftState, x: unknown): unknown {
     if (!st.elem || typeof x !== "object" || x === null || !built.has(x)) return x;
     let d = this.#of.get(x);
@@ -2833,8 +2559,6 @@ class Drafts {
     return d;
   }
 
-  // An item taken out of a list, handed out as one read there is: a value that was there, JSON or bytes, as a copy, which
-  // may be changed in place, as it is no longer in the list.
   taken(st: ListDraftState, x: unknown): unknown {
     if (!st.elem && typeof x === "object" && x !== null && this.#was(st).has(x)) return structuredClone(x);
     return this.item(st, x);
@@ -2847,8 +2571,6 @@ class Drafts {
     const i = st.schema.at.get(key);
     const b = i !== undefined ? st.schema.boxes[i] : key === "children" ? st.tree : undefined;
     if (!b && i !== undefined && typeof v === "object" && v !== null && st.schema.columns[i]) {
-      // What a column holds, JSON or bytes, may be changed in place in a draft: so it is a copy, which counts as written,
-      // and is written if what it comes to is other than what it was.
       const copy = structuredClone(v);
       (st.writes ??= new Map()).set(key, copy);
       return copy;
@@ -2861,8 +2583,6 @@ class Drafts {
 
   listGet(st: ListDraftState, i: number): unknown {
     if (!st.elem) {
-      // A value, JSON or bytes, that was there is handed out as a copy, as a map's are, for it may be changed in place:
-      // the list is then the list with that copy in it, and is written if what it comes to is other than what it was.
       const x = st.copied ? st.target[i] : st.orig[i];
       if (typeof x !== "object" || x === null || !this.#was(st).has(x)) return x;
       const copy = structuredClone(x);
@@ -2875,7 +2595,6 @@ class Drafts {
     return this.item(st, x);
   }
 
-  // What a list of values held, of which whatever is read is a copy.
   #was(st: ListDraftState): Set<unknown> {
     return (st.was ??= new Set(st.orig.filter((x) => typeof x === "object" && x !== null)));
   }
@@ -2885,7 +2604,6 @@ class Drafts {
     if (w !== undefined || st.writes?.has(key)) return w === DELETED ? undefined : w;
     const v = own(st.orig, key);
     if (!isMap(st.of) && typeof v === "object" && v !== null) {
-      // As a map's: a copy, which counts as written, and is written if what it comes to is other than what it was.
       const copy = structuredClone(v);
       (st.writes ??= new Map()).set(key, copy);
       return copy;
@@ -2896,8 +2614,6 @@ class Drafts {
     if (!d) this.#of.set(v, (d = this.map(st.of, v, undefined)));
     return d;
   }
-
-  // ------------------------------------------------ what a draft comes to
 
   #finishDraft(st: MapDraftState): Obj {
     if (st.done) return st.done;
@@ -2927,8 +2643,6 @@ class Drafts {
     return (st.done = out);
   }
 
-  // A map as it is to be written: a draft as it comes to, one made anew with what is in it come to too, and one that
-  // was there as it was.
   finishMap(v: unknown, s: MapSchema, tree: TreeSchema | undefined): unknown {
     if (typeof v !== "object" || v === null) return v;
     const st = stateOf(v);
@@ -2936,7 +2650,6 @@ class Drafts {
     const d = this.#of.get(v);
     if (d) return this.#finishDraft(stateOf(d) as MapDraftState);
     if (built.has(v)) return v;
-    // Made anew; but what is in it may be drafts, moved there.
     let out: Record<string, unknown> | undefined;
     const o = v as Obj;
     for (let i = 0; i < s.names.length; i++) {
@@ -2961,7 +2674,6 @@ class Drafts {
     if (st?.kind === "record") return this.#finishRecord(st);
     if (st?.kind === "map" || built.has(v)) return st ? this.#finishDraft(st) : v;
     if (b.kind === "record") {
-      // Made anew: the same, unless what is in it was drafts.
       if (!isMap(b.of)) return v;
       let out: Record<string, unknown> | undefined;
       const o = v as Obj;

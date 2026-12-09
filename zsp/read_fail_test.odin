@@ -4,21 +4,13 @@ package zsp
 import "core:math/rand"
 import "core:testing"
 
-// A read of the log that fails is not one of nothing there. A store that took it so opened short, as though the log ended
-// where the failure began: replay cut the log there, for good, with every segment after it; and a segment it could not
-// read in the middle, it went on without, its cells gone, until a checkpoint made that so for good. Whatever the disk
-// says it could not read, the store does not open, and nothing of the log is cut: opened again on a disk that reads,
-// it holds all it held.
-
 @(private = "file")
 Read_Fail :: struct {
 	m:     Memory_Disk,
-	cells: int, // as many as the store held, all of them durable
-	segs:  u64, // segments the log is in
+	cells: int,
+	segs:  u64,
 }
 
-// A store of many segments, all of it written and synced, and let go of as a process killed lets go: no checkpoint
-// since, so that the log past the last is replayed at the next open.
 @(private = "file")
 read_fail_store :: proc(t: ^testing.T, r: ^Read_Fail) {
 	state := seeded(7)
@@ -38,7 +30,6 @@ read_fail_store :: proc(t: ^testing.T, r: ^Read_Fail) {
 	store_close(&s)
 }
 
-// Opens the store again on a disk that reads all of it: what it holds.
 @(private = "file")
 read_fail_held :: proc(t: ^testing.T, r: ^Read_Fail) -> int {
 	clear(&r.m.unreadable)
@@ -74,7 +65,6 @@ store_refuses_to_open_on_an_unreadable_middle_segment :: proc(t: ^testing.T) {
 	s: Store
 	opened := store_open(&s, memory_disk(&r.m))
 	if opened {
-		// As a node would go on: a write, and a checkpoint, which keeps what the store holds for good.
 		state := seeded(8)
 		context.random_generator = rand.default_random_generator(&state)
 		cells := make([]Cell, 1, context.temp_allocator)
@@ -89,9 +79,6 @@ store_refuses_to_open_on_an_unreadable_middle_segment :: proc(t: ^testing.T) {
 	testing.expectf(t, held == r.cells, "%d of %d cells held after a segment in the middle could not be read once", held, r.cells)
 }
 
-// A store whose headers are both there and neither sound, as damage leaves them, is not one never written down: taken so,
-// as it was, it opened as new, its roster's serial 0 (and so any roster taken again), replayed from where the log was
-// dropped since, and its pages written over by the next checkpoint. It does not open, and nothing is written.
 @(test)
 store_refuses_to_open_on_damaged_headers :: proc(t: ^testing.T) {
 	m: Memory_Disk
@@ -122,7 +109,6 @@ store_refuses_to_open_on_damaged_headers :: proc(t: ^testing.T) {
 	testing.expect_value(t, m.writes, writes)
 	_, told := store_clock(memory_disk(&m))
 	testing.expect(t, !told, "a store's time was told from damaged headers")
-	// A single-bit flip in the magic's version digit, without a matching sum, is still damage, not an earlier format.
 	for i in Page_No(0) ..< HEADER_PAGES {
 		([^]byte)(m.pages[i])[17] ~= 0xff
 		([^]byte)(m.pages[i])[7] = '2'
@@ -139,8 +125,6 @@ store_refuses_to_open_on_damaged_headers :: proc(t: ^testing.T) {
 	store_close(&s)
 }
 
-// But the first header torn as it was written down, the other never written, and the log there from its start: nothing
-// was dropped yet, and the store opens on the log alone, holding all of it. With the log's start gone, it refuses.
 @(test)
 store_opens_on_a_first_header_torn :: proc(t: ^testing.T) {
 	m: Memory_Disk
@@ -166,7 +150,6 @@ store_opens_on_a_first_header_torn :: proc(t: ^testing.T) {
 	testing.expect(t, store_open(&s, memory_disk(&m)), "the store did not open on its log, its first header torn")
 	testing.expect_value(t, census(&s).cells.count, held)
 	store_close(&s)
-	// Without the log's start while a later segment remains, a torn single header is not taken for an empty store.
 	marker := [1]byte{1}
 	testing.expect(t, memory_disk(&m).log_write(&m, SEGMENT, marker[:]))
 	if seg0, ok := m.log[0]; ok {
@@ -177,8 +160,6 @@ store_opens_on_a_first_header_torn :: proc(t: ^testing.T) {
 	store_close(&s)
 }
 
-// A new store whose first checkpoint was taken with nothing in its log (e.g. a first roster) and whose single header
-// write tore still opens as new: nothing could have been lost. Both header pages holding garbage is still refused.
 @(test)
 store_opens_when_first_header_is_torn_on_an_empty_log :: proc(t: ^testing.T) {
 	m: Memory_Disk
@@ -197,7 +178,6 @@ store_opens_when_first_header_is_torn_on_an_empty_log :: proc(t: ^testing.T) {
 	again: Store
 	testing.expect(t, store_open(&again, memory_disk(&m)), "a new store whose first header was torn, with nothing in its log, does not open")
 	store_close(&again)
-	// Both header pages holding garbage on an empty log is not one torn write and is still refused.
 	other := new(Page)
 	([^]byte)(other)[0] = 0xff
 	m.pages[Page_No((gen + 1) % HEADER_PAGES)] = other
@@ -206,8 +186,6 @@ store_opens_when_first_header_is_torn_on_an_empty_log :: proc(t: ^testing.T) {
 	store_close(&refused)
 }
 
-// A store whose headers are gone (e.g. a deleted or empty tree file) while its log has already dropped segment 0
-// is damaged, never a new store: opening it as new would replay only the surviving segments with generation 0.
 @(test)
 store_refuses_to_open_when_headers_and_log_start_are_gone :: proc(t: ^testing.T) {
 	state := seeded(7)

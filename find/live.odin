@@ -5,22 +5,18 @@ import "core:slice"
 import "core:time"
 import "../zsp"
 
-// Questions that stay asked. Each remembers which rows it holds for, so that a change costs no more than asking
-// it of the row that changed; and questions that turn on one value are found by that value, so that those a
-// change cannot matter to are not asked at all.
-
-ASK :: 32 // id varint, question
-UNASK :: 33 // id varint
-ANSWER :: 34 // see answer_send
-FETCH :: 35 // as ASK, but answered once
+ASK :: 32
+UNASK :: 33
+ANSWER :: 34
+FETCH :: 35
 
 Answer_Flags :: bit_field u8 {
-	settled: bool | 1, // a full replica says so
-	denied:  bool | 1, // may not be asked, and is no longer
-	faulty:  bool | 1, // makes no sense
-	waiting: bool | 1, // an index is being made, and nothing else is said but how much of it is
-	ended:   bool | 1, // is asked no longer, as was wished
-	last:    bool | 1, // to what was only to be answered once
+	settled: bool | 1,
+	denied:  bool | 1,
+	faulty:  bool | 1,
+	waiting: bool | 1,
+	ended:   bool | 1,
+	last:    bool | 1,
 	_:       u8   | 2,
 }
 
@@ -28,22 +24,22 @@ Finder :: struct {
 	x:       Index,
 	n:       ^zsp.Node,
 	live:    [dynamic]^Live,
-	by_value: map[Anchor][dynamic]^Live, // questions that can only hold where a column has a value
+	by_value: map[Anchor][dynamic]^Live,
 	others:  [dynamic]^Live,
-	anchors: [dynamic]^Held, // columns such questions turn on, each once
-	backs:   [dynamic]^Held, // columns by which questions ask what refers to a row, each once
-	before:  map[u32][dynamic]Anchor, // what rows being gone over had there
+	anchors: [dynamic]^Held,
+	backs:   [dynamic]^Held,
+	before:  map[u32][dynamic]Anchor,
 	changed: [dynamic]Changed,
-	batch:   u64, // of those, counted
-	settled: bool, // this node is a full replica
-	again:   [dynamic]^zsp.Session, // to be told everything afresh
-	calls:   [dynamic]Called, // questions from partial replicas, not yet looked at
-	pace:    bool, // an answer dear to find is not found again at once
-	wake:    Maybe(time.Tick), // when there will be something to do
-	failed:  time.Tick, // when the index last had to be made again
-	asked:   int, // rows asked of by live_evaluate, in all: so that a test may see how many a turn
-	worked:  int, // and the work it did, as Eval counts it, and that of asking again rows that changed
-	spare:   int, // of the work a turn may do asking again rows that changed, what is left
+	batch:   u64,
+	settled: bool,
+	again:   [dynamic]^zsp.Session,
+	calls:   [dynamic]Called,
+	pace:    bool,
+	wake:    Maybe(time.Tick),
+	failed:  time.Tick,
+	asked:   int,
+	worked:  int,
+	spare:   int,
 }
 
 @(private)
@@ -53,26 +49,23 @@ Called :: struct {
 	body:   []byte,
 }
 
-// A partial replica has a full one answer, and answers from what it holds itself while none does.
 @(private)
 Far :: struct {
-	call:   u64, // under way, if not 0
-	before: u64, // by which what this replaces was asked, until this is
+	call:   u64,
+	before: u64,
 	device: zsp.Key32,
-	source: []byte, // the question
-	tried:  [dynamic]zsp.Key32, // and would not
-	over:   Maybe(u8), // the call is, with this fault if not 0
-	next:   []byte, // the last said, not yet looked at, if any
-	spent:  int, // bytes heard since credit was last given
-	answer: []byte, // the last answer
-	due:    bool, // which has yet to be passed on, there being rows in it still to come
-	have:   bool, // what is shown is an answer of theirs
-	keys:   [dynamic]zsp.Key, // the places of its rows, which are wanted here
-	// With none to ask but a full replica that cannot read, as a relay: the lists the question is about, had whole from
-	// it, so that what is here is the answer; and whether it has confirmed them all, as was last said.
+	source: []byte,
+	tried:  [dynamic]zsp.Key32,
+	over:   Maybe(u8),
+	next:   []byte,
+	spent:  int,
+	answer: []byte,
+	due:    bool,
+	have:   bool,
+	keys:   [dynamic]zsp.Key,
 	near:   [dynamic]zsp.List,
 	sure:   bool,
-	unfetchable: bool, // what was fetched was refused, or could be confirmed by nobody: what is held is the answer
+	unfetchable: bool,
 }
 
 @(private)
@@ -93,62 +86,53 @@ Changed :: struct {
 Live :: struct {
 	f:       ^Finder,
 	id:      u64,
-	session: ^zsp.Session, // whose client asks; or
-	call:    u64, // the call a partial replica does by,
-	device:  zsp.Key32, // and which
+	session: ^zsp.Session,
+	call:    u64,
+	device:  zsp.Key32,
 	far:     Far,
-	arena:   Arena, // the question
+	arena:   Arena,
 	q:       Query,
 	anchor:  Maybe(Anchor),
-	once:    bool, // is to be answered, and no more
-	done:    bool, // and has been
-	ready:   bool, // answered at least once
-	joined:  bool, // what it holds for turns on other rows too
+	once:    bool,
+	done:    bool,
+	ready:   bool,
+	joined:  bool,
 	rows:    Set,
-	shown:   [dynamic]zsp.Id, // in order
-	lives:   [dynamic][2]zsp.Key, // where those are, so that what is typed there comes here
-	moved:   bool, // one of those may be elsewhere
-	due:     time.Tick, // it may be found again
-	over:    bool, // the answer is longer than one may be
+	shown:   [dynamic]zsp.Id,
+	lives:   [dynamic][2]zsp.Key,
+	moved:   bool,
+	due:     time.Tick,
+	over:    bool,
 	first:   int,
-	said:    []byte, // the last answer
-	stale:   bool, // the page may have changed
-	renew:   bool, // and so may all of it
-	waited:  int, // the last said of how much of the index is made
-	judged:     u64, // the batch of changes it was last found whole for
-	job:        ^Job, // what it holds for, being found a few rows a turn, if it is
-	restarts:   int, // how many jobs in a row were cut short by continuing changes
-	match_keys: map[^Pred]Match_Keys, // lexicon keys found by Eval for Match parts, reused by rows_scores
+	said:    []byte,
+	stale:   bool,
+	renew:   bool,
+	waited:  int,
+	judged:     u64,
+	job:        ^Job,
+	restarts:   int,
+	match_keys: map[^Pred]Match_Keys,
 }
 
-// A question being found a little at a time (see Eval): one with a leaf only rows' cells can say, a join, or a hard
-// Match, any of which could take a node seconds, or minutes, if found at once. The rows it holds for are the old ones
-// until it is done.
 @(private)
 Job :: struct {
 	eval:       Eval,
-	rows:       Set, // once eval is done, the rows it found, kept while `changed` is asked again
-	match_keys: map[^Pred]Match_Keys, // kept alongside `rows` while `changed` is asked again
-	done:       bool, // eval is done, and `rows` holds what it found
-	changed:    Set, // that changed meanwhile, to be asked again at the end
-	asked:      int, // rows asked of its leaves only cells can say, so far
-	eval_work:  int, // work eval_step did to produce `rows`
-	drain_work: int, // work spent re-asking `changed` so far
+	rows:       Set,
+	match_keys: map[^Pred]Match_Keys,
+	done:       bool,
+	changed:    Set,
+	asked:      int,
+	eval_work:  int,
+	drain_work: int,
 }
 
-// The work each finder_run does at most of finding questions (as Eval counts it: a part, an entry, a row asked).
 EVAL_STEP :: #config(ZSP_FIND_EVAL, 2048)
 
-// The work asking again rows that changed may take in a turn, at most, of all questions: past it, a question is found
-// afresh instead, a little at a time.
 CHANGED_STEP :: EVAL_STEP
 
-// After so many restarts cut short by continuing changes, allow one overshoot so the question is brought up to date.
 @(private)
 MAX_RESTARTS :: 2
 
-// Asks again a row that changed, as far as what is left of the turn's work for that lets it: ok false if that is not
-// enough, and the question is to be found afresh.
 @(private)
 live_reask :: proc(l: ^Live, s: ^Scope, row: u32) -> (holds, ok: bool) {
 	f := l.f
@@ -162,13 +146,11 @@ live_reask :: proc(l: ^Live, s: ^Scope, row: u32) -> (holds, ok: bool) {
 	return
 }
 
-// Some more of what a question holds for, as far as `work` lets it go. True when it is all found, in l.rows.
 @(private)
 live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 	s := index_scope(&l.f.x, l.q.scope)
 	if l.job == nil {
 		if !pred_hard(&l.q.where_) {
-			// The index says it all, at once.
 			match_keys_destroy(&l.match_keys)
 			set_destroy(&l.rows)
 			l.rows = pred_rows(s, &l.q.where_)
@@ -179,8 +161,6 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 			return false
 		}
 		if l.restarts >= MAX_RESTARTS {
-			// Continuing changes kept cutting jobs short: finish once in full so the question is not starved forever,
-			// then go back to bounded turns.
 			e: Eval
 			eval_begin(&e, s, &l.q.where_)
 			defer eval_destroy(&e)
@@ -218,8 +198,6 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 		eval_destroy(&j.eval)
 		j.done = true
 	}
-	// Those that changed while it was being found, asked again: one at a time, keeping `j.rows` and carrying any
-	// remaining `j.changed` forward into later turns' budgets.
 	for j.changed.count > 0 {
 		if work^ <= 0 {
 			return false
@@ -242,7 +220,6 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 		j.drain_work += used
 		if !ok {
 			if work_before == EVAL_STEP || j.drain_work > max(j.eval_work, EVAL_STEP) {
-				// Even a full turn's budget was not enough for one row, or draining has cost more than finding afresh.
 				job_drop(l)
 				l.restarts += 1
 			}
@@ -270,7 +247,6 @@ live_evaluate :: proc(l: ^Live, work: ^int) -> bool {
 	return true
 }
 
-// Lets go of a question's being found a few rows a turn: as when what it asks of is being made again.
 @(private)
 job_drop :: proc(l: ^Live) {
 	if j := l.job; j != nil {
@@ -315,7 +291,6 @@ finder_close :: proc(f: ^Finder) {
 	f^ = {}
 }
 
-// How many questions a session, or a device, has asked.
 @(private)
 finder_many :: proc(f: ^Finder, s: ^zsp.Session, device: zsp.Key32) -> (many: int) {
 	for l in f.live {
@@ -324,7 +299,6 @@ finder_many :: proc(f: ^Finder, s: ^zsp.Session, device: zsp.Key32) -> (many: in
 	return
 }
 
-// A message from a client. False if it makes no sense.
 finder_asked :: proc(f: ^Finder, s: ^zsp.Session, type: u8, payload: []byte) -> bool {
 	r := zsp.Reader{buf = payload}
 	id := zsp.read_varint(&r)
@@ -340,12 +314,9 @@ finder_asked :: proc(f: ^Finder, s: ^zsp.Session, type: u8, payload: []byte) -> 
 		l := new(Live)
 		l.f, l.id, l.session, l.once = f, id, s, type == FETCH
 		if live_start(l, r.buf[r.pos:]) && old != nil {
-			// The client holds what was shown until it is answered anew.
 			l.shown, old.shown = old.shown, nil
 			l.lives, old.lives = old.lives, nil
 			if l.far.source != nil {
-				// And what was watched of the answer from afar, until the next replaces it. (Asked of nobody, it is let
-				// go of with the question it was of.)
 				l.far.keys, old.far.keys = old.far.keys, nil
 				l.far.before, old.far.call = old.far.call, 0
 			}
@@ -355,7 +326,6 @@ finder_asked :: proc(f: ^Finder, s: ^zsp.Session, type: u8, payload: []byte) -> 
 			live_free(old)
 		}
 	case UNASK:
-		// Said back, since until then its rows are held, and an answer may count on that.
 		if l := live_find(f, s, id); l != nil {
 			live_free(l)
 		}
@@ -387,14 +357,13 @@ live_start :: proc(l: ^Live, source: []byte) -> bool {
 		l.far.source = slice.clone(source)
 	}
 	if len(f.x.scopes) == 0 {
-		index_follow(&f.x) // begins from here. Otherwise it is followed a little at a time
+		index_follow(&f.x)
 	}
 	query_prepare(&f.x, &l.q)
 	query_uses(&l.q, 1)
 	live_place(l)
 	l.renew = true
 	if f.x.tailing && query_ready(&f.x, &l.q) {
-		// Where another asks the same, in whatever order and whatever part of it, it is known already which.
 		for other in f.live {
 			if other != l && other.ready && !other.renew && !other.far.have && string(other.q.which) == string(l.q.which) {
 				l.rows = set_clone(&other.rows)
@@ -422,20 +391,18 @@ live_start :: proc(l: ^Live, source: []byte) -> bool {
 	return true
 }
 
-// A partial replica asks. It is answered, later, by a full one.
 finder_called :: proc(f: ^Finder, call: u64, device: zsp.Key32, body: []byte) {
 	append(&f.calls, Called{call, device, slice.clone(body)})
 }
 
-// Something is said in a call, by whoever is at its other end.
 finder_flow :: proc(f: ^Finder, call: u64, kind: zsp.Flow, payload: []byte) {
 	for l in f.live {
 		if l.call == call {
 			#partial switch kind {
 			case .End, .Fault, .Cancel:
-				l.call = 0 // it is let go of when next gone over
+				l.call = 0
 			case .Credit:
-				l.stale = true // what there was no room for can be said
+				l.stale = true
 			}
 			return
 		}
@@ -492,7 +459,6 @@ finder_again :: proc(f: ^Finder, s: ^zsp.Session) {
 	}
 }
 
-// Whether an answer a session has is showing a row.
 finder_shows :: proc(f: ^Finder, s: ^zsp.Session, row: zsp.Id) -> bool {
 	for l in f.live {
 		if l.session == s && slice.contains(l.shown[:], row) {
@@ -502,7 +468,6 @@ finder_shows :: proc(f: ^Finder, s: ^zsp.Session, row: zsp.Id) -> bool {
 	return false
 }
 
-// A client may ask about scopes it may read, in every part of a question.
 @(private)
 live_allowed :: proc(l: ^Live) -> bool {
 	may :: proc(l: ^Live, scope: zsp.Scope) -> bool {
@@ -522,7 +487,6 @@ live_allowed :: proc(l: ^Live) -> bool {
 	return may(l, l.q.scope) && parts(l, &l.q.where_)
 }
 
-// Finds the value a question turns on, if there is one.
 @(private)
 live_place :: proc(l: ^Live) {
 	f := l.f
@@ -635,8 +599,6 @@ live_free :: proc(l: ^Live) {
 	free(l)
 }
 
-// ---------------------------------------------------------------- what changes
-
 @(private)
 finder_before :: proc(data: rawptr, s: ^Scope, row: u32) {
 	f := (^Finder)(data)
@@ -661,7 +623,6 @@ finder_after :: proc(data: rawptr, s: ^Scope, row: u32, id: zsp.Id, slots: ^Slot
 	append(&f.changed, Changed{s, row, id, slots^, gone})
 }
 
-// A batch has been gone over: questions are asked of the rows in it.
 @(private)
 finder_done :: proc(data: rawptr) {
 	f := (^Finder)(data)
@@ -686,7 +647,6 @@ finder_done :: proc(data: rawptr) {
 					}
 				}
 			}
-			// Those it may have been in, and is in no longer.
 			for a in f.before[c.row] {
 				for l in f.by_value[a] {
 					live_changed(l, &c)
@@ -709,7 +669,7 @@ live_changed :: proc(l: ^Live, c: ^Changed) {
 	affects := c.gone || slots_overlap(c.slots, l.q.where_.slots)
 	if l.job != nil {
 		if affects {
-			set_add(&l.job.changed, c.row) // asked again once it is found
+			set_add(&l.job.changed, c.row)
 		}
 		return
 	}
@@ -723,8 +683,6 @@ live_changed :: proc(l: ^Live, c: ^Changed) {
 		return
 	}
 	if l.judged != l.f.batch {
-		// What it asks of may be being made again, and what is in it now mean nothing: answered afresh. (Once a batch,
-		// which nothing is made again during.)
 		if !query_ready(&l.f.x, &l.q) {
 			l.renew = true
 			return
@@ -736,7 +694,7 @@ live_changed :: proc(l: ^Live, c: ^Changed) {
 	if !c.gone {
 		ok: bool
 		if now, ok = live_reask(l, c.s, c.row); !ok {
-			l.renew = true // too costly to ask again row by row: found afresh, a little at a time
+			l.renew = true
 			return
 		}
 	}
@@ -746,7 +704,6 @@ live_changed :: proc(l: ^Live, c: ^Changed) {
 		set_remove(&l.rows, c.row)
 	}
 	l.moved ||= now && c.slots[0] & 0xffff != 0
-	// Where it stands among the others, or what they come to, may have changed all the same.
 	l.stale ||= l.moved || now != was || (now && live_ordered(l, c))
 }
 
@@ -776,11 +733,9 @@ live_ordered :: proc(l: ^Live, c: ^Changed) -> bool {
 	return false
 }
 
-// Asks a question again of the rows it may hold for, or not, because of others that have changed.
 @(private)
 live_touched :: proc(l: ^Live) {
 	if l.job != nil {
-		// Asked again once it is found; or, where they are as many as all, it is found afresh.
 		if !pred_touched(l.f, index_scope(&l.f.x, l.q.scope), &l.q.where_, &l.job.changed) {
 			job_drop(l)
 			l.restarts += 1
@@ -791,7 +746,6 @@ live_touched :: proc(l: ^Live) {
 		return
 	}
 	if l.judged != l.f.batch {
-		// What it joins may be being made again, as what it asks of may: answered afresh, as live_changed has it.
 		if !query_ready(&l.f.x, &l.q) {
 			l.renew = true
 			return
@@ -811,7 +765,7 @@ live_touched :: proc(l: ^Live) {
 		was := set_has(&l.rows, row)
 		now, ok := live_reask(l, s, row)
 		if !ok {
-			l.renew = true // as live_changed
+			l.renew = true
 			return
 		}
 		now &&= set_has(&s.all, row)
@@ -824,8 +778,6 @@ live_touched :: proc(l: ^Live) {
 	}
 }
 
-// The rows a predicate reaches what has changed from, by what they refer to or what refers to them. False if they are so
-// many that it is as well asked of all.
 @(private)
 pred_touched :: proc(f: ^Finder, s: ^Scope, p: ^Pred, out: ^Set) -> bool {
 	if p.op != .Ref && p.op != .Back {
@@ -892,7 +844,6 @@ pred_touched :: proc(f: ^Finder, s: ^Scope, p: ^Pred, out: ^Set) -> bool {
 @(private)
 TOUCHED :: #config(ZSP_FIND_TOUCHED, 64)
 
-// The columns by which some live question asks what refers to a row.
 @(private)
 finder_backs :: proc(f: ^Finder) {
 	look :: proc(f: ^Finder, p: ^Pred) {
@@ -911,15 +862,14 @@ finder_backs :: proc(f: ^Finder) {
 	}
 }
 
-ANSWER_MOST :: zsp.CALL_WINDOW - 16 // bytes, short of what a question's id may take
+ANSWER_MOST :: zsp.CALL_WINDOW - 16
 
-UNWRITTEN :: 5 * time.Second // between attempts to make an index there is no writing
+UNWRITTEN :: 5 * time.Second
 
-PACE :: 9 // an answer that took so long is let be for so many times as long,
-PACE_OVER :: time.Millisecond // if it took that,
-PACE_MOST :: 2 * time.Second // and for no longer
+PACE :: 9
+PACE_OVER :: time.Millisecond
+PACE_MOST :: 2 * time.Second
 
-// What was kept of the index cannot be trusted, or not be had: it is made again, and everything asked of that.
 @(private)
 finder_remake :: proc(f: ^Finder) {
 	for _, list in f.by_value {
@@ -946,7 +896,6 @@ finder_remake :: proc(f: ^Finder) {
 	}
 }
 
-// Does some of what there is to do, and says whatever follows from it. True when there is nothing left.
 finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 	f.spare = CHANGED_STEP
 	for c in f.calls {
@@ -1004,7 +953,6 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 	}
 	level := !local || index_step(&f.x, budget)
 	for l in f.live {
-		// A column may be being made again, and what was asked of it meanwhile means nothing.
 		l.renew ||= l.ready && !query_ready(&f.x, &l.q)
 	}
 	if f.x.failed {
@@ -1015,16 +963,16 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 	}
 	now := time.tick_now()
 	work, more, starved := EVAL_STEP, false, false
-	worked := make([dynamic]^Live, context.temp_allocator) // asked of rows this turn
+	worked := make([dynamic]^Live, context.temp_allocator)
 	for l in f.live {
 		if l.far.have || (l.once && l.far.call != 0) {
-			continue // another answers
+			continue
 		}
 		if l.session != nil && zsp.session_held(l.session) {
-			continue // nothing is said to it while a roster is kept that may let it read less: answered once it is
+			continue
 		}
 		if l.once && len(l.far.near) > 0 && !l.far.sure {
-			continue // once what it is about is had, and confirmed
+			continue
 		}
 		if f.pace && (l.stale || l.renew) && time.tick_diff(now, l.due) > 0 {
 			if w, some := f.wake.?; !some || time.tick_diff(l.due, w) > 0 {
@@ -1037,7 +985,7 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 		}
 		if !l.ready || l.renew {
 			if !index_level(&f.x) || !query_ready(&f.x, &l.q) {
-				job_drop(l) // what it was found of may mean nothing once that is made again
+				job_drop(l)
 				if !l.ready {
 					answer_wait(l)
 				}
@@ -1049,7 +997,7 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 				append(&worked, l)
 			}
 			if !found {
-				more = true // and the old answer stands until then
+				more = true
 				starved ||= work == before
 				continue
 			}
@@ -1066,8 +1014,6 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 		}
 	}
 	if starved {
-		// Those that left others nothing this turn go after them in the next, so that each question, whoever asks it,
-		// has its turn: one asker's many cannot keep another's waiting.
 		for l in worked {
 			for x, i in f.live {
 				if x == l {
@@ -1080,7 +1026,7 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 	}
 	#reverse for l in f.live {
 		if l.session != nil && zsp.session_held(l.session) && !l.session.closing {
-			continue // told once the roster is kept
+			continue
 		}
 		if l.over {
 			answer_flag(l, {faulty = true})
@@ -1091,8 +1037,6 @@ finder_run :: proc(f: ^Finder, budget := 500) -> bool {
 	}
 	return level && !more && !f.x.failed
 }
-
-// ---------------------------------------------------------------- answers
 
 @(private)
 flag_byte :: proc(f: Answer_Flags) -> u8 {
@@ -1114,7 +1058,6 @@ answer_begin :: proc(l: ^Live, w: ^[dynamic]byte, flags: Answer_Flags) {
 	append(w, flag_byte(flags))
 }
 
-// False if there is not yet room to.
 @(private)
 answer_post :: proc(l: ^Live, w: []byte) -> bool {
 	if l.session != nil {
@@ -1128,7 +1071,6 @@ answer_post :: proc(l: ^Live, w: []byte) -> bool {
 	return true
 }
 
-// How much of what it needs is made, in hundredths.
 @(private)
 answer_wait :: proc(l: ^Live) {
 	s := index_scope(&l.f.x, l.q.scope)
@@ -1150,15 +1092,13 @@ answer_wait :: proc(l: ^Live) {
 	}
 	l.waited = done
 	delete(l.said)
-	l.said = nil // which the client has put by
+	l.said = nil
 	w := make([dynamic]byte, context.temp_allocator)
 	answer_begin(l, &w, {waiting = true})
 	append(&w, u8(min(done, 99)))
 	answer_post(l, w[:])
 }
 
-// id varint, flags, how many rows there are in all, where the first shown comes, and the rows shown in order; then
-// what each total comes to. Rows not shown before are sent, whole, ahead of it.
 @(private)
 answer_send :: proc(l: ^Live) {
 	f := l.f
@@ -1173,7 +1113,7 @@ answer_send :: proc(l: ^Live) {
 	zsp.write_varint(&w, u64(len(page)))
 	for hit in page {
 		if l.session == nil {
-			zsp.write_key(&w, live_key(l, hit.id)) // so that it can be watched there
+			zsp.write_key(&w, live_key(l, hit.id))
 			continue
 		}
 		zsp.write_u64(&w, hit.id[0])
@@ -1197,7 +1137,7 @@ answer_send :: proc(l: ^Live) {
 	}
 	if f.x.failed {
 		l.stale = true
-		return // none of it may be so
+		return
 	}
 	if len(w) > ANSWER_MOST {
 		l.over = true
@@ -1227,7 +1167,7 @@ answer_say :: proc(l: ^Live, ids: []zsp.Id, w: []byte) {
 		}
 	}
 	if !answer_post(l, w) {
-		return // credit will come, and whatever is so by then is said
+		return
 	}
 	clear(&l.shown)
 	append(&l.shown, ..ids)
@@ -1236,7 +1176,6 @@ answer_say :: proc(l: ^Live, ids: []zsp.Id, w: []byte) {
 	l.done = l.once
 }
 
-// Where a row is, or if nowhere, somewhere it never will be.
 @(private)
 live_key :: proc(l: ^Live, id: zsp.Id) -> zsp.Key {
 	places := zsp.row_places(&l.f.n.store, id)
@@ -1245,8 +1184,6 @@ live_key :: proc(l: ^Live, id: zsp.Id) -> zsp.Key {
 	}
 	return {id[0] & 0xffff_ffff_0000_0000, 0, 0, id[0], id[1]}
 }
-
-// ---------------------------------------------------------------- answers from afar
 
 @(private)
 far_run :: proc(l: ^Live) {
@@ -1258,8 +1195,6 @@ far_run :: proc(l: ^Live) {
 		}
 		far_drop(l)
 	}
-	// An answer given up on is so before another is asked: so that, in the same turn, another is, or what was fetched
-	// is watched for it, rather than what is held being said to be the answer.
 	if far.next != nil {
 		next := far.next
 		far.next = nil
@@ -1267,7 +1202,7 @@ far_run :: proc(l: ^Live) {
 		r := zsp.Reader{buf = next}
 		flags := Answer_Flags(zsp.read_u8(&r))
 		switch {
-		case flags == {waiting = true}: // what is here will do until it is done
+		case flags == {waiting = true}:
 		case u8(flags) > 1 || !far_sound(l, r) || !far_wants(l, &r):
 			zsp.node_flow(f.n, far.call, .Cancel)
 			far.call = 0
@@ -1280,8 +1215,6 @@ far_run :: proc(l: ^Live) {
 		}
 	}
 	if far.due && l.once && far_missing(l) {
-		// It named a row where a full replica says there is none: it will not come there, and the answer is not one. (An
-		// answer that stays is put right by the next, as what is here is said meanwhile: it is waited for.)
 		zsp.node_flow(f.n, far.call, .Cancel)
 		far.call = 0
 		append(&far.tried, far.device)
@@ -1290,7 +1223,7 @@ far_run :: proc(l: ^Live) {
 	reach := zsp.node_reach(f.n)
 	#reverse for device, i in far.tried {
 		if !slice.contains(reach, device) {
-			unordered_remove(&far.tried, i) // it may come back otherwise minded
+			unordered_remove(&far.tried, i)
 		}
 	}
 	if far.call == 0 {
@@ -1305,12 +1238,12 @@ far_run :: proc(l: ^Live) {
 		}
 	}
 	if far.call == 0 && !far.have && len(far.keys) > 0 {
-		far_drop(l) // what was watched of an answer from afar that nobody is now asked to put right
+		far_drop(l)
 	}
 	if far.have {
-		near_drop(l) // another answers, and what was fetched for the question is held no longer than anything
+		near_drop(l)
 	} else {
-		near_run(l, start = far.call == 0) // and while one is being asked, whether what was fetched is still confirmed
+		near_run(l, start = far.call == 0)
 	}
 	far_past(l)
 	if far.call != 0 && far.spent > 0 {
@@ -1319,14 +1252,12 @@ far_run :: proc(l: ^Live) {
 		zsp.node_flow(f.n, far.call, .Credit, w[:])
 		far.spent = 0
 	}
-	// Said only once the session may be told: while a roster that may let it read less is kept, it waits, still due.
 	if far.due && far_whole(l) && (l.session == nil || !zsp.session_held(l.session)) {
 		far.due, far.have = false, true
 		far_say(l)
 	}
 }
 
-// Whether a row of an answer from afar is not where it was said to be, as a full replica has confirmed.
 @(private)
 far_missing :: proc(l: ^Live) -> bool {
 	for k in l.far.keys {
@@ -1340,27 +1271,22 @@ far_missing :: proc(l: ^Live) -> bool {
 	return false
 }
 
-// Nobody to ask can read, but what it is about may be had from one that holds everything, as a relay does: the lists
-// the question names, whole, so that it is answered here, as it would be there. A question that names none is about
-// all of a scope, and is answered from what is held, and said to be.
 @(private)
 near_run :: proc(l: ^Live, start: bool) {
 	f, far := l.f, &l.far
 	if far.unfetchable || !zsp.node_fetches(f.n, l.q.scope) {
-		near_drop(l) // nobody to fetch from: what is held is the answer, and a Fetch is given it
+		near_drop(l)
 		return
 	}
 	if len(far.near) == 0 {
 		list, named := query_list(&l.q)
 		if !start || !named || !zsp.session_wants(l.session, zsp.list_lo(list), zsp.list_hi(list), true) {
-			return // no more may be watched: what is held is the answer, as it would be with nobody to ask
+			return
 		}
 		append(&far.near, list)
 	}
 }
 
-// Whether what was fetched is confirmed, and all of it found: then, and only then, an answer is settled, for it is the
-// whole answer. Looked at once what has come has been found, so that what is still coming does not unsettle it.
 @(private)
 near_check :: proc(l: ^Live) {
 	far := &l.far
@@ -1371,8 +1297,6 @@ near_check :: proc(l: ^Live) {
 	for list in far.near {
 		wanted, confirmed, pending := zsp.session_wanted(l.session, zsp.list_lo(list), zsp.list_hi(list))
 		if !confirmed && !pending && l.once {
-			// Refused, or nobody asked could be: it will not come, and a Fetch is answered with what is held. A question
-			// that stays asked goes on wanting it, and has it once one who will is reached.
 			far.unfetchable = true
 			near_drop(l)
 			return
@@ -1381,7 +1305,7 @@ near_check :: proc(l: ^Live) {
 	}
 	if sure != far.sure {
 		far.sure = sure
-		l.stale = true // said again, and so whether it is settled
+		l.stale = true
 	}
 }
 
@@ -1398,7 +1322,6 @@ near_drop :: proc(l: ^Live) {
 	}
 }
 
-// Whether an answer from afar, past its flags, is one to what was asked.
 @(private)
 far_sound :: proc(l: ^Live, r: zsp.Reader) -> bool {
 	MAX_COUNT :: u64(1 << 53) - 1
@@ -1433,7 +1356,6 @@ far_sound :: proc(l: ^Live, r: zsp.Reader) -> bool {
 			if r.bad || count > MAX_COUNT {
 				return false
 			}
-			// As long as a value of its kind is.
 			v := zsp.read_bytes(&r)
 			switch a.col.kind {
 			case .Bytes, .Fold, .Words, .Author:
@@ -1449,10 +1371,9 @@ far_sound :: proc(l: ^Live, r: zsp.Reader) -> bool {
 	return !r.bad && r.pos == len(r.buf) && len(r.buf) <= ANSWER_MOST
 }
 
-// Reads where the rows of an answer are, and wants what is there.
 @(private)
 far_wants :: proc(l: ^Live, r: ^zsp.Reader) -> bool {
-	_, _ = zsp.read_varint(r), zsp.read_varint(r) // how many in all, and where these come among them
+	_, _ = zsp.read_varint(r), zsp.read_varint(r)
 	n := int(min(zsp.read_varint(r), MAX_LIMIT + 1))
 	if r.bad || n > MAX_LIMIT {
 		return false
@@ -1469,7 +1390,6 @@ far_wants :: proc(l: ^Live, r: ^zsp.Reader) -> bool {
 		append(&keys, k)
 		new[k], rows[zsp.key_row(k)] = true, true
 	}
-	// Only what is wanted is said to be, so that what is let go of is this answer's alone.
 	had := make([dynamic]zsp.Key, 0, n)
 	for k in l.far.keys {
 		if k in new {
@@ -1485,7 +1405,7 @@ far_wants :: proc(l: ^Live, r: ^zsp.Reader) -> bool {
 		if k in new {
 			if !zsp.session_wants(l.session, k, zsp.key_next(k), true) {
 				delete(keys)
-				return false // no more may be watched, and so the rows would never come: as if nobody could answer
+				return false
 			}
 			append(&l.far.keys, k)
 		}
@@ -1495,15 +1415,12 @@ far_wants :: proc(l: ^Live, r: ^zsp.Reader) -> bool {
 	return true
 }
 
-// Whether all the rows of an answer are here. One that moves or goes before it comes is answered for anew, and one
-// that is nowhere never comes.
 @(private)
 far_whole :: proc(l: ^Live) -> bool {
 	for k in l.far.keys {
 		if zsp.row_places(&l.f.n.store, zsp.key_row(k)).count == 0 && !zsp.is_graveyard(zsp.key_list(k)) {
 			return false
 		}
-		// What is held of it may be old. An answer that stays is put right; one that does not has to be right.
 		if l.once && zsp.session_awaits(l.session, k) {
 			return false
 		}
@@ -1528,11 +1445,10 @@ far_say :: proc(l: ^Live) {
 		zsp.write_u64(&w, id[1])
 	}
 	append(&w, ..r.buf[r.pos:])
-	live_wants(l, nil) // the places themselves are
+	live_wants(l, nil)
 	answer_say(l, ids, w[:])
 }
 
-// Only now that what replaces it has been asked: it may be answered from what was found for that.
 @(private)
 far_past :: proc(l: ^Live) {
 	if l.far.before != 0 {
@@ -1541,7 +1457,6 @@ far_past :: proc(l: ^Live) {
 	}
 }
 
-// What was answered from afar is no longer known to be so.
 @(private)
 far_drop :: proc(l: ^Live) {
 	far := &l.far
@@ -1565,8 +1480,6 @@ far_drop :: proc(l: ^Live) {
 
 LIVE_LISTS :: 16
 
-// Asks for live text where the rows about to be shown are: a stretch of each list they are in, or where those are
-// many, one of everything between.
 @(private)
 live_wants :: proc(l: ^Live, page: []zsp.Id) {
 	same := len(page) == len(l.shown) && !l.moved
@@ -1604,7 +1517,6 @@ live_wants :: proc(l: ^Live, page: []zsp.Id) {
 	if count > LIVE_LISTS {
 		want[0], count = all, 1
 	}
-	// What was asked for already will do, unless it is of much else.
 	#reverse for old, i in l.lives {
 		keep := false
 		for w, j in want[:count] {
@@ -1621,7 +1533,7 @@ live_wants :: proc(l: ^Live, page: []zsp.Id) {
 		}
 	}
 	for w in want[:count] {
-		if zsp.session_wants(l.session, w[0], w[1]) { // else no more may be watched, and none of it is to come
+		if zsp.session_wants(l.session, w[0], w[1]) {
 			append(&l.lives, w)
 		}
 	}

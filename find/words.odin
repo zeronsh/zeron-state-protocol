@@ -4,10 +4,7 @@ import "core:unicode"
 import "core:unicode/utf8"
 import "../zsp"
 
-// Words, as they are looked for: without case, without the marks over common letters, and where a script
-// writes no spaces, in pairs of characters.
-
-WORD_MAX :: 64 // bytes of a word that count
+WORD_MAX :: 64
 
 Word :: struct {
 	bytes: [WORD_MAX]byte,
@@ -17,8 +14,8 @@ Word :: struct {
 Words :: struct {
 	s:    []byte,
 	pos:  int,
-	last: rune, // of an unspaced script, when there was one just before
-	lone: bool, // and it has not yet been in a pair
+	last: rune,
+	lone: bool,
 }
 
 words :: proc(s: []byte) -> Words {
@@ -35,7 +32,6 @@ is_mark :: proc(r: rune) -> bool {
 	return r >= 0x300 && r <= 0x36f
 }
 
-// Scripts written without spaces between words.
 @(private)
 is_unspaced :: proc(r: rune) -> bool {
 	switch r {
@@ -45,7 +41,6 @@ is_unspaced :: proc(r: rune) -> bool {
 	return false
 }
 
-// À Á Â Ã Ä Å Æ Ç …, from 0xc0, as what they are without their marks; a dot where they are not that.
 @(private)
 LATIN :: "AAAAAA.CEEEEIIII.NOOOOO.OUUUUY..aaaaaa.ceeeeiiii.nooooo.ouuuuy.yAaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIi..JjKk.LlLlLlLlLlNnNnNn...OoOoOo..RrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZz."
 
@@ -61,7 +56,7 @@ rune_fold :: proc(r: rune) -> rune {
 			r = rune(c)
 		}
 	case r >= 0xff01 && r <= 0xff5e:
-		r -= 0xfee0 // full width
+		r -= 0xfee0
 	}
 	return unicode.to_lower(r)
 }
@@ -108,7 +103,6 @@ words_next :: proc(it: ^Words) -> (w: Word, ok: bool) {
 		for it.pos < len(it.s) {
 			r, n = utf8.decode_rune(it.s[it.pos:])
 			inside := is_word(r) && !is_unspaced(r)
-			// An apostrophe between letters is not the end of the word, and not a part of it.
 			if (r == '\'' || r == 0x2019) && it.pos + n < len(it.s) {
 				next, _ := utf8.decode_rune(it.s[it.pos + n:])
 				if is_word(next) && !is_unspaced(next) {
@@ -137,7 +131,6 @@ words_next :: proc(it: ^Words) -> (w: Word, ok: bool) {
 	return
 }
 
-// Text without case or marks, for comparing.
 fold :: proc(s: []byte, into: ^[dynamic]byte) {
 	for pos := 0; pos < len(s); {
 		if s[pos] < 128 {
@@ -147,7 +140,7 @@ fold :: proc(s: []byte, into: ^[dynamic]byte) {
 		}
 		r, n := utf8.decode_rune(s[pos:])
 		if r == utf8.RUNE_ERROR && n == 1 {
-			append(into, s[pos]) // not text, and left as it is
+			append(into, s[pos])
 		} else if !is_mark(r) {
 			b, m := utf8.encode_rune(rune_fold(r))
 			append(into, ..b[:m])
@@ -156,7 +149,6 @@ fold :: proc(s: []byte, into: ^[dynamic]byte) {
 	}
 }
 
-// Bytes as a value of a column.
 @(require_results)
 bytes_value :: proc(s: []byte) -> (v: Value) {
 	long: bool
@@ -167,12 +159,10 @@ bytes_value :: proc(s: []byte) -> (v: Value) {
 	return
 }
 
-// The first sixteen bytes, as a key; and whether that is not all there is to it.
 @(require_results)
 bytes_key :: proc(s: []byte) -> (k: Key, long: bool) {
 	b: [16]byte
 	n := copy(b[:], s)
-	// Trailing zeroes look like the end.
 	long = len(s) > 16 || (n > 0 && s[n - 1] == 0)
 	return {zsp.get_u64(b[:]), zsp.get_u64(b[8:])}, long
 }

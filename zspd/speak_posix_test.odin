@@ -13,11 +13,8 @@ import "../pipe"
 import "../zsp"
 
 @(private = "file")
-interruptions: int // atomic
+interruptions: int
 
-// An admin command waiting for the node running here to answer may be interrupted by a signal, as by a handler without
-// SA_RESTART, or on Linux by being stopped and started again (Ctrl+Z, fg): it waits on for the answer, rather than
-// taking the interruption for none and the node for one that did not hear it.
 @(test)
 speak_waits_through_signals :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -32,7 +29,6 @@ speak_waits_through_signals :: proc(t: ^testing.T) {
 	testing.expect(t, host.save(in_dir(dir, "address"), transmute([]byte)net.endpoint_to_string(at, context.temp_allocator)))
 	testing.expect(t, host.save(in_dir(dir, "token"), transmute([]byte)string("token")))
 
-	// A node that answers once it has heard the greeting, a while after.
 	node := thread.create_and_start_with_poly_data(listener, proc(listener: net.TCP_Socket) {
 		client, _, aerr := net.accept_tcp(listener)
 		if aerr != nil {
@@ -50,7 +46,7 @@ speak_waits_through_signals :: proc(t: ^testing.T) {
 		append(&answer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
 		pipe.ws_put(&answer, .Binary, frames[:], false)
 		net.send_tcp(client, answer[:])
-		net.recv_tcp(client, buf[:]) // until the command lets go
+		net.recv_tcp(client, buf[:])
 	})
 
 	sa: posix.sigaction_t
@@ -63,7 +59,7 @@ speak_waits_through_signals :: proc(t: ^testing.T) {
 	defer posix.sigaction(.SIGUSR2, &was, nil)
 	Interrupter :: struct {
 		target: posix.pthread_t,
-		done:   bool, // atomic
+		done:   bool,
 	}
 	it := Interrupter{target = posix.pthread_self()}
 	interrupter := thread.create_and_start_with_poly_data(&it, proc(it: ^Interrupter) {

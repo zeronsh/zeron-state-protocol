@@ -1,8 +1,3 @@
-// Web devices against a zspd device through the relay as Rivet actors, held to web/test/live.ts as they are through
-// zspd's relay and the Durable Object (web/test/end_to_end.ts): a web device first, then a zspd device first. test.py
-// runs this, with the relay it started: `RELAY_KEY=… RELAY_URL=… node relay/rivet/web.ts`, RELAY_URL being the relay's
-// front (test.py's Rivet.url), to which each device adds its space, as to any relay.
-
 import { join } from "node:path";
 import { Client } from "../../web/src/client.ts";
 import type { Connect, Wire } from "../../web/src/node.ts";
@@ -13,7 +8,6 @@ import { cleanUp, eventually, exists, node, stopAll, TMP, token, zspd, zspdConne
 const relay = { key: process.env.RELAY_KEY ?? "", url: process.env.RELAY_URL ?? "" };
 if (!/^[0-9a-f]{64}$/.test(relay.key) || !relay.url) throw new Error("say the relay: RELAY_KEY and RELAY_URL");
 
-// Pipes that can be broken, as a crash of the pipe breaks them: as web/test/end_to_end.ts has them.
 class Pipes {
   #open = new Set<{ wire: Wire; closed: () => void }>();
 
@@ -42,9 +36,6 @@ class Pipes {
   }
 }
 
-// A space as live.ts wants it, of a zspd device and a web device, `first` being a's: scope 1, and scope 2 signed, in
-// which b may vouch; a goes by "ann" and b by "bob". As web/test/end_to_end.ts's space() makes it: the owner is zspd's,
-// and is a when zspd's is first, and else runs only to tell the others who belongs.
 async function space(name: string, first: "web" | "zspd") {
   const owner = join(TMP, name + "-owner");
   const sid = zspd("create", owner);

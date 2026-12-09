@@ -12,77 +12,35 @@ import "core:time"
 import "libs:odinlibs/async"
 import "libs:odinlibs/nbio"
 
-/*
-The front: a relay address with no credential in it. Rivet's gateway lets nobody in without a token, and a self-hosted
-engine (rivetdev/engine 3.1.2) has none that is good only for connecting and lasts: its admin token can list every
-space's actor and destroy it, and the JWTs it mints, which can be held to the gateway alone, last a day at most. A
-space's relay address is in its roster, which every member of the space holds, and keeps.
-
-So the relay takes devices' connections itself, at `ws://<front>/<space>` as zspd's relay does, and passes each to the
-gateway with the token it serves the engine with, which never leaves it. What reaches the engine is the front's own
-request and nothing of the device's but the WebSocket's: the front reads the device's request whole and judges it
-strictly (a WebSocket upgrade as RFC 6455 has it, for exactly `/<space>`, nothing after it, no byte a header may not
-hold), makes a request of its own naming the space's actor in the relay's namespace and pool, and reads the engine's
-answer: only once the engine has switched to the WebSocket does it pass what either end says to the other. Interim
-answers before it are let go of; any other final answer is passed back if it can be whole (a 502 of the front's own if
-not), and the connection ends, so that nothing a device sends is ever read by the engine as a request of its own. It
-answers `GET /` with the relay's key, as the relay on Durable Objects does, and anything that names no space with 404,
-so that a key that is no space's never reaches the engine.
-
-Every connection costs two descriptors and an actor's attention, and a valid key is anyone's to make up, so the front is
-where connections are bounded: so many at once in all (FRONT_MOST) and from one address (FRONT_PER_CLIENT), so many
-spaces connected to from one address within a minute (FRONT_SPACES_PER_MINUTE), and a request said within FRONT_HEAD_MS.
-Told to stop, it takes no more, and those it has go on until the program ends.
-
-The engine is reached as RIVET_ENDPOINT says, its name looked up at each connection (an IPv4 address if it has one, else
-an IPv6 one), over plain HTTP: the front belongs where the relay's own connection to the engine is, beside it. Devices
-reach the front over plain WebSockets, as they do zspd's relay; what they say is sealed to the relay's key whatever
-carries it. Put TLS before it for browsers on https pages, as for zspd's.
-*/
-
 Front :: struct {
 	listen:     net.Endpoint,
-	engine:     string, // RIVET_ENDPOINT: http://host:port, perhaps with a path
+	engine:     string,
 	token:      string,
 	namespace:  string,
 	pool:       string,
-	key:        [32]byte, // the relay's, which GET / answers
-	most:       int, // connections at once, in all: 0 for FRONT_MOST
-	per_client: int, // and from one address: 0 for FRONT_PER_CLIENT
-	spaces_per_minute: int, // distinct spaces one client may connect to within a minute: 0 for FRONT_SPACES_PER_MINUTE, below 0 for any number
-	all_spaces_per_minute: int, // and all of them: 0 for FRONT_ALL_SPACES_PER_MINUTE, below 0 for any number
-	files:      int, // descriptors the process may have open (RLIMIT_NOFILE), which hold `most` lower: 0 for unknown
-	trusted:    []Trusted, // proxies whose connections begin with the PROXY protocol's header, saying whose they are (FRONT_TRUSTED)
-	stop:       Maybe(net.TCP_Socket), // readable once the program is told to stop: the front then takes no more, and says a byte on it once its listener is closed
-	// front_listen's:
+	key:        [32]byte,
+	most:       int,
+	per_client: int,
+	spaces_per_minute: int,
+	all_spaces_per_minute: int,
+	files:      int,
+	trusted:    []Trusted,
+	stop:       Maybe(net.TCP_Socket),
 	listener:   net.TCP_Socket,
 	upstream:   Upstream,
 	counts:     ^Front_Counts,
-	spaces:     ^Space_Rate, // nil if no number of spaces is held
+	spaces:     ^Space_Rate,
 }
 
-// Most a request's head may be, from a device, or an answer's, from the engine.
 FRONT_HEAD_MOST :: 16 << 10
-// How long a device has to say its request: a WebSocket client says it at once.
 FRONT_HEAD_MS :: 5_000
-// How long the engine has to answer one, which may be starting the space's actor meanwhile.
 FRONT_ENGINE_MS :: 30_000
-// Connections at once, in all and from one client (an IPv4 address, or an IPv6 /64).
 FRONT_MOST :: 4096
 FRONT_PER_CLIENT :: 128
-// Distinct spaces one client may connect to within a minute, and all of them (see front_spaces.odin). A device connects
-// to each of its spaces, as many as FRONT_PER_CLIENT at once, and again to the same ones, which count once.
 FRONT_SPACES_PER_MINUTE :: 256
 FRONT_ALL_SPACES_PER_MINUTE :: 60_000
-// An IPv6 /48, a site's, which holds 65,536 /64s, may have as many times a client's connections and spaces.
 FRONT_NETWORK_TIMES :: 8
-// Descriptors kept for everything but the connections the front passes on, each of which takes two: the engine's
-// connection, rivet's HTTP requests, the listener, the event loops', and what the system and libcurl open. Connections
-// at once are held to (descriptors - this) / 2, so that devices holding the front full never starve the relay of its
-// engine.
 FRONT_FILES_KEPT :: 256
-// An answer of the engine's other than a 101 is passed back if its body is no longer than this; a 502 of the front's
-// own takes its place if it is.
 FRONT_ANSWER_MOST :: 64 << 10
 
 @(private)
@@ -90,25 +48,18 @@ Front_Counts :: struct {
 	mutex:     sync.Mutex,
 	total:     int,
 	by_client: map[Client_Address]int,
-	by_network: map[Client_Address]int, // IPv6 /48s'
+	by_network: map[Client_Address]int,
 }
 
-// A client's address, as an IPv6 one (IPv4's mapped).
 @(private)
 Client_Address :: [16]byte
 
-// Addresses a proxy connects from: one of `bits` leading bits of `address`'s, as an IPv6 one (IPv4's mapped, its bits
-// counted from the 96 before it), of the one family: an IPv4 block holds no IPv6 address, nor an IPv6 one an IPv4.
 Trusted :: struct {
 	address: [16]byte,
 	bits:    int,
 	v4:      bool,
 }
 
-// FRONT_TRUSTED: addresses or CIDR blocks, comma separated (10.0.0.0/8,127.0.0.1,fd00::/8). False if any is not one, as
-// written strictly: four decimal parts of an IPv4 address, with no zero leading one; an IPv6 address in hex and colons;
-// a block's length decimal, with no sign or zero leading it; nothing else, no port, no brackets. An IPv4 address written
-// as IPv6 (::ffff:10.0.0.0/104) is one, and its block no shorter than the 96 bits before it.
 parse_trusted :: proc(text: string, allocator := context.allocator) -> (trusted: []Trusted, ok: bool) {
 	list := make([dynamic]Trusted, allocator)
 	rest := text
@@ -149,14 +100,13 @@ parse_block :: proc(item: string) -> (t: Trusted, ok: bool) {
 	}
 	if is_mapped(t.address) {
 		if t.bits < 96 {
-			return {}, false // reaching past IPv4 into IPv6
+			return {}, false
 		}
 		t.v4 = true
 	}
 	return t, true
 }
 
-// An IPv4 address as written strictly: four decimal parts, each to 255, with no zero leading one.
 @(private)
 parse_ip4_strict :: proc(text: string) -> (a: net.IP4_Address, ok: bool) {
 	parts := 0
@@ -172,8 +122,6 @@ parse_ip4_strict :: proc(text: string) -> (a: net.IP4_Address, ok: bool) {
 	return a, parts == 4
 }
 
-// An IPv6 address as written strictly: hex digits and colons, and perhaps an IPv4 address (strictly) at its end;
-// nothing else, no zone, brackets or port.
 @(private)
 parse_ip6_strict :: proc(text: string) -> (a: net.IP6_Address, ok: bool) {
 	if len(text) < 2 || len(text) > 45 {
@@ -196,7 +144,6 @@ parse_ip6_strict :: proc(text: string) -> (a: net.IP6_Address, ok: bool) {
 	return net.parse_ip6_address(text)
 }
 
-// A decimal number to `most`, with no sign, and no zero leading it but 0's own.
 @(private)
 decimal :: proc(text: string, most: int) -> (n: int, ok: bool) {
 	if len(text) == 0 || len(text) > 1 && text[0] == '0' {
@@ -244,8 +191,6 @@ slice_equal :: proc(a, b: []byte) -> bool {
 	return true
 }
 
-// What FRONT_PER_CLIENT counts connections by: an IPv4 address, or an IPv6 one's /64, which one machine is given whole
-// and may take any address of.
 @(private)
 client_group :: proc(a: Client_Address) -> Client_Address {
 	a := a
@@ -257,8 +202,6 @@ client_group :: proc(a: Client_Address) -> Client_Address {
 	return a
 }
 
-// Listens where the front is to, having understood the engine's endpoint: on an async task. False, and said, if it
-// cannot.
 front_listen :: proc(f: ^Front) -> bool {
 	upstream, ok := front_engine(f.engine)
 	if !ok {
@@ -304,8 +247,6 @@ front_listen :: proc(f: ^Front) -> bool {
 	return true
 }
 
-// Serves devices until cancelled, on what front_listen made: on an async task. Told to stop (Front.stop), it takes no
-// more, and serves those it has until cancelled.
 front_serve :: proc(f: Front) {
 	accepted, err := async.chan_make(Accepted, 1, runtime.heap_allocator())
 	if err != nil {
@@ -319,8 +260,6 @@ front_serve :: proc(f: Front) {
 		watcher = async.go(front_watch_stop, stop, acceptor)
 	}
 	defer {
-		// To its end, cancelled or not: the acceptor stopped, so the listener is closed; a connection accepted that no
-		// task took closed, and let go of; and, told to stop, the program told that the listener is closed.
 		async.shield()
 		async.cancel(acceptor)
 		async.await(acceptor)
@@ -341,7 +280,6 @@ front_serve :: proc(f: Front) {
 			}
 		}
 	}
-	// Each connection a task of this one's, not the acceptor's: it goes on once the acceptor has stopped.
 	for {
 		a, recv_err := async.chan_recv(accepted)
 		if recv_err != nil {
@@ -355,10 +293,9 @@ front_serve :: proc(f: Front) {
 Accepted :: struct {
 	client:  net.TCP_Socket,
 	from:    Client_Address,
-	proxied: bool, // from a trusted proxy, and counted in all only so far
+	proxied: bool,
 }
 
-// Whether the program told the front to stop, which then stops the acceptor: front_serve, once it has, says so.
 @(private)
 front_watch_stop :: proc(stop: net.TCP_Socket, acceptor: async.Task(async.Nothing)) -> bool {
 	if async.poll(stop, .Receive) != .Ready {
@@ -369,7 +306,6 @@ front_watch_stop :: proc(stop: net.TCP_Socket, acceptor: async.Task(async.Nothin
 	return true
 }
 
-// Takes connections, as many as the bounds let in, until cancelled; then closes the listener.
 @(private)
 front_accept :: proc(f: Front, accepted: async.Chan(Accepted)) {
 	defer {
@@ -384,7 +320,6 @@ front_accept :: proc(f: Front, accepted: async.Chan(Accepted)) {
 		case nil:
 			pause = 0
 			raw := client_address(source.address)
-			// A trusted proxy's connection is counted by whose it says it is, once its PROXY header is read.
 			proxied := is_trusted(f, raw)
 			from := client_group(raw)
 			if !front_admit(f, from, by_client = !proxied) {
@@ -396,8 +331,6 @@ front_accept :: proc(f: Front, accepted: async.Chan(Accepted)) {
 				continue
 			}
 			turned_away = false
-			// What either end says goes on at once: a device's message is one small send, and waiting to fill a
-			// segment would hold it until the other end's delayed acknowledgement, some 40 ms.
 			nbio.set_socket_option(client, .TCP_Nodelay, true)
 			if async.chan_send(accepted, Accepted{client, from, proxied}) != nil {
 				front_release(f.counts, from, by_client = !proxied)
@@ -405,11 +338,7 @@ front_accept :: proc(f: Front, accepted: async.Chan(Accepted)) {
 				return
 			}
 		case .Aborted:
-			// A connection its client gave up on while it waited: the next, at once.
 		case:
-			// Cancelled (as told to stop), or interrupted at a deadline: the end. Interrupted otherwise (EINTR), or out of
-			// descriptors (EMFILE), say: the connection waits in the backlog meanwhile. Tried again after a pause that
-			// doubles, to a second, said as it begins and as it reaches a second.
 			if async.cancelled() {
 				return
 			}
@@ -437,8 +366,6 @@ client_address :: proc(address: net.Address) -> (a: Client_Address) {
 	return
 }
 
-// Counts a connection in all, and by its client (and an IPv6 one's /48) unless not (yet) known: false, counting nothing,
-// if any is full.
 @(private)
 front_admit :: proc(f: Front, from: Client_Address, by_client := true) -> bool {
 	c := f.counts
@@ -454,7 +381,6 @@ front_admit :: proc(f: Front, from: Client_Address, by_client := true) -> bool {
 	return true
 }
 
-// Counts one counted in all by its client, now known: false if that client's are full.
 @(private)
 front_admit_client :: proc(f: Front, from: Client_Address) -> bool {
 	c := f.counts
@@ -477,7 +403,6 @@ front_release :: proc(c: ^Front_Counts, from: Client_Address, by_client := true)
 	}
 }
 
-// Under the counts' lock.
 @(private)
 client_has_room :: proc(f: Front, from: Client_Address) -> bool {
 	c := f.counts
@@ -487,7 +412,6 @@ client_has_room :: proc(f: Front, from: Client_Address) -> bool {
 	return is_mapped(from) || c.by_network[network_group(from)] < f.per_client * FRONT_NETWORK_TIMES
 }
 
-// Under the counts' lock.
 @(private)
 client_count :: proc(c: ^Front_Counts, from: Client_Address, by: int) {
 	count_by :: proc(m: ^map[Client_Address]int, key: Client_Address, by: int) {
@@ -503,12 +427,6 @@ client_count :: proc(c: ^Front_Counts, from: Client_Address, by: int) {
 	}
 }
 
-// The PROXY protocol's header (haproxy.org/download/2.9/doc/proxy-protocol.txt), version 1 or 2, at the start of what a
-// trusted proxy's connection says: how long it is, and the client it names (none for the proxy's own, as a health
-// check's); .More while it may yet be one. Only TCP is taken. Version 1's line is held to the spec's form, each address
-// strictly of its family and each port decimal; version 2's header may be as long as the spec allows (16 + 65,535
-// bytes), and is taken once its addresses have come: how long it is may then be more than `have`, the rest TLVs, which
-// say nothing taken here.
 Proxy_Read :: enum {
 	Done,
 	More,
@@ -532,7 +450,7 @@ proxy_header :: proc(have: []byte) -> (n: int, client: Maybe(Client_Address), re
 		}
 		fields := strings.split(string(have[len(v1):end]), " ", context.temp_allocator)
 		if len(fields) >= 1 && fields[0] == "UNKNOWN" {
-			return end + 2, nil, .Done // the proxy's own, as a health check's
+			return end + 2, nil, .Done
 		}
 		if len(fields) != 5 || fields[0] != "TCP4" && fields[0] != "TCP6" {
 			return 0, nil, .Bad
@@ -573,18 +491,16 @@ proxy_header :: proc(have: []byte) -> (n: int, client: Maybe(Client_Address), re
 	if version != 2 || command > 1 {
 		return 0, nil, .Bad
 	}
-	// What must have come of the addresses: none for LOCAL (the proxy's own, whatever the family says), UNSPEC, or
-	// UNIX sockets (the proxy's own, as the spec has a receiver take them).
 	need := 0
 	if command == 1 {
 		switch family {
-		case 0x11: // TCP over IPv4
+		case 0x11:
 			need = 12
-		case 0x21: // TCP over IPv6
+		case 0x21:
 			need = 36
 		case 0x00, 0x31, 0x32:
 		case:
-			return 0, nil, .Bad // UDP, or no family
+			return 0, nil, .Bad
 		}
 	}
 	if length < need {
@@ -605,9 +521,6 @@ proxy_header :: proc(have: []byte) -> (n: int, client: Maybe(Client_Address), re
 	return 16 + length, nil, .Done
 }
 
-// Reads what a trusted proxy says first, and counts the connection by the client it names: what came after the header
-// moved to the start of buf, and how much there is; false if the header is not one, or that client's connections are
-// full.
 @(private)
 read_proxy :: proc(f: Front, client: net.TCP_Socket, buf: []byte, proxy: Client_Address) -> (n: int, from: Client_Address, ok: bool) {
 	async.timeout(FRONT_HEAD_MS * time.Millisecond)
@@ -620,7 +533,6 @@ read_proxy :: proc(f: Front, client: net.TCP_Socket, buf: []byte, proxy: Client_
 				copy(buf, buf[used:n])
 				n -= used
 			} else {
-				// The rest of the header, TLVs, read and let go of.
 				for left := used - n; left > 0; {
 					got, err := async.recv_tcp(client, buf[:min(left, len(buf))])
 					if err != nil || got == 0 {
@@ -648,35 +560,30 @@ read_proxy :: proc(f: Front, client: net.TCP_Socket, buf: []byte, proxy: Client_
 
 @(private)
 Upstream :: struct {
-	host: string, // host[:port], as the Host header says it
-	name: string, // the host: a name, looked up as connections want it, or an address
+	host: string,
+	name: string,
 	port: int,
-	base: string, // the endpoint's path, if any, without a trailing slash
-	names: ^Names, // what the name was found to be, kept a while: nil for an address
+	base: string,
+	names: ^Names,
 }
 
-// A name's addresses, looked up as connections want them and kept FRONT_NAME_MS: IPv4's, and IPv6's only once an IPv4
-// address fails, or there is none. One connection looks a name up again once that has passed, the rest meanwhile
-// using what was found before; a lookup that fails keeps what was.
 @(private)
 Names :: struct {
 	mutex:    sync.Mutex,
-	families: [2]Name_Lookup, // IPv4's, IPv6's
-	lookup:   proc(name: string, six: bool) -> (net.Address, net.Network_Error), // nil for net's: a test's own
+	families: [2]Name_Lookup,
+	lookup:   proc(name: string, six: bool) -> (net.Address, net.Network_Error),
 }
 
 @(private)
 Name_Lookup :: struct {
-	address:    net.Address, // nil for none
+	address:    net.Address,
 	err:        net.Network_Error,
 	at:         time.Tick,
 	known:      bool,
 	refreshing: bool,
 }
 
-// How long what a lookup found is kept.
 FRONT_NAME_MS :: 5_000
-// How long connecting to one address of the engine's may take before the next is tried.
 FRONT_DIAL_MS :: 10_000
 
 @(private)
@@ -705,8 +612,6 @@ front_engine :: proc(endpoint: string) -> (u: Upstream, ok: bool) {
 	return u, true
 }
 
-// Connects to the engine: at its IPv4 address, and should that fail or there be none, its IPv6 one. Its name's are
-// looked up as Names says, so that an address that changes is followed.
 @(private)
 front_dial :: proc(u: Upstream) -> (engine: net.TCP_Socket, err: net.Network_Error) {
 	if address := net.parse_address(u.name); address != nil {
@@ -741,7 +646,6 @@ dial_within :: proc(endpoint: net.Endpoint, within: time.Duration) -> (net.TCP_S
 	return async.dial_tcp(endpoint)
 }
 
-// A name's address of a family, as Names keeps it.
 @(private)
 name_address :: proc(names: ^Names, name: string, six: bool) -> (address: net.Address, err: net.Network_Error) {
 	sync.mutex_lock(&names.mutex)
@@ -776,31 +680,23 @@ name_address :: proc(names: ^Names, name: string, six: bool) -> (address: net.Ad
 	kept.refreshing = false
 	switch {
 	case wait_err != nil:
-		// Not waited for to its end (cancelled, say): looked up again by the next that wants it.
 		if !kept.known {
 			return nil, net.Dial_Error.Timeout
 		}
 	case lookup_err != nil && kept.known && kept.address != nil:
-		kept.at = time.tick_now() // what was found before, kept: a lookup failing is no address gone
+		kept.at = time.tick_now()
 	case:
 		kept^ = {address = found, err = lookup_err, at = time.tick_now(), known = true}
 	}
 	return kept.address, kept.err
 }
 
-// What the front makes of a device's request.
 Front_Request :: struct {
-	path:    string, // the target as asked, a query and all: the front takes only `/` and `/<space id>`
-	upgrade: bool, // a WebSocket upgrade, as RFC 6455 has it
-	pass:    string, // the headers passed on to the engine, each line ended
+	path:    string,
+	upgrade: bool,
+	pass:    string,
 }
 
-// Judges a request's head, which ends with its empty line: what it asks, or the status it is refused with. Strict, as
-// whatever passes the front reaches the engine: one request line, GET of an origin-form target over HTTP/1.1; header
-// lines of a token, a colon, and a value with no byte a field may not hold (no CR or LF of its own, no other control
-// but HTAB); none folded, none of those that say a body follows, none of those that matter twice. An upgrade is one
-// with `Upgrade: websocket`, `Connection` naming upgrade, a key of 16 bytes and version 13; one that says Upgrade and
-// falls short of any is refused.
 front_parse :: proc(head: string, allocator := context.temp_allocator) -> (r: Front_Request, refusal: string) {
 	BAD :: "400 Bad Request"
 	if !strings.has_suffix(head, "\r\n\r\n") {
@@ -821,7 +717,7 @@ front_parse :: proc(head: string, allocator := context.temp_allocator) -> (r: Fr
 	count := 0
 	for line in strings.split_iterator(&lines, "\r\n") {
 		if strings.index_byte(line, '\r') >= 0 || strings.index_byte(line, '\n') >= 0 {
-			return r, BAD // a CR or LF on its own
+			return r, BAD
 		}
 		if first {
 			first = false
@@ -848,7 +744,7 @@ front_parse :: proc(head: string, allocator := context.temp_allocator) -> (r: Fr
 		}
 		colon := strings.index_byte(line, ':')
 		if colon <= 0 {
-			return r, BAD // folded, or no name
+			return r, BAD
 		}
 		name := line[:colon]
 		for i in 0 ..< len(name) {
@@ -864,7 +760,7 @@ front_parse :: proc(head: string, allocator := context.temp_allocator) -> (r: Fr
 			}
 			host_said = true
 		case "content-length", "transfer-encoding":
-			return r, BAD // a body, which nothing here reads
+			return r, BAD
 		case "upgrade":
 			if upgrade_said {
 				return r, BAD
@@ -887,7 +783,6 @@ front_parse :: proc(head: string, allocator := context.temp_allocator) -> (r: Fr
 			}
 			version = value
 		case "sec-websocket-protocol":
-			// What a device asks of the relay, and never a token of its own: the front's is the only one that counts.
 			if !strings.contains(value, "rivet_token.") {
 				pass_line(&pass, name, value)
 			}
@@ -937,8 +832,6 @@ is_token_char :: proc(c: byte) -> bool {
 	return false
 }
 
-// Reads a head, up to its empty line, within `within`: how much was read, and where the head ends (-1 for one larger
-// than the buffer). False if the connection ended first, or the time passed.
 @(private)
 read_head :: proc(socket: net.TCP_Socket, buf: []byte, within: time.Duration, have := 0) -> (n, end: int, ok: bool) {
 	if within <= 0 {
@@ -957,7 +850,7 @@ read_head :: proc(socket: net.TCP_Socket, buf: []byte, within: time.Duration, ha
 		if err != nil || got == 0 {
 			return
 		}
-		from := max(n - 3, 0) // only what is new, and the end of what came before it
+		from := max(n - 3, 0)
 		n += got
 		if i := strings.index(string(buf[from:n]), "\r\n\r\n"); i >= 0 {
 			return n, from + i + 4, true
@@ -984,7 +877,7 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 			return
 		}
 	}
-	within := FRONT_HEAD_MS * time.Millisecond - time.tick_since(began) // the PROXY header's time and the request's, together
+	within := FRONT_HEAD_MS * time.Millisecond - time.tick_since(began)
 	n, end, got := read_head(client, buf[:], within, have)
 	if !got {
 		return
@@ -999,8 +892,6 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 		front_answer(client, refusal, "")
 		return
 	case n > end:
-		// Something after the request, before it is answered: a WebSocket client says nothing until it is, and what
-		// came would be the engine's to read as a request of its own.
 		front_answer(client, "400 Bad Request", "")
 		return
 	case r.path == "/" && !r.upgrade:
@@ -1056,8 +947,6 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 		front_answer(client, "502 Bad Gateway", "")
 		return
 	}
-	// The engine's answer: only a 101 opens the way through. Interim answers (1xx) before its final one are let go of;
-	// anything else is passed back, and the connection ends.
 	answer: [FRONT_HEAD_MOST]byte
 	asked := time.tick_now()
 	an, aend, code := 0, 0, 0
@@ -1084,13 +973,11 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 	}
 	keep_alive(client)
 	keep_alive(engine)
-	// Both ways, as it comes: an end done saying is told so, and the other way goes on until it is done too.
 	back := async.go(front_pump, engine, client)
 	front_pump(client, engine)
 	async.await(back)
 }
 
-// An answer's status code, from its status line (HTTP/1.x and three digits): -1 if it has none.
 @(private)
 status_code :: proc(head: string) -> int {
 	line, _, _ := strings.partition(head, "\r\n")
@@ -1107,10 +994,6 @@ status_code :: proc(head: string) -> int {
 	return code
 }
 
-// A final answer of the engine's other than a 101: its head and its body, as long as its Content-Length says (none
-// for a 204 or a 304), passed back as they are, and then the connection ends. One whose body the front cannot pass
-// whole and alone (chunked, or ending only with the connection, or longer than FRONT_ANSWER_MOST, or no answer at all)
-// is answered 502 of the front's own instead.
 @(private)
 front_relay_answer :: proc(client, engine: net.TCP_Socket, have: []byte, head_end: int, code: int) {
 	length, whole := answer_length(string(have[:head_end]), code)
@@ -1118,8 +1001,6 @@ front_relay_answer :: proc(client, engine: net.TCP_Socket, have: []byte, head_en
 		front_answer(client, "502 Bad Gateway", "")
 		return
 	}
-	// The head and its body, and not a byte after: what came with it in the same read may be another answer, which no
-	// request of the device's asked for.
 	body := length
 	answer := have[:min(len(have), head_end + body)]
 	if !send_all(client, answer) {
@@ -1137,7 +1018,6 @@ front_relay_answer :: proc(client, engine: net.TCP_Socket, have: []byte, head_en
 	}
 }
 
-// How long an answer's body is, from its head: false if that is not said by one Content-Length (or a status with none).
 @(private)
 answer_length :: proc(head: string, code: int) -> (length: int, whole: bool) {
 	if code < 200 {
@@ -1169,8 +1049,6 @@ answer_length :: proc(head: string, code: int) -> (length: int, whole: bool) {
 	return length, said
 }
 
-// What one end says, said to the other. Its end said, the other is told it will hear no more (half-closed) and may go
-// on saying; either failing, both are shut.
 @(private)
 front_pump :: proc(from, to: net.TCP_Socket) {
 	buf: [32 << 10]byte
@@ -1188,7 +1066,6 @@ front_pump :: proc(from, to: net.TCP_Socket) {
 	}
 }
 
-// TCP keepalive, sooner than the system's two hours: a peer gone without a word is let go of within two minutes or so.
 @(private)
 keep_alive :: proc(socket: net.TCP_Socket) {
 	fd := posix.FD(socket)
@@ -1199,7 +1076,7 @@ keep_alive :: proc(socket: net.TCP_Socket) {
 		TCP_KEEPINTVL :: 5
 		TCP_KEEPCNT :: 6
 	} else when ODIN_OS == .Darwin {
-		TCP_KEEPIDLE :: 0x10 // TCP_KEEPALIVE
+		TCP_KEEPIDLE :: 0x10
 		TCP_KEEPINTVL :: 0x101
 		TCP_KEEPCNT :: 0x102
 	}
@@ -1229,7 +1106,6 @@ front_answer :: proc(client: net.TCP_Socket, status, body: string, headers := ""
 	send_all(client, transmute([]byte)answer)
 }
 
-// A limit, or "any number" for one there is not.
 @(private)
 how_many :: proc(n: int) -> string {
 	return int_text(n) if n > 0 else "any number"
@@ -1249,7 +1125,6 @@ int_text :: proc(n: int) -> string {
 	return string(buf[i:])
 }
 
-// Whether a key is a space's: 64 lowercase hex digits, as devices say them.
 is_space :: proc(key: string) -> bool {
 	if len(key) != 64 {
 		return false

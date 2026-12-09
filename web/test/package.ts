@@ -1,11 +1,8 @@
-// What `import { open } from "zsp"` gives: in Node, a device in a directory; in a browser, one in the origin's files.
-
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import * as zsp from "zsp";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 assert.equal(typeof zsp.open, "function");

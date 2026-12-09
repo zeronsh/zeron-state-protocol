@@ -6,8 +6,6 @@ import "libs:rivet"
 import "libs:zsp/zsp"
 import sd "../disk"
 
-// ../disk's database, as the actor's SQLite: the tables migrate makes. Every call is a round trip to the engine, on the
-// context of the hook that is running (Vars.ctx).
 @(private)
 sql_backend :: proc(v: ^Vars) -> sd.Backend {
 	return {
@@ -35,7 +33,6 @@ sql_backend :: proc(v: ^Vars) -> sd.Backend {
 					}
 				}
 			}
-			// One transaction: the engine runs a batch as one, all of it or none.
 			_, err := rivet.sql_batch(v.ctx, statements[:], context.temp_allocator)
 			return said(v, "a commit", err)
 		},
@@ -108,7 +105,6 @@ integer :: proc(value: rivet.Sql_Value) -> (u64, bool) {
 	return u64(n), ok && n >= 0
 }
 
-// Whether a request was answered: if not, said in the log, once, as storage failed.
 @(private)
 said :: proc(v: ^Vars, what: string, err: rivet.Error) -> bool {
 	if err == nil {

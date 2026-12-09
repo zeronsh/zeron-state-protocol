@@ -7,7 +7,6 @@ import "core:testing"
 import "core:thread"
 import "said"
 
-// A runner's logger of the test's own: what reached it, as it reached it.
 @(private = "file")
 Reached :: struct {
 	count:   int,
@@ -26,8 +25,6 @@ reached_proc :: proc(data: rawptr, level: runtime.Logger_Level, text: string, op
 	r.level, r.text, r.options, r.file, r.line, r.data = level, text, options, location.file_path, location.line, data
 }
 
-// Gives l text at level as core:log would (core/log/log.odin, log), from here, a line of a `_test.odin` file: and where
-// from. said.to does the same from a line of a file that is not a test's.
 @(private = "file")
 say :: proc(l: runtime.Logger, level: runtime.Logger_Level, text: string) -> (file: string, line: i32) {
 	at := #location()
@@ -37,8 +34,6 @@ say :: proc(l: runtime.Logger, level: runtime.Logger_Level, text: string) -> (fi
 	return at.file_path, at.line
 }
 
-// Of every kind of file a message may be said from, whether quiet takes it for a test's: only one whose name ends
-// `_test.odin`, whatever its directory and on whatever system.
 @(test)
 quiet_knows_a_tests_file :: proc(t: ^testing.T) {
 	Place :: struct {
@@ -65,9 +60,6 @@ quiet_knows_a_tests_file :: proc(t: ^testing.T) {
 	}
 }
 
-// For every level, from a test's file and from another's, whatever the runner's logger takes, quieting either way and
-// keeping or not: what reaches the runner is exactly what quiet's head says; and of a `_test.odin` file's errors, which
-// are what fail a test, exactly what would have without it, untouched.
 @(test)
 quiet_passes_on_exactly_what_it_says :: proc(t: ^testing.T) {
 	options := runtime.Logger_Options{.Level, .Line}
@@ -92,7 +84,6 @@ quiet_passes_on_exactly_what_it_says :: proc(t: ^testing.T) {
 						want := passes && level >= lowest
 						testing.expectf(t, (r.count == 1) == want && r.count <= 1, "%v keep=%v, runner at %v: %v from %q reached it %d times", what, keep, lowest, level, file, r.count)
 						if from_test && level >= .Error {
-							// As without quiet: core:log gives the runner what it takes, and nothing else.
 							testing.expectf(t, (r.count == 1) == (level >= lowest), "%v keep=%v: the test's own %v not passed on as without quiet, the runner at %v", what, keep, level, lowest)
 						}
 						if r.count == 1 {
@@ -109,7 +100,6 @@ quiet_passes_on_exactly_what_it_says :: proc(t: ^testing.T) {
 	}
 }
 
-// A logger that is not the test runner's for the test is refused: nothing said to it would fail the test.
 @(test)
 quiet_refuses_another_tests_logger :: proc(t: ^testing.T) {
 	testing.expect_assert_message(t, "a logger that is not the test runner's for this test, as a thread's of its own: nothing said would fail the test")
@@ -118,7 +108,6 @@ quiet_refuses_another_tests_logger :: proc(t: ^testing.T) {
 	_ = quiet(&other, &q, .Below_Errors)
 }
 
-// Quieted again, the runner's is still the one passed on to.
 @(test)
 quiet_again_passes_on_to_the_runner :: proc(t: ^testing.T) {
 	runner := context.logger
@@ -132,8 +121,6 @@ quiet_again_passes_on_to_the_runner :: proc(t: ^testing.T) {
 	testing.expect(t, q.runner == runner)
 }
 
-// Each fails when ZSP_FAIL is set, as `./x selftest` sets it, quieted as much as it can be: so that ./x selftest sees
-// that a failure said in a test quieted either way, in it or in a thread it runs with its context, fails the run.
 @(test)
 quieted_below_errors_still_fails :: proc(t: ^testing.T) {
 	q: Quiet
@@ -147,7 +134,6 @@ quieted_code_under_test_still_fails :: proc(t: ^testing.T) {
 	q: Quiet
 	defer destroy(&q)
 	context.logger = quiet(t, &q, .Code_Under_Test, keep = true)
-	// What the code under test says, at .Error, which would fail the test unquieted: it does not, as ./x test sees.
 	said.error("meant")
 	testing.expect(t, heard(&q, "meant"), "what the code under test said is not kept")
 	testing.expect(t, os.get_env("ZSP_FAIL", context.temp_allocator) == "", "failing, as ZSP_FAIL asks, quieted of the code under test")

@@ -1,6 +1,4 @@
 #+build !windows
-// Tests of a space opened while this process has as many files open as it may: in a binary of their own, as taking
-// every descriptor there is would fail every test running beside it in the same binary.
 package exhausted
 
 import "core:crypto"
@@ -13,14 +11,8 @@ import "../../host"
 import "../../tests/testlog"
 import "../../zsp"
 
-// A relay opens a space whenever a peer comes for it, as it does one it let go of when idle, and anyone may come, many
-// at once, so that every descriptor the process may have is taken. A segment of the log its store could not open then
-// is not one that is not there: taken so, as it was, the store opened short and cut the log where it could not open it,
-// and lost for good all acknowledged after. However few descriptors are left, the space opens holding all it held, or
-// does not open; and nothing of it is lost.
 @(test)
 space_opened_out_of_descriptors_loses_nothing :: proc(t: ^testing.T) {
-	// What the host says of what it could not open, or lock, as it is meant to, out of descriptors.
 	heard: testlog.Quiet
 	defer testlog.destroy(&heard)
 	context.logger = testlog.quiet(t, &heard, .Code_Under_Test)
@@ -38,7 +30,6 @@ space_opened_out_of_descriptors_loses_nothing :: proc(t: ^testing.T) {
 		return
 	}
 
-	// A few hundred to take, not the many thousands a system may let a process have.
 	limit: posix.rlimit
 	testing.expect(t, posix.getrlimit(.NOFILE, &limit) == .OK)
 	defer posix.setrlimit(.NOFILE, &limit)
@@ -60,7 +51,6 @@ space_opened_out_of_descriptors_loses_nothing :: proc(t: ^testing.T) {
 			refused += 1
 		} else {
 			opened += 1
-			// Opened: holding all it held, not what a listing of the log or a read of it that failed left it with.
 			had := rows_in(&s.node.store)
 			testing.expectf(t, had == rows && !s.node.store.failed, "with %d descriptors free, the space opened holding %d of %d rows", free, had, rows)
 			for o, i in h.spaces {
@@ -78,11 +68,9 @@ space_opened_out_of_descriptors_loses_nothing :: proc(t: ^testing.T) {
 			return
 		}
 	}
-	// That it was tried both ways: as many free as there were, the space opened; and with none, it did not.
 	testing.expectf(t, opened > 0 && refused > 0, "opened %d times, refused %d", opened, refused)
 }
 
-// Takes every descriptor this process may have but `free` of them, and says which it took.
 @(private = "file")
 descriptors_taken :: proc(t: ^testing.T, free: int) -> (taken: [dynamic]posix.FD) {
 	taken = make([dynamic]posix.FD, context.temp_allocator)
@@ -107,8 +95,6 @@ descriptors_given_back :: proc(taken: [dynamic]posix.FD) {
 	}
 }
 
-// A store's log over more than two segments, written and synced, its store let go of as a process killed lets go:
-// replayed at the next open, every segment of it.
 @(private = "file")
 log_of_segments :: proc(t: ^testing.T, dir: string) -> (rows: int) {
 	d: host.File_Disk
@@ -136,7 +122,6 @@ log_of_segments :: proc(t: ^testing.T, dir: string) -> (rows: int) {
 	return
 }
 
-// How many rows a store opened on the directory holds, or -1 if it does not open; and the log's size, as it then is.
 @(private = "file")
 rows_held :: proc(t: ^testing.T, dir: string) -> (rows: int, end: u64) {
 	d: host.File_Disk
@@ -151,7 +136,6 @@ rows_held :: proc(t: ^testing.T, dir: string) -> (rows: int, end: u64) {
 	return rows_in(&s), end
 }
 
-// How many rows the store holds, of those log_of_segments wrote.
 @(private = "file")
 rows_in :: proc(s: ^zsp.Store) -> (rows: int) {
 	for n := u64(1); ; n += 1 {

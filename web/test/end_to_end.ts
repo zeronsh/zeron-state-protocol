@@ -1,7 +1,3 @@
-// Real processes on real sockets: relays, zspd devices, and web devices, which are this very process's. Each way devices
-// can meet runs test/live.ts: the TypeScript client against zspd as the Luau client is, and web devices against zspd
-// devices through a relay of zspd's and through the Durable Object. `node test/end_to_end.ts [names...]`
-
 import { spawn } from "node:child_process";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
@@ -14,10 +10,8 @@ import { live } from "./live.ts";
 import { mirrorSuite } from "./mirror.ts";
 import { cloud, eventually, exists, expectEqual, node, relayKeeps, stopAll, cleanUp, proxy, TMP, token, zspd, zspdConnect } from "./procs.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
-// Pipes that can be broken, as a crash of the pipe breaks them.
 class Pipes {
   #open = new Set<{ wire: Wire; closed: () => void }>();
 
@@ -46,8 +40,6 @@ class Pipes {
   }
 }
 
-// A space as live.ts wants it: scope 1, and scope 2 signed, in which b may vouch; a goes by "ann" and b by "bob". Web
-// devices are partial replicas, as a browser's are, unless they are "full" ones.
 async function space(
   name: string,
   relay: { key: string; url: string; local?: boolean },
@@ -55,7 +47,7 @@ async function space(
   options: string[] = [],
   relayCredential?: string,
   noReader = false,
-  firstAfter?: Host["after"], // the first side's client's timers, should a test want them otherwise
+  firstAfter?: Host["after"],
 ) {
   const owner = join(TMP, name + "-owner");
   const sid = zspd("create", owner);
@@ -66,7 +58,6 @@ async function space(
   const closers: (() => Promise<void>)[] = [];
   let ownerNode: Awaited<ReturnType<typeof node>> | undefined;
   if (sides[0] !== "zspd") {
-    // The owner is zspd's, and runs only to tell the others who belongs.
     const n = (ownerNode = await node("run", owner, ...options));
     closers.push(async () => void n.p.kill());
     await relayKeeps(relay, sid);
@@ -100,7 +91,6 @@ async function space(
     clients.push(new Client({ connect: pipes.wrap(connect), credential, linger: 200, ...(i === 0 && firstAfter ? { after: firstAfter } : {}) }));
   }
   if (noReader) {
-    // Once all belong, nobody who can read holds everything: only the relay does.
     await eventually("both may write", () => clients[0].may(2, "write") && clients[1].may(2, "write"));
     ownerNode?.p.kill();
   }
@@ -109,7 +99,6 @@ async function space(
 
 const ROWS = 2000;
 
-// Rows of a list, as a zspd device's client sees them.
 function watched(client: Client, list: string): () => number {
   let rows = 0;
   client.window({ scope: 1, list, table: {}, size: 1000 }, (st) => (rows = st.rows.length));
@@ -117,8 +106,6 @@ function watched(client: Client, list: string): () => number {
 }
 
 const tests: Record<string, () => Promise<void>> = {
-  // A relay answers a ping said in text, and nothing else in text; and nothing may come within a message in several
-  // frames, a ping included.
   async text_ping() {
     const relay = await node("serve", join(TMP, "p-relay"));
     const { connect } = await import("node:net");
@@ -155,11 +142,9 @@ const tests: Record<string, () => Promise<void>> = {
     expectEqual(within.heard.includes("pong"), false);
     expectEqual(within.closed, true);
   },
-  // An owner that has heard nothing for a while revokes a member: what that member rightly wrote meanwhile stands. A grant
-  // ends when it is ended, not when its node last heard anything.
   async revoke_when_quiet() {
     const relay = await node("serve", join(TMP, "q-relay"));
-    const owner = await open({ dir: join(TMP, "q-owner"), udp: false, log: () => {} }); // no relay: it hears nothing
+    const owner = await open({ dir: join(TMP, "q-owner"), udp: false, log: () => {} });
     const sid = await owner.create();
     expectEqual(await owner.scope(true), 2);
     const [alice, bob] = [await open({ dir: join(TMP, "q-alice"), udp: false, log: () => {} }), await open({ dir: join(TMP, "q-bob"), udp: false, log: () => {} })];
@@ -181,7 +166,6 @@ const tests: Record<string, () => Promise<void>> = {
     for (const c of [ca, cb]) c.close();
     for (const d of [owner, alice, bob]) await d.close();
   },
-  // Introduced by a relay, a web device and a zspd device link directly, and need it no more.
   async web_links() {
     const relay = await node("serve", join(TMP, "l-relay"));
     const owner = join(TMP, "l-owner");
@@ -199,10 +183,9 @@ const tests: Record<string, () => Promise<void>> = {
     await ca.write(1, (change) => change.insert({}, "x", 0, {}));
     await eventually("they link directly", () => linked, 15000);
     await new Promise((done) => setTimeout(done, 300));
-    relay.p.kill(); // and nothing is missed
+    relay.p.kill();
     for (let i = 1; i <= 50; i++) void ca.write(1, (change) => change.insert({ v: columns.bytes(16) }, "x", i, { v: crypto.getRandomValues(new Uint8Array(2000)) }));
     await eventually("what is written arrives, with no relay", () => seen() === 51);
-    // And live text goes the same way.
     let body = "";
     const Note = { body: columns.text(17) };
     let id = "";
@@ -217,7 +200,6 @@ const tests: Record<string, () => Promise<void>> = {
     cb.close();
     await d.close();
   },
-  // On one network, with no relay at all: a web device and a zspd device hear each other's beacons.
   async web_lan() {
     const owner = join(TMP, "n-owner");
     const sid = zspd("create", owner);
@@ -237,7 +219,6 @@ const tests: Record<string, () => Promise<void>> = {
     cb.close();
     await d.close();
   },
-  // A web device makes the space and governs it: zspd devices are admitted to it as to any other.
   async web_governs() {
     const relay = await node("serve", join(TMP, "g-relay"));
     const a = await open({ dir: join(TMP, "g-a"), log: () => {} });
@@ -264,7 +245,6 @@ const tests: Record<string, () => Promise<void>> = {
     expectEqual(them.grants.get(2)?.vouch, true);
     expectEqual(members.find((m) => m.key === a.key)!.owner, true);
 
-    // Another web device, made an admin, governs; unmade, does not.
     const c = await open({ dir: join(TMP, "g-c"), log: () => {} });
     await a.admit(c.key, 1);
     await c.join(sid, relay);
@@ -280,7 +260,6 @@ const tests: Record<string, () => Promise<void>> = {
       () => Promise.reject(new Error("an admin no more made a scope")),
       () => {},
     );
-    // Revoked, it is told so, and reads nothing written after.
     let rows = 0, status = "";
     cc.window({ scope: 1, list: "after", table: {} }, (st) => ((rows = st.rows.length), (status = st.status)));
     await a.revoke(c.key);
@@ -292,15 +271,9 @@ const tests: Record<string, () => Promise<void>> = {
     await a.close();
     await c.close();
   },
-  // A browser cannot ping a WebSocket, so a web device says "ping", which every relay answers: a quiet connection is
-  // kept, and one that has quietly died is known to have, and dialled again.
-  // One who begins to look while another is typing sees what was typed before it looked, and the rest as it is typed:
-  // not once the piece is sealed, a second after it began, as when frames from the middle of a piece reached a reader that
-  // had missed its start. Through zspd's relay and the Durable Object, a web device typing and a zspd device looking.
   async late_reader() {
     for (const kind of ["zspd", "cloud"]) {
       const relay = kind === "zspd" ? await node("serve", join(TMP, "lr-relay")) : await cloud();
-      // The writer seals no piece of itself: what the late reader is shown can only have come live, however slow the machine.
       const s = await space("lr-" + kind, relay, ["web", "zspd"], [], undefined, false, () => () => {});
       const Note = { title: columns.string(16), body: columns.text(17) };
       await eventually("it may write", () => s.a.may(1, "write") && s.b.may(1, "read"));
@@ -308,11 +281,11 @@ const tests: Record<string, () => Promise<void>> = {
       await s.a.write(1, (change) => (id = change.insert(Note, "late", 1, { title: "note" })));
       const editor = s.a.text(id, Note.body);
       editor.append("typed before anyone looked");
-      await new Promise((done) => setTimeout(done, 200)); // said, and dropped, as nobody looked
+      await new Promise((done) => setTimeout(done, 200));
       let shown: string | undefined;
       const w = s.b.window({ scope: 1, list: "late", table: Note }, (state) => (shown = state.rows[0]?.body));
       await eventually(`${kind}: what was typed before it looked, live`, () => shown === "typed before anyone looked");
-      editor.append(", and after"); // in the same piece, which is never sealed
+      editor.append(", and after");
       await eventually(`${kind}: and what is typed after, live`, () => shown === "typed before anyone looked, and after");
       editor.close();
       w.stop();
@@ -326,8 +299,6 @@ const tests: Record<string, () => Promise<void>> = {
       const through = await proxy(relay.url);
       const owner = join(TMP, "k-owner-" + kind);
       const sid = zspd("create", owner);
-      // Through the proxy, the only way there is to the relay: a device that could also go straight there would, once
-      // the relay has heard it belongs, while its way through the proxy waits to be tried again.
       zspd("relay", owner, relay.key, through.url);
       await node("run", owner);
       await relayKeeps(relay, sid);
@@ -338,7 +309,7 @@ const tests: Record<string, () => Promise<void>> = {
       await eventually("it is admitted", () => c.may(1, "write"));
       const before = through.connections();
       await new Promise((done) => setTimeout(done, 2500));
-      expectEqual(through.connections(), before); // pinged, and answered, five times over
+      expectEqual(through.connections(), before);
       through.swallow();
       await eventually("a connection that died without a word is dialled again", () => through.connections() > before, 5000);
       await eventually("and works", async () => {
@@ -350,17 +321,9 @@ const tests: Record<string, () => Promise<void>> = {
       await stopAll();
     }
   },
-  // A partial web device has at once what it watches of a big space, and no more; says honestly whether what it shows is
-  // kept up; shows what it holds when it reaches nobody, and keeps what is written meanwhile; lets go of what nobody has
-  // watched for long enough, but not of what it wrote or what is watched; and has what it let go of again once it is
-  // watched. A Node device that is not told otherwise is a full replica, and has everything when it reaches nobody. Through
-  // zspd's relay and the Durable Object.
   async web_partial() {
     for (const kind of ["zspd", "cloud"]) await partialThrough(kind);
   },
-  // A space of partial devices, with no full replica that can read but a relay: what a question names the lists of is
-  // fetched through the relay, so that it is answered whole, and said to be once the relay has confirmed it; what one
-  // does not name is answered from what is held, and said to be no more than that.
   async web_no_reader() {
     for (const kind of ["zspd", "cloud"]) {
       const relay = kind === "zspd" ? await node("serve", join(TMP, "nr-relay")) : await cloud();
@@ -375,7 +338,7 @@ const tests: Record<string, () => Promise<void>> = {
       for (const d of [a, b]) await d.join(sid, relay);
       const ca = a.client(), cb = b.client();
       await eventually("both may write", () => ca.may(1, "write") && cb.may(1, "write"));
-      o.p.kill(); // and nobody who can read holds everything
+      o.p.kill();
       const Track = { name: columns.string(16), length: columns.number(18) };
       for (let i = 1; i <= 300; i++) void ca.write(1, (c) => c.insert(Track, "tracks", i, { name: "track " + i, length: i * 10 }));
       await ca.write(1, (c) => c.insert(Track, "other", 1, { name: "elsewhere", length: 5000 }));
@@ -396,10 +359,6 @@ const tests: Record<string, () => Promise<void>> = {
       await stopAll();
     }
   },
-  // A window had again as its pipe comes up again, over a slow way, as its rows are being sent afresh: what its client
-  // writes to one of them meanwhile, acknowledged before the window is all sent again, is not let go of as the window ends
-  // as said, though the node never says back what its client wrote; and the window shows it, as anyone else reads it.
-  // 2000 rows of 16 KiB, 32 MB: more than the sockets between hold, else the Ack would come only after all of it.
   async acked_as_a_window_is_had_again() {
     const owner = join(TMP, "aw-owner");
     zspd("create", owner);
@@ -416,8 +375,7 @@ const tests: Record<string, () => Promise<void>> = {
         if (i === 1) r0 = id;
       });
     }
-    await writer.write(1, () => {}); // all of it durable
-    // The first pipe straight to the node; the next through a way of 4 MiB/s, and 5 ms there and back.
+    await writer.write(1, () => {});
     const slow = await proxy(n.url, { bytesPerSecond: 4 << 20, latency: 2.5 });
     let dials = 0;
     const pipes = new Pipes();
@@ -425,14 +383,14 @@ const tests: Record<string, () => Promise<void>> = {
     let st: State<typeof Big> | undefined;
     viewer.window({ scope: 1, list: "big", table: Big, size: ROWS }, (x) => (st = x));
     await eventually("it is all shown", () => st?.status === "ready" && st.rows.length === ROWS, 60000);
-    pipes.break(); // and the window is had again on the next pipe, all 32 MB of it, 8 s at that rate
+    pipes.break();
     await eventually("the pipe is up again", () => viewer.ready, 10000);
     await new Promise((done) => setTimeout(done, 200));
     await viewer.write(1, (change) => change.set(r0, Big, { title: "ACKED-DURABLE" }));
     if (st!.status === "ready") throw new Error("the window was had again before what was written was acknowledged: no race to see");
     await eventually("the window is had again", () => st?.status === "ready" && st.rows.length === ROWS, 60000);
     const shown = st!.rows.find((r) => r.id === r0)?.title;
-    expectEqual(shown, "ACKED-DURABLE"); // what was acknowledged as durable was let go of as the window was said again
+    expectEqual(shown, "ACKED-DURABLE");
     let theirs: string | undefined;
     const reader = new Client({ connect: zspdConnect(n.address), credential });
     reader.window({ scope: 1, list: "big", table: Big, size: ROWS }, (x) => (theirs = x.rows.find((r) => r.id === r0)?.title));
@@ -440,9 +398,6 @@ const tests: Record<string, () => Promise<void>> = {
     for (const c of [writer, viewer, reader]) c.close();
     await stopAll();
   },
-  // And a row of such a window moved out of it while its client was away, which the client writes to and has
-  // acknowledged as the window is had again: it leaves the window, and nothing else of it is lost, what an editor of it
-  // has least of all.
   async acked_in_a_row_gone_from_a_window_had_again() {
     const owner = join(TMP, "ag-owner");
     zspd("create", owner);
@@ -471,19 +426,17 @@ const tests: Record<string, () => Promise<void>> = {
     await editor.commit();
     away = true;
     pipes.break();
-    await writer.write(1, (change) => change.place(r0, "archive", 1)); // moved out of the window as the viewer is away
-    away = false; // and the window is had again, without it, through the slow way
+    await writer.write(1, (change) => change.place(r0, "archive", 1));
+    away = false;
     await eventually("the pipe is up again", () => viewer.ready, 20000);
     await new Promise((done) => setTimeout(done, 200));
     await viewer.write(1, (change) => change.set(r0, Big, { note: "ACKED" }));
     if (st!.status === "ready") throw new Error("the window was had again before what was written was acknowledged: no race to see");
     await eventually("the window is had again, without it", () => st?.status === "ready" && st.rows.length === ROWS, 60000);
-    expectEqual(editor.read(), "base text"); // what was in the row was let go of with its place in the window
+    expectEqual(editor.read(), "base text");
     for (const c of [writer, viewer]) c.close();
     await stopAll();
   },
-  // A relay named two ways is reached one way: the one the device was joined through, though the roster names another.
-  // Through two, all that came in by one would go back by the other.
   async one_way_to_a_relay() {
     const relay = await node("serve", join(TMP, "ow-relay"));
     const named = await proxy(relay.url), joined = await proxy(relay.url);
@@ -496,19 +449,15 @@ const tests: Record<string, () => Promise<void>> = {
     await d.join(sid, { key: relay.key, url: joined.url });
     const c = d.client();
     await eventually("it is admitted", () => c.may(1, "write"));
-    await new Promise((done) => setTimeout(done, 3000)); // the roster's way has been tried, if it is to be
+    await new Promise((done) => setTimeout(done, 3000));
     expectEqual(joined.live(), 1);
-    expectEqual(named.live(), 1); // the owner's, and nobody else's
-    // And the way not taken sets the node no time to look again: it settles.
+    expectEqual(named.live(), 1);
     const settled = await Promise.race([d.node.settled().then(() => true), new Promise<boolean>((done) => setTimeout(() => done(false), 3000))]);
     expectEqual(settled, true);
     c.close();
     await d.close();
     await stopAll();
   },
-  // What the tests' proxy says is live through it is what asked for a WebSocket: not whatever else looks at its port, as
-  // something on a machine may, and Zeron's engine does with `HEAD /` 3.5 s after any port opens. Counted, such a look
-  // once had one_way_to_a_relay find two connections where the device had one.
   async proxy_counts_websockets() {
     const relay = await node("serve", join(TMP, "pc-relay"));
     const through = await proxy(relay.url);
@@ -518,7 +467,7 @@ const tests: Record<string, () => Promise<void>> = {
       new Promise<import("node:net").Socket>((done) => {
         const s = connect(port, "127.0.0.1", () => (s.write(said), done(s)));
       });
-    const look = await open("HEAD / HTTP/1.1\r\nHost: localhost\r\n"); // and the rest of it yet to come, as a slow look's
+    const look = await open("HEAD / HTTP/1.1\r\nHost: localhost\r\n");
     const ws = await open("GET /x HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n");
     await eventually("the WebSocket is counted", () => through.connections() === 1);
     expectEqual(through.live(), 1);
@@ -526,14 +475,12 @@ const tests: Record<string, () => Promise<void>> = {
     ws.destroy();
     await stopAll();
   },
-  // The TypeScript client, of zspd, as the Luau client is: the same suite, the same answers.
   async zspd_clients() {
     const relay = await node("serve", join(TMP, "z-relay"));
     const s = await space("z", relay, ["zspd", "zspd"]);
     await live(s);
     await s.close();
   },
-  // A web device, a partial replica, reads what a zspd device writes, through zspd's relay; and one that is a full replica.
   async web_reads() {
     const relay = await node("serve", join(TMP, "r-relay"));
     const s = await space("r", relay, ["zspd", "web"]);
@@ -543,7 +490,6 @@ const tests: Record<string, () => Promise<void>> = {
     await live(t);
     await t.close();
   },
-  // A web device writes what a zspd device reads, through the Durable Object; and reads what it writes.
   async web_writes_cloud() {
     const relay = await cloud({ ACCESS_TOKEN: "sesame" });
     const s = await space("c", relay, ["web", "zspd"], ["--credential=sesame"], "sesame");
@@ -553,15 +499,12 @@ const tests: Record<string, () => Promise<void>> = {
     await live(t);
     await t.close();
   },
-  // Two web devices, and nothing else but a relay.
   async web_and_web() {
     const relay = await node("serve", join(TMP, "w-relay"));
     const s = await space("w", relay, ["web", "web"]);
     await live(s);
     await s.close();
   },
-  // Structured state, by two web devices through a relay: test/mirror.ts, as luau/tests/mirror.luau is run on zspd's; and
-  // again with nobody who can read holding everything, as in a space of browsers and a Durable Object.
   async mirror() {
     const relay = await node("serve", join(TMP, "m-relay"));
     const s = await space("m", relay, ["web", "web"]);
@@ -583,7 +526,7 @@ async function partialThrough(kind: string): Promise<void> {
   await relayKeeps(relay, sid);
   const writer = new Client({ connect: zspdConnect(o.address), credential: token(owner) });
   const quiet = (l: string, t: string) => l === "error" && console.error(`[web] ${t}`);
-  const AGE = 1.5; // seconds
+  const AGE = 1.5;
   const p = await open({ dir: join(TMP, `pw-${kind}-partial`), udp: false, full: false, keep: { days: AGE / 86400 }, log: quiet });
   const f = await open({ dir: join(TMP, `pw-${kind}-full`), udp: false, log: quiet });
   for (const d of [p, f]) {
@@ -613,33 +556,27 @@ async function partialThrough(kind: string): Promise<void> {
   const held = p.node.held;
   if (held > 300 * 160) throw new Error(`the partial device holds ${held} bytes, as though it held much more than it watched`);
 
-  // It reaches nobody: what it shows is no longer kept up, and is said to be no more than what it holds.
   through.cut();
   await eventually("the tail is said to be what is held", () => tail.state?.status === "stale");
   const p0 = watch(cp, "feed", 3000, "start"), f0 = watch(cf, "feed", 3000, "start");
   await eventually("a partial device shows what it holds", () => p0.state?.status === "stale" && p0.state.rows.length === 20);
   await eventually("a full one, everything", () => f0.state?.rows.length === 2000);
   p0.stop(), f0.stop();
-  // What it writes meanwhile is durable here, and stays.
   await cp.write(1, (c) => c.insert(Row, "feed", 5000, { n: -1 }));
   const last = () => tail.state!.rows[tail.state!.rows.length - 1];
   await eventually("and is shown", () => last()?.n === -1);
-  // And what is typed in a text it holds.
   const typed = tail.state!.rows[0];
   const editor = cp.text(typed.id, Row.body);
   await eventually("the text is had", () => editor.read() === typed.body);
   editor.append(" and typed while away");
   editor.close();
 
-  // What nobody has watched for long enough goes; what is watched, and what it wrote, stay.
-  // Once its window has been let go of, as a client does when nobody has looked for a while, 5 s, and then once it is of age.
   await eventually("the list nobody watches is let go of", () => p.node.held < held, AGE * 1000 + 5000 + 10000);
   const o0 = watch(cp, "other", 50);
   await eventually("and is no longer there", () => o0.state?.status === "stale" && o0.state.rows.length === 0);
   o0.stop();
   expectEqual(tail.state!.rows.length, 21);
 
-  // Back: what it wrote reaches the others, what it shows is kept up again, and what went comes again when watched.
   through.mend();
   await eventually("kept up again", () => tail.state?.status === "ready", 15000);
   const seen = watch(writer, "feed", 1);
@@ -661,8 +598,6 @@ async function partialThrough(kind: string): Promise<void> {
 async function main(): Promise<void> {
   const names = process.argv.slice(2).length > 0 ? process.argv.slice(2) : Object.keys(tests);
   if (names.length > 1) {
-    // Side by side, each in a process of its own, as tests/end_to_end.py runs; but no more at once than half the machine
-    // has cores for, since some say how fast things are, and a machine with more to do than it can is not fast.
     const room = Math.max(2, Math.floor(availableParallelism() / 2));
     const run = (name: string) =>
       new Promise<[string, number]>((done) => {
@@ -670,7 +605,7 @@ async function main(): Promise<void> {
         let out = "";
         p.stdout.on("data", (d) => (out += d));
         p.stderr.on("data", (d) => (out += d));
-        p.on("close", (code) => done([out, code ?? 1])); // once all it said is read, not only once it has ended
+        p.on("close", (code) => done([out, code ?? 1]));
       });
     const results: Promise<[string, number]>[] = [];
     const running = new Set<Promise<unknown>>();

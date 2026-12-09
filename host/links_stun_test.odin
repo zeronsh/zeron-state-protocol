@@ -7,7 +7,6 @@ import "core:time"
 import "../pipe"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 
-// What came to a socket within a moment, fed to a host as its loop would; false if nothing came.
 @(private = "file")
 pass_on :: proc(h: ^Host, socket: net.UDP_Socket) -> bool {
 	net.set_blocking(socket, true)
@@ -22,7 +21,6 @@ pass_on :: proc(h: ^Host, socket: net.UDP_Socket) -> bool {
 	return true
 }
 
-// Every answer that came to a socket, till none came for a moment.
 @(private = "file")
 answers :: proc(socket: net.UDP_Socket) -> (n: int) {
 	nbio.set_socket_option(socket, .Receive_Timeout, time.Duration(200 * time.Millisecond))
@@ -52,9 +50,6 @@ host_for_test :: proc(t: ^testing.T, h: ^Host, stun := "") -> (dir: string, ok: 
 	return dir, true
 }
 
-// A host's own request goes to another host, which answers it, and so the first learns where it is: by their sockets
-// and what each hears, as their loops would have it. A request no larger than the 20 bytes of its header, as hosts
-// sent before, and most clients do, is not answered, nor one a byte short of the answer.
 @(test)
 stun_ours_answered_and_small_ones_not :: proc(t: ^testing.T) {
 	b: Host
@@ -75,7 +70,6 @@ stun_ours_answered_and_small_ones_not :: proc(t: ^testing.T) {
 	defer host_destroy(&a)
 	testing.expect(t, a.udp.have_stun)
 
-	// As peer_offer asks.
 	a.udp.ask = pipe.stun_request()
 	a.udp.asking = true
 	a.udp.asked = time.tick_now()
@@ -85,7 +79,6 @@ stun_ours_answered_and_small_ones_not :: proc(t: ^testing.T) {
 	outside, learned := a.udp.outside.?
 	testing.expectf(t, learned && outside == pipe.address_v4(127, 0, 0, 1, u16(a.udp.port)) && !a.udp.asking, "a learned %v", a.udp.outside)
 
-	// Smaller ones: the bare header, and one byte short of an IPv4 answer's 32.
 	ask := pipe.stun_request()
 	bare := ask
 	bare[2], bare[3] = 0, 0
@@ -96,8 +89,6 @@ stun_ours_answered_and_small_ones_not :: proc(t: ^testing.T) {
 	}
 }
 
-// A flood of requests from one address is answered STUN_BURST times, and as many more as the time it took allows; one
-// from another address meanwhile is answered.
 @(test)
 stun_flood_held_by_a_host :: proc(t: ^testing.T) {
 	h: Host
@@ -124,8 +115,6 @@ stun_flood_held_by_a_host :: proc(t: ^testing.T) {
 	most := pipe.STUN_BURST + int(took / (time.Duration(pipe.STUN_EVERY) * time.Microsecond)) + 1
 	testing.expectf(t, got >= pipe.STUN_BURST && got <= most, "2000 asked in %v, %d answered (of %d to %d)", took, got, pipe.STUN_BURST, most)
 
-	// Another sender is answered meanwhile: by IPv6, where this machine has it, whose ::1 is another sender than
-	// 127.0.0.1.
 	if !h.udp.have_local6 {
 		return
 	}
@@ -139,8 +128,6 @@ stun_flood_held_by_a_host :: proc(t: ^testing.T) {
 	testing.expect_value(t, answers(other), 1)
 }
 
-// What a host tells of itself: an outside address only if it is IPv4's, an IPv6 one being the STUN server's word alone;
-// and of its IPv6 addresses only those it has sockets bound to, told of, none made from a card's hardware address.
 @(test)
 candidates_told :: proc(t: ^testing.T) {
 	h: Host

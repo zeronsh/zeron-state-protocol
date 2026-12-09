@@ -1,14 +1,11 @@
 package zsp
 
-// A bounded ring of recent changes. Sessions tail it with a single cursor, so a session costs no
-// queue; one that falls off the back reconciles its windows by fingerprint instead.
-
 Event :: struct {
 	row:    Id,
 	slot:   Slot,
 	kind:   Kind,
 	stamp:  Stamp,
-	origin: u32, // session the change came from
+	origin: u32,
 }
 
 Change :: struct {
@@ -19,16 +16,11 @@ Change :: struct {
 
 Ring :: struct {
 	items: []Slotted,
-	first: u64, // oldest retained
+	first: u64,
 	next:  u64,
-	spill: map[u64][]Key, // keys of the rare events with more than INLINE_KEYS of them
-	// Whence what fell off the back came, from `known` on: runs of one origin each, the first index of each. So a session
-	// that fell behind can tell whether it missed anything but what came from its own peer, which it would not have
-	// been sent anyway.
+	spill: map[u64][]Key,
 	gone:  [dynamic]Gone,
 	known: u64,
-	// Told of each change as it falls off the back, before it is gone: so those who have yet to be told of it can say
-	// whether it was anything to them.
 	dropped:      proc(data: rawptr, c: ^Change, at: u64),
 	dropped_data: rawptr,
 }
@@ -66,7 +58,7 @@ ring_clear :: proc(r: ^Ring) {
 	clear(&r.spill)
 	r.first = r.next
 	clear(&r.gone)
-	r.known = r.first // what fell off before is not known
+	r.known = r.first
 }
 
 ring_push :: proc(r: ^Ring, e: Event, before, after: ^Places) {
@@ -82,8 +74,6 @@ ring_push :: proc(r: ^Ring, e: Event, before, after: ^Places) {
 		origin := r.items[r.first % u64(len(r.items))].origin
 		if len(r.gone) == 0 || r.gone[len(r.gone) - 1].origin != origin {
 			if len(r.gone) == 1024 {
-				// Enough to remember: the older half is forgotten, and whoever is that far behind is taken to have missed
-				// something.
 				remove_range(&r.gone, 0, 512)
 				r.known = r.gone[0].from
 			}
@@ -94,7 +84,6 @@ ring_push :: proc(r: ^Ring, e: Event, before, after: ^Places) {
 	it := &r.items[r.next % u64(len(r.items))]
 	it.event = e
 	it.old, it.new = u8(before.count), u8(after.count)
-	// An unmoved row stores its keys once.
 	same := before.count == after.count && before.keys == after.keys
 	if same {
 		it.old = 0xff
@@ -112,7 +101,6 @@ ring_push :: proc(r: ^Ring, e: Event, before, after: ^Places) {
 	r.next += 1
 }
 
-// Whether anything fell off the back from `from` on that came from elsewhere than `origin`.
 @(require_results)
 ring_lost :: proc(r: ^Ring, from: u64, origin: u32) -> bool {
 	if from >= r.first {

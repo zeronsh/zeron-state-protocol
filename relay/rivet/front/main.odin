@@ -1,16 +1,3 @@
-/*
-The relay's front as a program of its own: devices' connections taken at ws://<FRONT>/<space>, and passed to the
-gateway of the engine the relay's actors are served to, with the token it serves them with (see ../relay/front.odin).
-It is to the relay on Rivet what the Worker is to the relay on Durable Objects: the address devices are given, with no
-token in it, in front of actors served elsewhere (../src, or a program of the app's that registers them).
-
-	RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=dev RELAY_KEY=<the relay's public key> FRONT=0.0.0.0:8787 \
-		zsp-relay-front
-
-RELAY_KEY is the relay's public key, as 64 hex digits, which GET / answers and devices pin: the front never needs the
-secret. It says the key and where devices connect on its first line. The rest of what it reads (FRONT_TRUSTED and the
-limits) is said in README.md.
-*/
 package main
 
 import "core:fmt"
@@ -23,7 +10,7 @@ import relay "../relay"
 
 main :: proc() {
 	context.logger = log.create_file_logger(os.stderr, .Info if os.get_env("LOG_DEBUG", context.temp_allocator) == "" else .Debug)
-	stop, stopping := relay.stop_signals() // before any thread is started
+	stop, stopping := relay.stop_signals()
 	files_before, files := relay.raise_file_limit()
 	if files_before != files {
 		log.infof("zsp-relay-front: descriptors: at most %d open, raised from %d", files, files_before)
@@ -53,8 +40,6 @@ main :: proc() {
 	}
 }
 
-// The front until it is told to stop. Its first line is the relay's key, and where devices connect (FRONT may say port
-// 0, for one the system chooses).
 serve :: proc(front: relay.Front) -> bool {
 	front := front
 	relay.front_listen(&front) or_return

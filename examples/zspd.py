@@ -1,5 +1,3 @@
-"""A device, or a relay, run by `zspd`: what the examples share. See docs/scoping.md."""
-
 import os
 import re
 import subprocess
@@ -7,7 +5,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "clients", "python"))
-import zsp  # noqa: E402
+import zsp
 
 BIN = os.environ.get("ZSPD") or os.path.join(ROOT, "build", "zspd" + (".exe" if os.name == "nt" else ""))
 
@@ -17,8 +15,6 @@ def zspd(*args):
 
 
 class Device:
-    """A directory, with a key of its own in it and a node to run there."""
-
     running = set()
 
     def __init__(self, dir, *options):

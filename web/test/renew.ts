@@ -1,9 +1,3 @@
-// A web device given a new credential while its relay session is admitted: what it dials with the new one stands by,
-// carrying nothing, until either the session answers, when it is let go of, or the relay lets it in first, when it takes
-// the session's place in the same step. A relay is reached by one session at a time, sampled at every turn: alive, gone
-// without a word, and the session's answer racing what stands by. With the relay under workerd, zspd, and a way to the
-// relay that can go silent or slow. `node test/renew.ts`; needs build/zspd and relay/src/relay.wasm.
-
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer as tcp, connect as dial, type AddressInfo, type Socket } from "node:net";
@@ -15,22 +9,18 @@ import { loadModule } from "../src/wasm.ts";
 import { ticker } from "./control.ts";
 import { cleanUp, cloud, node as zspdNode, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const module = await loadModule();
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
-const RELAY_SECRET = randomBytes(32).toString("hex"); // one relay's key, however often it is started again
+const RELAY_SECRET = randomBytes(32).toString("hex");
 const relay = (accessToken: string, judgeMs = 0) =>
   cloud({ RELAY_SECRET, ...(accessToken ? { ACCESS_TOKEN: accessToken } : {}), ...(judgeMs ? { JUDGE_MS: String(judgeMs) } : {}) });
 
-// The way to the relay: each connection made through it can be made silent, hearing nothing more and closing nothing, or
-// slow, what the relay says reaching the device so many ms late; those made after reach wherever it is pointed at then.
-// Of the device's connections (Node's WebSocket says it is Node's, as zspd's says nothing), how many were made.
 async function way(address: string) {
   let to = address;
-  let allLag = 0; // of every connection, from now on, as of a relay whose loop has stalled
-  let refusing = false, accepted = 0, acceptedAt = 0; // new connections let go of at once, as by nothing listening; how many came, and when the last did
+  let allLag = 0;
+  let refusing = false, accepted = 0, acceptedAt = 0;
   const conns: { device: boolean; hush: () => void; slow: (ms: number) => void; closed: () => boolean; texts: () => number }[] = [];
   const sockets = new Set<Socket>();
   const server = tcp((from: Socket) => {
@@ -40,8 +30,6 @@ async function way(address: string) {
     const relay = dial(Number(to.slice(at + 1)), to.slice(0, at));
     for (const s of [from, relay]) sockets.add(s), s.on("close", () => sockets.delete(s));
     let hushed = false, lag = 0, gone = false, texts = 0;
-    // The device's frames, after the request that opened the connection: a text frame (opcode 1) is a ping, as it says
-    // nothing else in text. Each is masked, as a client's are.
     let rest = Buffer.alloc(0), opened = false;
     from.on("data", (d: Buffer) => {
       rest = Buffer.concat([rest, d]);
@@ -102,8 +90,6 @@ async function way(address: string) {
   };
 }
 
-// A space of zspd's, with a relay through such a way, and a device of this process in it, writing: and a client of zspd's
-// that sees what reaches it through the relay.
 async function space(name: string, accessToken: string, credential: string, judgeMs = 0, zspdCredential = credential) {
   let r = await relay(accessToken, judgeMs);
   const w = await way(r.address);
@@ -118,7 +104,7 @@ async function space(name: string, accessToken: string, credential: string, judg
     return c;
   };
   let reader = watch(o);
-  const volume = new MemoryVolume(); // kept, as a device's store is, however often it is opened
+  const volume = new MemoryVolume();
   let device = await Node.open({ volume, module, credential, log: () => {} });
   zspd("admit", owner, device.key, "1");
   device.join(sid, { key: r.key, url: w.url });
@@ -134,8 +120,6 @@ async function space(name: string, accessToken: string, credential: string, judg
     way: w,
     put,
     titles: () => titles,
-    // The relay goes without a word, and another comes elsewhere, letting in only `accessToken`, as zspd is started again
-    // to present it.
     replace: async (accessToken: string, judgeMs = 0) => {
       for (const c of w.device()) c.hush();
       reader.close();
@@ -145,7 +129,6 @@ async function space(name: string, accessToken: string, credential: string, judg
       o = await zspdNode("run", owner, `--credential=${accessToken}`);
       reader = watch(o);
     },
-    // The device closed, and opened again from what it keeps, presenting `credential`.
     closeDevice: async () => {
       writer.close();
       await device.close();
@@ -166,8 +149,6 @@ async function stopAllOf(started: Started[]): Promise<void> {
   await Promise.all(started.map((s) => (s.p.exitCode !== null ? undefined : new Promise((done) => (s.p.once("exit", done), s.p.kill())))));
 }
 
-// Samples the device's sessions with relays at every turn until `until` holds, or `ms` pass: none may ever have two ready,
-// and what stands by is never ready. What was seen.
 async function sampled(device: Node, until: () => boolean, ms: number): Promise<{ most: number; stood: boolean; took: number; stoodAt: number; overAt: number }> {
   const t = performance.now();
   let most = 0, stood = false, stoodAt = NaN, overAt = NaN;
@@ -193,8 +174,6 @@ const test = async (f: () => Promise<void>) => {
   }
 };
 
-// Gone without a word: what stands by is let in by the relay come in its place, and takes over at once, in a round trip
-// or so of its being ready, not once the session gone quiet is given up on, three seconds on.
 await test(async () => {
   const s = await space("renew-silent", "first", "first");
   await s.put("one");
@@ -208,9 +187,6 @@ await test(async () => {
   assert(seen.stood, "nothing stood by: dialled only once the session before was given up on");
   const end = s.device.relaySessions();
   assert.deepEqual(end, { ready: 1, standing: 0 }, "the device's sessions with the relay once it was handed over");
-  // Handed over as soon as the relay let it in: a few round trips of its being dialled, here milliseconds; and what was
-  // written delivered in 2.5 s, before the silent session would be given up. Each past how late a timer beside it went off
-  // at worst, as what a loaded machine takes from everything alike.
   const handed = seen.overAt - seen.stoodAt;
   assert(handed - late < 500, `handed over ${handed.toFixed(0)} ms after it began to stand by, a timer beside it ${late.toFixed(0)} ms late at worst`);
   assert(seen.took - late < 2500, `delivered ${seen.took.toFixed(0)} ms after the credential was set, a timer beside it ${late.toFixed(0)} ms late at worst`);
@@ -218,14 +194,11 @@ await test(async () => {
   await s.close();
 });
 
-// There, and answering: what stands by is let go of, and nothing is handed over, the first session going on; and so
-// again with the answer later and later, racing what stands by to being let in, one session ready throughout.
 await test(async () => {
   const s = await space("renew-alive", "", "c0");
   await s.put("one");
   await sampled(s.device, () => s.titles() === "one", 20000);
   const first = s.way.device()[0];
-  // The same credential given again, ten times, a second after the last dial: nothing is asked of the session, nor dialled.
   await sleep(1100);
   const pings = first.texts();
   for (let i = 0; i < 10; i++) s.device.setCredential("c0"), await sleep(20);
@@ -236,7 +209,7 @@ await test(async () => {
   let expected = "one";
   let handed = 0;
   for (const [i, lag] of [0, 1, 2, 4, 8, 16, 32, 64, 128].entries()) {
-    await sleep(1100); // so that what stands by is dialled at once, a second after the last was
+    await sleep(1100);
     const was = s.way.device().filter((c) => !c.closed());
     assert.equal(was.length, 1, "the device's connections to the relay, before");
     was[0].slow(lag);
@@ -256,8 +229,6 @@ await test(async () => {
   }
   void first;
   console.log(`ok   a relay that answers, though later and later: one session ready throughout, and one connection left each time; handed over ${handed} times of 9, of ${s.way.device().length - before} dialled`);
-  // Changed ten times in 200 ms, its answer slow: one stands by at a time, a second after the last was dialled at the
-  // soonest, so at most one is dialled.
   await sleep(1100);
   const live = s.way.device().filter((c) => !c.closed());
   live[0].slow(300);
@@ -271,9 +242,6 @@ await test(async () => {
   await s.close();
 });
 
-// There, but stalled, as a relay whose loop stalls for seconds: nothing it says comes for five seconds, its answer to
-// being asked whether it is there among it. Nothing is let go of for that: what stands by is never let in meanwhile, and
-// the session answers in the end, and goes on, as any slow to answer goes on that answers within pong_wait.
 await test(async () => {
   const s = await space("renew-stalled", "", "first");
   await s.put("one");
@@ -293,12 +261,9 @@ await test(async () => {
   await s.close();
 });
 
-// A session yet to hear its verdict on the credential before, as one whose relay's policy takes its time, when the relay
-// goes without a word, and the credential changes: asked whether it is there, and stood by for, as one let in is, rather
-// than awaited for as long as an idle one is, a minute; so what was written is delivered in seconds.
 await test(async () => {
   const s = await space("renew-unjudged", "first", "first", 600000);
-  await sleep(1500); // dialled, its handshake done and its hello said, its verdict a long way off
+  await sleep(1500);
   assert.deepEqual(s.device.relaySessions(), { ready: 0, standing: 0 }, "the device's sessions with a relay yet to judge it");
   await s.replace("second");
   const t = performance.now();
@@ -310,9 +275,6 @@ await test(async () => {
   await s.close();
 });
 
-// A session yet to hear its verdict, its relay judging slowly, and to refuse it: the relay answers its pings and says its
-// hello before it judges, which says nothing of being let in, so what stands by with the new credential goes on standing
-// by, and is let in, in the session's place, once judged: two connections, not three, and in the time a verdict takes.
 await test(async () => {
   const s = await space("renew-slow-judge", "second", "first", 6000, "second");
   await sleep(1200);
@@ -323,17 +285,11 @@ await test(async () => {
   const took = performance.now() - t;
   const late = control.stop();
   assert.equal(s.way.device().length, 2, "the device's connections to a relay judging slowly");
-  // In the time the verdict takes, and within 3 s of it past how late a timer beside it went off at worst: the verdict
-  // is a timer too, and the round trips around it turns of loops a loaded machine makes late alike.
   assert(took - 6000 - late < 3000, `let in ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s, a timer beside it ${late.toFixed(0)} ms late at worst`);
   console.log(`ok   a session yet to be judged, as its relay answers pings: what stood by was let in ${took.toFixed(0)} ms after the credential was set, 2 connections`);
   await s.close();
 });
 
-// A device coming back, which holds the roster already and so is ready as soon as the relay's hello comes, presenting
-// a credential the relay, judging slowly, is to refuse: it is not taken to be let in for being ready, nor for answering a
-// ping, so what stands by with the new one goes on standing by, and is let in, in its place, in the time a verdict
-// takes: two connections, not three.
 await test(async () => {
   const s = await space("renew-returning", "first", "first");
   await s.put("one");
@@ -353,15 +309,11 @@ await test(async () => {
   const late = control.stop();
   const dialled = s.way.device().length - made;
   assert.equal(dialled, 2, `a device coming back, ready as the relay said hello (${JSON.stringify(before)}), dialled ${dialled} times`);
-  // As above: within 3 s of the verdict past how late a timer beside it went off at worst.
   assert(took - 6000 - late < 3000, `what it wrote after delivered ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s, a timer beside it ${late.toFixed(0)} ms late at worst`);
   console.log(`ok   a device coming back, ready before it was judged: delivered ${took.toFixed(0)} ms after the credential was set, 2 connections`);
   await s.close();
 });
 
-// A device coming back, which holds the roster already and so is ready as soon as the relay's hello comes, to a relay that
-// answers its pings and never judges it: ready is not let in, so it is never asked whether it is there, and it is let go
-// of once it has had as long as a relay is given to let it in, and dialled again.
 await test(async () => {
   const s = await space("renew-never-judged", "first", "first");
   await s.put("one");
@@ -385,20 +337,16 @@ await test(async () => {
   await s.close();
 });
 
-// What stands by failing again and again, as nothing listening at the relay's address, while the session it stands by
-// for is silent: another credential then dials again a second after the last dial, not once the wait after so many
-// failures is up.
 await test(async () => {
   const s = await space("renew-backoff", "", "first");
   await s.put("one");
   await sampled(s.device, () => s.titles() === "one", 20000);
-  for (const c of s.way.device()) c.hush(); // the session is silent, and not closed
+  for (const c of s.way.device()) c.hush();
   s.way.refuse(true);
   const start = s.way.accepted();
   s.device.setCredential("second");
-  for (let i = 0; i < 600 && s.way.accepted() < start + 5; i++) await sleep(10); // what stood by refused five times
+  for (let i = 0; i < 600 && s.way.accepted() < start + 5; i++) await sleep(10);
   const failed = s.way.accepted() - start;
-  // A second and a little more after the last dial, the wait after five failures being three seconds or more.
   while (performance.now() - s.way.acceptedAt() < 1100) await sleep(10);
   const before = s.way.accepted();
   const c = ticker();
@@ -413,14 +361,12 @@ await test(async () => {
   await s.close();
 });
 
-// There, but slow to answer, and refusing the new credential: what stands by is refused and let go of, and the session
-// it stood by for, which answers in the end, goes on, one ready throughout.
 await test(async () => {
   const s = await space("renew-refused", "first", "first");
   await s.put("one");
   await sampled(s.device, () => s.titles() === "one", 20000);
   const [old] = s.way.device();
-  old.slow(1500); // its answer later than what stands by is refused, and sooner than it is given up on
+  old.slow(1500);
   const t = performance.now();
   s.device.setCredential("second");
   await sampled(s.device, () => performance.now() - t > 2500, 5000);

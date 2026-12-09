@@ -1,7 +1,3 @@
-// What a web device says is durable is: through bursts of writing, segments rolling and being evacuated and dropped,
-// files that open only in their own time as a browser's do, and power lost at any moment. Against a node built with
-// small segments, so that all of that happens often. `node test/store.ts <node-small.wasm> [seeds] [first]`
-
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +9,6 @@ import { Store } from "../src/store.ts";
 import { MemoryVolume } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -27,7 +22,6 @@ const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
 
 const Row = { v: columns.bytes(16) };
 
-// xorshift, so that a seed is a world.
 function prng(seed: number) {
   let x = seed * 2654435761 + 1;
   return () => {
@@ -38,7 +32,6 @@ function prng(seed: number) {
   };
 }
 
-// Opens a node, letting whatever it waits to open be opened meanwhile.
 async function opened(volume: MemoryVolume): Promise<Node> {
   const settling = setInterval(() => volume.settle(), 1);
   try {
@@ -58,13 +51,11 @@ const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every(
 interface Written {
   value: Uint8Array;
   durable: boolean;
-  lost?: boolean; // asked for before a crash, and never said to be durable: it may or may not have been
+  lost?: boolean;
 }
 
 async function world(seed: number): Promise<{ steps: number; crashes: number; bytes: number }> {
   const random = prng(seed);
-  // Files opened at once, as Node opens them; or in their own time, as a browser does, now soon, now hardly ever, so that
-  // writing outruns the files opened ahead of it.
   const slow = seed % 3 !== 0;
   const patience = seed % 3 === 2 ? 0.01 : 0.5;
   const volume = new MemoryVolume({ slow });
@@ -72,7 +63,7 @@ async function world(seed: number): Promise<{ steps: number; crashes: number; by
   execFileSync(BIN, ["admit", owner, node.key, "1"]);
   if (!node.adopt(readFileSync(join(owner, space, "roster")))) throw new Error("the roster was not taken");
   let client = new Client({ connect: node.connect });
-  const rows = new Map<string, Written[]>(); // every value written to each, in order
+  const rows = new Map<string, Written[]>();
   let order = 0, crashes = 0, bytes = 0, steps = 0;
 
   const until = async (f: () => boolean) => {
@@ -84,7 +75,6 @@ async function world(seed: number): Promise<{ steps: number; crashes: number; by
   };
   await until(() => client.may(1, "write"));
 
-  // Each row now holds the last value said to be durable, or one written after it: nothing older, nothing lost.
   const check = async (when: string) => {
     let state: { rows: readonly { id: string; v?: Uint8Array }[]; status: string } | undefined;
     const w = client.window({ scope: 1, list: "l", table: Row, size: 0, from: "start" }, (s) => (state = s));
@@ -94,7 +84,6 @@ async function world(seed: number): Promise<{ steps: number; crashes: number; by
       let last = -1;
       written.forEach((x, i) => x.durable && (last = i));
       const got = seen.get(id);
-      // A row is in the list by the cell its making put there; made and lost, it is nowhere, whatever was said of it later.
       if (last < 0 || !written[0].durable) continue;
       if (!got || !written.slice(last).some((x) => same(x.value, got))) {
         throw new Error(`seed ${seed}${slow ? " (slow)" : ""}, ${when}: row ${id} lost what was durable (${written.length} writes, the last durable ${last}, ${got ? "an older value" : "gone"})`);
@@ -106,10 +95,9 @@ async function world(seed: number): Promise<{ steps: number; crashes: number; by
   for (; steps < 150; steps++) {
     const r = random();
     if (r < 0.45) {
-      // A burst: new rows and new values for old ones, some of them large, all durable together.
       const burst: [string, Written][] = [];
       const ids = [...rows.keys()];
-      let room = 96 << 10; // a record is at most half a segment, here 128 KiB, and a burst is one record
+      let room = 96 << 10;
       void client
         .write(1, (change) => {
           for (let n = 1 + Math.floor(random() * 6); n > 0 && room > 400; n--) {
@@ -129,7 +117,6 @@ async function world(seed: number): Promise<{ steps: number; crashes: number; by
     } else if (r < 0.9 && slow) {
       if (random() < patience) volume.settle();
     } else if (r < 0.93) {
-      // The power goes: whatever was not flushed is lost, and what is said to be durable must still be there.
       crashes++;
       for (const w of rows.values()) for (const x of w) if (!x.durable) x.lost = true;
       client.close();

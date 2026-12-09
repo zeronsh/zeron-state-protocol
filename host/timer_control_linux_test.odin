@@ -6,8 +6,6 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 
-// How long the calling thread has been ready to run and not run, in all (see Control): the second of
-// /proc/thread-self/schedstat, in nanoseconds; none if it cannot be read.
 @(private)
 queued_for_cores :: proc() -> time.Duration {
 	said, err := os.read_entire_file("/proc/thread-self/schedstat", context.temp_allocator)

@@ -1,5 +1,3 @@
-// A device in Node: its store is a directory, and its node runs in this very thread, as everything in Node does.
-
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Client } from "./client.ts";
@@ -15,24 +13,18 @@ export { NodeVolume } from "./volume-node.ts";
 export { MemoryVolume } from "./volume.ts";
 
 export interface OpenOptions extends Partial<Omit<NodeOptions, "module" | "volume" | "datagrams">> {
-  /** The directory it keeps what it holds in. */
   dir: string;
-  /** Links straight to other devices, over UDP, on this port or any; or none, and everything through relays. */
   udp?: UdpOptions | false;
 }
 
 let compiled: Promise<WebAssembly.Module> | undefined;
 
-/** Opens the device kept in a directory, making it if there is none. */
 export async function open(options: OpenOptions): Promise<Device & { readonly node: Node }> {
-  // Compiled once; and should that fail, tried again next time rather than failing for ever.
   const compiling = (compiled ??= loadModule().catch((e) => {
     compiled = undefined;
     throw e;
   }));
   const module = await compiling;
-  // A device's local space, zspd's or this package's, is never opened as a device: marked as one (notLocal), or in a
-  // device's directory, as every local space is, marked or made before there was a mark (as host/local.odin's local_dir).
   const parent = dirname(resolve(options.dir));
   if (DEVICE_KEYS.some((name) => existsSync(join(parent, name)))) throw new Error(`${options.dir} ${NOT_A_DEVICE}`);
   const volume = new NodeVolume(options.dir);
@@ -42,7 +34,6 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
     volume.close();
     throw e;
   }
-  // Bound only once all else it needs is had: the node owns it from then on, and lets go of it however opening goes.
   let datagrams;
   try {
     datagrams = options.udp === false ? undefined : await nodeDatagrams(options.udp ?? {});
@@ -51,12 +42,10 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
     throw e;
   }
   const node = await Node.open({ ...options, volume, module, datagrams });
-  // The local space: opened as its first client dials, for a node costs some megabytes, whether anything is written in it
-  // or not; and opened anew as one dials next, should it stop of itself, once its files are let go of.
   let local: Promise<Node> | undefined;
   let localGone: Promise<unknown> = Promise.resolve();
-  let shut = false; // the device is closed: its local space is opened no more
-  let refused: LocalRefused | undefined; // said once, and not tried again
+  let shut = false;
+  let refused: LocalRefused | undefined;
   const where = join(options.dir, LOCAL);
   const localNode = (): Promise<Node> => {
     if (shut) return Promise.reject(new Error("the device is closed"));
@@ -71,13 +60,12 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
         };
       },
       (e) => {
-        if (local === opening) local = undefined; // else tried again as a client dials again
+        if (local === opening) local = undefined;
         if (e instanceof LocalRefused && !refused) (refused = e), options.log?.("error", e.message);
       },
     );
     return opening;
   };
-  // A client's pipe, to the node or to the local space, as its Hello says.
   const connect: Connect = (receive, closed) =>
     shut ? undefined : byHello((local, receive, end) => (local ? pipeLater(localNode(), false, receive, end) : node.connect(receive, end)) as FarWire | undefined, receive, closed);
   const device = {
@@ -111,6 +99,6 @@ export async function open(options: OpenOptions): Promise<Device & { readonly no
       await Promise.all([node.close(), l?.then((n) => n.close(), () => {}), localGone]);
     },
   };
-  keepLocalNode(device, localNode); // for tests: its users are never given it
+  keepLocalNode(device, localNode);
   return device;
 }

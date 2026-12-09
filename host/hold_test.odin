@@ -13,11 +13,8 @@ import "../tests/testlog"
 
 import "../zsp"
 
-_ :: mem // used only where a space can be kept from opening, which on Windows it is not
+_ :: mem
 
-// A store's directory is one node's: a second, as one in another process or in this one, is told it is in use, and
-// leaves everything there as it was; once the first is done, it may. Two at once would each write over what the other
-// wrote to the same log, and each acknowledge what the other had overwritten.
 @(test)
 hold_one_node_to_a_store :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -28,8 +25,6 @@ hold_one_node_to_a_store :: proc(t: ^testing.T) {
 	a, b: Host
 	resumed: bool
 	{
-		// What the host says, at any level, kept, rather than failing the test as what is said at error level does:
-		// what the test itself says is passed on, as its failures are.
 		heard: testlog.Quiet
 		defer testlog.destroy(&heard)
 		context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
@@ -44,7 +39,6 @@ hold_one_node_to_a_store :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, !second, "a second node starts on a store in use")
 		testing.expect(t, testlog.heard(&heard, "in use by another process"), "and is not told it is in use")
-		// Nor does anything else that would keep a store there, nor make the device's key there.
 		if lock, held := dir_hold(dir); held {
 			dir_unlock(lock)
 			testing.expect(t, false, "the directory is held twice")
@@ -72,8 +66,6 @@ hold_one_node_to_a_store :: proc(t: ^testing.T) {
 	}
 }
 
-// So is each space's own directory, while its space is open, against whoever would keep a store there itself, as a Node
-// device pointed at it would: a relay that is asked of a space is not kept from it by its own last try, which failed.
 @(test)
 hold_a_space_while_open :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -93,7 +85,7 @@ hold_a_space_while_open :: proc(t: ^testing.T) {
 	space: zsp.Key32
 	crypto.rand_bytes(space[:])
 	sdir := file_in(dir, string(hex.encode(space[:], context.temp_allocator)))
-	other, held := dir_hold(sdir) // as another keeping a store there
+	other, held := dir_hold(sdir)
 	testing.expect(t, held)
 	s := space_open(&h, space)
 	testing.expect(t, s == nil, "a space is opened in a directory another holds")
@@ -109,7 +101,6 @@ hold_a_space_while_open :: proc(t: ^testing.T) {
 	if _, again := dir_hold(sdir); again {
 		testing.expect(t, false, "a space's directory is not held while it is open")
 	}
-	// And let go of when it is closed.
 	for x, i in h.spaces {
 		if x == s {
 			unordered_remove(&h.spaces, i)
@@ -123,11 +114,6 @@ hold_a_space_while_open :: proc(t: ^testing.T) {
 	}
 }
 
-// A directory let go of is free at once, whoever else has its lock file's opening meanwhile: as anything that looks at
-// what this process has open has it a moment (fuser and lsof, by /proc/<pid>/fd), and a process forked has it until it
-// execs. Closing the file alone let go of it only once they had let go too, and a node started a moment after another
-// let go was told the store was in use: as hold_one_node_to_a_store and hold_a_space_while_open now and then were, on a
-// busy machine. A node's start, likewise.
 @(test)
 hold_let_go_whoever_else_has_it :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -163,7 +149,6 @@ hold_let_go_whoever_else_has_it :: proc(t: ^testing.T) {
 	}
 }
 
-// A store on a file system shared with other machines is refused, as its lock may not hold there.
 @(test)
 hold_refuses_what_other_machines_share :: proc(t: ^testing.T) {
 	when ODIN_OS == .Linux {
@@ -171,13 +156,11 @@ hold_refuses_what_other_machines_share :: proc(t: ^testing.T) {
 			remote, _ := remote_magic(magic)
 			testing.expectf(t, remote, "%x is taken for a disk of this machine's own", magic)
 		}
-		// ext4, xfs, btrfs, tmpfs, overlayfs, FUSE
 		for magic in ([]u32{0xef53, 0x58465342, 0x9123683e, 0x01021994, 0x794c7630, 0x65735546}) {
 			remote, _ := remote_magic(magic)
 			testing.expectf(t, !remote, "%x is taken for a file system other machines share", magic)
 		}
 	}
-	// A directory of this machine's own is not refused.
 	base, _ := os.temp_directory(context.temp_allocator)
 	dir, err := os.make_directory_temp(base, "zsp-hold-*", context.allocator)
 	testing.expect(t, err == nil)
@@ -189,7 +172,6 @@ hold_refuses_what_other_machines_share :: proc(t: ^testing.T) {
 		dir_unlock(lock)
 	}
 	when ODIN_OS == .Windows {
-		// The same directory, through this machine's own share of its drive: as a share of another's would be.
 		if len(dir) > 2 && dir[1] == ':' {
 			share := strings.concatenate({`\\localhost\`, dir[:1], `$`, dir[2:]}, context.temp_allocator)
 			testing.expectf(t, os.is_dir(share), "%s cannot be reached", share)
@@ -199,8 +181,6 @@ hold_refuses_what_other_machines_share :: proc(t: ^testing.T) {
 	}
 }
 
-// A directory is judged, made and held where the system takes its path to be: `<dir>/none/../there` is `<dir>/there`,
-// and `none` is never made, nor `there` judged by `<dir>`, which may be another file system's.
 @(test)
 hold_where_the_system_takes_it :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -225,8 +205,6 @@ hold_where_the_system_takes_it :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(file_in(file_in(dir, "starting"), START_FILE)) && !os.exists(file_in(dir, "gone")))
 }
 
-// A node starting, or a command holding the directory a while, waits for another in a thread of its own process as for
-// one in another process: which a process's own lock (lockf) would let through.
 @(test)
 hold_start_against_another_thread :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -240,7 +218,7 @@ hold_start_against_another_thread :: proc(t: ^testing.T) {
 	}
 	Second :: struct {
 		dir:  string,
-		done: bool, // atomic
+		done: bool,
 	}
 	second := Second{dir = dir}
 	waiter := thread.create_and_start_with_poly_data(&second, proc(s: ^Second) {
@@ -257,8 +235,6 @@ hold_start_against_another_thread :: proc(t: ^testing.T) {
 	testing.expect(t, sync.atomic_load(&second.done), "the other thread never started")
 }
 
-// No path is no directory: an empty one would be wherever the process happens to be, and it is neither judged, made nor
-// held there.
 @(test)
 hold_no_path :: proc(t: ^testing.T) {
 	_, found := dir_real("")
@@ -271,14 +247,12 @@ hold_no_path :: proc(t: ^testing.T) {
 	starting: bool
 	{
 		quieted: testlog.Quiet
-		context.logger = testlog.quiet(t, &quieted, .Code_Under_Test) // what it says of it is meant
+		context.logger = testlog.quiet(t, &quieted, .Code_Under_Test)
 		_, starting = dir_starting("")
 	}
 	testing.expect(t, !starting, "a node is started where the process happens to be")
 }
 
-// A part there is after a part that is not, with a `..` that takes the latter away, is resolved as the system resolves
-// it, from where a link leads, and not as written.
 @(test)
 hold_exactly_where_the_system_takes_it :: proc(t: ^testing.T) {
 	when ODIN_OS != .Windows {
@@ -300,7 +274,6 @@ hold_exactly_where_the_system_takes_it :: proc(t: ^testing.T) {
 	}
 }
 
-// What a node starting holds is never a link, followed to wherever it leads, as no lock file here is.
 @(test)
 hold_start_never_a_link :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -312,8 +285,6 @@ hold_start_never_a_link :: proc(t: ^testing.T) {
 	testing.expect(t, os.write_entire_file(elsewhere, nil) == nil)
 	linked := link_for_test(elsewhere, file_in(dir, START_FILE))
 	when ODIN_OS == .Windows {
-		// Where this process may make no link, as on Windows unelevated and not in developer mode, it is not tried here;
-		// CI, elevated, tries it.
 		if !linked && os.get_env("CI", context.temp_allocator) == "" {
 			return
 		}
@@ -334,8 +305,6 @@ hold_start_never_a_link :: proc(t: ^testing.T) {
 	testing.expect(t, !starting, "a link was followed to wherever it leads")
 }
 
-// A lock file made read-only is made its owner's to read and write again, and held, as a lock is held only of a file open
-// to be written: not opened only to read, holding nothing, as SQLite would open it.
 @(test)
 hold_read_only_lock_file :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -359,7 +328,6 @@ hold_read_only_lock_file :: proc(t: ^testing.T) {
 	dir_unlock(lock)
 }
 
-// A lock file that is no file, as a directory marked read-only, is refused as it is, and nothing of it changed.
 @(test)
 hold_lock_file_no_file :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -381,12 +349,10 @@ hold_lock_file_no_file :: proc(t: ^testing.T) {
 	testing.expect(t, read_only_still_for_test(path), "what is no lock file was changed")
 }
 
-// A space that cannot be opened, its store having opened and then failed, as on a log it cannot make durable, leaves
-// nothing of what the store made: before, space_open let go of the disk alone, and the store's memory was lost.
 @(test)
 a_space_that_fails_to_open_lets_go_of_its_store :: proc(t: ^testing.T) {
 	when ODIN_OS == .Windows {
-		return // a file read-only to its owner is not the same there
+		return
 	} else {
 		base, _ := os.temp_directory(context.temp_allocator)
 		dir, err := os.make_directory_temp(base, "zsp-unopened-*", context.allocator)
@@ -396,7 +362,7 @@ a_space_that_fails_to_open_lets_go_of_its_store :: proc(t: ^testing.T) {
 		space: zsp.Key32
 		space[0] = 7
 		h: Host
-		testing.expect(t, host_init(&h, {dir = dir, relay = true, full = true})) // which leaves a short tail to replay
+		testing.expect(t, host_init(&h, {dir = dir, relay = true, full = true}))
 		defer host_destroy(&h)
 		sp := space_open(&h, space)
 		testing.expect(t, sp != nil)
@@ -413,7 +379,7 @@ a_space_that_fails_to_open_lets_go_of_its_store :: proc(t: ^testing.T) {
 				break
 			}
 		}
-		space_close(sp) // its log past its checkpoint, to be replayed: which cannot be, once it cannot be written
+		space_close(sp)
 		segment := file_in(at, "00000000.log")
 		testing.expect(t, os.chmod(segment, {.Read_User}) == nil)
 		defer os.chmod(segment, {.Read_User, .Write_User})

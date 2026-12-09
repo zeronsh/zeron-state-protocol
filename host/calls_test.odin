@@ -4,12 +4,11 @@ import "core:strings"
 import "core:testing"
 import "../zsp"
 
-// What a handler does, said back to it.
 @(private)
 Reentrant :: struct {
 	using handler: Call_Handler,
 	sp:      ^Space,
-	other:   ^u64, // a call to cancel, from within
+	other:   ^u64,
 	got:     [dynamic]byte,
 	ended:   bool,
 	faulted: bool,
@@ -24,9 +23,9 @@ reentrant_init :: proc(r: ^Reentrant, sp: ^Space) {
 		r := (^Reentrant)(h.data)
 		append(&r.got, ..bytes)
 		if r.other != nil && r.other^ != 0 {
-			call_cancel(r.sp, r.other^) // another call, from within this one's
+			call_cancel(r.sp, r.other^)
 			r.other^ = 0
-			call_end(r.sp, call) // and this one's own end
+			call_end(r.sp, call)
 		}
 		return true
 	}
@@ -38,14 +37,12 @@ reentrant_init :: proc(r: ^Reentrant, sp: ^Space) {
 		r := (^Reentrant)(h.data)
 		r.faulted, r.fault = true, fault
 		if r.other != nil && r.other^ != 0 {
-			call_cancel(r.sp, r.other^) // another call, from within this one's ending
+			call_cancel(r.sp, r.other^)
 			r.other^ = 0
 		}
 	}
 }
 
-// B's answers echo from within on_data, end from within on_end, and A's handler cancels another call and ends its own
-// from within on_data: everything said at once, from within, lands where it should, and nothing is left behind.
 @(test)
 handlers_may_speak_at_once :: proc(t: ^testing.T) {
 	w: World
@@ -62,17 +59,17 @@ handlers_may_speak_at_once :: proc(t: ^testing.T) {
 				free(h)
 				return true
 			}
-			call_send(sp, call, bytes) // back at once
+			call_send(sp, call, bytes)
 			return true
 		}
 		h.on_end = proc(h: ^Call_Handler, call: u64) {
-			call_end((^Space)(h.data), call) // over, at once
+			call_end((^Space)(h.data), call)
 			free(h)
 		}
 		h.on_fault = proc(h: ^Call_Handler, call: u64, fault: zsp.Call_Fault) {
 			free(h)
 		}
-		call_send(sp, call, first) // said within the answer itself
+		call_send(sp, call, first)
 		return h, .Cancelled
 	})
 	a := world_space(&w, 1)
@@ -90,8 +87,7 @@ handlers_may_speak_at_once :: proc(t: ^testing.T) {
 		return (^Reentrant)(x).ended && nobody_left(w, nil) && len(world_space(w, 1).node.calls) + len(world_space(w, 2).node.calls) == 0
 	}, &x))
 	testing.expect_value(t, string(x.got[:]), "ex")
-	testing.expect(t, !y.faulted && !y.ended) // it cancelled itself, so it is told nothing
-	// A call to a method nobody serves, and one with no right to it.
+	testing.expect(t, !y.faulted && !y.ended)
 	u: Reentrant
 	reentrant_init(&u, a)
 	defer delete(u.got)
@@ -100,8 +96,6 @@ handlers_may_speak_at_once :: proc(t: ^testing.T) {
 	testing.expect(t, world_run(&w, proc(w: ^World, u: rawptr) -> bool {return (^Reentrant)(u).faulted}, &u))
 	testing.expect_value(t, u.fault, zsp.Call_Fault.Unserved)
 
-	// B cancels the last call made; A, told so, cancels the one before it from within: neither is left, and nothing
-	// else is touched.
 	q, p, keep: Reentrant
 	reentrant_init(&q, a)
 	reentrant_init(&p, a)
@@ -123,11 +117,9 @@ handlers_may_speak_at_once :: proc(t: ^testing.T) {
 	testing.expect(t, world_run(&w, proc(w: ^World, k: rawptr) -> bool {return (^Reentrant)(k).ended && nobody_left(w, nil)}, &keep))
 }
 
-// What a local client hears: the methods called on it, and of a call's messages, the bytes, and whether it ended or
-// failed. The output is taken.
 @(private = "file")
 Heard :: struct {
-	called: [dynamic]string, // methods, in temporary memory
+	called: [dynamic]string,
 	data:   int,
 	ended:  bool,
 	faulted: bool,
@@ -152,7 +144,6 @@ heard_by :: proc(local: ^zsp.Session, h: ^Heard) {
 			if h.called.allocator.procedure == nil {
 				h.called.allocator = context.temp_allocator
 			}
-			// Copied: the output it is read from is taken below, and may be written over.
 			append(&h.called, strings.clone(string(zsp.read_bytes(&body)), context.temp_allocator))
 		case .Flow:
 			_ = zsp.read_varint(&body)
@@ -180,9 +171,6 @@ local_serve :: proc(local: ^zsp.Session, scope: zsp.Scope, method: string) -> bo
 	return zsp.session_input(local, w[:])
 }
 
-// A method the host serves is answered in-process, in place of a local client that serves it too; one it does not, or
-// no longer, or that it passes on (.Unserved), goes to the local client. Its own local client may call it as well, and
-// it is told so.
 @(test)
 host_and_clients_share_methods :: proc(t: ^testing.T) {
 	w: World
@@ -207,12 +195,10 @@ host_and_clients_share_methods :: proc(t: ^testing.T) {
 	testing.expect(t, local_serve(local, 1, "echo") && local_serve(local, 1, "maybe") && local_serve(local, 1, "theirs"))
 	heard: Heard
 
-	// The host's own, though the client serves it too.
 	p: Pump
 	testing.expect(t, pump_start(&p, &w, 100 << 10))
 	testing.expect(t, world_run(&w, pump_done, &p))
 	testing.expect(t, pump_whole(&p))
-	// The client's alone; and one the host passes on.
 	x, y: Reentrant
 	reentrant_init(&x, a)
 	reentrant_init(&y, a)
@@ -225,8 +211,7 @@ host_and_clients_share_methods :: proc(t: ^testing.T) {
 	}, local))
 	heard_by(local, &heard)
 	testing.expectf(t, len(heard.called) == 2 && heard.called[0] == "theirs" && heard.called[1] == "maybe", "the client was called by %v", heard.called[:])
-	call_cancel(a, 0) // nothing
-	// No longer served by the host: the client has it.
+	call_cancel(a, 0)
 	host_serve(&w.hosts[2], "echo", nil)
 	e: Reentrant
 	reentrant_init(&e, a)
@@ -237,7 +222,6 @@ host_and_clients_share_methods :: proc(t: ^testing.T) {
 	heard_by(local, &heard)
 	testing.expectf(t, len(heard.called) == 1 && heard.called[0] == "echo", "the client was called by %v", heard.called[:])
 
-	// The device's own client calls its host.
 	testing.expect(t, local_call(local, 1, w.keys[2].device, 1, "maybe", nil))
 	heard_by(local, &heard)
 	testing.expect(t, local_caller)
@@ -245,8 +229,6 @@ host_and_clients_share_methods :: proc(t: ^testing.T) {
 	testing.expect(t, heard.ended && !heard.faulted)
 }
 
-// How urgent a call's stream is, is its caller's to say: a host's by host_call, a local client's in its Call, and the
-// other end takes the lane as it was opened. More than 7 is no urgency at all.
 @(test)
 urgency_is_the_callers :: proc(t: ^testing.T) {
 	w: World
@@ -281,13 +263,12 @@ urgency_is_the_callers :: proc(t: ^testing.T) {
 	mine := urgencies(ab)
 	testing.expectf(t, len(mine) == 2 && mine[0] == 6 && mine[1] == 1, "A's lanes: %v", mine[:])
 	testing.expect(t, world_run(&w, proc(w: ^World, _: rawptr) -> bool {return len(zsp.session_lanes(toward_b(w))) == 2}))
-	theirs := urgencies(ba) // in the order they came, which may be either
+	theirs := urgencies(ba)
 	testing.expectf(t, len(theirs) == 2 && theirs[0] + theirs[1] == 7 && theirs[0] * theirs[1] == 6, "B's lanes: %v", theirs[:])
 	testing.expect(t, world_run(&w, pump_done, &bulk) && world_run(&w, pump_done, &typing))
 	testing.expect(t, pump_whole(&bulk) && pump_whole(&typing))
 	testing.expect(t, host_call(a, w.keys[2].device, 1, "echo", nil, &bulk.handler, urgency = 8) == 0)
 
-	// A local client's, as it said.
 	local := open_local_session(t, a, w.space, []zsp.Grant{{scope = 1, rights = {.Read, .Write, .Call}}})
 	defer zsp.session_close(local)
 	before := len(zsp.session_lanes(ab))
@@ -307,7 +288,6 @@ toward_b :: proc(w: ^World) -> ^zsp.Session {
 	return nil
 }
 
-// call_fault excludes Cancelled (mapping it to Denied, as host_method does), so calling it never ends the peer session.
 @(test)
 call_fault_excludes_cancelled :: proc(t: ^testing.T) {
 	w: World

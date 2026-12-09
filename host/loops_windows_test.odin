@@ -11,11 +11,6 @@ import win "core:sys/windows"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../tests/testlog"
 
-// Without an event loop on the thread, a socket or a file made for one, or one tied to one, is refused, as it is said
-// to be: on Windows each is tied to its loop's port, and there is none to tie it to. (Elsewhere none is a loop's until
-// an operation is made on it, and each is made all the same.) core:nbio (dev-2026-11) asserted that it could be tied:
-// with no loop anywhere in the process the assertion failed, and the program died; with a loop on another thread, it
-// was tied to the port they all shared, and its completions went to whichever loop waited.
 @(test)
 loopless_thread_is_refused_not_failed :: proc(t: ^testing.T) {
 	dir, derr := os.make_directory_temp("", "zsp-nbio-*", context.temp_allocator)
@@ -30,7 +25,6 @@ loopless_thread_is_refused_not_failed :: proc(t: ^testing.T) {
 		opened:     nbio.FS_Error,
 	}
 	l := Loopless{path = path}
-	// A thread of its own, which has never had a loop.
 	other := thread.create_and_start_with_poly_data(&l, proc(l: ^Loopless) {
 		l.had_loop = nbio.current_thread_event_loop() != nil
 		udp, uerr := nbio.create_udp_socket(.IP4)
@@ -50,7 +44,7 @@ loopless_thread_is_refused_not_failed :: proc(t: ^testing.T) {
 		h, oerr := nbio.open_sync(l.path, mode = {.Write, .Create})
 		l.opened = oerr
 		if oerr == nil {
-			win.CloseHandle(win.HANDLE(uintptr(h))) // not nbio's close, an operation of a loop
+			win.CloseHandle(win.HANDLE(uintptr(h)))
 		}
 	})
 	thread.join(other)
@@ -61,11 +55,6 @@ loopless_thread_is_refused_not_failed :: proc(t: ^testing.T) {
 	testing.expectf(t, l.opened != nil, "a file opened with no loop to tie it to: %v", l.opened)
 }
 
-// Neon 2's audit of #82 (LOW): a loop let go of that looks at its port once RELEASE_WAIT is over gives up on what it
-// has under way only once the port has nothing more for it. Loop B's read, removed, completes on B's port behind 65
-// completions of loop C's reads, on sockets tied to B's port. B's release (with no wait at all, release_wait = 0, so
-// that it is the look that decides) took the first 64, all C's, found none of its own among them, and kept itself for
-// good, its read's completion still on the port behind them.
 @(test)
 review_release_looks_past_a_full_batch_of_others :: proc(t: ^testing.T) {
 	N :: 65
@@ -93,7 +82,7 @@ review_release_looks_past_a_full_batch_of_others :: proc(t: ^testing.T) {
 			return
 		}
 		for i in 0 ..< N {
-			socket, serr := nbio.create_udp_socket(.IP4) // tied to B's port
+			socket, serr := nbio.create_udp_socket(.IP4)
 			if serr != nil || net.bind(socket, {net.IP4_Loopback, 0}) != nil {
 				sync.atomic_store(&s.failed, true)
 				nbio.release_thread_event_loop()
@@ -108,7 +97,7 @@ review_release_looks_past_a_full_batch_of_others :: proc(t: ^testing.T) {
 		for !sync.atomic_load(&s.sent) && !sync.atomic_load(&s.failed) {
 			time.sleep(time.Millisecond)
 		}
-		time.sleep(50 * time.Millisecond) // C's reads complete, on B's port, which B does not look at
+		time.sleep(50 * time.Millisecond)
 		nbio.remove(read)
 		nbio.release_wait = 0
 		nbio.release_thread_event_loop()
@@ -130,7 +119,6 @@ review_release_looks_past_a_full_batch_of_others :: proc(t: ^testing.T) {
 			nbio.recv_poly(s.sockets[i], {bufs[i][:]}, s, proc(_: ^nbio.Operation, s: ^Shared) {s.c_heard += 1})
 		}
 		sync.atomic_store(&s.posted, true)
-		// What B hands on of C's, as it is let go of; and then the rest.
 		for start := time.tick_now(); s.c_heard < N && time.tick_since(start) < 10 * time.Second; {
 			_ = nbio.tick(10 * time.Millisecond)
 		}
@@ -161,9 +149,6 @@ review_release_looks_past_a_full_batch_of_others :: proc(t: ^testing.T) {
 	testing.expectf(t, !testlog.heard(&heard, "still has under way"), "B's release, its read's completion behind 65 of C's, was given up on: %s", testlog.kept(&heard))
 }
 
-// The same of a wake as the look is made (Neon 2): a wake queued for the thread (an APC, as another loop handing this
-// one something, or a stale wake_up, queues) ended the look before the port was looked at, and the loop was kept for
-// good, its read's cancellation on the port.
 @(test)
 review_release_looks_past_a_wake :: proc(t: ^testing.T) {
 	heard: testlog.Quiet

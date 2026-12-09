@@ -6,17 +6,12 @@ import "core:net"
 import "core:sys/posix"
 import "../pipe"
 
-// Here core:net (dev-2026-11) gathers interfaces into a map with the runtime's map_entry, which can give back another
-// key's slot (see odinlibs' nbio/PATCHES.md): so they are walked here, as on Linux, and each address taken as it
-// comes. What is taken is what core:net gave: every address of every interface, and an IPv4 one's broadcast address.
-
 when ODIN_OS == .Darwin {
 	foreign import libc "system:System"
 } else {
 	foreign import libc "system:c"
 }
 
-// The fields every one of these systems puts first, in this order; NetBSD has one more after them.
 @(private = "file")
 Ifaddrs :: struct {
 	next:    ^Ifaddrs,
@@ -41,7 +36,6 @@ Interface :: struct {
 	broadcast: Maybe(net.IP4_Address),
 }
 
-// Temporary memory.
 @(private, require_results)
 interfaces :: proc() -> []Interface {
 	out := make([dynamic]Interface, context.temp_allocator)
@@ -70,12 +64,6 @@ interfaces :: proc() -> []Interface {
 	return out[:]
 }
 
-// This machine's IPv6 addresses on interfaces that are up, each with what the system says of it, and its cards' hardware
-// addresses: for pipe.v6_choose; not ok if the system would not say.
-// On macOS what the system says is had by SIOCGIFAFLAG_IN6, of each address: IN6_IFF_TEMPORARY, and IN6_IFF_DEPRECATED
-// and IN6_IFF_DETACHED (on a link it may have left), IN6_IFF_TENTATIVE and IN6_IFF_OPTIMISTIC (DAD not done, though
-// XNU sends from an optimistic one meanwhile), IN6_IFF_DUPLICATED. OpenBSD and NetBSD say it
-// by the same, in an in6_ifreq of their own size, not had here: there no address is .Told. Temporary memory.
 @(private, require_results)
 v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok: bool) {
 	UP_AND_RUNNING :: 0x1 | 0x40
@@ -120,8 +108,7 @@ v6_addresses :: proc() -> (all: []pipe.V6_Address, hardware: []pipe.Hardware, ok
 				}
 			}
 			append(&out, v)
-		case posix.sa_family_t(18): // AF_LINK, on each of these
-			// A sockaddr_dl: its name (sdl_nlen, at 5) and then its address (sdl_alen, at 6) begin sdl_data, at 8.
+		case posix.sa_family_t(18):
 			raw := ([^]byte)(a.addr)
 			name, n := int(raw[5]), int(raw[6])
 			if n == 6 || n == 8 {
@@ -148,9 +135,6 @@ when ODIN_OS == .Darwin {
 	@(private)
 	IN6_IFF_OPTIMISTIC :: 0x0200
 
-	// struct in6_ifreq (netinet6/in6_var.h): the interface's name, and a union of 272 bytes that holds the address
-	// asked of and then its flags (ifru_flags6, an int), both at 16. SIOCGIFAFLAG_IN6 is _IOWR('i', 73, in6_ifreq), as
-	// the SDK's headers make it: 0xc1206949, of 288 bytes.
 	@(private = "file")
 	In6_Ifreq :: struct {
 		name: [16]byte,
@@ -164,7 +148,6 @@ when ODIN_OS == .Darwin {
 	@(private = "file")
 	SIOCGIFAFLAG_IN6 :: 0xc1206949
 
-	// The IN6_IFF_* of one of an interface's addresses.
 	@(private, require_results)
 	darwin_v6_flags :: proc(fd: posix.FD, name: cstring, addr: ^posix.sockaddr_in6) -> (flags: int, ok: bool) {
 		if fd < 0 || name == nil || len(name) >= 16 {

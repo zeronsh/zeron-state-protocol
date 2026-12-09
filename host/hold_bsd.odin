@@ -10,8 +10,6 @@ when ODIN_OS == .Darwin {
 	foreign import libc "system:c"
 }
 
-// flock's lock, which an open file holds: against another opening of the file in this process as in any other's, and
-// let go of by lock_let_go, or when the process ends. It is what Node's O_EXLOCK takes, as it opens the file.
 @(private)
 lock_held :: proc(fd: posix.FD) -> Hold {
 	for {
@@ -29,22 +27,16 @@ lock_held :: proc(fd: posix.FD) -> Hold {
 	}
 }
 
-// Lets go of what lock_held holds, at once, before its file is closed: closing it lets go only once nobody else has the
-// opening either, as a process forked has it until it execs; and a node let go of a moment ago would be refused the store.
 @(private)
 lock_let_go :: proc(fd: posix.FD) {
 	flock_let_go(fd)
 }
 
-// Whether what is at a path is on a file system shared with other machines, and what kind: one its system does not call
-// local (MNT_LOCAL), as NFS, SMB, AFP and WebDAV are, and FUSE's unless mounted saying they are; and whether there is
-// anything there to ask of.
 @(private)
 path_remote :: proc(path: string) -> (remote: bool, kind: string, found: bool) {
 	name := strings.clone_to_cstring(path, context.temp_allocator)
 	MNT_LOCAL :: 0x1000
 	when ODIN_OS == .Darwin {
-		// struct statfs, as it is with 64-bit inode numbers, which arm64 always has and amd64 asks for by name.
 		Stat_FS :: struct {
 			bsize:       u32,
 			iosize:      i32,
@@ -69,12 +61,11 @@ path_remote :: proc(path: string) -> (remote: bool, kind: string, found: bool) {
 			statfs :: proc "c" (path: cstring, buf: ^Stat_FS) -> i32 ---
 		}
 	} else when ODIN_OS == .FreeBSD {
-		// struct statfs since FreeBSD 12, as statfs is now.
 		Stat_FS :: struct {
 			version:     u32,
 			type:        u32,
 			flags:       u64,
-			_:           [11]u64, // sizes, counts
+			_:           [11]u64,
 			_:           [10]u64,
 			namemax:     u32,
 			owner:       u32,
@@ -88,7 +79,6 @@ path_remote :: proc(path: string) -> (remote: bool, kind: string, found: bool) {
 			statfs :: proc "c" (path: cstring, buf: ^Stat_FS) -> i32 ---
 		}
 	} else when ODIN_OS == .OpenBSD {
-		// Of struct statfs, its flags come first, and its name is not looked at.
 		Stat_FS :: struct {
 			flags: u32,
 			_:     [4096]u8,
@@ -119,7 +109,6 @@ path_remote :: proc(path: string) -> (remote: bool, kind: string, found: bool) {
 	}
 }
 
-// A name the system wrote into room of its own, ending where a nul does: kept, as the room is not.
 @(private = "file")
 named :: proc(name: []u8) -> string {
 	end := len(name)

@@ -2,19 +2,8 @@ package zsp
 
 import "core:slice"
 
-// A collaborative text column: a sequence CRDT over UTF-8 bytes.
-//
-// A piece is an append-only stream of operations by one writer. Because it only ever grows, a piece
-// still being written can be streamed as suffixes (live frames) and integrated as they arrive; when it
-// is sealed into a cell, whatever was already integrated is skipped. A text is a pure function of the
-// set of pieces in its slot, plus at most one Value beneath them.
-//
-// Placement is Fugue's: every element hangs in a tree, by nothing but what its own operation says, and the text is
-// the tree read in order. So concurrent runs never interleave, and whatever anyone says of neighbours, the text is
-// the same for everyone who has the same pieces.
-
 Ref :: struct {
-	piece:  u64, // zero for the edge of the document
+	piece:  u64,
 	offset: u32,
 }
 
@@ -23,12 +12,11 @@ NO_REF :: Ref{}
 
 @(private)
 Op :: enum u8 {
-	Insert = 1, // left, right, bytes
-	Extend = 2, // bytes, continuing this piece's last insertion
-	Delete = 3, // first, count
+	Insert = 1,
+	Extend = 2,
+	Delete = 3,
 }
 
-// An element, by its piece's number. Number zero is the edge of the document.
 @(private)
 Spot :: struct {
 	piece:  u32,
@@ -38,79 +26,71 @@ Spot :: struct {
 @(private)
 Mark :: enum u32 {
 	Dead,
-	New, // since changes began to be followed,
-	Killed, // and so
+	New,
+	Killed,
 }
 
-// A run of elements of one piece, one after another both there and in the document.
 @(private)
 Span :: struct {
-	using id: Spot, // of its first byte; the rest follow
+	using id: Spot,
 	len:   u32,
-	at:    u32, // in Text.data
-	run:   u32, // that it is of
-	block: ^Block, // where it is in the document
+	at:    u32,
+	run:   u32,
+	block: ^Block,
 	marks: bit_set[Mark;u32],
 }
 
-// Elements made at once: the first hangs beneath what its operation says, and each of the rest beneath the one before,
-// on its right. The start of the document is the root, at depth 0.
 @(private)
 Run :: struct {
-	using id: Spot, // of its first element
-	parent: Spot, // of the first
-	right:  bool, // the side of it the first hangs on
-	depth:  u32, // of the first
-	hops:   u32, // runs between it and the root, and one
-	up:     u32, // the run that holds its parent; NONE for the root
-	jump:   u32, // a run further up, so that any ancestor is a few steps away; NONE for the root
+	using id: Spot,
+	parent: Spot,
+	right:  bool,
+	depth:  u32,
+	hops:   u32,
+	up:     u32,
+	jump:   u32,
 }
 
-// Some of the spans, in document order, dead ones included.
 @(private)
 Block :: struct {
-	at:      int, // among the blocks
-	visible: int, // bytes
+	at:      int,
+	visible: int,
 	count:   int,
 	items:   [BLOCK]u32,
 }
 @(private)
 BLOCK :: 64
 
-// No span; as a place in the document, its end.
 @(private)
 NONE :: max(u32)
 
 Text :: struct {
 	data:    [dynamic]byte,
-	spans:   [dynamic]Span, // by number, as they came to be; each a run, or part of one
-	runs:    [dynamic]Run, // by number, as they came to be
+	spans:   [dynamic]Span,
+	runs:    [dynamic]Run,
 	blocks:  [dynamic]^Block,
-	visible: int, // bytes
-	pieces:  [dynamic]Piece, // by number; the first is no piece
-	numbers: map[u64]u32, // of pieces, by id
-	waiting: [dynamic]Waiting, // pieces whose references have not arrived
-	base:    Stamp, // of the Value beneath
-	// The piece being written here.
+	visible: int,
+	pieces:  [dynamic]Piece,
+	numbers: map[u64]u32,
+	waiting: [dynamic]Waiting,
+	base:    Stamp,
 	open:    u64,
 	ops:     [dynamic]byte,
 	flushed: int,
-	// Changes, when they are followed.
 	follow:  bool,
-	touched: [dynamic]u32, // spans that are new or killed
+	touched: [dynamic]u32,
 }
 
 Piece :: struct {
 	id:    u64,
-	stamp: Stamp, // zero while only live
-	last:  Spot, // the last insertion's right neighbour
-	count: u32, // bytes inserted so far
-	fed:   u32, // bytes of the operation stream consumed
-	shown: ^[dynamic]byte, // what was consumed while only live, to hold the sealed piece to
-	spans: Few, // by offset
+	stamp: Stamp,
+	last:  Spot,
+	count: u32,
+	fed:   u32,
+	shown: ^[dynamic]byte,
+	spans: Few,
 }
 
-// Numbers, the first without a list to put it in: most pieces have one span.
 @(private)
 Few :: struct {
 	one:  u32,
@@ -121,7 +101,7 @@ Few :: struct {
 @(private)
 Waiting :: struct {
 	piece: u32,
-	rest:  []byte, // owned
+	rest:  []byte,
 	at:    int,
 }
 
@@ -148,13 +128,11 @@ text_destroy :: proc(t: ^Text) {
 	t^ = {}
 }
 
-// Bytes it takes to hold a text, more or less.
 @(require_results)
 text_size :: proc(t: ^Text) -> int {
 	return cap(t.data) + cap(t.spans) * size_of(Span) + cap(t.runs) * size_of(Run) + len(t.blocks) * size_of(Block) + cap(t.pieces) * size_of(Piece) + cap(t.numbers) * 16
 }
 
-// How many runs it is in.
 @(require_results)
 text_runs :: proc(t: ^Text) -> int {
 	return len(t.spans)
@@ -163,11 +141,10 @@ text_runs :: proc(t: ^Text) -> int {
 Text_Result :: enum {
 	Same,
 	Changed,
-	Waiting, // for a piece it refers to
-	Rebuild, // apply everything again to an empty text, in stamp order
+	Waiting,
+	Rebuild,
 }
 
-// Applies the open body of a cell in this text's slot.
 text_apply :: proc(t: ^Text, c: ^Cell) -> Text_Result {
 	if !stamp_less(t.base, c.stamp) {
 		return .Same
@@ -203,8 +180,6 @@ text_apply :: proc(t: ^Text, c: ^Cell) -> Text_Result {
 			if r.bad {
 				break
 			}
-			// Nor anything later than the last it names, as nothing put together of what it names is: it would be
-			// taken for written before the bundle was.
 			if !stamp_less(t.base, stamp) || stamp_less(last, stamp) {
 				continue
 			}
@@ -223,7 +198,6 @@ text_apply :: proc(t: ^Text, c: ^Cell) -> Text_Result {
 	return .Same
 }
 
-// Applies a suffix of a piece still being written. Gaps are ignored: the sealed piece will follow.
 text_live :: proc(t: ^Text, piece: u64, offset: int, bytes: []byte) -> Text_Result {
 	no, known := t.numbers[piece]
 	p: Piece
@@ -237,7 +211,7 @@ text_live :: proc(t: ^Text, piece: u64, offset: int, bytes: []byte) -> Text_Resu
 		no = piece_make(t, piece)
 	}
 	if done, _ := text_ops(t, no, bytes[int(p.fed) - offset:]); done == 0 {
-		if !known { // none of it could be put anywhere, so there is none of it
+		if !known {
 			delete_key(&t.numbers, piece)
 			pop(&t.pieces)
 		}
@@ -271,17 +245,16 @@ shown_free :: proc(p: ^Piece) {
 text_piece :: proc(t: ^Text, id: u64, stamp: Stamp, ops: []byte) -> Text_Result {
 	id := id
 	if id == 0 {
-		return .Same // the edge of the document is nobody's piece
+		return .Same
 	}
 	if id == t.open {
-		return .Rebuild // a sealed piece cannot claim the writer's own open piece
+		return .Rebuild
 	}
 	no, known := t.numbers[id]
 	if known && t.pieces[no].stamp == stamp {
 		return .Same
 	}
 	if known && t.pieces[no].stamp != {} {
-		// Two writers were once one machine. The earlier stamp keeps the name.
 		if stamp_less(stamp, t.pieces[no].stamp) {
 			return .Rebuild
 		}
@@ -302,14 +275,14 @@ text_piece :: proc(t: ^Text, id: u64, stamp: Stamp, ops: []byte) -> Text_Result 
 	}
 	p := &t.pieces[no]
 	if int(p.fed) > len(ops) || (p.fed > 0 && string(p.shown[:]) != string(ops[:p.fed])) {
-		return .Rebuild // what was seen live is not what was sealed
+		return .Rebuild
 	}
 	shown_free(p)
 	p.stamp = stamp
 	fed := int(p.fed)
 	done, bad := text_ops(t, no, ops[fed:])
 	at := fed + done
-	if at < len(ops) && !bad { // what is not operations at all waits for nothing
+	if at < len(ops) && !bad {
 		rest := make([]byte, len(ops) - at)
 		copy(rest, ops[at:])
 		append(&t.waiting, Waiting{no, rest, 0})
@@ -323,7 +296,6 @@ text_piece :: proc(t: ^Text, id: u64, stamp: Stamp, ops: []byte) -> Text_Result 
 	return .Changed
 }
 
-// Resumes pieces that were waiting for one another.
 @(private)
 text_retry :: proc(t: ^Text) {
 	for i := 0; i < len(t.waiting); {
@@ -334,15 +306,13 @@ text_retry :: proc(t: ^Text) {
 			delete(w.rest)
 			unordered_remove(&t.waiting, i)
 			if n == 0 {
-				continue // what takes its place is yet to be gone over
+				continue
 			}
 		}
 		i = 0 if n > 0 else i + 1
 	}
 }
 
-// Integrates operations in order until one refers to what is not here yet. Returns the bytes consumed, and whether what
-// follows them is no operation at all, and so is never to be.
 @(private)
 text_ops :: proc(t: ^Text, no: u32, ops: []byte) -> (done: int, bad: bool) {
 	r := Reader{buf = ops}
@@ -380,7 +350,7 @@ text_ops :: proc(t: ^Text, no: u32, ops: []byte) -> (done: int, bad: bool) {
 		} else {
 			have: bool
 			if a, have = text_spot(t, first, count); !have {
-				bad = first.piece == id // what this piece has yet to make, it never will before it is wanted
+				bad = first.piece == id
 				break
 			}
 			if b, have = text_spot(t, right, 1); !have {
@@ -406,7 +376,6 @@ text_ops :: proc(t: ^Text, no: u32, ops: []byte) -> (done: int, bad: bool) {
 	return
 }
 
-// Where elements are, if they are here.
 @(private)
 text_spot :: proc(t: ^Text, ref: Ref, n: u32) -> (s: Spot, ok: bool) {
 	if ref.piece == 0 {
@@ -447,8 +416,6 @@ write_ref :: proc(t: ^Text, w: ^[dynamic]byte, s: Spot) {
 	}
 }
 
-// ---------------------------------------------------------------- where spans are
-
 @(private)
 few_at :: #force_inline proc(f: ^Few, i: int) -> u32 {
 	return f.one if f.list == nil else f.list[i]
@@ -467,7 +434,6 @@ few_put :: proc(f: ^Few, i: int, no: u32) {
 	f.len += 1
 }
 
-// Which of a piece's spans holds an element that is known to exist, and its place among them.
 @(private)
 text_find :: proc(t: ^Text, s: Spot) -> (no: u32, at: int) {
 	f := &t.pieces[s.piece].spans
@@ -483,7 +449,6 @@ text_find :: proc(t: ^Text, s: Spot) -> (no: u32, at: int) {
 	return few_at(f, lo), lo
 }
 
-// Where a span is in the document: greater than that of any before it.
 @(private)
 span_place :: proc(t: ^Text, no: u32) -> int {
 	b := t.spans[no].block
@@ -534,7 +499,6 @@ span_visible :: #force_inline proc(s: ^Span) -> int {
 	return int(s.len) if .Dead not_in s.marks else 0
 }
 
-// Puts a span before another, or at the end.
 @(private)
 span_put :: proc(t: ^Text, no: u32, before: u32) {
 	b: ^Block
@@ -551,7 +515,6 @@ span_put :: proc(t: ^Text, no: u32, before: u32) {
 		i = span_index(b, before)
 	}
 	if b.count == BLOCK {
-		// What is written at the end fills blocks, and elsewhere halves them.
 		keep := BLOCK if i == BLOCK else BLOCK / 2
 		more := new(Block)
 		more.at = b.at + 1
@@ -578,7 +541,6 @@ span_put :: proc(t: ^Text, no: u32, before: u32) {
 	b.visible += span_visible(s)
 }
 
-// Splits a span so that its first n bytes stand alone. Returns what follows them.
 @(private)
 text_split :: proc(t: ^Text, no: u32, n: u32) -> u32 {
 	s := &t.spans[no]
@@ -606,7 +568,6 @@ text_split :: proc(t: ^Text, no: u32, n: u32) -> u32 {
 	return more
 }
 
-// The span ending with an element, split so that one does; NONE for the document's start.
 @(private)
 text_left :: proc(t: ^Text, s: Spot) -> u32 {
 	if s.piece == 0 {
@@ -617,7 +578,6 @@ text_left :: proc(t: ^Text, s: Spot) -> u32 {
 	return no
 }
 
-// The span beginning with an element; NONE for the document's end.
 @(private)
 text_right :: proc(t: ^Text, s: Spot) -> u32 {
 	if s.piece == 0 {
@@ -629,8 +589,6 @@ text_right :: proc(t: ^Text, s: Spot) -> u32 {
 	}
 	return no
 }
-
-// ---------------------------------------------------------------- the tree
 
 @(private)
 run_find :: proc(t: ^Text, s: Spot) -> u32 {
@@ -647,11 +605,9 @@ text_depth :: proc(t: ^Text, s: Spot) -> u32 {
 	return r.depth + s.offset - r.offset
 }
 
-// Steps taken in finding places, which tests count.
 @(private, thread_local)
 text_steps: int
 
-// What an element hangs beneath at a depth no greater than its own. A few steps, however deep it is.
 @(private)
 text_ancestor :: proc(t: ^Text, s: Spot, depth: u32) -> Spot {
 	if depth == 0 {
@@ -669,8 +625,6 @@ text_ancestor :: proc(t: ^Text, s: Spot, depth: u32) -> Spot {
 	return {x.piece, x.offset + depth - x.depth}
 }
 
-// Whether one element hangs beneath another, however far down; everything hangs beneath the start, and nothing
-// beneath the end.
 @(private)
 text_below :: proc(t: ^Text, x, a: Spot) -> bool {
 	if x.piece == 0 {
@@ -688,18 +642,14 @@ first_span :: proc(t: ^Text) -> u32 {
 	return t.blocks[0].items[0] if len(t.blocks) > 0 else NONE
 }
 
-// Which way a span stands to an insertion among the siblings it will have.
 @(private)
 Probe :: struct {
 	parent: Spot,
-	depth:  u32, // of the parent
-	key:    Spot, // the first element of what is inserted
-	right:  bool, // the side it goes on
+	depth:  u32,
+	key:    Spot,
+	right:  bool,
 }
 
-// Whether a span is beneath the parent, beneath a sibling that comes before what is inserted on the right, or after it
-// on the left. A span is of one run, and hangs where its first element does. Going away from the parent such spans come
-// first, and then none: the siblings come in order, and what is beneath each is all in one stretch.
 @(private)
 probe :: proc(t: ^Text, no: u32, q: ^Probe) -> bool {
 	when ODIN_TEST {
@@ -713,7 +663,6 @@ probe :: proc(t: ^Text, no: u32, q: ^Probe) -> bool {
 	return text_key_less(t, c, q.key) if q.right else text_key_less(t, q.key, c)
 }
 
-// The first span from one on of which the probe is false, or NONE: by doubling and halving, in a few steps however far.
 @(private)
 seek_forward :: proc(t: ^Text, i: u32, q: ^Probe) -> u32 {
 	if i == NONE || !probe(t, i, q) {
@@ -754,7 +703,6 @@ seek_forward :: proc(t: ^Text, i: u32, q: ^Probe) -> u32 {
 	return x.items[hi]
 }
 
-// The last span from one back of which the probe is false, or NONE.
 @(private)
 seek_back :: proc(t: ^Text, i: u32, q: ^Probe) -> u32 {
 	if i == NONE || !probe(t, i, q) {
@@ -795,7 +743,6 @@ seek_back :: proc(t: ^Text, i: u32, q: ^Probe) -> u32 {
 	return x.items[lo]
 }
 
-// Siblings go by piece and then by number.
 @(private)
 text_key_less :: proc(t: ^Text, a, b: Spot) -> bool {
 	ia, ib := t.pieces[a.piece].id, t.pieces[b.piece].id
@@ -816,14 +763,12 @@ text_insert_run :: proc(t: ^Text, piece: u32, bytes: []byte, left, right: Spot) 
 	p.count += run.len
 	p.last = right
 
-	// Beneath the right neighbour if that is beneath the left, and otherwise beneath the left.
 	under := text_below(t, right, left) && right != left
 	parent := right if under else left
 	side := !under
 	if !(side && parent == {piece, first.offset - 1}) {
 		up := run_find(t, parent) if parent.piece != 0 else NONE
 		x := Run{id = first, parent = parent, right = side, depth = text_depth(t, parent) + 1, up = up, jump = up}
-		// Myers' jump pointers: the jumps of a path double and merge.
 		if up != NONE {
 			x.hops = t.runs[up].hops + 1
 			if j := t.runs[up].jump; j != NONE {
@@ -841,7 +786,6 @@ text_insert_run :: proc(t: ^Text, piece: u32, bytes: []byte, left, right: Spot) 
 		run.run = run_find(t, parent)
 	}
 
-	// Among its siblings, each with all that hangs beneath it: on the right, after the parent; on the left, before it.
 	q := Probe{parent, text_depth(t, parent), first, side}
 	before: u32
 	if side {
@@ -851,7 +795,6 @@ text_insert_run :: proc(t: ^Text, piece: u32, bytes: []byte, left, right: Spot) 
 		i := seek_back(t, span_prev(t, text_right(t, parent)), &q)
 		before = span_next(t, i) if i != NONE else first_span(t)
 	}
-	// A run that continues the one before it, in the tree, the document and memory, joins it.
 	if at := span_prev(t, before); at != NONE {
 		b := &t.spans[at]
 		if side && parent == {piece, first.offset - 1} && b.piece == piece && b.offset + b.len == first.offset && b.at + b.len == run.at && b.marks == run.marks {
@@ -900,7 +843,6 @@ text_kill :: proc(t: ^Text, first: Spot, count: u32) {
 	}
 }
 
-// The visible text, appended.
 text_read :: proc(t: ^Text, into: ^[dynamic]byte) {
 	reserve(into, len(into) + t.visible)
 	for b in t.blocks {
@@ -917,15 +859,10 @@ text_len :: proc(t: ^Text) -> (n: int) {
 	return t.visible
 }
 
-// ---------------------------------------------------------------- what changes
-
-// From now on, notes where the text changes.
 text_follow :: proc(t: ^Text) {
 	t.follow = true
 }
 
-// Says what has changed since, stretch by stretch, each from one white space to another: what was there, and what is.
-// Temporary memory. And then changes are no longer followed.
 text_changes :: proc(t: ^Text, data: rawptr, each: proc(data: rawptr, was, now: []byte)) {
 	white :: proc(b: byte) -> bool {
 		return b == ' ' || b == '\n' || b == '\t' || b == '\r'
@@ -941,12 +878,11 @@ text_changes :: proc(t: ^Text, data: rawptr, each: proc(data: rawptr, was, now: 
 	slice.sort_by(all, proc(a, b: At) -> bool {return a.place < b.place})
 	was := make([dynamic]byte, context.temp_allocator)
 	now := make([dynamic]byte, context.temp_allocator)
-	after := -1 // what has been said reaches here
+	after := -1
 	for x in all {
 		if x.place <= after {
 			continue
 		}
-		// Back to white space that was there, and is.
 		from, skip := x.no, 0
 		for {
 			before := span_prev(t, from)
@@ -970,7 +906,6 @@ text_changes :: proc(t: ^Text, data: rawptr, each: proc(data: rawptr, was, now: 
 				break
 			}
 		}
-		// And on to the next.
 		clear(&was)
 		clear(&now)
 		past := false
@@ -1015,9 +950,6 @@ text_changes :: proc(t: ^Text, data: rawptr, each: proc(data: rawptr, was, now: 
 	t.follow = false
 }
 
-// ---------------------------------------------------------------- writing
-
-// The span a visible position lies in or at the end of, and how far in.
 @(private)
 text_seek :: proc(t: ^Text, pos: int) -> (no: u32, into: int) {
 	left := pos
@@ -1037,13 +969,11 @@ text_seek :: proc(t: ^Text, pos: int) -> (no: u32, into: int) {
 	return NONE, 0
 }
 
-// Types bytes at a visible position. `fresh` names the piece this begins, if none is open.
 text_insert :: proc(t: ^Text, pos: int, bytes: []byte, fresh: u64) {
 	if len(bytes) == 0 {
 		return
 	}
 	text_begin(t, fresh)
-	// The element before the position, and whatever follows it, living or dead.
 	left, right: Spot
 	next := NONE
 	if pos <= 0 {
@@ -1069,7 +999,6 @@ text_insert :: proc(t: ^Text, pos: int, bytes: []byte, fresh: u64) {
 	text_insert_run(t, open, bytes, left, right)
 }
 
-// Deletes visible bytes.
 text_delete :: proc(t: ^Text, pos, count: int, fresh: u64) {
 	if count <= 0 {
 		return
@@ -1077,7 +1006,6 @@ text_delete :: proc(t: ^Text, pos, count: int, fresh: u64) {
 	text_begin(t, fresh)
 	left := min(count, t.visible - pos)
 	for left > 0 {
-		// Up to the position is kept; what follows it goes.
 		no, into := text_seek(t, pos + 1)
 		if no == NONE {
 			return
@@ -1103,14 +1031,12 @@ text_begin :: proc(t: ^Text, fresh: u64) {
 	}
 }
 
-// What has been written since the last call, as a live suffix.
 @(require_results)
 text_flush :: proc(t: ^Text) -> (piece: u64, offset: int, bytes: []byte) {
 	defer t.flushed = len(t.ops)
 	return t.open, t.flushed, t.ops[t.flushed:]
 }
 
-// Ends the open piece, yielding the open body of its cell, in temporary memory.
 @(require_results)
 text_close :: proc(t: ^Text, stamp: Stamp) -> (body: []byte, ok: bool) {
 	if t.open == 0 {
@@ -1128,8 +1054,6 @@ text_close :: proc(t: ^Text, stamp: Stamp) -> (body: []byte, ok: bool) {
 	return w[:], true
 }
 
-// Absorbs pieces and bundles of one slot into a single bundle with an open body. It kills exactly
-// what it names, so it is safe at any time, whatever else is in flight.
 @(require_results)
 text_bundle :: proc(cells: []Cell, allocator := context.allocator) -> (out: Cell) {
 	Inner :: struct {
@@ -1142,12 +1066,12 @@ text_bundle :: proc(cells: []Cell, allocator := context.allocator) -> (out: Cell
 		out.row, out.slot = c.row, c.slot
 		#partial switch c.kind {
 		case .Piece:
-			if len(c.body) >= 8 { // else it is no piece of any text
+			if len(c.body) >= 8 {
 				append(&inner, Inner{c.stamp, get_u64(c.body), c.body[8:]})
 			}
 		case .Bundle:
 			if len(c.body) < clear_size(.Bundle, c.body) || get_u32(c.body) == 0 {
-				continue // no bundle, and nothing of the text
+				continue
 			}
 			r := Reader{buf = c.body, pos = clear_size(.Bundle, c.body)}
 			last := bundle_at(c.body, int(get_u32(c.body)) - 1)
@@ -1156,9 +1080,9 @@ text_bundle :: proc(cells: []Cell, allocator := context.allocator) -> (out: Cell
 				id := read_u64(&r)
 				ops := read_bytes(&r)
 				if r.bad {
-					break // what cannot be read was nothing of the text, nor will be
+					break
 				}
-				if !stamp_less(last, stamp) { // and what is later than it names was nothing of it either
+				if !stamp_less(last, stamp) {
 					append(&inner, Inner{stamp, id, ops})
 				}
 			}

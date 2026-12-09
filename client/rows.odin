@@ -4,8 +4,6 @@ import "core:mem"
 import "core:slice"
 import "../zsp"
 
-// ---------------------------------------------------------------- cells
-
 @(private)
 held_make :: proc(kind: u8, stamp: [16]byte, body: []byte, author: ^Device) -> ^Held {
 	raw, _ := mem.alloc(size_of(Held) + len(body), align_of(Held))
@@ -33,8 +31,6 @@ as_stamp :: proc(s: [16]byte) -> zsp.Stamp {
 	s := s
 	return {zsp.get_u64(s[:]), zsp.get_u64(s[8:])}
 }
-
-// ---------------------------------------------------------------- rows
 
 @(private)
 versions: u64
@@ -73,7 +69,6 @@ row_free :: proc(c: ^Client, row: ^Stored) {
 	free(row)
 }
 
-// Let go of, once nothing is held of it, nothing is shown of it and nothing written to it waits.
 @(private)
 row_drop :: proc(c: ^Client, row: ^Stored) {
 	if c.rows[row.id] == row {
@@ -116,7 +111,6 @@ slot_cells :: proc(s: ^Slot_Held) -> []^Held {
 	return s.more[:]
 }
 
-// A slot's cells as compact as they go: one held as itself, none not at all.
 @(private)
 slot_compact :: proc(row: ^Stored, slot: u8) {
 	for &s, i in row.slots {
@@ -190,7 +184,6 @@ slot_held :: proc(row: ^Stored, slot: u8, stamp: [16]byte) -> ^Held {
 	return nil
 }
 
-// The latest value in a slot, if any.
 @(private)
 latest :: proc(row: ^Stored, slot: u8) -> ^Held {
 	best: ^Held
@@ -202,7 +195,6 @@ latest :: proc(row: ^Stored, slot: u8) -> ^Held {
 	return best
 }
 
-// Whether a bundle holds a piece of this stamp.
 @(private)
 bundle_has :: proc(body: []byte, stamp: [16]byte) -> bool {
 	if len(body) < 4 {
@@ -215,7 +207,6 @@ bundle_has :: proc(body: []byte, stamp: [16]byte) -> bool {
 	return zsp.bundle_has(body, as_stamp(stamp))
 }
 
-// The merge rule, for a cell. Returns whether it was news. The cell is the row's, if it was; else it is let go of.
 @(private)
 merge :: proc(row: ^Stored, slot: u8, h: ^Held) -> bool {
 	if row.dead {
@@ -248,7 +239,6 @@ merge :: proc(row: ^Stored, slot: u8, h: ^Held) -> bool {
 			return false
 		}
 	}
-	// What it supersedes goes.
 	drop := make([dynamic][16]byte, context.temp_allocator)
 	for x in cells {
 		if kind == PLACE || kind == VALUE {
@@ -268,19 +258,16 @@ merge :: proc(row: ^Stored, slot: u8, h: ^Held) -> bool {
 	return true
 }
 
-// A cell had: merged, and what follows from it done. Returns whether it was news.
 @(private)
 accept :: proc(c: ^Client, row: ^Stored, slot: u8, h: ^Held) -> bool {
 	kind, stamp, author := h.kind, h.stamp, h.author
 	if held := slot_held(row, slot, stamp); held != nil && !row.dead {
-		// Known already; but perhaps not whose it is, or by what name they go now.
 		changed := false
 		if author != nil && held.author != author {
 			held.author = author
 			changed = true
 		}
 		if held.kind == BUNDLE && kind == BUNDLE && string(body_of(held)) != string(body_of(h)) {
-			// A bundle with less of it, since its author may no longer have written the rest: in its place.
 			less := held_make(BUNDLE, stamp, body_of(h), held.author)
 			slot_remove(row, slot, stamp)
 			slot_add(row, slot, less)
@@ -309,7 +296,6 @@ accept :: proc(c: ^Client, row: ^Stored, slot: u8, h: ^Held) -> bool {
 	return true
 }
 
-// That a row holds something other than it did: what was read of it is to be read again.
 @(private)
 unview :: proc(c: ^Client, row: ^Stored) {
 	versions += 1
@@ -320,7 +306,6 @@ unview :: proc(c: ^Client, row: ^Stored) {
 	clear(&row.views)
 }
 
-// A view nobody is to be given again: let go of once this turn's telling is done.
 @(private)
 retire :: proc(c: ^Client, r: ^Row) {
 	append(&c.retired, r)
@@ -336,7 +321,6 @@ text_slot :: proc(row: ^Stored, slot: u8) -> ^Text_Slot {
 	return nil
 }
 
-// The text in a slot, made from its cells when first wanted.
 @(private)
 text_of :: proc(c: ^Client, row: ^Stored, slot: u8) -> ^zsp.Text {
 	ts := text_slot(row, slot)
@@ -356,7 +340,6 @@ text_of :: proc(c: ^Client, row: ^Stored, slot: u8) -> ^zsp.Text {
 	return ts.text
 }
 
-// The text in a slot is to be made again from its cells, when next wanted: what this client typed in it, sealed first.
 @(private)
 rebuild :: proc(c: ^Client, row: ^Stored, slot: u8) {
 	ts := text_slot(row, slot)
@@ -364,7 +347,7 @@ rebuild :: proc(c: ^Client, row: ^Stored, slot: u8) {
 		return
 	}
 	if ts.text.open != 0 {
-		seal(c, row, slot) // nothing typed here may be lost with it
+		seal(c, row, slot)
 		ts = text_slot(row, slot)
 	}
 	zsp.text_destroy(ts.text)
@@ -374,7 +357,6 @@ rebuild :: proc(c: ^Client, row: ^Stored, slot: u8) {
 	unview(c, row)
 }
 
-// What a text column reads as. One that nothing has been typed in, only set, is what was set.
 @(private)
 read_text :: proc(c: ^Client, row: ^Stored, slot: u8, into: ^[dynamic]byte) {
 	if ts := text_slot(row, slot); ts != nil && ts.text != nil {
@@ -392,7 +374,6 @@ read_text :: proc(c: ^Client, row: ^Stored, slot: u8, into: ^[dynamic]byte) {
 	zsp.text_read(text_of(c, row, slot), into)
 }
 
-// Whose what is in a slot is: whom the last to write there goes by; or everyone who has, in order of their names.
 @(private)
 whose :: proc(row: ^Stored, slot: u8, all: bool) -> (last: string, names: [dynamic]string) {
 	names = make([dynamic]string, context.temp_allocator)
@@ -412,7 +393,6 @@ whose :: proc(row: ^Stored, slot: u8, all: bool) -> (last: string, names: [dynam
 	return
 }
 
-// A row as the application reads it with a table: one allocation, made once, the same until something in it changes.
 @(private)
 view :: proc(c: ^Client, row: ^Stored, t: Table, order: u64) -> ^Row {
 	for v in row.views {
@@ -420,7 +400,6 @@ view :: proc(c: ^Client, row: ^Stored, t: Table, order: u64) -> ^Row {
 			return v.row
 		}
 	}
-	// What each value is first, in temporary memory; then all of it in one allocation.
 	values := make([]Value, len(t), context.temp_allocator)
 	size := size_of(Row) + len(t) * size_of(Value)
 	for col, i in t {
@@ -490,7 +469,6 @@ view :: proc(c: ^Client, row: ^Stored, t: Table, order: u64) -> ^Row {
 		at^ += uintptr(len(b))
 		return out
 	}
-	// Strings' headers first, where they are aligned, and then their bytes.
 	for v, i in values {
 		if names, ok := v.([]string); ok {
 			list := ([^]string)(rawptr(at))[:len(names)]
@@ -517,9 +495,6 @@ view :: proc(c: ^Client, row: ^Stored, t: Table, order: u64) -> ^Row {
 	return r
 }
 
-// ---------------------------------------------------------------- what comes in Cells
-
-// Whether a cell has the shape a node keeps: what has not is passed over, as a node would pass it over.
 @(private)
 shaped :: proc(id: Id, slot: u8, kind: u8, stamp: [16]byte, body: []byte) -> bool {
 	if len(body) > MAX_CELL || stamp[0] >= 128 {
@@ -533,7 +508,7 @@ shaped :: proc(id: Id, slot: u8, kind: u8, stamp: [16]byte, body: []byte) -> boo
 		if slot < 1 || slot > 15 || len(body) < 24 || string(body[:4]) != string(id[:4]) {
 			return false
 		}
-		return zsp.get_u32(body[4:]) != 0 || zsp.get_u32(body[8:]) != 0 || zsp.get_u32(body[12:]) != 0 // not the scope's graveyard
+		return zsp.get_u32(body[4:]) != 0 || zsp.get_u32(body[8:]) != 0 || zsp.get_u32(body[12:]) != 0
 	case VALUE, PIECE:
 		return slot >= 16
 	case BUNDLE:
@@ -555,7 +530,6 @@ shaped :: proc(id: Id, slot: u8, kind: u8, stamp: [16]byte, body: []byte) -> boo
 	return false
 }
 
-// What came in a Cells frame: placed, what came before any nonsense in it, which ends the pipe.
 @(private)
 on_cells :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 	_ = zsp.read_varint(r)
@@ -570,7 +544,7 @@ on_cells :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 			copy(id[:], zsp.read_take(r, 16))
 			have_id = true
 		} else if !have_id {
-			ok = false // the same row as no row before it
+			ok = false
 			break
 		}
 		slot := zsp.read_u8(r)
@@ -587,7 +561,6 @@ on_cells :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 			break
 		}
 		kind := tag & 63
-		// What no node could have sent is nonsense, and ends the pipe.
 		switch kind {
 		case VALUE, PIECE:
 			ok = slot >= 16
@@ -604,7 +577,7 @@ on_cells :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 			break
 		}
 		if !shaped(id, slot, kind, st, body) {
-			continue // what a node would not keep is passed over, as it would be
+			continue
 		}
 		row := row_get(c, id)
 		if len(touched) == 0 || touched[len(touched) - 1] != row {
@@ -612,7 +585,6 @@ on_cells :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 				append(&touched, row)
 			}
 		}
-		// As late as anything heard of.
 		ms, n := zsp.get_u64(st[:]) >> 16, zsp.get_u64(st[:]) & 0xffff
 		if ms > c.clock_ms || (ms == c.clock_ms && n > c.clock_n) {
 			c.clock_ms, c.clock_n = ms, n
@@ -626,7 +598,6 @@ on_cells :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 	return ok
 }
 
-// Whether anything listens for what is said again, as a page or a question being sent afresh does.
 @(private)
 saying :: proc(c: ^Client) -> bool {
 	for _, p in c.pages {
@@ -672,7 +643,6 @@ said_has :: proc(s: ^Said, id: Id, stamp: [16]byte) -> bool {
 	return ok && slice.contains(list[:], stamp)
 }
 
-// That a page or a question being sent afresh has said a cell of a row, which it is not then to let go of.
 @(private)
 said :: proc(c: ^Client, id: Id, stamp: [16]byte) {
 	for _, p in c.pages {
@@ -687,8 +657,6 @@ said :: proc(c: ^Client, id: Id, stamp: [16]byte) {
 	}
 }
 
-// That a cell this client wrote was acknowledged, of a row a page or a question is being sent afresh: never said back,
-// it is there all the same.
 @(private)
 acked :: proc(c: ^Client, id: Id, stamp: [16]byte) {
 	add :: proc(into: ^^Said, id: Id, stamp: [16]byte) {
@@ -714,7 +682,6 @@ acked :: proc(c: ^Client, id: Id, stamp: [16]byte) {
 	}
 }
 
-// A row was said over again, whole: what was not said is there no longer.
 @(private)
 prune :: proc(c: ^Client, row: ^Stored, said: ^Said, acked: ^Said) {
 	if row.id in c.unacked {
@@ -750,7 +717,6 @@ prune :: proc(c: ^Client, row: ^Stored, said: ^Said, acked: ^Said) {
 	}
 }
 
-// A range was said over again and this row was not in it: only its place there is known to be wrong.
 @(private)
 unplace :: proc(c: ^Client, row: ^Stored, lo, hi: [40]byte, acked: ^Said) {
 	lo, hi := lo, hi
@@ -777,7 +743,6 @@ unplace :: proc(c: ^Client, row: ^Stored, lo, hi: [40]byte, acked: ^Said) {
 	row_place(c, row)
 }
 
-// A place's key: the first 24 bytes of its body, and the row's id.
 @(private)
 key_of :: proc(h: ^Held, id: Id) -> (k: [40]byte) {
 	id := id
@@ -786,7 +751,6 @@ key_of :: proc(h: ^Held, id: Id) -> (k: [40]byte) {
 	return
 }
 
-// Where a row is to be in a window: the least of its places in what the window spans.
 @(private)
 wanted :: proc(row: ^Stored, lo, hi: [40]byte) -> (want: [40]byte, found: bool) {
 	if row.dead {
@@ -807,7 +771,6 @@ wanted :: proc(row: ^Stored, lo, hi: [40]byte) -> (want: [40]byte, found: bool) 
 	return
 }
 
-// Puts a row where its placements say, in every window, and takes it from where they do not.
 @(private)
 row_place :: proc(c: ^Client, row: ^Stored) {
 	left := false
@@ -844,7 +807,6 @@ row_place :: proc(c: ^Client, row: ^Stored) {
 			touch(c, w)
 		}
 	}
-	// A row moved within a window, or from one to another, never left what shows it: an editor of it needs no question.
 	if left && row.pages == 0 && row.asking == nil && !row.dead {
 		keep_row(c, row)
 	}
@@ -861,14 +823,12 @@ row_place :: proc(c: ^Client, row: ^Stored) {
 @(private)
 rows_place :: proc(c: ^Client, rows: []^Stored) {
 	for row in rows {
-		// One let go of by placing another of them is not placed: as one not held.
 		if c.rows[row.id] == row {
 			row_place(c, row)
 		}
 	}
 }
 
-// Lets go of what was sent for an answer and is not in it.
 @(private)
 sweep :: proc(c: ^Client) {
 	for id in c.loose {
@@ -878,4 +838,3 @@ sweep :: proc(c: ^Client) {
 	}
 	clear(&c.loose)
 }
-

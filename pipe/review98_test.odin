@@ -6,7 +6,6 @@ import "core:math/rand"
 import "core:testing"
 import "../zsp"
 
-// As net_init, with the handshake taking the path's round trip as the rest will: each side says when it sent its message.
 @(private)
 net_init_slow :: proc(t: ^testing.T, n: ^Net, rtt: Time) {
 	net_init(t, n)
@@ -38,14 +37,11 @@ net_init_slow :: proc(t: ^testing.T, n: ^Net, rtt: Time) {
 	}
 }
 
-// What a lossless slow path costs an exchange: a write and its acknowledgement, and nothing else while the answer may yet
-// come, where the round trip leaves room for the probes a lossy one needs after it. Before the path is measured too,
-// when the handshake measured it. Probes before an answer is due were 2 to 6 times what a write took at #98.
 @(test)
 review98_cost_lossless_slow :: proc(t: ^testing.T) {
 	Most :: struct {
 		rtt:          Time,
-		first, write: f64, // packets until the path is measured, and a write's, at the most
+		first, write: f64,
 	}
 	for c in ([]Most{{50, 3, 2.05}, {600, 3, 2.05}, {3000, 3, 2.2}, {6000, 3, 25}, {9000, 3, 40}}) {
 		for slow in ([]bool{false, true}) {
@@ -85,8 +81,6 @@ review98_cost_lossless_slow :: proc(t: ^testing.T) {
 	}
 }
 
-// The handshake measures the path, on each side, when only one message of it was sent; and not when more were, as when
-// knocking at a NAT's door, for the answer may then be to any.
 @(test)
 link_handshake_measures_the_path :: proc(t: ^testing.T) {
 	for knocks in 1 ..= 2 {
@@ -128,8 +122,6 @@ link_handshake_measures_the_path :: proc(t: ^testing.T) {
 	}
 }
 
-// A handshake answered only after LINK_GIVE_UP or more, on either side (held up on the way, or by a stall), measures
-// nothing: a path so slow is never kept, and taken for its round trip that wait would leave the link no room to probe in.
 @(test)
 link_handshake_held_measures_nothing :: proc(t: ^testing.T) {
 	for held_side in 0 ..< 2 {
@@ -152,7 +144,7 @@ link_handshake_held_measures_nothing :: proc(t: ^testing.T) {
 		testing.expect(t, link_answer(b, secrets[1], space, link_hello(a, buf[:], n.now)))
 		n.now += 10 * MS
 		second := link_hello(b, buf[:], n.now)
-		n.now += 10 * MS if held_side == 1 else 60_000 * MS // the second message held up, or the first data after it
+		n.now += 10 * MS if held_side == 1 else 60_000 * MS
 		testing.expect(t, link_input(a, second, n.now))
 		out: [PACKET_MAX]byte
 		confirm := link_output(a, out[:], n.now)

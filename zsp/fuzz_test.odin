@@ -5,8 +5,6 @@ import "core:crypto/ed25519"
 import "core:math/rand"
 import "core:testing"
 
-// Whatever a peer, a client or a disk may say, nothing here may crash, hang or corrupt.
-
 FUZZ :: #config(ZSP_FUZZ, 12)
 
 @(private)
@@ -19,7 +17,6 @@ mangle :: proc(b: []byte) {
 	}
 }
 
-// Real conversations with bytes changed in flight, within frames and across them.
 @(test)
 sessions_survive_noise :: proc(t: ^testing.T) {
 	for seed in 0 ..< FUZZ {
@@ -49,7 +46,6 @@ sessions_survive_noise :: proc(t: ^testing.T) {
 					session_input(pair[1], copied)
 				}
 			}
-			// And a client that says anything at all.
 			junk: [dynamic]byte
 			at := frame_begin(&junk, Message(3 + rand.int_max(14)))
 			n := rand.int_max(80)
@@ -91,7 +87,6 @@ parsers_survive_noise :: proc(t: ^testing.T) {
 	good, _ := roster_sign(&k, root, &d)
 	defer delete(good)
 	for _ in 0 ..< FUZZ * 40 {
-		// Rosters whose signature holds and whose content does not.
 		b := make([]byte, len(good), context.temp_allocator)
 		copy(b, good)
 		mangle(b[38:len(b) - 64])
@@ -104,7 +99,6 @@ parsers_survive_noise :: proc(t: ^testing.T) {
 			delete(other.scopes)
 			roster_destroy(&r)
 		}
-		// Text of any kind.
 		text: Text
 		for _ in 0 ..< 6 {
 			body := make([]byte, 8 + rand.int_max(40), context.temp_allocator)
@@ -126,7 +120,6 @@ parsers_survive_noise :: proc(t: ^testing.T) {
 	}
 }
 
-// A disk that comes back damaged loses records, not the store.
 @(test)
 store_survives_damage :: proc(t: ^testing.T) {
 	FIRST :: #config(ZSP_DAMAGE_FIRST, 0)
@@ -148,7 +141,6 @@ store_survives_damage :: proc(t: ^testing.T) {
 		mangle(seg[:])
 		testing.expect(t, store_open(&s, memory_disk(&m)))
 		check_shelf(t, &s)
-		// Each changed byte costs at most the record it fell in.
 		testing.expect(t, census(&s).cells.count >= records - 4)
 		c := random_cell(40, 1000)
 		store_commit(&s, {c})

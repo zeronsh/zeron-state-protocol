@@ -5,43 +5,30 @@ import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 
-// Calls between devices.
-//
-// A call is two streams of messages, one each way, addressed to a device and made within a scope. Each
-// node along the way is a router: it knows a call by its two ends and passes messages between them. A
-// call takes a direct session with the device when there is one, and otherwise one the host makes for
-// calls alone, over a link that a relay carries (Host.reach). It stays on the session it began on, and
-// fails if that fails: at most once, never twice.
-
-CALL_WINDOW :: 256 << 10 // bytes a side may send before the other grants more
+CALL_WINDOW :: 256 << 10
 MAX_CALLS :: 4096
-// Calls begun by way of one session at once, so that no one peer or client takes all MAX_CALLS from the rest: as many as a
-// device may have questions live at another (find's finder_run).
 MAX_SESSION_CALLS :: 1024
-// What may wait to be sent on a session, in all, before a call to be passed on by it is refused as Busy: so that calls
-// begun and cancelled over and over, by one that need not wait for anything, add nothing without bound to what waits
-// for a peer or client that is not taking it. As much as a call may be credited ahead.
 CALL_BACKLOG :: 16 * CALL_WINDOW
 MAX_METHOD :: 255
-MAX_SERVED :: 256 // methods a local client serves at once
-MAX_FLOW :: 1024 // of anything but data
+MAX_SERVED :: 256
+MAX_FLOW :: 1024
 
 Flow :: enum u8 {
-	Data   = 0, // one message
-	End    = 1, // no more messages from this side
-	Fault  = 2, // code, text: the call is over
-	Cancel = 3, // the caller no longer cares
-	Credit = 4, // the other side may send this many more bytes
+	Data   = 0,
+	End    = 1,
+	Fault  = 2,
+	Cancel = 3,
+	Credit = 4,
 }
 
 Call_Fault :: enum u8 {
-	Cancelled   = 0, // the other side no longer cares: told to whoever is an end, never sent as a fault
-	Denied      = 1, // not permitted, at either end
-	Unreachable = 2, // no path to the device
-	Unserved    = 3, // nobody there answers this method
-	Lost        = 4, // the path failed: it may or may not have happened
-	Overrun     = 5, // more was sent than was granted
-	Busy        = 6, // too many calls
+	Cancelled   = 0,
+	Denied      = 1,
+	Unreachable = 2,
+	Unserved    = 3,
+	Lost        = 4,
+	Overrun     = 5,
+	Busy        = 6,
 }
 
 @(private)
@@ -50,40 +37,39 @@ CALLER :: 0
 CALLEE :: 1
 
 @(private)
-SELF :: max(u32) // the session of an end that is this node itself
+SELF :: max(u32)
 
 @(private)
 End :: struct {
-	host:    bool, // an end that is this node's host, as a method's server or as a caller
+	host:    bool,
 	session: u32,
-	lane:    u64, // within that session, if not zero
+	lane:    u64,
 	id:      u64,
-	ended:   bool, // has sent its last message
-	granted: int, // how much more it may send
-	held:    [dynamic]byte, // what was said to it while a roster taken, which would end the call, was yet to be kept
+	ended:   bool,
+	granted: int,
+	held:    [dynamic]byte,
 }
 
 @(private)
 Call :: struct {
 	ends:    [2]End,
 	scope:   Scope,
-	own:     bool, // between the nodes themselves
-	urgency: u8, // of the lanes it takes
-	ending:  bool, // over, its last said kept with what it held: let go of once that is said (calls_unheld), or ended
+	own:     bool,
+	urgency: u8,
+	ending:  bool,
 }
 
 @(private)
 Serving :: struct {
 	session: u32,
 	scope:   Scope,
-	method:  string, // owned
+	method:  string,
 }
 
-// What a Signal carries, by its first byte.
 @(private)
 Post :: enum u8 {
-	Plain = 0, // sealed to the device, for its host
-	Link  = 7, // a packet of a link the relay carries (§14), which it may drop
+	Plain = 0,
+	Link  = 7,
 }
 
 rpc_destroy :: proc(n: ^Node) {
@@ -105,16 +91,12 @@ call_free :: proc(c: ^Call) {
 	}
 }
 
-// ---------------------------------------------------------------- from local clients
-
-// scope, 1 to serve or 0 to cease, method
 @(private)
 on_serve :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
 	scope, scoped := read_scope(r)
 	on := read_u8(r) == 1
 	method := string(read_bytes(r))
-	// Whether it may is asked when a call comes: rights come and go.
 	if r.bad || !scoped || s.role != .Open || len(method) == 0 || len(method) > MAX_METHOD || !utf8.valid_string(method) {
 		r.bad = true
 		return
@@ -132,9 +114,8 @@ on_serve :: proc(s: ^Session, r: ^Reader) {
 		served += 1
 	}
 	if !on {
-		return // which may always be said
+		return
 	}
-	// So many each, and not so many in all, so that none can keep others from serving.
 	if served >= MAX_SERVED {
 		r.bad = true
 		return
@@ -142,7 +123,6 @@ on_serve :: proc(s: ^Session, r: ^Reader) {
 	append(&n.serving, Serving{s.id, scope, strings.clone(method)})
 }
 
-// id, device, scope, method, for whom, first message
 @(private)
 on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 	n := s.node
@@ -152,7 +132,6 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 	method := string(read_bytes(r))
 	who := read_bytes(r)
 	local := s.role == .Open
-	// A local client says how urgent its call is; a peer's lane says so for it.
 	urgency := read_u8(r) if local else (lane.urgency if lane != nil else URGENCY)
 	body := read_take(r, len(r.buf) - r.pos)
 	if r.bad || !scoped || n.keys == nil || len(who) > MAX_AS || urgency > URGENCY_LEAST || !utf8.valid_string(method) || !utf8.valid_string(string(who)) {
@@ -169,11 +148,11 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 		call_flow(n, &to, CALLEE, .Fault, {u8(code)})
 		end_release(n, from)
 	}
-	begun := 0 // by way of this session
+	begun := 0
 	for c in n.calls {
 		if c.ends[CALLER].session == from.session {
 			if c.ends[CALLER].id == id {
-				r.bad = true // an id may be used again only once its call is over
+				r.bad = true
 				return
 			}
 			begun += 1
@@ -185,7 +164,6 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 	allowed := need in (session_rights(s, scope) if local else device_rights(n, caller, scope))
 	if local {
 		allowed &&= !own && .Call in device_rights(n, n.keys.device, scope) && .Call in device_rights(n, device, scope)
-		// A client is for whom the host says it is, and not for whom it says.
 		may: bool
 		who, may = session_as(s, scope, call = true)
 		allowed &&= may
@@ -223,7 +201,6 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 		return
 	}
 	if !local || device == n.keys.device {
-		// Answered here: by the host, if it serves the method, and otherwise by a local client that does.
 		if caller = caller if !local else n.keys.device; len(who) == 0 || !device_vouches(n, caller, scope) {
 			m := roster_member(&n.roster, caller)
 			who = m.subject if m != nil else nil
@@ -236,7 +213,6 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 			if !refused {
 				return
 			}
-			// Taken back, unless what the host said in the meantime already ended it.
 			found := false
 			for x, i in n.calls {
 				if x.ends[CALLEE].session == SELF && x.ends[CALLEE].id == to.id {
@@ -255,7 +231,6 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 			}
 			to.session, to.host = 0, false
 		}
-		// One that may answer it: another that serves it too, and may not, does not stand in its way.
 		server: ^Session
 		for x in n.serving {
 			if x.scope == scope && x.method == method {
@@ -285,9 +260,6 @@ on_call :: proc(s: ^Session, r: ^Reader, lane: ^Lane = nil) {
 	}
 }
 
-// A direct session to a device, and of those one that replicates rather than one only for calls; and of those the
-// newest, by id (ids only grow, and are kept through sleep), not by place in the list, which closing reorders: a
-// device that has come back on another is reached there, not on one that may be gone and not yet known to be.
 @(private)
 call_session :: proc(n: ^Node, device: Key32) -> (direct: ^Session) {
 	for p in n.sessions {
@@ -302,13 +274,11 @@ call_session :: proc(n: ^Node, device: Key32) -> (direct: ^Session) {
 	return
 }
 
-// Sends a call on its way to another device.
 @(private)
 call_out :: proc(n: ^Node, c: ^Call, device: Key32, method: string, who, body: []byte) -> Maybe(Call_Fault) {
 	to := &c.ends[CALLEE]
 	direct := call_session(n, device)
 	if direct == nil && n.host.reach != nil {
-		// None yet: the host begins one for calls, through a relay; what is said waits until it is open.
 		direct = n.host.reach(n.host.data, device)
 	}
 	p := direct
@@ -319,7 +289,7 @@ call_out :: proc(n: ^Node, c: ^Call, device: Key32, method: string, who, body: [
 		return .Busy
 	}
 	to.session = p.id
-	flush_changes(p) // it may be about them
+	flush_changes(p)
 	cells_close(p)
 	w := calls_out(p)
 	if l := lane_open(p, c.urgency); l != nil {
@@ -336,9 +306,6 @@ call_out :: proc(n: ^Node, c: ^Call, device: Key32, method: string, who, body: [
 	return nil
 }
 
-// ---------------------------------------------------------------- between nodes themselves
-
-// Calls the node at another device, by the method with no name. 0 if it cannot be.
 node_call :: proc(n: ^Node, device: Key32, scope: Scope, body: []byte) -> u64 {
 	if n.keys == nil || len(n.calls) >= MAX_CALLS || len(body) > CALL_WINDOW || device == n.keys.device {
 		return 0
@@ -356,8 +323,6 @@ node_call :: proc(n: ^Node, device: Key32, scope: Scope, body: []byte) -> u64 {
 	return n.next_call - 1
 }
 
-// Calls another device by a method, as this node's host, on a lane of the urgency given (0 most urgent, 7 least). 0 if
-// it cannot be. What is said back goes to Host.flow.
 node_call_method :: proc(n: ^Node, device: Key32, scope: Scope, method: string, body: []byte, urgency: u8 = URGENCY) -> u64 {
 	if n.keys == nil || len(method) == 0 || len(method) > MAX_METHOD || !utf8.valid_string(method) || len(n.calls) >= MAX_CALLS || len(body) > CALL_WINDOW || urgency > URGENCY_LEAST {
 		return 0
@@ -375,15 +340,12 @@ node_call_method :: proc(n: ^Node, device: Key32, scope: Scope, method: string, 
 	return n.next_call - 1
 }
 
-// Who called a method the host serves.
 Caller_Info :: struct {
-	device: Key32, // the calling device; this one's own for a local client
-	local:  ^Session, // when a local client of this node called its own device
-	who:    []byte, // for whom, as §12 settles it
+	device: Key32,
+	local:  ^Session,
+	who:    []byte,
 }
 
-// Says something in a call this node is an end of.
-// A Fault of Cancelled is sent as Cancel; any other Fault payload that is not one valid code is clamped to Lost.
 node_flow :: proc(n: ^Node, call: u64, kind: Flow, payload: []byte = nil) {
 	kind, payload := kind, payload
 	fault_byte: [1]byte
@@ -405,7 +367,6 @@ node_flow :: proc(n: ^Node, call: u64, kind: Flow, payload: []byte = nil) {
 	}
 }
 
-// Whether any call is under way on a session.
 node_calling :: proc(n: ^Node, s: ^Session) -> bool {
 	for &c in n.calls {
 		for e in c.ends {
@@ -417,7 +378,6 @@ node_calling :: proc(n: ^Node, s: ^Session) -> bool {
 	return false
 }
 
-// How much this node may say in a call yet. 0 when there is no such call.
 node_granted :: proc(n: ^Node, call: u64) -> int {
 	for &c in n.calls {
 		for e in c.ends {
@@ -429,7 +389,6 @@ node_granted :: proc(n: ^Node, call: u64) -> int {
 	return 0
 }
 
-// Devices within reach, those linked directly first. Not those linked to and known not to be full replicas.
 node_reach :: proc(n: ^Node) -> []Key32 {
 	out := make([dynamic]Key32, context.temp_allocator)
 	less := make([dynamic]Key32, context.temp_allocator)
@@ -455,7 +414,7 @@ node_reach :: proc(n: ^Node) -> []Key32 {
 call_put :: proc(w: ^[dynamic]byte, s: ^Session, id: u64, device: Key32, scope: Scope, method: string, who, body: []byte) {
 	device := device
 	if s != nil {
-		flush_changes(s) // it may be about them
+		flush_changes(s)
 		cells_close(s)
 	}
 	at := frame_begin(w, .Call)
@@ -468,35 +427,27 @@ call_put :: proc(w: ^[dynamic]byte, s: ^Session, id: u64, device: Key32, scope: 
 	frame_end(w, at)
 }
 
-// A scope, which is a u32: one beyond it is no scope, rather than one it comes to when cut short.
 @(private, require_results)
 read_scope :: proc(r: ^Reader) -> (Scope, bool) {
 	v := read_varint(r)
 	return Scope(v), v <= u64(max(Scope))
 }
 
-// Whether a session has so much waiting to be sent already that a Call to be passed on by it, of so much more, would
-// have more than CALL_BACKLOG wait, once what its host's pipe takes at once has gone: calls held until it is ready count.
 @(private)
 call_backlogged :: proc(s: ^Session, more: int) -> bool {
 	return session_backlog_beyond(s, len(s.calls_held) + more + 64, CALL_BACKLOG)
 }
 
-// Whether a device is believed about whom it calls for.
 @(private)
 device_vouches :: proc(n: ^Node, device: Key32, scope: Scope) -> bool {
 	return .Vouch in device_rights(n, device, scope)
 }
 
-// What a device may do in a scope.
 device_rights :: proc(n: ^Node, device: Key32, scope: Scope) -> Rights {
 	m := roster_member(&n.roster, device)
 	return member_rights(m, scope) if m != nil else {}
 }
 
-// ---------------------------------------------------------------- between the ends
-
-// id and which side speaks, kind, payload
 @(private)
 on_flow :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
@@ -507,7 +458,6 @@ on_flow :: proc(s: ^Session, r: ^Reader) {
 		r.bad = true
 		return
 	}
-	// What is passed on is taken as said by whoever it is told to: what cannot be is the fault of who said it.
 	fault_byte: [1]byte
 	#partial switch kind {
 	case .Credit:
@@ -515,7 +465,6 @@ on_flow :: proc(s: ^Session, r: ^Reader) {
 		_ = read_varint(&credit)
 		r.bad = credit.bad || credit.pos != len(payload)
 	case .Fault:
-		// One byte: empty or more than one is Malformed; an unknown one-byte code is normalised to Lost.
 		if len(payload) != 1 {
 			r.bad = true
 		} else if payload[0] == u8(Call_Fault.Cancelled) || payload[0] > u8(max(Call_Fault)) {
@@ -534,7 +483,6 @@ on_flow :: proc(s: ^Session, r: ^Reader) {
 			return
 		}
 	}
-	// Not a call of ours, or no longer: both sides speak until they hear it is over.
 }
 
 @(private)
@@ -542,13 +490,12 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 	payload := payload
 	c := &n.calls[i]
 	if c.ending {
-		return // over: what it said last waits to be said, with what it held
+		return
 	}
 	from, to := &c.ends[side], &c.ends[1 - side]
 	over := false
 	switch kind {
 	case .Data:
-		// A message of nothing says nothing, and is not passed on, as it would take room at whoever is told for free.
 		if from.ended || len(payload) == 0 {
 			return
 		}
@@ -558,7 +505,6 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 			return
 		}
 	case .End:
-		// Said once, and of nothing: an End again, or one with something more, is not passed on.
 		if from.ended || len(payload) != 0 {
 			return
 		}
@@ -567,12 +513,11 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 	case .Fault, .Cancel:
 		over = true
 	case .Credit:
-		// As much as it may be credited ahead, and no more, so that both ends count alike.
 		credit := Reader{buf = payload}
 		was := to.granted
 		to.granted = min(to.granted + int(min(read_varint(&credit), 16 * CALL_WINDOW)), 16 * CALL_WINDOW)
 		if to.granted <= was {
-			return // what comes to nothing is not passed on
+			return
 		}
 		w := make([dynamic]byte, 0, 10, context.temp_allocator)
 		write_varint(&w, u64(to.granted - was))
@@ -580,14 +525,11 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 	case:
 		return
 	}
-	// What ends a call whose end is kept what it is said, until a roster taken is kept, is kept with the rest: said after
-	// it, once that is kept, and the call let go of then; or never, should the roster end the call (calls_unheld).
 	if over && call_held(n, to) != nil {
 		c.ending = true
 		call_flow(n, to, side, kind, payload)
 		return
 	}
-	// Whoever is told may at once say more, in this call or another, and end calls: so the call is done with first.
 	told := to^
 	if over {
 		call_end_now(n, i)
@@ -595,15 +537,10 @@ flow_pass :: proc(n: ^Node, i: int, side: int, kind: Flow, payload: []byte) {
 	call_flow(n, &told, side, kind, payload)
 }
 
-// Ends a call, and tells the ends in `tell` so, each as the other side would: at once; or, where what is said to an end
-// is kept while a roster taken is (call_held), kept as it is, with what it was told before, until that is kept. The call
-// is then kept too, as ending, and let go of once that is said (calls_unheld), or the roster ends it: its other ends are
-// let go of now, told at once or not at all, so that nothing more is said to them of it. Its last said to a kept end, if
-// it was ending already, stands, and nothing more is.
 @(private)
 call_finish :: proc(n: ^Node, i: int, tell: [2]bool, kind: Flow, payload: []byte) {
 	c := &n.calls[i]
-	was_ending := c.ending // its last said already, to whoever is kept what is said: nobody is told twice
+	was_ending := c.ending
 	kept := false
 	for side in 0 ..< 2 {
 		kept ||= tell[side] && call_held(n, &c.ends[side]) != nil
@@ -620,15 +557,13 @@ call_finish :: proc(n: ^Node, i: int, tell: [2]bool, kind: Flow, payload: []byte
 		}
 		return
 	}
-	// The call is settled first, whole: whoever is told may at once say more, in this call or another, and begin or end
-	// calls, as a host does from within being told, which moves what n.calls holds.
 	told: [2]End
 	telling: [2]bool
 	for side in 0 ..< 2 {
 		e := &c.ends[side]
 		if tell[side] && call_held(n, e) != nil {
 			if !was_ending {
-				call_flow(n, e, 1 - side, kind, payload) // kept with the rest: nobody is told now
+				call_flow(n, e, 1 - side, kind, payload)
 			}
 			continue
 		}
@@ -636,7 +571,6 @@ call_finish :: proc(n: ^Node, i: int, tell: [2]bool, kind: Flow, payload: []byte
 			told[side], telling[side] = e^, true
 			told[side].held = {}
 		}
-		// Let go of: its lane, whose it was, and what it was kept, but not its number, which names the call still.
 		end_release(n, e^)
 		delete(e.held)
 		e.held = {}
@@ -650,20 +584,17 @@ call_finish :: proc(n: ^Node, i: int, tell: [2]bool, kind: Flow, payload: []byte
 	}
 }
 
-// The session of an end let go of while its call is kept: nobody's, and not this node's either.
 @(private)
 GONE :: SELF - 1
 
-// Lets a call go, its lanes with it, before anyone is told.
 @(private)
 call_end_now :: proc(n: ^Node, i: int) {
 	c := n.calls[i]
 	unordered_remove(&n.calls, i)
 	call_over(n, &c)
-	call_free(&c) // what it held is not to be said: the call is over
+	call_free(&c)
 }
 
-// Sends to an end what the other side said.
 @(private)
 call_flow :: proc(n: ^Node, to: ^End, speaker: int, kind: Flow, payload: []byte) {
 	if to.session == SELF {
@@ -703,8 +634,6 @@ call_flow :: proc(n: ^Node, to: ^End, speaker: int, kind: Flow, payload: []byte)
 	put(calls_out(s), to.id, speaker, kind, payload)
 }
 
-// Whether a roster taken and yet to be kept would end a call, as rpc_roster_changed ends one once it is kept: until then,
-// what is said in it is kept with it, and said once it is kept if the call goes on, and never if it is ended.
 @(private)
 call_doomed :: proc(n: ^Node, c: ^Call) -> bool {
 	st := n.staged
@@ -723,12 +652,8 @@ call_doomed :: proc(n: ^Node, c: ^Call) -> bool {
 	return false
 }
 
-// Where what is said to an end of a call is kept while a roster that would end it is yet to be kept, or nil where it
-// may be said now: once anything is kept so, all after it is, in order.
 @(private)
 call_held :: proc(n: ^Node, to: ^End) -> ^[dynamic]byte {
-	// Nothing is kept for this node's own end, which is told at once (call_flow), nor for one let go of; nor anything not
-	// before a roster is taken, nor once what was is said (calls_unheld).
 	if to.session == SELF || to.session == GONE || (n.staged == nil && !n.holding) {
 		return nil
 	}
@@ -746,8 +671,6 @@ call_held :: proc(n: ^Node, to: ^End) -> ^[dynamic]byte {
 	return nil
 }
 
-// The roster is kept, and the calls it ended are over: what was kept for those that go on is said now, as it would
-// have been.
 @(private)
 calls_unheld :: proc(n: ^Node) {
 	defer n.holding = false
@@ -757,7 +680,7 @@ calls_unheld :: proc(n: ^Node) {
 				continue
 			}
 			if s := node_session(n, e.session); s != nil && !s.closing {
-				flush_changes(s) // what was committed before the call said it goes before, as call_out has it
+				flush_changes(s)
 				cells_close(s)
 				w := calls_out(s) if e.lane == 0 || s.role == .Open else nil
 				if e.lane != 0 && s.role != .Open {
@@ -773,7 +696,6 @@ calls_unheld :: proc(n: ^Node) {
 			e.held = {}
 		}
 	}
-	// Those whose last was said with it are over now.
 	#reverse for c, i in n.calls {
 		if c.ending {
 			call_end_now(n, i)
@@ -781,23 +703,18 @@ calls_unheld :: proc(n: ^Node) {
 	}
 }
 
-// Whether a session is said nothing more until a roster taken is kept: see Session.narrowed.
 @(private)
 session_narrowed :: proc(n: ^Node, id: u32) -> bool {
 	s := node_session(n, id)
 	return s != nil && s.narrowed
 }
 
-// What a device may do in a scope, by a roster.
 @(private)
 roster_rights :: proc(r: ^Roster, device: Key32, scope: Scope) -> Rights {
 	m := roster_member(r, device)
 	return member_rights(m, scope) if m != nil else {}
 }
 
-// Where what is said of calls on a session's own stream goes: there, once it is ready, and until then kept back, as
-// everything else is but its Hello and Roster. Sent before, it would come before the Roster that makes the other end
-// ready, which refuses what comes first; as calls a host begins on a session it has only just opened do.
 @(private)
 calls_out :: proc(s: ^Session) -> ^[dynamic]byte {
 	if !s.ready {
@@ -807,7 +724,6 @@ calls_out :: proc(s: ^Session) -> ^[dynamic]byte {
 	return &s.out
 }
 
-// What was kept back goes, after what made the session ready.
 @(private)
 calls_release :: proc(s: ^Session) {
 	if len(s.calls_held) == 0 {
@@ -819,10 +735,8 @@ calls_release :: proc(s: ^Session) {
 	s.calls_held = {}
 }
 
-// A path has failed: every call on it is lost.
 @(private)
 calls_lost :: proc(n: ^Node, session: u32, lane: u64 = 0) {
-	// One at a time, looking afresh: whoever is told may end other calls, or begin them.
 	outer: for {
 		for c, i in n.calls {
 			for e, side in c.ends {
@@ -838,7 +752,6 @@ calls_lost :: proc(n: ^Node, session: u32, lane: u64 = 0) {
 	}
 }
 
-// A call is over: the lanes its ends took are ended once what is on them has been sent.
 @(private)
 call_over :: proc(n: ^Node, c: ^Call) {
 	for e in c.ends {
@@ -861,7 +774,6 @@ end_release :: proc(n: ^Node, e: End) {
 	}
 }
 
-// A session has closed: what it served, carried and called goes with it.
 @(private)
 rpc_session_closed :: proc(n: ^Node, s: ^Session) {
 	#reverse for x, i in n.serving {
@@ -873,21 +785,17 @@ rpc_session_closed :: proc(n: ^Node, s: ^Session) {
 	calls_lost(n, s.id)
 }
 
-// Grants have changed: calls that could no longer be made are ended.
 @(private)
 rpc_roster_changed :: proc(n: ^Node) {
 	if n.keys == nil {
 		return
 	}
-	// One at a time, looking afresh: whoever is told may end other calls, or begin them.
-	// By the callee's number, which is this node's own (n.next_call), and so one call's alone: a caller's is its session's
-	// alone, and an end let go of while its call is kept has no session (call_finish).
-	still := make([dynamic]u64, context.temp_allocator) // looked at, and still allowed
+	still := make([dynamic]u64, context.temp_allocator)
 	outer: for {
 		for &c, i in n.calls {
 			key := c.ends[CALLEE].id
 			if slice.contains(still[:], key) {
-				continue // looked at already
+				continue
 			}
 			need := Right.Read if c.own else Right.Call
 			allowed := need in device_rights(n, n.keys.device, c.scope)
@@ -912,10 +820,6 @@ rpc_roster_changed :: proc(n: ^Node) {
 	}
 }
 
-// ---------------------------------------------------------------- links through relays
-
-// Hands a relay a packet of a link to another device present there, by the session with it. False if there
-// is no such session, or it has so much to send already that the packet would only wait: as though lost.
 node_post_link :: proc(n: ^Node, relay: u32, device: Key32, packet: []byte) -> bool {
 	s := node_session(n, relay)
 	if s == nil || !s.ready || !s.peer_relay || s.closing || session_backlog_beyond(s, len(packet), LINK_QUEUE) {
@@ -925,10 +829,6 @@ node_post_link :: proc(n: ^Node, relay: u32, device: Key32, packet: []byte) -> b
 	return true
 }
 
-// Whether this device's own way to a relay has so much to send already that a packet of `size` handed to it now
-// would only be dropped: then better it waits, unsent. Not when there is no way there at all, as then nothing waits.
-// With `flush`, what the session has is first put into the host's pipe, as far as it takes it; without, it is only
-// asked, as when the host works out how long it may wait.
 node_link_backlogged :: proc(n: ^Node, relay: u32, size: int, flush := true) -> bool {
 	s := node_session(n, relay)
 	if s == nil || !s.ready || !s.peer_relay || s.closing {
@@ -937,15 +837,10 @@ node_link_backlogged :: proc(n: ^Node, relay: u32, size: int, flush := true) -> 
 	return session_backlog_beyond(s, size, LINK_QUEUE) if flush else session_backlog(s) + size > LINK_QUEUE
 }
 
-// What a relay holds of signals for a device, beyond which it drops them: enough to keep a fast path full, little
-// enough that what is urgent does not wait long behind it. Loss recovery, end to end, makes up the rest.
 LINK_QUEUE :: 256 << 10
 
-// A signal's blob, at most: a link's packet through a relay (8192), and what goes with it.
 MAX_SIGNAL :: 16 << 10
 
-// Whether a session would have more than `most` queued for its peer, with `more` besides, once what its host's pipe
-// takes at once has gone.
 @(private)
 session_backlog_beyond :: proc(s: ^Session, more, most: int) -> bool {
 	if session_backlog(s) + more <= most {
@@ -957,7 +852,6 @@ session_backlog_beyond :: proc(s: ^Session, more, most: int) -> bool {
 	return session_backlog(s) + more > most
 }
 
-// What is queued for a session's peer and not yet on its way: here, on its lanes, and in its host's pipe.
 @(private)
 session_backlog :: proc(s: ^Session) -> int {
 	queued := len(s.out) - s.sent
@@ -973,7 +867,7 @@ session_backlog :: proc(s: ^Session) -> int {
 @(private)
 post :: proc(s: ^Session, to: Key32, kind: Post, blob: []byte) {
 	if s.narrowed {
-		return // dropped, as a router would: what matters is sent again, once the roster taken is kept
+		return
 	}
 	to := to
 	flush_changes(s)
@@ -985,18 +879,13 @@ post :: proc(s: ^Session, to: Key32, kind: Post, blob: []byte) {
 	frame_end(&s.out, at)
 }
 
-// Tells local clients which devices can be reached: this one first, then the rest, each with whom the roster says it
-// belongs to. Each once, and only members not let go of: what a relay says is of members alone (on_presence), but the
-// roster may have let one go since, and so is every other peer, so a frame never says more than the roster does, which is
-// held short of MAX_FRAME; and it is not let past it, should that ever be otherwise. Who they are is made out once, whatever
-// the number of clients, by a map of the roster's members rather than a pass over them for each device.
 @(private)
 reach_tell :: proc(n: ^Node, only: ^Session = nil) {
 	if n.keys == nil {
 		return
 	}
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	members := make(map[Key32][]byte, len(n.roster.members), context.temp_allocator) // to the subject of each
+	members := make(map[Key32][]byte, len(n.roster.members), context.temp_allocator)
 	for &m in n.roster.members {
 		if member_active(&m) {
 			members[m.device] = m.subject
@@ -1031,7 +920,7 @@ reach_tell :: proc(n: ^Node, only: ^Session = nil) {
 		at := frame_begin(&to.out, .Presence)
 		for device in devices {
 			device := device
-			subject := members[device] // nothing for this one, should the roster not have it
+			subject := members[device]
 			if len(to.out) - at + 32 + 9 + len(subject) > MAX_FRAME - 16 {
 				break
 			}

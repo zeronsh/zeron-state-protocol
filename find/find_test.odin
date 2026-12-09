@@ -12,8 +12,6 @@ import "core:strings"
 import "core:testing"
 import "../zsp"
 
-// Everything the index says is held against what the cells say.
-
 @(private)
 World :: struct {
 	disk:   zsp.Memory_Disk,
@@ -25,7 +23,7 @@ World :: struct {
 	roster: []byte,
 	pages:  Memory_Disk,
 	x:      Index,
-	rows:   [dynamic]zsp.Id, // of both scopes, some gone
+	rows:   [dynamic]zsp.Id,
 }
 
 WORDS := []string{"apple", "apples", "apply", "banana", "band", "cherry", "Crème", "déjà", "elephant", "elegant", "fig", "grape", "grapefruit", "house", "mouse", "东京", "京都大学", "x", "don't", "counterrevolutionaries", "counterrevolutionary", "a"}
@@ -51,7 +49,7 @@ world_make :: proc(t: ^testing.T, w: ^World, partial: ^World = nil, flags := zsp
 	none: zsp.Roster
 	d := zsp.draft_from(&none, 1)
 	for i in 0 ..< 2 {
-		scope := zsp.draft_scope(&d, flags + (zsp.Scope_Flags{.Signed} if i == 0 else {})) // whose what is, the first says
+		scope := zsp.draft_scope(&d, flags + (zsp.Scope_Flags{.Signed} if i == 0 else {}))
 		m := zsp.draft_grant(&d, w.keys.device, w.keys.signer, scope, {.Write, .Vouch})
 		m.owner, m.subject = true, transmute([]byte)string("whoever")
 		if partial != nil {
@@ -159,7 +157,7 @@ world_write :: proc(t: ^testing.T, w: ^World) {
 			b[0] = byte(rand.int_max(2))
 			put(&cells, 18, .Value, b)
 		case 3:
-			other := rand.choice(w.rows[:]) if rand.int_max(2) == 0 else w.rows[rand.int_max(min(2, len(w.rows)))] // some far more than others
+			other := rand.choice(w.rows[:]) if rand.int_max(2) == 0 else w.rows[rand.int_max(min(2, len(w.rows)))]
 			b := make([]byte, 16, context.temp_allocator)
 			zsp.put_u64(b, other[0])
 			zsp.put_u64(b[8:], other[1])
@@ -180,7 +178,6 @@ world_write :: proc(t: ^testing.T, w: ^World) {
 			put(&cells, 21, .Value, transmute([]byte)(json if rand.int_max(10) > 0 else "not json"))
 		}
 	}
-	// One cell to a slot: the rest of a burst would only be refused.
 	n_cells := 0
 	for c, i in cells {
 		again := false
@@ -200,7 +197,6 @@ world_write :: proc(t: ^testing.T, w: ^World) {
 	testing.expect(t, zsp.node_write(n, cells[:n_cells], transmute([]byte)as))
 }
 
-// The roster has the one who writes go by another name, or be believed about others, or not.
 @(private)
 world_rename :: proc(t: ^testing.T, w: ^World) {
 	d := zsp.draft_from(&w.node.roster, max(w.node.clock, w.node.now << 16))
@@ -218,8 +214,6 @@ world_rename :: proc(t: ^testing.T, w: ^World) {
 	delete(w.roster)
 	w.roster = bytes
 }
-
-// ---------------------------------------------------------------- questions
 
 @(private)
 Ask :: struct {
@@ -425,9 +419,6 @@ ask :: proc(w: ^World) -> []byte {
 	return out[:]
 }
 
-// ---------------------------------------------------------------- answers
-
-// The same questions answered by something that shares no code with what is tested: slowly, and one way only.
 @(private)
 Plain :: struct {
 	number: f64,
@@ -603,7 +594,6 @@ plain_same :: proc(a, b: Plain) -> bool {
 
 @(private)
 plain_edits :: proc(a, b: string) -> int {
-	// Letters in or out, changed, or swapped with the next.
 	if len(a) == 0 || len(b) == 0 {
 		return len(a) + len(b)
 	}
@@ -780,7 +770,6 @@ plain_there :: proc(w: ^World, id: zsp.Id) -> bool {
 	return placed
 }
 
-// How two rows stand, from what they hold.
 @(private)
 plain_compare :: proc(w: ^World, q: ^Query, a, b: ^Sorted) -> int {
 	for &o in q.order {
@@ -874,7 +863,6 @@ check_query :: proc(t: ^testing.T, w: ^World, source: []byte) -> bool {
 	testing.expect(t, ok)
 	index_follow(&w.x)
 	query_prepare(&w.x, &q)
-	// Going over everything may be in the middle of being changed.
 	for !index_step(&w.x, 1 + rand.int_max(40)) {
 		if rand.int_max(6) == 0 {
 			world_write(t, w)
@@ -904,7 +892,6 @@ check_query :: proc(t: ^testing.T, w: ^World, source: []byte) -> bool {
 	testing.expect_value(t, got.count, len(want))
 	testing.expect(t, pred_most(s, &q.where_) >= len(want))
 
-	// Order, against the same order put on all of them from the cells.
 	scores := make(map[u32]f32, context.temp_allocator)
 	for o in q.order {
 		if o.by == .Relevance {
@@ -1065,17 +1052,15 @@ answers_match_the_cells :: proc(t: ^testing.T) {
 				index_finish(&w.x)
 				testing.expect(t, index_save(&w.x))
 			case 2:
-				// A stop, and a start from what was last saved, whenever that was.
 				kept := w.x.generation
 				world_stop(&w)
 				world_start(t, &w)
-				testing.expect_value(t, w.x.generation, kept) // what was saved is found
+				testing.expect_value(t, w.x.generation, kept)
 			case 3:
 				testing.expect(t, zsp.store_checkpoint(&w.node.store))
 			case 5, 6:
 				world_rename(t, &w)
 			case 4:
-				// A column nobody asks of any longer.
 				for s in w.x.scopes {
 					if len(s.columns) > 0 {
 						index_drop(&w.x, rand.choice(s.columns[:]))
@@ -1093,8 +1078,6 @@ answers_match_the_cells :: proc(t: ^testing.T) {
 	}
 }
 
-// Each of a set a value may be one of is a condition, and no question has more than so many, however short each is; so
-// what is made of a question is not much larger than it, whatever it says.
 @(test)
 sets_are_conditions :: proc(t: ^testing.T) {
 	Largest :: struct {
@@ -1110,7 +1093,7 @@ sets_are_conditions :: proc(t: ^testing.T) {
 		for _ in 0 ..< n {
 			zsp.write_bytes(&w, nil)
 		}
-		append(&w, 0, 0, 0, 10, 0) // no order, from the start, the first ten, no totals
+		append(&w, 0, 0, 0, 10, 0)
 		return w[:]
 	}
 	parse :: proc(source: []byte) -> (ok: bool, most: int) {
@@ -1136,7 +1119,6 @@ sets_are_conditions :: proc(t: ^testing.T) {
 	ok, most = parse(big)
 	testing.expect(t, !ok)
 	testing.expectf(t, most <= 2 * len(big) + 64 * 1024, "made %d bytes at once of a question of %d", most, len(big))
-	// And rows: so many as there are bytes for.
 	w := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&w, 1)
 	append(&w, u8(Op.Ids))
@@ -1149,8 +1131,6 @@ sets_are_conditions :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 }
 
-// The least or the greatest of values that share their first sixteen bytes is of those alone, the last but one of all
-// such firsts too: not of those whose first sixteen bytes are all there can be.
 @(test)
 extremes_are_of_their_key_alone :: proc(t: ^testing.T) {
 	state := rand.create(12)
@@ -1190,8 +1170,6 @@ extremes_are_of_their_key_alone :: proc(t: ^testing.T) {
 	}
 }
 
-// A question looks for so many words with letters wrong, or inside others, and has so much text to match in all, and
-// no more, however it is put: each such word goes over every word there is.
 @(test)
 words_to_look_through_all_for_are_few :: proc(t: ^testing.T) {
 	match :: proc(w: ^[dynamic]byte, flags: Word_Flags, text: string) {
@@ -1224,8 +1202,6 @@ words_to_look_through_all_for_are_few :: proc(t: ^testing.T) {
 	}
 }
 
-// What is not a number comes after every number, as its key does: every row was made before it, and none after, though
-// the rows are gone over by when they were made.
 @(test)
 made_before_what_is_not_a_number :: proc(t: ^testing.T) {
 	state := rand.create(14)
@@ -1258,10 +1234,10 @@ made_before_what_is_not_a_number :: proc(t: ^testing.T) {
 		rows:   int,
 	}
 	for c in ([]Case {
-			{.Range, 2 | 8, {nan}, 2}, // made no later than what is not a number
-			{.Range, 2, {nan}, 2}, // before it
-			{.Range, 1 | 4, {nan}, 0}, // no earlier than it
-			{.Range, 1, {nan}, 0}, // after it
+			{.Range, 2 | 8, {nan}, 2},
+			{.Range, 2, {nan}, 2},
+			{.Range, 1 | 4, {nan}, 0},
+			{.Range, 1, {nan}, 0},
 			{.Range, 1 | 2 | 4 | 8, {1500, nan}, 1},
 			{.Range, 1 | 2 | 4 | 8, {inf, nan}, 0},
 			{.Range, 2 | 8, {-inf}, 0},
@@ -1292,22 +1268,18 @@ made_before_what_is_not_a_number :: proc(t: ^testing.T) {
 		testing.expectf(t, pred_most(s, &q.where_) >= c.rows, "%v %v of %v: at most %d", c.op, c.flags, c.bounds, pred_most(s, &q.where_))
 		if c.op == .Range && c.flags & 1 != 0 && c.bounds[0] != c.bounds[0] {
 			lo, hi := created_span(&q.where_)
-			testing.expectf(t, !key_less(lo, hi), "%v of %v: rows from %v to %v are gone over", c.flags, c.bounds, lo, hi) // none
+			testing.expectf(t, !key_less(lo, hi), "%v of %v: rows from %v to %v are gone over", c.flags, c.bounds, lo, hi)
 		}
 		set_destroy(&rows)
 	}
 }
 
-// What an index is opened with is what the system shows, which may hold a header written as its process was killed and
-// never made durable; power lost after falls back to the one before. So what is read is made durable before what it no
-// longer names is used again: else what the one fallen back to names is written over, and the index made again, or,
-// should a page written over carry the mark it had, read as it is not.
 @(test)
 an_index_header_read_is_made_durable_before_its_last_pages_are_reused :: proc(t: ^testing.T) {
 	Power :: struct {
 		seen, kept: Memory_Disk,
 		syncs:      int,
-		fail_at:    int, // the sync, counting from one, that fails, not done
+		fail_at:    int,
 	}
 	copy_disk :: proc(from: ^Memory_Disk) -> (m: Memory_Disk) {
 		for no, pg in from.pages {
@@ -1355,19 +1327,16 @@ an_index_header_read_is_made_durable_before_its_last_pages_are_reused :: proc(t:
 		index_finish(&w.x)
 		return index_save(&w.x)
 	}
-	testing.expect(t, save(t, &w, 200)) // durable
+	testing.expect(t, save(t, &w, 200))
 	first := w.x.generation
-	// The next, its header written and killed before it was made durable.
 	p.fail_at = p.syncs + 2
 	testing.expect(t, !save(t, &w, 200))
 	index_close(&w.x)
 	index_open(&w.x, &w.node, power_disk(&p), w.secret)
 	testing.expect(t, w.x.generation == first + 1 && len(w.x.scopes) > 0)
-	// Another, its pages written, perhaps over what it read as free, and power lost before they were made durable.
 	p.fail_at = p.syncs + 1
 	testing.expect(t, !save(t, &w, 200))
 	index_close(&w.x)
-	// Every page lands, but no header that was not made durable.
 	image := copy_disk(&p.seen)
 	for no in u32(0) ..< HEADERS {
 		if pg, ok := image.pages[no]; ok {

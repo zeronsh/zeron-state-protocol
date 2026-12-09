@@ -9,16 +9,6 @@ import "core:time"
 import "../pipe"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 
-// On a network made with each kind of IPv6 address there is (tests/v6_privacy.sh, which sets ZSP_V6_MADE; elsewhere this
-// does nothing): what Linux says of each is read as it is, what pipe.v6_choose makes of them is what its rule says, a
-// host binds a socket to each of those and to no other, and sends by IPv6 only from them. What it sends goes to
-// ZSP_V6_SINK, port 9999, in the other namespace, where tests/v6_privacy.sh notes the source each came from: from the
-// temporary address alone, though a second interface has an EUI-64 address in the same /64, which the system would send
-// from by its own choice (RFC 6724's rule 5); and nothing at all where there is only that.
-//   1: on a0, an EUI-64 address and the temporary one beside it (ZSP_V6_TEMP), a stable one, a deprecated one, a
-//      tentative one, a duplicate one, and a point-to-point link's own; on a1, an EUI-64 one in the temporary one's /64. An address made meanwhile is
-//      bound as Linux says so, and let go of as it says that.
-//   2: an EUI-64 address on each, alone: nothing bound but ::1, nothing sent but to ::1.
 @(test)
 v6_on_a_made_network :: proc(t: ^testing.T) {
 	made := os.get_env("ZSP_V6_MADE", context.temp_allocator)
@@ -76,7 +66,7 @@ v6_on_a_made_network :: proc(t: ^testing.T) {
 		expect_flags(t, all, stable, {.Told})
 		expect_flags(t, all, ip6("2001:db8:3::1111:2222:3333:4444"), {.Told, .Deprecated})
 		expect_flags(t, all, ip6("2001:db8:4::4"), {.Told, .Tentative})
-		expect_flags(t, all, ip6("2001:db8:5::5"), {.Told, .Tentative, .Duplicate}) // Linux keeps it tentative, having failed
+		expect_flags(t, all, ip6("2001:db8:5::5"), {.Told, .Tentative, .Duplicate})
 		ptp := ip6("2001:db8:7::7")
 		expect_flags(t, all, ptp, {.Told})
 		slice.sort_by(bound, proc(a, b: [16]byte) -> bool {
@@ -84,16 +74,11 @@ v6_on_a_made_network :: proc(t: ^testing.T) {
 			return string(a[:]) < string(b[:])
 		})
 		testing.expectf(t, slice.equal(bound, [][16]byte{temp, stable, ptp}), "bound %v", bound)
-		// To the sink: a knock, and an answer to a STUN request that came from it, which nobody asked for.
 		udp_send(&h, []byte{byte(pipe.Type.Punch)}, sink)
 		udp_input(&h, ask[:], sink)
-		// And a link's packets, to a peer heard at the stable address: from there, though the temporary one is nearer
-		// the sink.
 		b: Batch
 		b.packets[0][0], b.sizes[0], b.n = 7, 1, 1
 		udp_send_batch(&h, &b, sink, stable)
-		// A STUN request to the stable address, from an address in the temporary one's /64, is answered from where it
-		// was asked: by the socket that heard it, as the loop has it.
 		asker, aerr := net.make_bound_udp_socket(address_to({eui, 0}).address, 0)
 		if testing.expect(t, aerr == nil, "no socket at the EUI-64 address to ask from") {
 			defer net.close(asker)
@@ -109,7 +94,6 @@ v6_on_a_made_network :: proc(t: ^testing.T) {
 			}
 			testing.expectf(t, answered.ip == stable, "asked at the stable address, answered from %v", answered.ip)
 		}
-		// An address made meanwhile is bound as netlink says so; one let go of, let go of.
 		added := ip6("2001:db8:6::6")
 		testing.expect(t, ip_run(t, {"ip", "-6", "addr", "add", "2001:db8:6::6/64", "dev", "a0", "nodad"}))
 		testing.expect(t, until_bound(&h, added, true), "an address made was never bound")
@@ -119,7 +103,6 @@ v6_on_a_made_network :: proc(t: ^testing.T) {
 		testing.expectf(t, len(bound) == 0, "bound %v", bound)
 		udp_send(&h, []byte{byte(pipe.Type.Punch)}, sink)
 		udp_input(&h, ask[:], sink)
-		// To ::1 it still sends.
 		listener, err := net.make_bound_udp_socket(net.IP6_Loopback, 0)
 		if testing.expect(t, err == nil) {
 			defer net.close(listener)
@@ -135,7 +118,6 @@ v6_on_a_made_network :: proc(t: ^testing.T) {
 	}
 }
 
-// The addresses a host has sockets bound to, in order.
 @(private = "file")
 bound_of :: proc(h: ^Host) -> [][16]byte {
 	out := make([dynamic][16]byte, context.temp_allocator)
@@ -145,7 +127,6 @@ bound_of :: proc(h: ^Host) -> [][16]byte {
 	return out[:]
 }
 
-// Runs the host's loop as host_run does, a turn at a time, until an address is bound, or is not: at most 5 seconds.
 @(private = "file")
 until_bound :: proc(h: ^Host, ip: [16]byte, want: bool) -> bool {
 	for began := time.tick_now(); time.tick_since(began) < 5 * time.Second; {

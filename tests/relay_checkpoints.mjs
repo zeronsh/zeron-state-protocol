@@ -1,7 +1,3 @@
-// When the relay's Durable Object checkpoints, run in Node with the real relay.wasm, storage.js and index.js and a web
-// device: not while writing goes on, until the log it would replay on waking is long; once writing stops, if it has
-// more than a little to replay; and not at all for a little. Needs build/zspd, relay/src/relay.wasm and
-// web/src/node.wasm: run by ./x test.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -11,7 +7,6 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const REPO = resolve(".");
@@ -73,7 +68,6 @@ const { loadModule } = await import(pathToFileURL(join(REPO, "web/src/wasm.ts"))
 
 
 
-// A relay of its own, with a web device to write through it.
 async function world(extra) {
   const tmp = mkdtempSync(join(tmpdir(), "zsp-ckpt-"));
   const spaceId = execFileSync(ZSPD, ["create", tmp], { encoding: "utf8" }).trim();
@@ -95,7 +89,7 @@ async function world(extra) {
     _emit(t, ev) { this["on" + t]?.(ev); for (const f of this._l.get(t) ?? []) f(ev); }
     addEventListener(t, f) { (this._l.get(t) ?? this._l.set(t, new Set()).get(t)).add(f); }
     send(d) { if (this.readyState === 1) { const b = typeof d === "string" ? d : new Uint8Array(d).slice(); queueMicrotask(() => doSpace.webSocketMessage(this._s, b)); } }
-    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } } // after what was sent before it, as a WebSocket's close comes
+    close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } }
   }
   const mod = await loadModule();
   const vol = new MemoryVolume();
@@ -122,7 +116,6 @@ const schema = { body: columns.bytes(16) };
   const { client, stats, end } = await world({});
   try {
     const s0 = await stats();
-    // Writing on, some 600 KiB of it, written as fast as it is taken: no checkpoint until it stops.
     let order = 1;
     for (let i = 0; i < 40; i++) {
       await client.write(1, (ch) => ch.insert(schema, "items", order++, { body: new Uint8Array(16000).fill(i) }));
@@ -130,12 +123,10 @@ const schema = { body: columns.bytes(16) };
     const s1 = await stats();
     assert.equal(s1.checkpoints - s0.checkpoints, 0, `${s1.checkpoints - s0.checkpoints} checkpoints while writing went on`);
     assert.ok(s1.tail - s1.checkpoint > 500_000, `only ${s1.tail - s1.checkpoint} to replay`);
-    // Stopped: once quiet, it checkpoints, and waking would replay next to nothing.
     await new Promise((r) => setTimeout(r, 600));
     const s2 = await stats();
     assert.equal(s2.checkpoints - s1.checkpoints, 1, `${s2.checkpoints - s1.checkpoints} checkpoints once quiet`);
     assert.ok(s2.tail - s2.checkpoint < 1000, `${s2.tail - s2.checkpoint} left to replay`);
-    // A little more, and quiet again: too little to be worth a checkpoint.
     await client.write(1, (ch) => ch.insert(schema, "items", order++, { body: new Uint8Array(2000) }));
     await new Promise((r) => setTimeout(r, 600));
     const s3 = await stats();
@@ -147,9 +138,6 @@ const schema = { body: columns.bytes(16) };
 }
 
 {
-  // A roster taken, and nothing written: no checkpoint for it, which is a put, until the object is quiet; then one. Made
-  // at once, under workerd, which flushes the disk its R2 is kept on with the one thread everything runs on, it held up a
-  // device that reached the relay as the roster did, until the put was kept: see remote_wants_checkpoint.
   const puts = [];
   const STORE = {
     async put(key) { puts.push(key); },
@@ -161,7 +149,7 @@ const schema = { body: columns.bytes(16) };
     const kept = () => sql.exec("SELECT name FROM sqlite_master WHERE name = 'kept'").toArray().length > 0 && sql.exec("SELECT name FROM kept WHERE name = 'roster'").toArray().length > 0;
     for (let i = 0; i < 100 && !kept(); i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(kept(), "the relay never took the roster");
-    await new Promise((r) => setTimeout(r, 50)); // what taking it started, begun
+    await new Promise((r) => setTimeout(r, 50));
     const packs = () => puts.filter((k) => k.includes("/p/")).length;
     assert.equal(packs(), 0, `${packs()} pack(s) put for a roster before the object was quiet`);
     await new Promise((r) => setTimeout(r, 1200));
@@ -174,7 +162,6 @@ const schema = { body: columns.bytes(16) };
 }
 
 {
-  // A relay that fills, with a checkpoint waiting for quiet: once it has let everyone go, nothing of it is left waiting.
   const armed = new Set(), set = globalThis.setTimeout, clear = globalThis.clearTimeout;
   globalThis.setTimeout = (f, ms, ...a) => {
     const id = set(() => (armed.delete(id), f(...a)), ms);
@@ -199,9 +186,6 @@ const schema = { body: columns.bytes(16) };
   }
 }
 
-// Bug hunt. A pack in R2 cut short, or damaged, wholly or past its first page: what a device then asks for is not in it,
-// and the relay fails as for a pack not there at all, rather than ask R2 for it again and again for ever, at once each
-// time, as R2 answered.
 for (const broken of ["cut short after its first page", "damaged", "damaged past its first page"]) {
   const tmp = mkdtempSync(join(tmpdir(), "zsp-ckpt-"));
   try {
@@ -218,9 +202,8 @@ for (const broken of ["cut short after its first page", "damaged", "damaged past
         if (!b) return null;
         let part = b.slice(range.offset, range.offset + range.length);
         if (breaking && key.includes("/p/")) {
-          if (++gets > 50) return null; // as though not there, so that it ends
+          if (++gets > 50) return null;
           if (broken.startsWith("cut short")) {
-            // After its first page, as R2 would answer for it: what there is of a range, and of one past its end, an error.
             if (range.offset >= 4096) throw new Error("The requested range is not satisfiable");
             part = part.slice(0, 4096 - range.offset);
           } else {
@@ -238,7 +221,7 @@ for (const broken of ["cut short after its first page", "damaged", "damaged past
       static OPEN = 1; static CLOSED = 3;
       constructor(url) {
         this.readyState = 0; this.binaryType = "arraybuffer"; this.bufferedAmount = 0; this._l = new Map();
-        const turned = doSpace.fetch(new Request(url.replace(/^ws/, "http"))).status !== 200; // 101, as mocked
+        const turned = doSpace.fetch(new Request(url.replace(/^ws/, "http"))).status !== 200;
         if (turned) return void queueMicrotask(() => { this.readyState = 3; this._emit("close", { code: 1006, reason: "" }); });
         const { server, pair } = nextPair; this._s = server; servers.push(server);
         pair.onMsg = (b) => { if (this.readyState === 1) this._emit("message", { data: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) }); };
@@ -248,7 +231,7 @@ for (const broken of ["cut short after its first page", "damaged", "damaged past
       _emit(t, ev) { this["on" + t]?.(ev); for (const f of this._l.get(t) ?? []) f(ev); }
       addEventListener(t, f) { (this._l.get(t) ?? this._l.set(t, new Set()).get(t)).add(f); }
       send(d) { if (this.readyState === 1) { const b = typeof d === "string" ? d : new Uint8Array(d).slice(); queueMicrotask(() => doSpace.webSocketMessage(this._s, b)); } }
-      close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } } // after what was sent before it, as a WebSocket's close comes
+      close() { if (this.readyState !== 3) { this.readyState = 3; queueMicrotask(() => { sockets.delete(this._s); doSpace.webSocketClose(this._s); }); } }
     }
     const mod = await loadModule();
     const vol = new MemoryVolume();
@@ -256,7 +239,7 @@ for (const broken of ["cut short after its first page", "damaged", "damaged past
     st.keep("device", readFileSync(join(tmp, "device.key")));
     await st.close();
     const writer = await Node.open({ volume: vol, module: mod, WebSocket: BridgeWS, log: () => {} });
-    const reader = await Node.open({ volume: new MemoryVolume(), module: mod, WebSocket: BridgeWS, log: () => {}, full: false }); // asks of the trees
+    const reader = await Node.open({ volume: new MemoryVolume(), module: mod, WebSocket: BridgeWS, log: () => {}, full: false });
     execFileSync(ZSPD, ["relay", tmp, relayPub, "ws://relay.local"]);
     execFileSync(ZSPD, ["admit", tmp, reader.key, "1"]);
     const roster = readFileSync(join(tmp, spaceId, "roster"));
@@ -264,13 +247,13 @@ for (const broken of ["cut short after its first page", "damaged", "damaged past
     assert(writer.adopt(roster));
     const a = new Client({ connect: writer.connect.bind(writer) });
     for (let i = 0; i < 100 && !a.ready; i++) await new Promise((r) => setTimeout(r, 10));
-    await a.write(1, (ch) => { for (let i = 1; i <= 300; i++) ch.insert(table, "items", i, { k: `row ${i} ${"x".repeat(200)}` }); }); // pages of it
-    const packed = () => [...objects].some(([k, v]) => k.includes("/p/") && v.length > 16 * 4096); // the rows, checkpointed
+    await a.write(1, (ch) => { for (let i = 1; i <= 300; i++) ch.insert(table, "items", i, { k: `row ${i} ${"x".repeat(200)}` }); });
+    const packed = () => [...objects].some(([k, v]) => k.includes("/p/") && v.length > 16 * 4096);
     for (let i = 0; i < 200 && !packed(); i++) await new Promise((r) => setTimeout(r, 25));
     assert(packed(), "no pack of the rows was put");
     a.close();
-    await writer.close(); // so that nobody who can read is there to answer, and the relay answers from its trees
-    await doSpace.fetch(new Request(`http://relay.local/${spaceId}?evict=empty`)); // read from R2
+    await writer.close();
+    await doSpace.fetch(new Request(`http://relay.local/${spaceId}?evict=empty`));
     breaking = true;
     assert(reader.adopt(roster));
     const b = new Client({ connect: reader.connect.bind(reader) });

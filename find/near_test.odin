@@ -6,14 +6,11 @@ import "core:slice"
 import "core:testing"
 import "../zsp"
 
-// A partial replica with nobody to ask who can read, but a relay, which holds everything: what it fetches through the
-// relay to answer a question, and when it may say that the answer is settled.
-
 @(private)
 Near :: struct {
-	w, p, r: World, // one that writes and can read, a partial replica, a relay
-	g:       Finder, // the partial replica's
-	c:       Client, // of the partial replica
+	w, p, r: World,
+	g:       Finder,
+	c:       Client,
 	pages:   Memory_Disk,
 	links:   [dynamic][2]^zsp.Session,
 }
@@ -57,7 +54,6 @@ near_destroy :: proc(n: ^Near) {
 	delete(n.r.roster)
 }
 
-// A device dials the relay, as one dials a relay whose key it knows.
 @(private)
 near_link :: proc(n: ^Near, x: ^World) {
 	relay: zsp.Key32
@@ -76,7 +72,6 @@ near_cut :: proc(n: ^Near, x: ^World) {
 	}
 }
 
-// Until nothing more is said, nor found.
 @(private)
 near_settle :: proc(t: ^testing.T, n: ^Near) {
 	for quiet, rounds := 0, 0; quiet < 3 && rounds < 3000; rounds += 1 {
@@ -90,7 +85,6 @@ near_settle :: proc(t: ^testing.T, n: ^Near) {
 	}
 }
 
-// A row in a list, with a value in slot 16, and perhaps another row named in slot 19.
 @(private)
 near_put :: proc(t: ^testing.T, w: ^World, list: zsp.List, order: u64, value: []byte, ref: zsp.Id = {}) -> zsp.Id {
 	w.node.now += 1
@@ -112,13 +106,12 @@ near_put :: proc(t: ^testing.T, w: ^World, list: zsp.List, order: u64, value: []
 	return id
 }
 
-// A question of scope 2 (unsigned) whose where is as given, with no order, no totals, up to `limit` rows.
 @(private)
 near_question :: proc(where_: []byte, limit := 50) -> []byte {
 	out := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&out, 2)
 	append(&out, ..where_)
-	append(&out, 0, 0) // no order, not from the end
+	append(&out, 0, 0)
 	zsp.write_varint(&out, 0)
 	zsp.write_varint(&out, u64(limit))
 	zsp.write_varint(&out, 0)
@@ -132,14 +125,11 @@ where_list :: proc(out: ^[dynamic]byte, list: zsp.List) {
 	zsp.write_u64(out, list[1])
 }
 
-// That slot 16 holds anything.
 @(private)
 where_exists :: proc(out: ^[dynamic]byte) {
 	append(out, u8(Op.Exists), u8(Kind.Bytes), 16, 0)
 }
 
-// Rows are fetched from the relay, and once they are all here the answer is settled: by then, and not before, it is
-// the whole answer. Nor is it settled once the relay is gone.
 @(test)
 near_answers_whole :: proc(t: ^testing.T) {
 	state := rand.create(31)
@@ -164,7 +154,6 @@ near_answers_whole :: proc(t: ^testing.T) {
 	where_list(&q, big)
 	where_exists(&q)
 	client_ask(t, &n.c, 1, near_question(q[:]))
-	// A step at a time, as a host does: never settled with less than the whole answer.
 	for _ in 0 ..< 3000 {
 		for l in n.links {
 			link_pass(t, l, max(int))
@@ -178,14 +167,11 @@ near_answers_whole :: proc(t: ^testing.T) {
 		_ = level
 	}
 	testing.expect(t, n.c.answers[1].flags & 1 != 0, "never settled")
-	// The relay goes: what is held is all there is, and is said to be.
 	near_cut(&n, &n.p)
 	near_settle(t, &n)
 	testing.expect(t, n.c.answers[1].flags & 1 == 0, "still settled with nobody behind it")
 }
 
-// A question that joins rows of another list, or scope, is about more than the list it names: it is not fetched for
-// as though it were, nor said to be settled.
 @(test)
 near_joins_are_not_settled :: proc(t: ^testing.T) {
 	state := rand.create(32)
@@ -211,7 +197,6 @@ near_joins_are_not_settled :: proc(t: ^testing.T) {
 	testing.expectf(t, a.flags & 1 == 0 || a.total == 1, "settled, with %d", a.total)
 }
 
-// Of a question about rows that must be in several lists, one list is fetched: all its rows are in it.
 @(test)
 near_fetches_one_list :: proc(t: ^testing.T) {
 	state := rand.create(33)
@@ -242,8 +227,6 @@ near_fetches_one_list :: proc(t: ^testing.T) {
 	testing.expect(t, n.c.answers[1].flags & 1 != 0)
 }
 
-// A Fetch asked while a relay can be had, and answered once what it is about is here; when the relay goes before then,
-// it is answered with what is held, and not left waiting for ever.
 @(test)
 near_fetch_without_relay :: proc(t: ^testing.T) {
 	state := rand.create(34)
@@ -262,7 +245,7 @@ near_fetch_without_relay :: proc(t: ^testing.T) {
 	q := make([dynamic]byte, context.temp_allocator)
 	where_list(&q, list_of(2, 1))
 	client_ask(t, &n.c, 1, near_question(q[:]), FETCH)
-	finder_run(&n.g) // asks for the list, which has yet to come
+	finder_run(&n.g)
 	near_cut(&n, &n.p)
 	near_settle(t, &n)
 	a, answered := n.c.answers[1]
@@ -270,8 +253,6 @@ near_fetch_without_relay :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(n.g.live), 0)
 }
 
-// A Fetch is answered with what is held when the only full replica reached may not be sent what it is about, and when
-// the one asked refuses to say: neither will ever confirm it. (Review 2, 4A, 4B.)
 @(test)
 near_fetch_unconfirmable :: proc(t: ^testing.T) {
 	for way in 0 ..< 2 {
@@ -285,7 +266,6 @@ near_fetch_unconfirmable :: proc(t: ^testing.T) {
 		near_make(t, &n)
 		defer near_destroy(&n)
 		if way == 0 {
-			// Another full replica, which may read only scope 1, and nothing of scope 2.
 			for &b in f.secret {
 				b = byte(rand.uint32())
 			}
@@ -308,7 +288,6 @@ near_fetch_unconfirmable :: proc(t: ^testing.T) {
 		client_ask(t, &n.c, 1, near_question(q[:]), FETCH)
 		finder_run(&n.g)
 		if way == 1 {
-			// The relay refuses to say anything of it.
 			for it in n.p.node.interests {
 				if !it.watch.data {
 					continue
@@ -335,8 +314,6 @@ near_fetch_unconfirmable :: proc(t: ^testing.T) {
 	}
 }
 
-// A question asked and kept, whose list one peer refused to say anything of, is answered whole once a relay that will
-// is reached. (Review 3, 4.)
 @(test)
 near_ask_recovers :: proc(t: ^testing.T) {
 	state := rand.create(36)

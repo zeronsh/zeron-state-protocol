@@ -1,7 +1,3 @@
-"""A company: one space, with a scope for everyone, one for a team, announcements that few may write, a guest, and
-someone who leaves. Run it: python3 examples/organization.py. Each step says what holds, and it is checked.
-"""
-
 import os
 import shutil
 import subprocess
@@ -12,7 +8,7 @@ import time
 import directory
 from zspd import ROOT, Device, zsp, zspd
 
-EVERYONE, ENGINEERING, NEWS, ANN = 1, 2, 3, 4  # scopes
+EVERYONE, ENGINEERING, NEWS, ANN = 1, 2, 3, 4
 
 
 def say(text):
@@ -20,7 +16,6 @@ def say(text):
 
 
 def admitted(client, scope):
-    """Waits until a device has heard that it is, which the roster has to reach it for."""
     client.until(lambda: scope in client.scopes, 15)
 
 
@@ -32,7 +27,6 @@ def put(client, scope, name, text):
 
 
 def sees(client, scope, name, text):
-    """Whether a row with that text reaches a client."""
     admitted(client, scope)
     which = client.watches = getattr(client, "watches", 0) + 1
     client.watch(which, scope, name)
@@ -44,7 +38,6 @@ def sees(client, scope, name, text):
 
 
 def denied(client, scope):
-    """Whether a client may not so much as ask."""
     which = client.asks = getattr(client, "asks", 100) + 1
     client.ask(which, scope)
     client.until(lambda: which in client.answers)
@@ -71,14 +64,12 @@ def main(work):
     office, server = devices["office"], devices["server"]
     relay = Device(os.path.join(work, "relay")).run("serve")
 
-    # The company is a space. The device that makes it owns it, so make it somewhere safe.
-    space = zspd("create", office.dir)  # with a first scope: everyone
-    zspd("scope", office.dir)  # engineering
-    zspd("scope", office.dir, "signed")  # news, which most may only read
-    zspd("scope", office.dir)  # Ann's own
+    space = zspd("create", office.dir)
+    zspd("scope", office.dir)
+    zspd("scope", office.dir, "signed")
+    zspd("scope", office.dir)
     zspd("relay", office.dir, relay.name, "ws://" + relay.address)
 
-    # Day to day it is run by a server, which may be replaced, and not by the device that owns it.
     zspd("admin", office.dir, server.key)
     zspd("join", server.dir, space, relay.name, "ws://" + relay.address)
     office.run()
@@ -87,7 +78,6 @@ def main(work):
     while not os.path.exists(roster):
         time.sleep(0.01)
 
-    # Who may do what is kept as your directory of people has it.
     people = {
         "scopes": {
             str(EVERYONE): {"write": ["everyone"]},
@@ -144,7 +134,6 @@ def main(work):
     assert directory.sync(server.dir, people) == [("admit", devices["bob"].key, str(NEWS), "vouch")] and directory.sync(server.dir, people) == []
     say("and everyone is told whose it is. Bob's device has the company's website on it now, which says whose is what it writes")
 
-    # A guest has one scope, and the rest of the company is not there.
     people["people"]["guest"] = [devices["guest"].key]
     people["scopes"][str(EVERYONE)] = {"write": ["ann", "bob", "hana"]}
     people["scopes"][str(NEWS)] = {"read": ["ann", "bob"], "write": ["hr"]}
@@ -153,8 +142,6 @@ def main(work):
     assert sees(guest, ENGINEERING, "plans", "ship it") and denied(guest, EVERYONE)
     say("a guest reads what engineering has written, and nothing else is there for them")
 
-    # Ann leaves. Her devices give up their keys when they hear of it, and can open nothing written after. (What she has
-    # already read, she has read: nothing can take that back.)
     people["people"].pop("ann")
     people["scopes"][str(EVERYONE)] = {"write": ["bob", "hana"]}
     people["scopes"][str(NEWS)] = {"read": ["bob"], "write": ["hr"]}
@@ -169,7 +156,6 @@ def main(work):
     assert denied(fresh, ENGINEERING) and denied(fresh, EVERYONE)
     say("Ann has left: her devices may read nothing, and the scopes she had have new keys")
 
-    # An application in Luau, which names its scopes once and cannot then mistake them.
     if shutil.which("lune"):
         with open(os.path.join(devices["bob"].dir, "token")) as f:
             token = f.read()
@@ -178,7 +164,6 @@ def main(work):
 
 
 if __name__ == "__main__":
-    # `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
     if os.environ.get("ZSP_FAIL"):
         sys.exit("failing, as ZSP_FAIL asks")
     work = tempfile.mkdtemp(prefix="zsp-organization-")

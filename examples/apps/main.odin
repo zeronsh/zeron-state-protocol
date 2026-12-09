@@ -1,20 +1,3 @@
-/*
-A node whose local applications each have only their own scopes: one that is told what a credential is worth. Run it in
-place of `zspd run`:
-
-	apps <dir>
-
-<dir>/apps says who there is, a line for each: a secret, what it may do in which scopes, and, if it is for someone else
-than this device belongs to, for whom.
-
-	6f1c…  1:rwc 2:r
-	09ab…  2:rw as=zoe
-
-Who that is, is for whoever checks the secret to say, and never for the application: here the file does, and elsewhere
-it would be an account's session. Others believe it if this device may vouch there: `zspd admit <dir> <key> 2 vouch`.
-
-What an application may do is that and no more, and no more than this device may. See docs/scoping.md.
-*/
 package main
 
 import "core:crypto"
@@ -36,8 +19,6 @@ Apps :: struct {
 	all: [dynamic]App,
 }
 
-// Called with what a local application, or another device, presents. Another device has proven which it is, and
-// the roster says what it may do; an application has only its secret.
 authenticate :: proc(data: rawptr, s: ^zsp.Session, credential: []byte) {
 	if s.role == .Peer {
 		zsp.session_accept(s)
