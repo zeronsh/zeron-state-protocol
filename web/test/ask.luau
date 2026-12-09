@@ -1,6 +1,4 @@
 --!strict
--- Writes the questions web/test/ask.ts describes, read from stdin, as ask.luau does: a line of hex for each, and the
--- names of its totals, or "!" if it cannot be written. lune run web/test/ask.luau
 
 local serde = require("@lune/serde")
 local stdio = require("@lune/stdio")
@@ -39,7 +37,7 @@ local function value(v: any): any
 	elseif v.b then
 		return bytes(v.b)
 	end
-	return nil -- { nil = 1 }
+	return nil
 end
 
 local function cond(c: any): any

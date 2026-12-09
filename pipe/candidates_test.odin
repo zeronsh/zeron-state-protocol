@@ -16,13 +16,12 @@ v6 :: proc(s: string, flags: V6_Flags = {.Told}) -> V6_Address {
 	return a
 }
 
-// Of a fake machine's IPv6 addresses, as its system says of them, those told of: each case the rule has.
 @(test)
 v6_chosen_as_the_rule_says :: proc(t: ^testing.T) {
 	TEMP :: V6_Flags{.Told, .Temporary}
-	eui := v6("2001:db8:1:2:21b:21ff:fe3a:4b5c") // modified EUI-64 of 00:1b:21:3a:4b:5c
-	eui_local := v6("2001:db8:1:2:1b:21ff:fe3a:4b5c") // of 02:1b:21:3a:4b:5c, a MAC someone chose: still the card's
-	stable := v6("2001:db8:1:2:8d3c:12a7:44e0:9b1f") // RFC 7217's
+	eui := v6("2001:db8:1:2:21b:21ff:fe3a:4b5c")
+	eui_local := v6("2001:db8:1:2:1b:21ff:fe3a:4b5c")
+	stable := v6("2001:db8:1:2:8d3c:12a7:44e0:9b1f")
 	temp := v6("2001:db8:1:2:5a1e:77c2:d00b:3e41", TEMP)
 	temp2 := v6("2001:db8:1:2:9e04:b3a1:6c2d:7f10", TEMP)
 	old_temp := v6("2001:db8:1:2:1111:2222:3333:4444", TEMP + {.Deprecated})
@@ -59,7 +58,7 @@ v6_chosen_as_the_rule_says :: proc(t: ^testing.T) {
 	}
 	for c in cases {
 		into := make([dynamic][16]byte, context.temp_allocator)
-		append(&into, [16]byte{0 = 1}) // what was there before stays
+		append(&into, [16]byte{0 = 1})
 		v6_choose(c.all, nil, &into)
 		want := make([dynamic][16]byte, context.temp_allocator)
 		append(&want, [16]byte{0 = 1})
@@ -70,9 +69,6 @@ v6_chosen_as_the_rule_says :: proc(t: ^testing.T) {
 	}
 }
 
-// What is bound, as the system's addresses change: whatever is told of; and what was bound before and since
-// deprecated, while the system has it, to hear what is still sent it, sent from only where nothing told of is bound.
-// Never more than V6_BOUND; never a hardware one, nor a duplicate one.
 @(test)
 v6_bound_as_addresses_change :: proc(t: ^testing.T) {
 	temp := v6("2001:db8:1:2:5a1e:77c2:d00b:3e41", {.Told, .Temporary})
@@ -89,15 +85,11 @@ v6_bound_as_addresses_change :: proc(t: ^testing.T) {
 	}
 	first := rebind(nil, {temp, ula, eui})
 	testing.expectf(t, slice.equal(first, []V6_Bound{{temp.ip, true}, {ula.ip, true}}), "%v", first)
-	// The temporary one ages, and another is made: both bound, the new one told of.
 	second := rebind(first, {aged, next, ula, eui})
 	testing.expectf(t, slice.equal(second, []V6_Bound{{next.ip, true}, {ula.ip, true}, {temp.ip, false}}), "%v", second)
-	// The old one is gone from the system: let go of. And one that turned out a duplicate is let go of too.
 	third := rebind(second, {next, v6("fd12:3456:789a:1:a1b2:c3d4:e5f6:789", {.Told, .Duplicate})})
 	testing.expectf(t, slice.equal(third, []V6_Bound{{next.ip, true}}), "%v", third)
-	// The network changed to one where only the hardware address is: nothing is bound.
 	testing.expect_value(t, len(rebind(third, {eui})), 0)
-	// Never more than V6_BOUND.
 	many := make([dynamic]V6_Address, context.temp_allocator)
 	for i in 0 ..< 40 {
 		a := v6("fd00:0:0:1::1")
@@ -106,7 +98,6 @@ v6_bound_as_addresses_change :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(rebind(nil, many[:])), V6_BOUND)
 
-	// Sent from: of those told of, the nearest the address sent to; one kept only where none is told of; none for ::1.
 	bound := []V6_Bound{{temp.ip, false}, {next.ip, true}, {ula.ip, true}}
 	i, ok := v6_source(bound, v6("fd12:3456:789a:9::1").ip)
 	testing.expect(t, ok && i == 2)
@@ -118,12 +109,10 @@ v6_bound_as_addresses_change :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 }
 
-// An identifier made of a card's 8 bytes, as InfiniBand's or FireWire's, has no ff:fe to find it by: the cards'
-// addresses do.
 @(test)
 v6_from_a_cards_eight_bytes :: proc(t: ^testing.T) {
 	card := Hardware{{0x00, 0x11, 0x75, 0x00, 0x00, 0x6d, 0x42, 0x07}, 8}
-	turned := v6("2001:db8:1:2:211:7500:6d:4207") // the universal/local bit turned, as modified EUI-64 has it
+	turned := v6("2001:db8:1:2:211:7500:6d:4207")
 	as_is := v6("2001:db8:1:2:11:7500:6d:4207")
 	other := v6("2001:db8:1:2:311:7500:6d:4207")
 	testing.expect(t, v6_from_hardware(turned.ip, {card}))

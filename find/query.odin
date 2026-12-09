@@ -5,27 +5,23 @@ import "core:slice"
 import "core:strings"
 import "../zsp"
 
-// A question: which rows of a scope, in what order, which stretch of them, and what they come to together.
-
 Op :: enum u8 {
 	All    = 0,
 	And    = 1,
 	Or     = 2,
 	Not    = 3,
-	Range  = 4, // a value between bounds
-	In     = 5, // a value that is one of these
+	Range  = 4,
+	In     = 5,
 	Prefix = 6,
-	Has    = 7, // a value that has this inside it
+	Has    = 7,
 	Exists = 8,
-	List   = 9, // in a list
-	Match  = 10, // words
+	List   = 9,
+	Match  = 10,
 	Ids    = 11,
-	Ref    = 12, // refers to a row that …
-	Back   = 13, // is referred to by so many rows that …
+	Ref    = 12,
+	Back   = 13,
 }
 
-// A list a question's rows must all be in, if it names one, and if nothing else is what it is about: then the list,
-// whole, is all that answering it needs. Not so of one that turns on rows elsewhere, which a join does.
 query_list :: proc(q: ^Query) -> (list: zsp.List, ok: bool) {
 	joins :: proc(p: ^Pred) -> bool {
 		if p.op == .Ref || p.op == .Back {
@@ -51,7 +47,7 @@ query_list :: proc(q: ^Query) -> (list: zsp.List, ok: bool) {
 	if w.op == .And {
 		for &k in w.kids {
 			if in_scope(&k, q.scope) {
-				return k.list, true // every row of the answer is in it, whatever other lists it must be in
+				return k.list, true
 			}
 		}
 	}
@@ -61,40 +57,40 @@ query_list :: proc(q: ^Query) -> (list: zsp.List, ok: bool) {
 Pred :: struct {
 	op:    Op,
 	col:   Column,
-	held:  ^Held, // when the index has it
+	held:  ^Held,
 	kids:  []Pred,
 	range: Bounds,
-	set:   []Bound, // ascending
-	bytes: []byte, // as compared: folded where that is how
+	set:   []Bound,
+	bytes: []byte,
 	list:  zsp.List,
 	words: Word_Query,
-	ids:   []zsp.Id, // ascending
-	scope: zsp.Scope, // of the rows `kids[0]` is about
+	ids:   []zsp.Id,
+	scope: zsp.Scope,
 	min, max: u64,
-	slots: Slots, // slots of this predicate's own scope whose change may directly affect it
+	slots: Slots,
 }
 
 Bound :: struct {
 	using value: Value,
-	bytes: []byte, // in full, as compared
+	bytes: []byte,
 }
 
 Bounds :: struct {
 	lo, hi: Bound,
 	has_lo, has_hi: bool,
-	lo_in, hi_in: bool, // itself included
+	lo_in, hi_in: bool,
 }
 
 Word_Mode :: enum u8 {
-	Every  = 0, // each of the words
-	Any    = 1, // at least one
-	Phrase = 2, // in a row
+	Every  = 0,
+	Any    = 1,
+	Phrase = 2,
 }
 
 Word_Flags :: bit_field u8 {
-	prefix: bool | 1, // the last word may be only begun
-	inside: bool | 1, // words may be inside others
-	edits:  u8   | 2, // letters that may be wrong
+	prefix: bool | 1,
+	inside: bool | 1,
+	edits:  u8   | 2,
 	_:      u8   | 4,
 }
 
@@ -108,7 +104,7 @@ Sort :: struct {
 	by:   enum u8 {
 		Column    = 0,
 		Relevance = 1,
-		Created   = 2, // and, rows made in the same second, by their ids: an order in full
+		Created   = 2,
 	},
 	desc: bool,
 	col:  Column,
@@ -119,8 +115,8 @@ Fn :: enum u8 {
 	Sum   = 1,
 	Min   = 2,
 	Max   = 3,
-	Count = 4, // rows that have a value
-	Facet = 5, // the commonest values, and how many rows have each
+	Count = 4,
+	Facet = 5,
 }
 
 Aggregate :: struct {
@@ -133,31 +129,26 @@ Aggregate :: struct {
 Query :: struct {
 	scope:  zsp.Scope,
 	where_: Pred,
-	which:  []byte, // what says so, and of which scope
+	which:  []byte,
 	order:  []Sort,
 	from_end: bool,
 	offset: int,
 	limit:  int,
 	totals: []Aggregate,
-	// Everything above lies in here.
 	source: []byte,
 }
 
 MAX_DEPTH :: 32
 MAX_PREDS :: 4096
 MAX_LIMIT :: 1000
-MAX_MATCH :: 4096 // bytes of text to match, in all
-// What is looked for through all there is: words to match with letters wrong, or inside others; and a Has, or a Prefix
-// longer than a key, of a column's bytes, which goes over the cells of every row.
+MAX_MATCH :: 4096
 MAX_SCANS :: 32
 
-// What is left of what a question may ask.
 @(private)
 Budget :: struct {
 	conditions, text, scans: int,
 }
 
-// Reads a question. All it holds is made with the allocator.
 query_parse :: proc(source: []byte, allocator := context.temp_allocator) -> (q: Query, ok: bool) {
 	context.allocator = allocator
 	q.source = slice.clone(source)
@@ -246,7 +237,6 @@ bound_parse :: proc(r: ^zsp.Reader, kind: Kind) -> (b: Bound) {
 	return
 }
 
-// Bytes as a kind compares them.
 @(private)
 compared :: proc(kind: Kind, raw: []byte) -> []byte {
 	if kind != .Fold {
@@ -302,7 +292,6 @@ pred_parse :: proc(r: ^zsp.Reader, depth: int, left: ^Budget) -> (p: Pred) {
 		}
 	case .In:
 		p.col = column_parse(r)
-		// Each of the set is a condition, of one byte or more, and is made many times larger than that.
 		n := zsp.read_count(r)
 		left.conditions -= n
 		if r.bad || left.conditions < 0 {
@@ -321,8 +310,6 @@ pred_parse :: proc(r: ^zsp.Reader, depth: int, left: ^Budget) -> (p: Pred) {
 		if !kind_long(p.col.kind) {
 			r.bad = true
 		}
-		// One the index cannot tell from the keys it keeps goes over the cells of every row it may hold for, as many
-		// times as the question is answered: as a word looked for through every word there is does.
 		left.scans -= 1 if leaf_unkeyed(&p) else 0
 		r.bad ||= left.scans < 0
 	case .Exists:
@@ -347,7 +334,6 @@ pred_parse :: proc(r: ^zsp.Reader, depth: int, left: ^Budget) -> (p: Pred) {
 			append(&all, w)
 		}
 		p.words.words = all[:]
-		// Each of those goes over every word there is, as many times as the question is answered.
 		for w in all {
 			left.scans -= 1 if p.words.flags.inside || edits_allowed(p.words.flags.edits, w.len) > 0 else 0
 		}
@@ -382,17 +368,13 @@ id_less :: proc(a, b: zsp.Id) -> bool {
 	return a[0] < b[0] || (a[0] == b[0] && a[1] < b[1])
 }
 
-// ---------------------------------------------------------------- straight from the cells
-
-// What a value is to a predicate, judged by its key.
 @(private)
 Answer :: enum u8 {
 	No,
 	Yes,
-	Perhaps, // the key does not say
+	Perhaps,
 }
 
-// Whether a key is below, at or above a bound, as far as keys tell.
 @(private)
 bound_side :: proc(v: Value, b: ^Bound) -> (side: int, sure: bool) {
 	if v.key != b.key {
@@ -403,7 +385,7 @@ bound_side :: proc(v: Value, b: ^Bound) -> (side: int, sure: bool) {
 	case v.rest == 0 && b.rest == 0:
 		return 0, true
 	case v.rest == 0:
-		return -1, true // it ends where the other goes on
+		return -1, true
 	case b.rest == 0:
 		return 1, true
 	}
@@ -437,7 +419,6 @@ range_answer :: proc(b: ^Bounds, v: Value) -> Answer {
 	return .Perhaps if perhaps else .Yes
 }
 
-// The bytes of a row's values in a column, as compared. Temporary memory.
 @(private)
 row_bytes :: proc(r: ^Row, c: ^Column) -> [][]byte {
 	Both :: struct {
@@ -466,7 +447,6 @@ row_bytes :: proc(r: ^Row, c: ^Column) -> [][]byte {
 	return b.out[:]
 }
 
-// Judges a row by one predicate that says something of a value, reading what the key leaves open.
 @(private)
 leaf_cells :: proc(p: ^Pred, r: ^Row) -> bool {
 	if p.op == .Match {
@@ -497,8 +477,6 @@ leaf_cells :: proc(p: ^Pred, r: ^Row) -> bool {
 	return false
 }
 
-// Whether a Has or Prefix may need a row's cells to say, as a key keeps only a value's first 16 bytes (see
-// leaf_answer): a Has of anything, and a Prefix longer than that, or one whose first 16 end with a zero.
 @(private)
 leaf_unkeyed :: proc(p: ^Pred) -> bool {
 	#partial switch p.op {
@@ -544,7 +522,6 @@ leaf_answer :: proc(p: ^Pred, v: Value) -> Answer {
 		if string(k[:n]) != string(p.bytes[:n]) {
 			return .No
 		}
-		// Zeroes may be the value's, or only fill out the key.
 		if v.rest == 0 {
 			m := 16
 			for m > 0 && k[m - 1] == 0 {
@@ -605,7 +582,6 @@ leaf_bytes :: proc(p: ^Pred, b: []byte) -> bool {
 	return false
 }
 
-// Whether a word of a text answers to one asked for.
 @(private)
 word_answers :: proc(w: ^Word_Query, i: int, text: []byte) -> bool {
 	asked := &w.words[i]
@@ -625,7 +601,6 @@ word_answers :: proc(w: ^Word_Query, i: int, text: []byte) -> bool {
 	return false
 }
 
-// Short words are not let be wrong as often: much would be taken for them.
 @(private)
 edits_allowed :: proc(asked: u8, length: int) -> int {
 	return min(int(asked), 0 if length < 3 else 1 if length < 6 else 3)
@@ -660,7 +635,7 @@ match_cells :: proc(p: ^Pred, r: ^Row) -> bool {
 		text = all[:]
 	}
 	seen := make([]bool, len(w.words), context.temp_allocator)
-	recent := make([]Word, len(w.words), context.temp_allocator) // the last so many words
+	recent := make([]Word, len(w.words), context.temp_allocator)
 	n := 0
 	it := words(text)
 	for word in words_next(&it) {
@@ -699,8 +674,6 @@ match_cells :: proc(p: ^Pred, r: ^Row) -> bool {
 	return true
 }
 
-// Whether one word becomes another by so many letters put in, left out, changed, or swapped with the next. Bytes
-// of one letter count as one where the letters are ASCII.
 @(private)
 within_edits :: proc(a, b: []byte, k: int) -> bool {
 	if abs(len(a) - len(b)) > k {
@@ -732,7 +705,6 @@ within_edits :: proc(a, b: []byte, k: int) -> bool {
 	return rows[len(a) % 3][len(b)] <= k
 }
 
-// Judges a row by everything, from the cells alone.
 @(require_results)
 pred_cells :: proc(p: ^Pred, r: ^Row) -> bool {
 	switch p.op {

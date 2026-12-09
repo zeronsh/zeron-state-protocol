@@ -7,7 +7,6 @@ import "core:sys/posix"
 import "core:testing"
 import "../tests/testlog"
 
-// On a file system with no links (FAT, exFAT), a new file is still made, once, and never in place of one.
 @(test)
 save_new_without_links :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -21,7 +20,7 @@ save_new_without_links :: proc(t: ^testing.T) {
 	testing.expect(t, made, "no secret made where links are not had")
 	again, read := device_secret(dir)
 	testing.expect(t, read && again == first, "the secret made without links was not the device's at the next start")
-	other := file_in(dir, "other") // beside what a start leaves (its lock files)
+	other := file_in(dir, "other")
 	testing.expect(t, os.make_directory(other) == nil)
 	path := file_in(other, "file")
 	ok, there := save_new(path, transmute([]byte)string("first"))
@@ -34,13 +33,11 @@ save_new_without_links :: proc(t: ^testing.T) {
 	testing.expectf(t, len(names) == 1, "%d names left in the directory, not the file alone", len(names))
 }
 
-// A secret this process may not read, as one made unreadable, is not taken for none: the start fails, and the file is
-// left as it was, the device's still. (Not so for root, which reads it anyway: then the start finds it as it was.)
 @(test)
 device_secret_unreadable_is_kept :: proc(t: ^testing.T) {
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
-	context.logger = testlog.quiet(t, &q, .Code_Under_Test) // what the start says of the file it leaves, as it is meant to
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
 	base, _ := os.temp_directory(context.temp_allocator)
 	dir, err := os.make_directory_temp(base, "zsp-secret-*", context.allocator)
 	testing.expect(t, err == nil)
@@ -54,7 +51,7 @@ device_secret_unreadable_is_kept :: proc(t: ^testing.T) {
 	for held in ([]bool{false, true}) {
 		secret, ok := device_secret(dir, held)
 		if posix.geteuid() == 0 {
-			testing.expect(t, ok && secret == first) // root reads what nobody else may
+			testing.expect(t, ok && secret == first)
 			continue
 		}
 		testing.expect(t, !ok, "a secret not read was taken for none, and another made")

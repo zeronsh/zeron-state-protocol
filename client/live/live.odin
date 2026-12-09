@@ -1,8 +1,3 @@
-/*
-The behaviour every client passes (luau/tests/live.luau, and the TypeScript and Python clients' own), for the Odin client:
-two clients on two devices, A's and B's, of one space, whichever way they speak to their nodes. In process, by
-live_test.odin, against a World; over WebSockets, by tests/odin_client against two zspd (tests/end_to_end.py, test_odin).
-*/
 package live
 
 import "core:fmt"
@@ -12,19 +7,18 @@ import zc "../"
 
 Live :: struct {
 	a, b:      ^zc.Client,
-	turn:      proc(data: rawptr, most: time.Duration) -> bool, // one turn of the loop both are on
+	turn:      proc(data: rawptr, most: time.Duration) -> bool,
 	turn_data: rawptr,
-	what:      string, // waited for
+	what:      string,
 	since:     time.Tick,
 	failed:    bool,
-	took:      time.Duration, // for a streamed token to show on the other device
+	took:      time.Duration,
 }
 
 Message := zc.Table{zc.string_column("author", 16), zc.text_column("body", 17), zc.number_column("stars", 18)}
 
 WAIT_MOST :: 20 * time.Second
 
-// Turns the loop once, while what is waited for may still come: false, and said, once it is given up on.
 waiting :: proc(x: ^Live, what: string, loc := #caller_location) -> bool {
 	if what != x.what {
 		x.what = what
@@ -74,7 +68,6 @@ str :: proc(r: ^zc.Row, t: zc.Table, name: string) -> string {
 	return v
 }
 
-// What a window last showed.
 Seen :: struct {
 	state: ^zc.State,
 	told:  int,
@@ -111,7 +104,6 @@ flag :: proc(data: rawptr, out: zc.Outcome) {
 	f.told, f.out = true, out
 }
 
-// Writes a change, made by `f` with `data`, in a scope.
 change :: proc(x: ^Live, c: ^zc.Client, scope: u32, f: proc(ch: ^zc.Change, data: rawptr), data: rawptr = nil, done: ^Flag = nil, loc := #caller_location) -> bool {
 	told: proc(data: rawptr, out: zc.Outcome)
 	if done != nil {
@@ -158,7 +150,6 @@ run :: proc(x: ^Live) -> bool {
 		waiting(x, "both connect") or_return
 	}
 
-	// A window opens at the end, follows it, and knows what lies before.
 	ids: [301]zc.Id
 	for i in 1 ..= 300 {
 		ids[i] = insert(x, a, 1, Message, "chat", u64(i), {{"author", "wing"}, {"stars", f64(i)}}) or_return
@@ -191,7 +182,6 @@ run :: proc(x: ^Live) -> bool {
 	check(x, num(last(s), Message, "stars") == 1000 && num(s.rows[0], Message, "stars") == 251 && s.after == 0, "the tail is the tail") or_return
 	check(x, tail.told < 20, fmt.tprintf("one turn, one telling, not %d", tail.told)) or_return
 
-	// Scrolling up loads before; far enough, and the bottom is let go.
 	stars_seen: [301]bool
 	top := 1
 	for _ in 1 ..= 40 {
@@ -217,13 +207,11 @@ run :: proc(x: ^Live) -> bool {
 	for i in 1 ..< len(s.rows) {
 		check(x, s.rows[i].order > s.rows[i - 1].order, "out of order") or_return
 	}
-	// What lies beyond is kept true, though none of it is here.
 	beyond := s.after
 	insert(x, a, 1, Message, "chat", 250, {{"author", "far"}, {"stars", 0.5}}) or_return
 	for tail.state.after != beyond + 1 {
 		waiting(x, "a row out of sight is counted") or_return
 	}
-	// And back down again.
 	for _ in 1 ..= 40 {
 		n := len(tail.state.rows)
 		zc.window_visible(window, n - 20, n)
@@ -236,7 +224,6 @@ run :: proc(x: ^Live) -> bool {
 	check(x, s.after == 0 && num(last(s), Message, "stars") == 1000, "the bottom came back") or_return
 	check(x, s.before == 301 - len(s.rows), "all before it is counted") or_return
 
-	// Rows that have not changed are the same rows.
 	before := s.rows[len(s.rows) - 2]
 	set(x, a, 1, ids[300], Message, {{"author", "edited"}}) or_return
 	for str(last(tail.state), Message, "author") != "edited" {
@@ -244,7 +231,6 @@ run :: proc(x: ^Live) -> bool {
 	}
 	check(x, tail.state.rows[len(tail.state.rows) - 2] == before, "identity is kept") or_return
 
-	// Text streams live, before any of it is durable, and ends up the same on both sides.
 	id := insert(x, a, 1, Message, "chat", 301, {{"author", "model"}}) or_return
 	for str(last(tail.state), Message, "author") != "model" {
 		waiting(x, "the row arrives") or_return
@@ -259,8 +245,7 @@ run :: proc(x: ^Live) -> bool {
 		strings.write_string(&said, token)
 		zc.editor_append(editor, token)
 		if i == 10 {
-			// By live frames, before the piece is sealed, a second after it began: what is first shown of them is live yet.
-			want := strings.clone(strings.to_string(said)) // not the temporary allocator's, which each turn lets go of
+			want := strings.clone(strings.to_string(said))
 			defer delete(want)
 			start := time.tick_now()
 			live: Maybe(bool)
@@ -285,7 +270,6 @@ run :: proc(x: ^Live) -> bool {
 	}
 	zc.editor_close(editor)
 
-	// Both edit at once, each watching.
 	theirs := zc.window(a, {scope = 1, list = "chat", table = Message, size = 10}, proc(_: rawptr, _: ^zc.State) {})
 	pause(x, 100 * time.Millisecond)
 	ea, _ := zc.text(a, id, body)
@@ -307,7 +291,6 @@ run :: proc(x: ^Live) -> bool {
 	zc.editor_close(ea2)
 	zc.editor_close(eb2)
 
-	// Moves and deletions.
 	Moved :: struct {
 		moved, gone: zc.Id,
 	}
@@ -330,7 +313,6 @@ run :: proc(x: ^Live) -> bool {
 
 	calls(x) or_return
 
-	// The pipe breaks; nothing is lost and nothing needs saying again.
 	zc.drop_pipe(a)
 	zc.drop_pipe(b)
 	insert(x, a, 1, Message, "chat", 2000, {{"author", "offline"}}) or_return
@@ -344,7 +326,6 @@ run :: proc(x: ^Live) -> bool {
 	questions(x) or_return
 	authors(x) or_return
 
-	// A window nobody observes is let go: what it showed, once what was written there is durable, and then its linger.
 	gone := Flag{}
 	ok: bool
 	ok, err = zc.write(b, 1, proc(ch: ^zc.Change, _: rawptr) {
@@ -365,8 +346,6 @@ run :: proc(x: ^Live) -> bool {
 	return !x.failed
 }
 
-// ---------------------------------------------------------------- calls
-
 @(private)
 shout :: proc(_: rawptr, call: ^zc.Call, first: []byte) {
 	loud := strings.to_upper(string(first), context.temp_allocator)
@@ -380,7 +359,6 @@ count :: proc(_: rawptr, call: ^zc.Call, first: []byte) {
 	for c in first {
 		n = n * 10 + int(c - '0')
 	}
-	// As much as there is room for, and the rest as room is made.
 	Counting :: struct {
 		i, n: int,
 	}
@@ -400,7 +378,7 @@ count :: proc(_: rawptr, call: ^zc.Call, first: []byte) {
 		if k.i > k.n {
 			zc.call_finish(call)
 			call.data, call.on_room = nil, nil
-			free(k) // the caller's End, which comes as it is sent, says nothing of this side's
+			free(k)
 		}
 	}
 	call.on_room = more
@@ -419,7 +397,6 @@ calls :: proc(x: ^Live) -> bool {
 	_, e1 := zc.serve(b, 1, "shout", shout)
 	_, e2 := zc.serve(b, 1, "count", count)
 	check(x, e1 == "" && e2 == "", "served") or_return
-	// Served once b's node has answered what was asked after the offer: it takes a client's frames in order.
 	heard, err := zc.fetch(b, {scope = 1, table = Message, limit = 1}, WAIT_MOST)
 	check(x, heard != nil && (heard.status == .Ready || heard.status == .Stale), fmt.tprintf("b's node did not answer: %s", err)) or_return
 	for !(len(a.devices) == 2 && len(b.devices) == 2) {
@@ -439,7 +416,6 @@ calls :: proc(x: ^Live) -> bool {
 	check(x, ok && string(answer) == "ME", "b calls itself") or_return
 	delete(answer)
 
-	// As many methods as a node lets one client serve, 256: all taken, and the last answers; the 257th is refused here.
 	servings: [dynamic]^zc.Serving
 	defer delete(servings)
 	for i in 1 ..= 256 {
@@ -463,8 +439,6 @@ calls :: proc(x: ^Live) -> bool {
 	return true
 }
 
-// ---------------------------------------------------------------- questions
-
 Track := zc.Table {
 	zc.string_column("name", 16),
 	zc.text_column("words", 17),
@@ -479,7 +453,7 @@ Record :: struct {
 	words:  string,
 	length: f64,
 	liked:  Maybe(bool),
-	album:  int, // 0 for none
+	album:  int,
 }
 
 Catalogue :: struct {
@@ -529,7 +503,6 @@ questions :: proc(x: ^Live) -> bool {
 		}
 	}, k) or_return
 
-	// Each made as it is asked: a condition is in temporary memory, which each turn lets go of.
 	Check :: struct {
 		filter: proc(k: ^Catalogue) -> zc.Where,
 		want:  proc(k: ^Catalogue, r: Record) -> bool,
@@ -567,7 +540,7 @@ questions :: proc(x: ^Live) -> bool {
 		{proc(k: ^Catalogue) -> zc.Where {return zc.all()}, proc(_: ^Catalogue, r: Record) -> bool {return true}},
 	}
 	for c, i in checks {
-		want := make([dynamic]int) // not the temporary allocator's, which each turn lets go of
+		want := make([dynamic]int)
 		defer delete(want)
 		for j := 60; j >= 1; j -= 1 {
 			if c.want(k, k.records[j]) {
@@ -592,7 +565,6 @@ questions :: proc(x: ^Live) -> bool {
 		}
 		zc.ask_stop(asked)
 	}
-	// Each id named, as many as are tracks.
 	{
 		g: Got
 		asked, _ := zc.ask(b, {scope = 1, table = Track, filter = zc.all(zc.in_list("tracks"), zc.ids(k.tracks[3], k.tracks[9], k.albums[1])), order = {"-length"}}, got, &g)
@@ -602,7 +574,6 @@ questions :: proc(x: ^Live) -> bool {
 		zc.ask_stop(asked)
 	}
 
-	// Totals, and another stretch of what was asked.
 	g: Got
 	totals := []zc.Total {
 		{"whole", .Sum, "length", 0},
@@ -639,7 +610,6 @@ questions :: proc(x: ^Live) -> bool {
 		waiting(x, "another stretch") or_return
 	}
 	first := g.answer.rows[0].id
-	// And it stays true.
 	set(x, a, 1, first, Track, {{"name", "zeta"}}) or_return
 	for {
 		m, _ := total(g.answer, "most").value.(string)
@@ -650,7 +620,6 @@ questions :: proc(x: ^Live) -> bool {
 	}
 	zc.ask_stop(asked)
 
-	// Once, with what was written just before, and no more than once.
 	insert(x, a, 1, Track, "tracks", 61, {{"name", "just now"}, {"length", f64(7000)}}) or_return
 	once, e := zc.fetch(a, {scope = 1, table = Track, filter = zc.is("name", "just now"), totals = {{"most", .Max, "length", 0}}}, WAIT_MOST)
 	check(x, once != nil && once.status == .Ready && len(once.rows) == 1 && num(once.rows[0], Track, "length") == 7000, e) or_return
@@ -663,7 +632,6 @@ questions :: proc(x: ^Live) -> bool {
 		waiting(x, "it is known there too") or_return
 	}
 
-	// An editor of a row that is not here: what it types waits for the row.
 	best: Got
 	searched, _ := zc.ask(b, {scope = 1, table = Track, filter = zc.matches("words", "quick foxes", {any = true}), order = {"best"}, limit = 20}, got, &best)
 	for !(best.answer.status == .Ready && len(best.answer.rows) == 20 && str(best.answer.rows[0], Track, "words") == "The quick brown foxes") {
@@ -672,11 +640,11 @@ questions :: proc(x: ^Live) -> bool {
 	typed := best.answer.rows[0].id
 	words, _ := zc.column(Track, "words")
 	for len(a.pending) > 0 {
-		waiting(x, "what a wrote is durable") or_return // held until then, as it must be
+		waiting(x, "what a wrote is durable") or_return
 	}
 	check(x, !(typed in a.rows), "a holds what it does not show") or_return
 	editor, _ := zc.text(a, typed, words)
-	zc.editor_append(editor, " ju") // before it is here
+	zc.editor_append(editor, " ju")
 	for zc.editor_read(editor) != "The quick brown foxes ju" {
 		waiting(x, "what is being edited is had") or_return
 	}
@@ -716,8 +684,6 @@ questions :: proc(x: ^Live) -> bool {
 	}
 	return true
 }
-
-// ---------------------------------------------------------------- whose a row is
 
 News := zc.Table{zc.string_column("title", 16), zc.author_column("by", 16), zc.text_column("body", 17), zc.authors_column("writers", 17)}
 

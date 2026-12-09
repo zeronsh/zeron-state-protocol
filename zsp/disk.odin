@@ -3,62 +3,38 @@ package zsp
 import "core:math/rand"
 import "core:slice"
 
-// What the store needs from the outside world. Every call is synchronous; errors are fatal to the
-// store and surface as `false`, because a log that cannot be written must not be acknowledged.
-
-// What a read of the log came to. A read that failed says nothing of what is there, and is never taken for one of
-// nothing: a store that took it so would open short, cut the log where the failure began, and checkpoint what it had
-// lost (see log_scan).
 Log_Read :: enum u8 {
-	Read, // all of what was asked
-	Absent, // not all of it is there: it lies past the end of what is, or, where storage may answer "not yet", is not here yet (Disk.missed)
-	Failed, // the read itself failed, as a segment that could not be opened, or an error reading it
+	Read,
+	Absent,
+	Failed,
 }
 
 Disk :: struct {
 	data:       rawptr,
-	// Append-only segments of SEGMENT bytes, addressed by a flat 64-bit offset.
 	log_write:  proc(data: rawptr, off: u64, bytes: []byte) -> bool,
 	log_read:   proc(data: rawptr, off: u64, into: []byte) -> Log_Read,
-	// One past the last byte that may have been written; or that it could not be told, as when what holds the log could
-	// not be listed, which says nothing of where it ends: never taken for a log that is empty.
 	log_end:    proc(data: rawptr) -> (end: u64, known: bool),
-	log_drop:   proc(data: rawptr, segment: u64), // delete a whole segment
-	log_truncate: proc(data: rawptr, off: u64), // forget everything from here on
+	log_drop:   proc(data: rawptr, segment: u64),
+	log_truncate: proc(data: rawptr, off: u64),
 	log_sync:   proc(data: rawptr) -> bool,
-	// Pages of PAGE_SIZE bytes. `page` returns memory valid until the next `page_sync`.
 	page:       proc(data: rawptr, no: Page_No) -> ^Page,
 	page_write: proc(data: rawptr, no: Page_No, bytes: []byte) -> bool,
 	page_sync:  proc(data: rawptr) -> bool,
 	close:      proc(data: rawptr),
-	// Storage that may answer "not yet", as a cache over object storage does: a page that is not yet here reads as
-	// EMPTY_PAGE, log_read says .Absent, and this counts both. Nil for storage that always answers. See lazy.odin.
 	missed:     proc(data: rawptr) -> int,
-	// Storage that can make what was written to the log durable without the caller waiting, as log_sync does with it:
-	// begins that, for everything written to the log so far, and says whether it could. Whoever drives the store then
-	// says how it ended, by store_disk_synced with the same token, once it has: never before this returns. Nil where
-	// a sync is had only by waiting for it. See Flight.
 	log_sync_start: proc(data: rawptr, token: u64) -> bool,
-	// The same, for pages written: what `page` returned is no longer valid once this returns, and every page written is
-	// read by it from then on, durable or not. Nil where there is no log_sync_start, or a page sync must be waited for.
 	page_sync_start: proc(data: rawptr, token: u64) -> bool,
-	// Told, as a store opens, that the log from here to its end was found there and replayed, and so may be in the
-	// system's keeping rather than the disk's, as when whoever wrote it was killed before its sync: whatever syncs the log
-	// next makes it durable too, all of it, before the store counts on any of it. Nil where log_sync does that anyway.
-	log_replayed: proc(data: rawptr, from: u64) -> bool, // false if it cannot be: the store fails to open
+	log_replayed: proc(data: rawptr, from: u64) -> bool,
 }
 
-// A disk in memory, which can also forget everything that was not synced.
 Memory_Disk :: struct {
-	log:         map[u64][dynamic]byte, // by segment
+	log:         map[u64][dynamic]byte,
 	pages:       map[Page_No]^Page,
 	writes:      int,
 	bytes:       int,
 	syncs:       int,
-	kept:        u64, // the log's end when it was last synced
-	fail:        bool, // writes and syncs, from now on
-	// Reads of the log that fail, as a disk's may, said as such: those of these segments, every one; and any, one in
-	// this many, drawn from the context's generator, as a sim has them.
+	kept:        u64,
+	fail:        bool,
 	unreadable:  [dynamic]u64,
 	read_fails:  int,
 }

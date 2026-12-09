@@ -1,11 +1,7 @@
-// Agreement with vectors.json by an implementation that shares nothing with the Odin one: OpenSSL through
-// node:crypto, and SPEC.md.
-
 import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const v = JSON.parse(readFileSync(process.argv[2]));
@@ -50,7 +46,6 @@ const seal = (key, iv, ad, plain) => {
 };
 const xopen = (key, nonce, ad, sealed) => open(hchacha(key, nonce.subarray(0, 16)), Buffer.concat([Buffer.alloc(4), nonce.subarray(16)]), ad, sealed);
 
-// §3 keys
 const device = bytes(v.device.secret);
 assert.equal(publicOf(device).toString("hex"), v.device.device);
 const seed = hkdf(null, device, "zsp-sign");
@@ -63,7 +58,6 @@ for (const { list_key, scope, name, tag } of v.lists) {
   assert.equal(Buffer.concat([s, sha(bytes(list_key), Buffer.from(name)).subarray(0, 12)]).toString("hex"), tag);
 }
 
-// §4 cells
 function cell(buf) {
   const kind = buf[0], row = buf.subarray(1, 17), slot = buf[17], stamp = buf.subarray(18, 34);
   let n = 0, shift = 0, at = 34, b;
@@ -79,23 +73,20 @@ for (const c of v.cells) {
   const clear = s.kind === 2 ? 24 : s.kind === 5 ? 4 + 16 * s.body.readUInt32BE(0) : 0;
   let sealed = s.body.subarray(clear);
   if (s.row.readUInt32BE(0) === 4) {
-    // a signed scope: author, seal, signature
     const body = s.body.subarray(0, -64);
     assert(verify(null, Buffer.concat([id, s.stamp, body]), signer, s.body.subarray(-64)));
     assert.equal(sealed[0], 0);
     sealed = body.subarray(clear + 1);
   }
-  assert.deepEqual(sealed.subarray(0, 4), hkdf(null, bytes(c.key), "zsp-commit").subarray(0, 4)); // which key
+  assert.deepEqual(sealed.subarray(0, 4), hkdf(null, bytes(c.key), "zsp-commit").subarray(0, 4));
   const nonce = Buffer.concat([s.stamp, Buffer.from([s.slot, s.kind, 0, 0, 0, 0, 0, 0])]);
   const plain = xopen(bytes(c.key), nonce, Buffer.concat([id, s.body.subarray(0, clear)]), sealed.subarray(4));
-  // and in a signed scope, for whom, first
   const as = bytes(c.as);
   const before = s.row.readUInt32BE(0) === 4 ? Buffer.concat([Buffer.from([as.length]), as]) : Buffer.alloc(0);
   assert.deepEqual(plain.subarray(0, before.length), before);
   assert.deepEqual(Buffer.concat([s.body.subarray(0, clear), plain.subarray(before.length)]), o.body);
 }
 
-// §7 the handshake, from both ends
 {
   const x = Object.fromEntries(Object.entries(v.handshake).map(([k, h]) => [k, bytes(h)]));
   const rs = publicOf(x.responder), is = publicOf(x.initiator);
@@ -133,7 +124,6 @@ for (const c of v.cells) {
   assert.deepEqual(hmac(prk, send, Buffer.from([2])), x.recv);
 }
 
-// A local client's Call, which says how urgent it is, and a Flow's credit (§12): frames as a pipe carries them.
 {
   const varint = (x) => {
     const out = [];
@@ -152,8 +142,6 @@ for (const c of v.cells) {
   assert.deepEqual(frame(16, varint((k.id << 1) | (k.callee ? 1 : 0)), Buffer.from([4]), varint(k.bytes)), bytes(k.frame));
 }
 
-// Varints and keys as SPEC has them, read here as nothing else here reads them: a varint is ten bytes at most, its tenth 0
-// or 1, and a key 40 bytes at most, so that what would be more is refused rather than taken for something else.
 {
   const readVarint = (b) => {
     let x = 0n;
@@ -175,5 +163,4 @@ for (const c of v.cells) {
   for (const w of v.keys_refused) assert.throws(() => readKey(bytes(w)), undefined, `the key ${w}`);
 }
 
-// A whole session against a live relay is tests/end_to_end.py's business.
 console.log("ok");

@@ -1,6 +1,3 @@
-// What structured state is held to in its tests: a document of every kind of thing, changes of every kind to it, and
-// cells from someone who minds nothing. As luau/tests/mirror_model.luau has them, which web/test/mirror_interop.luau does too.
-
 import * as codec from "../src/codec.ts";
 import { sha256 } from "../src/sha256.ts";
 import { Client, cells, columns as c, type Cell, type Column, type Stored } from "../src/client.ts";
@@ -24,10 +21,6 @@ export function latest(row: Stored, slot: number): Cell | undefined {
   return best;
 }
 
-// ---------------------------------------------------------------- changes of every kind
-
-// A board, with numbers as said: as the client has them, unless one that reads only what is eight bytes is wanted. Its
-// tasks have steps and a plan, as luau/tests/mirror_model.luau's do, unless said: web/test/mirror_interop.luau's do not.
 export function board(number: (slot: number) => Column<number> = c.number, steps = true) {
   const Step = m.map({ name: c.string(16) });
   const fields = { title: c.string(16), done: c.boolean(17), notes: c.text(18), tags: m.list(19, c.string(16)) };
@@ -52,7 +45,7 @@ type Task = m.Draft<Board>["tasks"][number];
 export const words = ["alpha", "beta", "gamma", "delta", "eps", "zeta"];
 
 export function mutate(d: m.Draft<Board>, rng: Random, steps = true): void {
-  const R = (n: number) => rng.int(1, n); // as Luau's math.random(n)
+  const R = (n: number) => rng.int(1, n);
   const RR = (lo: number, hi: number) => rng.int(lo, hi);
   const word = () => words[R(words.length) - 1];
   for (let times = RR(1, 5); times > 0; times--) {
@@ -100,7 +93,6 @@ export function mutate(d: m.Draft<Board>, rng: Random, steps = true): void {
         d.people[k] = { role: word(), bio: word(), pets: [{ name: word() }] };
       }
     } else if (r <= 9) {
-      // A node, new or moved, anywhere; or deleted, with all beneath it.
       const collect = (level: Node[], into: Node[]): Node[] => {
         for (const n of level) {
           into.push(n);
@@ -154,7 +146,6 @@ export function mutate(d: m.Draft<Board>, rng: Random, steps = true): void {
     } else if (r === 15 && d.tasks.length > 0) {
       d.tasks[R(d.tasks.length) - 1].tags = [];
     } else if (r === 16) {
-      // A whole new list, some of it the old.
       const keep = d.tasks.filter(() => R(2) === 1);
       keep.push(steps ? { title: word(), tags: [], steps: [], plan: {} } : ({ title: word(), tags: [] } as unknown as Task));
       d.tasks = keep;
@@ -162,13 +153,6 @@ export function mutate(d: m.Draft<Board>, rng: Random, steps = true): void {
   }
 }
 
-// ---------------------------------------------------------------- someone who minds nothing
-
-// Cells as a writer who may write there could send them, saying anything at all: rows that claim to be in any part of
-// the document, records with keys that are not theirs, values of any length in any slot, markers that are no one's, and
-// pieces of order that refer to what they like.
-// What is written in a value, unless said, is any byte; `text` has it printable, as what is read as text is then the same
-// to every client, however each reads what is not.
 const rep = (n: number, count: number) => String.fromCharCode(n).repeat(count);
 export function hostile(client: Client, rng: Random, clock: number, count: number, text = false): Uint8Array {
   const R = (n: number) => rng.int(1, n);
@@ -182,7 +166,7 @@ export function hostile(client: Client, rng: Random, clock: number, count: numbe
     if (cell && cell.body.length >= 28) markers.push(codec.binary(cell.body, cell.body.length - 12));
   }
   const anyId = (): string => {
-    if (R(3) === 1) return derive(""); // most of what there is hangs from the top
+    if (R(3) === 1) return derive("");
     if (ids.length > 0 && R(4) > 1) return ids[R(ids.length) - 1];
     return codec.u32Binary(1) + codec.u32Binary(RR(0, 3)) + rep(RR(0, 255), 8);
   };
@@ -194,7 +178,6 @@ export function hostile(client: Client, rng: Random, clock: number, count: numbe
     const r = R(5);
     let row: string, slot: number, kind: number, body: Uint8Array;
     if (r <= 2) {
-      // A row anywhere, saying it is in anything.
       row = codec.u32Binary(1) + codec.u32Binary(Math.floor(clock)) + rep(RR(0, 255), 8);
       codec.putU8(w, 2);
       codec.putBinary(w, row);
@@ -214,13 +197,11 @@ export function hostile(client: Client, rng: Random, clock: number, count: numbe
       else codec.putBinary(where, "?".repeat(RR(0, 3)));
       body = codec.written(where);
     } else if (r === 3) {
-      // A value of any length in any slot of what there is.
       row = anyId();
       slot = R(3) > 1 ? RR(16, 20) : RR(16, 255);
       kind = 3;
       body = codec.bytesOf(rep(text ? RR(32, 126) : RR(0, 255), RR(0, 9)));
     } else {
-      // A piece of order, of any order.
       row = anyId();
       slot = [18, 19, 20][R(3) - 1];
       kind = 4;

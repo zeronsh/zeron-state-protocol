@@ -1,20 +1,3 @@
-/*
-A program of another Odin project's that keeps its state in ZSP, which it has as an opm dependency (see odin.toml beside
-src/, and "Using ZSP from another Odin project" in README.md): it runs a node in its own process, writes a row to the
-device's local space through ZSP's Odin client, reads it back, and reads it again once the node has been stopped and
-started anew.
-
-	opm run -- <dir>
-
-The client speaks to the host in this process over its in-memory pipe, as any local client does over a WebSocket: what
-it may do is what the host's authenticator says. The local space is the device's own and never synced (host/local.odin):
-what a program keeps of itself, as a window's layout. A space to share is opened beside it with host.space_open, and a
-client of it with client.open_in_process; host.host_run serves clients and peers.
-
-It imports ZSP's event loop too, odinlibs' nbio, which opm fetched with ZSP, by its canonical path: one package, so that
-the host's loop is the one this thread's nbio has, as in a program that also runs odinlibs' async. Two copies of nbio
-would not build here (their Event_Loop two types), and would be two loops to a thread.
-*/
 package main
 
 import "core:fmt"
@@ -27,7 +10,6 @@ import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 Layout := client.Table{client.string_column("panel", 16)}
 
-// What this program says it is, to the host it embeds.
 CREDENTIAL :: "the layout keeper"
 
 main :: proc() {
@@ -40,7 +22,7 @@ main :: proc() {
 	if !write(dir, body) {
 		fail("could not write to the local space in ", dir)
 	}
-	for _ in 0 ..< 2 { // read back, and again by a node started anew
+	for _ in 0 ..< 2 {
 		if got, ok := read(dir); !ok || got != body {
 			fail("read back ", got, ", not ", body)
 		}
@@ -48,7 +30,6 @@ main :: proc() {
 	fmt.println("wrote and read back a row of the local space, across a restart:", body)
 }
 
-// Local clients in this process are this program alone: any other credential is refused.
 authenticate :: proc(_: rawptr, s: ^zsp.Session, credential: []byte) {
 	if s.role == .Open && string(credential) == CREDENTIAL {
 		zsp.session_accept(s, {{scope = 0, rights = {.Read, .Write, .Call}}})
@@ -57,7 +38,6 @@ authenticate :: proc(_: rawptr, s: ^zsp.Session, credential: []byte) {
 	}
 }
 
-// A row of the list "layout", written, and durable before the node is let go of.
 write :: proc(dir: string, body: string) -> bool {
 	h: host.Host
 	host.host_init(&h, {dir = dir, authenticate = authenticate}) or_return
@@ -74,12 +54,11 @@ write :: proc(dir: string, body: string) -> bool {
 	}, &b); !written {
 		return false
 	}
-	client.close(c) // and wait for all it wrote to be durable
+	client.close(c)
 	ok, _ := client.flushed(c, 10 * time.Second)
 	return ok
 }
 
-// The row's value as the node, started anew, has it.
 read :: proc(dir: string) -> (body: string, ok: bool) {
 	h: host.Host
 	host.host_init(&h, {dir = dir, authenticate = authenticate}) or_return

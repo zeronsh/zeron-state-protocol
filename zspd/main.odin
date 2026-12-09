@@ -1,9 +1,3 @@
-/*
-zspd is one consumer of the protocol: a device's node, or a self-hosted relay, with the simplest
-authentication that is not none. Local clients present the token in `<dir>/token`; a relay, unless
-told which spaces it serves, serves any. An application with accounts embeds package host and answers
-Config.authenticate from its own.
-*/
 package main
 
 import "base:runtime"
@@ -70,12 +64,10 @@ run :: proc() -> int {
 	for a in args {
 		verbose ||= a == "--verbose"
 	}
-	// Standard output is for answers.
 	context.logger = {
 		lowest_level = .Debug if verbose else .Info,
 		procedure    = proc(_: rawptr, level: runtime.Logger_Level, text: string, _: runtime.Logger_Options, _ := #caller_location) {
 			if level == .Debug {
-				// When, to the millisecond, so that what several nodes say can be read as one story.
 				now := time.now()
 				h, m, sec := time.clock_from_time(now)
 				ms := time.to_unix_nanoseconds(now) / 1_000_000 % 1000
@@ -85,7 +77,6 @@ run :: proc() -> int {
 			say(os.stderr, text, "\n")
 		},
 	}
-	// Where the directory is as the system takes it: what is made, judged and held is that, and all is kept in it.
 	real, found := host.dir_real(args[1])
 	if !found {
 		say(os.stderr, "no directory is named\n" if args[1] == "" else strings.concatenate({"could not find ", args[1], "\n"}, context.temp_allocator))
@@ -129,7 +120,7 @@ run :: proc() -> int {
 			break
 		}
 		key, keyed := parse_key(rest[0])
-		scope, scoped := zsp.Scope(0), true // every one
+		scope, scoped := zsp.Scope(0), true
 		if len(rest) > 1 {
 			scope, scoped = parse_scope(rest[1])
 		}
@@ -179,22 +170,18 @@ run :: proc() -> int {
 	return 0
 }
 
-// A device's key, as `zspd key` prints it: its own and its signer's.
 parse_key :: proc(text: string) -> (key: host.Device_Key, ok: bool) {
 	bytes := parse_hex(text, 64) or_return
 	copy(key[:], bytes)
 	return key, true
 }
 
-// Which device a key is: its first half.
 key_device :: proc(key: host.Device_Key) -> (device: zsp.Key32) {
 	key := key
 	copy(device[:], key[:32])
 	return
 }
 
-// A scope, by its number: never one that would be taken for another, as 2^32 + 1 for 1, nor 0, which is every scope.
-// Whether the space has it, the roster says (host.Govern_Error.No_Scope).
 parse_scope :: proc(text: string) -> (scope: zsp.Scope, ok: bool) {
 	n, parsed := strconv.parse_u64(text)
 	if parsed && n > 0 && n <= u64(max(u32)) {
@@ -223,8 +210,6 @@ to_hex :: proc(b: []byte) -> string {
 	return string(hex.encode(b, context.temp_allocator))
 }
 
-// Says why governing failed, as each command has always said it; nothing for what the host has said already, or what
-// there is nothing more to say of. Whether it did not fail.
 said :: proc(err: host.Govern_Error, scope := "") -> bool {
 	why := ""
 	switch err {
@@ -280,7 +265,6 @@ said :: proc(err: host.Govern_Error, scope := "") -> bool {
 	return false
 }
 
-// Makes a space here, unless there is one already.
 create :: proc(dir: string) -> bool {
 	space, err := host.dir_create(dir)
 	#partial switch err {
@@ -293,7 +277,7 @@ create :: proc(dir: string) -> bool {
 	case .Space_Exists:
 		return said(err)
 	}
-	return false // said by the host, if at all
+	return false
 }
 
 print_key :: proc(dir: string) -> bool {
@@ -302,7 +286,6 @@ print_key :: proc(dir: string) -> bool {
 	return true
 }
 
-// A line for each device: its key, what it may do, and whose it is.
 members :: proc(dir: string) -> bool {
 	r, err := host.dir_roster(dir)
 	if err != .None {
@@ -326,7 +309,6 @@ members :: proc(dir: string) -> bool {
 	return true
 }
 
-// Which space this directory is of, as create, join and peer keep it: said if it could not be read.
 read_space :: proc(dir: string) -> (space: zsp.Key32, name: string, ok: bool) {
 	err: host.Govern_Error
 	space, name, err = host.dir_space(dir)
@@ -336,8 +318,6 @@ read_space :: proc(dir: string) -> (space: zsp.Key32, name: string, ok: bool) {
 	return space, name, err == .None
 }
 
-// Publishes an amended roster: to the node running here, and through it to everyone; or, with none running, to disk,
-// for the node to read when it starts (see host.dir_govern). A scope made is said on standard output, once it is done.
 amend :: proc(dir: string, change: host.Change, scope := "") -> bool {
 	made, err := host.dir_govern(dir, change, {clock = running_clock, hand = announce})
 	if err == .None && made != 0 {
@@ -347,8 +327,6 @@ amend :: proc(dir: string, change: host.Change, scope := "") -> bool {
 	return said(err, scope)
 }
 
-// Hands a roster to the node running here, if one is, so that the change takes effect at once: whether it answered,
-// having read it. One that is there but does not answer, as a busy one may not at once, is asked again.
 announce :: proc(dir: string, roster: []byte) -> (answered: bool) {
 	for _ in 0 ..< 3 {
 		reached: bool
@@ -360,15 +338,11 @@ announce :: proc(dir: string, roster: []byte) -> (answered: bool) {
 	return
 }
 
-// What the node running here, if one is, thinks the time is: no earlier than anything it has seen.
 running_clock :: proc(dir: string) -> u64 {
 	clock, _, _ := speak(dir, nil)
 	return clock
 }
 
-// Greets the node running here, with a roster if there is one to hand over, and hears what it says back: its clock,
-// whether it said it, and whether anything was there to speak to. It answers once it has read all that was said, and so
-// once it has taken the roster or not: not that it has taken it.
 speak :: proc(dir: string, roster: []byte) -> (clock: u64, ok: bool, reached: bool) {
 	address, have_address := host.read_file(in_dir(dir, "address"), context.temp_allocator)
 	token, have_token := host.read_file(in_dir(dir, "token"), context.temp_allocator)
@@ -376,7 +350,7 @@ speak :: proc(dir: string, roster: []byte) -> (clock: u64, ok: bool, reached: bo
 	if !have_address || !have_token || !parsed {
 		return
 	}
-	socket, err := nbio.dial_tcp_blocking(endpoint) // which no process zspd starts is handed, as core:net's would be
+	socket, err := nbio.dial_tcp_blocking(endpoint)
 	if err != nil {
 		return
 	}
@@ -399,8 +373,6 @@ speak :: proc(dir: string, roster: []byte) -> (clock: u64, ok: bool, reached: bo
 	message := make([dynamic]byte, context.temp_allocator)
 	pipe.ws_put(&message, .Binary, frames[:], true)
 	net.send_tcp(socket, message[:])
-	// Its answer, which begins with its clock, says it has read this far. Until then the line stays open: what was sent
-	// on one closed before a busy node read it may not be read at all.
 	buf: [4096]byte
 	nbio.set_socket_option(socket, .Receive_Timeout, time.Duration(10 * time.Second))
 	got := make([dynamic]byte, context.temp_allocator)
@@ -409,7 +381,7 @@ speak :: proc(dir: string, roster: []byte) -> (clock: u64, ok: bool, reached: bo
 	for {
 		n, rerr := net.recv_tcp(socket, buf[:])
 		if rerr == .Interrupted {
-			continue // by a signal, not an answer: as a stop and a start again (Ctrl+Z, fg) does a wait with a timeout on Linux
+			continue
 		}
 		if n <= 0 || rerr != nil {
 			return
@@ -442,7 +414,6 @@ speak :: proc(dir: string, roster: []byte) -> (clock: u64, ok: bool, reached: bo
 	}
 }
 
-// Becomes a device of a space that has admitted this one, or will, by the relay it meets the others at.
 join :: proc(dir, space, relay_key, url: string) -> bool {
 	id, relay: zsp.Key32
 	bytes := parse_hex(space, 32) or_return
@@ -455,10 +426,9 @@ join :: proc(dir, space, relay_key, url: string) -> bool {
 	case .Bad_Url:
 		return said(err)
 	}
-	return false // said by the host, if at all
+	return false
 }
 
-// Becomes a device of a space by a roster file alone.
 join_from_roster :: proc(dir, file: string) -> bool {
 	data, read := host.read_file(file, context.temp_allocator)
 	if !read {
@@ -470,10 +440,9 @@ join_from_roster :: proc(dir, file: string) -> bool {
 	case .Later_Kept:
 		return said(err)
 	}
-	return false // said by the host, if at all
+	return false
 }
 
-// This consumer's whole notion of authentication.
 Policy :: struct {
 	token:  string,
 	spaces: [dynamic]zsp.Key32,
@@ -534,7 +503,7 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 			listen = value
 		case "--udp":
 			port, ok := strconv.parse_int(value)
-			if !ok || port < 0 || port > 65535 { // not one, rather than another bound in its place
+			if !ok || port < 0 || port > 65535 {
 				os.write_string(os.stderr, USAGE)
 				return 2
 			}
@@ -560,7 +529,7 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 		case "--credential":
 			config.credential = value
 		case "--allow":
-			if value == "" { // which would allow every space: none is said so
+			if value == "" {
 				os.write_string(os.stderr, USAGE)
 				return 2
 			}
@@ -589,8 +558,6 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 	config.listen = at
 
 	stop_signals_held()
-	// Starting, as the commands beside it see, until it has said where it listens: they wait for that, and none takes
-	// it for a node that is not running meanwhile. See host/hold.odin.
 	start, starting := host.dir_starting(dir)
 	if !starting {
 		return 1
@@ -605,18 +572,17 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 	defer stop_over()
 	defer host.host_destroy(&h)
 	defer stop_done()
-	// Where it listens is said only while it is there: once it is not, another may listen there.
 	defer if !relay {
 		os.remove(in_dir(dir, "address"))
 	}
-	stop_on_signal(rawptr(&h)) // let go of, by stop_done, before h is
+	stop_on_signal(rawptr(&h))
 	if !relay {
 		space, _, have := read_space(dir)
 		if !have {
 			say(os.stderr, "no space here: create or join one first\n")
 			return 1
 		}
-		if host.space_open(&h, space) == nil { // and the device's local space beside it, made if there is none
+		if host.space_open(&h, space) == nil {
 			say(os.stderr, "could not open the space\n")
 			return 1
 		}
@@ -632,7 +598,6 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 	bound, _ := net.bound_endpoint(h.listener)
 	address := net.endpoint_to_string(bound, context.temp_allocator)
 	if !relay && (policy.token == "" || !host.save(in_dir(dir, "address"), transmute([]byte)address)) {
-		// Without them, an admin command could not speak to this node, and so could change nothing.
 		say(os.stderr, "could not keep this node's address and token\n")
 		return 1
 	}
@@ -640,15 +605,12 @@ serve :: proc(dir: string, args: []string, relay: bool) -> int {
 	starting = false
 	say(os.stdout, to_hex(h.device[:]), " listening on ws://", address, "\n")
 	host.links_announce(&h)
-	bench_start(rawptr(&h)) // held until bench_report, as h is
+	bench_start(rawptr(&h))
 	ran := host.host_run(&h)
 	bench_report(&h)
 	return 0 if ran else 1
 }
 
-// The relay this device keeps its space through, as join kept it: whether there is one, and whether what is kept says
-// so soundly, which is said if not. One that could not be read is not none: gone without it, quietly, the node would
-// keep nothing there, and nobody would know.
 kept_relay :: proc(dir: string) -> (key: zsp.Key32, url: string, have: bool, sound: bool) {
 	err: host.Govern_Error
 	key, url, have, err = host.dir_relay(dir)
@@ -663,8 +625,6 @@ kept_relay :: proc(dir: string) -> (key: zsp.Key32, url: string, have: bool, sou
 	return key, strings.clone(url) if have else "", have, true
 }
 
-// The token local clients present: made only where there certainly is none, and never in place of one, which a client
-// may have, as one that could not be read was. "" (which no client presents) if it could not be read or made.
 local_token :: proc(dir: string) -> string {
 	path := in_dir(dir, "token")
 	data, read := host.read_file_said(path, context.allocator)
@@ -683,12 +643,11 @@ local_token :: proc(dir: string) -> string {
 	if !made {
 		delete(token)
 		if there {
-			// Made by another meanwhile: that one is the token.
 			if data, read = host.read_file_said(path, context.allocator); read == .Read {
 				return string(data)
 			}
 		}
-		return "" // which no client presents: none is let in that could not find it again
+		return ""
 	}
 	return token
 }

@@ -1,5 +1,3 @@
-"""Applications on one machine, each with its own scopes: python3 examples/apps/test.py"""
-
 import os
 import re
 import shutil
@@ -9,16 +7,16 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from zspd import ROOT, zsp, zspd  # noqa: E402
+from zspd import ROOT, zsp, zspd
 
 APPS = os.path.join(ROOT, "build", "apps" + (".exe" if os.name == "nt" else ""))
 
 
 def main(dir):
-    zspd("create", dir)  # scope 1
-    zspd("scope", dir)  # and 2
-    zspd("scope", dir, "signed")  # and 3, where it is told who wrote what
-    zspd("admit", dir, zspd("key", dir), "3", "vouch")  # this device knows its users, and is believed
+    zspd("create", dir)
+    zspd("scope", dir)
+    zspd("scope", dir, "signed")
+    zspd("admit", dir, zspd("key", dir), "3", "vouch")
     secrets = {name: os.urandom(16).hex() for name in ("notes", "dashboard", "zoe", "max", "nobody")}
     with open(os.path.join(dir, "apps"), "w") as f:
         f.write(f"{secrets['notes']} 1:rwc 2:rw\n{secrets['dashboard']} 1:r\n")
@@ -31,7 +29,6 @@ def main(dir):
         notes.put(1, "notes", 1, [b"shared"])
         notes.put(2, "notes", 1, [b"private"])
         notes.until(lambda: notes.acked == notes.seq)
-        # One reads what it may, and is not given what it may not.
         dashboard.watch(1, 1, "notes")
         dashboard.until(lambda: len(dashboard.list(1, "notes")) == 1)
         assert set(dashboard.scopes) == {1}
@@ -44,7 +41,6 @@ def main(dir):
         except (PermissionError, ConnectionError):
             pass
         assert notes.fetch(1)["total"] == 1
-        # Two people of the one device: what each writes is theirs, to whoever reads it, and cannot be had otherwise.
         zoe = zsp.Client(address, secrets["zoe"].encode(), authors=True)
         max_ = zsp.Client(address, secrets["max"].encode(), authors=True)
         hers, his = zoe.put(3, "talk", 1, [b"hello"]), max_.put(3, "talk", 2, [b"hello yourself"])
@@ -55,8 +51,6 @@ def main(dir):
         assert zoe.authors[0][1] == b"zoe"
         assert zoe.fetch(3, zsp.equals(zsp.column(zsp.OF, 16), "max"))["rows"] == [his]
         assert [(n, v) for n, v in max_.fetch(3, totals=[(zsp.FACET, zsp.column(zsp.OF, 16), 10)])["totals"][0][1]] == [(1, b"max"), (1, b"zoe")]
-        # Served once its node has answered what was asked after the offer: it takes a client's frames in order, and
-        # nothing else orders the offer before another's call.
         max_.serve(3, "whoami", lambda device, data: max_.caller)
         max_.fetch(3, limit=1)
         zoe.next_call += 1
@@ -76,7 +70,6 @@ def main(dir):
 
 
 if __name__ == "__main__":
-    # `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
     if os.environ.get("ZSP_FAIL"):
         sys.exit("failing, as ZSP_FAIL asks")
     dir = tempfile.mkdtemp(prefix="zsp-apps-")

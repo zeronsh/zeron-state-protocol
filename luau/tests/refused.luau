@@ -1,12 +1,4 @@
 --!strict
--- A client's writes refused by a real node, its right to write having ended as they were on their way to it, over a real
--- socket: lune run refused <address> <token> <zspd> <owner's directory> <the node's key> <scope>
---
--- What the client sends is held on the way, said by the client and not yet come to the node, while the owner takes the
--- node's right to write away and the node hears of it: so the node has the new roster before it takes them, as it would
--- if it were held up, by a busy machine, as they came. Then they come to it (refused, in its Ack), or the pipe breaks
--- with them still on the way (Uncertain, as the client cannot tell whether they came). Either way the client never says
--- they are durable, and what it shows comes to be what the node holds.
 
 local datetime = require("@lune/datetime")
 local net = require("@lune/net")
@@ -48,7 +40,6 @@ local function eventually(what: string, f: () -> boolean)
 	process.exit(1)
 end
 
--- A failure, said, and the end of the test: the client's sockets would keep it waiting otherwise.
 local function check(ok: any, why: string)
 	if not ok then
 		print("FAIL " .. why, debug.info(2, "l"))
@@ -59,8 +50,6 @@ end
 local args = process.args
 local address, token, zspd, owner, key, scope = args[1], args[2], args[3], args[4], args[5], tonumber(args[6]) :: number
 
--- What the client says is said a frame at a time, each a message of its own, with a turn between, as frames that come apart
--- over a network may: the node takes each in as it comes, and may answer between them.
 local queue: { buffer } = {}
 local sending = false
 local function apart(s: any, data: buffer)
@@ -92,7 +81,6 @@ local function apart(s: any, data: buffer)
 	end)
 end
 
--- What the client says is held while `holding`, as if on its way, and said once let go of, or dropped with the pipe.
 local held: { buffer } = {}
 local holding = false
 local socket: any = nil
@@ -157,7 +145,7 @@ local written = false
 client:write(scope, function(change)
 	r1 = change.insert(Item, "x", 1, { title = "real-1" })
 	r2 = change.insert(Item, "x", 2, { title = "alive-2" })
-	r3 = change.insert(Item, "y", 1, { title = "real-3" }) -- in no window: held only by the question
+	r3 = change.insert(Item, "y", 1, { title = "real-3" })
 end, function()
 	written = true
 end)
@@ -172,10 +160,6 @@ client:window({ scope = scope, list = "x", table = Item }, function(st)
 	end
 	shown = table.concat(titles, ",")
 end)
--- And asked, as a question holds them: told afresh as the node has them, under another number, rather than taken by the
--- node to be held as they were shown.
--- Two questions that show the same row, each ended before either is asked again: else the node, which sends a row whole
--- only to a question none other still asked shows, would send it to neither.
 local answers = { "", "" }
 local answered = ""
 for q = 1, 2 do
@@ -214,7 +198,7 @@ for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
 	eventually(`{how}: answered as written`, function()
 		return answered == "GHOST-3|GHOST-3"
 	end)
-	admit("read") -- the node's right to write there taken away, as what it was sent is on its way
+	admit("read")
 	eventually(`{how}: the node has heard`, function()
 		return not client:may(scope, "write")
 	end)
@@ -224,7 +208,7 @@ for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
 			socket:send(data, true)
 		end
 	else
-		socket:close() -- and what was on its way with it
+		socket:close()
 	end
 	table.clear(held)
 	eventually(`{how}: shown as the node has it, not {shown}`, function()
@@ -240,7 +224,7 @@ for _, how in { "refused in the Ack", "Uncertain as the pipe breaks" } do
 	else
 		check(zsp.uncertain(why), `{how}: what may or may not have come was said to have failed: {why}`)
 	end
-	admit() -- and given back, for the next
+	admit()
 	eventually(`{how}: it may write again`, function()
 		return client.ready and client:may(scope, "write")
 	end)

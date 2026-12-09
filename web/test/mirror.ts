@@ -1,6 +1,3 @@
-// Structured state on two devices, whatever the devices are. The same as luau/tests/mirror.luau, so that every client is
-// held to the same. `node web/test/mirror.ts` runs it as test/end_to_end.ts does, over two web devices and a relay.
-
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { where } from "../src/ask.ts";
@@ -17,7 +14,6 @@ export interface Sides {
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
-// Ten seconds: where nobody who can read is there, one that has just gone may be asked first, until it is known to be gone.
 async function eventually(what: string, f: () => boolean): Promise<void> {
   for (let k = 0; k < 1000; k++) {
     if (f()) return;
@@ -69,7 +65,6 @@ const Board = m.map({
 type Outline = m.Draft<typeof Board>["outline"];
 
 export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): Promise<void> {
-  // Opened before it is connected, it is empty, and then as it is.
   let early: m.Doc<typeof Board> | undefined;
   const b = m.open(cb, { scope: 1, name: "board", schema: Board }, (state) => (early = state));
   check(early && early.tasks.length === 0 && early.title === undefined, "empty at first");
@@ -83,7 +78,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
     throw new Error(`never: ${what}: ${differ(a.state, b.state, "")}`);
   };
 
-  // What one sets, the other has, as it was set.
   check(a.state.title === undefined && a.state.tasks.length === 0, "nothing yet");
   void a.set({
     title: "Launch",
@@ -103,7 +97,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
   check(mine.tasks[0].id && mine.outline[0].id, "what is made has an id");
   await level("the other has it");
 
-  // Asked about, without opening anything: a node finds what answers, and what the document shows of it is given.
   {
     const doc = { scope: 1, name: "board", schema: Board };
     let open!: m.Found<m.At<typeof Board, readonly ["tasks"]>>;
@@ -119,14 +112,12 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
     check(people.keys[0] === "ann" && people.rows[0].bio === "writes", show(people));
     check(outline.rows[0].name === "risks" && outline.rows[0].children.length === 0, show(outline.rows));
 
-    // A row that says it is a task, with a marker that is nowhere: a node finds it, the document does not show it.
     const Forged = { "\0where": c.bytes(255), title: c.string(16), done: c.boolean(17) };
     const forged = codec.bytesOf(codec.binaryFromHex(mine.id) + "\x05tasks\x01" + "\x07".repeat(12));
     void ca.write(1, (change) => change.insert(Forged, "mirror/board", 0, { "\0where": forged, title: "forged", done: false }));
     await eventually("the node counts it", () => open.total === 3);
     check(open.rows.length === 2, "but it is not given: " + show(open.rows));
 
-    // Kept up: what no longer answers goes, what comes to answer comes.
     void a.update((d) => {
       d.tasks[2].done = true;
       d.people.ann.role = "writer";
@@ -143,7 +134,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
   check(early === b.state, "and the one opened early is told");
   check(b.state.scores.bob === 5 && b.state.people.ann.bio === "writes" && b.state.meta.owner === "ann", show(b.state));
 
-  // What did not change is the very same object.
   const before = a.state;
   void a.update((d) => {
     d.tasks[1].done = true;
@@ -154,7 +144,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
   check(after.meta === before.meta && after.outline === before.outline && after.scores === before.scores, "nor anything else");
   await level("a change goes over");
 
-  // Moves, deletions, keys, and a node moved elsewhere in a tree.
   void a.update((d) => {
     d.tasks.unshift(d.tasks.pop()!);
     d.tasks.splice(2, 1);
@@ -170,23 +159,22 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
   check(s.tasks[0].tags[2] === "last", show(s.tasks[0]));
   await level("moves go over");
 
-  // Both at once, neither having heard of the other.
   void a.update((d) => {
     d.tasks.unshift({ title: "from a", tags: [] });
-    d.tasks[2].title = "write it well"; // "write it", now third
+    d.tasks[2].title = "write it well";
     d.scores.cy = 10;
     d.tasks[1].notes = "a: " + (d.tasks[1].notes ?? "");
-    const plan = d.outline.shift()!; // plan under do
+    const plan = d.outline.shift()!;
     d.outline[0].children.push(plan);
   });
   void b.update((d) => {
     d.tasks.unshift({ title: "from b", tags: [] });
-    d.tasks[2].done = true; // the same task, by b's reckoning second
+    d.tasks[2].done = true;
     d.scores.cy = 20;
     d.tasks[1].notes = (d.tasks[1].notes ?? "") + " :b";
-    const done = d.outline.splice(1, 1)[0]; // do under plan
+    const done = d.outline.splice(1, 1)[0];
     d.outline[0].children.push(done);
-    delete d.people.ann; // and one deleted that the other edits
+    delete d.people.ann;
   });
   void a.update((d) => {
     if (d.people.ann) d.people.ann.role = "boss";
@@ -210,7 +198,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
   const notes = titles.get("ship it")!.notes;
   check(notes.includes("a: ") && notes.includes(" :b"), `text kept from both: ${notes}`);
 
-  // One place, written into again and again: room is made, and the order is as it was written.
   const Squeeze = m.map({ items: m.list(17, c.number(16)) });
   const sa = m.open(ca, { scope: 1, name: "squeeze", schema: Squeeze });
   const sb = m.open(cb, { scope: 1, name: "squeeze", schema: Squeeze });
@@ -226,7 +213,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
   sa.close();
   sb.close();
 
-  // Any changes, by both, at once: one state, and a tree without loops.
   const rng = random(7);
   const R = (n: number) => rng.int(1, n);
   const words = ["alpha", "beta", "gamma", "delta", "eps"];
@@ -255,7 +241,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
         if (R(3) === 1) delete d.people[k];
         else d.people[k] = { role: word() };
       } else if (r === 7) {
-        // A node, new or moved, anywhere.
         const collect = (level: Outline, into: Outline): Outline => {
           for (const n of level) {
             into.push(n);
@@ -304,7 +289,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
     tree(a.state.outline);
   }
 
-  // A document of thousands: what one change costs, writing and reading.
   const Big = m.map({ items: m.list(18, m.map({ n: c.number(16), label: c.string(17) })) });
   const big = m.open(ca, { scope: 1, name: "big", schema: Big });
   const items = Array.from({ length: 2000 }, (_, i) => ({ n: i + 1, label: `item ${i + 1}` }));
@@ -319,7 +303,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
     });
   }
   const one = (performance.now() - t0) / 20;
-  // And as a new state that shares what did not change.
   t0 = performance.now();
   for (let k = 0; k < 20; k++) {
     const now = big.state;
@@ -337,7 +320,6 @@ export async function mirrorSuite({ a: ca, b: cb, say = console.log }: Sides): P
   for (const d of [a, b, big, other]) d.close();
 }
 
-// Run alone, it is test/end_to_end.ts's, over two web devices through a relay of zspd's.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   execFileSync(process.execPath, [fileURLToPath(new URL("./end_to_end.ts", import.meta.url)), "mirror"], { stdio: "inherit" });
   console.log("ok");

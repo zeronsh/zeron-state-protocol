@@ -5,8 +5,6 @@ import "core:net"
 import "core:slice"
 import "core:testing"
 
-// Where the host takes core:net's list of interfaces, and core:net lists them soundly, every address it lists is among
-// the host's, with the same broadcast. (Elsewhere, see interfaces_walked_test.odin.)
 @(private)
 held_to_the_system :: proc(t: ^testing.T, mine: []Interface) {
 	listed, err := net.enumerate_interfaces(context.temp_allocator)

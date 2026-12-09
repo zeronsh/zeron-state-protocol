@@ -1,10 +1,3 @@
-"""A Zeron State Protocol client in the Python standard library.
-
-It shows how little of SPEC.md a client needs: frames, cells, and the merge rule. No cryptography, because a
-client speaks to its own device's node; no storage, because the node is that. And calls, whose credit is given
-only as what comes is used.
-"""
-
 import base64, hashlib, os, socket, struct, time
 
 HELLO, ROSTER, WATCH, UNWATCH, RECON, WANT, CELLS, ACK, LIVE, SYNCED, SIGNAL, PRESENCE, ERROR, SERVE, CALL, FLOW, AUTHOR = range(1, 18)
@@ -12,12 +5,12 @@ GRAVE, PLACE, VALUE, PIECE, BUNDLE = range(1, 6)
 READ, WRITE, MAY_CALL, VOUCH, SAYS_WHOSE = 1, 2, 4, 8, 128
 F_DATA, F_END, F_FAULT, F_CANCEL, F_CREDIT = range(5)
 FAULTS = ("cancelled", "denied", "unreachable", "unserved", "lost", "overrun", "busy")
-CALL_WINDOW = 256 << 10  # what a side may send beyond what the other has credited, and the most one message may be
-WINDOW_MOST = 16 * CALL_WINDOW  # what a receiver may credit ahead
-WINDOW_QUICK = 0.25  # a window used up within so many seconds grows
-URGENCY = 3  # of a call's stream, unless it says otherwise: 0 the most urgent, 7 the least
+CALL_WINDOW = 256 << 10
+WINDOW_MOST = 16 * CALL_WINDOW
+WINDOW_QUICK = 0.25
+URGENCY = 3
 DATA_WATCH, LIVE_WATCH, BACK, ADOPT, KNOWN = 1, 2, 4, 8, 16
-AUTHORS, LOCAL = 4, 32  # Hello flags: told who wrote what; for the device's local space, which never leaves it
+AUTHORS, LOCAL = 4, 32
 KEY_MAX = b"\xff" * 40
 ASK, UNASK, ANSWER, FETCH = 32, 33, 34, 35
 BYTES, FOLD, NUMBER, BOOL, ID, WORDS, CREATED, MODIFIED, ORDER, OF = range(1, 11)
@@ -50,7 +43,6 @@ class Reader:
         return struct.unpack(">Q", self.take(8))[0]
 
     def varint(self):
-        # Ten bytes at most, the tenth 0 or 1: what would be more than 2^64 - 1 is refused, as every implementation refuses it.
         v = 0
         for shift in range(0, 70, 7):
             b = self.u8()
@@ -88,12 +80,9 @@ def frame(kind, body):
 
 
 def key_after(prefix):
-    """The least 40-byte key greater than every key with this prefix."""
     n = int.from_bytes(prefix, "big") + 1
     return n.to_bytes(len(prefix), "big").ljust(40, b"\0")
 
-
-# -- questions, as bytes: SPEC.md 15
 
 
 def column(kind, slot=0, path="", tag=b""):
@@ -163,7 +152,7 @@ def in_list(tag):
 
 
 def matches(col, text, mode=0, prefix=False, inside=False, edits=0):
-    edits = max(0, min(int(edits), 3))  # a whole number of letters, three at most: no more bits than that
+    edits = max(0, min(int(edits), 3))
     return b"\x0a" + col + bytes([mode, prefix | inside << 1 | edits << 2]) + put_bytes(text.encode())
 
 
@@ -192,19 +181,12 @@ def question(scope, where=ALL, order=(NEWEST,), offset=0, limit=50, from_end=Fal
 
 
 class Fault(Exception):
-    """A call failed, or was cancelled: fault is its code (SPEC.md 12)."""
-
     def __init__(self, fault):
         super().__init__(FAULTS[fault] if fault < len(FAULTS) else "fault %d" % fault)
         self.fault = fault
 
 
 class Call(dict):
-    """A call this client made (SPEC.md 12): messages each way, each within credit. What comes is held here until it is
-    read, and credited only then, so that a reader that falls behind holds up whoever sends rather than piling up here;
-    and nothing is sent beyond what the other side has credited. As a dict, it is what `call` always answered:
-    data, ended, fault; and room, what may be sent yet."""
-
     def __init__(self, client, id, first):
         super().__init__(data=[], ended=False, fault=None, room=CALL_WINDOW - len(first))
         self.client, self.id = client, id
@@ -212,29 +194,24 @@ class Call(dict):
         self.said_end = False
 
     def held(self):
-        """How many bytes have come and not been read."""
         return sum(map(len, self["data"]))
 
     def over(self):
         return self["fault"] is not None or (self["ended"] and self.said_end)
 
     def next(self, timeout=10):
-        """The next message, left uncredited until `consumed` says it is done with; None once no more will come."""
         self.client.until(lambda: self["data"] or self["ended"], timeout)
         return self["data"].pop(0) if self["data"] else None
 
     def read(self, timeout=10):
-        """The next message, credited as it is taken; None once no more will come."""
         message = self.next(timeout)
         if message is not None:
             self.consumed(len(message))
         return message
 
     def consumed(self, n):
-        """Says that n bytes that came are done with, so that as many more may come. A window used up quickly grows,
-        to 4 MiB, which is what a long path needs and a slow reader never gets."""
         if self["ended"] or n <= 0:
-            return  # nothing more is coming
+            return
         credit = n
         self.used += n
         if self.used >= self.window:
@@ -246,7 +223,6 @@ class Call(dict):
         self.client.flow(self.id, 0, F_CREDIT, varint(credit))
 
     def send(self, message, timeout=10):
-        """Sends a message once there is credit for it."""
         if len(message) > CALL_WINDOW:
             raise ValueError("a message is at most 256 KiB")
         self.client.until(lambda: self["room"] >= len(message) or self["fault"] is not None, timeout)
@@ -256,7 +232,6 @@ class Call(dict):
         self.client.flow(self.id, 0, F_DATA, message)
 
     def end(self):
-        """Says that no more will be sent."""
         if not self.said_end and self["fault"] is None:
             self.said_end = True
             self.client.flow(self.id, 0, F_END)
@@ -264,14 +239,12 @@ class Call(dict):
             self.client.calls.pop(self.id, None)
 
     def cancel(self):
-        """Ends the call at once: nothing more of it is wanted."""
         if not self.over():
             self.client.flow(self.id, 0, F_CANCEL)
             self["ended"], self["fault"] = True, 0
         self.client.calls.pop(self.id, None)
 
     def rest(self, timeout=10):
-        """Everything else it says, until it ends."""
         out = []
         while True:
             message = self.read(timeout)
@@ -285,10 +258,6 @@ class Call(dict):
 
 
 class Client:
-    """A client of a device's node. With local=True, of its local space: scope 1, kept on this device alone, never
-    replicated, and as durable as any. A node that has none, or is too old to know of it, is not written to: the
-    client fails as it connects."""
-
     def __init__(self, address, credential, timeout=10, authors=False, local=False):
         self.address, self.credential, self.timeout, self.wants_authors, self.is_local = address, credential, timeout, authors, local
         host, port = address.rsplit(":", 1)
@@ -309,18 +278,18 @@ class Client:
         if b" 101 " not in head.split(b"\r\n")[0]:
             raise ConnectionError(head.split(b"\r\n")[0].decode())
         self.clock = self.seq = self.acked = 0
-        self.refused = []  # Cells an Ack said were refused, by their sequence, written where this client may not write
-        self.scopes = {}  # number -> (rights, list key)
-        self.rows = {}  # id -> {(slot, kind, stamp): body}
-        self.windows = {}  # watch id -> dict(lo, hi, before, after, settled)
-        self.lives = []  # (row, slot, piece, offset, bytes)
-        self.answers = {}  # question id -> dict(rows, total, first, settled, totals), or what is said instead
-        self.devices = []  # reachable: (key, subject), this one first
-        self.authors = {}  # number -> (device, subject): 0 is this client
-        self.by = {}  # (row, slot, stamp) -> author's number
-        self.caller = None  # the subject of whoever's call is being answered
-        self.handlers = {}  # (scope, method) -> function(device, bytes) -> bytes
-        self.calls = {}  # id -> {"data": [], "ended": bool, "fault": int or None}
+        self.refused = []
+        self.scopes = {}
+        self.rows = {}
+        self.windows = {}
+        self.lives = []
+        self.answers = {}
+        self.devices = []
+        self.authors = {}
+        self.by = {}
+        self.caller = None
+        self.handlers = {}
+        self.calls = {}
         self.next_call = 0
         flags = (AUTHORS if authors else 0) | (LOCAL if local else 0)
         self.send(HELLO, bytes([1, flags]) + bytes(32) + varint(0) + varint(len(credential)) + credential)
@@ -332,10 +301,7 @@ class Client:
             raise
 
     def local(self):
-        """Another client, of the same node, for its local space."""
         return Client(self.address, self.credential, self.timeout, self.wants_authors, local=True)
-
-    # -- the pipe
 
     def send(self, kind, body):
         data = frame(kind, body)
@@ -371,7 +337,6 @@ class Client:
             self.raw += chunk
 
     def step(self):
-        """Handles one frame and returns its type."""
         while True:
             r = Reader(self.stream)
             try:
@@ -384,8 +349,6 @@ class Client:
         kind = r.u8()
         if kind == HELLO:
             r.u8()
-            # Said before anything else, and before this client writes anything: an older node binds a client asking for
-            # the local space to the device's space instead, and would not say so.
             if bool(r.u8() & LOCAL) != self.is_local:
                 raise ConnectionError("the node has no local space" if self.is_local else "the node bound this client to its local space")
         elif kind == ROSTER:
@@ -411,8 +374,6 @@ class Client:
             self.authors[number] = (r.take(32), r.bytes())
         elif kind == ACK:
             self.acked = r.varint()
-            # Cells the node took none of, by their sequence, written where this client may not write: never durable, and
-            # said so.
             refused = []
             while r.pos < len(body):
                 refused.append(r.varint())
@@ -443,7 +404,6 @@ class Client:
             payload = r.take(len(body) - r.pos)
             call = self.calls.get(tag >> 1) if tag & 1 else None
             if call is not None:
-                # Held, and credited as it is read: see Call.
                 if what == F_DATA:
                     call["data"].append(payload)
                 elif what == F_END:
@@ -451,10 +411,9 @@ class Client:
                 elif what in (F_FAULT, F_CANCEL):
                     call["ended"], call["fault"] = True, payload[0] if payload else 0
                 elif what == F_CREDIT:
-                    # As the node counts it, which is what it holds this side to.
                     call["room"] = min(call.get("room", 0) + (Reader(payload).varint() & 0xFFFFFF), WINDOW_MOST)
                 if what in (F_FAULT, F_CANCEL) or (what == F_END and getattr(call, "said_end", False)):
-                    self.calls.pop(tag >> 1, None)  # over: nothing more will come of it
+                    self.calls.pop(tag >> 1, None)
         elif kind == ANSWER:
             which, flags = r.varint(), r.u8()
             if flags & 16:
@@ -478,21 +437,18 @@ class Client:
             self.sock.settimeout(max(deadline - time.monotonic(), 0.001))
             try:
                 self.step()
-            except socket.timeout as e:  # a TimeoutError only from Python 3.10
+            except socket.timeout as e:
                 raise TimeoutError(*e.args) from e
         return self
 
     def drain(self, seconds):
-        """Handles whatever arrives for a while."""
         deadline = time.monotonic() + seconds
         try:
             while True:
                 self.sock.settimeout(max(deadline - time.monotonic(), 0.001))
                 self.step()
-        except (TimeoutError, socket.timeout):  # one and the same, from Python 3.10
+        except (TimeoutError, socket.timeout):
             self.sock.settimeout(10)
-
-    # -- the merge rule
 
     def merge(self, row, slot, kind, stamp, body):
         self.clock = max(self.clock, struct.unpack(">Q", stamp[:8])[0])
@@ -511,8 +467,6 @@ class Client:
                     del cells[(s, k, t)]
         cells[(slot, kind, stamp)] = body
 
-    # -- what a client does
-
     def tag(self, scope, name):
         return struct.pack(">I", scope) + hashlib.sha256(self.scopes[scope][1] + name.encode()).digest()[:12]
 
@@ -522,11 +476,10 @@ class Client:
 
     def new_id(self, scope):
         now = int(time.time() * 1000)
-        self.clock = max(self.clock, now << 16)  # as late as anything heard of: so, than any right known to have ended
+        self.clock = max(self.clock, now << 16)
         return struct.pack(">II", scope, (self.clock >> 16) // 1000) + os.urandom(8)
 
     def write(self, *cells):
-        """cells: (row, slot, kind, body). Applied here at once, acknowledged when durable."""
         self.seq += 1
         out, last = varint(self.seq), None
         for row, slot, kind, body in cells:
@@ -539,7 +492,6 @@ class Client:
         return self.seq
 
     def put(self, scope, name, order, values, row=None, slot=1):
-        """Writes a row, shelved in a list at an order, with values in slots 16 onwards."""
         row = row or self.new_id(scope)
         place = (row, slot, PLACE, self.tag(scope, name) + struct.pack(">Q", order))
         self.write(place, *((row, 16 + i, VALUE, v) for i, v in enumerate(values)))
@@ -560,19 +512,13 @@ class Client:
         self.send(FLOW, varint(call << 1 | side) + bytes([kind]) + payload)
 
     def serve(self, scope, method, handler):
-        """Answers a method within a scope with handler(device, body). The node takes the offer in order with what this
-        client says after it: what this client writes or asks after serve() is had there after the offer, so a device
-        that calls once it has seen that finds the method served. A call from another device that nothing orders so may
-        come first, and fault unserved."""
         self.handlers[(scope, method)] = handler
         self.send(SERVE, varint(scope) + b"\1" + varint(len(method)) + method.encode())
 
     def ask(self, which, *args, **more):
-        """Asks a question, which stays asked: see `question`, and self.answers."""
         self.send(ASK, varint(which) + question(*args, **more))
 
     def fetch(self, *args, **more):
-        """Asks a question once. Says what the answer was, and the rows in it as they were."""
         self.next_fetch = getattr(self, "next_fetch", 1 << 20) + 1
         which = self.next_fetch
         self.send(FETCH, varint(which) + question(*args, **more))
@@ -589,8 +535,6 @@ class Client:
         return self.answers[which]
 
     def open(self, device, scope, method, first=b"", urgency=URGENCY):
-        """Begins a call, to be spoken to and read as it goes: see Call. `urgency` is that of the stream it takes, 0 the
-        most urgent and 7 the least: what someone types into wants 1, a bulk copy 6."""
         if len(first) > CALL_WINDOW:
             raise ValueError("a message is at most 256 KiB")
         if urgency not in range(8):
@@ -601,7 +545,6 @@ class Client:
         return call
 
     def call(self, device, scope, method, body=b"", timeout=10, urgency=URGENCY):
-        """Calls with one message and gathers all that comes back: data, and fault if it failed."""
         call = self.open(device, scope, method, body, urgency)
         call.end()
         deadline, data = time.monotonic() + timeout, []
@@ -614,12 +557,10 @@ class Client:
         return call
 
     def author(self, row, slot):
-        """Whom the last to write there goes by, and on which device, if that is known: (device, subject)."""
         stamps = [t for (s, _, t) in self.rows.get(row, ()) if s == slot]
         return self.authors.get(self.by.get((row, slot, max(stamps)))) if stamps else None
 
     def list(self, scope, name):
-        """Rows of a list in order: (order, id, {slot: value})."""
         prefix, out = self.tag(scope, name), []
         for row, cells in self.rows.items():
             for (slot, kind, _), body in cells.items():

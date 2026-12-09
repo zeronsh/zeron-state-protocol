@@ -1,6 +1,3 @@
-/*
-Measures what the design promises, on a real disk: bytes written, memory held, time taken.
-*/
 package bench
 
 import "core:crypto"
@@ -37,7 +34,6 @@ written :: proc() -> int {
 	return proc_value("/proc/self/io", "write_bytes:")
 }
 
-// Memory that is this process's own, as opposed to the file cache it maps.
 own_kb :: proc() -> int {
 	return proc_value("/proc/self/status", "RssAnon:")
 }
@@ -119,7 +115,6 @@ main :: proc() {
 	fmt.printfln("  write         %8.2f µs a row   %.0f bytes to disk a row (%.2fx its %d bytes sealed)", per(t, ROWS), f64(total) / ROWS, f64(total) / ROWS / (BODY + 24 + 2 * 36 + 16 + 4), BODY + 24 + 2 * 36 + 16 + 4)
 	fmt.printfln("  memory        %8d KB", own_kb())
 
-	// One small write at a time, made durable each time: the worst case for amplification.
 	io = written()
 	t = time.tick_now()
 	for i in 0 ..< 200 {
@@ -180,7 +175,6 @@ main :: proc() {
 	os.remove_all(dir)
 }
 
-// A link's cost with the network taken away.
 link :: proc() {
 	a, b: pipe.Link
 	sa, sb, space: zsp.Key32
@@ -205,7 +199,7 @@ link :: proc() {
 	t = time.tick_now()
 	for got < SIZE {
 		for room := pipe.link_room(&a); room > 0; room = pipe.link_room(&a) {
-			pipe.link_write(&a, 0, chunk[:min(room, len(chunk))]) // stream 0, which is always open, as a session's is
+			pipe.link_write(&a, 0, chunk[:min(room, len(chunk))])
 		}
 		now += 50
 		for p := pipe.link_output(&a, buf[:], now); p != nil; p = pipe.link_output(&a, buf[:], now) {

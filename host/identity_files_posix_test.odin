@@ -10,21 +10,15 @@ import "core:testing"
 import "../tests/testlog"
 import "../zsp"
 
-// What a space keeps beside its store, its keys and its roster, read as a space opens and kept anew as they change, and
-// one that could not be read: not taken for none, as it was, the space going on without it and keeping what it learnt
-// next in its place, the keys learnt before (and all sealed under them) or the roster's changes since lost for good. The
-// space does not open, saying so, and leaves it as it is; and once it can be read, it opens holding it.
-
 @(private = "file")
 Kept :: struct {
-	dir:    string, // the host's
+	dir:    string,
 	space:  zsp.Key32,
-	at:     string, // the space's directory
+	at:     string,
 	keys:   []byte,
 	roster: []byte,
 }
 
-// A space of this device's making, its roster and keys kept as a node keeps them, and let go of.
 @(private = "file")
 kept_space :: proc(t: ^testing.T) -> (k: Kept) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -46,7 +40,7 @@ kept_space :: proc(t: ^testing.T) -> (k: Kept) {
 	ok: bool
 	k.roster, ok = zsp.roster_sign(&keys, root, &d)
 	testing.expect(t, ok)
-	k.keys = slice.clone(zsp.keyring_save(&keys)) // out of temporary memory, which what is opened below may let go of
+	k.keys = slice.clone(zsp.keyring_save(&keys))
 	h: Host
 	if !testing.expect(t, host_init(&h, {dir = k.dir, full = true})) {
 		return
@@ -57,7 +51,7 @@ kept_space :: proc(t: ^testing.T) -> (k: Kept) {
 		return
 	}
 	k.at = strings.clone(s.dir)
-	testing.expect(t, file_disk_make(&s.disk)) // which makes its directory, as keeping anything there does
+	testing.expect(t, file_disk_make(&s.disk))
 	_, kept := roster_keep(k.at, k.space, k.roster)
 	testing.expect(t, kept)
 	testing.expect(t, save(file_in(k.at, "keys"), k.keys))
@@ -73,7 +67,6 @@ kept_destroy :: proc(k: ^Kept) {
 	delete(k.roster)
 }
 
-// Whether the space opens on a host started in its directory; and if it does, whether it holds its roster.
 @(private = "file")
 opens :: proc(t: ^testing.T, k: ^Kept) -> (opened, member: bool) {
 	h: Host
@@ -88,7 +81,6 @@ opens :: proc(t: ^testing.T, k: ^Kept) -> (opened, member: bool) {
 	return true, zsp.node_member(&s.node)
 }
 
-// Makes the file at `path` unreadable, `how`: by its mode, or by a directory in its place. Returns how to undo that.
 @(private = "file")
 unreadable :: proc(t: ^testing.T, path, how: string) -> (undo: proc(t: ^testing.T, path: string)) {
 	switch how {
@@ -100,7 +92,7 @@ unreadable :: proc(t: ^testing.T, path, how: string) -> (undo: proc(t: ^testing.
 	case "directory":
 		aside := strings.concatenate({path, ".aside"}, context.temp_allocator)
 		testing.expect(t, os.rename(path, aside) == nil)
-		testing.expect(t, os.make_directory(path) == nil) // which opens, and reads EISDIR
+		testing.expect(t, os.make_directory(path) == nil)
 		return proc(t: ^testing.T, path: string) {
 			testing.expect(t, os.remove(path) == nil)
 			testing.expect(t, os.rename(strings.concatenate({path, ".aside"}, context.temp_allocator), path) == nil)
@@ -114,13 +106,13 @@ space_with_unreadable_keys_or_roster_does_not_open :: proc(t: ^testing.T) {
 	for name in ([]string{"keys", "roster", "roster.old"}) {
 		for how in ([]string{"mode", "directory"}) {
 			if how == "mode" && posix.geteuid() == 0 {
-				continue // root may read what its mode says it may not
+				continue
 			}
 			k := kept_space(t)
 			defer kept_destroy(&k)
 			path := file_in(k.at, name)
 			if name == "roster.old" {
-				testing.expect(t, save(path, k.roster)) // as one kept before the roster
+				testing.expect(t, save(path, k.roster))
 			}
 			was, _ := read_file(path, context.temp_allocator)
 			undo := unreadable(t, path, how)
@@ -143,8 +135,6 @@ space_with_unreadable_keys_or_roster_does_not_open :: proc(t: ^testing.T) {
 	}
 }
 
-// Keys kept that are not sound, as a disk that failed may leave them, are no keys either: kept anew in their place by
-// the next keys learnt, all learnt before them would be lost.
 @(test)
 space_with_unsound_keys_does_not_open :: proc(t: ^testing.T) {
 	k := kept_space(t)
@@ -162,8 +152,6 @@ space_with_unsound_keys_does_not_open :: proc(t: ^testing.T) {
 	testing.expect(t, string(now) == string(k.keys[:10]), "the space's keys were replaced")
 }
 
-// A roster kept anew, by a node or by `zspd join`, in place of one that could not be read: which may be newer, and
-// would be undone, as who was let go of since. It fails, and the one there is left as it is.
 @(test)
 roster_not_kept_in_place_of_one_unread :: proc(t: ^testing.T) {
 	for how in ([]string{"mode", "directory"}) {

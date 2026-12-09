@@ -1,6 +1,3 @@
-// Structured state at its edges: before a client knows its scope, texts not given, and values changed in place; and what
-// is asked about, at its edges too.
-
 import assert from "node:assert/strict";
 import { where } from "../src/ask.ts";
 import { Client, columns as c } from "../src/client.ts";
@@ -10,13 +7,11 @@ import * as text from "../src/text.ts";
 import { board, derive } from "./mirror_cases.ts";
 import { ack, admit, drain, hear, KEY, peer, run, take, type Peer } from "./peers.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 let clock = 1800000000000;
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 const now = () => clock;
-// Every peer's node hears all that every peer has written since last time, its own writing as well as the others'.
 const told = new Map<Peer, number>();
 const share = (...peers: Peer[]) => {
   for (const from of peers) {
@@ -25,7 +20,6 @@ const share = (...peers: Peer[]) => {
   }
 };
 
-// Opened before its client knows the scope, every map is of the one id that is nothing's; but one map is not another.
 {
   const client = new Client({ connect: () => ({ send() {}, close() {} }), defer: () => {}, after: () => () => {} });
   const Doc = m.map({ a: m.map({ x: c.string(16) }), b: m.map({ y: c.number(17) }) });
@@ -34,8 +28,6 @@ const share = (...peers: Peer[]) => {
   d.close();
 }
 
-// A text not given in what is set is empty, as a text always is, and is written as an edit: what another types in it
-// meanwhile is kept, as it is when "" is set.
 {
   const Doc = m.map({ n: c.number(16), body: c.text(17) });
   const a = peer(random, now), b = peer(random, now);
@@ -48,7 +40,7 @@ const share = (...peers: Peer[]) => {
   void db.update((d) => void (d.body = "theirs"));
   run(b);
   clock++;
-  void da.set({ n: 3 } as m.Input<typeof Doc>); // body not given, and "" to a, which has not heard
+  void da.set({ n: 3 } as m.Input<typeof Doc>);
   run(a);
   share(a, b);
   assert.equal(da.state.n, 3);
@@ -56,8 +48,6 @@ const share = (...peers: Peer[]) => {
   assert.equal(db.state.body, "theirs");
 }
 
-// What a column holds, JSON or bytes, is changed in a draft as it would be anywhere, and that change is written; what is
-// shown cannot be changed in place.
 {
   const Doc = m.map({ meta: c.json<{ count: number; tags: string[] }>(16), raw: c.bytes(18) });
   const a = peer(random, now), b = peer(random, now);
@@ -69,7 +59,7 @@ const share = (...peers: Peer[]) => {
   assert.throws(() => ((da.state.meta as { count: number }).count = 5), TypeError, "what is shown changed in place");
   assert.equal(da.state.meta?.count, 1);
   const before = a.out.length;
-  void da.update((d) => void d.meta); // read, and nothing else
+  void da.update((d) => void d.meta);
   run(a);
   assert.equal(a.out.length, before, "what was only read was written");
   clock++;
@@ -84,8 +74,6 @@ const share = (...peers: Peer[]) => {
   assert.deepEqual([...db.state.raw!], [9, 2, 3]);
 }
 
-// And so it is in lists and records of them: what is read in a draft is a copy, written if it was changed, and nothing is
-// written if nothing was, nor for what is put there anew that is what was there.
 {
   const Doc = m.map({ metas: m.list(16, c.json<{ count: number; tags: string[] }>(16)), raws: m.list(17, c.bytes(16)), named: m.record(c.json<{ count: number }>(16)), blobs: m.record(c.bytes(16)) });
   const a = peer(random, now), b = peer(random, now);
@@ -97,7 +85,7 @@ const share = (...peers: Peer[]) => {
   assert.throws(() => ((da.state.metas[0] as { count: number }).count = 5), TypeError, "what is shown changed in place");
   assert.throws(() => ((da.state.named.k as { count: number }).count = 5), TypeError, "what is shown changed in place");
   const before = a.out.length;
-  void da.update((d) => void [d.metas[0], d.raws[0], d.named.k, d.blobs.k]); // read, and nothing else
+  void da.update((d) => void [d.metas[0], d.raws[0], d.named.k, d.blobs.k]);
   run(a);
   assert.equal(a.out.length, before, "what was only read was written");
   void da.update((d) => {
@@ -125,12 +113,9 @@ const share = (...peers: Peer[]) => {
   assert.deepEqual(da.state.metas, db.state.metas);
 }
 
-// ---------------------------------------------------------------- asking
-
 const Item = m.map({ n: c.number(16), label: c.string(17), more: m.map({ note: c.string(16) }), parts: m.list(18, m.map({ x: c.number(16) })) });
 const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c.number(16)), tree: m.tree(18, m.map({ name: c.string(16) })) });
 
-// What is in a list is found by the bytes its rows say they are in, byte for byte: "a" is not "A", whatever case is to text.
 {
   const p = peer(random, now);
   const d = m.open(p.client, { scope: 1, name: "shelf", schema: Shelf });
@@ -150,8 +135,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   d.close();
 }
 
-// Asked before its client knows the scope: loading at once, and answered once it does. What is given is frozen, the same
-// object while nothing in it changes, with its maps and without its lists of rows; and it can be moved along, and stopped.
 {
   const p = peer(random, now, false);
   const doc = { scope: 1, name: "early", schema: Shelf };
@@ -179,7 +162,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   assert.equal(one.id, d.state.a[0].id);
   assert.equal(one.more.note, "first", "its maps are given with it");
   assert(!("parts" in one), "its lists of rows are not");
-  // Another row changes: what did not is the very same.
   void d.update((x) => void (x.a[1].label = "two"));
   run(p);
   share(p);
@@ -204,7 +186,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   d.close();
 }
 
-// Moved before its client knows the scope, it is asked where it was moved to.
 {
   const p = peer(random, now, false);
   const doc = { scope: 1, name: "moved", schema: Shelf };
@@ -226,8 +207,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   d.close();
 }
 
-// Of a tree, every node beneath one that answers is given with it, and so are the maps within each, which are asked for
-// too: by another, which holds none of them.
 {
   const Plan = m.map({ tree: m.tree(16, m.map({ name: c.string(17), more: m.map({ note: c.string(16) }) })) });
   const a = peer(random, now), b = peer(random, now);
@@ -249,7 +228,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   d.close();
 }
 
-// Records, of values and of maps, and trees, at any depth; and whose each is. A path says where, or it is no path.
 {
   const p = peer(random, now);
   const doc = { scope: 1, name: "deep", schema: Shelf };
@@ -287,8 +265,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   d.close();
 }
 
-// A text not given where the document has not come yet is not written: an empty one over it, newer, would wipe what
-// another typed in it meanwhile.
 {
   const Doc = m.map({ title: c.string(16), notes: c.text(17) });
   const a = peer(random, now), b = peer(random, now);
@@ -299,7 +275,7 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   void da.set({ notes: "what a typed" } as m.Input<typeof Doc>);
   run(a);
   clock++;
-  void db.set({ title: "hello" } as m.Input<typeof Doc>); // b has heard nothing of the document
+  void db.set({ title: "hello" } as m.Input<typeof Doc>);
   run(b);
   share(a, b);
   assert.equal(da.state.title, "hello");
@@ -307,8 +283,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   assert.equal(db.state.notes, "what a typed");
 }
 
-// A key of a record within a key let go of is let go of as a key is, not deleted, which would be for ever: so that it can
-// be set again, in the change that sets its key again or any after.
 {
   const Doc = m.map({ title: c.string(16), outer: m.record(m.map({ inner: m.record(c.number(17)) })) });
   const a = peer(random, now);
@@ -326,7 +300,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   }
   d.close();
 }
-// And one another put in it while it was let go of here, let go of by what this writes next, is too.
 {
   const Doc = m.map({ groups: m.record(m.map({ members: m.record(c.string(16)) })) });
   const a = peer(random, now), b = peer(random, now);
@@ -342,7 +315,7 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   run(b);
   share(a, b);
   clock++;
-  void da.set({ groups: { other: { members: {} } } }); // and so bob, in team let go of, is let go of too
+  void da.set({ groups: { other: { members: {} } } });
   run(a);
   share(a, b);
   assert.deepEqual(Object.keys(da.state.groups), ["other"], "team is let go of");
@@ -354,7 +327,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   assert.equal(db.state.groups.team?.members.bob, "back");
 }
 
-// And the key set again with it, here, has it as it is set: what is set again is not let go of after.
 {
   const Doc = m.map({ groups: m.record(m.map({ members: m.record(c.string(16)) })) });
   const a = peer(random, now), b = peer(random, now);
@@ -377,7 +349,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   assert.equal(db.state.groups.team?.members.bob, "mine");
 }
 
-// Concurrent edits of a character of more than one byte are of whole characters: what they make is UTF-8 still.
 {
   const Doc = m.map({ body: c.text(16) });
   const a = peer(random, now), b = peer(random, now);
@@ -396,7 +367,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   assert(["cafèê", "cafêè"].includes(da.state.body), `what they made is ${JSON.stringify(da.state.body)}`);
 }
 
-// What is asked of a scope this client may not read says so, as a question of its own does, rather than load for ever.
 {
   const a = peer(random, now);
   const Doc = m.map({ items: m.list(18, m.map({ name: c.string(16) })) });
@@ -410,8 +380,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   q.stop();
 }
 
-// What answers at once, as a record asked about does once what this client may do is known, is said after loading and
-// not before it: so what is said last is what answers, with its keys.
 {
   const a = peer(random, now);
   const Doc = m.map({ tags: m.record(c.string(16)) });
@@ -423,8 +391,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   q.stop();
 }
 
-// Each key let go of is let go of once, however many keys let go of it is within: no row is written twice in one place by
-// one change.
 {
   const Doc = m.map({ a: m.record(m.map({ b: m.record(m.map({ c: m.record(c.string(16)) })) })) });
   const p1 = peer(random, now), p2 = peer(random, now);
@@ -441,7 +407,7 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   share(p1, p2);
   const since = p1.out.length;
   clock++;
-  void d1.set({ a: { other: { b: {} } } }); // and so k4, in k2 in k1, both let go of, is let go of too
+  void d1.set({ a: { other: { b: {} } } });
   run(p1);
   for (const cells of p1.out.slice(since)) {
     const r = codec.reader(cells);
@@ -460,7 +426,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   }
 }
 
-// And what is asked of a scope this client comes to be able to read says so, as what answers comes.
 {
   const a = peer(random, now);
   const Doc = m.map({ items: m.list(18, m.map({ name: c.string(16) })) });
@@ -468,17 +433,16 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   const q = m.ask(a.client, { scope: 99, name: "doc", schema: Doc }, ["items"], {}, (f) => statuses.push(f.status));
   run(a);
   const w = codec.writer();
-  codec.putU8(w, 2); // what this client may do: read, write and call in scopes 1 and 99
+  codec.putU8(w, 2);
   codec.putBinary(w, "\0".repeat(8) + "\x01\x07" + KEY + "\x63\x07" + KEY);
   const framed = codec.writer();
   codec.putBytes(framed, codec.written(w));
   a.receive(codec.written(framed).slice());
-  drain(a); // and nothing yet that answers
+  drain(a);
   assert.deepEqual(statuses, ["denied", "loading"], "it stays denied");
   q.stop();
 }
 
-// What is taken out of a list of values in a draft, by pop, shift or splice, is as what is read there: a copy, to change.
 {
   const Doc = m.map({ items: m.list(16, c.json<{ count: number }>(16)) });
   const a = peer(random, now);
@@ -491,7 +455,7 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
     try {
       d.update((draft) => {
         const x = take(draft.items as { count: number }[])!;
-        x.count = 99; // as an item read there can be
+        x.count = 99;
       }).catch((e) => (failed = e));
     } catch (e) {
       failed = e;
@@ -502,7 +466,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   assert.deepEqual(d.state.items, [{ count: 3 }]);
 }
 
-// What is asked about and stopped by what answers at once, as it is asked, is stopped: every question with it.
 {
   const a = peer(random, now, false);
   let made = 0, stopped = 0;
@@ -518,15 +481,12 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
     statuses.push(f.status);
     if (f.status === "denied") q.stop();
   });
-  admit(a); // and so it is asked, and denied at once
+  admit(a);
   run(a);
   assert(statuses.includes("denied"), `said ${statuses}`);
   assert(made > 0 && stopped === made, `${made} asked and ${stopped} stopped`);
 }
 
-// A write refused, its row taken back from the writer, and another of the writer's taken that put a map in that row: the
-// writer's next write lets go of nothing that other write put there, which the node took. Here a map within the document,
-// whose row's id is the same for ever: deleted, nobody could ever set it again. (Claude reviewer's client hunt 2b, 1.)
 {
   const Board = board();
   const a = peer(random, now), b = peer(random, now);
@@ -550,7 +510,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
     return out;
   };
   const swallow = (p: Promise<void>) => void p.catch(() => {});
-  // Three writes on their way: the first makes the document's row, the second puts meta in it, the third a number.
   a.holding = true;
   swallow(da.update((d: any) => void (d.title = "a")));
   run(a);
@@ -561,10 +520,8 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   a.holding = false;
   const [w1, w2, w3] = a.held.splice(0);
   assert(w1 && w2 && w3, "three writes");
-  // The node refuses the first and the third, the right to write having ended as they came, and takes the second.
   take(a, w2.cells);
   ack(a, w3.seq, [w1.seq, w3.seq]);
-  // And a writes again, of its title only.
   const since = a.out.length;
   swallow(da.update((d: any) => void (d.title = "again")));
   run(a);
@@ -579,8 +536,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   db.close();
 }
 
-// Keys let go of cost a write nothing, however many there are, but those something was put in meanwhile, which it empties.
-// (Claude reviewer's client hunt 2b, 2.)
 {
   const Board = board();
   const a = peer(random, now), b = peer(random, now);
@@ -605,7 +560,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   });
   run(a);
   assert.equal(m._sizes(da).stuffed, 0, "the next write goes over keys let go of with nothing in them");
-  // One of them, given a pet by b, which had not heard yet that it was let go of: emptied by a's next write.
   const mine = b.out.length;
   void db.update((d: any) => void d.people.p7.pets.push({ name: "rex" }));
   run(b);
@@ -621,8 +575,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   db.close();
 }
 
-// A write that throws part way is undone: markers no item has, which it let go of in what it wrote, are still in the text,
-// and still known to be let go of by the next. (Claude reviewer's client hunt 2b, 3.)
 {
   const Board = board();
   const a = peer(random, now), b = peer(random, now);
@@ -637,7 +589,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   });
   run(a);
   for (const cells of a.out) hear(b, cells);
-  // Both move x at once, each elsewhere: one of the two markers they make is no one's.
   const sa = a.out.length, sb = b.out.length;
   void da.update((d: any) => void d.tasks.push(d.tasks.shift()));
   run(a);
@@ -647,7 +598,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   for (let k = sa; k < a.out.length; k++) hear(b, a.out[k]);
   for (let k = sb; k < b.out.length; k++) hear(a, b.out[k]);
   assert(m._sizes(da).garbage > 0, "no marker is no one's: the test does not test");
-  // An item added with notes longer than an edit may be: the write throws part way, and is undone.
   let threw = false;
   try {
     void da.update((d: any) => void d.tasks.push({ title: "w", notes: "n".repeat(2 << 20), tags: [], steps: [], plan: {} }));
@@ -664,8 +614,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   db.close();
 }
 
-// An observer that throws as a write is made says nothing of the write, which is made, and will be sent: what it threw is
-// thrown on a turn of its own, not from set, which would have whoever set take the write for not made.
 {
   const Board = board();
   const a = peer(random, now);
@@ -677,7 +625,6 @@ const Shelf = m.map({ a: m.list(16, Item), A: m.list(17, Item), keys: m.record(c
   let done: Promise<void> | undefined;
   assert.doesNotThrow(() => (done = da.set({ title: "t" } as any)), "set threw what its observer threw");
   assert(done instanceof Promise);
-  // Thrown on a turn of its own, which comes once this one is over.
   const thrown: unknown[] = [];
   const catcher = (e: unknown) => void thrown.push(e);
   process.on("uncaughtException", catcher);

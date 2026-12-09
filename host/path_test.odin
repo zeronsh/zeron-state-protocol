@@ -26,10 +26,6 @@ sink_here :: proc(sp: ^Space, call: u64, from: Caller, scope: zsp.Scope, first: 
 	return &sink, .Cancelled
 }
 
-// Someone on the path rewrites where one of B's packets came from, to a third party's address. The packet is B's own,
-// sealed, and new, so A takes it in; but A sends that address only a check and what that packet earned it, three times
-// itself, rather than all it has for B; goes back to B, which the check never reaching B leaves unproven; and B gets all.
-// Before, A sent there everything until B was next heard, and B, hearing nothing, said nothing.
 @(test)
 a_link_goes_only_where_it_is_proven_to_reach :: proc(t: ^testing.T) {
 	w: World
@@ -63,7 +59,7 @@ a_link_goes_only_where_it_is_proven_to_reach :: proc(t: ^testing.T) {
 	at, _ := net.bound_endpoint(victim)
 
 	buf: [pipe.PACKET_MAX]byte
-	b.link.want_probe = true // a Ping, of B's own
+	b.link.want_probe = true
 	rewritten := pipe.link_output(b.link, buf[:], now_us())
 	size := len(rewritten)
 	testing.expect(t, size > 0)

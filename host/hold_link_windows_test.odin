@@ -4,27 +4,23 @@ package host
 import win32 "core:sys/windows"
 import "core:time"
 
-// A link at `link` to `target`, for a test: whether it could be made.
 @(private)
 link_for_test :: proc(target, link: string) -> bool {
 	SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE :: 0x2
 	return bool(win32.CreateSymbolicLinkW(win32.utf8_to_wstring(link, context.temp_allocator), win32.utf8_to_wstring(target, context.temp_allocator), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
 }
 
-// A file made read-only, for a test, as Windows marks one: whether it could be.
 @(private)
 read_only_for_test :: proc(path: string) -> bool {
 	name := win32.utf8_to_wstring(path, context.temp_allocator)
 	return bool(win32.SetFileAttributesW(name, win32.GetFileAttributesW(name) | win32.FILE_ATTRIBUTE_READONLY))
 }
 
-// Whether a file is writable by its owner.
 @(private)
 writable_for_test :: proc(path: string) -> bool {
 	return win32.GetFileAttributesW(win32.utf8_to_wstring(path, context.temp_allocator)) & win32.FILE_ATTRIBUTE_READONLY == 0
 }
 
-// Whether a file or directory is marked read-only still; and marks it so no longer.
 @(private)
 read_only_still_for_test :: proc(path: string) -> bool {
 	return win32.GetFileAttributesW(win32.utf8_to_wstring(path, context.temp_allocator)) & win32.FILE_ATTRIBUTE_READONLY != 0
@@ -36,12 +32,9 @@ not_read_only_for_test :: proc(path: string) {
 	win32.SetFileAttributesW(name, win32.GetFileAttributesW(name) & ~win32.FILE_ATTRIBUTE_READONLY)
 }
 
-// What a lock is held by, for a test: its file's opening.
 @(private)
 Opening :: win32.HANDLE
 
-// The opening a lock is held by, had again, for a test: as a process given it has it, and anything that looks at what
-// this process has open may have it a moment.
 @(private)
 opening_for_test :: proc {
 	opening_of_dir_for_test,
@@ -70,10 +63,6 @@ opening_close_for_test :: proc(o: Opening) {
 	win32.CloseHandle(o)
 }
 
-// A file opened to be read, for a test, as another process opens one by default: letting others read and write it,
-// but not delete it, nor put another in its place. Asked of the system, not of core:os, whose share mode is its own
-// and is not that: Odin's os.open shares delete as well from odin-lang/Odin#8596 (after dev-2026-12), and a file it
-// holds no longer keeps a replacement out.
 @(private)
 held_for_test :: proc(path: string) -> (held: Opening, ok: bool) {
 	name := win32.utf8_to_wstring(path, context.temp_allocator)
@@ -81,11 +70,6 @@ held_for_test :: proc(path: string) -> (held: Opening, ok: bool) {
 	return held, held != win32.INVALID_HANDLE_VALUE
 }
 
-// A file held as a reader holds one while it reads it (held_for_test): for a moment by the clock, not a sleep, and run
-// meanwhile above the machine's other work, so that the moment is one however busy the machine is. A thread woken from
-// a sleep is given no boost on Windows, and where every core is busy runs only once one comes free: a reader that held
-// a file over a sleep of 1 ms held it for tens of milliseconds there, half the time; and one put off while it held it
-// held it as long, seconds where 160 threads spun on 20 cores.
 @(private)
 held_a_moment_for_test :: proc(path: string) {
 	me := win32.GetCurrentThread()
@@ -99,7 +83,6 @@ held_a_moment_for_test :: proc(path: string) {
 	win32.SetThreadPriority(me, was)
 }
 
-// Whether no node is starting in a directory, nor any command holding it a while: without waiting for one that is.
 @(private)
 start_free_for_test :: proc(dir: string) -> bool {
 	name := win32.utf8_to_wstring(file_in(dir, START_FILE), context.temp_allocator)

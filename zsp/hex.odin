@@ -2,9 +2,6 @@ package zsp
 
 import "base:runtime"
 
-// Hex text, as keys and ids are written, to its bytes: false if it is not hex, of whole bytes. Of our own, as
-// core:encoding/hex's decode said so by a bool in dev-2026-11 and by an error since (dev-2026-11a, dev-2026-12),
-// and code here builds with either.
 hex_decode :: proc(text: []byte, allocator := context.allocator) -> (bytes: []byte, ok: bool) {
 	if len(text) % 2 != 0 {
 		return nil, false

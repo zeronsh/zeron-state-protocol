@@ -9,11 +9,6 @@ import "core:thread"
 import "core:time"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 
-// On Windows a wait for a time is a high-resolution timer's, where the system has one (Windows 10 1803 and later), and
-// otherwise the completion port's, in whole milliseconds (odinlibs' nbio/PATCHES.md). A loop on a thread that sets
-// nbio.timer_fallback before it is made has none, as on a system that has none.
-
-// How late timeouts of `d` fire on this thread's loop, made one at a time, at the median.
 @(private = "file")
 late_by :: proc(t: ^testing.T, d: time.Duration, n := 40) -> time.Duration {
 	late := make([]time.Duration, n, context.temp_allocator)
@@ -31,19 +26,6 @@ late_by :: proc(t: ^testing.T, d: time.Duration, n := 40) -> time.Duration {
 	return late[n / 2]
 }
 
-// A loop has a high-resolution timer, and timeouts of 2 ms fire within 8 ms of their time at the median, while another
-// loop is busy; by the port's wait (on a loop without a timer) they fire some 14 ms late, on a system's clock left as
-// it is. Measured on Windows 11, the timer fires on the half millisecond, 0.5 ms late, and some 4 ms late on a machine
-// whose every CPU is busy; one for less than a millisecond may fire some milliseconds late.
-//
-// Each of its threads runs above the machine's other work (raise_for_timing), the control's too. Where every core is
-// busy with threads of their priority, none of them runs once woken until a quantum ends: neither a loop's, for its
-// timer's packet or its datagram's completion on its port, nor, on Windows Server, the control's. On GitHub's runners
-// (4 cores), with 8 threads spinning, unraised, the loop's 2 ms timeouts were 52 to 55 ms late at the median, the
-// control's waits as late, and the busy loop's turns up to 65 ms apart (124 ms with 16 spinning); raised, each 0.53 ms
-// late, and the turns under 0.1 ms apart. Unraised, what was timed was the machine's load, and how it fell: under the
-// suite there the timeouts were once 68 ms late where the control was 0.56 ms; and under a loaded suite on WING-PC the
-// busy loop did not go at all while they were timed, in 7 runs of 12 ("not busy meanwhile: 0 reads").
 @(test)
 loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	Busy :: struct {
@@ -51,8 +33,6 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 		went:         int,
 	}
 	b: Busy
-	// Begun raised, as raise_for_timing raises a thread (THREAD_PRIORITY_HIGHEST): raised only once it runs, it was
-	// first run 1.3 s after it was started, with 16 threads spinning on GitHub's runners, and 4 s with 40 on WING-PC.
 	other := thread.create_and_start_with_poly_data(&b, proc(b: ^Busy) {
 		if nbio.acquire_thread_event_loop() != nil {
 			sync.atomic_store(&b.failed, true)
@@ -125,9 +105,6 @@ loop_times_waits_finer_than_its_port :: proc(t: ^testing.T) {
 	testing.expectf(t, fine < saw.median + 8 * time.Millisecond, "timeouts of 2 ms fired %v late at the median by the timer, beside a busy loop, where a thread sleeping meanwhile woke %v late (%v at worst; and %v by the port alone)", fine, saw.median, saw.worst, c.late)
 }
 
-// A loop without a timer, as on a system that has none: its waits are the port's, rounded up to whole milliseconds,
-// and so are what it is (a timeout of 250 µs fires a millisecond or more after it is made); thousands of timeouts each
-// fire once and none early; and with nothing due it is woken by nothing.
 @(test)
 loop_without_a_timer_waits_by_its_port :: proc(t: ^testing.T) {
 	Coarse :: struct {
@@ -222,23 +199,13 @@ loop_without_a_timer_waits_by_its_port :: proc(t: ^testing.T) {
 	testing.expectf(t, c.woke == 1, "a loop with nothing due woke %d times in 200 ms for one datagram", c.woke)
 }
 
-// A loop woken by APCs, as upstream's was, and as one is where the system cannot give it the event it is woken by
-// (nbio.wake_fallback; nbio/PATCHES.md, "A wake from another thread, late where every core is busy"): another thread
-// says something and wakes it, again and again, as the loop's thread looks for it and ticks until it is said, and no
-// wake is lost, the one sent before the loop sleeps neither. A guard counts each time the loop sleeps on what was said
-// for 100 ms as a lost wake, and wakes it.
-//
-// The loop's thread and the one that says and wakes run above the machine's other work, from their making (see
-// raise_for_timing): a thread woken by an APC is given no boost, and on GitHub's runners, busy with the rest of the
-// suite, the guard counted 6 of 2,000 such wakes, late, as lost, as it did upstream's (nbio/PATCHES.md). So too one that
-// said something and was put off, a quantum on Windows Server, before it woke the loop.
 @(test)
 loop_woken_by_apcs_loses_no_wake :: proc(t: ^testing.T) {
 	N :: 2_000
 	Said :: struct {
 		loop:                ^nbio.Event_Loop,
 		ready, by_apc:       bool,
-		said:                bool, // said, and not yet seen
+		said:                bool,
 		seen, lost:          int,
 		done, failed, ended: bool,
 	}

@@ -4,17 +4,15 @@ package pipe
 import "core:math/rand"
 import "core:testing"
 
-// Two links, the first's packets going where its Path says, the second's coming from where it is (or where someone on
-// the path rewrites them to come from). What goes elsewhere than the second's address is counted and lost.
 @(private = "file")
 Moving :: struct {
 	using n:   Net,
 	path:      Path,
-	at:        Address, // where the second link is
-	seen_as:   Address, // where its packets seem to come from; `at` unless rewritten
-	elsewhere: int, // bytes the first sent anywhere but `at`
-	from_there: int, // bytes that seemed to come from somewhere it was not, to the first
-	mute:      bool, // what the second sends goes nowhere
+	at:        Address,
+	seen_as:   Address,
+	elsewhere: int,
+	from_there: int,
+	mute:      bool,
 	queue:     [dynamic]Moved,
 }
 
@@ -22,7 +20,7 @@ Moving :: struct {
 Moved :: struct {
 	at:    Time,
 	to:    int,
-	from:  Address, // to the first: where it seems to come from; to the second: where it was sent
+	from:  Address,
 	bytes: [dynamic]byte,
 }
 
@@ -122,8 +120,6 @@ moving_destroy :: proc(m: ^Moving) {
 	net_destroy(&m.n)
 }
 
-// The peer moves, as when a NAT on the way maps it anew: the link checks where it is heard from now, sends there only what
-// that earned until the check is answered, and then goes on there, losing nothing it was given.
 @(test)
 link_follows_a_peer_that_moves :: proc(t: ^testing.T) {
 	m: Moving
@@ -133,14 +129,14 @@ link_follows_a_peer_that_moves :: proc(t: ^testing.T) {
 	sent: [dynamic]byte
 	defer delete(sent)
 	moved := address_v4(198, 51, 100, 7, 51000)
-	m.at, m.seen_as = moved, moved // and what is on its way to where it was is lost
+	m.at, m.seen_as = moved, moved
 	start := m.now
 	proven := Time(0)
 	for i := 0; m.now - start < 5000 * MS; i += 1 {
 		chunk: [1000]byte
 		chunk[0] = byte(i)
 		link_write(a, 0, chunk[:])
-		link_write(&m.links[1], 0, {byte(i)}) // the peer says something too, as from where it is now
+		link_write(&m.links[1], 0, {byte(i)})
 		append(&sent, ..chunk[:])
 		until := m.now + 50 * MS
 		for m.now < until && moving_step(&m) {
@@ -156,10 +152,6 @@ link_follows_a_peer_that_moves :: proc(t: ^testing.T) {
 	testing.expect(t, string(m.n.got[1][len(m.n.got[1]) - len(sent):]) == string(sent[:]))
 }
 
-// Someone on the path rewrites where the peer's packets come from, to a third party's address, all of them for a while:
-// the link sends there no more than three times what seemed to come from there, a check among it, and gives up nothing:
-// what it would have sent there it sends again once the peer is heard from where it is. Then the third party's address
-// is let go of at once, the peer's having been proven.
 @(test)
 link_sends_an_unproven_address_little :: proc(t: ^testing.T) {
 	m: Moving
@@ -188,9 +180,6 @@ link_sends_an_unproven_address_little :: proc(t: ^testing.T) {
 	testing.expect(t, string(m.n.got[1][len(m.n.got[1]) - len(sent):]) == string(sent[:]))
 }
 
-// The peer moves onto a far slower path, as from a network nearby to one through a satellite: the check takes longer to
-// be answered than the path's timeout, of the path before, and the link goes back meanwhile; but the answer, when it
-// comes, proves where the check went, and the link goes there, losing nothing it was given.
 @(test)
 link_follows_a_peer_onto_a_slower_path :: proc(t: ^testing.T) {
 	m: Moving
@@ -201,7 +190,7 @@ link_follows_a_peer_onto_a_slower_path :: proc(t: ^testing.T) {
 	defer delete(sent)
 	moved := address_v4(198, 51, 100, 8, 52000)
 	m.at, m.seen_as = moved, moved
-	m.delay = 750 * MS // a round trip of 1.5 s, where it was 40 ms
+	m.delay = 750 * MS
 	start := m.now
 	proven := Time(0)
 	for i := 0; m.now - start < 30_000 * MS; i += 1 {
@@ -224,10 +213,6 @@ link_follows_a_peer_onto_a_slower_path :: proc(t: ^testing.T) {
 	testing.expectf(t, string(m.n.got[1][len(m.n.got[1]) - len(sent):]) == string(sent[:]), "%v of %v", len(m.n.got[1]), len(sent))
 }
 
-// A peer that would have the link turn on someone else: it has one packet of its own seem to come from a third party's
-// address, and then says, from its own, that it had all the link ever sent, the check that went to the third party among
-// it, whose number it can tell in advance. That proves nothing: only the check's nonce, said back from where it went,
-// proves where. The third party is sent no more than the packet earned, and the link stays where the peer is.
 @(test)
 link_is_not_turned_by_acknowledging_a_check_it_never_had :: proc(t: ^testing.T) {
 	m: Moving
@@ -236,7 +221,7 @@ link_is_not_turned_by_acknowledging_a_check_it_never_had :: proc(t: ^testing.T) 
 	a, b := &m.links[0], &m.links[1]
 	real := m.at
 	victim := address_v4(203, 0, 113, 66, 80)
-	m.seen_as = victim // one packet of the peer's, from the victim
+	m.seen_as = victim
 	b.want_probe = true
 	for moving_step(&m) && m.path.address != victim {
 	}
@@ -244,7 +229,6 @@ link_is_not_turned_by_acknowledging_a_check_it_never_had :: proc(t: ^testing.T) 
 	from_victim := m.from_there
 	for m.path.checked == 0 && moving_step(&m) {
 	}
-	// The peer says, from its own address, that it had every packet the link ever sent, the check among them.
 	for n in a.sent_base ..< link_next(a) {
 		range_add(&b.seen, n)
 	}
@@ -253,7 +237,6 @@ link_is_not_turned_by_acknowledging_a_check_it_never_had :: proc(t: ^testing.T) 
 	if forged := link_output(b, buf[:], m.now); testing.expect(t, forged != nil) {
 		moving_send(&m, 0, real, forged)
 	}
-	// And then says nothing more, while the link has much to send: to wherever it takes the peer to be.
 	m.mute = true
 	for _ in 0 ..< 20 {
 		link_write(a, 0, make([]byte, 4000, context.temp_allocator))
@@ -265,8 +248,6 @@ link_is_not_turned_by_acknowledging_a_check_it_never_had :: proc(t: ^testing.T) 
 	testing.expectf(t, m.elsewhere <= 3 * from_victim, "%v bytes sent to the victim, where %v seemed to come from", m.elsewhere, from_victim)
 }
 
-// A peer that would have the link turn on someone else guesses the check's answer: it says back a nonce it never had, as
-// though from the victim. A guess proves nothing: only the nonce drawn for the check, which went to the victim alone.
 @(test)
 link_is_not_turned_by_a_guessed_answer :: proc(t: ^testing.T) {
 	m: Moving
@@ -300,8 +281,6 @@ link_is_not_turned_by_a_guessed_answer :: proc(t: ^testing.T) {
 	testing.expectf(t, m.elsewhere <= 3 * from_victim, "%v bytes sent to the victim, where %v seemed to come from", m.elsewhere, from_victim)
 }
 
-// The right nonce, said back from somewhere the check did not go, as by a peer that had it from the victim, or from
-// someone on the victim's path: it proves nothing of the victim. Only an answer from where the check went proves that.
 @(test)
 link_is_not_turned_by_an_answer_from_elsewhere :: proc(t: ^testing.T) {
 	m: Moving
@@ -318,11 +297,11 @@ link_is_not_turned_by_an_answer_from_elsewhere :: proc(t: ^testing.T) {
 	from_victim := m.from_there
 	for m.path.checked == 0 && moving_step(&m) {
 	}
-	b.answer_due = a.check_nonce // the very nonce, though it never came here
+	b.answer_due = a.check_nonce
 	b.want_probe = true
 	buf: [PACKET_MAX]byte
 	if answer := link_output(b, buf[:], m.now); testing.expect(t, answer != nil) {
-		moving_send(&m, 0, real, answer) // from the peer's own address, not the victim's
+		moving_send(&m, 0, real, answer)
 	}
 	m.mute = true
 	for _ in 0 ..< 20 {

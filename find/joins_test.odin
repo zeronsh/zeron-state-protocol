@@ -5,11 +5,6 @@ import "core:fmt"
 import "core:testing"
 import "../zsp"
 
-// Joins nested through a row that every row refers to, itself among them: asked row by row, each level asks again of
-// every referrer of the hub, and a question of 64 bytes took 32 s in one finder_run at depth 3, and one of 82 bytes,
-// joins under an And with no costly leaf, 12.8 s (Claude reviewer 3's HIGH-A and HIGH-B). Found a part at a time, each
-// join once, no turn does more than EVAL_STEP's work, but for one part of what the index says at once, and the answer
-// is the one found all at once, set by set.
 @(test)
 joins_through_a_hub_are_found_a_little_at_a_time :: proc(t: ^testing.T) {
 	w: World
@@ -50,8 +45,6 @@ joins_through_a_hub_are_found_a_little_at_a_time :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, zsp.node_write(&w.node, cells[:]))
 	}
-	// depth × [Back(Id 19 of scope 1, at least one), Ref(Id 19 to scope 1)], ending in `last`: under an And with the
-	// hub's id, where `ids`.
 	ask :: proc(depth: int, ids: bool, hub: zsp.Id, last: proc(q: ^[dynamic]byte)) -> []byte {
 		q := make([dynamic]byte, context.temp_allocator)
 		zsp.write_varint(&q, 1)
@@ -80,9 +73,8 @@ joins_through_a_hub_are_found_a_little_at_a_time :: proc(t: ^testing.T) {
 		zsp.write_bytes(q, transmute([]byte)string(", zz"))
 	}
 	none :: proc(q: ^[dynamic]byte) {
-		append(q, u8(Op.Not), u8(Op.Exists), u8(Kind.Bytes), 18, 0) // which no row has: what the index says alone
+		append(q, u8(Op.Not), u8(Op.Exists), u8(Kind.Bytes), 18, 0)
 	}
-	// The columns made first.
 	client_ask(t, &c, 1, ask(1, false, hub, has))
 	for !finder_run(&f, 1 << 16) {
 	}
@@ -104,7 +96,6 @@ joins_through_a_hub_are_found_a_little_at_a_time :: proc(t: ^testing.T) {
 					break
 				}
 			}
-			// What it holds for, found all at once and set by set, as a check.
 			l: ^Live
 			for x in f.live {
 				if x.id == id {
@@ -120,11 +111,8 @@ joins_through_a_hub_are_found_a_little_at_a_time :: proc(t: ^testing.T) {
 			a := c.answers[id]
 			testing.expectf(t, a.flags & 4 == 0 && a.total == want.count, "depth %d, kind %d: answered %d (flags %x), not %d", depth, kind, a.total, a.flags, want.count)
 			testing.expectf(t, want.count > 0, "depth %d, kind %d: a question that holds for nothing shows little", depth, kind)
-			// A turn's work is EVAL_STEP's, but for the one part of what the index says at once that may follow, which
-			// is no more than the rows of the scope.
 			testing.expectf(t, most <= EVAL_STEP + ROWS + 1, "depth %d, kind %d: %d work in one turn", depth, kind, most)
 			fmt.printfln("depth %d, kind %d: %d turns, at most %d work in one", depth, kind, turns, most)
-			// And the hub changed, which every row reaches: asked again, or found afresh, still within a turn's work.
 			text := fmt.tprintf("a text longer than a key, the hub, changed %d, zz", id)
 			testing.expect(t, zsp.node_write(&w.node, {{row = hub, slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)text}}))
 			most, turns = 0, 0
@@ -146,9 +134,6 @@ joins_through_a_hub_are_found_a_little_at_a_time :: proc(t: ^testing.T) {
 	}
 }
 
-// A row many refer to that keeps being written: a question through it must still be brought up to date within a bounded
-// number of turns, both when the writes are to a slot the question does not use (zero restarts, bounded every turn) and
-// when they are to a slot it does use (bounded turns, at most one overshoot after two restarts).
 @(test)
 changing_hub_is_brought_up_to_date :: proc(t: ^testing.T) {
 	w: World
@@ -187,7 +172,6 @@ changing_hub_is_brought_up_to_date :: proc(t: ^testing.T) {
 			{row = id, slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)text},
 		}))
 	}
-	// Back/Ref x 3 over Has(slot 16, ", zz").
 	q := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&q, 1)
 	for _ in 0 ..< 3 {
@@ -210,7 +194,6 @@ changing_hub_is_brought_up_to_date :: proc(t: ^testing.T) {
 	client_hear(t, &c)
 	testing.expectf(t, c.answers[1].total == 0, "initially answered %d, not 0", c.answers[1].total)
 
-	// 1) Hub's slot 16 gets ", zz", then slot 17 (which the question does not use) is written every turn.
 	hit := "a text longer than a key, hub now matches, zz"
 	testing.expect(t, zsp.node_write(&w.node, {{row = hub, slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)hit}}))
 	most, turns := 0, 0
@@ -228,7 +211,6 @@ changing_hub_is_brought_up_to_date :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, c.answers[1].total == 1, "unrelated writes on hub: answered %d after %d turns, not 1", c.answers[1].total, turns)
 	testing.expectf(t, most <= EVAL_STEP + CHANGED_STEP + ROWS + 1, "unrelated writes on hub: %d work in one turn", most)
-	// Further writes to the unused slot do no re-asking or job work.
 	worked_before := f.worked
 	for i in 0 ..< 10 {
 		other := fmt.tprintf("still unrelated %d", i)
@@ -237,8 +219,6 @@ changing_hub_is_brought_up_to_date :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, f.worked == worked_before, "unused slot writes did %d work", f.worked - worked_before)
 
-	// 2) Hub's slot 16 (which the question DOES use) is written every turn, removing ", zz": still brought up to date
-	// within bounded turns, and then back to 1 when ", zz" is continuously written.
 	turns = 0
 	for turns < 64 {
 		miss := fmt.tprintf("a text longer than a key, hub misses %d", turns)
@@ -270,8 +250,6 @@ changing_hub_is_brought_up_to_date :: proc(t: ^testing.T) {
 	testing.expectf(t, c.answers[1].total == want.count, "answered %d, pred_rows says %d", c.answers[1].total, want.count)
 }
 
-// A finished job whose changed set takes more than one turn's budget keeps its rows and carries the remaining changed
-// rows forward into later turns rather than dropping the job and rescanning from scratch.
 @(test)
 finished_job_carries_changed_rows_across_turns :: proc(t: ^testing.T) {
 	w: World
@@ -304,7 +282,6 @@ finished_job_carries_changed_rows_across_turns :: proc(t: ^testing.T) {
 			{row = id, slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)text},
 		}))
 	}
-	// Or of 16 Has needles on slot 16: each row costs 17 work in both eval_step and pred_holds_within.
 	q := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&q, 1)
 	append(&q, u8(Op.Or))
@@ -318,7 +295,6 @@ finished_job_carries_changed_rows_across_turns :: proc(t: ^testing.T) {
 	zsp.write_varint(&q, 10)
 	append(&q, 0)
 
-	// Build the column first.
 	warm := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&warm, 1)
 	append(&warm, u8(Op.Exists), u8(Kind.Bytes), 16, 0, 0, 0, 0)
@@ -331,10 +307,7 @@ finished_job_carries_changed_rows_across_turns :: proc(t: ^testing.T) {
 
 	asked_before := f.asked
 	client_ask(t, &c, 2, q[:])
-	// First turn begins the job.
 	testing.expect(t, !finder_run(&f, 1 << 16))
-	// While the job is mid-eval, change 200 rows: 200 * 17 = 3400 work > EVAL_STEP (2048), so draining changed
-	// must span multiple turns.
 	for i in 0 ..< 200 {
 		text := fmt.tprintf("a text longer than a key, edited %d%s", i, ", za" if i < 50 else "")
 		testing.expect(t, zsp.node_write(&w.node, {{row = ids[i], slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)text}}))
@@ -351,9 +324,6 @@ finished_job_carries_changed_rows_across_turns :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, c.answers[2].total == 50, "answered %d, not 50", c.answers[2].total)
-	// Without carrying j.rows and j.changed across turns, draining would drop the job and rescan all 1000 rows again.
 	testing.expectf(t, f.asked - asked_before == ROWS, "asked %d rows, expected %d (job was dropped)", f.asked - asked_before, ROWS)
 	testing.expectf(t, most <= EVAL_STEP + CHANGED_STEP + ROWS + 1, "%d work in one turn", most)
 }
-
-

@@ -1,6 +1,5 @@
 --!strict
 --!native
--- Questions, as tables to be composed, and as the bytes a node reads: SPEC.md 15.
 
 local codec = require("./codec")
 
@@ -8,17 +7,16 @@ local BYTES, FOLD, NUMBER, BOOL, ID, WORDS, CREATED, MODIFIED, ORDER, AUTHOR = 1
 local SUM, MIN, MAX, COUNT, FACET = 1, 2, 3, 4, 5
 
 export type Columns = { [string]: { read slot: number, read is: string } }
--- A condition: made by the functions below, and put together with all, any and none.
 export type Where = { read op: string, read [number]: any }
 
 export type Match = {
-	any: boolean?, -- one of the words will do
-	phrase: boolean?, -- in a row
-	prefix: boolean?, -- the last may be only begun
-	inside: boolean?, -- they may be parts of words
-	typos: number?, -- letters that may be wrong in each: 1 to 3
+	any: boolean?,
+	phrase: boolean?,
+	prefix: boolean?,
+	inside: boolean?,
+	typos: number?,
 }
-export type Total = { read [number]: any } -- { "sum", column }, or min, max, count; or { "facet", column, how many: 100 }
+export type Total = { read [number]: any }
 
 local ask = {}
 
@@ -35,18 +33,15 @@ end
 function ask.none(w: Where): Where
 	return where("none", w)
 end
--- A value that is this, whatever the case of text; and one of these.
 function ask.is(column: string, value: any): Where
 	return where("is", column, value)
 end
 function ask.among(column: string, values: { any }): Where
 	return where("among", column, values)
 end
--- Byte for byte.
 function ask.exactly(column: string, value: any): Where
 	return where("exactly", column, value)
 end
--- From one to the other, both included. Either may be nil.
 function ask.between(column: string, lo: any, hi: any): Where
 	return where("between", column, lo, hi)
 end
@@ -74,7 +69,6 @@ end
 function ask.ids(of: { string }): Where
 	return where("ids", of)
 end
--- That refers to a row of a scope that …, by a column of row ids; and that is referred to by so many that ….
 function ask.refers(column: string, scope: number, to: Where, columns: Columns?): Where
 	return where("refers", column, scope, to, columns)
 end
@@ -84,14 +78,10 @@ end
 
 table.freeze(ask)
 
--- ---------------------------------------------------------------- as bytes
-
 type Writing = { w: codec.Writer, columns: Columns, tag: (string) -> string, scope_tag: (number, string) -> string }
 
 local KINDS: { [string]: number } = { string = FOLD, text = FOLD, number = NUMBER, boolean = BOOL, id = ID, row = ID, bytes = BYTES }
 
--- A column by its name in the table; "@created" and "@modified"; or name.path, into JSON, with what is wanted of
--- it after a colon, as in meta.size:number, where no value says.
 local function find(x: Writing, name: string): (number, string, string?)
 	if name == "@created" then
 		return -1, "", "created"
@@ -129,7 +119,6 @@ local function put_column(x: Writing, kind: number, slot: number, path: string)
 	codec.put_bytes(x.w, path)
 end
 
--- Writes a column, read as a kind of value, and says which.
 local function column(x: Writing, name: string, value: any, want: number?): number
 	local slot, path, is = find(x, name)
 	if is == "created" or is == "modified" then
@@ -211,7 +200,6 @@ function put_where(x: Writing, c: Where)
 		end
 	elseif op == "begins" or op == "contains" then
 		codec.put_u8(w, if op == "begins" then 6 else 7)
-		-- A column of bytes is compared byte for byte; any other as text, without case or marks.
 		local _, _, is = find(x, a)
 		column(x, a, b, if is == "bytes" then BYTES else FOLD)
 		codec.put_bytes(w, b)
@@ -219,7 +207,6 @@ function put_where(x: Writing, c: Where)
 		codec.put_u8(w, 8)
 		column(x, a, nil)
 	elseif op == "list" then
-		-- A list is named by a string, as its tag is made of one: else it is refused here, before anything is asked.
 		if type(a) ~= "string" then
 			error("a list's name is a string", 0)
 		end
@@ -270,11 +257,10 @@ export type Question = {
 	scope: number,
 	table: Columns,
 	where: Where?,
-	-- "best", "newest", "oldest", a column, or one after a minus for the greatest first: in order of weight.
 	order: { string }?,
 	offset: number?,
-	limit: number?, -- 50
-	from_end: boolean?, -- offset and limit count back from the end
+	limit: number?,
+	from_end: boolean?,
 	totals: { [string]: Total }?,
 }
 
@@ -294,7 +280,6 @@ local READ: { [number]: (string) -> any } = {
 }
 READ[CREATED], READ[MODIFIED] = READ[NUMBER], READ[NUMBER]
 
--- The question, and its totals in the order they will be answered in.
 local function write(q: Question, scope_tag: (number, string) -> string): (string, { Told })
 	local w = codec.writer()
 	local x: Writing = {

@@ -13,10 +13,6 @@ foreign iphlpapi {
 	CancelMibChangeNotify2 :: proc(handle: win32.HANDLE) -> u32 ---
 }
 
-// What tells the host that this machine's IPv6 addresses changed: NotifyUnicastIpAddressChange, which Windows calls on
-// a thread of its own for each one made, let go of, or changed (its DadState among it: deprecated, tentative, settled).
-// That thread only says so, and wakes the loop, which reads the system afresh (udp_v6) as links next run. Nothing runs
-// while nothing changes. CancelMibChangeNotify2 returns once no call of it is under way, nor will be.
 @(private)
 V6_Watch :: struct {
 	handle: win32.HANDLE,
@@ -28,7 +24,6 @@ v6_watch_open :: proc(h: ^Host) {
 	v6_watch_open_as(h, false)
 }
 
-// With initial, Windows calls once at once, as though they changed: for tests, which can change none.
 @(private)
 v6_watch_open_as :: proc(h: ^Host, initial: bool) {
 	w := &h.udp.watch

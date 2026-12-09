@@ -1,6 +1,3 @@
-// Builds what a browser loads: dist/zsp.js, the worker it starts, and the node, side by side, as each finds the next by
-// its own URL. `node build.ts [--test]`: with --test, the browser tests too, unminified.
-
 import { build } from "esbuild";
 import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -9,8 +6,6 @@ import { gzipSync } from "node:zlib";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const test = process.argv.includes("--test");
-// Into dist, or with --out, wherever it says: as the browser tests each build their own, so that one run's build never
-// cuts short what another's browser is loading.
 const at = process.argv.indexOf("--out");
 const out = at >= 0 ? process.argv[at + 1] : join(here, "dist");
 mkdirSync(out, { recursive: true });

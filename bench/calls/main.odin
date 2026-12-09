@@ -1,24 +1,3 @@
-/*
-What a call's round trip costs, by the way it goes: run by bench/calls.py (./x bench calls), which starts the processes
-it needs and says what this says as a table. Each mode says, on a line of standard output for each size, as JSON: the
-round trip's p50, p90, p99 and max, in µs, of `calls` calls one after another once 1,000 have warmed it; calls a second
-so; and calls a second with `window` under way at once.
-
-	inproc <calls> <window> <bytes>[+<bytes>...]
-		two clients of one host in this process, of its local space, through the host's in-memory pipes
-		(zc.local_space): one calls, the other answers (zc.serve, zc.request); and a client calling the host itself,
-		which answers in-process (host.host_serve)
-	socket <address> <token> <calls> <window> <bytes>[+<bytes>...] [<device> <row name>]
-		a client of zspd over its local WebSocket, calling zspd's own "echo" (zspd built with ZSP_BENCH), and another
-		client of it, in this process, through zspd; or, given a device, that device's "echo", by whatever path zspd
-		has to it
-	floor-serve unix|tcp <path or port>
-	clock
-		what reading the clock costs: core:time's, a system call on Linux, and host's, from the vDSO, which is not
-	floor unix|tcp <path or port> <calls> <bytes>[+<bytes>...]
-		the least a round trip between two processes can be: a blocking ping-pong of a message on a Unix or loopback TCP
-		socket, with nothing else in the way
-*/
 package calls
 
 import "core:encoding/hex"
@@ -37,8 +16,6 @@ import "../../zsp"
 
 WARM :: 1000
 
-// Each call is timed by host's clock, as the host and client read it: core:time's is a system call each time on Linux
-// (see `clock`), and would add some 0.8 µs to each.
 tick_now :: host.tick_now
 tick_since :: host.tick_since
 
@@ -110,12 +87,10 @@ number :: proc(s: string) -> int {
 	return n
 }
 
-// Calls under way at once, of those kept so: 0 for none kept so, as when profiling those one after another.
 window :: proc(s: string) -> int {
 	return 0 if s == "0" else number(s)
 }
 
-// Whether a row is to be run: all of them, unless BENCH_CALLS_ONLY names one.
 wanted :: proc(row: string) -> bool {
 	only := os.get_env("BENCH_CALLS_ONLY", context.temp_allocator)
 	return only == "" || row == only
@@ -142,7 +117,6 @@ payload_of :: proc(size: int) -> []byte {
 	return p
 }
 
-// Says a row's figures, as JSON on a line.
 report :: proc(row: string, size: int, samples: []time.Duration, sequential, pipelined: time.Duration, window: int, faults: int) {
 	slice.sort(samples)
 	us :: proc(d: time.Duration) -> f64 {return f64(d) / f64(time.Microsecond)}
@@ -160,9 +134,6 @@ report :: proc(row: string, size: int, samples: []time.Duration, sequential, pip
 	os.flush(os.stdout)
 }
 
-// ---------------------------------------------------------------- calls by the Odin client
-
-// Answers "echo-client": the first message, said back, and the call finished.
 serve_echo :: proc(c: ^zc.Client, method: string) {
 	_, err := zc.serve(c, 1, method, proc(_: rawptr, call: ^zc.Call, first: []byte) {
 		zc.call_send(call, first)
@@ -173,7 +144,6 @@ serve_echo :: proc(c: ^zc.Client, method: string) {
 	}
 }
 
-// Calls kept under way, `window` at once, until `count` are answered.
 Pipelined :: struct {
 	c:               ^zc.Client,
 	device:          zc.Device_Id,
@@ -216,7 +186,6 @@ pipelined_next :: proc(p: ^Pipelined) {
 	zc.call_finish(call)
 }
 
-// Of each size: WARM calls, then `count` timed one after another by zc.request, then `count` kept `window` at once.
 client_calls :: proc(row: string, c: ^zc.Client, device: zc.Device_Id, method: string, count, window: int, sizes: []int) {
 	if !wanted(row) {
 		return
@@ -268,8 +237,6 @@ client_calls :: proc(row: string, c: ^zc.Client, device: zc.Device_Id, method: s
 	}
 }
 
-// ---------------------------------------------------------------- in process
-
 ALL :: "all"
 
 credential :: proc(_: rawptr, s: ^zsp.Session, credential: []byte) {
@@ -310,7 +277,6 @@ inproc :: proc(count, window: int, sizes: []int) {
 		fail("the clients never came up")
 	}
 	serve_echo(b, "echo-client")
-	// Once the offer is had: a call after it, from b, is had after it.
 	if _, _, ok := zc.request(b, h.device, 1, "echo", {1}, WAIT); !ok {
 		fail("the host's echo never answered")
 	}
@@ -324,8 +290,6 @@ inproc :: proc(count, window: int, sizes: []int) {
 	zc.destroy(b)
 }
 
-// ---------------------------------------------------------------- over zspd's local WebSocket
-
 socket :: proc(address, token_file: string, count, window: int, sizes: []int, device: Maybe(zc.Device_Id), name: string) {
 	token := strings.trim_space(token_file)
 	a := zc.open_websocket(address, token)
@@ -333,7 +297,6 @@ socket :: proc(address, token_file: string, count, window: int, sizes: []int, de
 		fail("the client never came up")
 	}
 	if to, ok := device.?; ok {
-		// Until there is a path, which through a relay is dialled as it is first wanted.
 		start := tick_now()
 		for {
 			_, _, answered := zc.request(a, to, 1, "echo", {1}, WAIT)
@@ -371,8 +334,6 @@ socket :: proc(address, token_file: string, count, window: int, sizes: []int, de
 	zc.destroy(a)
 }
 
-// ---------------------------------------------------------------- the floor
-
 floor_socket :: proc(kind, at: string) -> (fd: posix.FD, addr: posix.sockaddr_storage, size: posix.socklen_t) {
 	switch kind {
 	case "unix":
@@ -409,7 +370,6 @@ nodelay :: proc(kind: string, fd: posix.FD) {
 	}
 }
 
-// Reads exactly len(b) bytes: false at the end.
 read_all :: proc(fd: posix.FD, b: []byte) -> bool {
 	got := 0
 	for got < len(b) {
@@ -434,7 +394,6 @@ write_all :: proc(fd: posix.FD, b: []byte) -> bool {
 	return true
 }
 
-// Answers each message, a 4-byte length and that many bytes, with itself, for as long as the other end is there.
 floor_serve :: proc(kind, at: string) {
 	fd, addr, size := floor_socket(kind, at)
 	one: i32 = 1
@@ -498,8 +457,6 @@ floor :: proc(kind, at: string, count: int, sizes: []int) {
 	posix.close(fd)
 }
 
-// What reading the clock costs, in ns: core:time's tick_now, which on Linux is a system call, against host's, which the
-// vDSO answers without one.
 clock :: proc() {
 	N :: 1_000_000
 	start := time.tick_now()

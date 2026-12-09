@@ -7,11 +7,6 @@ import "core:testing"
 import "core:time"
 import "../zsp"
 
-// A question of what only rows' cells can say, as a Has of a long text is, asked of all the rows of a scope, is found a
-// few rows a turn: no turn asks more than EVAL_STEP's worth of them, however many rows there are and however much the
-// question asks, and it is answered all the same, as it would have been at once. One asking more than MAX_SCANS such
-// is refused. Before, one call of finder_run asked every row of an Or of k of them k times over: 16.8 s at 10,000 rows
-// and k = 1000, from one message, and nothing else on the node ran meanwhile.
 @(test)
 a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T) {
 	for rows in ([]int{1000, #config(ZSP_FIND_BUDGET_ROWS, 10_000)}) {
@@ -29,13 +24,12 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 			client_free(&c)
 			memory_disk_destroy(&pages)
 		}
-		// Each row one text, longer than a key: what it holds past its first 16 bytes only its cells say.
 		want := 0
 		for i in 0 ..< rows {
 			text := fmt.tprintf("a text longer than a key, %c%c%d", 'a' + rune(i % 26), 'a' + rune(i / 26 % 26), i)
-			want += 1 if strings.contains(text, ", aa") || strings.contains(text, ", ba") else 0 // as asked below
+			want += 1 if strings.contains(text, ", aa") || strings.contains(text, ", ba") else 0
 			id := zsp.node_id(&w.node, 1)
-			place := make([]byte, 24, context.temp_allocator) // in a list, as a row of a scope is
+			place := make([]byte, 24, context.temp_allocator)
 			l := list_of(1, 0)
 			zsp.put_u64(place, l[0])
 			zsp.put_u64(place[8:], l[1])
@@ -45,7 +39,6 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 				{row = id, slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)text},
 			}))
 		}
-		// An Or of k Has of slot 16, with a limit of 10: k = MAX_SCANS, the most there may be.
 		ask :: proc(k: int, last: u8) -> []byte {
 			q := make([dynamic]byte, context.temp_allocator)
 			zsp.write_varint(&q, 1)
@@ -53,7 +46,7 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 			zsp.write_varint(&q, u64(k))
 			for i in 0 ..< k {
 				append(&q, u8(Op.Has), u8(Kind.Bytes), 16, 0)
-				needle := fmt.tprintf(", %c%c", 'a' + rune(i % 2), rune(last) if i >= 2 else 'a') // ", aa", ", ba", and none
+				needle := fmt.tprintf(", %c%c", 'a' + rune(i % 2), rune(last) if i >= 2 else 'a')
 				zsp.write_bytes(&q, transmute([]byte)needle)
 			}
 			append(&q, 0, 0, 0)
@@ -61,7 +54,6 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 			append(&q, 0)
 			return q[:]
 		}
-		// The column made first, by a question of one.
 		client_ask(t, &c, 1, ask(1, 'a'))
 		for !finder_run(&f, 1 << 16) {
 		}
@@ -85,7 +77,6 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 		a := c.answers[2]
 		testing.expectf(t, a.flags & 4 == 0 && a.total == want, "%d rows: answered %d (flags %x), not %d", rows, a.total, a.flags, want)
 		fmt.printfln("%d rows: %d turns, the slowest %v", rows, turns, slowest)
-		// Two asked at once each have their turns: neither waits for the other to be found whole.
 		client_ask(t, &c, 4, ask(MAX_SCANS, '%'))
 		client_ask(t, &c, 5, ask(MAX_SCANS, '&'))
 		finder_run(&f, 1 << 16)
@@ -101,7 +92,6 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 		}
 		client_hear(t, &c)
 		testing.expectf(t, c.answers[4].total == want && c.answers[5].total == want, "%d rows: answered %d and %d, not %d", rows, c.answers[4].total, c.answers[5].total, want)
-		// One more such, and it is refused.
 		client_ask(t, &c, 3, ask(MAX_SCANS + 1, '?'))
 		finder_run(&f, 1 << 16)
 		client_hear(t, &c)
@@ -109,8 +99,6 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 	}
 }
 
-// Each child of an And or Or is folded into its parent's running accumulator as soon as it is found, so Eval holds
-// about one Set per level of the question rather than one per part (before: Or(Has, Exists x 4094) held 4095 sets).
 @(test)
 eval_holds_one_set_per_level :: proc(t: ^testing.T) {
 	w: World
@@ -149,7 +137,6 @@ eval_holds_one_set_per_level :: proc(t: ^testing.T) {
 			{row = id, slot = 19, kind = .Value, stamp = zsp.node_stamp(&w.node), body = ref},
 		}))
 	}
-	// Warm the scope and columns first.
 	warm := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&warm, 1)
 	append(&warm, u8(Op.And), 2, u8(Op.Exists), u8(Kind.Bytes), 16, 0, u8(Op.Exists), u8(Kind.Id), 19, 0, 0, 0, 0)
@@ -197,7 +184,6 @@ eval_holds_one_set_per_level :: proc(t: ^testing.T) {
 		testing.expectf(t, peak <= max_sets, "%s: held %d sets in e.done at once, want <= %d", name, peak, max_sets)
 	}
 
-	// 1) The exact repro shape: Or(Has(", zz"), Exists(slot 16) x 4094) — 4096 preds total, depth 2.
 	{
 		q := make([dynamic]byte, context.temp_allocator)
 		zsp.write_varint(&q, 1)
@@ -214,7 +200,6 @@ eval_holds_one_set_per_level :: proc(t: ^testing.T) {
 		run_eval(t, &f, q[:], "Or(Has, Exists x 4094)", 2)
 	}
 
-	// 2) And(Has(", zz"), Exists(slot 16) x 200) — depth 2.
 	{
 		q := make([dynamic]byte, context.temp_allocator)
 		zsp.write_varint(&q, 1)
@@ -231,14 +216,13 @@ eval_holds_one_set_per_level :: proc(t: ^testing.T) {
 		run_eval(t, &f, q[:], "And(Has, Exists x 200)", 2)
 	}
 
-	// 3) Nested multi-level tree with wide Or/And, Not, Ref, Back, and costly leaf.
 	{
 		q := make([dynamic]byte, context.temp_allocator)
 		zsp.write_varint(&q, 1)
 		append(&q, u8(Op.Or))
 		zsp.write_varint(&q, 21)
 		for _ in 0 ..< 20 {
-			append(&q, u8(Op.Exists), u8(Kind.Bytes), 18, 0) // empty
+			append(&q, u8(Op.Exists), u8(Kind.Bytes), 18, 0)
 		}
 		append(&q, u8(Op.And))
 		zsp.write_varint(&q, 21)
@@ -259,7 +243,6 @@ eval_holds_one_set_per_level :: proc(t: ^testing.T) {
 		run_eval(t, &f, q[:], "nested Or/And/Not/Back/Ref/Has", 6)
 	}
 
-	// 4) Costly leaf directly at root.
 	{
 		q := make([dynamic]byte, context.temp_allocator)
 		zsp.write_varint(&q, 1)
@@ -272,8 +255,6 @@ eval_holds_one_set_per_level :: proc(t: ^testing.T) {
 	}
 }
 
-// A Match that scans a large lexicon (inside, fuzzy edits, or prefix) is spread across turns like joins: no turn
-// does more than EVAL_STEP's worth of work, two concurrent Match queries interleave, and answers equal pred_rows.
 @(test)
 a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 	w: World
@@ -291,7 +272,6 @@ a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 		memory_disk_destroy(&pages)
 	}
 
-	// Build a lexicon of ~20,000 distinct words across 200 rows (100 unique words each), plus known targets.
 	ROWS :: 200
 	WORDS_PER_ROW :: 100
 	for i in 0 ..< ROWS {
@@ -327,17 +307,16 @@ a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 		append(&q, u8(Op.Match), u8(Kind.Words), 16, 0, u8(mode), transmute(u8)flags)
 		zsp.write_bytes(&q, transmute([]byte)text)
 		if relevance {
-			append(&q, 1, 1, 1) // 1 sort: Relevance (1), desc (1)
+			append(&q, 1, 1, 1)
 		} else {
 			append(&q, 0)
 		}
-		append(&q, 0, 0) // from_end=0, offset=0
+		append(&q, 0, 0)
 		zsp.write_varint(&q, 20)
-		append(&q, 0) // 0 totals
+		append(&q, 0)
 		return q[:]
 	}
 
-	// Warm the Words column first.
 	client_ask(t, &c, 1, make_match(.Every, {}, "needleword", false))
 	for !finder_run(&f, 1 << 16) {
 	}
@@ -363,16 +342,11 @@ a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 		testing.expectf(t, most_work > 0 && most_work <= EVAL_STEP + 64, "%s: max work in one turn = %d, want in (0, %d]", name, most_work, EVAL_STEP + 64)
 	}
 
-	// 1) inside match with Relevance sort: matches rows 0, 1, 2, 3 (4 rows) across ~20,000 lexicon words.
 	check_spread(t, &f, &c, 2, make_match(.Every, {inside = true}, "needle", true), "inside+relevance", 4, 8)
-	// 2) fuzzy edits=1 match with Relevance sort: matches needleword (row 0) and needleworb (row 1).
 	check_spread(t, &f, &c, 3, make_match(.Every, {edits = 1}, "needleword", true), "edits=1+relevance", 2, 8)
-	// 3) wide prefix match ("w") hitting all 20,000 lexicon words and all 200 rows.
 	check_spread(t, &f, &c, 4, make_match(.Every, {prefix = true}, "w", false), "wide prefix", ROWS, 8)
-	// 4) phrase match: "alpha beta" matches only row 0 (row 1 has "beta alpha").
 	check_spread(t, &f, &c, 5, make_match(.Phrase, {}, "alpha beta", false), "phrase", 1, 1)
 
-	// 5) Two distinct Match queries asked at once interleave: both start progressing within 2 turns.
 	client_ask(t, &c, 6, make_match(.Every, {inside = true}, "needl", true))
 	client_ask(t, &c, 7, make_match(.Every, {edits = 1}, "needleworx", true))
 	finder_run(&f, 1 << 16)
@@ -389,7 +363,6 @@ a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 	client_hear(t, &c)
 	testing.expectf(t, c.answers[6].total == 4 && c.answers[7].total == 2, "concurrent Match totals: %d and %d, want 4 and 2", c.answers[6].total, c.answers[7].total)
 
-	// 6) Cached match_keys match the all-at-once evaluator's relevance order and are cloned by live_start.
 	s := index_scope(&f.x, 1)
 	for l in f.live {
 		if l.id == 2 {
@@ -409,10 +382,8 @@ a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 	client_hear(t, &c)
 	testing.expectf(t, c.answers[8].total == 4, "cloned Match total = %d, want 4", c.answers[8].total)
 
-	// 7) Mutations arriving mid-Match-eval are reflected accurately in the final answer.
 	client_ask(t, &c, 9, make_match(.Every, {inside = true}, "edle", true))
-	testing.expect(t, !finder_run(&f, 1 << 16)) // mid-lexicon scan
-	// Add a brand-new row containing a new word "aaazedle" (lexicographically before cursor) while eval is in progress.
+	testing.expect(t, !finder_run(&f, 1 << 16))
 	new_id := zsp.node_id(&w.node, 1)
 	place := make([]byte, 24, context.temp_allocator)
 	l := list_of(1, 0)
@@ -428,4 +399,3 @@ a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 	client_hear(t, &c)
 	testing.expectf(t, c.answers[9].total == 5, "mid-eval mutation Match total = %d, want 5", c.answers[9].total)
 }
-

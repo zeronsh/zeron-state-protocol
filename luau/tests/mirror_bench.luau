@@ -1,17 +1,4 @@
 --!strict
--- What structured state costs on a client, without a network.
---
---   lune run luau/tests/mirror_bench.luau [rows]                    every case once, timed, with what it holds after
---   lune run luau/tests/mirror_bench.luau rows prep FILE            what a node sends, made once and written down
---   lune run luau/tests/mirror_bench.luau rows CASE FILE COUNT      one case, COUNT times (0: only what leads to it)
---
---   lune run luau/tests/mirror_bench.luau rows CASE FILE COUNT memory   and what the heap holds after, collected
---   lune run luau/tests/mirror_bench.luau rows CASE FILE COUNT alloc    and what the case made, with nothing collected
---
--- bench/mirror.py runs each case as a process of its own, with COUNT 0 and COUNT n, so that what a case alone costs in
--- instructions and in memory at its height is the difference between them. Where ZSP_PERF_CTL names perf's control fifo,
--- perf counts only the case itself; where ZSP_QUIET is a number of MB, the heap is made that much bigger first, of
--- strings the collector need not look into, so that it is not round while a few changes are made (see paused()).
 
 local codec = require("../zsp/codec")
 local zsp = require("../zsp")
@@ -22,12 +9,8 @@ local task = require("@lune/task")
 
 local CELLS, ACK, ROSTER, LIVE, ASK, UNASK, ANSWER = 7, 8, 2, 9, 32, 33, 34
 local KEY = string.rep("k", 32)
-local TIMES = 200 -- of each change
--- Of each change heard, written down: as many as bench/mirror.py has done first, not counted, and then counted, each new.
--- Fewer moves: each is sent with the whole of the list's order, which every move makes longer.
+local TIMES = 200
 local FRAMES, MOVES = 3200, 400
-
--- ---------------------------------------------------------------- clients that hear only what they are given
 
 type Peer = {
 	client: any,
@@ -36,13 +19,12 @@ type Peer = {
 	out: { string },
 	live: { string },
 	asks: { string },
-	sent: number, -- the last of what it wrote
+	sent: number,
 	acked: number,
-	unasks: { number }, -- questions no longer asked, to be let go of
+	unasks: { number },
 }
 
 local clock = 1800000000
--- The same numbers every run: a xorshift of 32 bits.
 local seed = 2463534242
 local rng = {}
 function rng.NextInteger(_: any, lo: number, hi: number): number
@@ -59,7 +41,6 @@ local function peer(): Peer
 			return clock
 		end,
 		random = function(n: number): string
-			-- As cheap as a host's own would be, so that what is measured is the client; and the same each run.
 			local b = buffer.create(n)
 			for i = 0, n - 1 do
 				buffer.writeu8(b, i, rng:NextInteger(0, 255))
@@ -77,7 +58,6 @@ local function peer(): Peer
 			local rest = ""
 			return {
 				send = function(data: buffer)
-					-- A stream of bytes, sent in pieces of at most a MiB: a frame may be cut, and is read once it is whole.
 					local all = rest .. buffer.tostring(data)
 					local r = codec.reader(all)
 					while r.pos < r.len do
@@ -90,7 +70,6 @@ local function peer(): Peer
 						local body = codec.take(r, n)
 						local kind = string.byte(body)
 						if kind == CELLS then
-							-- What it writes, as another would be sent it.
 							local f = codec.reader(string.sub(body, 2))
 							self.sent = codec.varint(f)
 							table.insert(self.out, codec.rest(f))
@@ -117,7 +96,6 @@ local function peer(): Peer
 	return self
 end
 
--- What is deferred, done; and then, as a node would, what was written acknowledged and what was no longer asked let go of.
 local function run(p: Peer)
 	while true do
 		while #p.deferred > 0 do
@@ -155,8 +133,6 @@ local function cells_frame(cells: string): string
 	return frame(codec.string(w))
 end
 
--- What a node holds: whole rows, and of each that is deleted, by what. It sends whole rows of what it is told, of those
--- that are in the list, as a watch of it is sent.
 type Node = { rows: { [string]: { [string]: string } }, dead: { [string]: string }, order: { string } }
 local function node(): Node
 	return { rows = {}, dead = {}, order = {} }
@@ -214,7 +190,7 @@ local function rows_of(n: Node, ids: { string }): string
 				table.insert(keys, k)
 			end
 			if placed then
-				table.sort(keys) -- the same bytes every run
+				table.sort(keys)
 				for _, k in keys do
 					table.insert(out, row[k])
 				end
@@ -223,7 +199,6 @@ local function rows_of(n: Node, ids: { string }): string
 	end
 	return table.concat(out)
 end
--- What a node sends of what a writer wrote since last asked.
 local function sent(n: Node, p: Peer): string
 	local touched = {}
 	for _, cells in p.out do
@@ -235,14 +210,10 @@ local function sent(n: Node, p: Peer): string
 	return cells_frame(rows_of(n, touched))
 end
 
--- ---------------------------------------------------------------- what is measured
-
 local Big = m.map({ items = m.list(18, m.map({ n = zsp.number(16), label = zsp.string(17) })) })
 local Notes = m.map({ items = m.list(18, m.map({ n = zsp.number(16), body = zsp.text(17) })) })
 local Plain = { n = zsp.number(16), label = zsp.string(17) }
 
--- A change may be 4 MiB at most (SPEC.md 8): a document of many items is made in changes of so many, each the items there
--- are and so many more.
 local PART = 10000
 local function set_in_parts(doc: any, field: string, items: { any }, after: () -> ())
 	local at = 0
@@ -264,8 +235,6 @@ local function items_of(n: number): { any }
 	return items
 end
 
--- Everything a node would send for each case, made by writers: a document, its changes and moves, a plain list, a
--- document with a text in each item and what is typed in one, and the rows a question finds.
 local function prepare(N: number): { [string]: { string } }
 	local out: { [string]: { string } } = {}
 	local p = peer()
@@ -279,7 +248,7 @@ local function prepare(N: number): { [string]: { string } }
 	local root: string? = nil
 	for _, rid in n.order do
 		if string.sub(rid, 5, 8) == "\0\0\0\0" then
-			root = rid -- made from the scope's key, as only a map's id is: the document's own
+			root = rid
 		end
 	end
 	out.change, out.move = {}, {}
@@ -302,7 +271,6 @@ local function prepare(N: number): { [string]: { string } }
 		run(p)
 		table.insert(out.move, sent(n, p))
 	end
-	-- Rows that are not a document, in one list, so many to a change.
 	for from = 1, N, PART do
 		p.client:write(1, function(change)
 			for i = from, math.min(from + PART - 1, N) do
@@ -312,7 +280,6 @@ local function prepare(N: number): { [string]: { string } }
 		run(p)
 	end
 	out.window = { sent(n, p) }
-	-- A text in every item, and someone typing in one.
 	local notes = m.open(p.client, { scope = 1, name = "notes", schema = Notes })
 	run(p)
 	local items = table.create(N)
@@ -338,7 +305,6 @@ local function prepare(N: number): { [string]: { string } }
 	run(p)
 	table.insert(out.live, sent(n, p))
 	out.typing = { id }
-	-- A question of the first document: its items whose n is at most 50, the first 50 of them.
 	local found = {}
 	for _, item in doc.state().items do
 		if item.n <= 50 then
@@ -382,7 +348,6 @@ local function read_file(path: string): { [string]: { string } }
 	return out
 end
 
--- What the heap holds once the collector has been round more than once: what is live, give or take what it is about.
 local function settled(): number
 	local least, last, falls = gcinfo(), gcinfo(), 0
 	local junk = nil
@@ -403,32 +368,19 @@ local function settled(): number
 	return least
 end
 
--- What leads to a case collected, and the collector between its rounds: churned until it has been round more than once
--- and then until the heap has only grown for a while, as it does only once a round is done and before the next. Luau has
--- no collecting at once; this is the nearest. The next round is when the heap is twice what it was after this one, so a
--- case that makes less than that (ZSP_QUIET makes it more) is not collected while it is done.
--- (The churning is of tables of 16 KiB arrays, which the system gives and takes back: churned as many small tables, the
--- heap would be left with as many small holes, which what is measured then would be slower to allocate in.)
--- What each table churned in waiting for the collector holds, in KB: 1024 values of 16 bytes, and what a table is (16.05).
 local EACH_KB = 16
 
 local function paused()
-	-- A round gone through: a key held by nothing else is gone from a weak table only then.
 	local probe = setmetatable({}, { __mode = "k" }) :: any
 	probe[{}] = true
 	local junk = nil
 	local made, peak = 0, gcinfo()
 	while next(probe) ~= nil do
-		peak = gcinfo() -- before the table whose making may end the round and begin its sweep at once
+		peak = gcinfo()
 		junk = table.create(1024, true)
 		made += 1
 		assert(made < 10000000, "the collector never went round")
 	end
-	-- And swept, all of it. What was made to wait for the round is all but all of what the round found was garbage, as this
-	-- is done twice (see below), and it is most of the heap: it is gone once the sweep is done, or nearly. (Waiting only
-	-- for the heap to grow is not enough: a sweep may go over pages of what is held, freeing nothing, for a while.)
-	-- Where little was made, the heap may never come so low: so this ends, too, as the next round does, which a key made
-	-- now goes from only then.
 	local due = peak - made * EACH_KB * 0.85
 	local next_round = setmetatable({}, { __mode = "k" }) :: any
 	next_round[{}] = true
@@ -438,11 +390,8 @@ local function paused()
 		swept += 1
 		assert(swept < 10000000, "what was made was never swept")
 	end
-	-- Then the heap only grows, for as long as it takes to be twice what it was. A quarter of what it is, at most 32 MB,
-	-- rising and never falling, is taken for that: where the heap is small, a round can come sooner than 32 MB. (A quarter
-	-- of what it is as it falls, too.)
 	local last, rising, steps = gcinfo(), 0, 0
-	local enough = math.clamp(last // 1024, 4, 128) -- in steps of 256 KB
+	local enough = math.clamp(last // 1024, 4, 128)
 	while rising < enough do
 		steps += 1
 		assert(steps < 10000000, "the heap never only grew")
@@ -461,9 +410,6 @@ local function paused()
 	local _ = junk
 end
 
--- Counting by perf, when bench/mirror.py runs it so (perf stat -D -1 --control): only what is between counting(true)
--- and counting(false). Lune cannot wait for perf's answer, so it sleeps a little after asking, which costs the same
--- with or without the case, and is taken away with what leads to it.
 local function counting(on: boolean)
 	local ctl = process.env.ZSP_PERF_CTL
 	if not ctl then
@@ -473,15 +419,12 @@ local function counting(on: boolean)
 	task.wait(0.02)
 end
 
--- Answers a question as a node would, with the rows it was given: by ids, those; anything else, what the document's
--- question finds.
 local function answer(q: Peer, data: { [string]: { string } })
 	while #q.asks > 0 do
 		local body = table.remove(q.asks, 1) :: string
 		local r = codec.reader(body)
 		local id = codec.varint(r)
-		codec.varint(r) -- scope
-		-- By ids, or all of: the list (16 bytes) and ids.
+		codec.varint(r)
 		local op = codec.u8(r)
 		local by_ids = op == 11
 		if op == 1 then
@@ -515,7 +458,6 @@ local function answer(q: Peer, data: { [string]: { string } })
 	end
 end
 
--- Each case: what leads to it, and the thing itself, done `count` times.
 type Case = { setup: (data: { [string]: { string } }) -> any, step: (s: any, data: { [string]: { string } }, k: number) -> () }
 
 local function opened(data: { [string]: { string } }, name: string, schema: any, frames: string): (Peer, any)
@@ -651,7 +593,6 @@ local cases: { [string]: Case } = {
 			assert(#s.w.entries() == tonumber(data.rows[1]), "all of it is there")
 		end,
 	},
-	-- Every row a window holds, read: what a list on screen shows.
 	window_rows = {
 		setup = function()
 			local q = peer()
@@ -746,22 +687,15 @@ elseif args[2] then
 		table.insert(quiet, string.rep(string.char(#quiet % 256), 256 * 1048576))
 	end
 	local s = case.setup(data)
-	-- Done some times first, not counted (ZSP_WARM), so that what is counted is a change as it is once the client has been
-	-- going a while, and not what is let go of only once, after what led to it.
 	local warm = tonumber(process.env.ZSP_WARM) or 0
 	for k = 1, warm do
 		case.step(s, data, k)
 	end
-	-- Only before changes: an opening is led to by almost nothing, and the churning would set the most the process has
-	-- held, which is what opening is measured by too.
 	if warm > 0 then
-		-- Twice: the first round may have begun with much else to collect, made before; the second only with what was
-		-- churned to wait for it, which tells when it has been swept.
 		paused()
 		paused()
 	end
 	local before = if args[5] == "memory" then settled() else 0
-	-- Whether the collector finished a round while the case was done: a key held by nothing else is gone then.
 	local probe = setmetatable({}, { __mode = "k" }) :: { [any]: boolean }
 	probe[{}] = true
 	counting(true)
@@ -782,7 +716,6 @@ elseif args[2] then
 	return
 end
 
--- Every case once, in one process: a quick look.
 local data = prepare(N)
 data.rows = { tostring(N) }
 print(`{N} rows, each a map in one list; {TIMES} of each change`)

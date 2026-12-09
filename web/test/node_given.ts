@@ -1,7 +1,3 @@
-// What a device's node is given that it should not be, by its host, a relay or a peer, and what it does: never taking
-// more than anyone says at once, never called from within itself, never stopped by what it calls throwing, and never
-// waiting for ever on a relay that says nothing more than its hello. `node test/node_given.ts`; needs build/zspd.
-
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -13,7 +9,6 @@ import { MemoryVolume, type File } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
 import { BIN } from "./procs.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const module = await loadModule();
@@ -24,7 +19,6 @@ const MiB = 1 << 20;
 
 type Core = Record<string, (...args: number[]) => number> & { memory: WebAssembly.Memory };
 
-// A node, and its core as it is, each call into which is watched: how deep calls into it went, from within it, at most.
 async function watched(options: Omit<NodeOptions, "module">): Promise<{ node: Node; core: Core; deepest: () => number }> {
   const Instance = WebAssembly.Instance;
   let core: Core | undefined;
@@ -56,7 +50,6 @@ async function watched(options: Omit<NodeOptions, "module">): Promise<{ node: No
   }
 }
 
-// A WebSocket that does as it is told: opens a millisecond after it is made, unless told not to; and says what it sent.
 type Fake = {
   readyState: number;
   sent: (Uint8Array | string)[];
@@ -98,9 +91,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   for (const end = performance.now() + ms; !f(); await wait(5)) assert(performance.now() < end, what);
 };
 
-// Every call into the core says how much of its buffer it reads, which is held to what the buffer holds, and to no less
-// than none: what says otherwise is refused, as nonsense, and never read past the buffer, whatever it would be of. And
-// the buffer is never made larger than anything the host has reason to give, nor of less than nothing.
 {
   const datagrams = { port: 1, listen() {}, send() {}, interfaces: () => [], close() {} };
   const { node, core } = await watched({ volume: new MemoryVolume(), datagrams, log: () => {} });
@@ -117,7 +107,7 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
     ["credential_set", () => core.credential_set(4096)],
     ["govern", () => core.govern(2, 4096)],
     ["input", () => core.input(id, 4096)],
-    ["input of less than nothing", () => core.input(core.client(), -5)], // another: the one told of too much is let go of
+    ["input of less than nothing", () => core.input(core.client(), -5)],
     ["packet", () => core.packet(4096)],
     ["links_open", () => core.links_open(1, 4096)],
   ] as const) {
@@ -134,9 +124,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   await node.close();
 }
 
-// A relay that says more at once than any relay says (SPEC.md §7): more than a handshake's answer as its first message,
-// or a WebSocket message of 16 MiB, is let go of and dialled again, what it said never handed to the node, which would
-// have had to hold it. Nothing else is: the node goes on.
 {
   const { made, WebSocket } = fakes();
   const { node, core } = await watched({ volume: new MemoryVolume(), log: () => {}, WebSocket });
@@ -155,9 +142,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   await node.close();
 }
 
-// The same of a relay whose session is ready: a message of more than 65535 bytes, past the handshake, lets it go, and it is
-// dialled again. And a WebSocket that says it closed as it is written to, its handlers called from within what wrote to it,
-// has that heard once the node is done with what it was doing, as any loss: the node is never called from within itself.
 {
   const relay = spawn(BIN, ["serve", join(TMP, "relay"), "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
   try {
@@ -165,7 +149,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
     const [, key, address] = said.match(/(\w{64}) listening on ws:\/\/(\S+)/)!;
     let dials = 0, closedByNode = 0, closeAsSent = false;
     const ways: Way[] = [];
-    // A real WebSocket, that can be made to say it closed as it is written to.
     class Way {
       #ws: WebSocket;
       binaryType = "arraybuffer";
@@ -215,7 +198,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
     assert(core.memory.buffer.byteLength - before < MiB, `the node took ${(core.memory.buffer.byteLength - before) / MiB} MiB for what a relay said`);
     await until("not ready with the relay again", () => node.relaySessions().ready === 1, 10000);
     assert(dials >= 2);
-    // Closed as it is next written to, as it is by a client's writing.
     const was = dials;
     while (!client.may(1, "write")) await wait(1);
     closeAsSent = true;
@@ -231,7 +213,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   }
 }
 
-// A WebSocket that says it closed as it is written to, as the node shakes hands: heard once the node is done.
 {
   const { made, WebSocket } = fakes({
     send: (ws) => {
@@ -249,8 +230,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   await node.close();
 }
 
-// UDP that hands each packet to whoever it is for at once, from within what sent it: each node hears it once it is done
-// with what it was doing, and is never called from within itself; and what is written goes by the link.
 {
   const loopback = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
   const peers = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
@@ -258,7 +237,7 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
     port,
     listen: (f: (ip: Uint8Array, port: number, data: Uint8Array) => void) => void peers.set(port, f),
     send: (_ip: Uint8Array, to: number, data: Uint8Array) => {
-      if (to === 9083) for (const [p, g] of peers) p !== port && g(loopback, port, data); // a beacon
+      if (to === 9083) for (const [p, g] of peers) p !== port && g(loopback, port, data);
       else peers.get(to)?.(loopback, port, data);
     },
     interfaces: () => [{ ip: loopback, broadcast: Uint8Array.of(127, 0, 0, 1) }],
@@ -276,7 +255,7 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   let got = 0;
   const w = cb.window({ scope: 1, list: "udp", table: T, size: 10 }, (st) => (got = st.rows.length));
   while (!ca.may(1, "write") || !cb.ready) await wait(1);
-  await wait(300); // linked
+  await wait(300);
   await ca.write(1, (change) => change.insert(T, "udp", 1, { v: "x".repeat(3000) }));
   await until("not had over the link", () => got === 1);
   assert.equal(a.deepest(), 1, "a was called from within itself");
@@ -286,8 +265,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   await Promise.all([a.node.close(), b.node.close()]);
 }
 
-// What the node calls that throws is never thrown through it: whoever it says things to throwing, UDP that cannot say
-// what addresses the machine has, or says something of them that is none, or a WebSocket that cannot be written to.
 {
   let threw = 0;
   const loopback = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
@@ -329,8 +306,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   await node.close();
 }
 
-// A log whose length cannot be had is storage failed, as any file that cannot be read: said so, and never taken for an
-// empty log, as returning 0 would (the node calls logEnd through guard, which turns the throw into -1).
 {
   class Sizeless extends MemoryVolume {
     failing = false;
@@ -359,8 +334,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   await node.close();
 }
 
-// A relay that says its hello and answers pings, and goes no further, its handshake never ended, is let go of once it has
-// had as long as one is given to be ready, and dialled again: never asked whether it is there, as it is never ready.
 {
   const { made, WebSocket } = fakes({
     send: (ws, data) => {
@@ -378,9 +351,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   await node.close();
 }
 
-// A device linked straight to another, and told nothing for a quarter of an hour and more, takes what comes over the link
-// as of now, as it does what comes by a relay: not as of when it last had anything to do, when what the other has written
-// since would seem to come from a clock far ahead, and its session would end.
 {
   const loopback = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
   const peers = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
@@ -397,7 +367,6 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   });
   const said: string[] = [];
   const a = await Node.open({ module, volume: new MemoryVolume(), datagrams: datagrams(40071), log: () => {} });
-  // b's core given no turn of its own while `idle`, as one with nothing to do has none: what comes over the link it hears.
   let idle = false;
   const Instance = WebAssembly.Instance;
   (WebAssembly as { Instance: unknown }).Instance = function (m: WebAssembly.Module, imports: WebAssembly.Imports) {
@@ -420,7 +389,7 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   let got = 0;
   const w = cb.window({ scope: 1, list: "later", table: T, size: 10 }, (st) => (got = st.rows.length));
   while (!ca.may(1, "write") || !cb.ready) await wait(1);
-  await wait(300); // linked
+  await wait(300);
   await b.settled();
   const realNow = Date.now;
   idle = true;
@@ -428,7 +397,7 @@ const until = async (what: string, f: () => boolean, ms = 5000) => {
   try {
     const from = said.length;
     await ca.write(1, (change) => change.insert(T, "later", 1, { v: "x" }));
-    await wait(100); // what it wrote heard by b, which has no turn of its own meanwhile
+    await wait(100);
     idle = false;
     await until("not had over the link", () => got === 1, 3000);
     assert(said.slice(0, from).includes("linked directly"), "never linked");

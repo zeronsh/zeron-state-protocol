@@ -6,22 +6,18 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 
-// The host a relay is, modelled unkindly: its own storage loses what was not synced when it crashes, and keeps a
-// cache that forgets as it likes; object storage is slow, answers in any order, fails, says it failed when it did
-// not, and lets puts under way when the host crashed land later, whenever.
 @(private)
 Model_Host :: struct {
-	local:    Memory_Disk, // the host's own log
+	local:    Memory_Disk,
 	manifest: []byte,
-	cache:    [Cached]map[u64][]byte, // runs, by first key
+	cache:    [Cached]map[u64][]byte,
 	objects:  map[Remote_Object][]byte,
-	ops:      [dynamic]^Remote_Op, // started, not answered
-	zombies:  [dynamic]Zombie, // under way when it crashed, and perhaps landing yet
-	clock:    u64, // milliseconds
-	fail:     int, // one in this many operations fails
-	stingy:   bool, // its cache seldom keeps anything
-	// What it cost.
-	rows:     int, // writes to its own storage
+	ops:      [dynamic]^Remote_Op,
+	zombies:  [dynamic]Zombie,
+	clock:    u64,
+	fail:     int,
+	stingy:   bool,
+	rows:     int,
 	class_a:  int,
 	class_b:  int,
 }
@@ -29,7 +25,7 @@ Model_Host :: struct {
 @(private)
 Zombie :: struct {
 	op:   ^Remote_Op,
-	dies: u64, // by when it has landed or never will: no put lives for ever
+	dies: u64,
 }
 
 ZOMBIE_LIFE :: 10 * 60 * 1000
@@ -57,7 +53,6 @@ model_host :: proc(h: ^Model_Host) -> Remote_Host {
 				memory_disk(&h.local).log_truncate(&h.local, lo)
 				return
 			}
-			// Below the end: whole segments go, and of a segment cut in part, the part is made unreadable.
 			for seg, &b in h.local.log {
 				from, to := seg * SEGMENT, seg * SEGMENT + u64(len(b))
 				if from >= lo && to <= hi {
@@ -66,7 +61,7 @@ model_host :: proc(h: ^Model_Host) -> Remote_Host {
 				} else if lo < to && hi > from {
 					a, z := max(lo, from) - from, min(hi, to) - from
 					for &x in b[a:z] {
-						x = 0xee // what is cut is not read again, and would be noticed
+						x = 0xee
 					}
 				}
 			}
@@ -105,11 +100,11 @@ model_host :: proc(h: ^Model_Host) -> Remote_Host {
 		cache_put = proc(data: rawptr, kind: Cached, key: u64, bytes: []byte) {
 			h := (^Model_Host)(data)
 			if rand.int_max(4) < (3 if h.stingy else 1) {
-				return // it would rather not
+				return
 			}
 			if old, ok := h.cache[kind][key]; ok {
 				if len(old) >= len(bytes) {
-					return // as the relay's: what lies at a place never changes, and the longer holds the shorter
+					return
 				}
 				delete(old)
 			}
@@ -131,7 +126,6 @@ model_host :: proc(h: ^Model_Host) -> Remote_Host {
 		},
 		start = proc(data: rawptr, op: ^Remote_Op) {
 			h := (^Model_Host)(data)
-			// The host's copy, for the op itself belongs to the Remote.
 			c := new(Remote_Op)
 			c^ = op^
 			c.body = slice.clone(op.body)
@@ -140,7 +134,7 @@ model_host :: proc(h: ^Model_Host) -> Remote_Host {
 				c.body = make([]byte, op.len)
 				if memory_disk(&h.local).log_read(&h.local, op.off, c.body) != .Read {
 					delete(c.body)
-					c.body = nil // it cannot be read: the put fails
+					c.body = nil
 				}
 			}
 			append(&h.ops, c)
@@ -174,7 +168,6 @@ model_land :: proc(h: ^Model_Host, op: ^Remote_Op) {
 	}
 }
 
-// An object put again, as a put from before a crash may land after the one that took its place: the last wins.
 @(private)
 model_put :: proc(h: ^Model_Host, key: Remote_Object, body: []byte) {
 	if old, ok := h.objects[key]; ok {
@@ -190,14 +183,12 @@ model_free :: proc(op: ^Remote_Op) {
 	free(op)
 }
 
-// Answers some of what is under way, in any order. Returns how many.
 @(private)
 model_tick :: proc(h: ^Model_Host, r: ^Remote, most: int) -> (answered: int) {
 	for _ in 0 ..< most {
 		h.clock += 50
 		#reverse for z, i in h.zombies {
 			if rand.int_max(256) == 0 || h.clock >= z.dies {
-				// A put from before the crash lands now, or never.
 				unordered_remove(&h.zombies, i)
 				if rand.int_max(2) == 0 {
 					model_land(h, z.op)
@@ -226,7 +217,6 @@ model_tick :: proc(h: ^Model_Host, r: ^Remote, most: int) -> (answered: int) {
 				remote_done(r, op.id, true, bytes = bytes[lo:hi])
 			}
 		case .Put_Pack, .Put_Extent, .Delete:
-			// It may fail, or seem to, having landed all the same.
 			if !failed || rand.int_max(2) == 0 {
 				model_land(h, op)
 			}
@@ -237,8 +227,6 @@ model_tick :: proc(h: ^Model_Host, r: ^Remote, most: int) -> (answered: int) {
 	return
 }
 
-// The host dies: what its own storage had not synced is partly lost, its cache partly, and what it had under way
-// is in flight still, to land or not.
 @(private)
 model_crash :: proc(h: ^Model_Host) {
 	m := &h.local
@@ -308,7 +296,6 @@ remote_store_close :: proc(x: ^Remote_Store) {
 	remote_close(&x.remote)
 }
 
-// Does whatever is due, and answers some of what is under way. Returns whether anything waits.
 @(private)
 remote_store_turn :: proc(x: ^Remote_Store, answers: int) -> bool {
 	waiting := store_work(&x.store)
@@ -319,7 +306,6 @@ remote_store_turn :: proc(x: ^Remote_Store, answers: int) -> bool {
 	return waiting || n > 0 || len(x.host.ops) > 0
 }
 
-// Until nothing is under way or wanted.
 @(private)
 remote_store_settle :: proc(t: ^testing.T, x: ^Remote_Store) {
 	for round := 0; remote_store_turn(x, 1 << 20); round += 1 {
@@ -333,7 +319,6 @@ remote_store_settle :: proc(t: ^testing.T, x: ^Remote_Store) {
 	}
 }
 
-// A step, done again until it reads nothing missing.
 @(private)
 remote_store_step :: proc(t: ^testing.T, x: ^Remote_Store, data: rawptr, f: proc(s: ^Store, data: rawptr)) {
 	for tries := 0; ; tries += 1 {
@@ -364,7 +349,6 @@ remote_census :: proc(t: ^testing.T, x: ^Remote_Store) -> (c: Census) {
 	return
 }
 
-// What check_shelf checks, as an answer: within a step, what is read may be nonsense until it is all at hand.
 @(private)
 shelf_sound :: proc(s: ^Store) -> bool {
 	expect := 0
@@ -388,8 +372,6 @@ shelf_sound :: proc(s: ^Store) -> bool {
 	return store_range(s, KEY_MIN, KEY_MAX).count == expect
 }
 
-// The books: each pack's count of live pages is what the trees reach of it, less what has been given up and not yet
-// counted against it. An answer, as shelf_sound's is.
 @(private)
 books_balance :: proc(s: ^Store) -> (ok: bool) {
 	r := s.remote
@@ -422,7 +404,7 @@ books_balance :: proc(s: ^Store) -> (ok: bool) {
 			continue
 		}
 		if leaf.val[1] == 0 {
-			continue // the next pack's entry, before it has pages
+			continue
 		}
 		seen += 1
 		if reached[g] != leaf.val[0] {
@@ -440,7 +422,6 @@ books_balance :: proc(s: ^Store) -> (ok: bool) {
 	return
 }
 
-// Every page the trees reach, as object storage has it, bypassing every cache: what a cache would hide.
 @(private)
 objects_sound :: proc(s: ^Store, h: ^Model_Host) -> bool {
 	Walk :: struct {
@@ -471,10 +452,6 @@ objects_sound :: proc(s: ^Store, h: ^Model_Host) -> bool {
 	return w.ok
 }
 
-// What a crash left of the log unsynced, and a replay found, is not acknowledged by having come back: until a sync
-// makes it durable it is still only where the host may lose it, and a second crash may. Once synced, it stays.
-// (remote_store_matches_quick counted what came back as kept for good, and failed edge seed 9200804 when a second crash
-// lost what the first had left.)
 @(test)
 what_came_back_unsynced_is_acknowledged_only_once_synced :: proc(t: ^testing.T) {
 	x: Remote_Store
@@ -495,7 +472,6 @@ what_came_back_unsynced_is_acknowledged_only_once_synced :: proc(t: ^testing.T) 
 		}
 		return census(&q)
 	}
-	// Killed: what the host was given and had not synced is in its system's keeping, and the store opens again from it.
 	reopen :: proc(t: ^testing.T, x: ^Remote_Store) {
 		remote_store_close(x)
 		remote_store_open(t, x)
@@ -509,7 +485,6 @@ what_came_back_unsynced_is_acknowledged_only_once_synced :: proc(t: ^testing.T) 
 			}
 		}
 	}
-	// Power lost: what the host had not synced, gone.
 	power_cut :: proc(t: ^testing.T, x: ^Remote_Store) {
 		m := &x.host.local
 		testing.expect(t, memory_disk_end(m) > m.kept)
@@ -539,8 +514,6 @@ what_came_back_unsynced_is_acknowledged_only_once_synced :: proc(t: ^testing.T) 
 	testing.expect_value(t, remote_census(t, &x), expected(a[:], b[:]))
 }
 
-// Every acknowledged commit survives every crash, nothing stale is ever read back, nothing is left in object storage
-// that nothing names, and the store holds just what one that always answers holds.
 @(test)
 remote_store_matches_quick :: proc(t: ^testing.T) {
 	FIRST :: #config(ZSP_REMOTE_FIRST, 0)
@@ -579,7 +552,6 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 			}
 			return census(&q)
 		}
-		// Where the log ended after each batch, and how many batches a sync has made durable: those acknowledged.
 		ends := make([dynamic]u64)
 		defer delete(ends)
 		acked := 0
@@ -598,7 +570,6 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 			remote_store_step(t, &x, &cells, proc(s: ^Store, data: rawptr) {
 				store_commit(s, (^[]Cell)(data)^)
 			})
-			// Acknowledged, unless the host is about to die.
 			dying := rand.int_max(30) == 0
 			if !dying || rand.int_max(2) == 0 {
 				testing.expect(t, store_sync(&x.store))
@@ -614,7 +585,6 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 			}
 			if dying {
 				if rand.int_max(2) == 0 {
-					// Mid-checkpoint: its pack is under way, and perhaps lands after.
 					x.remote.want_checkpoint = true
 					remote_work(&x.remote)
 					remote_ops(&x.remote)
@@ -628,9 +598,6 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 				if rand.int_max(2) == 0 {
 					remote_store_settle(t, &x)
 				} else {
-					// Opened, and on with more before anything else: the next checkpoint differs from the one lost.
-					// As a host replays: with remote_work, which checkpoints a replay that holds as much as one should,
-					// as replay waits for it to (see replay_steps).
 					for rounds := 0; x.store.replaying; rounds += 1 {
 						store_work(&x.store)
 						remote_work(&x.remote)
@@ -643,9 +610,6 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 				}
 				crashes += 1
 				got := remote_census(t, &x)
-				// Only what was not acknowledged may be lost, and then the whole of each, and all after it with it. What
-				// came back of it is not acknowledged by coming back: until a sync makes it durable, it was found only in
-				// what the host may still lose (see replay), and the next crash may lose it after all.
 				kept := len(batches)
 				for kept > acked && got != quick(batches[:kept]) {
 					kept -= 1
@@ -705,8 +669,6 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 				return
 			}
 		}
-		// Everything in object storage is something the store names: once whatever was under way when it crashed has
-		// landed or not, and what was deleted has been deleted again.
 		for z in x.host.zombies {
 			model_land(&x.host, z.op)
 			model_free(z.op)
@@ -738,7 +700,6 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 		}
 		checkpoints += x.remote.stats.checkpoints
 		relocated += x.remote.stats.relocated
-		// What object storage holds is not much more than what lives: what is superseded is soon deleted.
 		stored, reached := 0, 0
 		for o, b in x.host.objects {
 			if o.pack {
@@ -770,7 +731,6 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 	}
 }
 
-// A step undone puts back every root it changed, the remote's packs tree among them.
 @(test)
 remote_step_undone_puts_back_packs :: proc(t: ^testing.T) {
 	state := seeded(42)
@@ -792,7 +752,6 @@ remote_step_undone_puts_back_packs :: proc(t: ^testing.T) {
 	x.remote.want_checkpoint = true
 	remote_store_settle(t, &x)
 	testing.expect(t, x.remote.packs.root != 0 && x.remote.packs.root < TEMP_PAGES)
-	// Nothing at hand: the next read misses.
 	for _, c in x.remote.pages {
 		free(c.pg)
 	}
@@ -817,14 +776,10 @@ remote_step_undone_puts_back_packs :: proc(t: ^testing.T) {
 	remote_store_settle(t, &x)
 }
 
-// A relay whose host holds a whole log and no manifest, as one kept wholly in its own storage did, makes its store
-// again from that log: checkpointing as it goes so as never to hold too much, and crashing on the way perhaps.
-// Its log then moves to object storage, an extent at a time.
 @(test)
 remote_store_made_from_a_whole_log :: proc(t: ^testing.T) {
 	state := seeded(77)
 	context.random_generator = rand.default_random_generator(&state)
-	// The old store: everything in one place.
 	m: Memory_Disk
 	defer memory_disk_destroy(&m)
 	q: Store
@@ -852,7 +807,6 @@ remote_store_made_from_a_whole_log :: proc(t: ^testing.T) {
 		testing.expect(t, len(x.store.dirty) <= CHECKPOINT_HARD + 64)
 		remote_store_turn(&x, rand.int_max(8))
 		if round % 97 == 96 {
-			// A crash on the way: it goes on from the last checkpoint.
 			model_crash(&x.host)
 			checkpoints += x.remote.stats.checkpoints
 			remote_store_close(&x)
@@ -866,7 +820,6 @@ remote_store_made_from_a_whole_log :: proc(t: ^testing.T) {
 	checkpoints += x.remote.stats.checkpoints
 	testing.expectf(t, checkpoints >= 2, "made again with %d checkpoints", checkpoints)
 	testing.expect_value(t, remote_census(t, &x), want)
-	// And the log goes to object storage.
 	for _ in 0 ..< 200 {
 		x.remote.want_checkpoint = true
 		remote_store_settle(t, &x)
@@ -878,8 +831,6 @@ remote_store_made_from_a_whole_log :: proc(t: ^testing.T) {
 	remote_store_close(&x)
 }
 
-// A device catching up is sent rows in order, a few at a time; the log they lie in is read ahead, further each time,
-// so that it costs a read an extent or so, not one a block, and the next is asked for before it is wanted.
 @(test)
 remote_catching_up_reads_ahead :: proc(t: ^testing.T) {
 	state := seeded(5)
@@ -931,7 +882,6 @@ remote_catching_up_reads_ahead :: proc(t: ^testing.T) {
 			}
 			f.done = true
 		})
-		// As a host does after each burst: what was wanted is asked for, and some of what was asked for comes.
 		remote_ops(&x.remote)
 		model_tick(&x.host, &x.remote, 1)
 		remote_rest(&x.remote)
@@ -939,12 +889,9 @@ remote_catching_up_reads_ahead :: proc(t: ^testing.T) {
 	bytes := ROWS * (len(big) + 100)
 	gets := x.remote.stats.log_gets - before
 	testing.expectf(t, gets <= bytes / EXTENT + 4, "%d reads of the log for %d extents of it", gets, bytes / EXTENT + 1)
-	// And it reads ahead of the reader too, so that the reader seldom waits.
 	testing.expectf(t, x.remote.missed - missed <= 20, "the reader waited %d times", x.remote.missed - missed)
 }
 
-// A host woken with nothing at hand replays the log past the checkpoint in a few rounds of fetching, not one a record:
-// the records after one that missed are replayed too, to find what else is missing, and undone.
 @(test)
 remote_cold_replay_fetches_together :: proc(t: ^testing.T) {
 	state := seeded(8)
@@ -969,7 +916,6 @@ remote_cold_replay_fetches_together :: proc(t: ^testing.T) {
 	}
 	x.remote.want_checkpoint = true
 	remote_store_settle(t, &x)
-	// A tail the checkpoint does not cover, touching rows all over.
 	for _ in 0 ..< 120 {
 		commit(t, &x)
 	}
@@ -996,8 +942,6 @@ remote_cold_replay_fetches_together :: proc(t: ^testing.T) {
 	remote_store_close(&x)
 }
 
-// The log's latest bytes stay in the host's own storage though they are in object storage too: what is shown is read
-// from there, at once. What is older is let go of there.
 @(test)
 remote_keeps_the_latest_log_at_hand :: proc(t: ^testing.T) {
 	state := seeded(12)
@@ -1010,7 +954,7 @@ remote_keeps_the_latest_log_at_hand :: proc(t: ^testing.T) {
 	testing.expect(t, store_open(&x.store, remote_disk(&x.remote)))
 	x.remote.store = &x.store
 	defer remote_store_close(&x)
-	for store_work(&x.store) {} // replayed before anything is written, as a node's steps wait for it
+	for store_work(&x.store) {}
 	for _ in 0 ..< 3000 {
 		cells: [2]Cell
 		for &c in cells {
@@ -1033,8 +977,6 @@ remote_keeps_the_latest_log_at_hand :: proc(t: ^testing.T) {
 	testing.expect(t, memory_disk(&x.host.local).log_read(&x.host.local, tail - 2000, recent[:]) == .Read)
 }
 
-// A relay woken from eviction, with nothing cached, revives its sessions without reading what it does not have: what
-// lies beyond a window it serves is counted when the session is next pumped, in a step.
 @(test)
 remote_relay_revives_sessions_cold :: proc(t: ^testing.T) {
 	state := seeded(13)
@@ -1054,8 +996,7 @@ remote_relay_revives_sessions_cold :: proc(t: ^testing.T) {
 			sim_settle(&s)
 		}
 	}
-	// A device that keeps only a window has the relay watch it, and count what lies beyond.
-	list := List{1 << 32 | 5, 5} // as sim_put places rows
+	list := List{1 << 32 | 5, 5}
 	ui := sim_client(&s, s.nodes[1])
 	sim_watch(ui, 9, place_key(list, 100, {}), place_key(list, 200, {}), 0, {data = true, counts = true})
 	sim_settle(&s)
@@ -1069,7 +1010,6 @@ remote_relay_revives_sessions_cold :: proc(t: ^testing.T) {
 	}
 	saved := make([dynamic]byte, context.temp_allocator)
 	testing.expect(t, session_save(at_relay, &saved))
-	// Evicted: memory gone, its own cache too; what it wrote durably stays.
 	session_close(ui)
 	for len(s.links) > 0 {
 		sim_cut(&s, 0)
@@ -1087,7 +1027,6 @@ remote_relay_revives_sessions_cold :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, relay.remote.remote.unguarded, 0)
 	testing.expect(t, !relay.node.failed)
-	// And when it is pumped, with the store caught up, what lies beyond is what lies beyond.
 	for _ in 0 ..< 1000 {
 		node_retry(&relay.node)
 		remote_work(&relay.remote.remote)

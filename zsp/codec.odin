@@ -1,8 +1,5 @@
 package zsp
 
-// Writers append to a dynamic array. Readers never fail mid-way: they latch `bad` and yield zeroes,
-// so a decoder checks once at the end.
-
 Reader :: struct {
 	buf: []byte,
 	pos: int,
@@ -43,8 +40,6 @@ write_bytes :: proc(w: ^[dynamic]byte, b: []byte) {
 	append(w, ..b)
 }
 
-// Keys travel as a length and that many leading bytes; trailing zeroes are implied.
-// The length 0xff is KEY_MAX.
 write_key :: proc(w: ^[dynamic]byte, k: Key) {
 	if k == KEY_MAX {
 		append(w, 0xff)
@@ -62,7 +57,6 @@ write_key :: proc(w: ^[dynamic]byte, k: Key) {
 	append(w, ..b[:n])
 }
 
-// A key as the number of leading bytes it shares with the previous one, and the rest.
 write_key_delta :: proc(w: ^[dynamic]byte, prev, k: Key) {
 	a, b: [40]byte = ---, ---
 	for i in 0 ..< 5 {
@@ -105,10 +99,8 @@ write_cell :: proc(w: ^[dynamic]byte, c: ^Cell, same_row: bool) {
 	write_bytes(w, c.body)
 }
 
-// Frames are a varint length and then that many bytes, the first of which is the message type.
 @(require_results)
 frame_begin :: proc(w: ^[dynamic]byte, type: Message) -> int {
-	// Four bytes hold any length up to MAX_FRAME; padding a LEB128 varint is legal.
 	append(w, 0, 0, 0, 0, byte(type))
 	return len(w) - 1
 }
@@ -116,7 +108,7 @@ frame_begin :: proc(w: ^[dynamic]byte, type: Message) -> int {
 frame_end :: proc(w: ^[dynamic]byte, start: int) {
 	n := len(w) - start
 	assert(n <= MAX_FRAME)
-	if n < 0x80 { // the common case, tightened to one byte
+	if n < 0x80 {
 		copy(w[start - 3:], w[start:])
 		resize(w, len(w) - 3)
 		w[start - 4] = byte(n)
@@ -177,8 +169,6 @@ read_stamp :: proc(r: ^Reader) -> Stamp {
 	return {time, salt}
 }
 
-// A varint of ten bytes at most, the tenth 0 or 1: what one beyond 2^64 - 1 would be is no varint, rather than one that
-// comes out as some other number, as TypeScript, Luau and Python refuse it too.
 @(require_results)
 read_varint :: proc(r: ^Reader) -> (v: u64) {
 	for shift := uint(0); shift < 64; shift += 7 {
@@ -195,8 +185,6 @@ read_varint :: proc(r: ^Reader) -> (v: u64) {
 	return 0
 }
 
-// A varint bounded by the bytes that remain, for counts and lengths: of things that each take at least so many of them,
-// so that nothing made for so many is more than a few times the size of what said there were.
 @(require_results)
 read_count :: proc(r: ^Reader, each := 1) -> int {
 	v := read_varint(r)
@@ -207,8 +195,6 @@ read_count :: proc(r: ^Reader, each := 1) -> int {
 	return int(v)
 }
 
-// A count said as a varint, to 31 bits: what an int holds on every target, a 32-bit one's too, where 32 would be less than
-// none. Counts are compared as so many bits of what they are, and nothing counts 2^31 rows.
 @(require_results)
 read_count31 :: proc(r: ^Reader) -> int {
 	return int(read_varint(r) & 0x7fff_ffff)
@@ -237,7 +223,6 @@ read_key :: proc(r: ^Reader) -> (k: Key) {
 	return
 }
 
-// Decodes the cell following one that belonged to `prev`.
 @(require_results)
 read_cell :: proc(r: ^Reader, prev: Id) -> (c: Cell, ok: bool) {
 	tag := read_u8(r)

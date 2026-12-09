@@ -1,16 +1,3 @@
-/*
-A Zeron State Protocol relay as Rivet actors: one actor for each space, keyed by the space's id in hex, kept in the actor's
-own SQLite (../disk), asleep whenever nobody is connected and nothing is due.
-
-Devices connect to it as to any relay, over a raw WebSocket each: the same frames, the text "ping" answered "pong". Rivet's
-gateway routes one to the actor by the actor's name and key, which it reads from the query, so a space's relay address
-names the space: see README.md. What happens on a connection is ../../conn's, as it is for the relay on Durable
-Objects (../../wasm); this file is the plumbing between it and Rivet: who may connect, what is kept, when to settle and
-when to sleep.
-
-Every hook runs on the actor's mailbox, one at a time, as a task of its own that may wait for the engine (each SQL statement
-is a round trip): so the node is only ever touched by one at a time, and what arrives meanwhile waits its turn.
-*/
 package zsp_rivet
 
 import "base:runtime"
@@ -26,33 +13,26 @@ import sd "../disk"
 
 NAME :: "zsp-relay"
 
-// Decides whether a device that has proven its key may use the relay for a space: the credential is what it presented,
-// sealed to the relay in transit. It runs on a task of its own and may wait, as for a service asked over HTTP: the
-// device's input waits meanwhile, and nobody else's. What it may then do is not its business: the space's signed roster
-// says.
 Authenticate :: proc(data: rawptr, space, device: zsp.Key32, credential: []byte) -> bool
 
 Config :: struct {
-	secret:       zsp.Key32, // the relay's: devices pin its public key
-	authenticate: Authenticate, // nil serves anyone
-	data:         rawptr, // passed to authenticate
-	quiet_ms:     int, // nothing for so long, and a checkpoint, if one is worth it: 0 for 1000
-	quiet_tail:   u64, // worth it, once the log has grown so much past the last: 0 for zsp.QUIET_TAIL
-	handshake_ms: int, // a connection with no session ready so long after it opened is let go of: 0 for 15000
-	unready_most: int, // connections not ready, at most, the oldest let go of for the newest: 0 for 32
-	sockets_most: int, // connections, at most: 0 for 256
-	pool:         ^sd.Pool, // whose memory budgets the disks of every space open share: nil for the process's (sd.process_pool)
-	options:      rivet.Options, // the actor's: how soon it sleeps, among others
+	secret:       zsp.Key32,
+	authenticate: Authenticate,
+	data:         rawptr,
+	quiet_ms:     int,
+	quiet_tail:   u64,
+	handshake_ms: int,
+	unready_most: int,
+	sockets_most: int,
+	pool:         ^sd.Pool,
+	options:      rivet.Options,
 }
 
-// What each connection is given to send in one turn, at most: the rest waits for the next, which comes at once, so that
-// one with much to say does not keep every other waiting, nor what comes in (as the relay on Durable Objects has it).
 DRAIN_TURN :: 128 << 10
 
 Space :: struct {}
 actor :: rivet.Actor(Space, rivet.None, rivet.None){name = NAME}
 
-// As registered, for every actor: read only, once serving.
 @(private)
 config: Config
 
@@ -89,12 +69,10 @@ register :: proc(registry: ^rivet.Registry, c: Config) {
 	)
 }
 
-// The public key devices pin, for the relay's secret.
 public_key :: proc(secret: zsp.Key32) -> zsp.Key32 {
 	return zsp.x25519_public(secret)
 }
 
-// Bytes in hex, as keys and spaces are written: in the context's temporary memory.
 hex :: proc(b: []byte) -> string {
 	DIGITS := "0123456789abcdef"
 	out := make([]byte, 2 * len(b), context.temp_allocator)
@@ -105,35 +83,35 @@ hex :: proc(b: []byte) -> string {
 }
 
 State :: enum u8 {
-	Closed, // nothing opened yet: the first connection opens the space
+	Closed,
 	Open,
-	Failed, // storage failed: nobody is served until the actor has slept and woken
-	Stopping, // asleep or destroyed, all let go of
+	Failed,
+	Stopping,
 }
 
 Vars :: struct {
-	ctx:          ^rivet.Context, // of the hook running now, which is the backend's to call the engine with
+	ctx:          ^rivet.Context,
 	state:        State,
 	space:        zsp.Key32,
 	node:         zsp.Node,
 	disk:         sd.Sql_Disk,
-	roster:       []byte, // as kept, which the next one keeps beside it as roster.old
+	roster:       []byte,
 	devices:      map[u64]^Device,
 	next:         u64,
 	out:          [dynamic]byte,
-	settle_due:   bool, // a settle is posted, and comes after what has arrived meanwhile
+	settle_due:   bool,
 	quiet:        rivet.Timer,
 	handshake:    rivet.Timer,
 	handshake_at: i64,
-	ref:          rivet.Ref, // the actor's, for its disk's trim_wanted to post to
+	ref:          rivet.Ref,
 }
 
 Device :: struct {
 	id:          u64,
 	conn:        ^rivet.Conn,
 	using state: rc.Conn,
-	due:         i64, // when it is let go of unless its session is ready by then; 0 once it is
-	ending:      bool, // its input failed: let go of once what it has to hear is said
+	due:         i64,
+	ending:      bool,
 }
 
 @(private)
@@ -143,22 +121,15 @@ now_ms :: proc() -> i64 {
 
 @(private)
 migrate :: proc(ctx: ^rivet.Context, is_new: bool) -> rivet.Error {
-	// The gateway makes an actor for any key it is asked for, before the actor has a say: one whose key is no space's
-	// keeps nothing, and is gone at once (its connection refused as it opens).
 	if _, ok := space_of(ctx); !ok {
 		log.warnf("zsp-relay: an actor of key %q, which is no space's: destroyed", ctx.key[0] if len(ctx.key) > 0 else "")
 		rivet.destroy_actor(ctx)
 		return nil
 	}
-	// The log, as rows each sync appended, by where each begins; pages, with their levels, so that branches are read as
-	// one; and what the relay keeps beside them: its roster, and the one before. See ../disk.
 	rivet.sql_exec(ctx, "CREATE TABLE IF NOT EXISTS log (off INTEGER PRIMARY KEY, data BLOB NOT NULL)") or_return
 	rivet.sql_exec(ctx, "CREATE TABLE IF NOT EXISTS pages (no INTEGER PRIMARY KEY, level INTEGER NOT NULL, data BLOB NOT NULL)") or_return
 	rivet.sql_exec(ctx, "CREATE INDEX IF NOT EXISTS branches ON pages (no) WHERE level > 0") or_return
 	rivet.sql_exec(ctx, "CREATE TABLE IF NOT EXISTS kept (name TEXT PRIMARY KEY, data BLOB NOT NULL)") or_return
-	// Woken by what is no device (a plain HTTP request through the gateway, an upgrade given up before it reached the
-	// actor), it never opens the space, and an actor that keeps nothing would stay, asleep, for good: so once a device
-	// would have had to come, it is looked at (unclaimed). Kept awake until then.
 	rivet.spawn(ctx, awaiting_a_device, struct {}{})
 	return nil
 }
@@ -170,9 +141,6 @@ awaiting_a_device :: proc(task: ^rivet.Task, _: struct {}) {
 	}
 }
 
-// No device came this wake, and the actor keeps nothing: no log, no pages, no roster, nothing ever kept by any wake
-// before. It is a key nobody made a space of, or one nobody gave anything, and it goes, as one would once its last
-// device left (settle). A space that holds anything is never destroyed so.
 @(private)
 unclaimed :: proc(ctx: ^rivet.Context, v: ^Vars, _: struct {}) {
 	context.allocator = runtime.heap_allocator()
@@ -192,7 +160,6 @@ unclaimed :: proc(ctx: ^rivet.Context, v: ^Vars, _: struct {}) {
 	rivet.destroy_actor(ctx)
 }
 
-// The space an actor is: its key, 64 hex digits.
 @(private)
 space_of :: proc(ctx: ^rivet.Context) -> (space: zsp.Key32, ok: bool) {
 	if len(ctx.key) != 1 || !is_space(ctx.key[0]) {
@@ -203,13 +170,10 @@ space_of :: proc(ctx: ^rivet.Context) -> (space: zsp.Key32, ok: bool) {
 	return space, true
 }
 
-// Opens the space: its storage, and the node on it, with the roster it kept.
 @(private)
 open_space :: proc(v: ^Vars) -> bool {
 	began := time.tick_now()
 	v.ref = rivet.ref(v.ctx)
-	// Counted among the process's spaces, which its memory is shared among, once it holds anything (counted): not for
-	// every stranger's connection that opens it, holding nothing.
 	if !sd.open(&v.disk, sql_backend(v), {pool = config.pool, trim_wanted = trim_wanted, trim_data = v, count_later = true}) {
 		log.errorf("zsp-relay %s: its storage could not be read", hex(v.space[:]))
 		sd.close(&v.disk)
@@ -243,9 +207,6 @@ open_space :: proc(v: ^Vars) -> bool {
 	return true
 }
 
-// The space's disk counted among the process's, which its memory budgets are shared among, once the space holds
-// anything: a roster, or a log, or pages. One that holds nothing (a stranger's, with no session, or with one that has
-// given nothing yet) needs none of the memory, and shrinks nobody's share.
 @(private)
 counted :: proc(v: ^Vars) {
 	if !v.disk.counted && (v.roster != nil || zsp.store_tail(&v.node.store) > 0 || v.disk.stats.branches > 0) {
@@ -253,8 +214,6 @@ counted :: proc(v: ^Vars) {
 	}
 }
 
-// Another space's disk counted, and this one's holds more than its share now: trimmed on its mailbox, between hooks, as
-// the disk asks. Called on the other's thread, while this disk is open.
 @(private)
 trim_wanted :: proc(data: rawptr) {
 	v := (^Vars)(data)
@@ -272,7 +231,6 @@ trim_wanted :: proc(data: rawptr) {
 	}
 }
 
-// Lets go of the node and its storage: what was not synced was not acknowledged.
 @(private)
 close_space :: proc(v: ^Vars) {
 	for _, d in v.devices {
@@ -288,14 +246,12 @@ close_space :: proc(v: ^Vars) {
 	v.node = {}
 }
 
-// The one before kept with it, or neither: else, with this one lost, the one before would be lost to the latest standing in
-// for it.
 @(private)
 save_roster :: proc(data: rawptr, _: u64, roster, _: []byte) -> zsp.Save {
 	v := (^Vars)(data)
 	ok: bool
 	if v.roster != nil {
-		ok = sd.keep(&v.disk, {"roster.old", "roster"}, {v.roster, roster}) // each at most zsp.MAX_ROSTER
+		ok = sd.keep(&v.disk, {"roster.old", "roster"}, {v.roster, roster})
 	} else {
 		ok = sd.keep(&v.disk, {"roster"}, {roster})
 	}
@@ -332,10 +288,9 @@ authenticate :: proc(data: rawptr, s: ^zsp.Session, credential: []byte) {
 		}
 		return
 	}
-	zsp.session_refuse(s) // greeted before anyone knows it by name: cannot be, for input comes later
+	zsp.session_refuse(s)
 }
 
-// The policy, on a task of its own; its verdict is heard on the mailbox, as any event is.
 @(private)
 judging :: proc(task: ^rivet.Task, judge: Judge) {
 	context.allocator = runtime.heap_allocator()
@@ -360,7 +315,7 @@ verdict :: proc(ctx: ^rivet.Context, v: ^Vars, said: Verdict) {
 	if d == nil || d.session == nil || v.state != .Open {
 		return
 	}
-	v.node.now = u64(now_ms()) // what it sends now is timed from now (see zsp's window)
+	v.node.now = u64(now_ms())
 	if said.yes {
 		zsp.session_accept(d.session)
 	} else {
@@ -385,8 +340,6 @@ opened :: proc(ctx: ^rivet.Context, v: ^Vars, conn: ^rivet.Conn) -> rivet.Error 
 	v.ctx = ctx
 	defer v.ctx = nil
 	space, ok := space_of(ctx)
-	// The space it asks for, the last part of its path, is the actor's: a relay address for another space would else
-	// reach this one, and be refused only by the handshake.
 	asked := conn.request.path[strings.last_index_byte(conn.request.path, '/') + 1:]
 	if !ok || asked != ctx.key[0] {
 		rivet.socket_close(conn, 1008, "no such space")
@@ -405,13 +358,11 @@ opened :: proc(ctx: ^rivet.Context, v: ^Vars, conn: ^rivet.Conn) -> rivet.Error 
 		if !open_space(v) {
 			v.state = .Failed
 			rivet.socket_close(conn, 1011, "this relay could not keep the space")
-			rivet.sleep(ctx) // and opened again as it wakes
+			rivet.sleep(ctx)
 			return nil
 		}
 	case .Open:
 	}
-	// Room for it: else the oldest not ready is let go of for it, or it is refused. One not ready touches no other
-	// session as it goes: none was told of it, nor said anything to it.
 	unready := 0
 	oldest: ^Device
 	for _, d in v.devices {
@@ -448,7 +399,6 @@ received :: proc(ctx: ^rivet.Context, v: ^Vars, conn: ^rivet.Conn, data: []byte,
 		return
 	}
 	if !binary {
-		// A browser cannot send a WebSocket's own ping, so it says this; nothing else is said in text.
 		if string(data) == "ping" {
 			rivet.socket_send_text(conn, "pong")
 		} else {
@@ -461,7 +411,6 @@ received :: proc(ctx: ^rivet.Context, v: ^Vars, conn: ^rivet.Conn, data: []byte,
 		return
 	}
 	v.node.now = u64(now_ms())
-	// Its last words, if any, are said by the settle, and only once what it came to is kept.
 	if !rc.received(d, &v.node, config.secret, data) {
 		d.ending = true
 	}
@@ -486,7 +435,6 @@ gone :: proc(ctx: ^rivet.Context, v: ^Vars, conn: ^rivet.Conn, code: u16, reason
 	settle_soon(v)
 }
 
-// Lets go of a connection, from this end: what it has said and not been heard of is not.
 @(private)
 drop :: proc(v: ^Vars, d: ^Device, code: u16, reason := "") {
 	delete_key(&v.devices, d.id)
@@ -497,7 +445,6 @@ drop :: proc(v: ^Vars, d: ^Device, code: u16, reason := "") {
 	free(d)
 }
 
-// A settle, after whatever else has arrived by now: so that what came together is kept together, in one transaction.
 @(private)
 settle_soon :: proc(v: ^Vars) {
 	if v.settle_due || v.state != .Open {
@@ -515,20 +462,18 @@ settle_job :: proc(ctx: ^rivet.Context, v: ^Vars, _: struct {}) {
 	settle(v)
 }
 
-// Makes what has been accepted durable, then says what follows from it, a turn's worth to each, and is ready to sleep.
 @(private)
 settle :: proc(v: ^Vars) {
 	if v.state != .Open {
 		return
 	}
-	v.node.now = u64(now_ms()) // what it sends now is timed from now (see zsp's window)
+	v.node.now = u64(now_ms())
 	if !zsp.node_sync(&v.node) || v.node.store.failed || v.disk.failed {
 		fail(v)
 		return
 	}
 	counted(v)
 	overdue(v, true)
-	// One connection's end may give the others something to hear, so until nobody has anything.
 	given := make(map[u64]int, context.temp_allocator)
 	left := false
 	for said := true; said; {
@@ -574,9 +519,6 @@ settle :: proc(v: ^Vars) {
 	if left {
 		settle_soon(v)
 	}
-	// Nobody connected, no roster ever kept, and nothing in the log: a space this relay serves no one of, perhaps none at
-	// all, and which nobody has given anything (a device that sent anything before its roster was kept leaves it here).
-	// It keeps nothing then, no more than an actor made for a key that is no space's: an actor that cost nothing durable.
 	if len(v.devices) == 0 && v.roster == nil && zsp.store_tail(&v.node.store) == 0 {
 		log.infof("zsp-relay %s: nobody is connected, nobody gave it a roster, and its log is empty: destroyed", hex(v.space[:]))
 		close_space(v)
@@ -584,7 +526,6 @@ settle :: proc(v: ^Vars) {
 		rivet.destroy_actor(v.ctx)
 		return
 	}
-	// Writing has perhaps stopped: if nothing more happens for a moment, the log waking would replay is made short.
 	if v.quiet != 0 {
 		rivet.cancel_timer(v.ctx, v.quiet)
 		v.quiet = 0
@@ -611,9 +552,6 @@ quiet :: proc(ctx: ^rivet.Context, v: ^Vars, _: struct {}) {
 	settle(v)
 }
 
-// Connections whose session is not ready by their time are let go of, as zspd lets go of one after HANDSHAKE_WAIT: its
-// handshake stalled, its Hello never came, or it waits on a policy that never answers. One timer, for the soonest.
-// `drop`: let go of those whose time is up, or only time what is left.
 @(private)
 overdue :: proc(v: ^Vars, drop_late: bool) {
 	now := now_ms()
@@ -653,8 +591,6 @@ handshake_due :: proc(ctx: ^rivet.Context, v: ^Vars, _: struct {}) {
 	settle(v)
 }
 
-// Storage failed: what was not kept was not acknowledged, and every device still has it. Everyone is let go, and the
-// actor sleeps, to open the space again from what is kept as it next wakes.
 @(private)
 fail :: proc(v: ^Vars) {
 	log.errorf("zsp-relay %s: storage failed; letting everyone go, and sleeping", hex(v.space[:]))
@@ -671,7 +607,6 @@ sleeping :: proc(ctx: ^rivet.Context, v: ^Vars) {
 	context.allocator = runtime.heap_allocator()
 	v.ctx = ctx
 	defer v.ctx = nil
-	// A checkpoint, so that waking replays nothing; it costs nothing if there is nothing since the last.
 	if v.state == .Open && !zsp.store_checkpoint(&v.node.store) {
 		log.errorf("zsp-relay %s: the checkpoint before sleeping failed: the next wake replays the log", hex(v.space[:]))
 	}

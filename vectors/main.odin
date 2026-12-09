@@ -1,7 +1,3 @@
-/*
-Prints vectors.json: every deterministic thing two implementations must agree on. `./x test` checks that
-the file is current and that the other implementations agree with it.
-*/
 package vectors
 
 import "core:encoding/endian"
@@ -24,7 +20,6 @@ key_of :: proc(n: byte) -> (k: zsp.Key32) {
 }
 
 main :: proc() {
-	// `./x selftest` sets ZSP_FAIL, to see that ./x test says what it made failed.
 	if os.get_env("ZSP_FAIL", context.temp_allocator) != "" {
 		fmt.eprintln("failing, as ZSP_FAIL asks")
 		os.exit(1)
@@ -145,7 +140,6 @@ handshake :: proc() {
 	)
 }
 
-// Documents by three writers who see each other late, as their pieces and what they come to.
 texts :: proc() {
 	DOCS :: 40
 	fmt.println(`  "texts": [`)
@@ -196,8 +190,6 @@ texts :: proc() {
 			}
 		}
 		if doc % 3 == 0 {
-			// Pieces by someone who minds nothing: neighbours in any order, and of any piece. They come to the
-			// same in any order.
 			ids: [dynamic]u64
 			for c in all {
 				append(&ids, zsp.get_u64(c.body))
@@ -212,7 +204,7 @@ texts :: proc() {
 				w: [dynamic]byte
 				zsp.write_u64(&w, id)
 				for _ in 0 ..< 2 {
-					append(&w, 1) // insert, between two of whatever there is
+					append(&w, 1)
 					for _ in 0 ..< 2 {
 						append(&w, 2)
 						zsp.write_u64(&w, rand.choice(ids[:]))
@@ -222,7 +214,7 @@ texts :: proc() {
 				}
 				c := zsp.Cell{{1, 1}, zsp.DATA, .Piece, {clock, rand.uint64()}, w[:]}
 				if zsp.text_apply(&so_far, &c) != .Changed {
-					zsp.text_destroy(&so_far) // it speaks of what there is not: begin again without it
+					zsp.text_destroy(&so_far)
 					for &d in all {
 						zsp.text_apply(&so_far, &d)
 					}
@@ -233,7 +225,6 @@ texts :: proc() {
 			}
 		}
 		if doc == DOCS - 1 {
-			// And a tree as deep and as wide as someone cares to make it: each before the last, or after the first.
 			clear(&all)
 			first, last: u64
 			for i in 0 ..< 400 {
@@ -274,7 +265,7 @@ texts :: proc() {
 			append(&all, bundle)
 		}
 		if doc == 0 {
-			first_text = all[:] // kept, for what is refused
+			first_text = all[:]
 		}
 		result: zsp.Text
 		for &c in all {
@@ -294,11 +285,8 @@ texts :: proc() {
 	fmt.println("  ],")
 }
 
-first_text: []zsp.Cell // the first text's cells
+first_text: []zsp.Cell
 
-// What every implementation refuses: varints beyond 2^64 - 1, or of more than ten bytes, and keys of more than 40 bytes,
-// rather than taking each for something else; and so a text's operation that says such a varint, which every one takes
-// for nonsense, and its piece as waiting, rather than any reading it as a number it is not.
 refused :: proc() {
 	fmt.println(`  "varints_refused": ["80808080808080808002", "ffffffffffffffffff7f", "8080808080808080808001"],`)
 	key: [42]byte
@@ -307,11 +295,9 @@ refused :: proc() {
 		b = 0x11
 	}
 	fmt.printfln(`  "keys_refused": ["%s"],`, h(key[:]))
-	// The first text, its first cell's first reference's offset, 0, said as varints every implementation must refuse in a
-	// text op: 2^64 (ten bytes with tenth byte > 1) and 2^53 (above both JS/Luau safe integers and text's 2^30 bound).
 	bad_offsets := [][]byte {
-		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}, // 2^64
-		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10},             // 2^53
+		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02},
+		{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10},
 	}
 	fmt.print(`  "texts_refused_op": [`)
 	for big, case_i in bad_offsets {
@@ -342,7 +328,6 @@ refused :: proc() {
 	fmt.println("],")
 }
 
-// A link's data frames, each with what it encodes (§14), one sealed packet carrying them, and the header that begins a stream.
 links :: proc() {
 	Frame :: struct {
 		name:  string,
@@ -367,7 +352,6 @@ links :: proc() {
 	}
 	frames := []Frame {
 		{"ping", {1}},
-		// Packets 100 and 98…99 seen, 40 µs after 100 came; 97 not, nor 95…96 seen: gap 1, run 2, then the end.
 		{"ack 100, 98-99 behind a gap of none; then 95-96 after a gap of 1; delay 40", f({2}, v(100), v(40), v(3), v(1), v(2), v(0))},
 		{"stream 4 at 1000: hello", f({3}, v(4), v(1000), b("hello"))},
 		{"datagram: hi", f({4}, b("hi"))},
@@ -384,8 +368,6 @@ links :: proc() {
 		fmt.printfln(`    {{"frame": "%s", "bytes": "%s"}}%s`, fr.name, h(fr.bytes), "," if i + 1 < len(frames) else "")
 	}
 	fmt.println("  ],")
-	// The packet: type, receiver (little-endian), counter (little-endian), then the frames sealed with that counter as
-	// the nonce, the 13 bytes before them associated data.
 	c: zsp.Channel
 	c.send = key_of(60)
 	plain := f(frames[2].bytes, frames[0].bytes)
@@ -398,7 +380,6 @@ links :: proc() {
 	fmt.printfln(`  "link_packet": {{"key": "%s", "receiver": "decafbad", "counter": 77, "frames": "%s", "packet": "%s"}},`, h(c.send[:]), h(plain), h(packet))
 }
 
-// A local client's Call (§12), which says how urgent it is, and a Flow: frames as a pipe carries them.
 calls :: proc() {
 	device := key_of(70)
 	call := make([dynamic]byte)
@@ -421,7 +402,6 @@ calls :: proc() {
 	fmt.printfln(`  "credit": {{"id": 1, "callee": true, "bytes": 65536, "frame": "%s"}},`, h(credit[:]))
 }
 
-// Strict RFC 8259 JSON path extraction, held to JSON.parse (web/test/vectors.ts).
 json_cases :: proc() {
 	Case :: struct {
 		name:  string,
@@ -432,7 +412,6 @@ json_cases :: proc() {
 		return transmute([]byte)text
 	}
 	cases := []Case{
-		// Repro cases
 		{"plain number", "a", s(`{"a":1}`)},
 		{"dup key last wins (2)", "a", s(`{"a":1,"a":2}`)},
 		{"dup key last wins (1)", "a", s(`{"a":2,"a":1}`)},
@@ -442,7 +421,6 @@ json_cases :: proc() {
 		{"leading plus", "a", s(`{"a":+1}`)},
 		{"trailing comma in object", "a", s(`{"a":1,}`)},
 		{"hex number", "a", s(`{"a":0x1}`)},
-		// Duplicate keys
 		{"escaped dup key first", "a", s(`{"\u0061":1,"a":2}`)},
 		{"escaped dup key second", "a", s(`{"a":1,"\u0061":2}`)},
 		{"nested dup drops old subtree", "a.b", s(`{"a":{"b":1},"a":{"c":2}}`)},
@@ -452,7 +430,6 @@ json_cases :: proc() {
 		{"dup changes type", "a", s(`{"a":1,"x":9,"a":"two"}`)},
 		{"dup overwritten by lone surrogate", "a", s(`{"a":"ok","a":"\ud800"}`)},
 		{"lone surrogate overwritten by ok", "a", s(`{"a":"\ud800","a":"ok"}`)},
-		// Lone surrogates and valid surrogate pairs
 		{"lone high surrogate", "a", s(`{"a":"\ud800"}`)},
 		{"lone low surrogate", "a", s(`{"a":"\udfff"}`)},
 		{"lone surrogate in string", "a", s(`{"a":"hi\ud800there"}`)},
@@ -460,7 +437,6 @@ json_cases :: proc() {
 		{"sibling of lone surrogate", "b", s(`{"a":"\ud800","b":1}`)},
 		{"sibling of lone surrogate key", "a", s(`{"\ud800":1,"a":2}`)},
 		{"valid surrogate pair", "a", s(`{"a":"\ud83d\ude00"}`)},
-		// Escapes and UTF-8
 		{"all valid escapes", "a", s(`{"a":"\u0000\b\f\n\r\t\"\\\/"}`)},
 		{"valid multibyte utf8", "a", s(`{"a":"café € 😀"}`)},
 		{"del char in string", "a", {'{', '"', 'a', '"', ':', '"', 0x7f, '"', '}'}},
@@ -488,7 +464,6 @@ json_cases :: proc() {
 		{"truncated utf8", "a", {'{', '"', 'a', '"', ':', '"', 0xe2, 0x82, '"', '}'}},
 		{"invalid utf8 in sibling", "a", {'{', '"', 'a', '"', ':', '1', ',', '"', 'x', '"', ':', '"', 0xff, '"', '}'}},
 		{"invalid utf8 in key", "a", {'{', '"', 0xff, '"', ':', '0', ',', '"', 'a', '"', ':', '1', '}'}},
-		// Numbers
 		{"valid numbers", "a", s(" \t\n\r{\"a\" : [0, -0, 1.5, -2e+3, 3E-1, 1e309, -1e309, 1e-400, 1e99999999999999999999, 0e99999999999999999999, 9007199254740993]} \r\n")},
 		{"negative leading zero", "a", s(`{"a":-01}`)},
 		{"double zero", "a", s(`{"a":00}`)},
@@ -503,7 +478,6 @@ json_cases :: proc() {
 		{"NaN", "a", s(`{"a":NaN}`)},
 		{"Infinity", "a", s(`{"a":Infinity}`)},
 		{"invalid number in sibling", "a", s(`{"a":1,"x":01}`)},
-		// Grammar, containers, whitespace, literals, prototype keys
 		{"leading comma object", "a", s(`{,"a":1}`)},
 		{"double comma object", "a", s(`{"a":1,,"b":2}`)},
 		{"missing comma array", "a", s(`{"a":[1 2]}`)},
@@ -543,7 +517,7 @@ json_cases :: proc() {
 			case .Number:
 				if v, ok := find.json_number_f64(raw); ok {
 					if v == 0 {
-						v = 0 // normalize -0 to +0, matching number_key
+						v = 0
 					}
 					buf: [8]byte
 					zsp.put_u64(buf[:], transmute(u64)v)

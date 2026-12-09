@@ -3,29 +3,21 @@ package find
 import "base:runtime"
 import "../zsp"
 
-// A question found a little at a time, each turn doing no more than the work it is given: every part of it found once,
-// as the rows it holds for, each after the parts it is made of, and each a few entries or rows at a time where it has
-// many to go over. So a join is found once, of all the rows it joins, never asked again row by row of each row that
-// reaches it, which through a row that many refer to, joined again and again, grows as the referrers to the power of
-// the depth; a leaf only rows' cells can say (leaf_unkeyed) is asked once of each row of its scope, with the others
-// of that scope, each row's cells read once; and a Match that scans a lexicon or checks rows' cells runs a few entries
-// or rows a turn.
 @(private)
 Eval :: struct {
-	order:      [dynamic]Eval_Node, // every part, each after those it is made of
-	at:         int, // the next to be found
-	done:       map[^Pred]Set, // each found, exactly
-	costly:     [dynamic]Eval_Costly, // leaves only rows' cells can say, by scope: found first
-	match_keys: map[^Pred]Match_Keys, // lexicon keys found for Match parts, reused by rows_scores while lexicon is unchanged
-	// The part under way, as far as it has got.
+	order:      [dynamic]Eval_Node,
+	at:         int,
+	done:       map[^Pred]Set,
+	costly:     [dynamic]Eval_Costly,
+	match_keys: map[^Pred]Match_Keys,
 	part:       Set,
 	begun:      bool,
-	it:         Set_Iterator, // over what a join is of
-	key:        Key, // where a walk of a column goes on from
+	it:         Set_Iterator,
+	key:        Key,
 	sub:        u32,
-	walked:     bool, // something of it has been walked
-	count:      u64, // referrers of key, so far
-	each:       bool, // a Ref walked from each row it is of, rather than over all
+	walked:     bool,
+	count:      u64,
+	each:       bool,
 	match:      Eval_Match,
 }
 
@@ -64,7 +56,7 @@ Eval_Match :: struct {
 Eval_Node :: struct {
 	p:      ^Pred,
 	s:      ^Scope,
-	parent: ^Pred, // nil for root
+	parent: ^Pred,
 }
 
 @(private)
@@ -73,13 +65,12 @@ Eval_Costly :: struct {
 	leaves:  [dynamic]^Pred,
 	parents: [dynamic]^Pred,
 	found:   [dynamic]Set,
-	it:      Set_Iterator, // over s.all
+	it:      Set_Iterator,
 	begun:   bool,
 	scanned: bool,
 	folded:  int,
 }
 
-// Whether a Match predicate scans a lexicon or checks rows' cells and should be spread across turns.
 @(private)
 match_hard :: proc(p: ^Pred) -> bool {
 	if p.op != .Match || len(p.words.words) == 0 {
@@ -96,7 +87,6 @@ match_hard :: proc(p: ^Pred) -> bool {
 	return false
 }
 
-// Whether a predicate is to be found a little at a time: one with a leaf only rows' cells can say, a join, or a hard Match.
 @(private)
 pred_hard :: proc(p: ^Pred) -> bool {
 	if (p.held != nil && leaf_unkeyed(p)) || p.op == .Ref || p.op == .Back || match_hard(p) {
@@ -186,8 +176,6 @@ eval_destroy :: proc(e: ^Eval) {
 	e^ = {}
 }
 
-// Folds a finished part into its And/Or parent's running accumulator so at most one Set per open level is held;
-// unary parents (Not/Ref/Back) and the root keep the part directly under `p`.
 @(private)
 eval_fold :: proc(e: ^Eval, p, parent: ^Pred, part: Set, work: ^int) {
 	part := part
@@ -211,11 +199,8 @@ eval_fold :: proc(e: ^Eval, p, parent: ^Pred, part: Set, work: ^int) {
 	e.done[p] = part
 }
 
-// Some more of it, as far as `work` lets it go. True once it is all found: the rows the whole holds for, then, are
-// e.done[p], p the whole.
 @(private)
 eval_step :: proc(e: ^Eval, work: ^int, asked: ^int) -> bool {
-	// The leaves only rows' cells say, each row of their scope asked of them all at once.
 	for &c in e.costly {
 		if len(c.leaves) == 0 {
 			continue
@@ -262,7 +247,6 @@ eval_step :: proc(e: ^Eval, work: ^int, asked: ^int) -> bool {
 			return false
 		}
 		if n.p.op == .Not || n.p.op == .Ref || n.p.op == .Back {
-			// Each unary part consumes its single child, which is needed no more.
 			if set, ok := &e.done[&n.p.kids[0]]; ok {
 				set_destroy(set)
 				delete_key(&e.done, &n.p.kids[0])
@@ -274,7 +258,6 @@ eval_step :: proc(e: ^Eval, work: ^int, asked: ^int) -> bool {
 	return true
 }
 
-// One part, as far as `work` lets it go: into e.part, true once it is all there.
 @(private)
 eval_part :: proc(e: ^Eval, n: Eval_Node, work: ^int, asked: ^int) -> bool {
 	s, p, x := n.s, n.p, n.s.x
@@ -302,8 +285,6 @@ eval_part :: proc(e: ^Eval, n: Eval_Node, work: ^int, asked: ^int) -> bool {
 		set_and_not(&e.part, &e.done[&p.kids[0]])
 		work^ -= 1 + e.part.count / 64
 	case .Ref:
-		// Those that refer to a row the inner part holds for: walked from each of those, where they are few, or over
-		// all that is referred to, a few entries a turn either way.
 		other := index_scope(x, p.scope)
 		some := &e.done[&p.kids[0]]
 		if !e.begun {
@@ -334,7 +315,7 @@ eval_part :: proc(e: ^Eval, n: Eval_Node, work: ^int, asked: ^int) -> bool {
 		holds, known := false, false
 		for entry in cursor_next(&c) {
 			if e.walked && entry.key == e.key && entry.sub <= e.sub {
-				continue // walked already
+				continue
 			}
 			if work^ <= 0 {
 				return false
@@ -351,8 +332,6 @@ eval_part :: proc(e: ^Eval, n: Eval_Node, work: ^int, asked: ^int) -> bool {
 			e.key, e.sub, e.walked = entry.key, entry.sub, true
 		}
 	case .Back:
-		// The rows referred to by between min and max of those the inner part holds for: all that refer to a row of
-		// this scope walked once, a few a turn.
 		some := &e.done[&p.kids[0]]
 		if !e.begun {
 			e.begun = true
@@ -378,7 +357,7 @@ eval_part :: proc(e: ^Eval, n: Eval_Node, work: ^int, asked: ^int) -> bool {
 		cursor_seek(&c, e.key, e.sub)
 		for entry in cursor_next(&c) {
 			if e.walked && entry.key == e.key && entry.sub <= e.sub {
-				continue // walked already
+				continue
 			}
 			if entry.key.hi >> 32 != u64(s.id) {
 				break
@@ -400,14 +379,12 @@ eval_part :: proc(e: ^Eval, n: Eval_Node, work: ^int, asked: ^int) -> bool {
 	case .Match:
 		return eval_match(e, s, p, work, asked)
 	case:
-		// What the index says at once, at the cost of what it comes to: a leaf, a list, ids, or all.
 		e.part = pred_rows(s, p)
 		work^ -= 1 + e.part.count
 	}
 	return true
 }
 
-// A Match predicate, a few lexicon entries, postings, texts, or cell checks at a time.
 @(private)
 eval_match :: proc(e: ^Eval, s: ^Scope, p: ^Pred, work: ^int, asked: ^int) -> bool {
 	h, w, x := p.held, &p.words, s.x

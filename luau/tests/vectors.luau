@@ -1,5 +1,4 @@
 --!strict
--- Agreement with vectors/vectors.json.
 
 local fs = require("@lune/fs")
 local process = require("@lune/process")
@@ -10,7 +9,6 @@ local sha256 = require("../zsp/sha256")
 local text = require("../zsp/text")
 local zsp = require("../zsp")
 
--- `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if process.env.ZSP_FAIL then
 	error("failing, as ZSP_FAIL asks")
 end
@@ -45,7 +43,7 @@ for _, v in vectors.lists do
 end
 
 for i, v in vectors.texts do
-	for round = 1, 6 do -- in any order: the text is of the cells alone
+	for round = 1, 6 do
 		local cells = table.clone(v.cells)
 		if round > 1 then
 			for j = #cells, 2, -1 do
@@ -62,8 +60,6 @@ for i, v in vectors.texts do
 	end
 end
 
--- What every implementation refuses: varints beyond 2^64 - 1 or of more than ten bytes, keys of more than 40 bytes; and a
--- text whose operation says such a varint comes to what it comes to without it, its piece waiting.
 for _, wire in vectors.varints_refused do
 	assert(not pcall(codec.varint, codec.reader(bytes(wire))), `the varint {wire} was taken`)
 end
@@ -79,7 +75,6 @@ for i, v in vectors.texts_refused_op do
 	assert(text.read(t) == v.text, `refused text {i}: {text.read(t)} should be {v.text}`)
 end
 
--- Writers here agree with each other, live frames and all.
 local function random(): string
 	return string.pack(">I4I4", math.random(0, 2147483647) * 2 + 1, math.random(0, 2147483647) * 2 + 1)
 end
@@ -133,7 +128,6 @@ for seed = 1, 60 do
 		assert(#t.waiting == 0 and text.read(t) == text.read(writers[1]), `seed {seed}`)
 	end
 end
--- However deep or wide someone makes a text, a place in it is found in a few steps.
 do
 	local t = text.new()
 	local ids: { string } = {}
@@ -166,7 +160,6 @@ do
 	assert(took[2] < 3 * took[1], `the last took {took[2]} steps, the first {took[1]}`)
 end
 
--- Frames as the client writes them, through its own pipe: a call, with its urgency, and credit for a message taken.
 do
 	local sent: { string } = {}
 	local receive: any
@@ -207,7 +200,7 @@ do
 		run()
 	end
 	run()
-	tell(2, string.rep("\0", 8) .. "\1\7" .. string.rep("k", 32)) -- a roster: scope 1, all rights
+	tell(2, string.rep("\0", 8) .. "\1\7" .. string.rep("k", 32))
 	local v = vectors.local_call
 	table.clear(sent)
 	local _ = client:call(bytes(v.device), v.scope, v.method, bytes(v.first), { urgency = v.urgency })
@@ -219,11 +212,11 @@ do
 	assert(c.callee, "credit from the end that answers")
 	client:serve(1, "m", function() end)
 	run()
-	tell(15, "\1" .. string.rep("d", 32) .. "\1\1m\0") -- call 1, of m in scope 1, with nothing first
+	tell(15, "\1" .. string.rep("d", 32) .. "\1\1m\0")
 	table.clear(sent)
 	local w = codec.writer()
-	codec.put_varint(w, c.id * 2 + 0) -- spoken by whoever called
-	codec.put_u8(w, 0) -- data
+	codec.put_varint(w, c.id * 2 + 0)
+	codec.put_u8(w, 0)
 	codec.put(w, string.rep("x", c.bytes))
 	tell(16, codec.string(w))
 	assert(hex(table.concat(sent)) == c.frame, `credit: {hex(table.concat(sent))} should be {c.frame}`)

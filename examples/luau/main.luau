@@ -1,6 +1,4 @@
 --!strict
--- An application that keeps to its places: lune run examples/luau/main.luau <address> <token>
--- organization.py runs it on Bob's device.
 
 local datetime = require("@lune/datetime")
 local net = require("@lune/net")
@@ -22,7 +20,7 @@ local client = zsp.connect({
 	random = function(n: number): string
 		local out = table.create(n)
 		for i = 1, n do
-			out[i] = string.char(math.random(0, 255)) -- an application of yours would use a cryptographic source
+			out[i] = string.char(math.random(0, 255))
 		end
 		return table.concat(out)
 	end,
@@ -74,7 +72,6 @@ task.spawn(function()
 	assert(workspace.place(client, everyone, "engineering") == nil, "Bob is no engineer")
 	assert(workspace.place(client, everyone, "nowhere") == nil)
 
-	-- Whose a row is, within a place that all may read, is a column like any other: it divides, and does not protect.
 	shared.insert(Task, "tasks", 1, { title = "order lunch", owner = user, done = false })
 	shared.insert(Task, "tasks", 2, { title = "water the plants", owner = "hana", done = false })
 	local mine = shared.fetch({ table = Task, where = zsp.where.all(zsp.where.in_list("tasks"), zsp.where.is("owner", user)) })

@@ -1,10 +1,3 @@
-"""What a relay's checkpoints cost and how fast it wakes after, by how a space is written: python3 bench/policy.py
-
-Against a relay deployed with STATS set (ZSP_CLOUD=https://..., ZSP_CLOUD_TOKEN), or under workerd here. Each way of
-writing has a space of its own: as fast as it can be written, steadily for a while, or a little at a time as people
-type. What the relay did is counted and priced; then it is left to hibernate, and what is next written is timed to
-another device, which is what waking costs whoever writes next."""
-
 import json, os, sys, time, urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
@@ -12,7 +5,7 @@ import end_to_end as e
 
 CLASS_A, CLASS_B, ROW_WRITTEN = 4.50e-6, 0.36e-6, 1.00e-6
 HIBERNATE = float(os.environ.get("ZSP_HIBERNATE", "20"))
-WAYS = [  # name, rows, bytes a row, writes a second (0: as fast as it can)
+WAYS = [
     ("bulk", 1500, 16 << 10, 0),
     ("steady", 300, 16 << 10, 20),
     ("chat", 300, 200, 10),

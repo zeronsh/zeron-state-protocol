@@ -4,7 +4,6 @@ import "core:os"
 import "core:testing"
 import "../tests/testlog"
 
-// A device's secret is made once, where there is none, and is the same at every start after.
 @(test)
 device_secret_made_once :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -21,12 +20,11 @@ device_secret_made_once :: proc(t: ^testing.T) {
 	testing.expect(t, held && both == first)
 }
 
-// What stands where the secret is kept, and cannot be read as one, is never replaced: the start fails, and leaves it.
 @(test)
 device_secret_never_made_in_place_of_what_is_there :: proc(t: ^testing.T) {
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
-	context.logger = testlog.quiet(t, &q, .Code_Under_Test) // what the start says of the file it leaves, as it is meant to
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
 	base, _ := os.temp_directory(context.temp_allocator)
 	dir, err := os.make_directory_temp(base, "zsp-secret-*", context.allocator)
 	testing.expect(t, err == nil)
@@ -34,14 +32,12 @@ device_secret_never_made_in_place_of_what_is_there :: proc(t: ^testing.T) {
 	defer os.remove_all(dir)
 	path := file_in(dir, "device.key")
 
-	// A directory in its place: no file to read, though something is there.
 	testing.expect(t, os.make_directory(path) == nil)
 	_, ok := device_secret(dir)
 	testing.expect(t, !ok, "a secret was made where a directory stands")
 	testing.expect(t, os.is_dir(path), "what stood where the secret is kept was replaced")
 	testing.expect(t, os.remove(path) == nil)
 
-	// One of the wrong size, as a file cut short or another's.
 	short := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}
 	testing.expect(t, os.write_entire_file(path, short) == nil)
 	for held in ([]bool{false, true}) {
@@ -52,7 +48,6 @@ device_secret_never_made_in_place_of_what_is_there :: proc(t: ^testing.T) {
 	}
 }
 
-// A new file is made only where there is none, and never in place of one.
 @(test)
 save_new_replaces_nothing :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)

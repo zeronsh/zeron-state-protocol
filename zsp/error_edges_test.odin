@@ -24,8 +24,6 @@ says_error :: proc(out: []byte) -> bool {
 	return false
 }
 
-// The other end may end a session at any stage after its hello, saying why: one standing by, not yet ready, takes its
-// reason as given, and says nothing back, rather than refusing it as said too early.
 @(test)
 error_heard_before_ready :: proc(t: ^testing.T) {
 	s: Sim
@@ -47,7 +45,6 @@ error_heard_before_ready :: proc(t: ^testing.T) {
 	testing.expect(t, !says_error(b_to_relay.out[sent:]), "an error heard was answered with one")
 }
 
-// A ready session the other end ends is ready no more, at once: not taken for one that is by anything asked meanwhile.
 @(test)
 error_heard_when_ready_ends_ready :: proc(t: ^testing.T) {
 	s: Sim

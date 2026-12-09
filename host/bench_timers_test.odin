@@ -10,11 +10,6 @@ import "core:time"
 import "../pipe"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 
-// What the event loop's timers give on this machine, run by `./x bench timers` (a test that does nothing otherwise):
-// - how late a timeout fires, and how late a tick asked to wait returns (as host_run waits for its next deadline);
-// - what a loop waiting with nothing due costs, and one whose one deadline is far: wakeups and CPU;
-// - how long a lone message waits to be acknowledged: its receiver's ACK_DELAY is a timer.
-
 @(private = "file")
 TIMER_SAMPLES :: 200
 
@@ -45,7 +40,7 @@ bench_timers :: proc(t: ^testing.T) {
 		}
 		row(fmt.tprintf("a timeout of %v fires", d), late[:])
 	}
-	waiting := nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {}) // so that a tick waits on the system
+	waiting := nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {})
 	for d in waits {
 		clear(&late)
 		for _ in 0 ..< TIMER_SAMPLES {
@@ -72,8 +67,6 @@ row :: proc(what: string, late: []time.Duration) {
 	fmt.eprintfln("  %-40s%14.3f %7.3f %7.3f %7.3f", what, percentile(late, 50), percentile(late, 90), percentile(late, 99), percentile(late, 100))
 }
 
-// A loop on a thread of its own with a read under way and nothing due (or, `far`, a timeout an hour away), left to
-// wait 5 s: how often it woke, and what its thread spent meanwhile.
 @(private = "file")
 idle :: proc(t: ^testing.T, far: bool) -> (wakes_a_second, cpu_ms_a_second: f64) {
 	Idler :: struct {
@@ -81,7 +74,7 @@ idle :: proc(t: ^testing.T, far: bool) -> (wakes_a_second, cpu_ms_a_second: f64)
 		at:                   net.Endpoint,
 		ready, failed, heard: bool,
 		ticks:                int,
-		cpu:                  time.Duration, // of its thread, since it was ready
+		cpu:                  time.Duration,
 	}
 	i := Idler{far = far}
 	idler := thread.create_and_start_with_poly_data(&i, proc(i: ^Idler) {
@@ -134,11 +127,9 @@ idle :: proc(t: ^testing.T, far: bool) -> (wakes_a_second, cpu_ms_a_second: f64)
 	thread.destroy(idler)
 	testing.expect(t, !i.failed)
 	s := time.duration_seconds(took)
-	return f64(woke) / s, time.duration_milliseconds(i.cpu) / s // the CPU of the wakeup that ends it too, at most
+	return f64(woke) / s, time.duration_milliseconds(i.cpu) / s
 }
 
-// A lone small message, over UDP, from when it is sent until its link has nothing in flight: the receiver acknowledges
-// a lone packet ACK_DELAY after it came, by a timer, if nothing else of its goes back sooner.
 @(private = "file")
 acked :: proc(t: ^testing.T) {
 	w: World

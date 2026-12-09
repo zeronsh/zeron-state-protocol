@@ -1,8 +1,6 @@
 --!strict
 --!native
 --!optimize 2
--- Bytes on the wire. Identifiers, stamps, tags and keys are kept as binary strings: Luau compares them
--- bytewise, which is exactly the protocol's order.
 
 export type Reader = { buf: buffer, pos: number, len: number }
 export type Writer = { buf: buffer, pos: number }
@@ -11,8 +9,6 @@ local codec = {}
 
 codec.KEY_MAX = string.rep("\255", 40)
 
--- What does not decode: read past the end, a varint too long or too large, a key too long. Raised as this very table,
--- so that whoever reads what a pipe says can tell nonsense from a fault of its own.
 local Malformed = table.freeze(setmetatable({}, {
 	__tostring = function(): string
 		return "malformed"
@@ -39,8 +35,6 @@ function codec.u8(r: Reader): number
 	return v
 end
 
--- Exact to 2^53, as TypeScript's: a varint of more than ten bytes, or beyond 2^53 - 1, is refused rather than come out
--- as some other number.
 function codec.varint(r: Reader): number
 	local buf, pos, len = r.buf, r.pos, r.len
 	if pos >= len then
@@ -59,7 +53,7 @@ function codec.varint(r: Reader): number
 		end
 		b = buffer.readu8(buf, pos)
 		pos += 1
-		v += bit32.band(b, 127) * scale -- exact while below 2^53, and past it no less than 2^53
+		v += bit32.band(b, 127) * scale
 		if b < 128 then
 			if v > 9007199254740991 then
 				short()
@@ -69,7 +63,7 @@ function codec.varint(r: Reader): number
 		end
 		scale *= 128
 	end
-	error(Malformed, 0) -- a varint of more than ten bytes
+	error(Malformed, 0)
 end
 
 function codec.take(r: Reader, n: number): string
@@ -95,7 +89,7 @@ function codec.key(r: Reader): string
 	if n == 255 then
 		return codec.KEY_MAX
 	elseif n > 40 then
-		short() -- no key is so long
+		short()
 	end
 	return codec.take(r, n) .. string.rep("\0", 40 - n)
 end
@@ -124,7 +118,7 @@ function codec.put_varint(w: Writer, v: number)
 	if not (v >= 0 and v <= 9007199254740991 and v == math.floor(v)) then
 		error(`no varint for {v}`, 2)
 	end
-	room(w, 8) -- 7 × 8 bits hold everything below 2^53
+	room(w, 8)
 	while v >= 128 do
 		buffer.writeu8(w.buf, w.pos, v % 128 + 128)
 		w.pos += 1
@@ -162,7 +156,6 @@ function codec.string(w: Writer): string
 	return buffer.readstring(w.buf, 0, w.pos)
 end
 
--- A whole number below 2^53 as eight big-endian bytes.
 function codec.u64(v: number): string
 	return string.pack(">I4I4", v // 4294967296, v % 4294967296)
 end
@@ -172,13 +165,11 @@ function codec.from_u64(s: string): number
 	return (hi :: any) * 4294967296 + lo
 end
 
--- A stamp's time: milliseconds and counter.
 function codec.clock(s: string): (number, number)
 	local hi, mid, n = string.unpack(">I4I2I2", s)
 	return (hi :: any) * 65536 + mid, n :: any
 end
 
--- The least key above every key beginning with the prefix.
 function codec.after(prefix: string): string
 	local n = #prefix
 	while n > 0 and string.byte(prefix, n) == 255 do

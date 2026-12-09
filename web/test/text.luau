@@ -1,6 +1,4 @@
 --!strict
--- Replays what web/test/text.ts did to texts, read from stdin, through a text.luau, and says what came of each step, as
--- that does: lune run web/test/text.luau <path of text.luau from here, without .luau>
 
 local process = require("@lune/process")
 local serde = require("@lune/serde")
@@ -102,7 +100,6 @@ for _, seed in input.seeds do
 		end
 	end
 
-	-- Where everything is, in each.
 	for w, t in writers do
 		local order = text.order(t)
 		local names = {}

@@ -1,10 +1,4 @@
 --!strict
--- Scopes by name, so that what an application says about a team's rows cannot be said of anyone else's by mistake.
--- See docs/scoping.md.
---
--- A scope is a number, and nothing says what it is for. Here the scope everyone is in has a list of them, by name; a
--- name is of use only to whoever may read the scope it is for, and there is no harm in others seeing it. (Where there
--- would be, keep the name in the scope itself.)
 
 local zsp = require("../../luau/zsp")
 
@@ -23,20 +17,17 @@ export type Place = {
 
 local workspace = {}
 
--- Who the user is: whom this client was accepted for, or whose device this is: what `zspd subject`, or your own admin, said.
 function workspace.user(client: any): string
 	local mine = client:me()
 	return if mine then mine.subject else ""
 end
 
--- Names a scope. Called by someone who may write in the one everyone is in.
 function workspace.name(client: any, everyone: number, name: string, scope: number)
 	client:write(everyone, function(change)
 		change.insert(Named, "scopes", scope, { name = name, scope = scope })
 	end)
 end
 
--- The place by a name, if there is one and this device may read it. Everything done there is done in its scope.
 function workspace.place(client: any, everyone: number, name: string): Place?
 	local scope: number = everyone
 	if name ~= "everyone" then
@@ -52,7 +43,7 @@ function workspace.place(client: any, everyone: number, name: string): Place?
 		scope = found.rows[1].scope
 	end
 	if not client:may(scope, "read") then
-		return nil -- and were it asked anyway, it would be refused
+		return nil
 	end
 	local function here(what: any): any
 		local bound = table.clone(what)

@@ -1,8 +1,3 @@
-// Holds ask.ts to ask.luau: seeded questions of every kind of condition, order and total are written by both, and must
-// come out the same byte for byte. node web/test/ask.ts [questions] [seed]
-//
-// The Luau is luau/zsp's, or main's if luau/zsp's does not know columns of bytes yet.
-
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -15,7 +10,6 @@ import * as codec from "../src/codec.ts";
 import { sha256 } from "../src/sha256.ts";
 import { random } from "./random.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const COUNT = Number(process.argv[2] ?? 3000);
@@ -36,9 +30,6 @@ const tables: { [name: string]: Columns } = {
   album: { title: { slot: 16, is: "string" }, year: { slot: 17, is: "number" }, owner: { slot: 18, is: "id" }, info: { slot: 30, is: "text" } },
 };
 
-// ---------------------------------------------------------------- questions, as both can read them
-
-// A value: a number as its eight bytes, text, a row's id, bytes, or none; or as JSON has it, a boolean or a whole number.
 type V = { n: string } | { s: string } | { id: string } | { b: string } | { nil: 1 } | boolean | number;
 type C =
   | ["all" | "any", ...C[]]
@@ -56,7 +47,6 @@ type C =
 type Q = { scope: number; table: string; where?: C; order?: string[]; offset?: number; limit?: number; fromEnd?: boolean; totals?: { [name: string]: Total } };
 
 type Kind = "text" | "number" | "boolean" | "id" | "author" | "bytes";
-// Columns of each table by what their values are: names, and names into JSON.
 const COLUMNS: { [table: string]: { [kind in Kind]: string[] } } = {
   track: {
     text: ["name", "body", "meta.tags", "meta.ünï.code", "meta.s:string", "meta.t:text"],
@@ -122,7 +112,6 @@ function condition(table: string, depth: number): C {
     const [c, kind] = column(table);
     return ["among", c, Array.from({ length: r.int(0, 4) }, () => valueFor(kind))];
   } else if (op === 6) {
-    // Of text, or of bytes, which is compared byte for byte.
     const [c] = column(table, ["text", "author", "bytes"]);
     return [pick(["begins", "contains"] as const), c, text()];
   } else if (op === 7) {
@@ -145,7 +134,6 @@ function condition(table: string, depth: number): C {
     const of: C[] = Array.from({ length: r.int(0, 3) }, () => condition(table, depth + 1));
     return [pick(["all", "any"] as const), ...of];
   } else if (op <= 15) {
-    // Refers to an album, or to whatever else a column of ids points to.
     const other = table === "track" ? "album" : "track";
     return ["refers", pick(REFS[table]), r.int(1, 2 ** 32 - 2), condition(other, depth + 1), other];
   } else {
@@ -184,7 +172,6 @@ function question(): Q {
   return q;
 }
 
-// What neither can write.
 const FAULTY: Q[] = [
   { scope: 1, table: "track", where: ["is", "nothing", { s: "x" }] },
   { scope: 1, table: "track", where: ["is", "meta.size:float", { s: "x" }] },
@@ -194,8 +181,6 @@ const FAULTY: Q[] = [
   { scope: 1, table: "track", where: ["is", "stars", { s: "five" }] },
   { scope: 1, table: "track", where: ["is", "name", 5] },
 ];
-
-// ---------------------------------------------------------------- in TypeScript
 
 function tsValue(v: V): Value | undefined {
   if (typeof v === "boolean" || typeof v === "number") return v;
@@ -270,9 +255,6 @@ function tsWrite(q: Q): string {
   }
 }
 
-// ---------------------------------------------------------------- side by side
-
-// What web/test/ask.luau says of the questions: of luau/zsp's ask.luau, or of main's, put as it is here in a place of its own.
 function luau(input: string): string[] {
   const root = join(here, "../..");
   let script = join(here, "ask.luau");
@@ -307,7 +289,6 @@ for (const [i, line] of ours.entries()) {
 }
 for (let i = 0; i < FAULTY.length; i++) assert.equal(ours[i], "!", `faulty question ${i + 1}`);
 
-// What totals are read as.
 {
   const [, told] = write(
     {
@@ -327,7 +308,6 @@ for (let i = 0; i < FAULTY.length; i++) assert.equal(ours[i], "!", `faulty quest
   assert.equal(by.i(codec.unhex("00112233445566778899aabbccddeeff")), "00112233445566778899aabbccddeeff");
   assert.equal(by.s(utf8.encode("﻿ünï")), "﻿ünï");
   assert.equal(by.w(utf8.encode("ann")), "ann");
-  // Bytes as bytes, which no text can stand for: bytes that are not UTF-8 are not one another.
   const fe = Uint8Array.of(0xfe, 1), ff = Uint8Array.of(0xff, 1);
   for (const read of [by.r, by.j]) {
     assert.deepEqual(read(fe), fe);

@@ -1,8 +1,5 @@
 package live
 
-// How the in-process client and its host turn the loop together: what one turn must send, what may not turn it again,
-// and what is left of a client once there is no loop to turn.
-
 import "core:log"
 import "core:os"
 import "core:path/filepath"
@@ -25,7 +22,6 @@ expect_flushed :: proc(t: ^testing.T, c: ^zc.Client, loc := #caller_location) {
 	testing.expectf(t, ok, "not flushed: %s", why, loc = loc)
 }
 
-// A host of its own, in a directory of its own, without `full`: as an embedder's.
 @(private)
 Lone :: struct {
 	root: string,
@@ -52,29 +48,23 @@ lone_destroy :: proc(l: ^Lone) {
 	delete(l.dir)
 }
 
-// A turn as an embedder's loop might take it: waiting up to 3 s for something to come, whatever the client would wait.
 @(private)
 slow_turn :: proc(data: rawptr, _: time.Duration) -> bool {
 	return host.host_turn((^host.Host)(data), 3 * time.Second)
 }
 
-// What is had of the loop's thread, the test's own, while something it is to do at once is awaited: how long it waited
-// for a core meanwhile, where the system counts that (Linux); and elsewhere, what another thread, run before others as
-// soon as it may, found it doing as it looked at it every millisecond or so, asleep or not, as the system says
-// (tests/asleep). The loop, which should wait for nothing, is late only for want of a core: never asleep, as it would
-// be on a wake that never came or blocked on something (the disk, a lock).
 @(private = "file")
 Looks :: struct {
 	loop:     asleep.Thread_Of,
-	since:    time.Tick, // atomic: when what is awaited was asked
-	waited:   time.Duration, // how long the loop's thread had waited for a core then, all told, where the system counts it
-	awaited:  bool, // atomic: from then until it is had, looked at
-	round:    int, // atomic: which time something is awaited
-	over:     bool, // atomic: no more to await
-	looks:    int, // atomic: at the thread, while it was awaited, that the system answered
-	asleep:   int, // atomic: of them, those that found it asleep
-	unsaid:   int, // atomic: and those it did not
-	first_at: time.Duration, // atomic: since it was asked, when it was first found asleep
+	since:    time.Tick,
+	waited:   time.Duration,
+	awaited:  bool,
+	round:    int,
+	over:     bool,
+	looks:    int,
+	asleep:   int,
+	unsaid:   int,
+	first_at: time.Duration,
 }
 
 @(private = "file")
@@ -89,7 +79,6 @@ looks_begin :: proc(lk: ^Looks) -> ^thread.Thread {
 				continue
 			}
 			is_asleep, said := asleep.thread_asleep(lk.loop)
-			// Of what was still awaited once the system had said, as a thread done with it may well sleep.
 			if !sync.atomic_load(&lk.awaited) || sync.atomic_load(&lk.round) != round {
 				continue
 			}
@@ -112,7 +101,6 @@ looks_end :: proc(lk: ^Looks, looker: ^thread.Thread) {
 	thread.destroy(looker)
 }
 
-// What follows is awaited, from now until awaited_had. On the loop's thread.
 @(private = "file")
 awaiting :: proc(lk: ^Looks) {
 	sync.atomic_add(&lk.round, 1)
@@ -124,10 +112,6 @@ awaiting :: proc(lk: ^Looks) {
 	sync.atomic_store(&lk.awaited, true)
 }
 
-// Had, on the loop's thread: how long it took. Within `bound`, as all the loop does at once is. Or, past it, only for
-// the time its thread was kept from a core, as GitHub's runners keep one among the rest of the suite (66 to 339 ms on
-// Windows, up to 289 ms on macOS): where the system counts that, the rest of the time, which the thread ran or slept,
-// within `bound`; elsewhere, its thread looked at and never found asleep. Else it fails, and where nothing can say.
 @(private = "file")
 awaited_had :: proc(t: ^testing.T, lk: ^Looks, bound: time.Duration, what: string, loc := #caller_location) -> time.Duration {
 	took := time.tick_since(time.Tick{sync.atomic_load(&lk.since._nsec)})
@@ -156,19 +140,6 @@ awaited_had :: proc(t: ^testing.T, lk: ^Looks, bound: time.Duration, what: strin
 	return took
 }
 
-// All a turn gives the local clients in this process to say goes to them that turn, whichever pipe was opened first:
-// a call to a method served by the first, from the second, and a row the second writes into the first's window, come
-// at once, though the loop would wait 3 s for anything else to wake it, and the host's sync is 100 ms off.
-//
-// At once: within 50 ms (the call's answer, 500 ms), but for the time the loop's thread waited for a core meanwhile,
-// which is the machine's (Looks). The loop's two turns of it take some 0.3 ms, and wait for nothing. On GitHub's
-// Windows runner, among the rest of the suite, a row took 311 ms (run 47975841084). Probed there so, 4 to 9% of rows
-// were 50 to 388 ms late. In each, the loop asked no wait of its turns and waited for no thread of the disk's, and each
-// tick returned in microseconds. The time fell inside a settle that otherwise takes 10 to 200 µs, and every look at the
-// loop's thread then found it Ready and preempted (WrPreempted). On Linux, starved, rows were as late, up to 1.97 s,
-// with no sleep, and all but some 0.3 ms of each spent waiting for a core. A tick that sleeps on the write's wake, or a
-// first write that waits for segment 0's making (as before #237), is asleep meanwhile, and fails it however late the
-// row is.
 @(test)
 pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	q: testlog.Quiet
@@ -197,7 +168,7 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 		zc.call_finish(call)
 	})
 	testing.expect(t, err == "", err)
-	expect_flushed(t, first) // the offer is had: what follows is ordered after it
+	expect_flushed(t, first)
 	awaiting(lk)
 	answer, fault, ok := zc.request(second, zc.me(first).id, 1, "echo", transmute([]byte)string("ping"), 10 * time.Second)
 	awaited_had(t, lk, 500 * time.Millisecond, "the answer came")
@@ -215,10 +186,6 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 		seen.rows, seen.status = len(s.rows), s.status
 	}, seen)
 	testing.expect(t, zc.wait_until(first, proc(data: rawptr) -> bool {return (^Seen)(data).status == .Ready}, seen, 10 * time.Second))
-	// The host left with nothing due, its sync done and its disk's answers had, and nothing under way on its loop, as an
-	// embedder's with only local clients: so that nothing but what the write does wakes the loop, which would wait 3 s.
-	// (A loop with nothing under way did not wait at all on macOS and Windows, and the row came at once only as it spun:
-	// nbio/PATCHES.md, "A tick with nothing under way, not waiting".)
 	for quiet := time.tick_now(); time.tick_since(quiet) < 500 * time.Millisecond; {
 		host.host_turn(&l.h, 100 * time.Millisecond)
 	}
@@ -238,8 +205,6 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	}
 }
 
-// A client told something within a turn of its host's loop may not turn it again by waiting on another client of the
-// same host: the wait gives up at once, and the turn it is told within goes on, unharmed, as does the client.
 @(test)
 waiting_within_a_turn_turns_nothing :: proc(t: ^testing.T) {
 	q: testlog.Quiet
@@ -272,18 +237,18 @@ waiting_within_a_turn_turns_nothing :: proc(t: ^testing.T) {
 			return
 		}
 		x.fired = true
-		zc.drop_pipe(a) // its pipe let go of, within the turn that is telling it
+		zc.drop_pipe(a)
 		start := time.tick_now()
 		got, _ := zc.fetch(x.b, {scope = 1, table = Layout, filter = zc.in_list("layout")}, time.Second)
 		x.took = time.tick_since(start)
 		x.answered = got != nil && got.status == .Ready
-		x.flushed, x.why = zc.flushed(x.b, time.Second) // nor waited for, and nothing given up on
+		x.flushed, x.why = zc.flushed(x.b, time.Second)
 	}, x)
 	testing.expect(t, zc.wait_until(a, proc(data: rawptr) -> bool {return (^Within)(data).fired}, x, 10 * time.Second))
 	testing.expect(t, !x.answered)
 	testing.expectf(t, x.took < 100 * time.Millisecond, "the wait within a turn took %v", x.took)
 	testing.expect(t, !x.flushed && strings.contains(x.why, "nothing is given up"), x.why)
-	testing.expect(t, zc.wait_ready(a, 10 * time.Second)) // and dialled again
+	testing.expect(t, zc.wait_ready(a, 10 * time.Second))
 	got, err := zc.fetch(b, {scope = 1, table = Layout, filter = zc.in_list("layout")}, 10 * time.Second)
 	testing.expect(t, got != nil && got.status == .Ready, err)
 	for c in ([]^zc.Client{a, b}) {
@@ -293,8 +258,6 @@ waiting_within_a_turn_turns_nothing :: proc(t: ^testing.T) {
 	}
 }
 
-// What a write's outcome is once its host is let go of before its client: told, and at once, and the client let go of
-// after, safely.
 @(test)
 host_let_go_of_first :: proc(t: ^testing.T) {
 	q: testlog.Quiet
@@ -336,7 +299,6 @@ host_let_go_of_first :: proc(t: ^testing.T) {
 	zc.destroy(c)
 }
 
-// Once its host has stopped, a client's waits give up at once, not spinning until they time out.
 @(test)
 host_stopped_waits_not :: proc(t: ^testing.T) {
 	q: testlog.Quiet
@@ -366,8 +328,6 @@ host_stopped_waits_not :: proc(t: ^testing.T) {
 	zc.destroy(c)
 }
 
-// The local space is a full replica, whatever the host's others are: what it holds is all there is, and answers to it
-// are Ready, across a restart, on a host started without `full`.
 @(test)
 local_space_is_whole :: proc(t: ^testing.T) {
 	q: testlog.Quiet
@@ -381,7 +341,7 @@ local_space_is_whole :: proc(t: ^testing.T) {
 	defer lone_destroy(l)
 	for round in 0 ..< 2 {
 		if round == 1 {
-			l.h = {} // a node started anew
+			l.h = {}
 			testing.expect(t, host.host_init(&l.h, {dir = l.dir, authenticate = credential}))
 		}
 		c := zc.local_space(&l.h, ALL)
@@ -401,8 +361,6 @@ local_space_is_whole :: proc(t: ^testing.T) {
 	}
 }
 
-// Once its host is let go of, a client takes nothing more: a write is refused, saying the host went, and never told; one
-// written before is told once that it never will be; and flushed says the host went.
 @(test)
 nothing_taken_once_the_host_went :: proc(t: ^testing.T) {
 	q: testlog.Quiet
@@ -450,8 +408,6 @@ nothing_taken_once_the_host_went :: proc(t: ^testing.T) {
 	testing.expectf(t, before.times == 1 && after.times == 0, "told after destroy: %d, %d", before.times, after.times)
 }
 
-// Two hosts on one thread, turned by the embedder itself: what one host's client is told may not turn the other's loop,
-// which is the same event loop, by waiting on a client of that one.
 @(test)
 two_hosts_one_thread :: proc(t: ^testing.T) {
 	q: testlog.Quiet

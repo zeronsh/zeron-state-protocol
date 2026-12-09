@@ -11,72 +11,57 @@ import "../pipe"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
-// A session over a WebSocket over TCP, with TLS beneath when dialled so and a Noise channel within
-// when the session is a peer's. An idle stream owns no buffers.
-
 OUT_HIGH :: 256 << 10
-PING_IDLE :: 45 * time.Second // keeps middleboxes and edges from forgetting a quiet connection
+PING_IDLE :: 45 * time.Second
 PONG_WAIT :: 15 * time.Second
-// From a connection's first byte to a session ready on it, at most: one that is not by then, its handshakes stalled or
-// never begun, as anyone may leave one, is let go of, and with it whatever it held.
 HANDSHAKE_WAIT :: 15 * time.Second
 
-// How soon a relay is dialled again after a session that only waited there for a roster neither end had: see dialer_lost.
 WAITED_REDIAL :: time.Second
-MAX_PLAIN :: 60 << 10 // per Noise message
+MAX_PLAIN :: 60 << 10
 
 Stream :: struct {
 	host:      ^Host,
 	socket:    net.TCP_Socket,
-	dialer:    ^Dialer, // if this end dialled
+	dialer:    ^Dialer,
 	tls:       ^pipe.Tls,
 	phase:     enum {
-		Request, // awaiting the peer's HTTP head
-		Noise, // awaiting its handshake message
-		Hello, // a local client's: awaiting its Hello, which says which space it is for
+		Request,
+		Noise,
+		Hello,
 		Open,
 	},
 	handshake: ^zsp.Handshake,
 	channel:   zsp.Channel,
-	id:        zsp.Key32, // of the space asked for, which on a relay is opened only once the peer has proved a key
+	id:        zsp.Key32,
 	space:     ^Space,
 	session:   ^zsp.Session,
 	role:      zsp.Role,
 	in_buf:    [dynamic]byte,
-	pieces:    [dynamic]byte, // of a message that comes in several frames
-	fragmented: bool, // more of pieces is to come
-	dead:      bool, // and is not waited for
+	pieces:    [dynamic]byte,
+	fragmented: bool,
+	dead:      bool,
 	out:       [dynamic]byte,
 	sent:      int,
-	// Answers to the peer's pings, owed while what went before them waits for the socket: only the latest of each kind,
-	// so that one that pings and does not read is owed one answer, not one for every ping.
-	pong:      []byte, // owned
+	pong:      []byte,
 	pong_owed: bool,
 	text_owed: bool,
 	recv_op:   ^nbio.Operation,
 	send_op:   ^nbio.Operation,
-	quiet_at:  time.Tick, // last heard from
-	due:       time.Tick, // to have a session ready by, until it has: see HANDSHAKE_WAIT
+	quiet_at:  time.Tick,
+	due:       time.Tick,
 	pinged:    bool,
 	closing:   bool,
-	shut:      bool, // the other end said it closes, and was answered, or this end failed it: nothing more is heard
-	failing:   time.Tick, // this end failed the WebSocket connection, and lets go of it by then at the latest: see stream_fail
-	half_shut: bool, // and has said all it will, its Close last, and shut its half of the socket
-	source:    net.Address, // whom it was accepted from, if it was: see stream_admit
-	linger:    bool, // its Close is its own, failing the connection: once it has gone, the peer is waited for to hang up
+	shut:      bool,
+	failing:   time.Tick,
+	half_shut: bool,
+	source:    net.Address,
+	linger:    bool,
 }
 
-// Of the streams accepted and not yet in a session (handshaking, as HANDSHAKE_WAIT times them), so many at most in all:
-// beyond, one is let go of for the newest, first of an address that holds HANDSHAKING_FROM_ONE or more (see
-// stream_admit), so that nobody keeps others out by opening connections and saying nothing on them, from one address
-// or from many, and one that says what it should within moments is let in however many do not.
 HANDSHAKING_MOST :: 256
 HANDSHAKING_FROM_ONE :: 16
-// How long accepting waits, when the system has no descriptor to give a connection, before it is tried again, unless a
-// stream closes first: tried again at once, it would fail again at once, for ever, at full CPU.
 ACCEPT_PAUSE :: 100 * time.Millisecond
 
-// As those, but for a test.
 @(private)
 handshaking_most := HANDSHAKING_MOST
 @(private)
@@ -101,7 +86,6 @@ stream_new :: proc(h: ^Host, socket: net.TCP_Socket) -> ^Stream {
 stream_accepted :: proc(op: ^nbio.Operation, h: ^Host) {
 	h.accepting = nil
 	if op.accept.err == .Insufficient_Resources {
-		// No descriptor to give it (EMFILE, ENFILE), or no buffer: said once until a connection is accepted again.
 		if !h.accept_said {
 			h.accept_said = true
 			report(.Warning, "the system has no room for another connection: accepting none for now")
@@ -119,7 +103,6 @@ stream_accepted :: proc(op: ^nbio.Operation, h: ^Host) {
 	stream_admit(h, op.accept.client, op.accept.client_endpoint.address)
 }
 
-// Accepts again, if it waited for room: once ACCEPT_PAUSE is up, or at once, should a stream have closed meanwhile.
 @(private)
 accept_resume :: proc(h: ^Host, now: time.Tick, closed := false) {
 	if !h.accept_paused || h.listener == {} || (!closed && time.tick_diff(now, h.accept_resume) > 0) {
@@ -129,19 +112,13 @@ accept_resume :: proc(h: ^Host, now: time.Tick, closed := false) {
 	h.accepting = nbio.accept_poly(h.listener, h, stream_accepted)
 }
 
-// A connection accepted, given a stream if there is room for one (see HANDSHAKING_MOST): else a handshaking one is let go
-// of for it, the oldest of its own address if that holds more than HANDSHAKING_FROM_ONE, else the oldest of the address
-// that holds the most if that does, else the oldest of all. The cap on one address is held only under that pressure:
-// behind a TLS terminator, or any proxy, every client has its address, and may all reconnect at once. And of all streams,
-// so many at most as leave descriptors for the spaces' own files (Host.streams_most): beyond, if there is no handshaking
-// one to let go of, it is refused.
 @(private)
 stream_admit :: proc(h: ^Host, socket: net.TCP_Socket, source: net.Address) {
 	all := 0
 	oldest: ^Stream
 	for x in h.streams {
 		if x.dialer != nil || x.due == {} {
-			continue // dialled, or in a session
+			continue
 		}
 		all += 1
 		if oldest == nil || time.tick_diff(x.due, oldest.due) > 0 {
@@ -154,7 +131,7 @@ stream_admit :: proc(h: ^Host, socket: net.TCP_Socket, source: net.Address) {
 			victim = most
 		}
 		if victim == nil {
-			net.close(socket) // no room, and none to make
+			net.close(socket)
 			return
 		}
 		stream_close(victim)
@@ -163,8 +140,6 @@ stream_admit :: proc(h: ^Host, socket: net.TCP_Socket, source: net.Address) {
 	s.source = source
 }
 
-// Under pressure, the handshaking stream to let go of first: the oldest of `source`'s if it holds HANDSHAKING_FROM_ONE or
-// more, else the oldest of the address that holds the most, if that holds as many; else none.
 @(private)
 stream_crowd :: proc(h: ^Host, source: net.Address) -> ^Stream {
 	Crowd :: struct {
@@ -204,7 +179,6 @@ stream_crowd :: proc(h: ^Host, source: net.Address) -> ^Stream {
 	return most.oldest if most != nil else nil
 }
 
-// Whether a stream still handshaking may go on: it has a session ready by now, and is no longer timed, or it has time.
 @(private)
 stream_due :: proc(s: ^Stream, now: time.Tick) -> bool {
 	if s.session != nil && s.session.ready {
@@ -215,27 +189,18 @@ stream_due :: proc(s: ^Stream, now: time.Tick) -> bool {
 	return time.tick_diff(now, s.due) > 0
 }
 
-// How long a stream whose WebSocket connection this end failed is kept, at most, for its Close to go and the peer to
-// hang up: so that the Close reaches it, not a reset for what came after, and nobody holds the socket by never doing so.
 FAIL_WAIT :: 2 * time.Second
 
-// Streams kept at once for their failure's Close to go, at most; and how much may be queued before a Close for it to be
-// waited for. Beyond either, a stream that fails is let go of at once, as one whose peer reads nothing would never take
-// the Close anyway: so what failing streams hold is bounded in all, whoever opens one after another.
 FAILING_MOST :: 256
 FAIL_QUEUED_MOST :: 64 << 10
 
-// Fails the WebSocket connection, as RFC 6455 has it (7.1.7): a Close with why, and nothing more said or heard. Once the
-// Close has gone the stream shuts its half of the socket, and is let go of when the peer hangs up, or FAIL_WAIT on.
-// Everything else it held is let go of now, not then: what it was putting together, and its TLS, its session, whose peers
-// are told it has gone, and its dialer, which dials again as for any connection lost.
 @(private)
 stream_fail :: proc(s: ^Stream, code: u16) {
 	s.shut = true
 	if !s.closing {
 		s.pong_owed, s.text_owed = false, false
 		why := [2]byte{byte(code >> 8), byte(code)}
-		stream_put(s, .Close, why[:]) // sealed, by TLS too, and masked if this end dialled: before either is let go of
+		stream_put(s, .Close, why[:])
 		s.closing = true
 		s.linger = true
 	}
@@ -247,37 +212,32 @@ stream_fail :: proc(s: ^Stream, code: u16) {
 	free(s.handshake)
 	s.handshake = nil
 	if s.tls != nil {
-		pipe.tls_destroy(s.tls) // all it is to say is sealed, and what comes now is not read
+		pipe.tls_destroy(s.tls)
 		free(s.tls)
 		s.tls = nil
 	}
 	stream_detach(s)
-	stream_bound(s) // its own Close, or last words said already: either way, not waited for for ever
+	stream_bound(s)
 }
 
-// A stream that is closing, all it will say queued, is let go of once that has gone (and, after a Close of its own, once
-// the peer hangs up), or FAIL_WAIT on, whichever is first; or at once, as one whose peer reads nothing would never take
-// it anyway, beyond FAILING_MOST such streams or with more than FAIL_QUEUED_MOST queued. So no peer that stops reading
-// holds a closing stream, its descriptor, what is queued for it and its session, for ever.
 @(private)
 stream_bound :: proc(s: ^Stream) {
 	if s.failing != {} || s.dead {
 		return
 	}
 	if s.host.failing >= FAILING_MOST || len(s.out) - s.sent > FAIL_QUEUED_MOST {
-		s.dead = true // let go of at once
+		s.dead = true
 		return
 	}
 	s.failing = time.tick_add(tick_now(), FAIL_WAIT)
 	s.host.failing += 1
 }
 
-// Lets go of a stream's session and its dialer, as when it closes: what the dialer is told is how the session ended.
 @(private)
 stream_detach :: proc(s: ^Stream) {
 	fault := s.session.fault if s.session != nil else .None
 	waited := s.session != nil && zsp.session_waited(s.session)
-	ready := s.session != nil && s.session.ready // though the dialers have not run since
+	ready := s.session != nil && s.session.ready
 	if s.session != nil {
 		session_end(s.session)
 		s.session = nil
@@ -289,8 +249,6 @@ stream_detach :: proc(s: ^Stream) {
 	}
 }
 
-// Where two polls wait on one socket, Windows completes whichever was made first, whichever of them it was
-// that had something to wait for, and leaves the other waiting. So there either is taken to speak for both.
 POLLS_MEET :: ODIN_OS == .Windows
 
 @(private)
@@ -300,7 +258,7 @@ stream_listen :: proc(s: ^Stream) {
 		when POLLS_MEET {
 			if s.send_op != nil {
 				nbio.remove(s.send_op)
-				s.send_op = nil // what is yet to be sent is tried again
+				s.send_op = nil
 			}
 		}
 		stream_readable(s)
@@ -334,7 +292,7 @@ stream_close :: proc(s: ^Stream) {
 	}
 	free(s.handshake)
 	net.close(s.socket)
-	accept_resume(h, tick_now(), closed = true) // a descriptor is free now
+	accept_resume(h, tick_now(), closed = true)
 	delete(s.in_buf)
 	delete(s.pieces)
 	delete(s.out)
@@ -344,7 +302,7 @@ stream_close :: proc(s: ^Stream) {
 
 @(private)
 stream_readable :: proc(s: ^Stream) {
-	for _ in 0 ..< 16 { // then let others have a turn
+	for _ in 0 ..< 16 {
 		n, err := net.recv_tcp(s.socket, s.host.shared)
 		if err == .Would_Block {
 			break
@@ -356,11 +314,11 @@ stream_readable :: proc(s: ^Stream) {
 		s.quiet_at = tick_now()
 		s.pinged = false
 		if s.shut {
-			continue // its Close said, or being said: what comes now is only taken off the socket, until the peer hangs up
+			continue
 		}
 		if !stream_input(s, s.host.shared[:n]) {
 			if s.session != nil && s.session.closing {
-				stream_flush(s) // says why, and closes
+				stream_flush(s)
 			} else {
 				stream_close(s)
 			}
@@ -408,8 +366,6 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 			used = len(s.in_buf)
 			return true
 		}
-		// Before a session, nothing larger than a handshake's message is said; nor held, however long a frame says it
-		// is. Asked of each frame, for the one that ends the handshake may come with the first of the session.
 		most := pipe.MAX_MESSAGE if s.phase == .Open || s.phase == .Hello else pipe.CONTROL_MAX
 		op, payload, n, fin, result := pipe.ws_take(s.in_buf[used:], masked = s.dialer == nil, most = most)
 		switch result {
@@ -443,8 +399,6 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 				shrink(&s.pieces)
 			}
 		case .Text:
-			// Nothing is said in text but this, by whoever cannot send a WebSocket's own ping: a browser.
-			// And not within a message in several frames, which nothing may come between (RFC 6455 5.4).
 			switch {
 			case !fin || s.fragmented:
 				stream_fail(s, pipe.WS_PROTOCOL_ERROR)
@@ -465,7 +419,6 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 			if len(s.out) == s.sent {
 				stream_put(s, .Pong, payload)
 			} else {
-				// Of pings not yet answered, only the latest need be (RFC 6455 5.5.3).
 				delete(s.pong)
 				s.pong = nil
 				if len(payload) > 0 {
@@ -475,14 +428,10 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 				s.pong_owed = true
 			}
 		case .Close:
-			// Its reason, if it gives one, is UTF-8, or the connection is failed for it (RFC 6455 5.5.1, 8.1).
 			if len(payload) > 2 && !utf8.valid_string(string(payload[2:])) {
 				stream_fail(s, pipe.WS_NOT_UTF8)
 				continue
 			}
-			// Answered, as RFC 6455 has it (5.5.1), with the code it gave if that may be said (pipe.ws_close_code), and let
-			// go of once that has gone: so the other end sees it closed cleanly, at once, rather than as broken. Nothing is
-			// said after it, nor heard.
 			if !s.closing {
 				s.pong_owed, s.text_owed = false, false
 				stream_put(s, .Close, pipe.ws_close_code(payload))
@@ -490,8 +439,6 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 			}
 			s.shut = true
 			used = len(s.in_buf)
-			// Its session ends now, its peers told, not once the answer has gone, which a peer that reads nothing never
-			// lets it; and it is let go of then, or FAIL_WAIT on.
 			stream_detach(s)
 			stream_bound(s)
 			return true
@@ -499,20 +446,18 @@ stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
 	}
 }
 
-// Sends the WebSocket request of a stream this end dialled.
 @(private)
 stream_request :: proc(s: ^Stream) {
 	request := pipe.ws_request(s.dialer.url.host, s.dialer.url.path)
 	stream_raw(s, transmute([]byte)request)
 }
 
-// The HTTP head has come: a response to our request, or a request of us.
 @(private)
 stream_greeted :: proc(s: ^Stream, head: ^pipe.Http) -> bool {
 	h := s.host
 	if d := s.dialer; d != nil {
 		if !strings.contains(head.first, " 101 ") {
-			report(.Warning, d.url.host, ": ", printable(head.first)) // the relay's words, not the log's
+			report(.Warning, d.url.host, ": ", printable(head.first))
 			return false
 		}
 		s.handshake = new(zsp.Handshake)
@@ -524,7 +469,7 @@ stream_greeted :: proc(s: ^Stream, head: ^pipe.Http) -> bool {
 	}
 	path := pipe.http_path(head) or_return
 	if query := strings.index_byte(path, '?'); query >= 0 {
-		path = path[:query] // whatever a proxy on the way wanted
+		path = path[:query]
 	}
 	if head.key == "" {
 		return false
@@ -537,19 +482,14 @@ stream_greeted :: proc(s: ^Stream, head: ^pipe.Http) -> bool {
 				s.space = x
 			}
 		}
-		// A relay opens a space nobody is in only for a peer that has proved a key (stream_message), and one it does not
-		// serve for nobody.
 		if s.space == nil && (!h.relay || (h.serves != nil && !h.serves(h.data, s.id))) {
 			return false
 		}
 		s.phase = .Noise
 	} else {
-		// A local client. Browsers announce where a page came from; no page has business here unless
-		// the authenticator says so, and it is told nothing it could be fooled by.
 		if head.origin != "" || len(h.spaces) == 0 || h.relay {
 			return false
 		}
-		// The device's space, until its Hello says it is for the local one (stream_message).
 		s.space = h.spaces[0]
 		s.role = .Open
 		s.phase = .Hello
@@ -581,7 +521,7 @@ stream_message :: proc(s: ^Stream, payload: []byte) -> bool {
 		second: [zsp.HANDSHAKE_2]byte
 		second, s.channel = zsp.handshake_answer(s.host.secret, s.id, payload) or_return
 		if s.space == nil {
-			s.space = space_open(s.host, s.id) // or found open, by another meanwhile
+			s.space = space_open(s.host, s.id)
 			if s.space == nil {
 				return false
 			}
@@ -590,8 +530,6 @@ stream_message :: proc(s: ^Stream, payload: []byte) -> bool {
 		stream_session(s, false)
 		return true
 	case .Hello:
-		// A local client's first message, which begins with its Hello: for the device's local space, or its space. One
-		// asking for a local space where there is none is refused, rather than given the other.
 		flags := zsp.hello_flags(payload) or_return
 		if flags.local {
 			s.space = s.host.local
@@ -603,7 +541,6 @@ stream_message :: proc(s: ^Stream, payload: []byte) -> bool {
 		s.space.node.now = now_ms()
 		return zsp.session_input(s.session, payload)
 	case .Open:
-		// Now, not when the loop last looked: what it says is timed by it (see zsp's window).
 		s.space.node.now = now_ms()
 		if s.role == .Open {
 			return zsp.session_input(s.session, payload)
@@ -614,7 +551,6 @@ stream_message :: proc(s: ^Stream, payload: []byte) -> bool {
 	return false
 }
 
-// Queues bytes for the wire, through TLS when there is TLS.
 @(private)
 stream_raw :: proc(s: ^Stream, bytes: []byte) {
 	if s.tls != nil {
@@ -635,11 +571,8 @@ stream_put :: proc(s: ^Stream, op: pipe.Opcode, payload: []byte) {
 	pipe.tls_write(s.tls, w[:], &s.out)
 }
 
-// The most a stream is given to send in one turn: the rest waits for the next, which comes at once, so that one
-// with much to say, to one that takes it as fast as it is said, does not keep every other waiting, nor what comes in.
 FLUSH_TURN :: OUT_HIGH / 2
 
-// Draws what the session has to say into the socket, for as long as the socket takes it, a turn's worth at most.
 @(private)
 stream_flush :: proc(s: ^Stream) {
 	if s.dead {
@@ -650,7 +583,7 @@ stream_flush :: proc(s: ^Stream) {
 	for s.send_op == nil {
 		stream_answer(s)
 		if given >= FLUSH_TURN {
-			s.host.more = true // another turn, at once
+			s.host.more = true
 			return
 		}
 		stream_fill(s, true, FLUSH_TURN - given)
@@ -667,9 +600,6 @@ stream_flush :: proc(s: ^Stream) {
 		if !s.linger {
 			stream_close(s)
 		} else if !s.half_shut {
-			// All said, the Close last: what the peer says now is not read, and closing with it unread would reset the
-			// connection, and with it perhaps the Close, before the peer had it. So the peer is told there is no more,
-			// and hangs up in its turn (stream_readable), or is let go of FAIL_WAIT on (host_settle).
 			s.half_shut = true
 			if net.shutdown(s.socket, .Send) != nil {
 				stream_close(s)
@@ -678,7 +608,6 @@ stream_flush :: proc(s: ^Stream) {
 	}
 }
 
-// What is owed the peer's pings, once all before it has gone.
 @(private)
 stream_answer :: proc(s: ^Stream) {
 	if len(s.out) != s.sent {
@@ -696,8 +625,6 @@ stream_answer :: proc(s: ^Stream) {
 	}
 }
 
-// The same, now, in the midst of the session's own work or another's: so only what is queued already goes, nothing is
-// closed, and what fails is found by the next flush, which closes it.
 @(private)
 stream_push :: proc(s: ^Stream) {
 	for !s.dead && s.send_op == nil {
@@ -711,8 +638,6 @@ stream_push :: proc(s: ^Stream) {
 	}
 }
 
-// Seals what the session has to say into what goes to the socket, so much of it at most; with `more`, what it has
-// yet to make too.
 @(private)
 stream_fill :: proc(s: ^Stream, more: bool, upto := OUT_HIGH) {
 	if s.session == nil || s.closing {
@@ -739,8 +664,8 @@ stream_fill :: proc(s: ^Stream, more: bool, upto := OUT_HIGH) {
 		zsp.session_sent(s.session, n)
 	}
 	if more && s.session.closing && len(zsp.session_output(s.session)) == 0 {
-		s.closing = true // all has been said, the reason last
-		stream_detach(s) // and the session is done with: let go of now, as its last words wait to go
+		s.closing = true
+		stream_detach(s)
 		stream_bound(s)
 	}
 }
@@ -777,37 +702,33 @@ stream_flush_bytes :: proc(s: ^Stream) -> bool {
 	return true
 }
 
-// ---------------------------------------------------------------- dialling relays
-
 Dialer :: struct {
 	host:     ^Host,
 	space:    ^Space,
 	key:      zsp.Key32,
-	source:   string, // owned
+	source:   string,
 	url:      pipe.Url,
 	stream:   ^Stream,
 	failures: int,
-	admitted: bool, // the session on this connection is ready
-	due:      time.Tick, // when to try again
+	admitted: bool,
+	due:      time.Tick,
 	state:    enum {
 		Waiting,
 		Resolving,
 		Dialling,
 		Up,
 	},
-	pinned:   bool, // named by the embedder rather than the roster
-	dropped:  bool, // no longer in the roster
+	pinned:   bool,
+	dropped:  bool,
 
-	// Names are resolved on a thread of their own, for no system resolves them without blocking.
 	thread:   ^thread.Thread,
 	endpoint: net.Endpoint,
 	found:    bool,
-	answered: bool, // atomic
+	answered: bool,
 	loop:     ^nbio.Event_Loop,
 	dialling: ^nbio.Operation,
 }
 
-// Brings the dialers level with what the rosters name.
 @(private)
 dialers_refresh :: proc(h: ^Host) {
 	if h.relay {
@@ -828,9 +749,6 @@ dialers_refresh :: proc(h: ^Host) {
 	}
 }
 
-// Keeps a session with a relay, whether or not the roster names it: how a new device reaches the
-// first one it was told of. False, and nothing dialled, for a relay's address that makes no sense, and for the
-// device's local space, which no relay is to hear of: a dial would say its id in its Hello before being denied.
 dial :: proc(h: ^Host, s: ^Space, key: zsp.Key32, url: string, pinned := true) -> bool {
 	if s.node.local {
 		report(.Error, "the device's local space is never dialled: it never leaves the device")
@@ -873,20 +791,17 @@ dialer_free :: proc(d: ^Dialer) {
 dialer_deadline :: proc(d: ^Dialer) -> (t: time.Tick, ok: bool) {
 	switch d.state {
 	case .Waiting:
-		return d.due, !d.dropped && !dialer_twin(d) // one waiting on its twin is woken by that one's going
+		return d.due, !d.dropped && !dialer_twin(d)
 	case .Up:
 		wait := PONG_WAIT if d.stream.pinged else PING_IDLE
 		return time.tick_add(d.stream.quiet_at, wait), true
 	case .Resolving:
-		// Its thread wakes the loop when the name is known, by nbio.wake_up, which on Windows wakes a loop only if it is
-		// asleep already: so the loop looks again within a while, whatever it is told.
 		return time.tick_add(tick_now(), RESOLVE_LOOK), true
 	case .Dialling:
 	}
 	return
 }
 
-// How long a loop waits, at most, while a relay's name is being resolved, without looking whether it is.
 RESOLVE_LOOK :: 25 * time.Millisecond
 
 @(private)
@@ -913,7 +828,6 @@ dialers_run :: proc(h: ^Host, now: time.Tick) {
 				d.stream.dead = true
 				continue
 			}
-			// Until it is admitted, HANDSHAKE_WAIT is what stands for this: and nothing may be said on it then.
 			quiet := time.tick_diff(d.stream.quiet_at, now)
 			if d.stream.pinged && quiet >= PONG_WAIT {
 				d.stream.dead = true
@@ -922,7 +836,7 @@ dialers_run :: proc(h: ^Host, now: time.Tick) {
 			if d.admitted {
 				for x in h.dialers {
 					if x != d && x.space == d.space && x.key == d.key && dialer_alive(x, now) && dialer_preferred(x, d) {
-						d.stream.dead = true // the other way to it is kept
+						d.stream.dead = true
 						break
 					}
 				}
@@ -930,7 +844,7 @@ dialers_run :: proc(h: ^Host, now: time.Tick) {
 					continue
 				}
 			}
-			if !d.stream.pinged && quiet >= PING_IDLE && d.admitted && !d.stream.closing { // nothing after a Close (5.5.1)
+			if !d.stream.pinged && quiet >= PING_IDLE && d.admitted && !d.stream.closing {
 				d.stream.pinged = true
 				d.stream.quiet_at = now
 				stream_put(d.stream, .Ping, nil)
@@ -940,8 +854,6 @@ dialers_run :: proc(h: ^Host, now: time.Tick) {
 	}
 }
 
-// Whether another way to the same relay is admitted: then this one is not tried. One relay is reached one way at a
-// time: through two, all that came in by one would go back by the other.
 @(private)
 dialer_twin :: proc(d: ^Dialer) -> bool {
 	now := tick_now()
@@ -953,21 +865,17 @@ dialer_twin :: proc(d: ^Dialer) -> bool {
 	return false
 }
 
-// Whether a way to a relay is admitted, and still to be had: not dropped, nor dead, nor closing, nor unanswered for too
-// long, though that is yet to be seen to in its turn.
 @(private)
 dialer_alive :: proc(x: ^Dialer, now: time.Tick) -> bool {
 	if x.dropped || x.state != .Up || !x.admitted || x.stream.dead || x.stream.closing {
 		return false
 	}
 	if x.stream.session == nil || !x.stream.session.ready || x.stream.session.closing {
-		return false // ending, though its stream has yet to see to it
+		return false
 	}
 	return !x.stream.pinged || time.tick_diff(x.stream.quiet_at, now) < PONG_WAIT
 }
 
-// Of two ways to one relay, both admitted, the one kept: one named by the embedder before one the roster names; else
-// the first.
 @(private)
 dialer_preferred :: proc(a, b: ^Dialer) -> bool {
 	if a.pinned != b.pinned {
@@ -998,8 +906,6 @@ dialer_resolve :: proc(d: ^Dialer) {
 		}
 		d.endpoint = {ep.address, d.url.port}
 		d.found = err == nil
-		// Said before waking the loop: a thread is not done until after its last word, and a loop that
-		// looked too soon would sleep on it for ever.
 		sync.atomic_store(&d.answered, true)
 		nbio.wake_up(d.loop)
 	})
@@ -1037,7 +943,6 @@ dialer_resolved :: proc(d: ^Dialer) {
 	}, timeout = 15 * time.Second)
 }
 
-// Tries again, soon at first and then ever less often.
 @(private)
 dialer_failed :: proc(d: ^Dialer, waited := false) {
 	wait := 200 * time.Millisecond << uint(min(d.failures, 8))
@@ -1054,11 +959,6 @@ dialer_failed :: proc(d: ^Dialer, waited := false) {
 	}
 }
 
-// A session the relay was ready for and that ended of nothing but the connection going is no failure: dialled again
-// soon. One that ended for a reason, the relay's or this end's, as a device the relay turns away has, is: the relay is
-// asked again ever less often, not every quarter of a second for as long as it says no. And one that only waited for a
-// roster neither end had, as long as the relay let it, is neither: dialled again in WAITED_REDIAL, so that the roster
-// is heard of soon after it comes, whatever went before, and never in a storm, however soon a relay lets it go.
 @(private)
 dialer_lost :: proc(d: ^Dialer, fault: zsp.Fault, waited := false, ready := false) {
 	report(.Debug, "no longer connected to the relay at ", d.source)

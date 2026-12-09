@@ -5,23 +5,15 @@ package host
 import "core:time"
 @(require) import "pkg:github.com/zeronsh/odinlibs/nbio"
 
-// What the loop does with its time, tick by tick, where built with -define:ZSP_TICKS=true: so that a tick that keeps it
-// from what the network brings, for as long as a socket's buffer takes to fill and drop what comes, says what kept it.
-// Built otherwise, none of it is: every procedure here is empty, and costs nothing.
-//
-// A tick is all the loop does between two waits in the kernel: the callbacks of what the kernel said (Events), then
-// host_settle's phases, each timed by a mark at its end. What the disk was asked meanwhile is timed besides, as it is
-// asked, whichever phase asked it.
-
 TICKS :: #config(ZSP_TICKS, false)
-TICK_LONG :: time.Duration(#config(ZSP_TICK_LONG_US, 2000)) * time.Microsecond // longer is said to be long
-TICK_WORST :: 24 // of the long, the longest, kept whole
-TICK_ROSTERS :: 256 // of the ticks that took a roster, the first so many, each said
+TICK_LONG :: time.Duration(#config(ZSP_TICK_LONG_US, 2000)) * time.Microsecond
+TICK_WORST :: 24
+TICK_ROSTERS :: 256
 
 Tick_Phase :: enum u8 {
-	Events, // the callbacks of nbio.tick: packets, reads and writes of streams, timers
-	Free, // the temporary allocator's
-	Sync, // node_sync, on a sync that is due: the log's fsync, and a checkpoint if one is due
+	Events,
+	Free,
+	Sync,
 	Dialers,
 	Links,
 	Retain,
@@ -30,59 +22,56 @@ Tick_Phase :: enum u8 {
 	Links_Flush,
 	Relayed_Flush,
 	Streams,
-	Spaces, // a relay's letting go of spaces nobody is in
-	Store_Flush, // the log's write
+	Spaces,
+	Store_Flush,
 }
 
 Tick_Disk :: enum u8 {
-	Log_Sync, // the log's fsync, for a sync or a checkpoint
-	Roll_Sync, // the fsync of a segment that is full, as the next is begun
-	Page_Sync, // the page file's fsync, at a checkpoint
+	Log_Sync,
+	Roll_Sync,
+	Page_Sync,
 	Log_Write,
 	Page_Write,
-	Log_Sync_Start, // the log's fsync begun, not waited for
-	Page_Sync_Start, // the page file's, likewise
-	Dir_Sync, // the store's directory's, for names made or removed in it, with a sync had at once
-	Keys_Save, // a node's keys kept: written, synced, renamed, and their name synced
-	Roster_Save, // a node's roster kept, and the one before it as roster.old, each so
+	Log_Sync_Start,
+	Page_Sync_Start,
+	Dir_Sync,
+	Keys_Save,
+	Roster_Save,
 }
 
 Tick_Record :: struct {
 	took:   time.Duration,
-	at:     time.Duration, // since the first tick
+	at:     time.Duration,
 	phases: [Tick_Phase]time.Duration,
 	disk:   [Tick_Disk]time.Duration,
-	asked:  [Tick_Disk]u32, // times
-	roster: bool, // a node took a roster in it, and asked that it be kept
+	asked:  [Tick_Disk]u32,
+	roster: bool,
 }
 
 Ticks :: struct {
 	first, mark: time.Tick,
 	began:       bool,
 	cur:         Tick_Record,
-	count:       u64, // ticks: every one followed a wake
-	busy:        time.Duration, // in all of them
-	long:        [4]u64, // over 2, 5, 10 and 20 ms
-	long_time:   [Tick_Phase]time.Duration, // of the long ones, in each phase
+	count:       u64,
+	busy:        time.Duration,
+	long:        [4]u64,
+	long_time:   [Tick_Phase]time.Duration,
 	long_disk:   [Tick_Disk]time.Duration,
-	disk:        [Tick_Disk]time.Duration, // of all
+	disk:        [Tick_Disk]time.Duration,
 	asked:       [Tick_Disk]u64,
-	longest:     [Tick_Disk]time.Duration, // one ask
-	worst:       [TICK_WORST]Tick_Record, // longest first
+	longest:     [Tick_Disk]time.Duration,
+	worst:       [TICK_WORST]Tick_Record,
 	worst_n:     int,
-	// Of the ticks in which a node took a roster: as many, all they took, the longest, and how many were over 2, 5, 10
-	// and 20 ms. A roster change is one tick, and these are its stall.
 	rosters:     u64,
 	roster_busy: time.Duration,
 	roster_most: time.Duration,
 	roster_long: [4]u64,
-	roster_each: [TICK_ROSTERS][2]time.Duration, // in order: when each ended, since the first tick, and what it took
+	roster_each: [TICK_ROSTERS][2]time.Duration,
 }
 
 @(private, thread_local)
 ticks: Ticks
 
-// The loop has woken: what it did since, before this, was the callbacks of what woke it.
 @(private)
 ticks_woke :: #force_inline proc() {
 	when TICKS {
@@ -90,15 +79,11 @@ ticks_woke :: #force_inline proc() {
 		if !ticks.began {
 			ticks.began, ticks.first = true, now
 		}
-		// Not cleared here: what the callbacks did is this tick's, the disk they asked and a roster taken among it, and
-		// they ran before this (ticks_end clears it).
-		// nbio's clock is read as the kernel's wait returns: everything after it is the callbacks.
 		ticks.cur.phases[.Events] = max(time.since(nbio.now()), 0)
 		ticks.mark = now
 	}
 }
 
-// What was done since the last mark was this phase's.
 @(private)
 ticks_mark :: #force_inline proc(phase: Tick_Phase) {
 	when TICKS {
@@ -108,7 +93,6 @@ ticks_mark :: #force_inline proc(phase: Tick_Phase) {
 	}
 }
 
-// A node took a roster in this tick, and asked that it be kept.
 @(private)
 ticks_roster :: #force_inline proc() {
 	when TICKS {
@@ -116,14 +100,13 @@ ticks_roster :: #force_inline proc() {
 	}
 }
 
-// The loop is about to wait again.
 @(private)
 ticks_end :: proc() {
 	when TICKS {
 		if !ticks.began {
 			return
 		}
-		defer ticks.cur = {} // for the next tick, whose callbacks come before it wakes
+		defer ticks.cur = {}
 		r := &ticks.cur
 		for d in r.phases {
 			r.took += d
@@ -158,7 +141,6 @@ ticks_end :: proc() {
 		for d, k in r.disk {
 			ticks.long_disk[k] += d
 		}
-		// Kept in order, longest first, as the longest are what is to be explained.
 		at := ticks.worst_n
 		for at > 0 && ticks.worst[at - 1].took < r.took {
 			at -= 1
@@ -171,7 +153,6 @@ ticks_end :: proc() {
 	}
 }
 
-// Times what the disk is asked, from `since`, the tick it was asked at.
 @(private)
 ticks_disk :: #force_inline proc(kind: Tick_Disk, since: time.Tick) {
 	when TICKS {
@@ -184,7 +165,6 @@ ticks_disk :: #force_inline proc(kind: Tick_Disk, since: time.Tick) {
 	}
 }
 
-// When what ticks_disk is to time began, where it is timed at all.
 @(private)
 ticks_now :: #force_inline proc() -> (t: time.Tick) {
 	when TICKS {
@@ -193,7 +173,6 @@ ticks_now :: #force_inline proc() -> (t: time.Tick) {
 	return
 }
 
-// What the loop did with its time, as JSON on one line: see bench/stalls.py. Empty unless built to count.
 host_ticks_json :: proc(allocator := context.allocator) -> string {
 	when !TICKS {
 		return ""

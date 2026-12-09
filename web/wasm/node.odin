@@ -1,8 +1,3 @@
-/*
-A device's node as a WebAssembly module, for a browser or Node: packages zsp and find behind a handful of
-exports. The host gives it files, a clock, entropy and WebSockets; it gives back bytes to send, and says when it
-next has something to do. Its local clients are in the same process, and speak to it over a pipe of messages.
-*/
 package web
 
 import "base:runtime"
@@ -16,8 +11,8 @@ foreign import host "host"
 @(default_calling_convention = "contextless")
 foreign host {
 	log_write :: proc(off: f64, ptr: [^]byte, len: int) -> bool ---
-	log_read :: proc(off: f64, ptr: [^]byte, len: int) -> i32 --- // 1 read whole, 0 not all there, -1 failed
-	log_end :: proc() -> f64 --- // -1 if it could not be told
+	log_read :: proc(off: f64, ptr: [^]byte, len: int) -> i32 ---
+	log_end :: proc() -> f64 ---
 	log_drop :: proc(segment: f64) ---
 	log_truncate :: proc(off: f64) ---
 	log_sync :: proc() -> bool ---
@@ -27,69 +22,54 @@ foreign host {
 	find_read :: proc(no: u32, ptr: rawptr) -> bool ---
 	find_write :: proc(no: u32, ptr: [^]byte, len: int) -> bool ---
 	find_sync :: proc() -> bool ---
-	// What is to be given back at the next start: 0 the keys learnt, 1 the roster. Durable when it returns.
 	keep :: proc(what: u32, ptr: [^]byte, len: int) -> bool ---
-	now :: proc() -> f64 --- // milliseconds since 1970
-	// A WebSocket to a relay, binary. `opened`, `input` and `closed` follow.
+	now :: proc() -> f64 ---
 	dial :: proc(conn: u32, url: [^]byte, len: int) ---
 	send :: proc(conn: u32, ptr: [^]byte, len: int) ---
-	room :: proc(conn: u32) -> int --- // what may be sent now without piling up
-	backlog :: proc(conn: u32) -> int --- // what was sent and is not yet on its way; the host is woken as it goes
-	ping :: proc(conn: u32) --- // a text message "ping", for a browser cannot send a WebSocket's own
+	room :: proc(conn: u32) -> int ---
+	backlog :: proc(conn: u32) -> int ---
+	ping :: proc(conn: u32) ---
 	hangup :: proc(conn: u32) ---
 	say :: proc(level: u32, ptr: [^]byte, len: int) ---
 }
 
-// Milliseconds: a connection quiet for so long is pinged, to keep middleboxes and edges from forgetting it; and one that
-// does not answer in so long is gone.
 ping_idle: f64 = 45_000
 pong_wait: f64 = 15_000
-// Milliseconds from dialling a relay to a session it is ready for, or, standing by, has let in, at most: one that is not by
-// then, its handshake stalled or never begun, or its relay saying its hello and answering pings and going no further, is
-// let go of, and dialled again in a while, as any that fails. As host/stream.odin's HANDSHAKE_WAIT.
 handshake_wait: f64 = 15_000
-SYNC_MOST :: 100 * time.Millisecond // the longest a commit waits to share a sync with others
-MAX_PLAIN :: 60 << 10 // per Noise message
-// What a relay says in one WebSocket message, at most (SPEC.md §7): its handshake's answer (zsp.HANDSHAKE_2), and then
-// Noise transport messages of no more than this. The host lets go of a relay that says more, and never hands it in.
+SYNC_MOST :: 100 * time.Millisecond
+MAX_PLAIN :: 60 << 10
 NOISE_MOST :: 65535
-// The most the host is to hand in at once: no more than the start's two rosters whole and the keys kept, by far; so that
-// nothing it is given, however garbled, has the node take memory it never gives back.
 MAX_GIVEN :: 64 << 20
-PAGES_KEPT :: 2048 // of each kind, before the coldest are let go
+PAGES_KEPT :: 2048
 FIND_LINGER :: 10 * time.Second
 
 Conn :: struct {
 	id:        u32,
 	session:   ^zsp.Session,
-	dialer:    ^Dialer, // if it is a relay this end dialled; else a local client
+	dialer:    ^Dialer,
 	handshake: ^zsp.Handshake,
 	channel:   zsp.Channel,
-	quiet_at:  f64, // last heard from
+	quiet_at:  f64,
 	pinged:    bool,
-	gone:      bool, // the host has been told to let go of it
-	admitted:  bool, // its session has been let in, and ready
-	gen:       u64, // of the credential its session presented; until it has one, of that when it was dialled
-	due:       f64, // a relay's, to have a session ready, or standing by to be let in, by: see handshake_wait; 0 once it has
+	gone:      bool,
+	admitted:  bool,
+	gen:       u64,
+	due:       f64,
 }
 
 Dialer :: struct {
 	key:      zsp.Key32,
-	url:      string, // owned
+	url:      string,
 	conn:     ^Conn,
 	failures: int,
-	due:      f64, // when to try again, while there is no conn, or to dial standby while renewing
-	dialed:   f64, // when it last dialled, conn or standby
-	// While renewing: conn's session, admitted before the credential changed, has been asked whether it is still there,
-	// and standby, presenting the new one, stands by carrying nothing: dropped should conn answer, and put in its place,
-	// conn let go of in the same step, should the relay let it in first.
+	due:      f64,
+	dialed:   f64,
 	standby:  ^Conn,
 	renewing: bool,
-	pinned:   bool, // named by whoever runs this rather than by the roster
-	dropped:  bool, // no longer in the roster
+	pinned:   bool,
+	dropped:  bool,
 }
 
-// Pages read from the host, in two generations: what is touched is kept, and what is not touched for a generation goes.
 Pages :: struct {
 	hot, cold: map[u32]rawptr,
 }
@@ -97,26 +77,26 @@ Pages :: struct {
 node: zsp.Node
 keys: zsp.Keyring
 credential: []byte
-credential_gen: u64 // how often it has changed
+credential_gen: u64
 conns: map[u32]^Conn
 next_conn: u32 = 1
 dialers: [dynamic]^Dialer
 tree_pages, find_pages: Pages
-message: [dynamic]byte // handed in and out
-synced_at: time.Tick // when the log was last synced
-sync_took: time.Duration // and how long that took
+message: [dynamic]byte
+synced_at: time.Tick
+sync_took: time.Duration
 sync_due: Maybe(time.Tick)
 found: ^Found
 failed: bool
 started: bool
-clock_said: bool // that a session ended for clocks that disagree: said once, as zspd says it
-kept_roster: bool // since adopting began: what says whether a roster was taken is whether it was kept
+clock_said: bool
+kept_roster: bool
 
 @(private)
 Found :: struct {
 	finder:  find.Finder,
-	more:    bool, // there is more to do
-	idle:    time.Tick, // since when nobody has asked anything
+	more:    bool,
+	idle:    time.Tick,
 	resting: bool,
 }
 
@@ -136,8 +116,6 @@ ctx :: proc "contextless" () -> runtime.Context {
 report :: proc(level: runtime.Logger_Level, text: string) {
 	say(u32(level), raw_data(text), len(text))
 }
-
-// ---------------------------------------------------------------- pages
 
 @(private)
 pages_get :: proc(p: ^Pages, no: u32, read: proc "contextless" (no: u32, ptr: rawptr) -> bool) -> rawptr {
@@ -170,7 +148,6 @@ pages_forget :: proc(p: ^Pages, no: u32) {
 	}
 }
 
-// Between bursts, and so never while anyone holds a page.
 @(private)
 pages_rest :: proc(p: ^Pages) {
 	if len(p.hot) + len(p.cold) <= PAGES_KEPT {
@@ -196,9 +173,6 @@ pages_destroy :: proc(p: ^Pages) {
 	p^ = {}
 }
 
-// ---------------------------------------------------------------- starting
-
-// What the buffer held of a secret, once it is copied where it is kept.
 @(private)
 wipe :: proc(size: int) {
 	if n := min(size, len(message)); n > 0 {
@@ -206,8 +180,6 @@ wipe :: proc(size: int) {
 	}
 }
 
-// Where the host should put bytes for the next call; nil should it ask for less than none or more than MAX_GIVEN, or for
-// more than can be had, when it puts nothing there.
 @(export)
 buffer :: proc "c" (size: int) -> [^]byte {
 	context = ctx()
@@ -217,8 +189,6 @@ buffer :: proc "c" (size: int) -> [^]byte {
 	return raw_data(message)
 }
 
-// What the host says it put in the buffer: nothing, ok false, should it say less than none or more than the buffer holds,
-// whatever it is garbled by.
 @(private)
 given :: proc(size: int, least := 0) -> ([]byte, bool) {
 	if size < least || size > len(message) {
@@ -227,15 +197,11 @@ given :: proc(size: int, least := 0) -> ([]byte, bool) {
 	return message[:size], true
 }
 
-// The start of the buffer, which may have moved.
 @(export)
 data :: proc "c" () -> [^]byte {
 	return raw_data(message)
 }
 
-// What the node holds of its memory, in bytes, but for the pages it keeps read from the host, which it lets go of as it
-// needs: what something taking and not giving back would add to. Counted only when asked, from the allocator's own
-// books, so costing nothing meanwhile.
 @(export)
 held_bytes :: proc "c" () -> f64 {
 	context = ctx()
@@ -244,13 +210,11 @@ held_bytes :: proc "c" () -> f64 {
 	return f64(used - min(used, pages))
 }
 
-// How long a segment of the log is: the host's files must agree.
 @(export)
 segment :: proc "c" () -> f64 {
 	return f64(zsp.SEGMENT)
 }
 
-// What an admin needs to admit a device, from its secret: its key and its signer's, 64 bytes into `into`.
 @(export)
 identity :: proc "c" (secret: ^zsp.Key32, into: [^]byte) {
 	context = ctx()
@@ -261,14 +225,10 @@ identity :: proc "c" (secret: ^zsp.Key32, into: [^]byte) {
 	zsp.keyring_destroy(&k)
 }
 
-// The buffer holds: secret (32), space (32), then the credential, the keys kept, the roster and the one before it,
-// each a u32 length, little-endian, and that many bytes. A partial replica keeps what it no longer watches for `age`
-// milliseconds, and no more than about `bytes` of all it holds: see zsp/retain.odin; 0 for no bound. `local`, it is its
-// device's local space (zsp.Node.local), from before anything is dialled: see dial_relay.
 @(export)
 start :: proc "c" (full: bool, age, bytes: f64, local: bool) -> bool {
 	context = ctx()
-	defer wipe(len(message)) // the secret and the credential, copied to where they are kept
+	defer wipe(len(message))
 	r := zsp.Reader{buf = message[:]}
 	secret, space: zsp.Key32
 	copy(secret[:], zsp.read_take(&r, 32))
@@ -303,16 +263,15 @@ start :: proc "c" (full: bool, age, bytes: f64, local: bool) -> bool {
 			case 0:
 				return .Absent
 			}
-			return .Failed // never taken for nothing there: see zsp.Log_Read
+			return .Failed
 		},
 		log_end = proc(_: rawptr) -> (u64, bool) {
 			end := log_end()
-			return u64(max(end, 0)), end >= 0 // never taken for an empty log: see zsp.Disk
+			return u64(max(end, 0)), end >= 0
 		},
 		log_drop = proc(_: rawptr, segment: u64) {log_drop(f64(segment))},
 		log_truncate = proc(_: rawptr, off: u64) {log_truncate(f64(off))},
 		log_sync = proc(_: rawptr) -> bool {return log_sync()},
-		// A store on a volume of its own uses its pages again, and so never numbers one past 2^32: 16 TiB of tree.
 		page = proc(_: rawptr, no: zsp.Page_No) -> ^zsp.Page {
 			assert(no <= zsp.Page_No(max(u32)))
 			return (^zsp.Page)(pages_get(&tree_pages, u32(no), page_read))
@@ -336,9 +295,6 @@ start :: proc "c" (full: bool, age, bytes: f64, local: bool) -> bool {
 	zsp.node_keep(&node, {u64(min(age, 1e15)), u64(min(bytes, 1e18))})
 	node.host = {
 		save = proc(_: rawptr, _: u64, roster, keys: []byte) -> zsp.Save {
-			// The roster first, then the keys, which the next start makes again of it and of the keys kept before should
-			// their save be lost; and nothing after what could not be kept, which is storage failed. Kept, the roster is
-			// what the device holds at the next start, whatever happens after (adopt_kept).
 			if failed {
 				return .Failed
 			}
@@ -360,10 +316,9 @@ start :: proc "c" (full: bool, age, bytes: f64, local: bool) -> bool {
 		},
 		authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
 			if s.role == .Open {
-				// A client in this very process, which the host has already let in by opening it.
 				zsp.session_accept(s, {{0, {.Read, .Write, .Call}, 0}})
 			} else {
-				zsp.session_accept(s) // what it may do is the roster's to say
+				zsp.session_accept(s)
 			}
 		},
 		questions = questions(),
@@ -386,21 +341,18 @@ start :: proc "c" (full: bool, age, bytes: f64, local: bool) -> bool {
 	return true
 }
 
-// How much the store holds, about, in bytes: of cells, and what each costs to keep.
 @(export)
 held :: proc "c" () -> f64 {
 	context = ctx()
 	return f64(zsp.store_held(&node.store)) if started else 0
 }
 
-// Whether this device belongs to the space, by the roster it holds.
 @(export)
 member :: proc "c" () -> bool {
 	context = ctx()
 	return zsp.node_member(&node)
 }
 
-// Whether the buffer holds a genuine roster, signed for the space it names; it need not be held by a node to be asked.
 @(export)
 genuine :: proc "c" (size: int) -> bool {
 	context = ctx()
@@ -418,7 +370,6 @@ genuine :: proc "c" (size: int) -> bool {
 	return sound
 }
 
-// Adopts a roster in the buffer, if it is genuine and newer: how a device joins without a relay.
 @(export)
 adopt :: proc "c" (size: int) -> bool {
 	context = ctx()
@@ -426,8 +377,6 @@ adopt :: proc "c" (size: int) -> bool {
 	return ok && !failed && adopt_kept(b)
 }
 
-// Adopts a roster: taken if it is kept, whatever happens after, for at the next start it is what the device holds; and not
-// taken if it is not, though held for now, for then it is not.
 @(private)
 adopt_kept :: proc(bytes: []byte) -> bool {
 	kept_roster = false
@@ -435,8 +384,6 @@ adopt_kept :: proc(bytes: []byte) -> bool {
 	return kept_roster
 }
 
-// Keeps a session with a relay, whether or not the roster names it: how a new device reaches the first one it was
-// told of. The buffer holds its key (32) and then its URL.
 @(export)
 relay :: proc "c" (size: int) {
 	context = ctx()
@@ -449,38 +396,19 @@ relay :: proc "c" (size: int) {
 	dial_relay(key, string(b[32:]), true)
 }
 
-// The credential to present to relays from now on, in the buffer, which is wiped: one given by the host as the old one
-// expires. The same as it is changes nothing, however often it is given, as every tab that opens a device gives its own.
-// Another is presented by whatever is dialled from now on, and by what is dialled already once its handshake ends; and
-// nothing dialled is cut short for it, nor dialled again but as a dialler's wait allows, so that credentials however often
-// changed are presented one dial at a time, a second apart at most. A relay that has not admitted this device yet is
-// awaited, and should it refuse the one before, dialled again with this soon, a second after it was last dialled at the
-// soonest, though the wait after that refusal be longer. A session one has admitted is asked at once whether it is still
-// there, as it is when it has been quiet for long, and its relay dialled again with this meanwhile, as soon, to stand by:
-// carrying nothing, never ready, reading nothing past the relay's hello (see zsp's Session.standby). Should the session
-// answer, it goes on as it is, presenting this when it is next dialled, and what stands by is let go of; should the relay
-// refuse what stands by, the session goes on too. Should the relay let what stands by in first, as it says anything past
-// its hello only once it has, as when the session's relay has gone without a word, a machine or a network gone, that takes
-// the session's place in the same step (dialer_hand_over), the session let go of: in a round trip or so of its being let
-// in. A session is never let go of for what stands by until that is let in: one slow to answer, as a relay whose loop has
-// stalled, goes on, given up on only as any is, pong_wait after it was pinged. A session yet to hear its verdict on the
-// credential before is asked and stood by for the same way, rather than awaited for as long as an idle one is.
-// So a relay is reached by one session at a time, which carries all: never by two, which relayed calls and windows would
-// wait on, and which all that came in by one would go back by. (A dialler is not told that a relay admits it, but by what
-// the relay says after: so a session that answers is not let go of for one that may yet be refused.)
 @(export)
 credential_set :: proc "c" (size: int) {
 	context = ctx()
 	defer wipe(size)
 	if !started {
-		return // the host gives it at the start
+		return
 	}
 	b, ok := given(size)
 	if !ok {
 		return
 	}
 	if len(b) == len(credential) && crypto.compare_constant_time(b, credential) == 1 {
-		return // presented already
+		return
 	}
 	if len(credential) > 0 {
 		crypto.zero_explicit(raw_data(credential), len(credential))
@@ -495,20 +423,14 @@ credential_set :: proc "c" (size: int) {
 		switch {
 		case d.dropped:
 		case c == nil:
-			d.due = min(d.due, max(t, d.dialed + REDIAL_SOONEST)) // waiting after the one before failed
+			d.due = min(d.due, max(t, d.dialed + REDIAL_SOONEST))
 		case c.session == nil:
-			// dialled, and to present this once its handshake ends; refused before then, dialled again soon (conn_drop)
 		case c.session.closing || c.gen == credential_gen:
-			// going, or presenting this already
 		case d.renewing:
-			// Stood by for already, with what presents this, or one before it, which presents this as well once its
-			// handshake ends: or to be, once a wait after what stood by failed, which is no longer than this allows.
 			if d.standby == nil {
 				d.due = min(d.due, max(t, d.dialed + REDIAL_SOONEST))
 			}
 		case:
-			// Let in, or yet to hear its verdict, presenting one before this: asked whether it is still there, and stood by
-			// for, with this. (One whose verdict is yet to come is dialled again with this should the relay refuse it.)
 			if !c.pinged {
 				c.pinged = true
 				c.quiet_at = t
@@ -520,18 +442,13 @@ credential_set :: proc "c" (size: int) {
 	}
 }
 
-// Milliseconds by a clock that only goes forward: what dialers and connections are timed by, whatever the clock of the
-// machine is set to.
 @(private)
 mono :: proc() -> f64 {
 	return f64(time.tick_now()._nsec) / 1e6
 }
 
-// The soonest a relay is dialled again after it was last dialled, for a credential changed since.
 REDIAL_SOONEST :: 1000
 
-// How many sessions with relays are ready, and how many stand by: for tests, which hold that a relay is reached by one at a
-// time, and what stands by carries nothing. The first in the low 16 bits, the second above.
 @(export)
 relays_ready :: proc "c" () -> u32 {
 	ready, standing: u32
@@ -548,19 +465,16 @@ relays_ready :: proc "c" () -> u32 {
 	return ready | standing << 16
 }
 
-// How long a connection to a relay may be quiet before it is pinged, and how long it then has to answer; and how long one
-// dialled has to be ready, or let in (handshake_wait).
 @(export)
 keepalive :: proc "c" (idle, wait, handshake: f64) {
 	ping_idle, pong_wait, handshake_wait = idle, wait, handshake
 }
 
-// Lets go of everything, and makes what was written durable. The node is not to be used again.
 @(export)
 stop :: proc "c" () {
 	context = ctx()
 	if !started {
-		return // of no space yet: there is nothing to stop
+		return
 	}
 	started = false
 	relayed_close()
@@ -576,7 +490,6 @@ stop :: proc "c" () {
 		free(c)
 	}
 	clear(&conns)
-	// However little was written since: what was let go of, and when lists were last watched, are written down only so.
 	if !node.failed {
 		if !zsp.store_sync(&node.store) {
 			report(.Error, "could not sync the log")
@@ -600,9 +513,6 @@ stop :: proc "c" () {
 	pages_destroy(&find_pages)
 }
 
-// ---------------------------------------------------------------- connections
-
-// A local client, whose messages carry frames in the open. Returns its number.
 @(export)
 client :: proc "c" () -> u32 {
 	context = ctx()
@@ -621,7 +531,6 @@ conn_new :: proc() -> ^Conn {
 	return c
 }
 
-// A message from a connection lies in the buffer.
 @(export)
 input :: proc "c" (id: u32, size: int) {
 	context = ctx()
@@ -634,7 +543,7 @@ input :: proc "c" (id: u32, size: int) {
 	switch {
 	case !ok:
 	case c.dialer != nil && len(bytes) > (zsp.HANDSHAKE_2 if c.handshake != nil else NOISE_MOST):
-		ok = false // more than a relay says at once: see NOISE_MOST
+		ok = false
 	case c.dialer == nil:
 		ok = zsp.session_input(c.session, bytes)
 	case c.handshake != nil:
@@ -655,27 +564,22 @@ input :: proc "c" (id: u32, size: int) {
 		ok = false
 	}
 	if ok {
-		// Heard from, once what it said is taken: nothing refused says it is there, nor lets go of what stands by for it.
 		c.quiet_at = mono()
 		c.pinged = false
 	}
-	// One that is closing has its reason said, and is let go once it has.
 	if !ok && (c.session == nil || !c.session.closing) {
 		conn_drop(c)
 	} else if d := c.dialer; ok && d != nil && d.standby == c && c.session != nil && c.session.admitted {
-		dialer_hand_over(d) // let in, before what it stands by for answered
+		dialer_hand_over(d)
 	} else if ok {
-		dialer_answered(c) // let in as it says this, or before
+		dialer_answered(c)
 	}
-	// What was committed goes to the files now, rather than at the end of the burst: the store holds no more of it in
-	// memory than one input's worth, however much comes at once; and nor do its trees hold more than a checkpoint's.
 	zsp.store_flush(&node.store)
 	if zsp.store_wants_checkpoint(&node.store) {
 		sync()
 	}
 }
 
-// Anything at all was heard on a connection, such as the answer to a ping.
 @(export)
 heard :: proc "c" (id: u32) {
 	context = ctx()
@@ -684,8 +588,6 @@ heard :: proc "c" (id: u32) {
 	}
 }
 
-// A session asked whether it is still there as a credential was set that answers goes on as it is: what was dialled to
-// take its place should it not is let go of.
 @(private)
 conn_heard :: proc(c: ^Conn) {
 	c.quiet_at = mono()
@@ -693,7 +595,6 @@ conn_heard :: proc(c: ^Conn) {
 	dialer_answered(c)
 }
 
-// A relay's WebSocket is open: the handshake begins.
 @(export)
 opened :: proc "c" (id: u32) {
 	context = ctx()
@@ -711,7 +612,6 @@ opened :: proc "c" (id: u32) {
 	send(c.id, &first[0], len(first))
 }
 
-// The host lost a connection, or let go of it as told.
 @(export)
 closed :: proc "c" (id: u32) {
 	context = ctx()
@@ -719,7 +619,7 @@ closed :: proc "c" (id: u32) {
 	if c == nil {
 		return
 	}
-	c.gone = true // so that it is not told to hang up what has already gone
+	c.gone = true
 	conn_drop(c)
 }
 
@@ -729,17 +629,11 @@ conn_drop :: proc(c: ^Conn) {
 	if !c.gone {
 		hangup(c.id)
 	}
-	// A session the relay let in and that ended of nothing but the connection going is no failure: dialled again soon. One
-	// that ended for a reason, the relay's or this end's, as a device the relay turns away has, is. One that
-	// only waited for a roster neither end had is neither: see dialer_failed.
-	// Stale, presenting or to present a credential changed since, whether or not its handshake ended: one dialled before
-	// the change and refused before it presented anything, as a relay restarting refuses it, failed for nothing to do with
-	// what it is to present now, and is dialled again as soon as a change allows, not once its wait after refusals is up.
 	stale := c.gen < credential_gen
 	clean, waited, faulted := false, false, false
 	if c.session != nil {
 		faulted = c.session.fault != .None
-		clean = c.session.admitted && !faulted // not merely ready, as one that holds the roster is at the relay's hello
+		clean = c.session.admitted && !faulted
 		waited = !clean && zsp.session_waited(c.session) && !faulted
 		session_ending(c.session)
 		zsp.session_close(c.session)
@@ -750,9 +644,9 @@ conn_drop :: proc(c: ^Conn) {
 	if d := c.dialer; d != nil && d.standby == c {
 		d.standby = nil
 		if faulted && !stale {
-			d.renewing = false // refused: what it stood by for carries on, answering or not
+			d.renewing = false
 		} else if d.renewing {
-			dialer_failed(d, waited, stale) // and tried again, while what it stands by for is unanswered
+			dialer_failed(d, waited, stale)
 		}
 	} else if d != nil && d.conn == c {
 		d.conn = nil
@@ -760,7 +654,7 @@ conn_drop :: proc(c: ^Conn) {
 			d.failures = 0
 		}
 		if d.standby != nil {
-			dialer_hand_over(d) // what stood by for it is the way to the relay now, as though dialled once it went
+			dialer_hand_over(d)
 		} else {
 			d.renewing = false
 			dialer_failed(d, waited, stale)
@@ -769,8 +663,6 @@ conn_drop :: proc(c: ^Conn) {
 	free(c)
 }
 
-// Said of a session as it ends, once: that it ended for clocks that disagree, as nothing else says, for dialling again is
-// all there is to do until one is set right.
 @(private)
 session_ending :: proc(s: ^zsp.Session) {
 	if s.fault == .Clock && !clock_said {
@@ -789,8 +681,6 @@ conn_of :: proc(s: ^zsp.Session) -> ^Conn {
 	return nil
 }
 
-// What a session has queued already, to the host now, as far as it has room: in the midst of the session's own work or
-// another's, so nothing more is made and nothing is let go (see zsp.Host.flush).
 @(private)
 conn_push :: proc(c: ^Conn) {
 	for {
@@ -807,10 +697,6 @@ conn_push :: proc(c: ^Conn) {
 	}
 }
 
-// Whether the connection is still there once the host has been handed what is sent: a host that lets go of it as it is
-// sent, as one whose socket says it closed in the midst of being written to, may have had the node let go of it (closed),
-// and then neither it nor its session is to be touched. (The host waits until the node is done, and Node does, but the
-// node does not count on it.)
 @(private)
 conn_send :: proc(c: ^Conn, out: []byte) -> bool {
 	id := c.id
@@ -824,7 +710,6 @@ conn_send :: proc(c: ^Conn, out: []byte) -> bool {
 	return (conns[id] or_else nil) == c
 }
 
-// Draws what a connection's session has to say, for as long as the host has room.
 @(private)
 conn_flush :: proc(c: ^Conn) {
 	s := c.session
@@ -844,11 +729,9 @@ conn_flush :: proc(c: ^Conn) {
 		zsp.session_sent(s, n)
 	}
 	if s.closing && len(zsp.session_output(s)) == 0 {
-		conn_drop(c) // all has been said, the reason last
+		conn_drop(c)
 	}
 }
-
-// ---------------------------------------------------------------- relays
 
 @(private)
 dialers_refresh :: proc() {
@@ -865,8 +748,6 @@ dialers_refresh :: proc() {
 	}
 }
 
-// Never for the device's local space, whatever its roster names, nor however it is told to: a dial would say its id to a
-// relay in its Hello before being denied, as host/stream.odin's dial has it.
 @(private)
 dial_relay :: proc(key: zsp.Key32, url: string, pinned: bool) {
 	if node.local {
@@ -885,12 +766,11 @@ dial_relay :: proc(key: zsp.Key32, url: string, pinned: bool) {
 	append(&dialers, d)
 }
 
-// Tries again, soon at first and then ever less often.
 @(private)
 dialer_failed :: proc(d: ^Dialer, waited := false, stale := false) {
 	wait := 200 * f64(u64(1) << uint(min(d.failures, 8)))
 	if waited {
-		wait = 1000 // as host/stream.odin's WAITED_REDIAL: soon after a roster comes, and never in a storm
+		wait = 1000
 	} else {
 		d.failures += 1
 	}
@@ -899,13 +779,10 @@ dialer_failed :: proc(d: ^Dialer, waited := false, stale := false) {
 	t := mono()
 	d.due = t + wait + wait * f64(jitter[0] % 64) / 128
 	if stale {
-		// What failed presented a credential changed since: this one is tried soon, whatever the one before came to.
 		d.due = min(d.due, max(t, d.dialed + REDIAL_SOONEST))
 	}
 }
 
-// Whether another way to the same relay is admitted: then this one is not tried. One relay is reached one way at a
-// time: through two, all that came in by one would go back by the other.
 @(private)
 dialer_twin :: proc(d: ^Dialer, t: f64) -> bool {
 	for x in dialers {
@@ -916,9 +793,6 @@ dialer_twin :: proc(d: ^Dialer, t: f64) -> bool {
 	return false
 }
 
-// Whether a way to a relay is admitted, and still to be had: not dropped, nor closing, nor unanswered for too long,
-// though that is yet to be seen to in its turn. Let in, not merely ready, as a device that holds the roster is at the
-// relay's hello, before it is judged.
 @(private)
 dialer_alive :: proc(x: ^Dialer, t: f64) -> bool {
 	c := x.conn
@@ -928,8 +802,6 @@ dialer_alive :: proc(x: ^Dialer, t: f64) -> bool {
 	return !c.pinged || t - c.quiet_at < pong_wait
 }
 
-// Of two ways to one relay, both admitted, the one kept: one named by whoever runs this before one the roster names;
-// else the first.
 @(private)
 dialer_preferred :: proc(a, b: ^Dialer) -> bool {
 	if a.pinned != b.pinned {
@@ -971,24 +843,22 @@ dialers_run :: proc(t: f64) {
 				dial(x.id, raw_data(d.url), len(d.url))
 			}
 			if x := d.standby; x != nil && conn_late(x, t) {
-				conn_drop(x) // and dialled again in a while, as any that fails, while what it stood by for is unanswered
+				conn_drop(x)
 			}
 			if conn_late(c, t) {
-				conn_drop(c) // and what stands by for it, if anything, is the way to it now
+				conn_drop(c)
 				continue
 			}
 			quiet := t - c.quiet_at
 			if c.pinged && quiet >= pong_wait {
-				conn_drop(c) // and what stands by for it, if anything, is the way to it now
+				conn_drop(c)
 				continue
 			}
-			// Let in, and ready: not merely ready, as a device that holds the roster is as soon as the relay's hello comes,
-			// before the relay has judged it; nor merely answered.
 			if c.session != nil && c.session.ready && c.session.admitted {
 				c.admitted = true
 				for x in dialers {
 					if x != d && x.key == d.key && dialer_alive(x, t) && dialer_preferred(x, d) {
-						dialer_let_go(d) // the other way to it is kept
+						dialer_let_go(d)
 						break
 					}
 				}
@@ -996,8 +866,6 @@ dialers_run :: proc(t: f64) {
 					continue
 				}
 			}
-			// Only once it has been let in: until then, handshake_wait is what stands for this, which no answer to a ping puts
-			// off, as nothing else said before then does.
 			if !c.pinged && quiet >= ping_idle && c.admitted {
 				c.pinged = true
 				c.quiet_at = t
@@ -1007,9 +875,6 @@ dialers_run :: proc(t: f64) {
 	}
 }
 
-// Whether a connection to a relay has gone handshake_wait without a session on it that the relay has let in, and that is
-// ready, or, standing by, let in: ready alone is not enough, which a device that holds the roster is as soon as the
-// relay's hello comes, before it is judged, and which a relay that never judges it says forever.
 @(private)
 conn_late :: proc(c: ^Conn, t: f64) -> bool {
 	if c.due == 0 {
@@ -1022,10 +887,6 @@ conn_late :: proc(c: ^Conn, t: f64) -> bool {
 	return t >= c.due
 }
 
-// A session asked whether it is still there as the credential changed that is there, and let in, answering: what stood by
-// for it is let go of. One yet to be let in is not taken to answer by anything it hears, as a relay answers pings and says
-// its hello before it judges what it is presented, nor by being ready, which a device that holds a roster already is
-// once the relay's hello comes: so what stands by for it goes on standing by, to be let in first.
 @(private)
 dialer_answered :: proc(c: ^Conn) {
 	d := c.dialer
@@ -1038,27 +899,23 @@ dialer_answered :: proc(c: ^Conn) {
 	}
 }
 
-// What stood by for a dialer's session takes its place, and that session is let go of, in the same step: so a relay is
-// reached by one session at a time, which carries all, and by the one presenting the newest credential once the relay has
-// let it in. One still shaking hands takes its place as one dialled anew would.
 @(private)
 dialer_hand_over :: proc(d: ^Dialer) {
 	if d.dropped {
-		dialer_let_go(d) // no longer in the roster: nothing takes the place of what goes
+		dialer_let_go(d)
 		return
 	}
 	x := d.standby
 	was := d.conn
 	d.conn, d.standby, d.renewing = x, nil, false
 	if was != nil {
-		conn_drop(was) // neither the dialer's way to the relay nor what stands by for it now: nothing follows of its going
+		conn_drop(was)
 	}
 	if x.session != nil && !zsp.session_promote(x.session) && !x.session.closing {
 		conn_drop(x)
 	}
 }
 
-// Lets go of a dialer's connection, and of what stands by for it first, so that nothing takes its place.
 @(private)
 dialer_let_go :: proc(d: ^Dialer) {
 	d.renewing = false
@@ -1069,8 +926,6 @@ dialer_let_go :: proc(d: ^Dialer) {
 		conn_drop(c)
 	}
 }
-
-// ---------------------------------------------------------------- questions
 
 @(private)
 questions :: proc() -> zsp.Questions {
@@ -1109,7 +964,6 @@ questions :: proc() -> zsp.Questions {
 	}
 }
 
-// Nothing is kept for questions until something is asked, nor for long after nothing is.
 @(private)
 finder :: proc() -> ^find.Finder {
 	if found == nil {
@@ -1157,10 +1011,8 @@ found_run :: proc(t: time.Tick) {
 @(private)
 found_save :: proc() {
 	x := &found.finder.x
-	// By a whole sync, which checkpoints and lets go of what is held beyond its bound when it is time to, and stops the node
-	// should it fail: not by the store's alone, after which the next tick would think there was nothing to sync.
 	if x.unsaved > 0 && x.tailing && sync() && !find.index_save(x) {
-		found.more ||= x.failed // it has to be made again
+		found.more ||= x.failed
 	}
 }
 
@@ -1175,7 +1027,6 @@ found_close :: proc() {
 	found = nil
 }
 
-// How long until questions have something to do: zero for at once.
 @(private)
 found_deadline :: proc(t: time.Tick) -> (wait: time.Duration, ok: bool) {
 	switch f := found; {
@@ -1191,9 +1042,6 @@ found_deadline :: proc(t: time.Tick) -> (wait: time.Duration, ok: bool) {
 	return
 }
 
-// ---------------------------------------------------------------- running
-
-// Makes what was committed durable, and checkpoints if it is time to.
 @(private)
 sync :: proc() -> bool {
 	sync_due = nil
@@ -1208,14 +1056,13 @@ sync :: proc() -> bool {
 	return synced
 }
 
-// What links have to say, over UDP and through relays; and then what every connection has to say, that included.
 @(private)
 flush_links :: proc(ids: []u32) {
 	links_flush()
 	#reverse for r, i in relayed {
 		relayed_flush(r)
 		if r.link.state == .Closed {
-			ordered_remove(&relayed, i) // given up, or closed, as it sent: let go now, not when next looked at
+			ordered_remove(&relayed, i)
 			relayed_drop(r)
 		}
 	}
@@ -1226,8 +1073,6 @@ flush_links :: proc(ids: []u32) {
 	}
 }
 
-// Everything that follows from what has happened since the last call, once. Returns how many milliseconds until
-// there is something to do even if nothing happens; -1 for never, -2 if storage has failed and the node must stop.
 @(export)
 tick :: proc "c" () -> f64 {
 	context = ctx()
@@ -1236,7 +1081,7 @@ tick :: proc "c" () -> f64 {
 		return -2
 	}
 	t := now()
-	m := mono() // what dialers and connections are timed by: no clock set back or on holds them
+	m := mono()
 	node.now = u64(t)
 	if node.failed {
 		report(.Error, "storage failed; stopping rather than going on with what may be lost")
@@ -1248,7 +1093,7 @@ tick :: proc "c" () -> f64 {
 	relayed_run(time.tick_now())
 	retain_more := false
 	if due := zsp.node_retain_due(&node); due != 0 && f64(due) <= t {
-		retain_more = zsp.node_retain(&node) // a step at a time, others' turns between
+		retain_more = zsp.node_retain(&node)
 	}
 	found_run(time.tick_now())
 	ids := make([dynamic]u32, 0, len(conns), context.temp_allocator)
@@ -1257,22 +1102,18 @@ tick :: proc "c" () -> f64 {
 	}
 	for id in ids {
 		if c := conns[id] or_else nil; c != nil {
-			conn_flush(c) // which may let go of it
+			conn_flush(c)
 		}
 	}
 	flush_links(ids[:])
 	zsp.store_flush(&node.store)
 	if zsp.store_unsynced(&node.store) && sync_due == nil {
-		// At once, unless syncing would then be busy more than half the time: so one writer waits for one sync, and many
-		// writing at once share them, however fast or slow the disk.
 		sync_due = time.tick_add(synced_at, min(sync_took, SYNC_MOST))
 	}
 	if due, ok := sync_due.?; ok && time.tick_diff(due, time.tick_now()) >= 0 {
 		if !sync() {
 			return -2
 		}
-		// What was waiting for it may now be said: to clients and relays, and over links, direct or through relays, whose
-		// acknowledgments wait for what they acknowledge to be durable as any do.
 		flush_links(ids[:])
 	}
 	pages_rest(&tree_pages)
@@ -1292,7 +1133,7 @@ tick :: proc "c" () -> f64 {
 		sooner(&wait, f64(time.tick_diff(time.tick_now(), due)) / f64(time.Millisecond))
 	}
 	for d in dialers {
-		if d.conn == nil && !d.dropped && !dialer_twin(d, m) { // one waiting on its twin is woken by that one's going
+		if d.conn == nil && !d.dropped && !dialer_twin(d, m) {
 			sooner(&wait, d.due - m)
 		} else if d.conn != nil {
 			c := d.conn
@@ -1326,10 +1167,6 @@ tick :: proc "c" () -> f64 {
 	return wait
 }
 
-// ---------------------------------------------------------------- governing the space
-
-// Makes a space this device owns, as `zspd create` does: the buffer holds the device's secret, and is given back
-// holding the space's name (32) and its first roster. Returns that length.
 @(export)
 create :: proc "c" () -> int {
 	context = ctx()
@@ -1362,16 +1199,15 @@ create :: proc "c" () -> int {
 }
 
 Govern :: enum u32 {
-	Scope = 1, // signed (1): a new scope, whose number is given back
-	Admit, // device (32), signer (32), scope (u32), rights (1: 1 read, 2 write, 4 call, 8 vouch)
-	Revoke, // device (32), scope (u32, 0 for every one)
-	Subject, // device (32), and the rest: whose it is
-	Admin, // device (32), signer (32), on (1)
-	Owner, // device (32), signer (32)
-	Relay, // key (32), and the rest: its URL, the space's place there included
+	Scope = 1,
+	Admit,
+	Revoke,
+	Subject,
+	Admin,
+	Owner,
+	Relay,
 }
 
-// Whether the space a roster is being drawn up for has a scope by this number.
 @(private)
 draft_has :: proc(d: ^zsp.Draft, scope: zsp.Scope) -> bool {
 	for s in d.scopes {
@@ -1382,17 +1218,14 @@ draft_has :: proc(d: ^zsp.Draft, scope: zsp.Scope) -> bool {
 	return false
 }
 
-// Why governing failed.
 NOT_STARTED :: -1
-NO_SUCH :: -2 // nonsense, or no such member
-NOT_ADMIN :: -3 // this device may not sign rosters
-NOT_OWNER :: -4 // only an owner may do that, or an admin who may read every scope
-UNSOUND :: -5 // the roster would not be sound: as readers who do not write, where a scope is not signed
+NO_SUCH :: -2
+NOT_ADMIN :: -3
+NOT_OWNER :: -4
+UNSOUND :: -5
 NOT_TAKEN :: -6
-STORAGE :: -7 // storage has failed, and the node has stopped
+STORAGE :: -7
 
-// Amends the roster, as zspd's commands do, and adopts it, which says it to everyone. The buffer holds what the change
-// needs. Returns a scope's number for Scope, else zero; or why not, below zero.
 @(export)
 govern :: proc "c" (op: Govern, size: int) -> int {
 	context = ctx()
@@ -1403,8 +1236,6 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 	if failed {
 		return STORAGE
 	}
-	// Now, and no earlier: a node told nothing for a while has an old idea of the time, and a grant ended at that time
-	// would undo what was rightly written since.
 	node.now = u64(now())
 	if !zsp.keyring_rules(&keys, &node.roster) {
 		return NOT_ADMIN
@@ -1424,7 +1255,6 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 	if op < .Scope || op > .Relay || size < need[op] {
 		return NO_SUCH
 	}
-	// No earlier than anything this device has seen: what others wrote before then stands.
 	d := zsp.draft_from(&node.roster, max(node.now << 16, node.clock))
 	result := 0
 	switch op {
@@ -1438,22 +1268,22 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 		result = int(id)
 	case .Admit:
 		if b[68] & ~transmute(u8)zsp.RIGHTS_ALL != 0 {
-			return NO_SUCH // a right nobody knows: the roster would be none
+			return NO_SUCH
 		}
 		rights := transmute(zsp.Rights)b[68] + {.Read}
 		scope := zsp.Scope(u32le(b, 64))
 		if !draft_has(&d, scope) {
-			return NO_SUCH // a scope the space has not: never one a number may be taken for
+			return NO_SUCH
 		}
 		zsp.draft_grant(&d, key(b, 0), key(b, 32), scope, rights)
 	case .Revoke:
 		device := key(b, 0)
 		if m := zsp.roster_member(&node.roster, device); m == nil || m.owner {
-			return NO_SUCH // an owner holds the key that is the space, and nothing can take that back
+			return NO_SUCH
 		}
 		scope := zsp.Scope(u32le(b, 32))
 		if scope != 0 && !draft_has(&d, scope) {
-			return NO_SUCH // 0 is every scope; any other must be one the space has
+			return NO_SUCH
 		}
 		zsp.draft_revoke(&d, device, scope)
 	case .Subject:
@@ -1473,7 +1303,6 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 		owner := op == .Owner
 		yes := owner || b[64] != 0
 		if yes {
-			// An admin or owner draws up rosters, and so must hold every scope's keys; what more it may do stays.
 			for s in d.scopes {
 				rights := zsp.Rights{.Read, .Write, .Call}
 				for &m in d.members {
@@ -1510,11 +1339,9 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 	if !adopt_kept(bytes) {
 		return STORAGE if failed else NOT_TAKEN
 	}
-	return result // done, though storage failed after: the node stops, and the next start finds it done
+	return result
 }
 
-// Who is in the space, into the buffer: for each member, device (32), signer (32), flags (1: 1 owner, 2 admin, 4 active),
-// subject (u32 length and bytes), then its grants in force (u32 count, and each scope (u32) and rights (1)). Returns the length.
 @(export)
 members :: proc "c" () -> int {
 	context = ctx()
@@ -1545,4 +1372,3 @@ members :: proc "c" () -> int {
 	}
 	return len(message)
 }
-

@@ -1,12 +1,3 @@
-"""How long a relay's loop is held when many spaces' rosters change at once, as when an organisation re-keys, measured,
-not computed from one space's: python3 relay_rosters.py <zspd, built with -define:ZSP_BENCH=true -define:ZSP_TICKS=true>
-<repo> [spaces] [rounds] [dir].
-
-One relay serves `spaces` spaces, each a device of its own that dialled it (zspd run). A client of the first writes 4 KiB
-rows at 1 MiB/s through it throughout. In each round every device makes a roster change (zspd scope) at the same moment,
-each passes it to the relay, which keeps each; the round ends once the relay has kept all of them. Prints, as JSON, what
-the relay's loop did in the ticks in which it took a roster: per round, all they took (held_ms) and the time from the
-first's start to the last's end (span_ms), and the longest tick; and the relay's long ticks."""
 import json, os, re, signal, shutil, subprocess, sys, tempfile, threading, time
 
 BIN, ROOT = sys.argv[1], sys.argv[2]
@@ -16,7 +7,7 @@ where = sys.argv[5] if len(sys.argv) > 5 else None
 sys.path.insert(0, os.path.join(ROOT, "clients", "python"))
 import zsp
 
-NT = os.name == "nt"  # where a node is stopped politely by Ctrl+Break, to its own process group
+NT = os.name == "nt"
 tmp = tempfile.mkdtemp(prefix="zsp-relay-rosters-", dir=where)
 procs = []
 
@@ -73,7 +64,6 @@ try:
         first_at = first_at or at
         devices.append(d)
         sids.append(sid)
-    # Each space's roster kept by the relay, as its device passed it on.
     for d, sid in zip(devices, sids):
         until("the relay keeps " + sid, lambda: read(os.path.join(relay_dir, sid, "roster")) == read(os.path.join(d, sid, "roster")))
 
@@ -125,7 +115,6 @@ if not bench or json.loads(bench[-1][6:])["loop"] is None:
     sys.exit("no ticks were said: build zspd with -define:ZSP_BENCH=true -define:ZSP_TICKS=true")
 loop = json.loads(bench[-1][6:])["loop"]
 r = loop["rosters"]
-# The relay's roster ticks, grouped into rounds: a round's are within its own changes, and rounds are half a second apart.
 groups, last = [], None
 for at, ms in r["each"]:
     start_s = at - ms / 1000
@@ -133,7 +122,7 @@ for at, ms in r["each"]:
         groups.append([])
     groups[-1].append((start_s, at, ms))
     last = at
-groups = groups[-ROUNDS:]  # before them, the rosters each device first passed on as it came
+groups = groups[-ROUNDS:]
 per = [{"ticks": len(g), "held_ms": round(sum(m for _, _, m in g), 3), "span_ms": round((g[-1][1] - g[0][0]) * 1000, 3),
         "most_ms": max(m for _, _, m in g)} for g in groups]
 held = sorted(p["held_ms"] for p in per)

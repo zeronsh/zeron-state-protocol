@@ -1,4 +1,3 @@
-// Runs the relay under workerd on this machine: node dev.mjs [port] [address]
 import { Miniflare } from "miniflare";
 import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -7,7 +6,6 @@ const at = (name) => new URL(`src/${name}`, import.meta.url);
 const text = (name) => readFileSync(at(name), "utf8");
 const secret = process.env.RELAY_SECRET ?? randomBytes(32).toString("hex");
 const r2 = !process.env.NO_R2;
-// Who may ask the bucket to be made: only this process, though the request comes in where anyone's might.
 const maker = randomBytes(16).toString("hex");
 
 const relay = {
@@ -31,12 +29,9 @@ const relay = {
     ...(process.env.JUDGE_MS && { JUDGE_MS: process.env.JUDGE_MS }),
     STATS: "1",
   },
-  // A bucket for what the objects' own storage does not keep, unless NO_R2 says to see what happens without one.
   ...(r2 && { r2Buckets: ["STORE"] }),
   durableObjects: { SPACE: { className: "Space", useSQLite: true } },
 };
-// The bucket's maker: a second worker beside the relay, bound to the same bucket. The relay is first, so whatever does
-// not name the maker reaches the relay.
 const making = {
   name: "make",
   modules: [{
@@ -62,13 +57,6 @@ const mf = new Miniflare({
   durableObjectsPersist: process.env.PERSIST ?? false,
 });
 const url = await mf.ready;
-// The bucket is made before anyone is let in: workerd makes it, as it keeps all it keeps, with fsyncs on the one thread
-// everything here runs on, and on a slow disk making it held up for seconds whoever reached the relay as the first
-// space was first checkpointed. Its first put and delete are its making; nothing of them is left.
-// It is made by a request, not through Miniflare's bindings for Node: those ask workerd synchronously, this process
-// asleep in Atomics.wait the while, its event loop and so workerd's output unread; when workerd closed on the making,
-// as it did at times on Windows CI's slow disks, all that was told was "fetch failed: other side closed", thrown where
-// nothing caught it. Now what went wrong is said, beside what workerd and Miniflare said of it, and dev.mjs ends.
 if (r2) {
   let made;
   try {

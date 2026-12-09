@@ -1,4 +1,3 @@
-// What it costs to ask: ./x bench find
 package main
 
 import "core:crypto"
@@ -116,7 +115,6 @@ main :: proc() {
 	state := rand.create(1)
 	context.random_generator = rand.default_random_generator(&state)
 
-	// Rows like messages: who, how urgent, whether done, and twenty words of 100,000, some much commoner.
 	names := make([]string, 5000)
 	for &n, i in names {
 		n = fmt.aprintf("person-%04d", i)
@@ -241,7 +239,6 @@ main :: proc() {
 	for c in b.x.scopes[0].columns {
 		fmt.printfln("    %v %v", c.kind, c.slot)
 	}
-	// One change, as it is followed.
 	t = time.tick_now()
 	for i in 0 ..< 200 {
 		b.node.now += 1

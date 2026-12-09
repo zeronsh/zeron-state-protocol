@@ -1,9 +1,6 @@
 --!strict
 --!native
 --!optimize 2
--- A query client. It keeps what is on screen, live, and nothing else: windows over ordered lists that grow
--- in either direction, shared between whoever observes them and let go when nobody does. Writes show at
--- once and survive reconnection. It owns no thread, clock or socket; the host lends it those.
 
 local asking = require("./ask")
 local codec = require("./codec")
@@ -15,85 +12,75 @@ local ASK, UNASK, ANSWER, FETCH = 32, 33, 34, 35
 local LIVE, SYNCED, PRESENCE, ERROR, SERVE, CALL, FLOW, AUTHOR = 9, 10, 12, 13, 14, 15, 16, 17
 local GRAVE, PLACE, VALUE, PIECE, BUNDLE = 1, 2, 3, 4, 5
 local W_DATA, W_LIVE, W_BACK, W_ADOPT, W_COUNTS = 1, 2, 4, 8, 32
-local MESSAGE_MOST = 1048576 -- bytes sent down the pipe at a time
-local MAX_FRAME = 4 * 1048576 -- the most a node reads as one frame
+local MESSAGE_MOST = 1048576
+local MAX_FRAME = 4 * 1048576
 local F_DATA, F_END, F_FAULT, F_CANCEL, F_CREDIT = 0, 1, 2, 3, 4
 local CALL_WINDOW = 262144
-local WINDOW_MOST = 16 * CALL_WINDOW -- what a receiver may credit ahead
-local WINDOW_QUICK = 0.25 -- seconds: a window used up within this grows
+local WINDOW_MOST = 16 * CALL_WINDOW
+local WINDOW_QUICK = 0.25
 local MAX_OPEN = 1048576 - 192
 local ZERO32 = string.rep("\0", 32)
 local ZERO16 = string.rep("\0", 16)
 
-local PIECE_BYTES = 4096 -- a piece is sealed at this size,
-local PIECE_MOST = 65536 - 128 -- and is never more, as no live frame a node carries is;
-local INSERT_MOST = 1 + 2 * (1 + 8 + 5) + 5 -- what an insertion's operation is besides its bytes, at most
-local PIECE_SECONDS = 1 -- or this long after it began,
-local LIVE_SECONDS = 10 -- and live text unconfirmed for this long is dropped
-local LEAP_SECONDS = 15 * 60 -- a node refuses a stamp further ahead of its clock than this
+local PIECE_BYTES = 4096
+local PIECE_MOST = 65536 - 128
+local INSERT_MOST = 1 + 2 * (1 + 8 + 5) + 5
+local PIECE_SECONDS = 1
+local LIVE_SECONDS = 10
+local LEAP_SECONDS = 15 * 60
 local NOWHERE = "no such position"
--- Why what was written in a scope never will be durable: its right there ended, as the node said, before it took it.
 local NO_LONGER_WRITES = "this client may no longer write there"
 local CLOSED = "this client is closed: it writes nothing more"
--- The most methods a node lets one client serve at once (zsp/rpc.odin, MAX_SERVED): the next is refused, and the
--- client with it, which serves all it serves again as it dials again, and is refused again, for good.
 local MAX_SERVED = 256
--- What was said on a pipe and not acknowledged, and is given up on for something else than its Ack: the node may have taken
--- it, and it may be durable, or not. Never said to have failed: why begins so, as TypeScript's Uncertain says itself.
 local UNCERTAIN = "Uncertain: "
 local function uncertain(why: string): string
 	return `{UNCERTAIN}{why}, after this was said and before the node acknowledged it: it may or may not be durable`
 end
--- Whether what flushed(), close() or an editor says of what was written is that it may or may not be durable.
 local function is_uncertain(why: string?): boolean
 	return why ~= nil and string.sub(why, 1, #UNCERTAIN) == UNCERTAIN
 end
--- What was written and not yet acknowledged when whoever waited for it gave up, as TypeScript's Undelivered: of a client
--- closed, never to be delivered. (Of what was said to a node, Uncertain says so first: it may have been taken.)
 local UNDELIVERED = "Undelivered: "
 local function is_undelivered(why: string?): boolean
 	return why ~= nil and string.sub(why, 1, #UNDELIVERED) == UNDELIVERED
 end
--- Of two things to say of what was written, the first, unless only the second says it may have been done.
 local function worse(was: string?, why: string): string
 	return if was == nil or (is_uncertain(why) and not is_uncertain(was)) then why else was
 end
 
 export type Wire = { send: (data: buffer) -> (), close: () -> () }
 export type Host = {
-	-- Opens a pipe to the node: calls `receive` for every message and `closed` once. May yield.
 	connect: (receive: (data: buffer | string) -> (), closed: () -> ()) -> Wire?,
 	credential: string,
-	random: (bytes: number) -> string, -- cryptographic
-	now: () -> number, -- seconds since 1970, with fraction
-	defer: (f: () -> ()) -> (), -- runs f soon, once the current work is done
-	after: (seconds: number, f: () -> ()) -> () -> (), -- runs f later; returns a way to cancel it
-	linger: number?, -- seconds a window nobody observes stays warm: 5
+	random: (bytes: number) -> string,
+	now: () -> number,
+	defer: (f: () -> ()) -> (),
+	after: (seconds: number, f: () -> ()) -> () -> (),
+	linger: number?,
 }
 
 export type Column = {
 	read slot: number,
 	read text: boolean,
-	read is: string, -- what it can be asked about as
+	read is: string,
 	read encode: (any) -> string,
 	read decode: (string) -> any,
-	read who: ("last" | "all")?, -- not what is in the slot, but who wrote it
+	read who: ("last" | "all")?,
 }
 export type Table = { [string]: Column }
 export type Row = { id: string, order: number, [string]: any }
 export type State = {
 	read rows: { Row },
 	read status: "loading" | "stale" | "ready" | "denied",
-	read before: number, -- rows of the list that lie before these,
-	read after: number, -- and after
+	read before: number,
+	read after: number,
 }
 export type Answer = {
 	read rows: { Row },
 	read status: "loading" | "indexing" | "ready" | "stale" | "denied" | "faulty",
-	read progress: number, -- of indexing, from 0 to 1
-	read total: number, -- rows there are in all,
-	read first: number, -- and how many come before these
-	read totals: { [string]: any }, -- as named: numbers, or lists of { value, count }
+	read progress: number,
+	read total: number,
+	read first: number,
+	read totals: { [string]: any },
 }
 type Asked = {
 	id: number,
@@ -102,11 +89,11 @@ type Asked = {
 	totals_of: { asking.Told },
 	observer: (Answer) -> (),
 	ids: { string },
-	said: Said?, -- while being sent afresh
-	acked: Said?, -- and cells of its rows this client wrote that were acknowledged meanwhile, which are there too
+	said: Said?,
+	acked: Said?,
 	shown: { [string]: boolean },
-	once: ((Answer) -> ())?, -- it is to be answered once, and this told
-	stopped: boolean, -- though the node may not know yet, and count on its rows being held
+	once: ((Answer) -> ())?,
+	stopped: boolean,
 	answer: Answer?,
 	status: any,
 	progress: number,
@@ -117,40 +104,33 @@ type Asked = {
 }
 export type Device = { read id: string, read subject: string }
 
--- A cell, as one string: its kind (1 byte), its stamp (16) and its body, the rest. One string rather than a table of
--- three, which is a fifth of the memory and one allocation, read from what came in a single read.
 type Cell = string
--- What a slot holds: its one cell, which is what almost every slot holds; or, of a text's pieces, several, by stamp.
 type Cells = Cell | { [string]: Cell }
--- A row as it is held: one table, its cells under their slots' numbers beside its fields. What only some rows need is
--- there only once they need it, so that a row no one edits, types in or views is three fields and its cells.
 type Stored = {
-	[number]: Cells, -- by slot
+	[number]: Cells,
 	id: string,
-	pages: number, -- that hold it
-	version: number, -- counts changes to what it holds, that whoever reads it may know whether to again
+	pages: number,
+	version: number,
 	dead: true?,
-	authors: { [string]: Device }?, -- who wrote each cell, by its slot (a byte) and stamp, where that is known
+	authors: { [string]: Device }?,
 	texts: { [number]: text.Text }?,
-	held: { [number]: number }?, -- open editors, by slot
-	asking: (() -> ())?, -- for the sake of those, while nothing else shows it: ends that
-	awaited: { () -> () }?, -- by those, until it is here
-	lives: { [number]: number }?, -- when live text was last heard, by slot
-	views: { [any]: Row }?, -- by table, until the row changes
-	dirty: { [number]: boolean }?, -- slots with live text to send
+	held: { [number]: number }?,
+	asking: (() -> ())?,
+	awaited: { () -> () }?,
+	lives: { [number]: number }?,
+	views: { [any]: Row }?,
+	dirty: { [number]: boolean }?,
 }
 
--- What a row is made from: room for its three fields and five cells, so that it is made once rather than grown.
 local ROW = { id = false, pages = false, version = false, a = false, b = false, c = false, d = false, e = false }
 for k in ROW do
-	ROW[k] = nil -- the room stays
+	ROW[k] = nil
 end
 
 local function cell(kind: number, stamp: string, body: string): Cell
 	return string.char(kind) .. stamp .. body
 end
 
--- Each cell of what a client wrote, as it says it in Cells.
 local function written(body: string, f: (row: string, kind: number, slot: number, stamp: string, body: string) -> ())
 	local r = codec.reader(body)
 	local id = ""
@@ -176,7 +156,6 @@ local function body_of(c: Cell): string
 	return string.sub(c, 18)
 end
 
--- The latest value in a slot, if any.
 local function latest(row: Stored, slot: number): Cell?
 	local v = row[slot]
 	if type(v) == "string" then
@@ -184,14 +163,13 @@ local function latest(row: Stored, slot: number): Cell?
 	end
 	local best: Cell? = nil
 	for _, c in v or {} :: any do
-		if string.byte(c, 1) == VALUE and (not best or c > best) then -- of one kind, the stamp decides
+		if string.byte(c, 1) == VALUE and (not best or c > best) then
 			best = c
 		end
 	end
 	return best
 end
 
--- Whose what is in a slot is: whom the last to write there goes by; or, `all`, everyone who has, in order of their names.
 local function whose(row: Stored, slot: number, all: boolean): any
 	local v = row[slot]
 	local authors = row.authors
@@ -225,7 +203,6 @@ local function whose(row: Stored, slot: number, all: boolean): any
 	return if who and who.subject ~= "" then who.subject else nil
 end
 
--- Each cell of a slot, as a table: for what reads cells plainly, as tests do.
 local function cells_of(row: Stored, slot: number): { { kind: number, stamp: string, body: string, author: Device? } }
 	local out = {}
 	local v = row[slot]
@@ -252,7 +229,6 @@ local function forget_author(row: Stored, slot: number, stamp: string)
 	end
 end
 
--- A slot's cells as compact as they go: one held as itself, none not at all.
 local function compact(row: Stored, slot: number)
 	local v = row[slot]
 	if type(v) == "table" then
@@ -265,17 +241,12 @@ local function compact(row: Stored, slot: number)
 	end
 end
 
--- Versions of rows, of every client here: no two states of any rows have the same, so that one is known again only as
--- itself, though the row be let go of and come again.
 local versions = 0
 local function version(): number
 	versions += 1
 	return versions
 end
 
--- That it holds something other than it did: what was read of it is to be read again.
--- (A field set to nil that is not there is made there, empty, in a table that may have to grow for it: so it is only
--- let go of where it is.)
 local function unview(row: Stored)
 	row.version = version()
 	if row.views then
@@ -283,23 +254,21 @@ local function unview(row: Stored)
 	end
 end
 type Said = { [string]: { [string]: boolean } }
--- What was written and not yet acknowledged; and the editors' texts sealed in it, by row and slot, told why should it never be durable.
 type Pending = { seq: number, scope: number, body: string, rows: { string }, cells: number, texts: { string }, done: (() -> ())? }
--- Whoever waits for everything written up to a sequence number: told once each is acknowledged, or that one never will be.
 type Barrier = { seq: number, failed: string?, notify: (boolean, string?) -> () }
 type Page = {
 	id: number,
 	window: Window,
 	lo: string,
 	hi: string,
-	open: boolean, -- still owed its first sync
+	open: boolean,
 	settled: boolean,
 	before: number,
 	after: number,
-	limit: number, -- as first asked for, until the node says what the page spans
+	limit: number,
 	back: boolean,
-	stale: Said?, -- while being sent afresh: rows, and which cells of each are there still
-	acked: Said?, -- and of those rows, cells this client wrote that were acknowledged meanwhile, which are there too
+	stale: Said?,
+	acked: Said?,
 }
 export type Window = {
 	key: string,
@@ -307,12 +276,12 @@ export type Window = {
 	list: string,
 	schema: Table,
 	size: number,
-	back: boolean, -- it begins at the end
+	back: boolean,
 	pages: { Page },
-	keys: { string }, -- of the rows it holds, in order,
-	held: { Stored }, -- and the rows, each where its key is
-	at: { [Stored]: string }, -- where each of them is among them
-	bare: boolean, -- its observers want to know when it changes, not how it is
+	keys: { string },
+	held: { Stored },
+	at: { [Stored]: string },
+	bare: boolean,
 	observers: { [(State) -> ()]: boolean },
 	watching: number,
 	state: State?,
@@ -320,58 +289,48 @@ export type Window = {
 	denied: boolean,
 	linger: (() -> ())?,
 }
--- A call: a stream of messages each way. What comes is credited back, so that more may, once on_data is done with
--- it; on_data returning false keeps it, until `consumed` says how much of it is done with. So a slow reader holds up
--- whoever writes to it, and nothing piles up between them.
 export type Call = {
-	send: (data: string) -> (), -- what there is no credit for yet waits for it, here
+	send: (data: string) -> (),
 	finish: () -> (),
 	cancel: () -> (),
-	consumed: (n: number) -> (), -- bytes kept from on_data are done with
-	room: () -> number, -- what may be sent now without waiting
+	consumed: (n: number) -> (),
+	room: () -> number,
 	on_data: ((data: string) -> ...boolean)?,
 	on_end: (() -> ())?,
 	on_fault: ((fault: string) -> ())?,
-	on_room: (() -> ())?, -- credit came: room grew
+	on_room: (() -> ())?,
 	device: string,
 	method: string,
-	subject: string?, -- of one that is answered: whom whoever calls goes by
+	subject: string?,
 }
 export type Call_Options = {
-	-- Of the link stream the call takes, 0 most urgent to 7 least: 3 if not said. Something typed at as it is
-	-- answered might say 1, a bulk copy 6.
 	urgency: number?,
 }
-type Follower = { f: (string) -> (), on: boolean } -- on until it is stopped, even while the rest are being told
+type Follower = { f: (string) -> (), on: boolean }
 
 type Live_Call = {
 	call: Call,
 	side: number,
-	finishing: boolean, -- no more will be sent,
-	mine_ended: boolean, -- and the other side has been told so
+	finishing: boolean,
+	mine_ended: boolean,
 	theirs_ended: boolean,
 	credit: number,
-	queue: { string }, -- awaiting credit
-	queued: number, -- bytes of it
-	window: number, -- what the other side may have outstanding
-	used: number, -- of it, consumed since the window last grew
+	queue: { string },
+	queued: number,
+	window: number,
+	used: number,
 	since: number,
-	-- Of a call answered, while its handler has not set what hears it: what came meanwhile, Data and End, in order, to be
-	-- heard once it has (see _held_heard). Not credited until on_data takes it, so what is held is within the window granted.
 	holding: boolean,
 	held: { { kind: number, data: string } },
 }
 
 local Faults = { "denied", "unreachable", "unserved", "lost", "overrun", "busy" }
 
--- A scope's number, as one is: else it is refused here, rather than said, and refused for good, later.
 local function whole(scope: number)
 	if type(scope) ~= "number" or scope < 0 or scope > 4294967295 or scope % 1 ~= 0 then
 		error("a scope is a whole number below 2^32", 3)
 	end
 end
-
--- ---------------------------------------------------------------- columns
 
 local function column(slot: number, is: string, encode: (any) -> string, decode: (string) -> any, who: ("last" | "all")?): Column
 	assert(slot >= 16 and slot <= 255 and slot % 1 == 0, "data slots are 16 to 255")
@@ -408,18 +367,14 @@ function columns.boolean(slot: number): Column
 	end)
 end
 
--- Another row, by its id.
 function columns.row(slot: number): Column
 	return column(slot, "id", same, same)
 end
 
--- Anything, given a way to write it down. What is written as JSON can be asked about by path.
 function columns.custom(slot: number, encode: (any) -> string, decode: (string) -> any): Column
 	return column(slot, "string", encode, decode)
 end
 
--- Whose what is in a slot is: whom the last to write there goes by, where the scope says; and everyone who has
--- written there, in order of their names, for texts.
 local function unwritable(): string
 	error("whose a row is cannot be written")
 end
@@ -432,89 +387,79 @@ function columns.authors(slot: number): Column
 	return column(slot, "author", unwritable, same, "all")
 end
 
--- Collaborative, streamable text.
 function columns.text(slot: number): Column
 	return column(slot, "text", same, same)
 end
 
 table.freeze(columns)
 
--- ---------------------------------------------------------------- the client
-
 local Client = {}
 Client.__index = Client
 
--- With `on_device`, of the device's local space (see local_space).
 local function new_client(host: Host, on_device: boolean?)
 	local self = setmetatable({
 		host = host,
-		on_device = on_device == true, -- of the device's local space
+		on_device = on_device == true,
 		wire = nil :: Wire?,
-		dialling = false, -- a dial in flight, its connect yielding: no other is made meanwhile
-		epoch = 0, -- of the latest dial: a pipe of an earlier one is nothing of the client's
+		dialling = false,
+		epoch = 0,
 		hang_up = function() end,
 		ready = false,
 		closed = false,
-		failures = 0, -- pipes in a row that never came up, or that the node found fault with
-		faulted = false, -- this pipe has: the node said so, or said nonsense
-		input = {} :: { string }, -- of a frame not yet whole, the pieces as they came (see _hold)
+		failures = 0,
+		faulted = false,
+		input = {} :: { string },
 		input_bytes = 0,
-		input_wants = 0, -- so many bytes at least, before a frame is whole
+		input_wants = 0,
 		clock_ms = 0,
 		clock_n = 0,
-		heard = "", -- the latest stamp heard
+		heard = "",
 		scopes = {} :: { [number]: { rights: number, key: string } },
-		authors = {} :: { [number]: Device }, -- by what this pipe calls them: 0 is this client
+		authors = {} :: { [number]: Device },
 		devices = {} :: { Device },
 		watchers = {} :: { [string]: { [(any) -> ()]: boolean } },
 		rows = {} :: { [string]: Stored },
-		-- Rows something written was taken back from, as refused or uncertain: gone from here, if they are, for that, and not
-		-- known to be gone at the node. Until they are had again (see mirror).
 		taken_back = {} :: { [string]: boolean },
 		windows = {} :: { [string]: Window },
 		pages = {} :: { [number]: Page },
 		next_page = 0,
 		asked = {} :: { [number]: Asked },
 		next_ask = 0,
-		loose = {} :: { [string]: boolean }, -- rows sent for an answer still to come
+		loose = {} :: { [string]: boolean },
 		shapes = (setmetatable({}, { __mode = "k" }) :: any) :: { [Table]: number },
 		next_shape = 0,
 		seq = 0,
-		resync = {} :: { [number]: boolean }, -- scopes something written in failed, or may have, since: had again from the node
-		framed = 0, -- the latest of what is pending framed for the pipe there is, in order
-		handed = 0, -- and of it handed to a pipe, this one or one before: what the node may have taken, and not acknowledged
+		resync = {} :: { [number]: boolean },
+		framed = 0,
+		handed = 0,
 		pending = {} :: { Pending },
-		barriers = {} :: { Barrier }, -- by sequence number
-		-- Once closed: until all it wrote is acknowledged, then whether it was, and those who wait to hear.
+		barriers = {} :: { Barrier },
 		closing = nil :: { result: { any }?, waiters: { (boolean, string?) -> () } }?,
-		early = {} :: { [{}]: boolean }, -- editors' typing before their rows were here: until it is typed in them
-		early_done = nil :: (() -> ())?, -- what a client closed does once it is
-		-- Once closed: what ends it should its pipe throw as it goes on dialling and saying what it has to; and once that,
-		-- or closing, is over, it asks for no time and dials no more.
+		early = {} :: { [{}]: boolean },
+		early_done = nil :: (() -> ())?,
 		broken = nil :: ((string) -> ())?,
 		done = false,
-		-- Given up on, or refused for good: nothing more is delivered, nor dialled for, and why; counted, as given up on.
 		abandoned = nil :: string?,
 		abandon_counted = false,
-		given_up = {} :: { Pending }, -- what it was given up on with, to be counted with anything sealed after
-		owed = nil :: string?, -- what was never to be delivered, with nobody waiting to be told: the next to wait is told
-		never_delivered = nil :: string?, -- anything it wrote that never will be delivered, as flushed() says once it is closed
-		refused_texts = {} :: { [string]: string }, -- editors' texts, by row and slot, sealed where it may no longer write
-		unacked = {} :: { [string]: number }, -- rows in pending, and how often
+		given_up = {} :: { Pending },
+		owed = nil :: string?,
+		never_delivered = nil :: string?,
+		refused_texts = {} :: { [string]: string },
+		unacked = {} :: { [string]: number },
 		out = codec.writer(),
 		flushing = false,
-		tells = {} :: { [string]: number }, -- what was told of each, so far: one told again within another is told afresh
-		faults = {} :: { [Live_Call]: string }, -- calls to be told of their end, unless cancelled first
-		calls = {} :: { [number]: Live_Call }, -- ours
-		answers = {} :: { [number]: Live_Call }, -- of others
+		tells = {} :: { [string]: number },
+		faults = {} :: { [Live_Call]: string },
+		calls = {} :: { [number]: Live_Call },
+		answers = {} :: { [number]: Live_Call },
 		next_call = 0,
 		handlers = {} :: { [string]: (Call, string) -> () },
-		served = 0, -- of handlers, how many
-		followers = {} :: { Follower }, -- made anew as they change: what is being told stays as it was
-		typing = {} :: { [Stored]: boolean }, -- rows with live text to send
-		tags = {} :: { [number]: { key: string, lists: { [string]: string } } }, -- of lists, by their scope, while its key is the same
-		bulk = nil :: { [Window]: { Stored } }?, -- rows to add to windows, all at once
-		timers = {} :: { [() -> ()]: boolean }, -- what is to be done later, by the ways to cancel each
+		served = 0,
+		followers = {} :: { Follower },
+		typing = {} :: { [Stored]: boolean },
+		tags = {} :: { [number]: { key: string, lists: { [string]: string } } },
+		bulk = nil :: { [Window]: { Stored } }?,
+		timers = {} :: { [() -> ()]: boolean },
 	}, Client)
 	self:_dial()
 	return self
@@ -522,15 +467,10 @@ end
 
 export type Client = typeof(new_client(nil :: any))
 
--- ---------------------------------------------------------------- the pipe
-
 function Client._dial(self: Client)
 	if self.done or self.wire or self.dialling or self.abandoned or (self.closed and #self.pending == 0) then
-		return -- a client closed dials only to deliver what it wrote; and one pipe at a time, a dial in flight one
+		return
 	end
-	-- Each dial is of its own: connect may yield, and what it gives back, or tells of, once the client has gone on without
-	-- it (closed, given up, or dialling again) is nothing of the client's. Only the pipe this dial made, while it is the
-	-- client's, is read from, or lost.
 	self.epoch += 1
 	local epoch = self.epoch
 	self.dialling = true
@@ -542,7 +482,7 @@ function Client._dial(self: Client)
 		end
 		over = true
 		if self.epoch ~= epoch or (self.wire ~= nil and self.wire ~= wire) then
-			return -- a pipe the client went on without: its end is nothing of the client's
+			return
 		end
 		self:_lost()
 	end
@@ -553,41 +493,36 @@ function Client._dial(self: Client)
 	end, closed)
 	self.dialling = false
 	if not fine then
-		error(got, 0) -- as connect threw it: the dial is over, and another may be made
+		error(got, 0)
 	end
 	wire = got
 	if wire and (over or self.epoch ~= epoch or self.done or self.abandoned or self.wire) then
-		-- Had once the client no longer wanted it, closed or given up meanwhile, or told closed as it was had: let go of
-		-- at once, saying nothing on it.
 		over = true
 		pcall((wire :: Wire).close)
 		return
 	end
 	if not wire then
-		-- No node to hand it to: what a client closed wrote can never be delivered, and it is told so, not dropped unsaid.
 		if self.closed then
 			self:_give_up("the client was closed with no node to deliver what it wrote to")
 		end
 		closed()
 		return
 	end
-	-- This pipe's own: nothing framed or read of another, nor while it was being had.
 	self:_hold()
 	self.out = codec.writer()
 	self.framed = 0
 	self.faulted = false
 	self.wire = wire
-	-- A pipe let go of from this end is as lost as one that broke: nothing says so but this.
 	local let_go: Wire = wire
 	self.hang_up = function()
 		local ok, why = pcall(let_go.close)
-		closed() -- lost all the same, whatever closing it threw
+		closed()
 		if not ok then
 			error(why, 0)
 		end
 	end
 	local w = codec.writer()
-	codec.put(w, if self.on_device then "\1\36" else "\1\4") -- telling who wrote what; and, 32, for the local space
+	codec.put(w, if self.on_device then "\1\36" else "\1\4")
 	codec.put(w, ZERO32)
 	codec.put_varint(w, 0)
 	codec.put_bytes(w, self.host.credential)
@@ -599,7 +534,6 @@ function Client._lost(self: Client)
 	self.wire = nil
 	self.ready = false
 	table.clear(self.authors)
-	-- All of this client's own first, the next pipe asked for too: then those told of it, whatever they do.
 	for _, set in { self.calls, self.answers } do
 		for _, live in set do
 			self.faults[live] = "lost"
@@ -622,8 +556,6 @@ function Client._lost(self: Client)
 	end
 	self:_sweep()
 	if not self.closed or #self.pending > 0 then
-		-- Soon after a pipe that was well; later and later after each that never came up, or that the node found fault
-		-- with, since what this client says it would say again.
 		if well then
 			self.failures = 0
 		end
@@ -639,18 +571,10 @@ function Client._lost(self: Client)
 	self:_tell("status", false)
 end
 
--- Another client, of the same host, for the device's local space: scope 1, kept on this device alone, never replicated,
--- and as durable as any. One whose node has none, or is too old to know of it, writes nothing there, and is closed.
 function Client.local_space(self: Client): Client
 	return new_client(self.host, true)
 end
 
--- Ends the client, saying first whatever is still to be said: what editors have typed is sealed, pipe or none, and
--- nothing it wrote is dropped. The pipe is let go of once all of that is acknowledged, durable on the node this client
--- speaks to, at once when nothing waits; until then the client dials again should the pipe be lost, as an open one does,
--- and does nothing else. It never yields: flushed() waits for that, and says whether it never will be, as with no node to
--- dial, one that refuses this client for good, or a scope it may no longer write in. Questions asked once are answered as
--- far as they got.
 function Client.close(self: Client)
 	if self.closed then
 		return
@@ -658,10 +582,9 @@ function Client.close(self: Client)
 	self.closed = true
 	local closing: { result: { any }?, waiters: { (boolean, string?) -> () } } = { result = nil, waiters = {} }
 	self.closing = closing
-	-- However it ends, whoever waits for it is told.
 	local function settle(ok: boolean, why: string?)
 		if closing.result then
-			return -- told already
+			return
 		end
 		self.done = true
 		closing.result = { ok, why }
@@ -671,15 +594,14 @@ function Client.close(self: Client)
 		closing.waiters = {}
 	end
 	local function after()
-		-- Nothing else is left to be done later: a closed client keeps nothing awake but the delivery of what it wrote.
 		for cancel in table.clone(self.timers) do
 			cancel()
 		end
 		for _, a in table.clone(self.asked) do
-			self:_fetched(a) -- as far as it got
+			self:_fetched(a)
 		end
 		for live in table.clone(self.faults) do
-			self:_fault(live) -- calls never made end here, as those made do
+			self:_fault(live)
 		end
 	end
 	local function finished(ok: boolean, why: string?)
@@ -694,13 +616,10 @@ function Client.close(self: Client)
 	local function deliver()
 		self:_seal_all()
 		if self.abandoned then
-			-- Given up on, or refused, before it got here: what was sealed since is given up too, and said to be, with the
-			-- rest, never sent, though it was framed.
 			self.out = codec.writer()
 			local why = self:_abandon(self.abandoned, self.abandon_counted)
-			pcall(self.hang_up) -- what was not delivered says more than what letting go of the pipe threw
+			pcall(self.hang_up)
 			after()
-			-- Refused, what it said before may be durable: so said, rather than that it never will be.
 			settle(false, if not self.abandon_counted and is_uncertain(self.never_delivered) then self.never_delivered else why)
 			return
 		end
@@ -708,7 +627,6 @@ function Client.close(self: Client)
 		if #self.pending == 0 then
 			self.hang_up()
 			after()
-			-- At once: nothing to deliver; unless something it wrote never will be.
 			self.owed = nil
 			local lost = self.never_delivered
 			if lost then
@@ -721,9 +639,8 @@ function Client.close(self: Client)
 		after()
 		self:_barrier(function(ok, why)
 			self.host.defer(function()
-				-- Letting go of the pipe may throw: that ends the client, flushed() saying so, rather than leaving it waiting.
 				self:_closing_safely(function()
-					local lost = self.never_delivered -- the rest delivered, but not all
+					local lost = self.never_delivered
 					if ok and lost then
 						finished(false, lost)
 					else
@@ -733,11 +650,9 @@ function Client.close(self: Client)
 			end)
 		end)
 		if not self.wire then
-			self:_dial() -- now, rather than as an open client would have later
+			self:_dial()
 		end
 	end
-	-- Should the pipe throw as it is had or used, here or later as the client goes on delivering, as connect or send may:
-	-- the client is ended, all it holds given up on with what was thrown, which flushed() says.
 	self.broken = function(why: string)
 		if closing.result then
 			return
@@ -746,10 +661,9 @@ function Client.close(self: Client)
 		self.out = codec.writer()
 		pcall(self._give_up, self, why, false)
 		if self.wire then
-			pcall(self.hang_up) -- a pipe that threw again says no more than it did
+			pcall(self.hang_up)
 		end
 		pcall(after)
-		-- What it said before, and given up on with the rest, may be durable: so said, rather than that it never will be.
 		settle(false, if is_uncertain(self.never_delivered) then self.never_delivered else why)
 	end
 	local function safely()
@@ -759,8 +673,6 @@ function Client.close(self: Client)
 		end
 	end
 	if next(self.early) then
-		-- Questions are answered as far as they got: so are those for rows editors typed in before they were here, and
-		-- what they typed is typed in them, to be sealed with the rest.
 		self.early_done = safely
 		after()
 	else
@@ -768,9 +680,6 @@ function Client.close(self: Client)
 	end
 end
 
--- Runs what is done later, as a client's timers and deferred turns are: what the pipe throws then, as a client closing goes
--- on dialling and saying what it has to, ends it, as it would were it thrown there and then, and flushed() says so. (An
--- open one's pipe that throws is its host's to see to, and thrown at.)
 function Client._closing_safely(self: Client, f: () -> ())
 	local fine, why = pcall(f)
 	if not fine then
@@ -781,10 +690,6 @@ function Client._closing_safely(self: Client, f: () -> ())
 	end
 end
 
--- Yields until all this client has written is acknowledged, durable on the node it speaks to, and, once it is closed,
--- until all close delivers is. Returns true; or false and why, should any of it never be, or should `timeout` seconds
--- pass first, when it says how much is not yet delivered; and a client closed then gives up on it, dialling no more. Not
--- returning yet is the client still trying: nothing is ever dropped unsaid. Called from a coroutine.
 function Client.flushed(self: Client, timeout: number?): (boolean, string?)
 	local closing = self.closing
 	local up_to = self.seq
@@ -800,15 +705,13 @@ function Client.flushed(self: Client, timeout: number?): (boolean, string?)
 		end
 	end, timeout, function(): string
 		if self.closed then
-			local why = self:_abandon(nil, true) -- given up on: it dials no more
-			-- What was said to the node and given up on may be durable: so said, rather than that it was not done.
+			local why = self:_abandon(nil, true)
 			return if is_uncertain(self.never_delivered) then self.never_delivered :: string else why
 		end
 		return self:_undelivered(false, up_to)
 	end)
 end
 
--- Gives up on all it holds, and anything sealed after: why it never will be delivered, counted, as given up on, or as said.
 function Client._abandon(self: Client, why: string?, counted: boolean): string
 	self.abandoned = why or "given up on"
 	self.abandon_counted = counted
@@ -817,7 +720,6 @@ function Client._abandon(self: Client, why: string?, counted: boolean): string
 	return told
 end
 
--- How much is written and not yet acknowledged, as what is said of giving up on it: and, closed, what was given up already.
 function Client._undelivered(self: Client, closed: boolean, up_to: number): string
 	local rows: { [string]: boolean } = {}
 	local nrows, cells, bytes = 0, 0, 0
@@ -838,8 +740,6 @@ function Client._undelivered(self: Client, closed: boolean, up_to: number): stri
 	return `{UNDELIVERED}{if closed then "the client was closed and gave up on" else "gave up waiting for"} {cells} cells of {nrows} rows, {bytes} bytes, not yet acknowledged`
 end
 
--- Yields the coroutine it is called from until `start` is told how it went, unless it is told at once; or until `timeout`
--- seconds pass, when it returns false and what `late` says.
 function Client._wait(self: Client, start: ((boolean, string?) -> ()) -> (), timeout: number?, late: (() -> string)?): (boolean, string?)
 	local thread = coroutine.running()
 	local result: { any }? = nil
@@ -874,7 +774,6 @@ function Client._wait(self: Client, start: ((boolean, string?) -> ()) -> (), tim
 	return r[1], r[2]
 end
 
--- What editors have typed and not yet sealed, sealed, as the client ends.
 function Client._seal_all(self: Client)
 	for _, row in self.rows do
 		for slot, t in row.texts or {} do
@@ -885,10 +784,8 @@ function Client._seal_all(self: Client)
 	end
 end
 
--- Tells `notify` once everything written so far is acknowledged, or that some of it never will be, once the rest is: what
--- was refused never cuts short the delivery of anything else. At once, if nothing is pending.
 function Client._barrier(self: Client, notify: (boolean, string?) -> ())
-	local owed = self.owed -- something written before it never will be
+	local owed = self.owed
 	self.owed = nil
 	local last = self.pending[#self.pending]
 	if not last then
@@ -902,7 +799,6 @@ function Client._barrier(self: Client, notify: (boolean, string?) -> ())
 	table.insert(self.barriers, { seq = last.seq, failed = owed, notify = notify })
 end
 
--- Those waiting for what is no longer pending are told: all written before them is acknowledged, or some never will be.
 function Client._unbar(self: Client)
 	local lowest = if #self.pending > 0 then self.pending[1].seq else math.huge
 	while #self.barriers > 0 and self.barriers[1].seq < lowest do
@@ -911,9 +807,6 @@ function Client._unbar(self: Client)
 	end
 end
 
--- What was written that can never be durable, or may or may not be, is pending no more, and whoever waits for it is told
--- so. Whoever waits for that and more is told it is Uncertain should any of it be: told it failed, it might do again what
--- was done.
 function Client._fail(self: Client, p: Pending, why: string)
 	table.remove(self.pending, table.find(self.pending, p) :: number)
 	self:_unwrite(p.scope, p.body)
@@ -926,17 +819,15 @@ function Client._fail(self: Client, p: Pending, why: string)
 		end
 	end
 	if not told then
-		self.owed = worse(self.owed, why) -- nobody waits for it yet: whoever next does is told
+		self.owed = worse(self.owed, why)
 	end
 	self.never_delivered = worse(self.never_delivered, why)
 	for _, t in p.texts do
-		self.refused_texts[t] = worse(self.refused_texts[t], why) -- and each text's editor, whoever else is told
+		self.refused_texts[t] = worse(self.refused_texts[t], why)
 	end
 	self:_unbar()
 end
 
--- All it holds is given up on, for why: what was never said to a node, never to be done; what was, and never acknowledged,
--- Uncertain, however it is given up on (by whoever waits, counted, as by anything else), for the node may have taken it.
 function Client._give_up(self: Client, why: string, _counted: boolean?)
 	for _, p in table.clone(self.pending) do
 		table.insert(self.given_up, p)
@@ -944,13 +835,10 @@ function Client._give_up(self: Client, why: string, _counted: boolean?)
 	end
 end
 
--- What will never be acknowledged, for why: never durable, if never said to a pipe; else Uncertain, for the node may have
--- taken it, and whether it holds it cannot be known here.
 function Client._lose(self: Client, p: Pending, why: string)
 	self:_fail(p, if p.seq <= self.handed then uncertain(why) else why)
 end
 
--- Runs f later, unless the client is closed first; returns a way to cancel it.
 function Client._after(self: Client, seconds: number, f: () -> ()): () -> ()
 	if self.done or (self.closed and #self.pending == 0) then
 		return function() end
@@ -980,7 +868,6 @@ function Client._frame(self: Client, kind: number, w: codec.Writer?)
 	self:_later()
 end
 
--- Everything said and shown in one turn goes out, and is told to observers, together.
 function Client._later(self: Client)
 	if not self.flushing then
 		self.flushing = true
@@ -994,7 +881,6 @@ end
 
 function Client._flush(self: Client)
 	self.flushing = false
-	-- Rows with live text to send: only those, however many rows are held.
 	local typing = self.typing
 	self.typing = {}
 	for row in typing do
@@ -1007,12 +893,9 @@ function Client._flush(self: Client)
 	end
 	local out = self.out
 	if self.abandoned then
-		out.pos = 0 -- a client given up on, or refused for good, sends nothing more
+		out.pos = 0
 	end
 	if out.pos > 0 and self.wire then
-		-- A piece at a time, for a pipe is a stream of bytes, and its messages may be no bigger than zspd's WebSockets take,
-		-- 8 MiB: a burst of writes bigger than that, said again every time the pipe is dialled, would break it every time.
-		-- Emptied first, for sending may break the pipe, or say more, there and then: what is left is for the pipe it was for.
 		local size = out.pos
 		local written = buffer.create(size)
 		buffer.copy(written, 0, out.buf, 0, size)
@@ -1046,8 +929,6 @@ local function handle(self: Client, r: codec.Reader)
 	self:_handle(codec.u8(r), r)
 end
 
--- What is held of a frame not yet whole: its pieces as they came, joined only once it is (or once it may be, its length
--- not yet all there), so that a frame of many reads costs as much as its bytes, not their square.
 function Client._hold(self: Client, rest: string?, wants: number?)
 	table.clear(self.input)
 	if rest and rest ~= "" then
@@ -1070,7 +951,6 @@ function Client._receive(self: Client, data: buffer | string)
 	end
 	local at = 1
 	while at <= #s do
-		-- A frame's length, if it is all there.
 		local n, scale, p = 0, 1, at
 		while true do
 			local b = string.byte(s, p)
@@ -1079,7 +959,7 @@ function Client._receive(self: Client, data: buffer | string)
 				return
 			end
 			p += 1
-			if p - at > 5 then -- no frame is so long
+			if p - at > 5 then
 				self:_hold()
 				self.faulted = true
 				self:_closing_safely(self.hang_up)
@@ -1092,7 +972,6 @@ function Client._receive(self: Client, data: buffer | string)
 			scale *= 128
 		end
 		if n > MAX_FRAME then
-			-- More than any node says in one frame: nonsense, and not to be held for, however much is announced.
 			self:_hold()
 			self.faulted = true
 			self:_closing_safely(self.hang_up)
@@ -1108,9 +987,6 @@ function Client._receive(self: Client, data: buffer | string)
 		local fine, why = pcall(handle, self, r)
 		if not fine then
 			if why ~= codec.Malformed then
-				-- What is thrown while a frame is read, as by a host, which no code of an application can be: the pipe is
-				-- read on from the frame after, on a turn of its own, rather than losing the rest and reading on from inside a
-				-- frame.
 				if self.wire == wire then
 					self:_hold(string.sub(s, at))
 					self.host.defer(function()
@@ -1123,15 +999,13 @@ function Client._receive(self: Client, data: buffer | string)
 				end
 				error(why, 0)
 			end
-			-- Nonsense from the pipe ends the pipe and nothing else: should letting go of it throw, of a client closing, that
-			-- ends the client, as it would anywhere else.
 			self:_hold()
 			self.faulted = true
 			self:_closing_safely(self.hang_up)
 			return
 		end
 		if self.wire ~= wire then
-			return -- let go of, by what it said or by whoever was told of it: nothing more is read from it
+			return
 		end
 	end
 	self:_hold()
@@ -1141,9 +1015,6 @@ end
 function Client._handle(self: Client, kind: number, r: codec.Reader)
 	if kind == HELLO then
 		codec.u8(r)
-		-- Said before anything else, and before anything is written, closed or not: an older node binds a client asking for
-		-- the local space to the device's space instead, and would not say so. Nothing is written there, and it dials no
-		-- more.
 		if (bit32.band(codec.u8(r), 32) ~= 0) ~= self.on_device then
 			self.faulted = true
 			self:_abandon(if self.on_device then "the node has no local space" else "the node bound this client to its local space", false)
@@ -1153,7 +1024,7 @@ function Client._handle(self: Client, kind: number, r: codec.Reader)
 		return
 	end
 	if self.closed and kind ~= ACK and kind ~= ROSTER and kind ~= ERROR and kind ~= FLOW and kind ~= CALL then
-		return -- closed, it only delivers what it wrote, and ends the calls it has (a call made to it is refused)
+		return
 	end
 	if kind == CELLS then
 		self:_on_cells(r)
@@ -1193,8 +1064,6 @@ function Client._handle(self: Client, kind: number, r: codec.Reader)
 		self.faulted = true
 		self:_tell("error", code)
 		if code == 2 or code == 3 then
-			-- Refused, or speaking another language: trying again is no use, and what is pending never will be durable, nor
-			-- anything it seals as it closes: it dials no more.
 			self:_abandon(if code == 2 then "the node refused this client" else "the node speaks another version", false)
 			self:close()
 		end
@@ -1218,14 +1087,10 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 		self.scopes[scope] = { rights = rights, key = codec.take(r, 32) }
 	end
 	if self.ready then
-		-- Rights have changed. What is yet to be said where this client may no longer write is let go of at once, never to
-		-- be durable, and not said: a node refuses it, and only it. What was said already the node may have taken before
-		-- the change, and its Ack says which. What it wrote elsewhere goes on.
 		self:_refuse_unwritable()
 		if self.closed then
 			return
 		end
-		-- Windows waiting for this one open.
 		for _, window in self.windows do
 			if window.denied and self.scopes[window.scope] then
 				for _, page in window.pages do
@@ -1247,8 +1112,6 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 		return
 	end
 	self.ready = true
-	-- Say again whatever the last pipe was told: what is served, unacknowledged and watched. What this client may no
-	-- longer write in is let go of, never to be durable: a node would refuse it.
 	if not self.closed then
 		for key in self.handlers do
 			self:_serve(key, true)
@@ -1266,9 +1129,9 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 		self.framed = p.seq
 	end
 	if self.closed then
-		return -- and nothing more
+		return
 	end
-	table.clear(self.resync) -- all is had again, here
+	table.clear(self.resync)
 	for _, window in self.windows do
 		if #window.pages == 0 then
 			self:_open(window)
@@ -1278,15 +1141,12 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 			end
 		end
 	end
-	for _, a in table.clone(self.asked) do -- and none asked meanwhile, twice
+	for _, a in table.clone(self.asked) do
 		self:_ask(a, nil, true)
 	end
 	self:_tell("status", true)
 end
 
--- What is yet to be said where this client may write no longer, as the node has just said, fails now, and is not said:
--- the rest goes on as it was. What was said already waits for its Ack, as the node may have taken it before the change,
--- and then it is durable: said to have failed, it would be something done said never to be.
 function Client._refuse_unwritable(self: Client)
 	if self.out.pos == 0 then
 		return
@@ -1302,7 +1162,6 @@ function Client._refuse_unwritable(self: Client)
 	if not any then
 		return
 	end
-	-- Frames are whole in what is yet to be said: those Cells are left out, and the rest kept as it was, in order.
 	local was = codec.string(self.out)
 	local out = codec.writer()
 	local r = codec.reader(was)
@@ -1321,14 +1180,10 @@ function Client._refuse_unwritable(self: Client)
 	end
 	self.out = out
 	for _, p in unsaid do
-		self:_lose(p, NO_LONGER_WRITES) -- yet to be said here, though maybe said to a pipe before
+		self:_lose(p, NO_LONGER_WRITES)
 	end
 end
 
--- ---------------------------------------------------------------- observing things that are not windows
-
--- Calls code that is not this client's own, once all that this client does of its own is done: what it throws is its
--- own, thrown on a turn of its own, so that whoever else was to hear does, and nothing of this client is left half done.
 function Client._hand(self: Client, f: (any) -> ...any, a: any): any
 	local fine, out = pcall(f, a)
 	if fine then
@@ -1340,12 +1195,8 @@ function Client._hand(self: Client, f: (any) -> ...any, a: any): any
 	return nil
 end
 
--- Resumes a thread that waits for this client, on a turn of its own, as a promise would be kept: what it does then is
--- never done in the middle of what this client does, and what it throws is thrown there.
 function Client._resume(self: Client, thread: thread)
 	self.host.defer(function()
-		-- Only one that waits still: one closed or cancelled meanwhile by whoever ran it is let be. What is thrown is the
-		-- thread's own.
 		if coroutine.status(thread) == "suspended" then
 			local fine, why = coroutine.resume(thread)
 			if not fine then
@@ -1355,8 +1206,6 @@ function Client._resume(self: Client, thread: thread)
 	end)
 end
 
--- Each hears, whatever another does, if it is hearing still; and once something else is told of the same, as "status" is
--- by close(), the rest hear that, rather than what is no longer so.
 function Client._tell(self: Client, what: string, value: any)
 	local set = self.watchers[what]
 	if not set then
@@ -1374,17 +1223,13 @@ function Client._tell(self: Client, what: string, value: any)
 	end
 end
 
--- "status" (connected or not), "devices" (those reachable, this one first), "self" (this device, and whom this client
--- goes by) or "error". Returns a way to stop.
 function Client.on(self: Client, what: "status" | "devices" | "self" | "error", f: (any) -> ()): () -> ()
 	local set = self.watchers[what] or {}
 	self.watchers[what] = set
-	-- Each is its own, though the same function hear twice: stopping one stops no other.
 	local function own(value: any)
 		f(value)
 	end
 	set[own] = true
-	-- What is known is told at once, and what that throws is thrown later: the caller has the way to stop it first.
 	if what == "status" then
 		self:_hand(f, self.ready)
 	elseif what == "devices" then
@@ -1397,9 +1242,6 @@ function Client.on(self: Client, what: "status" | "devices" | "self" | "error", 
 	end
 end
 
--- ---------------------------------------------------------------- windows
-
--- Whether what is written in a scope may be read here, or written, or its methods called. "status" is told when it changes.
 function Client.may(self: Client, scope: number, what: "read" | "write" | "call"): boolean
 	local s = self.scopes[scope]
 	return s ~= nil and bit32.btest(s.rights, if what == "read" then 1 elseif what == "write" then 2 else 4)
@@ -1425,13 +1267,11 @@ export type Query = {
 	scope: number,
 	list: string,
 	table: Table,
-	size: number?, -- rows to a page: 50; 0 for all of them
-	from: ("start" | "end")?, -- where to begin: the end
-	bare: boolean?, -- observers are only told that it changed, as what is built on the client wants
+	size: number?,
+	from: ("start" | "end")?,
+	bare: boolean?,
 }
 
--- Observes a list. The observer hears the current state at once, and every change after, at most once a
--- turn. Returns the window's controls.
 function Client.window(self: Client, query: Query, observer: (State) -> ())
 	local from = query.from or "end"
 	local shape = self.shapes[query.table]
@@ -1445,8 +1285,6 @@ function Client.window(self: Client, query: Query, observer: (State) -> ())
 		error("a page's size is a whole number", 2)
 	end
 	whole(query.scope)
-	-- A list is named by a string, as its tag is made of one: else it is refused here, not once it is opened, maybe on a
-	-- pipe come up, where it would stop all that comes after it.
 	if type(query.list) ~= "string" then
 		error("a list's name is a string", 2)
 	end
@@ -1483,7 +1321,6 @@ function Client.window(self: Client, query: Query, observer: (State) -> ())
 		linger()
 		window.linger = nil
 	end
-	-- Each observer is its own, though the same function observe twice.
 	local function own(state: State)
 		observer(state)
 	end
@@ -1493,9 +1330,6 @@ function Client.window(self: Client, query: Query, observer: (State) -> ())
 	local stopped = false
 
 	return table.freeze({
-		-- The rows now on screen, by position. Loads what is near, lets go of what is far.
-		-- A window stopped is looked at no more by whoever stopped it: what they ask of it then asks for nothing, as it may
-		-- be let go of already, and a page asked for of it would be watched for good.
 		visible = function(first: number, last: number)
 			if not stopped then
 				self:_visible(window, first, last)
@@ -1511,7 +1345,6 @@ function Client.window(self: Client, query: Query, observer: (State) -> ())
 				self:_load_after(window)
 			end
 		end,
-		-- The rows as they are held, in order: for what is built on the client, such as a mirror.
 		entries = function(): { { key: string, row: Stored } }
 			local out: { { key: string, row: Stored } } = table.create(#window.keys) :: any
 			for i, key in window.keys do
@@ -1527,7 +1360,6 @@ function Client.window(self: Client, query: Query, observer: (State) -> ())
 			window.observers[own] = nil
 			window.watching -= 1
 			if window.watching == 0 then
-				-- Whoever comes back soon finds it still warm.
 				window.linger = self:_after(self.host.linger or 5, function()
 					self:_forget(window)
 				end)
@@ -1585,7 +1417,6 @@ function Client._watch(self: Client, page: Page, limit: number?, back: boolean?,
 	self:_frame(WATCH, w)
 end
 
--- What is not mentioned before the next sync is gone.
 function Client._mark(self: Client, page: Page)
 	local stale: Said = {}
 	local held = page.window.held
@@ -1623,7 +1454,7 @@ function Client._on_synced(self: Client, r: codec.Reader)
 	end
 	local was_lo, was_hi = page.lo, page.hi
 	page.lo, page.hi = codec.key(r), codec.key(r)
-	page.limit = 0 -- from here on it is a range, however many are in it
+	page.limit = 0
 	page.before, page.after = codec.varint(r), codec.varint(r)
 	page.settled = bit32.btest(flags, 1)
 	page.open = false
@@ -1639,9 +1470,6 @@ function Client._on_synced(self: Client, r: codec.Reader)
 			end
 		end
 	end
-	-- A page at an end of the window may come to end short of where it was first said to, as one a partial replica
-	-- answered at once from what it held ends where a full one says: what the window showed beyond it is had again by
-	-- the page that follows, rather than let go of unseen.
 	local function cut(lo: string, hi: string): boolean
 		if lo >= hi then
 			return false
@@ -1655,7 +1483,6 @@ function Client._on_synced(self: Client, r: codec.Reader)
 	end
 	local after = page == window.pages[#window.pages] and cut(page.hi, was_hi)
 	local before = page == window.pages[1] and cut(was_lo, page.lo)
-	-- Where a full replica says the page ends, what lay past it was never known to be whole.
 	self:_trim(window)
 	if after then
 		self:_load_after(window)
@@ -1665,10 +1492,6 @@ function Client._on_synced(self: Client, r: codec.Reader)
 	end
 end
 
--- A range was said over again and this row was not in it: it was moved away, or deleted, while this client
--- was not listening. Only its place there is known to be wrong. Where else it is, and what is being typed in
--- it, stand.
--- What this client wrote and was acknowledged meanwhile (acked) stands: it is there, though the node does not say so back.
 function Client._unplace(self: Client, row: Stored, lo: string, hi: string, acked: { [string]: boolean }?)
 	for slot, v in row do
 		if type(slot) == "number" and slot >= 1 and slot <= 15 then
@@ -1693,9 +1516,6 @@ function Client._unplace(self: Client, row: Stored, lo: string, hi: string, acke
 	self:_place(row)
 end
 
--- A row was said over again, whole: what was not said is there no longer, and nothing has said that it went. What is yet
--- to be acknowledged may not have been there to say; and what this client wrote, acknowledged meanwhile (acked), was not
--- said back, as nothing it writes is.
 function Client._prune(self: Client, row: Stored, said: { [string]: boolean }, acked: { [string]: boolean }?)
 	if self:_pending(row.id) then
 		return
@@ -1703,8 +1523,6 @@ function Client._prune(self: Client, row: Stored, said: { [string]: boolean }, a
 	local function there(stamp: string): boolean
 		return said[stamp] == true or (acked ~= nil and acked[stamp] == true)
 	end
-	-- Which slots lost something, first: what is done for each may write in the row, which is not to be changed while it is
-	-- gone through.
 	local gone: { number } = {}
 	for slot, v in row do
 		if type(slot) ~= "number" then
@@ -1772,7 +1590,6 @@ function Client._load_after(self: Client, window: Window)
 end
 
 function Client._visible(self: Client, window: Window, first: number, last: number)
-	-- A window of all of a list is one page, however long it grows, and has nothing beyond it to load.
 	if #window.pages == 0 or not self.ready or window.size == 0 then
 		return
 	end
@@ -1783,7 +1600,6 @@ function Client._visible(self: Client, window: Window, first: number, last: numb
 	if last > #window.keys - near then
 		self:_load_after(window)
 	end
-	-- A page that has grown far past its size is two pages.
 	for i, page in window.pages do
 		local lo, hi = self:_span(window, page)
 		if not page.open and hi - lo > window.size * 2 then
@@ -1797,7 +1613,6 @@ function Client._visible(self: Client, window: Window, first: number, last: numb
 			break
 		end
 	end
-	-- And pages far from anything visible are let go, outermost first.
 	while #window.pages > 1 do
 		local _, hi = self:_span(window, window.pages[1])
 		if window.pages[1].open or hi + window.size * 2 >= first then
@@ -1825,12 +1640,10 @@ function Client._visible(self: Client, window: Window, first: number, last: numb
 	end
 end
 
--- Positions [lo, hi) of a page's entries.
 function Client._span(self: Client, window: Window, page: Page): (number, number)
 	return self:_find(window, page.lo), self:_find(window, page.hi)
 end
 
--- Position of the first entry at or past a key.
 function Client._find(self: Client, window: Window, key: string): number
 	local keys = window.keys
 	local lo, hi = 1, #keys + 1
@@ -1848,7 +1661,6 @@ end
 function Client._trim(self: Client, window: Window)
 	local lo, hi = window.pages[1].lo, window.pages[#window.pages].hi
 	local keys, held = window.keys, window.held
-	-- What lies outside is let go of; what is kept stays where it is, and is known where it was.
 	local n = 0
 	for i, key in keys do
 		local row = held[i]
@@ -1886,8 +1698,6 @@ function Client._release(self: Client, row: Stored)
 	end
 end
 
--- Has a row that is being edited shown, if nothing else shows it, so that what others write in it is heard of too.
--- Calls back once it is here, or known not to be anywhere.
 function Client._keep(self: Client, row: Stored, here: (() -> ())?)
 	if row.pages > 0 or not row.held then
 		if here then
@@ -1911,8 +1721,6 @@ function Client._keep(self: Client, row: Stored, here: (() -> ())?)
 		local awaited = row.awaited or {}
 		row.awaited = awaited
 		table.insert(awaited, here)
-		-- Once, too: answered by one who holds everything if one can be reached, and otherwise with what is held, as a
-		-- partial replica with nobody to ask that can read answers it, never "ready". What waits for the row goes on then.
 		if #awaited == 1 then
 			coroutine.wrap(function()
 				pcall(self.fetch, self, question())
@@ -1981,7 +1789,6 @@ end
 function Client._publish(self: Client, window: Window)
 	window.changed = false
 	local state = if window.bare then nil :: any else self:_state(window)
-	-- Only to those observing still, and only while it is so: once it changes, the rest are told of it as it is then.
 	for f in table.clone(window.observers) do
 		if window.changed then
 			return
@@ -1992,7 +1799,6 @@ function Client._publish(self: Client, window: Window)
 	end
 end
 
--- A row as the application sees it: one frozen table, the same one until something in it changes.
 function Client._view(self: Client, row: Stored, schema: Table, key: string): Row
 	local views = row.views
 	local view = if views then views[schema] else nil
@@ -2009,7 +1815,6 @@ function Client._view(self: Client, row: Stored, schema: Table, key: string): Ro
 		else
 			local v = latest(row, c.slot)
 			if v then
-				-- What cannot be read as the column's kind is no value, rather than the end of everything shown.
 				local fine, x = pcall(c.decode, body_of(v))
 				made[name] = if fine then x else nil
 			end
@@ -2024,8 +1829,6 @@ function Client._view(self: Client, row: Stored, schema: Table, key: string): Ro
 	return made :: any
 end
 
--- What a text column reads as. One that nothing has been typed in, only set, is what was set: there is no text to make of
--- it until someone types, or reads it as a text.
 function Client._read_text(self: Client, row: Stored, slot: number): string
 	local t = if row.texts then row.texts[slot] else nil
 	if not t then
@@ -2040,8 +1843,6 @@ function Client._read_text(self: Client, row: Stored, slot: number): string
 	return text.read(t)
 end
 
--- ---------------------------------------------------------------- rows
-
 function Client._row(self: Client, id: string): Stored
 	local row = self.rows[id]
 	if not row then
@@ -2055,12 +1856,9 @@ end
 
 local MAX_CELL = 1048576
 
--- Whether a cell has the shape a node keeps (SPEC.md 1, as zsp/types.odin's cell_valid has it): a kind there is, in a slot
--- for it, with all of its clear prefix, and a bundle whose stamps are in order and before its own. What has not is passed
--- over, as a node would pass it over; whether whoever wrote it might is for the node to say.
 local function shaped(id: string, slot: number, c: Cell): boolean
 	local n = #c - 17
-	if n > MAX_CELL or string.byte(c, 2) >= 128 then -- a body too long, or a time of 2^63 or more
+	if n > MAX_CELL or string.byte(c, 2) >= 128 then
 		return false
 	end
 	local kind = string.byte(c, 1)
@@ -2071,7 +1869,7 @@ local function shaped(id: string, slot: number, c: Cell): boolean
 			return false
 		end
 		local a, b, d = string.unpack(">I4I4I4", c, 22)
-		return a ~= 0 or b ~= 0 or d ~= 0 -- not the scope's graveyard
+		return a ~= 0 or b ~= 0 or d ~= 0
 	elseif kind == VALUE or kind == PIECE then
 		return slot >= 16
 	elseif kind == BUNDLE then
@@ -2095,7 +1893,6 @@ local function shaped(id: string, slot: number, c: Cell): boolean
 	return false
 end
 
--- Whether a bundle (a cell, its body from byte 18) holds a piece of this stamp. One too short to say holds none.
 local function bundle_has(c: Cell, stamp: string): boolean
 	if #c < 21 then
 		return false
@@ -2116,7 +1913,6 @@ local function bundle_has(c: Cell, stamp: string): boolean
 	return false
 end
 
--- The merge rule, for a cell. Returns whether it was news.
 local function merge(row: Stored, slot: number, c: Cell, author: Device?): boolean
 	if row.dead then
 		return false
@@ -2201,7 +1997,6 @@ local function merge(row: Stored, slot: number, c: Cell, author: Device?): boole
 	return true
 end
 
--- Whether anything listens for what is said again, as a page or a question being sent afresh does.
 function Client._saying(self: Client): boolean
 	for _, page in self.pages do
 		if page.stale then
@@ -2217,7 +2012,6 @@ function Client._saying(self: Client): boolean
 end
 
 function Client._on_cells(self: Client, r: codec.Reader)
-	-- What came before any nonsense in a message is placed, as it is held; and so is let go of what has nothing in it.
 	local touched: { [Stored]: boolean } = {}
 	local ok, why = pcall(self._read_cells, self, r, touched)
 	self:_place_all(touched)
@@ -2228,18 +2022,14 @@ end
 
 function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: boolean })
 	codec.varint(r)
-	-- Read straight from the message, which is this client's own copy: each cell is made one string in place, its kind
-	-- written just before its stamp, which is moved to just before its body, over what has been read already.
 	local buf, pos, len = r.buf, r.pos, r.len
 	local malformed = codec.Malformed
 	local rows = self.rows
 	local saying = self:_saying()
 	local id = ""
-	local scope = 0 -- of the row, as four bytes are read from a buffer
-	-- The row, once held: one is made, and is touched, only for a cell that is kept, so that nothing is made or told of for
-	-- what is nonsense or passed over.
+	local scope = 0
 	local row: Stored? = nil
-	local last: Stored? = nil -- touched last
+	local last: Stored? = nil
 	while pos < len do
 		local tag = buffer.readu8(buf, pos)
 		pos += 1
@@ -2252,9 +2042,9 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 			pos += 16
 			row = rows[id]
 		elseif id == "" then
-			error(malformed, 0) -- the same row as no row before it
+			error(malformed, 0)
 		end
-		if pos + 18 > len then -- slot, stamp, and a length
+		if pos + 18 > len then
 			error(malformed, 0)
 		end
 		local slot = buffer.readu8(buf, pos)
@@ -2263,7 +2053,7 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 		local size, scale = 0, 1
 		for k = 1, 11 do
 			if k == 11 or pos >= len then
-				error(malformed, 0) -- a length of more than ten bytes, or none
+				error(malformed, 0)
 			end
 			local b = buffer.readu8(buf, pos)
 			pos += 1
@@ -2276,9 +2066,6 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 		if size > len - pos then
 			error(malformed, 0)
 		end
-		-- What no node could have sent is nonsense, and ends the pipe: a kind there is not, in a slot not its kind's, a place
-		-- too short to say where, a bundle too short to hold what it says it does. What a node could have sent but would not
-		-- keep, as a place of another scope, is passed over, as it would be (see shaped).
 		local kind = tag % 64
 		local fine: boolean?
 		if kind == VALUE or kind == PIECE then
@@ -2301,14 +2088,13 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 			if slot < 16 or size < 4 or 4 + bit32.byteswap(buffer.readu32(buf, pos)) * 16 > size then
 				error(malformed, 0)
 			end
-			fine = nil -- looked at whole
+			fine = nil
 		else
 			error(malformed, 0)
 		end
 		if size > MAX_CELL or buffer.readu8(buf, at) >= 128 then
 			fine = false
 		end
-		-- What it says of the time, read before it is moved.
 		local ms = bit32.byteswap(buffer.readu32(buf, at)) * 65536 + bit32.rshift(bit32.byteswap(buffer.readu16(buf, at + 4)), 16)
 		local n = bit32.rshift(bit32.byteswap(buffer.readu16(buf, at + 6)), 16)
 		buffer.copy(buf, pos - 16, buf, at, 16)
@@ -2322,7 +2108,7 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 			pos = r.pos
 		end
 		if fine == false or (fine == nil and not shaped(id, slot, c)) then
-			continue -- what a node would not keep is passed over, as it would be
+			continue
 		end
 		if not row then
 			row = self:_row(id)
@@ -2331,7 +2117,6 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 			last = row
 			touched[row :: Stored] = true
 		end
-		-- As late as anything heard of.
 		local known = self.clock_ms
 		if ms > known or (ms == known and n > self.clock_n) then
 			self.clock_ms, self.clock_n = ms, n
@@ -2342,7 +2127,6 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 		local into = row :: Stored
 		local slots = into
 		if slots[slot] == nil and not author and not into.dead and not into.texts and tag % 64 ~= GRAVE then
-			-- What almost every cell of a row heard for the first time is: one where there was none.
 			slots[slot] = c
 			versions += 1
 			into.version = versions
@@ -2358,7 +2142,6 @@ end
 
 function Client._accept(self: Client, row: Stored, slot: number, c: Cell, author: Device?): boolean
 	if not merge(row, slot, c, author) then
-		-- Known already; but perhaps not whose it is, or by what name they go now.
 		local stamp = string.sub(c, 2, 17)
 		local v = row[slot]
 		local held: Cell? = if type(v) == "string" then (if string.sub(v, 2, 17) == stamp then v else nil) elseif v then v[stamp] else nil
@@ -2372,8 +2155,6 @@ function Client._accept(self: Client, row: Stored, slot: number, c: Cell, author
 			authors[string.char(slot) .. stamp] = author
 		end
 		if held and string.byte(held, 1) == BUNDLE and string.byte(c, 1) == BUNDLE and held ~= c and string.sub(held, 18) ~= string.sub(c, 18) then
-			-- A bundle with less of it, since its author may no longer have written the rest (SPEC.md 4): another body for what
-			-- is held is otherwise no news.
 			local less = string.sub(held, 1, 17) .. string.sub(c, 18)
 			if type(v) == "string" then
 				row[slot] = less
@@ -2395,7 +2176,6 @@ function Client._accept(self: Client, row: Stored, slot: number, c: Cell, author
 	return true
 end
 
--- The text in a slot, made from its cells when first wanted.
 function Client._text(self: Client, row: Stored, slot: number): text.Text
 	local texts = row.texts
 	local t = if texts then texts[slot] else nil
@@ -2410,7 +2190,6 @@ function Client._text(self: Client, row: Stored, slot: number): text.Text
 		if type(v) == "string" then
 			text.apply(t, string.byte(v, 1), stamp_of(v), body_of(v))
 		elseif v then
-			-- In the order of their stamps, which the set is keyed by: sorted as strings are, with nothing cut to compare.
 			local stamps: { string } = {}
 			for stamp in v do
 				table.insert(stamps, stamp)
@@ -2429,7 +2208,7 @@ function Client._rebuild(self: Client, row: Stored, slot: number)
 	local texts = row.texts
 	local old = if texts then texts[slot] else nil
 	if old and old.open ~= "" then
-		self:_seal(row, slot) -- nothing typed here may be lost with it
+		self:_seal(row, slot)
 	end
 	texts = row.texts
 	if texts then
@@ -2448,8 +2227,6 @@ function Client._rebuild(self: Client, row: Stored, slot: number)
 	unview(row)
 end
 
--- A place's key: the first 24 bytes of its body, and the row's id. Put together where it is to be read from, which is one
--- string made rather than two, for a place as anyone writes it.
 local scratch = buffer.create(64)
 local function key_of(c: Cell, id: string): string
 	if #c == 41 then
@@ -2460,7 +2237,6 @@ local function key_of(c: Cell, id: string): string
 	return string.sub(c, 18, 41) .. id
 end
 
--- Where a row is to be in a window: the least of its places in what the window spans.
 local function wanted(row: Stored, lo: string, hi: string): string?
 	if row.dead then
 		return nil
@@ -2486,23 +2262,19 @@ local function wanted(row: Stored, lo: string, hi: string): string?
 	return want
 end
 
--- Puts a row where its placements say, in every window, and takes it from where they do not. Followers hear of it
--- first, unless they have been told already.
 function Client._place(self: Client, row: Stored, told: boolean?)
 	if not told then
 		self:_follow(row)
 	end
-	local left = false -- some window it was in, which is let go of only once where it now is is known
+	local left = false
 	for _, window in self.windows do
 		if #window.pages > 0 then
 			local want = wanted(row, window.pages[1].lo, window.pages[#window.pages].hi)
 			local keys = window.keys
-			-- Where it is now, found by where it was: keys are in order, and each is a row's own.
 			local was = window.at[row]
 			local have: number? = if was then self:_find(window, was) else nil
 			local queued = if self.bulk then self.bulk[window] else nil
 			if have and keys[have] ~= was and queued then
-				-- Not among them yet, but among those to be put in all at once: there it stays, or is taken out.
 				if want then
 					window.at[row] = want
 					continue
@@ -2546,7 +2318,6 @@ function Client._place(self: Client, row: Stored, told: boolean?)
 			end
 		end
 	end
-	-- A row moved within a window, or from one to another, never left what shows it: an editor of it needs no question.
 	if left and row.pages == 0 and not row.asking and not row.dead then
 		self:_keep(row)
 	end
@@ -2560,10 +2331,6 @@ function Client._place(self: Client, row: Stored, told: boolean?)
 	end
 end
 
--- Places rows, each once. Many at once go into windows at once: sorted among themselves, by their keys as strings,
--- which needs no call for each comparison, and then merged with what was there. Followers hear of them all first, so
--- that whatever they do of it is done before any row is half put, as one held where it goes and not yet among the rows
--- there.
 function Client._place_all(self: Client, rows: { [Stored]: boolean })
 	local many = 0
 	for _ in rows do
@@ -2604,7 +2371,6 @@ function Client._merge_bulk(self: Client)
 		end
 		local placed: { Stored } = add
 		if not sorted then
-			-- Sorted as strings, which needs no call for each comparison; and each found again by its key.
 			local by: { [string]: Stored } = {}
 			for i, row in add do
 				by[keys[i]] = row
@@ -2639,14 +2405,10 @@ function Client._merge_bulk(self: Client)
 	end
 end
 
--- ---------------------------------------------------------------- questions
-
--- Asks a question, which stays asked: the observer hears the answer, and again whenever it changes, at most once
--- a turn. Returns ways to look at another stretch of it, and to stop.
 function Client.ask(self: Client, question: asking.Question, observer: (Answer) -> ())
 	asking.write(question, function()
 		return string.rep("\0", 16)
-	end) -- or an error, here rather than later
+	end)
 	self.next_ask += 1
 	local a: Asked = {
 		id = self.next_ask,
@@ -2673,8 +2435,6 @@ function Client.ask(self: Client, question: asking.Question, observer: (Answer) 
 	end
 	self:_hand(observer, self:_answer(a))
 	return table.freeze({
-		-- A stretch that cannot be asked for is refused at once, and what was asked stands: else it is said again on every
-		-- pipe, and refused there.
 		move = function(offset: number, limit: number?)
 			local q: any = table.clone(a.question)
 			q.offset, q.limit = offset, limit or q.limit
@@ -2703,8 +2463,6 @@ function Client.ask(self: Client, question: asking.Question, observer: (Answer) 
 	})
 end
 
--- Asks a question once, and waits for the answer: for a connection, should there be none, and for the index to be made.
--- Called from a coroutine. Nothing is kept up afterwards, and the rows are as they were.
 function Client.fetch(self: Client, question: asking.Question): Answer
 	asking.write(question, function()
 		return string.rep("\0", 16)
@@ -2750,8 +2508,6 @@ function Client.fetch(self: Client, question: asking.Question): Answer
 	return answer :: any
 end
 
--- Asks a question, or asks it now as it is to be, which it is only once it can be said. One asked again, for a pipe come
--- up or rights that came, that cannot be said, as one whose asker changed it since, is faulty: it alone, and at once.
 function Client._ask(self: Client, a: Asked, question: asking.Question?, again: boolean?)
 	local q = question or a.question
 	local may = self.scopes[q.scope] ~= nil
@@ -2847,7 +2603,7 @@ function Client._on_answer(self: Client, r: codec.Reader)
 		if of and of.facet then
 			out = table.freeze(facets)
 		elseif #facets > 0 then
-			out = facets[1].value -- the least or the most, as it is
+			out = facets[1].value
 		end
 		if of then
 			totals[of.name] = out
@@ -2858,7 +2614,6 @@ function Client._on_answer(self: Client, r: codec.Reader)
 	self:_fetched(a)
 end
 
--- What was asked once has been answered, and is of no more concern.
 function Client._fetched(self: Client, a: Asked)
 	local once = a.once
 	if once then
@@ -2870,7 +2625,6 @@ function Client._fetched(self: Client, a: Asked)
 	end
 end
 
--- Holds the rows of an answer, and lets go of those of the last.
 function Client._show(self: Client, a: Asked, ids: { string })
 	local old = a.ids
 	a.ids = ids
@@ -2887,14 +2641,12 @@ function Client._show(self: Client, a: Asked, ids: { string })
 	end
 end
 
--- A question is no more, here or at the node.
 function Client._unasked(self: Client, a: Asked)
 	self.asked[a.id] = nil
 	self:_show(a, {})
 	self:_sweep()
 end
 
--- Lets go of what was sent for an answer and is not in it.
 function Client._sweep(self: Client)
 	for id in self.loose do
 		local row = self.rows[id]
@@ -2927,7 +2679,6 @@ function Client._answer(self: Client, a: Asked): Answer
 	for _, id in a.ids do
 		local row = self.rows[id]
 		if row and not row.dead then
-			-- A row's order is that of its first place.
 			local key = string.rep("\0", 40)
 			for slot = 1, 15 do
 				local v = row[slot]
@@ -2952,8 +2703,6 @@ function Client._answer(self: Client, a: Asked): Answer
 	return made
 end
 
--- ---------------------------------------------------------------- live text
-
 function Client._on_live(self: Client, r: codec.Reader)
 	local id = codec.take(r, 16)
 	local slot = codec.u8(r)
@@ -2977,7 +2726,6 @@ function Client._on_live(self: Client, r: codec.Reader)
 	end
 end
 
--- Live text whose writer vanished before sealing it is not text.
 function Client._expire(self: Client, row: Stored, slot: number)
 	self:_after(LIVE_SECONDS, function()
 		local lives = row.lives
@@ -3024,18 +2772,15 @@ function Client._send_live(self: Client, row: Stored)
 	end
 end
 
--- This device, and whom this client goes by, once that is known: "self" is told when it changes.
 function Client.me(self: Client): Device?
 	return self.authors[0]
 end
 
--- Whose what is written here is, in a scope that says.
 function Client._mine(self: Client, scope: number): Device?
 	local s = self.scopes[scope]
 	return if s and bit32.btest(s.rights, 128) then self.authors[0] else nil
 end
 
--- Seals what is typed, and has it shown: the text is as it was, but whose it is may not be.
 function Client._seal_shown(self: Client, row: Stored, slot: number)
 	if self:_seal(row, slot) then
 		self:_place(row)
@@ -3058,15 +2803,12 @@ function Client._seal(self: Client, row: Stored, slot: number): boolean
 	return false
 end
 
--- An editor for a text column. Edits show here at once, reach everyone watching as they are made, and
--- become durable a piece at a time.
 function Client.text(self: Client, id: string, col: Column)
 	assert(col.text, "not a text column")
 	assert(type(id) == "string" and #id == 16, "a row's id is 16 bytes")
 	local slot = col.slot
-	assert(slot >= 16 and slot <= 255 and slot % 1 == 0, "data slots are 16 to 255") -- as a column made by hand may say
+	assert(slot >= 16 and slot <= 255 and slot % 1 == 0, "data slots are 16 to 255")
 	local scope: number = string.unpack(">I4", id) :: any
-	-- What is done before there is a row to do it to: none is held, or another editor of it waits for it still.
 	local was = self.rows[id]
 	local early: { () -> () }? = if was == nil or was.pages == 0 or (was.awaited ~= nil and #was.awaited > 0) then {} else nil
 	local row = self:_row(id)
@@ -3074,7 +2816,6 @@ function Client.text(self: Client, id: string, col: Column)
 	row.held = holding
 	holding[slot] = (holding[slot] or 0) + 1
 	local closed, ended = false, false
-	-- What is typed before the row is here is typed in it once it is: until then, what is to be done then waits for it.
 	local applied: { () -> () }? = if early then {} else nil
 	local token = {}
 	if early then
@@ -3145,8 +2886,6 @@ function Client.text(self: Client, id: string, col: Column)
 		if todo and #todo > 0 and not row.dead then
 			local made = false
 			for _, f in todo do
-				-- An edit at a place the text did not have once it came was asked of a text not yet here: it is not made,
-				-- and those after it are made as if it had not been asked for.
 				fine, why = pcall(f)
 				if not fine and why ~= NOWHERE then
 					break
@@ -3179,17 +2918,11 @@ function Client.text(self: Client, id: string, col: Column)
 			error(why, 0)
 		end
 	end)
-	-- What is no place in any text is refused at once, whether or not the text is here yet; what is no place in this
-	-- one, once it is here.
 	local function place(n: number)
 		if type(n) ~= "number" or n < 0 or n ~= math.floor(n) or n > 9007199254740991 then
 			error(NOWHERE, 3)
 		end
 	end
-	-- Types bytes in as many pieces as they need, each sealed once full: a live frame says the whole of what an open piece
-	-- says, and a node passes over one longer than it carries. A piece ends where a character does, and one that has no
-	-- room for the next is sealed without it: else whoever saw the piece alone would read half a character, and what they
-	-- typed after it would go between its halves, for good.
 	local function type_in(t: text.Text, from: number, s: string)
 		local k = 0
 		while k < #s do
@@ -3198,7 +2931,7 @@ function Client.text(self: Client, id: string, col: Column)
 			if n > room then
 				n = if room > 0 then room else 0
 				local back = 0
-				while back < 3 and n > 0 and bit32.band(string.byte(s, k + n + 1), 0xC0) == 0x80 do -- to where it begins
+				while back < 3 and n > 0 and bit32.band(string.byte(s, k + n + 1), 0xC0) == 0x80 do
 					n -= 1
 					back += 1
 				end
@@ -3220,7 +2953,6 @@ function Client.text(self: Client, id: string, col: Column)
 		read = function(): string
 			return text.read(self:_text(row, slot))
 		end,
-		-- Positions count bytes.
 		insert = function(pos: number, s: string)
 			place(pos)
 			assert(type(s) == "string", "what is typed is a string")
@@ -3250,8 +2982,6 @@ function Client.text(self: Client, id: string, col: Column)
 				end
 			end)
 		end,
-		-- Makes what has been written durable now rather than shortly: never yielding, and never dropping it, for what
-		-- was typed before the row was here is sealed once the row is. sealed() waits for it.
 		commit = function()
 			local waiting = applied
 			if waiting then
@@ -3262,9 +2992,6 @@ function Client.text(self: Client, id: string, col: Column)
 			end
 			self:_seal_shown(row, slot)
 		end,
-		-- Seals what has been written, and yields until it is acknowledged, durable on the node the client speaks to, and
-		-- all the client wrote before it. Returns true; or false and why, should it never be (Client.flushed).
-		-- Should `timeout` seconds pass first, it returns false, and how much is not yet acknowledged.
 		sealed = function(timeout: number?): (boolean, string?)
 			local up_to = math.huge
 			return self:_wait(function(notify)
@@ -3273,7 +3000,7 @@ function Client.text(self: Client, id: string, col: Column)
 					up_to = self.seq
 					local refused = self.refused_texts[row.id .. string.char(slot)]
 					if refused then
-						notify(false, refused) -- sealed where the client may no longer write
+						notify(false, refused)
 					else
 						self:_barrier(notify)
 					end
@@ -3298,11 +3025,8 @@ function Client.text(self: Client, id: string, col: Column)
 	})
 end
 
--- ---------------------------------------------------------------- for what is built on the client
-
--- Hears of every row that changes, here or anywhere, by its id. Returns a way to stop.
 function Client.follow(self: Client, f: (string) -> ()): () -> ()
-	local own: Follower = { f = f, on = true } -- its own, though the same function follow twice
+	local own: Follower = { f = f, on = true }
 	local list = table.clone(self.followers)
 	table.insert(list, own)
 	self.followers = list
@@ -3317,7 +3041,6 @@ function Client.follow(self: Client, f: (string) -> ()): () -> ()
 	end
 end
 
--- Followers hear of a row, those following still, while the client is open: one closed within it tells no more.
 function Client._follow(self: Client, row: Stored)
 	for _, x in self.followers do
 		if x.on and not self.closed then
@@ -3326,22 +3049,18 @@ function Client._follow(self: Client, row: Stored)
 	end
 end
 
--- A row as it is held: its cells by slot and stamp, or nil. Not to be changed.
 function Client.held(self: Client, id: string): Stored?
 	return self.rows[id]
 end
 
--- A text column of a held row, as it is; nil if the row is not held.
 function Client.held_text(self: Client, id: string, slot: number): text.Text?
 	local row = self.rows[id]
 	return if row then self:_text(row, slot) else nil
 end
 
--- ---------------------------------------------------------------- writing
-
 function Client._heard(self: Client, stamp: string)
 	if stamp <= self.heard then
-		return -- no later than one heard already, which the clock is as late as
+		return
 	end
 	self.heard = stamp
 	local ms, n = codec.clock(stamp)
@@ -3350,7 +3069,6 @@ function Client._heard(self: Client, stamp: string)
 	end
 end
 
--- A stamp, as of now, or of a time read once for many, as a change's are.
 function Client._stamp(self: Client, now: number?): string
 	local ms = now or math.floor(self.host.now() * 1000)
 	if ms > self.clock_ms then
@@ -3366,9 +3084,6 @@ end
 
 type Written = { row: string, slot: number, kind: number, stamp: string, body: string }
 
--- A row this client may write in now, as far as it knows: what a node refuses never is durable, and is refused here rather
--- than said. One made later than a stamp of this client's may be ahead of the clock is never written; one made
--- a little ahead of this client's clock sets it on, as no cell is older than its row.
 function Client._may_write(self: Client, id: string, scope: number, may: boolean?)
 	if type(id) ~= "string" or #id ~= 16 then
 		error("a row's id is 16 bytes", 3)
@@ -3410,9 +3125,6 @@ function Client._send_cells(self: Client, cells: { Written }, done: (() -> ())?)
 		last = c.row
 	end
 	local body = codec.string(w)
-	-- What this client may no longer write in, since it began, is never said: a node refuses it. It is not delivered, and
-	-- whoever next waits for what was written is told so; and it is taken back from what is shown, as anything written
-	-- that failed is, a text sealed there as much as anything.
 	if self.ready and not self:may(scope, "write") then
 		local why = "this client may no longer write there: what it wrote there is not delivered"
 		self.owed = worse(self.owed, why)
@@ -3437,10 +3149,6 @@ function Client._send_cells(self: Client, cells: { Written }, done: (() -> ())?)
 	end
 end
 
--- Each write acknowledged is let go of, and whoever waits for it is told on a turn of its own, as a promise is kept: durable,
--- all of it up to there, but for the Cells the node refused, written where this client may no longer write, its right
--- having ended as they came, and named by their sequence. Those never will be, and are said so; the rest is. (Not by their
--- rows: what wrote a row before the right ended, under the same Ack, is durable.)
 function Client._on_ack(self: Client, r: codec.Reader)
 	local seq = codec.varint(r)
 	local refused: { [number]: boolean }? = nil
@@ -3462,8 +3170,6 @@ function Client._on_ack(self: Client, r: codec.Reader)
 			continue
 		end
 		table.remove(self.pending, 1)
-		-- Durable, and so what is had again of its rows, as a page or a question is sent afresh, is not to lose it, though
-		-- it may come before what is sent afresh does, which will not say it: whatever this client writes is not said back.
 		if refetching then
 			written(p.body, function(id, _, _, stamp)
 				self:_acked(id, stamp)
@@ -3479,10 +3185,6 @@ function Client._on_ack(self: Client, r: codec.Reader)
 	end
 end
 
--- What was written, and never will be durable, or may or may not be, is taken back from what is shown, cell by cell: its
--- rows as they were but for it, as far as they are known here. As far as they are not, what it wrote over, or a row it
--- killed, they are had again as the node has them, as are all the windows and questions of its scope. What else is
--- pending stays, whoever wrote it, and whatever is had again of what it touched merges under it.
 function Client._unwrite(self: Client, scope: number, body: string)
 	local touched: { [Stored]: boolean } = {}
 	local ids: { [string]: boolean } = {}
@@ -3495,7 +3197,7 @@ function Client._unwrite(self: Client, scope: number, body: string)
 		end
 		touched[row] = true
 		if kind == GRAVE then
-			row.dead = nil -- what it killed is had again
+			row.dead = nil
 			return
 		end
 		local v = row[slot]
@@ -3515,14 +3217,13 @@ function Client._unwrite(self: Client, scope: number, body: string)
 			self:_rebuild(row, slot)
 		end
 	end)
-	-- What else is pending there, which this may have written over, or killed, is shown again as it was written.
 	for _, q in self.pending do
 		local mine = self:_mine(q.scope)
 		written(q.body, function(id, kind, slot, stamp, body)
 			if not ids[id] then
 				return
 			end
-			local row = self.rows[id] or self:_row(id) -- as one deleted here is let go of
+			local row = self.rows[id] or self:_row(id)
 			touched[row] = true
 			self:_accept(row, slot, cell(kind, stamp, body), mine)
 		end)
@@ -3535,8 +3236,6 @@ function Client._unwrite(self: Client, scope: number, body: string)
 	self:_later()
 end
 
--- Each window and question of a scope something written in was taken back from is had again, as the node has it: what
--- the node did not say is let go of, as it is when a pipe comes up again, and what it says merges under what is pending.
 function Client._resynced(self: Client)
 	if self.ready and not self.closed then
 		for scope in self.resync do
@@ -3552,9 +3251,6 @@ function Client._resynced(self: Client)
 					end
 				end
 			end
-			-- Asked again under other numbers, all of those before ended first: the node sends whole only a row no question
-			-- it has still shows, and it has shown all of these, some maybe to two questions. Ended first, they are not two at
-			-- once either, beyond as many as a client may ask.
 			local again: { Asked } = {}
 			for _, a in self.asked do
 				if not a.stopped and a.question.scope == scope then
@@ -3587,8 +3283,6 @@ function Client._resynced(self: Client)
 	table.clear(self.resync)
 end
 
--- That a cell this client wrote was acknowledged, of a row a page or a question is being sent afresh: never said back, it
--- is there all the same. Kept apart from what was said, which says whether the row was sent at all.
 function Client._acked(self: Client, id: string, stamp: string)
 	local function add(into: Said, id: string, stamp: string)
 		local s = into[id]
@@ -3612,7 +3306,6 @@ function Client._acked(self: Client, id: string, stamp: string)
 	end
 end
 
--- That a page or a question being sent afresh has said a cell of a row, which it is not then to let go of.
 function Client._said(self: Client, id: string, stamp: string)
 	for _, page in self.pages do
 		local said = page.stale and page.stale[id]
@@ -3628,7 +3321,6 @@ function Client._said(self: Client, id: string, stamp: string)
 	end
 end
 
--- What was written is pending no more: its rows are let go of, unless something else holds them.
 function Client._settle(self: Client, p: Pending)
 	for _, id in p.rows do
 		local n = self.unacked[id] - 1
@@ -3645,13 +3337,9 @@ export type Change = {
 	set: (id: string, schema: Table, values: { [string]: any }) -> (),
 	place: (id: string, list: string, order: number, slot: number?) -> (),
 	delete: (id: string) -> (),
-	-- Edits a text column as one piece of this change: f is given the text, and a way to name pieces.
 	edit: (id: string, slot: number, f: (t: text.Text, fresh: () -> string) -> ()) -> (),
 }
 
--- Applies several changes as one: all visible in the same turn, all durable together or not at all.
--- `done` is called when they are durable on this device. Throws once close() has been called: a client closing, or
--- closed, delivers what it wrote before, and writes nothing more.
 function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() -> ())?)
 	if self.closed then
 		error(CLOSED, 2)
@@ -3659,24 +3347,19 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 	local s = self.scopes[scope]
 	assert(s and bit32.btest(s.rights, 2), "this client may not write there")
 	local cells: { Written } = {}
-	local fresh: { [string]: boolean } = {} -- rows made here
+	local fresh: { [string]: boolean } = {}
 	local rows: { [string]: boolean } = {}
-	-- Each row as it was before this change touched it, to be put back if the change is not made after all: false for
-	-- one that was not held, which is put back as empty.
 	local saved: { [string]: any } = {}
-	local mine = self:_mine(scope) -- whose what this change writes is, the same throughout,
-	local now = math.floor(self.host.now() * 1000) -- and when
+	local mine = self:_mine(scope)
+	local now = math.floor(self.host.now() * 1000)
 	local function keep(id: string, slot: number): Stored
 		local was = saved[id]
 		local row = self.rows[id]
 		if was == nil then
-			-- First touched: what is done to a row of another scope is refused, and the whole change with it, by any node.
 			if not fresh[id] then
-				self:_may_write(id, scope, true) -- as was asked of the scope, above
+				self:_may_write(id, scope, true)
 			end
 			if row then
-				-- What editors have open in the row is their own writing, sent whatever becomes of this change: first, then,
-				-- so that undoing the change cannot take it back, and what the change writes over it is later.
 				local sealed = false
 				for k, t in row.texts or {} do
 					if t.open ~= "" and self:_seal(row, k) then
@@ -3714,9 +3397,8 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 			local c = schema[name]
 			assert(c and not c.who, `no column {name} to write`)
 			if not (c.slot >= 16 and c.slot <= 255 and c.slot % 1 == 0) then
-				error(`no value goes in slot {c.slot}`, 0) -- as a column made by hand may say
+				error(`no value goes in slot {c.slot}`, 0)
 			end
-			-- Empty text is what a text is before anything is written: it need only be said to clear one.
 			local row = self.rows[id]
 			if value ~= "" or not c.text or (row and row[c.slot]) or not fresh[id] then
 				put(id, c.slot, VALUE, c.encode(value))
@@ -3733,7 +3415,6 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 	end
 	local change: Change = {
 		insert = function(schema, list, order, values)
-			-- As late as anything heard of: later, then, than any right that is known to have ended.
 			if now > self.clock_ms then
 				self.clock_ms, self.clock_n = now, 0
 			end
@@ -3750,8 +3431,8 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 		end,
 		edit = function(id, slot, f)
 			assert(slot >= 16 and slot <= 255 and slot % 1 == 0, "data slots are 16 to 255")
-			local row = keep(id, slot) -- what an editor has open goes first, and stands; and the row is known as it was, or as not there
-			rows[id] = true -- and is shown as it is, though nothing be edited, or let go of if there is nothing
+			local row = keep(id, slot)
+			rows[id] = true
 			local t = self:_text(row, slot)
 			f(t, function(): string
 				return self.host.random(8)
@@ -3769,8 +3450,6 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 	}
 	local ok, why = pcall(function()
 		f(change)
-		-- A change is said in one frame, which a node applies whole or not at all: one bigger than a node reads is refused
-		-- here.
 		local size = 1 + 10
 		for _, c in cells do
 			size += 1 + 16 + 1 + 16 + 5 + #c.body
@@ -3780,9 +3459,6 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 		end
 	end)
 	if not ok then
-		-- All or nothing: whatever was done here is undone, and nothing is said. What editors had open in the rows it
-		-- touched was sealed, and stands: those rows are shown as they now are. The rest are as they were, and were shown
-		-- so: nothing is told of them.
 		local back: { [Stored]: boolean } = {}
 		for id, was in saved do
 			local row = self.rows[id]
@@ -3798,7 +3474,6 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 				end
 				row.authors = was.authors
 				for slot in was.touched do
-					-- Read again from its cells when next wanted.
 					if row.texts then
 						row.texts[slot] = nil
 						if next(row.texts) == nil then
@@ -3817,7 +3492,6 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 					back[row] = true
 				end
 			elseif row then
-				-- Nothing of it was held before, and nothing of this change is.
 				if row.dead then
 					row.dead = nil
 				end
@@ -3847,7 +3521,6 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 	if #cells > 0 then
 		self:_send_cells(cells, done)
 	elseif done then
-		-- A change of nothing is a barrier: it is done once all written before it is durable.
 		local after: () -> () = done
 		self:_barrier(function(ok)
 			if ok then
@@ -3864,8 +3537,6 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 	end
 	self:_place_all(placing)
 end
-
--- ---------------------------------------------------------------- calls
 
 function Client._flow(self: Client, id: number, side: number, kind: number, payload: string?)
 	local w = codec.writer()
@@ -3907,7 +3578,7 @@ function Client._call(self: Client, id: number, side: number, device: string, me
 		end,
 		cancel = function()
 			if self.faults[live] then
-				self.faults[live] = nil -- ended already, and not yet told: it is not told now
+				self.faults[live] = nil
 				return
 			end
 			if not over() then
@@ -3949,8 +3620,6 @@ function Client._call(self: Client, id: number, side: number, device: string, me
 	return live
 end
 
--- Hears what an answered call held while its handler set what hears it, in order: once the handler has set both on_data
--- and on_end, or is done, whichever is first. What on_data does not take stays uncredited, as anything it keeps does.
 function Client._held_heard(self: Client, id: number, live: Live_Call)
 	if not live.holding then
 		return
@@ -3960,18 +3629,15 @@ function Client._held_heard(self: Client, id: number, live: Live_Call)
 	live.held = {}
 	for _, x in held do
 		if self.answers[id] ~= live then
-			return -- ended meanwhile, by what heard the rest
+			return
 		end
 		self:_call_heard(id, live, self.answers, x.kind, x.data)
 	end
 end
 
--- Data, or End, heard by a call.
 function Client._call_heard(self: Client, id: number, live: Live_Call, set: { [number]: Live_Call }, kind: number, data: string)
 	local call = live.call
 	if kind == F_DATA then
-		-- Kept only if the reader says so, and one that threw kept nothing: else what it was sent would never be credited
-		-- back, and the call would wait for good.
 		local done = true
 		if call.on_data then
 			done = self:_hand(call.on_data, data) ~= false
@@ -3981,7 +3647,7 @@ function Client._call_heard(self: Client, id: number, live: Live_Call, set: { [n
 		end
 	else
 		if live.theirs_ended then
-			return -- told once: an End said again is nothing more
+			return
 		end
 		live.theirs_ended = true
 		if live.mine_ended then
@@ -3993,7 +3659,6 @@ function Client._call_heard(self: Client, id: number, live: Live_Call, set: { [n
 	end
 end
 
--- Sends what the other side has room for, and then, if there is no more, says so.
 function Client._drain(self: Client, id: number, live: Live_Call)
 	while #live.queue > 0 and live.credit >= #live.queue[1] do
 		local data = table.remove(live.queue, 1) :: string
@@ -4010,7 +3675,6 @@ function Client._drain(self: Client, id: number, live: Live_Call)
 	end
 end
 
--- Tells a call of its end, if it is to be told still.
 function Client._fault(self: Client, live: Live_Call)
 	local fault = self.faults[live]
 	if fault == nil then
@@ -4022,11 +3686,9 @@ function Client._fault(self: Client, live: Live_Call)
 	end
 end
 
--- Credits what is done with. A window used up quickly grows, to 4 MiB, so that a long path is kept full by a reader that
--- keeps up; one that does not never gets more than it has room for.
 function Client._consume(self: Client, id: number, live: Live_Call, n: number)
 	if n <= 0 or live.theirs_ended then
-		return -- nothing more will come: no credit is wanted
+		return
 	end
 	local credit = n
 	live.used += n
@@ -4055,7 +3717,6 @@ local function urgency_of(options: Call_Options?): number
 	return u
 end
 
--- Calls a method on a device. Set on_data, on_end and on_fault on the result before yielding.
 function Client.call(self: Client, device: string, scope: number, method: string, data: string, options: Call_Options?): Call
 	if self.closed then
 		error(CLOSED, 2)
@@ -4070,8 +3731,6 @@ function Client.call(self: Client, device: string, scope: number, method: string
 	local live = self:_call(id, 0, device, method)
 	if not self.ready or #data > CALL_WINDOW then
 		self.calls[id] = nil
-		-- Told on a turn of its own, once it can have been given its callbacks: unless it is cancelled first, or the client
-		-- is closed, which tells it at once. As things are now, not when it is told.
 		self.faults[live] = if self.ready then "overrun" else "unreachable"
 		self.host.defer(function()
 			self:_fault(live)
@@ -4084,17 +3743,15 @@ function Client.call(self: Client, device: string, scope: number, method: string
 	codec.put(w, device)
 	codec.put_varint(w, scope)
 	codec.put_bytes(w, method)
-	codec.put_bytes(w, "") -- for whom is for the node to say
+	codec.put_bytes(w, "")
 	codec.put_u8(w, urgency)
 	codec.put(w, data)
 	self:_frame(CALL, w)
 	return live.call
 end
 
--- One question, one answer; yields the coroutine it is called from. Returns the answer, every message that came put
--- together, or nil and why not.
 function Client.request(self: Client, device: string, scope: number, method: string, data: string, options: Call_Options?): (string?, string?)
-	urgency_of(options) -- one out of range is the fault of whoever asked
+	urgency_of(options)
 	local thread = coroutine.running()
 	local messages: { string } = {}
 	local fault: string? = nil
@@ -4127,19 +3784,8 @@ function Client.request(self: Client, device: string, scope: number, method: str
 	return table.concat(messages), nil
 end
 
--- Answers a method within a scope. The handler gets the call and its first message. Returns a way to stop.
---
--- What the caller sends after its first message, and its End, are heard once the handler has set both on_data and
--- on_end, or is done (it runs on a coroutine of its own, and may yield first), whichever is first: until then they are
--- held, in order, and not credited, so a handler may wait on something else before it listens, and miss nothing. One
--- that throws, then or later, ends the call, cancelled.
---
--- The node takes the offer in order with what this client says after it: what this client writes or asks after
--- serve() is had there after the offer, so a device that calls once it has seen that finds the method served. A call
--- from another device that nothing orders so may come first, and fault "unserved".
 function Client.serve(self: Client, scope: number, method: string, handler: (Call, string) -> ()): () -> ()
 	whole(scope)
-	-- A node refuses a method of no name, or of a longer one, for good: so here, at once.
 	if type(method) ~= "string" or #method == 0 or #method > 255 then
 		error("a method's name is 1 to 255 bytes", 2)
 	end
@@ -4185,15 +3831,13 @@ function Client._on_call(self: Client, r: codec.Reader)
 	local subject = codec.bytes(r)
 	local handler = self.handlers[`{scope}/{method}`]
 	if not handler or self.closed then
-		self:_flow(id, 1, F_FAULT, "\3") -- unserved: and by a client closing, which answers nothing more
+		self:_flow(id, 1, F_FAULT, "\3")
 		return
 	end
 	local data = codec.rest(r)
 	local live = self:_call(id, 1, device, method)
 	live.call.subject = subject
-	self:_consume(id, live, #data) -- the first message is always taken
-	-- What the caller sends before the handler has set what hears it is held, not dropped: until it has set both on_data
-	-- and on_end, or is done (as it may yield first, or ask another device), and then heard in order.
+	self:_consume(id, live, #data)
 	live.holding = true
 	setmetatable(live.call :: any, {
 		__newindex = function(t: any, k: string, v: any)
@@ -4203,9 +3847,6 @@ function Client._on_call(self: Client, r: codec.Reader)
 			end
 		end,
 	})
-	-- On a coroutine of its own, as fetch's are: a handler that yields, as one that asks another device first does, holds
-	-- up nothing of this client's, which reads on. One that throws, then or later, ends the call, cancelled, so that whoever
-	-- called is not left waiting for good; and what it threw is thrown on a turn of its own.
 	local co = coroutine.create(function()
 		local fine, why = pcall(handler, live.call, data)
 		if not fine then
@@ -4218,7 +3859,7 @@ function Client._on_call(self: Client, r: codec.Reader)
 			end)
 			return
 		end
-		self:_held_heard(id, live) -- done: what it did not set hears nothing, as before
+		self:_held_heard(id, live)
 	end)
 	local fine, why = coroutine.resume(co)
 	if not fine then
@@ -4242,14 +3883,13 @@ function Client._on_flow(self: Client, r: codec.Reader)
 	if kind == F_DATA or kind == F_END then
 		local data = if kind == F_DATA then codec.rest(r) else ""
 		if live.holding then
-			table.insert(live.held, { kind = kind, data = data }) -- until its handler has set what hears it
+			table.insert(live.held, { kind = kind, data = data })
 		else
 			self:_call_heard(id, live, set, kind, data)
 		end
 	elseif kind == F_CREDIT then
 		live.credit += codec.varint(r)
 		self:_drain(id, live)
-		-- Room for more: only once nothing waits for credit, as what waits goes first.
 		if #live.queue == 0 and call.on_room and set[id] == live then
 			self:_hand(call.on_room, nil)
 		end
@@ -4265,8 +3905,6 @@ end
 return table.freeze({
 	connect = new_client,
 	columns = columns,
-	-- For what is built on the client: a row's cells, read plainly; the latest value in a slot; who wrote in one; and how
-	-- the columns that are not made up read, to read them straight from a cell.
 	cells = cells_of,
 	latest = latest,
 	whose = whose,

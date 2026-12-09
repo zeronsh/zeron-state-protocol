@@ -5,15 +5,12 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 
-// The text as SPEC.md defines it: every element hangs in a tree by what its own operation says, and the text is the
-// tree read in order. Slowly, and with no history of its own: any order of applying it does.
-
 @(private)
 Tree_Node :: struct {
 	id:     u64,
 	number: u32,
-	parent: int, // 0 is the start of the document
-	right:  bool, // which side of it
+	parent: int,
+	right:  bool,
 	value:  u8,
 	dead:   bool,
 	kids:   [dynamic]int,
@@ -25,13 +22,12 @@ Tree_Piece :: struct {
 	ops:   []byte,
 	at:    int,
 	count: u32,
-	last:  int, // the right neighbour of the last insertion, as it was written
+	last:  int,
 }
 
 @(private)
 TREE_END :: -1
 
-// What a slot of these cells says: pieces and bundles, of which the earlier of two claiming an id keeps it.
 @(private)
 tree_text :: proc(cells: []Cell) -> string {
 	Inner :: struct {
@@ -142,7 +138,6 @@ tree_text :: proc(cells: []Cell) -> string {
 				}
 				if len(bytes) > 0 {
 					p.last = b
-					// Beneath the right one, if that is beneath the left; otherwise beneath the left.
 					parent, right := a, true
 					if below(nodes[:], a, b) {
 						parent, right = b, false
@@ -196,7 +191,6 @@ tree_text :: proc(cells: []Cell) -> string {
 	return string(out[:])
 }
 
-// Whoever writes, however they say where, and in whatever order it comes: one text, which is the tree read in order.
 @(test)
 text_is_what_was_written :: proc(t: ^testing.T) {
 	SEEDS :: #config(ZSP_TEXT_SEEDS, 40)
@@ -219,7 +213,6 @@ text_is_what_was_written :: proc(t: ^testing.T) {
 					append(&all, Cell{{1, 1}, DATA, .Piece, stamp, body})
 				}
 				if hostile && len(all) > 0 && rand.int_max(3) == 0 {
-					// Someone who minds nothing: neighbours of any pieces, in any order, the same one twice.
 					w := make([dynamic]byte, context.temp_allocator)
 					write_u64(&w, rand.uint64() | 1)
 					for _ in 0 ..< 1 + rand.int_max(3) {
@@ -290,8 +283,6 @@ text_is_what_was_written :: proc(t: ^testing.T) {
 	}
 }
 
-// However deep or wide someone makes the tree, what hangs above what is found in a few steps, and rightly; and a
-// place among siblings, however many.
 @(test)
 deep_texts_are_quick :: proc(t: ^testing.T) {
 	state := seeded(4100)
@@ -320,11 +311,9 @@ deep_texts_are_quick :: proc(t: ^testing.T) {
 		case i == 0:
 			append(&w, 0, 0)
 		case i % 3 == 0:
-			// Each before the one before it, by a piece of its own: as deep as there are of them.
 			append(&w, 0)
 			ref(&w, ids[len(ids) - 3] if i > 3 else fan)
 		case i % 3 == 1:
-			// After one and the same, as if all at once.
 			ref(&w, fan)
 			append(&w, 0)
 		case:
@@ -350,9 +339,7 @@ deep_texts_are_quick :: proc(t: ^testing.T) {
 		most = max(most, r.depth)
 	}
 	testing.expectf(t, most > N / 4, "only %d deep", most)
-	// Twenty times as much, and as many steps but for its depth and length in powers of two.
 	testing.expectf(t, took[1] < 3 * took[0], "the last took %d steps, the first %d", took[1], took[0])
-	// Held against walking up a step at a time.
 	for _ in 0 ..< 2000 {
 		s := Spot{x.numbers[rand.choice(ids[:])], 0}
 		d := text_depth(&x, s)
@@ -363,7 +350,6 @@ deep_texts_are_quick :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, text_ancestor(&x, s, want), at)
 	}
-	// And the first of it held against the tree itself.
 	some: Text
 	defer text_destroy(&some)
 	for &c in cells {

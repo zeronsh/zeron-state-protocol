@@ -1,5 +1,4 @@
 --!strict
--- Structured state on two devices: lune run mirror <address> <token> <address> <token>
 
 local datetime = require("@lune/datetime")
 local net = require("@lune/net")
@@ -22,8 +21,6 @@ end
 math.randomseed(os.time())
 local sockets: { any } = {}
 
--- What the client is given to run later, or as sockets say things, run so that an error in it is a failure of the
--- test: Lune says such an error and goes on, and this test ends with process.exit(0), which would let it pass.
 local failures = 0
 local function guarded(f: any): any
 	return function(...)
@@ -135,12 +132,10 @@ local Board = m.map({
 	outline = m.tree(19, Node),
 })
 
--- The test itself: a failure in it ends the process at once (see run.luau).
 run(function()
 	local args = process.args
 	local ca = zsp.connect(host(args[1], args[2]))
 	local cb = zsp.connect(host(args[3], args[4]))
-	-- Opened before it is connected, it is empty, and then as it is.
 	local early: any = nil
 	local b = m.open(cb, { scope = 1, name = "board", schema = Board }, function(state)
 		early = state
@@ -182,7 +177,6 @@ run(function()
 		process.exit(1)
 	end
 
-	-- What one sets, the other has, as it was set.
 	assert(a.state().title == nil and #a.state().tasks == 0, "nothing yet")
 	a.set({
 		title = "Launch",
@@ -205,7 +199,6 @@ run(function()
 	assert(mine.tasks[1].id and mine.outline[1].id, "what is made has an id")
 	level("the other has it")
 
-	-- Asked about, without opening anything: a node finds what answers, and what the document shows of it is given.
 	do
 		local q = zsp.where
 		local doc = { scope = 1, name = "board", schema = Board }
@@ -227,7 +220,6 @@ run(function()
 		assert(people.keys[1] == "ann" and people.rows[1].bio == "writes", show(people))
 		assert(outline.rows[1].name == "risks" and #outline.rows[1].children == 0, show(outline.rows))
 
-		-- A row that says it is a task, with a marker that is nowhere: a node finds it, the document does not show it.
 		local Forged = {
 			["\0where"] = { slot = 255, text = false, is = "bytes", encode = function(v: any): any
 				return v
@@ -245,7 +237,6 @@ run(function()
 		end)
 		assert(#open.rows == 2, "but it is not given: " .. show(open.rows))
 
-		-- Kept up: what no longer answers goes, what comes to answer comes.
 		a.update(function(d)
 			d.tasks[3].done = true
 			d.people.ann.role = "writer"
@@ -264,7 +255,6 @@ run(function()
 	assert(rawequal(early, b.state()), "and the one opened early is told")
 	assert(b.state().scores.bob == 5 and b.state().people.ann.bio == "writes" and b.state().meta.owner == "ann")
 
-	-- What did not change is the very same table.
 	local before = a.state()
 	a.update(function(d)
 		d.tasks[2].done = true
@@ -275,7 +265,6 @@ run(function()
 	assert(rawequal(after.meta, before.meta) and rawequal(after.outline, before.outline) and rawequal(after.scores, before.scores))
 	level("a change goes over")
 
-	-- Moves, deletions, keys, and a node moved elsewhere in a tree.
 	a.update(function(d)
 		local last = table.remove(d.tasks)
 		table.insert(d.tasks, 1, last)
@@ -293,25 +282,21 @@ run(function()
 	assert(s.tasks[1].tags[3] == "last")
 	level("moves go over")
 
-	-- Both at once, neither having heard of the other.
 	a.update(function(d)
 		table.insert(d.tasks, 1, { title = "from a" })
-		d.tasks[3].title = "write it well" -- "write it", now third
+		d.tasks[3].title = "write it well"
 		d.scores.cy = 10
 		d.tasks[2].notes = "a: " .. (d.tasks[2].notes or "")
-		-- plan under do
 		local plan = table.remove(d.outline, 1)
 		table.insert(d.outline[1].children, plan)
 	end)
 	b.update(function(d)
 		table.insert(d.tasks, 1, { title = "from b" })
-		d.tasks[3].done = true -- the same task, by b's reckoning second
+		d.tasks[3].done = true
 		d.scores.cy = 20
 		d.tasks[2].notes = (d.tasks[2].notes or "") .. " :b"
-		-- do under plan
 		local done = table.remove(d.outline, 2)
 		table.insert(d.outline[1].children, done)
-		-- and one deleted that the other edits
 		d.people.ann = nil
 	end)
 	a.update(function(d)
@@ -341,7 +326,6 @@ run(function()
 	local notes = titles["ship it"].notes
 	assert(string.find(notes, "a: ", 1, true) and string.find(notes, " :b", 1, true), `text kept from both: {notes}`)
 
-	-- One place, written into again and again: room is made, and the order is as it was written.
 	local Squeeze = m.map({ items = m.list(17, zsp.number(16)) })
 	local sa = m.open(ca, { scope = 1, name = "squeeze", schema = Squeeze })
 	local sb = m.open(cb, { scope = 1, name = "squeeze", schema = Squeeze })
@@ -361,7 +345,6 @@ run(function()
 	sa.stop()
 	sb.stop()
 
-	-- Any changes, by both, at once: one state, and a tree without loops.
 	local words = { "alpha", "beta", "gamma", "delta", "eps" }
 	local function mutate(d: any)
 		for _ = 1, math.random(1, 4) do
@@ -383,7 +366,6 @@ run(function()
 			elseif r == 6 then
 				d.people[words[math.random(#words)]] = if math.random(3) == 1 then nil else { role = words[math.random(#words)] }
 			elseif r == 7 then
-				-- a node, new or moved, anywhere
 				local all = {}
 				local function collect(level: any)
 					for _, n in level do
@@ -449,7 +431,6 @@ run(function()
 		check(a.state().outline)
 	end
 
-	-- A document of thousands: what one change costs, writing and reading.
 	local Big = m.map({ items = m.list(18, m.map({ n = zsp.number(16), label = zsp.string(17) })) })
 	local big = m.open(ca, { scope = 1, name = "big", schema = Big })
 	local items = {}
@@ -466,7 +447,6 @@ run(function()
 		end)
 	end
 	local one = (os.clock() - t0) / 20
-	-- And as a new state that shares what did not change.
 	t0 = os.clock()
 	for _ = 1, 20 do
 		local now = big.state()
@@ -481,15 +461,11 @@ run(function()
 	end
 	local shared = (os.clock() - t0) / 20
 	local other = m.open(cb, { scope = 1, name = "big", schema = Big })
-	-- Which is all of it written at once, and is a while on its way: on a machine running much else, as CI's does, several
-	-- seconds, coming all the while. What is waited for is that it goes on coming until it is all there: given up on once
-	-- nothing more has come for 500 waits, and in any case after two waits for each piece there is to come, every item and
-	-- every write yet to be acknowledged (the slowest seen, 7.3 s on a loaded Mac, was some 550 waits for 2041 pieces).
 	local pieces = 2000 + #ca.pending
 	local came = arriving(function()
 		return #other.state().items == 2000
 	end, function()
-		return #other.state().items - #ca.pending -- what the other holds, and what this one has had acknowledged
+		return #other.state().items - #ca.pending
 	end, function()
 		task.wait(0.01)
 	end, 500, 2 * pieces)

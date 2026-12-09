@@ -7,42 +7,33 @@ import "core:strings"
 import "core:unicode/utf8"
 
 VERSION :: 1
-OUT_HIGH :: 64 << 10 // stop producing bulk when this much is waiting
-OUT_LIVE :: 16 << 10 // drop live frames when this much is waiting
-LIVE_OWED :: 32 << 10 // of live frames a relay could not send at once, so much at most is kept for when it can
-CELLS_FRAME :: 16 << 10 // close a cells frame past this
-RECON_FRAME :: 128 << 10 // say no more than this at once; the rest is said next time
+OUT_HIGH :: 64 << 10
+OUT_LIVE :: 16 << 10
+LIVE_OWED :: 32 << 10
+CELLS_FRAME :: 16 << 10
+RECON_FRAME :: 128 << 10
 WANT_FRAME :: 64 << 10
-CELL_LISTED :: 2 + size_of(Stamp) // a cell as a Want lists it: kind, slot and stamp
-// Past this much queued by a peer's frames, what it asks to have compared is put off, to be gone into next time, and a
-// row it wants is sent whole, once, however it says what it holds (see on_recon, on_want); and past TASKS_MAX, more
-// than a few for every watch it may hold, the session ends, to be dialled again, as it does past MAX_REFUSED. The
-// node's own outbox and pushes are never counted here.
+CELL_LISTED :: 2 + size_of(Stamp)
 TASKS_HELD :: 4096
 TASKS_MAX :: 8 * MAX_INTERESTS
-WANT_HELD :: 2048 // do not list more of a row than this: have it sent whole
+WANT_HELD :: 2048
 MAX_LIVE :: 64 << 10
-MAX_LIVE_OPEN :: MAX_LIVE - 128 // before it is sealed
-TYPING_KEPT :: 64 // pieces a node keeps of what its clients are typing, for readers who come late
-TYPING_BYTES :: 16 << 10 // of each: one longer is not kept, and its readers wait for it to be sealed
-TYPING_MS :: 10_000 // nor one not typed in for as long as a reader keeps live text unconfirmed
-LIVE_LATE :: 60 << 26 // a minute of stamp time: 60 * 1024 ms * 2^16
-LIST_MAX :: 32 // reconcile ranges this small by listing them
+MAX_LIVE_OPEN :: MAX_LIVE - 128
+TYPING_KEPT :: 64
+TYPING_BYTES :: 16 << 10
+TYPING_MS :: 10_000
+LIVE_LATE :: 60 << 26
+LIST_MAX :: 32
 FANOUT :: 16
 MAX_REFUSED :: 4096
-MAX_STALLED :: 4 * MAX_FRAME // input held while storage fetches what a frame needs
-// What a session holds of its peer's input, and the longest frame it takes, before the peer's Hello: the Hello, credential
-// and all, and no more. Anyone may finish a handshake with a key of their own, and what each held, up to a frame of
-// MAX_FRAME, a relay's Durable Object, whose memory never shrinks, held for good: 17 such sockets were past its 128 MiB.
+MAX_STALLED :: 4 * MAX_FRAME
 MAX_HELLO :: 8 << 10
-// What all the peers' sessions not ready hold of their input, in all, at most: a frame each may be had only where a roster
-// is to come, which may be as long as one, and anyone may say one is; so many saying so are held to this between them.
 MAX_UNREADY_HELD :: 12 << 20
 
 Role :: enum u8 {
-	Peer, // sealed cells over an authenticated channel
-	Open, // plain cells over a trusted pipe
-	Calls, // a peer's, over a link through a relay, for calls and nothing else: the relay carries everything else
+	Peer,
+	Open,
+	Calls,
 }
 
 Fault :: enum u8 {
@@ -51,135 +42,116 @@ Fault :: enum u8 {
 	Denied    = 2,
 	Version   = 3,
 	Failed    = 4,
-	Clock     = 5, // one end's clock is wrong by more than can be allowed for
+	Clock     = 5,
 }
 
 Session :: struct {
 	node:      ^Node,
 	id:        u32,
-	// What it brings in is tagged with this, and what is so tagged goes not back by it: its id; or, of a relay this node
-	// dialled, a tag every session it dialled to that relay shares, so that what comes in by one goes back by no other,
-	// as when one relay is reached two ways for a moment. Only there: a relay is one relay, by the key it proves, as
-	// this node's dialling has it (one way to it at a time); but two sessions of one device's key may be two stores,
-	// as a directory copied or a backup restored and run beside the first, and each must have what the other writes.
-	// Never 0, which is what is written here.
 	from:      u32,
 	role:      Role,
 	initiator: bool,
 	peer:      Key32,
-	relay:     bool, // dialled as a relay, at a key known to be one's
-	// Dialled to stand by, carrying nothing, until its host promotes it (session_promote): it says hello, and hears the
-	// other end's, but is never ready, and reads nothing more meanwhile; and held, should it have been ready but for
-	// standing by. Of any session, admitted once a whole frame comes after the other end's hello that is neither a hello
-	// nor an error, as nothing else is said until the other end has let it in.
+	relay:     bool,
 	standby:   bool,
 	admitted:  bool,
 	held:      bool,
 	peer_full: bool,
-	peer_relay: bool, // and says it is
-	peer_serial: u64, // known to be held by them, or on its way to them
-	promised:  u64, // what their hello said they held
-	wait_serial: u64, // of a local client: the roster it brought, taken and yet to be kept, which it waits for
-	narrowed:  bool, // the roster taken and yet to be kept allows it less: nothing more is said to it until then
-	narrowed_at: u64, // what had been made for it then (session_produced), which goes
-	judged:    u64, // the roster it was last judged by (session_authorize): one since, as a step undone may leave, again
-	credential: []byte, // owned; presented in our hello
-	grants:    [dynamic]Grant, // what the peer may do; scope zero stands for every scope
-	greeted:   bool, // their hello arrived
-	accepted:  bool, // the host vouches for the connection
-	ready:     bool, // and the roster for the peer
-	fault:     Fault, // ours with them, or theirs with us
-	closing:   bool, // send what is queued, then close
-	roots:     [dynamic]Scope, // scopes this end watches whole
+	peer_relay: bool,
+	peer_serial: u64,
+	promised:  u64,
+	wait_serial: u64,
+	narrowed:  bool,
+	narrowed_at: u64,
+	judged:    u64,
+	credential: []byte,
+	grants:    [dynamic]Grant,
+	greeted:   bool,
+	accepted:  bool,
+	ready:     bool,
+	fault:     Fault,
+	closing:   bool,
+	roots:     [dynamic]Scope,
 	roots_gen: u64,
-	roots_due: int, // how many of them are yet to be brought level
-	roots_level: [dynamic]Scope, // of them, those said to be level, or not held there: each counts once, however often it is said
-	settled:   bool, // none
-	told:      bool, // and the responder has been told that all of it was sent
-	level_at:  u64, // the last cells sent by then, plus one, if what was watched whole was every scope this one writes in
-	refused_out: bool, // something sent under these whole-scope watches was refused: never level by them
-	acked_out: u64, // the last cells the peer has said are durable
-	hushed:    u64, // roster serial under which it was paused
-	paused:    bool, // everyone who could write is reachable without this session
+	roots_due: int,
+	roots_level: [dynamic]Scope,
+	settled:   bool,
+	told:      bool,
+	level_at:  u64,
+	refused_out: bool,
+	acked_out: u64,
+	hushed:    u64,
+	paused:    bool,
 
-	input:     [dynamic]byte, // an incomplete frame, or frames awaiting the host's verdict
-	busy:      bool, // within session_input
-	stalled:   bool, // a frame in input read what storage did not yet have: see lazy.odin
-	recompare: bool, // session_recompare is owed, where storage may answer "not yet"
-	typing_due: bool, // what is being typed where it watches is to be given it, once its pipe has room
-	live_owed:  [dynamic]byte, // of a relay, live frames as they came, whole, that its pipe had no room for when they did
-	bulk_more:  int, // within pump, what live text it just gave: so much more of the rest may be made, as though it were not
-	counts_due: bool, // changes have been sent since what lies beyond its windows was last counted
+	input:     [dynamic]byte,
+	busy:      bool,
+	stalled:   bool,
+	recompare: bool,
+	typing_due: bool,
+	live_owed:  [dynamic]byte,
+	bulk_more:  int,
+	counts_due: bool,
 	out:       [dynamic]byte,
 	sent:      int,
-	tasks:     [dynamic]Task, // bulk work, done as the pipe drains
+	tasks:     [dynamic]Task,
 	task_head: int,
-	first:     [dynamic]Task, // what goes before all of it, in its own order (see `queue`)
+	first:     [dynamic]Task,
 	first_head: int,
-	peer_tasks: int, // pending tasks across `tasks` and `first` queued by peer frames (not outbox or own pushes)
-	in_first:  bool, // a task of `first` is being run
-	hurried:   [dynamic]u64, // watches whose tasks go first, as the comparing of them goes on
-	compares:  u64, // comparisons this end has begun as the owner, each called by the next
-	// What this end has said as the owner of comparisons, by name, each a Recon the watcher always replies to; and what
-	// replies it had: those it has yet to have are the one less the other. Each only grows within a step, so that a step
-	// undone takes back what it added; and both are made over, as they come to be the same, between steps (replies_owed).
+	peer_tasks: int,
+	in_first:  bool,
+	hurried:   [dynamic]u64,
+	compares:  u64,
 	said_names, heard_names: [dynamic]u64,
-	queued:    [2]map[Id]Queued, // where a row's task was queued, in `tasks` and in `first`, believed only while that task is there and still to do
-	fills:     [2][dynamic]int, // where Fill tasks were queued, in `tasks` and in `first`, likewise
-	fills_head: [2]int, // those before, done
-	fill_index: [2]avl.Tree(Fill_Entry), // of those still to come, for whether one will send all of a range
-	fill_ready: bool, // the index is made
-	fill_stale: [2]bool, // to be made again from `fills` before it is next looked at, of `tasks` and of `first`
-	fill_gen:   u64, // counts what the index let go of for a Fill queued, which a step undone would have to put back
-	restart_at: int, // in `tasks`, the last Synced that says a window begins again: see restart_pending
-	hurrying:  bool, // within on_recon, of one of them
+	queued:    [2]map[Id]Queued,
+	fills:     [2][dynamic]int,
+	fills_head: [2]int,
+	fill_index: [2]avl.Tree(Fill_Entry),
+	fill_ready: bool,
+	fill_stale: [2]bool,
+	fill_gen:   u64,
+	restart_at: int,
+	hurrying:  bool,
 	cells:     Cells_Frame,
-	cursor:    u64, // into the event ring
-	missed:    bool, // something fell off the ring before the cursor reached it that would have been said
-	whole:     Id, // a row lately sent whole, covering its events before whole_to
+	cursor:    u64,
+	missed:    bool,
+	whole:     Id,
 	whole_to:  u64,
-	watches:   [dynamic]Watch, // theirs on us
+	watches:   [dynamic]Watch,
 	seq_out:   u64,
 	seq_in:    u64,
-	ack_at:    u64, // log position that makes seq_in durable
+	ack_at:    u64,
 	acked_in:  u64,
-	// What a sync under way, begun before seq_in came, makes durable: acknowledged once it is done, though more has come
-	// since, which the next sync makes durable. Else, while a sync is never done before more comes, nothing would be.
 	ack_prior: struct {
 		seq, at: u64,
-		refused: int, // of `refused`, those it says
-		cells:   int, // and of `refused_cells`
+		refused: int,
+		cells:   int,
 	},
-	refused:   [dynamic]Id, // rows something of which was not taken since
-	// A local client's Cells taken none of since, by their sequence: named so, not by their rows, as a row may be in one
-	// taken and one not, under one Ack, when its right to write there ends between them.
+	refused:   [dynamic]Id,
 	refused_cells: [dynamic]u64,
 	unacked:   [dynamic]Unacked,
-	reoffer:   [dynamic]Id, // kept for what was still to be sent of them, which may yet send nothing: offered again after
-	owed:      [dynamic]u64, // interests this peer has yet to say are level
-	online:    [dynamic]Key32, // latest presence
-	as:        string, // owned; whom the host says a local client is for
-	authors:   map[Author]u32, // that it has been told of, by the numbers it knows them by
+	reoffer:   [dynamic]Id,
+	owed:      [dynamic]u64,
+	online:    [dynamic]Key32,
+	as:        string,
+	authors:   map[Author]u32,
 	next_author: u32,
 	wants_authors: bool,
-	// Where live frames go when the pipe has a faster, lossier way to carry them.
 	datagram_data: rawptr,
 	datagram:  proc(data: rawptr, frame: []byte) -> bool,
-	// Where the pipe carries many streams, a call's own (see lane.odin).
 	lanes:     [dynamic]^Lane,
 	lane_data: rawptr,
 	lane_open: proc(data: rawptr, urgency: u8, after: u64) -> (id: u64, ok: bool),
-	taken:     u64, // bytes of `out` the host has taken, ever
-	peer_took: bool, // the peer says what it took: what is made for it is held to a window
-	took:      u64, // bytes come in, ever, whole frames or not
-	took_frames: u64, // of them, those of Took frames, which are not said to be taken
-	took_said: u64, // what was said to be taken, ever
-	took_held: u64, // of what has come and is not yet taken in, what is or may be of Took frames
-	acked:     u64, // what the peer has said it took, of what was made for it but Took frames
-	took_out:  u64, // bytes of Took frames made, which the peer does not count
+	taken:     u64,
+	peer_took: bool,
+	took:      u64,
+	took_frames: u64,
+	took_said: u64,
+	took_held: u64,
+	acked:     u64,
+	took_out:  u64,
 	window:    Window,
-	lane_held: int, // bytes waiting on lanes, all of them together
-	calls_held: [dynamic]byte, // what was said of calls on its own stream before it was ready, which goes once it is
+	lane_held: int,
+	calls_held: [dynamic]byte,
 }
 
 Watch :: struct {
@@ -187,59 +159,54 @@ Watch :: struct {
 	lo, hi: Key,
 	data:   bool,
 	live:   bool,
-	level:  bool, // the watcher is known to hold all that lies within
-	counts: bool, // and is told whenever what lies beyond changes
+	level:  bool,
+	counts: bool,
 	settled: bool,
-	before, after: int, // as last told
-	far:    bool, // what lies beyond is known from a full replica:
+	before, after: int,
+	far:    bool,
 	far_before, far_after: int,
-	compare: u64, // of a watch this end answers, what its comparison under way is called, if one is (see recon_prepare)
+	compare: u64,
 }
 
 Watch_Flags :: bit_field u8 {
-	data:   bool | 1, // send cells
-	live:   bool | 1, // send live frames
-	back:   bool | 1, // the limit counts from the upper end
-	adopt:  bool | 1, // the watcher is already current
-	known:  bool | 1, // a count and fingerprint follow
-	counts: bool | 1, // say again when what lies beyond changes
+	data:   bool | 1,
+	live:   bool | 1,
+	back:   bool | 1,
+	adopt:  bool | 1,
+	known:  bool | 1,
+	counts: bool | 1,
 	_:      u8   | 2,
 }
 
 Synced_Flags :: bit_field u8 {
-	settled: bool | 1, // a full replica has confirmed this, and none has gone since
-	restart: bool | 1, // not an end but a beginning: the range is about to be sent afresh
-	denied:  bool | 1, // the watcher may not read this
+	settled: bool | 1,
+	restart: bool | 1,
+	denied:  bool | 1,
 	_:       u8   | 5,
 }
 
 Hello_Flags :: bit_field u8 {
 	full:  bool | 1,
 	relay: bool | 1,
-	authors: bool | 1, // a local client's, which wants to be told who wrote what
-	calls: bool | 1, // for calls only, over a link through a relay
-	took:  bool | 1, // says what it took, so that what is sent to it may be held to a window (see `Window`)
-	local: bool | 1, // of a local client, that it is for its device's local space; of a node, that it is that space
+	authors: bool | 1,
+	calls: bool | 1,
+	took:  bool | 1,
+	local: bool | 1,
 	_:     u8   | 2,
 }
 
 Task :: struct {
 	kind:   enum u8 {
-		Row, // every cell of a row
-		Cell, // cells of a row, from lo to hi
-		Fill, // every row in a range, from lo to hi: what is left of it, as it is when it is sent
+		Row,
+		Cell,
+		Fill,
 		Synced,
 	},
 	settled: bool,
 	restart: bool,
 	denied:  bool,
-	// Of a Fill, whose it is: owed to the peer's watch `watch`, what is said of which is queued after it; or to nothing
-	// of the peer's, as one of this end's own watch is. It sends the rows the peer would keep, as they are when they are
-	// sent: every row of the range to a full replica, and to anyone else those it then watches (see fill_keeps). What it
-	// has still to reach is from `lo` on: a row begun, and left off for want of room, lies before that, its cells from
-	// `at` on still to be sent. None is queued where one still to come will send all of its range (see queue).
 	owed:    bool,
-	peer:    bool, // queued in response to a peer frame, counted against TASKS_HELD and TASKS_MAX
+	peer:    bool,
 	at:      Key,
 	row:     Id,
 	watch:   u64,
@@ -254,12 +221,10 @@ Unacked :: struct {
 
 @(private)
 Cells_Frame :: struct {
-	start: int, // zero when no frame is open
+	start: int,
 	row:   Id,
 }
 
-// `peer` is the key the channel proved, and nothing for open sessions. `credential` is for the other
-// end's host to judge. `relay` says the key dialled is known to be a relay's: no peer can say so itself.
 session_open :: proc(n: ^Node, role: Role, initiator: bool, peer: Key32 = {}, credential: []byte = nil, relay := false) -> ^Session {
 	s := new(Session)
 	s.node = n
@@ -277,8 +242,6 @@ session_open :: proc(n: ^Node, role: Role, initiator: bool, peer: Key32 = {}, cr
 	return s
 }
 
-// The host vouches for a connection. Open sessions get exactly these grants; a peer's come from the
-// roster, and these are not consulted.
 session_accept :: proc(s: ^Session, grants: []Grant = nil, as: string = "") {
 	if s.accepted || s.closing {
 		return
@@ -294,7 +257,7 @@ session_accept :: proc(s: ^Session, grants: []Grant = nil, as: string = "") {
 	}
 	session_settle_membership(s)
 	if !s.busy {
-		session_input(s, nil) // whatever waited for the verdict
+		session_input(s, nil)
 	}
 }
 
@@ -302,7 +265,6 @@ session_refuse :: proc(s: ^Session) {
 	session_fail(s, .Denied)
 }
 
-// What the peer may do in a scope.
 @(require_results)
 session_rights :: proc(s: ^Session, scope: Scope) -> Rights {
 	return grants_rights(s.grants[:], scope)
@@ -318,15 +280,12 @@ grants_rights :: proc(grants: []Grant, scope: Scope) -> Rights {
 	return {}
 }
 
-// The host's name for whoever is at the other end, as the roster records it.
 @(require_results)
 session_subject :: proc(s: ^Session) -> []byte {
 	m := roster_member(&s.node.roster, s.peer)
 	return m.subject if m != nil else nil
 }
 
-// What a session said of interests stands no longer, and what it owed them it never will say, as when it is gone, or a
-// relay hushed: what is here is all that can be had of it.
 @(private)
 session_forget :: proc(s: ^Session) {
 	n := s.node
@@ -339,14 +298,11 @@ session_forget :: proc(s: ^Session) {
 			if len(it.reports) == 0 {
 				wanted_tell(n, &it)
 			}
-			// The last to be heard stands, though it is gone: nobody knows better. But what is here is kept up by
-			// nobody now, and is said to be no more than what is here.
 			if to := node_session(n, it.session); to != nil {
 				for &w in to.watches {
 					if w.id == it.watch.id && w.data && len(it.reports) > 0 {
 						interest_beyond(n, &it, &w)
 					} else if w.id == it.watch.id && w.data && !slice.contains(s.owed[:], it.id) {
-						// Or, of a full replica that now reaches none, all there is, as it says.
 						append(&to.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, settled = interest_sure(n, &it)})
 					}
 				}
@@ -357,7 +313,7 @@ session_forget :: proc(s: ^Session) {
 	owed := slice.clone(s.owed[:], context.temp_allocator)
 	clear(&s.owed)
 	for id in owed {
-		interest_settled(n, id) // it never will: what is here is all that can be had
+		interest_settled(n, id)
 	}
 }
 
@@ -423,7 +379,6 @@ session_close :: proc(s: ^Session) {
 	if ready && n.keys == nil {
 		presence_send(n)
 	}
-	// The others may now have to say what this one was saying.
 	node_balance(n)
 	reach_tell(n)
 }
@@ -433,8 +388,6 @@ session_fail :: proc(s: ^Session, f: Fault) {
 	session_end(s, f, say = true)
 }
 
-// A session ends, for this end's reason, which it says, or for the other end's, which it said: either way it is ready no
-// more, and gone for the others now.
 @(private)
 session_end :: proc(s: ^Session, f: Fault, say: bool) {
 	if s.fault != .None {
@@ -451,8 +404,6 @@ session_end :: proc(s: ^Session, f: Fault, say: bool) {
 		frame_end(&s.out, at)
 	}
 	if was {
-		// It is gone for the others now, not once its host has said why and let it go, which may be later, and at a
-		// relay, by then no longer ready, would tell nobody (session_close).
 		if s.node.keys == nil {
 			presence_send(s.node)
 		}
@@ -460,11 +411,8 @@ session_end :: proc(s: ^Session, f: Fault, say: bool) {
 	}
 }
 
-// A session that stood by carries what it would have from now on: ready, if it would have been, and reading on from what
-// came while it stood by. False means close the pipe.
 session_promote :: proc(s: ^Session) -> bool {
 	s.standby = false
-	// One a roster taken and yet to be kept would allow less is let in once it is (node_switch), not by the one before.
 	if s.held && !s.closing && !s.narrowed {
 		s.held = false
 		session_authorize(s)
@@ -472,10 +420,8 @@ session_promote :: proc(s: ^Session) -> bool {
 	return session_input(s, nil)
 }
 
-// Session tags of peers: apart from session ids, which never come so high.
 PEER_TAG :: u32(1) << 31
 
-// Its tag, Session.from: of a relay this node dialled, the one its other sessions it dialled to that relay have, if any.
 @(private)
 session_tag :: proc(s: ^Session) {
 	n := s.node
@@ -507,10 +453,6 @@ session_untag :: proc(s: ^Session) {
 	}
 }
 
-// What a session may hold of its peer's input: a Hello, until one has come; then a frame, once ready, or of a session
-// that is not a peer's, or that this end dialled. A peer's not ready holds a frame only where a roster is to come, which may be as long: one newer
-// than this end has, or any where it has none; else what a Hello may be, which is enough for whatever it says while its
-// credential is judged.
 @(private)
 session_held_most :: proc(s: ^Session) -> int {
 	n := s.node
@@ -518,7 +460,7 @@ session_held_most :: proc(s: ^Session) -> int {
 	case !s.greeted:
 		return MAX_HELLO + 16
 	case s.ready || s.role != .Peer || s.initiator || s.promised > n.roster.serial || n.roster.serial == 0:
-		return MAX_FRAME + 16 // or one this end dialled, and chose
+		return MAX_FRAME + 16
 	}
 	return MAX_HELLO + 16
 }
@@ -528,7 +470,6 @@ session_dialled_relay :: proc(s: ^Session) -> bool {
 	return s.role == .Peer && s.initiator && s.relay
 }
 
-// Feeds bytes from the pipe, in any fragmentation. False means close the pipe.
 session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	if s.closing {
 		return false
@@ -538,8 +479,6 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	s.took += u64(len(bytes))
 	bytes := bytes
 	if len(s.input) > 0 {
-		// Room grows by doubling, so a frame come in many pieces is copied O(log n) times, not once a piece;
-		// but never past what the session may hold, so what it holds is never twice that.
 		need := len(s.input) + len(bytes)
 		if need > cap(s.input) {
 			most := MAX_STALLED if s.stalled || session_held(s) else session_held_most(s)
@@ -568,10 +507,6 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 		}
 		frame := r.buf[r.pos:][:n]
 		if s.greeted && !s.admitted {
-			// A whole frame after the hello says the other end let this one in, unless it says why not, or is a hello
-			// again, which nothing says twice: nothing else is said before it has (see session_accept). So it is known,
-			// of any session, whether it was let in, rather than whether it is ready, which a dialler that holds the
-			// roster is as soon as the other end's hello comes, before it is judged.
 			#partial switch Message(frame[0]) {
 			case .Error:
 			case .Hello:
@@ -584,12 +519,9 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			}
 		}
 		if s.standby && s.admitted {
-			// Standing by: read once the session is promoted, as all after it is; held meanwhile as a stalled read is.
 			stalled = true
 			break frames
 		}
-		// One judged by a roster before the one this node goes by is judged again before anything more it says is taken,
-		// whatever roster is being kept meanwhile: outside any step, as node_after_step judges, judging reading no storage.
 		if s.ready && s.judged != s.node.roster.serial {
 			session_authorize(s)
 			if s.closing {
@@ -597,46 +529,39 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			}
 		}
 		if session_held(s) && Message(frame[0]) != .Error && (s.role == .Open || Message(frame[0]) != .Roster) {
-			held = true // and taken once the roster is kept: a peer's roster, which may stand in for it, at once, and an error, which ends it
+			held = true
 			break frames
 		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		if !frame_step(s, frame) {
-			stalled = true // and again when what it read has come
+			stalled = true
 			break
 		}
 		if s.peer_tasks > TASKS_MAX {
-			// More than the peer could have been owed for all it may watch: ended, to be dialled again.
 			session_fail(s, .Failed)
 			break
 		}
-		if Message(frame[0]) == .Took { // what says what was taken is not itself said to be
+		if Message(frame[0]) == .Took {
 			s.took_frames += u64(r.pos + int(n))
 		}
 		used += r.pos + int(n)
 	}
 	s.stalled = stalled
-	// What waits for the roster taken to be kept waits so though it is not yet whole: it is held as the frame will be.
 	held ||= session_held(s)
 	rest := bytes[used:]
 	if !s.closing {
 		s.took_held = took_held(rest)
 	}
-	// What may be held: a Hello, before one has come; then what a session may hold, or what waits for storage or a
-	// roster kept.
 	most := MAX_STALLED if stalled || held else session_held_most(s)
 	if len(rest) > most {
 		session_fail(s, .Failed if stalled || held else .Malformed)
 	}
 	if !s.closing && !s.ready && s.role == .Peer && !s.initiator && s.greeted && len(rest) > 0 && most > MAX_HELLO + 16 {
-		// Held long only for a roster to come: so the first frame after the Hello is one, or the peer is denied at once;
-		// unless the roster it brought is taken and what comes after it waits for that to be kept.
 		r := Reader{buf = rest}
 		_ = read_varint(&r)
 		if !held && !r.bad && r.pos < len(rest) && Message(rest[r.pos]) != .Roster {
 			session_fail(s, .Denied)
 		}
-		// And what all such hold, between them, is bounded.
 		all := len(rest)
 		for x in s.node.sessions {
 			if x != s && !x.ready && x.role == .Peer && !x.initiator {
@@ -648,7 +573,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 		}
 	}
 	if s.closing {
-		clear(&s.input) // nothing more is read: what is left is never kept
+		clear(&s.input)
 	} else if len(s.input) > 0 {
 		copy(s.input[:], rest)
 		resize(&s.input, len(rest))
@@ -660,7 +585,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	}
 	s.busy = false
 	if s.ready && len(s.lanes) > 0 {
-		lanes_take(s) // what waited on lanes for the session to be ready
+		lanes_take(s)
 	}
 	return !s.closing
 }
@@ -673,7 +598,6 @@ live_owed_clear :: proc(s: ^Session) {
 	}
 }
 
-// What is owed of live text, once the pipe has room for it.
 @(private)
 live_give :: proc(s: ^Session) {
 	if len(s.out) - s.sent > OUT_LIVE {
@@ -690,13 +614,10 @@ live_give :: proc(s: ^Session) {
 	}
 }
 
-// How many replies this end has yet to have to what it said as the owner of comparisons: and, between steps, what is
-// kept of them made over to only those.
 @(private)
 replies_owed :: proc(s: ^Session, between_steps := false) -> int {
 	owed := len(s.said_names) - len(s.heard_names)
 	if between_steps && len(s.heard_names) > 0 {
-		// Each said as often as it was had, let go of: by a count of each had, so that it costs as many as there are.
 		had := make(map[u64]int, len(s.heard_names), context.temp_allocator)
 		for name in s.heard_names {
 			had[name] += 1
@@ -716,24 +637,19 @@ replies_owed :: proc(s: ^Session, between_steps := false) -> int {
 	return owed
 }
 
-// Bytes ready for the pipe. Producing them is when work happens: an idle or blocked pipe costs nothing.
 @(require_results)
 session_output :: proc(s: ^Session) -> []byte {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	if s.node.failed {
-		return nil // storage failed: nothing more is said, whoever asks, of what may be lost
+		return nil
 	}
 	_ = replies_owed(s, between_steps = true)
-	// Nothing more is made for one judged by a roster before the one this node goes by, until it is judged again.
 	if s.ready && !s.closing && !s.narrowed && s.judged == s.node.roster.serial {
 		pump(s)
 	}
 	return session_sayable(s)
 }
 
-// What of what is queued may go: of a local client that waits for the roster it brought to be kept, nothing, not even
-// what was queued before it brought it, which its answer would be taken to be; of one the roster taken allows less,
-// what was made for it before it was taken, and the roster itself.
 @(private)
 session_sayable :: proc(s: ^Session) -> []byte {
 	out := s.out[s.sent:]
@@ -746,10 +662,6 @@ session_sayable :: proc(s: ^Session) -> []byte {
 	return out
 }
 
-// Whether what a session's peer says is to wait, as frames whose storage has yet to come do, for the roster taken to be
-// kept: a peer that holds it, or that it is on its way to, may say what counts on it, sealed under its keys or by
-// rights it grants; a local client that brought it is answered only once it is kept; and whoever it would allow less
-// is answered nothing meanwhile. A peer's roster is taken all the same (session_input).
 session_held :: proc(s: ^Session) -> bool {
 	n := s.node
 	if n.staged == nil || !s.greeted || !s.accepted {
@@ -764,12 +676,11 @@ session_held :: proc(s: ^Session) -> bool {
 	return max(s.peer_serial, s.promised) > n.roster.serial
 }
 
-// What is queued for the peer already, without making more: for a host to send in the midst of the session's work.
 session_queued :: proc(s: ^Session) -> []byte {
 	if s.node.failed {
 		return nil
 	}
-	cells_close(s) // whole frames only: cells being gathered are ended here, and go on in another
+	cells_close(s)
 	return session_sayable(s)
 }
 
@@ -784,7 +695,6 @@ session_sent :: proc(s: ^Session, n: int) {
 			shrink(&s.out)
 		}
 	} else if s.sent > OUT_HIGH && s.sent >= len(s.out) - s.sent {
-		// As a lane's are, once what is sent is at least what is left.
 		resize(&s.out, copy(s.out[:], s.out[s.sent:]))
 		s.sent = 0
 	}
@@ -799,12 +709,10 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 		return .Malformed
 	}
 	if !s.ready && type != .Hello && type != .Roster && type != .Error {
-		// Nothing is accepted before both sides agree on membership; a peer that is merely early
-		// is told by the roster already on its way.
 		return .Denied
 	}
 	if s.role == .Calls && type != .Hello && type != .Roster && type != .Call && type != .Flow && type != .Error {
-		return .Malformed // it carries calls, and nothing else
+		return .Malformed
 	}
 	#partial switch type {
 	case .Hello:
@@ -826,9 +734,8 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 			}
 		}
 		if watched {
-			// What was committed while the watch stood is owed to it, as far as the pipe and window allow.
 			if !flush_changes(s) {
-				return .None // to be done again, when what it needs has come
+				return .None
 			}
 			on_unwatch(s, id)
 		}
@@ -851,7 +758,6 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 			return fault
 		}
 	case .Error:
-		// The other end ends it, at whatever stage after its hello, saying why if it can: as this end's failing would.
 		code := read_u8(&r)
 		session_end(s, Fault(code) if code <= u8(max(Fault)) else .None, say = false)
 	case .Serve:
@@ -866,20 +772,16 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 		if q := &n.host.questions; frame[0] >= QUESTION && s.role == .Open && q.asked != nil {
 			return .None if q.asked(q.data, s, frame[0], frame[1:]) else .Malformed
 		}
-		return .None // unknown messages are for a later version
+		return .None
 	}
 	return .Malformed if r.bad else .None
 }
-
-// ---------------------------------------------------------------- greeting
 
 @(private)
 send_hello :: proc(s: ^Session) {
 	n := s.node
 	at := frame_begin(&s.out, .Hello)
 	write_u8(&s.out, VERSION)
-	// One becoming partial is a full replica only for itself: nobody is to count on what it says it holds, nor be brought
-	// level with it as with one that will go on holding everything.
 	write_u8(&s.out, u8(Hello_Flags{full = n.full && !n.becoming && s.role != .Calls, relay = n.keys == nil, calls = s.role == .Calls, took = s.role == .Peer, local = n.local}))
 	append(&s.out, ..n.space[:])
 	write_varint(&s.out, n.roster.serial)
@@ -887,8 +789,6 @@ send_hello :: proc(s: ^Session) {
 	frame_end(&s.out, at)
 }
 
-// The flags of the Hello a message begins with: what a host reads of a local client's first message, before any
-// session is opened for it, to know which space it is for (Hello_Flags.local). False unless it begins with a whole one.
 @(require_results)
 hello_flags :: proc(message: []byte) -> (flags: Hello_Flags, ok: bool) {
 	r := Reader{buf = message}
@@ -919,15 +819,15 @@ on_hello :: proc(s: ^Session, r: ^Reader) -> Fault {
 	}
 	s.greeted = true
 	if s.role != .Open && (space != n.space || n.local) {
-		return .Denied // a device's local space is never another's to be in, by a peer, a relay or a call
+		return .Denied
 	}
 	if s.role == .Open && flags.local != n.local {
-		return .Denied // bound by the host to the other space than the one it asked for
+		return .Denied
 	}
 	if flags.calls != (s.role == .Calls) {
 		return .Denied
 	}
-	s.peer_full = flags.full && s.role == .Peer // a replica is a peer: a client or a call that says so is not one
+	s.peer_full = flags.full && s.role == .Peer
 	s.peer_took = flags.took && s.role == .Peer
 	s.peer_relay = s.relay && flags.relay
 	if s.relay != s.peer_relay {
@@ -935,7 +835,7 @@ on_hello :: proc(s: ^Session, r: ^Reader) -> Fault {
 	}
 	switch {
 	case s.initiator && s.role != .Open:
-		session_accept(s) // the dialler chose whom to dial
+		session_accept(s)
 	case n.host.authenticate != nil:
 		n.host.authenticate(n.host.data, s, credential)
 	case s.role != .Open:
@@ -946,12 +846,9 @@ on_hello :: proc(s: ^Session, r: ^Reader) -> Fault {
 	return .None
 }
 
-// Both ends must agree on the roster before either counts on it.
 @(private)
 session_settle_membership :: proc(s: ^Session) {
 	n := s.node
-	// One that a roster taken and yet to be kept would allow less is let in only once it is kept: judged by the one
-	// before, it would be told and given what it is to have no more (session_authorize at the switch).
 	if n.staged != nil && staged_narrows(n, s) {
 		session_narrow(s)
 		if s.role != .Open {
@@ -970,16 +867,13 @@ session_settle_membership :: proc(s: ^Session) {
 	send_roster(s)
 	if s.promised <= n.roster.serial && n.roster.serial != 0 {
 		session_authorize(s)
-	} // else a newer roster is on its way, and decides; or, where this end knows none, whoever brings one first
+	}
 }
 
-// Whether a session waited, or waits, for a roster that neither end had: the peer has said hello, and been let in,
-// and nothing could be judged of it yet. A dialler let go of by a relay only for waiting so long has failed at nothing.
 session_waited :: proc(s: ^Session) -> bool {
 	return s.greeted && s.accepted && !s.ready && s.node.roster.serial == 0 && s.promised == 0
 }
 
-// Peers get the roster; open sessions get what it means for them.
 @(private)
 send_roster :: proc(s: ^Session) {
 	send_roster_of(s, &s.node.roster)
@@ -1001,9 +895,6 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 		frame_end(&s.out, at)
 		return
 	}
-	// To one said nothing more meanwhile, as a newer roster passed on while one taken is kept: ahead of what was made for
-	// it since, which waits, and with what was made before, which goes. Nothing made since is a frame cut short there:
-	// frames are closed as it is marked (session_narrow).
 	frame: [dynamic]byte
 	defer delete(frame)
 	at := frame_begin(&frame, .Roster)
@@ -1014,8 +905,6 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 	s.narrowed_at += u64(len(frame))
 }
 
-// Says nothing more to a session, from what has been made for it now, until the roster taken is kept: see
-// session_sayable, and narrowed_release.
 @(private)
 session_narrow :: proc(s: ^Session) {
 	if s.narrowed {
@@ -1026,21 +915,15 @@ session_narrow :: proc(s: ^Session) {
 	s.narrowed_at = session_produced(s)
 }
 
-// The roster taken is kept: what was made for a session said nothing more meanwhile goes, if it carries nothing of
-// what the session may no longer have. Nothing that does should have been made (see session_narrow's callers, and what
-// each that makes anything for a session does while it is so), but whatever way it was, it does not go: the session ends
-// there, what was made before goes, and it begins again, told by the roster kept. Frames that carry nothing of any
-// scope go as made: a peer's rosters, presence, acknowledgements and what was taken, an error, and what this node asks
-// of it (watches, and rows it wants), which says what this node wants and nothing of what it holds.
 @(private)
 narrowed_release :: proc(s: ^Session) {
-	cells_close(s) // cells being gathered are a frame like any: looked at whole
+	cells_close(s)
 	mark := s.sent + int(s.narrowed_at - s.taken)
 	r := Reader{buf = s.out[mark:]}
 	for r.pos < len(r.buf) {
 		frame := read_bytes(&r)
 		if r.bad || len(frame) == 0 {
-			resize(&s.out, mark) // what is not a frame here is nothing to send
+			resize(&s.out, mark)
 			s.narrowed = false
 			session_fail(s, .Failed)
 			return
@@ -1048,12 +931,12 @@ narrowed_release :: proc(s: ^Session) {
 		#partial switch Message(frame[0]) {
 		case .Roster:
 			if s.role != .Open {
-				continue // a peer's: a roster, signed; a local client's says what it may read, and with which keys
+				continue
 			}
 		case .Presence, .Ack, .Took, .Error:
 			continue
 		case .Watch, .Unwatch, .Want:
-			continue // what this node asks of it: ranges and rows it wants, and nothing of what it holds
+			continue
 		}
 		resize(&s.out, mark)
 		s.narrowed = false
@@ -1063,7 +946,7 @@ narrowed_release :: proc(s: ^Session) {
 	s.narrowed = false
 }
 
-SAYS_WHOSE :: 0x80 // with the rights in a scope: what is written there says who wrote it
+SAYS_WHOSE :: 0x80
 
 @(private)
 send_scopes :: proc(s: ^Session) {
@@ -1073,7 +956,6 @@ send_scopes :: proc(s: ^Session) {
 	write_u64(&s.out, n.clock)
 	for &k in n.keys.scopes {
 		rights := session_rights(s, k.scope) & device_rights(n, n.keys.device, k.scope)
-		// What it may do as on_cells and on_call judge it: for whom it writes and calls is believed, where it must be.
 		if _, may := session_as(s, k.scope); !may {
 			rights -= {.Write}
 		}
@@ -1096,8 +978,6 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 	n := s.node
 	bytes := r.buf[r.pos:]
 	if s.role == .Open {
-		// The signature is all the authority a roster needs, whoever brings it. Taken and yet to be kept, by this or as
-		// brought before, the client is answered once it is: its answer is read as saying it is kept (zspd's announce).
 		node_adopt(n, bytes)
 		if node_staged_is(n, bytes) {
 			s.wait_serial = n.staged.roster.serial
@@ -1109,11 +989,11 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 		return .Malformed
 	}
 	if !s.ready && serial < s.promised {
-		return .Malformed // it said it had a later one
+		return .Malformed
 	}
 	took := false
 	if node_staged_is(n, bytes) {
-		s.peer_serial = max(s.peer_serial, serial) // the one taken, again: as a relay passes it back
+		s.peer_serial = max(s.peer_serial, serial)
 	} else if serial > node_serial(n) {
 		roster, sound := roster_parse(bytes, n.space, node_newest(n))
 		if !sound {
@@ -1123,13 +1003,11 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 		node_take(n, roster, passed = true)
 		took = true
 	}
-	// Judged, it and this device, by the roster taken once it is kept, and not before; and by one taken now, as kept at
-	// once, by node_switch, or once this step is over (node_after_step): not again here, within a step that may be undone.
 	if n.staged != nil || took {
 		return .None
 	}
 	if n.keys != nil && !node_member(n) {
-		return .Denied // a device that does not belong has no peers
+		return .Denied
 	}
 	send_roster(s)
 	if !s.ready {
@@ -1138,21 +1016,17 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 	return .None
 }
 
-// Derives what the peer may do, now and whenever the roster changes.
 @(private)
 session_authorize :: proc(s: ^Session) {
 	if s.standby {
-		s.held = true // ready once promoted, not before
+		s.held = true
 		return
 	}
 	n := s.node
 	s.judged = n.roster.serial
-	// Whatever it may read now: what a relay was keeping of live text for it was had under what it might read before.
 	live_owed_clear(s)
 	before := slice.clone(s.grants[:], context.temp_allocator)
 	if s.role != .Open {
-		// A device that does not belong has no peers, as on_roster says: neither a relay nor anyone. (One that knows no
-		// roster yet, as one that has only joined, is not judged so: its relay brings it one.)
 		if n.keys != nil && n.roster.serial != 0 && !node_member(n) {
 			session_fail(s, .Denied)
 			return
@@ -1163,7 +1037,6 @@ session_authorize :: proc(s: ^Session) {
 		case m != nil && member_active(m):
 			append(&s.grants, ..m.grants)
 		case m == nil && s.peer_relay:
-			// Not a member: trusted only to be the relay whose key was dialled, and to carry.
 			append(&s.grants, Grant{0, {.Read, .Write}, 0})
 		case:
 			session_fail(s, .Denied)
@@ -1192,13 +1065,10 @@ session_authorize :: proc(s: ^Session) {
 		return
 	}
 	if s.ready {
-		// Either end may have dropped what the other watched, or begun to withhold it, under a roster in between
-		// that the other never heard. Asking again costs a fingerprint.
 		if !s.paused {
 			roots_send(s, afresh = true)
 		}
 		if n.keys == nil {
-			// A relay's are never dropped; but there may be more it can ask now.
 			for &it in n.interests {
 				scope := key_scope(it.watch.lo)
 				if interest_concerns(n, it.session, s) && .Read in session_rights(s, scope) && .Read not_in grants_rights(before, scope) {
@@ -1234,7 +1104,6 @@ session_authorize :: proc(s: ^Session) {
 @(private)
 ROOT :: u64(1) << 32
 
-// Watches whole every scope that this node replicates and the peer may serve.
 @(private)
 roots_send :: proc(s: ^Session, afresh := false) {
 	n := s.node
@@ -1266,23 +1135,19 @@ roots_drop :: proc(s: ^Session) {
 	}
 	clear(&s.roots)
 	clear(&s.roots_level)
-	s.roots_gen += 1 // answers to the old watches no longer count
+	s.roots_gen += 1
 	s.roots_due = 0
 	s.settled = false
 	s.told = false
-	s.level_at = 0 // nor does what was sent for them make it level
+	s.level_at = 0
 	s.refused_out = false
 }
-
-// ---------------------------------------------------------------- watching
 
 @(private)
 send_watch :: proc(s: ^Session, id: u64, lo, hi: Key, flags: Watch_Flags, limit: u64 = 0) {
 	n := s.node
 	flags := flags
 	sum: Sum
-	// A window of limited size is asked for whole: it is small, and compared, it would be had only after a round trip
-	// more for each step of comparing, each behind whatever lies on the way.
 	if flags.data && !flags.adopt && limit == 0 {
 		sum = store_range(&n.store, lo, hi)
 		flags.known = true
@@ -1322,7 +1187,6 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 		theirs.print = read_pair(r, Print)
 	}
 	scope := key_scope(lo)
-	// Of as many as may stand, one it replaces is not one more.
 	standing := len(s.watches)
 	for w in s.watches {
 		standing -= int(w.id == id)
@@ -1347,13 +1211,9 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 			}
 		}
 	}
-	// Everything read is read before anything is done, so that a step undone has done nothing beyond this session.
 	mine: Sum
 	recon: Recon_Writer
 	same := false
-	// What the client says it holds counts for nothing while what says a window begins again is still to be said: it lets
-	// go of it then. Nor is it compared: a Recon is said at once, before that, and answered from what is let go of, so
-	// that what is found to be level is only what goes before. It is sent the window whole, after.
 	known := flags.known && restart_pending(s) < 0
 	if flags.data && !flags.adopt {
 		mine = store_range(&n.store, lo, hi)
@@ -1365,8 +1225,6 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	if store_misses(&n.store) != missed {
 		return
 	}
-	// A window of limited size goes before whatever else is queued, as a whole scope may be, being sent to one brought
-	// level: it is small, and someone is waiting to see it. Not one that replaces another, whose tasks must go first.
 	first := limit > 0 && limit <= HURRY_LIMIT && flags.data && len(s.hurried) < 64
 	for w in s.watches {
 		first &&= w.id != id
@@ -1377,12 +1235,8 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	for t in s.first[s.first_head:] {
 		first &&= t.kind != .Synced || t.watch != id
 	}
-	// What this asks its own peers for, as an interest. One asked for again just as it stands stays as it is, told to
-	// nobody again: else a watch asked for over and over, as anyone may, would say Unwatch and Watch to every peer each time.
 	interested := s.role == .Open || n.keys == nil
 	up := Watch{id = id, lo = asked[0], hi = asked[1], data = flags.data, live = flags.live, counts = flags.counts}
-	// What a relay asks for is live text: data it has, as it is given it. And what a full replica is brought level by is
-	// sent anyway, and a window that is all of a range has no bounds to learn: asked for, it would be sent twice.
 	up.data &&= n.keys != nil && !(n.full && limit == 0)
 	kept: ^Interest
 	if interested {
@@ -1405,10 +1259,8 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	}
 	w := Watch{id = id, lo = lo, hi = hi, data = flags.data, live = flags.live, counts = flags.counts, compare = recon.id}
 	append(&s.watches, w)
-	// What is being typed there goes once the pipe has room; of a row it has yet to be sent, again once it is (emit_row).
 	s.typing_due ||= w.live && len(n.typing) > 0
 
-	// Data interests spread outward from clients, and live ones through relays.
 	settled := true
 	if kept != nil {
 		settled = interest_sure(n, kept)
@@ -1435,16 +1287,8 @@ on_watch :: proc(s: ^Session, r: ^Reader) {
 	}
 }
 
-// The most a window may be limited to, and be hurried: what a client shows at once is no more.
 HURRY_LIMIT :: 1024
 
-// Queues tasks after all others; or, of a watch hurried, in `first`, which is done before them, and before the rest of
-// one of them under way, which goes on after: in its own order, so that what a watch hurried is owed goes before what
-// is said once it has been. A Fill is not queued where one still to come will send all of its range, as it is when it
-// is sent (fill_covers): comparing a range over and over, or being asked for it over and over, while what was found to
-// be lacking is still on its way, would queue it over and over. That one goes before whatever is queued now, after it,
-// in its queue, so what is said of a watch after this is still said after those rows. (It may be owed to another
-// watch, or none: then the watch is only compared again, if it is, and found to lack nothing more than is queued.)
 @(private)
 queue :: proc(s: ^Session, first: bool, tasks: ..Task) {
 	list := &s.first if first else &s.tasks
@@ -1466,9 +1310,6 @@ queue :: proc(s: ^Session, first: bool, tasks: ..Task) {
 	}
 }
 
-// A Fill was put in its queue at `at`: it is one of those still to come, in `fills` and in the index. Only once it is
-// in its place: the index may be made again here (fill_index), from `fills`, and would take a place not yet filled for
-// one done, and pass over it from then on (fills_pending).
 @(private)
 fill_listed :: proc(s: ^Session, first: bool, at: int) {
 	t := (s.first if first else s.tasks)[at]
@@ -1476,8 +1317,6 @@ fill_listed :: proc(s: ^Session, first: bool, at: int) {
 	fill_index_put(s, first, at, t.lo, t.hi)
 }
 
-// Where a task was queued: believed only while the task there is still to be done, and is the one it was. So what a
-// step undone took back is not believed, nor what was done since.
 @(private)
 Queued :: struct {
 	first: bool,
@@ -1493,10 +1332,6 @@ queued_task :: proc(s: ^Session, q: Queued) -> ^Task {
 	return &list[q.at] if q.at >= head && q.at < len(list) else nil
 }
 
-// Compares afresh what a watch covers, but what a Fill still to come for it will send as it is then, to its end: that
-// need not be, as comparing it while it is still on its way would only find it lacking, and queue it again. What says
-// the watch is level is queued after that Fill already. (A Fill for another watch says nothing of this one, nor is
-// what says this one is level queued after it.)
 @(private)
 recon_unfilled :: proc(s: ^Session, w: ^Watch) {
 	n := s.node
@@ -1514,11 +1349,6 @@ recon_unfilled :: proc(s: ^Session, w: ^Watch) {
 	}
 }
 
-// Whether a Row task still to come will send this row whole, as it is when it is sent, whoever asked: then it is not
-// queued again, as being asked for it over and over, while it is still on its way, would have it queued over and over.
-// One begun has sent some of it as it was then, and is not counted on for the rest. Of what goes first, only what goes
-// first counts: what goes after it would come after what says a window is level; and none that goes before what says a
-// window begins again (restart_pending). (What a Fill still to come will send is a range: see fill_covers.)
 @(private)
 row_queued :: proc(s: ^Session, row: Id, first: bool) -> bool {
 	barrier := restart_pending(s)
@@ -1532,7 +1362,6 @@ row_queued :: proc(s: ^Session, row: Id, first: bool) -> bool {
 	return false
 }
 
-// Sends a row whole, unless a Row task still to come will.
 @(private)
 push_row :: proc(s: ^Session, row: Id, first: bool, peer := false) {
 	if !row_queued(s, row, first) {
@@ -1540,20 +1369,12 @@ push_row :: proc(s: ^Session, row: Id, first: bool, peer := false) {
 	}
 }
 
-// Where in `tasks` the last Synced that says a window begins again is, while it is still to be said; else -1. Until it
-// is, what goes before it, everything in `first` and what is before it in `tasks`, is no part of what that window is
-// shown after it, which begins with nothing: nothing queued since may count on that to send what it would. (Only resync
-// says a window begins again, all of a client's windows at once.)
 @(private)
 restart_pending :: proc(s: ^Session) -> int {
 	r := s.restart_at
 	return r if r >= s.task_head && r < len(s.tasks) && s.tasks[r].kind == .Synced && s.tasks[r].restart else -1
 }
 
-// A Synced that says a window begins again was put in `tasks` at `at`: the Fills of the index, all before it, count for
-// nothing queued after (restart_pending), and are let go of; by the time it is said, they are done. So, while it is
-// still to be said, the index holds only Fills queued after it (and in `first`, which fill_covers passes over): the
-// index made again (fill_index) passes over those before it too.
 @(private)
 restart_begun :: proc(s: ^Session, at: int) {
 	s.restart_at = at
@@ -1561,15 +1382,12 @@ restart_begun :: proc(s: ^Session, at: int) {
 		for &t in s.fill_index {
 			if avl.len(&t) > 0 {
 				avl.destroy(&t, false)
-				s.fill_gen += 1 // a step undone puts them back
+				s.fill_gen += 1
 			}
 		}
 	}
 }
 
-// What says a window begins again, and the Fill after it that says the window over. Not through queue, which would find
-// what was queued before to send it: that goes before what says the window begins again, and is no part of what it is
-// shown after. But it is one of the Fills still to come, after it, that what is asked for later may count on.
 @(private)
 queue_begun_again :: proc(s: ^Session, watch: u64, lo, hi: Key) {
 	append(&s.tasks, Task{kind = .Synced, watch = watch, lo = lo, hi = hi, restart = true})
@@ -1578,7 +1396,6 @@ queue_begun_again :: proc(s: ^Session, watch: u64, lo, hi: Key) {
 	fill_listed(s, false, len(s.tasks) - 1)
 }
 
-// Where Fills were queued, of those not yet done: they are done in order, so those done are those before the first not.
 @(private)
 fills_pending :: proc(s: ^Session, first: bool) -> []int {
 	fills, head := &s.fills[int(first)], &s.fills_head[int(first)]
@@ -1591,16 +1408,10 @@ fills_pending :: proc(s: ^Session, first: bool) -> []int {
 	return fills[head^:]
 }
 
-// The Fills of a queue still to come, by where each begins, for whether one will send all of a range, however many there
-// are. None in the index lies within another but the one under way, which has gone on from where it began: one that
-// lies within one queued after it is let go of, since that is done after it, and one within one queued before it is not
-// queued at all (queue). So of those that begin at or before a key, the one that begins last ends last, and one look
-// finds whether any holds a range. What is done, or was taken back, is let go of as it is come upon. Kept beside
-// `fills`, and made again from them where a step undone takes back one that another was let go of for.
 @(private)
 Fill_Entry :: struct {
-	lo, hi: Key, // as queued
-	at:     int, // in its queue
+	lo, hi: Key,
+	at:     int,
 }
 
 @(private)
@@ -1617,7 +1428,6 @@ fill_index :: proc(s: ^Session, first: bool) -> ^avl.Tree(Fill_Entry) {
 		}
 		s.fill_ready = true
 	}
-	// Made again only of the queue looked at: the other's, when it is (so that looking at one costs what it holds).
 	which := int(first)
 	if s.fill_stale[which] {
 		barrier := restart_pending(s)
@@ -1625,7 +1435,7 @@ fill_index :: proc(s: ^Session, first: bool) -> ^avl.Tree(Fill_Entry) {
 		avl.destroy(&s.fill_index[which], false)
 		for at in fills_pending(s, first) {
 			if barrier >= 0 && (first || at <= barrier) {
-				continue // before what says a window begins again: see restart_pending
+				continue
 			}
 			if t := queued_task(s, {first, at}); t != nil && t.kind == .Fill {
 				fill_index_put(s, first, at, t.lo, t.hi)
@@ -1635,7 +1445,6 @@ fill_index :: proc(s: ^Session, first: bool) -> ^avl.Tree(Fill_Entry) {
 	return &s.fill_index[which]
 }
 
-// An entry's Fill, if it is still to be done and is the one it was: as queued, or, under way, gone on from there.
 @(private)
 fill_entry_task :: proc(s: ^Session, first: bool, e: Fill_Entry, head: int) -> ^Task {
 	t := queued_task(s, {first, e.at})
@@ -1645,10 +1454,6 @@ fill_entry_task :: proc(s: ^Session, first: bool, e: Fill_Entry, head: int) -> ^
 	return t
 }
 
-// Goes over the index from `lo`: back from the last that begins at or before it, or on from the first that begins at or
-// after it. Through the tree's own ways: something is put where `lo` would be, at no place in a queue, and taken out
-// again as soon as the way from it is had. Should that not be had, nothing is gone over: then no Fill is found to send
-// a range, and one is queued that need not have been, but none is ever taken to send what it does not.
 @(private)
 fill_walk :: proc(tree: ^avl.Tree(Fill_Entry), lo: Key, after: bool) -> (it: avl.Iterator(Fill_Entry)) {
 	at, _, err := avl.find_or_insert(tree, Fill_Entry{lo = lo, at = -1 if after else max(int)})
@@ -1661,11 +1466,8 @@ fill_walk :: proc(tree: ^avl.Tree(Fill_Entry), lo: Key, after: bool) -> (it: avl
 	return
 }
 
-// Whether a Fill still to come will send all of a range, as it is when it is sent. Of what goes first, only what goes
-// first counts, as for a row.
 @(private)
 fill_covers :: proc(s: ^Session, lo, hi: Key, first: bool) -> bool {
-	// Nor any that goes before what says a window begins again, while that is still to be said: in `first`, all of them.
 	barrier := restart_pending(s)
 	for which in ([]bool{true, false} if !first else []bool{true}) {
 		if which && barrier >= 0 {
@@ -1675,26 +1477,24 @@ fill_covers :: proc(s: ^Session, lo, hi: Key, first: bool) -> bool {
 		head := s.first_head if which else s.task_head
 		list := s.first[:] if which else s.tasks[:]
 		if head > barrier && head < len(list) && list[head].kind == .Fill && !key_less(lo, list[head].lo) && !key_less(list[head].hi, hi) {
-			return true // the one under way, from as far as it has gone
+			return true
 		}
 		it := fill_walk(tree, lo, after = false)
 		for node in avl.iterator_next(&it) {
 			e := node.value
 			if fill_entry_task(s, which, e, head) == nil {
-				avl.iterator_remove(&it) // done, or taken back
+				avl.iterator_remove(&it)
 			} else if e.at != head {
 				if !key_less(e.hi, hi) {
 					return true
 				}
-				break // of those before it, none ends later
+				break
 			}
 		}
 	}
 	return false
 }
 
-// A Fill queued, as fill_covers found none to send all of it: of those that begin within it, those that end within it
-// are let go of, being done before it.
 @(private)
 fill_index_put :: proc(s: ^Session, first: bool, at: int, lo, hi: Key) {
 	tree := fill_index(s, first)
@@ -1704,23 +1504,19 @@ fill_index_put :: proc(s: ^Session, first: bool, at: int, lo, hi: Key) {
 		e := node.value
 		if fill_entry_task(s, first, e, head) == nil {
 			avl.iterator_remove(&it)
-		} else if e.at != head && e.at != at { // nor this one, put in already if the index was made again from `fills`
+		} else if e.at != head && e.at != at {
 			if key_less(hi, e.hi) {
-				break // nor any after it
+				break
 			}
 			avl.iterator_remove(&it)
 			s.fill_gen += 1
 		}
 	}
-	// One left of a Fill taken back from the same place, beginning at the same key, is this one now.
 	if node, inserted, _ := avl.find_or_insert(tree, Fill_Entry{lo, hi, at}); node != nil && !inserted {
 		node.value.hi = hi
 	}
 }
 
-// Lets go of what was done of a queue still being added to, once it is most of it: a queue drained a turn at a time
-// while more is asked is seldom idle, and until it is, all it ever held is held, and what said where each task was.
-// What is still to do moves to the front, and what says where it is (`queued`, `fills`, the index, `restart_at`) with it.
 @(private)
 tasks_compact :: proc(s: ^Session, first: bool) {
 	list := &s.first if first else &s.tasks
@@ -1742,12 +1538,12 @@ tasks_compact :: proc(s: ^Session, first: bool) {
 	}
 	resize(fills, kept)
 	fills_head^ = 0
-	s.fill_stale[int(first)] ||= s.fill_ready // the index says where each was: made again from `fills` (fill_index)
+	s.fill_stale[int(first)] ||= s.fill_ready
 	if !first {
 		s.restart_at = s.restart_at - n if s.restart_at >= n else -1
 	}
 	gone := make([dynamic]Id, context.temp_allocator)
-	queued := &s.queued[int(first)] // its own, not the other queue's: so a compaction costs what its queue holds
+	queued := &s.queued[int(first)]
 	for row, &q in queued {
 		tasks_compact_work += 1
 		if q.at < n {
@@ -1761,11 +1557,9 @@ tasks_compact :: proc(s: ^Session, first: bool) {
 	}
 }
 
-// What tasks_compact has looked at, ever, of this thread's sessions: so that a test counts its work, not its time.
 @(private, thread_local)
 tasks_compact_work: int
 
-// A task is done, of whichever queue it was.
 @(private)
 task_done :: proc(s: ^Session) {
 	if s.in_first {
@@ -1781,13 +1575,11 @@ task_done :: proc(s: ^Session) {
 	}
 }
 
-// What is queued and yet to do, of both queues.
 @(private)
 tasks_pending :: proc(s: ^Session) -> int {
 	return len(s.tasks) - s.task_head + len(s.first) - s.first_head
 }
 
-// Nothing is queued.
 @(private)
 tasks_idle :: proc(s: ^Session) -> bool {
 	return s.task_head == len(s.tasks) && s.first_head == len(s.first)
@@ -1803,13 +1595,10 @@ on_unwatch :: proc(s: ^Session, id: u64, kept: ^Interest = nil) {
 	for w, i in s.watches {
 		if w.id == id {
 			unordered_remove(&s.watches, i)
-			// What a relay was keeping of live text for it may have been of this watch, which is no more: it goes.
-			// What still matters of it comes once sealed. Not for a watch only now asked for, which was none.
 			live_owed_clear(s)
 			break
 		}
 	}
-	// What was queued for it is owed to it no longer: nor to what may come by its name.
 	for which in 0 ..< 2 {
 		for at in fills_pending(s, which == 1) {
 			if t := queued_task(s, {which == 1, at}); t != nil && t.kind == .Fill && t.watch == id {
@@ -1817,7 +1606,6 @@ on_unwatch :: proc(s: ^Session, id: u64, kept: ^Interest = nil) {
 			}
 		}
 	}
-	// What was hurried of it goes on first; what may replace it is not hurried for it.
 	if i, found := slice.linear_search(s.hurried[:], id); found {
 		ordered_remove(&s.hurried, i)
 	}
@@ -1838,9 +1626,7 @@ on_synced :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
 	id := read_varint(r)
 	if id < INTEREST {
-		// One becoming partial watches whole, whichever end dialled: the other does not, for it says it is not full.
 		if !s.initiator && !n.becoming {
-			// The dialler has compared everything and sent what this end lacked: this end is level too.
 			flags := Synced_Flags(read_u8(r))
 			_, _ = read_key(r), read_key(r)
 			_, _ = read_varint(r), read_varint(r)
@@ -1861,7 +1647,6 @@ on_synced :: proc(s: ^Session, r: ^Reader) {
 			}
 			scope := Scope(id % ROOT)
 			if flags.denied {
-				// Not held there, and so not level there: never level, on this session, in what it holds keys for.
 				for x, i in s.roots {
 					if x == scope {
 						ordered_remove(&s.roots, i)
@@ -1869,8 +1654,6 @@ on_synced :: proc(s: ^Session, r: ^Reader) {
 					}
 				}
 			}
-			// Said again, as a peer that compares all it is watched for afresh says it, it is not one more brought
-			// level: the others are still to be.
 			if slice.contains(s.roots_level[:], scope) {
 				return
 			}
@@ -1885,7 +1668,7 @@ on_synced :: proc(s: ^Session, r: ^Reader) {
 	lo, hi := read_key(r), read_key(r)
 	before, after := read_count31(r), read_count31(r)
 	if r.bad || !interest_asked(s, id, lo, hi, flags) {
-		return // nobody else's to say: not believed, nor passed on
+		return
 	}
 	if !flags.denied {
 		interest_bound(s, id, lo, hi, before, after)
@@ -1899,9 +1682,6 @@ on_synced :: proc(s: ^Session, r: ^Reader) {
 	}
 }
 
-// Whether a client has gone on from a watch of its own, as it does a page at a time: on below, with a page that ends where
-// this one begins, and above, with one that begins where this one ends. A window is not cut short on a side it has gone
-// on from, by what anyone says: what lay between would be in neither page.
 @(private)
 extended :: proc(s: ^Session, w: Watch) -> (below, above: bool) {
 	for x in s.watches {
@@ -1913,8 +1693,6 @@ extended :: proc(s: ^Session, w: Watch) -> (below, above: bool) {
 	return
 }
 
-// Whether a peer's report of a limited window is backed by the relay, covers the whole asked range, matches the already
-// bounded range (for a peer asked with limit == 0), or is confirmed by at least the asked number of rows held locally.
 @(private)
 report_confirmed :: proc(n: ^Node, it: ^Interest, r: Report, repeated: bool) -> bool {
 	if r.relay || repeated || it.asked_limit == 0 || (r.lo == it.asked_lo && r.hi == it.asked_hi) || (it.limit == 0 && r.lo == it.watch.lo && r.hi == it.watch.hi) {
@@ -1923,8 +1701,6 @@ report_confirmed :: proc(n: ^Node, it: ^Interest, r: Report, repeated: bool) -> 
 	return store_range(&n.store, r.lo, r.hi).count >= int(it.asked_limit)
 }
 
-// The span confirmed by reports: relay reports when any exist, otherwise the widest confirmed narrowed span
-// (falling back to un-narrowed reports if none narrowed).
 @(private)
 interest_span :: proc(it: ^Interest) -> (lo, hi: Key, ok: bool) {
 	if len(it.reports) == 0 {
@@ -1957,9 +1733,6 @@ interest_span :: proc(it: ^Interest) -> (lo, hi: Key, ok: bool) {
 	return
 }
 
-// Applies confirmed peer reports to a client's watch: narrowing or widening a limited watch to the relay's or widest
-// confirmed bound (clamped to the watch's initial local bound), queuing Fill for any newly exposed strip on widening,
-// locking `it.limit` once no upstreams remain owed (`final`), and updating what lies beyond it.
 @(private)
 interest_apply :: proc(n: ^Node, it: ^Interest, to: ^Session, w: ^Watch, final: bool) {
 	if it.limit > 0 {
@@ -1991,9 +1764,6 @@ interest_apply :: proc(n: ^Node, it: ^Interest, to: ^Session, w: ^Watch, final: 
 	interest_beyond(n, it, w)
 }
 
-// A full replica has said what a client's window spans and what lies beyond it. A watch asked without a limit is never
-// narrowed below what was asked; a limited one requires the relay or local rows to confirm any narrowing, applying the
-// relay's or widest confirmed bound on each report (and locking it only once every owed replica has answered).
 @(private)
 interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 	n := s.node
@@ -2005,8 +1775,6 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 		if to == nil {
 			return
 		}
-		// Asked without a limit, no peer may narrow or shift the range. Asked with one, only the moving edge may move
-		// inward, within the range asked for.
 		if it.asked_limit == 0 {
 			if lo != it.asked_lo || hi != it.asked_hi {
 				return
@@ -2020,8 +1788,6 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 				return
 			}
 		}
-		// Whatever it says, a window closes only to where it meets what was said: if that would leave nothing, it says
-		// nothing of this window, and is not believed.
 		for w in to.watches {
 			if w.id == it.watch.id && w.data {
 				meet_lo := lo if key_less(w.lo, lo) else w.lo
@@ -2037,8 +1803,6 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 				mine = &r
 			}
 		}
-		// Once a peer has reported its span, it does not narrow or shift that span on later count updates. A peer asked
-		// after the window was already bounded was asked without a limit, and must match that bound.
 		if mine != nil && (lo != mine.lo || hi != mine.hi) {
 			return
 		}
@@ -2049,9 +1813,6 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 		if !report_confirmed(n, &it, said, mine != nil) {
 			return
 		}
-		// On a side its client has gone on from, a window is not cut short: an answer of less than it, to its asking with
-		// a limit, is not taken for it, and it is asked for again, once, whole, as a range; and any other of less than it,
-		// which nobody asked as it was asked would say, is not believed.
 		for w in to.watches {
 			if w.id != it.watch.id || !w.data {
 				continue
@@ -2061,7 +1822,7 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 				if it.asked_limit > 0 && slice.contains(s.owed[:], id) {
 					it.watch.lo, it.watch.hi, it.limit = w.lo, w.hi, 0
 					interest_renew(n, &it)
-					append(&to.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi}) // not settled
+					append(&to.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi})
 				}
 				return
 			}
@@ -2074,7 +1835,7 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 		owed_here := slice.contains(s.owed[:], id)
 		still_waiting := it.waiting - (1 if owed_here else 0)
 		if owed_here && still_waiting == 0 {
-			return // on_synced calls interest_settled immediately next, applying with final = true
+			return
 		}
 		for &w in to.watches {
 			if w.id != it.watch.id || !w.data {
@@ -2082,7 +1843,6 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 			}
 			was := w
 			interest_apply(n, &it, to, &w, final = still_waiting == 0)
-			// If nothing visible changed (including ignored count updates from a read-only or non-relay peer), say nothing again.
 			unchanged := w.lo == was.lo && w.hi == was.hi && w.far == was.far && w.far_before == was.far_before && w.far_after == was.far_after
 			ready := w.settled if still_waiting == 0 else w.level
 			if ready && !unchanged {
@@ -2092,9 +1852,6 @@ interest_bound :: proc(s: ^Session, id: u64, lo, hi: Key, before, after: int) {
 	}
 }
 
-// What lies beyond a window, from all that has been reported of it. Relay reports win when present; otherwise only peers
-// holding Write in the scope contribute counts (combined by max), with read-only peers' counts ignored. Always clamped
-// to list edges and local rows.
 @(private)
 interest_beyond :: proc(n: ^Node, it: ^Interest, w: ^Watch) {
 	w.far, w.far_before, w.far_after = false, 0, 0
@@ -2120,7 +1877,6 @@ interest_beyond :: proc(n: ^Node, it: ^Interest, w: ^Watch) {
 				continue
 			}
 		}
-		// Of what it said lay beyond, what the window shows is not; and what lies between is.
 		before := r.before - store_range(&n.store, w.lo, r.lo).count if key_less(w.lo, r.lo) else r.before + store_range(&n.store, r.lo, w.lo).count
 		after := r.after - store_range(&n.store, r.hi, w.hi).count if key_less(r.hi, w.hi) else r.after + store_range(&n.store, w.hi, r.hi).count
 		w.far = true
@@ -2134,7 +1890,6 @@ interest_beyond :: proc(n: ^Node, it: ^Interest, w: ^Watch) {
 	w.far_after = 0 if !key_less(w.hi, list_hi(list)) else max(w.far_after, local_after)
 }
 
-// Entries of the list before and after a watched range.
 @(private)
 watch_beyond :: proc(n: ^Node, w: ^Watch) -> (before, after: int) {
 	if w.far {
@@ -2144,11 +1899,6 @@ watch_beyond :: proc(n: ^Node, w: ^Watch) -> (before, after: int) {
 	return store_range(&n.store, list_lo(list), w.lo).count, store_range(&n.store, w.hi, list_hi(list)).count
 }
 
-// A local client's window of limited size, while a full replica asked to bound it has yet to answer, is what is held:
-// and what is held may be growing fast, as while this replica is brought level, and would carry the window, and all
-// that the client is sent, far past its size. So, once per burst, one twice its size is bounded again, as when it was
-// asked for, and the client told, as it is when a full replica answers. Not otherwise: one that has an answer, or
-// waits for none, grows with its list.
 @(private)
 bound_windows :: proc(s: ^Session) {
 	n := s.node
@@ -2158,19 +1908,16 @@ bound_windows :: proc(s: ^Session) {
 	missed := store_misses(&n.store)
 	bounds, moved := windows_bounded(s, level = true)
 	if store_misses(&n.store) != missed {
-		return // read before anything is done: to be done again
+		return
 	}
 	for &w, i in s.watches {
 		if moved[i] {
 			w.lo, w.hi = bounds[i][0], bounds[i][1]
-			// Not settled: it waits for an answer, though what it was said before may not have been told it yet.
 			append(&s.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi})
 		}
 	}
 }
 
-// Where a local client's windows of limited size, waiting for an answer, would be bounded again, if they span more
-// than twice their size (and, with `level`, only those level with it): read, not changed.
 @(private)
 windows_bounded :: proc(s: ^Session, level: bool) -> (bounds: [][2]Key, moved: []bool) {
 	n := s.node
@@ -2207,7 +1954,6 @@ windows_bounded :: proc(s: ^Session, level: bool) -> (bounds: [][2]Key, moved: [
 	return
 }
 
-// Once per burst of changes, however many there were.
 @(private)
 tell_counts :: proc(s: ^Session) {
 	missed := store_misses(&s.node.store)
@@ -2218,7 +1964,7 @@ tell_counts :: proc(s: ^Session) {
 		}
 	}
 	if store_misses(&s.node.store) != missed {
-		return // read before anything is done: to be done again
+		return
 	}
 	for &w, i in s.watches {
 		if !w.counts || !w.level || w.far || .Read not_in session_rights(s, key_scope(w.lo)) {
@@ -2232,7 +1978,6 @@ tell_counts :: proc(s: ^Session) {
 	}
 }
 
-// One fewer peer stands between a client's window and being settled.
 @(private)
 interest_settled :: proc(n: ^Node, id: u64) {
 	for &it in n.interests {
@@ -2250,8 +1995,6 @@ interest_settled :: proc(n: ^Node, id: u64) {
 			}
 		}
 		wanted_tell(n, &it)
-		// Settled if a full replica has said so; otherwise none can be reached, and what is here is all there is, as
-		// is said.
 		for w in to.watches {
 			if w.id == it.watch.id {
 				append(&to.tasks, Task{kind = .Synced, watch = w.id, lo = w.lo, hi = w.hi, settled = interest_sure(n, &it)})
@@ -2260,8 +2003,6 @@ interest_settled :: proc(n: ^Node, id: u64) {
 	}
 }
 
-// Whether a peer may say how an interest stands: a full replica asked for its data, and still owing an answer or having
-// answered before, of a range within the scope asked about.
 @(private)
 interest_asked :: proc(s: ^Session, id: u64, lo, hi: Key, flags: Synced_Flags) -> bool {
 	if !s.peer_full || flags.restart || !(flags.settled || flags.denied) {
@@ -2274,7 +2015,6 @@ interest_asked :: proc(s: ^Session, id: u64, lo, hi: Key, flags: Synced_Flags) -
 		if flags.denied {
 			return slice.contains(s.owed[:], id)
 		}
-		// Of what was asked for, and some of it: whatever it says, the window closes only to where they meet.
 		scope := key_scope(it.watch.lo)
 		if !it.watch.data || !key_less(lo, hi) || key_scope(lo) != scope || key_less(scope_hi(scope), hi) {
 			return false
@@ -2294,11 +2034,9 @@ interest_asked :: proc(s: ^Session, id: u64, lo, hi: Key, flags: Synced_Flags) -
 		}
 		return false
 	}
-	return slice.contains(s.owed[:], id) // one let go of since, whose debt is still to be cleared
+	return slice.contains(s.owed[:], id)
 }
 
-// Whether another full replica has confirmed what an interest asks for, and every one asked has answered; or it asks for
-// nothing that only one could confirm. A full replica that reaches none, for its scope, is the one that confirms it.
 @(private)
 interest_sure :: proc(n: ^Node, it: ^Interest) -> bool {
 	if it.waiting > 0 {
@@ -2313,23 +2051,21 @@ range_has :: proc(w: ^Watch, key: Key) -> bool {
 	return key_cmp(&w.lo, &key) <= 0 && key_cmp(&key, &w.hi) < 0
 }
 
-// ---------------------------------------------------------------- reconciling
-
 @(private)
 Part :: enum u8 {
 	Skip  = 0,
-	Print = 1, // count, fingerprint
-	List  = 2, // every key in the part, each with half a fingerprint
+	Print = 1,
+	List  = 2,
 }
 
 @(private)
 Recon_Writer :: struct {
 	s:     ^Session,
-	id:    u64, // as it is called
-	watch: u64, // of the owner, the watch it compares
-	owner: bool, // this end answers the watch
-	buf:   [dynamic]byte, // temporary
-	skip:  Key, // pending skip, up to here
+	id:    u64,
+	watch: u64,
+	owner: bool,
+	buf:   [dynamic]byte,
+	skip:  Key,
 	skips: bool,
 }
 
@@ -2342,7 +2078,6 @@ recon_begin :: proc(s: ^Session, id: u64, owner: bool, lo: Key) -> (w: Recon_Wri
 	return
 }
 
-// Adjacent skips merge, and trailing ones are implied.
 @(private)
 recon_part :: proc(w: ^Recon_Writer, hi: Key, part: Part) {
 	if part == .Skip {
@@ -2367,8 +2102,6 @@ recon_print :: proc(w: ^Recon_Writer, hi: Key, sum: Sum) {
 
 @(private)
 recon_end :: proc(w: ^Recon_Writer) {
-	// No more owed replies than a peer may have watches, each with a comparison of it under way: a watcher that asks
-	// and asks, and never replies, would have them grow without end, and each reply gone over them.
 	if w.owner && len(w.s.said_names) - len(w.s.heard_names) >= MAX_INTERESTS {
 		session_fail(w.s, .Malformed)
 		return
@@ -2378,11 +2111,10 @@ recon_end :: proc(w: ^Recon_Writer) {
 	append(&w.s.out, ..w.buf[:])
 	frame_end(&w.s.out, at)
 	if w.owner {
-		append(&w.s.said_names, w.id) // which the watcher always replies to
+		append(&w.s.said_names, w.id)
 	}
 }
 
-// Describes a range where the sides may differ: by listing it, or by fingerprints of its sixteenths.
 @(private)
 recon_describe :: proc(w: ^Recon_Writer, lo, hi: Key, mine: Sum) {
 	n := w.s.node
@@ -2410,7 +2142,6 @@ recon_describe :: proc(w: ^Recon_Writer, lo, hi: Key, mine: Sum) {
 	}
 }
 
-// Opens the comparison of a watched range, from the side that owns the data. What it is called, for the watch to keep.
 @(private)
 recon_start :: proc(s: ^Session, watch: u64, lo, hi: Key, theirs: Sum, mine: Sum) -> (name: u64) {
 	w := recon_prepare(s, watch, lo, hi, theirs, mine)
@@ -2418,9 +2149,6 @@ recon_start :: proc(s: ^Session, watch: u64, lo, hi: Key, theirs: Sum, mine: Sum
 	return w.id
 }
 
-// What recon_start reads, read; recon_finish does what it does. A comparison is called by a name of its own, not the
-// watch's, which the watcher's replies say again: so that one begun again, as a watch is asked for again, is not taken
-// to be answered by what was said of the one before, still on its way (see on_recon). The watch keeps the name.
 @(private)
 recon_prepare :: proc(s: ^Session, watch: u64, lo, hi: Key, theirs: Sum, mine: Sum) -> (w: Recon_Writer) {
 	s.compares += 1
@@ -2435,13 +2163,11 @@ recon_prepare :: proc(s: ^Session, watch: u64, lo, hi: Key, theirs: Sum, mine: S
 @(private)
 recon_finish :: proc(w: ^Recon_Writer, lo, hi: Key, theirs: Sum) {
 	if theirs.count == 0 {
-		// Nothing to compare, only to send.
 		queue(w.s, w.owner && hurried(w.s, w.watch), {kind = .Fill, watch = w.watch, owed = w.owner, lo = lo, hi = hi, peer = true})
 	}
 	recon_end(w)
 }
 
-// The id's low bit says whether the sender owns the watched data (it answers a watch) or watches.
 @(private)
 on_recon :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
@@ -2449,8 +2175,6 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	name, owner_sent := tag >> 1, tag & 1 == 1
 	lo := read_key(r)
 	scope := key_scope(lo)
-	// A reply is had, whatever becomes of it: one owed no longer, though what it says may not be heeded. Only of a name
-	// this end said and has yet to have a reply to: anything else is nobody's, and goes for nothing.
 	if !r.bad && !owner_sent {
 		said, heard := 0, 0
 		for x in s.said_names {
@@ -2467,11 +2191,8 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	if r.bad || .Read not_in session_rights(s, scope) {
 		return
 	}
-	// A reply to this end's comparison is of the watch that compares by that name: none, if the watch was asked for
-	// again since, or let go of, and then the reply is of what was asked before, and goes for nothing. (Of the other's,
-	// what this end says is called as the other called it, and what it queues is owed to nothing.)
 	id := name
-	asked := lo // how far what is compared may go
+	asked := lo
 	if !owner_sent {
 		found := false
 		for w in s.watches {
@@ -2483,8 +2204,6 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 			return
 		}
 	} else {
-		// Of the other's, only what this end asked it for: of anything else it says nothing, but that it is level, as
-		// it always replies, though the comparison may be of a watch let go of since. Nor of more than that, at the end.
 		asked = asked_of(s, lo)
 		if !key_less(lo, asked) {
 			out := recon_begin(s, name, false, lo)
@@ -2492,12 +2211,9 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 			return
 		}
 	}
-	// What answers a watch hurried goes first, as all it asked for did.
 	s.hurrying = !owner_sent && hurried(s, id)
 	defer s.hurrying = false
 	if r.pos == len(r.buf) && !owner_sent {
-		// The watcher agrees with everything: all it asked for is queued before this. The comparison is over, and what
-		// says so again is of nothing.
 		for &w in s.watches {
 			if w.id == id {
 				queue(s, s.hurrying, {kind = .Synced, watch = id, lo = w.lo, hi = w.hi, settled = true, peer = true})
@@ -2509,7 +2225,7 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	out := recon_begin(s, name, !owner_sent, lo)
 	out.watch = id
 	wants := want_begin(s)
-	rest, rests: Key // parts put off until next time
+	rest, rests: Key
 	put_off := false
 	for r.pos < len(r.buf) && !r.bad {
 		hi := read_key(r)
@@ -2518,12 +2234,11 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 			break
 		}
 		if key_less(asked, hi) {
-			recon_pass(r) // beyond what this end asked for: said to be level
+			recon_pass(r)
 			recon_part(&out, hi, .Skip)
 			lo = hi
 			continue
 		}
-		// Put off too, the rest, while much is queued for the peer already: compared now, more would be.
 		if len(out.buf) > RECON_FRAME || s.peer_tasks > TASKS_HELD {
 			if !put_off {
 				put_off = true
@@ -2550,7 +2265,6 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 				push_range(s, lo, hi, id, !owner_sent)
 				recon_part(&out, hi, .Skip)
 			case theirs.count <= LIST_MAX && mine.count > LIST_MAX:
-				// They can name theirs more cheaply than this side can narrow it down.
 				recon_print(&out, hi, mine)
 			case:
 				recon_describe(&out, lo, hi, mine)
@@ -2569,14 +2283,10 @@ on_recon :: proc(s: ^Session, r: ^Reader) {
 	if put_off && key_less(rest, rests) {
 		recon_print(&out, rests, store_range(&n.store, rest, rests))
 	}
-	// Wants precede the reply, so that the reply's acceptance implies their answers.
 	want_send(&wants)
 	recon_end(&out)
 }
 
-// Where the data this end asked a peer for that holds `lo` ends, as far as it goes: `lo` itself if it asked for none.
-// It asks a full replica for whole scopes, as roots; and of a relay, any peer, for what its clients watch, which a
-// full replica is asked for the data of (see interest_send).
 @(private)
 asked_of :: proc(s: ^Session, lo: Key) -> Key {
 	n := s.node
@@ -2595,8 +2305,6 @@ asked_of :: proc(s: ^Session, lo: Key) -> Key {
 	return hi
 }
 
-// Walks their list beside this side's range, sending what they lack and asking for what differs. What they lack is
-// sent for the watch `id`, owed to it if this end answers it, as a range they hold nothing of is (see push_range).
 @(private)
 recon_compare :: proc(s: ^Session, r: ^Reader, wants: ^Wants, scope: Scope, lo, hi: Key, id: u64, owed: bool) {
 	n := s.node
@@ -2604,7 +2312,7 @@ recon_compare :: proc(s: ^Session, r: ^Reader, wants: ^Wants, scope: Scope, lo, 
 	scan := tree_scan(n, n.shelf, lo, hi)
 	mine, have := tree_next(&scan)
 	prev: Key
-	gap := lo // what they did not name begins here: what this side has of it is one range to send, however much
+	gap := lo
 	for _ in 0 ..< count {
 		key := read_key_delta(r, prev)
 		print := read_u64(r)
@@ -2636,16 +2344,11 @@ recon_compare :: proc(s: ^Session, r: ^Reader, wants: ^Wants, scope: Scope, lo, 
 	}
 }
 
-// Sends a range the peer lacks, as it is when it is done, not now: so that what is queued for it is one task, however
-// many rows it has, and none if a Fill still to come will send it, however often it is asked for (see queue). Owed to
-// the peer's watch `watch`, if it is the one that answers it (see `Task`).
 @(private)
 push_range :: proc(s: ^Session, lo, hi: Key, watch: u64, owed: bool) {
 	queue(s, s.hurrying, {kind = .Fill, watch = watch, owed = owed, lo = lo, hi = hi, peer = true})
 }
 
-// Whether a Fill sends a row it reaches: what the peer would keep. A full replica keeps everything; anyone else, what it
-// watches, as it does when the row is sent: what it let go of meanwhile, it is not sent.
 @(private)
 fill_keeps :: proc(s: ^Session, key: Key) -> bool {
 	return s.peer_full || watched(s, key)
@@ -2661,7 +2364,6 @@ watched :: proc(s: ^Session, key: Key) -> bool {
 	return false
 }
 
-// Steps over a part without acting on it. Whether there was anything in it to act on.
 @(private)
 recon_pass :: proc(r: ^Reader) -> bool {
 	switch Part(read_u8(r)) {
@@ -2698,7 +2400,6 @@ want_begin :: proc(s: ^Session, final := false) -> Wants {
 	return {s = s, buf = make([dynamic]byte, context.temp_allocator), final = final}
 }
 
-// "Here is what I hold of this row: send the rest, and ask for what you lack."
 @(private)
 want_row :: proc(w: ^Wants, row: Id) {
 	n := w.s.node
@@ -2714,9 +2415,6 @@ want_row :: proc(w: ^Wants, row: Id) {
 			break
 		}
 	}
-	// Listed only while what waits to be sent stays short of OUT_HIGH: else asked for whole, at a few bytes, so that what
-	// one frame has this end say is never much more than the frame, however many rows it names, or how often, or how
-	// large they are. (What is listed is only what saves sending what this end holds already.)
 	if count > WANT_HELD || len(w.s.out) - w.s.sent + len(w.buf) + count * CELL_LISTED > OUT_HIGH {
 		count = 0
 	}
@@ -2762,16 +2460,12 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
 	final := read_u8(r) == 1
 	counter := want_begin(s, true)
-	// What is asked for while a window is hurried may be what it is owed, which goes before it is said to be level:
-	// and so first, which nothing is the worse for.
 	first := len(s.hurried) > 0
 	rows := read_count(r, 17)
-	// A row named again in the same Want is said of once: else asking for one row over and over would have it queued,
-	// and wanted back, over and over.
 	named := make(map[Id]struct{}, context.temp_allocator)
 	for _ in 0 ..< rows {
 		row := read_pair(r, Id)
-		held := make([]Held, read_count(r, 18), context.temp_allocator) // each a kind, a slot and a stamp
+		held := make([]Held, read_count(r, 18), context.temp_allocator)
 		for &h in held {
 			h.kind = Kind(read_u8(r))
 			h.slot = Slot(read_u8(r))
@@ -2785,15 +2479,13 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 		}
 		named[row] = {}
 		if len(held) == 0 || s.peer_tasks >= TASKS_HELD {
-			// Whole: once, while it is still to be sent; past TASKS_HELD, however many runs of it it lacks.
 			push_row(s, row, first, peer = true)
-		} else if !row_queued(s, row, first) { // else it will be sent whole
+		} else if !row_queued(s, row, first) {
 			keys := make([]Key, len(held), context.temp_allocator)
 			for h, i in held {
 				keys[i] = cell_key(row, h.slot, h.kind, h.stamp)
 			}
 			slice.sort_by(keys, proc(a, b: Key) -> bool {return key_less(a, b)})
-			// What it lacks, as runs of cells: so that no more is queued than it said, whatever the row holds.
 			scan := row_scan(&n.store, row)
 			i := 0
 			run: Task
@@ -2829,8 +2521,6 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 	want_send(&counter)
 }
 
-// ---------------------------------------------------------------- cells
-
 @(private)
 cells_open :: proc(s: ^Session) {
 	if s.cells.start == 0 {
@@ -2848,11 +2538,10 @@ cells_close :: proc(s: ^Session) {
 	}
 }
 
-// Who wrote something, as a local client is told it.
 @(private)
 Author :: struct {
 	device: Key32,
-	as:     string, // owned; whom the device vouched for, or nothing if it was for its own
+	as:     string,
 }
 
 @(private)
@@ -2866,7 +2555,6 @@ author_tell :: proc(s: ^Session, number: u32, device: Key32, subject: []byte) {
 	frame_end(&s.out, at)
 }
 
-// The number a local client knows a cell's author by, told it first if need be.
 @(private)
 session_author :: proc(s: ^Session, c: ^Cell, by: By) -> (number: u32, ok: bool) {
 	device, subject, vouched := cell_author(&s.node.roster, c, by) or_return
@@ -2876,14 +2564,13 @@ session_author :: proc(s: ^Session, c: ^Cell, by: By) -> (number: u32, ok: bool)
 		return number, true
 	}
 	a.as = strings.clone(a.as)
-	s.next_author += 1 // none is this client's own
+	s.next_author += 1
 	number = s.next_author
 	s.authors[a] = number
 	author_tell(s, number, device, subject)
 	return number, true
 }
 
-// Says who the client is, as others will see it.
 @(private)
 authors_tell :: proc(s: ^Session) {
 	n := s.node
@@ -2897,7 +2584,6 @@ authors_tell :: proc(s: ^Session) {
 	author_tell(s, 0, n.keys.device, mine)
 }
 
-// Someone goes by another name: who wrote what is told afresh, with what they wrote.
 @(private)
 authors_renew :: proc(s: ^Session) {
 	if s.wants_authors && s.ready {
@@ -2914,7 +2600,6 @@ authors_clear :: proc(s: ^Session) {
 	clear(&s.authors)
 }
 
-// For whom a local client writes or calls in a scope, if for another than this device belongs to; and whether it may.
 @(private)
 session_as :: proc(s: ^Session, scope: Scope, call := false) -> (as: []byte, ok: bool) {
 	n := s.node
@@ -2923,7 +2608,6 @@ session_as :: proc(s: ^Session, scope: Scope, call := false) -> (as: []byte, ok:
 	if s.as == "" || info == nil || m == nil || s.as == string(m.subject) {
 		return nil, true
 	}
-	// Where nobody could tell, nothing is said. Where they are told, it must be so.
 	if !call && .Signed not_in info.flags {
 		return nil, true
 	}
@@ -2934,7 +2618,6 @@ session_as :: proc(s: ^Session, scope: Scope, call := false) -> (as: []byte, ok:
 emit_cell :: proc(s: ^Session, c: ^Cell) {
 	n := s.node
 	if .Read not_in session_rights(s, row_scope(c.row)) {
-		// Not sent, so no acknowledgement to come is for the row as it now is.
 		#reverse for u, i in s.unacked {
 			if u.row == c.row {
 				ordered_remove(&s.unacked, i)
@@ -2958,7 +2641,7 @@ emit_cell :: proc(s: ^Session, c: ^Cell) {
 	if c.kind == .Place && len(n.typing) > 0 {
 		for x in n.typing {
 			if x.row == c.row {
-				s.typing_due = true // moved, perhaps to where the session watches what is typed
+				s.typing_due = true
 				break
 			}
 		}
@@ -2984,8 +2667,6 @@ emit_row :: proc(s: ^Session, row: Id) {
 	typing_owed(s, row)
 }
 
-// Sends a row's cells from `from`, or its first, to before `last`, as many as there is room for, one at least; and if
-// it left off for want of room with a cell still to send, that cell, to go on from.
 @(private)
 emit_run :: proc(s: ^Session, row: Id, from, last: Key) -> (next: Key, more: bool) {
 	first := Key{row[0], row[1], 0, 0, 0}
@@ -3004,7 +2685,6 @@ emit_run :: proc(s: ^Session, row: Id, from, last: Key) -> (next: Key, more: boo
 	return
 }
 
-// Now that it holds the row, what is being typed in it, where it watches.
 @(private)
 typing_owed :: proc(s: ^Session, row: Id) {
 	for x in s.node.typing {
@@ -3018,17 +2698,11 @@ typing_owed :: proc(s: ^Session, row: Id) {
 @(private)
 on_cells :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
-	// Each Cells is numbered after the one before, from 1: else an Ack, which says all up to its number, would say less than
-	// was taken, or name what it refused twice, or what came before an Ack already said.
 	seq := read_varint(r)
 	if r.bad || seq <= s.seq_in {
 		r.bad = true
 		return
 	}
-	// What came before this frame is owed an acknowledgement as far as it is durable, or as far as a sync under way
-	// reaches, whatever this frame adds after it: so held, before this moves seq_in and ack_at on. One durable already is
-	// never given up for one that is not, which would be said only after the next sync, or never while every sync is
-	// overtaken by more; and is acknowledged at the next output, however much more comes before it.
 	if s.seq_in > s.acked_in {
 		f := &n.flight
 		durable := n.synced >= s.ack_at
@@ -3039,10 +2713,10 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		}
 	}
 	cells := make([dynamic]Cell, context.temp_allocator)
-	again: [dynamic]Key // of them, those held already; not in temporary memory, which merging gives back
+	again: [dynamic]Key
 	defer delete(again)
 	row: Id
-	refused := false // a local client's frame with a cell where it may not write: refused whole, as frames are taken
+	refused := false
 	for r.pos < len(r.buf) {
 		c, ok := read_cell(r, row)
 		if !ok {
@@ -3053,7 +2727,6 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 			return
 		}
 		if !stamp_timely(c.stamp, n.now) {
-			// Nobody's fault for certain. Dialling again, until the clocks agree, sets it right.
 			session_fail(s, .Clock)
 			return
 		}
@@ -3065,11 +2738,9 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 				refused = true
 			}
 		} else if _, held := tree_get(&n.store, n.cells, cell_key(c.row, c.slot, c.kind, c.stamp)); held {
-			append(&again, cell_key(c.row, c.slot, c.kind, c.stamp)) // the sender holds it: see node_revealed
-			continue // whatever it says, it goes no further: most often, it came by two roads
+			append(&again, cell_key(c.row, c.slot, c.kind, c.stamp))
+			continue
 		} else if !cell_welcome(s, c) {
-			// Each row once a frame, and once a run of frames, but never across what an acknowledgement owed already says
-			// (ack_prior): that one says it of its own frames, and this of these.
 			if len(s.refused) == s.ack_prior.refused || s.refused[len(s.refused) - 1] != c.row {
 				append(&s.refused, c.row)
 			}
@@ -3082,25 +2753,20 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		append(&cells, c)
 	}
 	if refused {
-		// A scope it may no longer write in, its right having ended as it wrote, or one it never could: a right in one
-		// scope, not the client's. The frame is named in the Ack, by its sequence, and the session goes on, and so does
-		// what it wrote elsewhere. (Error 2 is for a client that may do nothing at all.) Not by its rows, as a peer's
-		// refused rows are: one taken before the right ended may have written them too, and is durable.
 		append(&s.refused_cells, seq)
 		if len(s.refused_cells) > MAX_REFUSED {
-			// More than an Ack may say: ended, to be dialled again, by when the client has heard where it may write.
 			session_fail(s, .Failed)
 			return
 		}
 		s.seq_in = seq
-		s.ack_at = store_tail(&n.store) // as durable as all that came before it
+		s.ack_at = store_tail(&n.store)
 		return
 	}
 	if record_size(cells[:]) > MAX_RECORD {
 		r.bad = true
 		return
 	}
-	stale: [dynamic]Id // not in temporary memory, which merging gives back
+	stale: [dynamic]Id
 	defer delete(stale)
 	n.stale = &stale
 	node_commit(n, cells[:], s, again[:])
@@ -3113,15 +2779,12 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 	}
 	s.seq_in = seq
 	s.ack_at = store_tail(&n.store)
-	// The sender holds something older than this side does, and would not otherwise hear of it.
 	slice.sort_by(stale[:], proc(a, b: Id) -> bool {return a[0] < b[0] || (a[0] == b[0] && a[1] < b[1])})
 	for id in slice.unique(stale[:]) {
-		push_row(s, id, false, peer = true) // once, however often a sender says what is older
+		push_row(s, id, false, peer = true)
 	}
 }
 
-// A cell from a peer must have been allowed to exist. Forgeries, and cells from the far side of a
-// revocation, are dropped without ceremony.
 @(private)
 cell_welcome :: proc(s: ^Session, c: Cell) -> bool {
 	n := s.node
@@ -3137,8 +2800,6 @@ cell_welcome :: proc(s: ^Session, c: Cell) -> bool {
 	c := c
 	cell_lawful(&n.roster, &c) or_return
 	cell_authentic(&n.roster, &c) or_return
-	// Where this node holds the key, garbage cannot win by claiming a late stamp,
-	// and a bundle may absorb only pieces whose stamps its opened body really contains.
 	if n.keys == nil {
 		return true
 	}
@@ -3158,15 +2819,13 @@ on_ack :: proc(s: ^Session, r: ^Reader) {
 		return
 	}
 	if seq > s.seq_out {
-		r.bad = true // what was never sent cannot be durable
+		r.bad = true
 		return
 	}
 	if len(refused) == 0 {
-		s.acked_out = max(s.acked_out, seq) // durable there, all of it
+		s.acked_out = max(s.acked_out, seq)
 		node_level(s)
 	} else {
-		// Something was refused, killed there by what it holds, whenever: not level on this session under these
-		// watches, whatever is acknowledged later. It stays a full replica, and is brought level whole again.
 		s.refused_out = true
 		s.level_at = 0
 	}
@@ -3176,9 +2835,8 @@ on_ack :: proc(s: ^Session, r: ^Reader) {
 	}
 	if done == 0 || ring_lost(&n.events, s.cursor, s.from) {
 		remove_range(&s.unacked, 0, done)
-		return // what was written since is not known
+		return
 	}
-	// A row refused, or written again since, stays until its latest version is acknowledged too.
 	owed := make(map[Id]bool, context.temp_allocator)
 	for row in refused {
 		owed[row] = true
@@ -3186,13 +2844,11 @@ on_ack :: proc(s: ^Session, r: ^Reader) {
 	for v in s.unacked[done:] {
 		owed[v.row] = true
 	}
-	// What fell off the ring since came from there, if anything did: it would not have gone back.
 	for i := max(s.cursor, n.events.first); i < n.events.next; i += 1 {
-		if c := ring_at(&n.events, i); c.origin != s.from { // what came from there does not go back
+		if c := ring_at(&n.events, i); c.origin != s.from {
 			owed[c.row] = true
 		}
 	}
-	// Rows of which something is still to be sent: by a Row or a Cell task, or by a Fill that left off in the midst of one.
 	tasked := make(map[Id]bool, context.temp_allocator)
 	for list in ([][]Task{s.tasks[s.task_head:], s.first[s.first_head:]}) {
 		for t in list {
@@ -3205,8 +2861,6 @@ on_ack :: proc(s: ^Session, r: ^Reader) {
 		switch {
 		case u.row in owed:
 		case u.row in tasked:
-			// Something of it is still to be sent, which is acknowledged in its turn: unless, as of a cell killed since,
-			// it sends nothing, and nothing would then say it is held. So it is offered again once all that is sent.
 			if !slice.contains(s.reoffer[:], u.row) {
 				append(&s.reoffer, u.row)
 			}
@@ -3216,8 +2870,6 @@ on_ack :: proc(s: ^Session, r: ^Reader) {
 	}
 	remove_range(&s.unacked, 0, done)
 }
-
-// ---------------------------------------------------------------- live
 
 LIVE_KIND :: 0x40
 
@@ -3244,17 +2896,14 @@ live_bind :: proc(l: ^Live) -> (b: [33]byte) {
 @(private)
 send_live :: proc(s: ^Session, l: ^Live, whole := false) -> bool {
 	if s.narrowed {
-		return true // dropped, as live text may be: nothing more is said to it until the roster taken is kept
+		return true
 	}
 	if !whole && (len(s.out) - s.sent > OUT_LIVE || len(s.live_owed) > 0) {
-		// No room now: what the node keeps of it is given once there is, and before what else is made then. A relay keeps
-		// none of what is typed, which it cannot read: so it keeps the frame, as it came, for this peer alone, as far as
-		// it may; past that, the piece itself will follow, once sealed.
 		if s.node.keys != nil {
 			return false
 		}
 		if len(s.live_owed) + len(l.body) + 64 > LIVE_OWED {
-			live_owed_clear(s) // this, and what was kept before it, of no use without it: given up
+			live_owed_clear(s)
 			return true
 		}
 		at := frame_begin(&s.live_owed, .Live)
@@ -3283,14 +2932,12 @@ send_live :: proc(s: ^Session, l: ^Live, whole := false) -> bool {
 	return true
 }
 
-// A live frame that came by the lossy way.
 session_datagram :: proc(s: ^Session, bytes: []byte) {
 	r := Reader{buf = bytes}
 	frame := read_bytes(&r)
 	if s.ready && !session_held(s) && len(frame) > 0 && Message(frame[0]) == .Live && read_done(&r) {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		live := Reader{buf = frame[1:]}
-		// A step, where storage may answer "not yet": one that reads what is not at hand is dropped, as any live frame may be.
 		t := store_begin(&s.node.store)
 		on_live(s, &live)
 		store_end(&s.node.store, &t, !store_missed(&s.node.store, &t))
@@ -3328,15 +2975,12 @@ on_live :: proc(s: ^Session, r: ^Reader) {
 			return
 		}
 	} else {
-		// Late is as good as never, and may be a replay. Freshness is judged against this node's
-		// own wall clock, never n.clock, so a future-stamped cell in any scope cannot silence live text.
 		if !stamp_timely(l.stamp, n.now) || l.stamp.time + LIVE_LATE < (max(n.now, LEAP_MS) - LEAP_MS) << 16 {
 			return
 		}
 		if !signed && .Write not_in session_rights(s, scope) {
 			return
 		}
-		// The same frame may arrive by two roads.
 		for salt in n.recent {
 			if salt == l.stamp.salt {
 				return
@@ -3348,13 +2992,13 @@ on_live :: proc(s: ^Session, r: ^Reader) {
 	}
 	places := row_places(&n.store, l.row)
 	if store_misses(&n.store) != missed {
-		return // read before anything is done: to be done again
+		return
 	}
 	if s.role != .Open {
 		n.recent[n.recent_at] = l.stamp.salt
 		n.recent_at = (n.recent_at + 1) % len(n.recent)
 		if n.keys != nil {
-			typing_keep(n, s, &open, false) // for this node's clients, who may not yet hold the row
+			typing_keep(n, s, &open, false)
 		}
 	} else {
 		typing_keep(n, s, &l, true)
@@ -3363,7 +3007,6 @@ on_live :: proc(s: ^Session, r: ^Reader) {
 		if to == s || !to.ready || .Read not_in session_rights(to, scope) || !(live_watched(to, &places) || session_shows(to, l.row)) {
 			continue
 		}
-		// What a full pipe cannot take now it is given whole once it can, as far as this node keeps it.
 		if to.role == .Open {
 			to.typing_due ||= !send_live(to, &open)
 		} else if s.role == .Open || n.keys == nil {
@@ -3372,7 +3015,6 @@ on_live :: proc(s: ^Session, r: ^Reader) {
 	}
 }
 
-// Seals a live frame under its stamp and, in a signed scope, signs it, as a cell is.
 @(private)
 live_seal :: proc(n: ^Node, keys: ^Scope_Keys, signed: bool, l: ^Live) -> bool {
 	if keys == nil || keys.epochs[len(keys.epochs) - 1] == {} {
@@ -3392,7 +3034,6 @@ live_seal :: proc(n: ^Node, keys: ^Scope_Keys, signed: bool, l: ^Live) -> bool {
 	return true
 }
 
-// Checks a live frame as far as this node can, and opens it if it holds the key.
 @(private)
 live_open :: proc(n: ^Node, keys: ^Scope_Keys, signed: bool, l: ^Live) -> bool {
 	bind := live_bind(l)
@@ -3400,7 +3041,6 @@ live_open :: proc(n: ^Node, keys: ^Scope_Keys, signed: bool, l: ^Live) -> bool {
 	if signed {
 		r := Reader{buf = body}
 		author := read_varint(&r)
-		// What is live is now: a right that has ended is none.
 		if r.bad || len(body) - r.pos < SIGNATURE || author >= u64(len(n.roster.members)) {
 			return false
 		}
@@ -3414,7 +3054,6 @@ live_open :: proc(n: ^Node, keys: ^Scope_Keys, signed: bool, l: ^Live) -> bool {
 	if keys == nil {
 		return n.keys == nil
 	}
-	// Only the key of the moment will do: what is live is now.
 	r := Reader{buf = body}
 	if last := len(keys.epochs) - 1; keys.epochs[last] == {} || read_u32(&r) != keys.ids[last] {
 		return false
@@ -3442,7 +3081,6 @@ session_shows :: proc(s: ^Session, row: Id) -> bool {
 	return s.role == .Open && q.shows != nil && q.shows(q.data, s, row)
 }
 
-// Says something in answer to a question.
 session_post :: proc(s: ^Session, type: u8, payload: []byte) {
 	cells_close(s)
 	at := frame_begin(&s.out, Message(type))
@@ -3450,7 +3088,6 @@ session_post :: proc(s: ^Session, type: u8, payload: []byte) {
 	frame_end(&s.out, at)
 }
 
-// Has the whole of a row sent, before whatever is said after.
 session_show :: proc(s: ^Session, row: Id) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	emit_row(s, row)
@@ -3459,10 +3096,8 @@ session_show :: proc(s: ^Session, row: Id) {
 }
 
 @(private)
-SHOWN :: max(u64) // the window of an interest in what an answer shows
+SHOWN :: max(u64)
 
-// Wants what is typed in a range of places streamed here, for what a client is shown in answers; and if this is a
-// partial replica, perhaps what is there too.
 session_wants :: proc(s: ^Session, lo, hi: Key, data := false) -> bool {
 	return interest_add(s, {id = SHOWN, lo = lo, hi = hi, live = true, data = data}, 0, false) != nil
 }
@@ -3477,8 +3112,6 @@ session_unwants :: proc(s: ^Session, lo, hi: Key, data := false) {
 	}
 }
 
-// Whether a session wants the data of a range shown; whether a full replica has confirmed it, and none has gone since;
-// and, if not, whether one may yet.
 session_wanted :: proc(s: ^Session, lo, hi: Key) -> (wanted, sure, pending: bool) {
 	for &it in s.node.interests {
 		if it.session == s.id && it.watch.id == SHOWN && it.watch.data && it.watch.lo == lo && it.watch.hi == hi {
@@ -3488,8 +3121,6 @@ session_wanted :: proc(s: ^Session, lo, hi: Key) -> (wanted, sure, pending: bool
 	return false, false, false
 }
 
-// Whether what a full replica holds of a scope can be had here, by watching it: some session with one that may be sent
-// it is ready.
 node_fetches :: proc(n: ^Node, scope: Scope) -> bool {
 	for s in n.sessions {
 		if s.ready && s.role == .Peer && s.peer_full && !s.paused && .Read in session_rights(s, scope) {
@@ -3509,7 +3140,6 @@ wanted_tell :: proc(n: ^Node, it: ^Interest) {
 	}
 }
 
-// Whether some of what is wanted to be shown has yet to be confirmed by a full replica.
 session_awaits :: proc(s: ^Session, at: Key) -> bool {
 	for it in s.node.interests {
 		if it.session == s.id && it.watch.id == SHOWN && it.watch.data && it.waiting > 0 && it.watch.lo == at {
@@ -3534,24 +3164,16 @@ live_watched :: proc(s: ^Session, places: ^Places) -> bool {
 	return false
 }
 
-// A piece being typed, as far as it has gone: by one of this node's clients, or by another device, as heard from a peer.
-// A piece is a stream of operations from its start, and live frames from its middle are of no use to a reader that missed
-// the start: so a reader whose watch comes once it has begun, as one does that only now looks, or whose watch has yet to
-// reach the writer when typing begins, is given it from the start, and the rest as it comes; and so is a client of this
-// node that is sent the row only after the piece began to come, as one is that begins to look at it now. What another
-// device typed goes only to this node's clients: to a peer, only what this node's own clients typed, sealed afresh.
 Typing :: struct {
-	session: u32, // whence it came
-	mine:    bool, // typed by a client of this node
+	session: u32,
+	mine:    bool,
 	row:     Id,
 	slot:    Slot,
 	piece:   u64,
 	ops:     [dynamic]byte,
-	last:    u64, // when it was last typed in
+	last:    u64,
 }
 
-// Keeps what was typed, from the start of its piece, as far as it goes on unbroken: a client's in the order it typed it,
-// one piece at a time in each place; what peers send, piece by piece, by whichever road and in whatever order it comes.
 @(private)
 typing_keep :: proc(n: ^Node, s: ^Session, l: ^Live, mine: bool) {
 	#reverse for &x, i in n.typing {
@@ -3568,12 +3190,12 @@ typing_keep :: proc(n: ^Node, s: ^Session, l: ^Live, mine: bool) {
 		}
 	}
 	if at >= 0 && n.typing[at].piece != l.piece {
-		clear(&n.typing[at].ops) // the client's next piece in the same place: the last was sealed
+		clear(&n.typing[at].ops)
 		n.typing[at].piece = l.piece
 	}
 	if at < 0 {
 		if l.offset != 0 {
-			return // begun before this node could see it
+			return
 		}
 		if len(n.typing) >= TYPING_KEPT {
 			oldest := 0
@@ -3592,17 +3214,15 @@ typing_keep :: proc(n: ^Node, s: ^Session, l: ^Live, mine: bool) {
 	have := u64(len(x.ops))
 	if l.offset > TYPING_BYTES || u64(len(l.body)) > TYPING_BYTES - l.offset || (mine && l.offset > have) {
 		delete(x.ops)
-		unordered_remove(&n.typing, at) // what is kept would be too long, or not the piece from its start
+		unordered_remove(&n.typing, at)
 		return
 	}
 	if l.offset <= have && l.offset + u64(len(l.body)) > have {
 		append(&x.ops, ..l.body[have - l.offset:])
 	}
-	x.last = n.now // and what goes on from beyond the end, as a peer's frame may, waits for what comes between
+	x.last = n.now
 }
 
-// What is written puts an end to what was being typed there: a piece sealed is read whole from now on, a value written over
-// the text, or the row gone, leaves nothing of it to show. By whichever road it is written, client or peer.
 typing_committed :: proc(n: ^Node, cells: []Cell) {
 	for c in cells {
 		#partial switch c.kind {
@@ -3626,7 +3246,6 @@ typing_committed :: proc(n: ^Node, cells: []Cell) {
 			if !cell_open(n.keys, &n.roster, &open) {
 				continue
 			}
-			// A piece names itself first; a bundle is of pieces, each a stamp, its name and its operations.
 			if c.kind == .Piece {
 				if len(open.body) >= 8 {
 					typing_forget(n, c.row, c.slot, get_u64(open.body))
@@ -3657,10 +3276,6 @@ typing_forget :: proc(n: ^Node, row: Id, slot: Slot, piece: u64) {
 	}
 }
 
-// Gives a session what is being typed by others where it watches live text, or in a row it is shown, from the start of
-// each piece, whole however full its pipe: to a peer only what this node's own clients type, sealed afresh, as it would
-// have been sent had it watched all along. Once the pipe has room (see live_give), whatever rows it has yet to be sent: a
-// reader takes no live text for a row it does not hold, and is given it again once it is sent the row (see emit_row).
 @(private)
 typing_give :: proc(to: ^Session) {
 	n := to.node
@@ -3693,13 +3308,10 @@ typing_give :: proc(to: ^Session) {
 	}
 }
 
-// ---------------------------------------------------------------- signalling
-
-// Asks whichever relay can see the device to pass it a message only it and its peers can read.
 node_signal :: proc(n: ^Node, to: Key32, plain: []byte) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	if !signal_allowed(n, n.keys.device, to, .Plain) {
-		return // which no relay would pass on, nor the other take
+		return
 	}
 	to := to
 	for s in n.sessions {
@@ -3722,12 +3334,6 @@ node_signal :: proc(n: ^Node, to: Key32, plain: []byte) {
 	}
 }
 
-// Whether two members may pass each other a signal of a kind: only where both hold a right in one scope, at least, that the
-// kind needs. A link's packet (Link) carries calls (§13), which each must be able to make and answer: .Call, of both, in
-// a scope they share. A plain signal (Plain) asks for a direct link between them, which carries whatever they share:
-// any right, of both, in a scope they share. Members of the space who share nothing pass each other nothing, so that
-// none can make another hold a link, or a session, or hear anything, for its asking (Neon 3: a member who might only
-// read in a scope of its own reached another's host with both kinds).
 @(require_results)
 signal_allowed :: proc(n: ^Node, from, to: Key32, kind: Post) -> bool {
 	for info in n.roster.scopes {
@@ -3746,7 +3352,6 @@ signal_allowed :: proc(n: ^Node, from, to: Key32, kind: Post) -> bool {
 	return false
 }
 
-// Known to the two devices alone.
 @(private)
 signal_key :: proc(k: ^Keyring, other: Key32) -> (key: Key32, ok: bool) {
 	shared := x25519_shared(k.secret, other) or_return
@@ -3763,11 +3368,9 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 	}
 	if n.keys == nil {
 		if len(rest) > MAX_SIGNAL || len(rest) == 0 || !signal_allowed(n, s.peer, device, Post(rest[0])) {
-			return // larger than any signal there is, or one these two may not pass each other
+			return
 		}
 		for to in n.sessions {
-			// What was committed before goes before: all of it, to everyone it goes to, or nothing yet. Whole frames,
-			// whether the signal goes after them or not.
 			if to.ready && to.peer == device && !to.narrowed {
 				flushed := flush_changes(to)
 				cells_close(to)
@@ -3779,7 +3382,7 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 		for to in n.sessions {
 			if to.ready && to.peer == device {
 				if to.narrowed || session_backlog_beyond(to, len(rest) + 64, LINK_QUEUE) {
-					continue // dropped, as a router would: what matters is sent again, and its sender slows
+					continue
 				}
 				cells_close(to)
 				at := frame_begin(&to.out, .Signal)
@@ -3790,11 +3393,9 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 		}
 		return
 	}
-	// Of whatever kind, taken only from members, and only through a relay this device dialled.
 	if m := roster_member(&n.roster, device); len(rest) == 0 || m == nil || !member_active(m) || !s.peer_relay {
 		return
 	}
-	// And only of a kind the two may pass each other, whatever a relay passed on.
 	if !signal_allowed(n, device, n.keys.device, Post(rest[0])) {
 		return
 	}
@@ -3806,7 +3407,7 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 		}
 		return
 	case:
-		return // what an earlier version said, or a later one will
+		return
 	}
 	rest = rest[1:]
 	sealed := Reader{buf = rest}
@@ -3822,13 +3423,9 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 	}
 }
 
-// Tells every device on a relay who else is there. The node does so itself, but when sessions are lost without
-// its knowing, as while it slept. Each member once, however many sessions it has here: so a frame never holds more than
-// the roster does, which is held to MAX_ROSTER, short of MAX_FRAME (and is not let past it, should it be otherwise).
 presence_send :: proc(n: ^Node) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	members := members_active(n)
-	// Who is here, each once however many sessions it has: made out once, for every peer told.
 	here := make([dynamic]Key32, 0, len(members), context.temp_allocator)
 	told := make(map[Key32]struct{}, len(members), context.temp_allocator)
 	for s in n.sessions {
@@ -3857,7 +3454,6 @@ presence_send :: proc(n: ^Node) {
 	}
 }
 
-// The devices the roster has as members, and not let go of: the only ones a relay speaks for.
 @(private)
 members_active :: proc(n: ^Node) -> map[Key32]struct{} {
 	members := make(map[Key32]struct{}, len(n.roster.members), context.temp_allocator)
@@ -3869,11 +3465,6 @@ members_active :: proc(n: ^Node) -> map[Key32]struct{} {
 	return members
 }
 
-// Who else a relay has: said only by a relay this device dialled (presence_send), and only of members. From any other
-// peer it is a lie about who can be reached, and the session's fault, Malformed, as a frame of a kind its role never
-// sends is. What a relay says of a device that is not a member, or of one twice, is passed over: so what is kept, told
-// clients, and gone through again is never more than the roster's members, however long the frame, in a pass of its
-// length.
 @(private)
 on_presence :: proc(s: ^Session, r: ^Reader) -> Fault {
 	n := s.node
@@ -3901,8 +3492,6 @@ on_presence :: proc(s: ^Session, r: ^Reader) -> Fault {
 	return .None
 }
 
-// While every other online device is linked directly, a relay has nothing to say that they do not
-// say sooner, so it is asked to hush. It is still told everything, for those who are away.
 @(private)
 node_balance :: proc(n: ^Node) {
 	if !n.full {
@@ -3921,7 +3510,7 @@ node_balance :: proc(n: ^Node) {
 			hush &&= direct
 		}
 		if hush && s.paused && s.hushed != n.roster.serial {
-			hush = false // the roster has changed: there may be scopes here never yet compared
+			hush = false
 		}
 		if hush == s.paused {
 			continue
@@ -3944,14 +3533,11 @@ node_balance :: proc(n: ^Node) {
 			}
 		}
 		if hush {
-			session_forget(s) // as though it had gone
+			session_forget(s)
 		}
 	}
 }
 
-// ---------------------------------------------------------------- producing
-
-// Runs what is queued, `first` first, while the pipe has room. False if a step must wait for storage.
 @(private)
 run_tasks :: proc(s: ^Session) -> bool {
 	for len(s.out) - s.sent < OUT_HIGH + s.bulk_more {
@@ -3960,11 +3546,6 @@ run_tasks :: proc(s: ^Session) -> bool {
 			if !window_open(s, first = true) {
 				break
 			}
-			// What goes first may go past a shut window, and what has changed may not. What says a window is level
-			// is said only once what has changed is: a row moved, while the window was filled, from what was still to
-			// be filled into what was, is in neither, and is sent whole only as a change while the window is not
-			// level. So what has changed goes with it, as far as what goes first may; and if not all of it can, it
-			// waits for room, with all after it.
 			if s.first[s.first_head].kind == .Synced && s.cursor != s.node.events.next {
 				if !flush_changes(s, OUT_HIGH + s.bulk_more, windowed = true, first = true) {
 					return false
@@ -3995,7 +3576,6 @@ run_tasks :: proc(s: ^Session) -> bool {
 pump :: proc(s: ^Session) {
 	n := s.node
 	go := true
-	// And a watch is hurried only until it is level.
 	for i := len(s.hurried) - 1; i >= 0; i -= 1 {
 		keep := false
 		for w in s.watches {
@@ -4014,25 +3594,18 @@ pump :: proc(s: ^Session) {
 			go = false
 		}
 	}
-	// What is being typed goes first, once the pipe has room: before more is made of what is not, which would fill it
-	// again, so that live text waited for all of that. A client is given it now whatever rows it has yet to be sent: of
-	// one it does not hold yet it takes none, and is given it again once the row is sent (see emit_row).
 	given := len(s.out)
 	live_give(s)
-	// The rest may still be made as far as it would have been without it: live text overtakes it, and never takes its
-	// place, however much is given at once, nor however often.
 	s.bulk_more = max(len(s.out) - given, 0)
 	defer s.bulk_more = 0
-	// And while it waits for room, nothing more is made of the rest: what was made goes, and then it does.
 	waits := s.typing_due || len(s.live_owed) > 0
 	if go && !waits && (s.cursor != n.events.next || s.counts_due) {
-		// Bounded before what has changed is sent, so that what falls outside is not.
 		go = unit_step(s, proc(s: ^Session, _: ^Task) {bound_windows(s)})
 		go = go && flush_changes(s, OUT_HIGH + s.bulk_more, windowed = true) && unit_step(s, proc(s: ^Session, _: ^Task) {tell_counts(s)})
 		s.counts_due &&= !go
 	}
 	go = go && (waits || run_tasks(s))
-	live_give(s) // and what came due as it was made: as a row it is typed in went
+	live_give(s)
 	if go && !waits && tasks_idle(s) && len(s.reoffer) > 0 {
 		for row in s.reoffer {
 			pending := false
@@ -4040,16 +3613,12 @@ pump :: proc(s: ^Session) {
 				pending ||= u.row == row
 			}
 			if _, kept := tree_get(n, n.outbox, {row[0], row[1], 0, 0, 0}); kept && !pending && node_tracks(n) {
-				push_row(s, row, false) // where queue says it is, and once
+				push_row(s, row, false)
 			}
 		}
 		clear(&s.reoffer)
-		go = run_tasks(s) // now, rather than when something else is next to say
+		go = run_tasks(s)
 	}
-	// All is said only once what has changed is, too: not when flush_changes stopped for a full pipe or a shut window,
-	// with more to say, nor while what has changed waits on live text, nor while what is offered again is still to go.
-	// Said before, the peer would take it as level, and so would this end once that was acknowledged, what came to it
-	// from others since still unsaid.
 	if go && !waits && len(s.reoffer) == 0 && s.cursor == n.events.next && (s.initiator || n.becoming) && n.full && s.peer_full && s.settled && !s.told && len(s.roots) > 0 && tasks_idle(s) {
 		s.told = true
 		cells_close(s)
@@ -4074,8 +3643,6 @@ pump :: proc(s: ^Session) {
 		if s.fill_ready {
 			avl.destroy(&s.fill_index[0], false)
 		}
-		// And what said where its tasks were, as soon as it is emptied, whatever the other holds: a queue drained a few
-		// at a time, too few to be compacted, would otherwise keep a row for every task it ever held.
 		clear(&s.queued[0])
 		s.fill_stale[0] = false
 		s.restart_at = -1
@@ -4096,7 +3663,6 @@ pump :: proc(s: ^Session) {
 	}
 	cells_close(s)
 	if n.failed {
-		// Nothing is acknowledged once storage has failed: what was written may be lost.
 	} else if s.seq_in > s.acked_in && n.synced >= s.ack_at {
 		at := frame_begin(&s.out, .Ack)
 		write_varint(&s.out, s.seq_in)
@@ -4104,7 +3670,7 @@ pump :: proc(s: ^Session) {
 			write_pair(&s.out, row)
 		}
 		for seq in s.refused_cells {
-			write_varint(&s.out, seq) // to a local client, which has no refused rows
+			write_varint(&s.out, seq)
 		}
 		frame_end(&s.out, at)
 		s.acked_in = s.seq_in
@@ -4129,18 +3695,14 @@ pump :: proc(s: ^Session) {
 	took_send(s)
 }
 
-// Sends what has changed since the session last heard. False if it stopped at something storage did not yet have.
 @(private)
 flush_changes :: proc(s: ^Session, high := OUT_HIGH, windowed := true, first := false) -> bool {
 	n := s.node
 	if s.narrowed {
-		return true // nothing more is said to it until the roster taken is kept, and its changes are owed until then
+		return true
 	}
-	// Whoever flushes, the counts are owed until pump has told them.
 	s.counts_due ||= s.cursor != n.events.next
 	if s.cursor < n.events.first && !s.missed && s.cursor >= n.events.known {
-		// Nothing it missed would have been said: what came from its peer, and what lies in no window of it, nor in
-		// what it was shown. Nothing to compare.
 		s.cursor = n.events.first
 	}
 	if len(s.out) - s.sent >= high || (windowed && !window_open(s, first)) {
@@ -4168,12 +3730,6 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 	}
 }
 
-// A change falls off the ring: whoever has yet to be told of it, and would have been, has missed something, and is
-// brought level by comparison, once it next says anything; whoever would not have been, has missed nothing, and goes on.
-// Such as the session of a client with a window on a text, of a replica taking in, from its peer, a change at a time,
-// so many that they fall off the ring before the client's turn comes: were it to compare whenever any did, what it
-// shows would be said over, whole, every time. One not ready yet cannot tell what it will be told, and misses
-// whatever is not its own.
 @(private)
 node_dropped :: proc(data: rawptr, c: ^Change, at: u64) {
 	n := (^Node)(data)
@@ -4185,14 +3741,8 @@ node_dropped :: proc(data: rawptr, c: ^Change, at: u64) {
 	}
 }
 
-// Whether a change touches what the peer is shown: was the row in view, is it now, and was it level there.
 @(private)
 change_seen :: proc(s: ^Session, c: ^Change) -> (was, now, level: bool) {
-	// Was the row in view before, and is the peer sure to hold it whole?
-	// A row that was nowhere until now was in nobody's, and may have cells that came before it did.
-	// A full peer is told everything: by one that dialled it; and by one with an outbox, whoever dialled, whatever the
-	// peer watches, for what the outbox owes is what the cursor has not passed (see on_ack), and a change passed unsaid
-	// would be taken out of it, unsent, once what came before was acknowledged.
 	now = (s.initiator || node_tracks(s.node)) && s.peer_full
 	was = now && (len(c.before) > 0 || len(c.after) == 0)
 	level = was && s.settled
@@ -4211,7 +3761,7 @@ change_seen :: proc(s: ^Session, c: ^Change) -> (was, now, level: bool) {
 		}
 	}
 	if !now && s.role == .Open && session_shows(s, c.row) {
-		was, now, level = true, true, true // it was sent whole when it was found
+		was, now, level = true, true, true
 	}
 	return
 }
@@ -4224,14 +3774,11 @@ emit_change :: proc(s: ^Session, c: ^Change) {
 	if !was && !now {
 		return
 	}
-	// A row coming into view is sent whole. So is one that moves while its window is still being
-	// compared, for it may have slipped from a part not yet reached into one already passed.
 	if !was || (!level && c.kind == .Place) {
 		emit_row(s, c.row)
 		s.whole, s.whole_to = c.row, n.events.next
 		return
 	}
-	// Gone if already superseded; the event that superseded it follows.
 	if cell, ok := store_cell(&n.store, c.row, c.slot, c.kind, c.stamp); ok {
 		emit_cell(s, &cell)
 	}
@@ -4243,7 +3790,6 @@ run_task :: proc(s: ^Session, t: ^Task) {
 	task := t^
 	switch task.kind {
 	case .Row, .Cell:
-		// Of a row, all of it, or a run of its cells; as much at a time as there is room for, and the rest after.
 		last := Key{task.row[0], task.row[1], 256 << 8, 0, 0}
 		if task.kind == .Cell {
 			last = key_next(task.hi)
@@ -4257,10 +3803,7 @@ run_task :: proc(s: ^Session, t: ^Task) {
 			typing_owed(s, task.row)
 		}
 	case .Fill:
-		// A row, too, as far as there is room for, and the rest after.
 		if task.at != {} {
-			// Unless the peer has let go of it meanwhile: then not the rest of it either. (It lies just before what is left
-			// of the range, where the row was reached.)
 			if !fill_keeps(s, key_prev(task.lo)) {
 				t.at = {}
 			} else if next, more := emit_run(s, task.row, task.at, {task.row[0], task.row[1], 256 << 8, 0, 0}); more {
@@ -4270,7 +3813,7 @@ run_task :: proc(s: ^Session, t: ^Task) {
 				t.at = {}
 				typing_owed(s, task.row)
 				if len(s.out) - s.sent >= OUT_HIGH + s.bulk_more {
-					return // no row begun where there is no room, as between rows: it would go out without its cells
+					return
 				}
 			}
 		}
@@ -4295,9 +3838,6 @@ run_task :: proc(s: ^Session, t: ^Task) {
 			}
 		}
 	case .Synced:
-		// Not of a window asked for again since over more than this was said of: what went before this is not all of
-		// that, and what answers the window as it is now asked for says so once it is. (A window bounded again is only
-		// ever bounded within what it was.)
 		if !task.restart && !task.denied {
 			for w in s.watches {
 				if w.id == task.watch && (key_less(w.lo, task.lo) || key_less(task.hi, w.hi)) {
@@ -4314,7 +3854,7 @@ run_task :: proc(s: ^Session, t: ^Task) {
 			}
 		}
 		if store_misses(&n.store) != missed {
-			return // read before anything is done: to be done again
+			return
 		}
 		task_done(s)
 		for &w, i in s.watches {
@@ -4341,13 +3881,11 @@ send_synced :: proc(s: ^Session, t: ^Task) {
 	write_u8(&s.out, u8(Synced_Flags{settled = t.settled, restart = t.restart, denied = t.denied}))
 	write_key(&s.out, t.lo)
 	write_key(&s.out, t.hi)
-	// How much of the list lies beyond each end, for scrollbars and for knowing when to stop.
 	write_varint(&s.out, u64(t.before))
 	write_varint(&s.out, u64(t.after))
 	frame_end(&s.out, at)
 }
 
-// What this end holds has changed otherwise than by being told: all that either watches is compared again.
 @(private)
 session_recompare :: proc(s: ^Session) {
 	if !s.ready {
@@ -4355,7 +3893,7 @@ session_recompare :: proc(s: ^Session) {
 	}
 	if !flush_changes(s) {
 		s.recompare = true
-		return // undone, and done again
+		return
 	}
 	if s.cursor != s.node.events.next || len(s.out) - s.sent >= OUT_HIGH || !window_open(s) {
 		s.recompare = true
@@ -4373,16 +3911,13 @@ session_recompare :: proc(s: ^Session) {
 	}
 }
 
-// The session fell off the ring: bring its windows level by comparison instead.
 @(private)
 resync :: proc(s: ^Session) {
 	n := s.node
-	// A local client's window of limited size, waiting for an answer, is bounded again before it is said over: said
-	// over whole, it would be all that has come since, and again whenever the client fell behind.
 	missed := store_misses(&n.store)
 	bounds, moved := windows_bounded(s, level = false)
 	if store_misses(&n.store) != missed {
-		return // read before anything is done: to be done again
+		return
 	}
 	s.cursor, s.missed = n.events.next, false
 	if n.host.questions.again != nil && s.role == .Open {
@@ -4407,9 +3942,6 @@ resync :: proc(s: ^Session) {
 			recon_unfilled(s, &w)
 		}
 	}
-	// What it holds goes to a full peer afresh, as when it was first reached; and, whoever dialled, so does the outbox,
-	// all of it: what was written since it was sent is not known to have been, and would otherwise be taken out of it
-	// once what came before is acknowledged.
 	if s.peer_full {
 		if (s.initiator || n.becoming) && n.full {
 			s.paused = false

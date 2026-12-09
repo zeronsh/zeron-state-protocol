@@ -7,10 +7,6 @@ import "core:sys/posix"
 import "core:testing"
 import "../host"
 
-// The token local clients present, and the relay a device keeps its space through, as zspd keeps them: one that could
-// not be read is not none. The token is not made anew in place of one a client may have, nor does a node start
-// without its relay, quietly, keeping nothing there; and each is left as it is.
-
 @(private = "file")
 unreadable :: proc(t: ^testing.T, path, how: string) {
 	switch how {
@@ -18,7 +14,7 @@ unreadable :: proc(t: ^testing.T, path, how: string) {
 		testing.expect(t, posix.chmod(strings.clone_to_cstring(path, context.temp_allocator), {}) == .OK)
 	case "directory":
 		testing.expect(t, os.rename(path, strings.concatenate({path, ".aside"}, context.temp_allocator)) == nil)
-		testing.expect(t, os.make_directory(path) == nil) // which opens, and reads EISDIR
+		testing.expect(t, os.make_directory(path) == nil)
 	}
 }
 
@@ -37,7 +33,7 @@ readable :: proc(t: ^testing.T, path, how: string) {
 token_unreadable_is_not_made_anew :: proc(t: ^testing.T) {
 	for how in ([]string{"mode", "directory"}) {
 		if how == "mode" && posix.geteuid() == 0 {
-			continue // root may read what its mode says it may not
+			continue
 		}
 		base, _ := os.temp_directory(context.temp_allocator)
 		dir, err := os.make_directory_temp(base, "zspd-token-*", context.allocator)
@@ -57,7 +53,6 @@ token_unreadable_is_not_made_anew :: proc(t: ^testing.T) {
 	}
 }
 
-// A token there, as one made by another meanwhile, is the token: never one made in its place.
 @(test)
 token_made_once :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)

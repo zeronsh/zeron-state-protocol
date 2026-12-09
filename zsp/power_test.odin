@@ -4,12 +4,6 @@ package zsp
 import "core:math/rand"
 import "core:testing"
 
-// Power lost at any point of what a store asks the disk, as disks lose it: whatever was written and not yet made
-// durable may be there or not, each write on its own, the log's torn anywhere and a page's too; what a sync was asked
-// for is durable once the disk said so, and perhaps before it did. Every acknowledged commit, which is to say every
-// one the store counted as synced, must be there after, and the store sound: through syncs and checkpoints the store
-// does not wait for (store_sync_start, store_checkpoint_start), answered in any order, and those it waits for.
-
 POWER_FIRST :: #config(ZSP_POWER_FIRST, 0)
 POWER_SEEDS :: #config(ZSP_POWER_SEEDS, 40)
 
@@ -17,7 +11,7 @@ POWER_SEEDS :: #config(ZSP_POWER_SEEDS, 40)
 Power_Write :: struct {
 	seq:   int,
 	page:  bool,
-	at:    u64, // the log offset, or the page number
+	at:    u64,
 	bytes: [dynamic]byte,
 }
 
@@ -25,16 +19,16 @@ Power_Write :: struct {
 Power_Ask :: struct {
 	token: u64,
 	page:  bool,
-	upto:  int, // writes before this are made durable by it
+	upto:  int,
 }
 
 @(private = "file")
 Power_Disk :: struct {
-	seen:   Memory_Disk, // as the system shows it, which is what the store reads
-	kept:   Memory_Disk, // durable, whatever happens
-	writes: [dynamic]Power_Write, // since, not known durable
+	seen:   Memory_Disk,
+	kept:   Memory_Disk,
+	writes: [dynamic]Power_Write,
 	seq:    int,
-	asks:   [dynamic]Power_Ask, // under way
+	asks:   [dynamic]Power_Ask,
 }
 
 @(private = "file")
@@ -45,8 +39,6 @@ power_disk :: proc(p: ^Power_Disk) -> Disk {
 		log_write = proc(data: rawptr, off: u64, bytes: []byte) -> bool {
 			p := (^Power_Disk)(data)
 			if off / SEGMENT == 1 && len(p.seen.log[1]) == 0 {
-				// As host/disk.odin and web/src/store.ts do on 0 -> 1: segment 0 is durable before segment 1 receives
-				// any bytes, so a power cut cannot drop segment 0 while keeping segment 1.
 				i := 0
 				for i < len(p.writes) {
 					w := &p.writes[i]
@@ -70,7 +62,6 @@ power_disk :: proc(p: ^Power_Disk) -> Disk {
 			p := (^Power_Disk)(data)
 			return memory_disk(&p.seen).log_end(&p.seen)
 		},
-		// Taken as durable at once: so whatever the store forgets, it forgets for good, however soon after power goes.
 		log_drop = proc(data: rawptr, segment: u64) {
 			p := (^Power_Disk)(data)
 			memory_disk(&p.seen).log_drop(&p.seen, segment)
@@ -142,7 +133,6 @@ power_apply :: proc(m: ^Memory_Disk, w: ^Power_Write, n: int) {
 		return
 	}
 	if w.page {
-		// A page torn keeps what was there before past where it tore.
 		block: [size_of(Page)]byte
 		if old := m.pages[w.at]; old != nil {
 			copy(block[:], ([^]byte)(old)[:size_of(Page)])
@@ -154,7 +144,6 @@ power_apply :: proc(m: ^Memory_Disk, w: ^Power_Write, n: int) {
 	}
 }
 
-// What was written of a kind before `upto` is durable now.
 @(private = "file")
 power_fold :: proc(p: ^Power_Disk, page: bool, upto: int) {
 	i := 0
@@ -170,7 +159,6 @@ power_fold :: proc(p: ^Power_Disk, page: bool, upto: int) {
 	}
 }
 
-// The disk says a sync it was asked for is done.
 @(private = "file")
 power_answer :: proc(p: ^Power_Disk, s: ^Store, i: int) -> bool {
 	a := p.asks[i]
@@ -194,13 +182,11 @@ memory_disk_copy :: proc(from: ^Memory_Disk) -> (m: Memory_Disk) {
 	return
 }
 
-// Power goes: what is left is what was durable, what syncs under way may have made so before anyone heard, and of the
-// rest whatever the disk got to, a write at a time, each perhaps torn. Then it comes back, with nothing under way.
 @(private = "file")
 power_cut :: proc(p: ^Power_Disk) {
 	for a in p.asks {
 		if rand.int_max(2) == 0 {
-			power_fold(p, a.page, a.upto) // done, though nobody heard
+			power_fold(p, a.page, a.upto)
 		}
 	}
 	image := memory_disk_copy(&p.kept)
@@ -233,7 +219,6 @@ power_destroy :: proc(p: ^Power_Disk) {
 	memory_disk_destroy(&p.kept)
 }
 
-// What a cell's body is, by its stamp: so that what is read back can be held to what was written.
 @(private = "file")
 power_body :: proc(stamp: u64, size: int) -> []byte {
 	b := make([]byte, size, context.temp_allocator)
@@ -243,21 +228,20 @@ power_body :: proc(stamp: u64, size: int) -> []byte {
 	return b
 }
 
-// Where a cut fell, so that a run is known to have cut at each.
 @(private = "file")
 Power_Point :: enum {
-	Log_Sync, // a log sync begun, and not answered
-	Pages_Written, // a checkpoint's pages written, not known durable
-	Header_Written, // its header written, not known durable
-	Evacuating, // under way with a segment evacuated, to be dropped
-	Segment_Dropped, // just after a checkpoint dropped a segment
+	Log_Sync,
+	Pages_Written,
+	Header_Written,
+	Evacuating,
+	Segment_Dropped,
 }
 
 @(test)
 power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 	hit: [Power_Point]int
 	cuts := 0
-	refused, stopped := 0, 0 // opens refused as reads failed, and stores that failed on one as they ran
+	refused, stopped := 0, 0
 	for seed in u64(POWER_FIRST) ..< u64(POWER_FIRST + POWER_SEEDS) {
 		sweep_seed(t, "ZSP_POWER_FIRST", "ZSP_POWER_SEEDS", seed)
 		state := seeded(seed + 7000)
@@ -269,7 +253,6 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 		size := max(SEGMENT / 256, 64)
 		ROWS :: 60
 		stamp := u64(1)
-		// Of each row's value, the stamp written last, and where the log then ended: acknowledged once synced past it.
 		Wrote :: struct {
 			stamp: u64,
 			end:   u64,
@@ -282,11 +265,8 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 			delete(wrote)
 		}
 		dropped := false
-		// Of odd seeds, reads that fail, at random: a stretch at a time while it runs, and as it opens again after a cut.
-		// The store goes on with all it held, or fails, and opens again with all that was acknowledged, or not at all:
-		// never short, a read that failed taken for the log's end.
 		flaky := seed % 2 == 1
-		failing := 0 // rounds of reads that fail, from now
+		failing := 0
 		for round in 0 ..< 3000 {
 			if flaky && failing == 0 && rand.int_max(200) == 0 {
 				failing = 1 + rand.int_max(20)
@@ -300,7 +280,7 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 			}
 			r := rand.int_max(100)
 			if s.failed {
-				r = 99 // a read failed, and the store with it: as a process that stops, and is started again
+				r = 99
 				stopped += 1
 			}
 			switch {
@@ -358,8 +338,6 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 				power_cut(&p)
 				failing = 0
 				if flaky && rand.int_max(2) == 0 {
-					// Reads that fail as it opens: opened, it holds all that was acknowledged; or it does not open, and
-					// cuts nothing of the log where a read failed, for the next to find.
 					p.seen.read_fails = 2 + rand.int_max(300)
 					if !store_open(&s, power_disk(&p)) || s.failed {
 						refused += 1
@@ -386,7 +364,6 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 				testing.expectf(t, !s.failed, "seed %d round %d: the store opens again", seed, round)
 				check_shelf(t, &s)
 				for n, &w in wrote {
-					// The latest acknowledged, or any later.
 					want := u64(0)
 					for x in w {
 						if x.end <= synced {
@@ -402,7 +379,6 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 						}
 					}
 					testing.expectf(t, got >= want, "seed %d round %d: row %d holds %d, not %d, which was acknowledged", seed, round, n, got, want)
-					// From now on, what is there is what there is: nothing later than it was ever acknowledged.
 					clear(&w)
 					if got > 0 {
 						append(&w, Wrote{got, 0})
@@ -423,8 +399,6 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 	testing.expectf(t, POWER_SEEDS < 20 || (refused > 0 && stopped > 0), "reads never failed as the store opened (%d) or ran (%d)", refused, stopped)
 }
 
-// What is changed while a checkpoint is under way is changed in copies, and so held in memory: never more than so much,
-// for a commit beyond it waits for the checkpoint to be done. And what the checkpoint then made is sound.
 @(test)
 checkpoint_under_way_holds_only_so_much :: proc(t: ^testing.T) {
 	state := seeded(77)
@@ -442,12 +416,12 @@ checkpoint_under_way_holds_only_so_much :: proc(t: ^testing.T) {
 		commit(&s)
 		free_all(context.temp_allocator)
 	}
-	testing.expect(t, store_checkpoint(&s)) // all of it clean, on the disk
+	testing.expect(t, store_checkpoint(&s))
 	commit(&s)
 	testing.expect(t, store_checkpoint_start(&s) && s.flight.step == .Durable)
 	most, landed := 0, false
 	for _ in 0 ..< 100_000 {
-		commit(&s) // and nothing the disk was asked is answered
+		commit(&s)
 		most = max(most, len(s.dirty))
 		if s.flight.step == .None {
 			landed = true
@@ -467,8 +441,6 @@ checkpoint_under_way_holds_only_so_much :: proc(t: ^testing.T) {
 	store_close(&s)
 }
 
-// A checkpoint under way that storage failed under is not finished, however it is asked to be: no header is written,
-// nothing more counted on, and nothing dropped.
 @(test)
 a_failed_store_finishes_no_checkpoint :: proc(t: ^testing.T) {
 	for step in 0 ..< 2 {
@@ -494,10 +466,6 @@ a_failed_store_finishes_no_checkpoint :: proc(t: ^testing.T) {
 	}
 }
 
-// A header the process wrote, and was killed before it was made durable, is what a store opening again reads; power lost
-// after would fall back to the one before it. So before anything that one names is reused, what was read is made
-// durable: else the next checkpoint writes over pages the header fallen back to names, and what it held is gone (once
-// the log that would have rebuilt it is dropped, which is why the power sims found it only with small segments).
 @(test)
 a_header_read_is_made_durable_before_its_last_pages_are_reused :: proc(t: ^testing.T) {
 	p: Power_Disk
@@ -510,14 +478,12 @@ a_header_read_is_made_durable_before_its_last_pages_are_reused :: proc(t: ^testi
 		}
 	}
 	put(&s, 0)
-	testing.expect(t, store_checkpoint(&s)) // durable
-	// Each header, with the pages as they were when it was written: what it names must be so still, if it is the one read.
+	testing.expect(t, store_checkpoint(&s))
 	snaps: [2]Memory_Disk
 	defer for &m in snaps {
 		memory_disk_destroy(&m)
 	}
 	snaps[s.generation % HEADER_PAGES] = memory_disk_copy(&p.kept)
-	// The next, made without waiting, as far as its header written and asked to be made durable.
 	put(&s, 1000)
 	testing.expect(t, store_checkpoint_start(&s))
 	for s.flight.step == .Durable && len(p.asks) > 0 {
@@ -525,14 +491,12 @@ a_header_read_is_made_durable_before_its_last_pages_are_reused :: proc(t: ^testi
 	}
 	testing.expect(t, s.flight.step == .Header && len(p.asks) == 1)
 	snaps[(s.generation + 1) % HEADER_PAGES] = memory_disk_copy(&p.seen)
-	// Killed: the system keeps all it was given, the disk only what was synced; nothing asked is done.
 	store_close(&s)
 	clear(&p.asks)
 	testing.expect(t, store_open(&s, power_disk(&p)))
 	put(&s, 2000)
-	testing.expect(t, store_checkpoint_start(&s)) // its pages written, perhaps over what it read as free
+	testing.expect(t, store_checkpoint_start(&s))
 	store_close(&s)
-	// Power lost, as it may be: every page written lands but a header not made durable.
 	#reverse for w, i in p.writes {
 		if w.page && w.at < HEADER_PAGES {
 			delete(w.bytes)
@@ -560,7 +524,6 @@ a_header_read_is_made_durable_before_its_last_pages_are_reused :: proc(t: ^testi
 	for root in ([]Page_No{h.shelf, h.cells, h.waste, h.outbox, h.repair, tail.used}) {
 		walk(t, snap, &p.kept, root)
 	}
-	// And back, from what power left: sound.
 	power_cut(&p)
 	testing.expect(t, store_open(&s, power_disk(&p)))
 	check_shelf(t, &s)

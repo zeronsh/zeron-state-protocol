@@ -1,74 +1,36 @@
-/*
-Package pipe carries sessions between machines: an encrypted reliable transport over UDP, WebSocket
-framing, and enough TLS to reach a WebSocket on port 443. Like package zsp it performs no I/O; time
-and bytes are arguments, so every protocol here runs under simulation.
-*/
 package pipe
 
 import "core:crypto"
 import "core:encoding/endian"
 import "../zsp"
 
-// A link carries many ordered reliable byte streams, each independent of the others as in QUIC, plus
-// unreliable datagrams, between two devices that know each other's keys. A packet lost from one stream
-// holds up that stream alone: the others are delivered as they come.
-//
-// Loss recovery follows RFC 9002. Congestion control models the path, after BBR: it keeps about one
-// bandwidth-delay product in flight, and loss alone does not frighten it. Flow control is per stream and
-// per link, and each window grows while it is what limits the other side. Streams are served by urgency,
-// and within an urgency by deficit round robin in which a stream that has lately had nothing to send goes
-// first (after fq_codel): keystrokes overtake a bulk transfer without anyone having to say which is which.
-// Stream 0, the session's own, has its share whatever the rest say of themselves: while it has something to send,
-// an eighth of what is sent at least, and a packet a round trip.
-//
-// Stream 0 is open from the start. Each other stream's first bytes, each way, say how urgent it is and how
-// much of stream 0 its sender had written before it, and it is delivered no earlier than that much of
-// stream 0 has been: whatever was said before a stream began is heard before it.
-//
-// An idle link sends nothing, ever. It has no timers unless data is in flight.
-
-PACKET :: 1200 // until a probe proves more
+PACKET :: 1200
 PACKET_MAX :: 1452
-HEAD :: 13 // type, receiver, counter
-MAX_EARLY :: 2048 // pieces held out of order, across the streams of a link, however small
-STREAM_WINDOW :: 256 << 10 // what a stream may send beyond what has been delivered, at first
+HEAD :: 13
+MAX_EARLY :: 2048
+STREAM_WINDOW :: 256 << 10
 STREAM_WINDOW_MAX :: 16 << 20
-LINK_WINDOW :: 1 << 20 // and the streams of a link together
+LINK_WINDOW :: 1 << 20
 LINK_WINDOW_MAX :: 32 << 20
-SEND_BUFFER :: 16 << 20 // at most, written and unacknowledged: twice the congestion window, short of this
-STREAMS :: 256 // that the peer may have open at once
-URGENT :: 3 // an urgency this or lower is interactive: bulk never keeps it waiting for the link's window
-RESERVE :: 64 << 10 // of the link's window, which bulk may not take
-SHARE :: 8 // stream 0, while it has something to send, has at least one byte in this many sent, however urgent the rest
-OWED :: 420 // what stream 0 is owed is counted in this much of a byte: a multiple of each share of what the rest send, 1 to 7
+SEND_BUFFER :: 16 << 20
+STREAMS :: 256
+URGENT :: 3
+RESERVE :: 64 << 10
+SHARE :: 8
+OWED :: 420
 QUANTUM :: PACKET
 ACK_DELAY :: 5 * MS
-MAX_ACK_DELAY :: 25 * MS // that a peer's word is believed about
+MAX_ACK_DELAY :: 25 * MS
 MAX_PROBES :: 6
-// Between them, however slow the path has seemed: what a stall made of the round trip's estimate (a peer that held its
-// acknowledgements for seconds) is no reason to ask after it less often once it may be gone. A path slower than this is
-// asked after more often than it answers, which costs a probe each, and a probe resends at most the oldest packet.
 PROBE_MOST :: 2_000 * MS
-// And with nothing heard for so long, at the least, however short the probes were: on a fast path six of them come to
-// less than a second, which a busy machine, or a relay's, can be silent for without being gone.
 LINK_DEAD :: Time(#config(ZSP_LINK_DEAD, 10_000)) * MS
-// The most a link waits, with nothing heard of what is in flight, before it gives up: MAX_PROBES and one more timeouts,
-// none longer than PROBE_MOST, or LINK_DEAD and the one timeout past it, whichever is later.
 LINK_GIVE_UP :: max((MAX_PROBES + 1) * PROBE_MOST, LINK_DEAD + PROBE_MOST)
-// What a slow path is given past its round trip to answer, within LINK_GIVE_UP (see link_give_up). The peer is heard only
-// by an acknowledgement of what was sent since it was last heard, so what can answer in time is what is sent in the
-// link's give-up time less the round trip after it is heard: of a path of 9 s, the first 5 s.
 ANSWER_ROOM :: LINK_DEAD - PROBE_MOST
-// The probes sent, at the least, in what can answer in time, so that on a path that loses much one of them is answered
-// (link_timeout): of a path that loses a fifth each way, all 16 round trips fail in some 10^7 silences. A Ping each, only
-// while something is in flight and nothing heard: an idle link sends nothing.
 ANSWERS :: 16
-// And never closer than this, however little a path can answer in time.
 PROBE_FAST :: PROBE_MOST / 8
 MAX_PATH_PROBES :: 3
-MAX_HEADER :: 11 // urgency, then a varint
+MAX_HEADER :: 11
 
-// First bytes. STUN's are below 0x40.
 Type :: enum u8 {
 	Punch = 0x40,
 	First = 0x41,
@@ -83,37 +45,35 @@ SECOND_SIZE :: 1 + 4 + 4 + zsp.HANDSHAKE_2
 Frame :: enum u8 {
 	Pad      = 0,
 	Ping     = 1,
-	Ack      = 2, // largest, delay, first run, gap/run pairs, a zero gap
-	Stream   = 3, // id, offset, bytes
-	Datagram = 4, // bytes
+	Ack      = 2,
+	Stream   = 3,
+	Datagram = 4,
 	Close    = 5,
-	Fin      = 6, // id, offset, bytes: the last of the stream
-	Reset    = 7, // id, final size: its sender has given up on it
-	Stop     = 8, // id: the receiver wants no more of it
-	Window   = 9, // id, the highest offset permitted
-	Limit    = 10, // the highest sum of offsets permitted, the most streams the peer may have opened
-	// (11 and 12 are kept for the path's size: Probe and Probed.)
-	Path_Check  = 13, // nonce (8): is the peer where this went? Answered by Path_Answer, from where it came to
-	Path_Answer = 14, // nonce (8): the nonce of the Path_Check that came, said back
+	Fin      = 6,
+	Reset    = 7,
+	Stop     = 8,
+	Window   = 9,
+	Limit    = 10,
+	Path_Check  = 13,
+	Path_Answer = 14,
 }
 
-Time :: distinct i64 // microseconds; zero is never
+Time :: distinct i64
 
 MS :: Time(1000)
 
 Link_State :: enum {
-	Dialling, // sent the first message
-	Waiting, // answered it; unconfirmed until data arrives
+	Dialling,
+	Waiting,
 	Open,
 	Closed,
 }
 
-// What happened to a stream, as told to whoever receives it.
 Stream_Event :: enum u8 {
-	Data, // bytes, in order
-	Fin, // there will be no more
-	Reset, // its sender gave up on it: there will be no more, and some may never have come
-	Stopped, // its receiver wants no more of what this end sends: that side is given up
+	Data,
+	Fin,
+	Reset,
+	Stopped,
 }
 
 Link :: struct {
@@ -122,104 +82,91 @@ Link :: struct {
 	handshake:   zsp.Handshake,
 	first:       [zsp.HANDSHAKE_1]byte,
 	second:      [zsp.HANDSHAKE_2]byte,
-	local:       u32, // how the peer addresses this link
+	local:       u32,
 	remote:      u32,
 	dialler:     bool,
 	mtu:         int,
 	path_probes: int,
-	now:         Time, // as of the last input or output
+	now:         Time,
 
-	// Streams, by id; stream 0 first, always. The dialler opens even ids, the other odd ones.
 	streams:     [dynamic]^Stream,
-	opened:      u64, // streams this end has opened
-	may_open:    u64, // how many it may have opened, by the peer's word
-	peer_floor:  u64, // every stream the peer opened, counted from 1, up to this is done with
-	peer_done:   [dynamic][2]u64, // and these beyond it, as runs from first to last, ascending and apart: no more of
-	// them than STREAMS + 1, for what lies between them was opened and goes on, or was passed over, and the peer may have
-	// no more than STREAMS of those together
-	peer_opened: u64, // the most it has opened
-	peer_may:    u64, // how many it may have opened, as last told: as many as are done with, and STREAMS more
-	peer_retired: u64, // of those it opened, how many are done with
+	opened:      u64,
+	may_open:    u64,
+	peer_floor:  u64,
+	peer_done:   [dynamic][2]u64,
+	peer_opened: u64,
+	peer_may:    u64,
+	peer_retired: u64,
 	limit_due:   bool,
-	due:         [dynamic]^Stream, // with something to say about themselves
+	due:         [dynamic]^Stream,
 	classes:     [8]Class,
-	zero_owed:   int, // in OWEDths of a byte, what stream 0 is owed while it has anything unacknowledged: a packet, and it goes first
-	burst:       bool, // nothing has been sent since what came last: what is sent next is the first of a burst
-	held:        int, // bytes written and not yet acknowledged, all streams together
+	zero_owed:   int,
+	burst:       bool,
+	held:        int,
 
-	// Flow control of the link as a whole.
-	out_total:   u64, // the sum, over streams, of the highest offset sent
-	out_max:     u64, // the peer's permission
-	in_total:    u64, // the sum of the highest offsets received
-	in_given:    u64, // the sum of offsets delivered
-	in_max:      u64, // our permission, as last told
+	out_total:   u64,
+	out_max:     u64,
+	in_total:    u64,
+	in_given:    u64,
+	in_max:      u64,
 	in_window:   u64,
-	in_moved:    Time, // when it was last moved
-	// The most of stream 0 that a stream the peer may be holding bytes of says, in its header, that it waits for. What
-	// stream 0 has yet to send of that is its own, of out_max: the peer gives back the link's window only as it delivers,
-	// and it delivers nothing that waits for stream 0 until stream 0 has come so far; so were the window all taken by
-	// what waits, nothing would ever move again. A stream sends nothing until stream 0 has been written so far, so what
-	// is kept is only ever what stream 0 has to send anyway.
+	in_moved:    Time,
 	out_after:   u64,
-	out_after_gone: u64, // the most, of those let go of while the peer may still hold what they sent
+	out_after_gone: u64,
 
-	// Sending.
-	datagrams:   [dynamic][]byte, // owned
-	sent:        [dynamic]Sent, // consecutive packet numbers from sent_base, after some done with
+	datagrams:   [dynamic][]byte,
+	sent:        [dynamic]Sent,
 	sent_head:   int,
 	sent_base:   u64,
-	chunks:      [dynamic]Chunk, // of what packets carried, numbered on from chunk_base, after some done with
+	chunks:      [dynamic]Chunk,
 	chunk_head:  int,
 	chunk_base:  u64,
 	in_flight:   int,
 	largest_acked: u64,
-	check:       u64, // how many checks of the path were sent (link_check): the last is the one answered, if any
-	check_nonce: [8]byte, // the last one's, drawn at random: only who got it can say it back
-	check_answered: bool, // its Path_Answer came, in what link_input was last given; taken by path_answered
-	answer_due:  Maybe([8]byte), // the nonce of a Path_Check that came, to say back
+	check:       u64,
+	check_nonce: [8]byte,
+	check_answered: bool,
+	answer_due:  Maybe([8]byte),
 	acked_any:   bool,
-	heard_from:  u64, // the first packet sent since the peer was last heard: only an acknowledgement of it or later is
-	waiting:     Time, // since when, for word of what is in flight: since the peer was last heard, or since the first sent
+	heard_from:  u64,
+	waiting:     Time,
 	probes:      int,
-	gave_up:     int, // of the probes since the peer was last heard, those that gave the oldest packet up for lost
-	quiet_since: Time, // since when nothing was heard of what is in flight, while probing
+	gave_up:     int,
+	quiet_since: Time,
 	want_probe:  bool,
-	resend:      Maybe(u64), // the stream whose oldest data a probe sends again, which it carries first
+	resend:      Maybe(u64),
 	closing:     bool,
 
-	// The path, as measured. Rates are bytes per microsecond.
 	srtt, rttvar: f64,
-	sampled:     bool, // srtt is of a round trip measured, not the first guess
-	hellos:      int, // handshake messages sent: one only, and its answer measures the round trip
-	hello_at:    Time, // when the first was sent, if it was said
-	given_up:    [8]Given_Up, // the last packets given up for lost, whose acknowledgement may yet come and measure the path
+	sampled:     bool,
+	hellos:      int,
+	hello_at:    Time,
+	given_up:    [8]Given_Up,
 	given_up_at: int,
 	rtt_min:     f64,
 	rtt_min_at:  Time,
 	delivered:   u64,
 	delivered_at: Time,
-	rates:       [8]f64, // best of each recent round
+	rates:       [8]f64,
 	round:       u64,
-	round_ends:  u64, // when this much has been delivered
+	round_ends:  u64,
 	round_lost:  int,
 	round_sent:  int,
-	starting:    bool, // still doubling
-	plateau:     int, // rounds since the rate last grew by a quarter
-	best:        f64, // when it did
-	ceiling:     f64, // a bound on the window imposed by heavy loss
+	starting:    bool,
+	plateau:     int,
+	best:        f64,
+	ceiling:     f64,
 	window:      f64,
-	sent_packets, lost_packets: u64, // all the link's life, as told to who asks (benches)
+	sent_packets, lost_packets: u64,
 
-	// Receiving.
-	seen:        [dynamic]Range, // packet numbers, newest last
-	seen_floor:  u64, // below this, every packet is as good as seen
-	largest_at:  Time, // when the newest of them came
+	seen:        [dynamic]Range,
+	seen_floor:  u64,
+	largest_at:  Time,
 	ack_due:     Time,
 	ack_count:   int,
-	early:       int, // pieces held, all streams together
-	release:     bool, // stream 0 has moved on: what waited for it may not need to
+	early:       int,
+	release:     bool,
 
-	// Where bytes go.
 	data:        rawptr,
 	on_stream:   proc(l: ^Link, id: u64, bytes: []byte, event: Stream_Event),
 	on_datagram: proc(l: ^Link, bytes: []byte),
@@ -229,40 +176,37 @@ Stream :: struct {
 	id:          u64,
 	urgency:     u8,
 
-	// Sending.
-	out:         [dynamic]byte, // written and not yet acknowledged, after some that are done with
-	out_head:    int, // how many
-	out_base:    u64, // the offset of out[out_head]
-	out_next:    u64, // the first offset never sent
-	out_limit:   u64, // the peer's permission
-	lost:        [dynamic]Range, // to send again
-	done:        [dynamic]Range, // acknowledged beyond out_base
+	out:         [dynamic]byte,
+	out_head:    int,
+	out_base:    u64,
+	out_next:    u64,
+	out_limit:   u64,
+	lost:        [dynamic]Range,
+	done:        [dynamic]Range,
 	fin:         enum u8 {None, Wanted, Sent, Acked},
-	fin_lost:    bool, // to be said again
+	fin_lost:    bool,
 	reset:       enum u8 {None, Due, Sent, Acked},
-	headed:      bool, // its first bytes, the header, are written
-	head_after:  Maybe(u64), // what the header is to say of stream 0, and once it is written, what it said
+	headed:      bool,
+	head_after:  Maybe(u64),
 
-	// Receiving.
-	in_next:     u64, // delivered, header included
-	in_high:     u64, // the highest offset received
-	in_limit:    u64, // our permission, as last told
+	in_next:     u64,
+	in_high:     u64,
+	in_limit:    u64,
 	in_window:   u64,
 	in_moved:    Time,
-	in_end:      u64, // when ended
-	ended:       bool, // its final size is known
-	told:        bool, // its end, Fin or Reset, has been told
-	stopped:     bool, // what comes is unwanted, and dropped
+	in_end:      u64,
+	ended:       bool,
+	told:        bool,
+	stopped:     bool,
 	stop_due:    bool,
 	window_due:  bool,
-	listed_due:  bool, // in Link.due
-	pieces:      [dynamic]Early, // ascending by offset
+	listed_due:  bool,
+	pieces:      [dynamic]Early,
 	head:        [MAX_HEADER]byte,
 	head_size:   int,
-	after:       u64, // of stream 0, to be delivered first
-	ready:       bool, // its header has come, and that much of stream 0
+	after:       u64,
+	ready:       bool,
 
-	// Its turn.
 	list:        enum u8 {None, New, Old},
 	deficit:     int,
 }
@@ -278,27 +222,23 @@ Class :: struct {
 
 @(private)
 Sent :: struct {
-	time:   Time, // zero once settled
+	time:   Time,
 	size:   i32,
-	probe:  bool, // of the path's size: its loss says nothing about congestion
-	ping:   bool, // carried nothing to wait for but a Ping, which asks only after what else is in flight
-	idle:   bool, // sent with nothing queued behind it, so no measure of the path's rate
-	delivered: u64, // at the time of sending
+	probe:  bool,
+	ping:   bool,
+	idle:   bool,
+	delivered: u64,
 	delivered_at: Time,
-	chunk:  u64, // the first of its chunks
+	chunk:  u64,
 	chunks: u16,
 }
 
-// A packet given up for lost: its number, and when it was sent, so that its acknowledgement, if it comes after all, still
-// measures the path. On a path slower than the link takes it to be, every packet is given up before it is answered, and
-// only so does the link learn how slow the path is.
 @(private)
 Given_Up :: struct {
 	number: u64,
 	time:   Time,
 }
 
-// Something a packet carried that must come again if the packet does not arrive.
 @(private)
 Chunk :: struct {
 	id:     u64,
@@ -340,7 +280,6 @@ link_dial :: proc(l: ^Link, secret, peer, space: zsp.Key32, now: u64 = 1) -> boo
 	return true
 }
 
-// The peer behind a first message, without committing to anything.
 link_answer :: proc(l: ^Link, secret, space: zsp.Key32, packet: []byte) -> bool {
 	if len(packet) != FIRST_SIZE || Type(packet[0]) != .First {
 		return false
@@ -357,7 +296,6 @@ link_answer :: proc(l: ^Link, secret, space: zsp.Key32, packet: []byte) -> bool 
 	return true
 }
 
-// Whether a first message is the one this link already answered.
 @(require_results)
 link_answers :: proc(l: ^Link, packet: []byte) -> bool {
 	return l.state == .Waiting && len(packet) == FIRST_SIZE && string(packet[5:]) == string(l.first[:])
@@ -384,8 +322,6 @@ link_destroy :: proc(l: ^Link) {
 	crypto.zero_explicit(l, size_of(Link))
 }
 
-// The handshake packet to (re)send while not open, at `now` if it is known: then the answer to it, if it was the only one
-// sent, measures the path before anything else does. (One of several measures nothing: its answer may be to any.)
 @(require_results)
 link_hello :: proc(l: ^Link, into: []byte, now: Time = 0) -> []byte {
 	if l.state == .Dialling || l.state == .Waiting {
@@ -408,7 +344,6 @@ link_hello :: proc(l: ^Link, into: []byte, now: Time = 0) -> []byte {
 	return nil
 }
 
-// Which link a packet is for, when it says.
 @(require_results)
 packet_receiver :: proc(packet: []byte) -> (id: u32, ok: bool) {
 	if len(packet) < HEAD {
@@ -423,11 +358,6 @@ packet_receiver :: proc(packet: []byte) -> (id: u32, ok: bool) {
 	return
 }
 
-// ---------------------------------------------------------------- streams, for whoever uses the link
-
-// Opens a stream, to be delivered after `after` bytes of stream 0, or by default all that has been written to it by
-// the time this end first writes to the stream: until then link_after may say otherwise. Fails while the peer lets no
-// more be opened.
 @(require_results)
 link_open :: proc(l: ^Link, urgency: u8, after: Maybe(u64) = nil) -> (id: u64, ok: bool) {
 	if l.state == .Closed || l.closing || l.opened >= l.may_open {
@@ -441,31 +371,24 @@ link_open :: proc(l: ^Link, urgency: u8, after: Maybe(u64) = nil) -> (id: u64, o
 	return id, true
 }
 
-// Says how much of stream 0 must be delivered before what this end sends on a stream, either end's, if it has
-// written nothing to it yet: by default, all that has been written to stream 0 by the time it first does.
 link_after :: proc(l: ^Link, id: u64, after: u64) {
 	if s := stream_find(l, id); s != nil && !s.headed {
 		s.head_after = after
 	}
 }
 
-// How urgent a stream is, as its opener said.
 @(require_results)
 link_urgency :: proc(l: ^Link, id: u64) -> u8 {
 	s := stream_find(l, id)
 	return s.urgency if s != nil else 3
 }
 
-// How many more bytes are worth handing a stream now: what the peer permits, of what the link is willing to
-// hold. An interactive stream always has some, however much bulk is queued; and stream 0 as much as its share of the
-// link takes, whatever was handed the rest first.
 @(require_results)
 link_room :: proc(l: ^Link, id: u64 = 0) -> int {
 	s := stream_find(l, id)
 	if s == nil || l.state != .Open || l.closing || s.fin != .None || s.reset != .None {
 		return 0
 	}
-	// Two windows' worth keeps the pipe full and what is already promised short.
 	total := clamp(int(l.window) * 2, 16 << 10, SEND_BUFFER)
 	permitted := int(min(s.out_limit - min(s.out_limit, stream_end(s)), 1 << 30))
 	held := int(stream_end(s) - s.out_base)
@@ -478,7 +401,6 @@ link_room :: proc(l: ^Link, id: u64 = 0) -> int {
 	return max(room, 0)
 }
 
-// Hands a stream bytes to send, as many as link_room says there is room for, or more.
 link_write :: proc(l: ^Link, id: u64, bytes: []byte) -> bool {
 	s := stream_find(l, id)
 	if s == nil || s.fin != .None || s.reset != .None || l.state == .Closed {
@@ -493,7 +415,6 @@ link_write :: proc(l: ^Link, id: u64, bytes: []byte) -> bool {
 	l.held += len(bytes)
 	stream_wake(l, s)
 	if id == 0 {
-		// Those that waited for stream 0 to be written so far may go on.
 		for x in l.streams[1:] {
 			if after := x.head_after.? or_else 0; x.headed && x.out_next == 0 && end < after && after <= stream_end(s) {
 				stream_wake(l, x)
@@ -503,7 +424,6 @@ link_write :: proc(l: ^Link, id: u64, bytes: []byte) -> bool {
 	return true
 }
 
-// There will be no more to send on a stream.
 link_finish :: proc(l: ^Link, id: u64) {
 	s := stream_find(l, id)
 	if s == nil || id == 0 || s.fin != .None || s.reset != .None {
@@ -514,7 +434,6 @@ link_finish :: proc(l: ^Link, id: u64) {
 	stream_wake(l, s)
 }
 
-// Gives up on sending a stream: what is unsent is never sent, and the peer hears so.
 link_reset :: proc(l: ^Link, id: u64) {
 	s := stream_find(l, id)
 	if s == nil || id == 0 || s.reset != .None || s.fin == .Acked {
@@ -523,7 +442,6 @@ link_reset :: proc(l: ^Link, id: u64) {
 	stream_give_up(l, s)
 }
 
-// Wants no more of a stream: what comes is dropped, and the peer is asked to stop.
 link_stop :: proc(l: ^Link, id: u64) {
 	s := stream_find(l, id)
 	if s == nil || id == 0 || s.stopped || s.told {
@@ -536,7 +454,6 @@ link_stop :: proc(l: ^Link, id: u64) {
 	stream_check_end(l, s)
 }
 
-// Whether a stream is still open, either way.
 @(require_results)
 link_has :: proc(l: ^Link, id: u64) -> bool {
 	return stream_find(l, id) != nil
@@ -552,7 +469,6 @@ link_datagram :: proc(l: ^Link, bytes: []byte) -> bool {
 	return true
 }
 
-// Whether all that was written has arrived, and every stream's end been heard.
 @(require_results)
 link_quiet :: proc(l: ^Link) -> bool {
 	if l.held > 0 || len(l.due) > 0 {
@@ -566,22 +482,18 @@ link_quiet :: proc(l: ^Link) -> bool {
 	return true
 }
 
-// Whether all that was written to a stream has arrived: a session's own, by default, whose last word is then heard,
-// whatever its calls still have on their way.
 @(require_results)
 link_said :: proc(l: ^Link, id: u64 = 0) -> bool {
 	s := stream_find(l, id)
 	return s == nil || len(s.out) == s.out_head
 }
 
-// Says something that must be answered, so that a link to nobody is found out.
 link_poke :: proc(l: ^Link) {
 	if l.in_flight == 0 {
 		l.want_probe = true
 	}
 }
 
-// Whether link_poke would do anything: an open link with nothing in flight, whose silence a probe would ask after.
 link_pokeable :: proc(l: ^Link) -> bool {
 	return l.state == .Open && l.in_flight == 0
 }
@@ -589,8 +501,6 @@ link_pokeable :: proc(l: ^Link) -> bool {
 link_close :: proc(l: ^Link) {
 	l.closing = true
 }
-
-// ---------------------------------------------------------------- stream state
 
 @(private)
 stream_new :: proc(l: ^Link, id: u64) -> ^Stream {
@@ -639,19 +549,16 @@ stream_mine :: proc(l: ^Link, id: u64) -> bool {
 	return id != 0 && (id % 2 == 0) == l.dialler
 }
 
-// Counting from 1, the how-manyth stream its opener opened.
 @(private)
 stream_number :: proc(id: u64) -> u64 {
-	return id / 2 + id % 2 // not (id + 1) / 2, which wraps to 0 for the last id there is
+	return id / 2 + id % 2
 }
 
-// The end of what has been written.
 @(private)
 stream_end :: proc(s: ^Stream) -> u64 {
 	return s.out_base + u64(len(s.out) - s.out_head)
 }
 
-// Writes the header that begins a stream each way, before anything else written to it.
 @(private)
 stream_head :: proc(l: ^Link, s: ^Stream) {
 	if s.headed {
@@ -683,7 +590,7 @@ stream_give_up :: proc(l: ^Link, s: ^Stream) {
 	clear(&s.lost)
 	clear(&s.done)
 	s.out_head = 0
-	s.out_base = s.out_next // the final size: all that was ever sent
+	s.out_base = s.out_next
 	s.fin = .None
 	s.fin_lost = false
 	s.reset = .Due
@@ -700,7 +607,6 @@ stream_drop_pieces :: proc(l: ^Link, s: ^Stream) {
 	shrink(&s.pieces)
 }
 
-// Notes that a stream has a frame about itself to send: a reset, a stop or a window.
 @(private)
 stream_due :: proc(l: ^Link, s: ^Stream) {
 	if !s.listed_due {
@@ -709,7 +615,6 @@ stream_due :: proc(l: ^Link, s: ^Stream) {
 	}
 }
 
-// Puts a stream that may have something to send in line for its turn.
 @(private)
 stream_wake :: proc(l: ^Link, s: ^Stream) {
 	if s.list != .None || s.reset != .None {
@@ -733,11 +638,6 @@ stream_unlist :: proc(l: ^Link, s: ^Stream) {
 	s.list = .None
 }
 
-// How far a stream may send new bytes: what was written, what the peer permits of it and of the link. A stream sends
-// nothing, its header neither, until as much of stream 0 as it waits for has been written: what is said to come after
-// what never comes is held here, and keeps no window from others. Of the link's window, what stream 0 has yet to send
-// of what streams wait for is then its alone, at any urgency, and so is RESERVE beyond that from bulk: stream 0 always
-// reaches what waits for it, which the peer then delivers and gives the window back for.
 @(private)
 stream_allowed :: proc(l: ^Link, s: ^Stream) -> u64 {
 	link := l.out_max
@@ -747,7 +647,7 @@ stream_allowed :: proc(l: ^Link, s: ^Stream) -> u64 {
 		if after > stream_end(zero) {
 			return s.out_next
 		}
-		most := max(l.out_after, after) // its own, once it sends, is kept for stream 0 too
+		most := max(l.out_after, after)
 		owed := most - min(most, zero.out_next)
 		link = link - owed if link > owed else 0
 		if s.urgency > URGENT {
@@ -767,11 +667,9 @@ stream_sendable :: proc(l: ^Link, s: ^Stream) -> bool {
 	if len(s.lost) > 0 || s.out_next < stream_allowed(l, s) {
 		return true
 	}
-	// The end, once all before it is on its way.
 	return (s.fin == .Wanted && s.out_next == stream_end(s)) || s.fin_lost
 }
 
-// Drops what a later copy already delivered from what is to be sent again.
 @(private)
 stream_prune_lost :: proc(s: ^Stream) {
 	for len(s.lost) > 0 {
@@ -789,7 +687,6 @@ stream_prune_lost :: proc(s: ^Stream) {
 	}
 }
 
-// Up to n bytes to send: what was lost first, then what was never sent.
 @(private)
 stream_take :: proc(l: ^Link, s: ^Stream, n: int) -> (r: Range, fin: bool) {
 	stream_prune_lost(s)
@@ -804,7 +701,7 @@ stream_take :: proc(l: ^Link, s: ^Stream, n: int) -> (r: Range, fin: bool) {
 	} else if allowed := stream_allowed(l, s); s.out_next < allowed {
 		r = {s.out_next, min(allowed, s.out_next + u64(n))}
 		if s.out_next == 0 && s.id != 0 {
-			l.out_after = max(l.out_after, s.head_after.? or_else 0) // the peer may hold what it sends from now on
+			l.out_after = max(l.out_after, s.head_after.? or_else 0)
 		}
 		l.out_total += r.hi - r.lo
 		s.out_next = r.hi
@@ -819,7 +716,6 @@ stream_take :: proc(l: ^Link, s: ^Stream, n: int) -> (r: Range, fin: bool) {
 	return
 }
 
-// The stream is done with, both ways: let it go, and let the peer open another in its place.
 @(private)
 stream_finished :: proc(s: ^Stream) -> bool {
 	if s.id == 0 {
@@ -829,7 +725,6 @@ stream_finished :: proc(s: ^Stream) -> bool {
 	return sent && s.told
 }
 
-// A stream the peer opened is done with: joined to the runs of those that are, and the floor raised past them.
 @(private)
 peer_done_add :: proc(l: ^Link, n: u64) {
 	i := 0
@@ -855,16 +750,11 @@ peer_done_add :: proc(l: ^Link, n: u64) {
 	}
 }
 
-// Whether the peer may be holding what a stream sent until stream 0 reaches its `after`: from its first byte, until
-// its Reset is acknowledged, for then the peer has let go of all of it. Its Fin acknowledged is not enough: what came
-// before it may still wait.
 @(private)
 stream_holds :: proc(s: ^Stream) -> bool {
 	return s.id != 0 && s.out_next > 0 && s.reset != .Acked
 }
 
-// Works out again how much of stream 0 what the peer may be holding waits for, once less of it may be: those that
-// waited for the window it kept may go on.
 @(private)
 link_recount_after :: proc(l: ^Link) {
 	most := l.out_after_gone
@@ -888,7 +778,6 @@ link_sweep :: proc(l: ^Link) {
 			continue
 		}
 		if stream_holds(s) {
-			// Done with both ways, as far as each end has said, and yet what it sent may still wait for stream 0 there.
 			l.out_after_gone = max(l.out_after_gone, s.head_after.? or_else 0)
 		}
 		if s.list != .None {
@@ -906,12 +795,8 @@ link_sweep :: proc(l: ^Link) {
 	}
 }
 
-// ---------------------------------------------------------------- receiving
-
-// Processes one packet, decrypting it in place. True when it was genuine and the newest yet: only then is
-// its sender's address the one to answer, for anyone can send an old packet again from anywhere.
 link_input :: proc(l: ^Link, packet: []byte, now: Time) -> bool {
-	l.check_answered = false // of this packet alone, as path_answered asks
+	l.check_answered = false
 	if l.state == .Closed || len(packet) < 1 {
 		return false
 	}
@@ -925,7 +810,7 @@ link_input :: proc(l: ^Link, packet: []byte, now: Time) -> bool {
 		crypto.zero_explicit(&l.handshake, size_of(l.handshake))
 		l.remote = endian.unchecked_get_u32le(packet[1:])
 		l.state = .Open
-		l.want_probe = true // confirms the link to the other side
+		l.want_probe = true
 		link_hello_answered(l, now)
 		return true
 	case .Data:
@@ -947,7 +832,7 @@ link_input :: proc(l: ^Link, packet: []byte, now: Time) -> bool {
 		link_release(l)
 		defer link_sweep(l)
 		if !kept {
-			return false // as though it were lost: it will come again, and is no proof of anything meanwhile
+			return false
 		}
 		range_add(&l.seen, number)
 		l.burst = true
@@ -971,11 +856,10 @@ link_input :: proc(l: ^Link, packet: []byte, now: Time) -> bool {
 	return false
 }
 
-// Returns whether the packet deserves an acknowledgement, and whether there was room for all of it.
 @(private)
 link_frames :: proc(l: ^Link, plain: []byte, now: Time) -> (eliciting: bool, kept := true) {
 	r := zsp.Reader{buf = plain}
-	said: [8][]byte // datagrams, told once the packet is taken
+	said: [8][]byte
 	datagrams := 0
 	for r.pos < len(r.buf) && !r.bad && l.state != .Closed {
 		frame := Frame(zsp.read_u8(&r))
@@ -986,7 +870,7 @@ link_frames :: proc(l: ^Link, plain: []byte, now: Time) -> (eliciting: bool, kep
 		case .Ping:
 		case .Path_Check:
 			if nonce := zsp.read_take(&r, 8); nonce != nil {
-				l.answer_due = (^[8]byte)(raw_data(nonce))^ // said back with the acknowledgement it is owed
+				l.answer_due = (^[8]byte)(raw_data(nonce))^
 			}
 		case .Path_Answer:
 			if nonce := zsp.read_take(&r, 8); nonce != nil && l.check != 0 && string(nonce) == string(l.check_nonce[:]) {
@@ -1004,7 +888,6 @@ link_frames :: proc(l: ^Link, plain: []byte, now: Time) -> (eliciting: bool, kep
 		case .Datagram:
 			bytes := zsp.read_bytes(&r)
 			if !r.bad && datagrams < len(said) {
-				// Told once the packet is known to be taken whole: an untaken one comes again.
 				said[datagrams] = bytes
 				datagrams += 1
 			}
@@ -1045,10 +928,9 @@ link_frames :: proc(l: ^Link, plain: []byte, now: Time) -> (eliciting: bool, kep
 				}
 			}
 		case:
-			return false, false // not understood: not acknowledged, and nothing of it told
+			return false, false
 		}
 	}
-	// What cannot be read is not acknowledged: it may be a frame of a later version, but it is never data dropped.
 	kept &&= !r.bad
 	if kept && l.on_datagram != nil {
 		for d in said[:datagrams] {
@@ -1058,15 +940,13 @@ link_frames :: proc(l: ^Link, plain: []byte, now: Time) -> (eliciting: bool, kep
 	return
 }
 
-// The stream a frame is about, opening it if the peer may and has not already been done with it. Nil, and
-// fine, for one that is over; nil, and not fine, for one that may not be.
 @(private)
 stream_heard :: proc(l: ^Link, id: u64) -> (s: ^Stream, ok: bool) {
 	if s = stream_find(l, id); s != nil {
 		return s, true
 	}
 	if stream_mine(l, id) {
-		return nil, stream_number(id) <= l.opened // over, or never was
+		return nil, stream_number(id) <= l.opened
 	}
 	n := stream_number(id)
 	if n <= l.peer_floor {
@@ -1081,7 +961,7 @@ stream_heard :: proc(l: ^Link, id: u64) -> (s: ^Stream, ok: bool) {
 		}
 	}
 	if n > l.peer_may {
-		return nil, false // more than it was let open
+		return nil, false
 	}
 	l.peer_opened = max(l.peer_opened, n)
 	return stream_new(l, id), true
@@ -1095,7 +975,7 @@ link_stream :: proc(l: ^Link, id: u64, offset: u64, bytes: []byte, fin: bool) ->
 	}
 	end := offset + u64(len(bytes))
 	if end < offset || end > s.in_limit || (s.ended && (end > s.in_end || (fin && end != s.in_end))) || (fin && end < s.in_high) {
-		return false // beyond what was permitted, or what it said before
+		return false
 	}
 	if end > s.in_high && l.in_total + (end - s.in_high) > l.in_max {
 		return false
@@ -1111,7 +991,7 @@ link_stream :: proc(l: ^Link, id: u64, offset: u64, bytes: []byte, fin: bool) ->
 	}
 	if s.told {
 		commit(l, s, end, fin)
-		return true // it has said all it will
+		return true
 	}
 	if s.stopped {
 		commit(l, s, end, fin)
@@ -1120,8 +1000,6 @@ link_stream :: proc(l: ^Link, id: u64, offset: u64, bytes: []byte, fin: bool) ->
 		return true
 	}
 	if offset <= s.in_next && (len(s.pieces) == 0 || s.pieces[0].offset > s.in_next) {
-		// In order: it goes now, up to what came early beyond it, which needs no room among what came early, however
-		// full that is. Else what would fill the first hole were refused as the table filled, and nothing more came.
 		now := bytes[min(s.in_next - offset, u64(len(bytes))):]
 		rest: []byte
 		rest_at := s.in_next
@@ -1130,7 +1008,6 @@ link_stream :: proc(l: ^Link, id: u64, offset: u64, bytes: []byte, fin: bool) ->
 			now, rest, rest_at = now[:upto], now[upto:], s.pieces[0].offset
 		}
 		if !stream_deliver(l, s, now) || (!s.stopped && len(rest) > 0 && !stream_hold(l, s, rest_at, rest)) {
-			// Header bytes that stream_deliver consumed before stream_hold refused the body still count against in_high.
 			if s.in_next > s.in_high {
 				l.in_total += s.in_next - s.in_high
 				s.in_high = s.in_next
@@ -1145,9 +1022,6 @@ link_stream :: proc(l: ^Link, id: u64, offset: u64, bytes: []byte, fin: bool) ->
 	return true
 }
 
-// Keeps what came out of order, without overlap, so that what is held never exceeds what was permitted; and all
-// of it is, or the packet goes unacknowledged, for what is acknowledged does not come again. Pieces that touch are
-// joined, so that there are about as many as there are gaps, however small the packets.
 @(private)
 stream_hold :: proc(l: ^Link, s: ^Stream, offset: u64, bytes: []byte, again := false) -> bool {
 	offset, bytes := offset, bytes
@@ -1205,7 +1079,6 @@ stream_hold :: proc(l: ^Link, s: ^Stream, offset: u64, bytes: []byte, again := f
 	return true
 }
 
-// Delivers what is held that has become next, for as long as the stream may be delivered.
 @(private)
 stream_drain :: proc(l: ^Link, s: ^Stream) {
 	for len(s.pieces) > 0 && s.pieces[0].offset <= s.in_next && (s.ready || !stream_headed(s)) && !s.told {
@@ -1213,20 +1086,17 @@ stream_drain :: proc(l: ^Link, s: ^Stream) {
 		ordered_remove(&s.pieces, 0)
 		l.early -= 1
 		skip := min(s.in_next - e.offset, u64(len(e.bytes)))
-		stream_deliver(l, s, e.bytes[skip:], again = true) // what must wait goes back, in the place this left
+		stream_deliver(l, s, e.bytes[skip:], again = true)
 		delete(e.bytes)
 	}
 	stream_check_end(l, s)
 }
 
-// Whether the header that begins a stream has all come.
 @(private)
 stream_headed :: proc(s: ^Stream) -> bool {
 	return s.id == 0 || (s.head_size > 1 && (s.head[s.head_size - 1] < 0x80 || s.head_size == MAX_HEADER))
 }
 
-// Bytes that come next in a stream: its header, then for whoever reads it once stream 0 has caught up. False if
-// what must wait could not be kept.
 @(private)
 stream_deliver :: proc(l: ^Link, s: ^Stream, bytes: []byte, again := false) -> bool {
 	bytes := bytes
@@ -1236,8 +1106,6 @@ stream_deliver :: proc(l: ^Link, s: ^Stream, bytes: []byte, again := false) -> b
 		stream_consumed(l, s, 1)
 		bytes = bytes[1:]
 		if stream_headed(s) {
-			// Its urgency is its opener's to say: a header on one this end opened says nothing of it. One the peer
-			// opened, if already in line, moves to the line of its urgency.
 			if urgency := min(s.head[0], 7); !stream_mine(l, s.id) && urgency != s.urgency {
 				listed := s.list != .None
 				if listed {
@@ -1256,19 +1124,18 @@ stream_deliver :: proc(l: ^Link, s: ^Stream, bytes: []byte, again := false) -> b
 		return true
 	}
 	if !stream_check_ready(l, s) {
-		return stream_hold(l, s, s.in_next, bytes, again) // put back where it was, if it was held: no more is held
+		return stream_hold(l, s, s.in_next, bytes, again)
 	}
 	stream_consumed(l, s, u64(len(bytes)))
 	if l.on_stream != nil {
 		l.on_stream(l, s.id, bytes, .Data)
 	}
 	if s.id == 0 {
-		l.release = true // streams waiting for this much of stream 0 may go on
+		l.release = true
 	}
 	return true
 }
 
-// Delivers what waited for stream 0 and need wait no longer.
 @(private)
 link_release :: proc(l: ^Link) {
 	for l.release {
@@ -1290,8 +1157,6 @@ stream_check_ready :: proc(l: ^Link, s: ^Stream) -> bool {
 	return s.ready
 }
 
-// Bytes have been delivered, or dropped: the peer may send as many more, and the windows grow while they are
-// what holds it back.
 @(private)
 stream_consumed :: proc(l: ^Link, s: ^Stream, n: u64) {
 	if n == 0 {
@@ -1318,19 +1183,16 @@ stream_consumed :: proc(l: ^Link, s: ^Stream, n: u64) {
 	}
 }
 
-// Tells of a stream's end once all before it is delivered.
 @(private)
 stream_check_end :: proc(l: ^Link, s: ^Stream) {
 	if !s.ended || s.told {
 		return
 	}
 	if s.stopped {
-		// Nothing of it is wanted: it is over once its size is known, and what never came is as good as delivered.
 		s.told = true
 		stream_consumed(l, s, s.in_end - min(s.in_next, s.in_end))
 		return
 	}
-	// Its end, like its bytes, waits for what stream 0 had to say before it.
 	if s.in_next == s.in_end && (s.id == 0 || stream_check_ready(l, s)) {
 		s.told = true
 		if l.on_stream != nil {
@@ -1359,7 +1221,6 @@ link_reset_heard :: proc(l: ^Link, id: u64, size: u64) -> bool {
 	}
 	s.told = true
 	stream_drop_pieces(l, s)
-	// What never came is as good as delivered, for the windows' sake.
 	stream_consumed(l, s, size - s.in_next)
 	if !s.stopped && l.on_stream != nil {
 		l.on_stream(l, id, nil, .Reset)
@@ -1367,19 +1228,14 @@ link_reset_heard :: proc(l: ^Link, id: u64, size: u64) -> bool {
 	return true
 }
 
-// ---------------------------------------------------------------- acknowledgements
-
 @(private)
 link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 	largest := zsp.read_varint(r)
-	// Bounded while still unsigned: as a Time, a delay past 2^63 would be negative, and add to the round trip.
 	delay := Time(min(zsp.read_varint(r), u64(MAX_ACK_DELAY)))
 	if r.bad || largest >= link_next(l) {
-		r.bad = true // nothing so numbered was ever sent
+		r.bad = true
 		return
 	}
-	// Validate the whole Ack before mutating anything: a malformed range or truncated gap rejects the packet,
-	// which is not marked seen and could otherwise be replayed after earlier ranges already took effect.
 	check := r^
 	check_hi := largest + 1
 	for {
@@ -1433,8 +1289,6 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 		}
 		hi -= run + gap
 	}
-	// The largest measures the path, whether it was in flight or given up for lost (as on a path slower than the link
-	// took it to be, whose every packet is given up before it is answered), once.
 	if newest == 0 {
 		for &g in l.given_up {
 			if g.number == largest && g.time != 0 {
@@ -1446,10 +1300,6 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 	if newest != 0 {
 		link_rtt(l, now - newest, delay, now)
 	}
-	// The peer is heard only by word of something sent since it was last heard: that says it is there now. What it
-	// says of older packets, in flight or given up, it may have said long ago, and been held up on the way, as by
-	// someone on the path who holds its acknowledgements back to let them go one by one once it is gone: so that ends no
-	// silence, nor puts off the next probe. Of each silence, an acknowledgement held back so ends it once at the most.
 	if largest >= l.heard_from {
 		l.heard_from = link_next(l)
 		l.probes, l.gave_up, l.waiting = 0, 0, now
@@ -1466,9 +1316,6 @@ link_acked :: proc(l: ^Link, r: ^zsp.Reader, now: Time) {
 	link_settle(l)
 }
 
-// The peer is heard: Pings in flight, if nothing else is, are waited for no more. Each asked only after what else was in
-// flight, and there is none. Else on a path slower than PROBE_MOST each Ping outlives the probe's timeout after it,
-// which sends another, and an idle link pings for ever.
 @(private)
 link_heard :: proc(l: ^Link) {
 	for p in link_sent(l) {
@@ -1484,27 +1331,19 @@ link_heard :: proc(l: ^Link) {
 	}
 }
 
-// The handshake message this link sent is answered: by the second message, or by the first data after it. If it sent only
-// the one, and said when, that is the path's round trip, as a first measure of it: else a link on a path slow as LINK_DEAD
-// is taken for one until its first acknowledgement, and asked after as one.
 @(private)
 link_hello_answered :: proc(l: ^Link, now: Time) {
-	// One answered LINK_GIVE_UP or more after measures nothing: a path so slow is never kept, and that long was a stall,
-	// or someone on the path holding it back, not the path; taken for its round trip, it would leave no room to probe in.
 	if l.hellos == 1 && l.hello_at != 0 && now > l.hello_at && now - l.hello_at < LINK_GIVE_UP && !l.sampled {
 		link_rtt(l, now - l.hello_at, 0, now)
 	}
 }
 
-// A round trip measured, of the packet acknowledged as the largest: less what the peer says it held its acknowledgement.
 @(private)
 link_rtt :: proc(l: ^Link, took: Time, delay: Time, now: Time) {
 	rtt := max(f64(took), 1)
-	// Remeasure the empty path now and then, lest a route change go unnoticed.
 	if rtt <= l.rtt_min || now - l.rtt_min_at > 10_000 * MS {
 		l.rtt_min, l.rtt_min_at = rtt, now
 	}
-	// Less what the peer says it sat on, as RFC 9002 has it, but never below the least ever seen.
 	if held := f64(delay); rtt - held >= l.rtt_min {
 		rtt -= held
 	}
@@ -1517,7 +1356,6 @@ link_rtt :: proc(l: ^Link, took: Time, delay: Time, now: Time) {
 	l.sampled = true
 }
 
-// Lets go of the records of packets that are settled.
 @(private)
 link_settle :: proc(l: ^Link) {
 	for l.sent_head < len(l.sent) && l.sent[l.sent_head].time == 0 {
@@ -1528,7 +1366,6 @@ link_settle :: proc(l: ^Link) {
 		remove_range(&l.sent, 0, l.sent_head)
 		l.sent_head = 0
 	}
-	// Chunks are kept for the oldest packet unsettled, and those after.
 	keep := l.chunk_base + u64(len(l.chunks) - l.chunk_head)
 	for p in link_sent(l) {
 		if p.time != 0 && p.chunks > 0 {
@@ -1574,7 +1411,6 @@ chunk_acked :: proc(l: ^Link, c: Chunk) {
 			s.fin = .Acked
 			s.fin_lost = false
 		}
-		// Advance past what is wholly acknowledged, moving memory only once half of it is done with.
 		if len(s.done) > 0 && s.done[0].lo <= s.out_base {
 			n := int(s.done[0].hi - s.out_base)
 			s.out_head += n
@@ -1596,7 +1432,7 @@ chunk_acked :: proc(l: ^Link, c: Chunk) {
 		if s.reset == .Sent {
 			s.reset = .Acked
 			if s.out_next > 0 && (s.head_after.? or_else 0) >= l.out_after {
-				link_recount_after(l) // the peer has let go of what it held of it
+				link_recount_after(l)
 			}
 		}
 	case .Stop, .Window, .Limit:
@@ -1626,8 +1462,6 @@ chunk_lost :: proc(l: ^Link, c: Chunk) {
 		}
 		stream_wake(l, s)
 		if s.id == 0 {
-			// Its turn at once, before what the loss of this would have it wait behind: else, where the path drops
-			// what comes last of each burst, as a short queue does, the turn that follows would fall there again.
 			l.zero_owed = l.mtu * OWED
 		}
 	case .Reset:
@@ -1693,7 +1527,6 @@ link_lose :: proc(l: ^Link, p: ^Sent) {
 	p^ = {}
 }
 
-// A delivery rate sample: what arrived since this packet left, over how long that took.
 @(private)
 link_measure :: proc(l: ^Link, p: ^Sent, now: Time) {
 	l.delivered += u64(p.size)
@@ -1713,7 +1546,7 @@ link_model :: proc(l: ^Link, now: Time) {
 		rate = max(rate, r)
 	}
 	if l.delivered >= l.round_ends {
-		heavy := l.round_lost * 8 > l.round_sent // more than an eighth
+		heavy := l.round_lost * 8 > l.round_sent
 		if heavy {
 			l.ceiling = max(min(l.window, l.ceiling) * 0.7, 4 * link_floor(l))
 		} else if l.ceiling < 1e12 {
@@ -1738,9 +1571,9 @@ link_model :: proc(l: ^Link, now: Time) {
 	case l.starting:
 		gain = 2.9
 	case l.round % 8 == 0:
-		gain = 1.75 // is there more to be had?
+		gain = 1.75
 	case now - l.rtt_min_at > 9_000 * MS:
-		gain = 0.75 // let the queue drain, to see the empty path
+		gain = 0.75
 	}
 	target := product * gain + 6 * f64(l.mtu)
 	if l.starting {
@@ -1749,10 +1582,6 @@ link_model :: proc(l: ^Link, now: Time) {
 	l.window = max(min(target, l.ceiling), 4 * link_floor(l))
 }
 
-// ---------------------------------------------------------------- sending
-
-// The next packet to send, or nil. Call until nil after input, writes, or a deadline. A packet is as large as
-// the path allows, and no larger than `into`.
 @(require_results)
 link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	if l.state != .Open {
@@ -1774,22 +1603,16 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	w.pos = HEAD
 	p: Sent
 	p.chunk = l.chunk_base + u64(len(l.chunks) - l.chunk_head)
-	// One packet at least, with nothing in flight, whatever the window: else a window smaller than a packet sends nothing,
-	// and nothing ever comes to open it.
 	room := l.in_flight == 0 || l.in_flight + limit < int(l.window) || l.want_probe
 	acking := l.ack_due != 0 && (now >= l.ack_due || link_sendable(l))
 	if acking {
 		link_put_ack(l, &w, now)
 	}
-	// A path's check is said back at once, where this packet goes, which is where its sender is now taken to be.
 	if nonce, ok := l.answer_due.?; ok && w.pos + 9 <= len(w.buf) {
 		l.answer_due = nil
 		put(&w, byte(Frame.Path_Answer))
 		put_bytes(&w, nonce[:])
 	}
-	// What a probe sends again goes first, whatever is more urgent, and alone: what else there is may be what the peer
-	// cannot take until it has this, as the probe before it, unanswered, was, and a packet it refuses any of it refuses
-	// whole.
 	resent := false
 	if id, resend := l.resend.?; resend && room {
 		l.resend = nil
@@ -1798,10 +1621,6 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 		}
 	}
 	eliciting := resent
-	// What streams have to say of themselves is small, and rides along with acknowledgements, a datagram, and what
-	// streams send, which fill the rest: so that no packet of these alone goes ahead of them, as the head of a burst,
-	// which stream 0's turn is, and the last of a short queue's room after it. The peer takes these frames whether or
-	// not it has room for the data beside them; a datagram, only with the packet whole, as though the packet were lost.
 	if !resent && (room || acking) {
 		eliciting = link_put_control(l, &w, &p)
 	}
@@ -1828,7 +1647,6 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 		l.want_probe = false
 	}
 	if !eliciting && l.path_probes < MAX_PATH_PROBES && l.mtu < PACKET_MAX && l.acked_any && l.in_flight == 0 && len(into) >= PACKET_MAX && w.pos == HEAD {
-		// While otherwise idle: does the path carry full-size packets?
 		l.path_probes += 1
 		p.probe = true
 		eliciting = true
@@ -1852,7 +1670,7 @@ link_output :: proc(l: ^Link, into: []byte, now: Time) -> []byte {
 	p.idle = !link_sendable(l)
 	append(&l.sent, p)
 	if !eliciting {
-		link_settle(l) // nothing to wait for of it: forgotten at once, if nothing before it is waited for
+		link_settle(l)
 	}
 	if eliciting {
 		if l.in_flight == 0 {
@@ -1873,7 +1691,6 @@ link_chunk :: proc(l: ^Link, p: ^Sent, c: Chunk) {
 	p.chunks += 1
 }
 
-// Resets, stops, windows and the link's limits that are due. True if any was said.
 @(private)
 link_put_control :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 	if l.limit_due && len(w.buf) - w.pos >= 21 && p.chunks < max(u16) {
@@ -1916,23 +1733,14 @@ link_put_control :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 	return
 }
 
-// Fills the rest of a packet from streams, the most urgent first, and within an urgency those that have lately
-// had nothing to say before those that never stop; but stream 0 first, whatever else is more urgent, once its share
-// has come to a packet. True if anything was.
 @(private)
 link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 	zero := l.streams[0]
-	// What it is owed is kept for as long as it has anything unacknowledged, whatever holds it back meanwhile: its window,
-	// the link's, or what is lost.
 	busy := len(zero.out) > zero.out_head
 	own, others: int
 	if !busy {
-		l.zero_owed = 0 // nothing is put by for it while it has nothing to say
+		l.zero_owed = 0
 	} else if space := len(w.buf) - w.pos - 32; space > 0 && l.zero_owed >= (0 if l.burst else space * OWED) {
-		// Its turn once it is owed a packet; or, once it owes nothing, at the head of a burst, which a queue that drops
-		// what comes last of each holds: the turn then put on what it is owed after, as a debt, so that its share is
-		// the same, but no longer falls, a packet in so many, on what such a queue drops each time. All it may send,
-		// what was lost first, as much as there is room for.
 		leave := zero_leaves(l, space)
 		for p.chunks < max(u16) && len(w.buf) - w.pos - 32 - leave > 0 {
 			r, fin := stream_take(l, zero, len(w.buf) - w.pos - 32 - leave)
@@ -1944,21 +1752,16 @@ link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 			said = true
 		}
 		if zero.list != .None && !stream_sendable(l, zero) {
-			stream_unlist(l, zero) // so that what is written to it next has it in line afresh
+			stream_unlist(l, zero)
 		}
 	}
 	defer if busy {
-		// Of every SHARE bytes, one; and a packet a round trip, should that be more, as it is while the window is less
-		// than SHARE packets. Counted in OWEDths of a byte, so that however few bytes the rest send at a time, as a
-		// peer that raises the link's window a byte or two a packet would have them, each counts. Never more than a
-		// packet is put by, which its next turn takes, nor owed by it: it has a share as it goes, not a burst for having
-		// been held back, nor less for having been ahead.
 		rest := clamp(int(l.window) / l.mtu - 1, 1, SHARE - 1)
 		l.zero_owed = clamp(l.zero_owed + others * (OWED / rest) - own * OWED, -l.mtu * OWED, l.mtu * OWED)
 	}
 	for &c in l.classes {
 		for len(c.fresh) + len(c.old) > 0 {
-			space := len(w.buf) - w.pos - 32 // frame type, id, offset, length
+			space := len(w.buf) - w.pos - 32
 			if space <= 0 || p.chunks >= max(u16) {
 				return
 			}
@@ -1970,7 +1773,6 @@ link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 				continue
 			}
 			if s.deficit <= 0 {
-				// Its turn is over: to the back of the line, with another.
 				ordered_remove(&c.fresh if fresh else &c.old, 0)
 				s.deficit += QUANTUM
 				s.list = .Old
@@ -1979,7 +1781,6 @@ link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 			}
 			r, fin := stream_take(l, s, min(space, max(s.deficit, 64)))
 			if r.lo == r.hi && !fin {
-				// Nothing it may send after all.
 				ordered_remove(&c.fresh if fresh else &c.old, 0)
 				s.list = .None
 				continue
@@ -1997,9 +1798,6 @@ link_put_streams :: proc(l: ^Link, w: ^Writer, p: ^Sent) -> (said: bool) {
 	return
 }
 
-// The room stream 0's turn leaves in a packet for what streams as urgent as it or more, that have lately had nothing to
-// say, have now, as keystrokes: so that they wait behind no turn. A quarter of the packet at most, so that the turn is
-// most of it, and what it is short of that it is still owed.
 @(private)
 zero_leaves :: proc(l: ^Link, space: int) -> (leave: int) {
 	zero := l.streams[0]
@@ -2013,12 +1811,11 @@ zero_leaves :: proc(l: ^Link, space: int) -> (leave: int) {
 	return min(leave, space / 4)
 }
 
-// What a stream has lost, as much as there is room for.
 @(private)
 link_put_lost :: proc(l: ^Link, w: ^Writer, p: ^Sent, s: ^Stream) -> (said: bool) {
 	for s.reset == .None {
 		stream_prune_lost(s)
-		space := len(w.buf) - w.pos - 32 // frame type, id, offset, length
+		space := len(w.buf) - w.pos - 32
 		if (len(s.lost) == 0 && !s.fin_lost) || space <= 0 || p.chunks >= max(u16) {
 			return
 		}
@@ -2073,7 +1870,6 @@ link_expire :: proc(l: ^Link, now: Time) {
 	if l.in_flight == 0 {
 		return
 	}
-	// Given up by time, once enough probes have gone unanswered: however many more went, faster on a slow path.
 	if l.probes > MAX_PROBES && now - l.quiet_since >= link_give_up(l) {
 		l.state = .Closed
 		return
@@ -2091,11 +1887,6 @@ link_expire :: proc(l: ^Link, now: Time) {
 	}
 	l.waiting = now
 	l.want_probe = true
-	// What is in flight is given up only once the oldest of it has waited as long as the path is known to take, backed off
-	// by each given up since the peer was last heard, as RFC 9002's timeouts are: probes go at most PROBE_MOST apart, and
-	// faster on a slow path, so that a peer gone is found out in time, but given up at each, what was sent would be given
-	// up before every answer, sent again and again, never taken for delivered, and the path never measured. Until then a
-	// probe only asks after it, and its answer says what was lost.
 	late := false
 	for p in link_sent(l) {
 		if p.time != 0 {
@@ -2106,22 +1897,15 @@ link_expire :: proc(l: ^Link, now: Time) {
 	if late && l.gave_up >= 2 {
 		l.window = 2 * link_floor(l)
 	}
-	// A probe asks for word of what is in flight, which is as likely only late as lost: on a busy machine the peer's
-	// acknowledgements wait their turn. So, as RFC 9002 has it, the first carries what was never sent where there is
-	// some, and what it is answered with says what was lost. One that goes unanswered too, or with nothing new to say,
-	// sends the oldest unacknowledged again: what is new may be what the peer cannot take, its table of what came early
-	// being full, and then only the oldest fills the hole before it.
 	if l.probes == 1 && link_sendable(l) {
 		return
 	}
 	for &p in link_sent(l) {
 		if p.time != 0 && late {
 			l.gave_up += 1
-			chunks := link_chunks(l, &p) // kept until link_settle, below
+			chunks := link_chunks(l, &p)
 			size, probe := p.size, p.probe
 			link_lose(l, &p)
-			// The probe carries the first of what it carried that is still to be sent again: not what a stream since
-			// reset or let go of had, nor what a later copy delivered.
 			for c in chunks {
 				if c.kind == .Data || c.kind == .Fin {
 					if s := stream_find(l, c.id); s != nil && s.reset == .None {
@@ -2134,15 +1918,14 @@ link_expire :: proc(l: ^Link, now: Time) {
 				}
 			}
 			if !probe {
-				l.round_lost -= int(size) // a timeout is no measure of congestion
+				l.round_lost -= int(size)
 			}
 			break
 		}
 	}
-	link_settle(l) // what was lost is waited for no more
+	link_settle(l)
 }
 
-// A packet of this link's, as large as its path takes: what its window is never let fall below a few of.
 @(private)
 link_floor :: proc(l: ^Link) -> f64 {
 	return f64(max(l.mtu, PACKET))
@@ -2151,17 +1934,11 @@ link_floor :: proc(l: ^Link) -> f64 {
 @(private)
 link_timeout :: proc(l: ^Link) -> Time {
 	pto := link_pto(l)
-	// What can answer in time: what is sent in the link's give-up time less the round trip, after the peer was last
-	// heard (on a path never yet measured, as of one as slow as LINK_DEAD).
 	room := link_give_up(l) - Time(l.srtt) if l.sampled else LINK_GIVE_UP - LINK_DEAD
-	// The first probe waits for the answer to what it would ask after, as long as what is left of that room still holds
-	// ANSWERS less one more: on a path that loses nothing, nothing is sent but what is answered.
 	first := min(pto, max(room - (ANSWERS - 1) * PROBE_FAST, PROBE_FAST))
 	if l.probes == 0 {
 		return l.waiting + first + 1
 	}
-	// Then the rest, in what is left, as long as what they ask can be answered in time; and after that, at most
-	// PROBE_MOST apart, which find out a path that came to be faster, and keep count until the give-up time.
 	if l.waiting - l.quiet_since >= room {
 		return l.waiting + min(pto << uint(min(l.probes, 20)), PROBE_MOST) + 1
 	}
@@ -2169,10 +1946,6 @@ link_timeout :: proc(l: ^Link) -> Time {
 	return l.waiting + min(pto << uint(min(l.probes, 20)), spacing) + 1
 }
 
-// How long a silence the link outlasts, with probes unanswered: LINK_DEAD, which a busy machine may be silent for, and on
-// a path whose round trip is longer than LINK_DEAD less ANSWER_ROOM, that round trip and ANSWER_ROOM; never more than
-// LINK_GIVE_UP, however long someone holding acknowledgements back made the round trip seem. A path never yet measured
-// may be as slow as any: it has all of LINK_GIVE_UP.
 @(private)
 link_give_up :: proc(l: ^Link) -> Time {
 	if !l.sampled {
@@ -2181,13 +1954,11 @@ link_give_up :: proc(l: ^Link) -> Time {
 	return min(max(LINK_DEAD, Time(l.srtt) + ANSWER_ROOM), LINK_GIVE_UP)
 }
 
-// How long a packet is waited for, as the path is known: RFC 9002's probe timeout, before it is backed off.
 @(private)
 link_pto :: proc(l: ^Link) -> Time {
 	return Time(l.srtt + max(4 * l.rttvar, 1000)) + ACK_DELAY
 }
 
-// When link_output must next be called, absent other reasons; zero for never.
 @(require_results)
 link_deadline :: proc(l: ^Link) -> (t: Time) {
 	if l.state != .Open {
@@ -2243,8 +2014,6 @@ link_seal :: proc(l: ^Link, into: []byte, size: int) -> []byte {
 	return into[:size + zsp.TAG]
 }
 
-// ---------------------------------------------------------------- small things
-
 @(private)
 Writer :: struct {
 	buf: []byte,
@@ -2292,7 +2061,6 @@ range_add :: proc(rs: ^[dynamic]Range, v: u64) {
 	range_insert(rs, {v, v + 1})
 }
 
-// Inserts into ascending disjoint ranges, joining what touches.
 @(private)
 range_insert :: proc(rs: ^[dynamic]Range, r: Range) {
 	r := r

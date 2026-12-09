@@ -3,8 +3,6 @@ package zsp
 import "core:crypto/ed25519"
 import "core:slice"
 
-// Key derivation, and the sealing of cells and frames.
-
 Key32 :: [32]byte
 
 TAG :: 16
@@ -32,7 +30,6 @@ wrap_key :: proc(secret, public, eph, device: Key32) -> (out: Key32, ok: bool) {
 	return hkdf256(salt_hash[:], shared[:], transmute([]byte)string("zsp-wrap")), true
 }
 
-// Each wrapping key seals a handful of messages under distinct counters.
 @(private)
 append_sealed :: proc(w: ^[dynamic]byte, key: Key32, n: u64, secret: Key32) {
 	key, secret := key, secret
@@ -52,14 +49,12 @@ open_key :: proc(key: Key32, n: u64, sealed: []byte) -> (out: Key32, ok: bool) {
 	return
 }
 
-// The opaque tag of a named list.
 @(require_results)
 list_tag :: proc(keys: ^Scope_Keys, name: string) -> List {
 	h := sha256(keys.list_key[:], transmute([]byte)name)
 	return {u64(keys.scope) << 32 | u64(get_u32(h[:])), get_u64(h[4:])}
 }
 
-// XChaCha20-Poly1305 under a stamp that is never reused. `bind` is authenticated, not hidden.
 @(private)
 aead_nonce :: proc(stamp: Stamp, slot: Slot, kind: u8) -> (iv: [24]byte) {
 	put_u64(iv[0:], stamp.time)
@@ -69,7 +64,6 @@ aead_nonce :: proc(stamp: Stamp, slot: Slot, kind: u8) -> (iv: [24]byte) {
 	return
 }
 
-// Appends which key, ciphertext and tag.
 @(private)
 seal_append :: proc(w: ^[dynamic]byte, k: ^Scope_Keys, iv: ^[24]byte, bind, plain: []byte, epoch := 0) {
 	epoch := epoch if epoch != 0 else len(k.epochs)
@@ -128,7 +122,6 @@ cell_bind :: proc(c: ^Cell) -> []byte {
 	return buf
 }
 
-// What a signature covers: the cell's identity, then its whole body short of the signature.
 @(private)
 cell_signed :: proc(c: ^Cell, body: []byte) -> []byte {
 	m := make([]byte, 34 + len(body), context.temp_allocator)
@@ -142,8 +135,6 @@ cell_signed :: proc(c: ^Cell, body: []byte) -> []byte {
 	return m
 }
 
-// Replaces an open body with a sealed one, in temporary memory. In a signed scope the author's
-// index in the roster precedes the seal and a signature follows it. The epoch is the latest unless given.
 @(require_results)
 cell_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = nil) -> bool {
 	if len(as) > MAX_AS {
@@ -167,7 +158,6 @@ cell_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = ni
 	append(&w, ..c.body[:n])
 	if .Signed in info.flags {
 		write_varint(&w, author)
-		// For whom, first: under the seal, where a relay does not see it, and under the signature.
 		plain := make([dynamic]byte, 0, len(c.body) - n + len(as) + 1, context.temp_allocator)
 		write_bytes(&plain, as)
 		append(&plain, ..c.body[n:])
@@ -182,13 +172,11 @@ cell_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = ni
 	return true
 }
 
-// Who a cell of a signed scope is by: a member's number, from one; and for whom, if for another.
 By :: struct {
 	member: u32,
 	as:     []byte,
 }
 
-// Replaces a sealed body with an open one, in temporary memory.
 @(require_results)
 cell_open :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, by: ^By = nil) -> bool {
 	scope := row_scope(c.row)
@@ -233,13 +221,11 @@ cell_open :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, by: ^By = nil) -> bool {
 	return true
 }
 
-// Leaves out of an open bundle what its author had no right to write when it did, which would not have been taken
-// had it come by itself.
 @(private)
 bundle_cut :: proc(r: ^Roster, c: ^Cell, author: u64) {
 	scope := row_scope(c.row)
 	if author_allowed(r, author, scope, max(u64)) {
-		return // it still may
+		return
 	}
 	rd := Reader{buf = c.body, pos = clear_size(.Bundle, c.body)}
 	w := make([dynamic]byte, 0, len(c.body), context.temp_allocator)
@@ -259,8 +245,6 @@ bundle_cut :: proc(r: ^Roster, c: ^Cell, author: u64) {
 	c.body = w[:]
 }
 
-// Who wrote an open cell: a device, and whose name it goes by. Only a signed scope says; and for another than the
-// roster has it belong to, only a device whose current grant lets it vouch for them.
 @(require_results)
 cell_author :: proc(r: ^Roster, c: ^Cell, by: By) -> (device: Key32, subject: []byte, vouched, ok: bool) {
 	if by.member == 0 || int(by.member) > len(r.members) {
@@ -275,8 +259,6 @@ cell_author :: proc(r: ^Roster, c: ^Cell, by: By) -> (device: Key32, subject: []
 	return m.device, subject, vouched, true
 }
 
-// Whether a sealed cell may exist. In a signed scope authority travels with the cell, and anyone, keys or
-// no keys, can check it. In an unsigned one the key is the authority, and ends when its epoch did.
 @(require_results)
 cell_authentic :: proc(r: ^Roster, c: ^Cell) -> bool {
 	cell_lawful(r, c) or_return
@@ -289,7 +271,6 @@ cell_authentic :: proc(r: ^Roster, c: ^Cell) -> bool {
 	return ed25519_verify(r.members[author].signer, cell_signed(c, body), c.body[len(body):])
 }
 
-// As much of that as can change once a cell has been found authentic.
 @(private)
 cell_lawful :: proc(r: ^Roster, c: ^Cell) -> bool {
 	scope := row_scope(c.row)
@@ -322,7 +303,6 @@ cell_lawful :: proc(r: ^Roster, c: ^Cell) -> bool {
 	return signed || epoch == int(info.epoch) || c.stamp.time <= info.closed[epoch - 1]
 }
 
-// The epoch, counted from one, whose key this names; or zero.
 @(private)
 key_epoch :: proc(info: ^Scope_Info, id: u32) -> int {
 	#reverse for c, i in info.commits {
@@ -333,7 +313,6 @@ key_epoch :: proc(info: ^Scope_Info, id: u32) -> int {
 	return 0
 }
 
-// What a cell calls its key by: rosters drawn up at once may number theirs alike.
 @(private)
 key_id :: proc(commit: Key32) -> u32 {
 	commit := commit
@@ -353,7 +332,6 @@ author_allowed :: proc(r: ^Roster, author: u64, scope: Scope, time: u64) -> bool
 	return false
 }
 
-// A signature by this device, with the index others will know it by.
 @(private)
 author_index :: proc(k: ^Keyring, r: ^Roster) -> (index: u64, ok: bool) {
 	for m, i in r.members {

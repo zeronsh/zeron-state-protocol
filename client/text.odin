@@ -5,18 +5,16 @@ import "core:time"
 import hp "../host"
 import "../zsp"
 
-// An editor of a text column of a row. What it types shows here at once, reaches everyone watching as it is typed, and
-// becomes durable a piece at a time. Positions count bytes.
 Editor :: struct {
 	client: ^Client,
 	id:     Id,
 	slot:   u8,
 	row:    ^Stored,
-	early:  [dynamic]Early, // typed before the row was here: typed in it once it is
-	waiting: bool, // for the row
+	early:  [dynamic]Early,
+	waiting: bool,
 	closed: bool,
 	ended:  bool,
-	timer:  ^Timer, // to seal what is typed, PIECE_WAIT after it began
+	timer:  ^Timer,
 }
 
 @(private)
@@ -29,13 +27,12 @@ Early :: struct {
 	},
 	pos:   int,
 	count: int,
-	bytes: []byte, // owned
+	bytes: []byte,
 }
 
 @(private)
 NOWHERE :: "no such position"
 
-// An editor for a text column. What is typed before the row is here waits for it, and is typed in it once it comes.
 text :: proc(c: ^Client, id: Id, col: Column) -> (e: ^Editor, err: string) {
 	if col.kind != .Text {
 		return nil, "not a text column"
@@ -59,12 +56,11 @@ text :: proc(c: ^Client, id: Id, col: Column) -> (e: ^Editor, err: string) {
 		e.waiting = true
 		c.editors_early += 1
 		append(&row.awaited, e)
-		keep_row(c, row) // answered once it is here, or known not to be anywhere
+		keep_row(c, row)
 	}
 	return e, ""
 }
 
-// What the text reads as now, in temporary memory.
 editor_read :: proc(e: ^Editor) -> string {
 	b := make([dynamic]byte, context.temp_allocator)
 	zsp.text_read(text_of(e.client, e.row, e.slot), &b)
@@ -83,7 +79,6 @@ editor_delete :: proc(e: ^Editor, pos, count: int) -> (ok: bool, err: string) {
 	return editor_edit(e, Early{op = .Delete, pos = pos, count = count})
 }
 
-// Makes what has been written durable now rather than shortly.
 editor_commit :: proc(e: ^Editor) {
 	if e.waiting {
 		append(&e.early, Early{op = .Commit})
@@ -92,8 +87,6 @@ editor_commit :: proc(e: ^Editor) {
 	seal_shown(e.client, e.row, e.slot)
 }
 
-// Seals what has been written, and waits, turning the loop, until it is acknowledged, durable on the node, and all the
-// client wrote before it: true; or false and why, should it never be (see `flushed`), or should `timeout` pass first.
 editor_sealed :: proc(e: ^Editor, timeout: time.Duration) -> (ok: bool, why: string) {
 	c := e.client
 	W :: struct {
@@ -106,7 +99,6 @@ editor_sealed :: proc(e: ^Editor, timeout: time.Duration) -> (ok: bool, why: str
 	defer free(w)
 	w.e = e
 	start := hp.tick_now()
-	// What was typed before the row was here is sealed once it is.
 	wait_until(c, proc(data: rawptr) -> bool {return !(^W)(data).e.waiting}, w, timeout)
 	if e.waiting {
 		return false, undelivered_said(c, false, c.seq)
@@ -116,7 +108,7 @@ editor_sealed :: proc(e: ^Editor, timeout: time.Duration) -> (ok: bool, why: str
 	copy(key[:16], e.id[:])
 	key[16] = e.slot
 	if refused, was := c.refused_texts[key]; was {
-		return false, refused // sealed where the client may no longer write
+		return false, refused
 	}
 	up_to := c.seq
 	barrier(c, proc(data: rawptr, out: Outcome) {
@@ -139,14 +131,13 @@ editor_sealed :: proc(e: ^Editor, timeout: time.Duration) -> (ok: bool, why: str
 	return false, undelivered_said(c, false, up_to)
 }
 
-// Ends the editor, sealing what was typed. Not to be used after.
 editor_close :: proc(e: ^Editor) {
 	if e.closed {
 		return
 	}
 	e.closed = true
 	if e.waiting {
-		return // once the row is here, what was typed is, and then it ends
+		return
 	}
 	editor_finish(e)
 }
@@ -207,7 +198,6 @@ editor_edit :: proc(e: ^Editor, op: Early) -> (ok: bool, err: string) {
 	return true, ""
 }
 
-// Types in the text, or deletes: false if there is no such position in it.
 @(private)
 editor_apply :: proc(e: ^Editor, op: Early) -> bool {
 	c, row := e.client, e.row
@@ -227,7 +217,6 @@ editor_apply :: proc(e: ^Editor, op: Early) -> bool {
 		left := op.count
 		for left > 0 {
 			t = text_of(c, row, e.slot)
-			// A piece is no longer than a live frame carries: sealed once it would be.
 			room := (PIECE_MOST - INSERT_MOST - len(t.ops)) / (1 + 8 + 5 + 5)
 			n := min(left, max(room, 0))
 			if n == 0 {
@@ -246,7 +235,6 @@ editor_apply :: proc(e: ^Editor, op: Early) -> bool {
 	return true
 }
 
-// Types bytes in as many pieces as they need, each sealed once full, each ending where a character does.
 @(private)
 type_in :: proc(e: ^Editor, from: int, s: []byte) {
 	c, row := e.client, e.row
@@ -258,7 +246,7 @@ type_in :: proc(e: ^Editor, from: int, s: []byte) {
 		if n > room {
 			n = max(room, 0)
 			back := 0
-			for back < 3 && n > 0 && s[k + n] & 0xC0 == 0x80 { // to where it begins
+			for back < 3 && n > 0 && s[k + n] & 0xC0 == 0x80 {
 				n -= 1
 				back += 1
 			}
@@ -272,7 +260,6 @@ type_in :: proc(e: ^Editor, from: int, s: []byte) {
 	}
 }
 
-// What an editor typed: shown, said live, and sealed shortly.
 @(private)
 edited :: proc(e: ^Editor) {
 	c, row := e.client, e.row
@@ -293,7 +280,6 @@ edited :: proc(e: ^Editor) {
 	}
 }
 
-// The row an editor waited for is here, or known not to be anywhere: what it typed is typed in it.
 @(private)
 editors_arrived :: proc(c: ^Client, row: ^Stored) {
 	waiting := slice.clone(row.awaited[:], context.temp_allocator)
@@ -307,8 +293,6 @@ editors_arrived :: proc(c: ^Client, row: ^Stored) {
 		made := false
 		if !row.dead {
 			for op in e.early {
-				// An edit at a place the text did not have once it came is not made, and those after it are made as if it
-				// had not been asked for.
 				if editor_apply(e, op) && op.op != .Commit {
 					made = true
 				}
@@ -331,7 +315,6 @@ editors_arrived :: proc(c: ^Client, row: ^Stored) {
 	}
 }
 
-// Seals what is typed, and has it shown: the text is as it was, but whose it is may not be.
 @(private)
 seal_shown :: proc(c: ^Client, row: ^Stored, slot: u8) {
 	if seal(c, row, slot) {
@@ -360,7 +343,6 @@ seal :: proc(c: ^Client, row: ^Stored, slot: u8) -> bool {
 	return true
 }
 
-// What editors have typed and not yet sealed, sealed, as the client ends.
 @(private)
 seal_all :: proc(c: ^Client) {
 	for _, row in c.rows {
@@ -375,7 +357,7 @@ seal_all :: proc(c: ^Client) {
 @(private)
 send_live :: proc(c: ^Client, row: ^Stored) {
 	if c.rows[row.id] != row {
-		return // let go of meanwhile
+		return
 	}
 	for &ts in row.texts {
 		if !ts.dirty {
@@ -403,7 +385,7 @@ send_live :: proc(c: ^Client, row: ^Stored) {
 		if len(t.ops) >= PIECE_BYTES {
 			slot := ts.slot
 			seal_shown(c, row, slot)
-			return // what it holds may have moved: the rest next turn
+			return
 		}
 	}
 }
@@ -446,7 +428,6 @@ Expiring :: struct {
 	slot: u8,
 }
 
-// Live text whose writer vanished before sealing it is not text.
 @(private)
 expire :: proc(c: ^Client, id: Id, slot: u8) {
 	x := new(Expiring)
@@ -476,7 +457,6 @@ expire :: proc(c: ^Client, id: Id, slot: u8) {
 	}, x, owned = true)
 }
 
-// Whether a text holds what was only heard live, and not yet sealed.
 provisional :: proc(t: ^zsp.Text) -> bool {
 	for p, i in t.pieces {
 		if i > 0 && p.stamp == {} && p.id != t.open {
@@ -486,7 +466,6 @@ provisional :: proc(t: ^zsp.Text) -> bool {
 	return false
 }
 
-// Whether a row's text in a slot, as held, holds what was only heard live: for tests, as the Luau one's are.
 text_provisional :: proc(c: ^Client, id: Id, slot: u8) -> bool {
 	row, held := c.rows[id]
 	if !held {

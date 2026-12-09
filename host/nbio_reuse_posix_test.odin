@@ -11,16 +11,6 @@ import "core:time"
 import "../tests/testlog"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 
-// What an operation removed is never done of whatever has its handle's number once its handle is closed: as a file the
-// process opens then, in another thread, gets the number of what was closed a moment before. A removed operation the
-// loop had not yet given the system (on Linux, an io_uring entry not yet submitted) was given it at the next tick all the
-// same, by the number alone, and was done of what had the number by then: a write landed in another file, a send went to
-// another connection, a read took what another connection was sent. Here the handle is closed and its number had by
-// another file at once, by dup2, which does both at one go: so that no other thread's file, opened between, is closed.
-
-// A write removed, its file closed, and another file at its number: nothing is written to that one. The other is a
-// pipe's, which the system writes as it is asked: a store's file on a disk may be written by a worker of the kernel's,
-// later, which the removal given it at the same time mostly stops first, but not always.
 @(test)
 loop_writes_nothing_removed_into_a_file_in_its_place :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -50,11 +40,10 @@ loop_writes_nothing_removed_into_a_file_in_its_place :: proc(t: ^testing.T) {
 	posix.close(in_place)
 	testing.expect(t, !called, "a removed write called back")
 	buf: [64]byte
-	n := posix.read(ends[0], raw_data(buf[:]), len(buf)) // its write end closed: what was written, or nothing
+	n := posix.read(ends[0], raw_data(buf[:]), len(buf))
 	testing.expectf(t, n <= 0, "a removed write was written into the file opened in its place: %q", string(buf[:max(n, 0)]))
 }
 
-// A send removed, its socket closed, and another connection at its number: nothing is sent on that one.
 @(test)
 loop_sends_nothing_removed_on_a_connection_in_its_place :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -80,20 +69,16 @@ loop_sends_nothing_removed_on_a_connection_in_its_place :: proc(t: ^testing.T) {
 		testing.expect(t, nbio.tick(0) == nil)
 	}
 	testing.expect(t, !called, "a removed send called back")
-	time.sleep(20 * time.Millisecond) // what was sent, if anything, there to be read
+	time.sleep(20 * time.Millisecond)
 	net.set_blocking(second_peer, false)
 	buf: [64]byte
 	n, _ := net.recv_tcp(second_peer, buf[:])
 	testing.expectf(t, n <= 0, "a removed send was sent on the connection in its place: %q", string(buf[:max(n, 0)]))
 }
 
-// A file's sending removed, its socket closed, and another connection at its number: none of the file is sent on that
-// one. The file is more than its socket takes at once, and its peer reads nothing until the sending is removed: so that
-// the loop, when the socket takes no more, waits until it can take more, and then goes on, on Linux by the socket's
-// number, by then another's.
 @(test)
 loop_sends_no_removed_file_on_a_connection_in_its_place :: proc(t: ^testing.T) {
-	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
+	sync.guard(&sending_for_test)
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -125,10 +110,8 @@ loop_sends_no_removed_file_on_a_connection_in_its_place :: proc(t: ^testing.T) {
 		called^ = true
 	}, nbytes = SIZE)
 	for _ in 0 ..< 20 {
-		testing.expect(t, nbio.tick(0) == nil) // until the socket takes no more
+		testing.expect(t, nbio.tick(0) == nil)
 	}
-	// Not if it ended already, the socket having taken all of it, or failed: one called back cannot be removed, and the
-	// test says it was called.
 	if !called {
 		nbio.remove(s)
 	}
@@ -136,7 +119,6 @@ loop_sends_no_removed_file_on_a_connection_in_its_place :: proc(t: ^testing.T) {
 	defer net.close(second_peer)
 	in_place := socket_in_place_for_test(t, second, posix.FD(first))
 	defer posix.close(in_place)
-	// The first's peer reads all it can, so that its socket, which the sending had, could take more.
 	net.set_blocking(first_peer, false)
 	net.set_blocking(second_peer, false)
 	buf: [64 << 10]byte
@@ -157,11 +139,9 @@ loop_sends_no_removed_file_on_a_connection_in_its_place :: proc(t: ^testing.T) {
 	testing.expectf(t, stray == 0, "a removed sending of a file sent %d bytes of it on the connection in its place", stray)
 }
 
-// A file sent whole, as asked, of a size the loop asks for itself, through a socket that takes it a while at a time: all of
-// it arrives, as it is, and the sending ends saying so, leaving nothing of its own open.
 @(test)
 loop_sends_a_file_whole :: proc(t: ^testing.T) {
-	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
+	sync.guard(&sending_for_test)
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -198,7 +178,7 @@ loop_sends_a_file_whole :: proc(t: ^testing.T) {
 	nbio.sendfile_poly(socket, file, &sent, proc(op: ^nbio.Operation, sent: ^Sent) {
 		sent^ = {true, op.sendfile.sent, op.sendfile.err != nil}
 	}, nbytes = SIZE)
-	made := pipes_made_for_test(pipes) // its pipe, made as it begins, its size being given
+	made := pipes_made_for_test(pipes)
 	net.set_blocking(peer, false)
 	got := make([dynamic]byte)
 	defer delete(got)
@@ -214,7 +194,7 @@ loop_sends_a_file_whole :: proc(t: ^testing.T) {
 			append(&got, ..buf[:n])
 		}
 	}
-	settle(t) // what it closes as it ends, closed
+	settle(t)
 	testing.expectf(t, sent.done && !sent.err && sent.sent == SIZE, "the sending ended %v, with an error %v, having sent %d of %d", sent.done, sent.err, sent.sent, SIZE)
 	testing.expectf(t, len(got) == SIZE && string(got[:]) == string(content), "%d of %d bytes arrived, as sent: %v", len(got), SIZE, string(got[:]) == string(content))
 	net.close(socket)
@@ -222,12 +202,9 @@ loop_sends_a_file_whole :: proc(t: ^testing.T) {
 	testing.expectf(t, still_open_for_test(made) == 0, "%d ends of the pipe a sending made are open still once it ended", still_open_for_test(made))
 }
 
-// A file's sending removed as soon as it is asked for: ended, never called back, and with nothing of its own left open. On
-// Linux, where it begins by asking the file's size, it sends nothing; where it begins as it is asked, it may have sent
-// some of it already.
 @(test)
 loop_ends_a_sending_removed_as_it_begins :: proc(t: ^testing.T) {
-	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
+	sync.guard(&sending_for_test)
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -267,12 +244,9 @@ loop_ends_a_sending_removed_as_it_begins :: proc(t: ^testing.T) {
 	testing.expect(t, ended_for_test(peer), "the connection a removed sending was of is held open still, as by a copy of its socket the sending kept")
 }
 
-// A file's sending of more than its pipe holds at once, removed as it is asked for: ended, never called back, and with
-// nothing of its own left, nothing waiting: its pipe closed, and its splice from the file, done with a first part of it,
-// not asked to cancel what the kernel has nothing of (which it was asked again for ever).
 @(test)
 loop_ends_a_long_sending_removed_as_it_is_asked_for :: proc(t: ^testing.T) {
-	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
+	sync.guard(&sending_for_test)
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -299,12 +273,9 @@ loop_ends_a_long_sending_removed_as_it_is_asked_for :: proc(t: ^testing.T) {
 	testing.expectf(t, still_open_for_test(made) == 0, "%d ends of the pipe a removed sending made are open still", still_open_for_test(made))
 }
 
-// A file's sending, telling of its progress, removed after its first turn: it tells nothing more, and sends nothing more.
-// Upstream went on to the end of the file, and called back after each part, to an owner who had let go of what it gave.
-// The file is more than its socket takes at once, its peer reading nothing: so that the sending is under way still.
 @(test)
 loop_tells_nothing_of_a_sending_removed :: proc(t: ^testing.T) {
-	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
+	sync.guard(&sending_for_test)
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -322,7 +293,7 @@ loop_tells_nothing_of_a_sending_removed :: proc(t: ^testing.T) {
 	defer net.close(peer)
 	Told :: struct {
 		removed: bool,
-		after:   int, // calls once removed
+		after:   int,
 		done:    bool,
 	}
 	told: Told
@@ -342,7 +313,6 @@ loop_tells_nothing_of_a_sending_removed :: proc(t: ^testing.T) {
 	testing.expectf(t, told.after == 0, "a sending removed told of its progress %d times after", told.after)
 }
 
-// A close removed before the loop has given it the system, and another file at its number: that one is not closed.
 @(test)
 loop_closes_nothing_removed_in_place_of_what_it_was_to :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -366,15 +336,13 @@ loop_closes_nothing_removed_in_place_of_what_it_was_to :: proc(t: ^testing.T) {
 	testing.expectf(t, n == len(said), "the file at a removed close's number was closed: %v", posix.errno())
 }
 
-// A dial removed while it waits for room in the loop's queue, behind more than the queue holds: the socket made for it
-// is closed, as nobody is handed it. Upstream put the operation back in the pool, its socket open for good.
 @(test)
 loop_closes_the_socket_of_a_dial_removed_while_it_waits :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
 	quieted: testlog.Quiet
-	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of each it holds back
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors)
 	came := 0
 	for _ in 0 ..< #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 8 {
 		nbio.timeout_poly(time.Millisecond, &came, proc(_: ^nbio.Operation, came: ^int) {
@@ -394,11 +362,10 @@ loop_closes_the_socket_of_a_dial_removed_while_it_waits :: proc(t: ^testing.T) {
 	socket := d.dial.socket
 	held: posix.stat_t
 	made := socket > 0 && posix.fstat(posix.FD(socket), &held) == .OK
-	bound, _ := net.bound_endpoint(socket) // which, on macOS, where every socket is inode 0, tells it from another
+	bound, _ := net.bound_endpoint(socket)
 	nbio.remove(d)
 	settle(t)
 	testing.expect(t, !called, "a removed dial called back")
-	// Closed, or the number another's by now.
 	now: posix.stat_t
 	open := made && posix.fstat(posix.FD(socket), &now) == .OK && now.st_ino == held.st_ino && posix.S_ISSOCK(now.st_mode)
 	if open && held.st_ino == 0 {
@@ -408,17 +375,13 @@ loop_closes_the_socket_of_a_dial_removed_while_it_waits :: proc(t: ^testing.T) {
 	testing.expect(t, !open, "the socket of a dial removed while it waited is open still")
 }
 
-// A receive removed while more changes wait for the system than it is given in one call: kqueue is told to stop watching
-// its socket only ticks later, and until then may say the socket can be read, naming the receive, done with by then.
-// Upstream put it back in the pool at once, and kqueue handed the loop an operation freed or reused. Meaningful where
-// the loop is kqueue's; elsewhere it is only many timeouts, removed.
 @(test)
 loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
 	quieted: testlog.Quiet
-	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of each change it holds back
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors)
 	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
 	if !testing.expect(t, lerr == nil) {
 		return
@@ -432,7 +395,7 @@ loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits :: proc(t:
 	r := nbio.recv_poly(socket, {buf[:]}, &called, proc(_: ^nbio.Operation, called: ^bool) {
 		called^ = true
 	})
-	testing.expect(t, nbio.tick(0) == nil) // kqueue watches the socket
+	testing.expect(t, nbio.tick(0) == nil)
 	QUEUE :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
 	waiting := make([dynamic]^nbio.Operation, context.temp_allocator)
 	wait :: proc(waiting: ^[dynamic]^nbio.Operation, n: int) {
@@ -440,8 +403,6 @@ loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits :: proc(t:
 			append(waiting, nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {}))
 		}
 	}
-	// More changes than a call gives, then the removal's, then more than a call again: so that when the removal is given,
-	// and done with, the changes are as many again, and the deletion of the receive's watch waits behind them.
 	wait(&waiting, QUEUE + 5)
 	nbio.remove(r)
 	wait(&waiting, 2 * QUEUE + 5)
@@ -459,18 +420,14 @@ loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits :: proc(t:
 	}
 }
 
-// A file's sending begun with room in the loop's ring for one entry and no more: it waits for room for both of its
-// entries, its splice from the file and its splice to the socket, and then sends it all. Upstream took the first's entry
-// alone, and on its next try took it again, the first under way still: whose end freed the splice, and closed its end of
-// the pipe, under the second.
 @(test)
 loop_sends_a_file_begun_with_room_for_half_of_it :: proc(t: ^testing.T) {
-	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
+	sync.guard(&sending_for_test)
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
 	quieted: testlog.Quiet
-	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of what waits for room
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors)
 	SIZE :: 4096
 	file, path := file_for_test(t, SIZE)
 	defer os.remove_all(path)
@@ -483,8 +440,7 @@ loop_sends_a_file_begun_with_room_for_half_of_it :: proc(t: ^testing.T) {
 	socket, peer := connection_for_test(t, listener)
 	defer net.close(socket)
 	defer net.close(peer)
-	testing.expect(t, nbio.tick(0) == nil) // the ring empty
-	// All but two of its entries taken: one left, and the one kept for a link timeout.
+	testing.expect(t, nbio.tick(0) == nil)
 	came := 0
 	for _ in 0 ..< #config(ODIN_NBIO_QUEUE_SIZE, 2048) - 2 {
 		nbio.timeout_poly(time.Millisecond, &came, proc(_: ^nbio.Operation, came: ^int) {
@@ -513,19 +469,14 @@ loop_sends_a_file_begun_with_room_for_half_of_it :: proc(t: ^testing.T) {
 	testing.expectf(t, sent.done && !sent.err && sent.sent == SIZE && got == SIZE, "the sending ended %v, with an error %v, having sent %d, of which %d arrived", sent.done, sent.err, sent.sent, got)
 }
 
-// A file's sending that waits for room behind more than its ring holds, and comes, as what waited is given room before
-// the wait (drain_unqueued), to where the ring has room for one entry more and no more: it waits again, for room for
-// both of its entries, and then sends it all. Upstream took its splice from the file into that room alone, and the
-// kernel was given it alone at the next submission, the sending waiting; whose next try took the splice again, the first
-// under way still.
 @(test)
 loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others :: proc(t: ^testing.T) {
-	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
+	sync.guard(&sending_for_test)
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
 	quieted: testlog.Quiet
-	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of what waits for room
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors)
 	SIZE :: 4096
 	file, path := file_for_test(t, SIZE)
 	defer os.remove_all(path)
@@ -538,7 +489,7 @@ loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others :: proc(t: ^testi
 	socket, peer := connection_for_test(t, listener)
 	defer net.close(socket)
 	defer net.close(peer)
-	testing.expect(t, nbio.tick(0) == nil) // the ring empty
+	testing.expect(t, nbio.tick(0) == nil)
 	QUEUE :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
 	came := 0
 	timeout :: proc(came: ^int) {
@@ -546,8 +497,6 @@ loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others :: proc(t: ^testi
 			came^ += 1
 		})
 	}
-	// The ring full, but for the entry kept for a link timeout; then, waiting, all but two of another ring's worth: so
-	// that once those waiting are given room, the sending, behind them, finds one entry more and the one kept.
 	for _ in 0 ..< QUEUE - 1 {
 		timeout(&came)
 	}
@@ -577,17 +526,14 @@ loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others :: proc(t: ^testi
 	testing.expectf(t, came == 2 * QUEUE - 3, "%d of %d timeouts came", came, 2 * QUEUE - 3)
 }
 
-// A file's sending removed at once, begun with no room in the loop's ring: ended, with nothing of its own left, its pipe
-// closed. Upstream put its splice from the file to wait for room as well, and let it go of there as nothing; then asked
-// the kernel to cancel it, which had nothing of it, and never ended it.
 @(test)
 loop_ends_a_sending_removed_while_it_waits_for_room :: proc(t: ^testing.T) {
-	sync.guard(&sending_for_test) // the only pipes the loop makes are a sending's: see pipes_for_test
+	sync.guard(&sending_for_test)
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
 	quieted: testlog.Quiet
-	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of what waits for room
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors)
 	file, path := file_for_test(t, 4096)
 	defer os.remove_all(path)
 	defer posix.close(posix.FD(file))
@@ -620,7 +566,6 @@ loop_ends_a_sending_removed_while_it_waits_for_room :: proc(t: ^testing.T) {
 	testing.expectf(t, still_open_for_test(made) == 0, "%d ends of the pipe a removed sending made are open still", still_open_for_test(made))
 }
 
-// A file of so many bytes, opened to be read, and its directory.
 @(private = "file")
 file_for_test :: proc(t: ^testing.T, size: int) -> (file: nbio.Handle, dir: string) {
 	err: os.Error
@@ -639,12 +584,9 @@ file_for_test :: proc(t: ^testing.T, size: int) -> (file: nbio.Handle, dir: stri
 	return
 }
 
-// Held by each test here that sends a file, one at a time: so that the pipes a test finds made, as it sends one, are the
-// loop's for its own sending, not another's beside it.
 @(private = "file")
 sending_for_test: sync.Mutex
 
-// The pipes this process has open, by number and what each is: a number may be another file's later.
 @(private = "file")
 Pipe_End :: struct {
 	fd:  posix.FD,
@@ -663,7 +605,6 @@ pipes_for_test :: proc() -> [dynamic]Pipe_End {
 			}
 			fd = fd * 10 + posix.FD(c - '0')
 		}
-		// Only one the loop could have made, which makes its own not blocking: a test's beside it may be made meanwhile.
 		st: posix.stat_t
 		if fd >= 0 && name != "" && posix.fstat(fd, &st) == .OK && posix.S_ISFIFO(st.st_mode) && .NONBLOCK in transmute(posix.O_Flags)posix.fcntl(fd, .GETFL) {
 			append(&ends, Pipe_End{fd, st.st_ino})
@@ -672,7 +613,6 @@ pipes_for_test :: proc() -> [dynamic]Pipe_End {
 	return ends
 }
 
-// Those open now that were not before.
 @(private = "file")
 pipes_made_for_test :: proc(before: [dynamic]Pipe_End) -> [dynamic]Pipe_End {
 	made := make([dynamic]Pipe_End, context.temp_allocator)
@@ -687,7 +627,6 @@ pipes_made_for_test :: proc(before: [dynamic]Pipe_End) -> [dynamic]Pipe_End {
 	return made
 }
 
-// How many of these are open still, as they were.
 @(private = "file")
 still_open_for_test :: proc(ends: [dynamic]Pipe_End) -> (open: int) {
 	for end in ends {
@@ -699,7 +638,6 @@ still_open_for_test :: proc(ends: [dynamic]Pipe_End) -> (open: int) {
 	return
 }
 
-// Whether a connection's other end has closed it: what it said read, and then its end, within a second.
 @(private = "file")
 ended_for_test :: proc(peer: net.TCP_Socket) -> bool {
 	net.set_blocking(peer, false)
@@ -718,8 +656,6 @@ ended_for_test :: proc(peer: net.TCP_Socket) -> bool {
 	return false
 }
 
-// A receive removed, its socket closed, and another connection at its number: what that one is sent is its own, read by
-// the next receive of it; and a receive of it that waits is woken by what comes.
 @(test)
 loop_takes_nothing_removed_from_a_connection_in_its_place :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -763,13 +699,12 @@ loop_takes_nothing_removed_from_a_connection_in_its_place :: proc(t: ^testing.T)
 			testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
 		}
 		if !got.done {
-			nbio.remove(op) // never to write into what is let go of
+			nbio.remove(op)
 			settle(t)
 		}
 		testing.expectf(t, got.done && string(got.buf[:got.n]) == said, "the connection in a removed receive's place: %q, not %q (received: %v)", string(got.buf[:got.n]), said, got.done)
 	}
 	receive(t, in_place, "yours")
-	// Waited for, and woken.
 	got: Got
 	waiting := nbio.recv_poly(net.TCP_Socket(in_place), {got.buf[:]}, &got, proc(op: ^nbio.Operation, got: ^Got) {
 		got.done, got.n = true, op.recv.received
@@ -789,7 +724,6 @@ loop_takes_nothing_removed_from_a_connection_in_its_place :: proc(t: ^testing.T)
 	testing.expectf(t, got.done && string(got.buf[:got.n]) == "and this", "a receive waiting at a removed one's number: %q (received: %v)", string(got.buf[:got.n]), got.done)
 }
 
-// A connection, accepted and made the loop's, and its peer.
 @(private = "file")
 connection_for_test :: proc(t: ^testing.T, listener: net.TCP_Socket) -> (accepted, peer: net.TCP_Socket) {
 	at, _ := net.bound_endpoint(listener)
@@ -803,7 +737,6 @@ connection_for_test :: proc(t: ^testing.T, listener: net.TCP_Socket) -> (accepte
 	return
 }
 
-// A socket put in the place of another, which is closed; the socket's own number let go of.
 @(private = "file")
 socket_in_place_for_test :: proc(t: ^testing.T, socket: net.TCP_Socket, number: posix.FD) -> posix.FD {
 	return in_place_for_test(t, posix.FD(socket), number)
@@ -821,9 +754,6 @@ in_place_for_test :: proc(t: ^testing.T, fd, number: posix.FD) -> posix.FD {
 	return number
 }
 
-// A file's sending whose socket takes no more times out with TCP_Send_Error.Timeout. On kqueue
-// (macOS, the BSDs), timeout_and_delete wrote target.send.err instead of target.sendfile.err,
-// leaving op.sendfile.err nil when the sending timed out.
 @(test)
 loop_times_out_a_stalled_sending :: proc(t: ^testing.T) {
 	sync.guard(&sending_for_test)
@@ -854,7 +784,6 @@ loop_times_out_a_stalled_sending :: proc(t: ^testing.T) {
 	defer net.close(socket)
 	defer net.close(peer)
 
-	// Fill the socket's send buffer so sendfile blocks waiting for write readiness.
 	net.set_blocking(socket, false)
 	fill: [64 << 10]byte
 	for {
@@ -881,8 +810,6 @@ loop_times_out_a_stalled_sending :: proc(t: ^testing.T) {
 	testing.expectf(t, r.err == nbio.TCP_Send_Error.Timeout, "stalled sendfile err = %v, want Timeout", r.err)
 }
 
-// On Linux, when sendfile hits -EAGAIN while the io_uring SQ ring is full, its internal poll_op
-// waits in unqueued: its deadline must still be linked when poll_exec runs from _flush_unqueued.
 @(test)
 loop_times_out_a_sending_whose_poll_waited_for_room :: proc(t: ^testing.T) {
 	sync.guard(&sending_for_test)
@@ -937,7 +864,7 @@ loop_times_out_a_sending_whose_poll_waited_for_room :: proc(t: ^testing.T) {
 	}
 
 	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
-	BATCH :: 128 // matches _flush_completions's cqes buffer so the 128th write triggers a second copy_cqes pass
+	BATCH :: 128
 	State :: struct {
 		far:    []^nbio.Operation,
 		writes: int,
@@ -953,7 +880,7 @@ loop_times_out_a_sending_whose_poll_waited_for_room :: proc(t: ^testing.T) {
 			if st.writes == BATCH {
 				time.sleep(5 * time.Millisecond)
 				for &op in st.far {
-					op = nbio.timeout_poly(10 * time.Second, &op, forget) // a thread put off for 10 s outlives it
+					op = nbio.timeout_poly(10 * time.Second, &op, forget)
 				}
 			}
 		})
@@ -979,15 +906,12 @@ loop_times_out_a_sending_whose_poll_waited_for_room :: proc(t: ^testing.T) {
 	testing.expectf(t, st.err == nbio.TCP_Send_Error.Timeout, "sendfile err = %v, want Timeout", st.err)
 }
 
-// Associating a blocking descriptor on POSIX/kqueue sets O_NONBLOCK so operations do not block the loop.
 @(test)
 loop_sets_nonblocking_on_an_associated_handle :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
 
-	// 1. Blocking pipe: associate_handle sets O_NONBLOCK (nbio.read uses pread on POSIX/kqueue,
-	// which returns ESPIPE on pipes, so check the flag and non-blocking posix.read directly).
 	ends: [2]posix.FD
 	if !testing.expect(t, posix.pipe(&ends) == .OK) {
 		return
@@ -1009,7 +933,6 @@ loop_sets_nonblocking_on_an_associated_handle :: proc(t: ^testing.T) {
 			"read on empty associated pipe returned %d errno=%v, want -1 EAGAIN/EWOULDBLOCK", r, err)
 	}
 
-	// 2. Blocking TCP socket associated via associate_handle: recv_poly must not block before data arrives.
 	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})
 	if !testing.expect(t, lerr == nil) {
 		return
@@ -1058,4 +981,3 @@ loop_sets_nonblocking_on_an_associated_handle :: proc(t: ^testing.T) {
 	testing.expectf(t, got.done && got.err == nil && string(buf[:got.n]) == "ok",
 		"recv ended %v err=%v got=%q", got.done, got.err, string(buf[:got.n]))
 }
-

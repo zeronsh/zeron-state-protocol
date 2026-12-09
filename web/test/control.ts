@@ -1,9 +1,3 @@
-// What a test times is timed beside this: a timer set again and again, `step` ms at a time, keeping how much later than
-// asked it went off at worst. A machine busy with much else, as CI's runners are, makes this late as it makes what is
-// timed late; what that takes beyond this worst lateness is its own.
-//
-// Captured at module load so tests that replace globalThis.setTimeout do not disturb the control.
-
 const realSet = globalThis.setTimeout;
 const realClear = globalThis.clearTimeout;
 

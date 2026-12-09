@@ -16,7 +16,6 @@ unhex :: proc(s: string) -> []byte {
 
 @(test)
 poly1305_rfc8439 :: proc(t: ^testing.T) {
-	// §2.5.2
 	key := unhex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
 	msg := "Cryptographic Forum Research Group"
 	tag: [16]byte
@@ -25,7 +24,6 @@ poly1305_rfc8439 :: proc(t: ^testing.T) {
 	poly_update(&p, transmute([]byte)msg)
 	poly_final(&p, tag[:])
 	testing.expect_value(t, string(hex.encode(tag[:], context.temp_allocator)), "a8061dc1305136c6c22b8baf0c0127a9")
-	// A.3, #11: what is carried at the end wraps past 2¹³⁰ - 5, and #6 and #7: h comes out at p and just past it.
 	cases := [?][3]string {
 		{
 			"0100000000000000040000000000000000000000000000000000000000000000",
@@ -68,7 +66,6 @@ poly1305_rfc8439 :: proc(t: ^testing.T) {
 
 @(test)
 chacha_rfc8439 :: proc(t: ^testing.T) {
-	// §2.8.2
 	key := unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
 	iv := unhex("070000004041424344454647")
 	ad := unhex("50515253c0c1c2c3c4c5c6c7")
@@ -100,8 +97,6 @@ all_zero :: proc(b: []byte) -> bool {
 	return true
 }
 
-// A key or message of random bytes, or now and then of all ones, all zeros, or nearly all ones, so that the limbs
-// come as near their bounds as they can.
 @(private = "file")
 fill :: proc(b: []byte, r: ^rand.Generator) {
 	switch rand.int_max(8, r^) {
@@ -129,7 +124,6 @@ poly1305_as_core :: proc(t: ^testing.T) {
 		fill(msg, &r)
 		want, got: [16]byte
 		poly1305.sum(want[:], msg, key[:])
-		// In pieces of random lengths, so that every way a block can be split across updates is met.
 		p: Poly1305
 		poly_init(&p, key[:])
 		p.portable = round % 2 == 1
@@ -179,7 +173,6 @@ chacha_as_core :: proc(t: ^testing.T) {
 			testing.expectf(t, false, "round %d: %d bytes, %d of ad, iv of %d: not as core", round, n, a, ivn)
 			return
 		}
-		// Opened in place, and refused, its bytes zeroed, when any one bit of it, its ad or its tag is wrong.
 		testing.expect(t, chacha_open(key[:], iv[:ivn], sealed[:n], ad[:a], sealed[:n], got[:]))
 		testing.expect(t, string(sealed[:n]) == string(plain[:n]))
 		copy(sealed, theirs[:n])

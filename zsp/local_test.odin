@@ -4,8 +4,6 @@ package zsp
 import "core:slice"
 import "core:testing"
 
-// A node of a device's local space takes no session but a local client's: a peer of the space, whom its roster would
-// otherwise let in, is denied, whichever end dialled; and so says the node's Hello, flag 32, to its clients.
 @(test)
 a_local_space_takes_no_peer :: proc(t: ^testing.T) {
 	for dialler in 0 ..< 2 {
@@ -33,8 +31,6 @@ a_local_space_takes_no_peer :: proc(t: ^testing.T) {
 	}
 }
 
-// A local client is bound to the space it asks for in its Hello (flag 32) or to none: one asking for the local space of
-// a node that is not one, and one not asking of a node that is, are denied; one asking of one that is, is told so.
 @(test)
 a_local_client_is_of_the_space_it_asked_for :: proc(t: ^testing.T) {
 	hello :: proc(flags: Hello_Flags) -> []byte {
@@ -69,7 +65,6 @@ a_local_client_is_of_the_space_it_asked_for :: proc(t: ^testing.T) {
 			}
 		}
 	}
-	// What does not begin with a whole Hello says nothing of which space.
 	_, ok := hello_flags({3, byte(Message.Hello), VERSION})
 	testing.expect(t, !ok)
 	_, ok = hello_flags({2, byte(Message.Watch), 0})

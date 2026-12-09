@@ -10,7 +10,6 @@ import "core:time"
 import "../tests/testlog"
 import "../zsp"
 
-// Every file under a directory, by its path, with what it holds.
 @(private = "file")
 files_under :: proc(dir: string, into: ^map[string]string) {
 	entries, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
@@ -24,14 +23,11 @@ files_under :: proc(dir: string, into: ^map[string]string) {
 	}
 }
 
-// A local space that will not open, its roster not sound, or it made by another key than this device's (the key
-// replaced, and local/ kept), is refused, and said, naming the directory to remove: the device's space opens and goes
-// on all the same, a local client is turned away, and nothing of the local space is changed, removed or made again.
 @(test)
 a_local_space_that_will_not_open_leaves_the_space_open :: proc(t: ^testing.T) {
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
-	context.logger = testlog.quiet(t, &q, .Code_Under_Test, keep = true) // the refusal, as it is meant to be said
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test, keep = true)
 	Case :: enum {
 		Not_Sound,
 		Another_Key,
@@ -44,7 +40,6 @@ a_local_space_that_will_not_open_leaves_the_space_open :: proc(t: ^testing.T) {
 		dir, _ := filepath.join({root, "device"}, context.temp_allocator)
 		secret, made := device_secret(dir)
 		testing.expect(t, made)
-		// A space this device owns, as zspd create makes.
 		k: zsp.Keyring
 		zsp.keyring_init(&k, secret)
 		defer zsp.keyring_destroy(&k)
@@ -59,7 +54,6 @@ a_local_space_that_will_not_open_leaves_the_space_open :: proc(t: ^testing.T) {
 		space_dir := file_in(dir, string(hex.encode(space[:], context.temp_allocator)))
 		testing.expect(t, os.make_directory_all(space_dir) == nil)
 		testing.expect(t, save(file_in(space_dir, "roster"), roster))
-		// Its first run, which makes the local space.
 		h: Host
 		testing.expect(t, host_init(&h, {dir = dir, full = true}))
 		testing.expect(t, space_open(&h, space) != nil && h.local != nil, "no local space at the first run")
@@ -69,7 +63,6 @@ a_local_space_that_will_not_open_leaves_the_space_open :: proc(t: ^testing.T) {
 		case .Not_Sound:
 			testing.expect(t, save(file_in(at, "roster"), transmute([]byte)string("ZSPRST and not a roster at all, not one bit of it")))
 		case .Another_Key:
-			// One this device had under a key since replaced: made beside it, and put in its place.
 			other, _ := filepath.join({root, "before"}, context.temp_allocator)
 			before: zsp.Key32
 			crypto.rand_bytes(before[:])
@@ -82,10 +75,8 @@ a_local_space_that_will_not_open_leaves_the_space_open :: proc(t: ^testing.T) {
 		kept := make(map[string]string, context.temp_allocator)
 		files_under(at, &kept)
 		testing.expect(t, len(kept) > 0)
-		// zspd join's, and the like: said, and no other made in its place.
 		_, ensured := local_ensure(dir, secret)
 		testing.expectf(t, !ensured, "%v: taken for the device's local space", c)
-		// And the next run: the device's space opens, and the local space does not, and is not tried again.
 		next: Host
 		testing.expect(t, host_init(&next, {dir = dir, full = true}))
 		testing.expectf(t, space_open(&next, space) != nil, "%v: the device's space did not open for its local one", c)
@@ -102,13 +93,11 @@ a_local_space_that_will_not_open_leaves_the_space_open :: proc(t: ^testing.T) {
 	}
 }
 
-// The device's local space is never dialled, nor called out of: dial and host_call refuse it, and a relay that is there to
-// be dialled hears nothing of it.
 @(test)
 the_local_space_is_never_dialled :: proc(t: ^testing.T) {
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
-	context.logger = testlog.quiet(t, &q, .Code_Under_Test) // the refusal, as it is meant to be said
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
 	w: World
 	testing.expect(t, world_init(t, &w, udp = false))
 	defer world_destroy(&w)

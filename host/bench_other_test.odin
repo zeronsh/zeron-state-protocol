@@ -5,7 +5,6 @@ package host
 
 import "core:time"
 
-// Not measured here.
 @(private)
 usage :: proc() -> (u: Usage) {
 	return

@@ -6,7 +6,6 @@ import "core:sync"
 import "core:testing"
 import "../zsp"
 
-// The directories flushed once a test below first looks, by any test, the last of them, round and round.
 @(private = "file")
 Flushed :: struct {
 	name: [512]byte,
@@ -16,9 +15,8 @@ Flushed :: struct {
 @(private = "file")
 flushed: [1 << 12]Flushed
 @(private = "file")
-flushed_n: int // atomic
+flushed_n: int
 
-// Looks from now on, and never stops (see durable_look).
 @(private = "file")
 look :: proc() {
 	durable_look()
@@ -43,10 +41,6 @@ flushed_since :: proc(mark: int, dir: string) -> bool {
 	return false
 }
 
-// Segments removed, by a cut or as dropped, are kept removed at the next sync of the log, by a flush of the directory:
-// no flush of a file is sure to keep them, the cut not changing the segment it was in, or that segment not being there.
-// And nothing else flushes it: a log written and synced, with nothing removed since it was opened, costs no flush of the
-// directory but the one at its first sync, for what was removed before.
 @(test)
 durable_removed_stay_removed_windows :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -60,7 +54,6 @@ durable_removed_stay_removed_windows :: proc(t: ^testing.T) {
 		d: File_Disk
 		testing.expect(t, file_disk_open(&d, dir))
 		disk := file_disk(&d)
-		// Once as it is opened, for what a disk before it may have removed and not kept removed.
 		mark := sync.atomic_load(&flushed_n)
 		testing.expect(t, disk.log_sync(disk.data))
 		testing.expect(t, flushed_since(mark, dir))
@@ -69,10 +62,9 @@ durable_removed_stay_removed_windows :: proc(t: ^testing.T) {
 			testing.expect(t, disk.log_write(disk.data, off, transmute([]byte)string("abc")))
 			testing.expect(t, disk.log_sync(disk.data))
 		}
-		testing.expect(t, !flushed_since(mark, dir)) // nothing removed since
+		testing.expect(t, !flushed_since(mark, dir))
 		disk.close(disk.data)
 	}
-	// Cut where the segment ended already, so that it is not changed.
 	write(t, dir, {0, zsp.SEGMENT})
 	{
 		d: File_Disk
@@ -86,10 +78,9 @@ durable_removed_stay_removed_windows :: proc(t: ^testing.T) {
 		disk.log_drop(disk.data, 0)
 		mark = sync.atomic_load(&flushed_n)
 		testing.expect(t, disk.log_sync(disk.data))
-		testing.expect(t, flushed_since(mark, dir)) // and one dropped
+		testing.expect(t, flushed_since(mark, dir))
 		disk.close(disk.data)
 	}
-	// Cut at the start of a segment that is not there.
 	write(t, dir, {2 * zsp.SEGMENT})
 	{
 		d: File_Disk

@@ -5,11 +5,6 @@ import "core:encoding/endian"
 import "core:slice"
 import "../zsp"
 
-// One structure for everything: an ordered set of (key, sub), each with a value, in leaves that write each entry
-// as its difference from the last. A posting is two bytes; a number in its place, five or so. Branches carry how
-// many entries lie below, and what their keys come to when they are numbers, so any range is counted, summed
-// and indexed into in logarithmic time.
-
 Key :: struct {
 	hi, lo: u64,
 }
@@ -20,7 +15,6 @@ Entry :: struct {
 	val: u64,
 }
 
-// What an entry's value takes.
 Width :: enum u8 {
 	None,
 	Byte,
@@ -28,9 +22,9 @@ Width :: enum u8 {
 }
 
 Tree :: struct {
-	root:  u32, // zero when empty
+	root:  u32,
 	width: Width,
-	sums:  bool, // the keys are numbers
+	sums:  bool,
 }
 
 Edit :: struct {
@@ -49,13 +43,13 @@ KEY_MAX :: Key{max(u64), max(u64)}
 @(private)
 LEAF_ROOM :: size_of(Page{}.data)
 @(private)
-RESTART :: 512 // bytes of a leaf between places reading can start
+RESTART :: 512
 @(private)
 ENTRY_MAX :: 2 + 16 + 5 + 10
 @(private)
-SAME_LONG :: 0xe0 // the key is the same, and a varint says how far on the sub is
+SAME_LONG :: 0xe0
 @(private)
-FRESH :: 0xe1 // plus how many leading bytes of the key are
+FRESH :: 0xe1
 
 @(private)
 Child :: struct #packed {
@@ -78,7 +72,6 @@ entry_less :: #force_inline proc "contextless" (ak: Key, as: u32, bk: Key, bs: u
 	return ak.hi < bk.hi || (ak.hi == bk.hi && (ak.lo < bk.lo || (ak.lo == bk.lo && as < bs)))
 }
 
-// The next key there can be. Zero after the last.
 @(require_results)
 key_next :: proc "contextless" (k: Key) -> Key {
 	return {k.hi + (1 if k.lo == max(u64) else 0), k.lo + 1}
@@ -89,9 +82,6 @@ children :: proc(pg: ^Page) -> []Child {
 	return ([^]Child)(&pg.data)[:pg.count]
 }
 
-// ---------------------------------------------------------------- leaves
-
-// A leaf is entries, then, from the end backwards, where each restart begins.
 @(private)
 Reader :: struct {
 	pg:    ^Page,
@@ -156,7 +146,6 @@ read_varint :: #force_inline proc(d: []byte, pos: ^int) -> (v: u64) #no_bounds_c
 	}
 }
 
-// The first `shared` bytes of a key, then others, then zeroes.
 @(private)
 key_join :: #force_inline proc(k: Key, shared: int, d: []byte, n: int) -> Key #no_bounds_check {
 	rest: u128
@@ -181,13 +170,13 @@ key_join :: #force_inline proc(k: Key, shared: int, d: []byte, n: int) -> Key #n
 Writer :: struct {
 	p:     ^Pager,
 	t:     ^Tree,
-	out:   ^[dynamic]Child, // where finished leaves go
+	out:   ^[dynamic]Child,
 	pg:    ^Page,
 	no:    u32,
 	next_restart: int,
 	last:  Entry,
 	total: Total,
-	laying: bool, // and so nothing else is being written
+	laying: bool,
 }
 
 @(private)
@@ -202,7 +191,6 @@ write_varint :: #force_inline proc(d: []byte, pos: int, v: u64) -> int #no_bound
 	return pos + 1
 }
 
-// Writes an entry after another, or at a restart after none.
 @(private)
 entry_write :: proc(d: []byte, pos: int, last, e: ^Entry, fresh: bool, width: Width) -> int #no_bounds_check {
 	pos := pos
@@ -288,9 +276,6 @@ writer_end :: proc(w: ^Writer) {
 	w.pg = nil
 }
 
-// ---------------------------------------------------------------- changing
-
-// Applies edits, which are in order and name each entry once.
 tree_apply :: proc(p: ^Pager, t: ^Tree, edits: []Edit) {
 	if len(edits) == 0 {
 		return
@@ -309,7 +294,6 @@ tree_apply :: proc(p: ^Pager, t: ^Tree, edits: []Edit) {
 @(private)
 FEW :: 64
 
-// A page that may be written to, perhaps under another number.
 @(private)
 page_own :: proc(p: ^Pager, no: u32) -> (u32, ^Page) {
 	if f, ok := p.dirty[no]; ok {
@@ -322,8 +306,6 @@ page_own :: proc(p: ^Pager, no: u32) -> (u32, ^Page) {
 	return fresh, pg
 }
 
-// Makes one edit where it belongs, rewriting no more than the few hundred bytes around it. False, and nothing
-// done, when there is no room, or a leaf would be left with nothing.
 @(private)
 edit_place :: proc(p: ^Pager, t: ^Tree, e: ^Edit) -> bool {
 	if t.root == 0 {
@@ -348,7 +330,6 @@ edit_place :: proc(p: ^Pager, t: ^Tree, e: ^Edit) -> bool {
 		return false
 	}
 
-	// The block it belongs in, written again with it.
 	lo, hi := 1, int(pg.count)
 	for lo < hi {
 		mid := (lo + hi) / 2
@@ -421,13 +402,13 @@ edit_place :: proc(p: ^Pager, t: ^Tree, e: ^Edit) -> bool {
 	#reverse for step in path[:depth] {
 		up, over := page_own(p, step.no)
 		if step.at >= int(over.count) {
-			t.root = no // it could not be read again, and the pager says it failed: what was there is made again
+			t.root = no
 			return true
 		}
 		c := &children(over)[step.at]
 		c.child, c.count = no, u32(int(c.count) + delta)
 		if !e.gone && entry_less(e.key, e.sub, c.key, c.sub) {
-			c.key, c.sub = e.key, e.sub // what is found by its first key is found by this too: it comes first now
+			c.key, c.sub = e.key, e.sub
 		}
 		if t.sums {
 			c.sum = sum
@@ -461,7 +442,6 @@ edits_place :: proc(p: ^Pager, t: ^Tree, edits: []Edit) {
 	tree_grow(p, t, &top, level + 1)
 }
 
-// Puts branches over nodes until there is one.
 @(private)
 tree_grow :: proc(p: ^Pager, t: ^Tree, nodes: ^[dynamic]Child, level: int) {
 	nodes, level := nodes[:], level
@@ -476,7 +456,6 @@ tree_grow :: proc(p: ^Pager, t: ^Tree, nodes: ^[dynamic]Child, level: int) {
 		return
 	}
 	t.root = nodes[0].child
-	// A branch over a single child says nothing.
 	for {
 		pg := page_get(p, t.root)
 		if pg.level == 0 || pg.count != 1 {
@@ -523,7 +502,6 @@ node_apply :: proc(p: ^Pager, t: ^Tree, no: u32, edits: []Edit, out: ^[dynamic]C
 	for c, i in old {
 		end := len(edits)
 		if i + 1 < len(old) {
-			// Up to where the next child begins.
 			lo, hi := at, len(edits)
 			for lo < hi {
 				mid := (lo + hi) / 2
@@ -551,7 +529,6 @@ node_apply :: proc(p: ^Pager, t: ^Tree, no: u32, edits: []Edit, out: ^[dynamic]C
 	}
 }
 
-// Two small neighbours become one.
 @(private)
 node_join :: proc(p: ^Pager, t: ^Tree, nodes: ^[dynamic]Child, i: int) {
 	a, b := nodes[i - 1], nodes[i]
@@ -586,7 +563,7 @@ node_join :: proc(p: ^Pager, t: ^Tree, nodes: ^[dynamic]Child, i: int) {
 	page_drop(p, a.child)
 	page_drop(p, b.child)
 	if len(joined) == 0 {
-		remove_range(nodes, i - 1, i + 1) // they were read as nothing, as pages that cannot be read are
+		remove_range(nodes, i - 1, i + 1)
 		return
 	}
 	nodes[i - 1] = joined[0]
@@ -623,7 +600,6 @@ leaf_apply :: proc(p: ^Pager, t: ^Tree, no: u32, edits: []Edit, out: ^[dynamic]C
 	writer_end(&w)
 }
 
-// Gives up every page.
 tree_clear :: proc(p: ^Pager, t: ^Tree) {
 	drop :: proc(p: ^Pager, no: u32) {
 		pg := page_get(p, no)
@@ -644,9 +620,6 @@ tree_clear :: proc(p: ^Pager, t: ^Tree) {
 	t.root = 0
 }
 
-// ---------------------------------------------------------------- asking
-
-// The child that would hold an entry.
 @(private)
 child_find :: proc(cs: []Child, key: Key, sub: u32) -> int #no_bounds_check {
 	lo, hi := 1, len(cs)
@@ -661,7 +634,6 @@ child_find :: proc(cs: []Child, key: Key, sub: u32) -> int #no_bounds_check {
 	return lo - 1
 }
 
-// A reader of a leaf, at the last restart not past an entry.
 @(private)
 leaf_seek :: proc(pg: ^Page, width: Width, key: Key, sub: u32) -> Reader {
 	lo, hi := 1, int(pg.count)
@@ -697,7 +669,6 @@ tree_get :: proc(p: ^Pager, t: Tree, key: Key, sub: u32) -> (val: u64, ok: bool)
 	return
 }
 
-// What lies before an entry.
 @(require_results)
 tree_before :: proc(p: ^Pager, t: Tree, key: Key, sub: u32) -> (s: Total) {
 	if t.root == 0 {
@@ -746,8 +717,6 @@ tree_total :: proc(p: ^Pager, t: Tree) -> (s: Total) {
 	return
 }
 
-// Entries of keys from `lo` up to, and not including, `hi`; where `hi` is KEY_MAX, or `through`, including it. (So that
-// one key, or a range to the last but one, is said without the key after it, which may be KEY_MAX, or past it.)
 @(require_results)
 tree_between :: proc(p: ^Pager, t: Tree, lo, hi: Key, through := false) -> (s: Total) {
 	a := tree_before(p, t, lo, 0)
@@ -759,7 +728,6 @@ tree_between :: proc(p: ^Pager, t: Tree, lo, hi: Key, through := false) -> (s: T
 	return {max(s.count - a.count, 0), s.sum - a.sum}
 }
 
-// Walks entries in either direction.
 Cursor :: struct {
 	p:     ^Pager,
 	t:     Tree,
@@ -767,10 +735,10 @@ Cursor :: struct {
 		no: u32,
 		at: int,
 	},
-	depth: int, // of the leaf in the path
+	depth: int,
 	block: int,
-	items: [dynamic]Entry, // the block's
-	at:    int, // the next going forward
+	items: [dynamic]Entry,
+	at:    int,
 	done:  bool,
 }
 
@@ -785,7 +753,6 @@ cursor_destroy :: proc(c: ^Cursor) {
 	c^ = {}
 }
 
-// Stands before the first entry not less than this one.
 cursor_seek :: proc(c: ^Cursor, key: Key, sub: u32 = 0) {
 	clear(&c.items)
 	c.at, c.depth = 0, 0
@@ -879,7 +846,6 @@ cursor_prev :: proc(c: ^Cursor) -> (e: Entry, ok: bool) {
 	return
 }
 
-// The block after this one, or before it. False, and nothing moved, when there is none.
 @(private)
 cursor_step :: proc(c: ^Cursor, way: int) -> bool {
 	pg := page_get(c.p, c.path[c.depth].no)
@@ -902,7 +868,6 @@ cursor_step :: proc(c: ^Cursor, way: int) -> bool {
 	for d < c.depth {
 		up := page_get(c.p, c.path[d].no)
 		if c.path[d].at < 0 || c.path[d].at >= int(up.count) {
-			// A page that could not be read is read as empty, and the pager says it failed: there is nothing more.
 			return false
 		}
 		below := children(up)[c.path[d].at].child
@@ -917,14 +882,12 @@ cursor_step :: proc(c: ^Cursor, way: int) -> bool {
 	return true
 }
 
-// Every entry of keys from `lo` up to, and not including, `hi`, as fast as they can be read: as tree_between.
 tree_each :: proc(p: ^Pager, t: Tree, lo, hi: Key, data: rawptr, each: proc(data: rawptr, e: ^Entry), through := false) {
 	if through && hi != KEY_MAX {
 		if next := key_next(hi); next != KEY_MAX {
 			tree_each(p, t, lo, next, data, each)
 			return
 		}
-		// Through the last key but one: to the last, and what is of that is passed over.
 		Only :: struct {
 			data: rawptr,
 			each: proc(data: rawptr, e: ^Entry),
@@ -970,7 +933,6 @@ tree_each :: proc(p: ^Pager, t: Tree, lo, hi: Key, data: rawptr, each: proc(data
 	}
 }
 
-// The subs of every entry of keys from `lo` up to, and not including, `hi`: as tree_between.
 tree_subs :: proc(p: ^Pager, t: Tree, lo, hi: Key, out: ^Set, through := false) {
 	if through && hi != KEY_MAX {
 		if next := key_next(hi); next != KEY_MAX {
@@ -981,7 +943,6 @@ tree_subs :: proc(p: ^Pager, t: Tree, lo, hi: Key, out: ^Set, through := false) 
 		set_settle(out)
 		return
 	}
-	// `within`: all of this node lies between them, and its keys need not be made out.
 	walk :: proc(p: ^Pager, t: ^Tree, no: u32, lo, hi: Key, within: bool, out: ^Set) {
 		pg := page_get(p, no)
 		if pg.level > 0 {
@@ -1031,7 +992,6 @@ tree_subs :: proc(p: ^Pager, t: Tree, lo, hi: Key, out: ^Set, through := false) 
 	}
 }
 
-// Every sub in a leaf, and nothing else of it.
 @(private)
 leaf_subs :: proc(pg: ^Page, width: Width, out: ^Set) #no_bounds_check {
 	d := pg.data[:]
@@ -1060,10 +1020,6 @@ leaf_subs :: proc(pg: ^Page, width: Width, out: ^Set) #no_bounds_check {
 	}
 }
 
-// ---------------------------------------------------------------- making a tree of much at once
-
-// Entries are gathered, put in order, and laid down as trees of their own, which are then read side by side into
-// one. Nothing is written over and over, however many there are.
 Bulk :: struct {
 	p:     ^Pager,
 	t:     ^Tree,
@@ -1076,7 +1032,7 @@ Bulk :: struct {
 @(private)
 RUN :: #config(ZSP_FIND_RUN, 1 << 15)
 @(private)
-RUNS :: 48 // read side by side
+RUNS :: 48
 
 bulk_begin :: proc(b: ^Bulk, p: ^Pager, t: ^Tree) {
 	b.p, b.t = p, t
@@ -1108,8 +1064,6 @@ bulk_run :: proc(b: ^Bulk) {
 	clear(&b.edits)
 }
 
-// Goes on putting it all together, for about so many entries. True once it is done, and the tree, which must have
-// been empty, is whole.
 bulk_end :: proc(b: ^Bulk, budget := max(int)) -> bool {
 	if b.merging.p == nil {
 		bulk_run(b)
@@ -1127,7 +1081,6 @@ bulk_end :: proc(b: ^Bulk, budget := max(int)) -> bool {
 		if len(b.runs) <= 1 {
 			break
 		}
-		// The first so many, which are the smallest, for what they come to goes to the end.
 		n := min(RUNS, len(b.runs))
 		merging_begin(&b.merging, b.p, b.runs[:n])
 		remove_range(&b.runs, 0, n)
@@ -1140,7 +1093,6 @@ bulk_end :: proc(b: ^Bulk, budget := max(int)) -> bool {
 	return true
 }
 
-// The edits are in the arena, which goes with them; or, where none could be had, on the heap.
 @(private)
 bulk_free_edits :: proc(b: ^Bulk) {
 	if arena_used(&b.arena) {
@@ -1151,7 +1103,6 @@ bulk_free_edits :: proc(b: ^Bulk) {
 	b.edits = {}
 }
 
-// Gives it up.
 bulk_abandon :: proc(b: ^Bulk) {
 	bulk_free_edits(b)
 	if b.merging.p != nil {
@@ -1162,7 +1113,6 @@ bulk_abandon :: proc(b: ^Bulk) {
 		delete(b.merging.heap)
 		delete(b.merging.l.leaves)
 	}
-	// What was laid down is found to be nobody's when the index is next opened.
 	delete(b.runs)
 	b^ = {}
 }
@@ -1223,12 +1173,11 @@ merging_begin :: proc(m: ^Merging, p: ^Pager, runs: []Tree) {
 merging_step :: proc(m: ^Merging, left: ^int) -> bool {
 	for len(m.heap) > 0 {
 		if left^ <= 0 {
-			writer_end(&m.l.w) // a page is not held on to while others are written
+			writer_end(&m.l.w)
 			return false
 		}
 		left^ -= 1
 		r := &m.from[m.heap[0]]
-		// One that is in several is the same in all.
 		if !m.begun || r.at.key != m.last.key || r.at.sub != m.last.sub {
 			laying_put(&m.l, &m.out, r.at)
 			m.last, m.begun = r.at, true
@@ -1248,12 +1197,11 @@ merging_step :: proc(m: ^Merging, left: ^int) -> bool {
 	return true
 }
 
-// Reads a tree from end to end, giving up its pages behind it.
 @(private)
 Run_Reader :: struct {
 	p:      ^Pager,
 	width:  Width,
-	leaves: [dynamic]u32, // yet to be read, last first
+	leaves: [dynamic]u32,
 	page:   ^Page,
 	no:     u32,
 	r:      Reader,
@@ -1310,7 +1258,6 @@ run_end :: proc(r: ^Run_Reader) {
 	free(r.page)
 }
 
-// Lays a tree down from entries in order.
 @(private)
 Laying :: struct {
 	w:      Writer,

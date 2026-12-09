@@ -7,14 +7,11 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 
-// The byte a test's file has at an offset, wherever it is written from.
 @(private = "file")
 pattern :: proc(at: int) -> byte {
 	return byte(at % 251)
 }
 
-// A file is read whole whatever its size, as much as was asked for in a read or more, or nothing at all; and a file that
-// grows or shrinks while it is read, as one another process is writing does, is read to wherever its end is by then.
 @(test)
 files_read_whole :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -38,15 +35,12 @@ files_read_whole :: proc(t: ^testing.T) {
 
 	Shared :: struct {
 		path:   string,
-		done:   bool, // atomic
-		shrunk: int, // atomic: to more than nothing, while it was read
-		opened: os.Error, // by the writer, before it began
+		done:   bool,
+		shrunk: int,
+		opened: os.Error,
 	}
 	sh := Shared{path = path}
 	writer := thread.create_and_start_with_poly_data(&sh, proc(sh: ^Shared) {
-		// Emptied by a truncation of its own, not by opening it so: core:os on Windows asks for FILE_GENERIC_WRITE, which
-		// TRUNCATE_EXISTING refuses as an invalid parameter, wanting GENERIC_WRITE itself, so that the writer never began
-		// (odin-lang/Odin#8646).
 		f, ferr := os.open(sh.path, {.Read, .Write})
 		if ferr == nil {
 			ferr = os.truncate(f, 0)
@@ -63,17 +57,10 @@ files_read_whole :: proc(t: ^testing.T) {
 		size := 0
 		for round := 0; !sync.atomic_load(&sh.done); round += 1 {
 			if round % 128 == 127 {
-				// And shrinks now and then, to none of it, a quarter, a half or three quarters of it in turn (0, 64, 192
-				// and 384 KiB, as it grows here), each to a whole number of pages of any size a system has (4, 16 or
-				// 64 KiB). Shrunk within a page, the system zeroes the rest of that page, and a read that took the file
-				// to be longer meanwhile may copy those zeros before the file grows past them again: bytes it never
-				// held, which Linux allows a read beside a truncation to see. No file a host keeps is shrunk where it is
-				// read: each is replaced whole (see save). And one handed to it, as a roster to join by, is held to its
-				// signature.
 				size = size / 4 * (round / 128 % 4) / (64 << 10) * (64 << 10)
 				os.truncate(f, i64(size))
 				if size > 0 {
-					sync.atomic_add(&sh.shrunk, 1) // once it is so
+					sync.atomic_add(&sh.shrunk, 1)
 				}
 			}
 			for &x, i in chunk {
@@ -88,7 +75,6 @@ files_read_whole :: proc(t: ^testing.T) {
 		}
 	})
 	reads, failed, wrong := 0, 0, 0
-	// Until it has been read 2000 times and shrunk to each of 64, 192 and 384 KiB meanwhile.
 	for start := time.tick_now(); (reads < 2000 || sync.atomic_load(&sh.shrunk) < 3) && time.tick_since(start) < 20 * time.Second; {
 		data, ok := read_file(path)
 		reads += 1
@@ -115,10 +101,6 @@ files_read_whole :: proc(t: ^testing.T) {
 @(private = "file", thread_local)
 drawn: byte
 
-// What a process that ended mid-save left behind is no hindrance to a save, whatever process left it: not even a staging
-// file at the very name a save draws, as a process with this one's number, as every process in a container has, would
-// leave at the name it drew. And it is removed when the directory is next opened, while a staging file a save is still
-// writing, here or in another process, is not.
 @(test)
 files_left_behind :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -128,7 +110,6 @@ files_left_behind :: proc(t: ^testing.T) {
 	defer os.remove_all(dir)
 	path := file_in(dir, "roster")
 
-	// Names drawn in turn, all zero bytes and then all ones, and so on, the first of which is taken.
 	drawn = 0
 	staging_random = proc(into: []byte) {
 		for &b in into {
@@ -144,14 +125,14 @@ files_left_behind :: proc(t: ^testing.T) {
 	kept, _ := read_file(path, context.temp_allocator)
 	testing.expect(t, string(kept) == "kept")
 
-	writing, held := staging_make(path) // as another save, in this process or another, has made and is writing
+	writing, held := staging_make(path)
 	testing.expect(t, held)
-	other := strings.concatenate({path, ".1234.0.new"}, context.temp_allocator) // no staging file's name
+	other := strings.concatenate({path, ".1234.0.new"}, context.temp_allocator)
 	testing.expect(t, os.write_entire_file(other, nil) == nil)
 	for _ in 0 ..< 3 {
 		testing.expect(t, os.write_entire_file(staging_name(path), transmute([]byte)string("left")) == nil)
 	}
-	_, _ = device_secret(dir) // which opens the directory zspd keeps its files in
+	_, _ = device_secret(dir)
 	files, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
 	left := 0
 	for f in files {
@@ -165,10 +146,8 @@ files_left_behind :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
-waited: int // atomic
+waited: int
 
-// A lock held elsewhere is said to be waited for, once, before it is waited for, and had once let go of; one that is free
-// is had at once, with nothing said.
 @(test)
 files_lock_says_it_waits :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -187,7 +166,7 @@ files_lock_says_it_waits :: proc(t: ^testing.T) {
 	testing.expectf(t, sync.atomic_load(&waited) == 0, "a free lock was said to be waited for")
 	Taker :: struct {
 		path: string,
-		had:  bool, // atomic
+		had:  bool,
 	}
 	taker := Taker{path = path}
 	other := thread.create_and_start_with_poly_data(&taker, proc(t: ^Taker) {

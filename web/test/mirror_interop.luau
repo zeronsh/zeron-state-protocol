@@ -1,8 +1,4 @@
 --!strict
--- The Luau side of web/test/mirror_interop.ts: a client of its own, through a node made of nothing, with a document that
--- web/test/mirror_interop.ts writes into too. Told what to do a line at a time, it says what came of it a line at a time:
---   seed <n> | clock <seconds> | write | hear <hex> | state | quit
--- lune run web/test/mirror_interop.luau <path of luau/zsp from here>
 
 local process = require("@lune/process")
 local stdio = require("@lune/stdio")
@@ -15,8 +11,6 @@ local m = zsp.mirror
 
 local CELLS, ROSTER = 7, 2
 local KEY = string.rep("k", 32)
-
--- ---------------------------------------------------------------- clients that hear only each other
 
 type Peer = { client: any, receive: (any) -> (), deferred: { () -> () }, out: { string } }
 
@@ -49,7 +43,6 @@ local function peer(): Peer
 					while r.pos < r.len do
 						local body = codec.bytes(r)
 						if string.byte(body) == CELLS then
-							-- What it writes, as another would be sent it.
 							local f = codec.reader(string.sub(body, 2))
 							codec.varint(f)
 							table.insert(self.out, codec.rest(f))
@@ -75,7 +68,6 @@ local function run(p: Peer)
 	end
 end
 
--- As a node would send it: whole rows, of what it holds; and nothing of a row it holds deleted, but a later deletion.
 type Held = { rows: { [string]: { [string]: string } }, dead: { [string]: string } }
 local nodes: { [Peer]: Held } = setmetatable({}, { __mode = "k" }) :: any
 local function hear(p: Peer, cells: string)
@@ -111,7 +103,6 @@ local function hear(p: Peer, cells: string)
 			touched[id] = true
 		end
 	end
-	-- Only what is in the list, as a watch of it is sent: a row with no place yet is nowhere until it has one.
 	local out = {}
 	for t in touched do
 		local placed = node.rows[t].grave ~= nil
@@ -135,10 +126,6 @@ local function hear(p: Peer, cells: string)
 	run(p)
 end
 
--- ---------------------------------------------------------------- changes of every kind
-
--- Numbers as eight bytes and nothing else, as the TypeScript side reads them too: so that what is read of a value is
--- the same to both, and what is held to the same is the mirror.
 local function number(slot: number): any
 	return zsp.custom(slot, function(v: number): string
 		return string.pack(">d", v)
@@ -211,7 +198,6 @@ local function mutate(d: any)
 				d.people[k] = { role = word(), bio = word(), pets = { { name = word() } } }
 			end
 		elseif r <= 9 then
-			-- A node, new or moved, anywhere; or deleted, with all beneath it.
 			local all = {}
 			local function collect(level: any)
 				for _, n in level do
@@ -276,7 +262,6 @@ local function mutate(d: any)
 		elseif r == 15 and #d.tasks > 0 then
 			d.tasks[math.random(#d.tasks)].tags = {}
 		elseif r == 16 then
-			-- A whole new list, some of it the old.
 			local keep = {}
 			for _, t in d.tasks do
 				if math.random(2) == 1 then
@@ -289,8 +274,6 @@ local function mutate(d: any)
 	end
 end
 
-
--- ---------------------------------------------------------------- what is read, written down the same in either language
 
 local HEX: { [string]: string } = {}
 for b = 0, 255 do
@@ -305,8 +288,6 @@ local function unhex(h: string): string
 	end))
 end
 
--- Strings and numbers as their bytes, maps by their keys' bytes, in order, and ids as hex. An empty string in a map is no
--- value, as it is to a mirror; and an empty list is "{}", as is an empty map.
 local function canon(v: any): string
 	local t = type(v)
 	if t == "string" then
@@ -335,15 +316,13 @@ local function canon(v: any): string
 	return "{" .. table.concat(parts, ",") .. "}"
 end
 
--- ---------------------------------------------------------------- held to it
-
 local ZERO = string.rep("\0", 16)
 local NOWHERE = string.rep("\0", 12)
 local function derive(...: string): string
 	return string.pack(">I4I4", 1, 0) .. string.sub(sha256(KEY .. "zsp-mirror\0board\0" .. table.concat({ ... }, "\0")), 1, 8)
 end
 
-local held_cells = (require :: any)(base .. "/client").cells -- a row's cells, each as a table, however it is held
+local held_cells = (require :: any)(base .. "/client").cells
 local function latest(row: any, slot: number): any
 	local best = nil
 	for _, c in held_cells(row, slot) do
@@ -354,7 +333,6 @@ local function latest(row: any, slot: number): any
 	return best
 end
 
--- An empty string is no value, and no text is an empty one.
 local function equal(a: any, b: any, ids: boolean?): boolean
 	if a == "" then
 		a = nil
@@ -378,7 +356,6 @@ local function equal(a: any, b: any, ids: boolean?): boolean
 	return true
 end
 
--- A copy as plain tables, as a draft is once it is done with.
 local function plain(v: any): any
 	if type(v) ~= "table" then
 		return v
@@ -390,7 +367,6 @@ local function plain(v: any): any
 	return out
 end
 
--- Every row's word on where it is, as docs/mirror.md lays it out, from whichever writer: what is wrong, or nil.
 local function misplaced(client: any): string?
 	local function id(s: string): boolean
 		return s == ZERO or string.sub(s, 1, 4) == "\0\0\0\1"
@@ -422,8 +398,6 @@ local function misplaced(client: any): string?
 	end
 	return nil
 end
-
--- ---------------------------------------------------------------- told what to do
 
 local p: Peer = peer()
 local doc: any = nil
@@ -457,7 +431,6 @@ while true do
 		for k = before + 1, #p.out do
 			table.insert(out, hex(p.out[k]))
 		end
-		-- What was set is what is read.
 		say(if equal(doc.state(), draft, false) then "cells " .. table.concat(out, " ") else "unlike " .. canon(draft))
 	elseif op == "hear" then
 		hear(p, unhex(arg))

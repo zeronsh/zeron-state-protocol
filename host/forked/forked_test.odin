@@ -1,7 +1,4 @@
 #+build !windows
-// Tests of what a process forked from one holding a store does to what its parent holds: in a binary of their own, as
-// a test that forks shares every file the tests running beside it in the same binary have open, for as long as its
-// child lives.
 package forked
 
 import "core:os"
@@ -10,10 +7,6 @@ import "core:sys/posix"
 import "core:testing"
 import "../../host"
 
-// A process forked from one holding a store's directory, and a node's start, that lets go of all as its parent would (as
-// host_destroy, an atexit handler or a binding's destructor does) and never execs, leaves both held by its parent: it
-// shares their openings, and letting go of a lock itself would let it go for its parent too, and a second node could
-// take the store beside the one running.
 @(test)
 forked_lets_go_of_nothing_its_parent_holds :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -48,7 +41,6 @@ forked_lets_go_of_nothing_its_parent_holds :: proc(t: ^testing.T) {
 	testing.expect(t, !start_free(dir), "a node's start its child let go of is not held by the process holding it")
 }
 
-// Whether nobody is starting a node in a directory: without waiting for whoever is.
 @(private = "file")
 start_free :: proc(dir: string) -> bool {
 	LOCK_EX :: 2

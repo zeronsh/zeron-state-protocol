@@ -1,39 +1,23 @@
 package zsp
 
-// A relay that sleeps between messages keeps its sessions with its sockets. Only what cannot be told
-// from the store or the roster is kept, which comes to a few hundred bytes.
-
-// Appends the session's state. False when it is in the middle of something and must not sleep.
 @(require_results)
 session_save :: proc(s: ^Session, w: ^[dynamic]byte) -> bool {
 	n := s.node
-	// Nor owing word of what it took: the peer, its window shut, might wait for it while this sleeps waiting for the peer.
-	// Nor while a roster taken is yet to be kept, which it would wake without, judged by the one before.
 	if s.role != .Peer || n.staged != nil || len(s.input) > 0 || len(s.out) > 0 || len(s.live_owed) > 0 || !tasks_idle(s) || len(s.refused) > 0 || s.closing || took_owed(s) {
 		return false
 	}
-	// Nor anything more that is not saved: changes it has yet to be sent (as where storage answered "not yet"), counts
-	// owed for them, a comparison owed, an acknowledgement owed, or anything short of its being ready: its Hello, the
-	// host's verdict on it, or the roster its peer said it had, which is not kept. Better it reconnects than misses any,
-	// or than wakes taken for what it never proved.
 	if s.cursor != n.events.next || s.counts_due || s.recompare || s.seq_in > s.acked_in || (s.greeted && !s.accepted) || !s.ready {
 		return false
 	}
-	// Nor a reply owed to what it said in a comparison, which would be taken, woken, for one to a comparison begun since,
-	// of a name begun again: comparisons are not saved, and their names begin again.
 	if replies_owed(s, between_steps = true) > 0 {
 		return false
 	}
-	// Nor a call it carries, which is not saved: woken, the node would number its next call as one the other side still
-	// has open. It reconnects, and the other side hears that its calls are over.
 	if node_calling(n, s) {
 		return false
 	}
-	// What was sent and is yet to be said to have been taken is kept, as so much made and none of it taken: what the peer
-	// says of it once this wakes is taken for it, not for what is sent after. Not its round trips, which are timed afresh.
 	in_flight := window_in_flight(s) if window_held(s) else 0
 	if in_flight > 2 * WINDOW_MAX {
-		return false // more than would be taken back: frames that are not held to the window, to a peer saying nothing
+		return false
 	}
 	write_varint(w, u64(s.id))
 	write_u8(
@@ -66,7 +50,6 @@ session_save :: proc(s: ^Session, w: ^[dynamic]byte) -> bool {
 			write_varint(w, interest)
 		}
 		if x.counts {
-			// What the peer was last told lies beyond the window: what is to be told next is what differs from it.
 			write_varint(w, u64(x.before))
 			write_varint(w, u64(x.after))
 		}
@@ -74,7 +57,6 @@ session_save :: proc(s: ^Session, w: ^[dynamic]byte) -> bool {
 	return true
 }
 
-// Revives a session without a word to the peer, which never knew.
 @(require_results)
 session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	r := Reader{buf = bytes}
@@ -97,21 +79,18 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	if flags & 64 != 0 {
 		in_flight = read_varint(&r)
 	}
-	// So much made and not yet said to have been taken, none of it timed, nor anything sent after until it has come.
 	s.taken, s.window.counted, s.window.next, s.window.slept = in_flight, in_flight, in_flight, in_flight
 	s.cursor = n.events.next
 	m := roster_member(&n.roster, s.peer)
-	taken := false // another session has its id: what was saved is not this node's
+	taken := false
 	for x in n.sessions {
 		taken ||= x.id == s.id
 	}
-	// Only a session that was ready is ever saved: one said to be otherwise is not this node's either.
 	in_flight_bad := flags & 64 != 0 && (flags & 32 == 0 || in_flight == 0 || in_flight > 2 * WINDOW_MAX)
 	if r.bad || s.id == 0 || taken || flags & ~u8(127) != 0 || flags & 7 != 7 || in_flight_bad || m == nil || !member_active(m) {
 		free(s)
 		return nil, false
 	}
-	// What a watch below adds, and nothing else, is taken back should what follows not be sound.
 	interests, next_watch := len(n.interests), n.next_watch
 	for r.pos < len(r.buf) && !r.bad {
 		x: Watch
@@ -142,8 +121,6 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 			n.next_watch = max(n.next_watch, interest_id & ~INTEREST)
 		}
 		if f & 64 == 0 && x.counts {
-			// Saved by a relay that kept no counts. Where storage may answer "not yet" nothing may be read here, and
-			// counted later, a change since would be counted in as though told: better it reconnects.
 			if store_lazy(&n.store) {
 				r.bad = true
 				break
@@ -153,7 +130,6 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 		append(&s.watches, x)
 	}
 	if r.bad {
-		// Nothing of it stays: nor what it asked upstream for.
 		for i in interests ..< len(n.interests) {
 			delete(n.interests[i].reports)
 		}
@@ -167,7 +143,7 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	if m != nil {
 		append(&s.grants, ..m.grants)
 	}
-	s.judged = n.roster.serial // its grants are this roster's, as session_authorize would make them
+	s.judged = n.roster.serial
 	n.next_id = max(n.next_id, s.id + 1)
 	session_tag(s)
 	append(&n.sessions, s)

@@ -1,10 +1,7 @@
 package find
 
-// Values by number, eight bytes each, in pages found by a tree: what is asked for by the thousand is had without
-// being looked for. Zero is nothing.
-
 Array :: struct {
-	blocks: Tree, // number of the block, and its page
+	blocks: Tree,
 }
 
 @(private)
@@ -60,7 +57,6 @@ array_pages :: proc(p: ^Pager, a: Array, out: ^[dynamic]u32) {
 	})
 }
 
-// The low halves of the values of many, less one, in a set; and those that are nothing left out.
 array_rows :: proc(p: ^Pager, a: Array, of: ^Set, out: ^Set) {
 	it := set_iterator(of)
 	values: []u64

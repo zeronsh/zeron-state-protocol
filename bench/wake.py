@@ -1,17 +1,10 @@
-"""How long a relay takes to wake, by how much log it has to replay: python3 bench/wake.py [tails in KiB...]
-
-Against a relay deployed with STATS set and QUIET_TAIL far above the largest tail, so that no checkpoint comes of waiting (ZSP_CLOUD=https://...,
-ZSP_CLOUD_TOKEN), or under workerd here. For each tail, a new space has that much written past its last checkpoint, in
-rows of 16 KiB or of 200 bytes; then the relay is woken three ways, and what a device next writes is timed to another:
-as an object evicted with its cache, as one evicted with nothing at hand, and as one that hibernated on its own."""
-
 import json, os, statistics, sys, time, urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
 import end_to_end as e
 
 TAILS = [int(t) << 10 for t in sys.argv[1:]] or [0, 256 << 10, 1 << 20, 4 << 20]
-HIBERNATE = float(os.environ.get("ZSP_HIBERNATE", "20"))  # seconds idle before an object with sockets hibernates
+HIBERNATE = float(os.environ.get("ZSP_HIBERNATE", "20"))
 
 
 def get(cloud, sid, q):

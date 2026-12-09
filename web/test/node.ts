@@ -1,5 +1,3 @@
-// A device, on its own: what it keeps of itself, what it refuses, and what it does when there is nothing to do.
-
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -15,13 +13,11 @@ import { where } from "../src/ask.ts";
 import { ticker } from "./control.ts";
 import { BIN } from "./procs.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const module = await loadModule();
 const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
 
-// One that never joined anything closes as well as any.
 {
   const node = await Node.open({ volume: new MemoryVolume(), module });
   assert.equal(node.space, undefined);
@@ -30,7 +26,6 @@ const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
   await node.close();
 }
 
-// Its key is its own for good, and so is the space it joins.
 {
   const volume = new MemoryVolume();
   const first = await Node.open({ volume, module });
@@ -46,8 +41,6 @@ const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
   await again.close();
 }
 
-// Its key kept where it cannot be had whole, as a disk's damage may leave it, or a slot torn: it is the device's all the
-// same, and nothing stands in for it. The node does not start, and leaves what is there as it is; it never makes another.
 {
   const volume = new MemoryVolume();
   const first = await Node.open({ volume, module });
@@ -76,11 +69,10 @@ const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
       f?.close();
       return all;
     });
-  // Both slots damaged; then the one its key was kept in, the other never written, as the first a device keeps.
   assert(was.filter((bytes) => bytes.length > 0).length === 1, "its key was kept once, in one slot");
   for (const damaged of [
     [new Uint8Array(40).fill(7), new Uint8Array(25).fill(9)],
-    was.map((bytes) => new Uint8Array(bytes.length).fill(3)), // the one written, the other never
+    was.map((bytes) => new Uint8Array(bytes.length).fill(3)),
   ]) {
     damaged.forEach((bytes, i) => damage(slots[i], bytes));
     await assert.rejects(Node.open({ volume, module, log: () => {} }), /neither device\.0 nor device\.1 whole/);
@@ -92,7 +84,6 @@ const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
   await again.close();
 }
 
-// And one kept whole that is not a key, being of the wrong length.
 for (const length of [31, 33]) {
   const volume = new MemoryVolume();
   const store = await Store.open(volume, 1 << 20);
@@ -104,7 +95,6 @@ for (const length of [31, 33]) {
   await store2.close();
 }
 
-// Nonsense, or a roster that is not its space's, does not make a device of a space; and it can join one after.
 {
   const volume = new MemoryVolume();
   const node = await Node.open({ volume, module, log: () => {} });
@@ -124,7 +114,6 @@ for (const length of [31, 33]) {
   await again.close();
 }
 
-// By a roster alone, and a member at once.
 {
   const owner = join(TMP, "owner");
   const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
@@ -137,8 +126,6 @@ for (const length of [31, 33]) {
   await node.close();
 }
 
-// A torn tail of the log that cannot be cut off as the node starts: storage has failed, and the node stops, rather than go
-// on writing after what it could not cut off and acknowledging it.
 {
   let failing = false;
   class Uncut extends MemoryVolume {
@@ -154,7 +141,7 @@ for (const length of [31, 33]) {
     }
   }
   const volume = new Uncut();
-  volume.openNow = undefined; // through open, which is watched
+  volume.openNow = undefined;
   const first = await Node.open({ volume, module, log: () => {} });
   first.create();
   const client = new Client({ connect: first.connect });
@@ -162,13 +149,13 @@ for (const length of [31, 33]) {
   await client.write(1, (change) => change.insert({}, "x", 1, {}));
   await client.close();
   await first.close();
-  let last: File | undefined; // the last segment written to, of those opened ahead of need too
+  let last: File | undefined;
   for (const name of (await volume.list()).filter((name) => name.endsWith(".log")).sort()) {
     const f = (await volume.open(name, false))!;
     if (f.size() > 0) last?.close(), (last = f);
     else f.close();
   }
-  last!.write(new Uint8Array(64).fill(7), last!.size()); // torn, as by a write the power went out in
+  last!.write(new Uint8Array(64).fill(7), last!.size());
   last!.close();
   failing = true;
   const node = await Node.open({ volume, module, log: () => {} });
@@ -185,8 +172,6 @@ for (const length of [31, 33]) {
   await node.close();
 }
 
-// A segment of the log whose read fails as the node starts: storage has failed, and the node does not start, nor cut the
-// log where the failure began. Taken for one of nothing there, as it was, the node started short and cut the log for good.
 {
   let failing = false;
   class Unreadable extends MemoryVolume {
@@ -206,10 +191,9 @@ for (const length of [31, 33]) {
   first.create();
   const client = new Client({ connect: first.connect });
   while (!client.may(1, "write")) await new Promise((done) => setTimeout(done, 1));
-  await client.write(1, (change) => change.insert({}, "x", 1, {})); // durable, in the log past the last checkpoint
-  // What is on the disk now, as a process killed leaves it: copied as it is, with nothing checkpointed at a close.
+  await client.write(1, (change) => change.insert({}, "x", 1, {}));
   const volume = new Unreadable();
-  volume.openNow = undefined; // through open, which is watched
+  volume.openNow = undefined;
   for (const name of await running.list()) {
     const from = (await running.open(name, false))!;
     const bytes = new Uint8Array(from.size());
@@ -225,7 +209,7 @@ for (const length of [31, 33]) {
     const all: Record<string, number> = {};
     for (const name of (await volume.list()).filter((name) => name.endsWith(".log")).sort()) {
       const f = (await volume.open(name, false))!;
-      if (f.size() > 0) all[name] = f.size(); // and not those made ahead of need, empty
+      if (f.size() > 0) all[name] = f.size();
       f.close();
     }
     return all;
@@ -250,9 +234,6 @@ for (const length of [31, 33]) {
   assert.deepEqual(await sizes(), before, "and is whole when it can be");
 }
 
-// And its pages whose read fails as it starts, its headers among them: storage has failed, and the node does not start,
-// nor write anything over what is there. Taken for pages not there, as they were, the node started as one never written
-// down, its serial 0, and its next checkpoint written over the pages the last one named.
 {
   let failing = false;
   class Unreadable extends MemoryVolume {
@@ -268,10 +249,10 @@ for (const length of [31, 33]) {
     }
   }
   const volume = new Unreadable();
-  volume.openNow = undefined; // through open, which is watched
+  volume.openNow = undefined;
   const first = await Node.open({ volume, module, log: () => {} });
   first.create();
-  await first.close(); // which writes its pages down, and their header
+  await first.close();
   const tree = async () => {
     const f = (await volume.open("tree", false))!;
     const bytes = new Uint8Array(f.size());
@@ -299,9 +280,6 @@ for (const length of [31, 33]) {
   assert.deepEqual(await tree(), before, "its pages were written over while they could not be read");
 }
 
-// A segment the node drops, whose file then cannot be removed in the background: storage has failed, and the node stops
-// at once, though it is idle, with nothing to make durable that would have found it so: woken by the store, within a turn
-// or two, not by whatever timer it had set.
 {
   class Unremovable extends MemoryVolume {
     failing = false;
@@ -321,22 +299,17 @@ for (const length of [31, 33]) {
   node.onFailure = (e) => (failure = e);
   volume.failing = true;
   const ahead = Math.max(...(await volume.list()).filter((name) => name.endsWith(".log")).map((name) => parseInt(name, 16)));
-  node.store.logDrop(ahead); // as the node drops one it went on from, once a checkpoint has evacuated it
+  node.store.logDrop(ahead);
   for (let i = 0; i < 2 && !failure; i++) await new Promise((done) => setImmediate(done));
   assert(failure && /storage failed/.test(failure.message), `it went on: ${failure}`);
   void client.close();
   await node.close();
 }
 
-// Once its store has failed, nothing reaches the node's core: no turn of its own, nothing a relay's socket says nor its
-// closing, no pong, nothing a client says nor its going, no datagram; and everything asked of it refuses, with what it
-// failed of, a pipe asked for being none. So too as soon as the store has failed, before the turn in which the node would
-// stop of itself: nobody is told something was done that was not kept.
 for (const when of ["in the background", "as it is asked"] as const) {
   const calls: string[] = [];
   let counting = false;
   const Instance = WebAssembly.Instance;
-  // The node's core, each call into which is counted while counting.
   (WebAssembly as { Instance: unknown }).Instance = function (m: WebAssembly.Module, imports: WebAssembly.Imports) {
     const real = new Instance(m, imports).exports as Record<string, unknown>;
     const exports: Record<string, unknown> = {};
@@ -382,7 +355,7 @@ for (const when of ["in the background", "as it is asked"] as const) {
     }
   }
   const volume = new Failing();
-  volume.openNow = undefined; // through open, which is watched
+  volume.openNow = undefined;
   let node: Node;
   try {
     node = await Node.open({ volume, module, datagrams, log: () => {}, WebSocket: Fake as unknown as typeof WebSocket });
@@ -403,14 +376,13 @@ for (const when of ["in the background", "as it is asked"] as const) {
   node.onFailure = (e) => (failure = e);
   volume.failing = true;
   const ahead = Math.max(...(await volume.list()).filter((name) => name.endsWith(".log")).map((name) => parseInt(name, 16)));
-  counting = true; // from as the store fails, which is not the core's doing
+  counting = true;
   if (when === "in the background") {
     node.store.logDrop(ahead);
     for (let i = 0; i < 2 && !failure; i++) await new Promise((done) => setImmediate(done));
     assert(failure, "the node went on");
   } else {
     assert.throws(() => node.store.keep("roster", new Uint8Array(8)), /cannot be written/);
-    // And the node yet to have a turn since.
     wire.send(Uint8Array.of(1, 2, 3));
     assert.equal(node.connect(() => {}, () => {}), undefined, "a pipe was given");
     assert.deepEqual(calls, [], "what a client said after reached the core");
@@ -437,7 +409,6 @@ for (const when of ["in the background", "as it is asked"] as const) {
   assert.equal(node.connect(() => {}, () => {}), undefined, `${when}: a pipe was given`);
   assert.equal(node.attach(() => {}, () => {}), undefined, `${when}: a far pipe was given`);
   assert(ws.onopen === null && ws.onmessage === null && ws.onclose === null && ws.onerror === null, `${when}: the socket's handlers were kept`);
-  // As the socket would have called them, were they kept.
   onmessage!({ data: new Uint8Array([1, 2, 3]).buffer });
   onmessage!({ data: "pong" });
   onopen!();
@@ -445,13 +416,11 @@ for (const when of ["in the background", "as it is asked"] as const) {
   wire.send(Uint8Array.of(1, 2, 3));
   wire.close();
   heard!(new Uint8Array(16), 1, Uint8Array.of(1));
-  await new Promise((done) => setTimeout(done, 20)); // whatever turns, timers and draining it had
+  await new Promise((done) => setTimeout(done, 20));
   assert.deepEqual(calls, [], `${when}: the core was called after`);
   await node.close();
 }
 
-// A scope is named by the number it is, and one the space has: 2^32 is not 0, which is every scope, nor 2^32 + 1 scope 1,
-// nor 1.5 scope 1; and a scope the space has not is no scope to admit to or revoke from.
 {
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   const other = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
@@ -473,7 +442,6 @@ for (const when of ["in the background", "as it is asked"] as const) {
   await node.close();
 }
 
-// One made an admin, or an owner, may do everywhere what it could, and read and write too.
 {
   const node = await Node.open({ volume: new MemoryVolume(), module });
   const other = await Node.open({ volume: new MemoryVolume(), module });
@@ -489,8 +457,6 @@ for (const when of ["in the background", "as it is asked"] as const) {
   await node.close();
 }
 
-// What it cannot keep of the space, it does not go on without: keys it could not keep would be lost at the next start, and
-// with them everything sealed under them, so the change is refused, the node stops, and nothing more is said durable.
 {
   let failing = false;
   const order: string[] = [];
@@ -510,7 +476,7 @@ for (const when of ["in the background", "as it is asked"] as const) {
     }
   }
   const volume = new Failing();
-  volume.openNow = undefined; // through open, which is watched
+  volume.openNow = undefined;
   const node = await Node.open({ volume, module, log: () => {} });
   let failure: Error | undefined;
   node.onFailure = (e) => ((failure = e), order.push("told"));
@@ -530,11 +496,6 @@ for (const when of ["in the background", "as it is asked"] as const) {
   client.close();
 }
 
-// What a change to the space is kept as is kept in order, its roster and then its keys, and nothing after what could not
-// be. A roster that could not be kept is a change not done at all: its keys are not kept either, the change is said to
-// have failed, and the next start does not find it done. Keys that could not be kept, after the roster was, lose
-// nothing: the next start makes them again of the roster and the keys kept before; the change is done, and said so,
-// though storage failed after it and the node stops.
 for (const which of ["roster", "keys"]) {
   let failing = false;
   class Failing extends MemoryVolume {
@@ -566,9 +527,6 @@ for (const which of ["roster", "keys"]) {
   await again.close();
 }
 
-// A change to the space during which storage fails, its roster written but its flush failing, may be found done at the next
-// start, for what was written of it is read back: so it is said to be Uncertain, never that it failed, for an application
-// told it failed may make it again.
 {
   let failing = false;
   class Failing extends MemoryVolume {
@@ -596,10 +554,6 @@ for (const which of ["roster", "keys"]) {
   await again.close();
 }
 
-// And so too after a segment being opened in the background has failed, though the node has yet to have the turn in which
-// it would stop: a change asked for then is refused before it is begun, as the node stops at once, or, made, its roster
-// written and its flush failing, may be found done at the next start, and is Uncertain: never said plainly to have failed
-// and then found done. That storage had failed before does not by itself mean a change was refused.
 {
   let failingOpen = false;
   let failingFlush = false;
@@ -624,12 +578,12 @@ for (const which of ["roster", "keys"]) {
   const volume = new Failing({ slow: true });
   const settling = setInterval(() => volume.settle(), 1);
   const node = await Node.open({ volume, module, log: () => {} });
-  node.create(); // which writes, and so opens segments ahead, in the volume's own time
+  node.create();
   while (volume.waiting === 0) await new Promise((done) => setTimeout(done, 1));
   clearInterval(settling);
   failingOpen = true;
-  volume.settle(); // and opening one fails, in the background
-  for (let i = 0; i < 10; i++) await Promise.resolve(); // heard by the store, before the node's next turn
+  volume.settle();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
   assert(refused > 0, "no segment failed to open");
   failingFlush = true;
   const told = (() => {
@@ -650,7 +604,6 @@ for (const which of ["roster", "keys"]) {
   assert(told instanceof Uncertain || next === 2, `said plainly to have failed (${told.message}), and found done at the next start: the next scope is ${next}`);
 }
 
-// A volume whose files of the given name have their flush fail, what was written to them standing, while `failing.on`.
 function flushFailing(names: RegExp) {
   const failing = { on: false };
   class Failing extends MemoryVolume {
@@ -671,9 +624,6 @@ function flushFailing(names: RegExp) {
 }
 const uncertain = (e: unknown) => e instanceof Uncertain;
 
-// What makes a device of a space, made, joined or adopted, its roster or its space written and its flush failing, may be
-// found done at the next start: it is said to be Uncertain, never that it failed, nor that the roster was not taken. And a
-// roster adopted in a space so, the same.
 {
   for (const how of ["create", "join", "adopt"] as const) {
     const { volume, failing } = flushFailing(how === "join" ? /^space\./ : /^(space|roster)\./);
@@ -696,25 +646,22 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   a.admit(b.key, 1);
   assert(b.adopt(a.store.kept("roster").latest!));
   const c = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
-  a.admit(c.key, 1); // a roster newer than b has
+  a.admit(c.key, 1);
   failing.on = true;
   assert.throws(() => b.adopt(a.store.kept("roster").latest!), uncertain, "a roster adopted as its flush failed said plainly not to have been taken");
   for (const n of [a, b, c]) await n.close().catch(() => {});
 }
 
-// But a change asked of a node whose storage had failed before is refused before anything of it is written: plainly failed.
 {
   const { volume, failing } = flushFailing(/^roster\./);
   const node = await Node.open({ volume, module, log: () => {} });
   node.create();
   failing.on = true;
-  assert.throws(() => node.scope(), uncertain); // failing as it is made
+  assert.throws(() => node.scope(), uncertain);
   assert.throws(() => node.scope(), (e) => e instanceof Error && !(e instanceof Uncertain), "refused, storage having failed before, and said to be Uncertain");
   await node.close().catch(() => {});
 }
 
-// A change to the space whose roster was kept is done, though storage failed after: what is said of it is what the next
-// start finds.
 {
   let failing = false;
   class Failing extends MemoryVolume {
@@ -744,8 +691,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   await again.close();
 }
 
-// A space whose first roster could not be kept is not this device's: it may make another, rather than be of one it can
-// never be a member of.
 {
   let failing = false;
   class Failing extends MemoryVolume {
@@ -771,7 +716,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   assert.match(again.create(), /^[0-9a-f]{64}$/);
   assert(again.member);
   await again.close();
-  // And so for a space adopted by its roster alone.
   const owner = join(TMP, "unkept-owner");
   const sid = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
   const fresh = new Failing();
@@ -779,7 +723,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   const adopting = await Node.open({ volume: fresh, module, log: () => {} });
   execFileSync(BIN, ["admit", owner, adopting.key, "1"]);
   failing = true;
-  // Uncertain, for what of it was written may yet be read back: here, nothing was.
   assert.throws(() => adopting.adopt(readFileSync(join(owner, sid, "roster"))), uncertain);
   assert.equal(adopting.space, undefined, "it says it is of a space whose roster it never kept");
   failing = false;
@@ -790,8 +733,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   await later.close();
 }
 
-// And it says so at once, though files are still being opened, which a full disk may keep from ever being done: it lets
-// go of what it has open, and what is opened after is let go of as it comes.
 {
   let failing = false;
   class Failing extends MemoryVolume {
@@ -811,15 +752,13 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   const node = await Node.open({ volume, module, log: () => {} });
   let failure: Error | undefined;
   node.onFailure = (e) => (failure = e);
-  node.create(); // which writes, and so opens segments ahead, in the volume's own time
+  node.create();
   while (volume.waiting === 0) await new Promise((done) => setTimeout(done, 1));
-  clearInterval(settling); // and now nothing more is opened
+  clearInterval(settling);
   failing = true;
   assert.throws(() => node.scope(true), /storage has failed/);
   await new Promise((done) => setTimeout(done, 100));
   assert(failure, "it waited for files being opened to say it had stopped");
-  // But whoever would open the store next must wait for them, or find them held: it is closed, as its worker waits for
-  // before it lets go of the store's lock, only once they are had, and closed as they come.
   let closed = false;
   void node.close().then(() => (closed = true));
   await new Promise((done) => setTimeout(done, 20));
@@ -829,14 +768,12 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   assert(closed, "not closed once nothing was being opened");
 }
 
-// Closed twice, it is closed once, and the second waits for the first: for what is being opened to be, and its files to be
-// let go of.
 {
   const volume = new MemoryVolume({ slow: true });
   const settling = setInterval(() => volume.settle(), 1);
   const node = await Node.open({ volume, module, log: () => {} });
   clearInterval(settling);
-  node.create(); // which writes, and so opens segments ahead, in the volume's own time
+  node.create();
   const first = node.close();
   let second = false;
   void node.close().then(() => (second = true));
@@ -849,19 +786,14 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   assert(second);
 }
 
-// One client of a device that begins to look while another of its clients is typing sees what was typed before it
-// looked, and the rest as it is typed: not once the piece is sealed, a second after it began; though it is sent more
-// first than its pipe takes at once of live text.
 {
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   node.create();
   const writer = new Client({ connect: node.connect }), reader = new Client({ connect: node.connect });
   while (!writer.may(1, "write") || !reader.may(1, "read")) await new Promise((done) => setTimeout(done, 1));
-  // Clients in Node keep time by setTimeout, which nothing holds back here: they take no share of a page's timer worker.
   assert.deepEqual(timerInternals(), { worker: false, broken: false, users: 0, pending: 0 });
   const Note = { body: columns.text(17), more: columns.string(18) };
   let id = "";
-  // Behind more than a pipe takes at once of live text: the reader is sent all of these first.
   await writer.write(1, (change) => {
     for (let i = 0; i < 40; i++) change.insert(Note, "late", i, { more: "x".repeat(512) });
   });
@@ -870,8 +802,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   editor.append("typed before it looked");
   await new Promise((done) => setTimeout(done, 200));
   let shown: string | undefined;
-  // Shown within 500 ms of looking past how late a timer beside it went off at worst, where once sealed it would be some
-  // 800 ms after: what the reader is sent first, and the rest, take turns of a loop a loaded machine makes late.
   const control = ticker();
   const looked = performance.now();
   const w = reader.window({ scope: 1, list: "late", table: Note, size: 100 }, (state) => (shown = state.rows.find((r) => r.id === id)?.body));
@@ -886,7 +816,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   await node.close();
 }
 
-// A relay that cannot even be dialled, as a ws:// one from an https:// page cannot, is tried again soon, as any is.
 {
   let dials = 0;
   class Refused {
@@ -902,7 +831,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   await node.close();
 }
 
-// Nothing is said in text by a relay but "pong": one that says anything else is not gone on with, but dialled again.
 {
   let dials = 0;
   class Chatty extends EventTarget {
@@ -934,8 +862,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   await node.close();
 }
 
-// A partial replica with nothing to do but, in a month, let go of what it no longer watches sets no timer for longer than
-// a timer can be set for: one that is goes off at once, and again, and again.
 {
   const owner = join(TMP, "keep-owner");
   const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
@@ -959,9 +885,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   await node.close();
 }
 
-// A pipe waiting for room is given its turn after whatever else is waiting, and that holds nothing else back: not when
-// a timer would take a minute to go off, as a browser makes one take in a tab hidden for long, nor four milliseconds, as
-// it makes one set from another take. A client that comes meanwhile is answered at once.
 {
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   node.create();
@@ -979,7 +902,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   const control = ticker();
   const asked = performance.now();
   const w = reader.window({ scope: 1, list: "big", table: { more: columns.string(18) }, size: 400 }, (state) => {
-    // More than a pipe takes at once is on its way to the reader, which waits its turn for the rest: another comes now.
     if (state.rows.length > 0 && !late) {
       late = new Client({ connect: node.connect, after: (ms, f) => ((t) => () => clearTimeout(t))(set(f, ms)) });
       late.on("status", (ready) => ready && answered < 0 && (answered = performance.now() - asked));
@@ -992,8 +914,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   }
   const lateness = control.stop();
   assert(late, "the reader was sent nothing");
-  // At once: within a second of asking, past how late a timer beside it went off at worst, where a turn waited for by a
-  // timer held back would be a minute.
   assert(answered >= 0, "a client that came while another waited for room was not answered at all");
   assert(answered - lateness < 1000, `a client that came while another waited for room was answered after ${answered.toFixed(0)} ms, a timer beside it ${lateness.toFixed(0)} ms late at worst`);
   assert.equal(held, 0, "a turn was waited for by a timer");
@@ -1004,9 +924,6 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   await node.close();
 }
 
-// A credential given as the old one expires, the relay dialled and its handshake not yet ended: it is not dialled again,
-// nor what was dialled cut short, for what was dialled presents the new one once its handshake ends. (See also
-// test/credential.ts.)
 {
   const dialled: number[] = [];
   let closed = 0;
@@ -1021,7 +938,7 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
     constructor() {
       super();
       dialled.push(performance.now());
-      setTimeout(() => ((this.readyState = 1), this.onopen?.()), 1); // and then says nothing, as one judging a credential
+      setTimeout(() => ((this.readyState = 1), this.onopen?.()), 1);
     }
     send() {}
     close() {
@@ -1041,13 +958,10 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   assert.throws(() => node.setCredential("later"), /closed/);
 }
 
-// What it keeps is said in days and bytes, of none or more.
 for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinity }, { days: 1e15 }, { bytes: 2 ** 60 }]) {
   await assert.rejects(Node.open({ volume: new MemoryVolume(), module, full: false, keep, log: () => {} }), RangeError);
 }
 
-// A browser's device, closed twice, or twice at once, is closed once: its node stopped before its worker goes, and neither
-// close waits for ever. (With a worker of nothing but what the device says to it.)
 {
   let terminated = false, closes = 0, release!: () => void;
   const finished = new Promise<void>((done) => (release = done));
@@ -1085,8 +999,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   }
 }
 
-// A node that cannot be opened lets go of what it opened, and of the UDP it was given: a file left open would hold the
-// store against the next to open it, as a browser's are held.
 {
   let opened = 0, closed = 0, udpClosed = false;
   class Full extends MemoryVolume {
@@ -1114,8 +1026,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert(volumeClosed, "the volume it was given was left open, though it refused what it was told to keep");
 }
 
-// One client that throws at what it is told does not keep the node's clients from being told the rest of theirs, itself
-// included; and what it threw is thrown, once all are told.
 {
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   node.create();
@@ -1127,7 +1037,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   const fail = (): never => {
     throw new Error("the application's own");
   };
-  // It throws once, at the first piece of a row bigger than the node sends at once: the rest is sent it in the same turn.
   const first = new Client({ connect: (receive, closed) => node.connect((data) => (receive(data), throwing && data.length > 32 << 10 && ((throwing = false), fail())), closed) });
   const second = new Client({ connect: node.connect });
   const writer = new Client({ connect: node.connect });
@@ -1151,8 +1060,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await node.close();
 }
 
-// What a link straight to another device has to say once what it acknowledges is durable is said then: not when something
-// else next happens, which may be never.
 {
   const loopback = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
   const peers = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
@@ -1163,7 +1070,7 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
       out?.push(data);
       const f = peers.get(to);
       if (f) queueMicrotask(() => f(loopback, port, data));
-      else if (to === 9083) for (const [p, g] of peers) if (p !== port) queueMicrotask(() => g(loopback, port, data)); // a beacon
+      else if (to === 9083) for (const [p, g] of peers) if (p !== port) queueMicrotask(() => g(loopback, port, data));
     },
     interfaces: () => [{ ip: loopback, broadcast: Uint8Array.of(127, 0, 0, 1) }],
     close: () => void peers.delete(port),
@@ -1179,13 +1086,13 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   let got = 0;
   const w = cb.window({ scope: 1, list: "udp", table: T, size: 10 }, (st) => (got = st.rows.length));
   while (!ca.may(1, "write") || !cb.ready) await new Promise((done) => setTimeout(done, 1));
-  await new Promise((done) => setTimeout(done, 300)); // linked
-  await ca.write(1, (change) => change.insert(T, "udp", 1, { v: "x".repeat(3000) })); // more than a packet
+  await new Promise((done) => setTimeout(done, 300));
+  await ca.write(1, (change) => change.insert(T, "udp", 1, { v: "x".repeat(3000) }));
   for (let i = 0; i < 200 && got === 0; i++) await new Promise((done) => setTimeout(done, 5));
   assert.equal(got, 1, "not had over the link");
   await new Promise((done) => setTimeout(done, 400));
   const before = fromB.length;
-  b.connect(() => {}, () => {})!.close(); // something else happens on b, which says nothing over the link of itself
+  b.connect(() => {}, () => {})!.close();
   await new Promise((done) => setTimeout(done, 100));
   assert.equal(fromB.length, before, `${fromB.length - before} packets were waiting to be said until something else happened`);
   w.stop(), ca.close(), cb.close();
@@ -1193,9 +1100,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await b.close();
 }
 
-// A UDP send that throws, as Node's does for a port of 0 that a peer may say it is at, is a packet lost: not a node stopped,
-// nor one left in the midst of a tick, never settled again. And UDP refuses what it is told that is no address, before it
-// binds anything.
 {
   const loopback = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
   const peers = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
@@ -1222,7 +1126,7 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert(b.adopt(a.store.kept("roster").latest!));
   const cb = new Client({ connect: b.connect });
   while (!cb.may(1, "write")) await new Promise((done) => setTimeout(done, 1));
-  await new Promise((done) => setTimeout(done, 300)); // beacons heard, and answered, by a send that throws
+  await new Promise((done) => setTimeout(done, 300));
   assert(thrown > 0, "b never sent");
   assert.equal(failed, undefined, "a send that threw stopped the node");
   await cb.write(1, (change) => change.insert({}, "x", 1, {}));
@@ -1240,10 +1144,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert.equal(udp(), before, "UDP that refused what it was told left sockets bound");
 }
 
-// A STUN request is answered only if it is as large as the answer, and each sender only so often; and by IPv6 only from
-// an address told of (SPEC.md §14), which the node has bound (bind6) and names as the source of each packet: never one
-// made from a card's hardware address, nor one the system says nothing of, nor any where Datagrams cannot bind. Every
-// interface is looked at, however many there are.
 {
   const v6 = (s: string) => {
     const out = new Uint8Array(16);
@@ -1268,7 +1168,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   const peer = v6("2001:db8:9:9::7");
   const hex = (b?: Uint8Array) => (b ? Buffer.from(b).toString("hex") : "none");
   type Interface = { ip: Uint8Array; broadcast?: Uint8Array; v6?: ReturnType<typeof state> };
-  // The answers sent back, each as its size and the address it was sent from; and what was bound, last.
   const answers = async (interfaces: Interface[], from: Uint8Array, requests: Uint8Array[], binds = true, local?: Uint8Array) => {
     let hear: ((ip: Uint8Array, port: number, data: Uint8Array, local?: Uint8Array) => void) | undefined;
     const sent: string[] = [];
@@ -1295,11 +1194,10 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     await node.close();
     return { sent, bound };
   };
-  let took = 0; // ms, that the requests took to hear
+  let took = 0;
   const v4 = [{ ip: loopback, broadcast: Uint8Array.of(127, 0, 0, 1) }];
   assert.deepEqual((await answers(v4, loopback, [ask(20), ask(31)])).sent, [], "a request smaller than its answer was answered");
   assert.deepEqual((await answers(v4, loopback, [ask(44)])).sent, ["32 none"]);
-  // 32 at once, and one more each 31.25 ms they took.
   const flood = (await answers(v4, loopback, Array.from({ length: 200 }, () => ask(44)))).sent.length;
   assert(flood >= 32 && flood <= 33 + took / 31.25, `a flood from one sender, not held: ${flood} answered in ${took} ms`);
   const both = await answers([...v4, { ip: temp, v6: state(true) }, { ip: eui, v6: state(false) }], peer, [ask(43), ask(44)]);
@@ -1307,19 +1205,13 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert.deepEqual(await answers([...v4, { ip: eui, v6: state(false) }], peer, [ask(44)]), { sent: [], bound: [] }, "sent by IPv6 from a hardware address");
   assert.deepEqual(await answers([...v4, { ip: temp }], peer, [ask(44)]), { sent: [], bound: [] }, "sent by IPv6 where the system said nothing of its address");
   assert.deepEqual((await answers([...v4, { ip: temp, v6: state(true) }], peer, [ask(44)], false)).sent, [], "sent by IPv6 where nothing could be bound");
-  // Answered from where it was asked (RFC 8489), not from the address nearest the asker.
   const ula = v6("fd12:3456:789a:1:a1b2:c3d4:e5f6:789");
   const at = await answers([...v4, { ip: temp, v6: state(true) }, { ip: ula, v6: state(false) }], peer, [ask(44)], true, ula);
   assert.deepEqual(at.sent, [`44 ${hex(ula)}`], "not answered from the address it was asked at");
-  // Past the 64 a first look has room for: the temporary address is still found, and bound.
   const many = Array.from({ length: 70 }, (_, k) => ({ ip: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 0, 0, k + 1) }));
   assert.deepEqual(await answers([...many, { ip: eui, v6: state(false) }, { ip: temp, v6: state(true) }], peer, [ask(44)]), { sent: [`44 ${hex(temp)}`], bound: [hex(temp)] }, "an interface past the 64th was not looked at");
 }
 
-// What a device tells another of itself through a relay: an IPv6 address only where it has it bound, and so sends from
-// it (Datagrams.bind6); a Datagrams without bind6 has none told of. The other knocks on all it is told of, by UDP that
-// carries what goes to a port of theirs between them, at whatever address: which IPv6 address it knocks on is what it
-// was told of.
 {
   const relay = spawn(BIN, ["serve", join(TMP, "told-relay"), "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
   const [key, address] = await new Promise<string[]>((done) => relay.stdout.once("data", (d) => done(/(\w{64}) listening on ws:\/\/(\S+)/.exec(String(d))!.slice(1))));
@@ -1327,7 +1219,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   const owner = join(TMP, "told-owner");
   const sid = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
   execFileSync(BIN, ["relay", owner, key, url]);
-  // The owner's device, there to hand the relay the roster that admits the two.
   const ownerNode = spawn(BIN, ["run", owner, "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
   await new Promise((done) => ownerNode.stdout.once("data", done));
   const loopback = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
@@ -1335,9 +1226,7 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   const state = { temporary: true, deprecated: false, tentative: false, duplicate: false };
   const knockedOn = async (binds: boolean) => {
     const hear = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
-    const toA: string[] = []; // where b sent, as 32 hex digits and a port
-    // What a sends goes nowhere: so b learns of a only by what a tells of itself, and knocks on all of it, answered or
-    // not, rather than having a link already by a's knock.
+    const toA: string[] = [];
     const datagrams = (port: number, interfaces: { ip: Uint8Array; v6?: typeof state }[], out?: string[], bind = false) => ({
       port,
       listen: (f: (ip: Uint8Array, port: number, data: Uint8Array) => void) => void hear.set(port, f),
@@ -1352,7 +1241,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     });
     const lan = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 9, 9, 1);
     const a = await Node.open({ module, volume: new MemoryVolume(), datagrams: datagrams(40041, [{ ip: lan }, { ip: temp, v6: state }], undefined, binds), log: () => {} });
-    // b has an IPv6 address of its own to knock from, bound.
     const lanB = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 9, 9, 2);
     const tempB = Uint8Array.of(0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 2, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88);
     const b = await Node.open({ module, volume: new MemoryVolume(), datagrams: datagrams(40042, [{ ip: lanB }, { ip: tempB, v6: state }], toA, true), log: () => {} });
@@ -1363,9 +1251,8 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     const ca = new Client({ connect: a.connect });
     const cb = new Client({ connect: b.connect });
     while (!ca.may(1, "write") || !cb.may(1, "write")) await new Promise((done) => setTimeout(done, 5));
-    await ca.write(1, (change) => change.insert({}, "x", 1, {})); // something to say: worth a direct path
+    await ca.write(1, (change) => change.insert({}, "x", 1, {}));
     await cb.write(1, (change) => change.insert({}, "y", 1, {}));
-    // Its knocks on a's IPv4 address, which a tells of with the rest, all at once: the rest are knocked on with it.
     const lan4 = Buffer.from(lan).toString("hex") + " 40041";
     for (let i = 0; i < 400 && !toA.includes(lan4); i++) await new Promise((done) => setTimeout(done, 10));
     assert(toA.includes(lan4), "b never knocked on a at all");
@@ -1383,8 +1270,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   }
 }
 
-// A device in Node whose node could not be compiled tries again the next time, rather than failing for ever; and one that
-// cannot be opened leaves no socket open.
 {
   const { open: openDevice } = await import("../src/nodejs.ts");
   const udp = () => process.getActiveResourcesInfo().filter((r) => r === "UDPWrap").length;
@@ -1403,13 +1288,11 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert.equal(udp(), sockets, "a device that could not be opened left its sockets open");
 }
 
-// A browser's device whose worker cannot open it lets go of the worker, which would hold whatever it had of the store.
 {
   let terminated = false;
   class Failing {
     onmessage: ((e: { data: unknown }) => void) | null = null;
     onerror: unknown = null;
-    // As a worker does: what it was asked answered, and then that it failed.
     postMessage(msg: { ask?: number }) {
       const failed = "the origin's file system is not there";
       if (msg.ask !== undefined) queueMicrotask(() => (this.onmessage?.({ data: { answer: msg.ask, error: failed } }), this.onmessage?.({ data: { failed } })));
@@ -1429,16 +1312,13 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   }
 }
 
-// A device revoked is answered no more over UDP, however well it was known: once the link it had is gone, it says where it
-// is, or knocks, and is told nothing, nor learns of any roster after it.
 {
   const owner = join(TMP, "revoking-owner");
   const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
-  // Two ports on one network of nothing: broadcasts reach the other, and the test sees what goes where.
   const ip = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
   const hear = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
   const sent: { from: number; to: number; type: number }[] = [];
-  let toB = 0; // when a last sent b anything
+  let toB = 0;
   const datagrams = (port: number) => ({
     port,
     interfaces: () => [{ ip, broadcast: Uint8Array.of(127, 0, 0, 255) }],
@@ -1469,15 +1349,12 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   const first = readFileSync(join(owner, space, "roster"));
   assert(a.adopt(first) && b.adopt(first));
   await until("a links to b directly", () => sent.some((p) => p.from === 40001 && p.to === 40002 && p.type === 0x43));
-  // Gone, as a process is, before it is revoked: so that it is told nothing then, on the session it had.
   await b.close();
   execFileSync(BIN, ["revoke", owner, b.key]);
   const c = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   execFileSync(BIN, ["admit", owner, c.key, "1"]);
   execFileSync(BIN, ["subject", owner, c.key, "after b"]);
   assert(a.adopt(readFileSync(join(owner, space, "roster"))));
-  // What its session there says as it ends goes unanswered, and the link with it, in LINK_DEAD: after which a probes no
-  // more, as it would at least every PROBE_MOST while it had it.
   await until("a lets go of its link to b", () => Date.now() - toB > 4000, 30_000);
   sent.length = 0;
   const again = await Node.open({ volume: kept, module, datagrams: datagrams(40002), log: () => {} });
@@ -1489,16 +1366,12 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await Promise.all([a.close(), again.close(), c.close()]);
 }
 
-// A device whose process went without a word, and started again elsewhere, is found again soon by the beacon it says as it
-// starts, though the link to where it was has not yet been given up: as zspd finds it (host's peer_suspect), the link is
-// asked after, and when nothing answers, the device is sought where the beacon says. Else it was found only once the dead
-// link was given up, 14 s on, if a beacon came after that, which none does.
 {
   const owner = join(TMP, "again-owner");
   const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
   const ip = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
   const hear = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
-  const muted = new Set<number>(); // a process gone: nothing it sends goes, nothing comes to it
+  const muted = new Set<number>();
   const sent: { from: number; to: number; type: number }[] = [];
   const datagrams = (port: number) => ({
     port,
@@ -1532,12 +1405,9 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert(a.adopt(roster) && b.adopt(roster));
   const opened = Date.now();
   await until("a links to b directly", () => sent.some((p) => p.from === 40011 && p.to === 40012 && p.type === 0x43));
-  // Once a's own beacons are over (at once, then 0.3, 1.2 and 4.8 s apart), which b would hear and dial by.
   await new Promise((done) => setTimeout(done, Math.max(0, opened + 7000 - Date.now())));
   muted.add(40012);
   await b.close();
-  // Before the old link is given up, 14 s on: within 9 s, past how late a timer beside it went off at worst. Waited for
-  // past that, for the bound is what is asserted after; and else never, as no beacon comes after.
   const control = ticker();
   const start = performance.now();
   const again = await Node.open({ volume: kept, module, datagrams: datagrams(40013), log: () => {} });
@@ -1548,15 +1418,12 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await Promise.all([a.close(), again.close()]);
 }
 
-// A member that says it is at port 0, or anywhere that is nobody, is sent nothing there: it is knocked for only where it
-// could be.
 {
   const owner = join(TMP, "nowhere-owner");
   const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
   const ip = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1);
   const hear = new Map<number, (ip: Uint8Array, port: number, data: Uint8Array) => void>();
-  const sent: number[] = []; // ports a sent to
-  // b says it is at port 0, and the network of nothing carries what it says from 40002.
+  const sent: number[] = [];
   const datagrams = (port: number, says: number) => ({
     port: says,
     interfaces: () => [{ ip, broadcast: Uint8Array.of(127, 0, 0, 255) }],
@@ -1573,7 +1440,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
       hear.delete(port);
     },
   });
-  // a dials, being the lesser key: so that, hearing b, it knocks where b says it is.
   let a: Node, b: Node;
   for (;;) {
     a = await Node.open({ volume: new MemoryVolume(), module, datagrams: datagrams(40001, 40001), log: () => {} });
@@ -1590,10 +1456,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await Promise.all([a.close(), b.close()]);
 }
 
-// While the way to the relay is full, what a link it carries would send waits in the link, unsent: not handed on to be
-// dropped, which the link would take for the path's congestion and send again. Not one packet of a burst sent while the
-// WebSocket says it is full is dropped by the node. (What either burst costs on the wire is no measure of that: a link
-// whose acknowledgements are late, as a busy machine's are, may send a packet again, with or without anything held.)
 {
   const { spawn } = await import("node:child_process");
   const relay = spawn(BIN, ["serve", join(TMP, "full-relay"), "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
@@ -1602,7 +1464,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     const [, key, address] = said.match(/(\w{64}) listening on ws:\/\/(\S+)/)!;
     let full = false;
     let wire = 0;
-    // A WebSocket that says it is full while told to, and counts what is sent on it.
     class Counted {
       #ws: WebSocket;
       binaryType = "arraybuffer";
@@ -1661,7 +1522,7 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     const burst = async (held: boolean) => {
       wire = 0;
       dropped = 0;
-      const want = got + 2 * 50 * chunk.length; // more than a relay queues for a session
+      const want = got + 2 * 50 * chunk.length;
       full = held;
       for (let i = 0; i < 50; i++) for (const c of calls) c.send(chunk);
       if (held) await new Promise((done) => setTimeout(done, 200));
@@ -1680,8 +1541,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   }
 }
 
-// A relay that turns this device away, as one does a device whose clock is far ahead of its own, is asked again ever
-// less often: not every quarter of a second for as long as it says no, its session having been ready first.
 {
   const { spawn } = await import("node:child_process");
   const relay = spawn(BIN, ["serve", join(TMP, "refusing-relay"), "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
@@ -1692,7 +1551,7 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     const owner = join(TMP, "refused-owner");
     const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
     execFileSync(BIN, ["relay", owner, key, `ws://${address}`]);
-    Date.now = () => realNow() + 20 * 60 * 1000; // a quarter of an hour and more ahead of the relay's
+    Date.now = () => realNow() + 20 * 60 * 1000;
     const volume = new MemoryVolume();
     const prep = await Node.open({ volume, module, log: () => {} });
     execFileSync(BIN, ["admit", owner, prep.key, "1"]);
@@ -1712,7 +1571,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     const node = await Node.open({ volume, module, log: () => {}, WebSocket: Counting });
     await new Promise((done) => setTimeout(done, 2800));
     await node.close();
-    // 200, 400, 800 ms apart and more, with up to half again of each: four at most in 2.8 s, where it was eleven.
     assert(dials >= 1 && dials <= 5, `the relay was dialled ${dials} times in 2.8 s`);
   } finally {
     Date.now = realNow;
@@ -1720,10 +1578,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   }
 }
 
-// What a node sends is only ever where one peer could be. A beacon is answered where it says its device is, from the
-// address it came from, not at that address's port, which may be anyone's, as the shared port beacons are said from
-// is; nothing from port 0 or nobody is answered at all, a beacon nor a request for this machine's outside address; and
-// beacons go to everyone only by what may broadcast, never by what packets for peers go by.
 {
   const owner = join(TMP, "answers-owner");
   const space = execFileSync(BIN, ["create", owner], { encoding: "utf8" }).trim();
@@ -1751,7 +1605,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   execFileSync(BIN, ["admit", owner, b.key, "1"]);
   const roster = readFileSync(join(owner, space, "roster"));
   assert(a.adopt(roster) && b.adopt(roster));
-  // The one with the lesser key dials; the other answers a beacon with its own, so that the first knows to.
   const [sayerPort, answererPort] = a.id < b.id ? [40001, 40002] : [40002, 40001];
   const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
   for (let i = 0; i < 200 && !sent.get(sayerPort)!.some((p) => p.type === 0x44); i++) await wait(10);
@@ -1762,12 +1615,11 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   const out = sent.get(answererPort)!;
   const answer = hear.get(answererPort)!;
   out.length = 0;
-  answer(loopback, 50000, beacon.data); // from a port that may be anyone's, saying it is at sayerPort
+  answer(loopback, 50000, beacon.data);
   answer(loopback, 0, beacon.data);
   await wait(300);
   assert(!out.some((p) => p.to === 50000 || p.to === 0), `answered where a beacon came from, not where it said: ${out.map((p) => p.to)}`);
   assert(out.some((p) => p.to === sayerPort && p.type === 0x44), "a beacon went unanswered");
-  // As large as the answer, as a device's own are (SPEC.md §14): the header, and a SOFTWARE attribute of 20 spaces.
   const ask = new Uint8Array(44);
   ask.set([0, 1, 0, 24, 0x21, 0x12, 0xa4, 0x42], 0);
   ask.set([0x80, 0x22, 0, 20], 20);
@@ -1781,9 +1633,6 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await Promise.all([a.close(), b.close()]);
 }
 
-// A client's right to write in one scope ends as it writes there and in another, the two crossing the new roster: only what
-// it wrote in that scope is lost, and said to be. The node refuses no more than that, and the client neither gives up on
-// what it wrote elsewhere nor stops dialling.
 {
   const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.create();
@@ -1800,21 +1649,17 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   let one = false;
   void client.write(1, (change) => change.insert({}, "x", 1, {})).then(() => (one = true));
   const other = client.write(two, (change) => change.insert({}, "x", 1, {}));
-  owner.revoke(node.key, 1); // as both are on their way
+  owner.revoke(node.key, 1);
   assert(node.adopt(roster()));
-  await other; // delivered, after the other was refused, or not: the node refusing the client would leave it waiting
+  await other;
   assert.deepEqual(errors, [], "the node refused the client");
   assert(client.ready && !one, `ready ${client.ready}, delivered ${one}`);
   assert(!client.may(1, "write") && client.may(two, "write"));
-  await client.write(two, (change) => change.insert({}, "x", 2, {})); // and goes on
+  await client.write(two, (change) => change.insert({}, "x", 2, {}));
   await assert.rejects(client.close(), /no longer write/);
   await Promise.all([node.close(), owner.close()]);
 }
 
-// What a client wrote that its node refused, its right having ended as it came, a set over a row, a row inserted and a row
-// deleted, is taken back from the window it shows, which comes to show what the node holds: whether the node refuses them
-// in its Ack, the roster changed before its turn took them, or the client hears of the change before it says them, and
-// says none of them. What it wrote elsewhere is delivered.
 for (const when of ["refused in the Ack", "heard before they are said"] as const) {
   const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.create();
@@ -1840,13 +1685,13 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
   };
   await showing(["real-1", "alive-2"]);
   const downgrade = () => (owner.admit(node.key, one, { write: false, call: true }), assert(node.adopt(roster())));
-  if (when === "heard before they are said") downgrade(); // which the node tells the client in its turn, before the client's
+  if (when === "heard before they are said") downgrade();
   void client.write(one, (change) => {
     change.set(r1, Item, { title: "GHOST-MUTATION" });
     change.insert(Item, "x", 3, { title: "PHANTOM-INSERT" });
     change.delete(r2);
   });
-  if (when === "refused in the Ack") downgrade(); // before the client's turn says them: the node refuses them as they come
+  if (when === "refused in the Ack") downgrade();
   const other = client.write(two, (change) => change.insert(Item, "y", 1, { title: "elsewhere" }));
   await other;
   const deadline = setTimeout(() => assert.fail(`${when}: the window shows ${JSON.stringify(shown)}`), 5000);
@@ -1857,9 +1702,6 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
   await Promise.all([node.close(), owner.close()]);
 }
 
-// And so is it taken back from what a question shows: asked again, as the node has it, the rows it was shown already are
-// sent again, not taken to be held as they were, so that they come to show what the node holds rather than nothing: by
-// one question, or two that show the same rows, each of which is ended before either is asked again.
 for (const questions of [1, 2]) {
   const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.create();
@@ -1868,8 +1710,6 @@ for (const questions of [1, 2]) {
   owner.admit(node.key, one);
   const roster = () => owner.store.kept("roster").latest!;
   assert(node.adopt(roster()));
-  // What the client says comes to the node a frame at a time, the node having a turn between each, as frames that come
-  // apart over a network may: else all it said at once would be taken in at once.
   const apart: Connect = (receive, closed) => {
     const wire = node.connect(receive, closed);
     if (!wire) return undefined;
@@ -1899,7 +1739,7 @@ for (const questions of [1, 2]) {
   });
   const shown: string[] = [];
   let changed = () => {};
-  const told: string[] = []; // all they were shown, in turn
+  const told: string[] = [];
   for (let q = 0; q < questions; q++) {
     client.ask({ scope: one, table: Item, where: where.inList("x"), limit: 10 + q }, (a) => {
       if (a.status !== "ready") return;
@@ -1913,7 +1753,7 @@ for (const questions of [1, 2]) {
     change.set(r1, Item, { title: "GHOST-MUTATION" });
     change.delete(r2);
   });
-  owner.admit(node.key, one, { write: false, call: true }); // before the client says them: the node refuses them
+  owner.admit(node.key, one, { write: false, call: true });
   assert(node.adopt(roster()));
   const from = told.length;
   const deadline = setTimeout(() => assert.fail(`${questions}: the questions were shown ${JSON.stringify(told.slice(from))}`), 5000);
@@ -1923,13 +1763,10 @@ for (const questions of [1, 2]) {
   await Promise.all([node.close(), owner.close()]);
 }
 
-// Where a relay keeps a space, a proxy's query staying at the end.
 assert.equal(spaceUrl("wss://relay.example/", "ab"), "wss://relay.example/ab");
 assert.equal(spaceUrl("wss://relay.example/zsp?key=1", "ab"), "wss://relay.example/zsp/ab?key=1");
 
 rmSync(TMP, { recursive: true, force: true });
-// A client serves as many methods as a node lets it, 256: all are taken, and the client is not refused, as a 257th would
-// have it be, and every time it dialled again for good; the 257th is refused here, at once. A call to the last answers.
 {
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   node.create();
@@ -1937,7 +1774,7 @@ rmSync(TMP, { recursive: true, force: true });
   while (!client.may(1, "write")) await new Promise((done) => setTimeout(done, 1));
   for (let i = 0; i < 256; i++) client.serve(1, `m${i}`, (call, data) => (call.send(data), call.finish()));
   assert.throws(() => client.serve(1, "m256", () => {}), /256 methods at most/);
-  await client.write(1, (change) => change.insert({}, "x", 1, {})); // acknowledged: the node took every offer
+  await client.write(1, (change) => change.insert({}, "x", 1, {}));
   const echoed = await client.request(node.id, 1, "m255", "echo");
   assert.equal(new TextDecoder().decode(echoed), "echo");
   await client.close();

@@ -3,28 +3,24 @@ package find
 import "core:time"
 import "../zsp"
 
-// Texts that are being edited, kept open: what is written in one is put in it, and what it changes is said, without the rest
-// being read. Few are kept, and none for long.
-
 HOT :: 4
-HOT_LEAST :: #config(ZSP_FIND_HOT, 16 << 10) // bytes a text takes, below which it is as well read again
-HOT_MOST :: 4 << 20 // bytes of all of them
-HOT_FOR :: 60 * time.Second // since it was last written in
+HOT_LEAST :: #config(ZSP_FIND_HOT, 16 << 10)
+HOT_MOST :: 4 << 20
+HOT_FOR :: 60 * time.Second
 
 @(private)
 Hot :: struct {
 	id:    zsp.Id,
 	slot:  zsp.Slot,
 	text:  zsp.Text,
-	level: bool, // it is what the index was last told of
+	level: bool,
 	used:  time.Tick,
 }
 
-// Pieces of one text that have come, and bundles.
 @(private)
 Arrived :: struct {
 	slot:   zsp.Slot,
-	count:  int, // more than there is room for: it is not known which
+	count:  int,
 	cells:  [8]struct {
 		stamp: zsp.Stamp,
 		kind:  zsp.Kind,
@@ -60,7 +56,6 @@ hot_clear :: proc(x: ^Index) {
 	}
 }
 
-// Keeps a text, whose it then is.
 @(private)
 hot_keep :: proc(x: ^Index, id: zsp.Id, slot: zsp.Slot, text: ^zsp.Text) {
 	size := zsp.text_size(text)
@@ -88,7 +83,6 @@ hot_keep :: proc(x: ^Index, id: zsp.Id, slot: zsp.Slot, text: ^zsp.Text) {
 	text^ = {}
 }
 
-// Lets go of those that nobody has written in for a while. Returns when the next will have to be.
 index_cool :: proc(x: ^Index, now: time.Tick) -> (next: Maybe(time.Tick)) {
 	#reverse for h in x.hot {
 		due := time.tick_add(h.used, HOT_FOR)
@@ -101,8 +95,6 @@ index_cool :: proc(x: ^Index, now: time.Tick) -> (next: Maybe(time.Tick)) {
 	return
 }
 
-// Rows are about to be read again where these slots have changed: what is kept of those is not as they are, until it is
-// told what has come.
 @(private)
 hot_unsettle :: proc(x: ^Index, id: zsp.Id, slots: ^Slots) {
 	for h in x.hot {
@@ -121,7 +113,6 @@ hot_settle :: proc(x: ^Index, id: zsp.Id, there: bool) {
 	}
 }
 
-// Words of a text that were, and are no more, or are now and were not.
 @(private)
 Delta :: struct {
 	key: Key,
@@ -147,7 +138,6 @@ text_deltas :: proc(text: ^zsp.Text, all: ^[dynamic]Delta) {
 	})
 }
 
-// What has changed in the words of a text, from what has come, where that can be told. Temporary memory.
 @(private)
 text_delta :: proc(h: ^Held, r: ^Row, hash: u64) -> (all: [dynamic]Delta, ok: bool) {
 	x := h.scope.x
@@ -160,11 +150,10 @@ text_delta :: proc(h: ^Held, r: ^Row, hash: u64) -> (all: [dynamic]Delta, ok: bo
 	all = make([dynamic]Delta, context.temp_allocator)
 	if hot != nil {
 		if hot.level {
-			return // told already, for another column
+			return
 		}
 		zsp.text_follow(&hot.text)
 		for c in come {
-			// What is gone already went into a bundle, which has come too.
 			cell := zsp.store_cell(&x.n.store, r.id, h.slot, c.kind, c.stamp) or_continue
 			if !zsp.cell_open(x.n.keys, &x.n.roster, &cell) {
 				return
@@ -178,7 +167,6 @@ text_delta :: proc(h: ^Held, r: ^Row, hash: u64) -> (all: [dynamic]Delta, ok: bo
 		return all, true
 	}
 
-	// What it was is what there is without what has come, if that comes to what was read of it.
 	text: zsp.Text
 	defer zsp.text_destroy(&text)
 	late := make([dynamic]zsp.Cell, context.temp_allocator)
@@ -190,7 +178,7 @@ text_delta :: proc(h: ^Held, r: ^Row, hash: u64) -> (all: [dynamic]Delta, ok: bo
 			is_late ||= l.stamp == c.stamp && l.kind == c.kind
 		}
 		if is_late && c.kind != .Piece {
-			return // what it has in it was here before
+			return
 		}
 		if !zsp.cell_open(x.n.keys, &x.n.roster, &c) {
 			continue
@@ -225,7 +213,6 @@ make_copy :: proc(b: []byte) -> []byte {
 	return out
 }
 
-// Which words there are in a text, and how often, whatever their order: what each adds to it, it can be taken from.
 @(private)
 words_hash :: proc(text: []byte) -> (hash: u64) {
 	it := words(text)

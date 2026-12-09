@@ -5,9 +5,6 @@ import "core:net"
 import "core:sys/linux"
 import "../pipe"
 
-// On Linux a link's packets go out many to a system call, and, when they are all of a size as a bulk transfer's are,
-// as one buffer the kernel cuts into datagrams itself (UDP_SEGMENT); and they come in many to a call.
-
 UDP_GSO :: true
 
 @(private)
@@ -22,7 +19,7 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = 
 	if !v4 {
 		ok: bool
 		if socket, ok = udp_socket6(h, to, local); !ok {
-			return // where there is none to send it from, nothing is sent: see udp_socket6
+			return
 		}
 	}
 	fd := linux.Fd(socket)
@@ -45,10 +42,9 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = 
 			same &&= b.sizes[i] == b.sizes[0]
 		}
 		if same && b.sizes[b.n - 1] <= b.sizes[0] {
-			// One message: its bytes are the packets end to end, cut by the kernel at every sizes[0].
 			UDP_SEGMENT :: 103
 			control: [24]byte
-			(^u64)(&control[0])^ = 18 // the header, and the segment's size
+			(^u64)(&control[0])^ = 18
 			(^i32)(&control[8])^ = i32(linux.SOL_UDP)
 			(^i32)(&control[12])^ = UDP_SEGMENT
 			(^u16)(&control[16])^ = u16(b.sizes[0])
@@ -58,9 +54,9 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = 
 			case .NONE:
 				return
 			case .EIO, .EINVAL, .ENOPROTOOPT, .EOPNOTSUPP:
-				u.no_gso = true // not here: one datagram at a time, many to a call
+				u.no_gso = true
 			case:
-				return // the socket is full: dropped, as any datagram may be
+				return
 			}
 		}
 	}
@@ -77,10 +73,9 @@ udp_send_batch :: proc(h: ^Host, b: ^Batch, to: pipe.Address, local: [16]byte = 
 	}
 }
 
-// Takes what has come to a socket, many datagrams to a call, until there is none: each to udp_input.
 @(private)
 udp_receive :: proc(h: ^Host, socket: net.UDP_Socket) {
-	SLOT :: 2048 // a datagram, at most, of what links send
+	SLOT :: 2048
 	COUNT :: SHARED_BUFFER / SLOT
 	fd := linux.Fd(socket)
 	local := udp_local(h, socket)
@@ -92,11 +87,10 @@ udp_receive :: proc(h: ^Host, socket: net.UDP_Socket) {
 			iov[i] = {raw_data(h.shared[i * SLOT:]), SLOT}
 			msgs[i].hdr = {name = &from[i], namelen = size_of(linux.Sock_Addr_Any), iov = iov[i:i + 1]}
 		}
-		// Five arguments, the last no timeout: core:sys/linux's recvmmsg passes four, leaving the fifth to chance.
 		ret := linux.syscall(linux.SYS_recvmmsg, fd, raw_data(msgs[:]), len(msgs), transmute(i32)linux.Socket_Msg{.DONTWAIT}, uintptr(0))
 		n := int(ret)
 		if ret < 0 || n <= 0 {
-			return // nothing more now, or an unreachable peer reported late, which the link will notice
+			return
 		}
 		for i in 0 ..< n {
 			a: pipe.Address

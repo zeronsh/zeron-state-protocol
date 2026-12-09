@@ -29,13 +29,13 @@ tree_matches_model :: proc(t: ^testing.T) {
 			for _ in 0 ..< many {
 				e: Entry
 				switch round {
-				case 0: // postings: few keys, many subs
+				case 0:
 					e = {key = {u64(rand.int_max(5)) << 56, 0}, sub = rand.uint32() % 40000}
-				case 1: // words
+				case 1:
 					e = {key = {u64(rand.int_max(300)) * 0x0101_0203_0000_0000, u64(rand.int_max(3)) << 40}, sub = rand.uint32() % 3000}
-				case 2: // ids
+				case 2:
 					e = {key = {rand.uint64() % 5000, rand.uint64() % 3}, sub = u32(rand.int_max(2)) * max(u32)}
-				case 3: // numbers
+				case 3:
 					e = {key = number_key(f64(rand.int_max(2000) - 1000)), sub = rand.uint32() % 50}
 				}
 				if e in seen {
@@ -44,7 +44,6 @@ tree_matches_model :: proc(t: ^testing.T) {
 				seen[e] = true
 				gone := rand.int_max(3) == 0 || (batch > 150 && rand.int_max(10) > 0)
 				if gone && rand.int_max(2) == 0 && len(model) > 0 {
-					// Usually something that is there.
 					for k in model {
 						if k not_in seen {
 							seen[e], seen[k] = false, true
@@ -89,7 +88,6 @@ tree_matches_model :: proc(t: ^testing.T) {
 			}
 			slice.sort_by(all[:], proc(a, b: Entry) -> bool {return entry_less(a.key, a.sub, b.key, b.sub)})
 			testing.expect_value(t, tree_total(&p, tr).count, len(all))
-			// Forwards, backwards, and in between.
 			c := cursor_make(&p, tr)
 			cursor_seek(&c, KEY_MIN)
 			for want in all {
@@ -142,7 +140,6 @@ tree_matches_model :: proc(t: ^testing.T) {
 					s.at += 1
 				})
 				testing.expect(t, s.ok && s.at == len(all))
-				// And up to it, from the first.
 				s = Seen{all[:], 0, true}
 				tree_each(&p, tr, KEY_MIN, probe.key, &s, proc(data: rawptr, e: ^Entry) {
 					s := (^Seen)(data)
@@ -158,7 +155,6 @@ tree_matches_model :: proc(t: ^testing.T) {
 				}
 				testing.expect_value(t, subs.count, len(unlike))
 				set_destroy(&subs)
-				// And of one key alone, through it.
 				same := 0
 				for e in all {
 					same += 1 if e.key == probe.key else 0
@@ -187,8 +183,6 @@ tree_matches_model :: proc(t: ^testing.T) {
 	}
 }
 
-// A range through one of the last keys there can be has that key's entries, and none of the key after it: KEY_MAX's
-// among them, which a range up to KEY_MAX includes.
 @(test)
 ranges_through_the_last_keys :: proc(t: ^testing.T) {
 	m: Memory_Disk
@@ -235,7 +229,6 @@ ranges_through_the_last_keys :: proc(t: ^testing.T) {
 		}
 		set_destroy(&subs)
 	}
-	// And from the first, through the last but one.
 	testing.expect_value(t, tree_between(&p, tr, KEY_MIN, last[1], through = true).count, 5000 + 700 + 1400)
 	subs: Set
 	defer set_destroy(&subs)
@@ -244,7 +237,6 @@ ranges_through_the_last_keys :: proc(t: ^testing.T) {
 	tree_clear(&p, &tr)
 }
 
-// What comes before all there was, put in one edit at a time, is found by what it is, as by any other.
 @(test)
 a_new_first_is_found :: proc(t: ^testing.T) {
 	m: Memory_Disk
@@ -289,8 +281,6 @@ numbers_sort_as_numbers :: proc(t: ^testing.T) {
 	testing.expect(t, number_key(-0.0) == number_key(0))
 }
 
-// A page that cannot be read is read as empty, and the pager says it failed, so that the index is made again: whatever
-// goes over the tree meanwhile finds less than there was, and goes no further than there is.
 @(test)
 unreadable_pages_are_empty :: proc(t: ^testing.T) {
 	for round in 0 ..< 2 {
@@ -308,7 +298,6 @@ unreadable_pages_are_empty :: proc(t: ^testing.T) {
 		tree_apply(&p, &tr, edits[:])
 		root := page_get(&p, tr.root)
 		testing.expect(t, root.level >= (2 if round == 0 else 1))
-		// Every page but the root and the last of each level is as one that failed to be read.
 		keep := make(map[u32]bool, context.temp_allocator)
 		keep[tr.root] = true
 		for pg := root; pg.level > 0; {

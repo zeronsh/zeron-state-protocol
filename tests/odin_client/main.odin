@@ -1,12 +1,3 @@
-/*
-The Odin client against real nodes, for tests/end_to_end.py:
-
-	odin-client live <address> <token> <address> <token>    the behaviour every client passes (client/live), over WebSockets
-	                                                         to two zspd of one space, as live.luau is run: "ok" at the end
-	odin-client write <dir> <rows>                           an embedded host's local space, in process: rows written, and
-	                                                         "durable" said once they are; then it waits to be killed
-	odin-client read <dir>                                   the same host, started anew: "read <n>", the rows it holds
-*/
 package main
 
 import "core:fmt"
@@ -60,7 +51,6 @@ run_live :: proc(args: []string) -> int {
 
 CREDENTIAL :: "this process"
 
-// This process's own: whatever it embeds says it is, and it may do anything.
 authenticate :: proc(_: rawptr, s: ^zsp.Session, credential: []byte) {
 	if s.role == .Open && string(credential) == CREDENTIAL {
 		zsp.session_accept(s, {{scope = 0, rights = {.Read, .Write, .Call}}})
@@ -106,7 +96,7 @@ write :: proc(dir: string, n: int) -> int {
 	start := time.tick_now()
 	for !done.told && time.tick_since(start) < 30 * time.Second {
 		if !zc.turn(c, 50 * time.Millisecond) {
-			break // no loop to wait on: the host stopped
+			break
 		}
 	}
 	if !done.out.ok {
@@ -114,7 +104,6 @@ write :: proc(dir: string, n: int) -> int {
 		return 1
 	}
 	fmt.println("durable")
-	// Killed while it goes on: nothing more is said, nor checkpointed.
 	for zc.turn(c, time.Second) {
 	}
 	fmt.eprintln("the host stopped before it was killed")

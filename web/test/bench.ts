@@ -1,5 +1,3 @@
-// What a web device costs, in Node: `node --expose-gc test/bench.ts [rows]`, or `./x bench web`. Each figure is the median of many.
-
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +23,6 @@ const say = (what: string, figure: string) => {
   console.log(`${what.padEnd(60)} ${figure}`);
 };
 
-// A space of its own, which this device is admitted to, with no relay.
 const owner = join(TMP, "owner");
 const space = zspd("create", owner);
 async function device(volume: Volume, module: WebAssembly.Module): Promise<{ node: Node; client: Client }> {
@@ -43,7 +40,6 @@ let t = performance.now();
 const module = await loadModule();
 say("compiling the node", ms(performance.now() - t));
 
-// Starting: a device made from nothing, and one opened again.
 {
   const starts: number[] = [];
   for (let i = 0; i < 10; i++) {
@@ -60,17 +56,15 @@ for (const [name, volume] of [
   ["in memory", new MemoryVolume()],
 ] as const) {
   const { node, client } = await device(volume, module);
-  // A write, durable: one row at a time, each waited for.
   const writes: number[] = [];
   for (let i = 0; i < 300; i++) {
     t = performance.now();
     await client.write(1, (change) => change.insert(Message, "chat", i, { author: "wing", stars: i }));
     writes.push(performance.now() - t);
-    if (i % 3 === 0) await sleep(110); // and some after a pause, which wait for nobody's sync but their own
+    if (i % 3 === 0) await sleep(110);
   }
   say(`one small durable write, ${name}`, ms(median(writes)));
 
-  // Many rows, a thousand to a write, as fast as they are taken: all asked for, and the last waited for.
   t = performance.now();
   const all: Promise<void>[] = [];
   for (let i = 0; i < ROWS; i += 1000) {
@@ -91,7 +85,6 @@ for (const [name, volume] of [
     await again.close();
     continue;
   }
-  // A page of 50 rows, by a client that has nothing yet: found, read, opened, put in order.
   const pages: number[] = [];
   for (let i = 0; i < 30; i++) {
     const fresh = new Client({ connect: node.connect });
@@ -105,7 +98,6 @@ for (const [name, volume] of [
     fresh.close();
   }
   say(`a page of 50 rows of ${ROWS}, to a client that holds none`, ms(median(pages)));
-  // A question, once its index is made.
   await client.fetch({ scope: 1, table: Message, where: where.is("author", "author 7"), order: ["-stars"], limit: 50 });
   const asks: number[] = [];
   for (let i = 0; i < 30; i++) {
@@ -115,7 +107,6 @@ for (const [name, volume] of [
     if (a.rows.length !== 50) throw new Error("a short answer");
   }
   say(`a question of ${ROWS} rows, the first 50 of ${ROWS / 100} by a number`, ms(median(asks)));
-  // A token, typed by one client and seen by another, of one device.
   const rid = await new Promise<string>((done) => {
     let id = "";
     void client.write(1, (change) => (id = change.insert(Message, "tokens", 1, {}))).then(() => done(id));
@@ -143,7 +134,6 @@ for (const [name, volume] of [
   await node.close();
 }
 
-// A token through a relay, from one web device to another.
 {
   const relay = spawn(BIN, ["serve", join(TMP, "relay"), "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
   const [key, address] = await new Promise<string[]>((done) => relay.stdout.once("data", (d) => done(/(\w{64}) listening on ws:\/\/(\S+)/.exec(String(d))!.slice(1))));
@@ -190,4 +180,4 @@ for (const [name, volume] of [
 }
 
 rmSync(TMP, { recursive: true, force: true });
-process.exit(0); // what is left open, such as a socket closing, is not waited for
+process.exit(0);

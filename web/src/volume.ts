@@ -1,53 +1,29 @@
-// Where a device keeps what it holds: a directory of files that are read and written synchronously, as the node
-// needs, though they may only be opened, made and removed in their own time, as a browser's are.
-
-/**
- * The store's files are held by something else, which did not let go of them in time: in a browser, another tab of the
- * origin that ought not to hold them, or the browser itself, which has been known to go on holding a file after whatever
- * held it has gone, until it is restarted. Nothing was opened, and nothing is lost; opening the device again tries again.
- */
 export class StoreLocked extends Error {
   override name = "StoreLocked";
 }
 
-/**
- * What a device was asked may or may not have been done: whoever was doing it went, or its storage failed, as it did it, so
- * that whether it is durable cannot be known. Look before doing it again. Plainly failed, it was not done.
- */
 export class Uncertain extends Error {
   override name = "Uncertain";
 }
 
-/** A file open for reading and writing. Every call is synchronous; failures throw. */
 export interface File {
-  /** Reads into `into` from `at`; returns how many bytes there were. */
   read(into: Uint8Array, at: number): number;
   write(bytes: Uint8Array, at: number): number;
   size(): number;
   truncate(size: number): void;
-  /** Makes everything written so far durable. */
   flush(): void;
   close(): void;
 }
 
-/** A directory of files. */
 export interface Volume {
-  /** The names of the files there. */
   list(): Promise<string[]>;
   open(name: string, create: boolean): Promise<File | undefined>;
-  /** The same, at once, where the platform can; a browser cannot. */
   openNow?(name: string, create: boolean): File | undefined;
   remove(name: string): Promise<void>;
-  /** The same, at once, where the platform can; a browser cannot. */
   removeNow?(name: string): void;
-  /** Lets go of the directory, its files being closed already: whatever is being opened gives up waiting for its file. */
   close?(): void;
 }
 
-/**
- * Files in memory, which are gone when the process is. `crash()` forgets everything not flushed, as a machine
- * that loses power does, and `slow` makes opening take until `settle()`, as it does in a browser.
- */
 export class MemoryVolume implements Volume {
   #files = new Map<string, MemoryFile>();
   #waiting: (() => void)[] = [];
@@ -80,17 +56,14 @@ export class MemoryVolume implements Volume {
     this.#files.delete(name);
   }
 
-  /** How many are waiting to be opened or removed. */
   get waiting(): number {
     return this.#waiting.length;
   }
 
-  /** Lets whatever is waiting to be opened or removed be. */
   settle(): void {
     for (const done of this.#waiting.splice(0)) done();
   }
 
-  /** Forgets what was never flushed. Files made and not flushed are kept, empty, as a directory may keep them. */
   crash(): void {
     for (const f of this.#files.values()) f.bytes = f.durable.slice(), (f.size = f.durable.length);
   }

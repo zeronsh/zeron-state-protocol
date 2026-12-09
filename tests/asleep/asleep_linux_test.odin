@@ -7,11 +7,9 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 
-// What a test takes from how long something took, where the system counts it: a thread kept from its one core by
-// another, both of them spinning on it for 200 ms, waited for it about half that, and the system says so.
 @(test)
 says_how_long_a_thread_waited_for_a_core :: proc(t: ^testing.T) {
-	mask, was: [16]u64 // up to 1024 cores
+	mask, was: [16]u64
 	if _, err := linux.sched_getaffinity(0, size_of(was), &was); !testing.expect(t, err == nil) {
 		return
 	}

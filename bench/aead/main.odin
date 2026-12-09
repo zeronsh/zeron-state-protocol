@@ -1,7 +1,3 @@
-// What sealing and opening cost, by message size: ChaCha20-Poly1305 as core:crypto does it and as zsp does it, the
-// latter also as a channel seals and opens, with Poly1305 and ChaCha20 alone beside them: ./x bench aead. With a row's
-// name, a size and a count it runs only that, so many times, for perf stat to count what it takes:
-// ./x bench aead "core seal" 1452 100000
 package main
 
 import "core:crypto/chacha20"
@@ -28,7 +24,6 @@ Row :: struct {
 	f:    proc(buf: []byte),
 }
 
-// Each is given a message and room for its tag after it.
 ROWS := [?]Row {
 	{"core seal", proc(buf: []byte) {
 		body := buf[:len(buf) - zsp.TAG]
@@ -83,7 +78,6 @@ ROWS := [?]Row {
 	}},
 }
 
-// Runs `f` over `size` bytes for about `budget`, the best of so many rounds: in ns per byte.
 measure :: proc(size: int, f: proc(buf: []byte), budget := 400 * time.Millisecond, rounds := 10) -> f64 {
 	buf := make([]byte, size + zsp.TAG)
 	defer delete(buf)
@@ -92,7 +86,6 @@ measure :: proc(size: int, f: proc(buf: []byte), budget := 400 * time.Millisecon
 	}
 	best := max(f64)
 	for _ in 0 ..< rounds {
-		// The clock read only every so often, as reading it may cost as much as sealing a small message.
 		n := 0
 		start := time.tick_now()
 		for time.tick_since(start) < budget / time.Duration(rounds) {

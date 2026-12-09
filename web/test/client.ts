@@ -1,6 +1,3 @@
-// The client against a node made of nothing: what it says, and what it makes of what it is told. The same as
-// luau/tests/client.luau, so that the two clients are held to the same.
-
 import assert from "node:assert/strict";
 import * as codec from "../src/codec.ts";
 import { Client, dialNow, sealNow, Undelivered, cells, slotsHeld, columns as c, type Answer, type State } from "../src/client.ts";
@@ -10,13 +7,11 @@ import { where } from "../src/ask.ts";
 import * as m from "../src/mirror.ts";
 import { Uncertain } from "../src/volume.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const HELLO = 1, ROSTER = 2, WATCH = 3, CELLS = 7, ACK = 8, SYNCED = 10, ERROR = 13;
 const ASK = 32, UNASK = 33, ANSWER = 34, FETCH = 35, CALL = 15, SERVE = 14, AUTHOR = 17, FLOW = 16;
 
-// Binary strings, one char a byte, as the protocol's identifiers are kept.
 const b = (s: string) => codec.bytesOf(s);
 const s = (bytes: Uint8Array) => codec.binary(bytes);
 const rep = (ch: string, n: number) => ch.repeat(n);
@@ -34,16 +29,16 @@ function harness() {
     closed: undefined as unknown as () => void,
     deferred: [] as (() => void)[],
     later: [] as (() => void)[],
-    waits: [] as number[], // what each of those waits
-    timers: 0, // of those, how many are neither done nor cancelled
+    waits: [] as number[],
+    timers: 0,
     closes: 0,
     connects: 0,
     sizes: [] as number[],
     partial: new Uint8Array(0),
-    clock: () => 1800000000000, // what the host says the time is
-    refuse: false, // no pipe can be had, as with no node to dial
-    throws: false, // asking for a pipe throws, as a host's connect may
-    closeThrows: false, // letting go of the pipe throws, as a host's may
+    clock: () => 1800000000000,
+    refuse: false,
+    throws: false,
+    closeThrows: false,
   };
   const run = () => {
     while (self.deferred.length > 0) self.deferred.shift()!();
@@ -72,7 +67,6 @@ function harness() {
       self.closed = closed;
       return {
         send: (data) => {
-          // A stream of bytes, in pieces of no more than a mebibyte, and frames whole only once all of each has come.
           assert(data.length <= 1 << 20, `a message of ${data.length} bytes`);
           self.sizes.push(data.length);
           const all = new Uint8Array(self.partial.length + data.length);
@@ -135,7 +129,6 @@ function synced(h: ReturnType<typeof harness>, id: number, flags: number, lo: st
 
 const tick = () => new Promise<void>((done) => setTimeout(done, 0));
 
-// A cell as a node sends it: of a row first named, or of the row before it if that is "".
 function cellOf(row: string, kind: number, slot: number, n: number, body: string): string {
   const w = codec.writer();
   codec.putBinary(w, ch(kind) + row + ch(slot) + rep("\0", 15) + ch(n));
@@ -143,7 +136,6 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
   return s(codec.written(w));
 }
 
-// A pipe that breaks while a page is still owed is asked for the same page, not for everything.
 {
   const h = harness();
   h.run();
@@ -161,7 +153,6 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
   assert(limit === 50 && flags & 4, `asked for ${limit}`);
 }
 
-// A window begins at the end unless it is said to begin at the start, whatever its list is called.
 {
   const h = harness();
   h.run();
@@ -174,7 +165,6 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
   assert(!(watchOf(h.last(WATCH)!)[1] & 4), "it began at the end");
 }
 
-// A range said over again without a row takes it from that window and no other, and spares what is typed.
 {
   const h = harness();
   h.run();
@@ -207,8 +197,6 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
   assert(mine, "another shape of row is another window");
 }
 
-// A long text heard reads the same whether it is made while what was heard is first shown, of the bytes it came in, or
-// after, of its cell.
 {
   const w = harness();
   w.run();
@@ -219,7 +207,7 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
   void w.client.write(1, (change) => (id = change.insert(Note, "a", 1, { title: "t" })));
   w.run();
   w.tell(ACK, "\x01");
-  const long = Array.from({ length: 3000 }, (_, i) => String.fromCharCode(32 + ((i * 37) % 900))).join(""); // and bytes of every value, as UTF-8
+  const long = Array.from({ length: 3000 }, (_, i) => String.fromCharCode(32 + ((i * 37) % 900))).join("");
   const editor = w.client.text(id, Note.body);
   editor.append(long);
   editor.close();
@@ -229,7 +217,7 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
     .map((x) => {
       let p = 0;
       while (x.body.charCodeAt(p) & 128) p++;
-      return x.body.slice(p + 1); // what was written, as another is sent it
+      return x.body.slice(p + 1);
     })
     .join("");
   assert(cells.length > 3000, "the text was written in a long cell");
@@ -238,18 +226,14 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
     r.run();
     r.greet();
     let st: State<typeof Note> | undefined;
-    // Shown, or only held, by a window that does not read the text: which is made after, when an editor asks for it.
     if (shown) r.client.window({ scope: 1, list: "a", table: Note }, (x) => (st = x));
     else r.client.window({ scope: 1, list: "a", table: { title: Note.title } }, () => {});
     r.run();
     const watch = r.self.said.find((x) => x.kind === WATCH);
     if (reused) {
-      // Given in a Node Buffer that the host then writes over, as one reading a socket may: what was heard is the
-      // client's own, and not a view of what the host is done with. (A Buffer's slice is such a view.)
       const w = codec.writer();
       codec.putBytes(w, b(ch(CELLS) + "\x00" + cells));
       const all = codec.written(w);
-      // Whole, or in three pieces, each written over once given, before the frame is all there.
       const cuts = reused === "whole" ? [0, all.length] : [0, 7, all.length >> 1, all.length];
       for (let i = 1; i < cuts.length; i++) {
         const given = Buffer.from(all.subarray(cuts[i - 1], cuts[i]));
@@ -267,8 +251,6 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
   }
 }
 
-// A page a partial replica answered at once, from what it held, may end sooner once a full replica has said where it ends:
-// what the window showed beyond it is not let go of unseen, but asked for again as the page that follows.
 {
   const h = harness();
   h.run();
@@ -280,18 +262,17 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
   h.run();
   h.tell(ACK, "\x03");
   const [page, , lo, hi] = watchOf(h.last(WATCH)!);
-  synced(h, page, 0, lo, hi); // what is held: all three, to the end
+  synced(h, page, 0, lo, hi);
   assert.equal(st.rows.length, 3);
-  const keys: string[] = [...(Client.internals(h.client) as any).windows.values().next().value.keys]; // as they are now
+  const keys: string[] = [...(Client.internals(h.client) as any).windows.values().next().value.keys];
   const watches = h.self.said.filter((x) => x.kind === WATCH).length;
-  synced(h, page, 1, keys[0], keys[2], 0, 1); // as a full replica says: two, and one more after
+  synced(h, page, 1, keys[0], keys[2], 0, 1);
   const asked = h.self.said.filter((x) => x.kind === WATCH);
   assert.equal(asked.length, watches + 1, "the rest is asked for");
   const [, , from] = watchOf(asked[asked.length - 1]);
   assert.equal(from, keys[2], "from where the page now ends");
 }
 
-// A window of all of a list is one page, however long: nothing of it is split, loaded or let go of as it is scrolled.
 {
   const h = harness();
   h.run();
@@ -312,8 +293,6 @@ function cellOf(row: string, kind: number, slot: number, n: number, body: string
   assert.equal(st.rows.length, 10, "rows were let go of");
 }
 
-// Many rows placed at once, while a follower moves or deletes one of them as it hears of it: every row is where it is held
-// to be, once, and the one deleted nowhere.
 for (const what of ["move", "delete"]) {
   const h = harness();
   h.run();
@@ -346,9 +325,6 @@ for (const what of ["move", "delete"]) {
   }
 }
 
-// But only by the page that follows: one asked for to have again what was shown beyond another, answered at once from what
-// is held as that was, may show more beyond itself, and be cut short in turn, and so on, a page at a time, for as long as a
-// replica is being brought level from the far end of its list; the window would never be settled, and grow all the while.
 {
   const h = harness();
   h.run();
@@ -363,30 +339,25 @@ for (const what of ["move", "delete"]) {
     return s(codec.written(w));
   };
   const rows = [1, 2, 3, 4, 5, 6].map((i) => "\0\0\0\x01" + rep(String(i), 12));
-  // Rows held, as a replica says them in answer to a page: those that lie within it.
   const say = (which: number[]) =>
     h.tell(CELLS, "\0" + which.map((i) => cell(rows[i - 1], 2, 1, 1, h.client.tag(1, "a") + codec.u64(i)) + cell(rows[i - 1], 3, 16, 2, `t${i}`)).join(""));
   const [last, , lo, hi] = watchOf(h.last(WATCH)!);
   say([1, 2, 3, 4, 5, 6]);
-  synced(h, last, 0, lo, hi); // what is held: all six
+  synced(h, last, 0, lo, hi);
   assert.equal(st.rows.length, 6);
   const keys: string[] = [...(Client.internals(h.client) as any).windows.values().next().value.keys];
-  synced(h, last, 1, keys[4], hi, 4, 0); // as a full replica says: the last two, and four before
+  synced(h, last, 1, keys[4], hi, 4, 0);
   const [before, , from, to] = watchOf(h.last(WATCH)!);
   assert(before !== last && to === keys[4], "what was shown before them is asked for, as the page before");
   say([1, 2, 3, 4]);
-  synced(h, before, 0, from, to); // answered at once from what is held: all four
+  synced(h, before, 0, from, to);
   const watches = h.self.said.filter((x) => x.kind === WATCH).length;
-  synced(h, before, 1, keys[2], keys[4], 2, 0); // as a full replica says: two, and two before
+  synced(h, before, 1, keys[2], keys[4], 2, 0);
   assert.equal(h.self.said.filter((x) => x.kind === WATCH).length, watches, "nor a page before that");
   assert.equal(st.status, "ready");
   assert.deepEqual(st.rows.map((r) => r.title), ["t3", "t4", "t5", "t6"]);
 }
 
-// Frames come in whatever pieces the pipe gives, a byte of a length at a time even, and are taken whole once all of each
-// has come; and what has come of a large one is joined once, when it is all there, not each time another piece of it
-// comes: frames of 3 MB, as large as a node says (no more than MAX_FRAME), in pieces of a kilobyte, would otherwise be
-// gigabytes joined.
 {
   const h = harness();
   h.run();
@@ -412,17 +383,13 @@ for (const what of ["move", "delete"]) {
   for (let i = 0; i < small.length; i++) h.self.receive(small.subarray(i, i + 1));
   h.run();
   assert.deepEqual(st.rows.map((r) => r.title), ["small", "also"]);
-  // Of eight rows, each with a title of all but as much as a node keeps in a cell, 1 MiB (one longer it would pass over).
   const many = [3, 4, 5, 6, 7, 8, 9, 10].map((i) => "\0\0\0\x01" + rep(String.fromCharCode(64 + i), 12));
   const title = "x".repeat((1 << 20) - 64);
-  // Three rows a frame, as a node never says more than MAX_FRAME (4 MiB) in one.
   const cells = many.map((row, i) => cell(row, 2, 1, 1, h.client.tag(1, "a") + codec.u64(10 + i)) + cell(row, 3, 18, 2, title));
   const frames = [frameOf(cells.slice(0, 3).join("")), frameOf(cells.slice(3, 6).join("")), frameOf(cells.slice(6).join(""))];
   const big = new Uint8Array(frames.reduce((n, f) => n + f.length, 0));
   frames.reduce((at, f) => (big.set(f, at), at + f.length), 0);
   assert(big.length > 8 << 20 && frames.every((f) => f.length <= 4 << 20));
-  // What it copies of what comes, counted rather than timed: each byte a few times in all (three, as it is), kept as it
-  // comes and joined once, where joined each time another piece comes it would be gigabytes.
   const { set, slice } = Uint8Array.prototype;
   let copied = 0;
   Uint8Array.prototype.set = function (this: Uint8Array, from: ArrayLike<number>, at?: number) {
@@ -445,8 +412,6 @@ for (const what of ["move", "delete"]) {
   assert(copied >= big.length && copied < 4 * big.length, `${copied} bytes copied of ${big.length} taken in`);
 }
 
-// More said at once than a WebSocket of zspd's takes in one message, 8 MiB, goes in pieces, and arrives whole; and so it
-// does again on a pipe dialled anew, which would otherwise break every time it was said.
 {
   const h = harness();
   h.run();
@@ -463,8 +428,6 @@ for (const what of ["move", "delete"]) {
   assert.equal(h.self.said.filter((x) => x.kind === CELLS).length, 24, "and again, whole, on the next pipe");
 }
 
-// A pipe that breaks as the first piece of a long burst is sent is sent no more of it, and the burst goes, whole, to the
-// pipe dialled next.
 {
   let sends = 0, connects = 0;
   let closed: () => void = () => {};
@@ -487,7 +450,7 @@ for (const what of ["move", "delete"]) {
       return {
         send: (data) => {
           sends++;
-          if (first && data.length === 1 << 20) closed(); // as the pipe breaks, there and then
+          if (first && data.length === 1 << 20) closed();
         },
         close: () => {},
       };
@@ -514,8 +477,6 @@ for (const what of ["move", "delete"]) {
   assert(sends - before >= 2, "the burst went again, to the next pipe");
 }
 
-// A text of a row not held, that nobody can say more of than that it is not held here, as a partial replica with nobody
-// to ask who can read says: what is typed is kept, and written once it is closed, not held back for ever.
 {
   const h = harness();
   h.run();
@@ -529,7 +490,7 @@ for (const what of ["move", "delete"]) {
   assert(fetched, "the row was not asked for once");
   const w = codec.writer();
   codec.putVarint(w, codec.varint(codec.reader(b(fetched.body))));
-  codec.putU8(w, 32); // the last, and not settled: what is held, which is nothing
+  codec.putU8(w, 32);
   for (let i = 0; i < 4; i++) codec.putVarint(w, 0);
   h.tell(ANSWER, s(codec.written(w)));
   await tick();
@@ -541,9 +502,6 @@ for (const what of ["move", "delete"]) {
   assert(h.self.said.filter((x) => x.kind === CELLS).length > before, "what was typed was never written");
 }
 
-// An editor of a row not yet here, closed before it came: what is no place in any text is refused at once; an edit at a
-// place the text did not have once it came is not made, and the rest are; and the row is then let go of, and nothing
-// is left asked for its sake.
 {
   const h = harness();
   h.run();
@@ -572,7 +530,6 @@ for (const what of ["move", "delete"]) {
   assert(h.self.said.slice(said).some((x) => x.kind === CELLS), "and was not written");
 }
 
-// Two editors of a row not yet here: what each does waits for it, and is done, in turn, to the text that came.
 {
   const h = harness();
   h.run();
@@ -594,9 +551,6 @@ for (const what of ["move", "delete"]) {
   one.close(), two.close();
 }
 
-// What a node refuses for good is refused here, at once, and nothing is said of it: a change bigger than one frame of a
-// node's, a text in a slot no text goes in, a value in a slot that is not a whole one, a page of a size that is none, a
-// scope that is none, a method of no name or of one too long.
 {
   const h = harness();
   h.run();
@@ -627,8 +581,6 @@ for (const what of ["move", "delete"]) {
   assert.equal(Client.internals(h.client).rows.size, 1, "and is held");
 }
 
-// An editor's pieces are no longer than a live frame a node carries, however much is typed or deleted at once: they are
-// sealed as they fill, and what is typed is all there, as typed.
 {
   const h = harness();
   h.run();
@@ -639,7 +591,7 @@ for (const what of ["move", "delete"]) {
   void h.client.write(1, (change) => (id = change.insert(Note, "a", 1, { title: "t" })));
   h.run();
   const editor = h.client.text(id, Note.body);
-  for (let i = 0; i < 4000; i++) editor.insert(i % 2 === 0 ? 0 : i >> 1, "ab"[i % 2]), editor.commit(); // spans, many
+  for (let i = 0; i < 4000; i++) editor.insert(i % 2 === 0 ? 0 : i >> 1, "ab"[i % 2]), editor.commit();
   editor.append("x".repeat(1 << 20));
   h.run();
   editor.delete(0, 4000 + (1 << 19));
@@ -663,7 +615,6 @@ for (const what of ["move", "delete"]) {
   assert(pieces > 4000 + 16, "it was said in too few pieces");
 }
 
-// The pieces of a text's slot an editor said, in order: their stamps and bodies.
 function piecesOf(h: ReturnType<typeof harness>, slot: number): [stamp: string, body: Uint8Array][] {
   const out: [string, Uint8Array][] = [];
   for (const x of h.self.said) {
@@ -680,9 +631,6 @@ function piecesOf(h: ReturnType<typeof harness>, slot: number): [stamp: string, 
   return out;
 }
 
-// A piece ends where a character does, wherever what is typed or deleted at once is cut: whoever has the pieces so far
-// reads whole characters, and what they type after the last goes after a whole one. Typed in one go, a character at a
-// time, and deleted across many spans, with every place a cut can fall in one.
 {
   const whole = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const fresh = () => s(Uint8Array.from({ length: 8 }, () => Math.floor(Math.random() * 256)));
@@ -703,7 +651,6 @@ function piecesOf(h: ReturnType<typeof harness>, slot: number): [stamp: string, 
       editor.commit();
       let left = typed;
       if (p === 0) {
-        // And one at a time, each a span of its own, and all of it deleted at once.
         for (let i = 0; i < 8000; i++) editor.insert(0, one);
         editor.delete(0, typed.length + 8000 * one.length);
         left = "";
@@ -717,9 +664,8 @@ function piecesOf(h: ReturnType<typeof harness>, slot: number): [stamp: string, 
       let was = "";
       for (const [i, [stamp, body]] of pieces.entries()) {
         text.apply(t, 4, stamp, body);
-        const now = whole.decode(text.content(t)); // or a character was cut
+        const now = whole.decode(text.content(t));
         if (i === 0) assert(now.length > 0 && typed.startsWith(now), "the first piece is not what was typed");
-        // Who had this piece last, and typed after it, typed after a whole character, as all the rest find it.
         const other = text.create();
         for (const [st, bo] of pieces.slice(0, i + 1)) text.apply(other, 4, st, bo);
         text.insert(other, text.len(other), "X", fresh);
@@ -732,9 +678,6 @@ function piecesOf(h: ReturnType<typeof harness>, slot: number): [stamp: string, 
   }
 }
 
-// A stretch of a question that cannot be asked for is refused at once, connected or not, and what was asked stands: it
-// and every other question are asked again down the next pipe, as they were. One whose asker made it nonsense since is
-// faulty, alone, and the rest are asked all the same.
 {
   const h = harness();
   h.run();
@@ -743,7 +686,6 @@ function piecesOf(h: ReturnType<typeof harness>, slot: number): [stamp: string, 
   const mine = { scope: 1, table: Note, limit: 4 };
   const spoilt = h.client.ask(mine, (x) => (status = x.status));
   const later = h.client.ask({ scope: 1, table: Note, limit: 6 }, () => {});
-  // A list that is no list is refused as it is asked for, before it is said to anyone, as is a window of one.
   for (const name of [undefined, null, 5]) {
     assert.throws(() => h.client.window({ scope: 1, list: name as unknown as string, table: Note }, () => {}), TypeError);
     assert.throws(() => h.client.ask({ scope: 1, table: Note, where: where.inList(name as unknown as string) }, () => {}), TypeError);
@@ -793,8 +735,6 @@ function piecesOf(h: ReturnType<typeof harness>, slot: number): [stamp: string, 
   spoilt.stop(), early.stop(), later.stop();
 }
 
-// What hears of the pipe hears all of it, whatever one of them does: one that throws does so on a turn of its own, and
-// what came after it down the pipe, the questions asked again and the others that hear, are all as they would be.
 {
   const h = harness();
   h.run();
@@ -811,7 +751,7 @@ function piecesOf(h: ReturnType<typeof harness>, slot: number): [stamp: string, 
   };
   const chunk = frame(ROSTER, rep("\0", 8) + "\x01\x07" + rep("k", 32)) + frame(12, rep("d", 32) + "\x03who");
   const from = h.self.said.length;
-  h.self.receive(b(chunk)); // the roster and what followed it, at once
+  h.self.receive(b(chunk));
   assert(h.client.ready && heard.join() === "false,true", `heard ${heard}`);
   assert.equal(h.client.devices.length, 1, "what came after it was lost");
   assert.equal(h.client.devices[0].subject, "who");
@@ -822,9 +762,6 @@ function piecesOf(h: ReturnType<typeof harness>, slot: number): [stamp: string, 
   assert.equal(h.client.devices.length, 0, "the pipe was not read on");
 }
 
-// Code told of anything is told after all this client does of its own, each alone: what one throws it throws on a turn of
-// its own, and leaves nothing half done, nor anyone else untold. And whatever else is thrown while a frame is read, as by a
-// host, the pipe is read on from the frame after, on a turn of its own, rather than losing the rest.
 const frameOf = (kind: number, body: string) => {
   const w = codec.writer();
   codec.putBytes(w, b(ch(kind) + body));
@@ -840,7 +777,6 @@ const syncedOf = (id: number, lo: string, hi: string) => {
   codec.putVarint(w, 0);
   return frameOf(SYNCED, s(codec.written(w)));
 };
-// Runs what was put off, and says how many of those threw.
 const thrown = (h: ReturnType<typeof harness>, what: RegExp) => {
   let n = 0;
   for (;;) {
@@ -855,8 +791,6 @@ const thrown = (h: ReturnType<typeof harness>, what: RegExp) => {
 };
 const DEVICE = "d".repeat(64);
 {
-  // A follower that throws: every row is put where it goes, and every other follower hears of each, whether the rows came
-  // down the pipe or were written here.
   const h = harness();
   h.run();
   h.greet();
@@ -880,8 +814,6 @@ const DEVICE = "d".repeat(64);
   assert.equal(shown, 3);
 }
 {
-  // A call told it is lost that throws: every other call is told, the windows and questions are stale, "status" is told,
-  // and the pipe is dialled again.
   const h = harness();
   h.run();
   h.greet();
@@ -912,8 +844,6 @@ const DEVICE = "d".repeat(64);
   assert.equal(h.self.connects, 2);
 }
 {
-  // An observer that throws: every other observer, window and question is told, now and later; and a client closed while
-  // one would throw is closed whole, its pipe let go of and what was asked once answered.
   const h = harness();
   h.run();
   h.greet();
@@ -952,10 +882,9 @@ const DEVICE = "d".repeat(64);
   assert.equal(h.self.timers, 0, "something was left to be done later");
   await tick();
   assert(fetched, "what was asked once was not answered");
-  assert.equal(thrown(h, /an observer's own/), 2); // as it was when closed, and once its pipe was let go of
+  assert.equal(thrown(h, /an observer's own/), 2);
 }
 {
-  // A reader of a call that throws keeps nothing: what came is credited back, so the call goes on.
   const h = harness();
   h.run();
   h.greet();
@@ -982,7 +911,6 @@ const DEVICE = "d".repeat(64);
   assert.equal(credited, 1010, "what came was not credited back");
 }
 {
-  // What a host throws while a frame is read: the pipe is read on from the frame after it.
   const h = harness();
   h.run();
   h.greet();
@@ -1009,10 +937,7 @@ const DEVICE = "d".repeat(64);
   assert(h.client.ready && devices() === 0 && served === 1 && h.self.closes === 0, "the pipe was not read on");
 }
 {
-  // Nothing is told to what was stopped, cancelled or closed since, even while others are being told, nor told as it was
-// once it is otherwise.
 {
-  // An observer that closes the client: the rest hear of it as it is then, once, and never as it was.
   const h = harness();
   h.run();
   h.greet();
@@ -1039,7 +964,6 @@ const DEVICE = "d".repeat(64);
   assert(log.includes("two stale") && log.includes("other stale"), log.join());
 }
 {
-  // A listener of "status" that closes the client: the rest are told it is down, not that it is up.
   const h = harness();
   h.run();
   const log: string[] = [];
@@ -1053,8 +977,6 @@ const DEVICE = "d".repeat(64);
   assert.equal(log.join(), "one false,two false,one true,one false,two false");
 }
 {
-  // Observers, listeners and followers stopped by one told before them are not told; and followers are told nothing more
-  // of what a frame says once one of them closes the client.
   const h = harness();
   h.run();
   h.greet();
@@ -1088,8 +1010,6 @@ const DEVICE = "d".repeat(64);
   assert.equal(heard, 0, "a listener stopped was told");
 }
 {
-  // A call that could not be made is told so on a turn of its own, unless it is cancelled first; and a client closed
-  // first tells it then, as it does every call it had.
   const h = harness();
   h.run();
   const told: string[] = [];
@@ -1100,7 +1020,7 @@ const DEVICE = "d".repeat(64);
   two.onfault = (f) => told.push(`two ${f}`);
   h.run();
   assert.equal(told.join(), "two unreachable");
-  h.self.closed(); // and with no pipe to let go of, as while one is dialled again
+  h.self.closed();
   h.run();
   const three = h.client.call(DEVICE, 1, "m", "x");
   three.onfault = (f) => told.push(`three ${f}`);
@@ -1110,7 +1030,6 @@ const DEVICE = "d".repeat(64);
   assert.equal(told.length, 2, "it was told again");
 }
 {
-  // Nor is a call that is lost told so once cancelled by another told first.
   const h = harness();
   h.run();
   h.greet();
@@ -1124,7 +1043,6 @@ const DEVICE = "d".repeat(64);
   assert.equal(told.join(), "one lost");
 }
 {
-  // A window stopped, and let go of, asks for nothing more of what it was stopped on.
   const h = harness();
   h.run();
   h.greet();
@@ -1150,7 +1068,6 @@ const DEVICE = "d".repeat(64);
   h.run();
   assert.deepEqual(h.self.said.slice(from).map((x) => x.kind), [], "a window let go of asked for more");
 }
-// Questions asked meanwhile, as by code that waited for one asked once, are asked once each.
   const h = harness();
   h.run();
   for (let i = 0; i < 5; i++) h.client.ask({ scope: 1, table: Note }, () => {});
@@ -1173,8 +1090,6 @@ const DEVICE = "d".repeat(64);
   for (const [id, n] of counts) assert.equal(n, 1, `question ${id} was asked ${n} times`);
 }
 {
-  // Nor is one asked meanwhile by this client itself, as for an editor's row that nothing shows once its question is
-  // denied on the pipe come up.
   const h = harness();
   h.run();
   const roster = (...scopes: number[]) => rep("\0", 8) + scopes.map((n) => ch(n) + "\x07" + rep("k", 32)).join("");
@@ -1210,8 +1125,6 @@ const DEVICE = "d".repeat(64);
   editor.close();
 }
 
-// A row an editor has open that moves within its window, or from one window to another, is never without one to show
-// it: no question is asked for it, as one would be once nothing shows it.
 {
   const h = harness();
   h.run();
@@ -1231,7 +1144,6 @@ const DEVICE = "d".repeat(64);
   h.run();
   for (const x of h.self.said.slice(from)) assert(x.kind !== ASK && x.kind !== FETCH, `said ${x.kind}`);
   assert.equal(Client.internals(h.client).asked.size, 0);
-  // And one that goes from every window is asked for, while it is open.
   void h.client.write(1, (change) => change.place(id, "c", 1));
   h.run();
   assert(h.last(ASK) && Client.internals(h.client).asked.size === 1);
@@ -1240,8 +1152,6 @@ const DEVICE = "d".repeat(64);
   assert(h.last(UNASK));
 }
 
-// An editor of a row held for nothing but what this client wrote in another of its columns waits, as for one not held at
-// all, for the row: what it does is done to the text the row has.
 {
   const h = harness();
   h.run();
@@ -1265,7 +1175,6 @@ const DEVICE = "d".repeat(64);
   editor.close();
 }
 
-// Writing nothing is still done; clearing a text says so.
 {
   const h = harness();
   h.run();
@@ -1287,8 +1196,6 @@ const DEVICE = "d".repeat(64);
   assert.throws(() => h.client.write(1, (change) => change.set(id, Note, { title: rep("x", 1048576) })), "too much is refused before it is written");
 }
 
-// Nonsense from the pipe ends the pipe and nothing else: a length longer than any frame's, a frame of nothing, a frame cut
-// short, a varint of more bytes than any. And it is as lost as any pipe: dialled again, and all is as it was.
 for (const nonsense of [rep("\x80", 310) + "\0", "\0", "\x03\x02\0\0", "\x0c\x08" + rep("\x81", 10) + "\x01"]) {
   const h = harness();
   h.run();
@@ -1305,8 +1212,6 @@ for (const nonsense of [rep("\x80", 310) + "\0", "\0", "\x03\x02\0\0", "\x0c\x08
   assert.throws(() => call.send(new Uint8Array(262145)), "a message too big for any window is refused at once");
 }
 
-// What a pipe says after it was let go of, as by whoever was told of an error, is not heard: a client that was closed is
-// not connected again by a roster that followed.
 {
   const h = harness();
   h.run();
@@ -1322,8 +1227,6 @@ for (const nonsense of [rep("\x80", 310) + "\0", "\0", "\x03\x02\0\0", "\x0c\x08
   assert(!h.client.ready, "connected by what was said after it was closed");
 }
 
-// What anyone may write cannot break what everyone reads: a value that does not read is no value, and a bundle cut short
-// is what its entries before the cut say.
 {
   const h = harness();
   h.run();
@@ -1341,7 +1244,6 @@ for (const nonsense of [rep("\x80", 310) + "\0", "\0", "\x03\x02\0\0", "\x0c\x08
   };
   const one = "\0\0\0\x01" + rep("1", 12), two = "\0\0\0\x01" + rep("2", 12);
   const place = (row: string) => cell(row, 2, 1, 1, h.client.tag(1, "a") + codec.u64(1));
-  // Two entries, each typing a letter, the second cut short.
   const entry = (k: number, letter: string) => rep("\0", 15) + ch(k) + codec.u64(k) + ch(5) + "\x01\0\0\x01" + letter;
   const bundle = "\0\0\0\x02" + rep("\0", 15) + ch(4) + rep("\0", 15) + ch(5) + entry(4, "a") + entry(5, "b").slice(0, 20);
   h.tell(CELLS, "\0" + place(one) + cell(one, 3, 16, 2, "{not json") + cell(one, 3, 18, 3, "ok") + cell(one, 5, 17, 9, bundle));
@@ -1355,9 +1257,6 @@ for (const nonsense of [rep("\x80", 310) + "\0", "\0", "\x03\x02\0\0", "\x0c\x08
   assert.equal(second.title, "also");
 }
 
-// A cell no node could have sent is nonsense, and ends the pipe rather than be looked through: a bundle that says it holds
-// more stamps than it has, or is too short to say how many; a placement too short to say where; a value where only
-// placements go. What came before it is shown, as it is held.
 for (const bad of [
   (row: string) => cellOf(row, 4, 17, 2, rep("p", 8)) + cellOf("", 5 + 128, 17, 3, "\x80\0\0\0"),
   (row: string) => cellOf(row, 5, 17, 3, "ab"),
@@ -1376,7 +1275,6 @@ for (const bad of [
   assert.equal((seen as State<typeof Note>).rows.length, 1, "what came before it was not shown");
 }
 
-// Positions in a text are where they are shown, whatever its bytes: one that is not UTF-8 shows as one character.
 {
   const h = harness();
   h.run();
@@ -1400,7 +1298,6 @@ for (const bad of [
   editor.close();
 }
 
-// A change that throws is as if it had never been: nothing of it is shown, held or said.
 {
   const h = harness();
   h.run();
@@ -1416,7 +1313,7 @@ for (const bad of [
   assert.throws(
     () =>
       h.client.write(1, (change) => {
-        change.set(id, Note, { title: "gone" }); // over what was there, which it would kill
+        change.set(id, Note, { title: "gone" });
         change.insert(Note, "a", 2, { title: "never" });
         change.edit(id, Note.body.slot, (t, fresh) => text.insert(t, 0, "x", fresh));
         change.delete(id);
@@ -1427,7 +1324,6 @@ for (const bad of [
   h.run();
   assert.equal(h.self.said.length, said, "nothing was said");
   assert.equal(Client.internals(h.client).rows.size, rows, "nothing new is held");
-  // The row as it is held: not deleted, its title what it was, its text what it was.
   const row = h.client.held(id)!;
   assert(!row.dead, "the deletion stands");
   const titles = cells(row, 16).map((cell) => new TextDecoder().decode(cell.body));
@@ -1435,8 +1331,6 @@ for (const bad of [
   assert.equal(text.read(h.client.heldText(id, Note.body.slot)!), "typed");
 }
 
-// A change that edits a row not held, and fails, leaves nothing held of it; and one that writes over what an editor has
-// typed and not sealed writes over it here as at the node, where what the editor typed comes first.
 {
   const h = harness();
   h.run();
@@ -1463,8 +1357,6 @@ for (const bad of [
   editor.close();
 }
 
-// What is asked of it is checked before anything is done: ids, devices and slots of the wrong size, and typos that are not
-// a whole number; and text is what was written, a byte order mark and all.
 {
   const h = harness();
   h.run();
@@ -1488,9 +1380,6 @@ for (const bad of [
   assert.equal(typos(1.5), typos(1));
 }
 
-// What a node would refuse, and end the pipe for, never leaves the client, and throws where it is asked for: a row of
-// another scope, whatever this client may do there; one made later than any clock may yet say; a cell where a column made
-// by hand puts one that no node takes. Nothing of the change is done.
 {
   const h = harness();
   h.run();
@@ -1502,7 +1391,6 @@ for (const bad of [
   h.run();
   const theirs = "00000002" + "6b49d200" + "0102030405060708", other = "00000003" + "6b49d200" + "0102030405060708";
   const said = h.self.said.length;
-  // What is held of the rows, cell by cell.
   const held = () =>
     [mine, theirs, other]
       .flatMap((id) => {
@@ -1528,8 +1416,6 @@ for (const bad of [
   h.run();
   assert(!h.self.said.slice(said).some((x) => x.kind === CELLS), "and something was written");
   assert(!h.client.held(later), "and is held");
-  // A row made a little later than this client's clock, as by a device whose clock runs ahead, is written at a stamp
-  // no earlier than it was made.
   const soon = "00000001" + codec.hex(codec.u32Binary(1800000060)) + "0102030405060708";
   void h.client.write(1, (change) => change.set(soon, Note, { title: "x" }));
   h.run();
@@ -1537,8 +1423,6 @@ for (const bad of [
   assert(codec.fromU64(s(written.subarray(19, 27))) >= 1800000060000 * 65536, "it was written before it was made");
 }
 
-// What was written where this client may no longer write, since it was written, is not said again to the next pipe:
-// a node would refuse it, and this client with it, for good.
 {
   const h = harness();
   h.run();
@@ -1552,7 +1436,7 @@ for (const bad of [
   h.laters();
   h.run();
   const said = h.self.said.length;
-  h.tell(ROSTER, rep("\0", 8) + "\x01\x05" + rep("k", 32)); // read and call, and no more
+  h.tell(ROSTER, rep("\0", 8) + "\x01\x05" + rep("k", 32));
   assert(!h.self.said.slice(said).some((x) => x.kind === CELLS), "it was said");
   h.self.closed();
   h.run();
@@ -1562,8 +1446,6 @@ for (const bad of [
   assert(!h.self.said.slice(said).some((x) => x.kind === CELLS), "it was said once it might be");
 }
 
-// A pipe the node found fault with is dialled again later and later, as what this client says it would say again; one
-// that was well, soon.
 {
   const h = harness();
   h.run();
@@ -1584,8 +1466,6 @@ for (const bad of [
   assert.equal(h.self.waits[h.self.waits.length - 1], 100, "and was slow to after a pipe that was well");
 }
 
-// A pipe that was well, broken off with word that a node is there to dial now, as a browser's tab's is as the store has
-// changed hands and the next runs it, is dialled again at once; one that never came up, later all the same.
 {
   const h = harness();
   h.run();
@@ -1595,12 +1475,11 @@ for (const bad of [
   assert.equal(h.self.waits[h.self.waits.length - 1], 0, "a pipe that was well, a node there now, was not dialled again at once");
   h.laters();
   h.run();
-  (h.self.closed as (again?: boolean) => void)(true); // never came up
+  (h.self.closed as (again?: boolean) => void)(true);
   h.run();
   assert(h.self.waits[h.self.waits.length - 1] > 0, "a pipe that never came up was dialled again at once");
 }
 
-// And a client waiting to dial again, told a node runs now, dials at once; one not waiting is not made to.
 {
   const h = harness();
   h.run();
@@ -1614,13 +1493,11 @@ for (const bad of [
   (h.client as unknown as Record<symbol, () => void>)[dialNow]();
   h.run();
   assert.equal(h.self.connects, connects + 1, "a client with a pipe dialled again, told a node runs");
-  h.laters(); // its timer, cancelled: nothing
+  h.laters();
   h.run();
   assert.equal(h.self.connects, connects + 1, "dialled again as its cancelled timer came due");
 }
 
-// A change that throws in the middle of an edit leaves nothing of the edit to be sent later; and what an editor had typed
-// and not yet sealed, in a slot such a change touched, stands, here as at the node.
 {
   const h = harness();
   h.run();
@@ -1652,7 +1529,6 @@ for (const bad of [
   editor.commit();
   h.run();
   assert(!pieces().includes("boom"), "what was undone was sent");
-  // Typing, not yet sealed; then a change that writes the slot over, and throws.
   editor.append(" typed");
   h.run();
   assert.throws(
@@ -1666,7 +1542,6 @@ for (const bad of [
   h.run();
   assert.equal(editor.read(), "start more typed", "the editor's typing was lost here");
   assert(pieces().includes(" typed"), "and said to the node");
-  // And so when the change touched another slot of the row first.
   editor.append(" more");
   h.run();
   assert.throws(
@@ -1684,7 +1559,6 @@ for (const bad of [
   editor.close();
 }
 
-// A client that is closed is not connected, says so, and what it was calling is lost.
 {
   const h = harness();
   h.run();
@@ -1709,8 +1583,6 @@ for (const bad of [
   assert.equal(h.self.connects, 1, "and does not dial again");
 }
 
-// A client that is closed leaves nothing to be done later, whatever was to be: a window to let go of, a piece to seal,
-// live text to give up on. What an editor had typed is said first, sealed.
 {
   const h = harness();
   h.run();
@@ -1730,7 +1602,7 @@ for (const bad of [
   codec.putVarint(w, 0);
   codec.putBinary(w, rep("\0", 16));
   codec.putBinary(w, "\x01\0\0\x02hi");
-  h.tell(9, s(codec.written(w))); // live text, which is given up on if never sealed
+  h.tell(9, s(codec.written(w)));
   list.stop();
   assert(h.self.timers >= 3, `${h.self.timers} things to do`);
   const cells = h.self.said.filter((x) => x.kind === CELLS).length;
@@ -1739,8 +1611,6 @@ for (const bad of [
   assert.equal(h.self.said.filter((x) => x.kind === CELLS).length, cells + 1, "what was typed was not said");
 }
 
-// A node that refuses this client, or speaks another language, closes it: questions asked once are answered as far as
-// they got, and nothing is left to be done later, nor dialled again.
 for (const code of [2, 3]) {
   const h = harness();
   h.run();
@@ -1757,8 +1627,6 @@ for (const code of [2, 3]) {
   assert.equal(h.self.connects, 1, "and it was dialled again");
 }
 
-// A call made before the node has said what this client may do cannot be made, and is told so as it was when it was
-// made, though the node says it before the call is told.
 {
   const h = harness();
   h.run();
@@ -1769,7 +1637,6 @@ for (const code of [2, 3]) {
   assert.equal(fault, "unreachable");
 }
 
-// One function that observes, hears or follows twice is two that do: stopping one leaves the other.
 {
   const h = harness();
   h.run();
@@ -1793,7 +1660,6 @@ for (const code of [2, 3]) {
   assert.deepEqual([heard, seen, followed], [1, 1, 1], "heard, seen, followed");
 }
 
-// What is sent for an answer waits for it, and what another answer shows outlives the one that stops.
 {
   const h = harness();
   const held = () => Client.internals(h.client);
@@ -1801,7 +1667,7 @@ for (const code of [2, 3]) {
   h.greet();
   const row = (id: string, n: number) => {
     const w = codec.writer();
-    codec.putU8(w, 3); // a value, and a row first named
+    codec.putU8(w, 3);
     codec.putBinary(w, id);
     codec.putU8(w, 16);
     codec.putBinary(w, rep("\0", 15) + ch(n));
@@ -1840,11 +1706,10 @@ for (const code of [2, 3]) {
   first.stop();
   h.run();
   assert(h.last(UNASK));
-  answer(2, [one]); // the node says this before it knows, so it does not send the row
+  answer(2, [one]);
   assert(sb_().rows[0].title === "title 9");
   flags(1, 16);
   assert(sb_().rows[0].title === "title 9" && held().rows.has(one));
-  // Asked again down a new pipe, and over what was.
   h.self.closed();
   h.run();
   assert(sb_().status === "stale" && sb_().rows.length === 1);
@@ -1863,7 +1728,6 @@ for (const code of [2, 3]) {
   second.stop();
   flags(2, 16);
   assert(held().asked.size === 0);
-  // One that is stopped is not asked again when it might have been.
   const third = h.client.ask({ scope: 1, table: Note }, (x) => (sa = x));
   flags(3, 2);
   third.stop();
@@ -1882,7 +1746,6 @@ for (const code of [2, 3]) {
   for (const x of h.self.said.slice(said)) assert(x.kind !== ASK);
   flags(3, 17);
   assert(held().asked.size === 0);
-  // One that needs to read what cannot be is denied, and asked once it can.
   const joined = h.client.ask({ scope: 1, table: Note, where: where.refers("title", 2, where.inList("inbox"), Note) }, (x) => (sa = x));
   h.run();
   assert(sa_().status === "denied");
@@ -1892,10 +1755,8 @@ for (const code of [2, 3]) {
   assert(h.self.said[h.self.said.length - 1].kind === ASK && h.self.said.length === said + 1);
   joined.stop();
   flags(4, 16);
-  // A question that makes no sense here is an error here.
   assert.throws(() => h.client.ask({ scope: 1, table: Note, where: where.is("nothing", 1) }, () => {}));
   assert(held().asked.size === 0);
-  // What is asked once is answered once, down whichever pipe, and let go of.
   let gotten: Answer<typeof Note> | undefined;
   const got = () => gotten;
   const fetch = async (scope = 1) => {
@@ -1934,12 +1795,10 @@ for (const code of [2, 3]) {
   gotten = undefined;
   await fetch(5);
   assert(got()?.status === "denied");
-  // A scope that cannot be read is known to be.
   h.client.ask({ scope: 5, table: Note }, (x) => (sa = x));
   assert(sa_().status === "denied");
 }
 
-// Whose a row is, is shown and can be asked about; and when it is another's after all, or by another name, so shown.
 {
   const Signed = { title: c.string(16), by: c.author(16), body: c.text(17), writers: c.authors(17) };
   const h = harness();
@@ -1966,7 +1825,6 @@ for (const code of [2, 3]) {
   editor.close();
   h.run();
   assert(shown().rows[0].writers[0] === "me");
-  // And in a document: whose its title and its text are, by name, not what is in them.
   const doc = m.open(h.client, {
     scope: 2,
     name: "signed",
@@ -2027,7 +1885,6 @@ for (const code of [2, 3]) {
   h.run();
   assert(h.last(CALL)!.body.slice(-9) === "\x01m\0\x03hello", "and for whom is not for it to say; its urgency is 3 unless said");
   assert(h.last(SERVE));
-  // An urgency, of 0 to 7, is the call's own; a call to it carries none.
   void h.client.request(codec.hex(rep("e", 32)), 2, "m", "hi", { urgency: 1 });
   h.run();
   assert(h.last(CALL)!.body.slice(-6) === "\x01m\0\x01hi", "a call says how urgent it is");
@@ -2045,7 +1902,6 @@ for (const code of [2, 3]) {
   assert.equal(h.self.said.length, quiet, "and none other is said");
 }
 
-// What a change types in a text, in a scope that says whose things are, is this client's at once, as what it sets is.
 {
   const Signed = { title: c.string(16), by: c.author(16), body: c.text(17), writers: c.authors(17) };
   const h = harness();
@@ -2065,7 +1921,6 @@ for (const code of [2, 3]) {
   assert.deepEqual(row.writers, ["me"], "what was typed is nobody's until the node says");
 }
 
-// What a roster has made unlawful goes from the rows it was in, as they are said over again; and no more than that.
 {
   const h = harness();
   h.run();
@@ -2099,13 +1954,11 @@ for (const code of [2, 3]) {
   assert(shown().rows.length === 2 && found().rows.length === 2 && shown().rows[0].body === "gone" && shown().rows[1].body.length === 2);
   const [page, , lo, hi] = watchOf(h.last(WATCH)!);
   synced(h, page, 1, lo, hi);
-  // A range, from its beginning.
   synced(h, page, 2, lo, hi);
   h.tell(CELLS, "\0" + place(one) + cell(one, 3, 16, 2, "kept"));
   h.tell(CELLS, "\0" + place(two) + cell(two, 3, 16, 2, "gone") + cell(two, 5, 17, 9, piece(4, "a", "b")));
   synced(h, page, 1, lo, hi);
   assert(shown().rows[0].title === "kept" && shown().rows[0].body === "" && shown().rows[1].title === "gone");
-  // An answer, when what may be read has changed. One that says nothing over again says nothing of what is gone.
   h.greet();
   answer(one, two);
   assert(found().rows[1].title === "gone");
@@ -2118,9 +1971,7 @@ for (const code of [2, 3]) {
   answer(one, two);
   assert(found().rows[0].title === "kept" && found().rows[0].body === "new", "it is as it was before from then on");
 }
-// ---------------------------------------------------------------- what is written, as a client ends
 
-// The cells a client said, of every frame of Cells from the given one on: by what kind each is, and what it is of.
 function cellsSaid(h: ReturnType<typeof harness>, from = 0): { seq: number; kinds: number[] }[] {
   return h.self.said.slice(from).filter((x) => x.kind === CELLS).map((x) => {
     const r = codec.reader(b(x.body));
@@ -2146,7 +1997,6 @@ const state = <T>(p: Promise<T>) => {
   return was;
 };
 const PIECE_KIND = 4;
-// What the node says of a row asked for once, as a partial replica with nobody to ask says it: what is held, nothing.
 const answerFetch = async (h: ReturnType<typeof harness>) => {
   const fetched = h.last(FETCH)!;
   const w = codec.writer();
@@ -2158,9 +2008,6 @@ const answerFetch = async (h: ReturnType<typeof harness>) => {
   h.run();
 };
 
-// A client closed while its pipe is down, as while its leader is handed on, zspd starts again or a relay blinks: what an
-// editor typed is sealed all the same, and what it wrote, and the piece, are kept, the client dialling again to deliver
-// them; and it lets go of the pipe, and resolves, once they are acknowledged.
 {
   const h = harness();
   h.run();
@@ -2179,7 +2026,7 @@ const answerFetch = async (h: ReturnType<typeof harness>) => {
   h.run();
   await tick();
   assert(!closing.settled, "said to be closed with what it wrote undelivered");
-  h.laters(); // dialled again
+  h.laters();
   h.run();
   assert.equal(h.self.connects, 2, "a client closed with what it wrote undelivered did not dial again");
   const from = h.self.said.length;
@@ -2195,7 +2042,6 @@ const answerFetch = async (h: ReturnType<typeof harness>) => {
   assert.equal(h.self.timers, 0, "a client closed keeps something awake");
 }
 
-// One closed with nothing to deliver lets go of its pipe at once, and is closed: as before.
 {
   const h = harness();
   h.run();
@@ -2206,8 +2052,6 @@ const answerFetch = async (h: ReturnType<typeof harness>) => {
   assert(closing.settled && closing.failed === undefined);
 }
 
-// And one closed with what it wrote never to be acknowledged is told so, not left waiting: with no node to dial, or a scope
-// it may no longer write in once the pipe is up again. Said before the pipe went, it may be durable: it is Uncertain.
 for (const why of ["no node", "no right"] as const) {
   const h = harness();
   h.run();
@@ -2222,7 +2066,7 @@ for (const why of ["no node", "no right"] as const) {
   if (why === "no right") {
     h.laters();
     h.run();
-    h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32)); // read only
+    h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32));
   }
   await tick();
   assert(closing.settled && closing.failed instanceof Uncertain, `${why}: closing was not told it may not be durable: ${closing.failed}`);
@@ -2230,9 +2074,6 @@ for (const why of ["no node", "no right"] as const) {
   assert.equal(h.self.timers, 0, `${why}: a client closed keeps something awake`);
 }
 
-// A client closed with a write unacknowledged, whose pipe is lost, dials again for it as it would open: and should asking
-// for the pipe throw then, as a host's connect may, closing it says so, rather than the timer it was dialled by throwing
-// it at nobody; and the client is ended, nothing kept awake.
 {
   const h = harness();
   h.run();
@@ -2258,8 +2099,6 @@ for (const why of ["no node", "no right"] as const) {
   assert.equal(h.self.timers, 0, "a client closed, its pipe throwing as it dialled again, keeps something awake");
 }
 
-// And one closed once its pipe is lost, whose pipe throws as it is dialled for at once to deliver what was said on the one
-// lost: closing it says what was thrown, and that what was said may be durable.
 {
   const h = harness();
   h.run();
@@ -2276,8 +2115,6 @@ for (const why of ["no node", "no right"] as const) {
   assert.equal(h.self.timers, 0);
 }
 
-// A client closed with a write unacknowledged, whose pipe says nonsense, as a frame longer than any, and throws as it is
-// let go of for it: closing it says so, rather than the pipe's own turn throwing it at nobody, and the client dials no more.
 {
   const h = harness();
   h.run();
@@ -2303,8 +2140,6 @@ for (const why of ["no node", "no right"] as const) {
   assert.equal(h.self.timers, 0, "a client closed whose pipe threw as it was let go of keeps something awake");
 }
 
-// A client given up on before it was closed, with a write unacknowledged, whose pipe throws as it is let go of: closing
-// it says how much was never delivered, Undelivered, which says more than what the pipe threw.
 {
   const h = harness();
   h.run();
@@ -2319,10 +2154,6 @@ for (const why of ["no node", "no right"] as const) {
   assert.equal(h.self.timers, 0, "a client given up on keeps something awake");
 }
 
-// What was written and failed, or may not have been durable, is taken back from what is shown, and what it wrote over or
-// killed is had again as the node has it: a set over a row, a row inserted, and a row deleted, refused as the right to
-// write ends before they are said, refused by the node's Ack, or Uncertain as the pipe goes before the Ack, leave the
-// window as the node has it, not as they would have made it. What else is pending stays.
 for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   const h = harness();
   h.run();
@@ -2331,7 +2162,6 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   h.client.window({ scope: 1, list: "a", table: Note }, (x) => (st = x));
   h.run();
   const r1 = "\0\0\0\x01" + rep("1", 12), r2 = "\0\0\0\x01" + rep("2", 12);
-  // As the node has them, whenever it is asked.
   const truth = () => {
     const [page, , lo, hi] = watchOf(h.last(WATCH)!);
     h.tell(CELLS, "\0" + [r1, r2].map((row, i) => cellOf(row, 2, 1, 1, h.client.tag(1, "a") + codec.u64(i + 1)) + cellOf(row, 3, 16, 2, i === 0 ? "real-1" : "alive-2")).join(""));
@@ -2346,9 +2176,9 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
     change.delete(codec.hex(r2));
   });
   const kept = state(h.client.write(1, (change) => change.insert(Note, "a", 4, { title: "kept" })));
-  const readOnly = () => h.tell(ROSTER, rep("\0", 8) + "\x01\x05" + rep("k", 32)); // read and call, and no more
+  const readOnly = () => h.tell(ROSTER, rep("\0", 8) + "\x01\x05" + rep("k", 32));
   if (how === "before said") {
-    const w = codec.writer(); // the roster, heard before the writes are said
+    const w = codec.writer();
     codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x05" + rep("k", 32)));
     h.self.receive(codec.written(w).slice());
     h.run();
@@ -2356,10 +2186,10 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
     h.run();
     assert.equal(cellsSaid(h).length, 2);
     assert.deepEqual(st.rows.map((r) => r.title), ["GHOST", "PHANTOM", "kept"], "shown at once, as written");
-    if (how === "refused by its Ack") h.tell(ACK, ch(1, 1)); // the first refused, the second yet to be acknowledged
+    if (how === "refused by its Ack") h.tell(ACK, ch(1, 1));
     else {
       h.self.closed(), h.run(), h.laters(), h.run();
-      readOnly(); // as the pipe comes up again
+      readOnly();
     }
   }
   if (how !== "uncertain") assert(h.self.said.filter((x) => x.kind === WATCH).length > watches, `${how}: the window was not had again`);
@@ -2370,9 +2200,6 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   assert(!kept.settled);
 }
 
-// A row sent afresh, as a page is had again, written by this client meanwhile and acknowledged before the page is all
-// sent: the page does not say what this client wrote, as a node never says back what it was written, so what was
-// acknowledged is kept, durable as it is, not taken to be gone.
 {
   const h = harness();
   h.run();
@@ -2387,20 +2214,18 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   synced(h, page, 1, lo, hi);
   assert.deepEqual(st.rows.map((r) => r.title), ["before"]);
   h.self.closed(), h.run(), h.laters(), h.run();
-  h.greet(); // and the page is asked for afresh
+  h.greet();
   [page, , lo, hi] = watchOf(h.last(WATCH)!);
-  said(); // the first of it
+  said();
   const durable = state(h.client.write(1, (change) => change.set(codec.hex(r0), Note, { title: "ACKED-DURABLE" })));
   h.run();
-  ack(h, cellsSaid(h).at(-1)!.seq); // acknowledged before the rest of the page
+  ack(h, cellsSaid(h).at(-1)!.seq);
   await tick();
   assert(durable.settled && durable.failed === undefined);
   synced(h, page, 1, lo, hi);
   assert.deepEqual(st.rows.map((r) => r.title), ["ACKED-DURABLE"], "what was acknowledged was let go of as the page ended");
 }
 
-// And a row a page sent afresh no longer holds, moved away meanwhile, which this client wrote to and had acknowledged as
-// it was being sent: it leaves the page, and nothing else of it is lost, what an editor has in it least of all.
 {
   const h = harness();
   h.run();
@@ -2424,11 +2249,11 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   synced(h, page, 1, lo, hi);
   assert.deepEqual(st.rows.map((r) => r.title), ["KEEP-ME"]);
   h.self.closed(), h.run(), h.laters(), h.run();
-  h.greet(); // the page asked for afresh, which, the row moved away meanwhile, will not hold it
+  h.greet();
   [page, , lo, hi] = watchOf(h.last(WATCH)!);
   void h.client.write(1, (change) => change.set(id, Noted, { note: "ACKED" }));
   h.run();
-  ack(h, cellsSaid(h).at(-1)!.seq); // before the page is all said
+  ack(h, cellsSaid(h).at(-1)!.seq);
   await tick();
   synced(h, page, 1, lo, hi);
   await tick();
@@ -2436,8 +2261,6 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   assert.equal(editor.read(), "base text", "what was had in the row was let go of with its place");
 }
 
-// The questions of a scope had again, as something written there is taken back, are all ended before any is asked again:
-// a node sends a row whole only to a question none still asked shows it to, and two may show the same row.
 {
   const h = harness();
   h.run();
@@ -2447,7 +2270,7 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   h.run();
   void h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "t" }));
   const from = h.self.said.length;
-  const w = codec.writer(); // the roster, heard before the write is said
+  const w = codec.writer();
   codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x05" + rep("k", 32)));
   h.self.receive(codec.written(w).slice());
   h.run();
@@ -2455,7 +2278,6 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   assert.deepEqual(order, ["unask", "unask", "ask", "ask"], "a question was asked again while another that shows its rows was still asked");
 }
 
-// And what else is pending in a row a refused write wrote over or killed is shown again as written, not lost with it.
 {
   const h = harness();
   h.run();
@@ -2471,9 +2293,9 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   };
   truth();
   void h.client.write(1, (change) => change.set(codec.hex(r1), Note, { title: "mine" }));
-  h.run(); // said, and not yet acknowledged
+  h.run();
   void h.client.write(1, (change) => change.delete(codec.hex(r1)));
-  const w = codec.writer(); // and the roster, heard before the delete is said
+  const w = codec.writer();
   codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x05" + rep("k", 32)));
   h.self.receive(codec.written(w).slice());
   h.run();
@@ -2481,27 +2303,22 @@ for (const how of ["before said", "refused by its Ack", "uncertain"] as const) {
   assert.deepEqual(st.rows.map((r) => r.title), ["mine"], "what is pending under what was refused was lost with it");
 }
 
-// What was said to a pipe that went before the node acknowledged it may be durable, the node having taken it: should it
-// never be acknowledged, as the next pipe says the client may no longer write there, says the client is refused, or the
-// roster narrows before it is said again, it is Uncertain, never said to have failed. What was never said to a pipe is
-// plainly never durable.
 for (const how of ["revoked as it dials", "revoked before said again", "refused as it dials"] as const) {
   for (const said of [true, false]) {
     const h = harness();
     h.run();
     h.greet();
-    if (!said) h.self.closed(), h.run(); // written as the pipe is down
+    if (!said) h.self.closed(), h.run();
     const wrote = state(h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "t" })));
     h.run();
     assert.equal(cellsSaid(h).length, said ? 1 : 0);
-    if (said) h.self.closed(), h.run(); // and the pipe goes before the node acknowledges it
+    if (said) h.self.closed(), h.run();
     h.laters();
     h.run();
     const from = h.self.said.length;
-    if (how === "revoked as it dials") h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32)); // read only
+    if (how === "revoked as it dials") h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32));
     else if (how === "refused as it dials") h.tell(ERROR, "\x02");
     else {
-      // Said again as the pipe comes up, and then, heard with it before that is sent, read only.
       const w = codec.writer();
       codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x07" + rep("k", 32)));
       codec.putBytes(w, b(ch(ROSTER) + rep("\0", 8) + "\x01\x01" + rep("k", 32)));
@@ -2520,8 +2337,6 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   }
 }
 
-// And what an editor typed before its row was here, the client closed at once after: it is typed in the row as it is looked
-// for, as far as that got, and sealed, and delivered.
 {
   const h = harness();
   h.run();
@@ -2541,8 +2356,6 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   assert.equal(h.self.closes, 1);
 }
 
-// A change of nothing is a barrier: it resolves once everything written before it is acknowledged, not before; and so do
-// an editor's commit and close, once what it typed is.
 {
   const h = harness();
   h.run();
@@ -2573,14 +2386,11 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   ack(h, sent[sent.length - 1].seq);
   await tick();
   assert(committed.settled && closed.settled && committed.failed === undefined && closed.failed === undefined);
-  const nothing = state(h.client.write(1, () => {})); // with nothing to wait for, at once
+  const nothing = state(h.client.write(1, () => {}));
   await tick();
   assert(nothing.settled);
 }
 
-// A client closed while the node it speaks to does not come back, which nobody can tell from one that will: it goes on
-// trying, nothing dropped, until whoever waits gives up, when it says how much was never delivered, and dials no more. A
-// barrier given up on says so too, and what it waited for is delivered all the same.
 {
   const h = harness();
   h.run();
@@ -2603,8 +2413,6 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   assert(!closing.settled, "said to be closed while it was still trying");
   giveUp.abort();
   await tick();
-  // Both writes were said to a node, the second on the pipe dialled to deliver it, and neither acknowledged: either may be
-  // durable, and so it is said, Uncertain, with how much it gave up on, not that it was never done.
   const e = closing.failed;
   assert(e instanceof Uncertain && /4 cells of 2 rows/.test(e.message), `not told what may or may not be durable: ${e}`);
   assert.equal(h.self.closes, 1, "the pipe was not let go of once it was given up on");
@@ -2614,9 +2422,6 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   assert.equal(h.self.timers, 0, "a client given up on keeps something awake");
 }
 
-// A text sealed in a scope this client may no longer write in, its right to taken away as it typed: it is not delivered,
-// and is not said to be. What waits for it, a commit, the editor closed, the client closed, is told so, never that it is
-// durable; and nothing is sent of it.
 {
   const h = harness();
   h.run();
@@ -2631,7 +2436,7 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   editor.append("typed as the right went");
   h.run();
   const from = h.self.said.length;
-  h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32)); // read only, now
+  h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32));
   const committed = state(editor.commit());
   const closed = state(editor.close());
   const closing = state(h.client.close());
@@ -2643,8 +2448,6 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   assert(closing.settled && closing.failed instanceof Error, "the client closed said all it wrote was delivered");
 }
 
-// And what such a text sealed is taken back from the row, as any write refused is: what is shown of it, by the editor and
-// in the window, is what the node holds, and nothing typed is said to be there that never will be.
 {
   const h = harness();
   h.run();
@@ -2664,8 +2467,8 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   ack(h, cellsSaid(h).at(-1)!.seq);
   await tick();
   assert(durable.settled && durable.failed === undefined);
-  editor.append(" GHOST"); // typed, and yet to be sealed,
-  h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32)); // as it may no longer write there
+  editor.append(" GHOST");
+  h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32));
   const committed = state(editor.commit());
   h.run();
   await tick();
@@ -2674,9 +2477,6 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   assert.equal(st.rows[0]?.body, "real", "what was sealed and refused stays in the window");
 }
 
-// A text a piece of which was said before the pipe went, and may be durable, and another sealed after, never said, both
-// refused as the next pipe says it may no longer write there: what waits on the text is told it is Uncertain, not that it
-// plainly failed, for some of it may have been done.
 {
   const h = harness();
   h.run();
@@ -2690,22 +2490,20 @@ for (const how of ["revoked as it dials", "revoked before said again", "refused 
   await answerFetch(h);
   editor.append("one");
   void editor.commit();
-  h.run(); // said
-  h.self.closed(); // and the pipe goes before it is acknowledged
+  h.run();
+  h.self.closed();
   h.run();
   editor.append(" two");
-  void editor.commit(); // sealed with no pipe, never said
+  void editor.commit();
   h.run();
   h.laters();
   h.run();
-  h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32)); // read only, as the pipe comes up
+  h.tell(ROSTER, rep("\0", 8) + "\x01\x01" + rep("k", 32));
   const closed = state(editor.close());
   await tick();
   assert(closed.settled && closed.failed instanceof Uncertain, `the editor was told it plainly failed: ${closed.failed}`);
 }
 
-// A text refused in one scope, as the client closes, never cuts short the delivery of what it wrote in another, with its
-// pipe up or down: the pipe is kept until that is acknowledged, and the close then says what was refused.
 for (const up of [true, false]) {
   const h = harness();
   h.run();
@@ -2720,7 +2518,7 @@ for (const up of [true, false]) {
   await answerFetch(h);
   editor.append("typed as the right went");
   h.run();
-  both("\x01"); // read only, now, in the editor's scope
+  both("\x01");
   const committed = state(editor.commit());
   const wrote = state(h.client.write(1, (change) => change.insert(Note, "a", 2, { title: "u" })));
   h.run();
@@ -2744,8 +2542,6 @@ for (const up of [true, false]) {
   assert.equal(h.self.closes, closes + 1);
 }
 
-// A right to write in one scope ends while what was written there, and in another, is yet to be said: what is there fails
-// at once, and is never said, for a node would refuse it; the rest is said, and delivered, and the client goes on.
 {
   const h = harness();
   h.run();
@@ -2755,7 +2551,7 @@ for (const up of [true, false]) {
   void h.client.write(1, (change) => change.insert(Note, "a", 1, { title: "one" })).then(() => (one = true));
   void h.client.write(2, (change) => change.insert(Note, "a", 1, { title: "two" })).then(() => (two = true));
   const from = h.self.said.length;
-  both("\x05"); // read and call in scope 1, and no more, before either was said
+  both("\x05");
   assert.deepEqual(cellsSaid(h, from).map((x) => x.seq), [2], "what may no longer be written was said, or what may was not");
   ack(h, 2);
   await tick();
@@ -2766,9 +2562,6 @@ for (const up of [true, false]) {
   assert(closing.settled && closing.failed instanceof Error && /no longer write/.test(closing.failed.message), `${closing.failed}`);
 }
 
-// What was said in a scope this client may no longer write in, its right having ended on the way, the node refuses, and
-// names it in the Ack, by its sequence: never durable, and so told; what was written elsewhere, acknowledged with it, is
-// delivered.
 {
   const h = harness();
   h.run();
@@ -2778,7 +2571,7 @@ for (const up of [true, false]) {
   void h.client.write(2, (change) => change.insert(Note, "a", 1, { title: "two" })).then(() => (two = true));
   h.run();
   assert.deepEqual(cellsSaid(h).map((x) => x.seq), [1, 2]);
-  h.tell(ACK, ch(2, 1)); // all up to 2, but for 1
+  h.tell(ACK, ch(2, 1));
   await tick();
   assert(two && !one, `delivered: ${one}, ${two}`);
   assert(h.client.ready && h.self.closes === 0, "the client was let go of");
@@ -2787,10 +2580,6 @@ for (const up of [true, false]) {
   assert(closing.settled && closing.failed instanceof Error && /no longer write/.test(closing.failed.message), `${closing.failed}`);
 }
 
-// A row written, said, and written and said again, its right to write there ending between the two, as the node then says:
-// what the node took before that is durable, and is told so, though the same row was refused after it under the same Ack.
-// Neither the roster nor the Ack says it failed: the roster cannot tell what the node took of what was said before it, and
-// the Ack names what it refused, not its rows. Only what was refused fails.
 for (const order of ["roster first", "ack first"] as const) {
   const h = harness();
   h.run();
@@ -2801,25 +2590,23 @@ for (const order of ["roster first", "ack first"] as const) {
   const after = state(h.client.write(1, (change) => change.set(id, Note, { title: "too late" })));
   h.run();
   assert.deepEqual(cellsSaid(h).map((x) => x.seq), [1, 2], "both said, before the client heard");
-  const revoke = () => h.tell(ROSTER, rep("\0", 8) + "\x01\x05" + rep("k", 32)); // read and call in scope 1, and no more
+  const revoke = () => h.tell(ROSTER, rep("\0", 8) + "\x01\x05" + rep("k", 32));
   if (order === "roster first") {
     revoke();
     await tick();
     assert(!before.settled && !after.settled, "what was said was told durable before its Ack");
   }
-  h.tell(ACK, ch(2, 2)); // both, the second refused
+  h.tell(ACK, ch(2, 2));
   if (order === "ack first") revoke();
   await tick();
   assert(before.settled && before.failed === undefined, `${order}: what the node took was not said to be durable: ${before.failed}`);
-  assert(!after.settled, `${order}: what the node refused was said to be durable`); // as it never will be
+  assert(!after.settled, `${order}: what the node refused was said to be durable`);
   assert(h.client.ready && h.self.closes === 0, "the client was let go of");
   const closing = state(h.client.close());
   await tick();
   assert(closing.settled && closing.failed instanceof Error && /no longer write/.test(closing.failed.message), `${order}: ${closing.failed}`);
 }
 
-// And a text refused as the pipe came up again, sealed while it was down, is told so by its editor for as long as it is
-// asked, whatever else was told it first.
 {
   const h = harness();
   h.run();
@@ -2840,7 +2627,7 @@ for (const order of ["roster first", "ack first"] as const) {
   h.run();
   h.laters();
   h.run();
-  both("\x01"); // read only, as the pipe comes up
+  both("\x01");
   await tick();
   assert(committed.failed instanceof Error, "a commit of what was refused said it was durable");
   const closed = state(editor.close());
@@ -2848,8 +2635,6 @@ for (const order of ["roster first", "ack first"] as const) {
   assert(closed.settled && closed.failed instanceof Error, "the editor closed said what it typed was delivered");
 }
 
-// A client closed with a signal given up on already is given up on before anything is sealed, sent or dialled: with its
-// pipe up, what an editor typed is never sent; with it down, it is never dialled.
 for (const up of [true, false]) {
   const h = harness();
   h.run();
@@ -2877,7 +2662,6 @@ for (const up of [true, false]) {
   assert(closing.settled && closing.failed instanceof Undelivered && closing.failed.cells === 1, `${up}: ${closing.failed}`);
 }
 
-// And one with nothing to deliver closes as it would have, nothing being lost.
 {
   const h = harness();
   h.run();
@@ -2891,8 +2675,6 @@ for (const up of [true, false]) {
   assert.equal(h.self.closes, 1);
 }
 
-// A client given up on, or refused for good, its close waiting for an editor's row to come, sends nothing more as its tab
-// is put away.
 for (const how of ["given up on", "refused"] as const) {
   const h = harness();
   h.run();
@@ -2914,8 +2696,6 @@ for (const how of ["given up on", "refused"] as const) {
   assert.equal(cellsSaid(h, from).length, 0, `${how}: it sent what it typed as its tab was put away`);
 }
 
-// A client closed and given up on before what its editors typed was even sealed, as their rows were still looked for: what
-// it typed is never sent, and the close says how much was not delivered, all of it, rather than that it was.
 {
   const h = harness();
   h.run();
@@ -2934,8 +2714,6 @@ for (const how of ["given up on", "refused"] as const) {
   assert.equal(cellsSaid(h, from).length, 0, "what it was given up on was sent all the same");
 }
 
-// A client closed and given up on as it dials again to deliver what it wrote says nothing on the pipe it dialled: not even
-// what it framed before it was given up on.
 {
   const h = harness();
   h.run();
@@ -2945,19 +2723,16 @@ for (const how of ["given up on", "refused"] as const) {
   h.self.closed();
   h.run();
   const quit = new AbortController();
-  const closing = state(h.client.close({ signal: quit.signal })); // which dials at once, to deliver it
+  const closing = state(h.client.close({ signal: quit.signal }));
   const from = h.self.said.length;
-  quit.abort(); // and gives up before it has said anything
+  quit.abort();
   h.run();
   await tick();
   h.run();
-  // Said on the pipe it lost, and never acknowledged: it may be durable, and so it is said.
   assert(closing.settled && closing.failed instanceof Uncertain, `its close said: ${closing.failed}`);
   assert.equal(h.self.said.length, from, "a client given up on said more");
 }
 
-// A client a node refuses for good, with what an editor typed before its row was here still to be sealed: it never dials
-// again, and its close says it never delivered it.
 {
   const h = harness();
   h.run();
@@ -2967,12 +2742,11 @@ for (const how of ["given up on", "refused"] as const) {
   h.run();
   h.tell(ERROR, "\x02");
   const closing = state(h.client.close());
-  for (let i = 0; i < 5; i++) await tick(), h.run(), h.laters(), h.run(); // as long as it would take to dial again
+  for (let i = 0; i < 5; i++) await tick(), h.run(), h.laters(), h.run();
   assert.equal(h.self.connects, 1, "a client refused for good dialled again");
   assert(closing.settled && closing.failed instanceof Error, "its close said all it wrote was delivered");
 }
 
-// What a document has read of what is gone is let go of: it keeps what is there, however much has come and gone.
 {
   const h = harness();
   h.run();
@@ -2992,12 +2766,11 @@ for (const how of ["given up on", "refused"] as const) {
     nest: m.tree(20, m.map({ name: c.string(16), inner: m.tree(17, m.map({ v: c.string(16) })) })),
   });
   const doc = m.open(h.client, { scope: 1, name: "churn", schema: Doc });
-  // And one that only watches: it writes nothing, and so never has a write to tidy up after.
   const watcher = m.open(h.client, { scope: 1, name: "churn", schema: Doc });
   h.run();
   const acked = () => {
     const w = codec.writer();
-    codec.putVarint(w, 1000000); // everything written so far is durable
+    codec.putVarint(w, 1000000);
     h.tell(ACK, s(codec.written(w)));
   };
   const full = (round: number) => {
@@ -3009,11 +2782,11 @@ for (const how of ["given up on", "refused"] as const) {
         steps: [{ n: 1 }, { n: 2 }],
         tags: { a: "x", b: "y" },
         plan: [{ label: "r", children: [{ label: "c1" }] }],
-        meta: i % 2 === 0 ? { note: "n", marks: [{ label: "m" }] } : {}, // some maps within never written
+        meta: i % 2 === 0 ? { note: "n", marks: [{ label: "m" }] } : {},
       });
       outline.push({ name: `n${round}.${i}`, children: [{ name: "leaf" }] });
-      people[`p${i}`] = { title: `who ${round}`, steps: [{ n: round }] }; // the same keys, which keep their rows
-      nest.push({ name: `o${i}`, inner: [{ v: "r", children: [{ v: "c1" }] }], children: [] }); // a tree within a tree
+      people[`p${i}`] = { title: `who ${round}`, steps: [{ n: round }] };
+      nest.push({ name: `o${i}`, inner: [{ v: "r", children: [{ v: "c1" }] }], children: [] });
     }
     return { tasks, outline, people, nest } as any;
   };
@@ -3024,15 +2797,12 @@ for (const how of ["given up on", "refused"] as const) {
     h.run();
     acked();
     assert(doc.state.tasks.length === 40 && doc.state.outline.length === 40, "all of it is there");
-    // A node given another child, so that the order of what hangs from it is read.
     void doc.update((d: any) => {
       for (const task of d.tasks) task.plan[0].children.push({ label: "c2" });
       for (const node of d.nest) node.inner[0].children.push({ v: "c2" });
     });
     h.run();
     acked();
-    // Rows that say they are in a field of the document no schema has, as a writer who minds nothing may write: made, and
-    // deleted below.
     const raw = c.custom<Uint8Array>(255, (v) => v, (v) => v);
     const root = codec.binaryFromHex(doc.state.id);
     void h.client.write(1, (change) => {
@@ -3043,7 +2813,6 @@ for (const how of ["given up on", "refused"] as const) {
     });
     h.run();
     acked();
-    // Half of what holds anything deleted on its own first, as another might: what was in it is let go of next.
     void h.client.write(1, (change) => doc.state.tasks.forEach((task: any, i: number) => i % 2 === 1 && change.delete(task.id)));
     h.run();
     acked();
@@ -3061,7 +2830,6 @@ for (const how of ["given up on", "refused"] as const) {
       }
     }
   }
-  // No more than of what is held: the document's rows, and those of keys let go of, which keep theirs to be set again.
   const held = Client.internals(h.client).rows.size;
   for (const [who, d] of [["doc", doc], ["watcher", watcher]] as const) {
     for (const [name, n] of Object.entries(m._sizes(d))) assert(n <= 2 * held + 8, `${who} ${name} keeps ${n} things for ${held} rows held`);
@@ -3070,8 +2838,6 @@ for (const how of ["given up on", "refused"] as const) {
   doc.close();
 }
 
-// A place is in slots 1 to 15: one written in slot 0, where only a deletion is, is nonsense, and ends the pipe; the row
-// stays where it was put.
 {
   const h = harness();
   h.run();
@@ -3093,8 +2859,6 @@ for (const how of ["given up on", "refused"] as const) {
   assert.equal(seen.rows.length, 1, "and the row was let go of");
 }
 
-// What a node could have sent but would not keep is passed over, as it would be, and is the end of nothing here. (What no
-// node could have sent ends the pipe: see above.)
 {
   const h = harness();
   h.run();
@@ -3116,11 +2880,9 @@ for (const how of ["given up on", "refused"] as const) {
     return out;
   };
   const row = (k: number) => "\0\0\0\x01\0\0\0\x01" + rep(ch(64 + k), 8);
-  // Places in another scope's list, or the graveyard.
   h.tell(CELLS, frame([row(4), 2, 1, "\0\0\0\x02" + tag.slice(4) + codec.u64(1)]));
   h.tell(CELLS, frame([row(5), 2, 1, "\0\0\0\x01" + rep("\0", 12) + codec.u64(1)]));
   assert.equal(seen.rows.length, 0, "none of those is a place");
-  // Bundles that hold no stamps, or hold them out of order.
   const piece = rep("p", 8) + "\x01" + rep("\0", 12) + "\x02hi";
   const s1 = "\0\0\x6b\x4a" + ch(0, n + 2, 0, 0) + rep("s", 8);
   h.tell(CELLS, frame([row(6), 2, 1, tag + codec.u64(1)], [row(6), 4, 17, piece]));
@@ -3131,7 +2893,6 @@ for (const how of ["given up on", "refused"] as const) {
   assert.equal(h.self.closes, 0, "and the pipe is as it was");
 }
 
-// A length may be padded, to ten bytes and no more (SPEC.md 2): what says where a row is, with more, says nothing.
 {
   const h = harness();
   h.run();
@@ -3156,8 +2917,6 @@ for (const how of ["given up on", "refused"] as const) {
   doc.close();
 }
 
-// Of two moves that make a loop, the later is undone: a node's word on where it is, said again as it was, is later, and what
-// is shown follows it, as it does for whoever reads it all afresh.
 {
   const h = harness();
   h.run();
@@ -3175,7 +2934,6 @@ for (const how of ["given up on", "refused"] as const) {
     void h.client.write(1, (change) => change.set(id, { "\0where": raw }, { "\0where": b(body) }));
     h.run();
   };
-  // Each under the other, by a marker that is nowhere, and back where it was should that be undone.
   const head = wa.slice(0, 25);
   const under = (parent: string, back: string) => head + codec.binaryFromHex(parent) + rep("x", 12) + rep("\0", 16) + back.slice(41, 53);
   const underB = under(b2, wa);
@@ -3191,8 +2949,6 @@ for (const how of ["given up on", "refused"] as const) {
   doc.close();
 }
 
-// Whose a cell is, is the cell's: two of one row with the same stamp in two slots, as two writers may have, are each their
-// own writer's; and a place said over again as gone takes whose it was with it.
 {
   const h = harness();
   h.run();
@@ -3217,7 +2973,6 @@ for (const how of ["given up on", "refused"] as const) {
   assert(first.rows[0].wa === "zoe" && first.rows[0].wb === "ann", "each is its own writer's");
   h.tell(CELLS, "\0" + cell(3, 17, 3, "z", 2));
   assert(first.rows[0].wa === "zoe" && first.rows[0].wb === "ann", "and stays so when the other is written over");
-  // The first window's range said over again without the row: its place there is gone, and whose that was.
   const [page, , lo, hi] = watchOf(h.self.said.find((x) => x.kind === WATCH)!);
   synced(h, page, 2, lo, hi);
   synced(h, page, 1, lo, hi);
@@ -3225,8 +2980,6 @@ for (const how of ["given up on", "refused"] as const) {
   for (const key of h.client.held(codec.hex(id))!.authors?.keys() ?? []) assert.notEqual(key.charCodeAt(0), 1, "and nothing is kept of whose its place in slot 1 was");
 }
 
-// In a scope that says whose what is written is, a text edited in a change is this client's; and so is what it types, once
-// sealed, which whoever shows the row is told, though the text is as it was.
 {
   const h = harness();
   h.run();
@@ -3252,7 +3005,7 @@ for (const how of ["given up on", "refused"] as const) {
     state = x;
   });
   told = 0;
-  h.laters(); // the piece is sealed once a second has passed
+  h.laters();
   h.run();
   assert(told > 0, "whoever shows the row is told");
   const now: any = state;
@@ -3260,8 +3013,6 @@ for (const how of ["given up on", "refused"] as const) {
   typing.close();
 }
 
-// Whoever follows rows may write as it hears of them, while many come at once: what it deletes goes, what it makes comes, and
-// what was there stays.
 {
   const h = harness();
   h.run();
@@ -3307,8 +3058,6 @@ for (const how of ["given up on", "refused"] as const) {
   assert(seen.has(innocent), "and what was there stays");
 }
 
-// An item that shared a marker with one before it, which is then deleted, shares it with nothing: writing the list again
-// leaves it where it is, rather than give it a marker of its own it no longer needs.
 {
   const h = harness();
   h.run();
@@ -3319,7 +3068,7 @@ for (const how of ["given up on", "refused"] as const) {
   void doc.set({ items: [{ n: 1 }, { n: 2 }, { n: 3 }] });
   h.run();
   let [first, second] = [doc.state.items[0].id, doc.state.items[1].id];
-  if (codec.binaryFromHex(second) < codec.binaryFromHex(first)) [first, second] = [second, first]; // the later by id is the one that shares
+  if (codec.binaryFromHex(second) < codec.binaryFromHex(first)) [first, second] = [second, first];
   const whereOf = (id: string) => cells(h.client.held(id)!, 255)[0];
   const raw = c.custom<Uint8Array>(255, (v) => v, (v) => v);
   void h.client.write(1, (change) => change.set(second, { "\0where": raw }, { "\0where": whereOf(first).body }));
@@ -3334,8 +3083,6 @@ for (const how of ["given up on", "refused"] as const) {
   doc.close();
 }
 
-// A change that fails undoes what it did, but not what an editor had open in a row it touched, which it seals first: that
-// stands, and is shown, with whose it is.
 {
   const h = harness();
   h.run();
@@ -3366,7 +3113,6 @@ for (const how of ["given up on", "refused"] as const) {
   typing.close();
 }
 
-// An edit of a row not held, in a change that fails, leaves nothing held.
 {
   const h = harness();
   h.run();
@@ -3383,8 +3129,6 @@ for (const how of ["given up on", "refused"] as const) {
   assert.equal(h.client.held(ghost), undefined, "nothing is held of it");
 }
 
-// A cell said again with less of it, as a node says one whose writer may no longer have written all of it, is of the same
-// kind: another kind with the same stamp is no shorter bundle, nor makes one that names what came after it, or loops.
 for (const evil of ["future", "endless"]) {
   const h = harness();
   h.run();
@@ -3408,7 +3152,6 @@ for (const evil of ["future", "endless"]) {
   h.tell(CELLS, frame(3, 17, 3, evil === "future" ? "\0\0\0\x01" + stamp(9) : "\xff\xff\xff\xff"));
   h.tell(CELLS, frame(4, 17, 9, rep("q", 8) + "\x01\0\0\x05hello"));
   assert(state.rows[0].body.includes("hello") && state.rows[0].body.includes("ab"), "what came after is not taken for bundled");
-  // And of anything but a bundle, another body for what is held is no news (SPEC.md 4), whatever its length.
   const Titled = { title: c.string(16) };
   let titled!: State<typeof Titled>;
   h.client.window({ scope: 1, list: "a", table: Titled }, (x) => (titled = x));
@@ -3417,7 +3160,6 @@ for (const evil of ["future", "endless"]) {
   assert.equal(titled.rows[0].title, "kept", "a value said again otherwise is as it was first said");
 }
 
-// A change that edits nothing still has what editors had open sealed, and shown; and of a row not held, leaves nothing held.
 {
   const h = harness();
   h.run();
@@ -3444,7 +3186,6 @@ for (const evil of ["future", "endless"]) {
   assert.equal(h.client.held(ghost), undefined, "nothing is held of a row not held that nothing was written in");
 }
 
-// A message that ends in nonsense leaves nothing held of what it began.
 {
   const h = harness();
   h.run();
@@ -3455,8 +3196,6 @@ for (const evil of ["future", "endless"]) {
   assert.equal(h.client.held(codec.hex(ghost)), undefined, "and nothing is held of the row it began");
 }
 
-// A place said again in a shape no node keeps, while a range is said over again, is not said: the row goes from the range,
-// as in Luau.
 {
   const h = harness();
   h.run();
@@ -3476,13 +3215,11 @@ for (const evil of ["future", "endless"]) {
   const [page, , lo, hi] = watchOf(h.last(WATCH)!);
   synced(h, page, 1, lo, hi);
   synced(h, page, 2, lo, hi);
-  h.tell(CELLS, place("\0\0\0\x02" + h.client.tag(1, "a").slice(4) + codec.u64(1))); // in another scope's list
+  h.tell(CELLS, place("\0\0\0\x02" + h.client.tag(1, "a").slice(4) + codec.u64(1)));
   synced(h, page, 1, lo, hi);
   assert.equal(seen.rows.length, 0, "what was not said is gone");
 }
 
-// A cell that is nonsense, or one a node would not keep, makes no row and tells no one of any: not a row not held, which
-// would be held then for nothing (for good, while a question is asked), nor one held and shown, which is as it was.
 {
   const ghost = "\0\0\0\x01\0\0\0\x01" + rep("g", 8), y = "\0\0\0\x01\0\0\0\x01" + rep("y", 8);
   let n = 0;
@@ -3510,7 +3247,7 @@ for (const evil of ["future", "endless"]) {
     h.run();
     const tag = h.client.tag(1, "a");
     h.tell(CELLS, "\0" + cell(y, 2, 1, tag + codec.u64(1)) + cell(y, 3, 16, "titled"));
-    h.client.ask({ scope: 1, table: Note, limit: 5 }, () => {}); // while which a row let go of is kept a while
+    h.client.ask({ scope: 1, table: Note, limit: 5 }, () => {});
     h.run();
     const followed: string[] = [];
     h.client.follow((id) => followed.push(id));
@@ -3523,8 +3260,6 @@ for (const evil of ["future", "endless"]) {
   }
 }
 
-// The bytes of long cells just heard, kept to make texts of while what was heard is shown, are not kept of cells passed
-// over, nor once a message ends in nonsense, when nothing may be shown for a while.
 {
   const y = "\0\0\0\x01\0\0\0\x01" + rep("y", 8);
   let n = 0;
@@ -3544,13 +3279,11 @@ for (const evil of ["future", "endless"]) {
     h.greet();
     const w = codec.writer();
     codec.putBytes(w, b(ch(CELLS) + "\0" + body));
-    h.self.receive(codec.written(w).slice()); // and nothing more done: nothing is shown
+    h.self.receive(codec.written(w).slice());
     assert.equal(Client.internals(h.client).heardBytes, 0, `${what}: its bytes are kept`);
   }
 }
 
-// A change that fails, in rows where no editor had anything open, tells nothing of them: they are as they were, and were
-// shown so.
 {
   const h = harness();
   h.run();
@@ -3575,8 +3308,6 @@ for (const evil of ["future", "endless"]) {
   assert.equal(shown, before, "what is shown was shown again");
 }
 
-// What an editor typed, sealed as its tab is put away ([sealNow]) while the client stays open, is shown as this client's,
-// in a scope that says whose things are, as what commit() seals is: not left as nobody's until something else shows it.
 {
   const Body = { body: c.text(17), by: c.author(17), writers: c.authors(17) };
   const h = harness();
@@ -3600,8 +3331,6 @@ for (const evil of ["future", "endless"]) {
   assert(row.by === "me" && row.writers.length === 1 && row.writers[0] === "me", `what was sealed is ${row.by}'s`);
 }
 
-// A write once close() has been called throws, as one of a scope it may not write in does: it would never be sent, and
-// close() would say nothing of it. A second close() is the first's.
 {
   const h = harness();
   h.run();
@@ -3619,21 +3348,16 @@ for (const evil of ["future", "endless"]) {
   assert.equal(cellsSaid(h).length, 1, "what was written after close() was sent");
 }
 
-// A frame announced longer than MAX_FRAME, which no node says, is nonsense: the pipe is let go of at once, nothing held
-// for it, however much is said to come.
 {
   const h = harness();
   h.run();
   h.greet();
   const closes = h.self.closes;
-  h.self.receive(new Uint8Array([0x81, 0x80, 0x80, 0x02])); // 4 MiB and a byte
+  h.self.receive(new Uint8Array([0x81, 0x80, 0x80, 0x02]));
   h.run();
   assert.equal(h.self.closes, closes + 1, "a pipe announcing a frame longer than any node says was read on");
 }
 
-// Method names in CALL are decoded strictly as UTF-8 (invalid sequences close the pipe as Malformed), while
-// roster- and cell-derived strings (AUTHOR, PRESENCE, CALL subject, ANSWER author facets) tolerate legacy
-// non-UTF-8 bytes by decoding them with U+FFFD replacement characters without hanging up.
 {
   const PRESENCE = 12;
   const badBytes = ["al\xff", "al\xfe"];
@@ -3647,7 +3371,6 @@ for (const evil of ["future", "endless"]) {
     h.run();
     assert.equal(h.self.closes, closes + 1, `CALL method ${i}: invalid UTF-8 was decoded lossily instead of closing the pipe`);
   }
-  // Legacy non-UTF-8 bytes in AUTHOR, PRESENCE, CALL subject, and ANSWER author facets decode to U+FFFD without closing.
   for (let i = 0; i < badBytes.length; i++) {
     const x = badBytes[i];
     const h = harness();
@@ -3670,16 +3393,16 @@ for (const evil of ["future", "endless"]) {
     const askId = codec.varint(codec.reader(b(h.last(ASK)!.body)));
     const w = codec.writer();
     codec.putVarint(w, askId);
-    codec.putU8(w, 1); // settled
-    codec.putVarint(w, 1); // total
-    codec.putVarint(w, 0); // first
-    codec.putVarint(w, 0); // 0 rows
-    codec.putVarint(w, 1); // 1 total
-    codec.putU8(w, 0); // some = 0
-    codec.putF64(w, 0); // number = 0
-    codec.putVarint(w, 1); // 1 facet
-    codec.putVarint(w, 1); // count = 1
-    codec.putBytes(w, b(x)); // legacy non-UTF-8 author
+    codec.putU8(w, 1);
+    codec.putVarint(w, 1);
+    codec.putVarint(w, 0);
+    codec.putVarint(w, 0);
+    codec.putVarint(w, 1);
+    codec.putU8(w, 0);
+    codec.putF64(w, 0);
+    codec.putVarint(w, 1);
+    codec.putVarint(w, 1);
+    codec.putBytes(w, b(x));
     const closes = h.self.closes;
     h.tell(AUTHOR, "\0" + rep("d", 32) + ch(x.length) + x);
     h.tell(PRESENCE, rep("e", 32) + ch(x.length) + x);
@@ -3693,7 +3416,6 @@ for (const evil of ["future", "endless"]) {
     assert.deepEqual(sawFacets, [{ value: "al\uFFFD", count: 1 }]);
     q.stop();
   }
-  // Valid UTF-8 containing U+FFFD ("al\uFFFD" = 616cefbfbd) is accepted on CALL method as well.
   {
     const h = harness();
     h.run();
@@ -3720,4 +3442,3 @@ for (const evil of ["future", "endless"]) {
 }
 
 console.log("ok");
-

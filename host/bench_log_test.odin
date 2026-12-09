@@ -8,15 +8,6 @@ import "core:testing"
 import "core:time"
 import "../zsp"
 
-// What writing the log costs the loop, and what it gives, on this machine's disk: run by `./x bench log`; a test that
-// does nothing otherwise.
-//
-// Paced: a small edit (130 bytes) committed every 50 ms, as one typing makes them, with the host syncing as it does
-// (SYNC_DELAY); each turn that writes it timed, from the commit to the end of the settle that hands it to the disk, and
-// how long each took to be durable. A turn that writes the log on Windows waits for a flush of it under way: here it is
-// counted as over 5, 10 and 20 ms. Then as fast as the loop goes: 64 commits of 1 KB a turn, until so many megabytes
-// are durable; their throughput, the longest turn, and what the process used.
-
 BENCH_LOG_WRITES :: #config(ZSP_BENCH_LOG_WRITES, 1000)
 BENCH_LOG_MB :: #config(ZSP_BENCH_LOG_MB, 256)
 
@@ -25,7 +16,6 @@ bench_log :: proc(t: ^testing.T) {
 	when !BENCH {
 		return
 	}
-	// With what zspd allocates with, not the test runner's, which keeps what is freed out of turn until all after it is.
 	context.allocator = runtime.heap_allocator()
 	base, _ := os.temp_directory(context.temp_allocator)
 	dir, err := os.make_directory_temp(base, "zsp-bench-log-*", context.allocator)
@@ -45,7 +35,6 @@ bench_log :: proc(t: ^testing.T) {
 		stamp^ += 1
 	}
 
-	// Paced.
 	small: [130]byte
 	turns := make([]time.Duration, BENCH_LOG_WRITES)
 	durable := make([]time.Duration, BENCH_LOG_WRITES)
@@ -89,7 +78,6 @@ bench_log :: proc(t: ^testing.T) {
 		BENCH_LOG_WRITES, len(small), PACE, percentile(turns, 50), percentile(turns, 99), percentile(turns, 100), over[0], over[1], over[2],
 		percentile(durable, 50), percentile(durable, 99), percentile(durable, 100))
 
-	// As fast as the loop goes.
 	body := make([]byte, 1000)
 	defer delete(body)
 	crypto.rand_bytes(body)

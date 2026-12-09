@@ -7,7 +7,6 @@ import "../pipe"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
-// Anyone may have kept an old knock. It neither disturbs a newer one nor stands in its way.
 @(test)
 knocks_are_heard_once :: proc(t: ^testing.T) {
 	mine, theirs, root: zsp.Key32
@@ -61,13 +60,11 @@ knocks_are_heard_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.udp.links), 1)
 	p := h.udp.links[0]
 	testing.expect(t, p.answer != nil && pipe.link_answers(p.answer, old[:n]))
-	// At once, whatever came before it.
 	peer_answer(&h, new[:n], from)
 	testing.expect(t, pipe.link_answers(p.answer, new[:n]))
 	peer_answer(&h, old[:n], from)
 	testing.expect(t, pipe.link_answers(p.answer, new[:n]))
 
-	// What a member says of where it is, it is sent to only where that could be it: never port 0, nor everyone.
 	h.udp.open = true
 	blob: [3 * 18]byte
 	for &a, i in ([]pipe.Address{pipe.address_v4(10, 0, 0, 1, 0), pipe.address_v4(255, 255, 255, 255, 9), pipe.address_v4(10, 0, 0, 2, 9)}) {
@@ -78,8 +75,6 @@ knocks_are_heard_once :: proc(t: ^testing.T) {
 	testing.expectf(t, len(p.candidates) == 1 && p.candidates[0] == pipe.address_v4(10, 0, 0, 2, 9), "candidates %v", p.candidates[:])
 	h.udp.open = false
 
-	// A device the roster no longer admits is answered no more, however well it was known: nor is anything kept of it,
-	// once the change is seen.
 	gone := zsp.draft_from(&s.node.roster, 2)
 	zsp.draft_revoke(&gone, other.device, 0)
 	revoked, signed := zsp.roster_sign(&ours, root, &gone, context.temp_allocator)
@@ -93,10 +88,6 @@ knocks_are_heard_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.udp.links), 0)
 }
 
-// A beacon from a device while a session with it stands: a live peer answers the poke it brings, and nothing more is
-// sent, though the beacon say it is elsewhere (it may be an old one, said again by anyone). One that answers nothing,
-// as a process gone does, is sought anew where the beacon said: the dialler knocks there, beside its link, and the other
-// tells the dialler where it is.
 @(test)
 a_device_started_again_is_found_again :: proc(t: ^testing.T) {
 	for silent in ([]bool{false, true}) {
@@ -108,16 +99,11 @@ a_device_started_again_is_found_again :: proc(t: ^testing.T) {
 			dialler := 1 if string(w.keys[1].device[:]) < string(w.keys[2].device[:]) else 2
 			here := dialler if dial else 3 - dialler
 			there := 3 - here
-			// Where the beacon says it is: a socket of the test's own, to see what is sent there.
 			watch, err := net.make_bound_udp_socket(net.IP4_Loopback, 0)
 			testing.expect(t, err == nil)
 			defer net.close(watch)
 			nbio.set_socket_option(watch, .Receive_Timeout, time.Duration(200 * time.Millisecond))
 			bound, _ := net.bound_endpoint(watch)
-			// As a process gone without a word looks from here: what the link sends goes to a socket nobody reads, and
-			// nothing comes back on it. Both ends are turned away, for the other is still running, and anything it sent
-			// that arrived would be taken for an answer and turn this end back to it (peer_heard). Until nothing still on
-			// its way between them has undone either.
 			void, verr := net.make_bound_udp_socket(net.IP4_Loopback, 0)
 			testing.expect(t, verr == nil)
 			defer net.close(void)
@@ -137,10 +123,9 @@ a_device_started_again_is_found_again :: proc(t: ^testing.T) {
 					if turned {
 						break
 					}
-					world_run(&w, proc(_: ^World, _: rawptr) -> bool {return false}, nil, 200 * time.Millisecond) // what is on its way, heard
+					world_run(&w, proc(_: ^World, _: rawptr) -> bool {return false}, nil, 200 * time.Millisecond)
 				}
 				testing.expect(t, turned, "the link stays turned away")
-				// The other says something now, as a running process may at any time: it is not heard here.
 				for x in w.hosts[there].udp.links {
 					if x.device == w.keys[here].device && x.link != nil {
 						pipe.link_poke(x.link)

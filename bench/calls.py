@@ -1,4 +1,4 @@
-"""What a call's round trip costs, by the way it goes: python3 bench/calls.py [options], run by ./x bench calls.
+DESCRIPTION = """What a call's round trip costs, by the way it goes: python3 bench/calls.py [options], run by ./x bench calls.
 
 Each a call made and answered whole: its first message (--sizes bytes, 16 and 4 KiB) sent, said back by whoever answers,
 and both ends ended; one after another, each timed, --calls of them (10,000) once 1,000 have warmed the way; and as many
@@ -29,7 +29,6 @@ EXE = ".exe" if os.name == "nt" else ""
 ZSPD = os.environ.get("ZSPD", os.path.join(ROOT, "build", "zspd-bench" + EXE))
 CALLS = os.environ.get("BENCH_CALLS", os.path.join(ROOT, "build", "bench-calls" + EXE))
 
-# The user's targets for a call's round trip, in µs: (least, most).
 TARGETS = {"inproc": (1, 10), "socket": (10, 50), "relay": (100, 150)}
 
 procs = []
@@ -37,8 +36,6 @@ PERF = os.environ.get("PERF", "perf")
 
 
 class Perf:
-    """With --perf: perf stat and perf record attached to each process of the row measured, from its start to its end."""
-
     def __init__(self):
         self.on, self.runs = False, []
 
@@ -50,10 +47,9 @@ class Perf:
         stat = subprocess.Popen(["sudo", "-n", PERF, "stat", "-x,", "-o", out + ".stat", "-e", events, "-p", str(pid)], stderr=subprocess.DEVNULL)
         record = subprocess.Popen(["sudo", "-n", PERF, "record", "-q", "-F", "4999", "-o", out + ".data", "-p", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.runs.append((name, out, stat, record))
-        time.sleep(0.3)  # attached before anything is asked of it
+        time.sleep(0.3)
 
     def report(self, calls):
-        """Once every process has ended, which ends what is attached to it."""
         for name, out, stat, record in self.runs:
             stat.wait(60)
             record.wait(60)
@@ -63,7 +59,7 @@ class Perf:
                     parts = line.strip().split(",")
                     if len(parts) > 2 and parts[0] and parts[0][0].isdigit():
                         counts[parts[2]] = float(parts[0])
-            cpu = counts.get("task-clock", 0) * 1e3 / calls  # ms to µs
+            cpu = counts.get("task-clock", 0) * 1e3 / calls
             print(
                 f"\n  {name}: {cpu:.2f} µs of CPU a call, {counts.get('context-switches', 0) / calls:.2f} context switches, "
                 f"{counts.get('raw_syscalls:sys_enter', 0) / calls:.2f} system calls"
@@ -120,8 +116,6 @@ class Node:
 
 
 class Workerd:
-    """The relay on Durable Objects, under workerd, as tests/end_to_end.py's Cloud runs it."""
-
     def __init__(self, root, cpu=None):
         self.root, self.cpu = root, cpu
 
@@ -155,7 +149,6 @@ def end(p):
 
 
 def calls(*args, cpu=None, row=""):
-    """Runs bench-calls, and gives back the rows it says: only the one named `row`, if one is."""
     p = subprocess.Popen(pinned([CALLS, *args], cpu), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "BENCH_CALLS_ONLY": row})
     perf.attach("caller", p.pid)
     out, err = p.communicate(timeout=900)
@@ -256,7 +249,7 @@ def table(rows):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--calls", type=int, default=10000)
     ap.add_argument("--window", type=int, default=32)
     ap.add_argument("--sizes", default="16+4096")
@@ -298,7 +291,6 @@ def main():
             end(p)
         if args.perf:
             table(rows)
-            # Each process made or passed on every call: its own, the warming 1,000, and the one or two that find the way.
             perf.report(args.calls + 1001)
             return
     finally:

@@ -9,13 +9,11 @@ import "core:testing"
 import "core:time"
 import "../zsp"
 
-// A client that asks, believes what it is told, and is held against the cells.
-
 @(private)
 Client :: struct {
 	session: ^zsp.Session,
 	answers: map[u64]Told,
-	cells:   map[zsp.Id]map[zsp.Stamp][]byte, // as they came
+	cells:   map[zsp.Id]map[zsp.Stamp][]byte,
 }
 
 @(private)
@@ -91,7 +89,6 @@ client_hear :: proc(t: ^testing.T, c: ^Client) {
 	zsp.session_sent(c.session, len(out))
 }
 
-// Hears all there is, and, where that shows it to have fallen behind, what is then said again.
 @(private)
 client_hear_out :: proc(t: ^testing.T, c: ^Client, f: ^Finder) {
 	for {
@@ -155,7 +152,6 @@ client_ask :: proc(t: ^testing.T, c: ^Client, id: u64, question: []byte, type :=
 	testing.expect(t, zsp.session_input(c.session, w[:]))
 }
 
-// A question that can only hold where a column has one value, newest first.
 @(private)
 ask_value_turned :: proc(w: ^World) -> []byte {
 	out := make([dynamic]byte, context.temp_allocator)
@@ -182,7 +178,6 @@ ask_value_turned :: proc(w: ^World) -> []byte {
 	return out[:]
 }
 
-// A client that falls behind is told everything again, and one that may no longer read is told that.
 @(test)
 those_behind_are_told_again :: proc(t: ^testing.T) {
 	state := rand.create(77)
@@ -219,7 +214,6 @@ those_behind_are_told_again :: proc(t: ^testing.T) {
 				testing.expectf(t, has && string(got) == string(cell.body), "round %d", round)
 			}
 		}
-		// Many more changes than are remembered, to rows that are on the screen and stay there.
 		for _ in 0 ..< 200 {
 			id := rand.choice(c.answers[1].ids[:])
 			v := make([]byte, 8, context.temp_allocator)
@@ -234,7 +228,6 @@ those_behind_are_told_again :: proc(t: ^testing.T) {
 	testing.expect(t, c.answers[1].flags == 2 && len(f.live) == 0)
 }
 
-// Rows come and go while they are still being gone over; what is gone is not found once they have been.
 @(test)
 what_goes_meanwhile_is_gone :: proc(t: ^testing.T) {
 	state := rand.create(78)
@@ -278,7 +271,6 @@ what_goes_meanwhile_is_gone :: proc(t: ^testing.T) {
 	}
 }
 
-// Holds what a client was last told, and what it was sent, against the cells.
 @(private)
 answer_check :: proc(t: ^testing.T, w: ^World, f: ^Finder, c: ^Client, id: u64, question: []byte, flags := u8(1)) -> bool {
 	q, _ := query_parse(question)
@@ -297,7 +289,6 @@ answer_check :: proc(t: ^testing.T, w: ^World, f: ^Finder, c: ^Client, id: u64, 
 	page := query_page(s, &q, &rows)
 	told := &c.answers[id]
 	good := told != nil && told.flags == flags && told.total == rows.count && len(told.ids) == len(page)
-	// How well rows answer turns on all that is said anywhere; an answer is not shuffled for that.
 	ranked := false
 	for o in q.order {
 		ranked ||= o.by == .Relevance
@@ -314,7 +305,6 @@ answer_check :: proc(t: ^testing.T, w: ^World, f: ^Finder, c: ^Client, id: u64, 
 		fmt.println("question", id, q.where_)
 		return false
 	}
-	// And the client has the rows it is shown, as they are.
 	for row in told.ids {
 		scan := zsp.row_scan(&w.node.store, row)
 		for cell in zsp.row_next(&w.node.store, &scan) {
@@ -384,7 +374,7 @@ answers_stay_true :: proc(t: ^testing.T) {
 				}
 			}
 			if rand.int_max(3) == 0 {
-				client_hear(t, &c) // in the middle
+				client_hear(t, &c)
 			}
 			if rand.int_max(8) == 0 {
 				world_rename(t, &w)
@@ -400,7 +390,6 @@ answers_stay_true :: proc(t: ^testing.T) {
 			}
 			client_hear_out(t, &c, &f)
 			if rand.int_max(3) == 0 {
-				// Asked once: answered, with what was written just before, and that is all.
 				q := ask(&w) if rand.int_max(2) == 0 else ask_value_turned(&w)
 				world_write(t, &w)
 				before := len(f.live)
@@ -422,7 +411,6 @@ answers_stay_true :: proc(t: ^testing.T) {
 				finder_run(&f)
 				client_hear_out(t, &c, &f)
 			}
-			// Live text is asked for wherever a row is shown, and nowhere once none is.
 			wanted := 0
 			for l in f.live {
 				wanted += len(l.lives)
@@ -453,7 +441,6 @@ answers_stay_true :: proc(t: ^testing.T) {
 	}
 }
 
-// Passes some bytes each way along a link, if there is one.
 @(private)
 link_pass :: proc(t: ^testing.T, link: [2]^zsp.Session, budget: int) -> (busy: bool) {
 	for from, i in link {
@@ -478,7 +465,6 @@ link_make :: proc(p, w: ^World) -> [2]^zsp.Session {
 	return {zsp.session_open(&p.node, .Peer, true, w.keys.device), zsp.session_open(&w.node, .Peer, false, p.keys.device)}
 }
 
-// Until nobody has anything more to say.
 @(private)
 link_settle :: proc(t: ^testing.T, link: [2]^zsp.Session, f, g: ^Finder) -> bool {
 	rounds := 0
@@ -495,7 +481,6 @@ link_settle :: proc(t: ^testing.T, link: [2]^zsp.Session, f, g: ^Finder) -> bool
 	return true
 }
 
-// A partial replica that has a full one answer, over a link that comes and goes.
 @(test)
 questions_are_passed_on :: proc(t: ^testing.T) {
 	SEEDS :: #config(ZSP_FIND_SEEDS, 6)
@@ -511,7 +496,7 @@ questions_are_passed_on :: proc(t: ^testing.T) {
 		pages: [3]Memory_Disk
 		finder_open(&f, &w.node, memory_disk(&pages[0]), w.secret)
 		finder_open(&g, &p.node, memory_disk(&pages[1]), p.secret)
-		finder_open(&own, &p.node, memory_disk(&pages[2]), p.secret) // looks on
+		finder_open(&own, &p.node, memory_disk(&pages[2]), p.secret)
 		f.settled = true
 		elsewhere := client_open(&w, &f)
 		c := client_open(&p, &g)
@@ -571,7 +556,6 @@ questions_are_passed_on :: proc(t: ^testing.T) {
 				world_write(t, &w)
 			}
 			if told := c.answers[u64(rand.int_max(4))]; link[0] != nil && len(told.ids) > 0 && rand.int_max(2) == 0 {
-				// Something is written here about what is shown.
 				id := rand.choice(told.ids[:])
 				if _, dead := zsp.row_grave(&p.node.store, id); !dead {
 					testing.expect(t, zsp.node_write(&p.node, {{id, 16, .Value, zsp.node_stamp(&p.node), transmute([]byte)rand.choice(NAMES)}}))
@@ -627,7 +611,6 @@ questions_are_passed_on :: proc(t: ^testing.T) {
 					return
 				}
 			}
-			// Nothing is wanted but what is shown, and no call goes on that nobody needs.
 			wanted, calls := 0, 0
 			for l in g.live {
 				wanted += len(l.far.keys)
@@ -659,7 +642,6 @@ questions_are_passed_on :: proc(t: ^testing.T) {
 	}
 }
 
-// With nobody to ask, an answer is what is held here, and says that it is.
 @(private)
 answer_check_here :: proc(t: ^testing.T, p: ^World, own: ^Finder, c: ^Client, id: u64, question: []byte, flags := u8(0)) -> bool {
 	q, _ := query_parse(question)
@@ -677,7 +659,6 @@ answer_check_here :: proc(t: ^testing.T, p: ^World, own: ^Finder, c: ^Client, id
 	return !testing.failed(t)
 }
 
-// What is passed on is as much as it is, to whoever will have it, for as long as it may be.
 @(test)
 questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 	state := rand.create(91)
@@ -711,7 +692,7 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 		}
 	}
 	for &x in w.node.roster.members {
-		testing.expect(t, .Call not_in zsp.member_rights(&x, 1)) // to read is enough
+		testing.expect(t, .Call not_in zsp.member_rights(&x, 1))
 	}
 	p.node.now = w.node.now
 	place :: proc(w: ^World, order: u64) -> (id: zsp.Id) {
@@ -728,7 +709,6 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 	for i in 0 ..< 1500 {
 		place(&w, u64(i))
 	}
-	// A thousand of them, the newest first; and in another, what refers to something in another scope.
 	q := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&q, 1)
 	append(&q, u8(Op.All), 1, 2, 1, 0, 0)
@@ -742,7 +722,6 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 	client_ask(t, &c, 1, q[:])
 	client_ask(t, &c, 2, joined[:])
 
-	// Nobody will, yet.
 	testing.expect(t, link_settle(t, link, &f, &g))
 	client_hear_out(t, &c, &g)
 	testing.expect(t, c.answers[1].flags == 0 && len(f.live) == 0 && len(w.node.calls) == 0)
@@ -755,7 +734,6 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 	client_hear_out(t, &c, &g)
 	testing.expect(t, answer_check(t, &w, &f, &c, 1, q[:]) && answer_check(t, &w, &f, &c, 2, joined[:]))
 
-	// Again and again, so that it comes to far more than may be said unasked.
 	for i in 0 ..< 60 {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		place(&w, 5000 + u64(i))
@@ -766,7 +744,6 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 			return
 		}
 	}
-	// And while nobody listens, which is made up for when somebody does.
 	for i in 0 ..< 20 {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		place(&w, 6000 + u64(i))
@@ -779,7 +756,6 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.answers[1].total, 1580)
 	testing.expect(t, answer_check(t, &w, &f, &c, 1, q[:]))
 
-	// A roster that takes nothing away ends nothing; one that does ends what turned on it.
 	change :: proc(t: ^testing.T, w, p: ^World, revoke: bool) {
 		d := zsp.draft_from(&w.node.roster, max(w.node.clock, w.node.now << 16))
 		if revoke {
@@ -798,13 +774,12 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 	testing.expect(t, len(w.node.calls) == 2 && c.answers[2].flags == 1)
 	change(t, &w, &p, true)
 	finder_run(&f)
-	testing.expect(t, len(f.live) == 1 && len(w.node.calls) == 1) // though the other has yet to hear
+	testing.expect(t, len(f.live) == 1 && len(w.node.calls) == 1)
 	testing.expect(t, link_settle(t, link, &f, &g))
 	client_hear_out(t, &c, &g)
 	testing.expect(t, c.answers[2].flags == 2)
 	testing.expect(t, answer_check(t, &w, &f, &c, 1, q[:]))
 
-	// Who answered does so no more, and says so.
 	finder_close(&f)
 	finder_open(&f, &w.node, memory_disk(&pages[0]), w.secret)
 	testing.expect(t, link_settle(t, link, &f, &g))
@@ -812,7 +787,6 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 	testing.expect(t, c.answers[1].flags == 0 && len(w.node.calls) == 0 && len(p.node.calls) == 0)
 }
 
-// The words of a column are read afresh while a question is asked of them, and rows change meanwhile.
 @(test)
 words_renewed_beneath_a_question :: proc(t: ^testing.T) {
 	state := rand.create(93)
@@ -870,9 +844,6 @@ words_renewed_beneath_a_question :: proc(t: ^testing.T) {
 				fmt.println("round", round)
 				return
 			}
-			// The words are read afresh once more than DEAD texts are gone and more than live: which at DEAD as ./x
-			// test builds it (8) these rows do every few rounds, and at DEAD as nodes have it (4096) seldom if ever.
-			// So they are read afresh here too, now and then, as a column grown that dead would be, whatever DEAD is.
 			if g := f.live[0].q.where_.held; g != nil && g.filling == nil && rand.int_max(3) == 0 {
 				words_renew(g)
 			}
@@ -881,8 +852,6 @@ words_renewed_beneath_a_question :: proc(t: ^testing.T) {
 	testing.expect(t, renewed > 5)
 }
 
-// And where they are read afresh, and all of it done, within one go at what changed, what changed is judged once they
-// are: not against the column while it is empty.
 @(test)
 words_renewed_at_once :: proc(t: ^testing.T) {
 	state := rand.create(94)
@@ -936,8 +905,6 @@ words_renewed_at_once :: proc(t: ^testing.T) {
 	}
 }
 
-// And so of a question that joins another scope, where only that one changes: what it joins is read again, and the
-// question is answered afresh once it is, not judged meanwhile against what is being made.
 @(test)
 joined_words_renewed_at_once :: proc(t: ^testing.T) {
 	state := rand.create(96)
@@ -979,7 +946,7 @@ joined_words_renewed_at_once :: proc(t: ^testing.T) {
 	write(t, &w, parent, 17, to[:])
 	q := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&q, 1)
-	append(&q, u8(Op.Ref), u8(Kind.Id), 17, 0, 2) // whose 17 is a row of scope 2
+	append(&q, u8(Op.Ref), u8(Kind.Id), 17, 0, 2)
 	append(&q, u8(Op.Match), u8(Kind.Words), 20, 0, 0, 0, 5)
 	append(&q, "apple")
 	append(&q, 0, 0, 0, 50, 0)
@@ -1004,7 +971,6 @@ joined_words_renewed_at_once :: proc(t: ^testing.T) {
 	}
 }
 
-// What is dear to answer is answered no more often than it is worth, but is in the end.
 @(test)
 dear_answers_are_paced :: proc(t: ^testing.T) {
 	state := rand.create(95)
@@ -1030,7 +996,6 @@ dear_answers_are_paced :: proc(t: ^testing.T) {
 	finder_run(&f)
 	client_hear_out(t, &c, &f)
 	testing.expect(t, answer_check(t, &w, &f, &c, 1, q) && f.wake == nil)
-	// As if it had been dear: not again for an hour, however slowly the writes go here.
 	l := f.live[0]
 	l.due = time.tick_add(time.tick_now(), time.Hour)
 	for _ in 0 ..< 20 {
@@ -1039,15 +1004,12 @@ dear_answers_are_paced :: proc(t: ^testing.T) {
 	finder_run(&f)
 	client_hear_out(t, &c, &f)
 	testing.expect(t, c.answers[1].total == 0 && f.wake == l.due)
-	// And the hour gone by, as the host would wake it then.
 	l.due = time.tick_now()
 	finder_run(&f)
 	client_hear_out(t, &c, &f)
 	testing.expect(t, answer_check(t, &w, &f, &c, 1, q) && f.wake == nil)
 }
 
-// A question asked again for another part of the same, or by another, is not gone over again, nor are its rows
-// said again.
 @(test)
 what_is_known_is_not_found_again :: proc(t: ^testing.T) {
 	state := rand.create(97)
@@ -1093,7 +1055,7 @@ what_is_known_is_not_found_again :: proc(t: ^testing.T) {
 	clear(&c.cells)
 	shown := slice.clone(c.answers[1].ids[:], context.temp_allocator)
 	for id in shown {
-		c.cells[id] = {} // as good as held
+		c.cells[id] = {}
 	}
 	testing.expect(t, before == 5)
 	client_hear_out(t, &c, &f)
@@ -1107,7 +1069,6 @@ what_is_known_is_not_found_again :: proc(t: ^testing.T) {
 	}
 }
 
-// A roster that says someone had no right to what they wrote takes it out of every replica, and out of the answers.
 @(test)
 what_a_roster_takes_is_not_answered :: proc(t: ^testing.T) {
 	state := rand.create(99)
@@ -1189,8 +1150,6 @@ what_a_roster_takes_is_not_answered :: proc(t: ^testing.T) {
 	}
 }
 
-// A partial replica that can watch no more answers of what it holds, rather than wait for ever for rows it could not
-// ask for; and what it let go of after is only what it had asked for, not what another question had.
 @(test)
 what_cannot_be_watched_is_not_waited_for :: proc(t: ^testing.T) {
 	state := rand.create(111)
@@ -1231,7 +1190,7 @@ what_cannot_be_watched_is_not_waited_for :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, link_settle(t, link, &f, &g))
-	few := []byte{1, 0, 1, 2, 1, 0, 0, 5, 0} // the newest five
+	few := []byte{1, 0, 1, 2, 1, 0, 0, 5, 0}
 	client_ask(t, &c, 1, few)
 	testing.expect(t, link_settle(t, link, &f, &g))
 	client_hear_out(t, &c, &g)
@@ -1241,11 +1200,11 @@ what_cannot_be_watched_is_not_waited_for :: proc(t: ^testing.T) {
 		k := zsp.Key{1 << 32 | 99, u64(i), 0, 0, 0}
 		testing.expect(t, zsp.session_wants(filler.session, k, zsp.key_next(k), true))
 	}
-	all := []byte{1, 8, 1, 16, 0, 1, 2, 1, 0, 0, 50, 0} // every one with a value, newest first
+	all := []byte{1, 8, 1, 16, 0, 1, 2, 1, 0, 0, 50, 0}
 	client_ask(t, &c, 2, all, FETCH)
 	testing.expect(t, link_settle(t, link, &f, &g))
 	client_hear_out(t, &c, &g)
-	testing.expect_value(t, c.answers[2].flags, 32) // what is held, and not said to be settled: it is not all there is
+	testing.expect_value(t, c.answers[2].flags, 32)
 	zsp.session_close(filler.session)
 	testing.expect_value(t, len(p.node.interests), held)
 	unask := make([dynamic]byte, context.temp_allocator)
@@ -1257,8 +1216,6 @@ what_cannot_be_watched_is_not_waited_for :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(p.node.interests), held)
 }
 
-// A question asked again, as when it is moved, holds what was watched of its answer from afar only while another is
-// asked to put it right: with nobody to ask, or nobody to be asked now that this holds everything, it is let go of.
 @(test)
 moved_questions_let_go_of_what_nobody_answers :: proc(t: ^testing.T) {
 	for round in 0 ..< 2 {
@@ -1296,25 +1253,25 @@ moved_questions_let_go_of_what_nobody_answers :: proc(t: ^testing.T) {
 			}
 		}
 		testing.expect(t, link_settle(t, link, &f, &g))
-		client_ask(t, &c, 1, []byte{1, 0, 1, 2, 1, 0, 0, 5, 0}) // the newest five
+		client_ask(t, &c, 1, []byte{1, 0, 1, 2, 1, 0, 0, 5, 0})
 		testing.expect(t, link_settle(t, link, &f, &g))
 		client_hear_out(t, &c, &g)
 		testing.expectf(t, 1 in c.answers && c.answers[1].flags & 1 != 0 && len(c.answers[1].ids) > 0, "%v", c.answers[1] if 1 in c.answers else Told{})
 		shown := len(c.answers[1].ids)
 		watched :: proc(p: ^World, c: ^Client) -> (n: int) {
 			for it in p.node.interests {
-				n += 1 if it.session == c.session.id && it.watch.id == max(u64) && it.watch.data else 0 // in what an answer shows
+				n += 1 if it.session == c.session.id && it.watch.id == max(u64) && it.watch.data else 0
 			}
 			return
 		}
-		testing.expect_value(t, watched(&p, &c), shown) // each of them, until it is held
+		testing.expect_value(t, watched(&p, &c), shown)
 		if round == 0 {
-			zsp.session_close(link[0]) // nobody is left to ask
+			zsp.session_close(link[0])
 			zsp.session_close(link[1])
 		} else {
-			g.settled = true // nor need anyone be
+			g.settled = true
 		}
-		client_ask(t, &c, 1, []byte{1, 0, 1, 2, 1, 0, 100, 5, 0}) // moved past them all
+		client_ask(t, &c, 1, []byte{1, 0, 1, 2, 1, 0, 100, 5, 0})
 		for _ in 0 ..< 10 {
 			if round == 1 {
 				link_pass(t, link, max(int))
@@ -1325,7 +1282,7 @@ moved_questions_let_go_of_what_nobody_answers :: proc(t: ^testing.T) {
 		client_hear_out(t, &c, &g)
 		testing.expectf(t, watched(&p, &c) == 0, "round %d: %d watched still", round, watched(&p, &c))
 		if round == 1 {
-			testing.expect_value(t, len(p.node.calls), 0) // and the call that answered it is over
+			testing.expect_value(t, len(p.node.calls), 0)
 			zsp.session_close(link[0])
 			zsp.session_close(link[1])
 		}
@@ -1335,8 +1292,6 @@ moved_questions_let_go_of_what_nobody_answers :: proc(t: ^testing.T) {
 @(private, thread_local)
 phantoms_said, phantoms_unsound: int
 
-// A Fetch whose answer from afar is given up on, as one that names a row where a full replica says there is none, or
-// one that is no answer at all, asks another that can answer it, there and then: it is not answered with what is held while one can be asked.
 @(test)
 a_fetch_given_up_on_asks_another :: proc(t: ^testing.T) {
 	for round in 0 ..< 2 {
@@ -1403,14 +1358,13 @@ a_fetch_given_up_on_asks_another :: proc(t: ^testing.T) {
 			zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0}})
 		}
 		good.node.host.authenticate, p.node.host.authenticate, liar.host.authenticate = accept, accept, accept
-		// One answers at once with a row that is nowhere.
 		phantoms_said, phantoms_unsound = 0, round
 		liar.host.questions = {
 			data = &liar,
 			called = proc(data: rawptr, call: u64, _: zsp.Key32, _: zsp.Scope, _: []byte) {
 				phantoms_said += 1
 				out := make([dynamic]byte, context.temp_allocator)
-				append(&out, 1 if phantoms_unsound == 0 else 9) // or what is no answer at all
+				append(&out, 1 if phantoms_unsound == 0 else 9)
 				zsp.write_varint(&out, 1)
 				zsp.write_varint(&out, 0)
 				zsp.write_varint(&out, 1)
@@ -1447,7 +1401,7 @@ a_fetch_given_up_on_asks_another :: proc(t: ^testing.T) {
 		client_ask(t, &c, 1, []byte{1, 0, 0, 0, 0, 50, 0}, FETCH)
 		turn(t, {lying, link}, &f, &g)
 		client_hear_out(t, &c, &g)
-		testing.expectf(t, phantoms_said == 1, "the one that names what is nowhere was asked %d times", phantoms_said) // first, as it was first reached
+		testing.expectf(t, phantoms_said == 1, "the one that names what is nowhere was asked %d times", phantoms_said)
 		testing.expectf(t, 1 in c.answers && c.answers[1].flags & 1 != 0 && c.answers[1].total == 3 && len(c.answers[1].ids) == 3, "%v", c.answers[1] if 1 in c.answers else Told{})
 	}
 }
@@ -1455,7 +1409,6 @@ a_fetch_given_up_on_asks_another :: proc(t: ^testing.T) {
 @(private, thread_local)
 far_called: u64
 
-// An answer from afar that names a row where a full replica says there is none is no answer: what is here is.
 @(test)
 rows_said_to_be_where_none_is_are_not_waited_for :: proc(t: ^testing.T) {
 	state := rand.create(113)
@@ -1473,7 +1426,6 @@ rows_said_to_be_where_none_is_are_not_waited_for :: proc(t: ^testing.T) {
 			zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0}})
 		}
 	}
-	// It answers, at once, with a row that is nowhere.
 	w.node.host.questions = {
 		data = &w.node,
 		called = proc(data: rawptr, call: u64, _: zsp.Key32, _: zsp.Scope, _: []byte) {
@@ -1508,7 +1460,6 @@ rows_said_to_be_where_none_is_are_not_waited_for :: proc(t: ^testing.T) {
 	}
 	client_hear_out(t, &c, &g)
 	testing.expectf(t, 1 in c.answers && c.answers[1].flags & 1 == 0, "%v", c.answers[1] if 1 in c.answers else Told{})
-	// One that stays is put right by the next answer, which is taken: what is here is said meanwhile.
 	client_ask(t, &c, 2, []byte{1, 0, 0, 0, 0, 50, 0})
 	for _ in 0 ..< 100 {
 		link_pass(t, link, max(int))
@@ -1527,7 +1478,6 @@ rows_said_to_be_where_none_is_are_not_waited_for :: proc(t: ^testing.T) {
 	testing.expectf(t, 2 in c.answers && c.answers[2].flags & 1 != 0 && c.answers[2].total == 0, "%v", c.answers[2] if 2 in c.answers else Told{})
 }
 
-// Pages that are not what was last written are known not to be, and the answers are right all the same.
 @(test)
 pages_are_believed_only_if_they_are :: proc(t: ^testing.T) {
 	state := rand.create(101)
@@ -1567,7 +1517,7 @@ pages_are_believed_only_if_they_are :: proc(t: ^testing.T) {
 		}
 		#assert(offset_of(Past, pages) == 0)
 		clean: Memory_Disk
-		own: Finder // looks on
+		own: Finder
 		finder_open(&own, &w.node, memory_disk(&clean), w.secret)
 		defer {
 			finder_close(&own)
@@ -1598,16 +1548,15 @@ pages_are_believed_only_if_they_are :: proc(t: ^testing.T) {
 					world_write(t, &w)
 				}
 				if rand.int_max(3) == 0 && len(past.was) > 0 {
-					// Somebody else has been at it.
 					for _ in 0 ..< 1 + step {
 						at := rand.choice(past.was[:])
 						if past.pages.pages[at.no] == nil {
 							continue
 						}
 						switch rand.int_max(4) {
-						case 0: // what it once was
+						case 0:
 							past.pages.pages[at.no]^ = at.bytes
-						case 1: // what another was
+						case 1:
 							if pg, ok := past.pages.pages[at.no / 2 + 1]; ok {
 								pg^ = at.bytes
 							}
@@ -1642,7 +1591,6 @@ pages_are_believed_only_if_they_are :: proc(t: ^testing.T) {
 	}
 }
 
-// What another node says in a call is not believed for saying it.
 @(test)
 answers_from_afar_are_sound :: proc(t: ^testing.T) {
 	state := rand.create(103)
@@ -1701,7 +1649,6 @@ answers_from_afar_are_sound :: proc(t: ^testing.T) {
 		case 2:
 			append(&bad, 0, 0, 0, 0, 1, 1)
 		case 3, 4, 5:
-			// A value, where there is none to a sum; one that is too short; and one row by two keys.
 			append(&bad, 1, 2, 0, 2 if round == 5 else 0)
 			if round == 5 {
 				k := l.far.keys[0]
@@ -1749,7 +1696,6 @@ answers_from_afar_are_sound :: proc(t: ^testing.T) {
 		call := l.far.call
 		finder_flow(&g, call, .Data, bad[:])
 		finder_run(&g)
-		// Nothing is passed on that the client could not read, or that says what only its own node may.
 		client_hear_out(t, &c, &g)
 		flags := c.answers[1].flags
 		testing.expect(t, flags == 0 || flags == 1 || flags == 8)
@@ -1767,7 +1713,6 @@ answers_from_afar_are_sound :: proc(t: ^testing.T) {
 			client_hear_out(t, &c, &g)
 		}
 	}
-	// And the next that is sound is taken.
 	for id in 0 ..< 2 {
 		_ = id
 		clear(&l.far.tried)
@@ -1778,7 +1723,6 @@ answers_from_afar_are_sound :: proc(t: ^testing.T) {
 	testing.expect(t, answer_check(t, &w, &f, &c, 1, q[:]))
 }
 
-// A remote peer's counts that exceed 2^53 - 1 are refused before far_say can forward them to local clients.
 @(test)
 far_answer_refuses_unsafe_counts :: proc(t: ^testing.T) {
 	state := rand.create(104)
@@ -1826,14 +1770,14 @@ far_answer_refuses_unsafe_counts :: proc(t: ^testing.T) {
 
 	make_answer :: proc(total, first, count: u64) -> []byte {
 		b := make([dynamic]byte, context.temp_allocator)
-		append(&b, 1) // settled
+		append(&b, 1)
 		zsp.write_varint(&b, total)
 		zsp.write_varint(&b, first)
-		zsp.write_varint(&b, 0) // 0 rows
-		zsp.write_varint(&b, 1) // 1 total (Facet)
-		append(&b, 1) // some
-		resize(&b, len(b) + 8) // f64 number
-		zsp.write_varint(&b, 1) // 1 facet
+		zsp.write_varint(&b, 0)
+		zsp.write_varint(&b, 1)
+		append(&b, 1)
+		resize(&b, len(b) + 8)
+		zsp.write_varint(&b, 1)
 		zsp.write_varint(&b, count)
 		zsp.write_bytes(&b, transmute([]byte)string("ok"))
 		return b[:]
@@ -1842,10 +1786,10 @@ far_answer_refuses_unsafe_counts :: proc(t: ^testing.T) {
 	MAX_SAFE :: u64(1 << 53) - 1
 	TOO_BIG :: u64(1 << 53)
 	cases := [][4]u64{
-		{TOO_BIG, 0, 1, 1},       // total >= 2^53 refused
-		{0, TOO_BIG, 1, 1},       // first >= 2^53 refused
-		{1, 0, TOO_BIG, 1},       // facet count >= 2^53 refused
-		{MAX_SAFE, MAX_SAFE, MAX_SAFE, 0}, // 2^53 - 1 accepted
+		{TOO_BIG, 0, 1, 1},
+		{0, TOO_BIG, 1, 1},
+		{1, 0, TOO_BIG, 1},
+		{MAX_SAFE, MAX_SAFE, MAX_SAFE, 0},
 	}
 	for tc, i in cases {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -1864,7 +1808,6 @@ far_answer_refuses_unsafe_counts :: proc(t: ^testing.T) {
 	}
 }
 
-// An answer that would be longer than one may be is not one; nor does what has grown stop what is passed on.
 @(test)
 answers_are_not_too_long :: proc(t: ^testing.T) {
 	state := rand.create(105)
@@ -1927,12 +1870,10 @@ answers_are_not_too_long :: proc(t: ^testing.T) {
 		client_hear_out(t, &c, &g)
 		client_hear_out(t, &near, &f)
 		if n < 200 {
-			// Each near twice the last that was said, and no less sure to come.
 			testing.expectf(t, c.answers[1].total == n + 1 && c.answers[1].flags == 1, "%d: %v", n, c.answers[1].total)
 		}
 	}
 	testing.expect(t, near.answers[1].flags == 4 && c.answers[1].flags & 5 != 1 && len(f.live) == 0)
-	// Nor is what is longest of all the death of anyone.
 	put(t, &w, 999, 60_000)
 	q2 := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&q2, 1)
@@ -1946,7 +1887,6 @@ answers_are_not_too_long :: proc(t: ^testing.T) {
 	finder_run(&f)
 	client_hear_out(t, &near, &f)
 	testing.expect(t, near.answers[2].flags == 4)
-	// What makes no sense is said to make none.
 	for bad in ([][]byte{
 		{1, u8(Op.Exists), u8(Kind.Words), 16, 0, 0, 0, 0, 1, 0},
 		{1, u8(Op.Range), u8(Kind.Words), 16, 0, 0, 0, 0, 0, 1, 0},
@@ -1961,7 +1901,6 @@ answers_are_not_too_long :: proc(t: ^testing.T) {
 	}
 }
 
-// Cells are forgotten while nothing is asked, and nothing but a number kept says so.
 @(test)
 what_is_forgotten_meanwhile_is_gone :: proc(t: ^testing.T) {
 	state := rand.create(107)
@@ -1990,7 +1929,6 @@ what_is_forgotten_meanwhile_is_gone :: proc(t: ^testing.T) {
 		zsp.session_close(c.session)
 		client_free(&c)
 		finder_close(&f)
-		// As when where they lay could not be read.
 		lost := w.rows[:0]
 		taken := make([dynamic]zsp.Id, context.temp_allocator)
 		for id, i in w.rows {
@@ -2023,7 +1961,6 @@ what_is_forgotten_meanwhile_is_gone :: proc(t: ^testing.T) {
 	}
 }
 
-// Rows are made while what was gone over is being put in order.
 @(test)
 what_comes_while_merging_is_there :: proc(t: ^testing.T) {
 	state := rand.create(109)
@@ -2079,8 +2016,6 @@ what_comes_while_merging_is_there :: proc(t: ^testing.T) {
 	}
 }
 
-// Rows go that nothing said had gone while a scope's rows were being put in order, and some of that was done: it is
-// begun again from nothing, and nothing of what was gone over before is there after.
 @(test)
 what_goes_while_merging_is_gone :: proc(t: ^testing.T) {
 	state := rand.create(110)
@@ -2104,8 +2039,6 @@ what_goes_while_merging_is_gone :: proc(t: ^testing.T) {
 		}
 		index_follow(&w.x)
 		s := index_want_scope(&w.x, 1)
-		// Put in order as runs of 64, whatever RUN is built as, so that one tree is laid down while the other's runs are
-		// still being read side by side; and gone over so many steps at most, rather than for ever.
 		for steps := 0; s.filling == nil || s.ids.root == 0; steps += 1 {
 			if !testing.expectf(t, steps < 10_000 && !index_step(&w.x, 1), "no step found one tree laid down and the other not") {
 				return
@@ -2128,7 +2061,6 @@ what_goes_while_merging_is_gone :: proc(t: ^testing.T) {
 	}
 }
 
-// The least id a scope's row may have is a row's as any other is, when the index is first made.
 @(test)
 the_first_row_there_can_be_is_found :: proc(t: ^testing.T) {
 	state := rand.create(112)
@@ -2153,7 +2085,6 @@ the_first_row_there_can_be_is_found :: proc(t: ^testing.T) {
 	check_index(t, &w)
 }
 
-// What cannot be synced is not made over and over; and what has fallen far behind is followed a little at a time.
 @(test)
 index_is_patient :: proc(t: ^testing.T) {
 	state := rand.create(111)
@@ -2178,7 +2109,7 @@ index_is_patient :: proc(t: ^testing.T) {
 		c := client_open(&w, &f)
 		client_ask(t, &c, 1, q)
 		if life == 2 {
-			testing.expect(t, len(f.x.scopes) > 0 && !f.x.tailing) // not all at once
+			testing.expect(t, len(f.x.scopes) > 0 && !f.x.tailing)
 		}
 		for !finder_run(&f) {
 		}
@@ -2200,7 +2131,6 @@ index_is_patient :: proc(t: ^testing.T) {
 			world_write(t, &w)
 		}
 	}
-	// And one with a page it cannot read is not opened as though it could.
 	x: Index
 	index_open(&x, &w.node, memory_disk(&pages), w.secret)
 	testing.expect(t, len(x.scopes) > 0)
@@ -2212,7 +2142,6 @@ index_is_patient :: proc(t: ^testing.T) {
 	index_close(&x)
 }
 
-// Texts are edited anywhere in them, a piece at a time, and what is kept of their words is what they come to.
 @(test)
 texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 	SEEDS :: #config(ZSP_FIND_SEEDS, 6)
@@ -2226,7 +2155,7 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 		Doc :: struct {
 			id:   zsp.Id,
 			text: zsp.Text,
-			held: [dynamic]zsp.Cell, // written elsewhere, and not here yet
+			held: [dynamic]zsp.Cell,
 		}
 		docs: [4]Doc
 		defer for &d in docs {
@@ -2268,7 +2197,6 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 						at := rand.int_max(n)
 						zsp.text_delete(&d.text, at, min(1 + rand.int_max(12), n - at), rand.uint64() | 1)
 					} else {
-						// Where a character begins, or anywhere: what is not text is read all the same.
 						zsp.text_insert(&d.text, rand.int_max(n + 1), transmute([]byte)rand.choice(PARTS), rand.uint64() | 1)
 					}
 				}
@@ -2278,13 +2206,12 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 					continue
 				}
 				edits += 1
-				// Some come late, after those that were written after them.
 				if rand.int_max(6) == 0 {
 					append(&d.held, zsp.Cell{d.id, 20, .Piece, stamp, slice.clone(body)})
 					continue
 				}
 				write(t, &w, {{d.id, 20, .Piece, stamp, body}})
-				if rand.int_max(4) == 0 { // in another text of it
+				if rand.int_max(4) == 0 {
 					b := make([dynamic]byte, context.temp_allocator)
 					zsp.write_u64(&b, rand.uint64() | 1)
 					append(&b, 1, 0, 0)
@@ -2300,7 +2227,7 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 				}
 			}
 			switch rand.int_max(25) {
-			case 4: // another piece by the name of one there is, and of before it
+			case 4:
 				d := &docs[rand.int_max(len(docs))]
 				scan := zsp.row_scan(&w.node.store, d.id, 20, 20)
 				for c in zsp.row_next(&w.node.store, &scan) {
@@ -2319,7 +2246,7 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 					}
 					break
 				}
-			case 2, 3: // what was written is gathered up
+			case 2, 3:
 				d := &docs[rand.int_max(len(docs))]
 				cells := make([dynamic]zsp.Cell, context.temp_allocator)
 				scan := zsp.row_scan(&w.node.store, d.id, 20, 20)
@@ -2335,12 +2262,12 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 					b.row, b.slot, b.stamp = d.id, 20, zsp.node_stamp(&w.node)
 					write(t, &w, {b})
 				}
-			case 0: // a text beneath it all
+			case 0:
 				d := &docs[rand.int_max(len(docs))]
 				if zsp.text_len(&d.text) == 0 && len(d.held) == 0 {
 					write(t, &w, {{d.id, 20, .Value, zsp.node_stamp(&w.node), transmute([]byte)string("grape fig")}})
 				}
-			case 1: // more than is remembered
+			case 1:
 				id := docs[0].id
 				for i in 0 ..< 80 {
 					write(t, &w, {{id, 16, .Value, zsp.node_stamp(&w.node), {byte(i)}}})
@@ -2348,9 +2275,8 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 			}
 			before := h.next_text
 			index_finish(&w.x)
-			again += max(int(h.next_text) - int(before), 0) // unless the words were all read again
+			again += max(int(h.next_text) - int(before), 0)
 			for hot in w.x.hot {
-				// What is kept open is what there is too.
 				r := Row{n = &w.node, id = hot.id}
 				bytes, _ := row_slot(&r, hot.slot)
 				kept := make([dynamic]byte, context.temp_allocator)
@@ -2358,7 +2284,6 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 				testing.expect(t, hot.level && string(kept[:]) == string(bytes))
 				opened += 1
 			}
-			// What is kept is what there is, and nothing else is.
 			s := index_scope(&w.x, 1)
 			for &k in q.where_.kids {
 				held := k.held

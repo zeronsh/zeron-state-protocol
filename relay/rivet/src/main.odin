@@ -1,15 +1,3 @@
-/*
-The relay as a program: it serves Rivet actors of the name zsp-relay, one for each space, to the engine it is told of.
-
-	RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=dev RELAY_SECRET=$(openssl rand -hex 32) \
-		RIVET_ENVOY_STATE=/var/lib/zsp-relay/envoy zsp-relay-rivet
-
-It says the relay's key, which devices pin, on its first line. With FRONT=host:port it also takes devices' connections
-itself, at ws://host:port, and passes them to the gateway with its own token (see ../relay/front.odin): the address
-spaces are given then, with no token in it. Who it serves is whoever presents ACCESS_TOKEN as their credential, or anyone
-if none is set: as relay/src/worker.js has it. Yours would check an account, a subscription, a JWT, in an Authenticate of
-its own (see ../relay). The rest of what it reads from its environment is said in README.md.
-*/
 package main
 
 import "core:crypto"
@@ -35,14 +23,13 @@ main :: proc() {
 	stop: net.TCP_Socket
 	stopping := false
 	if at != "" {
-		stop, stopping = relay.stop_signals() // before any thread is started
+		stop, stopping = relay.stop_signals()
 	}
 	secret, ok := relay.parse_key(os.get_env("RELAY_SECRET", context.allocator))
 	if !ok {
 		fmt.eprintln("RELAY_SECRET must be 64 hex digits: openssl rand -hex 32")
 		os.exit(2)
 	}
-	// Every space's disk in this process shares these budgets.
 	pool := sd.Pool{pages_most = relay.env_number("PAGES_KEPT"), blocks_most = relay.env_number("LOG_KEPT")}
 	c := relay.Config {
 		secret       = secret,
@@ -67,8 +54,6 @@ main :: proc() {
 		fmt.eprintln("say where the engine is: RIVET_ENDPOINT, and RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL as it wants them")
 		os.exit(2)
 	}
-	// The envoy's key and the actors it hosts, kept on this host's disk so that the process started after this one, were
-	// it killed, has them back at once: rivet reads RIVET_ENVOY_STATE itself, and refuses a file another process holds.
 	if config.state_path != "" {
 		log.infof("zsp-relay: the envoy's state in %s: a process started after this one is killed has its actors back at once", config.state_path)
 	} else {
@@ -95,9 +80,6 @@ main :: proc() {
 	}
 }
 
-// The actors, and the front beside them should there be one: until the engine has stopped them. The first line it says
-// is the relay's key, and where devices connect: where the front listens (FRONT may say port 0, for one the system
-// chooses).
 serve :: proc(registry: ^rivet.Registry, config: rivet.Config, front: relay.Front, fronted: bool) -> bool {
 	front := front
 	f: async.Task(async.Nothing)

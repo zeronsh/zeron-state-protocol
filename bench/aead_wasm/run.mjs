@@ -1,10 +1,7 @@
-// Builds aead.odin for js_wasm32, as the relay is built (with simd128 too, given "simd"), checks zsp's AEAD against
-// core's inside it, and times both: node bench/aead_wasm/run.mjs [simd]
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const simd = process.argv.includes("simd");

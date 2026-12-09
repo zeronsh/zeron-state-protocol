@@ -1,8 +1,3 @@
-// Questions, as values to be composed, and as the bytes a node reads: SPEC.md 15.
-//
-// A value is a number, a boolean, a string or bytes. A string is written as UTF-8, but for a column of row ids, where it
-// is a row's id in hex, written as its 16 bytes; bytes are written as they are.
-
 import * as codec from "./codec.ts";
 
 const BYTES = 1, FOLD = 2, NUMBER = 3, BOOL = 4, ID = 5, WORDS = 6, CREATED = 7, MODIFIED = 8, ORDER = 9, AUTHOR = 10;
@@ -14,14 +9,13 @@ export type Columns = { readonly [name: string]: { readonly slot: number; readon
 export type Value = number | boolean | string | Uint8Array;
 
 export type Match = {
-  readonly any?: boolean; // one of the words will do
-  readonly phrase?: boolean; // in a row
-  readonly prefix?: boolean; // the last may be only begun
-  readonly inside?: boolean; // they may be parts of words
-  readonly typos?: 0 | 1 | 2 | 3; // letters that may be wrong in each
+  readonly any?: boolean;
+  readonly phrase?: boolean;
+  readonly prefix?: boolean;
+  readonly inside?: boolean;
+  readonly typos?: 0 | 1 | 2 | 3;
 };
 
-// A condition: made by the functions of `where`, and put together with all, any and none.
 export type Where =
   | { readonly op: "all" | "any"; readonly of: readonly Where[] }
   | { readonly op: "none"; readonly where: Where }
@@ -45,31 +39,23 @@ export type Where =
     };
 
 export type TotalFunction = "sum" | "min" | "max" | "count" | "facet";
-// ["sum", column], or min, max, count; or ["facet", column, how many: 100].
 export type Total = readonly [fn: TotalFunction, column: string, top?: number];
 
 export type Question = {
   readonly scope: number;
   readonly table: Columns;
   readonly where?: Where;
-  // "best", "newest", "oldest", a column, "@list:" and a list's name, or one after a minus for the greatest first: in
-  // order of weight.
   readonly order?: readonly string[];
   readonly offset?: number;
-  readonly limit?: number; // 50
-  readonly fromEnd?: boolean; // offset and limit count back from the end
+  readonly limit?: number;
+  readonly fromEnd?: boolean;
   readonly totals?: { readonly [name: string]: Total };
 };
 
-// What a total is, in the order they will be answered in, and how to read its values.
-// What a total or a facet is read as: of a column of bytes, bytes.
 export type Read = number | boolean | string | Uint8Array;
 export type Told = { readonly name: string; readonly facet: boolean; readonly read: (value: Uint8Array) => Read };
 
-// A list's tag in a scope, 16 bytes as a binary string.
 export type Tag = (scope: number, list: string) => string;
-
-// ---------------------------------------------------------------- conditions
 
 function all(...of: Where[]): Where {
   return Object.freeze({ op: "all", of: Object.freeze(of) });
@@ -80,18 +66,15 @@ function any(...of: Where[]): Where {
 function none(where: Where): Where {
   return Object.freeze({ op: "none", where });
 }
-// A value that is this, whatever the case of text; and one of these.
 function is(column: string, value: Value): Where {
   return Object.freeze({ op: "is", column, value });
 }
 function among(column: string, values: readonly Value[]): Where {
   return Object.freeze({ op: "among", column, values: Object.freeze([...values]) });
 }
-// Byte for byte.
 function exactly(column: string, value: Value): Where {
   return Object.freeze({ op: "exactly", column, value });
 }
-// From one to the other, both included. Either may be undefined.
 function between(column: string, lo: Value | undefined, hi: Value | undefined): Where {
   return Object.freeze({ op: "between", column, lo, hi });
 }
@@ -116,11 +99,9 @@ function matches(column: string, text: string, how: Match = {}): Where {
 function inList(name: string): Where {
   return Object.freeze({ op: "list", name });
 }
-// Rows by id, in hex.
 function ids(of: readonly string[]): Where {
   return Object.freeze({ op: "ids", ids: Object.freeze([...of]) });
 }
-// That refers to a row of a scope that …, by a column of row ids; and that is referred to by so many that ….
 function refers(column: string, scope: number, to: Where, columns?: Columns): Where {
   return Object.freeze({ op: "refers", column, scope, to, columns });
 }
@@ -130,14 +111,10 @@ function referred(scope: number, column: string, by: Where, least = 1, most = In
 
 export const where = Object.freeze({ all, any, none, is, among, exactly, between, over, under, begins, contains, has, matches, inList, ids, refers, referred });
 
-// ---------------------------------------------------------------- as bytes
-
 type Writing = { w: codec.Writer; columns: Columns; tag: (list: string) => string; scopeTag: Tag };
 
 const KINDS: { readonly [is: string]: number } = { string: FOLD, text: FOLD, number: NUMBER, boolean: BOOL, id: ID, row: ID, bytes: BYTES };
 
-// A column, by its name in the table, "@created" and "@modified", or name.path into JSON, with what is wanted of it after
-// a colon, as in meta.size:number, where no value says: its slot, path, and what it is.
 type Found = { slot: number; path: string; is: string | undefined };
 
 function find(x: Writing, name: string): Found {
@@ -165,7 +142,6 @@ function kindOf(is: string | undefined, value: Value | undefined): number {
   return typeof value === "number" ? NUMBER : typeof value === "boolean" ? BOOL : FOLD;
 }
 
-// A column as written, read as a kind of value: which, and whether its values are row ids.
 type Written = { kind: number; ids: boolean };
 
 function column(x: Writing, name: string, value: Value | undefined, want?: number): Written {
@@ -186,7 +162,6 @@ function column(x: Writing, name: string, value: Value | undefined, want?: numbe
   return { kind, ids: is === "id" || is === "row" };
 }
 
-// A row's id, 32 hex digits, as its 16 bytes.
 function rowId(id: string): string {
   if (!/^[0-9a-f]{32}$/.test(id)) throw new Error(`${id} is no row id`);
   return codec.binaryFromHex(id);
@@ -209,7 +184,7 @@ function putValue(x: Writing, c: Written, value: Value): void {
     codec.putF64(x.w, value);
   } else if (kind === BOOL) {
     codec.putVarint(x.w, 1);
-    codec.putU8(x.w, value === false ? 0 : 1); // as Luau has it: anything but false is true
+    codec.putU8(x.w, value === false ? 0 : 1);
   } else {
     putText(x, value, c.ids);
   }
@@ -229,7 +204,7 @@ function putMany(x: Writing, op: number, of: readonly Where[]): void {
   for (const c of of) putWhere(x, c);
 }
 
-const MOST = codec.unhex("ffffffffffffffffff01"); // 2^64 − 1: no most at all
+const MOST = codec.unhex("ffffffffffffffffff01");
 
 function putWhere(x: Writing, c: Where): void {
   const w = x.w;
@@ -270,7 +245,6 @@ function putWhere(x: Writing, c: Where): void {
     case "begins":
     case "contains": {
       codec.putU8(w, c.op === "begins" ? 6 : 7);
-      // A column of bytes is compared byte for byte; any other as text, without case or marks.
       const col = column(x, c.column, c.text, find(x, c.column).is === "bytes" ? BYTES : FOLD);
       putText(x, c.text, col.ids);
       break;
@@ -280,7 +254,6 @@ function putWhere(x: Writing, c: Where): void {
       column(x, c.column, undefined);
       break;
     case "list":
-      // A list is named by a string, as its tag is made of one: else it is refused here, before anything is asked.
       if (typeof c.name !== "string") throw new TypeError("a list's name is a string");
       codec.putU8(w, 9);
       codec.putBinary(w, x.tag(c.name));
@@ -347,7 +320,6 @@ const READ: { readonly [kind: number]: (v: Uint8Array) => Read } = {
 
 const FN: { readonly [fn: string]: number } = { sum: SUM, min: MIN, max: MAX, count: COUNT, facet: FACET };
 
-// Strings in order of their UTF-8, which is that of their code points, as Luau sorts them.
 function utf8Less(a: string, b: string): number {
   const n = Math.min(a.length, b.length);
   for (let i = 0; i < n; i++) {
@@ -359,7 +331,6 @@ function utf8Less(a: string, b: string): number {
   return a.length - b.length;
 }
 
-// The question, and its totals in the order they will be answered in.
 export function write(q: Question, scopeTag: Tag): [question: Uint8Array<ArrayBuffer>, totals: Told[]] {
   const w = codec.writer();
   const x: Writing = { w, columns: q.table, scopeTag, tag: (name) => scopeTag(q.scope, name) };

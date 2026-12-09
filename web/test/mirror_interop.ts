@@ -1,8 +1,3 @@
-// Luau's mirror and this one read each other's documents. A client here and one in Luau, each through a node made of
-// nothing, write into one document at once, each as it likes, and hear each other's cells, and those of someone who minds
-// nothing, in any order and some twice; whenever both have heard everything, each document is the same, to the byte.
-// The Luau is luau/zsp's, or main's if the mirror is not there yet. node web/test/mirror_interop.ts [seeds] [first]
-
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +12,6 @@ import { board, derive, hostile, latest, mutate, rows } from "./mirror_cases.ts"
 import { hear, peer, run } from "./peers.ts";
 import { random } from "./random.ts";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const SEEDS = Number(process.argv[2] ?? 30);
@@ -28,8 +22,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../..");
 const utf8 = new TextEncoder();
 
-// Numbers as eight bytes and nothing else, as the Luau side reads them too: so that what is read of a value is the same
-// to both, and what is held to the same is the mirror.
 const number = (slot: number) =>
   c.custom<number>(
     slot,
@@ -43,10 +35,8 @@ const number = (slot: number) =>
       return new DataView(b.buffer, b.byteOffset, 8).getFloat64(0);
     },
   );
-const Board = board(number); // as web/test/mirror_interop.luau has it
+const Board = board(number);
 
-// Strings and numbers as their bytes, maps by their keys' bytes, in order, and ids as hex, as the Luau side writes them
-// down. An empty string in a map is no value, as it is to a mirror; and an empty list is "{}", as is an empty map.
 function canon(v: unknown): string {
   if (typeof v === "string") return "s" + codec.hex(utf8.encode(v));
   if (typeof v === "number") {
@@ -66,7 +56,6 @@ function canon(v: unknown): string {
   return "{" + parts.sort().join(",") + "}";
 }
 
-// An empty string is no value, and no text is an empty one; ids aside, as what is set new has none.
 function like(a: unknown, b: unknown): boolean {
   if (a === "") a = undefined;
   if (b === "") b = undefined;
@@ -76,11 +65,9 @@ function like(a: unknown, b: unknown): boolean {
   return true;
 }
 
-// A copy as plain objects, as a draft is once it is done with.
 const plain = (v: unknown): unknown =>
   typeof v !== "object" || v === null ? v : Array.isArray(v) ? v.map(plain) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)]));
 
-// Every row's word on where it is, as docs/mirror.md lays it out, from whichever writer: what is wrong, or undefined.
 const ZERO = "\0".repeat(16), NOWHERE = "\0".repeat(12);
 function misplaced(client: Client): string | undefined {
   const id = (s: string) => s === ZERO || s.startsWith("\0\0\0\x01");
@@ -100,7 +87,6 @@ function misplaced(client: Client): string | undefined {
   return undefined;
 }
 
-// The Luau client, which says what came of each thing it is told.
 function luau(): { ask: (line: string) => Promise<string>; done: () => Promise<void> } {
   let path = join(root, "luau/zsp");
   let dir: string | undefined;
@@ -112,7 +98,7 @@ function luau(): { ask: (line: string) => Promise<string>; done: () => Promise<v
   }
   const p = spawn("lune", ["run", join(here, "mirror_interop.luau"), relative(here, path)], { stdio: ["pipe", "pipe", "inherit"] });
   const lines = createInterface({ input: p.stdout })[Symbol.asyncIterator]();
-  const ended = new Promise<number | null>((go) => p.on("close", (code) => go(code))); // heard however early it ends
+  const ended = new Promise<number | null>((go) => p.on("close", (code) => go(code)));
   return {
     ask: async (line) => {
       p.stdin.write(line + "\n");
@@ -120,7 +106,6 @@ function luau(): { ask: (line: string) => Promise<string>; done: () => Promise<v
       if (r.done) throw new Error(`the Luau side ended, told: ${line.slice(0, 80)}`);
       return r.value;
     },
-    // Ends the Luau side, and fails if it did not end well: what it said wrong after its last answer is a failure too.
     done: async () => {
       if (p.exitCode === null && p.signalCode === null) p.stdin.end("quit\n");
       const code = await ended;
@@ -142,14 +127,13 @@ try {
     const doc = m.open(p.client, { scope: 1, name: "board", schema: Board });
     run(p);
     await side.ask(`seed ${seed}`);
-    const log: Uint8Array[] = []; // every write, by either, and the forger's
+    const log: Uint8Array[] = [];
     const heard = [new Set<number>(), new Set<number>()];
     const tell = async (to: number, k: number) => {
       heard[to].add(k);
       if (to === 0) hear(p, log[k]);
       else await side.ask("hear " + codec.hex(log[k]));
     };
-    // Whenever both have heard everything, each document is the same.
     const same = async (when: string) => {
       for (const to of [0, 1]) {
         const order = log.map((_, k) => k).filter((k) => !heard[to].has(k));
@@ -159,7 +143,6 @@ try {
       const ours = canon(doc.state);
       const theirs = await side.ask("state");
       compared++;
-      // And each has written what docs/mirror.md says, as the other reads it, where nobody forges anything.
       if (seed % 3 !== 0) {
         const wrong = misplaced(p.client) ?? (await side.ask("check"));
         if (wrong !== undefined && wrong !== "ok") throw new Error(`seed ${seed}, ${when}: ${wrong}`);
@@ -191,7 +174,6 @@ try {
         for (const h of said.split(" ").slice(1)) if (h) log.push(codec.unhex(h));
       }
       if (seed % 3 === 0 && R(3) === 1) log.push(hostile(p.client, rng, clock, ++forged, true));
-      // Some of it reaches either, in any order, some of it twice.
       for (const to of [0, 1]) for (let times = rng.int(0, 4); times > 0 && log.length > 0; times--) await tell(to, R(log.length) - 1);
       if (step % 6 === 0) await same(`step ${step}`);
     }

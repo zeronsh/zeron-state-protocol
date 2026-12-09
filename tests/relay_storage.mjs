@@ -1,15 +1,7 @@
-// relay/src/storage.js held to a model, seeded: node tests/relay_storage.mjs [seeds] [first]
-//
-// Its log is a sparse array of bytes, grown in rows rewritten as they fill and cut in stretches; its cache may
-// forget anything but never answer wrongly; it says when it is full and lets go of nothing it was told to keep;
-// and what it starts on R2, it finishes, through failures. A real SQLite stands in for the object's, made to
-// answer as the object's does.
-
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert";
 import { Storage, Full } from "../relay/src/storage.js";
 
-// `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const seeds = Number(process.argv[2] ?? 10);
@@ -23,12 +15,11 @@ function random(seed) {
   };
 }
 
-// The object's SQL, as far as storage.js uses it: blobs come back as ArrayBuffers, cursors count rows.
 class Sql {
   constructor() {
     this.db = new DatabaseSync(":memory:");
     this.written = 0;
-    this.full = null; // which writes find no room, if any
+    this.full = null;
   }
   get databaseSize() {
     return this.db.prepare("PRAGMA page_count").get().page_count * this.db.prepare("PRAGMA page_size").get().page_size;
@@ -89,10 +80,9 @@ function harness(seed, env = {}) {
   return { rand, sql, s, host, memory, bucket, waits, space };
 }
 
-// The log: writes at the end, now and then past a gap (a segment rolled); cuts at the end, and of stretches below.
 async function log_matches(seed) {
   const { rand, host, memory } = harness(seed);
-  const model = new Map(); // offset -> byte
+  const model = new Map();
   let end = 0;
   for (let round = 0; round < 250; round++) {
     const r = rand(100);
@@ -110,12 +100,12 @@ async function log_matches(seed) {
       assert.equal(got, want.every((b) => b !== undefined) ? 1 : 0, `seed ${seed} round ${round}: read ${off}+${len}`);
       if (got) assert.deepEqual(Array.from(memory.subarray(1 << 21, (1 << 21) + len)), want, `seed ${seed} round ${round}: bytes at ${off}`);
     } else if (r < 88 && end > 0) {
-      const at = Math.max(0, end - rand(4000)); // the torn tail, or a step undone
+      const at = Math.max(0, end - rand(4000));
       for (const k of [...model.keys()]) if (k >= at) model.delete(k);
       host.log_cut(at, 2 ** 64);
       end = Math.max(0, ...[...model.keys()].slice(-1).map((k) => k + 1));
     } else if (end > 0) {
-      const lo = rand(end), hi = lo + rand(end - lo + 1); // in R2 now, or a segment dropped
+      const lo = rand(end), hi = lo + rand(end - lo + 1);
       for (const k of [...model.keys()]) if (k >= lo && k < hi) model.delete(k);
       host.log_cut(lo, hi);
     }
@@ -124,13 +114,11 @@ async function log_matches(seed) {
   }
 }
 
-// The cache: never a wrong answer, never more than its budget. What is put is what is at that place, which never
-// changes: a page's number is never reused, nor an offset of the log.
 async function cache_is_sound(seed) {
   const { rand, host, memory, sql } = harness(seed, { CACHE_BYTES: String(300000) });
-  host.log_write(0, 0, 1); // made
-  const at = (kind, key, i) => ((kind * 977 + key * 131 + i * 7) ^ (key >> 3)) & 255; // what lies there
-  const dropped = [new Set(), new Set(), new Set()]; // places let go of, and not put since: pages, or bytes of the log
+  host.log_write(0, 0, 1);
+  const at = (kind, key, i) => ((kind * 977 + key * 131 + i * 7) ^ (key >> 3)) & 255;
+  const dropped = [new Set(), new Set(), new Set()];
   for (let round = 0; round < 600; round++) {
     const kind = rand(3), paged = kind !== 1;
     if (rand(3) === 0) {
@@ -157,7 +145,6 @@ async function cache_is_sound(seed) {
   }
   const sum = (k) => sql.exec(`SELECT coalesce(sum(length(data)), 0) AS n FROM cache${k}`).one().n;
   assert.ok(sum(0) + sum(1) + sum(2) <= 300000, `seed ${seed}: the cache holds ${sum(0)} + ${sum(1)} + ${sum(2)}, past its budget`);
-  // Each place in one run at most: else the run a place is in may not be the one found for it, and is paid for twice.
   for (const kind of [0, 1, 2]) {
     const rows = sql.exec(`SELECT key, length(data) AS n FROM cache${kind} ORDER BY key`).toArray();
     for (let i = 1; i < rows.length; i++) {
@@ -167,7 +154,6 @@ async function cache_is_sound(seed) {
   }
 }
 
-// Full: what must be kept fails when it cannot be, and what may be forgotten is quietly not kept.
 async function full_fails_cleanly(seed) {
   const { host, memory, sql } = harness(seed, { STORAGE_LIMIT: String(400000) });
   let kept = 0, refused = false;
@@ -175,7 +161,7 @@ async function full_fails_cleanly(seed) {
     memory.fill(i, 0, 20000);
     if (host.log_write(i * 20000, 0, 20000)) kept++;
     else refused = true;
-    host.cache_put(0, i * 16, 0, 4096 * 4); // never thrown
+    host.cache_put(0, i * 16, 0, 4096 * 4);
   }
   assert.ok(refused && kept > 5, `seed ${seed}: kept ${kept}, refused ${refused}`);
   for (let i = 0; i < kept; i++) {
@@ -185,7 +171,6 @@ async function full_fails_cleanly(seed) {
   assert.ok(sql.databaseSize < 400000 * 1.5);
 }
 
-// R2: everything started is finished, through failures, and what was put can be read back.
 async function r2_finishes(seed) {
   const { s, host, memory, bucket } = harness(seed, { FAIL: 4, R2_BACKOFF: "1" });
   memory.fill(7, 0, 9000);
@@ -198,16 +183,15 @@ async function r2_finishes(seed) {
       if (--left === 0) all();
     };
     memory.fill(9, 100, 100 + 8192);
-    host.start(1, 3, 5, 0, 0, 100, 8192); // a pack
-    host.start(2, 4, 0, 0, 9000, 0, 0); // an extent
-    host.start(3, 0, 6, 0, 4096, 0, 0); // a page of a pack that is not there
+    host.start(1, 3, 5, 0, 0, 100, 8192);
+    host.start(2, 4, 0, 0, 9000, 0, 0);
+    host.start(3, 0, 6, 0, 4096, 0, 0);
     left = 3;
     s.run(done);
   });
   await finished;
   assert.equal(results.size, 3, "every operation started is heard of");
   assert.ok(!results.get(3).ok || results.get(3).absent, "a page of a pack that is not there is not made up");
-  // What did not land is asked for again by the node; here, by hand, until it lands.
   for (let tries = 0; !bucket.objects.has(Buffer.from(new Uint8Array(32).fill(seed & 255)).toString("hex") + "/p/5"); tries++) {
     assert.ok(tries < 50);
     await new Promise((all) => {
@@ -223,7 +207,6 @@ async function r2_finishes(seed) {
   assert.ok(s.stats.puts >= 2 && s.stats.gets >= 1);
 }
 
-// An R2 that answers only when told to, to set operations of two nodes one after another.
 class Held {
   constructor() {
     this.objects = new Map();
@@ -250,8 +233,6 @@ class Held {
   delete(keys) { return this.#later(() => { for (const k of keys) this.objects.delete(k); }); }
 }
 
-// A node let go of while its operations are under way, and the next: each hears of its own, and only of its own; what
-// the first had not started is never started, so that one of the same number as the next's is never taken for it.
 async function nodes_hear_their_own(seed) {
   const sql = new Sql(), held = new Held(), waits = [];
   const ctx = { storage: { sql, sync: async () => {} }, waitUntil: (p) => waits.push(p) };
@@ -262,11 +243,10 @@ async function nodes_hear_their_own(seed) {
   const host = s.imports((ptr, len) => memory.subarray(ptr, ptr + len), space);
   host.log_write(0, 0, 1);
   const heard = [[], []];
-  for (let i = 1; i <= 9; i++) host.start(i, 3, i, 0, 0, 0, 16); // more than are started at once
+  for (let i = 1; i <= 9; i++) host.start(i, 3, i, 0, 0, 0, 16);
   s.run((op, ok) => heard[0].push([op.id, ok]));
-  // Let go of: the ninth was never started, and is not.
   s.cancel();
-  host.start(1, 3, 100, 0, 0, 0, 16); // the next node's first, of the same number as the first's
+  host.start(1, 3, 100, 0, 0, 0, 16);
   s.run((op, ok) => heard[1].push([op.id, ok, op.number]));
   while (s.busy) {
     await new Promise((go) => setTimeout(go, 1));
@@ -279,8 +259,6 @@ async function nodes_hear_their_own(seed) {
   assert.ok(!held.objects.has(Buffer.from(space).toString("hex") + "/p/9"), "what the first had not started never was");
 }
 
-// A node let go of while one of its operations is under way, and the next asking for one before it has said who
-// hears of what it asks: the first's finishing does not start the next's on the first's account.
 async function the_next_waits_to_say(seed) {
   const sql = new Sql(), held = new Held(), waits = [];
   const ctx = { storage: { sql, sync: async () => {} }, waitUntil: (p) => waits.push(p) };
@@ -294,8 +272,8 @@ async function the_next_waits_to_say(seed) {
   host.start(1, 3, 1, 0, 0, 0, 16);
   s.run((op) => heard[0].push(op.id));
   await new Promise((go) => setTimeout(go, 1));
-  s.cancel(); // let go of, its put under way
-  host.start(7, 5, 0, 0, 0, 0, 16); // the next asks, as it opens, before saying who hears
+  s.cancel();
+  host.start(7, 5, 0, 0, 0, 0, 16);
   await held.answer();
   await new Promise((go) => setTimeout(go, 1));
   s.run((op) => heard[1].push(op.id));
@@ -307,8 +285,6 @@ async function the_next_waits_to_say(seed) {
   assert.deepEqual(heard, [[1], [7]], `heard ${JSON.stringify(heard)}`);
 }
 
-// With no bucket bound, objects are kept in the object's own SQLite, as R2 would keep them; and where there is no room
-// for one, the node is told it is full, at once, rather than asked to try again for ever.
 async function kept_here_without_a_bucket(seed) {
   const rand = random(seed * 31 + 5);
   for (const limit of [0, 1 << 20]) {
@@ -345,7 +321,7 @@ async function kept_here_without_a_bucket(seed) {
       assert.equal(got.bytes.length, want, `a read of ${len} at ${off}`);
       for (let i = 0; i < want; i += 997) assert.equal(got.bytes[i], ((off + i) * 7 + ((off + i) >> 11)) & 255);
     }
-    memory.set(new Uint8Array(new BigUint64Array([9n, 1n]).buffer), 0); // Remote_Object{number = 9, pack = true}
+    memory.set(new Uint8Array(new BigUint64Array([9n, 1n]).buffer), 0);
     assert.ok((await ask(40, 5, 0, 0, 0, 16)).ok);
     const gone = await ask(41, 0, 9, 0, 10, 0);
     assert.ok(gone.ok && gone.absent, "deleted");
@@ -353,8 +329,6 @@ async function kept_here_without_a_bucket(seed) {
   }
 }
 
-// Full: what failed to be kept is not read back from memory as though it had been; what lessens what is kept is done
-// whatever the limit; and a store too full to keep its first write still has its tables.
 async function full_leaves_nothing_behind(seed) {
   {
     const { host, memory } = harness(seed, { STORAGE_LIMIT: String(60000) });
@@ -368,7 +342,7 @@ async function full_leaves_nothing_behind(seed) {
     assert.equal(host.log_end(), failed);
     assert.equal(host.log_read(failed, 1 << 16, 4096), 0, "what was not kept is not read back");
     assert.equal(host.log_read(failed - 4096, 1 << 16, 4096), 1, "what was is");
-    host.log_cut(0, 4096); // past the limit: a delete is how to get back under it
+    host.log_cut(0, 4096);
     host.log_cut(failed - 100, 2 ** 64);
     assert.equal(host.log_end(), failed - 100);
     host.cache_drop(0, 0, 2 ** 40);
@@ -381,13 +355,12 @@ async function full_leaves_nothing_behind(seed) {
   }
 }
 
-// A node let go of: what it asked for and was not yet started is never started.
 async function cancelled_is_not_started(seed) {
   const { s, host, memory, bucket } = harness(seed);
   memory.fill(3, 0, 8192);
   host.log_write(0, 0, 1);
-  host.start(1, 3, 9, 0, 0, 0, 8192); // a pack
-  host.start(2, 5, 0, 0, 0, 0, 0); // a delete
+  host.start(1, 3, 9, 0, 0, 0, 8192);
+  host.start(2, 5, 0, 0, 0, 0, 0);
   s.cancel();
   let heard = 0;
   s.run(() => heard++);
@@ -397,7 +370,6 @@ async function cancelled_is_not_started(seed) {
   assert.ok(!s.busy);
 }
 
-// Full, heard by the node whose operation it was, and only by it; and whatever waits behind it is started all the same.
 async function full_is_heard_by_its_own(seed) {
   const sql = new Sql(), waits = [], gates = [];
   const ctx = { storage: { sql, sync: () => new Promise((go) => gates.push(go)) }, waitUntil: (p) => waits.push(p) };
@@ -408,10 +380,10 @@ async function full_is_heard_by_its_own(seed) {
   const host = s.imports((ptr, len) => memory.subarray(ptr, ptr + len), space);
   host.log_write(0, 0, 1);
   const heard = [[], []];
-  for (let i = 1; i <= 8; i++) host.start(i, 3, i, 0, 0, 0, (2 << 20) + 100); // as many as are started at once, none of which fits
+  for (let i = 1; i <= 8; i++) host.start(i, 3, i, 0, 0, 0, (2 << 20) + 100);
   s.run((op, ok, absent, bytes, full) => heard[0].push([op.id, ok, !!full]));
   s.cancel();
-  host.start(9, 0, 1, 0, 10, 0, 0); // the next node's
+  host.start(9, 0, 1, 0, 10, 0, 0);
   s.run((op, ok, absent, bytes, full) => heard[1].push([op.id, ok, !!full]));
   for (let i = 0; i < 100 && (gates.length > 0 || s.busy); i++) {
     while (gates.length > 0) gates.shift()();
@@ -423,8 +395,6 @@ async function full_is_heard_by_its_own(seed) {
   assert.deepEqual(heard[1], [[9, true, false]], `the next heard ${JSON.stringify(heard[1])}`);
 }
 
-// With no bucket bound, objects are read a part at a time, only the parts a read wants; and probing measures what
-// there is to measure, leaving nothing behind.
 async function kept_here_read_as_wanted(seed) {
   const sql = new Sql(), waits = [];
   const ctx = { storage: { sql, sync: async () => {} }, waitUntil: (p) => waits.push(p) };
@@ -457,7 +427,6 @@ async function kept_here_read_as_wanted(seed) {
   await Promise.all(waits);
 }
 
-// A run of pages cached is not shortened by a shorter run put under the same key: what it held, it still holds.
 async function cached_run_kept_longest(seed) {
   const { host, memory } = harness(seed, { CACHE_BYTES: String(1 << 22) });
   host.log_write(0, 0, 1);
@@ -468,16 +437,14 @@ async function cached_run_kept_longest(seed) {
   assert.equal(memory[1 << 21], 6);
 }
 
-// The trees' tops are kept apart: however much else is read and let go of, they stay, and a cache let go of as one
-// turned over lets go of everything but them.
 async function tops_outlast_the_rest(seed) {
   const { s, host, memory } = harness(seed, { CACHE_BYTES: String(1 << 20) });
   host.log_write(0, 0, 1);
   for (let i = 0; i < 4 * 4096; i++) memory[i] = 7;
-  host.cache_put(2, 1 << 20, 0, 4 * 4096); // the tops of a pack
+  host.cache_put(2, 1 << 20, 0, 4 * 4096);
   for (let k = 0; k < 400; k++) {
     for (let i = 0; i < 8 * 4096; i++) memory[i] = k & 255;
-    host.cache_put(0, (2 << 20) + k * 8, 0, 8 * 4096); // far more pages than there is room for
+    host.cache_put(0, (2 << 20) + k * 8, 0, 8 * 4096);
   }
   assert.equal(host.cache_get(2, (1 << 20) + 3, 1 << 21, 4096), 1, "the tops were let go of to make room for pages");
   assert.equal(host.cache_get(0, (1 << 20) + 3, 1 << 21, 4096), 0, "tops are not pages");
@@ -491,13 +458,11 @@ async function tops_outlast_the_rest(seed) {
   assert.equal(host.cache_get(2, 5 << 20, 1 << 21, 4096), 0, "dropped with its pack");
 }
 
-// Read back a little at a time, as replay reads each place it meets, the log costs a row of SQLite read a row of it, not
-// a row a read; and what is cut and written again is read as it now is.
 async function log_read_a_row_once(seed) {
   const { s, host, memory } = harness(seed);
   for (let i = 0; i < 200; i++) {
     memory.fill(i, 0, 1000);
-    assert.equal(host.log_write(i * 1000, 0, 1000), 1); // the first rows whole, the last at hand
+    assert.equal(host.log_write(i * 1000, 0, 1000), 1);
   }
   const before = s.stats.rowsRead;
   for (let off = 0; off + 100 <= 64000; off += 100) {
@@ -514,10 +479,8 @@ async function log_read_a_row_once(seed) {
   assert.equal(memory[1 << 21], 29);
 }
 
-// A run larger than there is room for, as a big checkpoint's on a host with little, is kept as far as it fits, not
-// dropped whole.
 async function long_run_kept_in_part(seed) {
-  const { host, memory } = harness(seed, { CACHE_BYTES: String(1 << 20) }); // room for 64 pages
+  const { host, memory } = harness(seed, { CACHE_BYTES: String(1 << 20) });
   host.log_write(0, 0, 1);
   for (let i = 0; i < 512 * 4096; i++) memory[i] = (i >> 12) & 255;
   host.cache_put(0, 3 << 20, 0, 512 * 4096);
@@ -525,7 +488,6 @@ async function long_run_kept_in_part(seed) {
   assert.equal(memory[3 << 20], 5);
 }
 
-// A cache filled by a relay that shared its room otherwise is brought within this one's shares once the space opens.
 async function cache_trimmed_on_opening(seed) {
   const sql = new Sql(), waits = [];
   const ctx = { storage: { sql, sync: async () => {} }, waitUntil: (p) => waits.push(p) };
@@ -534,15 +496,13 @@ async function cache_trimmed_on_opening(seed) {
   const first = new Storage(ctx, env);
   first.open(space);
   first.make(space);
-  for (let k = 0; k < 48; k++) sql.exec("INSERT INTO cache0 VALUES (?, ?)", k * 16, new Uint8Array(16 * 1024)); // 3/4 MiB of pages
+  for (let k = 0; k < 48; k++) sql.exec("INSERT INTO cache0 VALUES (?, ?)", k * 16, new Uint8Array(16 * 1024));
   const s = new Storage(ctx, env);
   s.open(space);
   const n = sql.exec("SELECT coalesce(sum(length(data)), 0) AS n FROM cache0").one().n;
   assert.ok(n <= 1 << 19, `${n} bytes of pages kept, past their share`);
 }
 
-// Bug hunt. A node let go of while all it started is backing off from failing: what the next starts is started at once,
-// not once those backoffs are over, which nobody waits for; and nothing of them is left waiting.
 async function the_next_waits_for_no_backoff(seed) {
   const sql = new Sql(), waits = [];
   let failing = true;
@@ -552,13 +512,13 @@ async function the_next_waits_for_no_backoff(seed) {
     delete: async () => {},
   };
   const ctx = { storage: { sql, sync: async () => {} }, waitUntil: (p) => waits.push(p) };
-  const s = new Storage(ctx, { STORE: bucket, R2_BACKOFF: "1000" }); // seconds, then minutes
+  const s = new Storage(ctx, { STORE: bucket, R2_BACKOFF: "1000" });
   const space = new Uint8Array(32).fill(seed & 255);
   s.open(space);
   const memory = new Uint8Array(4096);
   const host = s.imports((ptr, len) => memory.subarray(ptr, ptr + len), space);
   host.log_write(0, 0, 1);
-  for (let i = 1; i <= 8; i++) host.start(i, 0, i, 0, 4096, 0, 0); // as many as are started at once
+  for (let i = 1; i <= 8; i++) host.start(i, 0, i, 0, 4096, 0, 0);
   s.run(() => {});
   for (const until = performance.now() + 5000; s.stats.failures < 8 && performance.now() < until; ) await new Promise((go) => setTimeout(go, 1));
   assert.equal(s.stats.failures, 8, "all of them failed");
@@ -587,8 +547,6 @@ async function the_next_waits_for_no_backoff(seed) {
   assert(took2 - worstLate < 200, `cancelled backoffs settled after ${took2.toFixed(0)} ms (timer ${worstLate.toFixed(0)} ms late at worst)`);
 }
 
-// Bug hunt. Runs of pages put across one another, as reads of a pack may be, in either order: each page is found in
-// whichever run it was put with, and paid for once; and a run let go of in part, from within, is let go of there.
 async function cached_runs_overlap_once(seed) {
   const runs = (puts) => {
     const { host, memory, sql } = harness(seed, { CACHE_BYTES: String(16 << 20) });
@@ -600,7 +558,6 @@ async function cached_runs_overlap_once(seed) {
     const hit = (no) => host.cache_get(0, no, 1 << 21, 4096) === 1 && memory[1 << 21] === (no & 255);
     return { host, memory, hit, bytes: sql.exec("SELECT coalesce(sum(length(data)), 0) AS n FROM cache0").one().n };
   };
-  // Runs put, each its first page and how many: then every page from lo to hi is found, and no more paid for.
   for (const [puts, lo, hi] of [
     [[[16, 16], [0, 64]], 0, 64],
     [[[0, 64], [16, 16]], 0, 64],
@@ -617,14 +574,12 @@ async function cached_runs_overlap_once(seed) {
   assert.ok(!hit(20), "a page let go of is found");
   assert.ok(hit(15), "and what lies before it is not");
   memory.fill(0xab, 0, 16384);
-  host.cache_put(1, 0, 0, 16384); // of the log, by the byte
+  host.cache_put(1, 0, 0, 16384);
   host.cache_drop(1, 4096, 16384);
   assert.equal(host.cache_get(1, 4096, 1 << 21, 4096), 0, "bytes of the log let go of are found");
   assert.equal(host.cache_get(1, 0, 1 << 21, 4096), 1);
 }
 
-// Bug hunt. Whose space it is is kept before anything else is: where there was no room for it, nothing else is kept
-// either, and the first write that finds room keeps it first, whether by the same storage or by storage opened again.
 async function space_kept_first(seed) {
   for (const reopened of [false, true]) {
     const { sql, host, space } = harness(seed);
@@ -644,10 +599,7 @@ async function space_kept_first(seed) {
   }
 }
 
-// Relay #6: #log_cut shrinks tail-only slices in place without INSERT and converts SQLITE_FULL to Full;
-// multi-row #log_write rolls back completely on Full (both with ctx.storage.transactionSync and without).
 async function log_cut_full_and_log_write_atomic(seed) {
-  // 1. Prefix cut on a 64 KiB row shrinks in place without INSERT; middle-row split and failing UPDATE convert SQLITE_FULL to Full.
   {
     const { sql, host, memory } = harness(seed);
     for (let i = 0; i < 65536; i++) memory[i] = (i * 13 + 7) & 255;
@@ -660,15 +612,12 @@ async function log_cut_full_and_log_write_atomic(seed) {
     assert.equal(host.log_read(1000, 1 << 20, 64536), 1);
     for (let i = 0; i < 64536; i += 257) assert.equal(memory[(1 << 20) + i], ((1000 + i) * 13 + 7) & 255);
 
-    // Middle cut requires splitting into two rows (INSERT), which hits SQLITE_FULL and must throw Full.
     assert.throws(() => host.log_cut(2000, 3000), (e) => e instanceof Full, "middle cut INSERT SQLITE_FULL did not throw Full");
 
-    // Failing UPDATE during cut must also convert SQLITE_FULL to Full.
     sql.full = (query) => /^\s*UPDATE/i.test(query);
     assert.throws(() => host.log_cut(1000, 1500), (e) => e instanceof Full, "tail cut UPDATE SQLITE_FULL did not throw Full");
   }
 
-  // 2. Multi-row #log_write failing on row 2 rolls back row 1 cleanly, both via transactionSync and via SQLite SAVEPOINT fallback.
   for (const withTx of [true, false]) {
     const sql = new Sql();
     const storage = { sql, sync: async () => {} };
@@ -698,18 +647,15 @@ async function log_cut_full_and_log_write_atomic(seed) {
     for (let i = 0; i < 100000; i++) memory[i] = (i * 3 + 1) & 255;
     const host = s.imports((ptr, len) => memory.subarray(ptr, ptr + len), space);
 
-    // Commit an initial 1000-byte tail first.
     assert.equal(host.log_write(0, 0, 1000), 1);
     assert.equal(host.log_end(), 1000);
 
-    // Fail the 2nd INSERT into log (off = 1000 + 65536).
     let inserts = 0;
     sql.full = (query) => /INSERT INTO log/i.test(query) && ++inserts === 2;
     assert.equal(host.log_write(1000, 0, 100000), 0, `withTx=${withTx}: expected log_write failure`);
     assert.equal(host.log_end(), 1000, `withTx=${withTx}: partial first row remained committed`);
     assert.equal(host.log_read(1000, 1 << 19, 65536), 0, `withTx=${withTx}: rolled-back row still readable`);
 
-    // Subsequent write at 1000 succeeds and reads back intact.
     sql.full = null;
     assert.equal(host.log_write(1000, 0, 500), 1);
     assert.equal(host.log_end(), 1500);
@@ -719,11 +665,7 @@ async function log_cut_full_and_log_write_atomic(seed) {
   }
 }
 
-// Seeded atomicity model under SQLITE_FULL thrown at random statements (both with ctx.storage.transactionSync and
-// without): a failed write changes nothing; a failed cut throws Full and loses or alters no byte outside [lo, hi);
-// and every readable stretch matches what was written.
 async function log_atomic_under_full(seed) {
-  // Sparse byte model stored as sorted disjoint runs { off, data: Uint8Array } so full-log verification is fast.
   const runsCut = (runs, lo, hi) => {
     const out = [];
     for (const r of runs) {
@@ -833,7 +775,6 @@ async function log_atomic_under_full(seed) {
           runs = runsCut(runs, lo, hi);
         } catch (e) {
           assert.ok(e instanceof Full, `${label}: a cut threw ${e}`);
-          // Everything outside [lo, hi) must still be readable and unchanged before retrying the cut.
           sql.full = null;
           for (const keep of runsCut(runs, lo, hi)) {
             for (let at = 0; at < keep.data.length; ) {
@@ -846,7 +787,6 @@ async function log_atomic_under_full(seed) {
               at += n;
             }
           }
-          // Retry with room, as a woken node does.
           host.log_cut(lo, hi);
           runs = runsCut(runs, lo, hi);
         }
@@ -857,9 +797,6 @@ async function log_atomic_under_full(seed) {
   }
 }
 
-// An error that merely happens to mention "range" (such as a JS RangeError or a transient proxy failure) is a
-// retryable failure ({ ok: false }), not a read past the end of the object; only a real range-not-satisfiable error
-// returns empty bytes.
 async function range_error_not_taken_for_past_end(seed) {
   const ask = async (err) => {
     const sql = new Sql(), waits = [];
@@ -876,7 +813,7 @@ async function range_error_not_taken_for_past_end(seed) {
     const host = s.imports((ptr, len) => memory.subarray(ptr, ptr + len), space);
     host.log_write(0, 0, 1);
     const res = await new Promise((done) => {
-      host.start(1, 1, 0, 16384, 16384, 0, 0); // LOG get
+      host.start(1, 1, 0, 16384, 16384, 0, 0);
       s.run((op, ok, absent, bytes) => done({ ok, absent, bytes }));
     });
     await Promise.all(waits);
@@ -905,18 +842,15 @@ async function range_error_not_taken_for_past_end(seed) {
   }
 }
 
-// A read of the log that fails, as SQLite's may, is said to have failed: never taken for nothing there, nor the log's end
-// for an empty log, which would have the store open short and cut the log where the failure began.
 async function log_read_failure_is_said(seed) {
   const { sql, host, memory, space } = harness(seed);
-  const size = (64 << 10) + 8192; // more than a row of the log holds, so that its first is not the tail kept at hand
+  const size = (64 << 10) + 8192;
   memory.fill(0x5a, 0, size);
   assert.equal(host.log_write(0, 0, size), 1);
-  // Opened again, as a relay opens a space it let go of: nothing of the log at hand but what it reads.
   const s = new Storage({ storage: { sql, sync: async () => {} }, waitUntil() {} }, { STORE: new Bucket(random(seed), 0) });
   s.open(space);
   const again = s.imports((ptr, len) => memory.subarray(ptr, ptr + len), space);
-  sql.full = (query) => /^\s*SELECT/i.test(query) && /FROM log/.test(query); // as SQLITE_IOERR would
+  sql.full = (query) => /^\s*SELECT/i.test(query) && /FROM log/.test(query);
   assert.equal(again.log_read(0, 1 << 16, 4096), -1, "a read that failed is said to have");
   assert.equal(again.log_end(), -1, "where the log ends, when it could not be told, is said to be unknown");
   sql.full = null;
@@ -950,4 +884,3 @@ for (let seed = first; seed < first + seeds; seed++) {
   if (seed === first) await log_read_failure_is_said(seed);
 }
 console.log(`ok   relay storage held to its model over ${seeds} seeds`);
-

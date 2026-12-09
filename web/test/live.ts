@@ -1,8 +1,3 @@
-// Two clients on two devices, whatever the devices are: zspd, a web device here, or one in a browser. The same as
-// luau/tests/live.luau, so that every client is held to the same, over every way devices meet.
-//
-// Scope 1 is shared; scope 2 is signed, a writes there as "ann" and b as "bob", who may vouch.
-
 import { Client, CallFault, columns as c, type Answer, type State, type Table } from "../src/client.ts";
 import { where as w } from "../src/ask.ts";
 import * as text from "../src/text.ts";
@@ -10,7 +5,6 @@ import * as text from "../src/text.ts";
 export interface Sides {
   a: Client;
   b: Client;
-  /** Breaks every pipe either client has, as a crash of the pipe would. */
   breakPipes(): void;
   say?(line: string): void;
 }
@@ -19,7 +13,6 @@ const Message = { author: c.string(16), body: c.text(17), stars: c.number(18) };
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 const now = () => performance.now();
-// Lets everything else that is waiting happen, and no more: in Node and in a browser alike.
 const turn = () =>
   new Promise<void>((done) => {
     const c = new MessageChannel();
@@ -46,7 +39,6 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   const held = (x: Client) => Client.internals(x);
   await eventually("both connect, and may write", () => a.may(1, "write") && b.may(1, "write"), 15000);
 
-  // A window opens at the end, follows it, and knows what lies before.
   const ids: string[] = [];
   for (let i = 1; i <= 300; i++) {
     void a.write(1, (change) => {
@@ -56,13 +48,13 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   await a.write(1, (change) => change.set(ids[300], Message, { stars: 1000 }));
 
   let current!: State<typeof Message>;
-  const st = () => current; // read anew each time: it changes under us
+  const st = () => current;
   let told = 0;
   const all = b.window({ scope: 1, list: "chat", table: Message, size: 400, from: "start" }, (s) => (current = s));
   await eventually("everything reaches b", () => st().rows.length === 300, 15000);
   all.stop();
   await sleep(300);
-  let shown: (() => void) | undefined; // looks at what is shown, as it is
+  let shown: (() => void) | undefined;
   const window = b.window({ scope: 1, list: "chat", table: Message, size: 50 }, (s) => {
     current = s;
     told++;
@@ -72,24 +64,21 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   check(st().rows[49].stars === 1000 && st().rows[0].stars === 251 && st().after === 0, "the tail is the tail");
   check(told < 20, `one turn, one telling, not ${told}`);
 
-  // Scrolling up loads before; far enough, and the bottom is let go.
   const seen = new Set<number>();
   for (let k = 0; k < 40; k++) {
     window.visible(1, 21);
     await sleep(20);
     for (const row of st().rows) seen.add(row.stars!);
-    if (st().before === 0 && st().status === "ready") break; // as a full replica has said: a partial one shows what it holds sooner
+    if (st().before === 0 && st().status === "ready") break;
   }
   check(st().before === 0 && st().rows[0].stars === 1, `reached ${st().rows[0].stars} with ${st().before} before`);
   check(st().rows.length <= 250, `holds ${st().rows.length}`);
   check(st().after === 300 - st().rows.length, `${st().after} after ${st().rows.length}`);
   for (let i = 1; i <= 299; i++) check(seen.has(i), `row ${i} never seen`);
   for (let i = 1; i < st().rows.length; i++) check(st().rows[i].order > st().rows[i - 1].order, "out of order");
-  // What lies beyond is kept true, though none of it is here.
   const beyond = st().after;
   void a.write(1, (change) => change.insert(Message, "chat", 250, { author: "far", stars: 0.5 }));
   await eventually("a row out of sight is counted", () => st().after === beyond + 1);
-  // And back down again.
   for (let k = 0; k < 40; k++) {
     window.visible(st().rows.length - 20, st().rows.length);
     await sleep(20);
@@ -98,13 +87,11 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   check(st().after === 0 && st().rows[st().rows.length - 1].stars === 1000, "the bottom came back");
   check(st().before === 301 - st().rows.length, "and what is before is counted");
 
-  // Rows that have not changed are the same objects.
   const before = st().rows[st().rows.length - 2];
   void a.write(1, (change) => change.set(ids[300], Message, { author: "edited" }));
   await eventually("an edit arrives", () => st().rows[st().rows.length - 1].author === "edited");
   check(st().rows[st().rows.length - 2] === before, "identity is kept");
 
-  // Text streams live, before any of it is durable, and ends up the same on both sides.
   let id = "";
   void a.write(1, (change) => (id = change.insert(Message, "chat", 301, { author: "model" })));
   const last = () => st().rows[st().rows.length - 1];
@@ -117,8 +104,6 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
     said += token;
     editor.append(token);
     if (i === 10) {
-      // By live frames, before the piece is sealed, a second after it began: what is first shown of them is live yet. (A
-      // piece is sealed after it is said live, and both come the same way, in order; so however slow the machine, it is.)
       const clock = now();
       let live: boolean | undefined;
       const want = said;
@@ -135,7 +120,6 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   editor.close();
   say(`     a streamed token shows on the other device in ${started.toFixed(1)} ms`);
 
-  // Both edit at once, each watching.
   const theirs = a.window({ scope: 1, list: "chat", table: Message, size: 10 }, () => {});
   await sleep(100);
   const ea = a.text(id, Message.body), eb = b.text(id, Message.body);
@@ -152,14 +136,12 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   ea2.close();
   eb2.close();
 
-  // Moves and deletions.
   void a.write(1, (change) => {
     change.place(ids[250], "chat", 999);
     change.delete(ids[299]);
   });
   await eventually("a move and a deletion arrive", () => st().rows.every((row) => row.id !== ids[299]) && last().id === ids[250]);
 
-  // Calls.
   b.serve(1, "shout", (call, data) => {
     call.send(new TextDecoder().decode(data).toUpperCase());
     call.finish();
@@ -169,12 +151,8 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
     for (let i = 1; i <= n; i++) call.send(String(i % 10).repeat(1000));
     call.finish();
   });
-  // Served once b's node has answered what was asked after the offer: it takes a client's frames in order, and nothing
-  // else orders the offer before a's call, which may otherwise find nobody serving it. A fetch answered here, unsent
-  // (denied or closed), would prove nothing: only the node's answer is ready or stale.
   const heard = await b.fetch({ scope: 1, table: Message, limit: 1 });
   check(heard.status === "ready" || heard.status === "stale", `b's node did not answer: ${heard.status}`);
-  // Whoever else is there, each reaches the other.
   await eventually("b is reachable", () => a.me() !== undefined && b.me() !== undefined && a.devices.some((d) => d.id === b.me()!.id) && b.devices.some((d) => d.id === a.me()!.id));
   const there = b.me()!.id, here = b.devices[0].id;
   const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -188,7 +166,6 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   check(long.length === 2000000, "two megabytes flow through a window of a quarter");
   check(text(await b.request(here, 1, "shout", "me")) === "ME", "a device calls itself");
 
-  // The pipe breaks; nothing is lost and nothing needs saying again.
   breakPipes();
   void a.write(1, (change) => change.insert(Message, "chat", 2000, { author: "offline" }));
   await eventually("what was written while away arrives", () => a.ready && b.ready && st().status === "ready" && last().author === "offline");
@@ -197,17 +174,13 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   await questions(a, b);
   await whose(a, b);
 
-  // A window nobody observes is let go.
   theirs.stop();
   window.stop();
   check(held(b).windows.size > 0, "a window lingers");
-  // By the client's timers, which in a page are a worker's: after the page's own of as long, as likely as not.
   await eventually("and then is let go", () => held(b).windows.size === 0 && held(b).pages.size === 0);
-  // And so are its rows, but for what is still to be acknowledged, which a busy machine may take its time over.
   await eventually("its rows are let go", () => held(b).rows.size <= 1);
 }
 
-// Questions, asked of one device about what another writes.
 async function questions(a: Client, b: Client): Promise<void> {
   const Track = {
     name: c.string(16),
@@ -239,7 +212,6 @@ async function questions(a: Client, b: Client): Promise<void> {
     }
   });
   const textOf = (t: T) => (t.words ?? "").toLowerCase();
-  // Each condition against what it means.
   const checks: [ReturnType<typeof w.all>, (t: T) => boolean][] = [
     [w.is("name", "Alpha"), (t) => t.name.toLowerCase() === "alpha"],
     [w.exactly("name", "ALPHA"), (t) => t.name === "ALPHA"],
@@ -312,7 +284,6 @@ async function questions(a: Client, b: Client): Promise<void> {
   check(t.liked.length === 2 && t.liked[0].value === true && t.liked[0].count === 30 && t.liked[1].count === 24, "facets of a boolean");
   asked.move(0, 1);
   await eventually("another stretch", () => got.status === "ready" && got.first === 0 && got.rows.length === 1 && got.rows[0].id === tracks[60]);
-  // And it stays true.
   void a.write(1, (change) => change.set(tracks[60], Track, { name: "zeta" }));
   await eventually("what is written is answered", () => got.rows[0].id === tracks[59] && (got.totals as any).most === "zeta");
   void a.write(1, (change) => change.set(tracks[59], Track, { liked: true }));
@@ -328,7 +299,6 @@ async function questions(a: Client, b: Client): Promise<void> {
   await eventually("the best come first", () => best.status === "ready" && best.rows.length === 20 && best.rows[0].words === "The quick brown foxes");
   const typed = best.rows[0].id;
   check(!Client.internals(a).rows.has(binaryOf(typed)), "a holds nothing it was not shown");
-  // Once, with what was written just before, and no more than once.
   void a.write(1, (change) => change.insert(Track, "tracks", 61, { name: "just now", length: 7000 }));
   const once = await a.fetch({ scope: 1, table: Track, where: w.is("name", "just now"), totals: { most: ["max", "length"] } });
   check(once.status === "ready" && once.rows.length === 1 && once.rows[0].length === 7000 && (once.totals as any).most === 7000, "asked once");
@@ -336,7 +306,7 @@ async function questions(a: Client, b: Client): Promise<void> {
   void a.write(1, (change) => change.delete(once.rows[0].id));
   check(once.rows[0].name === "just now" && (await a.fetch({ scope: 1, table: Track, where: w.is("name", "just now") })).total === 0, "and no more");
   const editor = a.text(typed, Track.words);
-  editor.append(" ju"); // before it is here
+  editor.append(" ju");
   await eventually("what is being edited is had", () => editor.read() === "The quick brown foxes ju");
   await sleep(100);
   let live: boolean | undefined;
@@ -362,7 +332,6 @@ async function questions(a: Client, b: Client): Promise<void> {
   await eventually("nothing is asked", () => Client.internals(b).asked.size === 0);
 }
 
-// Whose a row is, on the other device, and as a question.
 async function whose(a: Client, b: Client): Promise<void> {
   const News = { title: c.string(16), by: c.author(16), body: c.text(17), writers: c.authors(17) } satisfies Table;
   await eventually("both may write there", () => a.may(2, "write") && b.may(2, "write"));
@@ -388,9 +357,8 @@ async function whose(a: Client, b: Client): Promise<void> {
   win.stop();
 }
 
-// Whether what a client holds of a row's text is live yet: said as it is typed, and not sealed.
 function isLive(x: Client, id: string, slot: number): boolean {
-  const t = Client.internals(x).rows.get(binaryOf(id))?.texts?.get(slot); // texts: none until one is made
+  const t = Client.internals(x).rows.get(binaryOf(id))?.texts?.get(slot);
   return t !== undefined && text.provisional(t);
 }
 

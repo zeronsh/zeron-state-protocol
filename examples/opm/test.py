@@ -1,15 +1,3 @@
-"""ZSP as another Odin project has it through opm: python3 examples/opm/test.py
-
-The project beside this, built twice with opm and run, each time writing a row to an embedded node's local space and
-reading it back, and finding the node's event loop the one its own nbio has: once depending on this checkout by path,
-importing `libs:zsp/...`; and once by git, from a repository of this checkout's files as they are now (committed or not)
-under a file:// URL, importing `pkg:<ZSP's module>/...`. ZSP's own dependency, odinlibs, comes as ZSP's odin.lock pins
-it, from GitHub.
-
-opm is $OPM, or `opm` on PATH. It builds with `odin` on PATH, or $ODIN, as ./x does. Everything it fetches or makes goes in
-a temporary folder of its own, removed at the end, the cache of what opm downloads among it.
-"""
-
 import os
 import shutil
 import stat
@@ -31,8 +19,6 @@ def run(*args, cwd=None, env=None):
 
 
 def snapshot(into):
-    """A bare repository whose branch main is this checkout's tracked and untracked files (not those ignored), as they
-    are now, in one commit with no parent: what a consumer would fetch, had this been pushed."""
     env = dict(os.environ, GIT_INDEX_FILE=os.path.join(into, "index"))
     for k in ("GIT_DIR", "GIT_WORK_TREE"):
         env.pop(k, None)
@@ -48,7 +34,6 @@ def snapshot(into):
 
 
 def consumer(into, dependency, imports):
-    """The project beside this, made in `into` with its dependency on ZSP and its imports as given."""
     os.makedirs(os.path.join(into, "src"))
     with open(os.path.join(HERE, "odin.toml")) as f:
         manifest = f.read()
@@ -71,7 +56,6 @@ def build_and_run(opm, into, env):
 
 
 def removable(func, path, _):
-    # What opm keeps in its cache it makes read-only.
     os.chmod(os.path.dirname(path), stat.S_IRWXU)
     os.chmod(path, stat.S_IRWXU)
     func(path)
@@ -79,12 +63,9 @@ def removable(func, path, _):
 
 def main(opm, dir):
     env = dict(os.environ, OPM_CACHE=os.path.join(dir, "cache"))
-    # By path, the checkout itself, and its own alias.
     by_path = os.path.join(dir, "path")
     consumer(by_path, '{ path = "%s" }' % ROOT.replace("\\", "/"), "libs:zsp")
     build_and_run(opm, by_path, env)
-    # By git, as a project elsewhere has it, word for word, and by module: git fetching from the repository made here in
-    # place of GitHub's, as opm's own tests do it.
     bare, commit = snapshot(dir)
     bare = bare.replace("\\", "/")
     url = "file://" + ("/" if not bare.startswith("/") else "") + bare
@@ -95,7 +76,7 @@ def main(opm, dir):
     build_and_run(opm, by_git, env)
     with open(os.path.join(by_git, "odin.lock")) as f:
         lock = f.read()
-    assert f'module = "{MODULE}"' in lock and f'commit = "{commit}"' in lock, lock  # this checkout's, not GitHub's
+    assert f'module = "{MODULE}"' in lock and f'commit = "{commit}"' in lock, lock
 
 
 if __name__ == "__main__":
@@ -108,6 +89,5 @@ if __name__ == "__main__":
         print("ok   ZSP built and run as an opm dependency, by path and by git")
     finally:
         shutil.rmtree(dir, onerror=removable)
-    # `./x selftest` sets ZSP_FAIL, to see that ./x test says this failed.
     if os.environ.get("ZSP_FAIL"):
         sys.exit("failing, as ZSP_FAIL asks")

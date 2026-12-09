@@ -6,13 +6,10 @@ import "core:testing"
 import "core:time"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 
-_ :: nbio // Windows' part has them
+_ :: nbio
 _ :: sync
 _ :: time
 
-// Where the system tells of changes to its addresses (Linux, macOS, Windows), a host hears them, from as it opens; and
-// on Windows, whose telling comes on a thread of its own, what it tells reaches the host's loop, which reads the
-// system afresh. (That an address made or let go of is heard, on Linux: host.v6_on_a_made_network.)
 @(test)
 v6_watch_hears :: proc(t: ^testing.T) {
 	base, _ := os.temp_directory(context.temp_allocator)
@@ -32,7 +29,6 @@ v6_watch_hears :: proc(t: ^testing.T) {
 		v6_watch_close(&h)
 		v6_watch_open_as(&h, true)
 		testing.expect(t, h.udp.watch.on)
-		// Its thread says so, and wakes the loop: the wait below ends then, not at its end.
 		heard := false
 		for began := time.tick_now(); !heard && time.tick_since(began) < 5 * time.Second; {
 			nbio.tick(time.Second)

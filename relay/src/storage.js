@@ -1,19 +1,11 @@
-// Where a relay keeps a space: the Durable Object's own SQLite, and an R2 bucket. See ../../zsp/remote.odin.
-//
-// SQLite holds the log's tail (what is not yet in R2, or is past the checkpoint), a small manifest naming the trees'
-// roots, the roster, and a cache of recently used pages and stretches of log. R2 holds everything else: the log in
-// extents, and the trees' pages in packs, never overwritten. The node decides all of it; this only does as it says,
-// and tells it when what it started has finished.
-
-const LOG_ROW = 64 << 10; // a row of the log grows, rewritten, up to this: one row written per burst, not one per write
+const LOG_ROW = 64 << 10;
 const PAGE = 4096;
-const CACHE_ROW = 2 << 20; // storage takes no larger value
-const LOG_ROWS_READ = 4; // rows of the log kept as read, for reads of a little of one after another
-const GET = 0, LOG = 1, HINTS = 2, PUT_PACK = 3, PUT_EXTENT = 4, DELETE = 5; // Remote_Op_Kind
-const MOST = 8; // operations on R2 under way at once
+const CACHE_ROW = 2 << 20;
+const LOG_ROWS_READ = 4;
+const GET = 0, LOG = 1, HINTS = 2, PUT_PACK = 3, PUT_EXTENT = 4, DELETE = 5;
+const MOST = 8;
 const FULL = "this relay can keep no more of this space";
 
-// What SQLite throws when it can keep no more; and what is thrown here for STORAGE_LIMIT, the same way.
 export class Full extends Error {}
 
 const asFull = (e) => (/SQLITE_FULL|is full|exceeded|quota/i.test(String(e?.message ?? e)) ? new Full(String(e?.message ?? e)) : e);
@@ -24,29 +16,27 @@ export class Storage {
   #sql;
   #bucket;
   #prefix = "";
-  #made = false; // its tables are there
-  #named = false; // and whose space it is is kept
-  #tail; // the log's last row, if it may grow: { off, bytes, len }
-  #rows = []; // rows of the log lately read, latest first: { off, bytes }. What lies at an offset changes only once cut
-  #cached = [0, 0, 0]; // bytes: of pages, of the log, of tops
+  #made = false;
+  #named = false;
+  #tail;
+  #rows = [];
+  #cached = [0, 0, 0];
   #budget;
-  #queue = []; // operations to start
+  #queue = [];
   #running = 0;
-  #done; // who hears of what finishes: the node of the moment
-  #failures = 0; // in a row, for backing off
-  #waking = new Set(); // what wakes each operation backing off
+  #done;
+  #failures = 0;
+  #waking = new Set();
   stats = { gets: 0, puts: 0, deletes: 0, got: 0, put: 0, rowsWritten: 0, rowsRead: 0, failures: 0 };
 
   constructor(ctx, env) {
     this.#ctx = ctx;
     this.#env = env;
     this.#sql = ctx.storage.sql;
-    // With no bucket bound, objects are kept here too, and a space is kept here alone, as it always was, until full.
     this.#bucket = env.STORE ?? new Here(this);
     this.#made = this.#sql.exec("SELECT name FROM sqlite_master WHERE name = 'kept'").toArray().length > 0;
     const limit = Number(env.STORAGE_LIMIT ?? 0);
     const budget = Number(env.CACHE_BYTES ?? 64 << 20);
-    // The cache never crowds out what must be kept: no more than a quarter of what may be kept at all.
     this.#budget = !env.STORE ? 0 : limit > 0 ? Math.min(budget, Math.floor(limit / 4)) : budget;
   }
 
@@ -54,8 +44,6 @@ export class Storage {
     return this.#made;
   }
 
-  // Nothing is stored until someone admitted has something to store: merely knocking leaves no trace. Whose space it
-  // is is kept before anything else: with no room for it, nothing else is, and the next write keeps it first.
   make(space) {
     if (this.#named) return;
     this.#prefix = hex(space) + "/";
@@ -63,13 +51,12 @@ export class Storage {
       this.#sql.exec("CREATE TABLE IF NOT EXISTS log (off INTEGER PRIMARY KEY, data BLOB) STRICT");
       this.#sql.exec("CREATE TABLE IF NOT EXISTS kept (name TEXT PRIMARY KEY, data BLOB) STRICT");
       this.#tables();
-      this.#made = true; // the tables are there, whatever comes of what follows
+      this.#made = true;
     }
     if (!this.kept("space")) this.keep("space", space);
     this.#named = true;
   }
 
-  // What there must be, made unless it is there already: past any limit, as it takes nothing when it is.
   #tables() {
     this.#sql.exec("CREATE TABLE IF NOT EXISTS manifest (id INTEGER PRIMARY KEY, data BLOB) STRICT");
     this.#sql.exec("CREATE TABLE IF NOT EXISTS cache0 (key INTEGER PRIMARY KEY, data BLOB) STRICT");
@@ -78,8 +65,6 @@ export class Storage {
     if (!this.#env.STORE) this.#sql.exec("CREATE TABLE IF NOT EXISTS object (key TEXT PRIMARY KEY, data BLOB) WITHOUT ROWID");
   }
 
-  // A space kept wholly in SQLite, as before: its pages are of a format no longer read, and go; its log stays, the
-  // store is made again from it, and it moves to R2 an extent at a time.
   open(space) {
     this.#prefix = hex(space) + "/";
     if (!this.#made) return;
@@ -87,14 +72,12 @@ export class Storage {
     this.#tables();
     for (const kind of [0, 1, 2]) {
       this.#cached[kind] = this.#sql.exec(`SELECT coalesce(sum(length(data)), 0) AS n FROM cache${kind}`).one().n;
-      this.#trim(kind, 0); // as kept by a relay that shared the room otherwise
+      this.#trim(kind, 0);
     }
     const [row] = this.#sql.exec("SELECT off, data FROM log ORDER BY off DESC LIMIT 1").toArray();
     this.#tail = row && row.data.byteLength < LOG_ROW ? { off: row.off, bytes: grow(new Uint8Array(row.data), LOG_ROW), len: row.data.byteLength } : undefined;
   }
 
-  // Writes, unless storage is full: a space may be kept up to STORAGE_LIMIT bytes, if that is given, as up to the
-  // platform's own limit, past which SQLite throws.
   write(query, ...args) {
     const limit = Number(this.#env.STORAGE_LIMIT ?? 0);
     if (limit > 0 && this.#sql.databaseSize > limit) throw new Full(FULL);
@@ -108,7 +91,6 @@ export class Storage {
     }
   }
 
-  // Writes that leave less than there was: past any limit, which they are the way back under.
   #shrink(query, ...args) {
     try {
       const cursor = this.#sql.exec(query, ...args);
@@ -119,8 +101,6 @@ export class Storage {
     }
   }
 
-  // Runs a multi-statement SQLite update atomically, rolling back on error. Uses the Durable Object's transactionSync
-  // where present (Cloudflare forbids raw SQL transaction statements there) and a SAVEPOINT otherwise.
   #atomic(fn) {
     if (typeof this.#ctx.storage.transactionSync === "function") {
       return this.#ctx.storage.transactionSync(fn);
@@ -143,7 +123,6 @@ export class Storage {
     }
   }
 
-  // For objects kept here.
   select(query, ...args) {
     return this.#read(query, ...args);
   }
@@ -164,13 +143,11 @@ export class Storage {
     return row && new Uint8Array(row.data);
   }
 
-  // Names and their bytes, one after another, in one statement: all of them kept, or none.
   keep(...named) {
     const rows = Array.from({ length: named.length / 2 }, () => "(?, ?)").join(", ");
     this.write(`INSERT INTO kept VALUES ${rows} ON CONFLICT (name) DO UPDATE SET data = excluded.data`, ...named);
   }
 
-  // Whether a write the node asked for was kept.
   #kept_if(f) {
     try {
       f();
@@ -181,13 +158,9 @@ export class Storage {
     }
   }
 
-  // ---------------------------------------------------------------- what the node imports
-
   imports(view, space) {
     return {
       log_write: (off, ptr, len) => this.#kept_if(() => (this.make(space), this.#log_write(off, view(ptr, len)))),
-      // 1 read whole, 0 not all there, -1 failed: a failure is never taken for nothing there (zsp.Log_Read), and the
-      // store does not open, nor cut the log, on one.
       log_read: (off, ptr, len) => {
         try {
           return this.#made && this.#log_read(off, view(ptr, len)) ? 1 : 0;
@@ -196,7 +169,6 @@ export class Storage {
           return -1;
         }
       },
-      // -1 if it could not be told: never taken for a log that is empty.
       log_end: () => {
         try {
           if (!this.#made) return 0;
@@ -223,19 +195,16 @@ export class Storage {
       cache_put: (kind, key, ptr, len) => this.#made && this.#cache_put(kind, key, view(ptr, len)),
       cache_drop: (kind, lo, hi) => this.#made && this.#cache_drop(kind, lo, hi),
       start: (id, kind, number, off, len, ptr, size) => {
-        // What it points at is the node's, and may be gone once this returns.
         this.#queue.push({ id, kind, number, off, len, body: size > 0 ? view(ptr, size).slice() : undefined });
       },
     };
   }
 
-  // What is not kept is not remembered either: the tail row changes only once SQLite has it, and a multi-row write
-  // rolls back whole if a later row finds no room.
   #log_write(off, bytes) {
     if (bytes.length === 0) return;
     const t = this.#tail;
     if (t && off === t.off + t.len && t.len + bytes.length <= LOG_ROW) {
-      t.bytes.set(bytes, t.len); // past t.len, where nothing is believed until it is kept
+      t.bytes.set(bytes, t.len);
       this.#put_log_row(t.off, t.bytes.subarray(0, t.len + bytes.length));
       t.len += bytes.length;
       return;
@@ -285,10 +254,6 @@ export class Storage {
     return true;
   }
 
-  // Forgets lo <= offset < hi: the end of the log, or a stretch of it now in R2, or a segment dropped.
-  // In an order that loses nothing it keeps, wherever it stops: where only the tail past `hi` survives, it is
-  // shrunk in place so cutting needs no extra row; where both ends of one row survive, the tail is written anew
-  // before the row is cut short.
   #log_cut(lo, hi) {
     this.#rows = [];
     const rows = this.#read("SELECT off, length(data) AS n FROM log WHERE off < ? AND off + length(data) > ?", hi, lo);
@@ -322,13 +287,10 @@ export class Storage {
     return true;
   }
 
-  // Kept if there is room, the oldest let go to make it; never at the cost of what must be kept.
-  // Pages half, the log a quarter, and the trees' tops a quarter, apart, so that what else is read never crowds them out.
   #share(kind) {
     return Math.floor((this.#budget * [2, 1, 1][kind]) / 4);
   }
 
-  // Lets go of the oldest, until there is room for `room` more.
   #trim(kind, room) {
     while (this.#cached[kind] + room > this.#share(kind)) {
       const old = this.#read(`SELECT key, length(data) AS n FROM cache${kind} ORDER BY key LIMIT 16`);
@@ -340,17 +302,12 @@ export class Storage {
     }
   }
 
-  // Runs never overlap, so that the one a place is in is the last to begin at or before it, and nothing is paid for
-  // twice. What lies at a place never changes: what is cached already is not cached again, and a run held whole by
-  // this one gives way to it.
   #cache_put(kind, key, bytes) {
     const budget = this.#share(kind), unit = kind === 1 ? 1 : PAGE;
-    // A run longer than a row may be, or than there is room for, is kept as far as it fits: its first pages, whole.
     const most = Math.min(CACHE_ROW, budget);
     if (bytes.length > most) bytes = bytes.subarray(0, kind === 1 ? most : most - (most % PAGE));
     if (bytes.length === 0) return;
     let end = key + bytes.length / unit;
-    // In one read: the run before, if it runs on into this, and those that begin within.
     const rows = this.#read(
       `SELECT key, length(data) AS n FROM cache${kind} WHERE key >= coalesce((SELECT max(key) FROM cache${kind} WHERE key < ?), ?) AND key < ? AND key + length(data) / ${unit} > ? ORDER BY key`,
       key, key, end, key,
@@ -359,11 +316,11 @@ export class Storage {
     for (const r of rows) {
       const to = r.key + r.n / unit;
       if (r.key < key) {
-        if (to >= end) return; // all of it is cached already
+        if (to >= end) return;
         bytes = bytes.subarray((to - key) * unit);
         key = to;
       } else if (to > end) {
-        end = r.key; // what lies from here on is cached already
+        end = r.key;
         break;
       } else {
         held.push(r);
@@ -384,7 +341,6 @@ export class Storage {
     }
   }
 
-  // Lets go of lo <= place < hi: a run that begins before and runs on into it is cut short where it begins.
   #cache_drop(kind, lo, hi) {
     const unit = kind === 1 ? 1 : PAGE;
     const [before] = this.#read(`SELECT key, length(data) AS n FROM cache${kind} WHERE key < ? ORDER BY key DESC LIMIT 1`, lo);
@@ -399,11 +355,6 @@ export class Storage {
     this.#cached[kind] -= row.n;
   }
 
-  // ---------------------------------------------------------------- R2
-
-  // Starts what the node asked for, as many at once as is reasonable. `done(op, ok, absent, bytes, full)` hears of each:
-  // the `done` given when it was started, of the node that asked, whatever has become of that node by the time it
-  // finishes. `full` is where it was to be kept here, and there was no room.
   run(done) {
     this.#done = done;
     this.#start();
@@ -419,15 +370,12 @@ export class Storage {
         (e) => (e instanceof Full ? { ok: false, full: true } : (console.log("R2", e?.message ?? e), { ok: false })),
       ).then(async (r) => {
         if (r.full) {
-          // Kept here, and no room: nothing will make room, so it is said at once, to the node that asked.
           this.#running--;
           done(op, false, false, undefined, true);
           this.#start();
           return;
         }
         if (!r.ok) {
-          // Failing again and again: back off, up to a minute, before the node hears and asks again. Not for a node
-          // let go of, which never will: the place this holds is the next's.
           this.stats.failures++;
           this.#failures++;
           const base = Number(this.#env.R2_BACKOFF ?? 100);
@@ -437,14 +385,13 @@ export class Storage {
         }
         this.#running--;
         done(op, r.ok, r.absent ?? false, r.bytes);
-        this.#start(); // for whoever asks now
+        this.#start();
 
       });
       this.#ctx.waitUntil(finished);
     }
   }
 
-  // Waits ms, or until whoever would hear is let go of.
   #backoff(ms) {
     return new Promise((woken) => {
       const wake = () => (clearTimeout(timer), this.#waking.delete(wake), woken());
@@ -453,15 +400,12 @@ export class Storage {
     });
   }
 
-  // What a node that has been let go of asked for and was not yet started is not: nothing it did not finish is done.
   cancel() {
     this.#queue = [];
-    this.#done = undefined; // and what the next asks for waits for it to say who hears of it
-    for (const wake of this.#waking) wake(); // nor does anything wait to tell it
+    this.#done = undefined;
+    for (const wake of this.#waking) wake();
   }
 
-  // Lets go of what is cached, here and in SQLite, and of whatever was to be started: for measuring. The trees' tops
-  // too, if `all`: else what is let go of is what a cache the budget has wholly turned over would not have.
   forget(all) {
     this.cancel();
     if (!this.#made) return;
@@ -471,8 +415,6 @@ export class Storage {
     }
   }
 
-  // How long R2 takes from here: puts and gets of what the node puts and gets, timed, for measuring. Within a request,
-  // the clock moves with each answer.
   async probe() {
     const key = this.#prefix + "probe", times = {};
     const median = (a) => a.sort((x, y) => x - y)[a.length >> 1];
@@ -486,7 +428,6 @@ export class Storage {
       times[what] = median(each);
     };
     if (this.#bucket instanceof Here) {
-      // No bucket: nothing but SQLite to measure.
       await time("sqlite sync", 5, () => (this.#sql.exec("SELECT 1"), this.#ctx.storage.sync()));
       return times;
     }
@@ -504,8 +445,6 @@ export class Storage {
   }
 
   async #do(op) {
-    // Nothing starts before what was written before it is durable: a pack before the manifest that spends its
-    // generation, an extent before the log it holds, a delete before the manifest that no longer names it.
     await this.#ctx.storage.sync();
     const key = this.#prefix + (op.kind === GET || op.kind === HINTS || op.kind === PUT_PACK ? "p/" : "l/") + op.number;
     switch (op.kind) {
@@ -517,7 +456,7 @@ export class Storage {
         try {
           object = await this.#bucket.get(key, { range: { offset: op.off, length: op.len } });
         } catch (e) {
-          if (rangePastEnd(e)) return { ok: true, bytes: new Uint8Array() }; // past its end
+          if (rangePastEnd(e)) return { ok: true, bytes: new Uint8Array() };
           throw e;
         }
         if (object === null) return { ok: true, absent: true };
@@ -554,15 +493,12 @@ export class Storage {
   }
 }
 
-// R2 rejects a range starting at or past an object's end with 10039 / HTTP 416. Anything else that happens to
-// mention "range" (such as a JS RangeError or a transient proxy error) is a failure worth trying again, not EOF.
 function rangePastEnd(e) {
   if (e instanceof RangeError) return false;
   if (e?.code === 10039 || e?.status === 416) return true;
   return /\b10039\b|range\s+(?:is\s+)?not\s+satisfiable|unsatisfiable\s+range/i.test(String(e?.message ?? e));
 }
 
-// Objects kept in the object's own SQLite, where no bucket is bound: as R2 would keep them, in parts of 1 MiB.
 const PART = 1 << 20;
 class Here {
   #s;
@@ -570,7 +506,6 @@ class Here {
     this.#s = storage;
   }
   #key = (key, part) => `${key}#${String(part).padStart(6, "0")}`;
-  // Only the parts the range is in are read. Past its end, nothing; of an object never put, null.
   async get(key, { range } = {}) {
     const offset = range?.offset ?? 0, length = range?.length ?? Infinity;
     const first = Math.floor(offset / PART), last = length === Infinity ? Infinity : Math.floor((offset + Math.max(length, 1) - 1) / PART);
@@ -582,7 +517,7 @@ class Here {
     if (rows.length === 0 && this.#s.select("SELECT 1 AS x FROM object WHERE key >= ? AND key < ? LIMIT 1", key + "#", key + "$").length === 0) {
       return null;
     }
-    const size = rows.reduce((n, r) => n + r.data.byteLength, 0); // of the parts read, from the first
+    const size = rows.reduce((n, r) => n + r.data.byteLength, 0);
     const out = new Uint8Array(Math.max(0, Math.min(length, first * PART + size - offset)));
     for (let at = 0; at < out.length; ) {
       const off = offset + at, part = new Uint8Array(rows[Math.floor(off / PART) - first].data);
@@ -592,7 +527,6 @@ class Here {
     }
     return { arrayBuffer: async () => out.buffer };
   }
-  // Whole or not at all: what could not all be kept leaves none of itself behind.
   async put(key, body) {
     const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
     this.#s.drop("DELETE FROM object WHERE key >= ? AND key < ?", key + "#", key + "$");

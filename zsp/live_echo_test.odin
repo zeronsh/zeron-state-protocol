@@ -6,7 +6,6 @@ import "core:testing"
 @(private = "file")
 LIST :: List{1 << 32 | 5, 5}
 
-// A live frame from a client, of piece 7 in the row's first data slot.
 @(private = "file")
 type :: proc(ui: ^Session, row: Id, offset: u64, body: string, piece: u64 = 7) {
 	f: [dynamic]byte
@@ -22,9 +21,6 @@ type :: proc(ui: ^Session, row: Id, offset: u64, body: string, piece: u64 = 7) {
 	session_input(ui, f[:])
 }
 
-// Live text a device is sent by a relay it reaches two ways at once goes back up neither: a device passes on to peers
-// only what its own clients type. (A relay may send a device's own live text back to its other session, as one twin of
-// a key may be another: SPEC §13.)
 @(test)
 review_live_text_goes_not_back_up :: proc(t: ^testing.T) {
 	s: Sim
@@ -44,7 +40,6 @@ review_live_text_goes_not_back_up :: proc(t: ^testing.T) {
 	}
 	append(&s.links, again)
 	sim_settle(&s)
-	// A row, and readers of what is typed in it at b and at c, so that the relay asks for it of everyone.
 	place: [24]byte
 	put_u64(place[:], LIST[0])
 	put_u64(place[8:], LIST[1])
@@ -59,7 +54,6 @@ review_live_text_goes_not_back_up :: proc(t: ^testing.T) {
 	sim_watch(rb, 1, list_lo(LIST), list_hi(LIST), 50, {data = true, live = true, known = true})
 	sim_watch(rc, 1, list_lo(LIST), list_hi(LIST), 50, {data = true, live = true, known = true})
 	sim_settle(&s)
-	// Moves what each says to the other, counting the live frames b says to the relay, until nothing more is said.
 	pump :: proc(s: ^Sim, b: ^Sim_Node, ups: ^int) {
 		for moved := true; moved; {
 			moved = false

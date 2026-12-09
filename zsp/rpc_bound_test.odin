@@ -5,11 +5,6 @@ import "base:runtime"
 import "core:math/rand"
 import "core:testing"
 
-// What one with Call may have a node pass on to another, against what the other is made to take. Neon 2's hunt, HIGH 4:
-// an End again was passed on, with up to 1 KiB of anything with it; a credit of nothing, and a message of nothing, were
-// passed on; a Call of 256 KiB cancelled at once added 256 KiB to what waited for the client that served it, again and
-// again, with nothing to say how much waited; and one session could begin every one of MAX_CALLS.
-
 @(private = "file")
 one_node :: proc(t: ^testing.T, s: ^Sim) -> (a: ^Sim_Node, ca, cb: Caller) {
 	sim_init(t, s, full = 2, partial = 0, relays = 0, ring = 64)
@@ -21,7 +16,6 @@ one_node :: proc(t: ^testing.T, s: ^Sim) -> (a: ^Sim_Node, ca, cb: Caller) {
 	return
 }
 
-// An End again, an End with more, a credit of nothing, and a message of nothing: none is passed on.
 @(test)
 nothing_is_passed_on_that_says_nothing :: proc(t: ^testing.T) {
 	state := seeded(401)
@@ -49,7 +43,6 @@ nothing_is_passed_on_that_says_nothing :: proc(t: ^testing.T) {
 	settle(&s, &ca, &cb)
 	testing.expectf(t, cb.ends == 1, "an End again was passed on: %d told", cb.ends)
 	testing.expectf(t, cb.credits == 1, "a credit of one was passed on %d times, not once", cb.credits)
-	// Crediting up to the 16*CALL_WINDOW cap passes once; crediting further once capped says nothing and is dropped.
 	cap_credit := make([dynamic]byte, context.temp_allocator)
 	write_varint(&cap_credit, 16 * CALL_WINDOW)
 	caller_flow(&ca, 1, CALLER, .Credit, string(cap_credit[:]))
@@ -61,8 +54,6 @@ nothing_is_passed_on_that_says_nothing :: proc(t: ^testing.T) {
 	session_close(cb.s)
 }
 
-// A Call of all a call may say at once, cancelled at once, again and again by a client that need wait for nothing, to
-// one that is not reading: what waits for it stops at CALL_BACKLOG, and the rest are Busy. (16 MiB waited.)
 @(test)
 calls_cancelled_add_nothing_without_bound :: proc(t: ^testing.T) {
 	state := seeded(402)
@@ -76,7 +67,7 @@ calls_cancelled_add_nothing_without_bound :: proc(t: ^testing.T) {
 	for i in 0 ..< 64 {
 		caller_call(&ca, u64(i + 1), a.keys.device, 1, "echo", string(body))
 		caller_flow(&ca, u64(i + 1), CALLER, .Cancel, "")
-		caller_read(&ca) // the caller reads; who serves it does not
+		caller_read(&ca)
 	}
 	waiting := len(session_output(cb.s))
 	testing.expectf(t, waiting <= CALL_BACKLOG + 4096, "%d bytes wait for a client that does not read, beyond %d", waiting, CALL_BACKLOG)
@@ -89,7 +80,6 @@ calls_cancelled_add_nothing_without_bound :: proc(t: ^testing.T) {
 	session_close(cb.s)
 }
 
-// The same over a remote peer session (call_out), both on the session's own stream and on per-call lanes.
 @(test)
 remote_calls_cancelled_add_nothing_without_bound :: proc(t: ^testing.T) {
 	for with_lanes in ([]bool{false, true}) {
@@ -110,7 +100,7 @@ remote_calls_cancelled_add_nothing_without_bound :: proc(t: ^testing.T) {
 		for i in 0 ..< 64 {
 			caller_call(&ca, u64(i + 1), b.keys.device, 1, "echo", string(body))
 			caller_flow(&ca, u64(i + 1), CALLER, .Cancel, "")
-			caller_read(&ca) // caller reads; peer link to b is not drained
+			caller_read(&ca)
 		}
 		waiting := len(session_output(to_b))
 		for l in session_lanes(to_b) {
@@ -126,8 +116,6 @@ remote_calls_cancelled_add_nothing_without_bound :: proc(t: ^testing.T) {
 	}
 }
 
-// One session begins no more than MAX_SESSION_CALLS at once, and another may call still. (One could begin all of
-// MAX_CALLS, and then none could.)
 @(test)
 a_session_begins_so_many_calls :: proc(t: ^testing.T) {
 	state := seeded(403)
@@ -152,7 +140,6 @@ a_session_begins_so_many_calls :: proc(t: ^testing.T) {
 	session_close(cc.s)
 }
 
-// A scope is a u32: one said beyond it, in a Serve or a Call, is Malformed, not the scope it comes to cut short.
 @(test)
 a_scope_beyond_a_u32_is_malformed :: proc(t: ^testing.T) {
 	state := seeded(404)
@@ -182,8 +169,6 @@ a_scope_beyond_a_u32_is_malformed :: proc(t: ^testing.T) {
 	testing.expect(t, !session_input(ca.s, call[:]) && ca.s.fault == .Malformed, "a Call in scope 2^32 + 1 was taken")
 }
 
-// A fault that is not one byte (empty or multi-byte) is the sender's session's fault, and nothing is passed on.
-// A one-byte fault whose code is not in 1..max(Call_Fault) is normalised to Lost without failing the session.
 @(test)
 a_fault_is_one_code_there_is :: proc(t: ^testing.T) {
 	state := seeded(405)
@@ -233,8 +218,6 @@ probe_heard_kind: Flow
 @(private = "file", thread_local)
 probe_heard_fault: Call_Fault
 
-// A local host ending a call through node_flow with Cancelled maps to Cancel, and any other invalid fault payload
-// is clamped to Lost: neither ever fails the peer session between the two devices.
 @(test)
 probe_local_fault_code_fails_peer_session :: proc(t: ^testing.T) {
 	Case :: struct {
@@ -286,9 +269,6 @@ probe_local_fault_code_fails_peer_session :: proc(t: ^testing.T) {
 	}
 }
 
-// Whom a node tells its clients are within reach, and whom it tells its peers, as a relay, are made out once, and what
-// was made out to do so is let go of then: not kept until the temporary allocator is next freed, as much for every
-// client or peer told, each time anyone comes or goes.
 @(test)
 presence_keeps_nothing_after :: proc(t: ^testing.T) {
 	state := seeded(406)
@@ -323,7 +303,6 @@ presence_keeps_nothing_after :: proc(t: ^testing.T) {
 	}
 }
 
-// A device the roster has let go of since a relay said it was there is no longer told a client as within reach.
 @(test)
 reach_is_of_members_not_let_go_of :: proc(t: ^testing.T) {
 	state := seeded(407)

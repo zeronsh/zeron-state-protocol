@@ -26,7 +26,6 @@ runs:
         exe=opm
         [ "$RUNNER_OS" = Windows ] && exe=opm.exe
         mkdir -p ~/opm-bin
-        # Tried again on any error, a few times: GitHub's release downloads at times answer 5xx for a moment.
         curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o ~/opm-bin/$exe "https://github.com/zeronsh/opm/releases/download/$version/$asset"
         if command -v sha256sum >/dev/null; then
           echo "$sum  $HOME/opm-bin/$exe" | sha256sum -c -
@@ -39,7 +38,6 @@ runs:
         [ "$RUNNER_OS" = Windows ] && bin=$(cygpath -w "$bin")
         echo "$bin" >>"$GITHUB_PATH"
         if [ "$TOOLCHAIN" = true ]; then
-          # Where opm installed the compiler (opm env's ODIN_ROOT, as the system names it), its odin among it.
           root=$(~/opm-bin/$exe env | sed -n 's/^ODIN_ROOT=//p' | tr -d '\r')
           [ -n "$root" ] || { echo "opm installed no compiler: odin.toml pins none?"; exit 1; }
           echo "$root" >>"$GITHUB_PATH"

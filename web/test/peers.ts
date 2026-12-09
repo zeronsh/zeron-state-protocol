@@ -1,7 +1,3 @@
-// Clients that hear only each other, through a node made of nothing: what one writes is kept, as a node keeps it, and
-// told to another as a node would tell it; and what one asks is answered, as SPEC.md 15 says, of what its node holds. As
-// luau/tests/mirror_model.luau has them, for the mirror's tests.
-
 import * as codec from "../src/codec.ts";
 import { Client } from "../src/client.ts";
 
@@ -12,25 +8,16 @@ export interface Peer {
   client: Client;
   receive: (data: Uint8Array) => void;
   deferred: (() => void)[];
-  /** What it has written, as another would be sent it. */
   out: Uint8Array[];
-  /** What its node holds: whole rows, and of each that is deleted, by what. */
   rows: Map<string, Map<string, Uint8Array>>;
   dead: Map<string, string>;
-  /** What it has asked, by its number, and what was last said of each. */
   asked: Map<number, Question>;
   said: Map<number, string>;
-  /** Rows its own writing put in the list, which the node then sends whole. */
   entered: Set<string>;
-  /** While set, what it writes is held on its way to the node, there to be taken or refused (see take, ack). */
   holding?: boolean;
   held: { seq: number; cells: Uint8Array }[];
 }
 
-/**
- * A client of scope 1, which it may read, write and call in, with KEY for its key; random gives bytes, now the time. It is
- * told so at once, unless said: then when it is admitted.
- */
 export function peer(random: (n: number) => Uint8Array, now: () => number, told = true): Peer {
   const self: Peer = {
     client: undefined as unknown as Client,
@@ -52,7 +39,7 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
     after: () => () => {},
     connect: (receive) => {
       self.receive = receive;
-      let partial = new Uint8Array(0); // a frame not yet all here: a pipe is a stream, sent a mebibyte at a time
+      let partial = new Uint8Array(0);
       return {
         send: (piece) => {
           let data = piece;
@@ -74,7 +61,6 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
             }
             const f = codec.reader(body.subarray(1));
             if (body[0] === CELLS) {
-              // What it writes, as another would be sent it; and its own node has it.
               const seq = codec.varint(f);
               const cells = codec.rest(f).slice();
               if (self.holding) self.held.push({ seq, cells });
@@ -99,13 +85,11 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
   return self;
 }
 
-/** What it wrote, taken by its node: as another would be sent it, and its own node has it. */
 export function take(p: Peer, cells: Uint8Array): void {
   p.out.push(cells);
   for (const id of store(p, cells)) p.entered.add(id);
 }
 
-/** The node's Ack of what it was sent, to `seq`, naming what it refused. */
 export function ack(p: Peer, seq: number, refused: number[] = []): void {
   const w = codec.writer();
   codec.putU8(w, ACK);
@@ -115,7 +99,6 @@ export function ack(p: Peer, seq: number, refused: number[] = []): void {
   run(p);
 }
 
-/** Tells a client what it may do: read, write and call in scope 1. */
 export function admit(p: Peer): void {
   const w = codec.writer();
   codec.putU8(w, ROSTER);
@@ -129,18 +112,15 @@ function tell(p: Peer, body: Uint8Array): void {
   p.receive(codec.written(framed).slice());
 }
 
-/** What the client itself defers, and nothing a node sends back. */
 export function drain(p: Peer): void {
   while (p.deferred.length > 0) p.deferred.shift()!();
 }
 
-/** What the client defers, and what its node then sends: rows it put in the list, and answers. */
 export function run(p: Peer): void {
   do drain(p);
   while (enter(p) || answer(p));
 }
 
-/** Keeps cells as a node does: whole rows, and nothing of a row it holds deleted, but a later deletion. Says which rows they touched. */
 export function store(p: Peer, cells: Uint8Array): Set<string> {
   const touched = new Set<string>();
   const r = codec.reader(cells);
@@ -176,7 +156,6 @@ export function store(p: Peer, cells: Uint8Array): Set<string> {
   return touched;
 }
 
-/** Whole rows, as a node sends them, of those it holds that have a place. */
 export function rowsOf(p: Peer, ids: Iterable<string>): Uint8Array {
   const out = codec.writer();
   for (const t of ids) {
@@ -189,7 +168,6 @@ export function rowsOf(p: Peer, ids: Iterable<string>): Uint8Array {
   return codec.written(out).slice();
 }
 
-/** Sends cells, as a node does. */
 export function sendCells(p: Peer, cells: Uint8Array): void {
   const w = codec.writer(cells.length + 8);
   codec.putU8(w, CELLS);
@@ -198,8 +176,6 @@ export function sendCells(p: Peer, cells: Uint8Array): void {
   tell(p, codec.written(w));
 }
 
-// A row the client's own writing gives a place, or keeps in one, is sent whole, as a node sends what comes into what is
-// watched: with what others wrote in it that was nowhere until then.
 function enter(p: Peer): boolean {
   if (p.entered.size === 0) return false;
   const ids = p.entered;
@@ -208,11 +184,6 @@ function enter(p: Peer): boolean {
   return true;
 }
 
-/**
- * Cells as a node would send them: whole rows, of what it holds; and nothing of a row it holds deleted, but a later
- * deletion. Only what is in the list, as a watch of it is sent: a row with no place yet is nowhere until it has one.
- * Says how many milliseconds of it were the client's own.
- */
 export function hear(p: Peer, cells: Uint8Array): number {
   const touched = store(p, cells);
   const t = performance.now();
@@ -220,8 +191,6 @@ export function hear(p: Peer, cells: Uint8Array): number {
   run(p);
   return performance.now() - t;
 }
-
-// ---------------------------------------------------------------- a node that answers questions (SPEC 15), of what it holds
 
 type Col = { kind: number; slot: number; path: string; list: string };
 type Cond =
@@ -301,7 +270,6 @@ function parseQuestion(body: Uint8Array): Question {
 
 type Held = { kind: number; slot: number; stamp: string; body: string };
 
-// A row's cells, read from how the node keeps them.
 function cellsOf(row: Map<string, Uint8Array>): Held[] {
   const out: Held[] = [];
   for (const c of row.values()) {
@@ -313,17 +281,14 @@ function cellsOf(row: Map<string, Uint8Array>): Held[] {
   return out;
 }
 
-// As Luau's string.lower: of ASCII alone.
 const fold = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 function number(body: string): number {
   return codec.f64(codec.reader(codec.bytesOf(body)));
 }
 
-// A column's value in a row, as the kind says it is compared; undefined if it has none. Bytes are binary strings, which
-// compare as bytes do.
 function valueOf(cells: Held[], c: Col): string | number | undefined {
-  if (c.kind === 7 || c.kind === 8) return undefined; // not asked here
+  if (c.kind === 7 || c.kind === 8) return undefined;
   let best: Held | undefined;
   for (const cell of cells) if (cell.kind === 3 && cell.slot === c.slot && (!best || cell.stamp > best.stamp)) best = cell;
   if (!best || best.body === "") return undefined;
@@ -386,7 +351,6 @@ function holds(cond: Cond, id: string, cells: Held[]): boolean {
   }
 }
 
-/** What answers a question, in its order, of the rows a node holds: the stretch asked for, and how many in all. */
 export function evaluate(p: Peer, q: Question): [ids: string[], total: number] {
   const found: { id: string; cells: Held[] }[] = [];
   for (const [id, row] of p.rows) {
@@ -398,7 +362,7 @@ export function evaluate(p: Peer, q: Question): [ids: string[], total: number] {
     for (const o of q.order) {
       let a: string | number | undefined, b: string | number | undefined;
       if (o.how === 0) [a, b] = [valueOf(x.cells, o.column!), valueOf(y.cells, o.column!)];
-      else if (o.how === 2) [a, b] = [x.id, y.id]; // when made, and then by the rest of the id
+      else if (o.how === 2) [a, b] = [x.id, y.id];
       if (a !== b) {
         if (a === undefined) return 1;
         if (b === undefined) return -1;
@@ -412,12 +376,10 @@ export function evaluate(p: Peer, q: Question): [ids: string[], total: number] {
   return [ids, found.length];
 }
 
-// Answers anything asked whose answer is not what was last said: rows first, then which. Whether anything was said.
 function answer(p: Peer): boolean {
   let said = false;
   for (const [id, q] of p.asked) {
     const [ids, total] = evaluate(p, q);
-    // What would be said, and the rows themselves as they are now.
     const rows = rowsOf(p, ids);
     const w = codec.writer();
     codec.putVarint(w, total);

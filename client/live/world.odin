@@ -10,15 +10,9 @@ import "core:time"
 import "../../host"
 import "../../zsp"
 
-// A relay and two devices, A and B, in this process and on this thread's loop, over loopback: what the clients are tested
-// against in process, as end_to_end.py's two zspd and their relay are over WebSockets. A owns the space; B is admitted to
-// scope 1, and to scope 2, which is signed, with the right to vouch. A goes by "ann" and B by "bob".
-//
-// Each host lets in a local client by its credential (`credential`): "all" may do anything anywhere; "one" may read,
-// write and call in scope 1 alone; anything else is refused.
 World :: struct {
-	root:  string, // a directory of its own, removed after
-	hosts: [3]host.Host, // the relay, A, B
+	root:  string,
+	hosts: [3]host.Host,
 	keys:  [3]zsp.Keyring,
 	dirs:  [3]string,
 	space: zsp.Key32,
@@ -122,8 +116,6 @@ world_destroy :: proc(w: ^World) {
 	}
 }
 
-// One turn of every host on the loop, which they share: each settles, and the loop waits for the soonest of what they
-// wait for, `most` at most.
 world_turn :: proc(data: rawptr, most: time.Duration) -> bool {
 	w := (^World)(data)
 	last := -1

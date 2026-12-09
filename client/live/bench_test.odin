@@ -16,9 +16,6 @@ BENCH :: #config(ZSP_BENCH, false)
 @(private)
 BENCH_ROUNDS :: #config(ZSP_BENCH_ROUNDS, 2000)
 
-// What the in-process client costs an embedder: a write, from write() to its being told durable (the node's Ack, after
-// the store's sync), and a read, a fetch of one row by its id, from the question to the answer. One at a time, on one
-// host's local space, the loop turned by the client as it waits. ./x bench client.
 @(test)
 bench_in_process :: proc(t: ^testing.T) {
 	when !BENCH {

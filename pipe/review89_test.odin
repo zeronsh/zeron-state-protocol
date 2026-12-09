@@ -40,9 +40,6 @@ review89_lossy_slow_alive :: proc(t: ^testing.T) {
 				sent += writes * 3
 			}
 			fmt.printfln("rtt %d ms, loss %.0f%% each way: given up on in %d of %d runs of %d s; %d of %d bytes delivered", rtt_ms, loss * 100, deaths, LOSSY_SEEDS, LOSSY_SECS, delivered, sent)
-			// What SPEC §14 says a link outlasts: of a path of 9 s that loses a fifth each way, the some 16 probes sent in
-			// what can answer in time all fail to make a round trip once in some 10^7 silences, and there are some 60
-			// silences in a run.
 			testing.expectf(t, deaths == 0, "rtt %d ms, loss %.0f%% each way: given up on in %d of %d runs", rtt_ms, loss * 100, deaths, LOSSY_SEEDS)
 		}
 	}

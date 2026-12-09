@@ -1,5 +1,3 @@
-// Processes for the tests: zspd devices and relays, and the Durable Object under workerd.
-
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,15 +8,11 @@ import type { Connect } from "../src/node.ts";
 export const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export const BIN = process.env.ZSPD ?? join(ROOT, "build", process.platform === "win32" ? "zspd.exe" : "zspd");
 export const TMP = mkdtempSync(join(tmpdir(), "zsp-web-"));
-// Let go of when the process ends, however it ends, if cleanUp has not let go of it: a test that fails, or one that
-// only borrows a helper from here and never cleans up, leaves nothing in the system's temporary folder.
 process.on("exit", () => {
   try {
     rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   } catch {}
 });
-// What a relay under workerd here is to keep its storage in: Miniflare's own folder, in the system's temporary folder
-// were it told nothing, is let go of only when the relay is stopped politely, and not when it is killed.
 export const relayEnv = (): Record<string, string> => {
   const dir = mkdtempSync(join(TMP, "relay-"));
   return { TMPDIR: dir, TMP: dir, TEMP: dir };
@@ -32,7 +26,7 @@ export interface Started {
   address: string;
   url: string;
   p: ChildProcess;
-  local?: boolean; // the Durable Object under workerd here
+  local?: boolean;
 }
 
 function started(p: ChildProcess, name: string): Promise<Started> {
@@ -54,8 +48,6 @@ export function node(mode: "run" | "serve", dir: string, ...options: string[]): 
   return started(spawn(BIN, [mode, dir, "--listen=127.0.0.1:0", "--no-udp", ...options], log(dir)), dir);
 }
 
-// The Durable Object under workerd here; or, with CLOUD=wss://…, one deployed, which every test that asks for one shares
-// (each makes a space of its own). What the test asks to be set is set here, and cannot be there.
 export async function cloud(env: Record<string, string> = {}): Promise<Started> {
   const remote = process.env.CLOUD;
   if (remote) {
@@ -63,7 +55,7 @@ export async function cloud(env: Record<string, string> = {}): Promise<Started> 
     const at = new URL(remote.replace(/^ws/, "http"));
     const key = (await (await fetch(at)).text()).trim();
     if (!/^[0-9a-f]{64}$/.test(key)) throw new Error(`${remote} says it is ${JSON.stringify(key.slice(0, 80))}, not a relay's key`);
-    const p = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)"], { stdio: "ignore" }); // stands for it: stopped as a relay here would be
+    const p = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)"], { stdio: "ignore" });
     procs.push(p);
     return { key, address: at.host, url: remote.replace(/\/$/, ""), p };
   }
@@ -71,12 +63,6 @@ export async function cloud(env: Record<string, string> = {}): Promise<Started> 
   return { ...relay, local: true };
 }
 
-// Waits until the Durable Object of a space has kept something, as it does its roster once a member comes: workerd makes
-// the object's SQLite as it first keeps anything, with fsyncs on the one thread everything there runs on, and on a slow
-// disk whoever reached it meanwhile waited seconds to be heard. That is setting the relay up, as starting it is, and is
-// given as long as that, not the while a test then waits for what it tests. Nothing to wait for of any other relay. One
-// started again on the storage it had (`made`), which keeps the space already, has it made, and may write nothing until
-// someone has something for it.
 export async function relayKeeps(relay: { url: string; local?: boolean }, space: string): Promise<void> {
   if (!relay.local) return;
   const at = relay.url.replace(/^ws/, "http") + "/" + space + "?stats";
@@ -109,7 +95,6 @@ export function expectEqual(a: unknown, b: unknown): void {
   if (a !== b) throw new Error(`${a} is not ${b}`);
 }
 
-// A local client of zspd, over a WebSocket, as the Luau client is.
 export function zspdConnect(address: string): Connect {
   return (receive, closed) => {
     const ws = new WebSocket("ws://" + address + "/");
@@ -131,18 +116,12 @@ export function zspdConnect(address: string): Connect {
 }
 
 
-/** A TCP proxy to a relay, which counts connections and can swallow whatever is said on those it has, saying nothing. */
-/**
- * A proxy to a relay, which can swallow what its connections say, cut them and refuse more until mended, and carry no more
- * than so many bytes a second each way, each after so many milliseconds, as a slow network does.
- */
 export async function proxy(
   to: string,
   slow?: { bytesPerSecond: number; latency: number },
 ): Promise<{ url: string; connections: () => number; live: () => number; swallow: () => void; cut: () => void; mend: () => void }> {
   const { createServer, connect } = await import("node:net");
   const target = new URL(to.replace(/^ws/, "http"));
-  // To a relay over TLS, as a deployed one is: what comes here plain goes there sealed, and says it is for that host.
   const secure = target.protocol === "https:";
   const { connect: connectTls } = await import("node:tls");
   const dial = () =>
@@ -150,9 +129,6 @@ export async function proxy(
   const live = new Set<{ swallowed: boolean; end: () => void; websocket: boolean }>();
   let count = 0;
   let down = false;
-  // Each way of each connection is a line: what is sent goes once all before it has, at the rate allowed, and arrives later.
-  // And, as TCP's window does, so much at most is on its way at once: the sender waits while it is, rather than having
-  // all it has to say taken from it at once, and held here.
   const WINDOW = 1 << 20;
   const carry = (from: import("node:net").Socket, into: import("node:net").Socket, state: { swallowed: boolean }) => {
     let held = 0;
@@ -170,9 +146,6 @@ export async function proxy(
         holding(d.length);
         into.write(d, () => sent(d.length));
       };
-    // In order, by one timer for the line: timers of their own, each set from a clock rounded to the millisecond, may
-    // fire out of order for chunks a fraction of a millisecond apart, and the other end take what came after for what
-    // came first.
     let free = 0;
     const line: { due: number; d: Buffer }[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -196,9 +169,6 @@ export async function proxy(
   };
   const server = createServer((from) => {
     if (down) return void from.destroy();
-    // Counted, and counted while it lasts, only if it asks for a WebSocket: something on the machine may look at any port
-    // that opens, as some do. Here Zeron's engine asks each one for `HEAD /` some 3.5 s after it opens, and again 4 s
-    // later, as one_way_to_a_relay looked how many connections the device had through it, and once found two.
     const state = { swallowed: false, end: () => {}, websocket: false };
     from.once("data", (d) => /^GET [^\r]*\r\n(?:[^\r]*\r\n)*upgrade: *websocket/im.test(d.subarray(0, 2048).toString("latin1")) && (count++, (state.websocket = true)));
     const there = dial();
@@ -206,7 +176,7 @@ export async function proxy(
     state.end = end;
     live.add(state);
     const toThere = carry(from, there, state);
-    let head: Buffer | undefined = secure ? Buffer.alloc(0) : undefined; // the request, until it has all come
+    let head: Buffer | undefined = secure ? Buffer.alloc(0) : undefined;
     from.on("data", (d: Buffer) => {
       if (head) {
         head = Buffer.concat([head, d]);
@@ -233,13 +203,11 @@ export async function proxy(
   };
 }
 
-/** Stops every process started, once each has gone. */
 export async function stopAll(): Promise<void> {
   const going = procs.splice(0).map((p) => (p.exitCode !== null || p.signalCode !== null ? Promise.resolve() : new Promise<void>((done) => (p.once("exit", () => done()), p.kill()))));
   await Promise.all(going);
 }
 
-/** Removes what the tests kept, waiting out a system that lets go of files a little after their process has gone, as Windows does. */
 export async function cleanUp(): Promise<void> {
   await stopAll();
   rmSync(TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

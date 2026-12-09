@@ -6,22 +6,21 @@ import "core:math/rand"
 import "core:strings"
 import "core:testing"
 
-// A local client reduced to its frames.
 @(private)
 Caller :: struct {
 	s:      ^Session,
-	calls:  [dynamic]u64, // received
-	from:   Key32, // of the last
+	calls:  [dynamic]u64,
+	from:   Key32,
 	method: string,
 	first:  [dynamic]byte,
-	data:   [dynamic]byte, // messages heard, joined by commas
+	data:   [dynamic]byte,
 	ends:   int,
 	faults: [dynamic]Call_Fault,
 	cancels: int,
 	credits: int,
-	reach:  int, // devices, itself included
-	who:    string, // owned; for whom the last call was
-	claim:  []byte, // what is said of that in calling, for what it is worth
+	reach:  int,
+	who:    string,
+	claim:  []byte,
 }
 
 @(private)
@@ -102,7 +101,7 @@ caller_call :: proc(c: ^Caller, id: u64, device: Key32, scope: Scope, method, bo
 	write_varint(&w, u64(scope))
 	write_bytes(&w, transmute([]byte)method)
 	write_bytes(&w, c.claim)
-	write_u8(&w, URGENCY) // a local client says how urgent
+	write_u8(&w, URGENCY)
 	append(&w, ..transmute([]byte)body)
 	frame_end(&w, at)
 	session_input(c.s, w[:])
@@ -123,7 +122,6 @@ caller_flow :: proc(c: ^Caller, id: u64, side: int, kind: Flow, body: string) {
 calls_between_devices :: proc(t: ^testing.T) {
 	state := seeded(21)
 	context.random_generator = rand.default_random_generator(&state)
-	// Over a direct link, then one that carries each call on a stream of its own, then with only a relay between.
 	for mode in 0 ..< 3 {
 		relayed := mode == 2
 		s: Sim
@@ -145,7 +143,6 @@ calls_between_devices :: proc(t: ^testing.T) {
 		settle(&s, &ca, &cb)
 		testing.expect_value(t, ca.reach, 2)
 
-		// Unary, then a conversation.
 		caller_call(&ca, 1, b.keys.device, 1, "echo", "hi")
 		settle(&s, &ca, &cb)
 		testing.expect(t, len(cb.calls) == 1 && cb.from == a.keys.device && cb.method == "echo" && string(cb.first[:]) == "hi")
@@ -161,13 +158,11 @@ calls_between_devices :: proc(t: ^testing.T) {
 		testing.expect(t, ca.ends == 1 && cb.ends == 1)
 		testing.expect(t, len(a.node.calls) == 0 && len(b.node.calls) == 0)
 
-		// Refusals: nobody serves it; no right to call; no such device.
 		caller_call(&ca, 2, b.keys.device, 1, "nothing", "")
 		caller_call(&ca, 3, b.keys.device, 2, "echo", "")
 		caller_call(&ca, 4, s.nodes[2].keys.device, 1, "echo", "")
 		settle(&s, &ca, &cb)
 		testing.expect_value(t, len(ca.faults), 3)
-		// The method with no name is for nodes themselves, not for whoever uses one.
 		caller_call(&ca, 9, b.keys.device, 1, "", "")
 		caller_call(&ca, 10, a.keys.device, 1, "", "")
 		settle(&s, &ca, &cb)
@@ -180,7 +175,6 @@ calls_between_devices :: proc(t: ^testing.T) {
 			testing.expectf(t, found, "no %v", want)
 		}
 
-		// Cancellation reaches the other side; overrunning the window ends the call for both.
 		caller_call(&ca, 5, b.keys.device, 1, "echo", "")
 		settle(&s, &ca, &cb)
 		caller_flow(&ca, 5, CALLER, .Cancel, "")
@@ -195,7 +189,6 @@ calls_between_devices :: proc(t: ^testing.T) {
 		testing.expect(t, ca.faults[len(ca.faults) - 1] == .Overrun && cb.faults[len(cb.faults) - 1] == .Overrun)
 		testing.expect(t, len(a.node.calls) == 0 && len(b.node.calls) == 0)
 
-		// Credit lets a stream run as long as it likes.
 		caller_call(&ca, 7, b.keys.device, 1, "echo", "")
 		settle(&s, &ca, &cb)
 		id := cb.calls[len(cb.calls) - 1]
@@ -212,12 +205,10 @@ calls_between_devices :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(ca.data), 10 * 100_001)
 
 		if s.lanes {
-			// Each call went on a lane of its own, and every lane of a call that is over is gone, both ways.
 			l := s.links[0]
 			testing.expectf(t, l.lanes.opened >= 5, "%d lanes", l.lanes.opened)
-			testing.expect_value(t, len(session_lanes(l.a)) + len(session_lanes(l.b)), 2) // call 7 goes on
+			testing.expect_value(t, len(session_lanes(l.a)) + len(session_lanes(l.b)), 2)
 		}
-		// The path fails: both sides are told, and told it is in doubt.
 		n := len(ca.faults)
 		for len(s.links) > 0 {
 			sim_cut(&s, 0)
@@ -226,7 +217,6 @@ calls_between_devices :: proc(t: ^testing.T) {
 		testing.expect(t, len(ca.faults) == n + 1 && ca.faults[n] == .Lost)
 		testing.expect(t, len(a.node.calls) == 0 && len(b.node.calls) == 0)
 
-		// And a client on the same device is called without leaving it.
 		caller_call(&cb, 1, b.keys.device, 1, "echo", "me")
 		settle(&s, &ca, &cb)
 		testing.expect_value(t, string(cb.first[:]), "me")
@@ -237,8 +227,6 @@ calls_between_devices :: proc(t: ^testing.T) {
 	}
 }
 
-// Serving is for those who may: one that may not call does not stand in the way of one that may, nor can any client
-// serve so much that others cannot, or cannot cease to.
 @(test)
 serving_is_for_those_who_may :: proc(t: ^testing.T) {
 	state := seeded(22)
@@ -289,8 +277,6 @@ serving_is_for_those_who_may :: proc(t: ^testing.T) {
 	}
 }
 
-// What a peer says in a call that cannot be read is its fault, not that of the client it would be passed to; and credit
-// is passed on as it counts.
 @(test)
 flows_are_sound_when_passed_on :: proc(t: ^testing.T) {
 	state := seeded(23)
@@ -309,7 +295,7 @@ flows_are_sound_when_passed_on :: proc(t: ^testing.T) {
 	caller_call(&ca, 1, b.keys.device, 1, "echo", "hi")
 	settle(&s, &ca, &cb)
 	testing.expect_value(t, len(cb.calls), 1)
-	peer := s.links[0].b // b's, of a
+	peer := s.links[0].b
 	flow :: proc(tag: u64, kind: Flow, payload: []byte) -> []byte {
 		w := make([dynamic]byte, context.temp_allocator)
 		at := frame_begin(&w, .Flow)
@@ -325,7 +311,6 @@ flows_are_sound_when_passed_on :: proc(t: ^testing.T) {
 			tag = c.ends[CALLER].id << 1 | CALLER
 		}
 	}
-	// A credit of more than may be had is passed on as what it comes to; one that is no number is the peer's fault.
 	huge := make([dynamic]byte, context.temp_allocator)
 	write_varint(&huge, 1 << 40)
 	testing.expect(t, session_input(peer, flow(tag, .Credit, huge[:])))
@@ -347,7 +332,7 @@ flows_are_sound_when_passed_on :: proc(t: ^testing.T) {
 	testing.expect(t, credited)
 	session_sent(cb.s, len(out))
 	for bad, i in ([][]byte{{}, {0x80}, {1, 2}, {}}) {
-		testing.expect(t, !session_input(peer, flow(tag, .Fault if i == 3 else .Credit, bad)) && peer.fault == .Malformed) // a fault says why
+		testing.expect(t, !session_input(peer, flow(tag, .Fault if i == 3 else .Credit, bad)) && peer.fault == .Malformed)
 		sim_cut(&s, 0)
 		sim_link(&s, 0, 1)
 		sim_settle(&s)
@@ -367,9 +352,6 @@ settle :: proc(s: ^Sim, cs: ..^Caller) {
 	}
 }
 
-// A relay carries links' packets between devices it serves, and drops them, rather than queue them, when a device
-// has more waiting than it can take; it drops nothing else. A device takes them only through a relay it dialled,
-// and only from a member.
 @(test)
 relays_carry_links :: proc(t: ^testing.T) {
 	state := seeded(22)
@@ -405,7 +387,6 @@ relays_carry_links :: proc(t: ^testing.T) {
 	testing.expect(t, node_post_link(&a.node, via, b.keys.device, packet[:]))
 	sim_settle(&s)
 	testing.expect(t, heard.packets == 1 && heard.bytes == len(packet) && heard.from == a.keys.device)
-	// b's session at the relay takes nothing for a while: what piles up past the relay's queue is dropped there.
 	to_b: ^Session
 	for x in relay.node.sessions {
 		if x.peer == b.keys.device {
@@ -425,7 +406,6 @@ relays_carry_links :: proc(t: ^testing.T) {
 	heard = {}
 	sim_settle(&s)
 	testing.expectf(t, heard.packets > 0 && heard.packets < 200, "%d of 200 came", heard.packets)
-	// Nobody else's packets are taken: not from a session that is not with a relay.
 	before := heard.packets
 	w: [dynamic]byte
 	defer delete(w)
@@ -435,13 +415,12 @@ relays_carry_links :: proc(t: ^testing.T) {
 	frame_end(&w, at)
 	for x in s.links {
 		if x.b.node == &b.node && x.b.peer_relay {
-			session_input(x.b, w[:]) // as though a relay said it: it is one
+			session_input(x.b, w[:])
 			testing.expect_value(t, heard.packets, before + 1)
 		}
 	}
 }
 
-// Who is called has, by then, what the caller wrote before calling.
 @(test)
 calls_come_after_what_they_are_about :: proc(t: ^testing.T) {
 	for mode in 0 ..< 3 {
@@ -450,7 +429,7 @@ calls_come_after_what_they_are_about :: proc(t: ^testing.T) {
 		context.random_generator = rand.default_random_generator(&state)
 		s: Sim
 		sim_init(t, &s, full = 2, partial = 0, relays = 1, ring = 64)
-		s.lanes = mode == 2 // each call on a stream of its own, which may overtake what was said before it
+		s.lanes = mode == 2
 		defer sim_destroy(&s)
 		a, b := s.nodes[0], s.nodes[1]
 		if relayed {
@@ -465,7 +444,7 @@ calls_come_after_what_they_are_about :: proc(t: ^testing.T) {
 		defer caller_destroy(&cb)
 		caller_serve(&cb, 1, "echo")
 		settle(&s, &ca, &cb)
-		caller_call(&ca, 1, b.keys.device, 1, "echo", "first") // and a tunnel, where there is none yet
+		caller_call(&ca, 1, b.keys.device, 1, "echo", "first")
 		settle(&s, &ca, &cb)
 		for i in 0 ..< 30 {
 			a.node.now = sim_now(&s, a)
@@ -486,7 +465,6 @@ calls_come_after_what_they_are_about :: proc(t: ^testing.T) {
 				caller_read(&cb)
 				caller_read(&ca)
 				if len(b.node.calls) > calls {
-					// It has come as far as the node.
 					testing.expect(t, row_places(&b.node.store, row).count == 1)
 				}
 			}
@@ -498,17 +476,14 @@ calls_come_after_what_they_are_about :: proc(t: ^testing.T) {
 	}
 }
 
-// What the hosts in hosts_speak_at_once heard, and the call each cancels when another ends.
 @(private)
 Hosted :: struct {
 	n:      ^Node,
-	calls:  [dynamic]u64, // answered
+	calls:  [dynamic]u64,
 	faults: [dynamic]u64,
-	then:   u64, // to cancel, from within, when told a call is over
+	then:   u64,
 }
 
-// A host may say anything in any call at once, from within being told something: here, told that one call is over,
-// it cancels another, which lies just before it among the node's calls. Each is let go of once, and no other.
 @(test)
 hosts_speak_at_once :: proc(t: ^testing.T) {
 	state := seeded(31)
@@ -548,7 +523,6 @@ hosts_speak_at_once :: proc(t: ^testing.T) {
 	testing.expect(t, keep != 0 && q != 0 && p != 0)
 	sim_settle(&s)
 	testing.expect_value(t, len(hb.calls), 3)
-	// B cancels p, the last of A's calls; A, told so, cancels q, which comes before it.
 	ha.then = q
 	node_flow(&b.node, hb.calls[2], .Cancel)
 	sim_settle(&s)
@@ -558,7 +532,6 @@ hosts_speak_at_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(b.node.calls), 1)
 }
 
-// Serve and Call method names, and Call's `for whom`, must be valid UTF-8 so every client decodes them alike.
 @(test)
 rpc_refuses_invalid_utf8_method_and_who :: proc(t: ^testing.T) {
 	state := seeded(32)
@@ -571,9 +544,8 @@ rpc_refuses_invalid_utf8_method_and_who :: proc(t: ^testing.T) {
 	sim_settle(&s)
 
 	bad_cases := [][]byte{{0x61, 0x6c, 0xff}, {0x61, 0x6c, 0xfe}}
-	good_method := "al\xef\xbf\xbd" // "al\uFFFD"
+	good_method := "al\xef\xbf\xbd"
 
-	// 1. Local Serve with invalid UTF-8 method fails session as Malformed.
 	for bad in bad_cases {
 		ui := sim_client(&s, a)
 		defer session_close(ui)
@@ -588,7 +560,6 @@ rpc_refuses_invalid_utf8_method_and_who :: proc(t: ^testing.T) {
 		testing.expectf(t, !session_input(ui, f[:]) && ui.fault == .Malformed, "Serve accepted invalid UTF-8 method %x", bad)
 	}
 
-	// 2. Local Call with invalid UTF-8 method fails session as Malformed.
 	for bad in bad_cases {
 		ui := sim_client(&s, a)
 		defer session_close(ui)
@@ -608,12 +579,10 @@ rpc_refuses_invalid_utf8_method_and_who :: proc(t: ^testing.T) {
 		testing.expectf(t, !session_input(ui, f[:]) && ui.fault == .Malformed, "local Call accepted invalid UTF-8 method %x", bad)
 	}
 
-	// 3. node_call_method refuses invalid UTF-8 method.
 	for bad in bad_cases {
 		testing.expectf(t, node_call_method(&a.node, b.keys.device, 1, string(bad), nil) == 0, "node_call_method accepted invalid UTF-8 %x", bad)
 	}
 
-	// 4. Peer Call with invalid UTF-8 method or invalid UTF-8 who fails session as Malformed.
 	for bad in bad_cases {
 		for bad_who in ([]bool{false, true}) {
 			s2: Sim
@@ -637,7 +606,6 @@ rpc_refuses_invalid_utf8_method_and_who :: proc(t: ^testing.T) {
 		}
 	}
 
-	// 5. Valid UTF-8 containing U+FFFD ("al\uFFFD") works for Serve and Call.
 	ca, cb := Caller{s = sim_client(&s, a)}, Caller{s = sim_client(&s, b)}
 	defer caller_destroy(&ca)
 	defer caller_destroy(&cb)
@@ -650,4 +618,3 @@ rpc_refuses_invalid_utf8_method_and_who :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(cb.calls), 1)
 	testing.expect_value(t, len(ca.faults), 0)
 }
-

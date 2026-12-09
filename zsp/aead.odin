@@ -6,12 +6,6 @@ import "core:crypto/chacha20"
 import "core:encoding/endian"
 import "core:simd"
 
-// ChaCha20-Poly1305 (RFC 8439) and XChaCha20-Poly1305, byte for byte what core:crypto/chacha20poly1305 makes and
-// takes, with this package's Poly1305 in place of core's: the iv's length says which, 12 bytes or 24. The tests hold
-// the two equal, on RFC 8439's vectors and on random keys, ivs and lengths.
-
-// Encrypts `plain` into `out`, of the same length (the two may be the same bytes), and writes the tag that binds it
-// and `ad`.
 chacha_seal :: proc(key: []byte, iv: []byte, out, tag, ad, plain: []byte) {
 	ensure(len(out) == len(plain) && len(tag) == POLY_TAG)
 	stream: chacha20.Context = ---
@@ -25,8 +19,6 @@ chacha_seal :: proc(key: []byte, iv: []byte, out, tag, ad, plain: []byte) {
 	chacha_end(&mac, len(ad), out, tag)
 }
 
-// Decrypts `sealed` into `out`, of the same length (the two may be the same bytes), if `tag` binds it and `ad`;
-// if not, `out` is left zeroed.
 @(require_results)
 chacha_open :: proc(key: []byte, iv: []byte, out, ad, sealed, tag: []byte) -> bool {
 	ensure(len(out) == len(sealed) && len(tag) == POLY_TAG)
@@ -50,16 +42,13 @@ chacha_open :: proc(key: []byte, iv: []byte, out, ad, sealed, tag: []byte) -> bo
 	return true
 }
 
-// Keystream made at the start: block 0, the first half of which is Poly1305's key, and as many blocks after it as the
-// message wants, up to so many. Made together they are made eight at a time, where one by one block 0 and the end
-// would each be made alone.
 @(private = "file")
 CHACHA_FIRST :: 32
 
 @(private = "file")
 Keystream :: struct {
 	bytes: [CHACHA_FIRST * 64]byte,
-	made:  int, // past block 0
+	made:  int,
 }
 
 @(private = "file")
@@ -73,7 +62,6 @@ chacha_begin :: proc(stream: ^chacha20.Context, mac: ^Poly1305, ks: ^Keystream, 
 	poly_init(mac, ks.bytes[:32])
 }
 
-// out = in ^ the keystream from block 1 on: what was made at the start first, the rest from the stream.
 @(private = "file")
 chacha_xor :: proc(stream: ^chacha20.Context, ks: ^Keystream, out, in_: []byte) {
 	first := min(len(in_), ks.made)
@@ -84,7 +72,6 @@ chacha_xor :: proc(stream: ^chacha20.Context, ks: ^Keystream, out, in_: []byte) 
 	}
 }
 
-// out = a ^ b, thirty-two bytes at a time; out may be a.
 @(private = "file")
 xor_into :: proc "contextless" (out, a, b: []byte) {
 	U8x32 :: #simd[32]u8

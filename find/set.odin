@@ -3,16 +3,13 @@ package find
 import "core:math/bits"
 import "core:slice"
 
-// Sets of small numbers: in chunks of 65,536, each a list while it is sparse and a bitmap once it is not.
-// A set costs what is in it, and two are combined sixty-four members at a time.
-
 @(private)
 SPARSE :: 4096
 
 @(private)
 Chunk :: struct {
-	list:  [dynamic]u16, // ascending
-	dense: ^[1024]u64, // instead, when not nil
+	list:  [dynamic]u16,
+	dense: ^[1024]u64,
 	count: int,
 }
 
@@ -65,7 +62,6 @@ set_has :: proc(s: ^Set, v: u32) -> bool {
 	return found
 }
 
-// Whether it was not there.
 set_add :: proc(s: ^Set, v: u32) -> bool {
 	for int(v >> 16) >= len(s.chunks) {
 		append(&s.chunks, Chunk{})
@@ -105,7 +101,6 @@ set_add :: proc(s: ^Set, v: u32) -> bool {
 	return true
 }
 
-// Everything below `n`, in an empty set.
 set_fill :: proc(s: ^Set, n: u32) {
 	resize(&s.chunks, int((n + 0xffff) >> 16))
 	for &c, i in s.chunks {
@@ -120,7 +115,6 @@ set_fill :: proc(s: ^Set, n: u32) {
 	s.count = int(n)
 }
 
-// As set_add, for many: counts are not kept until set_settle.
 @(private)
 set_put :: #force_inline proc(s: ^Set, v: u32) #no_bounds_check {
 	if int(v >> 16) < len(s.chunks) {
@@ -144,7 +138,6 @@ set_settle :: proc(s: ^Set) {
 	}
 }
 
-// Whether it was there.
 set_remove :: proc(s: ^Set, v: u32) -> bool {
 	if int(v >> 16) >= len(s.chunks) {
 		return false
@@ -204,7 +197,6 @@ chunk_count :: proc(c: ^Chunk) {
 	}
 }
 
-// Keeps what is in both.
 set_and :: proc(s, o: ^Set) {
 	s.count = 0
 	for &c, i in s.chunks {
@@ -253,7 +245,6 @@ set_and :: proc(s, o: ^Set) {
 	}
 }
 
-// Adds what is in the other.
 set_or :: proc(s, o: ^Set) {
 	for len(s.chunks) < len(o.chunks) {
 		append(&s.chunks, Chunk{})
@@ -303,7 +294,6 @@ set_or :: proc(s, o: ^Set) {
 	}
 }
 
-// Takes away what is in the other.
 set_and_not :: proc(s, o: ^Set) {
 	for &c, i in s.chunks[:min(len(s.chunks), len(o.chunks))] {
 		d := &o.chunks[i]
@@ -347,11 +337,10 @@ set_and_not :: proc(s, o: ^Set) {
 	}
 }
 
-// Walks a set in order.
 Set_Iterator :: struct {
 	s:     ^Set,
 	chunk: int,
-	at:    int, // in the list, or the word
+	at:    int,
 	word:  u64,
 	begun: bool,
 }

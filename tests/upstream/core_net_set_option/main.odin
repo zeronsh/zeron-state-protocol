@@ -1,14 +1,4 @@
-// Reproduces core:net's set_option setting integer and bool options to the bytes of a pointer (no upstream issue).
-// Platform: linux, darwin, windows
-//
-// _set_option's type switch lists several types in one case (`case i8, u8:` ... `case int, uint:`, `case bool, b8:`),
-// where the value stays an `any`, and copies the low bytes of that any's data pointer into the option rather than the
-// value. Here TCP_NODELAY is set off, then on, then off, and a receive buffer of 4 KiB and then of 1 MiB, each read
-// back from the system with our own nbio.socket_option.
-//
-// Prints one line and exits 0: "BROKEN: ..." if any option read back otherwise than asked (for a buffer, two sizes
-// asked alike, as Linux grants within its limit, or one differing from what was asked elsewhere), or "FIXED: ..." if
-// each held. Run by .github/workflows/upstream.yml, through tests/upstream/run.sh, against stock core:net.
+#+build linux, darwin, windows
 package core_net_set_option
 
 import "core:fmt"
@@ -16,6 +6,8 @@ import "core:net"
 import "core:os"
 import "core:strings"
 import nbio "pkg:github.com/zeronsh/odinlibs/nbio"
+
+REPRODUCES :: "core:net's set_option setting integer and bool options to the bytes of a pointer (no upstream issue)"
 
 main :: proc() {
 	listener, lerr := net.listen_tcp({net.IP4_Loopback, 0})

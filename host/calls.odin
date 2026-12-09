@@ -4,54 +4,36 @@ import "core:strings"
 import "core:time"
 import "../zsp"
 
-// Calls whose end is this host: the methods it answers itself, in-process, and the calls it makes. This is how an
-// application that embeds the host builds a service on calls without its bytes going through a local client's pipe:
-// host_serve a method, and answer each call with a Call_Handler; host_call another device's. A method the host does
-// not serve passes on to a local client that does, so the two may be mixed. See examples/forward.
-//
-// Every call's messages are credited as whoever receives them is done with them, so that nothing is held but
-// what the receiver has room for. A window starts at the protocol's 256 KiB and doubles, to 4 MiB, while its
-// reader keeps up, which is what a fast long path needs and a slow reader never gets.
+WINDOW_MOST :: 16 * zsp.CALL_WINDOW
+WINDOW_QUICK :: 250 * time.Millisecond
 
-WINDOW_MOST :: 16 * zsp.CALL_WINDOW // what the protocol lets a receiver credit ahead
-WINDOW_QUICK :: 250 * time.Millisecond // a window used up within this grows
-
-// Who called a method.
 Caller :: struct {
-	device: zsp.Key32, // the calling device; this device's own for a local client
-	local:  ^zsp.Session, // non-nil when a local client of this node called its own device
-	who:    []byte, // for whom, as §12 settles it; valid during the answer only
+	device: zsp.Key32,
+	local:  ^zsp.Session,
+	who:    []byte,
 }
 
-// Whoever answers a method. Returns the handler for the call, or nil to fault it with `fault` (.Cancelled is taken
-// for .Denied, and .Unserved passes the call on to a local client that serves the method, if one does). The node has
-// checked already that the caller and this device may call in the scope.
 Host_Method :: proc(sp: ^Space, call: u64, from: Caller, scope: zsp.Scope, first: []byte) -> (h: ^Call_Handler, fault: zsp.Call_Fault)
 
-// What a call's end is told. Any field may be nil. A handler is its owner's to free, once it has been told that
-// the call is over: on_fault, or on_end after call_end was said.
 Call_Handler :: struct {
 	data:     rawptr,
-	// A message. True if it is done with now; false to keep it, and say call_consumed when done with it.
 	on_data:  proc(h: ^Call_Handler, call: u64, bytes: []byte) -> (consumed: bool),
-	on_end:   proc(h: ^Call_Handler, call: u64), // the other side will say no more
-	on_fault: proc(h: ^Call_Handler, call: u64, fault: zsp.Call_Fault), // it is over: .Cancelled if they cancelled
-	on_room:  proc(h: ^Call_Handler, call: u64), // credit came: call_room grew
+	on_end:   proc(h: ^Call_Handler, call: u64),
+	on_fault: proc(h: ^Call_Handler, call: u64, fault: zsp.Call_Fault),
+	on_room:  proc(h: ^Call_Handler, call: u64),
 }
 
 @(private)
 Host_Call :: struct {
 	call:      u64,
 	handler:   ^Call_Handler,
-	ended:     bool, // we said End
-	heard_end: bool, // they did
-	window:    int, // what we let them have outstanding
-	used:      int, // of it, consumed since the window last grew
+	ended:     bool,
+	heard_end: bool,
+	window:    int,
+	used:      int,
 	since:     time.Tick,
 }
 
-// Serves a method on every space, in every scope, in place of any local client that serves it; nil ceases to. A later
-// one for the same method replaces it. A method's name is 1 to 255 bytes. The name is copied.
 host_serve :: proc(h: ^Host, method: string, answer: Host_Method) {
 	assert(len(method) > 0 && len(method) <= zsp.MAX_METHOD, "a method's name is 1 to 255 bytes")
 	if answer == nil {
@@ -68,10 +50,6 @@ host_serve :: proc(h: ^Host, method: string, answer: Host_Method) {
 	}
 }
 
-// Calls a method of another device: whatever answers it there, its host or a local client. `urgency` is that of the
-// link stream the call takes, 0 the most urgent and 7 the least: what someone types into wants 1, a bulk copy 6. Returns
-// 0 if it cannot be called: no right, no path, or too many calls; or of the device's local space, which has no other
-// device, and whose calls never leave it. What comes back goes to the handler.
 host_call :: proc(sp: ^Space, device: zsp.Key32, scope: zsp.Scope, method: string, first: []byte, handler: ^Call_Handler, urgency: u8 = zsp.URGENCY) -> u64 {
 	if sp.node.local {
 		return 0
@@ -83,7 +61,6 @@ host_call :: proc(sp: ^Space, device: zsp.Key32, scope: zsp.Scope, method: strin
 	return call
 }
 
-// Sends a message, if credit allows. A message is at most 256 KiB.
 call_send :: proc(sp: ^Space, call: u64, bytes: []byte) -> bool {
 	c := host_call_find(sp, call)
 	if c == nil || c.ended || len(bytes) > call_room(sp, call) || len(bytes) > zsp.CALL_WINDOW {
@@ -93,7 +70,6 @@ call_send :: proc(sp: ^Space, call: u64, bytes: []byte) -> bool {
 	return true
 }
 
-// Says this side will send no more.
 call_end :: proc(sp: ^Space, call: u64) {
 	c := host_call_find(sp, call)
 	if c == nil || c.ended {
@@ -106,7 +82,6 @@ call_end :: proc(sp: ^Space, call: u64) {
 	}
 }
 
-// Ends a call at once, as a failure (.Cancelled is taken for .Denied; call_cancel cancels).
 call_fault :: proc(sp: ^Space, call: u64, fault: zsp.Call_Fault) {
 	if host_call_find(sp, call) == nil {
 		return
@@ -116,7 +91,6 @@ call_fault :: proc(sp: ^Space, call: u64, fault: zsp.Call_Fault) {
 	host_call_forget(sp, call)
 }
 
-// Ends a call at once: this side no longer cares.
 call_cancel :: proc(sp: ^Space, call: u64) {
 	if host_call_find(sp, call) == nil {
 		return
@@ -125,12 +99,10 @@ call_cancel :: proc(sp: ^Space, call: u64) {
 	host_call_forget(sp, call)
 }
 
-// How many bytes may be sent now.
 call_room :: proc(sp: ^Space, call: u64) -> int {
 	return zsp.node_granted(&sp.node, call)
 }
 
-// Says that bytes kept from on_data are done with: the other side may send as many more.
 call_consumed :: proc(sp: ^Space, call: u64, n: int) {
 	c := host_call_find(sp, call)
 	if c == nil || n <= 0 {
@@ -139,7 +111,6 @@ call_consumed :: proc(sp: ^Space, call: u64, n: int) {
 	credit := n
 	c.used += n
 	if c.used >= c.window {
-		// A reader that keeps up gets a longer window, so that a long path is kept full.
 		if tick_since(c.since) < WINDOW_QUICK && c.window < WINDOW_MOST {
 			credit += c.window
 			c.window *= 2
@@ -184,8 +155,6 @@ host_call_forget :: proc(sp: ^Space, call: u64) {
 	}
 }
 
-// ---------------------------------------------------------------- from the node
-
 @(private)
 host_method :: proc(data: rawptr, call: u64, from: zsp.Caller_Info, scope: zsp.Scope, method: string, first: []byte) -> Maybe(zsp.Call_Fault) {
 	sp := (^Space)(data)
@@ -193,7 +162,6 @@ host_method :: proc(data: rawptr, call: u64, from: zsp.Caller_Info, scope: zsp.S
 	if !served {
 		return .Unserved
 	}
-	// Recorded first: whatever the answer says at once is said within the call.
 	append(&sp.calls, Host_Call{call = call, window = zsp.CALL_WINDOW, since = tick_now()})
 	handler, fault := answer(sp, call, {from.device, from.local, from.who}, scope, first)
 	c := host_call_find(sp, call)
@@ -202,11 +170,11 @@ host_method :: proc(data: rawptr, call: u64, from: zsp.Caller_Info, scope: zsp.S
 			host_call_forget(sp, call)
 			return fault if fault != .Cancelled else .Denied
 		}
-		return nil // it ended itself already
+		return nil
 	}
 	if c != nil {
 		c.handler = handler
-		call_consumed(sp, call, len(first)) // the first message is always taken
+		call_consumed(sp, call, len(first))
 	}
 	return nil
 }
@@ -248,7 +216,6 @@ host_flow :: proc(data: rawptr, call: u64, kind: zsp.Flow, payload: []byte) {
 	}
 }
 
-// The calls of a space that is closing are over.
 @(private)
 calls_close :: proc(sp: ^Space) {
 	for len(sp.calls) > 0 {

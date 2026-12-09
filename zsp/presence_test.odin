@@ -4,11 +4,6 @@ package zsp
 import "core:math/rand"
 import "core:testing"
 
-// What a relay says of who else is there (Presence), against what any peer may say instead. Neon 2's hunt: a peer that is
-// not a relay told a node of 127,099 devices in one frame, a node with a local client, which told the client of each with
-// a byte more apiece and failed MAX_FRAME's assertion, ending the process; and 16,000 told of took 9.4 s of a pass that
-// was quadratic, and had a client shown 16,000 devices that do not exist.
-
 @(private = "file")
 presence_frame :: proc(devices: []Key32) -> []byte {
 	w := make([dynamic]byte, context.temp_allocator)
@@ -31,8 +26,6 @@ session_to :: proc(n: ^Node, device: Key32) -> ^Session {
 	return nil
 }
 
-// A peer that is not a relay says who else is there: its session's fault, Malformed; nothing of it is kept, nor told a
-// client. (It was: a frame of 127,099 devices failed reach_tell's frame on MAX_FRAME's assertion, and the node with it.)
 @(test)
 presence_is_only_a_relays_to_say :: proc(t: ^testing.T) {
 	state := seeded(301)
@@ -52,7 +45,7 @@ presence_is_only_a_relays_to_say :: proc(t: ^testing.T) {
 	if !testing.expect(t, from_b != nil && !from_b.peer_relay) {
 		return
 	}
-	devices := make([]Key32, 127_099, context.temp_allocator) // 4,067,173 bytes, within MAX_FRAME
+	devices := make([]Key32, 127_099, context.temp_allocator)
 	for &d in devices {
 		_ = rand.read(d[:])
 	}
@@ -62,14 +55,9 @@ presence_is_only_a_relays_to_say :: proc(t: ^testing.T) {
 	testing.expectf(t, from_b.fault == .Malformed, "its session's fault was %v", from_b.fault)
 	testing.expect(t, len(from_b.online) == 0, "what it said was kept")
 	caller_read(&client)
-	// Of no more than were there: b's own session ended with its fault, it may be fewer.
 	testing.expectf(t, client.reach <= before, "the client was told of %d devices, not at most %d", client.reach, before)
 }
 
-// What a relay says is of members alone, each once, in one pass: devices that are no members, and a member said again and
-// again, come to that member once, and no more is told a client. (16,000 devices that are not members were kept and told
-// of, in a pass that took 9.4 s: what is kept, and told, is counted, not the time it takes, which a busy machine makes
-// longer.)
 @(test)
 presence_is_of_members_once :: proc(t: ^testing.T) {
 	state := seeded(302)

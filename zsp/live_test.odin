@@ -7,7 +7,6 @@ import "core:testing"
 @(private = "file")
 LIST :: List{1 << 32 | 5, 5}
 
-// A live frame from a client, of piece 7 in the row's first data slot.
 @(private = "file")
 type :: proc(ui: ^Session, row: Id, offset: u64, body: string, piece: u64 = 7) {
 	f: [dynamic]byte
@@ -23,9 +22,6 @@ type :: proc(ui: ^Session, row: Id, offset: u64, body: string, piece: u64 = 7) {
 	session_input(ui, f[:])
 }
 
-// What a client makes of what it was told of piece 7: as one does, it takes no live text for a row it does not hold,
-// and of a piece only what goes on from what it has.
-// What a client has been sent, as its host takes it: all along, so that its pipe never stays full.
 @(private = "file")
 Seen :: map[^Session][dynamic]byte
 
@@ -41,7 +37,6 @@ take :: proc(seen: ^Seen, uis: ..^Session) {
 	}
 }
 
-// Settles everything, taking what the clients are sent as it goes, until nothing more is.
 @(private = "file")
 settle :: proc(s: ^Sim, seen: ^Seen, uis: ..^Session) {
 	for _ in 0 ..< 20 {
@@ -119,12 +114,6 @@ put :: proc(x: ^Sim_Node, order: u64 = 1, data := 0) -> Id {
 	return row
 }
 
-// What is typed before a reader watches is not lost to it: a piece is a stream of operations from its start, and live
-// frames from the middle of one are of no use to a reader that missed the start, so a watch that comes late is given
-// what of the open piece the writer's node has seen, from its start, and the rest as it is typed; and only once the
-// reader holds the row, which it may not yet when it begins to watch. Whether the reader is through a relay, straight
-// across, another client of the writer's own node, a partial replica that holds nothing, or one that has yet to be sent
-// the row as it watches.
 @(test)
 a_late_watch_is_given_the_open_piece :: proc(t: ^testing.T) {
 	Case :: enum {
@@ -133,7 +122,7 @@ a_late_watch_is_given_the_open_piece :: proc(t: ^testing.T) {
 		Same_Node,
 		Partial,
 		Unsent,
-		Big, // what the reader is first sent fills its pipe past where live text is dropped
+		Big,
 	}
 	for c in Case {
 		state := seeded(70)
@@ -160,14 +149,14 @@ a_late_watch_is_given_the_open_piece :: proc(t: ^testing.T) {
 				put(w, u64(i) + 10, 512)
 			}
 		}
-		row := put(w, 100 if c == .Big else 1) // after all the rest, in what the reader is first sent
+		row := put(w, 100 if c == .Big else 1)
 		if c != .Unsent {
 			settle(&s, &seen, ..uis[:])
 		}
 		writer := sim_client(&s, w)
 		append(&uis, writer)
 		defer session_close(writer)
-		type(writer, row, 0, "ab") // nobody watches yet
+		type(writer, row, 0, "ab")
 		if c != .Unsent {
 			settle(&s, &seen, ..uis[:])
 		}
@@ -183,7 +172,6 @@ a_late_watch_is_given_the_open_piece :: proc(t: ^testing.T) {
 	}
 }
 
-// What a node keeps of its clients' typing it keeps whole or not at all, however many pieces come and go.
 @(test)
 typing_is_kept_whole_or_not_at_all :: proc(t: ^testing.T) {
 	state := seeded(71)
@@ -210,7 +198,6 @@ typing_is_kept_whole_or_not_at_all :: proc(t: ^testing.T) {
 		return "", false
 	}
 
-	// One that has lain still too long goes, wherever it is among them, and those after it are still found.
 	n.now = 1_000_000
 	type(writer, a, 0, "a")
 	n.now += TYPING_MS / 2
@@ -222,7 +209,6 @@ typing_is_kept_whole_or_not_at_all :: proc(t: ^testing.T) {
 	_, ok = kept(n, a)
 	testing.expect(t, !ok, "what lay still was kept")
 
-	// No more of a piece than TYPING_BYTES, however it comes.
 	chunk := make([]byte, TYPING_BYTES / 4, context.temp_allocator)
 	for &x in chunk {
 		x = 'x'
@@ -234,11 +220,10 @@ typing_is_kept_whole_or_not_at_all :: proc(t: ^testing.T) {
 	}
 	got, ok = kept(n, b)
 	testing.expectf(t, ok && len(got) == at, "kept %d of %d", len(got), at)
-	type(writer, b, u64(at), string(chunk)) // past it
+	type(writer, b, u64(at), string(chunk))
 	_, ok = kept(n, b)
 	testing.expect(t, !ok, "a piece longer than may be kept was kept")
 
-	// And what says again some of what was said, within it, is no reason to let it go.
 	type(writer, a, 0, "abcdefgh")
 	type(writer, a, 0, "abcdefghij")
 	type(writer, a, 4, "efghijkl")
@@ -246,14 +231,12 @@ typing_is_kept_whole_or_not_at_all :: proc(t: ^testing.T) {
 	testing.expectf(t, ok && got == "abcdefghijkl", "kept %q", got)
 }
 
-// What is written puts an end to what was kept of what was being typed there, at the writer's node and at the reader's:
-// a piece sealed, or the text written over, is not given a reader afterwards as if it were still being typed.
 @(test)
 what_is_written_ends_what_was_typed :: proc(t: ^testing.T) {
 	How :: enum {
 		Sealed,
 		Overwritten,
-		Bundled, // sealed with another into one cell, as tidying does, and only so said to the reader
+		Bundled,
 	}
 	for how in How {
 		state := seeded(72)
@@ -310,8 +293,6 @@ what_is_written_ends_what_was_typed :: proc(t: ^testing.T) {
 	}
 }
 
-// Two writing in one place at once, through one relay, are each given whole to a reader who comes late; and what a node
-// keeps of what peers send is kept piece by piece, whatever order and road its frames come by.
 @(test)
 pieces_from_peers_are_kept_apart :: proc(t: ^testing.T) {
 	state := seeded(73)
@@ -333,7 +314,7 @@ pieces_from_peers_are_kept_apart :: proc(t: ^testing.T) {
 	append(&uis, wa, wb)
 	defer session_close(wa)
 	defer session_close(wb)
-	first := sim_client(&s, c) // so that what is typed reaches c's node
+	first := sim_client(&s, c)
 	append(&uis, first)
 	defer session_close(first)
 	sim_watch(first, 1, list_lo(LIST), list_hi(LIST), 50, {data = true, live = true, known = true})
@@ -351,7 +332,6 @@ pieces_from_peers_are_kept_apart :: proc(t: ^testing.T) {
 	got_a, got_b := read(&seen, late, row, 101), read(&seen, late, row, 202)
 	testing.expectf(t, got_a == "abcd" && got_b == "xy", "the late reader has %q and %q of %q and %q", got_a, got_b, "abcd", "xy")
 
-	// By hand, as frames may come: out of order, and by two roads.
 	n := &c.node
 	clear_typing :: proc(n: ^Node) {
 		for &x in n.typing {
@@ -374,19 +354,17 @@ pieces_from_peers_are_kept_apart :: proc(t: ^testing.T) {
 		return "-"
 	}
 	frame(n, one, row, 2, 0, "ef")
-	frame(n, one, row, 1, 2, "cd") // late, of a piece before
+	frame(n, one, row, 1, 2, "cd")
 	frame(n, one, row, 2, 2, "gh")
 	testing.expectf(t, kept(n, 2) == "efgh", "out of order: kept %q", kept(n, 2))
 	clear_typing(n)
 	frame(n, one, row, 3, 0, "ab")
-	frame(n, two, row, 3, 2, "cd") // by the other road
-	frame(n, one, row, 3, 6, "gh") // ahead of what came between
+	frame(n, two, row, 3, 2, "cd")
+	frame(n, one, row, 3, 6, "gh")
 	frame(n, one, row, 3, 4, "ef")
 	testing.expectf(t, kept(n, 3) == "abcdef", "by two roads: kept %q", kept(n, 3))
 }
 
-// A row moved, while a piece is typed in it, to where a reader watches what is typed is given it from the start: by a
-// peer that holds the row already, and so is sent only where it now is, as by any other.
 @(test)
 a_row_moved_into_view_brings_its_open_piece :: proc(t: ^testing.T) {
 	for relayed in ([]bool{false, true}) {
@@ -424,11 +402,11 @@ a_row_moved_into_view_brings_its_open_piece :: proc(t: ^testing.T) {
 		append(&uis, writer, reader)
 		sim_watch(reader, 1, list_lo(LIST), list_hi(LIST), 50, {data = true, live = true, known = true})
 		settle(&s, &seen, ..uis[:])
-		type(writer, row, 0, "ab") // where nobody watches
+		type(writer, row, 0, "ab")
 		settle(&s, &seen, ..uis[:])
 		s.now += 3
 		w.node.now = sim_now(&s, w)
-		place(w, row, LIST) // and now where the reader does
+		place(w, row, LIST)
 		settle(&s, &seen, ..uis[:])
 		type(writer, row, 2, "cd")
 		settle(&s, &seen, ..uis[:])
@@ -437,21 +415,17 @@ a_row_moved_into_view_brings_its_open_piece :: proc(t: ^testing.T) {
 	}
 }
 
-// Live text goes to a reader whose pipe is full at the moment it is typed, by a relay as by a device: it is not let go
-// of because what was said before it has yet to go, as though the piece itself would follow soon, which it does only
-// once sealed, a second later, the reader having seen nothing of it as it was typed. (The Windows flake, "as it is
-// typed, not once it is sealed".)
 @(test)
 live_overtakes_a_full_pipe :: proc(t: ^testing.T) {
 	Case :: enum {
-		Relayed, // the relay's pipe to the reader's node is full
-		Direct, // the writer's node's pipe to the reader's
+		Relayed,
+		Direct,
 	}
 	for c in Case {
 		state := seeded(71)
 		context.random_generator = rand.default_random_generator(&state)
 		s: Sim
-		sim_init(t, &s, 2, 0, 1 if c == .Relayed else 0, 4096) // all that is written is sent as it changed, not compared afresh
+		sim_init(t, &s, 2, 0, 1 if c == .Relayed else 0, 4096)
 		defer sim_destroy(&s)
 		seen: Seen
 		defer seen_destroy(&seen)
@@ -470,8 +444,7 @@ live_overtakes_a_full_pipe :: proc(t: ^testing.T) {
 		defer session_close(reader)
 		sim_watch(reader, 1, list_lo(LIST), list_hi(LIST), 50, {data = true, live = true, known = true})
 		settle(&s, &seen, writer, reader)
-		// Much is written elsewhere, on its way to the reader's node, and made for it but not yet taken: its pipe is full.
-		ROWS :: 600 // more than is made for a pipe at once
+		ROWS :: 600
 		for i in 0 ..< ROWS {
 			place: [24]byte
 			put_u64(place[:], LIST[0])
@@ -480,10 +453,9 @@ live_overtakes_a_full_pipe :: proc(t: ^testing.T) {
 			other := node_id(&w.node, 1)
 			node_write(&w.node, {{other, PLACE, .Place, node_stamp(&w.node), place[:]}, {other, DATA + 1, .Value, node_stamp(&w.node), make([]byte, 1024, context.temp_allocator)}})
 		}
-		toward := s.links[0] if c == .Direct else s.links[1] // the way to the reader's node
+		toward := s.links[0] if c == .Direct else s.links[1]
 		from_w := s.links[0]
 		if c == .Relayed {
-			// What the writer's node says reaches the relay, and the relay makes all it can for the reader's node.
 			for _ in 0 ..< 500 {
 				out := session_output(from_w.a)
 				if len(out) == 0 {
@@ -493,18 +465,15 @@ live_overtakes_a_full_pipe :: proc(t: ^testing.T) {
 				session_sent(from_w.a, len(out))
 			}
 		}
-		full := toward.b if c == .Relayed else toward.a // the end that sends toward the reader's node
+		full := toward.b if c == .Relayed else toward.a
 		_ = session_output(full)
 		testing.expectf(t, len(full.out) - full.sent > OUT_LIVE, "%v: the pipe is not full: %d", c, len(full.out) - full.sent)
-		// Typed now: it reaches the writer's node, and goes on as far as the full pipe.
 		type(writer, row, 0, "ab")
 		if c == .Relayed {
 			out := session_output(from_w.a)
 			testing.expect(t, session_input(from_w.b, out))
 			session_sent(from_w.a, len(out))
 		}
-		// What is sent toward the reader's node goes a piece at a time: what is typed comes once what was made before it has
-		// gone, and before what is made after, not once all of the rest has.
 		peer := toward.a if c == .Relayed else toward.b
 		backlog := List{LIST[0], LIST[1] + 1}
 		held_then := -1
@@ -525,7 +494,6 @@ live_overtakes_a_full_pipe :: proc(t: ^testing.T) {
 			}
 		}
 		testing.expectf(t, held_then >= 0 && held_then < ROWS, "%v: what was typed came once %d of the %d rows before it had", c, held_then, ROWS)
-		// And then all goes as it can: the reader has it, as typed, without the piece's being sealed.
 		settle(&s, &seen, writer, reader)
 		got := read(&seen, reader, row)
 		testing.expectf(t, got == "ab", "%v: the reader has %q of what was typed, %q", c, got, "ab")
@@ -533,8 +501,6 @@ live_overtakes_a_full_pipe :: proc(t: ^testing.T) {
 	}
 }
 
-// And so to a client whose own pipe from its node is full, of rows it watches, as a client's is while it is shown much:
-// what is typed reaches it before all of those, not once the rest has gone.
 @(test)
 live_overtakes_a_full_pipe_to_a_client :: proc(t: ^testing.T) {
 	state := seeded(72)
@@ -565,13 +531,12 @@ live_overtakes_a_full_pipe_to_a_client :: proc(t: ^testing.T) {
 		other := node_id(&w.node, 1)
 		node_write(&w.node, {{other, PLACE, .Place, node_stamp(&w.node), place[:]}, {other, DATA + 1, .Value, node_stamp(&w.node), make([]byte, 1024, context.temp_allocator)}})
 	}
-	sim_settle(&s) // all of it reaches the reader's node, and is made for its client, which has yet to take it
+	sim_settle(&s)
 	take(&seen, writer)
 	_ = session_output(reader)
 	testing.expectf(t, len(reader.out) - reader.sent > OUT_LIVE, "the pipe is not full: %d", len(reader.out) - reader.sent)
 	type(writer, row, 0, "ab")
 	sim_settle(&s)
-	// The client takes what it is sent a piece at a time: how many of the rows had come by the time what was typed did.
 	got := make([dynamic]byte, context.temp_allocator)
 	rows_then := -1
 	for _ in 0 ..< 4000 {
@@ -621,8 +586,6 @@ live_overtakes_a_full_pipe_to_a_client :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// While what has changed waits on live text, a replica becoming partial does not say it has said all it holds: what is
-// held back is not yet said, and may be what fell off the ring, to be compared afresh. (Review 1 of #41, 1.)
 @(test)
 told_waits_for_what_live_text_holds_back :: proc(t: ^testing.T) {
 	state := seeded(73)
@@ -633,24 +596,22 @@ told_waits_for_what_live_text_holds_back :: proc(t: ^testing.T) {
 	desk, laptop := s.nodes[0], s.nodes[1]
 	sim_put(&s, desk, 1)
 	sim_put(&s, laptop, 2)
-	sim_restart(&s, laptop, full = false) // becoming partial
-	sim_link(&s, 0, 1) // the desk dials
+	sim_restart(&s, laptop, full = false)
+	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the laptop's end
+	at := s.links[0].b
 	testing.expect(t, at.told, "never said it had said all it holds")
 	at.told = false
-	at.typing_due = true // live text owed, and no room for it
+	at.typing_due = true
 	append(&at.out, ..make([]byte, OUT_LIVE + 1, context.temp_allocator))
 	_ = session_output(at)
 	testing.expect(t, !at.told, "said it had said all it holds while what had changed waited on live text")
-	session_sent(at, len(at.out) - at.sent) // what was in the way goes, unread: the link is not passed again
+	session_sent(at, len(at.out) - at.sent)
 	_ = session_output(at)
 	testing.expect(t, at.told, "never said so once there was room")
 	free_all(context.temp_allocator)
 }
 
-// Live text overtakes the rest and never takes its place: however much of it is given at once, and however often, so
-// much of the rest is made each time as would have been without it. (Review 1 of #41, 2.)
 @(test)
 live_text_never_starves_the_rest :: proc(t: ^testing.T) {
 	state := seeded(74)
@@ -678,7 +639,7 @@ live_text_never_starves_the_rest :: proc(t: ^testing.T) {
 		b = 'x'
 	}
 	for x in rows {
-		type(writer, x, 0, string(big)) // five pieces open, 65 KiB of them
+		type(writer, x, 0, string(big))
 	}
 	take(&seen, writer)
 	for i in 0 ..< 120 {
@@ -689,10 +650,8 @@ live_text_never_starves_the_rest :: proc(t: ^testing.T) {
 		other := node_id(&w.node, 1)
 		node_write(&w.node, {{other, PLACE, .Place, node_stamp(&w.node), place[:]}, {other, DATA + 1, .Value, node_stamp(&w.node), make([]byte, 1024, context.temp_allocator)}})
 	}
-	full, peer := s.links[0].a, s.links[0].b // the writer's node toward the reader's, and the reader's
+	full, peer := s.links[0].a, s.links[0].b
 	began := full.cursor
-	// At 100 KB/s, 40 ms round trips: a window of the least it may be, which live text alone would fill. What the
-	// reader's node says comes back a round trip after what it was said of went.
 	back: [dynamic]byte
 	defer delete(back)
 	for _ in 0 ..< 200 {
@@ -701,13 +660,13 @@ live_text_never_starves_the_rest :: proc(t: ^testing.T) {
 		testing.expect(t, session_input(full, back[:]))
 		clear(&back)
 		if !full.typing_due && len(full.out) - full.sent > OUT_LIVE {
-			full.typing_due = true // a key pressed, and dropped for want of room
+			full.typing_due = true
 		}
 		out := session_output(full)
 		n := min(len(out), 4096)
 		testing.expect(t, session_input(peer, out[:n]))
 		session_sent(full, n)
-		said := session_output(peer) // what it took
+		said := session_output(peer)
 		append(&back, ..said)
 		session_sent(peer, len(said))
 	}
@@ -716,8 +675,6 @@ live_text_never_starves_the_rest :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// What a relay keeps of live text is never more than LIVE_OWED, however large what comes, and what it gives up it lets
-// go of. (Review 1 of #41, 3.)
 @(test)
 a_relay_keeps_so_much_live_text_at_most :: proc(t: ^testing.T) {
 	state := seeded(75)
@@ -727,9 +684,9 @@ a_relay_keeps_so_much_live_text_at_most :: proc(t: ^testing.T) {
 	defer sim_destroy(&s)
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
-	at := s.links[0].b // the relay's end
+	at := s.links[0].b
 	testing.expect(t, at.node.keys == nil, "not a relay")
-	append(&at.out, ..make([]byte, OUT_LIVE + 1, context.temp_allocator)) // no room
+	append(&at.out, ..make([]byte, OUT_LIVE + 1, context.temp_allocator))
 	body := make([]byte, 20 << 10, context.temp_allocator)
 	most, gave_up := 0, false
 	for i in 0 ..< 6 {
@@ -744,8 +701,6 @@ a_relay_keeps_so_much_live_text_at_most :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, most <= LIVE_OWED + 4096, "kept %d of live text", most)
 	testing.expect(t, gave_up, "never gave up")
-	// Owing live text, it does not sleep; and what it owes goes with a watch let go of, and when what it may read is
-	// judged again. (Neon on #41, P41-1.)
 	l := Live{row = {1, 9}, slot = DATA, piece = 7, body = body[:1024]}
 	testing.expect(t, send_live(at, &l) && len(at.live_owed) > 0)
 	saved := make([dynamic]byte, context.temp_allocator)
@@ -758,7 +713,7 @@ a_relay_keeps_so_much_live_text_at_most :: proc(t: ^testing.T) {
 		frame_end(&f, frame)
 		testing.expect(t, session_input(at, f[:]))
 	}
-	unwatch(t, at, 12345) // of no watch it has: what it owes stays
+	unwatch(t, at, 12345)
 	testing.expect(t, len(at.live_owed) > 0, "let go of live text for no watch let go of")
 	testing.expect(t, len(at.watches) > 0, "the peer watches nothing")
 	if len(at.watches) > 0 {
@@ -773,8 +728,6 @@ a_relay_keeps_so_much_live_text_at_most :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// A live frame whose offset is past MAX_OPEN (for instance 2^53, which JavaScript and Luau refuse as Malformed) can
-// never be part of any piece cell and is dropped rather than forwarded to local clients.
 @(test)
 live_offset_beyond_open_is_dropped :: proc(t: ^testing.T) {
 	state := seeded(71)
@@ -797,9 +750,7 @@ live_offset_beyond_open_is_dropped :: proc(t: ^testing.T) {
 	defer seen_destroy(&seen)
 	settle(&s, &seen, ui_a, ui_b)
 
-	// Record how many bytes ui_b has already received (which includes the row's Cells frame so read() knows it's held).
 	mark := len(seen[ui_b])
-	// A peer with Write crafts a sealed Live frame with offset 2^53 and one with MAX_OPEN + 1.
 	for bad_offset in ([]u64{1 << 53, MAX_OPEN + 1}) {
 		a.node.now = sim_now(&s, a)
 		l := Live{row = row, slot = DATA, piece = 99, offset = bad_offset, stamp = node_live_stamp(&a.node), body = transmute([]byte)string("x")}
@@ -815,7 +766,6 @@ live_offset_beyond_open_is_dropped :: proc(t: ^testing.T) {
 		write_stamp(&f, l.stamp)
 		append(&f, ..l.body)
 		frame_end(&f, at)
-		// Deliver directly to b's peer session from the relay.
 		testing.expect(t, session_input(s.links[1].a, f[:]))
 		settle(&s, &seen, ui_b)
 		r := Reader{buf = seen[ui_b][mark:]}
@@ -825,9 +775,7 @@ live_offset_beyond_open_is_dropped :: proc(t: ^testing.T) {
 		}
 		mark = len(seen[ui_b])
 	}
-	// A valid offset (0) still arrives.
 	type(ui_a, row, 0, "ok")
 	settle(&s, &seen, ui_a, ui_b)
 	testing.expect_value(t, read(&seen, ui_b, row), "ok")
 }
-

@@ -1,22 +1,16 @@
 package zsp
 
-// A copy-on-write B+tree whose branches carry the count and fingerprint sum of their subtrees.
-//
-// One pager hosts several trees. Pages are never modified on disk: a changed page moves to a free
-// page number, and the header flip at checkpoint makes the new roots durable atomically.
-
 PAGE_SIZE :: 4096
 LEAF_CAP :: 72
 BRANCH_CAP :: 56
 
-// Pages are numbered with 64 bits, and subtrees counted with 64 too: no tree runs out of either.
 Page_No :: u64
 
 Page :: struct #align (8) {
-	level:   u16, // zero for leaves
+	level:   u16,
 	count:   u16,
-	check:   u32, // set and believed only by storage that checks what it reads back: see remote.odin
-	number:  Page_No, // the same
+	check:   u32,
+	number:  Page_No,
 
 	using _: struct #raw_union {
 		leaf:   [LEAF_CAP]Leaf,
@@ -31,7 +25,7 @@ Leaf :: struct {
 }
 
 Branch :: struct {
-	key:   Key, // smallest key the child may hold; the first is never consulted
+	key:   Key,
 	sum:   Print,
 	count: u64,
 	child: Page_No,
@@ -45,21 +39,19 @@ Sum :: struct {
 Pager :: struct {
 	disk:    Disk,
 	dirty:   map[Page_No]^Page,
-	free:    [dynamic]Page_No, // reusable now
-	pending: [dynamic]Page_No, // reusable once the checkpoint that abandoned them is durable
-	next:    Page_No, // first page number never used
+	free:    [dynamic]Page_No,
+	pending: [dynamic]Page_No,
+	next:    Page_No,
 	failed:  bool,
-	// Within a step that may be undone (see lazy.odin), pages dirty before it are copied rather than changed, and
-	// none is dropped until the step is kept.
 	step:        bool,
-	step_missed: int, // reads that missed before the step under way began (Disk.missed)
-	fresh:       map[Page_No]struct{}, // dirtied within it
-	retired: [dynamic]Page_No, // dirty before it, and given up by it
+	step_missed: int,
+	fresh:       map[Page_No]struct{},
+	retired: [dynamic]Page_No,
 }
 
 Tree :: struct {
-	root: Page_No, // zero when empty
-	last: Key, // the key last put, kept only while open: where a run of puts is going (see put)
+	root: Page_No,
+	last: Key,
 }
 
 @(require_results)
@@ -72,8 +64,6 @@ page :: #force_inline proc(p: ^Pager, no: Page_No) -> ^Page {
 	return p.disk.page(p.disk.data, no)
 }
 
-// Whether a page read from storage is well-formed (and, when descending from a parent, at the expected level).
-// EMPTY_PAGE is what lazy storage returns on a cache miss (level 0, count 0): allowed without failing the pager.
 @(private, require_results)
 page_ok :: #force_inline proc(p: ^Pager, pg: ^Page, expected_level := -1) -> bool {
 	if pg == &EMPTY_PAGE {
@@ -92,9 +82,6 @@ page_ok :: #force_inline proc(p: ^Pager, pg: ^Page, expected_level := -1) -> boo
 	return true
 }
 
-// A tree found malformed: the store fails, unless something read in the step under way was not yet at hand. Then
-// what stood in for it (EMPTY_PAGE, a leaf) may have been copied and written to where a branch is, and the step,
-// which is undone, read the nonsense it made itself (see step_doubtful).
 @(private)
 page_bad :: proc(p: ^Pager) {
 	if p.step && p.disk.missed != nil && p.disk.missed(p.disk.data) != p.step_missed {
@@ -141,7 +128,6 @@ page_drop :: proc(p: ^Pager, no: Page_No) {
 	}
 }
 
-// A writable version of the page, which may live under a new number.
 @(private)
 page_own :: proc(p: ^Pager, no: Page_No, expected_level := -1) -> (Page_No, ^Page) {
 	if pg, ok := p.dirty[no]; ok {
@@ -166,7 +152,6 @@ page_own :: proc(p: ^Pager, no: Page_No, expected_level := -1) -> (Page_No, ^Pag
 	return fresh, pg
 }
 
-// First leaf index whose key is not less than `key`.
 @(private)
 leaf_find :: proc(pg: ^Page, key: ^Key) -> int #no_bounds_check {
 	lo, hi := 0, int(pg.count)
@@ -181,7 +166,6 @@ leaf_find :: proc(pg: ^Page, key: ^Key) -> int #no_bounds_check {
 	return lo
 }
 
-// Index of the child that would hold `key`.
 @(private)
 branch_find :: proc(pg: ^Page, key: ^Key) -> int #no_bounds_check {
 	lo, hi := 1, int(pg.count)
@@ -242,7 +226,6 @@ tree_get :: proc(p: ^Pager, t: Tree, key: Key) -> (val: Print, ok: bool) #no_bou
 	return
 }
 
-// Inserts or replaces.
 tree_put :: proc(p: ^Pager, t: ^Tree, key: Key, val: Print) {
 	key := key
 	if t.root == 0 {
@@ -277,10 +260,6 @@ tree_put :: proc(p: ^Pager, t: ^Tree, key: Key, val: Print) {
 	}
 }
 
-// A page that is full splits in two halves; but appended to, at the right edge, it stays full and the new key begins
-// another; and put to where the key last put went, just after it, as keys in order are put before others already there
-// (the end of a list, had first, and then all that comes before it), it splits there, and the run goes on in the left
-// page until it is full, and then in pages of its own, each left full: in halves, every one would stay half empty.
 @(private)
 put :: proc(p: ^Pager, no: Page_No, key: ^Key, val: Print, last: Key, expected_level := -1) -> (left: Page_No, split: Key, right: Branch, run: bool, ok: bool) {
 	pg: ^Page
@@ -304,7 +283,6 @@ put :: proc(p: ^Pager, no: Page_No, key: ^Key, val: Print, last: Key, expected_l
 			ok = true
 			return
 		}
-		// A run, though at the right edge: so that the branches above it, before what comes after, fill too.
 		run = i > 0 && pg.leaf[i - 1].key == last
 		at := n if i == n else i if run else n / 2
 		r_no, r := page_new(p, 0)
@@ -440,7 +418,6 @@ del :: proc(p: ^Pager, old: Page_No, key: ^Key, expected_level := -1) -> (Page_N
 		branch_remove(pg, i)
 		return no, true
 	}
-	// Merge with a neighbour when both fit with room to spare.
 	l := i - 1 if i > 0 else i
 	if l + 1 >= int(pg.count) {
 		return no, true
@@ -485,7 +462,6 @@ branch_remove :: proc(pg: ^Page, i: int) {
 	pg.count -= 1
 }
 
-// Count and fingerprint of every key less than `key`.
 @(require_results)
 tree_prefix :: proc(p: ^Pager, t: Tree, key: Key) -> (s: Sum) #no_bounds_check {
 	key := key
@@ -516,7 +492,6 @@ tree_prefix :: proc(p: ^Pager, t: Tree, key: Key) -> (s: Sum) #no_bounds_check {
 	return
 }
 
-// Count and fingerprint of lo <= key < hi.
 @(require_results)
 tree_range :: proc(p: ^Pager, t: Tree, lo, hi: Key) -> Sum {
 	if !key_less(lo, hi) {
@@ -526,7 +501,6 @@ tree_range :: proc(p: ^Pager, t: Tree, lo, hi: Key) -> Sum {
 	return {b.count - a.count, b.print - a.print}
 }
 
-// The key with exactly `rank` keys below it.
 @(require_results)
 tree_select :: proc(p: ^Pager, t: Tree, rank: int) -> (key: Key, ok: bool) {
 	if t.root == 0 || rank < 0 {
@@ -557,9 +531,8 @@ tree_select :: proc(p: ^Pager, t: Tree, rank: int) -> (key: Key, ok: bool) {
 	return pg.leaf[rank].key, true
 }
 
-MAX_DEPTH :: 12 // 56^11 leaves
+MAX_DEPTH :: 12
 
-// An ordered walk. Invalidated by mutation.
 Cursor :: struct {
 	pager: ^Pager,
 	hi:    Key,
@@ -608,8 +581,6 @@ tree_next :: proc(c: ^Cursor) -> (leaf: Leaf, ok: bool) {
 				top.i += 1
 				return leaf, key_cmp(&leaf.key, &c.hi) < 0
 			}
-			// A child past the first begins at its key: one beginning at or past the end holds nothing scanned for, and is
-			// not read, as a leaf not at hand would be, empty, and those after it read in turn to the tree's end.
 			if top.i > 0 && key_cmp(&top.pg.branch[top.i].key, &c.hi) >= 0 {
 				c.depth = 0
 				return
