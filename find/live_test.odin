@@ -2331,3 +2331,66 @@ texts_are_read_again_only_where_they_change :: proc(t: ^testing.T) {
 		testing.expectf(t, again * 3 < edits, "read in whole %d times, of %d", again, edits)
 	}
 }
+
+@(test)
+a_text_typed_in_before_another_ran_over_is_followed_whole :: proc(t: ^testing.T) {
+	w: World
+	world_make(t, &w)
+	defer world_destroy(&w)
+	texts: [2]zsp.Text
+	defer for &x in texts {
+		zsp.text_destroy(&x)
+	}
+	id := zsp.node_id(&w.node, 1)
+	append(&w.rows, id)
+	b := make([]byte, 24, context.temp_allocator)
+	l := list_of(1, 0)
+	zsp.put_u64(b, l[0])
+	zsp.put_u64(b[8:], l[1])
+	testing.expect(t, zsp.node_write(&w.node, {{id, 1, .Place, zsp.node_stamp(&w.node), b}}))
+	q, ok := query_parse([]byte{1, u8(Op.And), 2, u8(Op.Match), u8(Kind.Words), 20, 0, 0, 0, 3, 'f', 'i', 'g', u8(Op.Match), u8(Kind.Words), 22, 0, 0, 0, 3, 'f', 'i', 'g', 0, 0, 0, 50, 0})
+	testing.expect(t, ok)
+	index_follow(&w.x)
+	query_prepare(&w.x, &q)
+	index_finish(&w.x)
+	type :: proc(t: ^testing.T, w: ^World, id: zsp.Id, x: ^zsp.Text, slot: zsp.Slot, said: string) {
+		w.node.now += 7
+		zsp.text_insert(x, zsp.text_len(x), transmute([]byte)said, rand.uint64() | 1)
+		stamp := zsp.node_stamp(&w.node)
+		body, made := zsp.text_close(x, stamp)
+		testing.expect(t, made)
+		testing.expect(t, zsp.node_write(&w.node, {{id, slot, .Piece, stamp, body}}))
+	}
+	long := make([dynamic]byte, context.temp_allocator)
+	for len(long) < HOT_LEAST + 64 {
+		append(&long, "fig ")
+	}
+	type(t, &w, id, &texts[1], 22, string(long[:]))
+	index_finish(&w.x)
+	type(t, &w, id, &texts[1], 22, "fig ")
+	index_finish(&w.x)
+	testing.expect_value(t, len(w.x.hot), 1)
+	type(t, &w, id, &texts[0], 20, "fig ")
+	type(t, &w, id, &texts[1], 22, "pear ")
+	for _ in 0 ..< 8 {
+		type(t, &w, id, &texts[0], 20, "fig ")
+	}
+	type(t, &w, id, &texts[1], 22, "plum ")
+	index_finish(&w.x)
+	r := Row{n = &w.node, id = id}
+	bytes, _ := row_slot(&r, 22)
+	for hot in w.x.hot {
+		kept := make([dynamic]byte, context.temp_allocator)
+		zsp.text_read(&hot.text, &kept)
+		testing.expectf(t, string(kept[:]) == string(bytes), "the index followed slot %d as %d bytes, which holds %d", hot.slot, len(kept), len(bytes))
+	}
+	h := q.where_.kids[1].held
+	s := index_scope(&w.x, 1)
+	row, _ := row_number(s, id)
+	text, _ := held_text(h, row)
+	for word in ([]string{"pear", "plum"}) {
+		k, _ := bytes_key(transmute([]byte)word)
+		had, _ := tree_get(&w.x, h.by_key, k, text)
+		testing.expectf(t, had == 1, "%s is found %d times", word, had)
+	}
+}

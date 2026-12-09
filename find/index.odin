@@ -1313,6 +1313,7 @@ index_follow :: proc(x: ^Index, budget := max(int) / 1024) -> bool {
 		for i in x.cursor ..< n.events.next {
 			c := zsp.ring_at(&n.events, i)
 			slots := d.rows[c.row]
+			before := slots[c.slot >> 6] >> (u64(c.slot) & 63) & 1 != 0
 			slots_add(&slots, c.slot)
 			d.rows[c.row] = slots
 			if c.slot < 16 {
@@ -1320,7 +1321,7 @@ index_follow :: proc(x: ^Index, budget := max(int) / 1024) -> bool {
 			}
 			new, had := d.new[c.row]
 			is_text := c.kind == .Piece || c.kind == .Bundle
-			if !had || (is_text && new.slot != c.slot && new.count > len(new.cells)) {
+			if !had || (is_text && new.slot != c.slot && new.count > len(new.cells) && !before) {
 				new = {slot = c.slot}
 			}
 			if new.slot != c.slot {
