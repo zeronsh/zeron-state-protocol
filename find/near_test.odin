@@ -30,7 +30,7 @@ near_make :: proc(t: ^testing.T, n: ^Near) {
 			if s.role == .Peer {
 				zsp.session_accept(s)
 			} else {
-				zsp.session_accept(s, {{0, {.Read, .Write}, 0}})
+				zsp.session_accept(s, {{0, {.Read, .Write}, 0, nil}})
 			}
 		}
 	}

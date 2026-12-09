@@ -30,6 +30,7 @@ local INSERT_MOST = 1 + 2 * (1 + 8 + 5) + 5
 local PIECE_SECONDS = 1
 local LIVE_SECONDS = 10
 local LEAP_SECONDS = 15 * 60
+local LEAD_MS = 60 * 1000
 local NOWHERE = "no such position"
 local NO_LONGER_WRITES = "this client may no longer write there"
 local CLOSED = "this client is closed: it writes nothing more"
@@ -122,9 +123,11 @@ type Stored = {
 	lives: { [number]: number }?,
 	views: { [any]: Row }?,
 	dirty: { [number]: boolean }?,
+	top_ms: number?,
+	top_n: number?,
 }
 
-local ROW = { id = false, pages = false, version = false, a = false, b = false, c = false, d = false, e = false }
+local ROW = { id = false, pages = false, version = false, a = false, b = false, c = false, d = false, e = false, f = false, g = false }
 for k in ROW do
 	ROW[k] = nil
 end
@@ -2041,6 +2044,7 @@ function Client._on_cells(self: Client, r: codec.Reader)
 end
 
 function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: boolean })
+	local most = math.floor(self.host.now() * 1000) + LEAD_MS
 	codec.varint(r)
 	local buf, pos, len = r.buf, r.pos, r.len
 	local malformed = codec.Malformed
@@ -2137,10 +2141,12 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 			last = row
 			touched[row :: Stored] = true
 		end
-		local known = self.clock_ms
-		if ms > known or (ms == known and n > self.clock_n) then
-			self.clock_ms, self.clock_n = ms, n
+		local into_top = row :: Stored
+		local top_ms = into_top.top_ms or 0
+		if ms > top_ms or (ms == top_ms and n > (into_top.top_n or 0)) then
+			into_top.top_ms, into_top.top_n = ms, n
 		end
+		self:_tick(ms, n, most)
 		if saying then
 			self:_said(id, string.sub(c, 2, 17))
 		end
@@ -2820,7 +2826,7 @@ function Client._seal(self: Client, row: Stored, slot: number): boolean
 	if not t or t.open == "" then
 		return false
 	end
-	local stamp = self:_stamp()
+	local stamp = self:_stamp(nil, row)
 	local body = text.close(t, stamp)
 	if body then
 		merge(row, slot, cell(PIECE, stamp, body), self:_mine(string.unpack(">I4", row.id) :: any))
@@ -3092,12 +3098,19 @@ function Client._heard(self: Client, stamp: string)
 	end
 	self.heard = stamp
 	local ms, n = codec.clock(stamp)
+	self:_tick(ms, n, math.floor(self.host.now() * 1000) + LEAD_MS)
+end
+
+function Client._tick(self: Client, ms: number, n: number, most: number)
+	if ms > most then
+		ms, n = most, 0
+	end
 	if ms > self.clock_ms or (ms == self.clock_ms and n > self.clock_n) then
 		self.clock_ms, self.clock_n = ms, n
 	end
 end
 
-function Client._stamp(self: Client, now: number?): string
+function Client._stamp(self: Client, now: number?, row: Stored?): string
 	local ms = now or math.floor(self.host.now() * 1000)
 	if ms > self.clock_ms then
 		self.clock_ms, self.clock_n = ms, 0
@@ -3107,7 +3120,22 @@ function Client._stamp(self: Client, now: number?): string
 		self.clock_ms += 1
 		self.clock_n = 0
 	end
-	return string.pack(">I4I2I2", self.clock_ms // 65536, self.clock_ms % 65536, self.clock_n) .. self.host.random(8)
+	local at, n = self.clock_ms, self.clock_n
+	if row then
+		local floor_ms, floor_n = row.top_ms or 0, (row.top_n or 0) + 1
+		if floor_n > 65535 then
+			floor_ms, floor_n = floor_ms + 1, 0
+		end
+		local _, born = string.unpack(">I4I4", row.id)
+		if (born :: number) * 1000 > floor_ms then
+			floor_ms, floor_n = (born :: number) * 1000, 0
+		end
+		if floor_ms > at or (floor_ms == at and floor_n > n) then
+			at, n = floor_ms, floor_n
+		end
+		row.top_ms, row.top_n = at, n
+	end
+	return string.pack(">I4I2I2", at // 65536, at % 65536, n) .. self.host.random(8)
 end
 
 type Written = { row: string, slot: number, kind: number, stamp: string, body: string }
@@ -3121,11 +3149,8 @@ function Client._may_write(self: Client, id: string, scope: number, may: boolean
 		error("that row is of another scope", 3)
 	elseif not may and self.ready and not self:may(scope, "write") then
 		error("this client may not write there", 3)
-	elseif (born :: number) * 1000 > self.clock_ms then
-		if (born :: number) > self.host.now() + LEAP_SECONDS then
-			error("that row was made later than any clock may yet say", 3)
-		end
-		self.clock_ms, self.clock_n = (born :: number) * 1000, 0
+	elseif (born :: number) > self.host.now() + LEAP_SECONDS then
+		error("that row was made later than any clock may yet say", 3)
 	end
 end
 
@@ -3415,7 +3440,7 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 	local function put(row: string, slot: number, kind: number, body: string)
 		assert(#body <= MAX_OPEN, "a value may be 1 MiB at most, less 192 bytes")
 		local stored = keep(row, slot)
-		local stamp = self:_stamp(now)
+		local stamp = self:_stamp(now, stored)
 		rows[row] = true
 		table.insert(cells, { row = row, slot = slot, kind = kind, stamp = stamp, body = body })
 		self:_accept(stored, slot, cell(kind, stamp, body), mine)
@@ -3465,7 +3490,7 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 			f(t, function(): string
 				return self.host.random(8)
 			end)
-			local stamp = self:_stamp(now)
+			local stamp = self:_stamp(now, row)
 			local body = text.close(t, stamp)
 			if body then
 				assert(#body <= MAX_OPEN, "an edit may be 1 MiB at most, less 192 bytes")

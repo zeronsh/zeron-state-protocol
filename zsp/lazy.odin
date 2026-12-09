@@ -9,7 +9,8 @@ EMPTY_PAGE: Page
 Step :: struct {
 	active:  bool,
 	missed:  int,
-	roots:   [6]Page_No,
+	roots:   [8]Page_No,
+	voided:  int,
 	next:    Page_No,
 	pending: int,
 	clock:   u64,
@@ -42,7 +43,8 @@ store_begin :: proc(s: ^Store) -> (t: Step) {
 	}
 	t.active = true
 	s.step_missed = t.missed
-	t.roots = {s.shelf.root, s.cells.root, s.waste.root, s.outbox.root, s.repair.root, 0}
+	t.roots = {s.shelf.root, s.cells.root, s.waste.root, s.outbox.root, s.repair.root, 0, s.numbers.root, s.voids.root}
+	t.voided = len(s.voided)
 	if s.remote != nil {
 		t.roots[5] = s.remote.packs.root
 	}
@@ -90,6 +92,8 @@ store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 	clear(&p.fresh)
 	clear(&p.retired)
 	s.shelf.root, s.cells.root, s.waste.root, s.outbox.root, s.repair.root = t.roots[0], t.roots[1], t.roots[2], t.roots[3], t.roots[4]
+	s.numbers.root, s.voids.root = t.roots[6], t.roots[7]
+	resize(&s.voided, t.voided)
 	if s.remote != nil {
 		s.remote.packs.root = t.roots[5]
 	}
@@ -561,6 +565,7 @@ evac_scan_step :: proc(s: ^Store) -> bool {
 		}
 	}
 	forget(s, lost[:])
+	voids_lose(s, KEY_MIN, KEY_MAX, e.seg)
 	return true
 }
 

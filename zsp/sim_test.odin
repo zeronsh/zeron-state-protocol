@@ -137,10 +137,11 @@ Sim :: struct {
 	bytes:  int,
 	lazy:   Sim_Storage,
 	lanes:  bool,
+	forge:  bool,
 }
 
 @(private)
-sim_init :: proc(t: ^testing.T, s: ^Sim, full, partial, relays, ring: int) {
+sim_init :: proc(t: ^testing.T, s: ^Sim, full, partial, relays, ring: int, first := false) {
 	s.t = t
 	s.now = 1_700_000_000_000
 	s.ring = ring
@@ -182,6 +183,11 @@ sim_init :: proc(t: ^testing.T, s: ^Sim, full, partial, relays, ring: int) {
 	ok: bool
 	s.roster, ok = roster_sign(&admin, root, &d)
 	assert(ok)
+	if first {
+		was := s.roster
+		s.roster = test_first(was, root)
+		delete(was)
+	}
 	for x in s.nodes {
 		sim_boot(s, x)
 	}
@@ -209,9 +215,9 @@ sim_boot :: proc(s: ^Sim, x: ^Sim_Node) {
 		if s.role != .Open {
 			session_accept(s)
 		} else if string(credential) == "let me in" {
-			session_accept(s, {{0, {.Read, .Write, .Call}, 0}})
+			session_accept(s, {{0, {.Read, .Write, .Call}, 0, nil}})
 		} else if strings.has_prefix(string(credential), "as ") {
-			session_accept(s, {{0, {.Read, .Write, .Call}, 0}}, string(credential[3:]))
+			session_accept(s, {{0, {.Read, .Write, .Call}, 0, nil}}, string(credential[3:]))
 		} else {
 			session_refuse(s)
 		}
@@ -287,7 +293,7 @@ sim_now :: proc(s: ^Sim, x: ^Sim_Node) -> u64 {
 sim_rotate :: proc(s: ^Sim, restore := false) {
 	x := s.nodes[0] if restore || len(s.nodes) < 2 || s.nodes[1].relay else s.nodes[rand.int_max(2)]
 	x.node.now = sim_now(s, x)
-	d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
+	d := node_draft(&x.node)
 	d.random = sim_random
 	who := s.nodes[1 + rand.int_max(len(s.nodes) - 1)]
 	switch r := rand.int_max(6); {
@@ -629,7 +635,7 @@ sim_write :: proc(s: ^Sim, x: ^Sim_Node) {
 		}
 	}
 	for &c in cells {
-		c.stamp = node_stamp(&x.node)
+		c.stamp = node_stamp_row(&x.node, c.row)
 	}
 	testing.expect(s.t, node_write(&x.node, cells[:]))
 }
@@ -740,6 +746,11 @@ sim_look :: proc(s: ^Sim) {
 sim_chaos :: proc(s: ^Sim, steps: int) {
 	n := len(s.nodes)
 	for _ in 0 ..< steps {
+		if s.forge && rand.int_max(25) == 0 {
+			sim_forge(s)
+			free_all(context.temp_allocator)
+			continue
+		}
 		switch r := rand.int_max(100); {
 		case r < 40:
 			x := rand.choice(s.nodes[:])
@@ -1786,7 +1797,7 @@ review_settled_roster :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	session_sent(ui, len(session_output(ui)))
 	owner.node.now = sim_now(&s, owner)
-	d := draft_from(&owner.node.roster, max(owner.node.clock, owner.node.now << 16))
+	d := node_draft(&owner.node)
 	d.random = sim_random
 	draft_revoke(&d, helper.keys.device, 1)
 	bytes, ok := roster_sign(&owner.keys, s.root, &d)
@@ -1818,7 +1829,7 @@ review_level_in_every_scope :: proc(t: ^testing.T) {
 	defer sim_destroy(&s)
 	owner, laptop, other := s.nodes[0], s.nodes[1], s.nodes[2]
 	owner.node.now = sim_now(&s, owner)
-	d := draft_from(&owner.node.roster, max(owner.node.clock, owner.node.now << 16))
+	d := node_draft(&owner.node)
 	d.random = sim_random
 	draft_revoke(&d, other.keys.device, 2)
 	draft_grant(&d, laptop.keys.device, laptop.keys.signer, 2, {.Read})

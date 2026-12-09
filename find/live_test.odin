@@ -122,7 +122,7 @@ client_free :: proc(c: ^Client) {
 @(private)
 client_open :: proc(w: ^World, f: ^Finder) -> (c: Client) {
 	w.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-		zsp.session_accept(s, {{0, {.Read, .Write}, 0}})
+		zsp.session_accept(s, {{0, {.Read, .Write}, 0, nil}})
 	}
 	w.node.host.questions = {
 		data  = f,
@@ -507,7 +507,7 @@ questions_are_passed_on :: proc(t: ^testing.T) {
 				if s.role == .Peer {
 					zsp.session_accept(s)
 				} else {
-					zsp.session_accept(s, {{0, {.Read, .Write}, 0}})
+					zsp.session_accept(s, {{0, {.Read, .Write}, 0, nil}})
 				}
 			}
 		}
@@ -676,7 +676,7 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 	c := client_open(&p, &g)
 	elsewhere := client_open(&w, &f)
 	p.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-		zsp.session_accept(s, {{0, {.Read, .Write}, 0}} if s.role == .Open else nil)
+		zsp.session_accept(s, {{0, {.Read, .Write}, 0, nil}} if s.role == .Open else nil)
 	}
 	w.node.host.authenticate = p.node.host.authenticate
 	link := link_make(&p, &w)
@@ -1086,7 +1086,7 @@ what_a_roster_takes_is_not_answered :: proc(t: ^testing.T) {
 		f.settled = true
 		c := client_open(&w, &f)
 		w.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-			zsp.session_accept(s, {{0, {.Read, .Write}, 0}} if s.role == .Open else nil)
+			zsp.session_accept(s, {{0, {.Read, .Write}, 0, nil}} if s.role == .Open else nil)
 		}
 		p.node.host.authenticate = w.node.host.authenticate
 		g: Finder
@@ -1170,7 +1170,7 @@ what_cannot_be_watched_is_not_waited_for :: proc(t: ^testing.T) {
 	filler := client_open(&p, &g)
 	for x in ([]^World{&w, &p}) {
 		x.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-			zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0}})
+			zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0, nil}})
 		}
 	}
 	for _ in 0 ..< 40 {
@@ -1236,7 +1236,7 @@ moved_questions_let_go_of_what_nobody_answers :: proc(t: ^testing.T) {
 		c := client_open(&p, &g)
 		for x in ([]^World{&w, &p}) {
 			x.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-				zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0}})
+				zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0, nil}})
 			}
 		}
 		for _ in 0 ..< 40 {
@@ -1357,7 +1357,7 @@ a_fetch_given_up_on_asks_another :: proc(t: ^testing.T) {
 		elsewhere := client_open(&good, &f)
 		c := client_open(&p, &g)
 		accept :: proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-			zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0}})
+			zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0, nil}})
 		}
 		good.node.host.authenticate, p.node.host.authenticate, liar.host.authenticate = accept, accept, accept
 		phantoms_said, phantoms_unsound = 0, round
@@ -1425,7 +1425,7 @@ rows_said_to_be_where_none_is_are_not_waited_for :: proc(t: ^testing.T) {
 	c := client_open(&p, &g)
 	for x in ([]^World{&w, &p}) {
 		x.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-			zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0}})
+			zsp.session_accept(s, nil if s.role == .Peer else {{0, {.Read, .Write}, 0, nil}})
 		}
 	}
 	w.node.host.questions = {
@@ -1609,7 +1609,7 @@ answers_from_afar_are_sound :: proc(t: ^testing.T) {
 	c := client_open(&p, &g)
 	elsewhere := client_open(&w, &f)
 	p.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-		zsp.session_accept(s, {{0, {.Read, .Write}, 0}} if s.role == .Open else nil)
+		zsp.session_accept(s, {{0, {.Read, .Write}, 0, nil}} if s.role == .Open else nil)
 	}
 	w.node.host.authenticate = p.node.host.authenticate
 	p.node.now = w.node.now
@@ -1741,7 +1741,7 @@ far_answer_refuses_unsafe_counts :: proc(t: ^testing.T) {
 	c := client_open(&p, &g)
 	elsewhere := client_open(&w, &f)
 	p.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-		zsp.session_accept(s, {{0, {.Read, .Write}, 0}} if s.role == .Open else nil)
+		zsp.session_accept(s, {{0, {.Read, .Write}, 0, nil}} if s.role == .Open else nil)
 	}
 	w.node.host.authenticate = p.node.host.authenticate
 	p.node.now = w.node.now
@@ -1826,7 +1826,7 @@ answers_are_not_too_long :: proc(t: ^testing.T) {
 	c := client_open(&p, &g)
 	near := client_open(&w, &f)
 	p.node.host.authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
-		zsp.session_accept(s, {{0, {.Read, .Write}, 0}} if s.role == .Open else nil)
+		zsp.session_accept(s, {{0, {.Read, .Write}, 0, nil}} if s.role == .Open else nil)
 	}
 	w.node.host.authenticate = p.node.host.authenticate
 	p.node.now = w.node.now

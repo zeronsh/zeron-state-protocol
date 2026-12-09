@@ -39,6 +39,11 @@ Node :: struct {
 	wake:        [dynamic]u32,
 	judge:       [dynamic]Judge,
 	stepping:    ^Session,
+	mine:        u64,
+	ahead:       u64,
+	ahead_row:   Id,
+	numbering:   map[Scope]u32,
+	minting:     bool,
 }
 
 Staged :: struct {
@@ -172,6 +177,7 @@ node_destroy :: proc(n: ^Node) {
 	}
 	delete(n.typing)
 	delete(n.rewant)
+	delete(n.numbering)
 	staged_free(n.staged)
 	n.staged = nil
 	delete(n.wake)
@@ -335,13 +341,20 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 			ended = max(ended, g.until)
 		}
 	}
-	n.clock = max(n.clock, min(((ended >> 16) / 1000 + 1) * 1000, n.now + LEAP_MS) << 16)
+	past := min(((ended >> 16) / 1000 + 1) * 1000, n.now + LEAP_MS) << 16
+	n.clock = max(n.clock, past)
+	n.mine = max(n.mine, past)
 	if sweeping {
 		n.sweep.serial = n.roster.serial
 	} else {
 		n.serial = n.roster.serial
 	}
-	ok := n.serial == n.serial_kept || store_lazy(&n.store) || store_checkpoint(&n.store)
+	reserve := !n.minting && node_mints(n)
+	if reserve {
+		n.run = max(n.run + 1, n.now / 1000)
+	}
+	ok := (n.serial == n.serial_kept && !reserve) || (store_lazy(&n.store) && !reserve) || store_checkpoint(&n.store)
+	n.minting ||= reserve && ok && n.store.remote == nil
 	woken := make([dynamic]u32, context.temp_allocator)
 	for s in n.sessions {
 		judge := Judge{s.id, renamed, swept, slice.contains(deferred[:], s.id)}
@@ -517,6 +530,7 @@ roster_sweep :: proc(n: ^Node, old: ^Roster) -> (swept: bool) {
 	unknown := old.serial == 0 && (n.serial != 0 || n.cells.root != 0 || n.replaying)
 	fork := unknown || (old.serial != 0 && !roster_extends(old, &n.roster))
 	plans := make([dynamic]Sweep_Plan, context.temp_allocator)
+	lifted := false
 	for &info in n.roster.scopes {
 		was := roster_scope(old, info.id)
 		epoch := was.epoch if was != nil else 1
@@ -533,13 +547,21 @@ roster_sweep :: proc(n: ^Node, old: ^Roster) -> (swept: bool) {
 			}
 		}
 		if .Signed in info.flags {
-			for m in n.roster.members {
+			for m, author in n.roster.members {
 				before := roster_member(old, m.device)
 				for g, i in m.grants {
 					if g.scope == info.id && .Write in g.rights && g.until != 0 && (before == nil || i >= len(before.grants) || before.grants[i].until == 0) {
 						from = min(from, g.until)
 					}
 				}
+				was_bounded := was != nil && author < len(old.members) && author_bounded(old, u64(author), info.id)
+				if author_bounded(&n.roster, u64(author), info.id) != was_bounded {
+					from = min(from, info.numbered)
+					lifted ||= was_bounded
+				}
+			}
+			if was != nil && was.numbered != info.numbered {
+				from = min(from, info.numbered)
 			}
 		}
 		if from != max(u64) {
@@ -567,6 +589,7 @@ roster_sweep :: proc(n: ^Node, old: ^Roster) -> (swept: bool) {
 	}
 	w := &n.sweep
 	w.fork ||= fork
+	w.swept ||= lifted
 	for p in plans {
 		merged := false
 		for &q in w.plans {
@@ -663,6 +686,23 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 	if !w.started {
 		w.started = true
 		w.cursor = scope_lo(plan.scope)
+		if info != nil && !plan.gone && n.voids.root != 0 {
+			released := voids_release(&n.store, plan.scope)
+			for i := 0; i < len(released); {
+				j := i + 1
+				for j < len(released) && record_size(released[i:j + 1]) <= MAX_RECORD {
+					j += 1
+				}
+				_ = store_commit(&n.store, released[i:j])
+				i = j
+			}
+			for c in released {
+				if !slice.contains(n.voided[:], c.row) {
+					append(&n.voided, c.row)
+				}
+			}
+			voids_number(&n.store, plan.scope)
+		}
 		if info != nil && node_tracks(n) && node_wrote(n, info) {
 			scan := tree_scan(n, n.shelf, scope_lo(plan.scope), scope_hi(plan.scope))
 			for leaf in tree_next(&scan) {
@@ -709,6 +749,9 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 				w.swept = true
 				n.forgot += 1
 			}
+			if info.bounded {
+				number_note(&n.store, leaf.key, leaf.val)
+			}
 			continue
 		}
 		w.swept = true
@@ -718,7 +761,7 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 		}
 		mine := .Signed not_in info.flags || cell_mine(n, old, &c)
 		by: By
-		if mine && cell_reopen(n, old, &c, &by) && cell_seal(n.keys, &n.roster, &c, epoch, by.as) {
+		if mine && cell_reopen(n, old, &c, &by) && node_seal(n, &c, epoch, by.as, by.number if cell_numbered(info, &c) else 0, again = true) && cell_lawful(&n.roster, &c) {
 			if !store_replace(&n.store, &c) {
 				return true
 			}
@@ -750,6 +793,8 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 		w.at += 1
 		w.started = false
 	}
+	w.swept ||= len(n.voided) > 0
+	node_voided(n)
 	return w.at >= len(w.plans)
 }
 
@@ -791,7 +836,7 @@ bundle_unpack :: proc(n: ^Node, old: ^Roster, info: ^Scope_Info, c: ^Cell, resto
 		for pe < int(info.epoch) && (p.stamp.time > info.closed[pe - 1] || epoch_void(info, pe)) {
 			pe += 1
 		}
-		if cell_valid(&p) && cell_seal(n.keys, &n.roster, &p, pe, by.as) {
+		if cell_valid(&p) && node_seal(n, &p, pe, by.as, again = true) && cell_lawful(&n.roster, &p) {
 			p.body = slice.clone(p.body)
 			append(restored, p)
 		}
@@ -807,7 +852,8 @@ cell_mine :: proc(n: ^Node, old: ^Roster, c: ^Cell) -> bool {
 	now, have := author_index(n.keys, &n.roster)
 	r := Reader{buf = c.body, pos = clear_size(c.kind, c.body)}
 	author := read_varint(&r)
-	return had && have && !r.bad && author == then && author_allowed(&n.roster, now, row_scope(c.row), cell_written(c))
+	scope := row_scope(c.row)
+	return had && have && !r.bad && author == then && author_allowed(&n.roster, now, scope, cell_written(c)) && !author_bounded(&n.roster, now, scope)
 }
 
 @(private)
@@ -847,11 +893,30 @@ node_random :: proc(n: ^Node, into: []byte) {
 }
 
 @(require_results)
+node_floor :: proc(n: ^Node) -> u64 {
+	return max(n.mine, n.now << 16, min(n.clock, (n.now + LEAD_MS) << 16))
+}
+
+@(require_results)
 node_stamp :: proc(n: ^Node) -> (s: Stamp) {
 	salt: [8]byte
 	node_random(n, salt[:])
-	n.clock = max(n.clock + 1, n.now << 16)
-	return {n.clock, get_u64(salt[:])}
+	n.mine = max(n.mine + 1, node_floor(n))
+	return {n.mine, get_u64(salt[:])}
+}
+
+@(require_results)
+node_stamp_row :: proc(n: ^Node, row: Id) -> (s: Stamp) {
+	s = node_stamp(n)
+	floor := max(row_born(row), row_top(&n.store, row).time + 1)
+	if n.ahead_row == row {
+		floor = max(floor, n.ahead + 1)
+	}
+	if s.time < floor {
+		s.time = floor
+	}
+	n.ahead_row, n.ahead = row, s.time
+	return
 }
 
 @(private, require_results)
@@ -866,19 +931,19 @@ node_live_stamp :: proc(n: ^Node) -> Stamp {
 node_id :: proc(n: ^Node, scope: Scope) -> Id {
 	b: [8]byte
 	node_random(n, b[:])
-	n.clock = max(n.clock, n.now << 16)
-	return {u64(scope) << 32 | u64(u32((n.clock >> 16) / 1000)), get_u64(b[:])}
+	n.mine = node_floor(n)
+	return {u64(scope) << 32 | u64(u32((n.mine >> 16) / 1000)), get_u64(b[:])}
 }
 
 node_write :: proc(n: ^Node, cells: []Cell, as: []byte = nil) -> bool {
 	if len(as) > MAX_AS || !utf8.valid_string(string(as)) {
 		return false
 	}
-	for &c in cells {
-		if c.stamp.time > n.clock && !stamp_timely(c.stamp, n.now) {
+	for &c, i in cells {
+		if !stamp_fits(n, &c, cells[:i]) {
 			return false
 		}
-		if len(c.body) > MAX_OPEN || !cell_valid(&c) || (c.kind == .Bundle && !bundle_body_valid(c.body)) || !node_may_write(n, row_scope(c.row)) || !cell_seal(n.keys, &n.roster, &c, 0, as) {
+		if len(c.body) > MAX_OPEN || !cell_valid(&c) || (c.kind == .Bundle && !bundle_body_valid(c.body)) || !node_may_write(n, row_scope(c.row)) || !node_seal(n, &c, 0, as) {
 			return false
 		}
 	}
@@ -890,6 +955,142 @@ node_write :: proc(n: ^Node, cells: []Cell, as: []byte = nil) -> bool {
 		text_tidy(n, c, as)
 	}
 	return true
+}
+
+@(require_results)
+node_draft :: proc(n: ^Node, allocator := context.temp_allocator) -> (d: Draft) {
+	d = draft_from(&n.roster, max(n.now << 16, n.clock), allocator)
+	d.held, d.holder = store_holder, &n.store
+	return
+}
+
+@(private, require_results)
+node_complete :: proc(n: ^Node, bytes: []byte) -> (completed: []byte, ok: bool) {
+	if n.keys == nil || !keyring_rules(n.keys, &n.roster) {
+		return
+	}
+	serial := roster_claims(bytes, n.space) or_return
+	if serial <= node_serial(n) {
+		return
+	}
+	r := roster_parse(bytes, n.space, node_newest(n)) or_return
+	defer roster_destroy(&r)
+	if !roster_signed_by(&r, n.keys) {
+		return
+	}
+	newest := node_newest(n)
+	d := node_draft(n)
+	d = draft_from(&r, d.now)
+	d.held, d.holder = store_holder, &n.store
+	for &m, author in d.members {
+		was := roster_member(newest, m.device)
+		for &g, i in m.grants {
+			info := roster_scope(&r, g.scope)
+			if info == nil || .Signed not_in info.flags || .Write not_in g.rights || g.until == 0 || len(g.held) > 0 {
+				continue
+			}
+			if was == nil || i >= len(was.grants) || was.grants[i].until != 0 || !author_bounded(&r, u64(author), g.scope) {
+				continue
+			}
+			if len(store_numbers(&n.store, g.scope, u64(author), context.temp_allocator)) == 0 {
+				continue
+			}
+			g.until = d.now
+			append(&d.ending, Ending{m.device, g.scope})
+		}
+	}
+	if len(d.ending) == 0 {
+		return
+	}
+	fault: Sign_Fault
+	completed, fault = roster_sign_fault(n.keys, n.keys.root, &d, context.temp_allocator)
+	return completed, fault == .None
+}
+
+@(private, require_results)
+node_number :: proc(n: ^Node, scope: Scope) -> (number: u64, ok: bool) {
+	if !n.minting || n.run >= 1 << 32 || !node_may_write(n, scope) {
+		return
+	}
+	k := n.numbering[scope] + 1
+	if k == 0 {
+		n.run = max(n.run + 1, n.now / 1000)
+		n.minting = n.run < 1 << 32 && store_checkpoint(&n.store)
+		if !n.minting {
+			return
+		}
+		clear(&n.numbering)
+		k = 1
+	}
+	n.numbering[scope] = k
+	return n.run << 32 | u64(k), true
+}
+
+@(private, require_results)
+node_mints :: proc(n: ^Node) -> bool {
+	for &info in n.roster.scopes {
+		if .Signed in info.flags && info.numbered != NEVER && node_may_write(n, info.id) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private, require_results)
+node_seal :: proc(n: ^Node, c: ^Cell, epoch := 0, as: []byte = nil, number: u64 = 0, again := false) -> bool {
+	number := number
+	info := roster_scope(&n.roster, row_scope(c.row))
+	if !again && info != nil && cell_numbered(info, c) {
+		if body, held := node_held(n, info, c); held {
+			c.body = body
+			return true
+		}
+	}
+	if number == 0 && info != nil && cell_numbered(info, c) {
+		number = node_number(n, info.id) or_return
+	}
+	return cell_seal(n.keys, &n.roster, c, epoch, as, number)
+}
+
+@(private, require_results)
+node_held :: proc(n: ^Node, info: ^Scope_Info, c: ^Cell) -> (body: []byte, ok: bool) {
+	v := tree_get(&n.store, n.cells, cell_key(c.row, c.slot, c.kind, c.stamp)) or_return
+	held := Cell{c.row, c.slot, c.kind, c.stamp, body_at(&n.store, v)}
+	if held.body == nil || !cell_lawful(&n.roster, &held) {
+		return
+	}
+	g := cell_signing(info, &held) or_return
+	me := author_index(n.keys, &n.roster) or_return
+	return clone_bytes(held.body), g.author == me
+}
+
+@(private)
+node_voided :: proc(n: ^Node) {
+	if len(n.voided) == 0 {
+		return
+	}
+	rows := slice.clone(n.voided[:], context.temp_allocator)
+	clear(&n.voided)
+	for row in rows {
+		if !slice.contains(n.rewant[:], row) {
+			append(&n.rewant, row)
+		}
+	}
+	revived := voids_revived(&n.store, rows)
+	for i := 0; i < len(revived); {
+		j := i + 1
+		for j < len(revived) && record_size(revived[i:j + 1]) <= MAX_RECORD {
+			j += 1
+		}
+		_ = store_commit(&n.store, revived[i:j])
+		i = j
+	}
+	for s in n.sessions {
+		s.recompare ||= s.ready
+		if s.ready {
+			node_rewant(s)
+		}
+	}
 }
 
 @(require_results)
@@ -914,6 +1115,7 @@ node_commit :: proc(n: ^Node, cells: []Cell, from: ^Session, held: []Key = nil) 
 	n.store.revealed = &revealed if node_tracks(n) else nil
 	accepted := store_commit(&n.store, cells, from.from if from != nil else 0, own = node_tracks(n) && local)
 	n.store.revealed = nil
+	node_voided(n)
 	node_revealed(n, revealed[:], cells, held, from)
 	if len(n.typing) > 0 {
 		typing_committed(n, cells)

@@ -48,11 +48,18 @@ A row may be shelved only in lists of its own scope, and a `Place` naming a grav
 order = the grave's stamp time, and nowhere else. A row with no `Place` and no `Grave` is nowhere, and invisible, until
 it has one.
 
-**Stamps.** A writer's clock is `max(clock + 1, now)`, where `clock` also advances past the time of every stamp accepted. Every
+**Stamps.** A writer's clock is `max(clock + 1, now, min(heard, now + 1 minute))`, where `heard` is the greatest time of a stamp it has
+accepted: however far ahead a cell is stamped, it carries the stamps of whoever takes it at most a minute ahead. A cell written in a row is
+stamped, besides, after every cell its writer holds in that row and no earlier than the row's creation, so that what is written there still
+comes after what was seen there: what was stamped ahead leads its own row, and no other. Every
 cell gets its own time and fresh salt. A stamp is at once a cell's version, its tie-break and its AEAD nonce, so it must never
 be reused; because the salt is drawn anew from the operating system, even a forked virtual machine does not. Times at or
-above 2⁶³ are invalid. A stamp more than fifteen minutes ahead of the receiver's clock ends the session with *clock*: one of the two is wrong by
-more than can be allowed for, and dialling again will do once they agree. **Nothing is older than its row**: a cell whose time is before the first
+above 2⁶³ are invalid. A stamp more than thirty minutes ahead of the receiver's clock ends the session with *clock*: one of the two is wrong by
+more than can be allowed for, and dialling again will do once they agree. So does one more than fifteen minutes ahead from its own writer, a
+local client or, in a signed scope, the peer whose device is its author, unless it is no more than a minute later than its row's creation, the
+latest cell of its row the receiver holds, or one before it in the same Cells: an honest writer goes further ahead than its clock only to
+follow a row. Carried by anyone else, a cell up to thirty minutes ahead is taken, for its writer may have followed a row that was. A node
+holds what it writes itself to the same. **Nothing is older than its row**: a cell whose time is before the first
 moment of its row's creation second is invalid, whatever its kind. So whoever may no longer write, and can only pretend to have written earlier,
 cannot touch any row made since by one who had heard. A row with a well-known id has creation time zero.
 
@@ -106,12 +113,13 @@ signature (64, Ed25519 over "zsp-charter" ‖ space ‖ everything before it)
 The **roster** says who may do what. It is a document signed by the space or by an admin the charter in it names:
 
 ```
-"zsp-r1" ‖ space (32) ‖ charter bytes ‖ serial varint
-n varint, n × scope   { id varint, flags (1), epoch varint ≥ 1,
+"zsp-r2" ‖ space (32) ‖ charter bytes ‖ serial varint
+n varint, n × scope   { id varint, flags (1), numbered varint, epoch varint ≥ 1,
                         (epoch − 1) × closed varint,                         ascending ids, times never descending
                         epoch × commitment (32) }                            commitment = derive(key, "zsp-commit")
 n varint, n × member  { device (32), signer (32), subject bytes,
-                        n varint, n × grant { scope varint, rights (1), until varint } }
+                        n varint, n × grant { scope varint, rights (1), until varint,
+                                              n varint, n × held { skip varint, count varint ≥ 1 } } }
 n varint, n × relay   { key (32), url bytes }
 ephemeral (32)
 wraps (48 each)   history (48 each)
@@ -119,7 +127,7 @@ by varint              0 the space, else the charter's admin of that number, fro
 signature (64, Ed25519 over everything before it)
 ```
 
-A serial is term × 2⁴⁴ + count × 2²⁰ + 20 random bits, its term being the charter's. Of two valid rosters the higher serial wins: a new charter
+A serial is 2⁶³ + term × 2⁴⁴ + count × 2²⁰ + 20 random bits, its term being the charter's. Of two valid rosters the higher serial wins: a new charter
 outranks whatever was signed under an old one, however high it counts; and of two rosters drawn up at once, all agree which it is, and the other's
 change is to be made again. An admin carries the charter over untouched, and must hold every scope's keys: one who may no longer read a scope is an admin no longer, which only an owner can say. With all but the charter an admin is
 trusted: who is who, who may do what, and when that ended.
@@ -138,8 +146,21 @@ invalid in a scope that is not signed. `until` is zero for a grant in force, and
 a member has at most one in force per scope. Taking Write away ends the grant and adds another, so that what it allowed stays allowed; and so does taking Vouch away in a signed scope. Anything else is
 taken away in place, nothing written hanging on it. `closed`
 says when each earlier epoch ended. Both should be no less than any stamp the signer has seen. No device appears twice.
-`subject` is the consumer's name for whomever the device belongs to, otherwise opaque here: writers MUST produce valid UTF-8 and nodes refuse to sign a roster with anything else, while readers MUST accept legacy non-UTF-8 bytes in already-signed rosters (clients display them with U+FFFD replacement characters). A roster that does not begin `"zsp-r1"` is none. A roster is at most 2²² − 64 bytes. Members are never removed, only their grants
+`subject` is the consumer's name for whomever the device belongs to, otherwise opaque here: writers MUST produce valid UTF-8 and nodes refuse to sign a roster with anything else, while readers MUST accept legacy non-UTF-8 bytes in already-signed rosters (clients display them with U+FFFD replacement characters). A roster that begins `"zsp-r1"` is of the first version: its serial is below 2⁶³, as one beginning `"zsp-r2"` is not, so
+that any of this version outranks any of that; it has neither `numbered` nor `held`, its scopes being numbered from never and its grants
+holding nothing. A roster that begins otherwise is none. A roster is at most 2²² − 64 bytes, held numbers and all: a signer that cannot fit
+them cannot sign. Members are never removed, only their grants
 ended, so that a member's index is for ever.
+
+**Bounds.** `numbered` is zero in a scope that is not signed. In a signed one it is the stamp time from which cells there are numbered
+(§4): whoever first signs the scope into a roster of this version writes the time of its draft, and it never changes after. `held` is empty
+but in a grant that included Write, has ended, and is of a signed scope; there it is the grant's **bound**, the numbers of its member's cells
+in the scope that the signer held when it ended it, as ascending ranges: the first from 1 + skip, each later one from the end of the one
+before plus 2 + skip, each `count` long, none ending at or past 2⁶⁴ − 2. A roster with `held` anywhere else, or with a `numbered` other than
+zero in a scope that is not signed, is invalid. A signer that ends a grant there, leaving its member no Write in the scope, fills in its bound
+from every cell of the member's there that it holds, whatever grant it was written under; if it holds none, the bound holds nothing. One that
+governs without the cells to hand gives the roster to its own node, which, holding the same signing key, completes it, ending the grant again
+at its own time, and signs it. §4 says what a bound allows.
 
 **Scope keys.** Each scope has a 32-byte sealing key per epoch. For each member in order, for each grant in force in order,
 `wraps` holds 48 bytes: ChaCha20-Poly1305 under
@@ -160,12 +181,13 @@ Ending a grant must raise the scope's epoch, but for one in a signed scope that 
 A cell at rest and in transit between devices is **sealed**. Its body is
 
 ```
-clear prefix ‖ [author varint] ‖ key id (4) ‖ ciphertext ‖ tag (16) ‖ [signature (64)]
+clear prefix ‖ [author varint ‖ [number varint]] ‖ key id (4) ‖ ciphertext ‖ tag (16) ‖ [signature (64)]
 ```
 
 XChaCha20-Poly1305 under one of the scope's keys, the id being the first 4 bytes of its commitment, with nonce = stamp (16) ‖ slot ‖ kind ‖ 0 (6), and associated data =
-row ‖ slot ‖ kind ‖ clear prefix. The bracketed parts exist in signed scopes: author is an index into the roster's members, and
-the signature, by that member's signer, covers row ‖ slot ‖ kind ‖ stamp ‖ body short of the signature. In a signed scope the plaintext is
+row ‖ slot ‖ kind ‖ clear prefix. The bracketed parts exist in signed scopes: author is an index into the roster's members,
+number is there if the stamp time is no less than the scope's `numbered`, and never zero, and
+the signature, by that member's signer, covers row ‖ slot ‖ kind ‖ stamp ‖ body short of the signature, the number with it. In a signed scope the plaintext is
 `as` (bytes, at most 64) ‖ what was written: for whom its author wrote it, if for another than its device belongs to, and otherwise nothing; a seal
 whose plaintext does not so begin does not open. Writers MUST produce valid UTF-8 for `as` and nodes refuse to accept or write anything else, while readers MUST accept legacy non-UTF-8 bytes in already-sealed cells (clients display them with U+FFFD replacement characters).
 
@@ -175,33 +197,55 @@ anybody else without Vouch: that is *denied*. What is sealed again keeps its `as
 A replica accepts a cell from a peer only if
 
 - its scope is in the roster, and its key is one of the scope's and not void; and
-- in a signed scope, some grant of the author's there includes Write, with `until` zero or no less than the cell's stamp time, and the
-  signature verifies; in an unsigned one, the *sending session* has Write there (a relay one dialled counts as having it), and the key is the
+- in a signed scope, some grant of the author's there includes Write, with `until` zero, or with `until` no less than the cell's stamp
+  time and, if the cell is numbered, its number within the grant's bound; and the signature verifies; in an unsigned one, the *sending session* has Write there (a relay one dialled counts as having it), and the key is the
   current one, or the stamp time no greater than its epoch's `closed`; and
-- the sealed remainder after the clear prefix (and author varint, if signed) is at least 4 + 16 bytes (plus 64 in a signed scope), and if the cell is a `Bundle` naming *n* stamps, at least 4 + 16 + 25*n* bytes (plus 1 + 64 in a signed scope), enough for *n* piece entries; and
-- at a replica that holds keys (any but a keyless relay), the seal opens under a key it holds, and if the cell is a `Bundle`, its opened body contains one well-formed entry `stamp ‖ id ‖ operations` for each stamp named in its clear prefix, in the same strictly ascending order, with no missing, extra, or trailing bytes. Otherwise garbage could win by claiming a late stamp, or an empty or mismatched bundle could erase pieces it does not contain. A keyless relay cannot open the ciphertext: it enforces the stamp-time bound, signature, minimum sealed length, and (in a signed scope) same-author bundle kills and refusals, so a writer cannot use a forged bundle to erase or refuse another author's pieces or bundles on the relay. Every key-holding replica deterministically refuses a forged bundle on open before applying clear-prefix kills (naming the row in `Ack` so the relay does not re-offer it). A writer can still pad a self-authored forged bundle stamped within its grant to erase or refuse its own pre-revocation pieces on a keyless relay, so replicas syncing only through that relay can still diverge for that author's own pre-revocation pieces, though never for another author's.
+- the sealed remainder after the clear prefix (and author and number, if signed) is at least 4 + 16 bytes (plus 64 in a signed scope), and if the cell is a `Bundle` naming *n* stamps, at least 4 + 16 + 25*n* bytes (plus 1 + 64 in a signed scope), enough for *n* piece entries; and
+- at a replica that holds keys (any but a keyless relay), the seal opens under a key it holds, and if the cell is a `Bundle`, its opened body contains one well-formed entry `stamp ‖ id ‖ operations` for each stamp named in its clear prefix, in the same strictly ascending order, with no missing, extra, or trailing bytes. Otherwise garbage could win by claiming a late stamp, or an empty or mismatched bundle could erase pieces it does not contain. A keyless relay cannot open the ciphertext: it enforces the stamp-time bound, grants' bounds and forgeries (below), which need no key, signature, minimum sealed length, and (in a signed scope) same-author bundle kills and refusals, so a writer cannot use a forged bundle to erase or refuse another author's pieces or bundles on the relay. Every key-holding replica deterministically refuses a forged bundle on open before applying clear-prefix kills (naming the row in `Ack` so the relay does not re-offer it). A writer can still pad a self-authored forged bundle stamped within its grant to erase or refuse its own pre-revocation pieces on a keyless relay, so replicas syncing only through that relay can still diverge for that author's own pre-revocation pieces, though never for another author's.
 
 A cell was **written** at its stamp time, bundles included: in a signed scope, a bundle's author must hold Write at the bundle's own stamp time (which also bounds every stamp it names, since each is less than its own). Whoever opens a bundle in a signed scope whose author may no longer write there passes over each entry its author had no right to write at
 that entry's stamp time.
 
-In a signed scope authority travels with the cell, so anyone may carry it. In an unsigned scope, to hold the key is to be a writer.
+In a signed scope authority travels with the cell, so anyone may carry it. In an unsigned scope, to hold the key is to be a writer, and
+nobody can say who wrote a cell: nothing there is numbered, bounded or void.
+
+**Numbers.** In a signed scope an author numbers what it seals there from `numbered` on, and never uses a number twice there, crash or no
+crash: so a grant's bound says exactly what its member wrote. Here a number is run × 2³² + k, k counting from 1 in each scope; a node takes
+a fresh run, greater than the last and no less than the time in seconds, when it starts writing, and again before k would pass 2³² − 1,
+and keeps it durably before it seals anything with it. A cell sealed again keeps its number, or, if it had none and now needs one, is given
+one. A writer asked to write what it already holds as its own, as a local client's Cells said again, keeps what it holds rather than seal
+it anew; one that lost what it had written and writes it again gives it another number, and the two are not twins.
+
+**Forgeries.** In a signed scope, an author whose every grant there with Write has ended is **bounded**. Two cells of a bounded author with
+one number, or, in any signed scope, two bodies under one identity with one author and one number, each acceptable, are proof that their
+author signed twice: both are **void**, whichever came first. A void cell is no cell: it is in no print and shown to nobody, it kills nothing, nothing
+kills it, and it is not taken in again as a cell; a replica keeps it to pass on, with the cells that share its number, as it would a
+change and to whoever asks for its row (§10), so that every replica comes to the same. Two kept for a number are proof enough: a third is
+refused. A replica keeps aside likewise each cell of a bounded author that something killed, so that its number stays spent; it comes back
+if what killed it, or what it clashed with, goes, and nothing else would refuse it. When an author is no longer bounded, its numbers no
+longer clash: what of it is void, but twins, and not in the place of an acceptable cell, is taken in again. A void cell that is no longer
+acceptable is let go.
 
 On adopting a roster, and on starting with one it has not yet held its cells against, a replica looks again at cells later than any epoch or grant
-it ends. In an unsigned scope, one that is no longer acceptable is sealed again, with the same stamp, under the key in force at that stamp's
+it ends, and, in a signed scope whose `numbered` it sets or where whether an author is bounded changes, at cells from `numbered` on. In an unsigned scope, one that is no longer acceptable is sealed again, with the same stamp, under the key in force at that stamp's
 time, by a replica that can open it, since someone may merely not have heard; in a signed scope, by its author alone, for a void key; or, for a
 bundle stamped after its author's Write ended that still contains earlier pieces its author had the right to write, the author drops the bundle
-and unpacks those surviving pieces under their own stamps and epochs; otherwise it is dropped.
+and unpacks those surviving pieces under their own stamps and epochs, but those stamped from `numbered` on, whose numbers the bundle does not
+keep; otherwise it is dropped.
 A roster that does not extend the one held (a prefix of whose members, grants, keys and times it keeps, the grants with all their rights but Call, and
-Vouch where a scope is not signed) won over it: then everything held is looked at, and so it is by one that starts with its cells held against a roster it no longer has to compare with. A partial replica that may have written there offers again
+Vouch where a scope is not signed, each scope's `numbered` once it has one, and each ended grant's bound) won over it: then everything held is looked at, and so it is by one that starts with its cells held against a roster it no longer has to compare with. A partial replica that may have written there offers again
 all it holds in that scope, for who took it may be gone. Then, whatever the roster changed, each device watches afresh, partial ones under new ids. A device's clock moves past
 the end of everything that has ended, but for what is too far ahead. Where a cell is
-held already, another body for the same identity is ignored.
+held already, another body for the same identity is ignored, but as forgeries are.
 
 So: a revoked device can open nothing sealed afterwards; nobody who has heard accepts what it writes later; and no row made later can be touched by it,
-whatever time it pretends and whoever carries it. To rows older than its revocation it can still put new writing with an earlier time, deletions included,
-for no clock here is trusted: it could as well have done so while it might. In an unsigned scope, what it gave to someone who had *not* heard stands, since
-nobody can tell it from anyone else's; in a signed one it is dropped when they hear, though not what it had meanwhile killed on every replica there
-is. Revocation ends access and bounds damage; it does not undo the past. List tags do not change on rotation, so a revoked device can still
+whatever time it pretends and whoever carries it. In a signed scope nothing of it is accepted beyond its bound, by anyone who has heard, keyless
+relays included, whatever time it pretends: what it wrote that its revoker had not received is refused too, though written while it might, as on a
+device offline then, for nobody can tell that from what it backdates now. Only to rows older than the scope's `numbered`, before which nothing has
+a number, can it still put new writing stamped earlier than that. In an unsigned scope there is nothing to bound: to rows older than its revocation
+it can still put new writing with an earlier time, deletions included, for no clock here is trusted: it could as well have done so while it might; and
+what it gave to someone who had *not* heard stands, since nobody can tell it from anyone else's. In a signed one what is beyond its bound is dropped
+when they hear, though not what it had meanwhile killed on every replica there is. Revocation ends access and bounds damage; it does not undo the past. List tags do not change on rotation, so a revoked device can still
 recognise them.
 
 A relay sees: scopes, list tags, orders, stamps, sizes. It can order and page; it cannot read, name, move, alter or forge.
@@ -254,6 +298,8 @@ print(range) = the sum over entries of the index in it
 ```
 
 An implementation with a counting tree answers any range in logarithmic time, and the same tree finds the *n*th entry before a key.
+A void cell (§4) is in no print; and a print is of a cell's identity, not its body, so two bodies under one identity are found by what §10
+sends besides.
 
 ## 7 Channels
 
@@ -564,6 +610,15 @@ Want means: here is what I hold of these rows; send the rest. (A row of very man
 is waiting to be sent. A row given twice in one Want is answered once.) If the sender of Want holds what the receiver would accept, the receiver
 wants the row in turn, with *final* set, which is not answered so. Wants are sent before the Recon they arise from.
 
+In a signed scope a Want is answered more widely, since prints do not see bodies or void cells. A bounded author's cells (§4) are sent even
+where the other holds them, for it may hold another body. A row of which the other holds just what the receiver does is sent whole, and
+need not be again on that session until what the receiver holds void, or its roster, changes. A row of which the other holds a cell the
+receiver holds void is sent whole likewise. To a peer, a row sent whole brings whatever is void in it, and the cells sharing their numbers.
+What a replica comes to hold void, and what that voids, it sends as it would a change, with the cells sharing their numbers, and the row
+whole to whoever sent it; and having voided anything, or let a row go, it
+wants again the rows that touched, of every peer, for what was killed by what is now void may be had again. When a roster makes an author
+bounded no longer, each session compares again what it had compared, for what was refused may now be taken.
+
 ## 11 Live
 
 ```
@@ -636,7 +691,8 @@ call in a scope: what each caller may then do, by its device and for whom it cal
 
 ## 13 Relays
 
-A relay is a full replica without keys. It verifies rosters, enforces rights, merges, pages, reconciles and forwards; it serves each space separately. Which peer
+A relay is a full replica without keys. It verifies rosters, enforces rights and bounds, finds forgeries (§4: none of it needs a key),
+merges, pages, reconciles and forwards; it serves each space separately. Which peer
 is a relay is never the peer's to say: it is one whose key was dialled as a relay's. A relay's key names one store: a device reaching it two ways
 at once sends nothing it was sent by one back by the other, so two relays under one key with stores of their own (a space moving from one
 deployment to another, or staging and production sharing a secret) would hear of each other's changes through such a device only when it next

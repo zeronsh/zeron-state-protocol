@@ -23,6 +23,13 @@ Store :: struct {
 	outbox:      Tree,
 	repair:      Tree,
 	used:        Tree,
+	numbers:     Tree,
+	voids:       Tree,
+	run:         u64,
+	run_kept:    u64,
+	voided:      [dynamic]Id,
+	void_gen:    u64,
+	void_stale:  ^[dynamic]Id,
 	own:         bool,
 	unmarked:    bool,
 	whole:       bool,
@@ -100,10 +107,20 @@ Header :: struct {
 	next:       Page_No,
 	sum:        u64,
 }
-MAGIC :: [8]byte{'z', 's', 'p', '-', 't', 'r', 'e', '3'}
+MAGIC :: [8]byte{'z', 's', 'p', '-', 't', 'r', 'e', '4'}
+MAGIC_FIRST :: [8]byte{'z', 's', 'p', '-', 't', 'r', 'e', '3'}
 HEADER_PAGES :: 2
 
 Header_Tail :: struct {
+	flags:   Tail_Flags,
+	used:    Page_No,
+	numbers: Page_No,
+	voids:   Page_No,
+	run:     u64,
+	sum:     u64,
+}
+
+Tail_First :: struct {
 	flags: Tail_Flags,
 	used:  Page_No,
 	sum:   u64,
@@ -183,6 +200,8 @@ store_open :: proc(s: ^Store, disk: Disk, ring := 256) -> bool {
 	s.waste.root, s.outbox.root = best.waste, best.outbox
 	s.repair.root = best.repair
 	s.used.root = tail.used
+	s.numbers.root, s.voids.root = tail.numbers, tail.voids
+	s.run, s.run_kept = tail.run, tail.run
 	s.whole, s.whole_kept = tail.flags.whole, tail.flags.whole
 	s.next = max(best.next, HEADER_PAGES)
 	if s.remote != nil {
@@ -227,6 +246,7 @@ store_close :: proc(s: ^Store) {
 	delete(s.repair_added)
 	delete(s.evacuated)
 	delete(s.dropped)
+	delete(s.voided)
 	delete(s.flight.reuse)
 	delete(s.flight.victims)
 	delete(s.fresh)
@@ -252,12 +272,9 @@ store_header :: proc(disk: Disk) -> (best: Header, tail: Header_Tail, sound: boo
 		if h.sum != header_sum(&h) {
 			continue
 		}
-		if h.magic == MAGIC && h.generation >= best.generation {
+		if (h.magic == MAGIC || h.magic == MAGIC_FIRST) && h.generation >= best.generation {
 			best = h
-			tail = (^Header_Tail)(rawptr(uintptr(pg) + size_of(Header)))^
-			if tail.sum != tail_sum(&best, &tail) {
-				tail = {}
-			}
+			tail = header_tail(&best, rawptr(uintptr(pg) + size_of(Header)))
 		} else {
 			magic := MAGIC
 			if slice.equal(h.magic[:7], magic[:7]) && h.magic[7] >= '0' && h.magic[7] < magic[7] && h.generation > 0 {
@@ -374,11 +391,24 @@ header_sum :: proc(h: ^Header) -> u64 {
 }
 
 @(private)
-tail_sum :: proc(h: ^Header, t: ^Header_Tail) -> u64 {
-	b: [offset_of(Header_Tail, sum) + 8]byte
-	copy(b[:], ([^]byte)(t)[:offset_of(Header_Tail, sum)])
-	put_u64(b[offset_of(Header_Tail, sum):], h.sum)
+tail_sum :: proc(h: ^Header, t: ^$T) -> u64 {
+	b: [offset_of(T, sum) + 8]byte
+	copy(b[:], ([^]byte)(t)[:offset_of(T, sum)])
+	put_u64(b[offset_of(T, sum):], h.sum)
 	return xxhash.XXH64(b[:]) | 1
+}
+
+@(private)
+header_tail :: proc(h: ^Header, at: rawptr) -> (tail: Header_Tail) {
+	if h.magic == MAGIC {
+		tail = (^Header_Tail)(at)^
+		return tail if tail.sum == tail_sum(h, &tail) else {}
+	}
+	first := (^Tail_First)(at)^
+	if first.sum != tail_sum(h, &first) {
+		return {}
+	}
+	return {flags = first.flags, used = first.used}
 }
 
 @(private)
@@ -404,7 +434,7 @@ find_free :: proc(s: ^Store) -> bool {
 		}
 		return true
 	}
-	for t in ([]Tree{s.shelf, s.cells, s.waste, s.outbox, s.repair, s.used}) {
+	for t in ([]Tree{s.shelf, s.cells, s.waste, s.outbox, s.repair, s.used, s.numbers, s.voids}) {
 		if t.root != 0 {
 			pg := page(s, t.root)
 			if !page_ok(s, pg) {
@@ -649,8 +679,14 @@ store_commit :: proc(s: ^Store, cells: []Cell, origin: u32 = 0, own := false) ->
 apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	key := cell_key(c.row, c.slot, c.kind, c.stamp)
+	bounds := scope_bounds(s, row_scope(c.row))
+	g, bounded := Signer{}, false
+	if bounds {
+		g, bounded = store_signer(s, c)
+	}
 	if old, ok := tree_get(s, s.cells, key); ok && !kind_outranks(c.kind, place_unpack(old).kind) {
-		if replaying {
+		twin := cell_equivocates(s, old, key, c)
+		if replaying && !twin {
 			at := place_unpack(old)
 			if at.kind == c.kind && at.off < off {
 				waste_add(s, at.off, at.len)
@@ -658,16 +694,48 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 				return true
 			}
 		}
-		return false
+		if !twin {
+			return false
+		}
+		return void_heard(s, c, origin, replaying, number_clash(s, c, key, off, g, number_kin(s, c, g, key)[:]) if bounded else void_twin(s, c, key, off, old))
+	}
+	if s.voids.root != 0 {
+		for variant in ([]u64{0, VARIANT}) {
+			vk := key
+			vk[2] |= variant
+			if old, ok := tree_get(s, s.voids, vk); ok && (!bounded || body_same(s, old, c)) {
+				at := place_unpack(old)
+				if replaying && at.off < off && body_same(s, old, c) {
+					waste_add(s, at.off, at.len)
+					tree_put(s, &s.voids, vk, place_pack({off, len(c.body), c.kind}))
+					return true
+				}
+				if !replaying {
+					void_told(s, c.row)
+				}
+				if !bounded || !void_revives(s, c, key, g) {
+					return false
+				}
+				tree_delete(s, &s.voids, vk)
+				waste_add(s, at.off, at.len)
+				s.void_gen += 1
+				break
+			}
+		}
+	}
+	if bounded {
+		if kin := number_kin(s, c, g, key); len(kin) > 0 {
+			return void_heard(s, c, origin, replaying, number_clash(s, c, key, off, g, kin[:]))
+		}
 	}
 	if grave, ok := row_grave(s, c.row); ok && (c.kind != .Grave || !stamp_less(grave, c.stamp)) {
 		stale_add(s, c.row)
-		return false
+		return bounded && void_keep(s, c, key, off, g)
 	}
 
 	if slot_refuses(s, c.row, c.slot, c.kind, c.stamp, c.body) {
 		stale_add(s, c.row)
-		return false
+		return bounded && void_keep(s, c, key, off, g)
 	}
 	dead := make([dynamic]Leaf, context.temp_allocator)
 	switch c.kind {
@@ -754,11 +822,17 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 		old, at := cell_unkey(leaf)
 		print -= cell_print(&old)
 		tree_delete(s, &s.cells, leaf.key)
+		if bounds && void_retain(s, leaf) {
+			continue
+		}
 		waste_add(s, at.off, at.len)
 	}
 	s.clock = max(s.clock, c.stamp.time)
 	print += cell_print(c)
 	tree_put(s, &s.cells, key, place_pack({off, len(c.body), c.kind}))
+	if bounded {
+		tree_put(s, &s.numbers, number_key(g, c), {c.row[0], c.row[1]})
+	}
 
 	after := before
 	#partial switch c.kind {
@@ -824,7 +898,11 @@ stale_add :: proc(s: ^Store, row: Id) {
 
 @(require_results)
 store_news :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp, body: []byte = nil) -> bool {
-	if v, ok := tree_get(s, s.cells, cell_key(row, slot, kind, stamp)); ok && !kind_outranks(kind, place_unpack(v).kind) {
+	key := cell_key(row, slot, kind, stamp)
+	if v, ok := tree_get(s, s.cells, key); ok && !kind_outranks(kind, place_unpack(v).kind) {
+		return false
+	}
+	if store_voided(s, key) {
 		return false
 	}
 	if grave, ok := row_grave(s, row); ok && (kind != .Grave || !stamp_less(grave, stamp)) {
@@ -1173,7 +1251,7 @@ store_checkpoint_start :: proc(s: ^Store) -> bool {
 
 @(private)
 checkpoint_wanted :: proc(s: ^Store) -> bool {
-	return s.checkpoint != store_tail(s) || len(s.dirty) != 0 || s.serial != s.serial_kept || s.whole != s.whole_kept
+	return s.checkpoint != store_tail(s) || len(s.dirty) != 0 || s.serial != s.serial_kept || s.whole != s.whole_kept || s.run != s.run_kept
 }
 
 @(private)
@@ -1203,7 +1281,7 @@ point_write :: proc(s: ^Store, victims: []u64) -> bool {
 		next       = s.next,
 	}
 	f.point.sum = header_sum(&f.point)
-	f.point_tail = Header_Tail{flags = {whole = s.whole}, used = s.used.root}
+	f.point_tail = Header_Tail{flags = {whole = s.whole}, used = s.used.root, numbers = s.numbers.root, voids = s.voids.root, run = s.run}
 	f.point_tail.sum = tail_sum(&f.point, &f.point_tail)
 	clear(&f.victims)
 	append(&f.victims, ..victims)
@@ -1236,6 +1314,7 @@ point_done :: proc(s: ^Store) {
 	s.generation = f.point.generation
 	s.checkpoint, s.serial_kept = f.point.log, f.point.serial
 	s.whole_kept = f.point_tail.flags.whole
+	s.run_kept = f.point_tail.run
 	s.synced = max(s.synced, f.point.log)
 	append(&s.free, ..f.reuse[:])
 	clear(&f.reuse)
@@ -1379,6 +1458,7 @@ evacuate :: proc(s: ^Store) -> []u64 {
 			}
 		}
 		forget(s, lost[:])
+		voids_lose(s, KEY_MIN, KEY_MAX, seg)
 	}
 	waste_gone(s, seg)
 	return victims[:]
@@ -1391,6 +1471,7 @@ store_lose :: proc(s: ^Store, rows: []Id) {
 		for leaf in tree_next(&scan) {
 			append(&lost, leaf)
 		}
+		voids_lose(s, {row[0], row[1], 0, 0, 0}, {row[0], row[1], max(u64), max(u64), max(u64)})
 	}
 	forget(s, lost[:])
 }
@@ -1452,6 +1533,9 @@ forget :: proc(s: ^Store, lost: []Leaf, read := false) {
 		for k in places.keys[:places.count] {
 			tree_put(s, &s.shelf, k, print)
 		}
+		if s.voids.root != 0 && !slice.contains(s.voided[:], row) {
+			append(&s.voided, row)
+		}
 	}
 }
 
@@ -1489,14 +1573,27 @@ relocate :: proc(s: ^Store, base: u64, body: []byte) -> bool {
 		c := read_cell(&r, row) or_break
 		row = c.row
 		key := cell_key(c.row, c.slot, c.kind, c.stamp)
-		v := tree_get(s, s.cells, key) or_continue
-		if place_unpack(v).off != base + u64(r.pos - len(c.body)) {
+		was := base + u64(r.pos - len(c.body))
+		tree := &s.cells
+		v, held := tree_get(s, s.cells, key)
+		if !held || place_unpack(v).off != was {
+			held = false
+			for variant in ([]u64{0, VARIANT}) {
+				vk := key
+				vk[2] |= variant
+				if x, ok := tree_get(s, s.voids, vk); ok && place_unpack(x).off == was {
+					key, tree, held = vk, &s.voids, true
+					break
+				}
+			}
+		}
+		if !held {
 			continue
 		}
 		write_cell(&s.buf, &c, wrote == c.row)
 		wrote = c.row
 		off := s.buf_base + u64(len(s.buf) - len(c.body))
-		tree_put(s, &s.cells, key, place_pack({off, len(c.body), c.kind}))
+		tree_put(s, tree, key, place_pack({off, len(c.body), c.kind}))
 	}
 	if len(s.buf) == start + RECORD_HEAD {
 		resize(&s.buf, start)

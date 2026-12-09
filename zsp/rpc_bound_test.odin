@@ -322,7 +322,7 @@ reach_is_of_members_not_let_go_of :: proc(t: ^testing.T) {
 		return
 	}
 	a.node.now = sim_now(&s, a)
-	d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+	d := node_draft(&a.node)
 	d.random = sim_random
 	draft_revoke(&d, b.keys.device)
 	bytes, ok := roster_sign(&a.keys, s.root, &d)
