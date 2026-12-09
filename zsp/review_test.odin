@@ -949,7 +949,7 @@ cells_seen_then_revoked_and_lost_to_a_crash_are_let_go_of :: proc(t: ^testing.T)
 	}
 	testing.expect(t, store_sync(&p.node.store) && store_checkpoint(&p.node.store))
 	f.node.now = sim_now(&s, f)
-	d := draft_from(&f.node.roster, max(f.node.clock, f.node.now << 16))
+	d := node_draft(&f.node)
 	d.random = sim_random
 	draft_revoke(&d, p.keys.device, 1)
 	bytes, signed := roster_sign(&f.keys, s.root, &d)
@@ -1013,7 +1013,7 @@ review_signals_only_between_who_share :: proc(t: ^testing.T) {
 	}
 	sim_settle(&s)
 	a.node.now = sim_now(&s, a)
-	d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+	d := node_draft(&a.node)
 	d.random = sim_random
 	own := draft_scope(&d)
 	draft_revoke(&d, c.keys.device, 0)
@@ -1211,7 +1211,7 @@ review_held_grows_by_doubling :: proc(t: ^testing.T) {
 	write_u8(&w, VERSION)
 	write_u8(&w, 0)
 	append(&w, ..space[:])
-	write_varint(&w, 1 << 60)
+	write_varint(&w, SERIAL_TOP | 1 << 60)
 	write_bytes(&w, nil)
 	frame_end(&w, at)
 	write_varint(&w, 1)
@@ -1250,7 +1250,7 @@ review_headers_hold_no_room :: proc(t: ^testing.T) {
 		write_u8(&w, VERSION)
 		write_u8(&w, 0)
 		append(&w, ..space[:])
-		write_varint(&w, 1 << 60)
+		write_varint(&w, SERIAL_TOP | 1 << 60)
 		write_bytes(&w, nil)
 		frame_end(&w, at)
 		write_varint(&w, u64(length))
@@ -1309,7 +1309,7 @@ review_revoked_unready_high_promised_ends_at_once :: proc(t: ^testing.T) {
 	clear(&rc.out)
 
 	a.node.now = sim_now(&s, a)
-	d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+	d := node_draft(&a.node)
 	d.random = sim_random
 	draft_revoke(&d, b.keys.device, 0)
 	roster, signed := roster_sign(&a.keys, s.root, &d)

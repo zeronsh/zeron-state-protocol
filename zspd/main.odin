@@ -242,7 +242,7 @@ said :: proc(err: host.Govern_Error, scope := "") -> bool {
 	case .Serial_Exhausted:
 		why = "the roster has changed as often as it can until its owners or admins next change: nothing was changed"
 	case .Too_Large:
-		why = "that would make a roster larger than one may be: nothing was changed"
+		why = "that would make a roster larger than one may be, as by ending a writer whose cells kept here are too many and too scattered to be named in one: nothing was changed"
 	case .Unsound:
 		why = "that would make an unsound roster: only signed scopes may have readers who do not write"
 	case .Bad_Url:
@@ -453,7 +453,7 @@ authenticate :: proc(data: rawptr, s: ^zsp.Session, credential: []byte) {
 	p := (^Policy)(data)
 	if s.role == .Open {
 		if zsp.same_secret(credential, transmute([]byte)p.token) {
-			zsp.session_accept(s, {{0, {.Read, .Write, .Call}, 0}})
+			zsp.session_accept(s, {{0, {.Read, .Write, .Call}, 0, nil}})
 		} else {
 			zsp.session_refuse(s)
 		}

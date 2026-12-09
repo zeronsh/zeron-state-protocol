@@ -1668,10 +1668,29 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await Promise.all([node.close(), owner.close()]);
 }
 
+async function relayed(owner: Node, name: string): Promise<() => void> {
+  const relay = spawn(BIN, ["serve", join(TMP, name), "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
+  const said: string = await new Promise((done) => relay.stdout!.once("data", (d) => done(String(d))));
+  const [, key, address] = said.match(/(\w{64}) listening on ws:\/\/(\S+)/)!;
+  owner.relay(key, `ws://${address}`);
+  return () => relay.kill();
+}
+
+async function holding(owner: Node, scope: number, rows: number): Promise<void> {
+  const watcher = new Client({ connect: owner.connect });
+  let held = 0;
+  watcher.window({ scope, list: "x", table: { title: columns.string(16) } }, (st) => (held = st.rows.length));
+  for (const end = Date.now() + 10_000; held < rows; await new Promise((done) => setTimeout(done, 10))) {
+    assert(Date.now() < end, `the owner never held the ${rows} rows it is to keep as it ends a grant`);
+  }
+  await watcher.close();
+}
+
 for (const when of ["refused in the Ack", "heard before they are said"] as const) {
   const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.create();
   const one = owner.scope(true), two = owner.scope();
+  const unrelay = await relayed(owner, `downgrade-${when.length}`);
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.admit(node.key, one);
   owner.admit(node.key, two);
@@ -1692,6 +1711,7 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
     while (JSON.stringify(shown) !== JSON.stringify(want)) await new Promise<void>((done) => (changed = done));
   };
   await showing(["real-1", "alive-2"]);
+  await holding(owner, one, 2);
   const downgrade = () => (owner.admit(node.key, one, { write: false, call: true }), assert(node.adopt(roster())));
   if (when === "heard before they are said") downgrade();
   void client.write(one, (change) => {
@@ -1708,12 +1728,14 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
   assert(client.ready && !client.may(one, "write"));
   await assert.rejects(client.close(), /no longer write/);
   await Promise.all([node.close(), owner.close()]);
+  unrelay();
 }
 
 for (const questions of [1, 2]) {
   const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.create();
   const one = owner.scope(true);
+  const unrelay = await relayed(owner, `questions-${questions}`);
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.admit(node.key, one);
   const roster = () => owner.store.kept("roster").latest!;
@@ -1757,6 +1779,7 @@ for (const questions of [1, 2]) {
   }
   const all = (want: string) => shown.length === questions && shown.every((x) => x === want);
   while (!all("alive-2,real-1")) await new Promise<void>((done) => (changed = done));
+  await holding(owner, one, 2);
   void client.write(one, (change) => {
     change.set(r1, Item, { title: "GHOST-MUTATION" });
     change.delete(r2);
@@ -1769,6 +1792,7 @@ for (const questions of [1, 2]) {
   clearTimeout(deadline);
   await assert.rejects(client.close(), /no longer write/);
   await Promise.all([node.close(), owner.close()]);
+  unrelay();
 }
 
 assert.equal(spaceUrl("wss://relay.example/", "ab"), "wss://relay.example/ab");

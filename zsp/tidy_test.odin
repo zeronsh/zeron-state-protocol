@@ -17,7 +17,7 @@ tidy_write :: proc(t: ^testing.T, s: ^Sim, x: ^Sim_Node, row: Id, word: string, 
 	write_u64(&body, rand.uint64() | 1)
 	append(&body, 1, 0, 0)
 	write_bytes(&body, transmute([]byte)word)
-	c := Cell{row, DATA, .Piece, node_stamp(&x.node), body[:]}
+	c := Cell{row, DATA, .Piece, node_stamp_row(&x.node, row), body[:]}
 	plain := c
 	x.node.now += 60_000
 	testing.expect(t, node_write(&x.node, {c}, transmute([]byte)as))
@@ -166,11 +166,12 @@ tidying_takes_nothing_with_it :: proc(t: ^testing.T) {
 		}
 	}
 	sim_link(&s, 1, 2)
+	seen := len(all)
 	for i in 0 ..< LOOSE / 2 {
 		append(&all, tidy_write(t, &s, b, row, fmt.tprintf("late %d ", i)))
 	}
 	sim_settle(&s)
-	want = tidy_plain(all[:])
+	want = tidy_plain(all[:seen])
 	s.now += 60 * 60 * 1000
 	for y in s.nodes {
 		y.node.now = sim_now(&s, y)

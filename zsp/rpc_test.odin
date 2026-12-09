@@ -238,7 +238,7 @@ serving_is_for_those_who_may :: proc(t: ^testing.T) {
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
 	b.node.host.authenticate = proc(_: rawptr, s: ^Session, credential: []byte) {
-		session_accept(s, {{0, {.Read} if string(credential) == "reader" else {.Read, .Write, .Call}, 0}})
+		session_accept(s, {{0, {.Read} if string(credential) == "reader" else {.Read, .Write, .Call}, 0, nil}})
 	}
 	ca, cb := Caller{s = sim_client(&s, a)}, Caller{s = sim_client(&s, b)}
 	reader := Caller{s = session_open(&b.node, .Open, false)}

@@ -196,7 +196,7 @@ space_govern :: proc(s: ^Space, change: Change) -> (made: zsp.Scope, err: Govern
 	n.now = now_ms()
 	hexed := string(hex.encode(n.space[:], context.temp_allocator))
 	roster: []byte
-	roster, made = govern_sign(&s.keys, &n.roster, n.space, hexed, n.clock, change) or_return
+	roster, made = govern_sign(&s.keys, &n.roster, n.space, hexed, n.clock, change, &n.store) or_return
 	zsp.node_adopt(n, roster)
 	switch {
 	case n.failed:
@@ -209,11 +209,14 @@ space_govern :: proc(s: ^Space, change: Change) -> (made: zsp.Scope, err: Govern
 }
 
 @(private)
-govern_sign :: proc(keys: ^zsp.Keyring, roster: ^zsp.Roster, space: zsp.Key32, name: string, clock: u64, change: Change) -> (bytes: []byte, made: zsp.Scope, err: Govern_Error) {
+govern_sign :: proc(keys: ^zsp.Keyring, roster: ^zsp.Roster, space: zsp.Key32, name: string, clock: u64, change: Change, holder: ^zsp.Store = nil) -> (bytes: []byte, made: zsp.Scope, err: Govern_Error) {
 	if !zsp.keyring_rules(keys, roster) {
 		return nil, 0, .Not_Admin
 	}
 	d := zsp.draft_from(roster, max(now_ms() << 16, clock))
+	if holder != nil {
+		d.held, d.holder = zsp.store_holder, holder
+	}
 	has :: proc(d: ^zsp.Draft, scope: zsp.Scope) -> bool {
 		for s in d.scopes {
 			if s.id == scope {
@@ -285,6 +288,8 @@ govern_sign :: proc(keys: ^zsp.Keyring, roster: ^zsp.Roster, space: zsp.Key32, n
 		return nil, 0, .Serial_Exhausted
 	case .Too_Large:
 		return nil, 0, .Too_Large
+	case .Bad_Bound:
+		return nil, 0, .Unsound
 	}
 	parsed, sound := zsp.roster_parse(bytes, space)
 	if !sound {
@@ -396,6 +401,9 @@ dir_govern :: proc(dir: string, change: Change, running: Running_Node = {}) -> (
 		return 0, .Not_Admin
 	}
 	clock := u64(0)
+	looked: zsp.Store
+	holder: ^zsp.Store
+	disk: File_Disk
 	if is_running {
 		if running.hand == nil {
 			return 0, .Running
@@ -403,13 +411,30 @@ dir_govern :: proc(dir: string, change: Change, running: Running_Node = {}) -> (
 		if running.clock != nil {
 			clock = running.clock(dir)
 		}
-	} else if kept, told := clock_of(space_dir); told {
-		clock = kept
 	} else {
-		return 0, .Clock_Unknown
+		disk.look = true
+		switch file_there(space_dir) {
+		case .Failed:
+			return 0, .Clock_Unknown
+		case .Absent:
+		case .Read:
+			if !file_disk_open(&disk, space_dir) {
+				return 0, .Clock_Unknown
+			}
+			looked.scope_roster = &roster
+			if !zsp.store_open(&looked, file_disk(&disk)) {
+				zsp.store_close(&looked)
+				return 0, .Clock_Unknown
+			}
+			holder = &looked
+			clock = looked.clock
+		}
+	}
+	defer if holder != nil {
+		zsp.store_close(&looked)
 	}
 	bytes: []byte
-	bytes, made = govern_sign(&keys, &roster, space, name, clock, change) or_return
+	bytes, made = govern_sign(&keys, &roster, space, name, clock, change, holder) or_return
 	if !is_running {
 		kept, ok := roster_keep(space_dir, space, bytes, data)
 		switch {
@@ -422,7 +447,7 @@ dir_govern :: proc(dir: string, change: Change, running: Running_Node = {}) -> (
 	}
 	answered := running.hand(dir, bytes)
 	switch {
-	case roster_taken(space_dir, bytes):
+	case roster_taken(space_dir, bytes) || roster_completed(space_dir, space, bytes):
 		return made, .None
 	case answered:
 		return 0, .Not_Taken
@@ -594,4 +619,23 @@ dir_hold_while :: proc(dir: string) -> (held: Dir_Held, ok: bool) {
 dir_let_go :: proc(held: Dir_Held) {
 	dir_unlock(held.lock)
 	dir_started(held.start)
+}
+
+@(private)
+roster_completed :: proc(space_dir: string, space: zsp.Key32, bytes: []byte) -> bool {
+	kept, read := read_file(file_in(space_dir, "roster"), context.temp_allocator)
+	if !read {
+		return false
+	}
+	signed, sound := zsp.roster_parse(bytes, space)
+	if !sound {
+		return false
+	}
+	defer zsp.roster_destroy(&signed)
+	taken, ok := zsp.roster_parse(kept, space)
+	if !ok {
+		return false
+	}
+	defer zsp.roster_destroy(&taken)
+	return zsp.roster_completes(&taken, &signed)
 }

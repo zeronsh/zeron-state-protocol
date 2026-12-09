@@ -64,12 +64,12 @@ cells :: proc() {
 	zsp.scope_keys_index(&sk)
 	append(&k.scopes, sk)
 	r: zsp.Roster
-	r.scopes = {{id = 3, epoch = 1}, {id = 4, flags = {.Signed}, epoch = 1}}
+	r.scopes = {{id = 3, epoch = 1}, {id = 4, flags = {.Signed}, epoch = 1, numbered = 1700000000000 << 16 | 7}}
 	signed := zsp.Scope_Keys{scope = 4, list_key = zsp.derive(key_of(90), "zsp-list")}
 	append(&signed.epochs, key_of(90))
 	zsp.scope_keys_index(&signed)
 	append(&k.scopes, signed)
-	r.members = {{device = k.device, signer = k.signer, grants = {{4, {.Read, .Write}, 0}}}}
+	r.members = {{device = k.device, signer = k.signer, grants = {{4, {.Read, .Write}, 0, nil}}}}
 
 	fmt.printfln(`  "device": {{"secret": "%s", "device": "%s", "signer": "%s"}},`, h(k.secret[:]), h(k.device[:]), h(k.signer[:]))
 	fmt.println(`  "cells": [`)
@@ -93,6 +93,7 @@ cells :: proc() {
 		{row, zsp.GRAVE, .Grave, {1700000000000 << 16 | 4, 5}, nil},
 		{{4 << 32 | 1700000000, 1}, zsp.DATA, .Value, {1700000000000 << 16 | 5, 6}, transmute([]byte)string("signed")},
 		{{4 << 32 | 1700000000, 1}, zsp.DATA, .Value, {1700000000000 << 16 | 6, 7}, transmute([]byte)string("signed for another")},
+		{{4 << 32 | 1700000000, 1}, zsp.DATA + 1, .Value, {1700000000000 << 16 | 7, 8}, transmute([]byte)string("signed and numbered")},
 	}
 	for &c, i in all {
 		sealing := key_of(50) if i < 5 else key_of(90)
@@ -100,14 +101,19 @@ cells :: proc() {
 		w: [dynamic]byte
 		zsp.write_cell(&w, &open, false)
 		as := "zoe" if i == 6 else ""
-		_ = zsp.cell_seal(&k, &r, &c, 0, transmute([]byte)as)
+		number := u64(1700000000) << 32 | 1 if i == 7 else 0
+		_ = zsp.cell_seal(&k, &r, &c, 0, transmute([]byte)as, number)
+		numbered: [dynamic]byte
+		if number != 0 {
+			zsp.write_varint(&numbered, number)
+		}
 		s: [dynamic]byte
 		zsp.write_cell(&s, &c, false)
 		print := zsp.cell_print(&c)
 		pb: [16]byte
 		zsp.put_u64(pb[:], print[0])
 		zsp.put_u64(pb[8:], print[1])
-		fmt.printfln(`    {{"key": "%s", "open": "%s", "sealed": "%s", "print": "%s", "as": "%s"}}%s`, h(sealing[:]), h(w[:]), h(s[:]), h(pb[:]), h(transmute([]byte)as), "," if i + 1 < len(all) else "")
+		fmt.printfln(`    {{"key": "%s", "open": "%s", "sealed": "%s", "print": "%s", "as": "%s", "number": "%s"}}%s`, h(sealing[:]), h(w[:]), h(s[:]), h(pb[:]), h(transmute([]byte)as), h(numbered[:]), "," if i + 1 < len(all) else "")
 	}
 	fmt.println("  ],")
 }
