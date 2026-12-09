@@ -114,8 +114,8 @@ Session :: struct {
 	cells:     Cells_Frame,
 	cursor:    u64,
 	missed:    bool,
-	whole:     Id,
-	whole_to:  u64,
+	atomic:    bool,
+	lag:       Lag,
 	watches:   [dynamic]Watch,
 	seq_out:   u64,
 	seq_in:    u64,
@@ -223,6 +223,21 @@ Unacked :: struct {
 Cells_Frame :: struct {
 	start: int,
 	row:   Id,
+	held:  int,
+}
+
+@(private)
+Lag :: struct {
+	rows: Lag_Index(Id),
+	keys: Lag_Index(Key),
+}
+
+@(private)
+Lag_Index :: struct($K: typeid) {
+	at:   map[K]u64,
+	from: u64,
+	to:   u64,
+	on:   bool,
 }
 
 session_open :: proc(n: ^Node, role: Role, initiator: bool, peer: Key32 = {}, credential: []byte = nil, relay := false) -> ^Session {
@@ -353,6 +368,8 @@ session_close :: proc(s: ^Session) {
 	delete(s.tasks)
 	delete(s.watches)
 	delete(s.unacked)
+	delete(s.lag.rows.at)
+	delete(s.lag.keys.at)
 	delete(s.reoffer)
 	delete(s.first)
 	delete(s.hurried)
@@ -2525,7 +2542,7 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 cells_open :: proc(s: ^Session) {
 	if s.cells.start == 0 {
 		s.seq_out += 1
-		s.cells = {frame_begin(&s.out, .Cells), {}}
+		s.cells = {start = frame_begin(&s.out, .Cells)}
 		write_varint(&s.out, s.seq_out)
 	}
 }
@@ -2547,6 +2564,17 @@ Author :: struct {
 @(private)
 author_tell :: proc(s: ^Session, number: u32, device: Key32, subject: []byte) {
 	device := device
+	if s.atomic && s.cells.start != 0 {
+		told := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&told, .Author)
+		write_varint(&told, u64(number))
+		append(&told, ..device[:])
+		write_bytes(&told, subject)
+		frame_end(&told, at)
+		inject_at(&s.out, s.cells.start - 4, ..told[:])
+		s.cells.start += len(told)
+		return
+	}
 	cells_close(s)
 	at := frame_begin(&s.out, .Author)
 	write_varint(&s.out, u64(number))
@@ -2625,12 +2653,17 @@ emit_cell :: proc(s: ^Session, c: ^Cell) {
 		}
 		return
 	}
+	cost := 48 + len(c.body)
 	by: By
 	if s.role == .Open && !cell_open(n.keys, &n.roster, c, &by if s.wants_authors else nil) {
 		return
 	}
+	if s.cells.start != 0 && s.cells.held + cost > MAX_COMMIT {
+		cells_close(s)
+	}
 	author, known := session_author(s, c, by)
 	cells_open(s)
+	s.cells.held += cost
 	at := len(s.out)
 	write_cell(&s.out, c, c.row == s.cells.row)
 	if known {
@@ -2651,7 +2684,7 @@ emit_cell :: proc(s: ^Session, c: ^Cell) {
 			append(&s.unacked, Unacked{s.seq_out, c.row})
 		}
 	}
-	if len(s.out) - s.cells.start > CELLS_FRAME {
+	if !s.atomic && len(s.out) - s.cells.start > CELLS_FRAME {
 		cells_close(s)
 	}
 }
@@ -2752,6 +2785,9 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		}
 		append(&cells, c)
 	}
+	if s.role == .Open && record_size(cells[:]) > MAX_COMMIT {
+		refused = true
+	}
 	if refused {
 		append(&s.refused_cells, seq)
 		if len(s.refused_cells) > MAX_REFUSED {
@@ -2762,7 +2798,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		s.ack_at = store_tail(&n.store)
 		return
 	}
-	if record_size(cells[:]) > MAX_RECORD {
+	if record_size(cells[:]) > MAX_COMMIT {
 		r.bad = true
 		return
 	}
@@ -3721,13 +3757,144 @@ flush_changes :: proc(s: ^Session, high := OUT_HIGH, windowed := true, first := 
 
 @(private)
 flush_one :: proc(s: ^Session, _: ^Task) {
-	n := s.node
-	c := ring_at(&n.events, s.cursor)
-	s.cursor += 1
-	covered := c.row == s.whole && s.cursor <= s.whole_to
-	if c.origin != s.from && !covered {
-		emit_change(s, &c)
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	until := s.cursor
+	covered: map[Id]bool
+	flush_commit(s, false, &until, &covered)
+	for s.cursor < until && s.cursor < s.node.events.next {
+		flush_commit(s, true, &until, &covered)
 	}
+	s.atomic = false
+	if s.cells.start != 0 && len(s.out) - s.cells.start > CELLS_FRAME {
+		cells_close(s)
+	}
+}
+
+@(private)
+flush_commit :: proc(s: ^Session, held: bool, until: ^u64, covered: ^map[Id]bool) {
+	n := s.node
+	r := &n.events
+	ring := u64(len(r.items))
+	a, e := s.cursor, s.cursor
+	size := 0
+	for {
+		it := &r.items[e % ring]
+		size += int(it.size)
+		if it.end || e + 1 >= r.next {
+			break
+		}
+		e += 1
+	}
+	s.cursor = e + 1
+	seen := make([]u8, int(e - a + 1), context.temp_allocator)
+	wholes := 0
+	for i in a ..= e {
+		c := ring_at(r, i)
+		if c.origin == s.from || covered[c.row] {
+			continue
+		}
+		was, now, level := change_seen(s, &c)
+		if !was && !now {
+			continue
+		}
+		seen[i - a] = 2 if !was || (!level && c.kind == .Place) else 1
+		wholes += int(seen[i - a] == 2)
+	}
+	whole: map[Id]bool
+	if wholes > 0 {
+		whole = make(map[Id]bool, wholes, context.temp_allocator)
+		if covered^ == nil {
+			covered^ = make(map[Id]bool, wholes, context.temp_allocator)
+		}
+		s.atomic = held
+		for i in a ..= e {
+			row := r.items[i % ring].row
+			if seen[i - a] == 2 && !whole[row] {
+				whole[row] = true
+				emit_older(s, row, a)
+			}
+		}
+	}
+	if s.cells.start != 0 && (s.cells.held + size > MAX_COMMIT || (!held && len(s.out) - s.cells.start > CELLS_FRAME)) {
+		cells_close(s)
+	}
+	s.atomic = true
+	later := e + 1 < r.next
+	for i in a ..= e {
+		it := &r.items[i % ring]
+		if covered[it.row] {
+			continue
+		}
+		if whole[it.row] {
+			covered[it.row] = true
+			emit_newer(s, it.row, a)
+		} else if it.origin == s.from || seen[i - a] == 0 {
+			continue
+		} else if cell, ok := store_cell(&n.store, it.row, it.slot, it.kind, it.stamp); ok {
+			emit_cell(s, &cell)
+		}
+		if later {
+			if last, ok := lag_rows(s, a)[it.row]; ok && last > e {
+				until^ = max(until^, last + 1)
+			}
+		}
+	}
+}
+
+@(private)
+emit_older :: proc(s: ^Session, row: Id, from: u64) {
+	n := s.node
+	keys := lag_keys(s, from)
+	scan := row_scan(&n.store, row)
+	for leaf in tree_next(&scan) {
+		if at, ok := keys[leaf.key]; ok && at >= from {
+			continue
+		}
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		c, place := cell_unkey(leaf)
+		c.body = log_bytes(&n.store, place.off, place.len)
+		emit_cell(s, &c)
+	}
+}
+
+@(private)
+emit_newer :: proc(s: ^Session, row: Id, from: u64) {
+	n := s.node
+	keys := lag_keys(s, from)
+	scan := row_scan(&n.store, row)
+	for leaf in tree_next(&scan) {
+		if at, ok := keys[leaf.key]; !ok || at < from {
+			continue
+		}
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		c, place := cell_unkey(leaf)
+		c.body = log_bytes(&n.store, place.off, place.len)
+		emit_cell(s, &c)
+	}
+	typing_owed(s, row)
+}
+
+@(private)
+lag_rows :: proc(s: ^Session, from: u64) -> ^map[Id]u64 {
+	return lag_index(&s.lag.rows, &s.node.events, from, proc(it: ^Slotted) -> Id {return it.row})
+}
+
+@(private)
+lag_keys :: proc(s: ^Session, from: u64) -> ^map[Key]u64 {
+	return lag_index(&s.lag.keys, &s.node.events, from, proc(it: ^Slotted) -> Key {return cell_key(it.row, it.slot, it.kind, it.stamp)})
+}
+
+@(private)
+lag_index :: proc(l: ^Lag_Index($K), r: ^Ring, from: u64, key: proc(it: ^Slotted) -> K) -> ^map[K]u64 {
+	if !l.on || from < l.from || from - l.from > l.to - from {
+		clear(&l.at)
+		l.from, l.to, l.on = from, from, true
+	}
+	for i in max(l.to, r.first) ..< r.next {
+		l.at[key(&r.items[i % u64(len(r.items))])] = i
+	}
+	l.to = r.next
+	return &l.at
 }
 
 @(private)
@@ -3739,6 +3906,18 @@ node_dropped :: proc(data: rawptr, c: ^Change, at: u64) {
 			s.missed = !s.ready || was || now
 		}
 	}
+}
+
+@(private)
+node_low :: proc(data: rawptr) -> u64 {
+	n := (^Node)(data)
+	low := n.events.next
+	for s in n.sessions {
+		if s.ready && !s.missed && !s.narrowed && !s.closing && s.cursor >= n.events.first {
+			low = min(low, s.cursor)
+		}
+	}
+	return low
 }
 
 @(private)
@@ -3764,24 +3943,6 @@ change_seen :: proc(s: ^Session, c: ^Change) -> (was, now, level: bool) {
 		was, now, level = true, true, true
 	}
 	return
-}
-
-@(private)
-emit_change :: proc(s: ^Session, c: ^Change) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	n := s.node
-	was, now, level := change_seen(s, c)
-	if !was && !now {
-		return
-	}
-	if !was || (!level && c.kind == .Place) {
-		emit_row(s, c.row)
-		s.whole, s.whole_to = c.row, n.events.next
-		return
-	}
-	if cell, ok := store_cell(&n.store, c.row, c.slot, c.kind, c.stamp); ok {
-		emit_cell(s, &cell)
-	}
 }
 
 @(private)

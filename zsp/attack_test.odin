@@ -3893,6 +3893,9 @@ unwatch_unknown_id_does_not_flush_and_known_unwatch_respects_bounds :: proc(t: ^
 	testing.expect_value(t, len(bob_at_relay.out), 0)
 
 	stage_cells(t, alice, relay, s.links[0].b, place[:], big[:64], 40)
+	for bob_at_relay.cursor >= relay.node.events.first {
+		stage_cells(t, alice, relay, s.links[0].b, place[:], big[:64], 1)
+	}
 	testing.expect(t, bob_at_relay.cursor < relay.node.events.first && bob_at_relay.missed)
 	testing.expect(t, flush_changes(bob_at_relay))
 	testing.expect_value(t, len(bob_at_relay.out), 0)

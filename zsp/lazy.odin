@@ -130,8 +130,7 @@ Session_Mark :: struct {
 	fill_stale:                               [2]bool,
 	head, first_task:                         Task,
 	cells:                                    Cells_Frame,
-	seq_out, cursor, whole_to, seq_in, ack_at: u64,
-	whole:                                    Id,
+	seq_out, cursor, seq_in, ack_at:          u64,
 	ack_prior:                                type_of(Session{}.ack_prior),
 	judged:                                   u64,
 	fault:                                    Fault,
@@ -161,10 +160,8 @@ session_mark :: proc(s: ^Session) -> (m: Session_Mark) {
 		cells     = s.cells,
 		seq_out   = s.seq_out,
 		cursor    = s.cursor,
-		whole_to  = s.whole_to,
 		seq_in    = s.seq_in,
 		ack_at    = s.ack_at,
-		whole     = s.whole,
 		ack_prior = s.ack_prior,
 		judged    = s.judged,
 		fault     = s.fault,
@@ -213,8 +210,8 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 	resize(&s.refused_cells, m.refused_cells)
 	resize(&s.unacked, m.unacked)
 	s.cells = m.cells
-	s.seq_out, s.cursor, s.whole_to, s.seq_in, s.ack_at = m.seq_out, m.cursor, m.whole_to, m.seq_in, m.ack_at
-	s.whole, s.ack_prior, s.judged = m.whole, m.ack_prior, m.judged
+	s.seq_out, s.cursor, s.seq_in, s.ack_at = m.seq_out, m.cursor, m.seq_in, m.ack_at
+	s.ack_prior, s.judged = m.ack_prior, m.judged
 	s.fault, s.closing, s.ready, s.settled, s.told = m.fault, m.closing, m.ready, m.settled, m.told
 	s.missed ||= m.missed
 }

@@ -9,6 +9,7 @@ SEGMENT :: #config(ZSP_SEGMENT, 16 << 20)
 RECORD_HEAD :: 8
 ROLLED :: 0xffff_ffff_7a73_7021
 MAX_RECORD :: SEGMENT / 2
+MAX_COMMIT :: min(MAX_RECORD, MAX_FRAME - 64)
 CHECKPOINT_TAIL :: SEGMENT / 4
 CHECKPOINT_DIRTY :: #config(ZSP_CHECKPOINT_DIRTY, 1024)
 #assert(CHECKPOINT_DIRTY >= 64, "ZSP_CHECKPOINT_DIRTY: fewer than 64 pages, and a checkpoint is due at nearly every commit")
@@ -600,6 +601,7 @@ store_commit :: proc(s: ^Store, cells: []Cell, origin: u32 = 0, own := false) ->
 	start := len(s.buf)
 	append(&s.buf, 0, 0, 0, 0, 0, 0, 0, 0)
 	row: Id
+	ring_begin(&s.events)
 	for &c in cells {
 		at := len(s.buf)
 		write_cell(&s.buf, &c, accepted > 0 && c.row == row)
@@ -611,6 +613,7 @@ store_commit :: proc(s: ^Store, cells: []Cell, origin: u32 = 0, own := false) ->
 			resize(&s.buf, at)
 		}
 	}
+	ring_end(&s.events)
 	if accepted == 0 {
 		resize(&s.buf, start)
 		return
@@ -769,7 +772,7 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 		if unseen {
 			origin = 0
 		}
-		ring_push(&s.events, {c.row, c.slot, c.kind, c.stamp, origin}, &before, &after)
+		ring_push(&s.events, {c.row, c.slot, c.kind, c.stamp, origin}, &before, &after, u32(48 + len(c.body)))
 	}
 	return true
 }

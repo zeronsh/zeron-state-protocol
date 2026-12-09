@@ -135,7 +135,7 @@ node_init :: proc(n: ^Node, disk: Disk, space: Key32, keys: ^Keyring, full: bool
 	}
 	store_open(&n.store, disk, ring) or_return
 	n.store.scope_roster = &n.roster
-	n.store.events.dropped, n.store.events.dropped_data = node_dropped, n
+	n.store.events.dropped, n.store.events.low, n.store.events.dropped_data = node_dropped, node_low, n
 	if keys != nil && full && n.whole {
 		n.whole = false
 		store_checkpoint(&n.store) or_return
@@ -738,7 +738,7 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 	if len(restored) > 0 {
 		for i := 0; i < len(restored); {
 			j := i + 1
-			for j < len(restored) && record_size(restored[i:j + 1]) <= MAX_RECORD {
+			for j < len(restored) && record_size(restored[i:j + 1]) <= MAX_COMMIT {
 				j += 1
 			}
 			node_commit(n, restored[i:j], nil)
@@ -881,7 +881,7 @@ node_write :: proc(n: ^Node, cells: []Cell, as: []byte = nil) -> bool {
 			return false
 		}
 	}
-	if record_size(cells) > MAX_RECORD {
+	if record_size(cells) > MAX_COMMIT {
 		return false
 	}
 	node_commit(n, cells, nil)
