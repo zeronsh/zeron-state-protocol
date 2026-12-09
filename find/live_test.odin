@@ -25,7 +25,7 @@ Told :: struct {
 }
 
 @(private)
-client_hear :: proc(t: ^testing.T, c: ^Client) {
+client_hear :: proc(t: ^testing.T, c: ^Client) -> int {
 	out := zsp.session_output(c.session)
 	r := zsp.Reader{buf = out}
 	for r.pos < len(out) {
@@ -87,12 +87,14 @@ client_hear :: proc(t: ^testing.T, c: ^Client) {
 		}
 	}
 	zsp.session_sent(c.session, len(out))
+	return len(out)
 }
 
 @(private)
 client_hear_out :: proc(t: ^testing.T, c: ^Client, f: ^Finder) {
 	for {
-		client_hear(t, c)
+		for client_hear(t, c) > 0 {
+		}
 		if len(f.again) == 0 {
 			return
 		}
