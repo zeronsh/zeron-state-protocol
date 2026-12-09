@@ -1085,7 +1085,7 @@ remote_begin :: proc(r: ^Remote) {
 		repair     = s.repair.root,
 	}
 	h.sum = header_sum(&h)
-	tail := Header_Tail{numbers = s.numbers.root, voids = s.voids.root, run = s.run}
+	tail := Header_Tail{numbers = s.numbers.root, voids = s.voids.root, mine = s.mine}
 	tail.sum = tail_sum(&h, &tail)
 	f := Inflight {
 		gen       = gen,
@@ -1456,7 +1456,7 @@ remote_manifest_write :: proc(r: ^Remote, h: Header, packs: Page_No, kept_gen, k
 	write_u64(&w, kept_pages)
 	write_u64(&w, tail.numbers)
 	write_u64(&w, tail.voids)
-	write_u64(&w, tail.run)
+	write_u64(&w, tail.mine)
 	write_u64(&w, xxhash.XXH64(w[:]))
 	return r.host.manifest_write(r.host.data, w[:])
 }
@@ -1499,7 +1499,7 @@ remote_manifest_read :: proc(r: ^Remote, bytes: []byte) -> bool {
 	r.kept_pages = read_u64(&rd)
 	r.tail = {}
 	if took == string(magic[:]) {
-		r.tail.numbers, r.tail.voids, r.tail.run = read_u64(&rd), read_u64(&rd), read_u64(&rd)
+		r.tail.numbers, r.tail.voids, r.tail.mine = read_u64(&rd), read_u64(&rd), read_u64(&rd)
 	}
 	r.tail.sum = tail_sum(&r.header, &r.tail)
 	remote_header_page(r)

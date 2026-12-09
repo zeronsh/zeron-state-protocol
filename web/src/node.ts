@@ -100,6 +100,7 @@ const REFUSED: Record<number, string> = {
   [-5]: "that would make an unsound roster: only signed scopes may have readers who do not write",
   [-6]: "the roster was not taken",
   [-7]: "storage has failed, and the node has stopped",
+  [-8]: "a writer in a signed scope can be ended only by a full replica, which keeps every cell of theirs it has had: this node is partial",
 };
 
 const HIGH = 256 << 10;

@@ -36,6 +36,7 @@ Govern_Error :: enum {
 	Not_Taken,
 	No_Answer,
 	Running,
+	Partial,
 	Storage,
 	Relay,
 	No_Change,
@@ -209,11 +210,11 @@ space_govern :: proc(s: ^Space, change: Change) -> (made: zsp.Scope, err: Govern
 }
 
 @(private)
-govern_sign :: proc(keys: ^zsp.Keyring, roster: ^zsp.Roster, space: zsp.Key32, name: string, clock: u64, change: Change, holder: ^zsp.Store = nil) -> (bytes: []byte, made: zsp.Scope, err: Govern_Error) {
+govern_sign :: proc(keys: ^zsp.Keyring, roster: ^zsp.Roster, space: zsp.Key32, name: string, clock: u64, change: Change, holder: ^zsp.Store = nil, completes := false) -> (bytes: []byte, made: zsp.Scope, err: Govern_Error) {
 	if !zsp.keyring_rules(keys, roster) {
 		return nil, 0, .Not_Admin
 	}
-	d := zsp.draft_from(roster, max(now_ms() << 16, clock))
+	d := zsp.draft_from(roster, max(now_ms() << 16, clock + 1))
 	if holder != nil {
 		d.held, d.holder = zsp.store_holder, holder
 	}
@@ -271,6 +272,9 @@ govern_sign :: proc(keys: ^zsp.Keyring, roster: ^zsp.Roster, space: zsp.Key32, n
 		append(&d.relays, zsp.Relay{c.key, url})
 	case:
 		return nil, 0, .No_Change
+	}
+	if !completes && zsp.draft_ends_writer(&d) && (holder == nil || !zsp.store_whole(holder)) {
+		return nil, 0, .Partial
 	}
 	fault: zsp.Sign_Fault
 	bytes, fault = zsp.roster_sign_fault(keys, keys.root, &d, context.temp_allocator)
@@ -434,7 +438,7 @@ dir_govern :: proc(dir: string, change: Change, running: Running_Node = {}) -> (
 		zsp.store_close(&looked)
 	}
 	bytes: []byte
-	bytes, made = govern_sign(&keys, &roster, space, name, clock, change, holder) or_return
+	bytes, made = govern_sign(&keys, &roster, space, name, clock, change, holder, completes = is_running) or_return
 	if !is_running {
 		kept, ok := roster_keep(space_dir, space, bytes, data)
 		switch {

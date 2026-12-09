@@ -20,7 +20,8 @@ RIGHTS_ALL :: Rights{.Read, .Write, .Call, .Vouch}
 
 ROSTER_MAGIC :: "zsp-r2"
 ROSTER_FIRST :: "zsp-r1"
-SERIAL_TOP :: u64(1) << 63
+SERIAL_R2 :: u64(1) << (TERM_SHIFT - 1)
+MAX_BOUND :: #config(ZSP_BOUND, 64 << 10)
 NEVER :: max(u64)
 
 Grant :: struct {
@@ -31,7 +32,8 @@ Grant :: struct {
 }
 
 Numbers :: struct {
-	first, last: u64,
+	run:         u64,
+	first, last: u32,
 }
 
 Member :: struct {
@@ -220,12 +222,12 @@ roster_claims :: proc(bytes: []byte, space: Key32) -> (serial: u64, ok: bool) {
 	}
 	_ = read_bytes(&rd)
 	serial = read_varint(&rd)
-	return serial, !rd.bad && (serial & SERIAL_TOP != 0) == (magic == ROSTER_MAGIC)
+	return serial, !rd.bad && (serial & SERIAL_R2 != 0) == (magic == ROSTER_MAGIC)
 }
 
 @(require_results)
 serial_term :: proc "contextless" (serial: u64) -> u64 {
-	return (serial & ~SERIAL_TOP) >> TERM_SHIFT
+	return serial >> TERM_SHIFT
 }
 
 @(private, thread_local)
@@ -253,7 +255,7 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	charter := read_bytes(&rd)
 	charter_parse(&r, charter, held != nil && held.charter != nil && string(held.charter) == string(charter)) or_return
 	r.serial = read_varint(&rd)
-	if rd.bad || serial_term(r.serial) != r.term || (r.serial & SERIAL_TOP == 0) != first {
+	if rd.bad || serial_term(r.serial) != r.term || (r.serial & SERIAL_R2 == 0) != first || (first && held != nil && held.serial & SERIAL_R2 != 0) {
 		return
 	}
 	history, wraps := 0, 0
@@ -333,26 +335,38 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 				return
 			}
 			if !first {
-				g.held = make([]Numbers, read_count(&rd, 2))
-				if len(g.held) > 0 && (g.until == 0 || .Write not_in g.rights || .Signed not_in info.flags) {
+				runs := read_count(&rd, 10)
+				if runs > 0 && (g.until == 0 || .Write not_in g.rights || .Signed not_in info.flags) {
 					return
 				}
-				next := u64(1)
-				for &h in g.held {
-					when ODIN_TEST {
-						roster_work.steps += 1
-					}
-					skip, count := read_varint(&rd), read_varint(&rd)
-					if rd.bad || count == 0 || skip > NEVER - next || count - 1 > NEVER - next - skip {
+				held := make([dynamic]Numbers, 0, runs)
+				prior := u64(0)
+				for _ in 0 ..< runs {
+					run := read_u64(&rd)
+					ranges := read_count(&rd, 2)
+					if rd.bad || run <= prior || ranges == 0 {
+						delete(held)
 						return
 					}
-					h.first = next + skip
-					h.last = h.first + count - 1
-					if h.last >= NEVER - 1 {
-						return
+					prior = run
+					next := u64(1)
+					for _ in 0 ..< ranges {
+						when ODIN_TEST {
+							roster_work.steps += 1
+						}
+						skip, count := read_varint(&rd), read_varint(&rd)
+						top := u64(max(u32))
+						if rd.bad || count == 0 || skip > top || next + skip > top || count - 1 > top - next - skip {
+							delete(held)
+							return
+						}
+						first := next + skip
+						last := first + count - 1
+						append(&held, Numbers{run, u32(first), u32(last)})
+						next = last + 2
 					}
-					next = h.last + 2
 				}
+				g.held = held[:]
 			}
 			if .Write not_in g.rights && .Signed not_in info.flags {
 				return
@@ -506,10 +520,10 @@ serial_next :: proc(d: ^Draft, term: u64) -> (serial: u64, ok: bool) {
 	last := d.last
 	salt: [4]byte
 	draft_random(d, salt[:])
-	count := (last >> COUNT_SHIFT) & (1 << (TERM_SHIFT - COUNT_SHIFT) - 1) if serial_term(last) == term else 0
+	count := (last >> COUNT_SHIFT) & (1 << (TERM_SHIFT - COUNT_SHIFT - 1) - 1) if serial_term(last) == term && last & SERIAL_R2 != 0 else 0
 	count += 1
-	serial = SERIAL_TOP | term << TERM_SHIFT | count << COUNT_SHIFT | u64(get_u32(salt[:])) >> (32 - COUNT_SHIFT)
-	return serial, term > 0 && term < 1 << (63 - TERM_SHIFT) && count < 1 << (TERM_SHIFT - COUNT_SHIFT)
+	serial = term << TERM_SHIFT | SERIAL_R2 | count << COUNT_SHIFT | u64(get_u32(salt[:])) >> (32 - COUNT_SHIFT)
+	return serial, term > 0 && term < 1 << (64 - TERM_SHIFT) && count < 1 << (TERM_SHIFT - COUNT_SHIFT - 1)
 }
 
 roster_destroy :: proc(r: ^Roster) {
@@ -787,20 +801,88 @@ draft_grant :: proc(d: ^Draft, device, signer: Key32, scope: Scope, rights: Righ
 }
 
 @(private)
-draft_bound :: proc(d: ^Draft) {
+draft_bounds :: proc(d: ^Draft, budget: int) -> (bounds: map[[2]int][]Numbers) {
+	bounds = make(map[[2]int][]Numbers, context.temp_allocator)
+	if d.held == nil {
+		return
+	}
 	for e in d.ending {
-		for &m, author in d.members {
+		for &m, mi in d.members {
 			if m.device != e.device || .Write in member_rights(&m, e.scope) || !draft_signed(d, e.scope) {
 				continue
 			}
-			for &g in m.grants {
-				if g.scope == e.scope && g.until == d.now && .Write in g.rights && len(g.held) == 0 && d.held != nil {
-					g.held = d.held(d.holder, e.scope, u64(author), context.temp_allocator)
+			for g, gi in m.grants {
+				if g.scope == e.scope && g.until == d.now && .Write in g.rights && len(g.held) == 0 {
+					bounds[{mi, gi}] = bound_trim(d.held(d.holder, e.scope, u64(mi), context.temp_allocator), budget)
 				}
 			}
 		}
 	}
-	clear(&d.ending)
+	return
+}
+
+@(private)
+bound_trim :: proc(held: []Numbers, budget: int) -> []Numbers {
+	if bound_size(held) <= budget {
+		return held
+	}
+	order := slice.clone(held, context.temp_allocator)
+	slice.stable_sort_by(order, proc(a, b: Numbers) -> bool {
+		if a.last - a.first != b.last - b.first {
+			return a.last - a.first > b.last - b.first
+		}
+		return a.run < b.run || (a.run == b.run && a.first < b.first)
+	})
+	kept := make([]Numbers, len(order), context.temp_allocator)
+	lo, hi := 0, len(order)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		copy(kept, order[:mid])
+		bound_sort(kept[:mid])
+		if bound_size(kept[:mid]) <= budget {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	copy(kept, order[:lo])
+	bound_sort(kept[:lo])
+	return kept[:lo]
+}
+
+@(private)
+bound_sort :: proc(held: []Numbers) {
+	slice.sort_by(held, proc(a, b: Numbers) -> bool {return a.run < b.run || (a.run == b.run && a.first < b.first)})
+}
+
+@(private)
+bound_size :: proc(held: []Numbers) -> int {
+	w := make([dynamic]byte, context.temp_allocator)
+	defer delete(w)
+	if bound_write(&w, held) != .None {
+		return max(int)
+	}
+	return len(w)
+}
+
+@(require_results)
+draft_ends_writer :: proc(d: ^Draft) -> bool {
+	for e in d.ending {
+		if !draft_signed(d, e.scope) {
+			continue
+		}
+		for &m in d.members {
+			if m.device != e.device || .Write in member_rights(&m, e.scope) {
+				continue
+			}
+			for g in m.grants {
+				if g.scope == e.scope && g.until == d.now && .Write in g.rights && len(g.held) == 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 @(private)
@@ -908,7 +990,6 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 			}
 		}
 	}
-	draft_bound(d)
 	if !owner {
 		seed = k.seed
 	}
@@ -951,6 +1032,19 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		return nil, .Serial_Exhausted
 	}
 
+	for budget := MAX_BOUND; ; budget /= 4 {
+		bounds := draft_bounds(d, budget)
+		bytes, fault = roster_write(d, &sk, eph_secret, eph, space, charter, serial, by, bounds, allocator)
+		if fault != .Too_Large || len(bounds) == 0 || budget == 0 {
+			return
+		}
+		delete(bytes, allocator)
+	}
+}
+
+@(private)
+roster_write :: proc(d: ^Draft, sk: ^ed25519.Private_Key, eph_secret, eph, space: Key32, charter: []byte, serial, by: u64, bounds: map[[2]int][]Numbers, allocator: runtime.Allocator) -> (bytes: []byte, fault: Sign_Fault) {
+	eph_secret, eph, space := eph_secret, eph, space
 	current := make([]Key32, len(d.scopes), context.temp_allocator)
 	defer if len(current) > 0 {
 		crypto.zero_explicit(raw_data(current), len(current) * size_of(Key32))
@@ -990,7 +1084,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		}
 	}
 	write_varint(&w, u64(len(d.members)))
-	for m in d.members {
+	for m, mi in d.members {
 		if !utf8.valid_string(string(m.subject)) {
 			return nil, .Bad_Subject
 		}
@@ -999,20 +1093,12 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		append(&w, ..theirs[:])
 		write_bytes(&w, m.subject)
 		write_varint(&w, u64(len(m.grants)))
-		for g in m.grants {
+		for g, gi in m.grants {
 			write_varint(&w, u64(g.scope))
 			write_u8(&w, transmute(u8)g.rights)
 			write_varint(&w, g.until)
-			write_varint(&w, u64(len(g.held)))
-			next := u64(1)
-			for h in g.held {
-				if h.first < next || h.last < h.first || h.last >= NEVER - 1 {
-					return nil, .Bad_Bound
-				}
-				write_varint(&w, h.first - next)
-				write_varint(&w, h.last - h.first + 1)
-				next = h.last + 2
-			}
+			held := bounds[{mi, gi}] or_else g.held
+			bound_write(&w, held) or_return
 		}
 	}
 	write_varint(&w, u64(len(d.relays)))
@@ -1050,12 +1136,43 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 	}
 	write_varint(&w, by)
 	sig: [64]byte
-	ed25519.sign(&sk, w[:], sig[:])
+	ed25519.sign(sk, w[:], sig[:])
 	append(&w, ..sig[:])
 	if len(w) > MAX_ROSTER {
 		return nil, .Too_Large
 	}
 	return w[:], .None
+}
+
+@(private, require_results)
+bound_write :: proc(w: ^[dynamic]byte, held: []Numbers) -> Sign_Fault {
+	runs := 0
+	for h, i in held {
+		if h.run == 0 || h.first == 0 || h.last < h.first {
+			return .Bad_Bound
+		}
+		if i > 0 && (h.run < held[i - 1].run || (h.run == held[i - 1].run && u64(h.first) < u64(held[i - 1].last) + 2)) {
+			return .Bad_Bound
+		}
+		runs += 1 if i == 0 || h.run != held[i - 1].run else 0
+	}
+	write_varint(w, u64(runs))
+	for i := 0; i < len(held); {
+		j := i
+		for j < len(held) && held[j].run == held[i].run {
+			j += 1
+		}
+		write_u64(w, held[i].run)
+		write_varint(w, u64(j - i))
+		next := u64(1)
+		for h in held[i:j] {
+			write_varint(w, u64(h.first) - next)
+			write_varint(w, u64(h.last - h.first) + 1)
+			next = u64(h.last) + 2
+		}
+		i = j
+	}
+	return .None
 }
 
 @(private)

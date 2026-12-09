@@ -25,8 +25,7 @@ Store :: struct {
 	used:        Tree,
 	numbers:     Tree,
 	voids:       Tree,
-	run:         u64,
-	run_kept:    u64,
+	mine:        u64,
 	voided:      [dynamic]Id,
 	void_gen:    u64,
 	void_stale:  ^[dynamic]Id,
@@ -34,6 +33,8 @@ Store :: struct {
 	unmarked:    bool,
 	whole:       bool,
 	whole_kept:  bool,
+	entire:      bool,
+	entire_kept: bool,
 	stale:       ^[dynamic]Id,
 	revealed:    ^[dynamic]Key,
 	replayed:    [dynamic]Key,
@@ -116,7 +117,7 @@ Header_Tail :: struct {
 	used:    Page_No,
 	numbers: Page_No,
 	voids:   Page_No,
-	run:     u64,
+	mine:    u64,
 	sum:     u64,
 }
 
@@ -126,8 +127,9 @@ Tail_First :: struct {
 	sum:   u64,
 }
 Tail_Flags :: bit_field u64 {
-	whole: bool | 1,
-	_:     u64  | 63,
+	whole:  bool | 1,
+	entire: bool | 1,
+	_:      u64  | 62,
 }
 
 @(private)
@@ -201,8 +203,9 @@ store_open :: proc(s: ^Store, disk: Disk, ring := 256) -> bool {
 	s.repair.root = best.repair
 	s.used.root = tail.used
 	s.numbers.root, s.voids.root = tail.numbers, tail.voids
-	s.run, s.run_kept = tail.run, tail.run
+	s.mine = tail.mine
 	s.whole, s.whole_kept = tail.flags.whole, tail.flags.whole
+	s.entire, s.entire_kept = tail.flags.entire, tail.flags.entire
 	s.next = max(best.next, HEADER_PAGES)
 	if s.remote != nil {
 		s.next = TEMP_PAGES
@@ -713,7 +716,10 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 				if !replaying {
 					void_told(s, c.row)
 				}
-				if !bounded || !void_revives(s, c, key, g) {
+				if !bounded {
+					return void_heard(s, c, origin, replaying, void_rival(s, c, key, off))
+				}
+				if !void_revives(s, c, key, g) {
 					return false
 				}
 				tree_delete(s, &s.voids, vk)
@@ -1185,8 +1191,13 @@ store_checkpoint_due :: proc(s: ^Store) -> bool {
 }
 
 @(require_results)
+store_whole :: proc(s: ^Store) -> bool {
+	return s.entire
+}
+
+@(require_results)
 store_wants_checkpoint :: proc(s: ^Store) -> bool {
-	return store_tail(s) - s.checkpoint > CHECKPOINT_TAIL || len(s.dirty) > CHECKPOINT_DIRTY || s.serial != s.serial_kept || s.whole != s.whole_kept
+	return store_tail(s) - s.checkpoint > CHECKPOINT_TAIL || len(s.dirty) > CHECKPOINT_DIRTY || s.serial != s.serial_kept || s.whole != s.whole_kept || (s.entire_kept && !s.entire)
 }
 
 store_checkpoint :: proc(s: ^Store) -> bool {
@@ -1251,7 +1262,7 @@ store_checkpoint_start :: proc(s: ^Store) -> bool {
 
 @(private)
 checkpoint_wanted :: proc(s: ^Store) -> bool {
-	return s.checkpoint != store_tail(s) || len(s.dirty) != 0 || s.serial != s.serial_kept || s.whole != s.whole_kept || s.run != s.run_kept
+	return s.checkpoint != store_tail(s) || len(s.dirty) != 0 || s.serial != s.serial_kept || s.whole != s.whole_kept || (s.entire_kept && !s.entire)
 }
 
 @(private)
@@ -1281,7 +1292,7 @@ point_write :: proc(s: ^Store, victims: []u64) -> bool {
 		next       = s.next,
 	}
 	f.point.sum = header_sum(&f.point)
-	f.point_tail = Header_Tail{flags = {whole = s.whole}, used = s.used.root, numbers = s.numbers.root, voids = s.voids.root, run = s.run}
+	f.point_tail = Header_Tail{flags = {whole = s.whole, entire = s.entire}, used = s.used.root, numbers = s.numbers.root, voids = s.voids.root, mine = s.mine}
 	f.point_tail.sum = tail_sum(&f.point, &f.point_tail)
 	clear(&f.victims)
 	append(&f.victims, ..victims)
@@ -1314,7 +1325,7 @@ point_done :: proc(s: ^Store) {
 	s.generation = f.point.generation
 	s.checkpoint, s.serial_kept = f.point.log, f.point.serial
 	s.whole_kept = f.point_tail.flags.whole
-	s.run_kept = f.point_tail.run
+	s.entire_kept = f.point_tail.flags.entire
 	s.synced = max(s.synced, f.point.log)
 	append(&s.free, ..f.reuse[:])
 	clear(&f.reuse)
