@@ -1,6 +1,5 @@
 package main
 
-import "core:crypto"
 import "core:encoding/hex"
 import "core:net"
 import "core:os"
@@ -25,7 +24,7 @@ authenticate :: proc(data: rawptr, s: ^zsp.Session, credential: []byte) {
 		return
 	}
 	for app in (^Apps)(data).all {
-		if crypto.compare_constant_time(credential, transmute([]byte)app.secret) == 1 {
+		if zsp.same_secret(credential, transmute([]byte)app.secret) {
 			zsp.session_accept(s, app.grants, app.as)
 			return
 		}

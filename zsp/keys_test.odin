@@ -8,6 +8,7 @@ import "core:crypto/ed25519"
 import "core:mem"
 import "core:slice"
 import "core:testing"
+import "core:time"
 
 @(private)
 test_keyring :: proc() -> (k: Keyring) {
@@ -578,4 +579,38 @@ roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 		node_destroy(&n)
 		memory_disk_destroy(&disk)
 	}
+}
+
+@(test)
+secrets_compared_whole :: proc(t: ^testing.T) {
+	secret := transmute([]byte)string("sesame")
+	testing.expect(t, same_secret(transmute([]byte)string("sesame"), secret))
+	for wrong in ([]string{"sesamf", "sesame!", "sesam", "", "Sesame"}) {
+		testing.expectf(t, !same_secret(transmute([]byte)wrong, secret), "%q let in", wrong)
+	}
+}
+
+@(test)
+secrets_compared_in_the_same_time_whatever_the_length_given :: proc(t: ^testing.T) {
+	secret := make([]byte, 1 << 20)
+	defer delete(secret)
+	crypto.rand_bytes(secret)
+	long := make([]byte, len(secret))
+	defer delete(long)
+	copy(long, secret)
+	long[len(long) - 1] ~= 1
+	short := secret[:1]
+	fastest :: proc(given, secret: []byte) -> time.Duration {
+		best := time.Duration(max(i64))
+		for _ in 0 ..< 16 {
+			start := time.tick_now()
+			if same_secret(given, secret) {
+				return 0
+			}
+			best = min(best, time.tick_since(start))
+		}
+		return best
+	}
+	l, s := fastest(long, secret), fastest(short, secret)
+	testing.expectf(t, l > 0 && s * 4 >= l, "a token one byte long refused in %v, one as long as the secret in %v", s, l)
 }

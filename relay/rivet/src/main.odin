@@ -1,6 +1,5 @@
 package main
 
-import "core:crypto"
 import "core:fmt"
 import "core:log"
 import "core:net"
@@ -44,7 +43,7 @@ main :: proc() {
 	token = os.get_env("ACCESS_TOKEN", context.allocator)
 	if token != "" {
 		c.authenticate = proc(_: rawptr, _, _: zsp.Key32, credential: []byte) -> bool {
-			return crypto.compare_constant_time(credential, transmute([]byte)token) == 1
+			return zsp.same_secret(credential, transmute([]byte)token)
 		}
 	}
 	registry: rivet.Registry

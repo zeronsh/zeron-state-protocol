@@ -1,5 +1,6 @@
 package zsp
 
+import "core:crypto"
 import "core:crypto/sha2"
 
 sha256 :: proc(parts: ..[]byte) -> (out: Key32) {
@@ -36,4 +37,9 @@ hkdf256 :: proc(salt, secret, info: []byte) -> Key32 {
 	zero: Key32
 	prk := hmac256(salt if salt != nil else zero[:], secret)
 	return hmac256(prk[:], info, {1})
+}
+
+same_secret :: proc(given, secret: []byte) -> bool {
+	same := len(given) == len(secret)
+	return crypto.compare_constant_time(given if same else secret, secret) & int(same) == 1
 }
