@@ -15,9 +15,11 @@ Tls :: struct {
 	client_app: zsp.Key32,
 	server_app: zsp.Key32,
 	send, recv: Tls_Key,
-	input:      [dynamic]byte,
-	messages:   [dynamic]byte,
-	update_due: bool,
+	input:        [dynamic]byte,
+	messages:     [dynamic]byte,
+	update_due:   bool,
+	cert_asked:   bool,
+	cert_context: [dynamic]byte,
 }
 
 Tls_State :: enum {
@@ -39,6 +41,7 @@ TLS_RECORD :: 16384
 tls_destroy :: proc(t: ^Tls) {
 	delete(t.input)
 	delete(t.messages)
+	delete(t.cert_context)
 	crypto.zero_explicit(t, size_of(Tls))
 }
 
@@ -195,12 +198,28 @@ tls_messages :: proc(t: ^Tls, w: ^[dynamic]byte) -> bool {
 				return false
 			}
 			tls_server_hello(t, m) or_return
+			if used < len(t.messages) {
+				return false
+			}
 		case .Flight:
 			if m[0] == 20 {
 				tls_finished(t, m, w) or_return
+				if used < len(t.messages) {
+					return false
+				}
 			} else {
 				if m[0] == 8 && !tls_extensions_sound(m[4:]) {
 					return false
+				}
+				if m[0] == 13 {
+					r := zsp.Reader{buf = m[4:]}
+					ctx := zsp.read_take(&r, int(zsp.read_u8(&r)))
+					_ = zsp.read_take(&r, tls_u16(&r))
+					if r.bad || r.pos != len(r.buf) || t.cert_asked {
+						return false
+					}
+					t.cert_asked = true
+					append(&t.cert_context, ..ctx)
 				}
 				sha2.update(&t.transcript, m)
 			}
@@ -272,6 +291,16 @@ tls_finished :: proc(t: ^Tls, m: []byte, w: ^[dynamic]byte) -> bool {
 	t.server_app = tls_expand(t.master, "s ap traffic", hash[:])
 
 	append(w, 20, 3, 3, 0, 1, 1)
+	if t.cert_asked {
+		c := make([dynamic]byte, 0, 4 + 1 + len(t.cert_context) + 3, context.temp_allocator)
+		append(&c, 11, 0, 0, 0, byte(len(t.cert_context)))
+		append(&c, ..t.cert_context[:])
+		append(&c, 0, 0, 0)
+		put_u24(c[1:], len(c) - 4)
+		tls_seal(&t.send, 22, c[:], w)
+		sha2.update(&t.transcript, c[:])
+		hash = tls_hash(t)
+	}
 	key = tls_expand(t.client_hs, "finished", nil)
 	mac := zsp.hmac256(key[:], hash[:])
 	out: [36]byte
