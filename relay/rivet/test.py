@@ -12,13 +12,24 @@ NAMESPACE = os.environ.get("RIVET_NAMESPACE", "default")
 TAKEOVER_S = 10
 
 
+ENGINE_BUSY_S = 10
+
+
 def api(method, path, body=None, token=None):
     request = urllib.request.Request(
         ENDPOINT + path, method=method, data=None if body is None else json.dumps(body).encode(),
         headers={"authorization": "Bearer " + (token or TOKEN), "content-type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=10) as r:
-        return r.read()
+    deadline = time.monotonic() + ENGINE_BUSY_S
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=10) as r:
+                return r.read()
+        except urllib.error.HTTPError as busy:
+            if busy.code != 503 or time.monotonic() >= deadline:
+                raise
+            wait = busy.headers.get("retry-after", "")
+            time.sleep(min(float(wait) if wait.replace(".", "", 1).isdigit() else 0.25, max(0.0, deadline - time.monotonic())))
 
 
 def engine_answers():
