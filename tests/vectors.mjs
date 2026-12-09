@@ -76,7 +76,9 @@ for (const c of v.cells) {
     const body = s.body.subarray(0, -64);
     assert(verify(null, Buffer.concat([id, s.stamp, body]), signer, s.body.subarray(-64)));
     assert.equal(sealed[0], 0);
-    sealed = body.subarray(clear + 1);
+    const number = bytes(c.number);
+    assert.deepEqual(body.subarray(clear + 1, clear + 1 + number.length), number);
+    sealed = body.subarray(clear + 1 + number.length);
   }
   assert.deepEqual(sealed.subarray(0, 4), hkdf(null, bytes(c.key), "zsp-commit").subarray(0, 4));
   const nonce = Buffer.concat([s.stamp, Buffer.from([s.slot, s.kind, 0, 0, 0, 0, 0, 0])]);

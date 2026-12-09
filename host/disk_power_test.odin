@@ -1743,7 +1743,7 @@ told_run :: proc(t: ^testing.T, seed: u64, c: ^Told_Counts) {
 	testing.expect(t, zsp.node_adopt(&peer, first))
 	ours := zsp.session_open(&sp.node, .Peer, false, peer_keys.device)
 	theirs := zsp.session_open(&peer, .Peer, true, sp.keys.device)
-	local := open_local_session(t, sp, space, {{0, {.Read, .Write}, 0}})
+	local := open_local_session(t, sp, space, {{0, {.Read, .Write}, 0, nil}})
 	list_keys := make(map[zsp.Scope][dynamic]zsp.Key32, context.temp_allocator)
 	rows := make([dynamic]zsp.Id, context.temp_allocator)
 	told_pump(ours, theirs)

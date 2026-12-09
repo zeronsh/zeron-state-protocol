@@ -1,6 +1,9 @@
 #+build !js
 package zsp
 
+import "base:intrinsics"
+import "base:runtime"
+
 import "core:crypto"
 import "core:crypto/ecdh"
 import "core:crypto/noise"
@@ -83,7 +86,7 @@ roster_grants_and_revokes :: proc(t: ^testing.T) {
 
 	cell := test_cell(home)
 	open := string(cell.body)
-	testing.expect(t, cell_seal(&a, &r1, &cell))
+	testing.expect(t, test_seal(&a, &r1, &cell))
 	got := cell
 	testing.expect(t, cell_open(&b, &r1, &got) && string(got.body) == open)
 	got = cell
@@ -94,16 +97,18 @@ roster_grants_and_revokes :: proc(t: ^testing.T) {
 	cell.body[20] ~= 1
 
 	post := test_cell(shown)
-	testing.expect(t, cell_seal(&a, &r1, &post) && cell_authentic(&r1, &post))
+	testing.expect(t, test_seal(&a, &r1, &post) && cell_authentic(&r1, &post))
 	got = post
 	testing.expect(t, cell_open(&c, &r1, &got) && string(got.body) == string(test_cell(shown).body))
 	forged := test_cell(shown)
-	testing.expect(t, cell_seal(&c, &r1, &forged) && !cell_authentic(&r1, &forged))
+	testing.expect(t, test_seal(&c, &r1, &forged) && !cell_authentic(&r1, &forged))
 	post.stamp.time += 1
 	testing.expect(t, !cell_authentic(&r1, &post))
 	post.stamp.time -= 1
 
 	d = draft_from(&r1, 100)
+	held := test_number(&r1, &post)
+	test_holding(&d, &held)
 	draft_revoke(&d, b.device)
 	draft_revoke(&d, a.device, shown)
 	r2 := test_publish(t, &a, root, space, &d)
@@ -114,7 +119,7 @@ roster_grants_and_revokes :: proc(t: ^testing.T) {
 	testing.expect(t, cell_open(&a, &r2, &got))
 	later := test_cell(home)
 	later.stamp.time = 200
-	testing.expect(t, cell_seal(&a, &r2, &later))
+	testing.expect(t, test_seal(&a, &r2, &later))
 	testing.expect(t, !cell_open(&b, &r2, &later))
 	testing.expect(t, cell_authentic(&r2, &post))
 	testing.expect(t, keyring_scope(&a, shown) != nil)
@@ -233,7 +238,7 @@ rosters_are_what_they_were :: proc(t: ^testing.T) {
 	draft_grant(&d, a.device, a.signer, home, {.Write}).owner = true
 	draft_grant(&d, b.device, b.signer, home, {.Write, .Call, .Vouch})
 	plain, signed := roster_sign(&a, root, &d, context.temp_allocator)
-	testing.expect(t, signed && string(plain[:6]) == "zsp-r1")
+	testing.expect(t, signed && string(plain[:6]) == "zsp-r2")
 	r, sound := roster_parse(plain, space)
 	testing.expect(t, sound)
 	roster_destroy(&r)
@@ -246,10 +251,13 @@ rosters_are_what_they_were :: proc(t: ^testing.T) {
 		return bytes
 	}
 	other := slice.clone(plain, context.temp_allocator)
-	copy(other, "zsp-r2")
+	copy(other, "zsp-r1")
 	_, sound = roster_parse(resign(root, other), space)
 	testing.expect(t, !sound)
-	copy(other, "zsp-r1")
+	copy(other, "zsp-r3")
+	_, sound = roster_parse(resign(root, other), space)
+	testing.expect(t, !sound)
+	copy(other, "zsp-r2")
 	r, sound = roster_parse(resign(root, other), space)
 	testing.expect(t, sound)
 	roster_destroy(&r)
@@ -578,4 +586,25 @@ roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 		node_destroy(&n)
 		memory_disk_destroy(&disk)
 	}
+}
+
+@(private)
+test_numbers: u64
+
+@(private)
+test_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = nil) -> bool {
+	return cell_seal(k, r, c, epoch, as, intrinsics.atomic_add(&test_numbers, 1) + 1)
+}
+
+@(private)
+test_holding :: proc(d: ^Draft, held: ^[]Numbers) {
+	d.held, d.holder = proc(data: rawptr, _: Scope, _: u64, _: runtime.Allocator) -> []Numbers {return (^[]Numbers)(data)^}, held
+}
+
+@(private)
+test_number :: proc(r: ^Roster, c: ^Cell) -> []Numbers {
+	g, _ := cell_signing(roster_scope(r, row_scope(c.row)), c)
+	out := make([]Numbers, 1, context.temp_allocator)
+	out[0] = {g.number, g.number}
+	return out
 }

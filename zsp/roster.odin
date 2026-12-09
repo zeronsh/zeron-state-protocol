@@ -18,12 +18,20 @@ Right :: enum u8 {
 Rights :: distinct bit_set[Right;u8]
 RIGHTS_ALL :: Rights{.Read, .Write, .Call, .Vouch}
 
-ROSTER_MAGIC :: "zsp-r1"
+ROSTER_MAGIC :: "zsp-r2"
+ROSTER_FIRST :: "zsp-r1"
+SERIAL_TOP :: u64(1) << 63
+NEVER :: max(u64)
 
 Grant :: struct {
 	scope:  Scope,
 	rights: Rights,
 	until:  u64,
+	held:   []Numbers,
+}
+
+Numbers :: struct {
+	first, last: u64,
 }
 
 Member :: struct {
@@ -41,11 +49,13 @@ Scope_Flag :: enum u8 {
 Scope_Flags :: distinct bit_set[Scope_Flag;u8]
 
 Scope_Info :: struct {
-	id:    Scope,
-	flags: Scope_Flags,
-	epoch: u32,
-	closed: []u64,
-	commits: []Key32,
+	id:       Scope,
+	flags:    Scope_Flags,
+	numbered: u64,
+	epoch:    u32,
+	closed:   []u64,
+	commits:  []Key32,
+	bounded:  bool,
 }
 
 @(require_results)
@@ -81,6 +91,7 @@ Roster :: struct {
 	eph:     Key32,
 	wraps:   []byte,
 	history: []byte,
+	by:      u64,
 }
 
 Keyring :: struct {
@@ -183,12 +194,18 @@ ed25519_verify :: proc(public: Key32, msg, sig: []byte) -> bool {
 @(require_results)
 roster_claims :: proc(bytes: []byte, space: Key32) -> (serial: u64, ok: bool) {
 	rd := Reader{buf = bytes}
-	if string(read_take(&rd, 6)) != ROSTER_MAGIC || read_key32(&rd) != space {
+	magic := string(read_take(&rd, 6))
+	if (magic != ROSTER_MAGIC && magic != ROSTER_FIRST) || read_key32(&rd) != space {
 		return
 	}
 	_ = read_bytes(&rd)
 	serial = read_varint(&rd)
-	return serial, !rd.bad
+	return serial, !rd.bad && (serial & SERIAL_TOP != 0) == (magic == ROSTER_MAGIC)
+}
+
+@(require_results)
+serial_term :: proc "contextless" (serial: u64) -> u64 {
+	return (serial & ~SERIAL_TOP) >> TERM_SHIFT
 }
 
 @(private, thread_local)
@@ -207,14 +224,16 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	r.bytes = slice.clone(bytes)
 	body, sig := r.bytes[:len(bytes) - 64], r.bytes[len(bytes) - 64:]
 	rd := Reader{buf = r.bytes[:len(body)]}
-	if string(read_take(&rd, 6)) != ROSTER_MAGIC || read_key32(&rd) != space {
+	magic := string(read_take(&rd, 6))
+	first := magic == ROSTER_FIRST
+	if (!first && magic != ROSTER_MAGIC) || read_key32(&rd) != space {
 		return
 	}
 	r.space = space
 	charter := read_bytes(&rd)
 	charter_parse(&r, charter, held != nil && held.charter != nil && string(held.charter) == string(charter)) or_return
 	r.serial = read_varint(&rd)
-	if rd.bad || r.serial >> TERM_SHIFT != r.term {
+	if rd.bad || serial_term(r.serial) != r.term || (r.serial & SERIAL_TOP == 0) != first {
 		return
 	}
 	history, wraps := 0, 0
@@ -227,6 +246,10 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 		}
 		s.id = Scope(read_varint(&rd))
 		s.flags = transmute(Scope_Flags)read_u8(&rd)
+		s.numbered = NEVER if first else read_varint(&rd)
+		if .Signed not_in s.flags && s.numbered != NEVER && s.numbered != 0 {
+			return
+		}
 		epoch := read_varint(&rd)
 		if rd.bad || s.id <= last || s.id == max(Scope) || epoch == 0 || epoch > u64(len(rd.buf) - rd.pos + 1) / 33 {
 			return
@@ -289,10 +312,39 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 			if rd.bad || info == nil || .Read not_in g.rights || bits & ~transmute(u8)RIGHTS_ALL != 0 {
 				return
 			}
+			if !first {
+				g.held = make([]Numbers, read_count(&rd, 2))
+				if len(g.held) > 0 && (g.until == 0 || .Write not_in g.rights || .Signed not_in info.flags) {
+					return
+				}
+				next := u64(1)
+				for &h in g.held {
+					when ODIN_TEST {
+						roster_work.steps += 1
+					}
+					skip, count := read_varint(&rd), read_varint(&rd)
+					if rd.bad || count == 0 || skip > NEVER - next || count - 1 > NEVER - next - skip {
+						return
+					}
+					h.first = next + skip
+					h.last = h.first + count - 1
+					if h.last >= NEVER - 1 {
+						return
+					}
+					next = h.last + 2
+				}
+			}
 			if .Write not_in g.rights && .Signed not_in info.flags {
 				return
 			}
 			wraps += 1 if g.until == 0 else 0
+		}
+		for g in m.grants {
+			if g.until != 0 && .Write in g.rights && .Write not_in member_rights(&m, g.scope) {
+				if info := roster_scope(&r, g.scope); info != nil && .Signed in info.flags {
+					info.bounded = true
+				}
+			}
 		}
 	}
 	r.relays = make([]Relay, read_count(&rd, 33))
@@ -313,6 +365,7 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	if !read_done(&rd) || by > u64(len(r.admins)) {
 		return
 	}
+	r.by = by
 	when ODIN_TEST {
 		roster_work.verified += 1
 	}
@@ -433,14 +486,17 @@ serial_next :: proc(d: ^Draft, term: u64) -> (serial: u64, ok: bool) {
 	last := d.last
 	salt: [4]byte
 	draft_random(d, salt[:])
-	count := (last >> COUNT_SHIFT) & (1 << (TERM_SHIFT - COUNT_SHIFT) - 1) if last >> TERM_SHIFT == term else 0
+	count := (last >> COUNT_SHIFT) & (1 << (TERM_SHIFT - COUNT_SHIFT) - 1) if serial_term(last) == term else 0
 	count += 1
-	serial = term << TERM_SHIFT | count << COUNT_SHIFT | u64(get_u32(salt[:])) >> (32 - COUNT_SHIFT)
-	return serial, term > 0 && term < 1 << (64 - TERM_SHIFT) && count < 1 << (TERM_SHIFT - COUNT_SHIFT)
+	serial = SERIAL_TOP | term << TERM_SHIFT | count << COUNT_SHIFT | u64(get_u32(salt[:])) >> (32 - COUNT_SHIFT)
+	return serial, term > 0 && term < 1 << (63 - TERM_SHIFT) && count < 1 << (TERM_SHIFT - COUNT_SHIFT)
 }
 
 roster_destroy :: proc(r: ^Roster) {
 	for m in r.members {
+		for g in m.grants {
+			delete(g.held)
+		}
 		delete(m.grants)
 	}
 	for s in r.scopes {
@@ -509,7 +565,7 @@ roster_member :: proc(r: ^Roster, device: Key32) -> ^Member {
 roster_extends :: proc(old, new: ^Roster) -> bool {
 	for &was in old.scopes {
 		info := roster_scope(new, was.id)
-		if info == nil || info.flags != was.flags || len(info.commits) < len(was.commits) {
+		if info == nil || info.flags != was.flags || len(info.commits) < len(was.commits) || (was.numbered != NEVER && info.numbered != was.numbered) {
 			return false
 		}
 		for c, i in was.commits {
@@ -536,6 +592,9 @@ roster_extends :: proc(old, new: ^Roster) -> bool {
 			info := roster_scope(old, g.scope)
 			kept := Rights{.Read, .Write, .Vouch} if info != nil && .Signed in info.flags else Rights{.Read, .Write}
 			if now.scope != g.scope || (now.until != g.until && g.until != 0) || (g.rights - now.rights) & kept != {} {
+				return false
+			}
+			if g.until != 0 && !slice.equal(now.held, g.held) {
 				return false
 			}
 		}
@@ -578,16 +637,25 @@ Draft :: struct {
 	scopes:  [dynamic]Draft_Scope,
 	members: [dynamic]Member,
 	relays:  [dynamic]Relay,
+	ending:  [dynamic]Ending,
+	held:    proc(data: rawptr, scope: Scope, author: u64, allocator: runtime.Allocator) -> []Numbers,
+	holder:  rawptr,
+}
+
+Ending :: struct {
+	device: Key32,
+	scope:  Scope,
 }
 
 Draft_Scope :: struct {
-	id:     Scope,
-	flags:  Scope_Flags,
-	rotate: bool,
-	closed: []u64,
-	commits: []Key32,
-	known:  bool,
-	keys:   []Key32,
+	id:       Scope,
+	flags:    Scope_Flags,
+	numbered: u64,
+	rotate:   bool,
+	closed:   []u64,
+	commits:  []Key32,
+	known:    bool,
+	keys:     []Key32,
 }
 
 @(require_results)
@@ -597,8 +665,9 @@ draft_from :: proc(r: ^Roster, now: u64, allocator := context.temp_allocator) ->
 	d.scopes = make([dynamic]Draft_Scope, allocator)
 	d.members = make([dynamic]Member, allocator)
 	d.relays = make([dynamic]Relay, allocator)
+	d.ending = make([dynamic]Ending, allocator)
 	for s in r.scopes {
-		append(&d.scopes, Draft_Scope{id = s.id, flags = s.flags, closed = s.closed, commits = s.commits, known = true})
+		append(&d.scopes, Draft_Scope{id = s.id, flags = s.flags, numbered = s.numbered, closed = s.closed, commits = s.commits, known = true})
 	}
 	for m in r.members {
 		m := m
@@ -612,6 +681,41 @@ draft_from :: proc(r: ^Roster, now: u64, allocator := context.temp_allocator) ->
 	}
 	append(&d.relays, ..r.relays)
 	return
+}
+
+@(require_results)
+roster_signed_by :: proc(r: ^Roster, k: ^Keyring) -> bool {
+	if r.by == 0 {
+		root, rooted := k.root.?
+		return rooted && ed25519_public(root) == r.space
+	}
+	return r.by <= u64(len(r.admins)) && r.admins[r.by - 1] == k.signer
+}
+
+@(require_results)
+roster_completes :: proc(r, signed: ^Roster) -> bool {
+	if r.serial <= signed.serial || len(r.scopes) != len(signed.scopes) || len(r.members) != len(signed.members) || string(r.charter) != string(signed.charter) {
+		return false
+	}
+	for s, i in signed.scopes {
+		t := r.scopes[i]
+		if s.id != t.id || s.flags != t.flags || s.epoch != t.epoch || s.numbered != t.numbered {
+			return false
+		}
+	}
+	for m, i in signed.members {
+		o := r.members[i]
+		if m.device != o.device || string(m.subject) != string(o.subject) || len(m.grants) != len(o.grants) {
+			return false
+		}
+		for g, j in m.grants {
+			h := o.grants[j]
+			if g.scope != h.scope || g.rights != h.rights || (g.until == 0) != (h.until == 0) || (len(g.held) > 0 && !slice.equal(g.held, h.held)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 draft_scope :: proc(d: ^Draft, flags: Scope_Flags = {}) -> (id: Scope) {
@@ -649,6 +753,7 @@ draft_grant :: proc(d: ^Draft, device, signer: Key32, scope: Scope, rights: Righ
 		}
 		if card((g.rights & {.Write, .Vouch}) - rights) > 0 && (.Write not_in rights || draft_signed(d, scope)) {
 			g.until = d.now
+			append(&d.ending, Ending{device, scope})
 			break
 		}
 		g.rights = rights + {.Read}
@@ -656,9 +761,26 @@ draft_grant :: proc(d: ^Draft, device, signer: Key32, scope: Scope, rights: Righ
 	}
 	grants := make([dynamic]Grant, 0, len(m.grants) + 1, allocator)
 	append(&grants, ..m.grants)
-	append(&grants, Grant{scope, rights + {.Read}, 0})
+	append(&grants, Grant{scope, rights + {.Read}, 0, nil})
 	m.grants = grants[:]
 	return m
+}
+
+@(private)
+draft_bound :: proc(d: ^Draft) {
+	for e in d.ending {
+		for &m, author in d.members {
+			if m.device != e.device || .Write in member_rights(&m, e.scope) || !draft_signed(d, e.scope) {
+				continue
+			}
+			for &g in m.grants {
+				if g.scope == e.scope && g.until == d.now && .Write in g.rights && len(g.held) == 0 && d.held != nil {
+					g.held = d.held(d.holder, e.scope, u64(author), context.temp_allocator)
+				}
+			}
+		}
+	}
+	clear(&d.ending)
 }
 
 @(private)
@@ -683,6 +805,7 @@ draft_revoke :: proc(d: ^Draft, device: Key32, scope: Scope = 0) {
 			}
 			g.until = d.now
 			ended = true
+			append(&d.ending, Ending{device, g.scope})
 			for &s in d.scopes {
 				if s.id == g.scope {
 					s.rotate = true
@@ -715,6 +838,7 @@ Sign_Fault :: enum u8 {
 	Bad_Subject,
 	Serial_Exhausted,
 	Too_Large,
+	Bad_Bound,
 }
 
 @(require_results)
@@ -757,6 +881,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 			}
 		}
 	}
+	draft_bound(d)
 	if !owner {
 		seed = k.seed
 	}
@@ -821,6 +946,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		}
 		write_varint(&w, u64(s.id))
 		write_u8(&w, transmute(u8)s.flags)
+		write_varint(&w, 0 if .Signed not_in s.flags else d.now if s.numbered == NEVER else s.numbered)
 		write_varint(&w, u64(epochs))
 		last: u64
 		for c in s.closed {
@@ -849,6 +975,16 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 			write_varint(&w, u64(g.scope))
 			write_u8(&w, transmute(u8)g.rights)
 			write_varint(&w, g.until)
+			write_varint(&w, u64(len(g.held)))
+			next := u64(1)
+			for h in g.held {
+				if h.first < next || h.last < h.first || h.last >= NEVER - 1 {
+					return nil, .Bad_Bound
+				}
+				write_varint(&w, h.first - next)
+				write_varint(&w, h.last - h.first + 1)
+				next = h.last + 2
+			}
 		}
 	}
 	write_varint(&w, u64(len(d.relays)))

@@ -24,6 +24,7 @@ World :: struct {
 	pages:  Memory_Disk,
 	x:      Index,
 	rows:   [dynamic]zsp.Id,
+	now:    u64,
 }
 
 WORDS := []string{"apple", "apples", "apply", "banana", "band", "cherry", "Crème", "déjà", "elephant", "elegant", "fig", "grape", "grapefruit", "house", "mouse", "东京", "京都大学", "x", "don't", "counterrevolutionaries", "counterrevolutionary", "a"}
@@ -71,7 +72,7 @@ world_make :: proc(t: ^testing.T, w: ^World, partial: ^World = nil, flags := zsp
 world_start :: proc(t: ^testing.T, w: ^World, full := true) {
 	testing.expect(t, zsp.node_init(&w.node, zsp.memory_disk(&w.disk), w.space, &w.keys, full, 64))
 	testing.expect(t, zsp.node_adopt(&w.node, w.roster))
-	w.node.now = 1_700_000_000_000
+	w.node.now = max(1_700_000_000_000, w.now)
 	index_open(&w.x, &w.node, memory_disk(&w.pages), w.secret)
 }
 
@@ -79,6 +80,7 @@ world_start :: proc(t: ^testing.T, w: ^World, full := true) {
 world_stop :: proc(w: ^World) {
 	index_close(&w.x)
 	zsp.store_flush(&w.node.store)
+	w.now = w.node.now
 	zsp.node_destroy(&w.node)
 }
 
@@ -191,7 +193,7 @@ world_write :: proc(t: ^testing.T, w: ^World) {
 	}
 	for &c in cells[:n_cells] {
 		c.row = id
-		c.stamp = zsp.node_stamp(n)
+		c.stamp = zsp.node_stamp_row(n, id)
 	}
 	as := rand.choice(NAMES[4:]) if rand.int_max(2) == 0 else ""
 	testing.expect(t, zsp.node_write(n, cells[:n_cells], transmute([]byte)as))
