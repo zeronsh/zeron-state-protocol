@@ -17,7 +17,8 @@ luau/zsp/  the query client
 web/       a device in a browser or Node: zsp/ and find/ compiled to wasm, and a client in TypeScript
 clients/   a whole client in the Python standard library, to show how little one needs
 vectors/   what two implementations must agree on
-docs/      how to lay out who sees what, structured state, services, and the web; examples/ has it running
+examples/  spaces for teams and directories, apps' own grants, a TCP-forwarding service, a relay with sign-in, an opm
+           project: each run by ./x test
 ```
 
 ## The idea
@@ -40,18 +41,18 @@ device somebody has, or by the host of one that serves many, if you let it vouch
 **Documents are tables.** Maps, lists, records and trees, nested as deep as you like, are plain Luau tables: set a new one and what
 differs is written; what others write comes back with whatever did not change the very same table. Lists keep their order as text does,
 so nothing interleaves and nothing runs out of room. It is rows and texts underneath, so it costs the protocol nothing, and a document
-too big to hold can be asked about, as any rows can, at any depth ([docs/mirror.md](docs/mirror.md)).
+too big to hold can be asked about, as any rows can, at any depth.
 
 **A browser tab is a device.** It has its own key, its own encrypted store and its own node, the very same Odin, and meets the others
 at a relay, or links to them directly from Node. Its client speaks to it as every client speaks to its node, and is held to the same
-tests ([docs/web.md](docs/web.md)). It is a partial replica: it has what it watches as soon as it is asked for, however big the space,
+tests. It is a partial replica: it has what it watches as soon as it is asked for, however big the space,
 keeps no more than it is told to of what it no longer watches, says whether what it shows is kept up, and is what it holds when it
 reaches nobody.
 
 **The log is the database.** A sealed cell is appended once. The bytes on disk are the bytes on the wire are the bytes on the relay.
 
 **A space has no size.** A relay on Cloudflare keeps a space in R2, with its Durable Object as its cache: what is not at hand is fetched
-without anything waiting for it, and the object keeps a few megabytes whatever the space comes to ([docs/relay-storage.md](docs/relay-storage.md)).
+without anything waiting for it, and the object keeps a few megabytes whatever the space comes to.
 
 **What was written long ago is written together.** A text typed a word at a time is a cell a second. Whoever writes the next has a hundred and more of them put into one, and those into one, so that a
 text of 8,000 pieces is at most some 200 cells to fetch, check and open, in three quarters of the room they took, or less; and everything that was ever said about it still holds, whoever is still on the old ones.
@@ -62,7 +63,7 @@ text of 8,000 pieces is at most some 200 cells to fetch, check and open, in thre
 slow end slows the other and nothing piles up between; it takes a stream of its own over the link, direct or through a relay, at the
 urgency its caller says, and moves to another relay should its own go. Files, terminals, ports: whatever a device offers is built on that, outside
 the protocol, and in-process where the host is embedded, as [examples/forward](examples/forward/main.odin) forwards TCP in some 430
-lines ([docs/services.md](docs/services.md)).
+lines.
 
 ## Measured
 
@@ -174,7 +175,8 @@ pages. It says which file, and leaves it as it is. None is made anew in its plac
 space's roster names, and a space's keys are all that open what was sealed under them. Make the file readable again (its
 owner and mode, the disk, on Windows whatever holds it open) and start again. Only to abandon the device for good, remove
 `device.key`, and the spaces' directories with it: the next start makes a new device, a stranger to every space, to be
-admitted again as any other is. The same holds of a Node device's directory; in a browser, see [docs/web.md](docs/web.md).
+admitted again as any other is. The same holds of a Node device's directory; in a browser, abandoning the device is
+clearing the site's data.
 
 On Linux, a node asks for a 2 MiB receive buffer for its direct links' UDP socket. Unprivileged, the kernel holds it
 to `net.core.rmem_max` (212992 by default, granted as twice that), and everything works as it is: what a full buffer
@@ -228,7 +230,7 @@ local copy = client:call(device, 1, "copy", first, { urgency = 6 }) -- a stream 
 client:close() -- drops nothing, pipe or none; client:flushed(timeout) yields until all it wrote is durable, or says what was not
 ```
 
-In a browser or Node, the device is the node, and the client is the Luau one, in TypeScript ([docs/web.md](docs/web.md)):
+In a browser or Node, the device is the node, and the client is the Luau one, in TypeScript:
 
 ```ts
 import { open, columns as c } from "zsp";
@@ -241,6 +243,23 @@ await client.write(1, (change) => change.insert(Message, "chat/42", Date.now(), 
 client.text(id, Message.body).append(token);
 await client.close(); // once all it wrote, and typed, is durable: nothing is dropped, its pipe up or not
 ```
+
+`web/` is the package `zsp`, for Node 24.15 or later and browsers. `./x web` builds what a browser loads into `web/dist`:
+`zsp.js`, `worker.js` and `node.wasm`, to be served side by side, as each finds the next by its own URL. `open` takes:
+
+| option | |
+|---|---|
+| `name` | in a browser, the store, under `zsp/` in the origin's private file system; the tabs of an origin share one device |
+| `dir` | in Node, the directory the device is kept in, held as zspd holds its own |
+| `full` | replicate everything (Node's default), not only what clients watch and ask about (a browser's default) |
+| `keep` | what a partial device keeps of what it no longer watches: `{ days, bytes }`, 30 days and 256 MiB unless said; `false` keeps all |
+| `credential` | presented to relays |
+| `udp` | in Node, direct links: `{ port, stun }`, or `false` for none; a browser goes through relays alone |
+| `worker`, `wasm` | in a browser, where `worker.js` is, if not beside `zsp.js`, and `node.wasm`, if not beside the worker's script |
+| `onFailure` | told if the node stops of itself, as when storage fails |
+
+`open` rejects with `StoreLocked` (exported) when another tab, or the browser, holds the store. `device.local()` is the
+device's local space, which never leaves it, for panels, drafts and the like; zspd keeps the same in `<dir>/local`.
 
 In Odin, the client is the Luau one too, as package `client` ([client/types.odin](client/types.odin)). It speaks to a
 `host.Host` in the same process over an in-memory pipe, as any local client of that host, held to what the host's
@@ -267,7 +286,15 @@ zc.serve(c, 1, "run", handler); answer, fault, ok := zc.request(c, device, 1, "r
 zc.close(c); ok, why := zc.flushed(c, 10 * time.Second); zc.destroy(c)
 ```
 
-On Cloudflare, authentication is a function:
+A relay asks whether a device may use it for a space: for accounts, quotas and billing, and no more, as a device let in by
+mistake is in no roster and has no key. A device presents its credential with `zspd run --credential=<token>`,
+`host.Config.credential` or `open({ credential })`; `zspd serve --allow=<space>,...` serves those spaces and no others.
+
+### A relay on Cloudflare
+
+The relay is a Durable Object per space, each kept in an R2 bucket with its object's SQLite as a cache. Authentication is
+a function ([relay/src/worker.js](relay/src/worker.js) serves whoever presents `ACCESS_TOKEN`; [examples/relay](examples/relay)
+checks a JWT):
 
 ```js
 import { relay, Space } from "./index.js";
@@ -275,21 +302,77 @@ export { Space };
 export default relay({ authenticate: async ({ space, device, credential, env }) => isCustomer(credential, env) });
 ```
 
-`cd relay && wrangler r2 bucket create zsp-relay --location weur && wrangler secret put RELAY_SECRET && wrangler deploy`, the bucket where the objects
-will be; `GET /` then answers with the key devices pin: fetch it once, with something that checks certificates, as a browser or curl does. What
-it keeps where, and what that costs: [docs/relay-storage.md](docs/relay-storage.md).
+```sh
+cd relay
+wrangler r2 bucket create zsp-relay --location weur   # near the objects: R2 is far slower from far away
+wrangler secret put RELAY_SECRET                      # 64 hex digits: openssl rand -hex 32
+wrangler deploy                                       # builds relay/src/relay.wasm with ../x wasm
+```
+
+`GET /` then answers with the key devices pin: fetch it once, with something that checks certificates, as a browser or
+curl does. `wrangler.toml` binds the bucket as `STORE`; without it, a space is kept in its object's SQLite alone, until
+that is full. To run it on this machine under workerd: `./x wasm && cd relay && npm ci && node dev.mjs [port] [address]`,
+which prints its key and address, reads the settings below from its environment, and with `NO_R2` set has no bucket.
+Settings, all optional but `RELAY_SECRET`:
+
+| variable | |
+|---|---|
+| `RELAY_SECRET` | 64 hex digits, required: the relay's secret key, from which the key devices pin comes |
+| `ACCESS_TOKEN` | with relay/src/worker.js, the credential a device must present; unset, anyone may use the relay |
+| `STORAGE_LIMIT` | bytes of SQLite a space may use (none of the relay's own unless set) |
+| `FULL_WAIT` | ms a space that filled its SQLite answers `507` to new connections, 60000 |
+| `CACHE_BYTES` | with a bucket, the object's cache of pages and log, 64 MiB, at most a quarter of `STORAGE_LIMIT` |
+| `PAGES_KEPT`, `BLOCKS_KEPT` | pages and 64 KiB stretches of log kept in memory, 2048 and 64 |
+| `QUIET_MS`, `QUIET_TAIL` | after so long with nothing happening, 1000 ms, a checkpoint if there is that much log to replay, 256 KiB |
+| `HANDSHAKE_MS` | ms a connection may go without a session before it is let go of, 15000 |
+| `UNREADY_MOST`, `SOCKETS_MOST` | connections a space holds without a session, 32, and in all, 256 |
+| `STATS` | `1` to answer `/<space>?stats`, `?probe` and `?evict=warm\|cold\|empty`, for measuring |
+
+### A relay on Rivet
 
 On [Rivet](https://rivet.dev), the relay is Rivet actors in Odin, one per space, each space kept whole in its actor's
-SQLite, with no object storage. Authentication is an `Authenticate` proc in its `relay.Config`, or `ACCESS_TOKEN` as on
-Cloudflare. `cd relay/rivet && opm build src -out:build/zsp-relay-rivet`, then run it with `RIVET_ENDPOINT`,
-`RIVET_TOKEN`, `RELAY_SECRET` and `FRONT=host:port` set. A space's relay address is then `ws://<front>/`, where the relay
-takes devices' connections and passes them to the engine's gateway with its own token. Never give devices an address with
-a token in it unless the token is good for the gateway alone: a roster holds its relay address, every member of the space
-holds the roster and keeps it, and the engine's admin token (`dev` locally) lists every space's actor and destroys it with
-its SQLite ([relay/rivet/README.md](relay/rivet/README.md)).
+SQLite, with no object storage. `relay/rivet` is an opm project of its own, which needs libcurl's headers to build
+(`libcurl4-openssl-dev` on Debian and Ubuntu) and runs on POSIX systems only:
 
-Embedding in Odin is the same question asked of `host.Config.authenticate`, or of `zsp.Host.authenticate` if you bring your own I/O; and
-an embedding host serves calls in-process, by `host.host_serve` and `host.host_call` ([docs/services.md](docs/services.md)).
+```sh
+cd relay/rivet && opm build src -out:build/zsp-relay-rivet
+RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=dev RELAY_SECRET=$(openssl rand -hex 32) FRONT=0.0.0.0:8787 \
+    RIVET_ENVOY_STATE=/var/lib/zsp-relay/envoy build/zsp-relay-rivet
+```
+
+Its first line is the relay's key, which devices pin. A local engine (docker, on :6420, token `dev`):
+`relay/rivet/.opm/pkg/github.com/zeronsh/rivet/scripts/engine.sh`, once opm has fetched rivet. A space's relay address
+is `ws://<front>/`, where the front takes devices' connections and passes them to the engine's gateway with its own
+token; put TLS before it for browsers on https pages. Never give devices an address with a token in it unless the token
+is good for the gateway alone: a roster holds its relay address, every member of the space keeps the roster, and the
+engine's admin token (`dev` locally) lists every space's actor and destroys it with its SQLite. Authentication is
+`ACCESS_TOKEN`, or an `Authenticate` proc in `relay.Config` in a program of your own that registers the relay
+(`relay.register`). The front can run on its own, before actors another program serves:
+`opm build front -out:build/zsp-relay-front`, run with `RELAY_KEY` (the relay's public key) in place of `RELAY_SECRET`,
+and the same `RIVET_*`, `FRONT` and `FRONT_*` settings.
+
+| variable | |
+|---|---|
+| `RELAY_SECRET` | 64 hex digits, required: the relay's secret key |
+| `ACCESS_TOKEN` | the credential a device must present; unset, anyone may use the relay |
+| `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE`, `RIVET_POOL` | the engine, as rivet's `config_from_env` reads them |
+| `RIVET_ENVOY_STATE` | a file on local disk, one per host and process, never copied or deleted, so that a process started after one was killed has its actors back at once rather than after 40 s |
+| `FRONT` | `host:port` where devices connect; unset, there is no front |
+| `FRONT_TRUSTED` | comma-separated addresses or CIDR blocks of proxies before the front that send the PROXY protocol's header (v1 or v2); their connections count as the client it names |
+| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds in all, 4096 (held to (descriptor limit - 256) / 2), and from one client, 128 (an IPv4 address or IPv6 /64) |
+| `FRONT_SPACES_PER_MINUTE` | distinct spaces one client may connect to in a minute, 256 (0 for any): one more is answered 429 |
+| `FRONT_ALL_SPACES_PER_MINUTE` | distinct spaces all devices may connect to in a minute, 60000 (0 for any): one more is answered 503 |
+| `SLEEP_MS` | how long an actor with nobody connected and nothing due waits before it sleeps (rivet's default if unset) |
+| `QUIET_MS`, `QUIET_TAIL` | as on Cloudflare |
+| `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as on Cloudflare, per actor |
+| `PAGES_KEPT`, `LOG_KEPT` | 4 KiB pages, 65536, and bytes of log, 64 MiB, kept in memory by the whole process, shared among its spaces |
+| `LOG_DEBUG` | set, debug lines too |
+
+### Embedding
+
+Embedding in Odin is the same question asked of `host.Config.authenticate`, or of `zsp.Host.authenticate` if you bring
+your own I/O; and an embedding host serves calls in-process, by `host.host_serve` and `host.host_call`
+([examples/forward](examples/forward/main.odin)).
 
 ### Using ZSP from another Odin project (opm)
 
@@ -366,15 +449,32 @@ your own project's `[toolchain]` chooses yours.
 
 ## Users, teams and organizations
 
-[docs/scoping.md](docs/scoping.md): what should be a space, a scope, a list or a column; how much fits; keeping a space the same as your own directory of people; guests, announcements, leavers; who may use a relay,
-and what each application on a machine may do. Its examples are in [examples/](examples) and are run with the tests.
+`zspd` with no arguments lists its commands: `scope`, `admit`, `revoke`, `subject`, `members`, `admin`, `owner` and the
+rest govern a space's roster. [examples/directory.py](examples/directory.py) keeps a space the same as your own directory
+of people and teams, run on an admin device whenever it changes; [examples/organization.py](examples/organization.py)
+lays out an organization; [examples/apps](examples/apps/main.odin) gives each application on a machine its own scopes
+through `authenticate`; [examples/luau/workspace.luau](examples/luau/workspace.luau) names scopes in rows. They are run
+with the tests.
 
 ## Working on it
 
 `./x check` type-checks every platform, `./x test` runs everything, `./x sim 10000` runs ten thousand seeded networks that fragment, partition, crash, lose
 unsynced disk, disagree on the time, have rights given and taken away, and conflict, `./x crash <first> <seeds> [-define:ZSP_SEGMENT=65536 ...]` runs every sim that kills, cuts power or fails a disk at the sizes given, as the nightly sweep does, saying each seed that fails as the one command that runs it alone, `./x nat` punches through real NATs in network namespaces, `./x slow` watches a Durable Object sleep, `./x web` builds what a browser loads. Needs [`opm`](https://github.com/zeronsh/opm), which `./x` has install what `odin.toml` depends on (odinlibs' nbio, in
-`.opm/`), `odin` (the release `odin.toml` pins: `./x odin-release`, or the one opm installs, `opm env`), `wasm-ld`, `lune`, `luau-analyze`, `node` (24), `python3`, and
-Chrome for the browser tests.
+`.opm/`), `odin` (the release `odin.toml` pins: `./x odin-release`, or the one opm installs, `opm env`), `wasm-ld`, `lune`, `luau-analyze` and `luau-ast` (both in Luau's release), `node` (24), `python3` with pip (`./x lint` fetches its
+tree-sitter tokenizers into `build/` with it), and Chrome for the browser tests (found where the platform keeps it, or at `$CHROME`).
+
+The Odin release is pinned in one place, `[toolchain]` in `odin.toml`, which opm installs, checked against `odin.lock`,
+for `opm build`, `./x` and CI. Move it in a pull request that does nothing else: that line, and `odin.lock` as `opm sync`
+rewrites it, once `./x check`, `./x test` and `./x selftest` pass on Linux, macOS and Windows and `./x bench streams` is
+no worse. `.github/workflows/upstream.yml` runs `./x check` and `./x test` each night with the newest release and nightly,
+so what a move would meet is known first. nbio, the event loop, is ZSP's own, in
+[odinlibs](https://github.com/zeronsh/odinlibs): a change to it is made and released there, and taken here by moving the
+dependency in `odin.toml` (`opm update odinlibs`). To work on both at once, `opm link odinlibs ../odinlibs` builds against
+your checkout, and `opm unlink odinlibs` goes back to the lock's.
+
+The repository has no comments, and no prose but this README, [SPEC.md](SPEC.md) and [LICENSE](LICENSE): `./x lint`
+holds it to that (ZSP001, no comments; ZSP002, no prose), and `./x check` runs it. Open work is tracked as GitHub issues.
+`git config core.hooksPath .githooks` enables the pre-push hook, which runs `./x pre-push` to lint the commits being pushed.
 
 ## License
 
