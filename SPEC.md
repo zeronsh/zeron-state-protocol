@@ -2,7 +2,8 @@
 
 ZSP keeps ordered lists of rows the same on many devices, live, with or without a server, when the server may be
 trusted with nothing. This document is enough to write a client, a relay or a full replica.
-`vectors/vectors.json` pins every deterministic construction in it.
+`vectors/vectors.json` pins its keys and varints, cells and their seals, list tags, texts, the handshake, link frames and
+packets, and call frames.
 
 **Contents.** [1 Model](#1-model) · [2 Encoding](#2-encoding) · [3 Keys and the roster](#3-keys-and-the-roster) ·
 [4 Cells](#4-cells) · [5 Text](#5-text) · [6 Fingerprints](#6-fingerprints) · [7 Channels](#7-channels) ·
@@ -41,11 +42,11 @@ subscribed to is a set of ranges, and bringing two replicas level is comparing r
 | list | scope (4) ‖ tag (12), where tag = SHA-256(list key ‖ name)[0..12]. Tag zero is the scope's graveyard |
 | stamp | time (8) ‖ salt (8). time = milliseconds since 1970 × 2¹⁶ + counter; salt is random |
 
-A row may be shelved only in lists of its own scope. A row with a `Grave` is shelved in its scope's graveyard at
+A row may be shelved only in lists of its own scope, and a `Place` naming a graveyard is invalid. A row with a `Grave` is shelved in its scope's graveyard at
 order = the grave's stamp time, and nowhere else. A row with no `Place` and no `Grave` is nowhere, and invisible, until
 it has one.
 
-**Stamps.** A writer's clock is `max(clock + 1, now)`, where `clock` also advances past the time of every stamp seen. Every
+**Stamps.** A writer's clock is `max(clock + 1, now)`, where `clock` also advances past the time of every stamp accepted. Every
 cell gets its own time and fresh salt. A stamp is at once a cell's version, its tie-break and its AEAD nonce, so it must never
 be reused; because the salt is drawn anew from the operating system, even a forked virtual machine does not. Times at or
 above 2⁶³ are invalid. A stamp more than fifteen minutes ahead of the receiver's clock ends the session with *clock*: one of the two is wrong by
@@ -63,7 +64,7 @@ cannot touch any row made since by one who had heard. A row with a well-known id
 | 4 | Piece | 16–255 | none |
 | 5 | Bundle | 16–255 | n (4, ≥ 1) ‖ n stamps (16 each), strictly ascending |
 
-Every stamp a bundle names is less than its own, and none is older than its row. A bundle kills and refuses every piece whose stamp it names, and every earlier bundle in the same slot whose named stamps are a subset of its own (in a signed scope, of the same author only); it kills and refuses pieces and bundles only. A sealed body is at most 2²⁰ bytes; before sealing, clear prefix included, at most 2²⁰ − 192.
+Every stamp a bundle names is less than its own, and none is older than its row. A bundle kills and refuses every piece whose stamp it names, and every earlier bundle in the same slot whose named stamps are a subset of its own; it kills and refuses pieces and bundles only, and in a signed scope only those of its own author. A sealed body is at most 2²⁰ bytes; before sealing, clear prefix included, at most 2²⁰ − 192.
 
 ## 2 Encoding
 
@@ -80,8 +81,8 @@ cell  = tag (1) ‖ [row (16)] ‖ slot (1) ‖ stamp (16) ‖ body (bytes)
 frame = length (varint) ‖ type (1) ‖ payload          length counts type and payload, ≤ 2²²
 ```
 
-A pipe carries frames as a byte stream in any fragmentation. Unknown frame types are ignored. The cells of one frame, each counted as 48
-bytes and its sealed body, come with 8 more to at most 2²³.
+A pipe carries frames as a byte stream in any fragmentation. Unknown frame types are ignored, but as §8 says. The cells of one frame, each
+counted as 48 bytes and its sealed body, come with 9 more to at most 2²³.
 
 ## 3 Keys and the roster
 
@@ -105,7 +106,7 @@ The **roster** says who may do what. It is a document signed by the space or by 
 ```
 "zsp-r1" ‖ space (32) ‖ charter bytes ‖ serial varint
 n varint, n × scope   { id varint, flags (1), epoch varint ≥ 1,
-                        (epoch − 1) × closed varint,                         ascending ids, ascending times
+                        (epoch − 1) × closed varint,                         ascending ids, times never descending
                         epoch × commitment (32) }                            commitment = derive(key, "zsp-commit")
 n varint, n × member  { device (32), signer (32), subject bytes,
                         n varint, n × grant { scope varint, rights (1), until varint } }
@@ -118,11 +119,12 @@ signature (64, Ed25519 over everything before it)
 
 A serial is term × 2⁴⁴ + count × 2²⁰ + 20 random bits, its term being the charter's. Of two valid rosters the higher serial wins: a new charter
 outranks whatever was signed under an old one, however high it counts; and of two rosters drawn up at once, all agree which it is, and the other's
-change is to be made again. An admin carries the charter over untouched, and must hold every scope's keys: one whose rights end in a scope is an admin no longer, which only an owner can say. With all but the charter an admin is
+change is to be made again. An admin carries the charter over untouched, and must hold every scope's keys: one who may no longer read a scope is an admin no longer, which only an owner can say. With all but the charter an admin is
 trusted: who is who, who may do what, and when that ended.
 
 But no admin can shut an owner out. A roster is invalid unless every owner in its charter is a member, with the charter's signer, and Read and Write in force
-in every scope. No two members share a device or a signer. No key that a secret is shared with, the charter's ephemeral key, the roster's, or a
+in every scope. No two members share a device or a signer. Every grant names a scope of the roster, and no two of a scope's commitments
+begin with the same 4 bytes. No key that a secret is shared with, the charter's ephemeral key, the roster's, or a
 device, is one of small order (0, 1, −1, p, p + 1 or either point of order 8, whatever its top bit), with which nothing can be wrapped: a roster with
 one is invalid. A key that does not match its commitment is as good as none; a device keeps, sealed for itself, the keys it
 has learnt, so that nothing garbled later takes them away; and an owner signs although a key was kept from it, declaring that epoch **void** by
@@ -162,9 +164,10 @@ clear prefix ‖ [author varint] ‖ key id (4) ‖ ciphertext ‖ tag (16) ‖ 
 XChaCha20-Poly1305 under one of the scope's keys, the id being the first 4 bytes of its commitment, with nonce = stamp (16) ‖ slot ‖ kind ‖ 0 (6), and associated data =
 row ‖ slot ‖ kind ‖ clear prefix. The bracketed parts exist in signed scopes: author is an index into the roster's members, and
 the signature, by that member's signer, covers row ‖ slot ‖ kind ‖ stamp ‖ body short of the signature. In a signed scope the plaintext is
-`as` (bytes, at most 64) ‖ what was written: for whom its author wrote it, if for another than its device belongs to, and otherwise nothing. Writers MUST produce valid UTF-8 for `as` and nodes refuse to accept or write anything else, while readers MUST accept legacy non-UTF-8 bytes in already-sealed cells (clients display them with U+FFFD replacement characters).
+`as` (bytes, at most 64) ‖ what was written: for whom its author wrote it, if for another than its device belongs to, and otherwise nothing; a seal
+whose plaintext does not so begin does not open. Writers MUST produce valid UTF-8 for `as` and nodes refuse to accept or write anything else, while readers MUST accept legacy non-UTF-8 bytes in already-sealed cells (clients display them with U+FFFD replacement characters).
 
-**Whose a cell is**, in a signed scope: that of whom `as` names, if the author's current grant there (`until` zero) includes Vouch and `as` is not empty; otherwise its author's `subject`. Every reader re-checks this against its current roster on read (and renews authors when a roster changes Vouch), so attribution never depends on local arrival order and a member whose Vouch was revoked cannot impersonate another subject by backdating new rows. Nothing is refused over `as` on ingestion, and a keyless relay sees none of it, so all replicas converge to the same cells. In an unsigned scope a cell is nobody's. A host says for whom a local client is as it accepts it, and a node writes nothing there for
+**Whose a cell is**, in a signed scope: that of whom `as` names, if the author's current grant there (`until` zero) includes Vouch and `as` is not empty; otherwise its author's `subject`. Every reader re-checks this against its current roster on read (and renews authors when a roster changes Vouch), so attribution never depends on local arrival order and a member whose Vouch was revoked cannot impersonate another subject by backdating new rows. Nothing is refused over whom `as` names on ingestion, and a keyless relay sees none of it, so all replicas converge to the same cells. In an unsigned scope a cell is nobody's. A host says for whom a local client is as it accepts it, and a node writes nothing there for
 anybody else without Vouch: that is *denied*. What is sealed again keeps its `as`.
 
 A replica accepts a cell from a peer only if
@@ -173,10 +176,11 @@ A replica accepts a cell from a peer only if
 - in a signed scope, some grant of the author's there includes Write, with `until` zero or no less than the cell's stamp time, and the
   signature verifies; in an unsigned one, the *sending session* has Write there (a relay one dialled counts as having it), and the key is the
   current one, or the stamp time no greater than its epoch's `closed`; and
-- if the cell is a `Bundle` naming *n* stamps, the sealed remainder after the clear prefix (and author varint, if signed) is at least 4 + 16 + 25*n* bytes (plus 1 + 64 in a signed scope), enough for *n* piece entries; and
-- where the replica holds the scope's key, the seal opens, and if the cell is a `Bundle`, its opened body contains one well-formed entry `stamp ‖ id ‖ operations` for each stamp named in its clear prefix, in the same strictly ascending order, with no missing, extra, or trailing bytes. Otherwise garbage could win by claiming a late stamp, or an empty or mismatched bundle could erase pieces it does not contain. A keyless relay cannot open the ciphertext: it enforces the stamp-time bound, signature, minimum sealed length, and (in a signed scope) same-author bundle kills and refusals, so a writer cannot use a forged bundle to erase or refuse another author's pieces or bundles on the relay. Every key-holding replica deterministically refuses a forged bundle on open before applying clear-prefix kills (naming the row in `Ack` so the relay does not re-offer it). A writer can still pad a self-authored forged bundle stamped within its grant to erase or refuse its own pre-revocation pieces on a keyless relay, so replicas syncing only through that relay can still diverge for that author's own pre-revocation pieces, though never for another author's.
+- the sealed remainder after the clear prefix (and author varint, if signed) is at least 4 + 16 bytes (plus 64 in a signed scope), and if the cell is a `Bundle` naming *n* stamps, at least 4 + 16 + 25*n* bytes (plus 1 + 64 in a signed scope), enough for *n* piece entries; and
+- at a replica that holds keys (any but a keyless relay), the seal opens under a key it holds, and if the cell is a `Bundle`, its opened body contains one well-formed entry `stamp ‖ id ‖ operations` for each stamp named in its clear prefix, in the same strictly ascending order, with no missing, extra, or trailing bytes. Otherwise garbage could win by claiming a late stamp, or an empty or mismatched bundle could erase pieces it does not contain. A keyless relay cannot open the ciphertext: it enforces the stamp-time bound, signature, minimum sealed length, and (in a signed scope) same-author bundle kills and refusals, so a writer cannot use a forged bundle to erase or refuse another author's pieces or bundles on the relay. Every key-holding replica deterministically refuses a forged bundle on open before applying clear-prefix kills (naming the row in `Ack` so the relay does not re-offer it). A writer can still pad a self-authored forged bundle stamped within its grant to erase or refuse its own pre-revocation pieces on a keyless relay, so replicas syncing only through that relay can still diverge for that author's own pre-revocation pieces, though never for another author's.
 
-A cell was **written** at its stamp time, bundles included: in a signed scope, a bundle's author must hold Write at the bundle's own stamp time (which also bounds every stamp it names, since each is less than its own). Whoever opens a bundle in a signed scope passes over what its author had no right to write at that stamp's time, or has none now.
+A cell was **written** at its stamp time, bundles included: in a signed scope, a bundle's author must hold Write at the bundle's own stamp time (which also bounds every stamp it names, since each is less than its own). Whoever opens a bundle in a signed scope whose author may no longer write there passes over each entry its author had no right to write at
+that entry's stamp time.
 
 In a signed scope authority travels with the cell, so anyone may carry it. In an unsigned scope, to hold the key is to be a writer.
 
@@ -206,9 +210,9 @@ Orders are public to it, so derive them from time or rank rather than content.
 A slot holding text is at most one `Value` (a whole text) and `Piece`s and `Bundle`s with later stamps. The text is a function of
 that set alone. Elements are UTF-8 bytes; applications edit at character boundaries.
 
-A piece's open body is id (8, random, nonzero) ‖ operations; one shorter than an id is no piece of the text. A bundle's, after its clear prefix, is any number of
-stamp (16) ‖ id (8) ‖ operations (bytes), ascending by stamp. None is later than the last stamp the bundle names, as none is that was put together of what it names: it is no part of the text, nor of any bundle put together of the bundle, as it would else be taken for written before the bundle was. A `Value` acts as a piece whose id is its salt, or 1 if that is zero, and whose one operation
-inserts its body into an empty text.
+A piece's open body is id (8, random, nonzero) ‖ operations; one shorter than an id, or of id zero, is no piece of the text. A bundle's, after its clear
+prefix, is stamp (16) ‖ id (8) ‖ operations (bytes) for each stamp it names, in that order (§4). A `Value` acts as a piece whose id is its salt, or 1 if
+that is zero, and whose one operation inserts its body into an empty text.
 
 ```
 1 Insert   left ref, right ref, bytes       new elements of this piece, numbered on from its last
@@ -223,14 +227,14 @@ element, other than `left`, that hangs beneath `left`, however far down (everyth
 Each further element hangs on the right of the one before it. The text is the tree read in order: for each element, what hangs on its left, then itself,
 then what hangs on its right; what hangs on one side, each with all beneath it, in order of piece id and then of number. Whatever anyone says of
 neighbours, then, the text is a function of the set of pieces alone, and where they were honest the insertion is where it was typed. Operations apply in
-order within a piece; one that refers to what is not yet present waits, with the rest of its piece, until it is. Reference offsets and delete counts are at most 2³⁰. What is no operation, or refers to what its own
+order within a piece; one that refers to what is not yet present waits, with the rest of its piece, until it is. Reference offsets and delete counts are at most 2³⁰; a ref naming piece zero, or a Delete whose first ref is the edge, is no operation. What is no operation, or refers to what its own
 piece has yet to make, never will be, and nor will the rest of its piece. (Two open pieces may refer to each
 other, so pieces are never applied all-or-nothing.)
 
 Nobody need walk the tree: siblings, each with all beneath it, lie one stretch after another, so a place is found by halving; and an ancestor at any
 depth is a few steps away by jump pointers (Myers). So here an insertion costs a few logarithms of the text's length, however its writers shaped it.
 
-A long text need not be a great many cells: whoever may write a piece may bundle it, at any time and however often, and nothing about the text is changed by it. (Here a node that has just written a piece bundles those
+A long text need not be a great many cells: whoever may write a piece may bundle it, at any time and however often, and nothing about the text is changed by it. (Here a node that has just written a piece, one time in sixteen by its salt, bundles those
 that are loose once there are 128, and bundles of about a size once there are 16; in a signed scope its own, and those of one `as`, so that whose they are stands; with a stamp just after the last of them.)
 
 If two stamps claim one piece id — two writers that were once one virtual machine — the lesser keeps it and the other piece's id
@@ -271,7 +275,7 @@ clear prefix and then plaintext; the node seals and opens on its client's behalf
 Each side first sends
 
 ```
-1 Hello    version = 1 (1) ‖ flags (1: 1 full replica, believed only of a peer, 2 relay: which only confirms what the dialler knows; 4, of a local client, that it is told whose cells are; 8 calls; 16 says what it took; 32, of a local client, that it is for its device's local space, and of a node, that it is that space) ‖ space (32) ‖ roster serial varint ‖ credential bytes
+1 Hello    version = 1 (1) ‖ flags (1: 1 full replica, believed only of a peer, 2 relay: which only confirms what the dialler knows, and without which a relay it dialled is denied; 4, of a local client, that it is told whose cells are; 8 calls; 16 says what it took; 32, of a local client, that it is for its device's local space, and of a node, that it is that space) ‖ space (32) ‖ roster serial varint ‖ credential bytes
 ```
 
 A device's **local space** is one of its own, beside the space it is of, whose roster names this device alone and no relay: it is never in a
@@ -280,14 +284,15 @@ begins with its Hello, and the node's Hello says 32 when that is what the sessio
 client's Hello must arrive whole in its first message, whether or not it asks for the local space, for that is when the node binds the
 session to one space or the other: a node may close the connection otherwise. A client asking for it
 reads the node's Hello before it says anything else, and goes no further should it lack 32: a node that predates it would have bound the
-client to the space it is of. Either end, its 32 not the other's, ends the session *denied*; and any session of a peer, a relay or a call
+client to the space it is of. A node whose 32 is not its local client's ends the session *denied*, and a client whose node's 32 is not
+its own goes no further; and any session of a peer, a relay or a call
 with a node of a local space is ended *denied*.
 
 A session between peers with flag 8, a **calls session**, carries Hello, Roster, Call, Flow and Error and nothing else: it is begun over a link a relay
 carries (§13), which carries everything else already. Both ends say 8, or the session ends *denied*.
 
-The accepting host decides from the credential and the proven key whether to serve the connection (§16); until it has, later frames
-wait. Then, between peers, whichever has the newer roster sends it (one no older than it said, or the session ends), and each verifies that the other is a member with a grant in
+A Hello, credential and all, is at most 8 KiB. The accepting host decides from the credential and the proven key whether to serve the
+connection (§16); until it has, later frames wait. Until a session is ready, any frame but Hello, Roster and Error ends it *denied*. Then, between peers, whichever has the newer roster sends it (one no older than it said, or the session ends), and each verifies that the other is a member with a grant in
 force, or is a relay it chose to dial. An end that knows no roster yet, a relay or a device that has only joined, can verify nobody, and turns nobody away for that: the session
 waits, saying nothing, until a roster comes, from its peer or from anyone, and is verified then:
 
@@ -305,12 +310,13 @@ stream have come to it, whole frames or not, but those of Took frames, and those
 or may yet prove to be, of one. To such a peer, what is made is held to a window: what is made and not yet said to have come is
 kept to two and a half times the most delivered lately per millisecond, times the least round trip timed on the session, or 20 ms
 if that is less (a peer says what came once it has taken it in, a message at a time, and a round trip shorter than that is none of
-the way's: two ends a millisecond apart would take turns, each waiting while the other worked) (64 KiB at least, 256 KiB until
-timed); a round trip is timed from when the first byte of what the host takes is taken to when it is said
+the way's: two ends a millisecond apart would take turns, each waiting while the other worked) (64 KiB at least, 64 MiB at most,
+256 KiB until timed); a round trip is timed from when the first byte of what the host takes is taken to when it is said
 to have come. So whatever lies between, a socket's buffers, a proxy's, a network's, holds no more than that, and what goes first
 (a window of limited size newly asked for, and what it is owed, which may go 64 KiB beyond it) is taken within about a round trip
-or two, rather than after all that was handed over before it. Changes and Fills are held to it; frames that answer or ask, and
-Ack and Took, are not. Neither end does this over a link, which carries a session on streams of its own. A window of limited size
+or two, rather than after all that was handed over before it. Cells, whether changes or rows owed or asked for, and Synced, are held
+to it; Watch, Unwatch, Recon, Want, Ack and Took are not, nor is Live, and what is held may go past the window by as much Live as was
+just sent. Neither end does this over a link, which carries a session on streams of its own. A window of limited size
 is asked for whole, not compared: compared, it would be had only a round trip later for each step of comparing.
 
 Whose a cell is follows it, to a local client that asked: 0x40 in its tag, and after its body the number (varint) of an Author said before. Number 0 is the client itself, said ahead of all else and again
@@ -337,7 +343,8 @@ synced, and on Linux, the BSDs and macOS so is every directory a name was made i
 one above it made with it and the one they were made in, is synced as it is made, before anything is kept in it. A sync is the same whether zspd makes it at once or on the thread it
 makes a store's syncs on, and a directory's is made only once the names it keeps were made or removed. What is not yet
 acknowledged is kept by nothing before its sync: zspd hands what it writes to a store's log to a thread of its own, which
-writes it in the order written, and makes each file of the log before the log goes on in it. A file of the log with
+writes it in the order written, and makes each file of the log ahead of need; the log may go on in one still being made, what is
+written to it waiting until it is, and one that thread could not make zspd makes as it needs it. A file of the log with
 nothing in it holds nothing of it, and says nothing of where it ends, so one may be made, and kept, before what comes
 before it is; nothing is written to it before the log goes on in it, and the first file's contents and name are durable
 before anything is written to the second. So a process killed may lose some of what it had written since its last sync, but only
@@ -352,8 +359,8 @@ change before them: a directory made is kept by the flush of the first file made
 acknowledged. This rests on how NTFS keeps its journal, which no document promises to applications, as nothing documents what keeps a
 rename beyond MOVEFILE_WRITE_THROUGH. A file removed is not kept removed so, for no file's flush need come after its removal in the
 journal: the segment a log was cut in may not have changed, or may not be there. So whenever a log's segments were removed, as they are
-once a checkpoint no longer needs them or when a log is cut back to its last whole record, the next sync of the log flushes their
-directory too, through a handle of its own, which on NTFS keeps the directory as it is ([MS-FSA] 2.1.5.7). FAT and exFAT journal nothing: there a name, made by a rename or otherwise, is kept no surer than the
+once a checkpoint no longer needs them or when a log is cut back to its last whole record, and after a store opens, for whatever opened it
+before may have removed some, the next sync of the log flushes their directory too, through a handle of its own, which on NTFS keeps the directory as it is ([MS-FSA] 2.1.5.7). FAT and exFAT journal nothing: there a name, made by a rename or otherwise, is kept no surer than the
 system's cached copy of its directory is written out, whenever that is, and a store on them may lose a file that was acknowledged.
 On macOS
 a file system without F_FULLFSYNC (some network and FAT ones) is synced with fsync, and keeps what was acknowledged through a crash of
@@ -393,7 +400,8 @@ it wrote over, or the row it killed, as the node holds them, as it does for what
 A session's Cells are numbered from 1, each higher than the one before: a Cells numbered otherwise is malformed, so that an Ack, which says all up
 to its number, says no less than was taken, and names each it refused once. A local client numbers them once for its life, and says again what was
 never acknowledged in order, so that each session's are so. More than 4096 refused before an Ack can say them end the session with Error 4, to be
-dialled again: by then the client has heard where it may write.
+dialled again: by then the client has heard where it may write. Of a peer's, more than 4096 rows refused before an Ack can name them end
+the session *denied*.
 
 The roster a node sends a local client says it may write, or call, in a scope only where whom its host says it is for would be believed: always
 where that is its device's own subject; otherwise only where its device's grant there includes Vouch, for a write in a signed scope (in an unsigned
@@ -415,7 +423,7 @@ old and would not otherwise hear.
 A watch subscribes to `lo ≤ key < hi`, within one scope; another with the same id replaces it. With a nonzero limit the owner moves `lo` up
 (if *back*) or `hi` down so that at most that many entries lie within. The watcher learns the result, and how many entries of the list lay
 before and after it at that moment, from Synced, which follows everything the watch was owed. A page before this one is a watch whose `hi` is this one's `lo`. A local client may have 1024
-watches standing, and a peer 16384; one asked for again in place of another with its id is not one more. What a node asks its own
+watches standing, and a peer 16384; one asked for again in place of another with its id is not one more, and one more is malformed. What a node asks its own
 peers for on its sessions' behalf, as a relay does of each device's live watches, comes to at most 16384 in all, and at most 4096
 for any one peer: beyond that, what a peer watches is not asked for upstream.
 
@@ -445,7 +453,7 @@ for, if it has come to span more than twice its limit, and says Synced of it. A 
 a side its client has gone on from with another of its own that ends, or begins, where it does: what lay between would be in neither; an answer of less
 than such a window is not taken for it, and it is asked for again, whole, as a range. A relay hushed is as one gone: what it said of windows stands for
 nothing, and what it owed them it never will say. An owner answers a
-watch of limited size, newly asked for, before whatever else it has yet to send, such as all of a scope to one it is bringing level, and after what is
+watch of data limited to at most 1024, newly asked for while fewer than 64 such wait, before whatever else it has yet to send, such as all of a scope to one it is bringing level, and after what is
 under way: it is small, and someone is waiting for it; and what it is owed, rows it is found to lack and rows asked for meanwhile, goes before what says it
 is level. Before honouring Unwatch, an owner sends what it committed while the watch stood. When a grant
 ends, its watches end with Synced *denied*; to a local client, a new Roster comes first.
@@ -473,7 +481,7 @@ floor, clamped to zero at the ends of a list). A client whose window so closes o
 **Keeping.** A partial replica may let go of what it holds, as though it had never come, but not of what it has yet to see acknowledged, of a row any
 watch or question of its own covers, nor of one being typed in; what it lets go of it has again by watching it. Here it keeps, by list, when each
 was last watched or written in, and lets go of a list nobody has watched for an age (30 days unless told otherwise); and when it holds more than a
-size (256 MiB in a browser, 1 GiB for zspd, unless told otherwise), of lists, those watched least lately first, until it holds three quarters of it,
+size (256 MiB for the web package, 1 GiB for zspd, unless told otherwise), of lists, those watched least lately first, until it holds three quarters of it,
 and of what lies outside watched ranges last of all.
 
 ## 10 Reconciling
@@ -488,7 +496,7 @@ and of what lies outside watched ranges last of all.
 
 The id is the owner's name for the comparison, and the watcher's replies give it again. The owner names each comparison afresh,
 not by the watch it compares, so that a reply still on its way to one begun again since, as the watch is asked for again, or to one of a
-watch let go of, is known for what it is, and passed over. (An older owner named it by the watch; a watcher need only give it back.)
+watch let go of, is known for what it is, and passed over.
 Parts are consecutive ranges from `lo`, within one scope; keys in a list ascend strictly within their part; the unmentioned remainder is level. A
 reply is kept short, about 128 KiB: what it has no room for it returns as one part of type 1, to be gone into next time. So, too, the rest of what it is asked to
 compare while much is already queued for the other side. A watcher answers a comparison of what it did not ask that owner for, as of a
@@ -497,7 +505,8 @@ always replies; the owner, on a reply with no parts, says Synced. A receiver ans
 
 - **1** that equals its own with 0; that counts zero with 0, after sending all it has there; otherwise with a list if it has no more
   than 32 entries, the same type 1 if the other has that few, or type 1 for each sixteenth of its own entries;
-- **2** with 0, after sending each row the other lacks (if the other would keep it), and wanting each row it lacks or that differs.
+- **2** with 0, after sending each row the other lacks (if the other would keep it), and wanting each row that differs, and each it lacks
+  that it would keep.
 
 Want means: here is what I hold of these rows; send the rest. (A row of very many cells may be given as holding none, as may any while much
 is waiting to be sent. A row given twice in one Want is answered once.) If the sender of Want holds what the receiver would accept, the receiver
@@ -512,16 +521,16 @@ wants the row in turn, with *final* set, which is not answered so. Wants are sen
 Operations of a piece still being written, from a byte offset in its operation stream, always whole. They are hints: never
 stored, never acknowledged, droppable at any point. A gap is ignored; the piece itself will follow. Between peers the body is
 [author varint] ‖ key id ‖ ciphertext ‖ tag ‖ [signature], the brackets in signed scopes, sealed as in §4 under a fresh stamp with kind 0x40 and associated
-data *a* = row ‖ slot ‖ piece ‖ offset (8); the signature covers *a* ‖ 0x40 ‖ stamp ‖ the body short of it. Outgoing frames are stamped from the sender's own wall clock, never from cells it has received. Only the current key is accepted, only an author whose right to write is in force, and freshness is judged against the receiver's own wall clock: no stamp more than fifteen minutes ahead of it, nor sixteen behind. `offset` is at most 2²⁰ − 192. From a local client the stamp is zero, and the body at most 2¹⁶ − 128 bytes; between peers it is at most 2¹⁶.
+data *a* = row ‖ slot ‖ piece ‖ offset (8); the signature covers *a* ‖ 0x40 ‖ stamp ‖ the body short of it. Outgoing frames are stamped from the sender's own wall clock, never from cells it has received. Only the current key is accepted, only an author whose right to write is in force (in an unsigned scope, a sending session that may write there), and freshness is judged against the receiver's own wall clock: no stamp more than fifteen minutes ahead of it, nor sixteen behind. `offset` is at most 2²⁰ − 192. From a local client the stamp is zero, and the body at most 2¹⁶ − 128 bytes; between peers it is at most 2¹⁶.
 
 Live frames go only to watches with **live** that cover the row. A node forwards its clients' live watches to its peers, and a relay
 forwards each device's to the others, so a frame nobody will see is never sent: each only to a peer that may read its scope, and
 its Unwatch only where its Watch went; and a watch asked for again just as it stands is not forwarded again. A node does not forward between peers unless it is a relay. A
-writer seals a piece within about a second of beginning it; a reader drops live text unconfirmed for ten. Since frames from the middle of a
+writer seals a piece within about a second of beginning it, or once it is 4 KiB; a reader drops live text unconfirmed for ten. Since frames from the middle of a
 piece are of no use to a reader that missed its start, a node that is not a relay keeps each open piece it sees from its start,
 as far as it goes on unbroken: its own clients' typing, and, piece by piece whatever road it came by, what peers send it. It
-forgets one when the piece is sealed, alone or bundled, a value is written over its slot, its row is deleted, or ten seconds pass without more (at
-most 16 KiB of each, and 64 pieces). A session is sent what it watches of them, or what is in a row its client is shown, whole
+forgets one when the piece is sealed, alone or bundled, a value is written over its slot, its row is deleted, or ten seconds pass without more (none
+longer than 16 KiB, and at most 64 pieces, the one typed in least lately going first). A session is sent what it watches of them, or what is in a row its client is shown, whole
 from offset 0: once it has been sent the rows it was owed, as when a new live watch, a client's answer, a row it did not hold, or
 a row moved to where it watches brings it the row; and once its pipe has room, as after a frame it was due was dropped for want of it. Its own clients' typing
 goes to peers under a fresh stamp; what peers sent goes only to its own clients. So whoever begins to look, or whose watch is
@@ -539,10 +548,10 @@ slow to arrive, or whose pipe was full, sees the rest as it is typed.
 ```
 
 A call is a stream of messages each way. `device` is the callee's on the way out and the caller's on arrival. For whom is valid UTF-8, at most 64 bytes: what a client says of that is disregarded, and its node says whom its host accepted it for, or nothing; the
-last node tells its own client the same if the calling device has Vouch in that scope, and otherwise the device's `subject` (which in a legacy roster may carry non-UTF-8 bytes, shown by clients with U+FFFD). Who may not vouch may not call for another: *denied*. Ids belong to whoever sent
-Call on that session. A call ends when both sides have sent End, or on Fault or Cancel. Each side may have 256 KiB of messages outstanding beyond what the
+last node tells its own client the same if the calling device has Vouch in that scope and names someone, and otherwise the device's `subject` (which in a legacy roster may carry non-UTF-8 bytes, shown by clients with U+FFFD). Who may not vouch may not call for another: *denied*. Ids belong to whoever sent
+Call on that session; one used again before its call is over is the sender's session's fault. A call ends when both sides have sent End, or on Fault or Cancel. Each side may have 256 KiB of messages outstanding beyond what the
 other has credited, and may be credited ahead of what it has sent up to 4 MiB, a node passing on of a credit what it comes to within that; the first message counts. A Flow
-whose payload is not what its kind says, as a credit that is not one varint, or a fault that is not one byte, is the sender's session's fault, and so is a scope beyond 2^32 − 1 in Serve or Call; a one-byte fault whose code is not one of those below is taken and passed on as *lost*, and a node's own end sends Cancel rather than fault 0 and *lost* for any other fault not of one code below. What says nothing is not passed on: a message of no bytes, an End again or one with more, a credit that comes to nothing. A node passes on at most 1024 calls begun by way of one session at once, and refuses one *busy* when what waits to be sent on the session it would go by is already 4 MiB, so that calls begun and cancelled again and again grow nothing without bound. One message is at most 256 KiB, and a method's name is valid UTF-8, from 1 to 255 bytes (§15 has the use of none).
+whose payload is not what its kind says, as a credit that is not one varint, or a fault that is not one byte, is the sender's session's fault, and so is a scope beyond 2^32 − 1 in Serve or Call; a one-byte fault whose code is not one of those below is taken and passed on as *lost*, and a node's own end sends Cancel rather than fault 0 and *lost* for any other fault not of one code below. A Flow other than Data of more than 1024 bytes is the sender's session's fault too, and one of another kind is passed over. What says nothing is not passed on: a message of no bytes, an End again or one with more, a credit that comes to nothing. A node passes on at most 1024 calls begun by way of one session at once, and 4096 in all, refusing more *busy*, and refuses one *busy* too when what waits to be sent on the session it would go by is already 4 MiB, so that calls begun and cancelled again and again grow nothing without bound. One message is at most 256 KiB, and a method's name is valid UTF-8, from 1 to 255 bytes (§15 has the use of none): a Call whose first message or name is longer faults *overrun*.
 What answers a call at a device is the device's affair: a local client that serves the method, or the host itself in its stead; to the caller
 they are alike. (Here a local client serves at most 256 methods at once, and whether it may answer is asked as a call comes: of those that serve
 a method, one that may not call in the scope is passed over.) A node takes a client's Serve in order with the client's other frames: what the
@@ -555,7 +564,8 @@ replicates before a calls session, else a calls session over a link through a re
 stays on the session it began on: if that fails the call faults *lost*, and may or may not have happened. Faults: 1 denied, 2 unreachable, 3 unserved,
 4 lost, 5 overrun, 6 busy.
 
-**Lanes.** Over a link (§14) each call has a stream of its own, its **lane**, opened by whoever sends Call on it, which carries that call's Call and Flow
+**Lanes.** Over a link (§14) each call has a stream of its own, its **lane**, where one may be opened (at most 1024 at once, and as the
+peer's Limit allows; else the call goes on stream 0), opened by whoever sends Call on it, which carries that call's Call and Flow
 frames and nothing else, each way. A lane's first bytes each way say how many bytes of the session's own stream (stream 0) its sender had produced
 before them, so that what was committed before a call is still had before it. Frames on a lane are taken only once the session is ready. Nor is
 anything of a call said, on a lane or on stream 0, before the session is ready at the end that says it, as with anything but Hello and Roster: calls
@@ -563,7 +573,8 @@ begun on a session not yet ready, as on one a host has only just begun for them,
 said by then, its Roster among it, so that the other end is ready to take them as they come. A lane is
 finished by each side once its call is over for it; one given up (Reset) loses its call. Lanes are opened with an urgency, 0 most urgent to 7 least:
 what a local client said in its Call, or a host for a call of its own, and 4 for the nodes' own (§15). The link serves the most urgent first (§14):
-what someone types into wants 1, a bulk copy 6, and what may be either 3, where what has lately said little goes first. An urgency above 7 is malformed.
+what someone types into wants 1, a bulk copy 6, and what may be either 3, where what has lately said little goes first. An urgency above 7
+in a client's Call is malformed; in a stream's header it is taken as 7.
 No urgency holds the session's own stream back past its share (§14).
 
 **Building on calls.** Whatever a device offers others beyond the store (files, commands, terminals, its ports) is a method, each use of it a
@@ -578,10 +589,11 @@ is a relay is never the peer's to say: it is one whose key was dialled as a rela
 at once sends nothing it was sent by one back by the other, so two relays under one key with stores of their own (a space moving from one
 deployment to another, or staging and production sharing a secret) would hear of each other's changes through such a device only when it next
 compares with them. A space that moves to another relay takes a new key for it, or stops the old one first. A relay may send a device's live
-text back to its other session, as one twin of a key may be another; the device takes it as live text that came by two roads. A relay should store nothing for a space until someone its host accepts has something to store.
+text back to its other session, as one twin of a key may be another; the device takes it as live text that came by two roads. A relay should keep nothing for a space until someone its host accepts has something to store, and let go of whatever it made for a
+space nobody gave anything.
 Where it keeps what it holds is its own: no peer can tell, provided that what it has acknowledged survives it, and that it answers as a full
-replica would, if later. (The relay in relay/ keeps each space in object storage, with its object's own storage as a cache: see
-docs/relay-storage.md.)
+replica would, if later. (relay/src keeps each space in object storage, with its log's tail, its roster and a cache in its Durable
+Object's own SQLite; relay/rivet keeps each space whole in its actor's SQLite.)
 
 ```
 12 Presence   n × device (32)                    from a relay: who else is here
@@ -600,18 +612,20 @@ kind it does not know, and a device takes no other, whichever relay passed it on
 of kind 7. Whoever has a call to make and no session for it dials; the other
 answers. Over it runs a calls session (§8). Its packets are at most 8192 bytes; it needs no probing of its path's size, and no NAT keeps it. A
 packet that comes newest yet by another relay both are present at moves the link there, and an end whose relay has gone, or whose peer has gone
-from it, sends by another: a link outlives a relay, and its calls with it. A link whose calls have been over for 30 seconds is closed.
+from it, sends by another: a link outlives a relay, and its calls with it. A link with no call under way, on which nothing has been sent
+or heard for 30 seconds, is closed.
 
-A relay keeps nothing for a link and may drop any of its packets, as a router does; it must drop them rather than hold more than 256 KiB for a
+A relay keeps nothing for a signal and may drop any, as a router does a packet; it must drop them rather than hold more than 256 KiB for a
 device, beyond which they would only wait. What it holds is what its connection to the device would not yet take, so packets that came
-together, as a window's worth does, are not dropped for that alone. The link sends them again and slows. Nothing else that it carries may it drop.
+together, as a window's worth does, are not dropped for that alone. A link sends them again and slows, and candidates are swapped again.
+Nothing else that it carries may it drop.
 
 While every other device present at a relay is a full replica with a settled direct session, a device may end its watches there (it goes on sending), and must
 watch afresh when that ceases to be so.
 
 ## 14 Links
 
-A link is ordered byte streams and datagrams (live frames) over UDP, or through a relay (§13). First byte: 0x40 punch (ignored), 0x41 first (sender's id (4, little-endian) ‖ Noise 1),
+A link is ordered byte streams and datagrams (live frames) over UDP, or byte streams alone through a relay (§13). First byte: 0x40 punch (ignored), 0x41 first (sender's id (4, little-endian) ‖ Noise 1),
 0x42 second (sender's id ‖ receiver's id ‖ Noise 2), 0x43 data (receiver's id ‖ counter (8, little-endian) ‖ ciphertext, the 13 bytes before it being
 associated data), 0x44 beacon. Anything lower is STUN (below). The source of a genuine data packet newer than any before it is thenceforth the
 peer's address; a packet seen before, or too old to tell, is dropped. A live link gives way to a new knock only when that proves itself with data.
@@ -637,7 +651,8 @@ Data frames:
 
 Runs count downward from the largest. Loss recovery is RFC 9002's, less the delay a peer says it held an acknowledgement for, up to 25 ms; congestion
 control is the sender's affair. A packet that is not wholly understood, or that there is no room for, goes unacknowledged. A link with nothing in
-flight sends nothing. A sender gives a link up when what it has in flight goes unacknowledged through six probes and its give-up time: 10 seconds,
+flight sends nothing, but to learn its path's size: packets are at most 1200 bytes until a Ping padded to 1452, sent at most three times, once
+something has been acknowledged and while nothing is in flight, is acknowledged, and at most 1452 from then on. Frames 11 and 12 are reserved. A sender gives a link up when what it has in flight goes unacknowledged through six probes and its give-up time: 10 seconds,
 which a busy machine, or a relay's, may be silent for without being gone, or on a path whose round trip is longer than 2 seconds that round trip and
 8 seconds, and never more than 14 seconds; on a path never yet measured, 14 seconds. It is timed from when the peer was last heard (or what is in
 flight was sent, if nothing was in flight before it). The peer is heard only by an acknowledgement of a packet sent since it was last heard, whether
@@ -645,19 +660,16 @@ that packet is in flight or was given up for lost: that alone ends a silence and
 them and measures the round trip but says nothing of the peer now, as it may have been held up on the way; so someone on the path who holds
 acknowledgements back gains at most one more 14 seconds. So what can answer in time is what is sent in the give-up time less the round trip after
 the peer was heard. While nothing is heard, the first probe waits the path's probe timeout, as long as what is left of that room still holds 15
-more 0.25 seconds apart, and else goes as late as leaves them room; the 15 go spread through what is left (never closer than 0.25 seconds, nor
-further than 2), and after it at most 2 seconds apart. So a path that loses nothing is asked after only once an answer is due, where its round trip
+more 0.25 seconds apart, and else goes as late as leaves them room; each of the 15 waits the probe timeout, doubled for each probe before it,
+but no longer than their spread through what is left (never closer than 0.25 seconds, nor further than 2), and after them they go at most
+2 seconds apart. So a path that loses nothing is asked after only once an answer is due, where its round trip
 leaves room (up to some 4 seconds), and a path of round trip R that loses p of what goes each way is given up on, alive, only if all of some 16 round
 trips fail, (1 − (1 − p)²)^16 of its silences: at R = 9 s and p = 20%, some 10^-7; and a path whose round trip is 14 seconds or more is never kept.
-On a path that loses nothing that costs an exchange some 23 packets at R = 6 s and 35 at 9 s, where the room leaves no wait. Probes closer than 0.25
-seconds would fit the 15 after the first answer is due, and cost such an exchange 2 at 6 s; but losses come together in time, and probes close together
-are lost together: with outages averaging a second, as much of the time as p, spacing of 0.15 and 0.10 seconds gave up 282 and 297 of 300 runs of a
-path of 9 s at p = 20%, where 0.25 gave up 209, and more at every round trip from 3 s; so the floor stays 0.25 seconds.
 A handshake of which one message was sent, and said when, measures the round trip before anything else does: the dialler's by the second message,
 the other's by the first data after its own; one answered 14 seconds or more after measures nothing. A dialler knocks again every 0.2 seconds (0.5
 through a relay), so this measures mostly fast paths, and a slower one is measured by its first acknowledgement. A timeout gives the oldest packet up for
 lost only once it has waited the path's own probe timeout, doubled for each given up since the peer was last heard: until then a probe only asks
-after it. Every acknowledgement of a packet, in flight or given up for lost, measures the round trip. When the peer is heard and nothing is in
+after it. An acknowledgement measures the round trip by its largest, once, if that was in flight or among the last eight given up for lost. When the peer is heard and nothing is in
 flight but Pings, they are waited for no more, so an idle link falls quiet however slow its path.
 
 **Where a link's packets go.** A link opens at the address its handshake was answered from, proven only if that is the one address this side sent
@@ -669,12 +681,13 @@ a packet of a Path_Check alone with 8 bytes drawn at random, is said back in a P
 of where: a peer may say it had any packet, and packet numbers are sequential, so one sent to someone else is known in advance. Until then it sends
 there, first, the check, and in all no more than three times what came from there, dropping the rest as lost on the way. It goes back to an address proven before at once when heard from there, or once when a check goes
 unanswered for the path's probe timeout or a second, whichever is longer; heard from the new address again, it checks again, waiting twice as long
-each time, and a check answered however late proves where it went. So rewriting where packets come from sends a third party at most three times what
+each time, up to 14 seconds, and the last check sent, answered however late, proves where it went. So rewriting where packets come from sends a third party at most three times what
 was rewritten, a link opening included.
 
 Streams are numbered: 0 is open from the start, and the dialler opens 2, 4, 6 … and the other 1, 3, 5 …, each the next of its own, implicitly by its
 first frame. Each other stream's first bytes, each way, are a header: urgency (1) ‖ after varint: it is delivered no earlier than `after` bytes of
-stream 0 have been, from the same sender. Offsets count the header. A stream is over for its sender once its Fin or Reset is acknowledged, and for
+stream 0 have been, from the same sender. Offsets count the header. Only the opener's urgency stands; one above 7 is taken as 7. A stream is over for its sender once all it sent,
+its Fin included, is acknowledged, or its Reset is, and for
 its receiver once all before its end is delivered or a Reset came; when both, it is let go of, and frames for it later are acknowledged and passed over.
 A peer may have opened 256 streams at first, and as many more as are let go of, by Limit.
 
@@ -707,12 +720,12 @@ both send to all of the other's at once. A device sends nothing to, and answers 
 above, IPv6's groups (ff00::/8), its link- and site-local addresses (fe80::/10, fec0::/10), whose link or site 18 bytes cannot name, and ::/96 but ::1; and
 its link socket may not broadcast, so that no address a member names, as its network's own broadcast address, reaches everyone on it. Of its own IPv6
 addresses a device sends as candidates none whose interface identifier is made from a network card's hardware address (modified EUI-64:
-ff:fe as the address's bytes 11 and 12, whatever its universal/local bit says, or a card's own 8 bytes, its universal/local bit turned
+ff:fe as the address's bytes 11 and 12, counting from 0, whatever its universal/local bit says, or a card's own 8 bytes, its universal/local bit turned
 or not), nor any its system says is deprecated, tentative (or optimistic) or duplicate, nor any its system says nothing of; and of a
-/64 that has a temporary address (RFC 4941) it sends only those, else its stable ones (as RFC 7217's). And it sends by IPv6 only from
+/64 that has a temporary address (RFC 4941) it may send, it sends only those, else its stable ones (as RFC 7217's). And it sends by IPv6 only from
 those, each by a socket bound to it, never by one bound to every address (::), whose source its system would pick, and could pick a
-hardware address (by interface, before temporary ones), or to ::1 by one bound to ::1; nor from one it has stopped telling of but
-where none it tells of is bound, while the system still has it. It reads its addresses afresh before it tells them, or knocks, and as
+hardware address (by interface, before temporary ones), or to ::1 by one bound to ::1; nor from one it has stopped telling of, while
+the system still has it, but to answer what came to it there, or where none it tells of is bound. It reads its addresses afresh before it tells them, or knocks, and as
 its system says they changed, where its system says so. So one with only hardware addresses sends no IPv6 candidates and nothing by
 IPv6 but to itself, and reaches others by IPv4 or through a relay. A relay, which tells of no address of its own, is held to none of
 this. On a local network a
@@ -731,8 +744,9 @@ from more addresses grows nothing and nobody can choose senders that share anoth
 place their hash may have is held by another answered within the last second. A device's own request is 44 bytes: the header,
 and a SOFTWARE attribute (0x8022) of 20 spaces, which every server must let pass.
 
-A link over UDP through a NAT is closed after 25 idle seconds, before the NAT forgets it, and dialled again when there is something to say. While a call is under
-way on a link, an end that has said nothing on it for 15 seconds pings; and so does one whose relay says that the device has gone.
+A link over UDP to an address that is not private, link-local or loopback, as one a NAT may be in front of, is closed after 25 seconds with
+nothing sent or heard on it, before a NAT forgets it, and dialled again when there is something to say. While a call is under way on a link,
+an end that has neither said nor heard anything on it for 15 seconds pings; and so does one whose relay says that the device has gone.
 
 ## 15 Questions
 
@@ -749,7 +763,7 @@ node makes for itself of what it holds, and may throw away. A node need not answ
             flags 2 denied, 4 faulty:   nothing follows, and it is asked no longer
             flags 8 waiting:            hundredths (1), of an index being made
             flags 16 ended:             to Unask
-            flags 32 or 33:             as 0 or 1, and the only one, to Fetch
+            flags 32 or 33:             as 0 or 1, to Fetch, and the last; only *waiting* comes before it
 ```
 
 An Answer follows whenever it differs from the last. `total` is how many rows there are, `first` how many of them come before those shown. Rows not shown
@@ -776,7 +790,7 @@ column      kind (1) ‖ slot (1) ‖ path bytes   kinds 1 to 6
 
 | kind | a value is | and is written |
 |---|---|---|
-| 1 bytes | what the slot's Value holds, compared bytewise | as it is |
+| 1 bytes | what the slot holds, its Value or its text as it stands, compared bytewise | as it is |
 | 2 fold | the same as text, without case or the marks over letters | as it is |
 | 3 number | eight bytes of it, as a float, or a number in JSON | f64, big-endian |
 | 4 bool | one byte, or a boolean in JSON | 0 or 1 |
@@ -787,9 +801,9 @@ column      kind (1) ‖ slot (1) ‖ path bytes   kinds 1 to 6
 | 10 author | whose each cell in the slot is (§4), compared bytewise; none for those that are nobody's | as it is |
 
 With a path, the slot holds JSON and the path, names with dots between, says where in it; an array on the way stands for all it holds. A row may thus have many
-values, and a condition holds for it if it does for one of them. Ties in the order are settled by row id, the least first. An order by column kind 7 is order 2. A row that is nowhere (§1) is not there to be asked about. With *from end* the offset and limit count back
+values, and a condition holds for it if it does for one of them. A row of many values is ordered by its least, or with *descending* its greatest; ties in the order are settled by row id, the least first. An order by column kind 7 is order 2. A column of a slot below 16, or a path with a zero byte in it, is *faulty*. A row that is nowhere (§1) is not there to be asked about. With *from end* the offset and limit count back
 from the last row. A number is meaningful where `some` is 1: for count, how many rows have a value; for facet, how many different values there are, the `top`
-commonest of which follow with how many rows have each; for min and max, the value itself follows too.
+commonest of which follow with how many rows have each; for min and max, the value itself follows too, the number being it only of kinds 3, 7 and 8.
 
 | where | | |
 |---|---|---|
@@ -806,18 +820,19 @@ commonest of which follow with how many rows have each; for min and max, the val
 | 12 | column ‖ scope varint ‖ where | refers, by a column of kind 5, to a row of a scope that … |
 | 13 | column ‖ scope varint ‖ min varint ‖ max varint ‖ where | is referred to, by a column of kind 5 of a scope, by so many rows that … |
 
-The flags of a match: 1, the last word may be only begun; 2, words may be parts of words; bits 2 and 3, how many letters of a word may be wrong, of one of three to
-five letters at most one. A word is a run of letters and digits, without case or marks, the first 64 bytes of which count; an apostrophe between letters is
-passed over; scripts that write no spaces are taken in overlapping pairs. How well a row answers is Okapi BM25 (k₁ 1.2, b 0.75), its sole use being an order.
+The flags of a match: 1, the last word may be only begun; 2, words may be parts of words; bits 2 and 3, how many letters of a word may be wrong: none of one
+under three bytes, at most one of one of three to five, a byte counting as a letter. A word is a run of letters and digits, without case or marks, the first
+64 bytes of which count; an apostrophe (' or ’) within a word, before a letter or digit, is passed over; a match of no words holds for every row; scripts that write no spaces are taken in overlapping pairs. How well a row answers is Okapi BM25 (k₁ 1.2, b 0.75), its sole use being an order.
 
-A question has at most 8 orders, 64 totals, none of kind 6, sums only of kind 3, 4096 conditions 32 deep (each value of a 5 counting as one), 4096 bytes of text to match in all, and 32 words of it to be matched with a letter
-wrong or as parts of words, each of which goes over every word there is, or it is *faulty*. A limit or a `top` above 1000 is taken for
-1000. An answer is at most 256 KiB: a question whose answer is longer is *faulty*, and is asked no longer. A session has at most 1024 questions.
+A question has at most 8 orders, 64 totals, none of kind 6, sums only of kind 3, 4096 conditions 32 deep (each value of a 5 counting as one), 4096 bytes of text to match in all,
+and 32 parts that go over everything there is: a word to be matched with a letter wrong or as parts of words, a 7 of any bytes, or a 6 of more than 16 bytes
+or whose sixteenth or last is zero; or it is *faulty*. A limit or a `top` above 1000 is taken for 1000. An answer, its id included, is at most 256 KiB less
+16 bytes: a question whose answer is longer is *faulty*, and is asked no longer. A session has at most 1024 questions: one more is malformed.
 
 **Passing on.** A partial replica has a full one answer. It calls (§12) the device by the method with no name, which is for nodes themselves: no client may call or
 serve it, and it needs Read where others need Call, in every scope the question is about. The first message is the question. Each message back is an Answer without its id, and with
 each row's key, as in a Watch, in place of its id, any key of it. The partial replica watches those
-places, data and live, and answers its client once it holds the rows. It believes nothing else that would not be an answer to what it asked, including any `total`, `first` or facet `count` beyond 2⁵³ − 1. A device that will not answer faults *unserved*, and another is asked; until one
+places, data and live, and answers its client once it holds the rows. It believes nothing else that would not be an answer to what it asked, including any `total`, `first` or facet `count` beyond 2⁵³ − 1. A device that will not answer faults *unserved*, and another is asked; one already answering 1024 from that device faults *busy*; until one
 does, and when none can be reached, the answer is of what is held. A Fetch waits for the other, if one can be reached, and for its rows to be confirmed: an answer
 that names a row where a full replica confirms there is none is no answer to it, and another is asked. A question that stays waits for the next answer.
 
@@ -835,6 +850,6 @@ that names no list, or joins others, is answered of what is held.
 | **Permission** | Read, Write, Call, Vouch per scope, in the roster; enforced by every replica, relays included | decides whom to grant |
 | **Keys** | wraps, rotates, seals, signs | keeps the device's secret |
 | **Authentication** | carries an opaque credential, inside the channel, to the accepting host, and waits for its verdict | is the verdict: accounts, tokens, quotas, billing |
-| **Services** | carries calls: a stream of messages each way, with credit, each on a lane of its own at the urgency its caller says, between devices that may call in the scope | builds what it offers on them (files, commands, terminals, ports, names) and decides who may use which |
+| **Services** | carries calls: a stream of messages each way, with credit, each on a lane of its own where there is room, at the urgency its caller says, between devices that may call in the scope | builds what it offers on them (files, commands, terminals, ports, names) and decides who may use which |
 
 For a peer, the verdict says whether to serve the connection; what it may then do is the roster's. For a local client, the verdict *is* the grants, and for whom it is.
