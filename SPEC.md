@@ -347,13 +347,18 @@ ever shown part of one. An Author it must say first (above) it says before the f
 
 A sender keeps of each cell only what is newest, so one behind by more than one commit may find that a later commit has overwritten
 a cell an earlier one wrote that it would send, or has written in a row the earlier one brings into view. It then sends the earlier
-commit together with that later one, and with any later still that either of them needs so, in one frame, and its receiver passes
-from one state the writer held to a later one. Before it sends them it needs room, in the window and in 64 KiB of what the host has yet
-to take, for all of them but the largest, which may go past as one commit may; a sender without that room waits for it. Should they come
-to more than one frame holds, or to more than that room with nothing unsent or in flight, it sends the earlier commit alone instead: what of it it still
-holds, and a row it brings into view: as it stood after that commit, less what later commits have overwritten, with what the commit
-wrote in it sent with the commit and the rest ahead of it, cut as a row owed is; or, if a later commit has moved the row since, all of
-it as it now stands, ahead of the commit and so cut; and it may send so each commit it looked through to find this. Until it has sent the
+commit in one frame together with the commits after it up to the furthest of these: for each cell it would send that it no longer
+holds, the first later commit that wrote a value or a place in that cell's slot with a later stamp, or a grave in its row, or, if none
+did (as for a piece a bundle took in), the last that wrote in its row; and for each row it brings into view, the last commit that
+wrote in that row. Each commit so taken in may in the same way take in more, and its receiver passes from one state the writer held
+to a later one. Before it sends them it needs room, in the window and in 64 KiB of what the host has yet to take, for all of them but
+the largest, which may go past as one commit may; a sender without that room waits for it, and sends no row owed (below) meanwhile,
+so that changes still go ahead of rows owed. Should they come to more than one frame holds, or to more than that room with nothing
+unsent or in flight, it sends the earlier commit alone instead: what of it it still holds, and a row it brings into view: as it stood
+after that commit, less what later commits have overwritten, with what the commit wrote in it sent with the commit and the rest ahead
+of it, cut as a row owed is; or, if a later commit has moved the row since, all of it as it now stands, ahead of the commit, so that
+what the commit wrote in that row may come in a frame before the rest of the commit; and it may send so each commit it looked through
+to find this. Such a moved row is the one way a commit sent alone is cut. Until it has sent the
 later commits, then, its receiver may hold an earlier commit without what they overwrote, or part of one of them.
 
 What this does not cover is said where it is not so. A row a watch is owed, to bring it level, is sent as it stands, not as committed:

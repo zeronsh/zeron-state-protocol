@@ -4024,14 +4024,14 @@ store_end_rollback_trims_ring_gone :: proc(t: ^testing.T) {
 
 	empty: Places
 	for i in 0 ..< 4 {
-		ring_push(&s.events, {row = {1, u64(i + 1)}, origin = 1}, &empty, &empty)
+		ring_push(&s.events, {row = {1, u64(i + 1)}, origin = 1}, &empty, &empty, RECORD_CELL)
 	}
 	testing.expect_value(t, s.events.first, u64(0))
 	testing.expect_value(t, s.events.next, u64(4))
 
 	st := store_begin(&s)
 	for i in 0 ..< 6 {
-		ring_push(&s.events, {row = {1, u64(100 + i)}, origin = 2}, &empty, &empty)
+		ring_push(&s.events, {row = {1, u64(100 + i)}, origin = 2}, &empty, &empty, RECORD_CELL)
 	}
 	testing.expect_value(t, s.events.first, u64(6))
 	testing.expect_value(t, len(s.events.gone), 2)
@@ -4046,7 +4046,7 @@ store_end_rollback_trims_ring_gone :: proc(t: ^testing.T) {
 
 	st2 := store_begin(&s)
 	for i in 0 ..< 1100 {
-		ring_push(&s.events, {row = {1, u64(1000 + i)}, origin = u32(2 + (i % 2))}, &empty, &empty)
+		ring_push(&s.events, {row = {1, u64(1000 + i)}, origin = u32(2 + (i % 2))}, &empty, &empty, RECORD_CELL)
 	}
 	testing.expect(t, s.events.known > 4)
 	store_end(&s, &st2, false)

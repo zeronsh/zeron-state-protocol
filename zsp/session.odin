@@ -232,6 +232,7 @@ Lag :: struct {
 	room:  int,
 	most:  int,
 	wait:  bool,
+	waits: bool,
 	rows: Lag_Index(Id),
 	keys: Lag_Index(Key),
 }
@@ -3580,7 +3581,7 @@ node_balance :: proc(n: ^Node) {
 
 @(private)
 run_tasks :: proc(s: ^Session) -> bool {
-	for len(s.out) - s.sent < OUT_HIGH + s.bulk_more {
+	for len(s.out) - s.sent < OUT_HIGH + s.bulk_more && !s.lag.waits {
 		go := true
 		if s.first_head < len(s.first) {
 			if !window_open(s, first = true) {
@@ -3738,6 +3739,7 @@ pump :: proc(s: ^Session) {
 @(private)
 flush_changes :: proc(s: ^Session, high := OUT_HIGH, windowed := true, first := false) -> bool {
 	n := s.node
+	s.lag.waits = false
 	if s.narrowed {
 		return true
 	}
@@ -3757,7 +3759,7 @@ flush_changes :: proc(s: ^Session, high := OUT_HIGH, windowed := true, first := 
 			return false
 		}
 		if s.lag.wait {
-			s.lag.wait = false
+			s.lag.wait, s.lag.waits = false, true
 			break
 		}
 	}
@@ -3774,6 +3776,22 @@ flush_room :: proc(s: ^Session, high: int, windowed, first: bool) -> (room, most
 		most = min(most, int(open))
 	}
 	return clamp(room, 0, MAX_COMMIT - RECORD_EMPTY), clamp(most, 0, MAX_COMMIT - RECORD_EMPTY)
+}
+
+@(private)
+overwritten_by :: proc(r: ^Ring, at, last: u64) -> u64 {
+	ring := u64(len(r.items))
+	it := &r.items[at % ring]
+	for i in at + 1 ..= last {
+		y := &r.items[i % ring]
+		if y.row != it.row {
+			continue
+		}
+		if y.kind == .Grave || (y.slot == it.slot && (y.kind == .Value || y.kind == .Place) && stamp_less(it.stamp, y.stamp)) {
+			return i
+		}
+	}
+	return last
 }
 
 @(private)
@@ -3833,7 +3851,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 		if seen[i - a] == 2 {
 			z = commit_end(r, last)
 		} else if _, held := tree_get(&n.store, n.cells, cell_key(it.row, it.slot, it.kind, it.stamp)); !held {
-			z = commit_end(r, last)
+			z = max(z, commit_end(r, overwritten_by(r, i, last)))
 		}
 	}
 	size := 0
@@ -3863,6 +3881,12 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 	if alone {
 		z = e
 		size = 0
+		clear(&whole)
+		for i in a ..= e {
+			if seen[i - a] == 2 {
+				whole[r.items[i % ring].row] = true
+			}
+		}
 		for row in whole {
 			scan := row_scan(&n.store, row, PLACE, PLACE)
 			for leaf in tree_next(&scan) {

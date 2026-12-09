@@ -47,8 +47,6 @@ Slotted :: struct {
 	end:         bool,
 }
 
-UNSIZED :: u32(RECORD_CELL + MAX_CELL)
-
 RING_GROWS :: 32
 
 ring_init :: proc(r: ^Ring, size: int) {
@@ -120,7 +118,7 @@ ring_drop :: proc(r: ^Ring) {
 	r.first += 1
 }
 
-ring_push :: proc(r: ^Ring, e: Event, before, after: ^Places, size := UNSIZED) {
+ring_push :: proc(r: ^Ring, e: Event, before, after: ^Places, size: u32) {
 	if n := len(r.items); r.next - r.first == u64(n) {
 		low := r.low(r.dropped_data) if r.low != nil else r.next
 		if low <= r.first && (n < r.most || r.open && r.first >= r.opened) {
