@@ -722,7 +722,7 @@ sweep_step :: proc(n: ^Node, old: ^Roster, budget: int) -> (done: bool) {
 				return true
 			}
 			places := row_places(&n.store, c.row)
-			ring_push(&n.events, {c.row, c.slot, c.kind, c.stamp, 0}, &places, &places, u32(record_cost(len(c.body))))
+			ring_push(&n.events, {c.row, c.slot, c.kind, c.stamp, 0}, &places, &places, u32(record_cost(len(c.body))), again = true)
 			if node_tracks(n) {
 				tree_put(n, &n.outbox, {c.row[0], c.row[1], 0, 0, 0}, {})
 			}

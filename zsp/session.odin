@@ -3779,19 +3779,19 @@ flush_room :: proc(s: ^Session, high: int, windowed, first: bool) -> (room, most
 }
 
 @(private)
-overwritten_by :: proc(r: ^Ring, at, last: u64) -> u64 {
+overwritten_by :: proc(r: ^Ring, at, from, last: u64) -> u64 {
 	ring := u64(len(r.items))
 	it := &r.items[at % ring]
-	for i in at + 1 ..= last {
+	for i in from ..= last {
 		y := &r.items[i % ring]
-		if y.row != it.row {
+		if y.row != it.row || y.again {
 			continue
 		}
 		if y.kind == .Grave || (y.slot == it.slot && (y.kind == .Value || y.kind == .Place) && stamp_less(it.stamp, y.stamp)) {
 			return i
 		}
 	}
-	return last
+	return last if it.kind == .Piece || it.kind == .Bundle else at
 }
 
 @(private)
@@ -3851,7 +3851,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 		if seen[i - a] == 2 {
 			z = commit_end(r, last)
 		} else if _, held := tree_get(&n.store, n.cells, cell_key(it.row, it.slot, it.kind, it.stamp)); !held {
-			z = max(z, commit_end(r, overwritten_by(r, i, last)))
+			z = max(z, commit_end(r, overwritten_by(r, i, max(i, z) + 1, last)))
 		}
 	}
 	size := 0
@@ -3878,6 +3878,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 	}
 	stands: map[Id]bool
 	stands.allocator = context.temp_allocator
+	ahead := false
 	if alone {
 		z = e
 		size = 0
@@ -3887,20 +3888,43 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 				whole[r.items[i % ring].row] = true
 			}
 		}
+		keys := lag_keys(s, a)
 		for row in whole {
-			scan := row_scan(&n.store, row, PLACE, PLACE)
+			scan := row_scan(&n.store, row, PLACE, PLACE_LAST)
 			for leaf in tree_next(&scan) {
-				if at, ok := lag_keys(s, a)[leaf.key]; ok && at > e {
+				if at, ok := keys[leaf.key]; ok && at > e {
 					stands[row] = true
 				}
 			}
 		}
 		for i in a ..= e {
 			it := &r.items[i % ring]
-			counted := !stands[it.row] if whole[it.row] else seen[i - a] != 0 && it.origin != s.from
-			if counted {
-				size += int(it.size)
+			if !whole[it.row] && seen[i - a] != 0 && it.origin != s.from {
+				if v, held := tree_get(&n.store, n.cells, cell_key(it.row, it.slot, it.kind, it.stamp)); held {
+					size += record_cost(place_unpack(v).len)
+				}
 			}
+		}
+		places := 0
+		for row in whole {
+			scan := row_scan(&n.store, row)
+			for leaf in tree_next(&scan) {
+				at, ok := keys[leaf.key]
+				if !ok || at < a {
+					continue
+				}
+				_, place := cell_unkey(leaf)
+				if at <= e {
+					size += record_cost(place.len)
+				} else if stands[row] && place.kind == .Place {
+					places += record_cost(place.len)
+				}
+			}
+		}
+		if record_fits(RECORD_EMPTY + size + places) {
+			size += places
+		} else {
+			ahead = true
 		}
 	}
 	s.atomic = false
@@ -3910,11 +3934,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 			row := r.items[i % ring].row
 			if whole[row] && !done[row] {
 				done[row] = true
-				if stands[row] {
-					emit_row(s, row)
-				} else {
-					emit_older(s, row, a)
-				}
+				emit_older(s, row, a, e if stands[row] && ahead else max(u64))
 			}
 		}
 	}
@@ -3927,9 +3947,9 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 	for i in a ..= z {
 		it := &r.items[i % ring]
 		if whole[it.row] {
-			if !covered[it.row] && !stands[it.row] {
+			if !covered[it.row] {
 				covered[it.row] = true
-				emit_newer(s, it.row, a, z)
+				emit_newer(s, it.row, a, z, stands[it.row] && !ahead)
 			}
 		} else if it.origin != s.from && seen[i - a] != 0 {
 			if cell, ok := store_cell(&n.store, it.row, it.slot, it.kind, it.stamp); ok {
@@ -3945,32 +3965,32 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 }
 
 @(private)
-emit_older :: proc(s: ^Session, row: Id, from: u64) {
+emit_older :: proc(s: ^Session, row: Id, from, places: u64) {
 	n := s.node
 	keys := lag_keys(s, from)
 	scan := row_scan(&n.store, row)
 	for leaf in tree_next(&scan) {
-		if at, ok := keys[leaf.key]; ok && at >= from {
+		c, place := cell_unkey(leaf)
+		if at, ok := keys[leaf.key]; ok && at >= from && (at <= places || c.kind != .Place) {
 			continue
 		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		c, place := cell_unkey(leaf)
 		c.body = log_bytes(&n.store, place.off, place.len)
 		emit_cell(s, &c)
 	}
 }
 
 @(private)
-emit_newer :: proc(s: ^Session, row: Id, from, to: u64) {
+emit_newer :: proc(s: ^Session, row: Id, from, to: u64, places: bool) {
 	n := s.node
 	keys := lag_keys(s, from)
 	scan := row_scan(&n.store, row)
 	for leaf in tree_next(&scan) {
-		if at, ok := keys[leaf.key]; !ok || at < from || at > to {
+		c, place := cell_unkey(leaf)
+		if at, ok := keys[leaf.key]; !ok || at < from || (at > to && (!places || c.kind != .Place)) {
 			continue
 		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		c, place := cell_unkey(leaf)
 		c.body = log_bytes(&n.store, place.off, place.len)
 		emit_cell(s, &c)
 	}
@@ -3979,22 +3999,24 @@ emit_newer :: proc(s: ^Session, row: Id, from, to: u64) {
 
 @(private)
 lag_rows :: proc(s: ^Session, from: u64) -> ^map[Id]u64 {
-	return lag_index(&s.lag.rows, &s.node.events, from, proc(it: ^Slotted) -> Id {return it.row})
+	return lag_index(&s.lag.rows, &s.node.events, from, true, proc(it: ^Slotted) -> Id {return it.row})
 }
 
 @(private)
 lag_keys :: proc(s: ^Session, from: u64) -> ^map[Key]u64 {
-	return lag_index(&s.lag.keys, &s.node.events, from, proc(it: ^Slotted) -> Key {return cell_key(it.row, it.slot, it.kind, it.stamp)})
+	return lag_index(&s.lag.keys, &s.node.events, from, false, proc(it: ^Slotted) -> Key {return cell_key(it.row, it.slot, it.kind, it.stamp)})
 }
 
 @(private)
-lag_index :: proc(l: ^Lag_Index($K), r: ^Ring, from: u64, key: proc(it: ^Slotted) -> K) -> ^map[K]u64 {
+lag_index :: proc(l: ^Lag_Index($K), r: ^Ring, from: u64, again: bool, key: proc(it: ^Slotted) -> K) -> ^map[K]u64 {
 	if !l.on || from < l.from || from - l.from > l.to - from {
 		clear(&l.at)
 		l.from, l.to, l.on = from, from, true
 	}
 	for i in max(l.to, r.first) ..< r.next {
-		l.at[key(&r.items[i % u64(len(r.items))])] = i
+		if it := &r.items[i % u64(len(r.items))]; again || !it.again {
+			l.at[key(it)] = i
+		}
 	}
 	l.to = r.next
 	return &l.at
