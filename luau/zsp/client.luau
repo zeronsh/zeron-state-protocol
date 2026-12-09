@@ -1913,6 +1913,14 @@ local function bundle_has(c: Cell, stamp: string): boolean
 	return false
 end
 
+local function rank(kind: number): number
+	return if kind == PIECE then 0 elseif kind == BUNDLE then 1 else 2
+end
+
+local function outranks(c: Cell, x: Cell): boolean
+	return rank(string.byte(c, 1)) > rank(string.byte(x, 1))
+end
+
 local function merge(row: Stored, slot: number, c: Cell, author: Device?): boolean
 	if row.dead then
 		return false
@@ -1937,38 +1945,48 @@ local function merge(row: Stored, slot: number, c: Cell, author: Device?): boole
 		slots[slot] = c
 	elseif type(v) == "string" then
 		local s = string.sub(v, 2, 17)
-		if s == stamp then
-			return false
-		end
 		local k = string.byte(v, 1)
-		if (k == PLACE or k == VALUE) and stamp <= s then
-			return false
-		elseif k == BUNDLE and (kind == PIECE or kind == BUNDLE) and bundle_has(v, stamp) then
-			return false
-		end
-		local drop = false
-		if kind == PLACE or kind == VALUE then
-			drop = s < stamp
-		elseif kind == BUNDLE then
-			drop = (k == PIECE or k == BUNDLE) and bundle_has(c, s)
-		end
-		if drop then
+		if s == stamp then
+			if not outranks(c, v) then
+				return false
+			end
 			forget_author(row, slot, s)
 			slots[slot] = c
 		else
-			slots[slot] = { [s] = v, [stamp] = c }
+			if (k == PLACE or k == VALUE) and stamp < s then
+				return false
+			elseif k == BUNDLE and (kind == PIECE or kind == BUNDLE) and bundle_has(v, stamp) then
+				return false
+			end
+			local drop = false
+			if kind == PLACE or kind == VALUE then
+				drop = s < stamp
+			elseif kind == BUNDLE then
+				drop = (k == PIECE or k == BUNDLE) and bundle_has(c, s)
+			end
+			if drop then
+				forget_author(row, slot, s)
+				slots[slot] = c
+			else
+				slots[slot] = { [s] = v, [stamp] = c }
+			end
 		end
 	else
-		if v[stamp] then
+		local held = v[stamp]
+		if held and not outranks(c, held) then
 			return false
 		end
 		for s, x in v do
 			local k = string.byte(x, 1)
-			if (k == PLACE or k == VALUE) and stamp <= s then
+			if (k == PLACE or k == VALUE) and stamp < s then
 				return false
 			elseif k == BUNDLE and (kind == PIECE or kind == BUNDLE) and bundle_has(x, stamp) then
 				return false
 			end
+		end
+		if held then
+			v[stamp] = nil
+			forget_author(row, slot, stamp)
 		end
 		if kind == PLACE or kind == VALUE then
 			for s in v do
@@ -2141,10 +2159,10 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 end
 
 function Client._accept(self: Client, row: Stored, slot: number, c: Cell, author: Device?): boolean
+	local stamp = string.sub(c, 2, 17)
+	local v = row[slot]
+	local held: Cell? = if type(v) == "string" then (if string.sub(v, 2, 17) == stamp then v else nil) elseif v then v[stamp] else nil
 	if not merge(row, slot, c, author) then
-		local stamp = string.sub(c, 2, 17)
-		local v = row[slot]
-		local held: Cell? = if type(v) == "string" then (if string.sub(v, 2, 17) == stamp then v else nil) elseif v then v[stamp] else nil
 		if held and author then
 			local authors = row.authors or {}
 			row.authors = authors
@@ -2167,8 +2185,10 @@ function Client._accept(self: Client, row: Stored, slot: number, c: Cell, author
 	end
 	local kind = string.byte(c, 1)
 	local t = if row.texts then row.texts[slot] else nil
-	if t and kind >= VALUE then
-		if text.apply(t, kind, string.sub(c, 2, 17), string.sub(c, 18)) == "rebuild" then
+	if held then
+		self:_rebuild(row, slot)
+	elseif t and kind >= VALUE then
+		if text.apply(t, kind, stamp, string.sub(c, 18)) == "rebuild" then
 			self:_rebuild(row, slot)
 		end
 	end

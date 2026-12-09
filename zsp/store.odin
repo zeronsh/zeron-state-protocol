@@ -714,7 +714,7 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 		scan := tree_scan(s, s.cells, {c.row[0], c.row[1], u64(c.slot) << 8, 0, 0}, hi)
 		for leaf in tree_next(&scan) {
 			old, _ := cell_unkey(leaf)
-			if c.kind == .Grave || stamp_less(old.stamp, c.stamp) {
+			if c.kind == .Grave || !stamp_less(c.stamp, old.stamp) {
 				append(&dead, leaf)
 			}
 		}

@@ -218,6 +218,35 @@ merge_is_order_free :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+a_value_reaches_the_piece_of_its_own_stamp :: proc(t: ^testing.T) {
+	row := Id{1 << 32, 1}
+	body := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}
+	older := Cell{row = row, slot = DATA, kind = .Piece, stamp = {4, 9}, body = body}
+	piece := Cell{row = row, slot = DATA, kind = .Piece, stamp = {5, 7}, body = body}
+	value := Cell{row = row, slot = DATA, kind = .Value, stamp = {5, 7}, body = body}
+	later := Cell{row = row, slot = DATA, kind = .Piece, stamp = {6, 1}, body = body}
+	orders := [][4]Cell{{older, piece, value, later}, {older, value, piece, later}, {later, value, older, piece}}
+	want: Census
+	for order, i in orders {
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		s: Store
+		testing.expect(t, store_open(&s, memory_disk(&m)))
+		defer store_close(&s)
+		order := order
+		for &c in order {
+			_ = store_commit(&s, slice.from_ptr(&c, 1))
+		}
+		got := census(&s)
+		testing.expect_value(t, got.cells.count, 2)
+		if i == 0 {
+			want = got
+		}
+		testing.expect_value(t, got, want)
+	}
+}
+
 @(private)
 check_shelf :: proc(t: ^testing.T, s: ^Store) {
 	expect := 0

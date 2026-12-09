@@ -172,6 +172,18 @@ export function hostile(client: Client, rng: Random, clock: number, count: numbe
   };
   const anyMarker = (): string => (markers.length > 0 && R(3) > 1 ? markers[R(markers.length) - 1] : rep(RR(0, 255), 12));
   const w = codec.writer();
+  const made = new Map<string, string>();
+  const put = (kind: number, row: string, slot: number, stamp: string, body: Uint8Array) => {
+    const identity = row + String.fromCharCode(slot, kind) + stamp;
+    const was = made.get(identity);
+    if (was !== undefined && was !== codec.binary(body)) return;
+    made.set(identity, codec.binary(body));
+    codec.putU8(w, kind);
+    codec.putBinary(w, row);
+    codec.putU8(w, slot);
+    codec.putBinary(w, stamp);
+    codec.putBytes(w, body);
+  };
   for (let times = RR(1, 4); times > 0; times--) {
     const ms = Math.floor(clock * 1000);
     const stamp = codec.u32Binary(Math.floor(ms / 65536)) + String.fromCharCode((ms % 65536) >> 8, ms % 256, (count % 65536) >> 8, count % 256) + rep(RR(0, 255), 8);
@@ -179,11 +191,7 @@ export function hostile(client: Client, rng: Random, clock: number, count: numbe
     let row: string, slot: number, kind: number, body: Uint8Array;
     if (r <= 2) {
       row = codec.u32Binary(1) + codec.u32Binary(Math.floor(clock)) + rep(RR(0, 255), 8);
-      codec.putU8(w, 2);
-      codec.putBinary(w, row);
-      codec.putU8(w, 1);
-      codec.putBinary(w, stamp);
-      codec.putBytes(w, codec.bytesOf(client.tag(1, "mirror/" + document) + "\0".repeat(8)));
+      put(2, row, 1, stamp, codec.bytesOf(client.tag(1, "mirror/" + document) + "\0".repeat(8)));
       slot = 255;
       kind = 3;
       const where = codec.writer();
@@ -221,11 +229,7 @@ export function hostile(client: Client, rng: Random, clock: number, count: numbe
       codec.putBytes(p, new Uint8Array(RR(1, 3)));
       body = codec.written(p);
     }
-    codec.putU8(w, kind);
-    codec.putBinary(w, row);
-    codec.putU8(w, slot);
-    codec.putBinary(w, stamp);
-    codec.putBytes(w, body);
+    put(kind, row, slot, stamp, body);
   }
   return codec.written(w).slice();
 }

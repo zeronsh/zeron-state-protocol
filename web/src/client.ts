@@ -614,6 +614,14 @@ function bundleHas(c: Held, s: string, at: number): boolean {
   return false;
 }
 
+function rank(kind: number): number {
+  return kind === PIECE ? 0 : kind === BUNDLE ? 1 : 2;
+}
+
+function outranks(c: Held, x: Held): boolean {
+  return rank(c.charCodeAt(0)) > rank(x.charCodeAt(0));
+}
+
 function merge(row: Stored, slot: number, c: Held, author?: Device): boolean {
   if (row.dead) return false;
   const kind = c.charCodeAt(0);
@@ -628,33 +636,43 @@ function merge(row: Stored, slot: number, c: Held, author?: Device): boolean {
     setSlot(row, slot, c);
   } else if (typeof v === "string") {
     const d = cmp16(c, 1, v, 1);
-    if (d === 0) return false;
     const k = v.charCodeAt(0);
-    if ((k === PLACE || k === VALUE) && d < 0) return false;
-    if (k === BUNDLE && (kind === PIECE || kind === BUNDLE) && bundleHas(v, c, 1)) return false;
-    let drop = false;
-    if (kind === PLACE || kind === VALUE) drop = d > 0;
-    else if (kind === BUNDLE) drop = (k === PIECE || k === BUNDLE) && bundleHas(c, v, 1);
-    if (drop) {
+    if (d === 0) {
+      if (!outranks(c, v)) return false;
       forgetAuthor(row, slot, stampOf(v));
       setSlot(row, slot, c);
     } else {
-      setSlot(
-        row,
-        slot,
-        new Map([
-          [stampOf(v), v],
-          [stampOf(c), c],
-        ]),
-      );
+      if ((k === PLACE || k === VALUE) && d < 0) return false;
+      if (k === BUNDLE && (kind === PIECE || kind === BUNDLE) && bundleHas(v, c, 1)) return false;
+      let drop = false;
+      if (kind === PLACE || kind === VALUE) drop = d > 0;
+      else if (kind === BUNDLE) drop = (k === PIECE || k === BUNDLE) && bundleHas(c, v, 1);
+      if (drop) {
+        forgetAuthor(row, slot, stampOf(v));
+        setSlot(row, slot, c);
+      } else {
+        setSlot(
+          row,
+          slot,
+          new Map([
+            [stampOf(v), v],
+            [stampOf(c), c],
+          ]),
+        );
+      }
     }
   } else {
     const stamp = stampOf(c);
-    if (v.has(stamp)) return false;
+    const held = v.get(stamp);
+    if (held !== undefined && !outranks(c, held)) return false;
     for (const x of v.values()) {
       const k = x.charCodeAt(0);
-      if ((k === PLACE || k === VALUE) && cmp16(c, 1, x, 1) <= 0) return false;
+      if ((k === PLACE || k === VALUE) && cmp16(c, 1, x, 1) < 0) return false;
       if (k === BUNDLE && (kind === PIECE || kind === BUNDLE) && bundleHas(x, c, 1)) return false;
+    }
+    if (held !== undefined) {
+      v.delete(stamp);
+      forgetAuthor(row, slot, stamp);
     }
     if (kind === PLACE || kind === VALUE) {
       for (const [s, x] of [...v]) {
@@ -1959,10 +1977,10 @@ export class Client {
   }
 
   #accept(row: Stored, slot: number, c: Held, author?: Device): boolean {
+    const stamp = stampOf(c);
+    const v = slotOf(row, slot);
+    const held = typeof v === "string" ? (cmp16(v, 1, c, 1) === 0 ? v : undefined) : v?.get(stamp);
     if (!merge(row, slot, c, author)) {
-      const stamp = stampOf(c);
-      const v = slotOf(row, slot);
-      const held = typeof v === "string" ? (cmp16(v, 1, c, 1) === 0 ? v : undefined) : v?.get(stamp);
       if (held !== undefined && author) {
         const authors = (row.authors ??= new Map());
         const was = authors.get(String.fromCharCode(slot) + stamp);
@@ -1979,8 +1997,9 @@ export class Client {
     }
     const kind = c.charCodeAt(0);
     const t = row.texts?.get(slot);
-    if (t && kind >= VALUE) {
-      if (text.apply(t, kind, stampOf(c), textBody(c, this.#heardBodies)) === "rebuild") this.#rebuild(row, slot);
+    if (held !== undefined) this.#rebuild(row, slot);
+    else if (t && kind >= VALUE) {
+      if (text.apply(t, kind, stamp, textBody(c, this.#heardBodies)) === "rebuild") this.#rebuild(row, slot);
     }
     unview(row);
     return true;
