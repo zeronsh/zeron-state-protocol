@@ -148,6 +148,7 @@ PIECE_WAIT :: time.Second
 LIVE_WAIT :: 10 * time.Second
 @(private)
 LEAP_SECONDS :: 15 * 60
+LEAD_MS :: 60 * 1000
 @(private)
 LINGER :: 5 * time.Second
 @(private)

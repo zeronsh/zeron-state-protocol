@@ -586,8 +586,8 @@ on_cells :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 			}
 		}
 		ms, n := zsp.get_u64(st[:]) >> 16, zsp.get_u64(st[:]) & 0xffff
-		if ms > c.clock_ms || (ms == c.clock_ms && n > c.clock_n) {
-			c.clock_ms, c.clock_n = ms, n
+		if ms > row.top_ms || (ms == row.top_ms && n > row.top_n) {
+			row.top_ms, row.top_n = ms, n
 		}
 		if saying {
 			said(c, id, st)

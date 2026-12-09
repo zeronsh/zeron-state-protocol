@@ -25,7 +25,7 @@ esac
 STRICT="$FLAGS -collection:pkg=.opm/pkg"
 SIZED=zsp.review_little_room_whatever_quiet,zsp.review_little_room_pack_before_extent,zsp.review_little_room_small_writes_no_checkpoint
 TESTING="-define:ZSP_CALL_ALIVE=1000"
-SMALL="-define:ZSP_SEGMENT=262144 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0"
+SMALL="-define:ZSP_SEGMENT=262144 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0 -define:ZSP_BOUND=2048"
 ROLL="-define:ZSP_SEGMENT=65536"
 
 wasm() {
@@ -435,7 +435,7 @@ crash)
 		case "$name" in
 		-define:ZSP_SEGMENT | -define:ZSP_EXTENT | -define:ZSP_LOG_BLOCK | -define:ZSP_LOCAL_KEEP | -define:ZSP_QUIET_TAIL | \
 			-define:ZSP_GC_HOT | -define:ZSP_GC_DEAD | -define:ZSP_LOOSE | -define:ZSP_ALIKE | -define:ZSP_REDELETE_AFTER | \
-			-define:ZSP_CHECKPOINT_DIRTY) ;;
+			-define:ZSP_CHECKPOINT_DIRTY | -define:ZSP_BOUND) ;;
 		*) name= ;;
 		esac
 		case "${d#*=}" in

@@ -58,7 +58,8 @@ Session :: struct {
 	held:      bool,
 	peer_full: bool,
 	peer_relay: bool,
-	void_told: map[Id][2]u64,
+	void_told: map[Id][3]u64,
+	void_asked: map[Id]u64,
 	peer_serial: u64,
 	promised:  u64,
 	wait_serial: u64,
@@ -348,6 +349,7 @@ session_close :: proc(s: ^Session) {
 	delete(s.roots)
 	delete(s.roots_level)
 	delete(s.void_told)
+	delete(s.void_asked)
 	delete(s.input)
 	delete(s.out)
 	delete(s.calls_held)
@@ -980,12 +982,11 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 	n := s.node
 	bytes := r.buf[r.pos:]
 	if s.role == .Open {
-		if completed, ok := node_complete(n, bytes); ok {
-			bytes = completed
-		}
-		node_adopt(n, bytes)
-		if node_staged_is(n, bytes) {
-			s.wait_serial = n.staged.roster.serial
+		if adopt, ok := node_complete(n, bytes); ok {
+			node_adopt(n, adopt)
+			if node_staged_is(n, adopt) {
+				s.wait_serial = n.staged.roster.serial
+			}
 		}
 		return .None
 	}
@@ -2521,13 +2522,13 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 			if run.kind == .Cell {
 				queue(s, first, run)
 			}
-			if alike == leaves && alike == len(slice.unique(keys)) && scope_signed(&n.store, row_scope(row)) && s.void_told[row] != void_mark(n) {
+			if alike == leaves && alike == len(slice.unique(keys)) && scope_signed(&n.store, row_scope(row)) && void_owed(s, row, held_seen(row, held)) {
 				push_row(s, row, first, peer = true)
 			}
 		}
 		for h in held {
 			if store_voided(&n.store, cell_key(row, h.slot, h.kind, h.stamp)) {
-				if s.void_told[row] != void_mark(n) {
+				if void_owed(s, row, held_seen(row, held)) {
 					push_row(s, row, first, peer = true)
 				}
 				break
@@ -2723,7 +2724,7 @@ emit_voids :: proc(s: ^Session, row: Id) {
 	for {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		c := void_next(&n.store, &scan) or_break
-		if c.body == nil {
+		if c.body == nil || void_moot(&n.store, &c) {
 			continue
 		}
 		emit_cell(s, &c)
@@ -2833,22 +2834,26 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		push_row(s, id, false, peer = true)
 	}
 	for id in voided {
-		if s.void_told[id] != void_mark(n) {
+		if void_owed(s, id) {
 			push_row(s, id, false, peer = true)
 		}
 	}
 }
 
 @(private, require_results)
-void_mark :: proc(n: ^Node) -> [2]u64 {
-	return {n.void_gen + 1, n.roster.serial}
+void_owed :: proc(s: ^Session, row: Id, held: Maybe(u64) = nil) -> bool {
+	n := s.node
+	if seen, ok := held.?; ok {
+		s.void_asked[row] = seen
+	}
+	return s.void_told[row] != {n.void_gen + 1, n.roster.serial, s.void_asked[row]}
 }
 
 @(private)
 cell_timely :: proc(s: ^Session, c: ^Cell, earlier: []Cell) -> bool {
 	ms := c.stamp.time >> 16
-	if ms <= s.node.now + LEAP_MS || ms > s.node.now + 2 * LEAP_MS || !cell_own(s, c) {
-		return ms <= s.node.now + 2 * LEAP_MS
+	if ms <= s.node.now + SKEW_MS || !cell_own(s, c) {
+		return ms <= s.node.now + LEAP_MS
 	}
 	return stamp_fits(s.node, c, earlier)
 }
@@ -2856,19 +2861,19 @@ cell_timely :: proc(s: ^Session, c: ^Cell, earlier: []Cell) -> bool {
 @(private)
 stamp_fits :: proc(n: ^Node, c: ^Cell, earlier: []Cell) -> bool {
 	ms := c.stamp.time >> 16
-	if ms <= n.now + LEAP_MS {
+	if ms <= n.now + SKEW_MS {
 		return true
 	}
-	if ms > n.now + 2 * LEAP_MS {
+	if ms > n.now + LEAP_MS {
 		return false
 	}
-	top := max(row_born(c.row), row_top(&n.store, c.row).time)
+	top := row_top(&n.store, c.row).time
 	for &e in earlier {
 		if e.row == c.row {
 			top = max(top, e.stamp.time)
 		}
 	}
-	return ms <= (top >> 16) + LEAD_MS
+	return ms <= (top >> 16) + 1
 }
 
 @(private)
@@ -3912,7 +3917,7 @@ run_task :: proc(s: ^Session, t: ^Task) {
 		if task.kind == .Row {
 			typing_owed(s, task.row)
 			if s.role != .Open && n.voids.root != 0 {
-				s.void_told[task.row] = void_mark(n)
+				s.void_told[task.row] = {n.void_gen + 1, n.roster.serial, s.void_asked[task.row]}
 			}
 		}
 	case .Fill:

@@ -60,7 +60,7 @@ sweep_forget :: proc(s: ^Sweep_Seed) {
 @(private)
 sweep_built :: proc() -> string {
 	return fmt.tprintf(
-		"-define:ZSP_SEGMENT=%d -define:ZSP_EXTENT=%d -define:ZSP_LOG_BLOCK=%d -define:ZSP_LOCAL_KEEP=%d -define:ZSP_QUIET_TAIL=%d -define:ZSP_GC_HOT=%d -define:ZSP_GC_DEAD=%d -define:ZSP_LOOSE=%d -define:ZSP_ALIKE=%d -define:ZSP_REDELETE_AFTER=%d -define:ZSP_CHECKPOINT_DIRTY=%d",
-		SEGMENT, EXTENT, LOG_BLOCK, LOCAL_KEEP, QUIET_TAIL, GC_HOT, GC_DEAD, LOOSE, ALIKE, REDELETE_AFTER, CHECKPOINT_DIRTY,
+		"-define:ZSP_SEGMENT=%d -define:ZSP_EXTENT=%d -define:ZSP_LOG_BLOCK=%d -define:ZSP_LOCAL_KEEP=%d -define:ZSP_QUIET_TAIL=%d -define:ZSP_GC_HOT=%d -define:ZSP_GC_DEAD=%d -define:ZSP_LOOSE=%d -define:ZSP_ALIKE=%d -define:ZSP_REDELETE_AFTER=%d -define:ZSP_CHECKPOINT_DIRTY=%d -define:ZSP_BOUND=%d",
+		SEGMENT, EXTENT, LOG_BLOCK, LOCAL_KEEP, QUIET_TAIL, GC_HOT, GC_DEAD, LOOSE, ALIKE, REDELETE_AFTER, CHECKPOINT_DIRTY, MAX_BOUND,
 	)
 }

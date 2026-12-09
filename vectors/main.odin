@@ -101,11 +101,12 @@ cells :: proc() {
 		w: [dynamic]byte
 		zsp.write_cell(&w, &open, false)
 		as := "zoe" if i == 6 else ""
-		number := u64(1700000000) << 32 | 1 if i == 7 else 0
+		number := zsp.Number{0x0123_4567_89ab_cdef, 1} if i == 7 else {}
 		_ = zsp.cell_seal(&k, &r, &c, 0, transmute([]byte)as, number)
 		numbered: [dynamic]byte
-		if number != 0 {
-			zsp.write_varint(&numbered, number)
+		if number != {} {
+			zsp.write_u64(&numbered, number.run)
+			zsp.write_varint(&numbered, u64(number.k))
 		}
 		s: [dynamic]byte
 		zsp.write_cell(&s, &c, false)

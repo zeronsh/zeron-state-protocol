@@ -4703,6 +4703,7 @@ sweep_2b_keyless_relay_poisoning_blocked :: proc(t: ^testing.T) {
 		w := make([dynamic]byte, context.temp_allocator)
 		append(&w, ..b.body[:n])
 		write_varint(&w, author)
+		write_u64(&w, 1)
 		write_varint(&w, intrinsics.atomic_add(&test_numbers, 1) + 1)
 		plain := make([dynamic]byte, context.temp_allocator)
 		write_bytes(&plain, nil)

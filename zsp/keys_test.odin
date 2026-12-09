@@ -593,7 +593,7 @@ test_numbers: u64
 
 @(private)
 test_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = nil) -> bool {
-	return cell_seal(k, r, c, epoch, as, intrinsics.atomic_add(&test_numbers, 1) + 1)
+	return cell_seal(k, r, c, epoch, as, Number{1, u32(intrinsics.atomic_add(&test_numbers, 1) + 1)})
 }
 
 @(private)
@@ -605,6 +605,6 @@ test_holding :: proc(d: ^Draft, held: ^[]Numbers) {
 test_number :: proc(r: ^Roster, c: ^Cell) -> []Numbers {
 	g, _ := cell_signing(roster_scope(r, row_scope(c.row)), c)
 	out := make([]Numbers, 1, context.temp_allocator)
-	out[0] = {g.number, g.number}
+	out[0] = {g.number.run, g.number.k, g.number.k}
 	return out
 }

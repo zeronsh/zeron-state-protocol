@@ -1866,7 +1866,6 @@ export class Client {
   }
 
   #readCells(r: codec.Reader, touched: Set<Stored>): void {
-    const most = Math.floor(this.#host.now()) + LEAD_MS;
     codec.varint(r);
     const buf = r.buf, len = r.len;
     let pos = r.pos;
@@ -1942,7 +1941,6 @@ export class Client {
       const time = u32At(c, 1) * 65536 + ((c.charCodeAt(5) << 8) | c.charCodeAt(6));
       const n = (c.charCodeAt(7) << 8) | c.charCodeAt(8);
       if (time > row.topMs || (time === row.topMs && n > row.topN)) (row.topMs = time), (row.topN = n);
-      this.#tick(time, n, most);
       if (saying) this.#said(id, c.slice(1, 17));
       if (author === undefined && !row.dead && !row.texts && tag % 64 !== GRAVE && slotOf(row, slot) === undefined) {
         setSlot(row, slot, c);
