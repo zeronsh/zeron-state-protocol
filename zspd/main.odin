@@ -242,7 +242,9 @@ said :: proc(err: host.Govern_Error, scope := "") -> bool {
 	case .Serial_Exhausted:
 		why = "the roster has changed as often as it can until its owners or admins next change: nothing was changed"
 	case .Too_Large:
-		why = "that would make a roster larger than one may be, as by ending a writer whose cells kept here are too many and too scattered to be named in one: nothing was changed"
+		why = "that would make a roster larger than one may be: nothing was changed"
+	case .Partial:
+		why = "a writer in a signed scope can be ended only by a full replica, which keeps every cell of theirs it has had, and the store here is not one: run this where a full replica of the space is kept; nothing was changed"
 	case .Unsound:
 		why = "that would make an unsound roster: only signed scopes may have readers who do not write"
 	case .Bad_Url:

@@ -451,6 +451,31 @@ for (const when of ["in the background", "as it is asked"] as const) {
 }
 
 {
+  const partial = await Node.open({ volume: new MemoryVolume(), module, full: false, log: () => {} });
+  const full = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
+  const other = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
+  for (const node of [partial, full]) {
+    node.create();
+    const signed = node.scope(true);
+    node.admit(other.key, 1);
+    node.admit(other.key, signed);
+    const grants = () => JSON.stringify([...node.members().find((m) => m.id === other.id)!.grants]);
+    const before = grants();
+    if (node === partial) {
+      assert.throws(() => node.revoke(other.key, signed), /only by a full replica/, "a partial node ended a writer in a signed scope");
+      assert.throws(() => node.admit(other.key, signed, {}), /only by a full replica/, "a partial node took a writer's Write in a signed scope");
+      assert.equal(grants(), before, "a partial node changed a writer's grants");
+      node.revoke(other.key, 1);
+      assert.notEqual(grants(), before, "and in a scope that is not signed it revokes as ever");
+    } else {
+      node.revoke(other.key, signed);
+      assert.notEqual(grants(), before, "a full node ended a writer in a signed scope");
+    }
+  }
+  for (const node of [partial, full, other]) await node.close();
+}
+
+{
   const node = await Node.open({ volume: new MemoryVolume(), module });
   const other = await Node.open({ volume: new MemoryVolume(), module });
   node.create();

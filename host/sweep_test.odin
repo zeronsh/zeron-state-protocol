@@ -60,9 +60,9 @@ sweep_forget :: proc(s: ^Sweep_Seed) {
 @(private = "file")
 sweep_built :: proc() -> string {
 	return fmt.tprintf(
-		"-define:ZSP_SEGMENT=%d -define:ZSP_EXTENT=%d -define:ZSP_LOG_BLOCK=%d -define:ZSP_LOCAL_KEEP=%d -define:ZSP_QUIET_TAIL=%d -define:ZSP_GC_HOT=%d -define:ZSP_GC_DEAD=%d -define:ZSP_LOOSE=%d -define:ZSP_ALIKE=%d -define:ZSP_REDELETE_AFTER=%d -define:ZSP_CHECKPOINT_DIRTY=%d -define:ODIN_NBIO_QUEUE_SIZE=%d",
+		"-define:ZSP_SEGMENT=%d -define:ZSP_EXTENT=%d -define:ZSP_LOG_BLOCK=%d -define:ZSP_LOCAL_KEEP=%d -define:ZSP_QUIET_TAIL=%d -define:ZSP_GC_HOT=%d -define:ZSP_GC_DEAD=%d -define:ZSP_LOOSE=%d -define:ZSP_ALIKE=%d -define:ZSP_REDELETE_AFTER=%d -define:ZSP_CHECKPOINT_DIRTY=%d -define:ZSP_BOUND=%d -define:ODIN_NBIO_QUEUE_SIZE=%d",
 		zsp.SEGMENT, zsp.EXTENT, zsp.LOG_BLOCK, zsp.LOCAL_KEEP, zsp.QUIET_TAIL, zsp.GC_HOT, zsp.GC_DEAD,
 		#config(ZSP_LOOSE, 128), #config(ZSP_ALIKE, 16),
-		zsp.REDELETE_AFTER, zsp.CHECKPOINT_DIRTY, #config(ODIN_NBIO_QUEUE_SIZE, 2048),
+		zsp.REDELETE_AFTER, zsp.CHECKPOINT_DIRTY, zsp.MAX_BOUND, #config(ODIN_NBIO_QUEUE_SIZE, 2048),
 	)
 }

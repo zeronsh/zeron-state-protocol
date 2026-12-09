@@ -1225,6 +1225,7 @@ NOT_OWNER :: -4
 UNSOUND :: -5
 NOT_TAKEN :: -6
 STORAGE :: -7
+PARTIAL :: -8
 
 @(export)
 govern :: proc "c" (op: Govern, size: int) -> int {
@@ -1326,6 +1327,9 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 		}
 	case .Relay:
 		append(&d.relays, zsp.Relay{key(b, 0), string(b[32:])})
+	}
+	if zsp.draft_ends_writer(&d) && !zsp.store_whole(&node.store) {
+		return PARTIAL
 	}
 	bytes, signed := zsp.roster_sign(&keys, keys.root, &d, context.temp_allocator)
 	if !signed {

@@ -2044,7 +2044,6 @@ function Client._on_cells(self: Client, r: codec.Reader)
 end
 
 function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: boolean })
-	local most = math.floor(self.host.now() * 1000) + LEAD_MS
 	codec.varint(r)
 	local buf, pos, len = r.buf, r.pos, r.len
 	local malformed = codec.Malformed
@@ -2146,7 +2145,6 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 		if ms > top_ms or (ms == top_ms and n > (into_top.top_n or 0)) then
 			into_top.top_ms, into_top.top_n = ms, n
 		end
-		self:_tick(ms, n, most)
 		if saying then
 			self:_said(id, string.sub(c, 2, 17))
 		end

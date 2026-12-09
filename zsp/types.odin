@@ -48,7 +48,7 @@ MAX_OPEN :: MAX_CELL - 192
 MAX_AS :: 64
 
 LEAP_MS :: 15 * 60 * 1000
-LEAD_MS :: 60 * 1000
+SKEW_MS :: 11 * 60 * 1000
 MAX_PLACES :: int(PLACE_LAST)
 
 @(require_results)

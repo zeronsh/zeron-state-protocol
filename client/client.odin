@@ -52,6 +52,8 @@ Stored :: struct {
 	editors: int,
 	asking:  ^Asked,
 	awaited: [dynamic]^Editor,
+	top_ms:  u64,
+	top_n:   u64,
 }
 
 @(private)
@@ -897,6 +899,9 @@ heard :: proc(c: ^Client, stamp: [16]byte) {
 	c.heard = stamp
 	ms := zsp.get_u64(stamp[:]) >> 16
 	n := zsp.get_u64(stamp[:]) & 0xffff
+	if most := now_ms() + LEAD_MS; ms > most {
+		ms, n = most, 0
+	}
 	if ms > c.clock_ms || (ms == c.clock_ms && n > c.clock_n) {
 		c.clock_ms, c.clock_n = ms, n
 	}
@@ -908,7 +913,7 @@ now_ms :: proc() -> u64 {
 }
 
 @(private)
-stamp :: proc(c: ^Client, now: u64 = 0) -> (s: [16]byte) {
+stamp :: proc(c: ^Client, now: u64 = 0, id: Maybe(Id) = nil) -> (s: [16]byte) {
 	ms := now if now != 0 else now_ms()
 	if ms > c.clock_ms {
 		c.clock_ms, c.clock_n = ms, 0
@@ -918,7 +923,28 @@ stamp :: proc(c: ^Client, now: u64 = 0) -> (s: [16]byte) {
 		c.clock_ms += 1
 		c.clock_n = 0
 	}
-	zsp.put_u64(s[:], c.clock_ms << 16 | c.clock_n)
+	at, n := c.clock_ms, c.clock_n
+	if id, rowed := id.?; rowed {
+		id := id
+		row := c.rows[id] or_else nil
+		floor_ms, floor_n := u64(0), u64(0)
+		if row != nil {
+			floor_ms, floor_n = row.top_ms, row.top_n + 1
+			if floor_n > 65535 {
+				floor_ms, floor_n = floor_ms + 1, 0
+			}
+		}
+		if born := u64(zsp.get_u32(id[4:])) * 1000; born > floor_ms {
+			floor_ms, floor_n = born, 0
+		}
+		if floor_ms > at || (floor_ms == at && floor_n > n) {
+			at, n = floor_ms, floor_n
+		}
+		if row != nil {
+			row.top_ms, row.top_n = at, n
+		}
+	}
+	zsp.put_u64(s[:], at << 16 | n)
 	crypto.rand_bytes(s[8:])
 	return
 }

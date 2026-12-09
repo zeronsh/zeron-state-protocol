@@ -1,15 +1,19 @@
 package zsp
 
 import "base:runtime"
+import "core:hash/xxhash"
 import "core:slice"
 
 @(private)
 VARIANT :: u64(2)
 
 @(private)
+VOIDS_MOST :: 2
+
+@(private)
 Signer :: struct {
 	author: u64,
-	number: u64,
+	number: Number,
 }
 
 @(private)
@@ -57,7 +61,7 @@ leaf_head :: proc(s: ^Store, key: Key, val: Print) -> (c: Cell, ok: bool) {
 	if clear > at.len {
 		return
 	}
-	c.body = log_bytes(s, at.off, min(at.len, clear + 20))
+	c.body = log_bytes(s, at.off, min(at.len, clear + 24))
 	return c, c.body != nil || at.len == 0
 }
 
@@ -69,12 +73,12 @@ leaf_signer :: proc(s: ^Store, key: Key, val: Print) -> (g: Signer, ok: bool) {
 
 @(private, require_results)
 number_key :: proc(g: Signer, c: ^Cell) -> Key {
-	return {u64(row_scope(c.row)) << 32 | g.author, g.number, u64(c.slot) << 8 | u64(c.kind), c.stamp.time, c.stamp.salt}
+	return {u64(row_scope(c.row)) << 32 | g.author, g.number.run, u64(g.number.k) << 16 | u64(c.slot) << 8 | u64(c.kind), c.stamp.time, c.stamp.salt}
 }
 
 @(private, require_results)
 number_cell_key :: proc(index: Key, val: Print) -> Key {
-	return cell_key({val[0], val[1]}, Slot(index[2] >> 8), Kind(index[2] & 0xff), {index[3], index[4]})
+	return cell_key({val[0], val[1]}, Slot(index[2] >> 8 & 0xff), Kind(index[2] & 0xff), {index[3], index[4]})
 }
 
 @(private, require_results)
@@ -119,6 +123,26 @@ store_voided :: proc(s: ^Store, key: Key) -> bool {
 	return false
 }
 
+@(private, require_results)
+void_moot :: proc(s: ^Store, c: ^Cell) -> bool {
+	if _, bounded := store_signer(s, c); bounded {
+		return false
+	}
+	if grave, ok := row_grave(s, c.row); ok && (c.kind != .Grave || !stamp_less(grave, c.stamp)) {
+		return true
+	}
+	return slot_refuses(s, c.row, c.slot, c.kind, c.stamp, c.body)
+}
+
+@(private, require_results)
+held_seen :: proc(row: Id, held: []Held) -> (seen: u64) {
+	for h in held {
+		key := cell_key(row, h.slot, h.kind, h.stamp)
+		seen += xxhash.XXH64(slice.to_bytes(key[:]))
+	}
+	return seen | 1
+}
+
 @(private)
 void_told :: proc(s: ^Store, row: Id) {
 	if s.void_stale != nil {
@@ -130,8 +154,8 @@ void_told :: proc(s: ^Store, row: Id) {
 number_kin :: proc(s: ^Store, c: ^Cell, g: Signer, key: Key) -> [dynamic]Kin {
 	out := make([dynamic]Kin, context.temp_allocator)
 	stale := make([dynamic]Key, context.temp_allocator)
-	lo := Key{u64(row_scope(c.row)) << 32 | g.author, g.number, 0, 0, 0}
-	hi := Key{lo[0], g.number + 1, 0, 0, 0} if g.number < max(u64) else Key{lo[0] + 1, 0, 0, 0, 0}
+	lo := Key{u64(row_scope(c.row)) << 32 | g.author, g.number.run, u64(g.number.k) << 16, 0, 0}
+	hi := Key{lo[0], lo[1], (u64(g.number.k) + 1) << 16, 0, 0}
 	add :: proc(s: ^Store, out: ^[dynamic]Kin, k: Key, v: Print, live: bool, c: ^Cell, kin: bool) {
 		for &x in out {
 			if x.key == k {
@@ -194,12 +218,13 @@ number_kin :: proc(s: ^Store, c: ^Cell, g: Signer, key: Key) -> [dynamic]Kin {
 }
 
 @(private)
-void_take :: proc(s: ^Store, key: Key, val: Print) {
+void_take :: proc(s: ^Store, key: Key, val: Print, keep := true) {
 	row := Id{key[0], key[1]}
 	s.void_gen += 1
 	before := row_places(s, row)
 	tree_delete(s, &s.cells, key)
-	if vk, free := void_slot(s, key); free {
+	vk, free := void_slot(s, key)
+	if keep && free {
 		tree_put(s, &s.voids, vk, val)
 	} else {
 		at := place_unpack(val)
@@ -233,28 +258,81 @@ void_slot :: proc(s: ^Store, key: Key) -> (Key, bool) {
 	return {}, false
 }
 
+@(private)
+Seat :: struct {
+	key:   Key,
+	val:   Print,
+	body:  []byte,
+	live:  bool,
+	fresh: bool,
+}
+
 @(private, require_results)
 number_clash :: proc(s: ^Store, c: ^Cell, key: Key, off: u64, g: Signer, kin: []Kin) -> bool {
-	void_told(s, c.row)
-	voids, twin := 0, false
+	seats := make([dynamic]Seat, context.temp_allocator)
 	for k in kin {
-		void_told(s, {k.key[0], k.key[1]})
-		if k.live {
-			void_take(s, k.key, k.val)
-		}
-		if !k.same {
-			voids += 1
-		}
-		twin ||= k.same
+		append(&seats, Seat{k.key, k.val, body_at(s, k.val), k.live, false})
 	}
-	if voids >= 2 && !twin {
-		return false
+	append(&seats, Seat{key, place_pack({off, len(c.body), c.kind}), c.body, false, true})
+	return number_seat(s, g, c, seats[:])
+}
+
+@(private, require_results)
+number_seat :: proc(s: ^Store, g: Signer, c: ^Cell, seats: []Seat, index := true) -> (kept: bool) {
+	slice.sort_by(seats, proc(a, b: Seat) -> bool {
+		x, y := a.key, b.key
+		x[2] &~= VARIANT
+		y[2] &~= VARIANT
+		if x != y {
+			return key_less(x, y)
+		}
+		return string(a.body) < string(b.body)
+	})
+	for seat, i in seats {
+		void_told(s, {seat.key[0], seat.key[1]})
+		switch {
+		case i < VOIDS_MOST:
+		case seat.live:
+			void_take(s, seat.key, seat.val, keep = false)
+		case !seat.fresh:
+			tree_delete(s, &s.voids, seat.key)
+			at := place_unpack(seat.val)
+			waste_add(s, at.off, at.len)
+			s.void_gen += 1
+		}
 	}
-	vk := void_slot(s, key) or_return
-	tree_put(s, &s.voids, vk, place_pack({off, len(c.body), c.kind}))
-	tree_put(s, &s.numbers, number_key(g, c), {c.row[0], c.row[1]})
-	s.void_gen += 1
-	return true
+	for seat in seats[:min(len(seats), VOIDS_MOST)] {
+		switch {
+		case seat.live:
+			void_take(s, seat.key, seat.val)
+		case seat.fresh:
+			vk := void_slot(s, seat.key) or_continue
+			tree_put(s, &s.voids, vk, seat.val)
+			if index {
+				tree_put(s, &s.numbers, number_key(g, c), {c.row[0], c.row[1]})
+			}
+			s.void_gen += 1
+			kept = true
+		}
+	}
+	return
+}
+
+@(private, require_results)
+void_rival :: proc(s: ^Store, c: ^Cell, key: Key, off: u64) -> bool {
+	seats := make([dynamic]Seat, context.temp_allocator)
+	for variant in ([]u64{0, VARIANT}) {
+		vk := key
+		vk[2] |= variant
+		if v, ok := tree_get(s, s.voids, vk); ok {
+			if body_same(s, v, c) {
+				return false
+			}
+			append(&seats, Seat{vk, v, body_at(s, v), false, false})
+		}
+	}
+	append(&seats, Seat{key, place_pack({off, len(c.body), c.kind}), c.body, false, true})
+	return number_seat(s, {}, c, seats[:], index = false)
 }
 
 @(private, require_results)
@@ -338,17 +416,16 @@ number_note :: proc(s: ^Store, key: Key, val: Print) {
 		return
 	}
 	kin := number_kin(s, &c, g, key)
+	tree_put(s, &s.numbers, number_key(g, &c), {c.row[0], c.row[1]})
 	if len(kin) == 0 {
-		tree_put(s, &s.numbers, number_key(g, &c), {c.row[0], c.row[1]})
 		return
 	}
-	void_take(s, key, val)
+	seats := make([dynamic]Seat, context.temp_allocator)
 	for k in kin {
-		if k.live {
-			void_take(s, k.key, k.val)
-		}
+		append(&seats, Seat{k.key, k.val, body_at(s, k.val), k.live, false})
 	}
-	tree_put(s, &s.numbers, number_key(g, &c), {c.row[0], c.row[1]})
+	append(&seats, Seat{key, val, c.body, true, false})
+	_ = number_seat(s, g, &c, seats[:])
 }
 
 @(private)
@@ -475,8 +552,8 @@ void_kin :: proc(s: ^Store, c: ^Cell) -> [dynamic]Cell {
 	if !ok || sg.author >= 1 << 32 {
 		return out
 	}
-	lo := Key{u64(info.id) << 32 | sg.author, sg.number, 0, 0, 0}
-	hi := Key{lo[0], sg.number + 1, 0, 0, 0} if sg.number < max(u64) else Key{lo[0] + 1, 0, 0, 0, 0}
+	lo := Key{u64(info.id) << 32 | sg.author, sg.number.run, u64(sg.number.k) << 16, 0, 0}
+	hi := Key{lo[0], lo[1], (u64(sg.number.k) + 1) << 16, 0, 0}
 	scan := tree_scan(s, s.numbers, lo, hi)
 	for leaf in tree_next(&scan) {
 		row := Id{leaf.val[0], leaf.val[1]}
@@ -585,10 +662,14 @@ void_twin :: proc(s: ^Store, c: ^Cell, key: Key, off: u64, held: Print) -> bool 
 
 @(require_results)
 row_top :: proc(s: ^Store, row: Id) -> (top: Stamp) {
-	scan := row_scan(s, row)
-	for leaf in tree_next(&scan) {
-		if stamp := (Stamp{leaf.key[3], leaf.key[4]}); stamp_less(top, stamp) {
-			top = stamp
+	end := Key{row[0], row[1], 256 << 8, 0, 0}
+	for lo := (Key{row[0], row[1], 0, 0, 0}); key_less(lo, end); {
+		scan := tree_scan(s, s.cells, lo, end)
+		leaf := tree_next(&scan) or_break
+		lo = {row[0], row[1], leaf.key[2] + 1, 0, 0}
+		last, ok := tree_select(s, s.cells, tree_prefix(s, s.cells, lo).count - 1)
+		if ok && stamp_less(top, Stamp{last[3], last[4]}) {
+			top = {last[3], last[4]}
 		}
 	}
 	return
@@ -602,7 +683,7 @@ store_numbers :: proc(s: ^Store, scope: Scope, author: u64, allocator := context
 	if info == nil || .Signed not_in info.flags {
 		return nil
 	}
-	numbers := make([dynamic]u64, context.temp_allocator)
+	numbers := make([dynamic]Number, context.temp_allocator)
 	scan := tree_scan(s, s.cells, scope_lo(scope), scope_hi(scope))
 	for leaf in tree_next(&scan) {
 		if leaf.key[3] < info.numbered {
@@ -610,18 +691,18 @@ store_numbers :: proc(s: ^Store, scope: Scope, author: u64, allocator := context
 		}
 		c := leaf_head(s, leaf.key, leaf.val) or_continue
 		g, ok := cell_signing(info, &c)
-		if ok && g.author == author && g.number != 0 {
+		if ok && g.author == author && number_sound(g.number) {
 			append(&numbers, g.number)
 		}
 	}
-	slice.sort(numbers[:])
+	slice.sort_by(numbers[:], proc(a, b: Number) -> bool {return a.run < b.run || (a.run == b.run && a.k < b.k)})
 	ranges := make([dynamic]Numbers, allocator)
 	for x in numbers {
-		if len(ranges) > 0 && x <= ranges[len(ranges) - 1].last + 1 {
-			ranges[len(ranges) - 1].last = max(ranges[len(ranges) - 1].last, x)
+		if n := len(ranges); n > 0 && ranges[n - 1].run == x.run && u64(x.k) <= u64(ranges[n - 1].last) + 1 {
+			ranges[n - 1].last = max(ranges[n - 1].last, x.k)
 			continue
 		}
-		append(&ranges, Numbers{x, x})
+		append(&ranges, Numbers{x.run, x.k, x.k})
 	}
 	return ranges[:]
 }

@@ -328,7 +328,7 @@ seal :: proc(c: ^Client, row: ^Stored, slot: u8) -> bool {
 	if ts == nil || ts.text == nil || ts.text.open == 0 {
 		return false
 	}
-	st := stamp(c)
+	st := stamp(c, 0, row.id)
 	body, ok := zsp.text_close(ts.text, as_stamp(st))
 	if !ok {
 		return false
