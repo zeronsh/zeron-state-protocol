@@ -205,7 +205,7 @@ local window = client:window({ scope = 1, list = "chat/42", table = Message }, f
 end)
 window.visible(first, last) -- as the user scrolls, either way, for ever
 
-client:write(1, function(change)
+client:write(1, function(change) -- one commit, which every window is shown whole (SPEC.md §8, Commits)
     id = change.insert(Message, "chat/42", os.time(), { author = "model" })
 end)
 local w = zsp.where
