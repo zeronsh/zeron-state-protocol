@@ -343,7 +343,7 @@ in one Cells frame. A sender cuts its Cells frames, and stops for a pipe or a wi
 carry several, and its size counts as a record would, so that what a receiver keeps of it is never more than a commit may be. So every
 replica keeps each commit it is sent as one record, wherever it came from, and passes it on in one frame in turn; and a client is handed
 each commit whole, and applies a Cells frame whole before it tells its application anything of it, so that no window of a client is
-ever shown part of one. An Author it must say first (above) it says before the frame, not within it.
+ever shown part of one, but where the paragraphs below say so. An Author it must say first (above) it says before the frame, not within it.
 
 A sender keeps of each cell only what is newest, so one behind by more than one commit may find that a later commit has overwritten
 a cell an earlier one wrote that it would send, or has written in a row the earlier one brings into view. It then sends the earlier
@@ -352,7 +352,10 @@ that it no longer holds, the first commit after those taken in so far that wrote
 stamp, or a grave in its row, or, for a piece or a bundle (which a bundle may take in), if none did, the last that wrote in its row;
 and for each row it brings into view, the last commit that wrote in that row. Each commit so taken in may in the same way take in
 more, and its receiver passes from one state the writer held to a later one. A cell sealed again since (§4) is still the commit's that
-wrote it, and goes with that commit. Before it sends them it needs room, in the window and in 64 KiB of what the host has yet to take,
+wrote it, and goes with that commit; sealing it again takes in nothing more. A sender counts each commit, here and when it sends one
+alone, as what of it it will send, as it now keeps it, which may be longer than it was written. Only a commit that sealing again has
+made longer than a commit may be (on a roster that does not extend the one held, its author's place in it may take a longer number)
+can come to more than one frame holds, and it is then cut. Before it sends them it needs room, in the window and in 64 KiB of what the host has yet to take,
 for all of them but the largest, which may go past as one commit may; a sender without that room waits for it, and sends no row owed
 (below) meanwhile, so that changes still go ahead of rows owed. Should they come to more than one frame holds, or to more than that
 room with nothing unsent or in flight, it sends the earlier commit alone instead, whole: what of it it still holds, and each row it

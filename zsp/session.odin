@@ -3795,6 +3795,15 @@ overwritten_by :: proc(r: ^Ring, at, from, last: u64) -> u64 {
 }
 
 @(private)
+sent_size :: proc(s: ^Session, it: ^Slotted, later: bool) -> int {
+	if !later {
+		return int(it.size)
+	}
+	v, held := tree_get(&s.node.store, s.node.cells, cell_key(it.row, it.slot, it.kind, it.stamp))
+	return record_cost(place_unpack(v).len) if held else 0
+}
+
+@(private)
 commit_end :: proc(r: ^Ring, at: u64) -> u64 {
 	ring := u64(len(r.items))
 	e := at
@@ -3859,8 +3868,8 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 		one, most := 0, 0
 		for i in a ..= z {
 			it := &r.items[i % ring]
-			if whole[it.row] || (seen[i - a] != 0 && it.origin != s.from) {
-				one += int(it.size)
+			if !it.again if whole[it.row] else seen[i - a] != 0 && it.origin != s.from {
+				one += sent_size(s, it, later)
 			}
 			if it.end || i == z {
 				size += one
@@ -3999,22 +4008,22 @@ emit_newer :: proc(s: ^Session, row: Id, from, to: u64, places: bool) {
 
 @(private)
 lag_rows :: proc(s: ^Session, from: u64) -> ^map[Id]u64 {
-	return lag_index(&s.lag.rows, &s.node.events, from, true, proc(it: ^Slotted) -> Id {return it.row})
+	return lag_index(&s.lag.rows, &s.node.events, from, proc(it: ^Slotted) -> Id {return it.row})
 }
 
 @(private)
 lag_keys :: proc(s: ^Session, from: u64) -> ^map[Key]u64 {
-	return lag_index(&s.lag.keys, &s.node.events, from, false, proc(it: ^Slotted) -> Key {return cell_key(it.row, it.slot, it.kind, it.stamp)})
+	return lag_index(&s.lag.keys, &s.node.events, from, proc(it: ^Slotted) -> Key {return cell_key(it.row, it.slot, it.kind, it.stamp)})
 }
 
 @(private)
-lag_index :: proc(l: ^Lag_Index($K), r: ^Ring, from: u64, again: bool, key: proc(it: ^Slotted) -> K) -> ^map[K]u64 {
+lag_index :: proc(l: ^Lag_Index($K), r: ^Ring, from: u64, key: proc(it: ^Slotted) -> K) -> ^map[K]u64 {
 	if !l.on || from < l.from || from - l.from > l.to - from {
 		clear(&l.at)
 		l.from, l.to, l.on = from, from, true
 	}
 	for i in max(l.to, r.first) ..< r.next {
-		if it := &r.items[i % u64(len(r.items))]; again || !it.again {
+		if it := &r.items[i % u64(len(r.items))]; !it.again {
 			l.at[key(it)] = i
 		}
 	}
