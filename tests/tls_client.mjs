@@ -520,7 +520,7 @@ function reachable(port) {
 }
 
 async function child(command, args, known) {
-  const p = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+  const p = spawn(command, args, { stdio: [known && process.platform === "win32" ? "ignore" : "pipe", "pipe", "pipe"] });
   let out = "";
   let said;
   const heard = new Promise((done) => (said = done));
