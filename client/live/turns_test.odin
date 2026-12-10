@@ -1,12 +1,9 @@
 package live
 
-import "core:log"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "core:sync"
 import "core:testing"
-import "core:thread"
 import "core:time"
 import zc "../"
 import "../../host"
@@ -53,93 +50,6 @@ slow_turn :: proc(data: rawptr, _: time.Duration) -> bool {
 	return host.host_turn((^host.Host)(data), 3 * time.Second)
 }
 
-@(private = "file")
-Looks :: struct {
-	loop:     asleep.Thread_Of,
-	since:    time.Tick,
-	waited:   time.Duration,
-	awaited:  bool,
-	round:    int,
-	over:     bool,
-	looks:    int,
-	asleep:   int,
-	unsaid:   int,
-	first_at: time.Duration,
-}
-
-@(private = "file")
-looks_begin :: proc(lk: ^Looks) -> ^thread.Thread {
-	lk.loop = asleep.this_thread()
-	return thread.create_and_start_with_poly_data(lk, proc(lk: ^Looks) {
-		asleep.look_first()
-		for !sync.atomic_load(&lk.over) {
-			time.sleep(time.Millisecond)
-			round := sync.atomic_load(&lk.round)
-			if !sync.atomic_load(&lk.awaited) {
-				continue
-			}
-			is_asleep, said := asleep.thread_asleep(lk.loop)
-			if !sync.atomic_load(&lk.awaited) || sync.atomic_load(&lk.round) != round {
-				continue
-			}
-			if !said {
-				sync.atomic_add(&lk.unsaid, 1)
-				continue
-			}
-			sync.atomic_add(&lk.looks, 1)
-			if is_asleep && sync.atomic_add(&lk.asleep, 1) == 0 {
-				sync.atomic_store(&lk.first_at, time.tick_since(time.Tick{sync.atomic_load(&lk.since._nsec)}))
-			}
-		}
-	}, init_context = context)
-}
-
-@(private = "file")
-looks_end :: proc(lk: ^Looks, looker: ^thread.Thread) {
-	sync.atomic_store(&lk.over, true)
-	thread.join(looker)
-	thread.destroy(looker)
-}
-
-@(private = "file")
-awaiting :: proc(lk: ^Looks) {
-	sync.atomic_add(&lk.round, 1)
-	sync.atomic_store(&lk.looks, 0)
-	sync.atomic_store(&lk.asleep, 0)
-	sync.atomic_store(&lk.unsaid, 0)
-	lk.waited, _ = asleep.waited_for_a_core()
-	sync.atomic_store(&lk.since._nsec, time.tick_now()._nsec)
-	sync.atomic_store(&lk.awaited, true)
-}
-
-@(private = "file")
-awaited_had :: proc(t: ^testing.T, lk: ^Looks, bound: time.Duration, what: string, loc := #caller_location) -> time.Duration {
-	took := time.tick_since(time.Tick{sync.atomic_load(&lk.since._nsec)})
-	sync.atomic_store(&lk.awaited, false)
-	waited, counted := asleep.waited_for_a_core()
-	if took < bound {
-		return took
-	}
-	looks, slept, unsaid := sync.atomic_load(&lk.looks), sync.atomic_load(&lk.asleep), sync.atomic_load(&lk.unsaid)
-	if counted {
-		waited -= lk.waited
-		if testing.expectf(t, took - waited < bound, "%s in %v, of which the loop's thread waited %v for a core, and the rest, %v, ran or slept (asleep at %d of %d looks): waiting for what it should not, a wake that never came or something it was blocked on (the disk, a lock)", what, took, waited, took - waited, slept, looks, loc = loc) {
-			log.infof("%s in %v, past %v: the loop's thread waited %v of it for a core", what, took, bound, waited)
-		}
-		return took
-	}
-	when !asleep.ASKS {
-		testing.expectf(t, false, "%s in %v: and nothing here can say whether the loop's thread slept meanwhile", what, took, loc = loc)
-		return took
-	}
-	ok := testing.expectf(t, slept == 0, "%s in %v: the loop's thread was found asleep %v on, by %d of %d looks: waiting for what it should not, a wake that never came or something it was blocked on (the disk, a lock)", what, took, sync.atomic_load(&lk.first_at), slept, looks, loc = loc)
-	ok &= testing.expectf(t, looks > 0, "%s in %v: and the system said nothing of the loop's thread meanwhile (asked %d times), to say whether it slept", what, took, unsaid, loc = loc)
-	if ok {
-		log.infof("%s in %v, past %v: the loop's thread was found awake by each of %d looks, woken and kept from a core", what, took, bound, looks)
-	}
-	return took
-}
-
 @(test)
 pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	q: testlog.Quiet
@@ -158,10 +68,10 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	zc.turn_with(second, slow_turn, &l.h)
 	testing.expect(t, zc.wait_ready(first, 10 * time.Second))
 	testing.expect(t, zc.wait_ready(second, 10 * time.Second))
-	lk := new(Looks)
+	lk := new(asleep.Looks)
 	defer free(lk)
-	looker := looks_begin(lk)
-	defer looks_end(lk, looker)
+	asleep.looks_begin(lk)
+	defer asleep.looks_end(lk)
 
 	_, err := zc.serve(first, 1, "echo", proc(_: rawptr, call: ^zc.Call, first: []byte) {
 		zc.call_send(call, first)
@@ -169,9 +79,11 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	})
 	testing.expect(t, err == "", err)
 	expect_flushed(t, first)
-	awaiting(lk)
+	asleep.awaiting(lk)
 	answer, fault, ok := zc.request(second, zc.me(first).id, 1, "echo", transmute([]byte)string("ping"), 10 * time.Second)
-	awaited_had(t, lk, 500 * time.Millisecond, "the answer came")
+	if in_time, late := asleep.awaited_within(lk, 500 * time.Millisecond, "the answer came"); !in_time {
+		testing.expect(t, in_time, late)
+	}
 	testing.expectf(t, ok && string(answer) == "ping", "no answer: %v", fault)
 	delete(answer)
 
@@ -189,13 +101,15 @@ pipes_say_all_a_turn_gives :: proc(t: ^testing.T) {
 	for quiet := time.tick_now(); time.tick_since(quiet) < 500 * time.Millisecond; {
 		host.host_turn(&l.h, 100 * time.Millisecond)
 	}
-	awaiting(lk)
+	asleep.awaiting(lk)
 	ok, err = zc.write(second, 1, proc(ch: ^zc.Change, _: rawptr) {
 		zc.insert(ch, Layout, "layout", 1, {{"panel", "left"}})
 	})
 	testing.expect(t, ok, err)
 	testing.expect(t, zc.wait_until(first, proc(data: rawptr) -> bool {return (^Seen)(data).rows == 1}, seen, 10 * time.Second))
-	awaited_had(t, lk, 50 * time.Millisecond, "the row showed")
+	if in_time, late := asleep.awaited_within(lk, 50 * time.Millisecond, "the row showed"); !in_time {
+		testing.expect(t, in_time, late)
+	}
 	zc.window_stop(w)
 
 	for c in ([]^zc.Client{first, second}) {
@@ -221,15 +135,18 @@ waiting_within_a_turn_turns_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, zc.wait_ready(b, 10 * time.Second))
 	Within :: struct {
 		b:        ^zc.Client,
+		lk:       asleep.Looks,
 		fired:    bool,
 		answered: bool,
-		took:     time.Duration,
+		had:      asleep.Had,
 		flushed:  bool,
 		why:      string,
 	}
 	x := new(Within)
 	defer free(x)
 	x.b = b
+	asleep.looks_begin(&x.lk)
+	defer asleep.looks_end(&x.lk)
 	a := zc.local_space(&l.h, ALL)
 	zc.on(a, .Status, proc(data: rawptr, a: ^zc.Client) {
 		x := (^Within)(data)
@@ -238,15 +155,17 @@ waiting_within_a_turn_turns_nothing :: proc(t: ^testing.T) {
 		}
 		x.fired = true
 		zc.drop_pipe(a)
-		start := time.tick_now()
+		asleep.awaiting(&x.lk)
 		got, _ := zc.fetch(x.b, {scope = 1, table = Layout, filter = zc.in_list("layout")}, time.Second)
-		x.took = time.tick_since(start)
+		x.had = asleep.awaited(&x.lk)
 		x.answered = got != nil && got.status == .Ready
 		x.flushed, x.why = zc.flushed(x.b, time.Second)
 	}, x)
 	testing.expect(t, zc.wait_until(a, proc(data: rawptr) -> bool {return (^Within)(data).fired}, x, 10 * time.Second))
 	testing.expect(t, !x.answered)
-	testing.expectf(t, x.took < 100 * time.Millisecond, "the wait within a turn took %v", x.took)
+	if in_time, late := asleep.within(x.had, 100 * time.Millisecond, "a fetch within a turn, of a second, gave up"); !in_time {
+		testing.expect(t, in_time, late)
+	}
 	testing.expect(t, !x.flushed && strings.contains(x.why, "nothing is given up"), x.why)
 	testing.expect(t, zc.wait_ready(a, 10 * time.Second))
 	got, err := zc.fetch(b, {scope = 1, table = Layout, filter = zc.in_list("layout")}, 10 * time.Second)
@@ -285,11 +204,16 @@ host_let_go_of_first :: proc(t: ^testing.T) {
 	}, told)
 	testing.expect(t, ok, err)
 	host.host_destroy(&l.h)
-	start := time.tick_now()
+	lk := new(asleep.Looks)
+	defer free(lk)
+	asleep.looks_begin(lk)
+	defer asleep.looks_end(lk)
+	asleep.awaiting(lk)
 	flushed, why := zc.flushed(c, time.Second)
-	took := time.tick_since(start)
+	if in_time, late := asleep.awaited_within(lk, 100 * time.Millisecond, "flushed, of a second, with no loop to wait on, gave up"); !in_time {
+		testing.expect(t, in_time, late)
+	}
 	testing.expect(t, !flushed)
-	testing.expectf(t, took < 100 * time.Millisecond, "flushed took %v, with no loop to wait on", took)
 	testing.expect(t, told.told && !told.out.ok, "the write was never told")
 	testing.expect(t, strings.contains(told.out.why, "the host went"), told.out.why)
 	testing.expect(t, !zc.turn(c))
@@ -318,11 +242,16 @@ host_stopped_waits_not :: proc(t: ^testing.T) {
 		zc.insert(ch, Layout, "layout", 1, {{"panel", "left"}})
 	})
 	testing.expect(t, ok, err)
-	start := time.tick_now()
+	lk := new(asleep.Looks)
+	defer free(lk)
+	asleep.looks_begin(lk)
+	defer asleep.looks_end(lk)
+	asleep.awaiting(lk)
 	flushed, _ := zc.flushed(c, time.Second)
-	took := time.tick_since(start)
+	if in_time, late := asleep.awaited_within(lk, 100 * time.Millisecond, "flushed, of a second, with the host stopped, gave up"); !in_time {
+		testing.expect(t, in_time, late)
+	}
 	testing.expect(t, !flushed)
-	testing.expectf(t, took < 100 * time.Millisecond, "flushed took %v, with the host stopped", took)
 	testing.expect(t, !zc.turn(c))
 	testing.expect(t, !host.host_turn(&l.h, 0))
 	zc.destroy(c)
@@ -428,24 +357,29 @@ two_hosts_one_thread :: proc(t: ^testing.T) {
 	testing.expect(t, zc.wait_ready(c1, 10 * time.Second))
 	testing.expect(t, zc.wait_ready(c2, 10 * time.Second))
 	Within :: struct {
+		t:        ^testing.T,
 		c2:       ^zc.Client,
+		lk:       asleep.Looks,
 		armed:    bool,
 		told:     int,
 		answered: int,
-		longest:  time.Duration,
 	}
 	x := new(Within)
 	defer free(x)
-	x.c2 = c2
+	x.t, x.c2 = t, c2
+	asleep.looks_begin(&x.lk)
+	defer asleep.looks_end(&x.lk)
 	w := zc.window(c1, {scope = 1, list = "layout", table = Layout}, proc(data: rawptr, _: ^zc.State) {
 		x := (^Within)(data)
 		if !x.armed {
 			return
 		}
 		x.told += 1
-		start := time.tick_now()
+		asleep.awaiting(&x.lk)
 		got, _ := zc.fetch(x.c2, {scope = 1, table = Layout, filter = zc.in_list("layout")}, time.Second)
-		x.longest = max(x.longest, time.tick_since(start))
+		if in_time, late := asleep.awaited_within(&x.lk, 100 * time.Millisecond, "a fetch within a turn of another host, of a second, gave up"); !in_time {
+			testing.expect(x.t, in_time, late)
+		}
 		if got != nil && got.status == .Ready {
 			x.answered += 1
 		}
@@ -464,7 +398,6 @@ two_hosts_one_thread :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, x.told > 0, "the window was never told")
 	testing.expectf(t, x.answered == 0, "%d fetches within a turn of another host turned the loop again", x.answered)
-	testing.expectf(t, x.longest < 100 * time.Millisecond, "a wait within a turn took %v", x.longest)
 	zc.window_stop(w)
 	for c in ([]^zc.Client{c1, c2}) {
 		zc.close(c)

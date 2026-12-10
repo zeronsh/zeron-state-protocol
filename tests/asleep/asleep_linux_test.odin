@@ -37,10 +37,10 @@ says_how_long_a_thread_waited_for_a_core :: proc(t: ^testing.T) {
 	for !sync.atomic_load(&o.ready) {
 		thread.yield()
 	}
-	before, said := waited_for_a_core()
+	before, said := waited_for_a_core(this_thread())
 	testing.expect(t, said, "the system did not say how long this thread waited for a core")
 	for start := time.tick_now(); time.tick_since(start) < 200 * time.Millisecond; {}
-	after, _ := waited_for_a_core()
+	after, _ := waited_for_a_core(this_thread())
 	sync.atomic_store(&o.done, true)
 	thread.join(other)
 	thread.destroy(other)

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { MemoryVolume } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
 import { Node } from "../src/node.ts";
+import { ticker } from "./control.ts";
 
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
@@ -112,12 +113,14 @@ await test(async () => {
   const node = await device(Socket);
   for (let i = 0; i < 3000 && seen.made < 5; i++) await sleep(5);
   assert.equal(seen.made, 5, "not dialled a fifth time in 15 s");
+  const control = ticker();
   const dialled = performance.now();
   node.setCredential("another");
   const before = seen.made;
-  for (let i = 0; i < 400 && seen.made === before; i++) await sleep(5);
+  for (; seen.made === before && performance.now() - dialled < 15000; ) await sleep(5);
   const took = performance.now() - dialled;
-  assert(seen.made > before && took < 2000, `a credential changed as a dial was on its way, refused after, was dialled for ${seen.made > before ? `${took.toFixed(0)} ms` : "not in 2 s"} on`);
+  const late = control.stop();
+  assert(seen.made > before && took - late < 2000, `a credential changed as a dial was on its way, refused after, was dialled for ${seen.made > before ? `${took.toFixed(0)} ms` : "not in 15 s"} on (timer ${late.toFixed(0)} ms late)`);
   await node.close();
   console.log(`ok   a credential changed as a dial is on its way, refused after, is dialled for ${took.toFixed(0)} ms on`);
 });

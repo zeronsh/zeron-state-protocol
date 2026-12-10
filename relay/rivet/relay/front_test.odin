@@ -12,6 +12,7 @@ import "core:time"
 import "libs:odinlibs/async"
 import "libs:rivet"
 import "libs:zsp/zsp"
+import "../../../tests/asleep"
 import "../../../tests/testlog"
 
 @(private = "file")
@@ -368,17 +369,25 @@ front_accept_waits_out_failures_and_ends_when_cancelled :: proc(t: ^testing.T) {
 		accepted, _ := async.chan_make(Accepted, 1, context.temp_allocator)
 		defer async.chan_destroy(accepted)
 		acceptor := async.go(front_accept, f, accepted)
-		async.sleep(300 * time.Millisecond)
+		for start := time.tick_now(); !testlog.heard(&q, "trying again in 1000 ms") && time.tick_since(start) < TEST_DEADLINE; {
+			async.sleep(10 * time.Millisecond)
+		}
 		testing.expect(t, !async.chan_is_closed(accepted), "a failure is no end")
 		said := testlog.kept(&q)
-		testing.expectf(t, strings.count(said, "accept failed") == 1, "%s", said)
-		began := time.tick_now()
+		testing.expectf(t, strings.count(said, "accept failed") == 2 && strings.contains(said, "trying again in 10 ms") && strings.contains(said, "trying again in 1000 ms"), "said once as it began to wait, and once at the longest wait: %s", said)
+		lk := new(asleep.Looks)
+		defer free(lk)
+		asleep.looks_begin(lk)
+		defer asleep.looks_end(lk)
+		asleep.awaiting(lk)
 		async.cancel(acceptor)
 		async.await(acceptor)
-		testing.expectf(t, time.tick_since(began) < 100 * time.Millisecond, "ended in %v", time.tick_since(began))
+		if in_time, late := asleep.awaited_within(lk, 100 * time.Millisecond, "the acceptor, cancelled in a wait of a second, ended"); !in_time {
+			testing.expect(t, in_time, late)
+		}
 		testing.expect(t, async.chan_is_closed(accepted))
 		return true
-	}, t)
+	}, t, async.Options{loops = 1})
 	testing.expect(t, err == nil && result)
 }
 

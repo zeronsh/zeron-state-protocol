@@ -470,37 +470,61 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	heard: testlog.Quiet
 	defer testlog.destroy(&heard)
 	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
-	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
-	far := make([]^nbio.Operation, RING, context.temp_allocator)
-	for &op in far {
-		op = nbio.timeout_poly(10 * time.Second, &op, forget)
+	filling, ferr := nbio.create_udp_socket(.IP4)
+	socket, err := nbio.create_udp_socket(.IP4)
+	if !testing.expect(t, ferr == nil && err == nil && net.bind(filling, {net.IP4_Loopback, 0}) == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
 	}
-	Near :: struct {
-		due, fired: time.Time,
+	defer net.close(filling)
+	defer net.close(socket)
+	FAR :: 10 * time.Second
+	Fired :: struct {
+		far, near, timed_out, far_before_near: int,
 	}
-	near: [100]Near
-	left := len(near)
+	f: Fired
+	far: ^nbio.Operation
+	far = nbio.timeout_poly2(FAR, &f, &far, proc(_: ^nbio.Operation, f: ^Fired, far: ^^nbio.Operation) {
+		f.far += 1
+		far^ = nil
+	})
+	room := make([]^nbio.Operation, 1 << 16, context.temp_allocator)
+	made := 0
+	fbuf: [1]byte
+	for ; LOOP_HOLDS_BACK && !loop_held_back() && made < len(room); made += 1 {
+		room[made] = nbio.recv_poly(filling, {fbuf[:]}, &room[made], forget, timeout = FILLING_TIMEOUT)
+	}
+	full := room[:made]
+	testing.expectf(t, !LOOP_HOLDS_BACK || loop_held_back(), "%d reads made, and none held back", made)
+	NEAR :: 100
+	near: [NEAR]^nbio.Operation
+	buf: [1]byte
 	for &n in near {
-		n.due = time.time_add(time.now(), 10 * time.Millisecond)
-		nbio.timeout_poly2(10 * time.Millisecond, &n, &left, proc(_: ^nbio.Operation, n: ^Near, left: ^int) {
-			n.fired = time.now()
-			left^ -= 1
-		})
+		n = nbio.recv_poly2(socket, {buf[:]}, &f, &n, proc(op: ^nbio.Operation, f: ^Fired, n: ^^nbio.Operation) {
+			n^ = nil
+			f.near += 1
+			f.timed_out += int(op.recv.err == nbio.UDP_Recv_Error.Timeout)
+			f.far_before_near = max(f.far_before_near, f.far)
+		}, timeout = 10 * time.Millisecond)
 	}
-	control := control_start()
-	for start := time.tick_now(); left > 0 && time.tick_since(start) < 2 * time.Second; {
-		testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
+	for start := time.tick_now(); f.near < NEAR && time.tick_since(start) < 3 * FAR; {
+		testing.expect(t, nbio.tick(3 * FAR) == nil)
 	}
 	said := testlog.kept(&heard)
-	for op in far {
-		nbio.remove(op)
+	for op in near {
+		if op != nil {
+			nbio.remove(op)
+		}
 	}
-	late := make([]time.Duration, len(near), context.temp_allocator)
-	for n, i in near {
-		late[i] = time.diff(n.due, n.fired)
+	for op in full {
+		if op != nil {
+			nbio.remove(op)
+		}
 	}
-	saw := control_stop(control)
-	testing.expectf(t, left == 0 && median(late) < saw.median + saw.queued + LATE_BY_MEDIAN, "%d timeouts of 10 ms, made beside %d of 10 s, %d never fired, the rest %v late at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v", len(near), RING, left, median(late), saw.median, saw.worst, saw.queued)
+	if far != nil {
+		nbio.remove(far)
+	}
+	testing.expectf(t, f.near == NEAR && f.timed_out == NEAR, "of %d reads of 10 ms, made with the loop's room full (%d reads), %d ended, %d timed out", NEAR, len(full), f.near, f.timed_out)
+	testing.expectf(t, f.far_before_near == 0, "%d reads of 10 ms, made with the loop's room full, timed out only after a timeout of %v: held for want of room until something else came", NEAR, FAR)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
 
@@ -699,14 +723,20 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 
 	Other :: struct {
 		loop:              ^nbio.Event_Loop,
+		lk:                asleep.Looks,
 		stage, done:       int,
-		woken, asked:      time.Tick,
+		asked:             time.Tick,
 		fired:             time.Tick,
+		late:              asleep.Had,
 		chained, followed: bool,
 	}
-	o := Other{loop = nbio.current_thread_event_loop()}
+	o := new(Other)
+	defer free(o)
+	o.loop = nbio.current_thread_event_loop()
+	asleep.looks_begin(&o.lk)
+	defer asleep.looks_end(&o.lk)
 	ASKED :: 30 * time.Millisecond
-	other := thread.create_and_start_with_poly_data(&o, proc(o: ^Other) {
+	other := thread.create_and_start_with_poly_data(o, proc(o: ^Other) {
 		raise_for_timing()
 		until :: proc(o: ^Other, done: int) {
 			for last := time.tick_now(); sync.atomic_load(&o.done) < done; {
@@ -718,13 +748,15 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 			}
 		}
 		time.sleep(100 * time.Millisecond)
-		o.woken = time.tick_now()
+		asleep.awaiting(&o.lk)
 		sync.atomic_store(&o.stage, 1)
 		nbio.wake_up(o.loop)
 		until(o, 1)
 		time.sleep(100 * time.Millisecond)
+		asleep.awaiting(&o.lk, after = ASKED)
 		o.asked = time.tick_now()
 		nbio.timeout_poly(ASKED, o, proc(_: ^nbio.Operation, o: ^Other) {
+			o.late = asleep.awaited(&o.lk)
 			o.fired = time.tick_now()
 			nbio.timeout_poly(0, o, proc(_: ^nbio.Operation, o: ^Other) {o.followed = true})
 			o.chained = true
@@ -735,23 +767,31 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 	for sync.atomic_load(&o.stage) == 0 && time.tick_since(start) < 5 * time.Second {
 		testing.expect(t, nbio.tick() == nil)
 	}
-	woke := time.tick_now()
+	woke := asleep.awaited(&o.lk)
 	sync.atomic_store(&o.done, 1)
 	for !o.chained && time.tick_since(start) < 10 * time.Second {
 		testing.expect(t, nbio.tick() == nil)
 	}
-	start = time.tick_now()
-	for !o.followed && time.tick_since(start) < 5 * time.Second {
+	asleep.awaiting(&o.lk)
+	for start = time.tick_now(); !o.followed && time.tick_since(start) < 5 * time.Second; {
 		testing.expect(t, nbio.tick() == nil)
 	}
-	followed := time.tick_since(start)
+	followed := asleep.awaited(&o.lk)
 	sync.atomic_store(&o.done, 2)
 	thread.join(other)
 	thread.destroy(other)
-	testing.expectf(t, time.tick_diff(o.woken, woke) < 50 * time.Millisecond, "a loop with nothing under way woke %v after another thread woke it", time.tick_diff(o.woken, woke))
-	fired := time.tick_diff(o.asked, o.fired) - ASKED
-	testing.expectf(t, o.chained && fired >= 0 && fired < 50 * time.Millisecond, "a timeout of %v asked for from another thread, with nothing under way, fired %v late", ASKED, fired)
-	testing.expectf(t, o.followed && followed < 50 * time.Millisecond, "what a callback queued, with nothing else under way, was called back after %v", followed)
+	testing.expect(t, sync.atomic_load(&o.stage) == 1, "a loop with nothing under way was never woken by another thread")
+	if in_time, late := asleep.within(woke, 50 * time.Millisecond, "a loop with nothing under way woke, after another thread woke it,"); !in_time {
+		testing.expect(t, in_time, late)
+	}
+	testing.expectf(t, o.chained && time.tick_diff(o.asked, o.fired) >= ASKED, "a timeout of %v asked for from another thread, with nothing under way, fired %v early", ASKED, ASKED - time.tick_diff(o.asked, o.fired))
+	if in_time, late := asleep.within(o.late, ASKED + 50 * time.Millisecond, "a timeout of 30 ms asked for from another thread, with nothing under way, fired"); !in_time {
+		testing.expect(t, in_time, late)
+	}
+	testing.expect(t, o.followed, "what a callback queued, with nothing else under way, was never called back")
+	if in_time, late := asleep.within(followed, 50 * time.Millisecond, "what a callback queued, with nothing else under way, was called back"); !in_time {
+		testing.expect(t, in_time, late)
+	}
 }
 
 @(test)
@@ -769,20 +809,28 @@ loop_keeps_a_wake_sent_before_it_sleeps :: proc(t: ^testing.T) {
 	g := Guard{loop = nbio.current_thread_event_loop()}
 	guard := thread.create_and_start_with_poly_data(&g, proc(g: ^Guard) {
 		for !sync.atomic_load(&g.done) {
-			time.sleep(100 * time.Millisecond)
+			for slept := 0; slept < 100 && !sync.atomic_load(&g.done); slept += 1 {
+				time.sleep(10 * time.Millisecond)
+			}
 			nbio.wake_up(g.loop)
 		}
 	}, init_context = context)
 	waker := thread.create_and_start_with_poly_data(g.loop, proc(loop: ^nbio.Event_Loop) {nbio.wake_up(loop)})
 	thread.join(waker)
 	thread.destroy(waker)
-	start := time.tick_now()
+	lk := new(asleep.Looks)
+	defer free(lk)
+	asleep.looks_begin(lk)
+	defer asleep.looks_end(lk)
+	asleep.awaiting(lk)
 	testing.expect(t, nbio.tick() == nil)
-	took := time.tick_since(start)
+	took := asleep.awaited(lk)
 	sync.atomic_store(&g.done, true)
 	thread.join(guard)
 	thread.destroy(guard)
-	testing.expectf(t, took < 50 * time.Millisecond, "a tick with nothing under way, woken before it began, returned after %v", took)
+	if in_time, late := asleep.within(took, 50 * time.Millisecond, "a tick with nothing under way, woken before it began, returned"); !in_time {
+		testing.expect(t, in_time, late)
+	}
 }
 
 @(test)
@@ -852,13 +900,12 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 			since = time.tick_now()
 		}
 	}, init_context = context)
-	start := time.tick_now()
 	for i in 0 ..< N {
-		for !sync.atomic_exchange(&s.said, false) {
+		for since := time.tick_now(); !sync.atomic_exchange(&s.said, false); {
 			sync.atomic_store(&s.ticking, true)
 			err := nbio.tick()
 			sync.atomic_store(&s.ticking, false)
-			if err != nil || time.tick_since(start) > 60 * time.Second {
+			if err != nil || time.tick_since(since) > 60 * time.Second {
 				sync.atomic_store(&s.failed, true)
 				break
 			}
@@ -873,7 +920,7 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 	thread.destroy(sayer)
 	thread.join(guard)
 	thread.destroy(guard)
-	testing.expectf(t, !s.failed && s.seen == N, "the loop saw %d of %d said", s.seen, N)
+	testing.expectf(t, !s.failed && s.seen == N, "the loop saw %d of %d said, a round unseen for a minute", s.seen, N)
 	testing.expectf(t, s.lost == 0, "%d of %d wakes were lost: the loop's thread asleep in its tick 100 ms after the wake was sent, until another came", s.lost, N)
 	testing.expectf(t, s.unsaid == 0, "%d times the system would not say whether the loop's thread was asleep", s.unsaid)
 	if s.late > 0 {
@@ -913,19 +960,29 @@ host_with_nothing_under_way_sleeps :: proc(t: ^testing.T) {
 	used := thread_cpu() - cpu
 	testing.expectf(t, turns <= 20 && used < 20 * time.Millisecond, "an idle host turned %d times in a second of turns of 100 ms, in %v of CPU", turns, used)
 	Stop :: struct {
-		h:  ^Host,
-		at: time.Tick,
+		h:       ^Host,
+		lk:      asleep.Looks,
+		stopped: bool,
 	}
-	s := Stop{h = h}
-	stopper := thread.create_and_start_with_poly_data(&s, proc(s: ^Stop) {
+	s := new(Stop)
+	defer free(s)
+	s.h = h
+	asleep.looks_begin(&s.lk)
+	defer asleep.looks_end(&s.lk)
+	stopper := thread.create_and_start_with_poly_data(s, proc(s: ^Stop) {
 		time.sleep(100 * time.Millisecond)
-		s.at = time.tick_now()
+		asleep.awaiting(&s.lk)
+		sync.atomic_store(&s.stopped, true)
 		host_stop(s.h)
 	}, init_context = context)
 	for start := time.tick_now(); time.tick_since(start) < 5 * time.Second && host_turn(h, 2 * time.Second); {
 	}
-	ended := time.tick_now()
+	ended := asleep.awaited(&s.lk)
 	thread.join(stopper)
 	thread.destroy(stopper)
-	testing.expectf(t, time.tick_diff(s.at, ended) < 50 * time.Millisecond, "an idle host's turn ended %v after it was stopped from another thread", time.tick_diff(s.at, ended))
+	if testing.expect(t, s.stopped, "an idle host's turns ended before it was stopped") {
+		if in_time, late := asleep.within(ended, 50 * time.Millisecond, "an idle host's turn ended, after it was stopped from another thread,"); !in_time {
+			testing.expect(t, in_time, late)
+		}
+	}
 }
