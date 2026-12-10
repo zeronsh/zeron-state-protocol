@@ -187,23 +187,6 @@ limits :: proc "c" (budget, most: f64) {
 }
 
 @(export)
-now_held :: proc "c" (id: u32) -> f64 {
-	context = runtime.default_context()
-	c, ok := conns[id]
-	if !ok {
-		return -1
-	}
-	return f64(rc.handed(c)) * 1e9 + f64(rc.waiting(c))
-}
-
-@(export)
-now_allowed :: proc "c" (id: u32) -> int {
-	context = runtime.default_context()
-	c, ok := conns[id]
-	return 0 if !ok else rc.allowance(c)
-}
-
-@(export)
 most_held :: proc "c" () -> int {
 	return held_most
 }
