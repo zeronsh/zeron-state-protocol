@@ -60,8 +60,11 @@ be reused; because the salt is drawn anew from the operating system, even a fork
 above 2⁶³ are invalid. A stamp more than fifteen minutes ahead of the receiver's clock ends the session with *clock*: one of the two is wrong by
 more than can be allowed for, and dialling again will do once they agree. One more than eleven minutes ahead from its own writer, a local
 client or, in a signed scope, the peer whose device is its author, unless it is no more than a millisecond later than the latest cell of
-its row the receiver holds, or than one before it in the same Cells, is not yet taken: the receiver leaves that Cells, and all that comes
-after it on the session, untaken, and saying none of it taken (§8), until its own clock has come near enough, and ends nothing for it. An
+its row the receiver holds, or than one before it in the same Cells, is early: the receiver takes nothing of that Cells, sets it aside
+whole and reads on, and looks at it again only once its own clock has reached the latest such stamp in it less eleven minutes, when it
+takes it whole, those it set aside in the order sent; it says taken (§8) nothing sent at or after the first it holds aside, and ends nothing
+for it. What it sets aside has come, for Took; it sets aside at most 16 MiB a session, and an early Cells past that it leaves where
+it is, reading no further and saying it has not come, until its clock lets it take it. An
 honest writer goes further ahead than its clock only to follow a row, or its scope's floor, and one whose clock is ahead waits rather than
 lose its session. The four minutes between are for whoever carries it on: a peer whose clock is up to four minutes behind, or a node of the
 first version (§3), takes whatever its writer's peer took. A node holds what it writes itself to the same. **Nothing is older than its row**: a cell whose time is before the first
@@ -468,7 +471,11 @@ the commit and the rest ahead of it, cut as a row owed is. If later commits have
 wrote that still stand go with the commit too; but should those places and what of the commit it still holds come to more than one
 frame holds, they go ahead of it instead, so that its receiver may hold a later commit's place before the commit. It may send so
 each commit it looked through to find this. Until it has sent the later commits, then, its receiver may hold an earlier commit without
-what they overwrote, or part of one of them.
+what they overwrote, or part of one of them. A node sends each commit it made itself, by its own write or a local client's, in a frame
+of its own, with none of another writer's; where a later commit is taken in with it as above, what that takes in goes in that frame too.
+Its own cells in a signed scope sent apart from a commit, rows sent whole or answers to a Want, go a row to a frame, with no other
+writer's. A frame set aside as early (§1) so holds back only its writer's own commit or row; commits carried from other writers may
+share a frame.
 
 What this does not cover is said where it is not so. A row a watch is owed, to bring it level, is sent as it stands, not as committed:
 what fills a watch before its Synced, what a restart sends again, and what comparing finds one side lacks (§9, §10), so that a replica
