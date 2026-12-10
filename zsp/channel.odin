@@ -24,6 +24,7 @@ Channel :: struct {
 @(require_results)
 x25519_public :: proc(secret: Key32) -> (public: Key32) {
 	secret := secret
+	defer crypto.zero_explicit(&secret, size_of(secret))
 	x25519.scalarmult_basepoint(public[:], secret[:])
 	return
 }
@@ -31,6 +32,7 @@ x25519_public :: proc(secret: Key32) -> (public: Key32) {
 @(require_results)
 x25519_shared :: proc(secret, public: Key32) -> (shared: Key32, ok: bool) {
 	secret, public := secret, public
+	defer crypto.zero_explicit(&secret, size_of(secret))
 	x25519.scalarmult(shared[:], secret[:], public[:])
 	ok = crypto.is_zero_constant_time(shared[:]) == 0
 	return
@@ -75,7 +77,11 @@ handshake_mix_hash :: proc(h: ^Handshake, data: []byte) {
 
 @(private)
 handshake_mix_dh :: proc(h: ^Handshake, secret, public: Key32) -> bool {
-	shared := x25519_shared(secret, public) or_return
+	shared, ok := x25519_shared(secret, public)
+	defer crypto.zero_explicit(&shared, size_of(shared))
+	if !ok {
+		return false
+	}
 	h.chain, h.key = handshake_hkdf(h, shared[:])
 	h.n = 0
 	return true
@@ -84,6 +90,7 @@ handshake_mix_dh :: proc(h: ^Handshake, secret, public: Key32) -> bool {
 @(private)
 handshake_hkdf :: proc(h: ^Handshake, input: []byte) -> (a, b: Key32) {
 	prk := hmac256(h.chain[:], input)
+	defer crypto.zero_explicit(&prk, size_of(prk))
 	a = hmac256(prk[:], {1})
 	b = hmac256(prk[:], a[:], {2})
 	return
@@ -141,6 +148,7 @@ handshake_finish :: proc(h: ^Handshake, second: []byte, peer: Key32) -> (c: Chan
 		return
 	}
 	h := h^
+	defer crypto.zero_explicit(&h, size_of(h))
 	re: Key32
 	copy(re[:], second)
 	handshake_mix_hash(&h, re[:])
