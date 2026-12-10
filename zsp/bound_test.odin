@@ -873,6 +873,146 @@ a_borrowed_number_stays_void_once_its_writer_may_write_again :: proc(t: ^testing
 }
 
 @(test)
+a_value_released_over_a_bundle_takes_its_key_as_it_would_arriving :: proc(t: ^testing.T) {
+	state := seeded(9806)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64)
+	defer sim_destroy(&s)
+	bound_world(&s)
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	row := bound_put(&s, c, "bundled")
+	other := bound_put(&s, c, "lent")
+	body := []byte{1, 2, 3, 4}
+	first := node_stamp_row(&c.node, row)
+	testing.expect(t, node_write(&c.node, {{row, DATA + 1, .Piece, first, clone_bytes(body)}}))
+	named := make([dynamic]byte, context.temp_allocator)
+	write_u32(&named, 1)
+	write_stamp(&named, first)
+	write_stamp(&named, first)
+	write_u64(&named, 0)
+	write_bytes(&named, body)
+	shared := node_stamp_row(&c.node, row)
+	testing.expect(t, node_write(&c.node, {{row, DATA + 1, .Bundle, shared, named[:]}}))
+	sim_settle(&s)
+	bundle, held := store_cell(&a.node.store, row, DATA + 1, .Bundle, shared)
+	testing.expect(t, held)
+	if !held {
+		return
+	}
+	bundle.body = clone_bytes(bundle.body)
+	lent := bound_value(a, other)
+	bound_tick(&s, 1000)
+	testing.expect(t, bound_demote(&s, a, c))
+	sim_settle(&s)
+	value, made := bound_forge(c, row, DATA + 1, .Value, shared, transmute([]byte)string("over the bundle"), bound_number(a, lent))
+	testing.expect(t, made && cell_lawful(&a.node.roster, &value) && cell_authentic(&a.node.roster, &value))
+	sim_cut(&s, bound_link(&s, 1, 3))
+	_ = node_commit(&a.node, {value}, nil)
+	sim_settle(&s)
+	testing.expect(t, bound_holds(a, bundle) && !bound_holds(a, value) && !bound_holds(a, lent))
+	testing.expect(t, bound_holds(b, bundle) && bound_holds(b, lent))
+	bound_tick(&s, 1000)
+	d := node_draft(&a.node)
+	draft_grant(&d, c.keys.device, c.keys.signer, 2, {.Write})
+	bytes, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	testing.expect(t, ok && node_adopt(&a.node, bytes) && node_adopt(&b.node, bytes))
+	sim_settle(&s)
+	testing.expect(t, !author_bounded(&a.node.roster, 2, 2) && !author_bounded(&b.node.roster, 2, 2))
+	_ = node_commit(&b.node, {value}, nil)
+	testing.expect(t, bound_holds(b, value) && !bound_holds(b, bundle))
+	sim_link(&s, 1, 3)
+	sim_settle(&s)
+	for x, i in s.nodes[:3] {
+		testing.expectf(t, bound_holds(x, value) && !bound_holds(x, bundle) && bound_holds(x, lent), "node %d holds the bundle the value outranks", i)
+	}
+	sim_check(&s)
+}
+
+@(test)
+a_value_revived_over_a_bundle_takes_its_key_as_it_would_arriving :: proc(t: ^testing.T) {
+	state := seeded(9807)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 1, 1, 64)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	for i in 0 ..< 4 {
+		sim_link(&s, i, 4)
+	}
+	a, c, phone := s.nodes[0], s.nodes[2], s.nodes[3]
+	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {
+		x := s.nodes[2]
+		draft_grant(d, x.keys.device, x.keys.signer, 2, {.Write})
+	}))
+	sim_settle(&s)
+	row := bound_put(&s, c, "bundled")
+	other := bound_put(&s, c, "lent")
+	body := []byte{1, 2, 3, 4}
+	first := node_stamp_row(&c.node, row)
+	testing.expect(t, node_write(&c.node, {{row, DATA + 1, .Piece, first, clone_bytes(body)}}))
+	named := make([dynamic]byte, context.temp_allocator)
+	write_u32(&named, 1)
+	write_stamp(&named, first)
+	write_stamp(&named, first)
+	write_u64(&named, 0)
+	write_bytes(&named, body)
+	shared := node_stamp_row(&c.node, row)
+	testing.expect(t, node_write(&c.node, {{row, DATA + 1, .Bundle, shared, named[:]}}))
+	sim_settle(&s)
+	bundle, held := store_cell(&a.node.store, row, DATA + 1, .Bundle, shared)
+	testing.expect(t, held)
+	if !held {
+		return
+	}
+	bundle.body = clone_bytes(bundle.body)
+	lent := bound_value(a, other)
+	places := make([dynamic]Number, context.temp_allocator)
+	for r in ([]Id{row, other}) {
+		for h in bound_held(a, r) {
+			if h.kind == .Place {
+				append(&places, bound_number(a, h))
+			}
+		}
+	}
+	testing.expect_value(t, len(places), 2)
+	if len(places) != 2 {
+		return
+	}
+	bound_tick(&s, 1000)
+	testing.expect(t, bound_demote(&s, a, c))
+	sim_settle(&s)
+	testing.expect(t, author_bounded(&phone.node.roster, 2, 2) && !bound_holds(phone, lent) && !bound_holds(phone, bundle))
+	value, made := bound_forge(c, row, DATA + 1, .Value, shared, transmute([]byte)string("over the bundle"), bound_number(a, lent))
+	testing.expect(t, made && cell_lawful(&phone.node.roster, &value))
+	twins: [2]Cell
+	for &twin, i in twins {
+		for try in 0 ..< 64 {
+			f, ok := bound_forge(c, lent.row, lent.slot, lent.kind, lent.stamp, transmute([]byte)fmt.tprintf("twin %d %d", i, try), places[i])
+			if ok && string(f.body) < string(lent.body) && cell_lawful(&phone.node.roster, &f) {
+				twin = f
+				break
+			}
+		}
+		testing.expect(t, twin.body != nil)
+		if twin.body == nil {
+			return
+		}
+	}
+	sim_cut(&s, bound_link(&s, 3, 4))
+	_ = node_commit(&phone.node, {bundle}, nil)
+	_ = node_commit(&phone.node, {lent}, nil)
+	_ = node_commit(&phone.node, {value}, nil)
+	testing.expect(t, bound_holds(phone, bundle) && !bound_holds(phone, lent) && !bound_holds(phone, value))
+	testing.expect_value(t, len(store_void_cells(&phone.node.store, row, DATA + 1, .Value, shared)), 1)
+	_ = node_commit(&phone.node, {twins[0]}, nil)
+	_ = node_commit(&phone.node, {twins[1]}, nil)
+	sim_settle(&s)
+	testing.expect_value(t, len(store_void_cells(&phone.node.store, lent.row, lent.slot, lent.kind, lent.stamp)), 2)
+	testing.expect(t, bound_holds(phone, value) && !bound_holds(phone, bundle))
+}
+
+@(test)
 forgeries_crowding_one_identity_void_alike_everywhere :: proc(t: ^testing.T) {
 	for round in 0 ..< 8 {
 		state := seeded(9310 + u64(round))
