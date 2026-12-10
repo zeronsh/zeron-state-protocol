@@ -535,6 +535,7 @@ tls_server_hello_refusals_say_why_in_the_clear :: proc(t: ^testing.T) {
 	}
 	cases := []Case {
 		{"no supported_versions", true, .Aes_128_Gcm, {share}, .Protocol_Version},
+		{"an extension cut short", true, .Aes_128_Gcm, {VERSION, share[:len(share) - 1]}, .Decode_Error},
 		{"the session not echoed", false, .Aes_128_Gcm, {VERSION, share}, .Illegal_Parameter},
 		{"a suite not offered", true, Tls_Suite(0x1302), {VERSION, share}, .Illegal_Parameter},
 		{"no key share", true, .Aes_128_Gcm, {VERSION}, .Missing_Extension},
@@ -568,6 +569,14 @@ tls_server_hello_refusals_say_why_in_the_clear :: proc(t: ^testing.T) {
 	testing.expect(t, !tls_input(&f.client, fake_plain(23, {1, 2, 3}), &f.plain, &f.w))
 	alert, _ := fake_alert(&f)
 	testing.expect_value(t, alert, Tls_Alert.Unexpected_Message)
+
+	empty: Tls
+	defer tls_destroy(&empty)
+	clear(&f.w)
+	tls_start(&empty, "", &f.w)
+	clear(&f.w)
+	testing.expect(t, !tls_input(&empty, fake_plain(22, {2, 0, 0, 0}), &f.plain, &f.w))
+	testing.expectf(t, string(f.w[:]) == "\x15\x03\x03\x00\x02\x02\x32", "a ServerHello with nothing in it answered with %v", f.w[:])
 }
 
 @(test)

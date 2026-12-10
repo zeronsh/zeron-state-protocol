@@ -363,7 +363,7 @@ async function rawServer(answer) {
     sock.on("data", (d) => {
       for (const r of recs(d)) {
         if (seen.alerts.length) seen.after++;
-        if (r.type === 21) seen.alerts.push(r.body[1]);
+        if (r.type === 21) seen.alerts.push(r.body.length === 2 && r.body[0] === 2 ? r.body[1] : `not fatal: ${r.body.toString("hex")}`);
         if (r.type !== 22) continue;
         for (const m of msgs(r.body)) {
           if (m[0] !== 1) continue;
@@ -389,6 +389,7 @@ writeFileSync(keyFile, key + "\n");
 writeFileSync(certFile, cert + "\n");
 let failed = false;
 let made = 0;
+const crashed = [];
 const matrix = [];
 
 async function dial(port) {
@@ -398,7 +399,8 @@ async function dial(port) {
   const node = spawn(ZSPD, ["run", dir, "--listen=127.0.0.1:0", "--no-udp"], { stdio: "ignore" });
   return async () => {
     node.kill();
-    await new Promise((done) => (node.exitCode !== null ? done() : node.once("exit", done)));
+    await new Promise((done) => (node.exitCode !== null || node.signalCode !== null ? done() : node.once("exit", done)));
+    if (node.signalCode && node.signalCode !== "SIGTERM") crashed.push(node.signalCode);
   };
 }
 
@@ -561,6 +563,7 @@ try {
 } finally {
   rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 }
+if (crashed.length) report(false, "zspd", `ended by ${crashed.join(", ")}`);
 console.log("\nserver | suite | group | retry | result");
 for (const m of matrix) console.log(`${m.what} | ${m.suite} | ${m.group} | ${m.retry} | ${m.ok ? "ok" : "FAIL"}${m.alert ? " (" + m.alert + ")" : ""}`);
 process.exit(failed ? 1 : 0);
