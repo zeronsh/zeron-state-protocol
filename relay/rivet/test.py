@@ -580,8 +580,18 @@ def test_front_behind_a_proxy():
         s.sendall(v1(client))
         return s
 
-    held = [through_proxy("203.0.113.1") for _ in range(2)]
-    time.sleep(0.3)
+    def upgraded_through_proxy(client):
+        s = through_proxy(client)
+        s.sendall(upgrade("/" + os.urandom(32).hex()))
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = s.recv(4096)
+            assert chunk, head
+            head += chunk
+        assert status(head) == b"HTTP/1.1 101 Switching Protocols", head
+        return s
+
+    held = [upgraded_through_proxy("203.0.113.1") for _ in range(2)]
     third = through_proxy("203.0.113.1")
     third.sendall(key)
     third.settimeout(5)
@@ -590,16 +600,7 @@ def test_front_behind_a_proxy():
     for s in others:
         s.sendall(key)
         assert status(until_closed(s)) == b"HTTP/1.1 200 OK", "others behind it are not"
-    sid = os.urandom(32).hex()
-    s = through_proxy("203.0.113.20")
-    s.sendall(upgrade("/" + sid))
-    head = b""
-    while b"\r\n\r\n" not in head:
-        chunk = s.recv(4096)
-        assert chunk, head
-        head += chunk
-    assert status(head) == b"HTTP/1.1 101 Switching Protocols", head
-    s.close()
+    upgraded_through_proxy("203.0.113.20").close()
     for h in held:
         h.close()
 
