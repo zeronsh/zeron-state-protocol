@@ -157,17 +157,17 @@ ready :: proc "contextless" (id: u32) -> bool {
 }
 
 @(export)
-handed :: proc "c" (id: u32) -> int {
+most_handed :: proc "c" (id: u32) -> int {
 	context = runtime.default_context()
 	c, ok := conns[id]
-	return 0 if !ok else rc.handed(c)
+	return 0 if !ok else c.most_handed
 }
 
 @(export)
-waiting :: proc "c" (id: u32) -> int {
+most_waiting :: proc "c" (id: u32) -> int {
 	context = runtime.default_context()
 	c, ok := conns[id]
-	return 0 if !ok else rc.waiting(c)
+	return 0 if !ok else c.most_waiting
 }
 
 @(export)

@@ -112,7 +112,8 @@ Device :: struct {
 	using state: rc.Conn,
 	due:         i64,
 	ending:      bool,
-	held:        bool,
+	said_handed: int,
+	said_waiting: int,
 }
 
 @(private)
@@ -449,6 +450,15 @@ drop :: proc(v: ^Vars, d: ^Device, code: u16, reason := "") {
 }
 
 @(private)
+most :: proc(v: ^Vars, d: ^Device) {
+	if d.most_handed < d.said_handed + 64 << 10 && d.most_waiting < d.said_waiting + 64 << 10 {
+		return
+	}
+	d.said_handed, d.said_waiting = d.most_handed, d.most_waiting
+	log.debugf("zsp-relay %s: device %d: at most %d bytes handed it and not marked as come, at most %d waiting", hex(v.space[:]), d.id, d.most_handed, d.most_waiting)
+}
+
+@(private)
 settle_soon :: proc(v: ^Vars) {
 	if v.settle_due || v.state != .Open {
 		return
@@ -485,10 +495,6 @@ settle :: proc(v: ^Vars) {
 		slice.sort(ids)
 		for id in ids {
 			d := v.devices[id] or_continue
-			if d.held && !rc.held(d) {
-				log.debugf("zsp-relay %s: device %d let go: %d bytes handed it and not said to have come, %d waiting", hex(v.space[:]), id, rc.handed(d), rc.waiting(d))
-				d.held = false
-			}
 			for given[id] < DRAIN_TURN {
 				n := rc.take(d, &v.out)
 				if n < 0 {
@@ -497,16 +503,14 @@ settle :: proc(v: ^Vars) {
 					break
 				}
 				if n == 0 {
-					held := rc.held(d)
-					if held && !d.held {
-						log.debugf("zsp-relay %s: device %d held: %d bytes handed it and not said to have come, %d waiting", hex(v.space[:]), id, rc.handed(d), rc.waiting(d))
-					}
-					d.held = held
 					break
 				}
 				rivet.socket_send(d.conn, v.out[:n])
 				given[id] += n
 				said = true
+			}
+			if d2, still := v.devices[id]; still {
+				most(v, d2)
 			}
 			if d2, still := v.devices[id]; still && given[id] >= DRAIN_TURN && !d2.ending {
 				left = true

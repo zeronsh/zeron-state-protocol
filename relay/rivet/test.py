@@ -245,37 +245,17 @@ def test_sync_and_catch_up():
     assert not os.path.exists(os.path.join(d.dir, sid, "roster")), "the device without the credential was told nothing"
 
 
-def test_a_slow_reader_is_held_to_its_window():
+def test_a_slow_reader_is_held_to_what_it_marked():
     relay = Rivet(LOG_DEBUG="1").start()
     sid, (a, b) = space(relay, "sa", "sb")
-    ca, cb = a.client(), b.client()
-    cb.watch(1, 1, "chat")
-    cb.until(lambda: 1 in cb.windows)
-    ca.put(1, "chat", 1, [b"slow"])
-    cb.until(lambda: len(cb.list(1, "chat")) == 1, 30)
-    row = cb.list(1, "chat")[0][1]
-    ca.live(row, 17, b"pieceone", 0, b"first")
-    cb.until(lambda: cb.lives)
-    held = e.Thread(target=e.pause, args=(b.p, 6))
-    held.start()
-    try:
-        time.sleep(0.2)
-        for i in range(1024):
-            last = b"%04d" % i * 4096
-            ca.live(row, 17, b"pieceone", 0, last)
-    finally:
-        held.join()
-    began = time.monotonic()
-    while not any(l[4] == b"after" for l in cb.lives):
-        assert time.monotonic() - began < 30, "the device stopped was never given live text again"
-        ca.live(row, 17, b"pieceone", 0, b"after")
-        cb.drain(0.5)
-    said = re.findall(rf"zsp-relay {sid}: device \d+ (?:held|let go): (\d+) bytes handed it and not said to have come, (\d+) waiting", relay.log())
-    assert said, "the device stopped was never held"
-    handed, waiting = (max(int(x[i]) for x in said) for i in (0, 1))
-    assert handed <= 320 << 10, ("what the relay hands a stopped device is held to its window", handed)
-    assert waiting <= 128 << 10, ("what waits for it is held too", waiting)
-    print(f"     at most {handed} bytes handed a stopped device, {waiting} waiting for it, of {len(last) * 1024} sent its way", flush=True)
+
+    def peaks():
+        said = re.findall(rf"zsp-relay {sid}: device \d+: at most (\d+) bytes handed it and not marked as come, at most (\d+) waiting", relay.log())
+        assert said, "the relay never said what it held"
+        return tuple(max(int(x[i]) for x in said) for i in (0, 1))
+
+    e.stopped_reader_flooded(relay, relay.url(), a, b, peaks)
+    assert "let go of a device that would not read" not in relay.log(), "the front let go of a device the relay held"
 
 
 def test_offline_and_back():

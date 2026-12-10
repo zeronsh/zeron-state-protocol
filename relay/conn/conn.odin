@@ -14,6 +14,8 @@ Conn :: struct {
 	session:  ^zsp.Session,
 	greeting: [zsp.HANDSHAKE_2]byte,
 	greet:    bool,
+	most_handed:  int,
+	most_waiting: int,
 }
 
 most :: proc "contextless" (c: ^Conn) -> int {
@@ -52,6 +54,8 @@ take :: proc(c: ^Conn, out: ^[dynamic]byte) -> int {
 	if c.session == nil {
 		return 0
 	}
+	defer counted(c)
+	counted(c)
 	if zsp.session_waiting_beyond(c.session) {
 		return -1
 	}
@@ -69,6 +73,13 @@ take :: proc(c: ^Conn, out: ^[dynamic]byte) -> int {
 	zsp.channel_seal(&c.channel, out, plain[:n])
 	zsp.session_sent(c.session, n)
 	return len(out)
+}
+
+counted :: proc(c: ^Conn) {
+	if c.session != nil {
+		c.most_handed = max(c.most_handed, handed(c))
+		c.most_waiting = max(c.most_waiting, waiting(c))
+	}
 }
 
 held :: proc(c: ^Conn) -> bool {
