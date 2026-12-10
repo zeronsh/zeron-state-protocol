@@ -60,7 +60,7 @@ window_open :: proc(s: ^Session, first := false) -> bool {
 @(private)
 window_sent :: proc(s: ^Session) {
 	w := &s.window
-	counted := took_handed(s) if s.marks.on && s.marks.begun else s.taken - min(s.took_out, s.taken)
+	counted := took_handed(s)
 	if counted <= w.counted {
 		return
 	}
@@ -149,4 +149,8 @@ took_send :: proc(s: ^Session) {
 	frame_end(&s.out, at)
 	s.took_said = counted
 	s.took_out += u64(len(s.out) - before)
+	if !s.marks.on || !s.marks.begun {
+		start := s.taken + u64(before - s.sent)
+		append(&s.marks.took, [2]u64{start, start + u64(len(s.out) - before)})
+	}
 }

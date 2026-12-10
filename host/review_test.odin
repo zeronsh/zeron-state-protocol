@@ -1122,3 +1122,29 @@ space_close_checks_sync_and_checkpoint_errors :: proc(t: ^testing.T) {
 		testing.expect(t, testlog.heard(&q, "checkpoint"), "expected checkpoint error to be reported")
 	}
 }
+
+@(test)
+review_a_session_ended_for_its_version_is_said_once :: proc(t: ^testing.T) {
+	m: zsp.Memory_Disk
+	defer zsp.memory_disk_destroy(&m)
+	sp := new(Space)
+	defer free(sp)
+	testing.expect(t, zsp.node_init(&sp.node, zsp.memory_disk(&m), {}, &sp.keys, true))
+	defer zsp.node_destroy(&sp.node)
+	sp.node.host.data = sp
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	{
+		context.logger = testlog.quiet(t, &q, .Code_Under_Test, keep = true)
+		for _ in 0 ..< 2 {
+			session := zsp.session_open(&sp.node, .Peer, true)
+			session.fault = .Version
+			session_end(session)
+		}
+	}
+	said := 0
+	for x in q.said {
+		said += 1 if strings.contains(x, "speaks a version of the protocol this build does not") else 0
+	}
+	testing.expectf(t, said == 1, "two sessions ended for their version were said %d times", said)
+}
