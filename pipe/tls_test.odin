@@ -704,9 +704,17 @@ tls_key_updates_are_answered_once :: proc(t: ^testing.T) {
 		defer delete(w)
 		testing.expect(t, tls_input(&tls, wire[:], &plain, &w))
 		testing.expectf(t, len(w) == 0, "%d bytes said before anything was written", len(w))
+		client_app := tls.client_app
 		tls_write(&tls, transmute([]byte)string("x"), &w)
 		update := 5 + 5 + 1 + 16
 		testing.expectf(t, len(w) == update + 5 + 1 + 1 + 16, "%d bytes for one update and one byte", len(w))
+		records := fake_records(w[:])
+		if len(records) == 2 {
+			u, u_ok := fake_unseal(suite, client_app, 0, records[0])
+			x, x_ok := fake_unseal(suite, tls_expand(client_app, "traffic upd", nil), 0, records[1])
+			testing.expectf(t, u_ok && string(u) == "\x18\x00\x00\x01\x00\x16", "%v: the answer to the server's ask is %v, not update_not_requested", suite, u)
+			testing.expectf(t, x_ok && string(x) == "x\x17", "%v: the byte after the answer not under the next key", suite)
+		}
 	}
 }
 
@@ -1168,6 +1176,11 @@ tls_input_wiped_as_it_is_used_and_when_freed :: proc(t: ^testing.T) {
 	}
 }
 
+@(private = "file")
+fake_is :: proc(body, data: []byte) -> bool {
+	return len(body) == len(data) + 1 && string(body[:len(data)]) == string(data) && body[len(data)] == 23
+}
+
 @(test)
 tls_keys_updated_before_their_limit :: proc(t: ^testing.T) {
 	testing.expectf(t, TLS_UPDATE_AT <= 23_726_566, "%d records under one AES-GCM key, past RFC 8446's 2^24.5", TLS_UPDATE_AT)
@@ -1221,6 +1234,30 @@ tls_keys_updated_before_their_limit :: proc(t: ^testing.T) {
 			g, g_ok := fake_unseal(suite, after, 1, records[2])
 			testing.expectf(t, u_ok && string(u) == "\x18\x00\x00\x01\x01\x16", "%v: the server not asked to update: %v", suite, u)
 			testing.expectf(t, e_ok && g_ok && string(e) == "e\x17" && string(g) == "f\x17", "%v: asked more than once, or the records after not under the new key", suite)
+		}
+	}
+	for suite in SUITES {
+		f: Fake_Server
+		defer tls_destroy(&f.client)
+		client_app := fake_open(t, &f, suite)
+		at := TLS_UPDATE_AT
+		f.client.send.n = at - 1
+		long := make([]byte, 2 * TLS_RECORD + 1, context.temp_allocator)
+		for &b, i in long {
+			b = byte(i)
+		}
+		tls_write(&f.client, long, &f.w)
+		next := tls_expand(client_app, "traffic upd", nil)
+		records := fake_records(f.w[:])
+		testing.expectf(t, len(records) == 4, "%v: %d records for one write of three across the limit", suite, len(records))
+		if len(records) == 4 {
+			r0, ok0 := fake_unseal(suite, client_app, at - 1, records[0])
+			u, u_ok := fake_unseal(suite, client_app, at, records[1])
+			r1, ok1 := fake_unseal(suite, next, 0, records[2])
+			r2, ok2 := fake_unseal(suite, next, 1, records[3])
+			testing.expectf(t, ok0 && fake_is(r0, long[:TLS_RECORD]), "%v: the first record of the write not the last under the old key", suite)
+			testing.expectf(t, u_ok && string(u) == "\x18\x00\x00\x01\x01\x16", "%v: no update between the write's first and second records: %v", suite, u[:min(len(u), 6)])
+			testing.expectf(t, ok1 && ok2 && fake_is(r1, long[TLS_RECORD:2 * TLS_RECORD]) && fake_is(r2, long[2 * TLS_RECORD:]), "%v: the rest of the write not under the new key, in order", suite)
 		}
 	}
 }
