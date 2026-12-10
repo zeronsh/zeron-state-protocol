@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,6 +9,9 @@ if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const ZSPD = resolve("./build/zspd" + (process.platform === "win32" ? ".exe" : ""));
 const BUILD = resolve("./build");
+const ZSPD_REKEY = resolve("./build/zspd-rekey" + (process.platform === "win32" ? ".exe" : ""));
+const REQUEST_LINE = "GET /" + "0".repeat(64) + " HTTP/1.1";
+const REVERSED = REQUEST_LINE.length + 1 + 17;
 const EXE = process.platform === "win32" ? ".exe" : "";
 const key = `-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgoe5JfDV1RepBtCEe
@@ -458,6 +461,7 @@ function observe(seen, from, tamper) {
       }
       if (from === "client") seen.clientRecords.push({ type: r.type, length: r.body.length });
       if (from === "server" && r.type === 23 && seen.clientRecords.filter((c) => c.type === 23).length >= 2) seen.answer?.(r.body.length);
+      if (from === "server" && r.type === 23 && r.body.length === 4 + 1 + 1 + 16 && seen.clientRecords.some((c) => c.type === 23 && c.length === 4 + 1 + 1 + 16)) seen.serverUpdates = (seen.serverUpdates ?? 0) + 1;
       if (r.type === 23) sealed = true;
       if (r.type === 21 && from === "client") seen.alerts.push(r.body[1]);
       if (r.type === 22 && !sealed) {
@@ -551,6 +555,31 @@ async function child(command, args, known) {
   };
 }
 
+async function upgradeServer(options) {
+  let said;
+  const heard = new Promise((done) => (said = done));
+  let saw;
+  const after = new Promise((done) => (saw = done));
+  const server = createServer({ key, cert, minVersion: "TLSv1.3", ...options }, (sock) => {
+    let got = Buffer.alloc(0);
+    let head = -1;
+    sock.on("data", (d) => {
+      got = Buffer.concat([got, d]);
+      if (head < 0) {
+        const end = got.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        head = end + 4;
+        said(got.subarray(0, got.indexOf("\r\n")).toString("latin1"));
+        sock.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+      }
+      if (got.length > head) saw(got.subarray(head));
+    });
+    sock.on("error", () => {});
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  return { port: server.address().port, heard, after, close: async () => server.close() };
+}
+
 async function nodeServer(options, answer) {
   let said;
   const heard = new Promise((done) => (said = done));
@@ -640,11 +669,11 @@ let made = 0;
 const crashed = [];
 const matrix = [];
 
-async function dial(port) {
+async function dial(port, zspd = ZSPD) {
   const dir = join(tmp, `node-${made++}`);
-  execFileSync(ZSPD, ["create", dir]);
-  execFileSync(ZSPD, ["relay", dir, "ab".repeat(32), `wss://127.0.0.1:${port}`]);
-  const node = spawn(ZSPD, ["run", dir, "--listen=127.0.0.1:0", "--no-udp"], { stdio: "ignore" });
+  execFileSync(zspd, ["create", dir]);
+  execFileSync(zspd, ["relay", dir, "ab".repeat(32), `wss://127.0.0.1:${port}`]);
+  const node = spawn(zspd, ["run", dir, "--listen=127.0.0.1:0", "--no-udp"], { stdio: "ignore" });
   return async () => {
     node.kill();
     await new Promise((done) => (node.exitCode !== null || node.signalCode !== null ? done() : node.once("exit", done)));
@@ -670,7 +699,8 @@ async function against(what, server, want) {
   }
   const p = await proxy(server.port);
   const stop = await dial(p.port);
-  const line = await within(server.rev ? p.seen.answered.then((n) => `a line from zspd reversed back in a ${n}-byte record`) : server.heard, 10000);
+  const answer = server.rev ? await within(p.seen.answered, 10000) : undefined;
+  const line = server.rev ? (answer === REVERSED ? `zspd's request line reversed back in a ${answer}-byte record` : undefined) : await within(server.heard, 10000);
   await stop();
   await server.close();
   p.close();
@@ -681,7 +711,12 @@ async function against(what, server, want) {
   const cookie = s.retries.some((r) => r.cookie);
   const first = s.hellos[0];
   const problems = [];
-  if (typeof line !== "string" || !(server.rev || line.startsWith("GET /"))) problems.push(server.rev ? "no line from zspd reversed back by s_server -rev in 10 s" : "no request heard through zspd's TLS in 10 s");
+  if (server.rev) {
+    const request = s.clientRecords.filter((c) => c.type === 23)[1];
+    if (!request || request.length < REQUEST_LINE.length + 2 + 17) problems.push(`zspd's request record is ${request?.length} bytes, too short for its request line`);
+    if (answer === undefined) problems.push("no record from s_server -rev after zspd's request in 10 s");
+    else if (answer !== REVERSED) problems.push(`s_server -rev answered with a ${answer}-byte record, not the ${REVERSED} of zspd's request line reversed${answer === 2 + 1 + 16 ? ", the size of an alert" : ""}`);
+  } else if (typeof line !== "string" || !line.startsWith("GET /")) problems.push("no request heard through zspd's TLS in 10 s");
   if (want.suite && suite !== want.suite) problems.push(`suite ${SUITES[suite] ?? suite}, not ${SUITES[want.suite]}`);
   if (want.group && group !== want.group) problems.push(`group ${GROUPS[group] ?? group}, not ${GROUPS[want.group]}`);
   if (want.retry !== undefined && retried !== want.retry) problems.push(want.retry ? "no HelloRetryRequest" : "a HelloRetryRequest");
@@ -780,6 +815,36 @@ try {
     group: P256,
     retry: true,
   });
+
+  for (const ciphers of ["TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"]) {
+    const what = `node, ${SUITES[ciphers.includes("AES") ? AES : CHACHA]}, with zspd updating its keys before each record`;
+    if (!existsSync(ZSPD_REKEY)) {
+      report(false, what, `no ${ZSPD_REKEY}; ./x test builds it with -define:ZSP_TLS_UPDATE_AT=0`);
+      continue;
+    }
+    const server = await upgradeServer({ ciphers });
+    const p = await proxy(server.port);
+    const stop = await dial(p.port, ZSPD_REKEY);
+    const frame = await within(server.after, 10000);
+    const line = await within(server.heard, 100);
+    await stop();
+    await server.close();
+    p.close();
+    const s = p.seen;
+    const UPDATE = 4 + 1 + 1 + 16;
+    const problems = [];
+    if (s.hello?.suite !== (ciphers.includes("AES") ? AES : CHACHA)) problems.push(`suite ${SUITES[s.hello?.suite] ?? s.hello?.suite}`);
+    if (typeof line !== "string" || !line.startsWith("GET /")) problems.push("no request heard after zspd's key update");
+    if (!frame) problems.push("nothing from zspd after the 101, under the keys both sides updated, in 10 s");
+    else if ((frame[0] & 0x7f) !== 2) problems.push(`the first frame after the 101 is opcode ${frame[0] & 0x0f}, not binary`);
+    const ours = s.clientRecords.filter((c) => c.type === 23 && c.length === UPDATE).length;
+    if (ours < 2) problems.push(`${ours} key updates from zspd, not one before its request and one before its first frame`);
+    if (!s.serverUpdates) problems.push("no key update from node in answer to zspd's request");
+    if (s.alerts.length) problems.push(`alerts ${s.alerts}`);
+    if (s.upstream) problems.push(`the proxy could not reach the server: ${s.upstream}`);
+    matrix.push({ what, suite: SUITES[s.hello?.suite] ?? "-", group: GROUPS[s.hello?.group] ?? "-", retry: "none", ok: !problems.length });
+    report(!problems.length, what, problems.join("; ") || `${ours} key updates from zspd, ${s.serverUpdates} from node, then ${line} and a ${frame.length}-byte binary frame`);
+  }
 
   {
     const found = findOpenssl();
