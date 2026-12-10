@@ -311,6 +311,7 @@ test)
 	step vectors-js node tests/vectors.mjs vectors/vectors.json
 	step vectors-luau lune run luau/tests/vectors.luau vectors/vectors.json
 	step vectors-python $PYTHON -B tests/vectors.py vectors/vectors.json
+	step python-client $PYTHON -B tests/python_client.py
 	step luau-client lune run luau/tests/client.luau
 	step luau-arriving lune run luau/tests/arriving_test.luau
 	lune run luau/tests/mirror_model.luau 300 & quick=$!
