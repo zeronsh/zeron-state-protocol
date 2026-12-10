@@ -719,11 +719,12 @@ def pinged(url):
         s.send(0x1, b"ping")
         opcode, payload = s.receive(HANG_S)
         later = re.search(rb"retry_after_ms=(\d+)", payload) if opcode == 0x8 and payload[:2] == struct.pack(">H", 1013) else None
-        if not later or time.monotonic() >= deadline:
+        lost = opcode == 0x8 and payload[:2] == struct.pack(">H", 1011) and payload[2:].startswith(b"depot.unavailable#")
+        if not (later or lost) or time.monotonic() >= deadline:
             assert (opcode, payload) == (0x1, b"pong"), (opcode, payload)
             return s
         s.s.close()
-        time.sleep(int(later.group(1)) / 1000)
+        time.sleep(int(later.group(1)) / 1000 if later else 0.25)
 
 
 def test_ping_text_and_strangers():
