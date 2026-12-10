@@ -16,6 +16,12 @@ sha256 :: proc(parts: ..[]byte) -> (out: Key32) {
 hmac256 :: proc(key: []byte, parts: ..[]byte) -> (out: Key32) {
 	assert(len(key) <= 64)
 	ipad, opad: [64]byte
+	inner: Key32
+	defer {
+		crypto.zero_explicit(&ipad, size_of(ipad))
+		crypto.zero_explicit(&opad, size_of(opad))
+		crypto.zero_explicit(&inner, size_of(inner))
+	}
 	copy(ipad[:], key)
 	copy(opad[:], key)
 	for i in 0 ..< 64 {
@@ -28,7 +34,6 @@ hmac256 :: proc(key: []byte, parts: ..[]byte) -> (out: Key32) {
 	for p in parts {
 		sha2.update(&ctx, p)
 	}
-	inner: Key32
 	sha2.final(&ctx, inner[:])
 	return sha256(opad[:], inner[:])
 }
@@ -36,6 +41,7 @@ hmac256 :: proc(key: []byte, parts: ..[]byte) -> (out: Key32) {
 hkdf256 :: proc(salt, secret, info: []byte) -> Key32 {
 	zero: Key32
 	prk := hmac256(salt if salt != nil else zero[:], secret)
+	defer crypto.zero_explicit(&prk, size_of(prk))
 	return hmac256(prk[:], info, {1})
 }
 

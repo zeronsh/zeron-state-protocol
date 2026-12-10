@@ -284,6 +284,8 @@ test)
 	pids="$pids $!:build-zspd"
 	(compiling odin build zspd -out:build/zspd-small$EXE -debug $STRICT $TESTING $SMALL || echo build-zspd >>build/failed) &
 	pids="$pids $!:build-zspd"
+	(compiling odin build zspd -out:build/zspd-rekey$EXE -debug $STRICT $TESTING -define:ZSP_TLS_UPDATE_AT=0 || echo build-zspd >>build/failed) &
+	pids="$pids $!:build-zspd"
 	(compiling odin build vectors -out:build/vectors$EXE $STRICT || echo build-vectors >>build/failed) &
 	pids="$pids $!:build-vectors"
 	(compiling odin build examples/apps -out:build/apps$EXE -debug $STRICT || echo build-examples >>build/failed) &
