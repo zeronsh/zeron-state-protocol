@@ -440,6 +440,7 @@ export class Space extends DurableObject {
       const names = ["gets", "puts", "deletes", "got", "put", "checkpoints", "extents", "fetched_pages", "local_hits", "relocated", "dirty", "log_gets", "uploaded", "local_from", "tail", "checkpoint", "roster"];
       out.node = Object.fromEntries(names.map((k, i) => [k, Number(d.getBigUint64(i * 8, false))]));
       out.memory = this.#wasm.memory.buffer.byteLength;
+      out.sockets = [...this.#sockets.keys()].map((id) => ({ handed: this.#wasm.handed(id), waiting: this.#wasm.waiting(id) }));
     }
     return new Response(JSON.stringify(out) + "\n", { headers: { "content-type": "application/json" } });
   }

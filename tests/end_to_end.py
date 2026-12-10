@@ -1084,6 +1084,45 @@ def test_durable_object():
     assert not os.path.exists(os.path.join(d.dir, zspd_space(a), "roster"))
 
 
+def test_durable_object_holds_a_slow_reader():
+    cloud = Cloud().start(ACCESS_TOKEN="sesame")
+    _, (a, b) = space("sa", "sb", relay=cloud, options=["--credential=" + cloud.token])
+    ca, cb = a.client(), b.client()
+    cb.watch(1, 1, "chat")
+    cb.until(lambda: 1 in cb.windows)
+    ca.put(1, "chat", 1, [b"slow"])
+    cb.until(lambda: len(cb.list(1, "chat")) == 1)
+    row = cb.list(1, "chat")[0][1]
+    ca.live(row, 17, b"pieceone", 0, b"first")
+    cb.until(lambda: cb.lives)
+    url = cloud.url.replace("ws", "http", 1) + "/" + zspd_space(a) + "?stats"
+    worst = {"handed": 0, "waiting": 0}
+    held = Thread(target=pause, args=(b.p, 6))
+    held.start()
+    try:
+        time.sleep(0.2)
+        for i in range(1024):
+            last = b"%04d" % i * 4096
+            ca.live(row, 17, b"pieceone", 0, last)
+        time.sleep(1)
+        began = time.monotonic()
+        while time.monotonic() - began < 2:
+            for one in json.loads(urllib.request.urlopen(url).read())["sockets"]:
+                for k in worst:
+                    worst[k] = max(worst[k], one[k])
+            time.sleep(0.1)
+    finally:
+        held.join()
+    assert 0 < worst["handed"] <= 320 << 10, ("what the relay hands a stopped device is held to its window", worst)
+    assert worst["waiting"] <= 128 << 10, ("what waits for it is held too", worst)
+    began = time.monotonic()
+    while not any(l[4] == b"after" for l in cb.lives):
+        assert time.monotonic() - began < 30, "the device stopped was never given live text again"
+        ca.live(row, 17, b"pieceone", 0, b"after")
+        cb.drain(0.5)
+    print(f"     at most {worst['handed']} bytes handed a stopped device, {worst['waiting']} waiting for it, of {len(last) * 1024} sent its way", flush=True)
+
+
 def test_busy_node_takes_change():
     d = Node("busy").dir
     sid = zspd("create", d)

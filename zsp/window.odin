@@ -54,6 +54,22 @@ window_open :: proc(s: ^Session, first := false) -> bool {
 	return window_in_flight(s) < size + (WINDOW_HEADROOM if first else 0) + u64(s.bulk_more)
 }
 
+session_handed :: proc(s: ^Session) -> int {
+	if !window_held(s) {
+		return 0
+	}
+	in_flight := window_in_flight(s)
+	return int(in_flight - min(u64(len(s.out) - s.sent), in_flight))
+}
+
+session_handable :: proc(s: ^Session) -> int {
+	if !window_held(s) {
+		return max(int)
+	}
+	most := int(s.window.size if s.window.size > 0 else WINDOW_START) + WINDOW_HEADROOM
+	return most - min(session_handed(s), most)
+}
+
 @(private)
 window_sent :: proc(s: ^Session) {
 	w := &s.window

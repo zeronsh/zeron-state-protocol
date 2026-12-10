@@ -13,6 +13,7 @@ Node :: struct {
 	full:        bool,
 	becoming:    bool,
 	local:       bool,
+	took_needed: bool,
 	rewant:      [dynamic]Id,
 	now:         u64,
 	sessions:    [dynamic]^Session,

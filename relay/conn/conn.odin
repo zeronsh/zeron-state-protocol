@@ -52,14 +52,32 @@ take :: proc(c: ^Conn, out: ^[dynamic]byte) -> int {
 	if c.session == nil {
 		return 0
 	}
+	if held(c) {
+		return 0
+	}
 	plain := zsp.session_output(c.session)
 	if len(plain) == 0 {
 		return -1 if c.session.closing else 0
 	}
 	n := min(len(plain), MAX_PLAIN)
+	if !c.session.closing {
+		n = min(n, zsp.session_handable(c.session))
+	}
 	zsp.channel_seal(&c.channel, out, plain[:n])
 	zsp.session_sent(c.session, n)
 	return len(out)
+}
+
+held :: proc(c: ^Conn) -> bool {
+	return c.session != nil && !c.session.closing && zsp.session_handable(c.session) <= 0
+}
+
+handed :: proc(c: ^Conn) -> int {
+	return 0 if c.session == nil else zsp.session_handed(c.session)
+}
+
+waiting :: proc(c: ^Conn) -> int {
+	return 0 if c.session == nil else zsp.session_backlog(c.session)
 }
 
 closed :: proc(c: ^Conn) {

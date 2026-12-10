@@ -852,6 +852,9 @@ on_hello :: proc(s: ^Session, r: ^Reader) -> Fault {
 	}
 	s.peer_full = flags.full && s.role == .Peer
 	s.peer_took = flags.took && s.role == .Peer
+	if n.took_needed && s.role == .Peer && !s.peer_took {
+		return .Denied
+	}
 	s.peer_relay = s.relay && flags.relay
 	if s.relay != s.peer_relay {
 		return .Denied

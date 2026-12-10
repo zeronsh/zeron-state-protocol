@@ -112,6 +112,7 @@ Device :: struct {
 	using state: rc.Conn,
 	due:         i64,
 	ending:      bool,
+	held:        bool,
 }
 
 @(private)
@@ -198,6 +199,7 @@ open_space :: proc(v: ^Vars) -> bool {
 		v.roster = slice.clone(roster)
 	}
 	counted(v)
+	v.node.took_needed = true
 	v.node.host.data = v
 	v.node.host.save = save_roster
 	v.node.host.authenticate = authenticate
@@ -483,6 +485,10 @@ settle :: proc(v: ^Vars) {
 		slice.sort(ids)
 		for id in ids {
 			d := v.devices[id] or_continue
+			if d.held && !rc.held(d) {
+				log.debugf("zsp-relay %s: device %d let go: %d bytes handed it and not said to have come, %d waiting", hex(v.space[:]), id, rc.handed(d), rc.waiting(d))
+				d.held = false
+			}
 			for given[id] < DRAIN_TURN {
 				n := rc.take(d, &v.out)
 				if n < 0 {
@@ -491,6 +497,11 @@ settle :: proc(v: ^Vars) {
 					break
 				}
 				if n == 0 {
+					held := rc.held(d)
+					if held && !d.held {
+						log.debugf("zsp-relay %s: device %d held: %d bytes handed it and not said to have come, %d waiting", hex(v.space[:]), id, rc.handed(d), rc.waiting(d))
+					}
+					d.held = held
 					break
 				}
 				rivet.socket_send(d.conn, v.out[:n])

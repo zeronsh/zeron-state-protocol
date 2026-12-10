@@ -293,7 +293,8 @@ session to one space or the other: a node may close the connection otherwise. A 
 reads the node's Hello before it says anything else, and goes no further should it lack 32: a node that predates it would have bound the
 client to the space it is of. A node whose 32 is not its local client's ends the session *denied*, and a client whose node's 32 is not
 its own goes no further; and any session of a peer, a relay or a call
-with a node of a local space is ended *denied*.
+with a node of a local space is ended *denied*. A relay that needs to hear what a device took ends its session *denied* if the device
+does not say 16 (§13).
 
 A session between peers with flag 8, a **calls session**, carries Hello, Roster, Call, Flow and Error and nothing else: it is begun over a link a relay
 carries (§13), which carries everything else already. Both ends say 8, or the session ends *denied*.
@@ -670,7 +671,10 @@ or heard for 30 seconds, is closed.
 A relay keeps nothing for a signal and may drop any, as a router does a packet; it must drop them rather than hold more than 256 KiB for a
 device, beyond which they would only wait. What it holds is what its connection to the device would not yet take, so packets that came
 together, as a window's worth does, are not dropped for that alone. A link sends them again and slows, and candidates are swapped again.
-Nothing else that it carries may it drop.
+Nothing else that it carries may it drop. A relay whose connection to a device says nothing of what it has yet to deliver (relay/src's
+WebSocket, whose Worker says nothing of what it buffers, and relay/rivet's, which the engine carries) hands the device no more than its
+window and 64 KiB beyond what the device has said came (§8, Took), and holds the rest as what that connection would not yet take; it ends,
+*denied*, the session of a device whose Hello does not say 16.
 
 While every other device present at a relay is a full replica with a settled direct session, a device may end its watches there (it goes on sending), and must
 watch afresh when that ceases to be so.

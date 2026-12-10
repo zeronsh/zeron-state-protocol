@@ -96,6 +96,7 @@ init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len
 	disk := zsp.remote_disk(&remote)
 	node.now = u64(now())
 	zsp.node_init(&node, disk, space_ptr^, nil, true) or_return
+	node.took_needed = true
 	remote.store = &node.store
 	if roster_len > 0 {
 		zsp.node_resume(&node, before[:before_len], roster[:roster_len])
@@ -153,6 +154,20 @@ most :: proc "contextless" (id: u32) -> int {
 ready :: proc "contextless" (id: u32) -> bool {
 	c, ok := conns[id]
 	return ok && rc.ready(c)
+}
+
+@(export)
+handed :: proc "c" (id: u32) -> int {
+	context = runtime.default_context()
+	c, ok := conns[id]
+	return 0 if !ok else rc.handed(c)
+}
+
+@(export)
+waiting :: proc "c" (id: u32) -> int {
+	context = runtime.default_context()
+	c, ok := conns[id]
+	return 0 if !ok else rc.waiting(c)
 }
 
 @(export)

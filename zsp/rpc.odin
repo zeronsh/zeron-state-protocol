@@ -852,7 +852,6 @@ session_backlog_beyond :: proc(s: ^Session, more, most: int) -> bool {
 	return session_backlog(s) + more > most
 }
 
-@(private)
 session_backlog :: proc(s: ^Session) -> int {
 	queued := len(s.out) - s.sent
 	for l in s.lanes {
