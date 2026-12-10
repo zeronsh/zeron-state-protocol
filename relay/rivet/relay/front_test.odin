@@ -289,7 +289,7 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 		send_all(device, transmute([]byte)then_device)
 	}
 	read_to_end(device, &got.device_got, 3 * time.Second)
-	net.shutdown(device, .Both)
+	net.shutdown(device, .Send)
 	async.await(passing)
 	async.await(engine)
 	testing.expect_value(t, f.counts.total, 0)
@@ -729,16 +729,18 @@ looked_up: [2]int
 front_dials_ipv4_then_ipv6 :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, TEST_DEADLINE)
 	result, err := async.run(proc(t: ^testing.T) -> bool {
+		held, hold_err := net.listen_tcp({net.IP4_Loopback, 0})
+		if !testing.expectf(t, hold_err == nil, "%v", hold_err) {
+			return false
+		}
+		defer net.close(held)
+		held_at, _ := net.bound_endpoint(held)
 		listener: net.TCP_Socket
-		taken: net.Any_Socket
+		holding: net.TCP_Socket
 		port := 0
 		for attempt := 0; attempt < 20 && port == 0; attempt += 1 {
-			s, socket_err := net.create_socket(.IP4, .TCP)
-			if socket_err != nil {
-				continue
-			}
-			if net.bind(s, {net.IP4_Loopback, 0}) != nil {
-				net.close(s)
+			s, dial_err := net.dial_tcp(held_at)
+			if dial_err != nil {
 				continue
 			}
 			at, _ := net.bound_endpoint(s)
@@ -747,14 +749,14 @@ front_dials_ipv4_then_ipv6 :: proc(t: ^testing.T) {
 				net.close(s)
 				continue
 			}
-			listener, taken, port = l, s, at.port
+			listener, holding, port = l, s, at.port
 		}
 		if port == 0 {
 			testing.expect(t, false, "no port free on both IPv4's loopback and IPv6's")
 			return false
 		}
 		defer async.close(listener)
-		defer net.close(taken)
+		defer net.close(holding)
 
 		names := new(Names, context.temp_allocator)
 		names.lookup = proc(name: string, six: bool) -> (net.Address, net.Network_Error) {
