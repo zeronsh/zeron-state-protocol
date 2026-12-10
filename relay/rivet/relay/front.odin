@@ -985,7 +985,9 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 	told = false
 	keep_alive(client)
 	keep_alive(engine)
-	back := async.go(front_hold, engine, client, FRONT_HELD, &front_budget)
+	budget := front_space_budget(&front_spaces, space)
+	defer front_space_done(&front_spaces, budget)
+	back := async.go(front_hold, engine, client, FRONT_HELD, budget)
 	front_pump(client, engine)
 	async.await(back)
 }
@@ -1096,6 +1098,46 @@ Front_Budget :: struct {
 	most:  int,
 	mutex: sync.Mutex,
 	all:   [dynamic]^Front_Held,
+	space: string,
+	users: int,
+}
+
+Front_Spaces :: struct {
+	mutex:   sync.Mutex,
+	most:    int,
+	budgets: map[string]^Front_Budget,
+}
+
+front_spaces := Front_Spaces{most = FRONT_BUDGET}
+
+front_space_budget :: proc(spaces: ^Front_Spaces, space: string) -> ^Front_Budget {
+	sync.mutex_lock(&spaces.mutex)
+	defer sync.mutex_unlock(&spaces.mutex)
+	if spaces.budgets == nil {
+		spaces.budgets = make(map[string]^Front_Budget, runtime.heap_allocator())
+	}
+	b, ok := spaces.budgets[space]
+	if !ok {
+		b = new(Front_Budget, runtime.heap_allocator())
+		b.most = spaces.most
+		b.space = strings.clone(space, runtime.heap_allocator())
+		spaces.budgets[b.space] = b
+	}
+	b.users += 1
+	return b
+}
+
+front_space_done :: proc(spaces: ^Front_Spaces, b: ^Front_Budget) {
+	sync.mutex_lock(&spaces.mutex)
+	defer sync.mutex_unlock(&spaces.mutex)
+	b.users -= 1
+	if b.users > 0 {
+		return
+	}
+	delete_key(&spaces.budgets, b.space)
+	delete(b.space, runtime.heap_allocator())
+	delete(b.all)
+	free(b, runtime.heap_allocator())
 }
 
 @(private)
@@ -1133,8 +1175,6 @@ front_shed :: proc(budget: ^Front_Budget) {
 		net.shutdown(worst.client, .Both)
 	}
 }
-
-front_budget := Front_Budget{most = FRONT_BUDGET}
 
 front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Budget) -> (cut: bool) {
 	wake, err := async.chan_make(struct {}, 1, runtime.heap_allocator())

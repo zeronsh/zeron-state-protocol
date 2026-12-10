@@ -734,11 +734,12 @@ behind it (§8, *Commits*), as a device that does not read is until it is let go
 for those of one commit still being taken in. That holds for each Durable Object, whose isolate other
 spaces' Durable Objects may share, and for each relay/rivet actor. relay/rivet's front, the only part that sees a device's TCP
 connection, keeps reading from the engine for each and lets a device go once more waits there for it than the greatest allowance
-and 192 KiB (8.19 MiB); while what it holds for all devices passes 64 MiB, it lets go of the device for which it holds most, so long
-as that is more than the least allowance and 64 KiB (128 KiB), until it holds no more. 64 MiB is one actor's 40 MiB with room, so
-devices reading what one actor hands are never let go of for the budget, and a device holding no more than 128 KiB never is. It leaves
-the kernel to size the socket's buffers. So neither the engine nor the actor's envoy queues for a device that does not read, and the
-front holds at most 8.19 MiB a device, and 64 MiB and 128 KiB a connection in all. Some 15 MiB synced through a relay on one busy machine, 100 ms from the device, at 3.3 to 10.2 MiB/s
+and 192 KiB (8.19 MiB); while what it holds for the devices of one space passes 64 MiB, it lets go of that space's device for which
+it holds most, so long as that is more than the least allowance and 64 KiB (128 KiB), until it holds no more. Each space is held to
+its own 64 MiB, one actor's 40 MiB with room, so devices reading what their actor hands are never let go of for the budget, whatever
+the devices of other spaces hold, and a device holding no more than 128 KiB never is. It leaves the kernel to size the socket's
+buffers. So neither the engine nor the actor's envoy queues for a device that does not read, and the front holds at most 8.19 MiB a
+device, and 64 MiB and 128 KiB a connection for each space it serves, as each actor holds its own 40 MiB. Some 15 MiB synced through a relay on one busy machine, 100 ms from the device, at 3.3 to 10.2 MiB/s
 by a Durable Object and 4.0 to 10.8 by an actor, against 0.5 to 0.6 and 0.4 to 0.6 with the allowance held to 64 KiB; 300 ms away, at 2.8 to 3.1
 and 2.9 against 0.2; and with no delay added, at 6.1 to 6.4 and 3.9 to 5.2, what the machine allowed.
 

@@ -402,6 +402,85 @@ front_lets_go_of_the_device_holding_most_not_the_one_that_spoke_last :: proc(t: 
 	testing.expect(t, err == nil && result)
 }
 
+@(test)
+front_lets_no_device_go_for_what_another_space_holds :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		Pair :: struct {
+			engine, front, device, client: net.TCP_Socket,
+		}
+		pair :: proc(listener: net.TCP_Socket, at: net.Endpoint) -> (p: Pair) {
+			p.engine, _ = async.dial_tcp(at)
+			p.front, _ = accept_plainly(listener, p.engine)
+			p.device, _ = async.dial_tcp(at)
+			p.client, _ = accept_plainly(listener, p.device)
+			small := i32(16 << 10)
+			posix.setsockopt(posix.FD(p.device), posix.SOL_SOCKET, .RCVBUF, &small, size_of(small))
+			send_buffer(p.client, 16 << 10)
+			return
+		}
+		send :: proc(engine: net.TCP_Socket, size: int) -> int {
+			piece := make([]byte, 64 << 10, context.temp_allocator)
+			sent := 0
+			for sent < size {
+				if !send_all(engine, piece) {
+					break
+				}
+				sent += len(piece)
+			}
+			return sent
+		}
+		spaces := Front_Spaces{most = 1 << 20}
+		defer delete(spaces.budgets)
+		budgets := [2]^Front_Budget{front_space_budget(&spaces, "a"), front_space_budget(&spaces, "b")}
+		pairs := [2]Pair{pair(listener, at), pair(listener, at)}
+		holding: [2]async.Task(bool)
+		sizes := [2]int{896 << 10, 640 << 10}
+		sent, held: [2]int
+		for i in 0 ..< 2 {
+			holding[i] = async.go(front_hold, pairs[i].front, pairs[i].client, FRONT_HELD, budgets[i])
+			sent[i], _ = async.await(async.go(send, pairs[i].engine, sizes[i]))
+			for sync.atomic_load(&budgets[i].held) + queued_between(pairs[i].client, pairs[i].device) < sent[i] {
+				async.yield()
+			}
+			held[i] = sync.atomic_load(&budgets[i].held)
+		}
+		cut: [2]bool
+		for i in 0 ..< 2 {
+			net.shutdown(pairs[i].engine, .Send)
+			got := 0
+			buf: [64 << 10]byte
+			for {
+				n, recv_err := async.recv_tcp(pairs[i].device, buf[:])
+				if recv_err != nil || n == 0 {
+					break
+				}
+				got += n
+			}
+			cut[i], _ = async.await(holding[i])
+			testing.expectf(t, !cut[i] && got == sent[i] && sent[i] == sizes[i], "the device of space %d, held %d, got %d of %d, cut %v", i, held[i], got, sent[i], cut[i])
+		}
+		for p in pairs {
+			async.close(p.front)
+			async.close(p.client)
+			async.close(p.device)
+			async.close(p.engine)
+		}
+		testing.expectf(t, held[0] + held[1] > spaces.most && held[0] > FRONT_HELD_LEAST, "the two spaces held only %d and %d", held[0], held[1])
+		front_space_done(&spaces, budgets[0])
+		front_space_done(&spaces, budgets[1])
+		testing.expectf(t, len(spaces.budgets) == 0, "%d budgets kept once their spaces were done", len(spaces.budgets))
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
 @(private = "file")
 send_buffer :: proc(socket: net.TCP_Socket, size: int) {
 	size := i32(size)
