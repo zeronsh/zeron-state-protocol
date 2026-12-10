@@ -216,7 +216,7 @@ review_op_on_released_loops_handle :: proc(t: ^testing.T) {
 		socket:                          net.UDP_Socket,
 		made, reading, a_gone, b_done:   bool,
 		failed:                          bool,
-		took:                            time.Duration,
+		took, queued:                    time.Duration,
 	}
 	s := new(Shared)
 	defer free(s)
@@ -260,9 +260,11 @@ review_op_on_released_loops_handle :: proc(t: ^testing.T) {
 			time.sleep(time.Millisecond)
 		}
 		nbio.remove(read)
+		queued := queued_for_cores()
 		start := time.tick_now()
 		nbio.release_thread_event_loop()
 		s.took = time.tick_since(start)
+		s.queued = queued_for_cores() - queued
 		sync.atomic_store(&s.b_done, true)
 	}, init_context = context)
 	thread.join(a)
@@ -284,7 +286,7 @@ review_op_on_released_loops_handle :: proc(t: ^testing.T) {
 		testing.expectf(t, testlog.heard(&heard, "still has under way, nothing of it taken for 10 s: 1 recv."), "the release said: %s", said)
 		testing.expectf(t, s.took >= 9 * time.Second, "the release took %v (a thread sleeping meanwhile woke %v late at worst)", s.took, saw.worst)
 	} else {
-		testing.expectf(t, said == "" && s.took < saw.worst + time.Second, "the release took %v, where a thread sleeping meanwhile woke %v late at worst, and said: %s", s.took, saw.worst, said)
+		testing.expectf(t, said == "" && s.took < saw.worst + s.queued + time.Second, "the release took %v, of which its thread waited %v for a core, where a thread sleeping meanwhile woke %v late at worst, and said: %s", s.took, s.queued, saw.worst, said)
 	}
 }
 

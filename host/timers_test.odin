@@ -47,6 +47,14 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	defer delete(s.order)
 	r := rand.create(t.seed)
 	gen := rand.default_random_generator(&r)
+	Waited :: struct {
+		at:     time.Time,
+		waited: time.Duration,
+	}
+	loop := asleep.this_thread()
+	waits := make([dynamic]Waited, context.temp_allocator)
+	waited, counted := asleep.waited_for_a_core(loop)
+	append(&waits, Waited{time.now(), waited})
 	control := control_start()
 	start := time.tick_now()
 	making := busy_begin()
@@ -62,8 +70,12 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	made := busy_put_off(making)
 	for len(s.order) < N && time.tick_since(start) < 5 * time.Second {
 		testing.expect(t, nbio.tick() == nil)
+		w, said := asleep.waited_for_a_core(loop)
+		counted &&= said
+		append(&waits, Waited{time.now(), w})
 	}
 	late := make([]time.Duration, N, context.temp_allocator)
+	unexplained := make([]time.Duration, N, context.temp_allocator)
 	early := 0
 	for &timer, i in s.timers {
 		testing.expectf(t, timer.times == 1, "timeout %d fired %d times", i, timer.times)
@@ -71,10 +83,24 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 		if late[i] < 0 {
 			early += 1
 		}
+		unexplained[i] = max(late[i], 0)
+		if counted && timer.times == 1 {
+			before, after := waits[0].waited, waits[len(waits) - 1].waited
+			for w in waits {
+				if time.diff(w.at, timer.due) >= 0 {
+					before = w.waited
+				}
+				if time.diff(timer.fired, w.at) >= 0 {
+					after = w.waited
+					break
+				}
+			}
+			unexplained[i] = max(unexplained[i] - (after - before), 0)
+		}
 	}
 	testing.expectf(t, early == 0, "%d of %d timeouts fired before their time", early, N)
 	saw := control_stop(control)
-	testing.expectf(t, median(late) < saw.median + saw.queued + made + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v, and %v as it made them", median(late), saw.median, saw.worst, saw.queued, made)
+	testing.expectf(t, median(unexplained) < saw.median + made + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, %v of it not spent by the loop waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v in all, and %v as it made them", median(late), median(unexplained), saw.median, saw.worst, saw.queued, made)
 	said := testlog.kept(&heard)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
@@ -713,18 +739,23 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 	raised := raise_for_timing()
 	defer raised_restore(raised)
 	WAIT :: 50 * time.Millisecond
-	late: [10]time.Duration
+	late, unexplained: [10]time.Duration
+	ticking: asleep.Looks
+	asleep.looks_begin(&ticking)
 	control := control_start(WAIT, like_loop = true, raised = true)
 	cpu := thread_cpu()
-	for &l in late {
+	for &l, i in late {
+		asleep.awaiting(&ticking, after = WAIT)
 		start := time.tick_now()
 		testing.expect(t, nbio.tick(WAIT) == nil)
 		l = time.tick_since(start) - WAIT
+		unexplained[i] = asleep.unexplained(asleep.awaited(&ticking), WAIT)
 	}
 	used := thread_cpu() - cpu
 	saw := control_stop(control)
+	asleep.looks_end(&ticking)
 	testing.expectf(t, slice.min(late[:]) >= 0, "a tick of %v with nothing under way returned %v early", WAIT, -slice.min(late[:]))
-	testing.expectf(t, median(late[:]) < saw.median + saw.queued + LATE_BY_MEDIAN, "ticks of %v with nothing under way ended %v late at the median, where a thread sleeping meanwhile woke %v late", WAIT, median(late[:]), saw.median)
+	testing.expectf(t, median(unexplained[:]) < saw.median + LATE_BY_MEDIAN, "ticks of %v with nothing under way ended %v late at the median (%v), %v of it at the median not spent waiting for a core (%v), where a thread sleeping meanwhile woke %v late", WAIT, median(late[:]), late, median(unexplained[:]), unexplained, saw.median)
 	testing.expectf(t, used < 20 * time.Millisecond, "ten ticks of %v with nothing under way took %v of CPU", WAIT, used)
 
 	Other :: struct {
