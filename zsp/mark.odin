@@ -6,14 +6,15 @@ import "core:slice"
 
 MARK_EVERY :: 32 << 10
 PART_MOST :: 32 << 10
-HAND_LEAST :: 128 << 10
+HAND_LEAST :: 64 << 10
 HAND_MOST :: 8 << 20
-WAITING_LEAST :: 64 << 10
+WAITING_LEAST :: 32 << 10
 WAITING_MOST :: 2 << 20
-HAND_BUDGET :: 32 << 20
+HAND_BUDGET :: 16 << 20
 MARK_STALL :: 20_000
 MARK_SLOW :: 1000
 MARK_IDLE :: 2000
+MARK_RTT_UNKNOWN :: 100
 PEER_SESSIONS_MOST :: 4
 LATER :: 0xff
 
@@ -43,6 +44,8 @@ Marks :: struct {
 	rtt:        u64,
 	heard:      u64,
 	slowed:     u64,
+	error_at:   u64,
+	error_due:  bool,
 }
 
 @(private)
@@ -337,6 +340,7 @@ marks_closed :: proc(s: ^Session) {
 	delete(m.held)
 	delete(m.took)
 	delete(s.part)
+	delete(s.echoes)
 }
 
 @(private)
@@ -365,10 +369,7 @@ on_mark :: proc(s: ^Session, r: ^Reader) {
 		return
 	}
 	if s.peer_relay {
-		cells_close(s)
-		at := frame_begin(&s.out, .Mark)
-		write_u64(&s.out, token)
-		frame_end(&s.out, at)
+		append(&s.echoes, token)
 		return
 	}
 	m := &s.marks
@@ -473,12 +474,84 @@ on_part :: proc(s: ^Session, chunk: []byte) -> Fault {
 	if !whole {
 		return .None
 	}
-	joined := s.part
-	s.part = {}
-	defer delete(joined)
-	r := Reader{buf = joined[:]}
+	s.part_whole = true
+	r := Reader{buf = s.part[:]}
 	_ = read_varint(&r)
-	return session_frame(s, joined[r.pos:])
+	return session_frame(s, s.part[r.pos:])
+}
+
+@(private)
+part_done :: proc(s: ^Session) {
+	if s.part_whole {
+		delete(s.part)
+		s.part = {}
+		s.part_whole = false
+	}
+}
+
+@(private)
+out_boundary :: proc(s: ^Session) -> u64 {
+	s.out_next = max(s.out_next, s.taken)
+	return s.out_next
+}
+
+@(private)
+out_insert :: proc(s: ^Session, pos: u64, bytes: []byte) {
+	cells_close(s)
+	inject_at_elems(&s.out, s.sent + int(pos - s.taken), ..bytes)
+	grew := u64(len(bytes))
+	for &x in s.marks.took {
+		if x[0] >= pos {
+			x[0] += grew
+			x[1] += grew
+		}
+	}
+	if s.narrowed && s.narrowed_at >= pos {
+		s.narrowed_at += grew
+	}
+	if s.out_floor > pos {
+		s.out_floor += grew
+	}
+}
+
+@(private)
+echoes_put :: proc(s: ^Session) {
+	if len(s.echoes) == 0 {
+		return
+	}
+	w := make([dynamic]byte, 0, 13 * len(s.echoes), context.temp_allocator)
+	for token in s.echoes {
+		at := frame_begin(&w, .Mark)
+		write_u64(&w, token)
+		frame_end(&w, at)
+	}
+	clear(&s.echoes)
+	out_insert(s, out_boundary(s), w[:])
+}
+
+@(private)
+error_first :: proc(s: ^Session) {
+	m := &s.marks
+	if !m.error_due || !s.closing || s.narrowed {
+		return
+	}
+	m.error_due = false
+	p, e := out_boundary(s), m.error_at
+	if e <= p {
+		return
+	}
+	cells_close(s)
+	remove_range(&s.out, s.sent + int(p - s.taken), s.sent + int(e - s.taken))
+	for len(m.held) > m.head && m.held[len(m.held) - 1].at > p {
+		pop(&m.held)
+	}
+	m.stamped = min(m.stamped, len(m.held))
+	for len(m.took) > 0 && m.took[len(m.took) - 1][0] >= p {
+		pop(&m.took)
+	}
+	m.scanned = min(m.scanned, p)
+	m.last = min(m.last, p)
+	s.out_floor = min(s.out_floor, p)
 }
 
 session_handed :: proc(s: ^Session) -> int {
@@ -589,21 +662,44 @@ session_tend :: proc(s: ^Session) -> bool {
 	return true
 }
 
+session_pinned :: proc(s: ^Session) -> (all: int) {
+	for serial in s.marks.rosters {
+		for x in s.node.rosters_out {
+			if x.serial == serial {
+				all += (len(x.bytes) + x.users - 1) / max(x.users, 1)
+				break
+			}
+		}
+	}
+	return
+}
+
+session_cost :: proc(s: ^Session) -> int {
+	return session_handed(s) + session_backlog(s) + session_pinned(s)
+}
+
 session_charge :: proc(s: ^Session) -> int {
 	m := &s.marks
 	if !m.on || !m.begun {
 		return 0
 	}
-	held := session_handed(s) + session_backlog(s)
-	return max(max(m.allow, held) - hand_least(s.node) - WAITING_LEAST, 0)
+	return max(max(m.allow, session_cost(s)) - hand_least(s.node) - WAITING_LEAST, 0)
 }
 
 node_charged :: proc(n: ^Node) -> (all: int) {
 	for x in n.sessions {
 		all += session_charge(x)
 	}
-	for x in n.rosters_out {
-		all += len(x.bytes)
+	return
+}
+
+@(private)
+session_late :: proc(s: ^Session) -> (late, rtt: u64) {
+	m := &s.marks
+	rtt = m.rtt if m.rtt > 0 else MARK_RTT_UNKNOWN
+	if m.head < len(m.held) && m.held[m.head].time != 0 {
+		now := s.node.now
+		late = now - min(m.held[m.head].time, now)
 	}
 	return
 }
@@ -613,14 +709,16 @@ node_overdrawn :: proc(n: ^Node) -> ^Session {
 		return nil
 	}
 	worst: ^Session
-	most := min(int)
+	worst_behind, most := false, 0
 	for x in n.sessions {
 		if !x.marks.on || !x.marks.begun || x.closing {
 			continue
 		}
-		over := session_handed(x) + session_backlog(x) - x.marks.allow
-		if over > most {
-			worst, most = x, over
+		late, rtt := session_late(x)
+		behind := late > 2 * rtt + 2
+		score := session_cost(x) * int((late + rtt) / rtt)
+		if worst == nil || behind && !worst_behind || behind == worst_behind && score > most {
+			worst, worst_behind, most = x, behind, score
 		}
 	}
 	return worst

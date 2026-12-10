@@ -37,6 +37,7 @@ message: [dynamic]byte
 
 held_most: int
 allowed_most: int
+handed_most: int
 
 @(export)
 init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len: int, roster: [^]byte, roster_len: int, page_budget, block_budget: int, local_keep, local_most, quiet_tail: f64) -> bool {
@@ -197,6 +198,11 @@ most_allowed_all :: proc "c" () -> int {
 }
 
 @(export)
+most_handed_all :: proc "c" () -> int {
+	return handed_most
+}
+
+@(export)
 due :: proc "c" (id: u32) -> f64 {
 	context = runtime.default_context()
 	c, ok := conns[id]
@@ -314,6 +320,7 @@ take :: proc "c" (id: u32) -> int {
 	n := rc.take(c, &message)
 	held_most = max(held_most, zsp.node_held(&node))
 	allowed_most = max(allowed_most, c.most_allowed)
+	handed_most = max(handed_most, c.most_handed)
 	return n
 }
 

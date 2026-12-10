@@ -1084,9 +1084,9 @@ def test_durable_object():
     assert not os.path.exists(os.path.join(d.dir, zspd_space(a), "roster"))
 
 
-HAND_LEAST = 128 << 10
+HAND_LEAST = 64 << 10
 HAND_MOST = 8 << 20
-FLOOR = HAND_LEAST + (64 << 10)
+FLOOR = HAND_LEAST + (32 << 10)
 MAX_ROSTER = (4 << 20) - 64
 MAX_OPEN = (1 << 20) - 192
 
@@ -1216,8 +1216,7 @@ class Delay:
     def give(self, b, q):
         while True:
             due, data = q.get()
-            if due > time.monotonic():
-                time.sleep(due - time.monotonic())
+            time.sleep(max(0.0, due - time.monotonic()))
             try:
                 if not data:
                     b.shutdown(socket.SHUT_WR)
@@ -1276,7 +1275,7 @@ def test_durable_object_holds_a_slow_reader():
     def peaks():
         st = json.loads(urllib.request.urlopen(url).read())
         sockets = st["sockets"]
-        return {"handed": max(x["most_handed"] for x in sockets), "waiting": max(x["most_waiting"] for x in sockets), "allowed": st["most_allowed"], "held": st["most_held"]}
+        return {"handed": max([st["most_handed"]] + [x["most_handed"] for x in sockets]), "waiting": max(x["most_waiting"] for x in sockets), "allowed": st["most_allowed"], "held": st["most_held"]}
 
     stopped_reader_flooded(cloud, cloud.url, a, b, peaks)
 

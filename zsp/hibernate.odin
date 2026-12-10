@@ -80,7 +80,7 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	if flags & 64 != 0 {
 		in_flight = read_varint(&r)
 	}
-	s.taken, s.window.counted, s.window.next, s.window.slept = in_flight, in_flight, in_flight, in_flight
+	s.taken, s.window.counted, s.window.next, s.window.slept, s.out_next = in_flight, in_flight, in_flight, in_flight, in_flight
 	s.cursor = n.events.next
 	m := roster_member(&n.roster, s.peer)
 	taken := false

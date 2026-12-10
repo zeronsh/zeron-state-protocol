@@ -143,14 +143,30 @@ took_send :: proc(s: ^Session) {
 	counted := s.took - min(s.took_frames + s.took_held, s.took)
 	cells_close(s)
 	scan(s)
-	before := len(s.out)
-	at := frame_begin(&s.out, .Took)
-	write_varint(&s.out, counted - s.took_said)
-	frame_end(&s.out, at)
-	s.took_said = counted
-	s.took_out += u64(len(s.out) - before)
-	if !s.marks.on || !s.marks.begun {
-		start := s.taken + u64(before - s.sent)
-		append(&s.marks.took, [2]u64{start, start + u64(len(s.out) - before)})
+	if !s.peer_relay || !s.ready {
+		before := len(s.out)
+		at := frame_begin(&s.out, .Took)
+		write_varint(&s.out, counted - s.took_said)
+		frame_end(&s.out, at)
+		s.took_said = counted
+		s.took_out += u64(len(s.out) - before)
+		if !s.marks.on || !s.marks.begun {
+			start := s.taken + u64(before - s.sent)
+			append(&s.marks.took, [2]u64{start, start + u64(len(s.out) - before)})
+		}
+		return
 	}
+	w := make([dynamic]byte, 0, 16, context.temp_allocator)
+	at := frame_begin(&w, .Took)
+	write_varint(&w, counted - s.took_said)
+	frame_end(&w, at)
+	s.took_said = counted
+	s.took_out += u64(len(w))
+	pos := max(out_boundary(s), s.out_floor)
+	out_insert(s, pos, w[:])
+	i := 0
+	for i < len(s.marks.took) && s.marks.took[i][0] < pos {
+		i += 1
+	}
+	inject_at(&s.marks.took, i, [2]u64{pos, pos + u64(len(w))})
 }

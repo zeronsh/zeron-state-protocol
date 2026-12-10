@@ -91,6 +91,10 @@ Session :: struct {
 	typing_due: bool,
 	live_owed:  [dynamic]byte,
 	part:       [dynamic]byte,
+	part_whole: bool,
+	echoes:     [dynamic]u64,
+	out_next:   u64,
+	out_floor:  u64,
 	bulk_more:  int,
 	counts_due: bool,
 	out:       [dynamic]byte,
@@ -427,6 +431,9 @@ session_end :: proc(s: ^Session, f: Fault, say: bool) {
 	s.ready = false
 	if say {
 		cells_close(s)
+		if s.marks.on && s.marks.begun {
+			s.marks.error_at, s.marks.error_due = session_made(s), true
+		}
 		at := out_begin(s, .Error)
 		write_u8(&s.out, u8(f))
 		frame_end(&s.out, at)
@@ -677,7 +684,9 @@ session_output :: proc(s: ^Session) -> []byte {
 		pump(s)
 	}
 	presence_give(s)
+	error_first(s)
 	scan(s, expand = true)
+	echoes_put(s)
 	return session_sayable(s)
 }
 
@@ -716,6 +725,16 @@ session_queued :: proc(s: ^Session) -> []byte {
 }
 
 session_sent :: proc(s: ^Session, n: int) {
+	out_boundary(s)
+	for s.out_next < s.taken + u64(n) {
+		r := Reader{buf = s.out[s.sent + int(s.out_next - s.taken):]}
+		size := read_varint(&r)
+		if r.bad || size == 0 {
+			s.out_next = s.taken + u64(n)
+			break
+		}
+		s.out_next += u64(r.pos) + size
+	}
 	s.sent += n
 	s.taken += u64(n)
 	window_sent(s)
@@ -740,7 +759,7 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 	if !s.greeted && type != .Hello {
 		return .Malformed
 	}
-	if len(s.part) > 0 && type != .Part && type != .Mark && type != .Error {
+	if len(s.part) > 0 && !s.part_whole && type != .Part && type != .Mark && type != .Error {
 		return .Malformed
 	}
 	early := type == .Mark && (s.marks.on || s.peer_relay) || type == .Part
@@ -827,6 +846,7 @@ send_hello :: proc(s: ^Session) {
 	write_varint(&s.out, n.roster.serial)
 	write_bytes(&s.out, s.credential)
 	frame_end(&s.out, at)
+	s.out_next = max(s.out_next, session_made(s))
 }
 
 @(require_results)
@@ -944,6 +964,7 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 		at := out_begin(s, .Roster)
 		append(&s.out, ..r.bytes)
 		frame_end(&s.out, at)
+		s.out_floor = session_made(s)
 		return
 	}
 	frame: [dynamic]byte
@@ -951,9 +972,7 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 	at := frame_begin(&frame, .Roster)
 	append(&frame, ..r.bytes)
 	frame_end(&frame, at)
-	mark := s.sent + int(s.narrowed_at - s.taken)
-	inject_at_elems(&s.out, mark, ..frame[:])
-	s.narrowed_at += u64(len(frame))
+	out_insert(s, s.narrowed_at, frame[:])
 }
 
 @(private)

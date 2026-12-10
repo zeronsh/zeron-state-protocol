@@ -448,6 +448,7 @@ export class Space extends DurableObject {
       out.sockets = [...this.#sockets.keys()].map((id) => ({ most_handed: this.#wasm.most_handed(id), most_waiting: this.#wasm.most_waiting(id), most_allowed: this.#wasm.most_allowed(id), due: this.#wasm.due(id) }));
       out.most_held = this.#wasm.most_held();
       out.most_allowed = this.#wasm.most_allowed_all();
+      out.most_handed = this.#wasm.most_handed_all();
     }
     return new Response(JSON.stringify(out) + "\n", { headers: { "content-type": "application/json" } });
   }

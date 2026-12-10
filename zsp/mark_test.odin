@@ -9,6 +9,7 @@ import "core:testing"
 Marked_Sim :: struct {
 	s:          Sim,
 	to_a, to_b: ^Session,
+	from_a:     ^Session,
 	from_b:     ^Session,
 }
 
@@ -31,6 +32,8 @@ marked_sim :: proc(t: ^testing.T, m: ^Marked_Sim, lazy := Sim_Storage{}) {
 	for l in m.s.links {
 		if l.b == m.to_b {
 			m.from_b = l.a
+		} else if l.b == m.to_a {
+			m.from_a = l.a
 		}
 	}
 }
@@ -107,7 +110,7 @@ a_relay_hands_no_more_than_marks_allow :: proc(t: ^testing.T) {
 		testing.expect(t, session_input(m.to_b, w[:]))
 	}
 	allowed := session_allowance(m.to_b)
-	testing.expectf(t, allowed == HAND_LEAST && len(withheld) > 2 * MARK_EVERY && session_handed(m.to_b) <= allowed, "%d handed and not marked as come, of %d, %d allowed", session_handed(m.to_b), len(withheld), allowed)
+	testing.expectf(t, allowed == HAND_LEAST && len(withheld) > MARK_EVERY && session_handed(m.to_b) <= allowed, "%d handed and not marked as come, of %d, %d allowed", session_handed(m.to_b), len(withheld), allowed)
 	testing.expectf(t, len(withheld) <= allowed + MARK_EVERY, "%d handed in all to a device that read nothing", len(withheld))
 	testing.expectf(t, session_backlog(m.to_b) <= LINK_QUEUE + 2 * MARK_EVERY, "%d waits for it", session_backlog(m.to_b))
 	testing.expectf(t, window_in_flight(m.to_b) >= u64(len(m.to_b.out) - m.to_b.sent), "a Took of more than came said %d came that was never handed on", window_made(m.to_b) - window_in_flight(m.to_b))
@@ -468,4 +471,232 @@ rosters_after_another :: proc(t: ^testing.T, lazy: Sim_Storage) {
 	sim_settle(&m.s)
 	testing.expectf(t, b.node.roster.serial == a.node.roster.serial, "%v: the device has roster %d, not %d", lazy, b.node.roster.serial, a.node.roster.serial)
 	testing.expectf(t, len(relay.node.rosters_out) == 0, "%d rosters kept for handing on", len(relay.node.rosters_out))
+}
+
+@(private)
+marked_pass :: proc(m: ^Marked_Sim, to, from: ^Session, most := max(int)) {
+	w := make([dynamic]byte, context.temp_allocator)
+	marked_hand(to, &w)
+	_ = session_input(from, w[:])
+	out := session_output(from)
+	n := min(len(out), most)
+	if n > 0 {
+		_ = session_input(to, out[:n])
+		session_sent(from, n)
+	}
+}
+
+@(private)
+marked_big_roster :: proc(m: ^Marked_Sim, size: int) {
+	a := m.s.nodes[0]
+	m.s.now += 1000
+	for x in m.s.nodes {
+		x.node.now = sim_now(&m.s, x)
+	}
+	d := draft_from(node_newest(&a.node), max(a.node.clock, a.node.now << 16) + 1 << 16)
+	d.random = sim_random
+	other: Keyring
+	seed: Key32
+	crypto.rand_bytes(seed[:])
+	keyring_init(&other, seed)
+	defer keyring_destroy(&other)
+	draft_grant(&d, other.device, other.signer, draft_scope(&d), {.Read, .Write}).subject = make([]byte, size, context.temp_allocator)
+	roster, signed := roster_sign(&a.keys, m.s.root, &d, context.temp_allocator)
+	testing.expect(m.s.t, signed && node_adopt(&a.node, roster))
+	relay := &m.s.nodes[2].node
+	for i := 0; relay.roster.serial != a.node.roster.serial; i += 1 {
+		if i > 10_000 {
+			testing.fail_now(m.s.t, "the relay never had the roster")
+		}
+		marked_pass(m, m.to_a, m.from_a)
+	}
+}
+
+@(test)
+a_long_cell_passes_a_relay_held_to_its_least :: proc(t: ^testing.T) {
+	for lazy in Sim_Storage {
+		state := seeded(121)
+		context.random_generator = rand.default_random_generator(&state)
+		m: Marked_Sim
+		marked_sim(t, &m, lazy)
+		a, relay := m.s.nodes[0], m.s.nodes[2]
+		relay.node.hand_most = HAND_LEAST
+		sim_put_big(&m.s, a, 7, 1, MAX_OPEN)
+		check :: proc(m: ^Marked_Sim) {
+			for x in m.s.nodes[2].node.sessions {
+				testing.expectf(m.s.t, session_allowance(x) == HAND_LEAST && session_handed(x) <= HAND_LEAST, "%d handed, %d allowed", session_handed(x), session_allowance(x))
+			}
+		}
+		for round := 0; marked_round(&m, check); round += 1 {
+			if round > 100_000 {
+				testing.fail_now(t, "never settles")
+			}
+		}
+		sim_check(&m.s)
+		testing.expectf(t, !m.to_b.closing && !m.from_b.closing && len(m.from_b.part) == 0, "%v: a session ended, %v, or a frame was left half joined", lazy, m.from_b.fault)
+		sim_destroy(&m.s)
+	}
+}
+
+@(test)
+a_relay_sheds_who_reads_least_not_who_waits_most :: proc(t: ^testing.T) {
+	state := seeded(122)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	relay := &m.s.nodes[2].node
+	relay.waiting_most = 64 << 20
+	marked_big_roster(&m, 2 << 20)
+	sent := 0
+	for i := 0; sent < 2 * MARK_EVERY && i < 64; i += 1 {
+		w := make([dynamic]byte, context.temp_allocator)
+		marked_hand(m.to_b, &w)
+		sent += len(w)
+		_ = session_input(m.from_b, w[:])
+		echo := session_output(m.from_b)
+		_ = session_input(m.to_b, echo)
+		session_sent(m.from_b, len(echo))
+	}
+	held := make([dynamic]byte, context.temp_allocator)
+	marked_hand(m.to_b, &held)
+	testing.expectf(t, session_pinned(m.to_b) >= 2 << 20 && session_charge(m.to_b) >= session_pinned(m.to_b) - hand_least(relay) - WAITING_LEAST, "a session that pins a roster of %d bytes is charged %d", session_pinned(m.to_b), session_charge(m.to_b))
+	relay.hand_budget = 1 << 20
+	stopped_at := relay.now
+	shed: ^Session
+	for round in 0 ..< 200 {
+		relay.now += 1
+		for _ in 0 ..< 16 {
+			w := make([dynamic]byte, context.temp_allocator)
+			at := frame_begin(&w, .Signal)
+			append(&w, ..m.s.nodes[0].keys.device[:])
+			write_u8(&w, u8(Post.Plain))
+			append(&w, ..make([]byte, 8 << 10, context.temp_allocator))
+			frame_end(&w, at)
+			_ = session_input(m.to_b, w[:])
+		}
+		if worst := node_overdrawn(relay); worst != nil {
+			shed = worst
+			break
+		}
+		marked_pass(&m, m.to_a, m.from_a, 4 << 10)
+		testing.expectf(t, round < 199, "nobody was shed, %d charged against %d", node_charged(relay), hand_budget(relay))
+	}
+	late, rtt := session_late(m.to_b)
+	testing.expectf(t, shed == m.to_b, "an honest device waiting for %d was shed before a stopped one pinning %d", session_backlog(m.to_a), session_pinned(m.to_b))
+	testing.expectf(t, relay.now - stopped_at <= 2 * rtt + 4, "the stopped device was shed %d ms after it stopped, %d late, its round trip %d", relay.now - stopped_at, late, rtt)
+	testing.expectf(t, session_backlog(m.to_a) > session_cost(m.to_b) - session_pinned(m.to_b), "the honest device had less waiting, %d, than the stopped one held", session_backlog(m.to_a))
+}
+
+@(test)
+a_device_that_uploads_echoes_ahead_of_its_upload :: proc(t: ^testing.T) {
+	state := seeded(123)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	relay := &m.s.nodes[2].node
+	b := m.s.nodes[1]
+	for _ in 0 ..< 8 {
+		relay.now += 1
+		marked_signal(&m, 8 << 10)
+		marked_pass(&m, m.to_b, m.from_b)
+	}
+	testing.expectf(t, m.to_b.marks.rtt > 0 && m.to_b.marks.rtt <= 2, "a round trip of %d before the device uploads", m.to_b.marks.rtt)
+	for i in 0 ..< 512 {
+		sim_put_big(&m.s, b, 9, u64(i), 8 << 10)
+	}
+	for i in 0 ..< 64 {
+		sim_put_big(&m.s, m.s.nodes[0], 10, u64(i), 120 << 10)
+	}
+	UP :: 4 << 10
+	most, queued, ahead := 0, 0, max(int)
+	for _ in 0 ..< 200 {
+		relay.now += 1
+		marked_pass(&m, m.to_a, m.from_a)
+		w := make([dynamic]byte, context.temp_allocator)
+		marked_hand(m.to_b, &w)
+		_ = session_input(m.from_b, w[:])
+		out := session_output(m.from_b)
+		queued = max(queued, len(out))
+		r := Reader{buf = out}
+		for r.pos < len(out) {
+			frame := read_bytes(&r)
+			if r.bad || len(frame) == 0 {
+				break
+			}
+			if Message(frame[0]) == .Mark {
+				ahead = min(ahead, r.pos - len(frame))
+				break
+			}
+		}
+		n := min(len(out), UP)
+		_ = session_input(m.to_b, out[:n])
+		session_sent(m.from_b, n)
+		most = max(most, session_allowance(m.to_b))
+	}
+	testing.expectf(t, queued > 32 << 10, "the device had no more than %d of upload waiting", queued)
+	testing.expectf(t, ahead <= CELLS_FRAME + 64, "an echo came %d bytes into what the device had waiting", ahead)
+	testing.expectf(t, most >= 8 * HAND_LEAST, "the download allowance of a device that uploads grew only to %d", most)
+}
+
+@(test)
+a_device_hears_why_a_relay_ended_it_midway_through_a_roster :: proc(t: ^testing.T) {
+	state := seeded(124)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	marked_big_roster(&m, 2 << 20)
+	for _ in 0 ..< 3 {
+		marked_pass(&m, m.to_b, m.from_b)
+	}
+	marked_pass(&m, m.to_b, m.from_b)
+	testing.expectf(t, len(m.from_b.part) > 0, "the device was not midway through the roster, %d joined", len(m.from_b.part))
+	session_fail(m.to_b, .Denied)
+	w := make([dynamic]byte, context.temp_allocator)
+	marked_hand(m.to_b, &w)
+	_ = session_input(m.from_b, w[:])
+	testing.expectf(t, m.from_b.fault == .Denied, "a device ended midway through a roster heard %v, after %d bytes", m.from_b.fault, len(w))
+}
+
+@(test)
+a_last_part_taken_again_joins_onto_what_came :: proc(t: ^testing.T) {
+	state := seeded(125)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	a, b := m.s.nodes[0], m.s.nodes[1]
+	marked_big_roster(&m, 256 << 10)
+	frame: [dynamic]byte
+	defer delete(frame)
+	at := frame_begin(&frame, .Roster)
+	append(&frame, ..a.node.roster.bytes)
+	frame_end(&frame, at)
+	parts: [dynamic][dynamic]byte
+	defer {
+		for &x in parts {
+			delete(x)
+		}
+		delete(parts)
+	}
+	for off := 0; off < len(frame); off += PART_MOST {
+		p: [dynamic]byte
+		pat := frame_begin(&p, .Part)
+		append(&p, ..frame[off:min(off + PART_MOST, len(frame))])
+		frame_end(&p, pat)
+		append(&parts, p)
+	}
+	for p in parts[:len(parts) - 1] {
+		testing.expect(t, session_input(m.from_b, p[:]))
+	}
+	last := parts[len(parts) - 1]
+	r := Reader{buf = last[:]}
+	_ = read_varint(&r)
+	mark := session_mark(m.from_b)
+	testing.expect_value(t, session_frame(m.from_b, last[r.pos:]), Fault.None)
+	session_restore(m.from_b, &mark)
+	testing.expect(t, session_input(m.from_b, last[:]))
+	testing.expectf(t, !m.from_b.closing && b.node.roster.serial == a.node.roster.serial && len(m.from_b.part) == 0, "a last Part taken in again after a step was undone left %v, roster %d of %d", m.from_b.fault, b.node.roster.serial, a.node.roster.serial)
 }

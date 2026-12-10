@@ -234,6 +234,7 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 	for len(s.marks.rosters) > m.marks_rosters {
 		roster_out_free(s.node, pop(&s.marks.rosters))
 	}
+	s.part_whole = false
 	resize(&s.part, m.part)
 }
 
@@ -244,6 +245,7 @@ frame_step :: proc(s: ^Session, frame: []byte) -> bool {
 		if f := session_frame(s, frame); f != .None {
 			session_fail(s, f)
 		}
+		part_done(s)
 		return true
 	}
 	if n.store.replaying || remote_full(n.store.remote) {
@@ -273,6 +275,7 @@ frame_step :: proc(s: ^Session, frame: []byte) -> bool {
 		return false
 	}
 	store_end(&n.store, &t, true)
+	part_done(s)
 	if outer == nil {
 		n.stepping = nil
 		node_after_step(n)
