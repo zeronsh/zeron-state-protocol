@@ -268,7 +268,8 @@ other end is authenticated by its Noise key, end to end, so nothing rests on TLS
 zspd's client speaks TLS 1.3 alone. It offers TLS_CHACHA20_POLY1305_SHA256 and TLS_AES_128_GCM_SHA256, and x25519 and secp256r1
 with a share for x25519, and takes one HelloRetryRequest (RFC 8446 §4.1.4). It never resumes, so it offers no psk_key_exchange_modes
 and invites no tickets. On what it refuses, it sends the alert RFC 8446 §6 names, in the clear before the ServerHello and sealed under
-the keys in use after it, and closes.
+the keys in use after it, and closes. It answers a server's KeyUpdate. Whatever the suite, it sends one with update_requested before sealing past
+2^24 records under one key, under RFC 8446 §5.5's AES-GCM limit, and with its next record once it has opened 2^24 under the server's.
 
 A **local client** speaks to its own device's node in the open, over a pipe the host trusts (loopback, a socket pair, shared memory):
 over WebSocket, at path `/`, without Noise. A node must refuse such a request that carries an `Origin` header unless told otherwise.

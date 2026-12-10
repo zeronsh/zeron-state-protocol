@@ -27,6 +27,7 @@ Tls :: struct {
 	input:      [dynamic]byte,
 	messages:   [dynamic]byte,
 	update_due: bool,
+	update_ask: bool,
 	flight:     Tls_Flight,
 	cert_asked: bool,
 }
@@ -84,6 +85,8 @@ Tls_Key :: struct {
 
 TLS_RECORD :: 16384
 
+TLS_UPDATE_AT :: u64(#config(ZSP_TLS_UPDATE_AT, 1 << 24))
+
 @(private)
 TLS_RETRY := [32]byte {
 	0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
@@ -94,8 +97,8 @@ TLS_RETRY := [32]byte {
 TLS_EXTENSIONS :: 4 + 2 + 32 + 1 + 32 + 2 + 4 + 2 + 2
 
 tls_destroy :: proc(t: ^Tls) {
-	delete(t.input)
-	delete(t.messages)
+	tls_free(&t.input)
+	tls_free(&t.messages)
 	tls_forget_hello(t)
 	ecdh.private_key_clear(&t.key)
 	aes.reset_gcm(&t.send.gcm)
@@ -198,19 +201,37 @@ tls_input :: proc(t: ^Tls, bytes: []byte, plain, w: ^[dynamic]byte) -> bool {
 		tls_alert(t, alert, w)
 	}
 	if t.state == .Closed || t.state == .Refused {
-		delete(t.input)
-		delete(t.messages)
-		t.input, t.messages = nil, nil
+		tls_free(&t.input)
+		tls_free(&t.messages)
 		tls_forget_hello(t)
 		tls_forget_secrets(t)
 	} else {
-		copy(t.input[:], t.input[used:])
-		resize(&t.input, len(t.input) - used)
+		tls_drop(&t.input, used)
 		if len(t.input) == 0 && cap(t.input) > 4096 {
 			shrink(&t.input)
 		}
 	}
 	return t.state != .Refused
+}
+
+@(private)
+tls_drop :: proc(b: ^[dynamic]byte, used: int) {
+	if used == 0 {
+		return
+	}
+	n := len(b) - used
+	copy(b[:], b[used:])
+	crypto.zero_explicit(&b[n], used)
+	resize(b, n)
+}
+
+@(private)
+tls_free :: proc(b: ^[dynamic]byte) {
+	if cap(b) > 0 {
+		crypto.zero_explicit(raw_data(b^), cap(b))
+	}
+	delete(b^)
+	b^ = nil
 }
 
 @(private)
@@ -319,13 +340,8 @@ tls_write :: proc(t: ^Tls, plain: []byte, w: ^[dynamic]byte) {
 		return
 	}
 	plain := plain
-	if t.update_due && len(plain) > 0 {
-		t.update_due = false
-		tls_seal(&t.send, 22, {24, 0, 0, 1, 0}, w)
-		t.client_app = tls_expand(t.client_app, "traffic upd", nil)
-		tls_key(&t.send, t.client_app, t.suite)
-	}
 	for len(plain) > 0 {
+		tls_update(t, w)
 		n := min(len(plain), TLS_RECORD)
 		tls_seal(&t.send, 23, plain[:n], w)
 		plain = plain[n:]
@@ -333,12 +349,23 @@ tls_write :: proc(t: ^Tls, plain: []byte, w: ^[dynamic]byte) {
 }
 
 @(private)
+tls_update :: proc(t: ^Tls, w: ^[dynamic]byte) {
+	ask := t.send.n >= TLS_UPDATE_AT || (t.recv.n >= TLS_UPDATE_AT && !t.update_ask)
+	if !t.update_due && !ask {
+		return
+	}
+	request: byte = 0 if t.update_due else 1
+	t.update_due = false
+	t.update_ask ||= request == 1
+	tls_seal(&t.send, 22, {24, 0, 0, 1, request}, w)
+	t.client_app = tls_expand(t.client_app, "traffic upd", nil)
+	tls_key(&t.send, t.client_app, t.suite)
+}
+
+@(private)
 tls_messages :: proc(t: ^Tls, w: ^[dynamic]byte) -> Tls_Alert {
 	used := 0
-	defer {
-		copy(t.messages[:], t.messages[used:])
-		resize(&t.messages, len(t.messages) - used)
-	}
+	defer tls_drop(&t.messages, used)
 	for {
 		rest := t.messages[used:]
 		if len(rest) < 4 {
@@ -406,6 +433,7 @@ tls_messages :: proc(t: ^Tls, w: ^[dynamic]byte) -> Tls_Alert {
 				t.server_app = tls_expand(t.server_app, "traffic upd", nil)
 				tls_key(&t.recv, t.server_app, t.suite)
 				t.update_due ||= m[4] == 1
+				t.update_ask = false
 			case:
 				return .Unexpected_Message
 			}
@@ -535,6 +563,7 @@ tls_server_hello :: proc(t: ^Tls, m: []byte, w: ^[dynamic]byte) -> Tls_Alert {
 	t.server_hs = tls_expand(t.hs, "s hs traffic", hash[:])
 	salt = tls_expand(t.hs, "derived", empty[:])
 	t.master = zsp.hmac256(salt[:], zero[:])
+	crypto.zero_explicit(&salt, size_of(salt))
 	tls_key(&t.send, t.client_hs, t.suite)
 	tls_key(&t.recv, t.server_hs, t.suite)
 	t.state = .Flight
@@ -548,6 +577,7 @@ tls_finished :: proc(t: ^Tls, m: []byte, w: ^[dynamic]byte) -> Tls_Alert {
 	}
 	hash := tls_hash(t)
 	key := tls_expand(t.server_hs, "finished", nil)
+	defer crypto.zero_explicit(&key, size_of(key))
 	want := zsp.hmac256(key[:], hash[:])
 	if crypto.compare_constant_time(want[:], m[4:]) != 1 {
 		return .Decrypt_Error
@@ -615,6 +645,7 @@ tls_expand :: proc(secret: zsp.Key32, label: string, ctx: []byte) -> zsp.Key32 {
 @(private)
 tls_expand_to :: proc(secret: zsp.Key32, label: string, ctx: []byte, size: u8) -> zsp.Key32 {
 	secret := secret
+	defer crypto.zero_explicit(&secret, size_of(secret))
 	return zsp.hmac256(
 		secret[:],
 		{0, size, byte(6 + len(label))},
@@ -640,6 +671,7 @@ tls_key :: proc(k: ^Tls_Key, secret: zsp.Key32, suite: Tls_Suite) {
 	}
 	iv := tls_expand_to(secret, "iv", nil, 12)
 	copy(k.iv[:], iv[:])
+	crypto.zero_explicit(&iv, size_of(iv))
 	k.n = 0
 }
 

@@ -1,10 +1,12 @@
 #+build !js
 package pipe
 
+import "base:runtime"
 import "core:crypto"
 import "core:crypto/aes"
 import "core:crypto/ecdh"
 import "core:crypto/sha2"
+import "core:strings"
 import "core:testing"
 import "../zsp"
 
@@ -1098,4 +1100,127 @@ tls_secrets_wiped_once_refused_or_closed :: proc(t: ^testing.T) {
 	_ = fake_begun(&f)
 	testing.expect(t, !tls_input(&f.client, fake_plain(22, {2, 0, 0, 0}), &f.plain, &f.w))
 	fake_wiped(t, &f.client, "refused at the ServerHello")
+}
+
+@(private = "file")
+Fake_Watch :: struct {
+	backing: runtime.Allocator,
+	marker:  string,
+	freed:   int,
+}
+
+@(private = "file")
+fake_watch :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	w := (^Fake_Watch)(data)
+	if old != nil && old_size > 0 && (mode == .Free || mode == .Resize || mode == .Resize_Non_Zeroed) {
+		if strings.contains(string(([^]byte)(old)[:old_size]), w.marker) {
+			w.freed += 1
+		}
+	}
+	return w.backing.procedure(w.backing.data, mode, size, alignment, old, old_size, loc)
+}
+
+@(private = "file")
+fake_kept :: proc(b: [dynamic]byte, marker: string) -> bool {
+	return cap(b) > 0 && strings.contains(string(([^]byte)(raw_data(b))[:cap(b)]), marker)
+}
+
+@(test)
+tls_input_wiped_as_it_is_used_and_when_freed :: proc(t: ^testing.T) {
+	marker := strings.repeat("the words the server said, to be kept by no one; ", 4, context.temp_allocator)
+	for suite in SUITES {
+		watch := Fake_Watch{backing = context.allocator, marker = marker}
+		context.allocator = runtime.Allocator{fake_watch, &watch}
+		{
+			f: Fake_Server
+			f.w = make([dynamic]byte, context.temp_allocator)
+			f.plain = make([dynamic]byte, context.temp_allocator)
+			defer tls_destroy(&f.client)
+			fake_open(t, &f, suite)
+			said := make([dynamic]byte, context.temp_allocator)
+			tls_seal(&f.send, 23, transmute([]byte)marker, &said)
+			first := len(said)
+			tls_seal(&f.send, 23, transmute([]byte)marker, &said)
+			testing.expect(t, tls_input(&f.client, said[:first + 10], &f.plain, &f.w))
+			testing.expect_value(t, len(f.client.input), 10)
+			testing.expectf(t, !fake_kept(f.client.input, marker), "%v: the text opened in place kept past what is left", suite)
+			testing.expect(t, tls_input(&f.client, said[first + 10:], &f.plain, &f.w))
+			testing.expect(t, string(f.plain[:]) == strings.concatenate({marker, marker}, context.temp_allocator))
+			testing.expectf(t, !fake_kept(f.client.input, marker), "%v: the text opened in place kept once all was used", suite)
+			clear(&said)
+			body := make([dynamic]byte, context.temp_allocator)
+			append(&body, marker)
+			append(&body, 99)
+			n := len(body) + 16
+			append(&said, 23, 3, 3, byte(n >> 8), byte(n))
+			append(&said, ..body[:])
+			resize(&said, 5 + n)
+			iv := tls_nonce(&f.send)
+			sealed := said[5:][:len(body)]
+			if suite == .Aes_128_Gcm {
+				aes.seal_gcm(&f.send.gcm, sealed, said[5 + len(body):], iv[:], said[:5], sealed)
+			} else {
+				zsp.chacha_seal(f.send.key[:], iv[:], sealed, said[5 + len(body):], said[:5], sealed)
+			}
+			testing.expect(t, !tls_input(&f.client, said[:], &f.plain, &f.w))
+		}
+		testing.expectf(t, watch.freed == 0, "%v: %d blocks freed with the text opened in place", suite, watch.freed)
+	}
+}
+
+@(test)
+tls_keys_updated_before_their_limit :: proc(t: ^testing.T) {
+	testing.expectf(t, TLS_UPDATE_AT <= 23_726_566, "%d records under one AES-GCM key, past RFC 8446's 2^24.5", TLS_UPDATE_AT)
+	for suite in SUITES {
+		f: Fake_Server
+		defer tls_destroy(&f.client)
+		client_app := fake_open(t, &f, suite)
+		server_app := f.client.server_app
+		at := TLS_UPDATE_AT
+		f.client.send.n = at - 1
+		tls_write(&f.client, {'a'}, &f.w)
+		tls_write(&f.client, {'b'}, &f.w)
+		next := tls_expand(client_app, "traffic upd", nil)
+		records := fake_records(f.w[:])
+		testing.expectf(t, len(records) == 3, "%v: %d records for two bytes across the limit", suite, len(records))
+		if len(records) == 3 {
+			a, a_ok := fake_unseal(suite, client_app, at - 1, records[0])
+			u, u_ok := fake_unseal(suite, client_app, at, records[1])
+			b, b_ok := fake_unseal(suite, next, 0, records[2])
+			testing.expectf(t, a_ok && string(a) == "a\x17", "%v: the last record under the old key is %v", suite, a)
+			testing.expectf(t, u_ok && string(u) == "\x18\x00\x00\x01\x01\x16", "%v: the update is %v", suite, u)
+			testing.expectf(t, b_ok && string(b) == "b\x17", "%v: the first record under the new key is %v", suite, b)
+		}
+		clear(&f.w)
+		testing.expect(t, f.client.update_ask)
+		tls_seal(&f.send, 22, {24, 0, 0, 1, 0}, &f.w)
+		server_app = tls_expand(server_app, "traffic upd", nil)
+		tls_key(&f.send, server_app, suite)
+		tls_seal(&f.send, 23, {'c'}, &f.w)
+		said := make([dynamic]byte, context.temp_allocator)
+		append(&said, ..f.w[:])
+		clear(&f.w)
+		testing.expect(t, tls_input(&f.client, said[:], &f.plain, &f.w))
+		testing.expect(t, string(f.plain[:]) == "c" && len(f.w) == 0 && !f.client.update_ask)
+		tls_write(&f.client, {'d'}, &f.w)
+		records = fake_records(f.w[:])
+		d, d_ok := fake_unseal(suite, next, 1, records[0] if len(records) == 1 else nil)
+		testing.expectf(t, len(records) == 1 && d_ok && string(d) == "d\x17", "%v: a second update, or the record after it not under the new key", suite)
+		clear(&f.w)
+
+		f.client.recv.n = TLS_UPDATE_AT
+		f.send.n = TLS_UPDATE_AT
+		tls_write(&f.client, {'e'}, &f.w)
+		tls_write(&f.client, {'f'}, &f.w)
+		after := tls_expand(next, "traffic upd", nil)
+		records = fake_records(f.w[:])
+		testing.expectf(t, len(records) == 3, "%v: %d records once the server's key is at its limit", suite, len(records))
+		if len(records) == 3 {
+			u, u_ok := fake_unseal(suite, next, 2, records[0])
+			e, e_ok := fake_unseal(suite, after, 0, records[1])
+			g, g_ok := fake_unseal(suite, after, 1, records[2])
+			testing.expectf(t, u_ok && string(u) == "\x18\x00\x00\x01\x01\x16", "%v: the server not asked to update: %v", suite, u)
+			testing.expectf(t, e_ok && g_ok && string(e) == "e\x17" && string(g) == "f\x17", "%v: asked more than once, or the records after not under the new key", suite)
+		}
+	}
 }
