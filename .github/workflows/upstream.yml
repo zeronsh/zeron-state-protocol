@@ -86,9 +86,10 @@ jobs:
           esac
           mkdir -p ~/tools && cd ~/tools
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o lune.zip https://github.com/lune-org/lune/releases/download/v0.11.1/lune-0.11.1-$lune.zip
-          unzip -qo lune.zip
+          python -m zipfile -e lune.zip .
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o luau.zip https://github.com/luau-lang/luau/releases/download/0.748/luau-$luau.zip
-          unzip -qo luau.zip
+          python -m zipfile -e luau.zip .
+          chmod +x lune* luau*
           echo "$HOME/tools" >> "$GITHUB_PATH"
       - name: toolchain
         run: |
