@@ -1357,6 +1357,7 @@ function opened<S extends MapSchema<any>>(
 
   const watching = heldOnly ? undefined : client.window({ scope, list, table: WINDOW, size: 0, from: "start", bare: true }, () => refresh());
   let soon = false;
+  const taken = new Set<string>();
   const placed = (row: Stored): boolean => {
     const a = row.slots;
     for (let i = 0; i < a.length && a[i] !== undefined; i += 2) if ((a[i] as number) >= 1 && (a[i] as number) <= 15) return true;
@@ -1367,12 +1368,22 @@ function opened<S extends MapSchema<any>>(
     const id = row.id;
     const within = ((id.charCodeAt(0) << 24) | (id.charCodeAt(1) << 16) | (id.charCodeAt(2) << 8) | id.charCodeAt(3)) >>> 0 === scope;
     if (within && !wheres.has(id) && (row.dead || (placed(row) && !ours(row)))) noNode.add(id);
-    if (awaited.has(id)) {
-      dirtyRows.add(id);
+    const back = client.takenBack(id) && !wheres.has(id) && (deadRows.has(id) || noNode.has(id));
+    if (back) taken.add(id);
+    if (awaited.has(id) || back) {
+      if (awaited.has(id)) dirtyRows.add(id);
       if (!soon) {
         soon = true;
         client.defer(() => {
           soon = false;
+          for (const t of taken) {
+            if (held(t) || !client.takenBack(t, true)) continue;
+            deadRows.delete(t);
+            noNode.delete(t);
+            cleaning.delete(t);
+            for (const [k, b] of boxes) if (b.kind === "tree") markBox(k, true);
+          }
+          taken.clear();
           refresh();
         });
       }

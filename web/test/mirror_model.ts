@@ -6,7 +6,7 @@ import * as text from "../src/text.ts";
 import { cells, slotsHeld, type Client, type Column, type Stored } from "../src/client.ts";
 import * as m from "../src/mirror.ts";
 import { board, derive, document, hostile, latest, mutate, rows, words } from "./mirror_cases.ts";
-import { admit, drain, evaluate, hear, peer as makePeer, rowsOf, run, sendCells, store, type Peer } from "./peers.ts";
+import { ack, admit, drain, evaluate, hear, peer as makePeer, rowsOf, run, sendCells, store, take, type Peer } from "./peers.ts";
 import { random, type Random } from "./random.ts";
 
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
@@ -659,6 +659,33 @@ function cases(): void {
     da.close();
     dz.close();
     dr.close();
+  }
+
+  {
+    const a = peer(bytes, () => clock * 1000);
+    const da = m.open(a.client, doc);
+    run(a);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    a.holding = true;
+    void da.update((d) => void d.outline.push(node("x")));
+    run(a);
+    const w0 = a.held.splice(0)[0];
+    take(a, w0.cells);
+    ack(a, w0.seq);
+    void da.update((d) => void d.outline.push(node("p")));
+    run(a);
+    void da.update((d) => void d.outline[1].children.push(d.outline.splice(0, 1)[0]));
+    run(a);
+    void da.update((d) => void d.outline.splice(0, 1));
+    run(a);
+    a.holding = false;
+    const [w1, w2, w3] = a.held.splice(0);
+    must(w1 && w2 && w3 && da.state.outline.length === 0, "three writes");
+    take(a, w2.cells);
+    ack(a, w3.seq, [w1.seq, w3.seq]);
+    must(equal(da.state, model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: ${show(plain(da.state.outline))}`);
+    must(da.state.outline.length === 0, "x waits for p, which was never made");
+    da.close();
   }
 
   const t = text.create();

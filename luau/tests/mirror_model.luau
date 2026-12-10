@@ -1817,6 +1817,42 @@ for _, watching in { true, false } do
 	dr.stop()
 end
 
+do
+	local a = peer()
+	local da = m.open(a.client, { scope = 1, name = document, schema = Board })
+	run(a)
+	da.update(function(d)
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	holding = true
+	da.update(function(d)
+		table.insert(d.outline, { name = "p", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	da.update(function(d)
+		table.insert(d.outline[2].children, table.remove(d.outline, 1))
+	end)
+	run(a)
+	da.update(function(d)
+		table.remove(d.outline, 1)
+	end)
+	run(a)
+	holding = false
+	local w1, w2, w3 = held_writes[1], held_writes[2], held_writes[3]
+	held_writes = {}
+	assert(w1 and w2 and w3 and #da.state().outline == 0, "three writes")
+	table.insert(a.out, w2.cells)
+	for id in store(a, w2.cells) do
+		a.entered[id] = true
+	end
+	ack(a, w3.seq, { w1.seq, w3.seq })
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(#da.state().outline == 0, "x waits for p, which was never made")
+	da.stop()
+end
+
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
 if require("@lune/process").args[2] == "plain" then

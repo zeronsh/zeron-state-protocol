@@ -1449,18 +1449,35 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			refresh()
 		end)
 	local soon = false
+	local taken: { [string]: boolean } = {}
 	local unfollow = client:follow(function(id: string)
 		if stopped then
 			return
 		end
 		local row = rows_held[id]
-		if (row == nil or row.dead or (placed(row) and not listed(row))) and wheres[id] == nil and string.unpack(">I4", id) == scope then
+		if (if row then row.dead or (placed(row) and not listed(row)) else not taken_back[id]) and wheres[id] == nil and string.unpack(">I4", id) == scope then
 			no_node[id] = true
 		end
-		if awaited[id] and not soon then
+		local back = taken_back[id] == true and wheres[id] == nil and (dead_rows[id] or no_node[id]) == true
+		if back then
+			taken[id] = true
+		end
+		if (awaited[id] or back) and not soon then
 			soon = true
 			client.host.defer(function()
 				soon = false
+				for t in taken do
+					if rows_held[t] == nil and taken_back[t] then
+						taken_back[t] = nil
+						dead_rows[t], no_node[t], cleaning[t] = nil, nil, nil
+						for k, b in boxes do
+							if b.tree then
+								mark_box(k, true)
+							end
+						end
+					end
+				end
+				table.clear(taken)
 				refresh()
 			end)
 		end
