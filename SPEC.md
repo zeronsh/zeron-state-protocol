@@ -721,7 +721,7 @@ spaces' Durable Objects may share, and for each relay/rivet actor. relay/rivet's
 connection, keeps reading from the engine for each and lets a device go once more waits there for it than the greatest allowance
 and 192 KiB (8.19 MiB), or more than 192 KiB while what it holds for all devices passes 256 MiB; it leaves the kernel to size the
 socket's buffers. So neither the engine nor the actor's envoy queues for a device that does not read, and the front holds at most
-256 MiB and 8.19 MiB a device. Some 15 MiB synced through a relay on one busy machine, 100 ms from the device, at 4.7 to 6.5 MiB/s
+8.19 MiB a device, and 256 MiB and 192 KiB a connection in all. Some 15 MiB synced through a relay on one busy machine, 100 ms from the device, at 4.7 to 6.5 MiB/s
 by a Durable Object and 2.8 to 3.7 by an actor, against 0.8 to 1.1 with the allowance held to 128 KiB; 300 ms away, at 2.2 to 3.8 and
 2.7 to 3.4 against 0.4; and with no delay added, at 6.6 to 13.5 and 2.0 to 4.9, what the machine allowed.
 
