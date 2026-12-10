@@ -760,6 +760,76 @@ function cases(): void {
   must(text.close(t, "\x01".repeat(16)) === null, "and nothing is written");
 }
 
+function refusedWorld(seed: number): void {
+  rng = random(seed);
+  clock = 1800000000;
+  hostileClock = 0;
+  const peers = [0, 1].map(() => peer(bytes, () => clock * 1000));
+  const docs = peers.map((p) => m.open(p.client, { scope: 1, name: "board", schema: Board }));
+  for (const p of peers) {
+    p.answerWatches = true;
+    run(p);
+  }
+  const check = (i: number, what: string) => {
+    const want = model(peers[i].client, Board);
+    if (!equal(docs[i].state, want)) throw new Failed(`seed ${seed} (refused), client ${i + 1}, ${what}: ${differ(docs[i].state, want, "")}`);
+  };
+  const delivered = [0, 0];
+  for (let step = 1; step <= 30; step++) {
+    clock += 1;
+    const i = R(2) - 1;
+    const p = peers[i], d = docs[i];
+    if (R(3) === 1) {
+      p.holding = true;
+      for (let k = RR(1, 3); k > 0; k--) {
+        void d.update((x) => mutate(x, rng));
+        run(p);
+        if (R(2) === 1) {
+          const out = peers[1 - i].out;
+          const upto = RR(delivered[i], out.length);
+          p.holding = false;
+          for (let j = delivered[i]; j < upto; j++) hear(p, out[j]);
+          p.holding = true;
+          delivered[i] = upto;
+          check(i, `step ${step}, heard while some were on their way`);
+        }
+      }
+      p.holding = false;
+      const held = p.held.splice(0);
+      const refused: number[] = [];
+      for (const h of held) {
+        if (R(2) === 1) refused.push(h.seq);
+        else take(p, h.cells);
+      }
+      if (held.length > 0) ack(p, held[held.length - 1].seq, refused);
+      check(i, `step ${step}, some refused`);
+    } else {
+      p.holding = true;
+      void d.update((x) => mutate(x, rng));
+      run(p);
+      p.holding = false;
+      const held = p.held.splice(0);
+      for (const h of held) take(p, h.cells);
+      if (held.length > 0) ack(p, held[held.length - 1].seq);
+      check(i, `step ${step}, written`);
+    }
+    for (let j = 0; j < 2; j++) {
+      const out = peers[1 - j].out;
+      const upto = RR(delivered[j], out.length);
+      for (let k = delivered[j]; k < upto; k++) hear(peers[j], out[k]);
+      delivered[j] = upto;
+      check(j, `step ${step}, after hearing`);
+    }
+  }
+  for (let j = 0; j < 2; j++) {
+    const out = peers[1 - j].out;
+    for (let k = delivered[j]; k < out.length; k++) hear(peers[j], out[k]);
+    check(j, "at the end");
+  }
+  if (!equal(docs[0].state, docs[1].state)) throw new Failed(`seed ${seed} (refused): the two differ: ${differ(docs[0].state, docs[1].state, "")}`);
+  for (const d of docs) d.close();
+}
+
 function quick(): void {
   const began = performance.now();
   cases();
@@ -1014,6 +1084,7 @@ function quick(): void {
     };
     walk(docs[0].state.outline);
   }
+  for (let seed = FIRST; seed < FIRST + SEEDS; seed++) refusedWorld(seed);
   const how = MODE === "plain" ? ", every shortcut off" : ", with the shortcuts";
   const took = ((performance.now() - began) / 1000).toFixed(2);
   console.log(`${SEEDS} seeds from ${FIRST}${how}, ${asks} questions asked, ${given} rows given: ${took} s`);
