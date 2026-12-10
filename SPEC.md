@@ -265,6 +265,10 @@ plaintexts concatenate into the pipe. The path is `/` and the space in hex. A me
 answered with `pong`, and nothing else is said in text: an idle connection must be heard from, and a browser cannot send a WebSocket's own
 ping. TLS, where used, is for traversal. A client need not verify the server's Certificate or CertificateVerify, and zspd's does not: the
 other end is authenticated by its Noise key, end to end, so nothing rests on TLS. No credential may be put where TLS alone protects it.
+zspd's client speaks TLS 1.3 alone. It offers TLS_CHACHA20_POLY1305_SHA256 and TLS_AES_128_GCM_SHA256, and x25519 and secp256r1
+with a share for x25519, and takes one HelloRetryRequest (RFC 8446 §4.1.4). It never resumes, so it offers no psk_key_exchange_modes
+and invites no tickets. On what it refuses, it sends the alert RFC 8446 §6 names, in the clear before the ServerHello and sealed under
+the keys in use after it, and closes.
 
 A **local client** speaks to its own device's node in the open, over a pipe the host trusts (loopback, a socket pair, shared memory):
 over WebSocket, at path `/`, without Noise. A node must refuse such a request that carries an `Origin` header unless told otherwise.
