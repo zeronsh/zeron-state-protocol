@@ -711,7 +711,7 @@ local function model(client: any, schema: any): any
 					end
 				end
 				parent[last] = if undone[last] then ZERO else nodes[last].from
-				marker[last] = if undone[last] then "" else nodes[last].back
+				marker[last] = if undone[last] or nodes[last].back == string.rep("\0", 12) then "" else nodes[last].back
 				undone[last] = true
 			end
 			local function reaches(id: string): boolean
@@ -1393,6 +1393,79 @@ do
 	end
 	assert(thrown, "what the observer threw was never thrown")
 	da.stop()
+end
+
+do
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	da.update(function(d)
+		table.insert(d.outline, node("n"))
+		table.insert(d.outline, node("m"))
+		table.insert(d.outline[1].children, node("x"))
+	end)
+	run(a)
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	local sa, sb = #a.out, #b.out
+	clock += 1
+	da.update(function(d)
+		local mm = table.remove(d.outline, 2)
+		table.insert(d.outline[1].children[1].children, mm)
+	end)
+	run(a)
+	clock += 1
+	db.update(function(d)
+		local x = table.remove(d.outline[1].children, 1)
+		table.insert(d.outline[2].children, x)
+	end)
+	run(b)
+	local moved = #b.out
+	clock += 1
+	db.update(function(d)
+		local n = table.remove(d.outline, 1)
+		table.insert(d.outline[1].children, n)
+	end)
+	run(b)
+	for k = sb + 1, moved do
+		hear(a, b.out[k])
+	end
+	clock += 1
+	local before = #a.out
+	da.update(function(d)
+		local n = d.outline[1]
+		assert(n.name == "n" and n.children[1].name == "x" and n.children[1].children[1].name == "m", `a sees {show(plain(d.outline))}`)
+		n.children[1].children[1].name = "m2"
+	end)
+	run(a)
+	assert(#a.out > before, "nothing was written")
+	for k = sa + 1, #a.out do
+		hear(b, a.out[k])
+	end
+	for k = moved + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	for _, p in { { a, da }, { b, db } } do
+		local count = 0
+		local function walk(level: any)
+			for _, n in level do
+				count += 1
+				walk(n.children)
+			end
+		end
+		walk(p[2].state().outline)
+		assert(equal(p[2].state(), model(p[1].client, Board)), "the mirror is not the model")
+		assert(count == 3, `{count} of 3 nodes are shown after a move made in a loop is undone: {show(p[2].state().outline)}`)
+	end
+	assert(equal(da.state(), db.state()), "the two differ")
+	da.stop()
+	db.stop()
 end
 
 local failures = 0

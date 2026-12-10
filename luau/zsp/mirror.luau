@@ -1309,7 +1309,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 						end
 					end
 					parent[last] = if reverted[last] then ZERO else here[last].from
-					marker[last] = if reverted[last] then "" else here[last].back
+					marker[last] = if reverted[last] or here[last].back == NOWHERE then "" else here[last].back
 					reverted[last] = true
 				end
 				local by: { [string]: { any } } = {}

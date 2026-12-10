@@ -179,7 +179,7 @@ function model(client: Client, schema: m.MapSchema): Any {
         let last = l[0];
         for (const id of l) if (nodes.get(id)!.stamp > nodes.get(last)!.stamp) last = id;
         parent.set(last, undone.has(last) ? ZERO : nodes.get(last)!.from);
-        marker.set(last, undone.has(last) ? "" : nodes.get(last)!.back);
+        marker.set(last, undone.has(last) || nodes.get(last)!.back === "\0".repeat(12) ? "" : nodes.get(last)!.back);
         undone.add(last);
       }
       const reaches = (id: string): boolean => {
@@ -357,6 +357,67 @@ function cases(): void {
     must(got.status === "ready" && got.first === 1 && got.rows.length === 1 && got.rows[0].title === "b", `the second: ${got.rows[0]?.title}`);
     asked.stop();
     dw.close();
+  }
+
+  {
+    const p = peer(bytes, () => clock * 1000), q2 = peer(bytes, () => clock * 1000);
+    const dp = m.open(p.client, doc), dq = m.open(q2.client, doc);
+    run(p);
+    run(q2);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    void dp.update((d) => {
+      d.outline.push(node("n"), node("m"));
+      d.outline[0].children.push(node("x"));
+    });
+    run(p);
+    pass(p, q2, 0, true);
+    const sp = p.out.length, sq = q2.out.length;
+    clock += 1;
+    void dp.update((d) => {
+      const mm = d.outline.splice(1, 1)[0];
+      d.outline[0].children[0].children.push(mm);
+    });
+    run(p);
+    clock += 1;
+    void dq.update((d) => {
+      const x = d.outline[0].children.splice(0, 1)[0];
+      d.outline[1].children.push(x);
+    });
+    run(q2);
+    const moved = q2.out.length;
+    clock += 1;
+    void dq.update((d) => {
+      const n = d.outline.splice(0, 1)[0];
+      d.outline[0].children.push(n);
+    });
+    run(q2);
+    for (let k = sq; k < moved; k++) hear(p, q2.out[k]);
+    clock += 1;
+    const before = p.out.length;
+    void dp.update((d) => {
+      const n = d.outline[0];
+      must(n.name === "n" && n.children[0].name === "x" && n.children[0].children[0].name === "m", `p sees ${show(plain(d.outline))}`);
+      n.children[0].children[0].name = "m2";
+    });
+    run(p);
+    must(p.out.length > before, "nothing was written");
+    pass(p, q2, sp, true);
+    pass(q2, p, moved, true);
+    for (const [who, d] of [[p, dp], [q2, dq]] as const) {
+      let count = 0;
+      const walk = (level: readonly Any[]) => {
+        for (const n of level) {
+          count++;
+          walk(n.children);
+        }
+      };
+      walk(d.state.outline as readonly Any[]);
+      must(equal(d.state, model(who.client, Board)), "the mirror is not the model");
+      must(count === 3, `${count} of 3 nodes are shown after a move made in a loop is undone: ${show(d.state.outline)}`);
+    }
+    must(equal(dp.state, dq.state), "the two differ");
+    dp.close();
+    dq.close();
   }
 
   const t = text.create();

@@ -855,3 +855,23 @@ that names no list, or joins others, is answered of what is held.
 | **Services** | carries calls: a stream of messages each way, with credit, each on a lane of its own where there is room, at the urgency its caller says, between devices that may call in the scope | builds what it offers on them (files, commands, terminals, ports, names) and decides who may use which |
 
 For a peer, the verdict says whether to serve the connection; what it may then do is the roster's. For a local client, the verdict *is* the grants, and for whom it is.
+
+## 17 Documents
+
+A client may hold a document of maps, lists, records and trees as rows of one list, `"mirror/"` ‖ its name, each row a map or an item of a box. A row
+says where it is in a Value in slot 255, the newest one being what it says:
+
+```
+where = owner (16) ‖ field (bytes) ‖ kind ‖ rest
+0 Map     nothing
+1 Item    marker (12)                                        in the owner's text in the list's slot
+2 Entry   present (1) ‖ key
+3 Node    parent (16) ‖ marker (12) ‖ from (16) ‖ back (12)  under parent, or at the top if it is zero
+```
+
+A marker names an element of a text (§5) by its piece (8) and number (4); twelve zero bytes are **nowhere**, a marker of nothing. A node sits in the text,
+in the tree's slot, of its parent's row, or of the owner's at the top, at its marker; siblings go in the order of their markers there, and then of id. A
+node that moves says where it was: `from` the parent and `back` the marker, or nowhere when it had none. While the parents make a loop, found by going up
+from each node in order of id, the newest node in the loop is put back where it says it was: under `from`, at `back`, or after all its siblings there if
+`back` is nowhere; a node put back a second time goes after all at the top. So a loop never takes away what is in it. A node whose parent is not there, or
+whose marker is not in the text, is not shown, nor anything beneath it.

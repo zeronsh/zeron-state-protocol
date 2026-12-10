@@ -1257,7 +1257,7 @@ function opened<S extends MapSchema<any>>(
           let last = loop[0];
           for (const id of loop) if (here.get(id)!.stamp > here.get(last)!.stamp) last = id;
           parent.set(last, reverted.has(last) ? ZERO : here.get(last)!.from);
-          marker.set(last, reverted.has(last) ? "" : here.get(last)!.back);
+          marker.set(last, reverted.has(last) || here.get(last)!.back === NOWHERE ? "" : here.get(last)!.back);
           reverted.add(last);
         }
         const by = new Map<string, { id: string; at: number; off: number }[]>();
