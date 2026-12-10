@@ -212,6 +212,7 @@ front_lets_go_of_a_device_that_does_not_read :: proc(t: ^testing.T) {
 			MOST := c.most
 			ALL :: 16 << 20
 			budget := Front_Budget{most = c.budget}
+			defer delete(budget.all)
 			Way :: struct {
 				engine: net.TCP_Socket,
 				got:    int,
@@ -290,6 +291,7 @@ front_holds_many_small_pieces_for_a_device_that_reads_late :: proc(t: ^testing.T
 		PIECES :: 16_384
 		PIECE :: 50
 		budget := Front_Budget{most = FRONT_BUDGET}
+		defer delete(budget.all)
 		holding := async.go(front_hold, front, client, MOST, &budget)
 		sending := async.go(proc(engine: net.TCP_Socket) -> int {
 			piece: [PIECE]byte
@@ -318,6 +320,80 @@ front_holds_many_small_pieces_for_a_device_that_reads_late :: proc(t: ^testing.T
 		async.close(front)
 		async.close(client)
 		testing.expectf(t, !cut && sent == PIECES * PIECE && got == sent, "a device that read late got %d of %d, cut %v", got, sent, cut)
+		testing.expectf(t, budget.held == 0, "%d bytes still counted as held", budget.held)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_lets_go_of_the_device_holding_most_not_the_one_that_spoke_last :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		Pair :: struct {
+			engine, front, device, client: net.TCP_Socket,
+		}
+		pair :: proc(listener: net.TCP_Socket, at: net.Endpoint) -> (p: Pair) {
+			p.engine, _ = async.dial_tcp(at)
+			p.front, _ = accept_plainly(listener, p.engine)
+			p.device, _ = async.dial_tcp(at)
+			p.client, _ = accept_plainly(listener, p.device)
+			small := i32(16 << 10)
+			posix.setsockopt(posix.FD(p.device), posix.SOL_SOCKET, .RCVBUF, &small, size_of(small))
+			send_buffer(p.client, 16 << 10)
+			return
+		}
+		EACH :: 768 << 10
+		send :: proc(engine: net.TCP_Socket) -> int {
+			piece := make([]byte, 64 << 10, context.temp_allocator)
+			sent := 0
+			for sent < EACH {
+				if !send_all(engine, piece) {
+					break
+				}
+				sent += len(piece)
+			}
+			return sent
+		}
+		budget := Front_Budget{most = 1 << 20}
+		defer delete(budget.all)
+		stopped := pair(listener, at)
+		honest := pair(listener, at)
+		stopped_holding := async.go(front_hold, stopped.front, stopped.client, FRONT_HELD, &budget)
+		honest_holding := async.go(front_hold, honest.front, honest.client, FRONT_HELD, &budget)
+		stopped_sent, _ := async.await(async.go(send, stopped.engine))
+		for sync.atomic_load(&budget.held) < EACH / 2 {
+			async.yield()
+		}
+		stopped_held := sync.atomic_load(&budget.held)
+		honest_sent, _ := async.await(async.go(send, honest.engine))
+		net.shutdown(honest.engine, .Send)
+		got := 0
+		buf: [64 << 10]byte
+		for {
+			n, recv_err := async.recv_tcp(honest.device, buf[:])
+			if recv_err != nil || n == 0 {
+				break
+			}
+			got += n
+		}
+		stopped_cut, _ := async.await(stopped_holding)
+		honest_cut, _ := async.await(honest_holding)
+		for p in ([]Pair{stopped, honest}) {
+			async.close(p.front)
+			async.close(p.client)
+			async.close(p.device)
+			async.close(p.engine)
+		}
+		testing.expectf(t, stopped_sent == EACH && stopped_held > FRONT_HELD_LEAST, "the stopped device was sent %d and held %d", stopped_sent, stopped_held)
+		testing.expectf(t, stopped_cut, "the stopped device holding %d was kept", stopped_held)
+		testing.expectf(t, !honest_cut && got == honest_sent && honest_sent == EACH, "the device that reads got %d of %d, cut %v", got, honest_sent, honest_cut)
 		testing.expectf(t, budget.held == 0, "%d bytes still counted as held", budget.held)
 		return true
 	}, t)

@@ -47,7 +47,7 @@ FRONT_FILES_KEPT :: 256
 FRONT_ANSWER_MOST :: 64 << 10
 FRONT_HELD :: zsp.HAND_MOST + zsp.HAND_MOST / 64 + 64 << 10
 FRONT_HELD_LEAST :: zsp.HAND_LEAST + 64 << 10
-FRONT_BUDGET :: 256 << 20
+FRONT_BUDGET :: 64 << 20
 
 @(private)
 Front_Counts :: struct {
@@ -1088,11 +1088,50 @@ Front_Held :: struct {
 	engine: net.TCP_Socket,
 	client: net.TCP_Socket,
 	budget: ^Front_Budget,
+	cut:    bool,
 }
 
 Front_Budget :: struct {
-	held: int,
-	most: int,
+	held:  int,
+	most:  int,
+	mutex: sync.Mutex,
+	all:   [dynamic]^Front_Held,
+}
+
+@(private)
+front_shed :: proc(budget: ^Front_Budget) {
+	sync.mutex_lock(&budget.mutex)
+	defer sync.mutex_unlock(&budget.mutex)
+	letting := 0
+	for x in budget.all {
+		if sync.atomic_load(&x.cut) {
+			sync.mutex_lock(&x.mutex)
+			letting += len(x.queue) - x.head
+			sync.mutex_unlock(&x.mutex)
+		}
+	}
+	for sync.atomic_load(&budget.held) - letting > budget.most {
+		worst: ^Front_Held
+		most := FRONT_HELD_LEAST
+		for x in budget.all {
+			if sync.atomic_load(&x.cut) {
+				continue
+			}
+			sync.mutex_lock(&x.mutex)
+			held := len(x.queue) - x.head
+			sync.mutex_unlock(&x.mutex)
+			if held > most {
+				worst, most = x, held
+			}
+		}
+		if worst == nil {
+			return
+		}
+		sync.atomic_store(&worst.cut, true)
+		letting += most
+		net.shutdown(worst.engine, .Both)
+		net.shutdown(worst.client, .Both)
+	}
 }
 
 front_budget := Front_Budget{most = FRONT_BUDGET}
@@ -1105,6 +1144,12 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Bud
 		return true
 	}
 	h := Front_Held{queue = make([dynamic]byte, runtime.heap_allocator()), wake = wake, engine = engine, client = client, budget = budget}
+	sync.mutex_lock(&budget.mutex)
+	if budget.all == nil {
+		budget.all = make([dynamic]^Front_Held, runtime.heap_allocator())
+	}
+	append(&budget.all, &h)
+	sync.mutex_unlock(&budget.mutex)
 	giver := async.go(front_give, &h)
 	buf: [32 << 10]byte
 	for {
@@ -1118,33 +1163,45 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Bud
 			break
 		}
 		sync.mutex_lock(&h.mutex)
-		gone := h.closed
+		gone := h.closed || sync.atomic_load(&h.cut)
 		held := len(h.queue) - h.head + n
-		all := sync.atomic_add(&budget.held, n) + n
-		over := held > most || all > budget.most && held > FRONT_HELD_LEAST
+		over := held > most
 		if !gone && !over {
 			append(&h.queue, ..buf[:n])
-		} else {
-			sync.atomic_sub(&budget.held, n)
+			sync.atomic_add(&budget.held, n)
 		}
 		sync.mutex_unlock(&h.mutex)
 		if gone {
 			break
 		}
 		if over {
-			log.debugf("zsp-relay-front: let go of a device that would not read: %d bytes held for it, %d for all", held - n, all - n)
-			cut = true
+			sync.atomic_store(&h.cut, true)
 			net.shutdown(engine, .Both)
 			net.shutdown(client, .Both)
 			break
 		}
+		if sync.atomic_load(&budget.held) > budget.most {
+			front_shed(budget)
+		}
 		_ = async.chan_try_send(h.wake, struct {}{})
+	}
+	cut = sync.atomic_load(&h.cut)
+	if cut {
+		log.debugf("zsp-relay-front: let go of a device that would not read: %d bytes held for it, %d for all", len(h.queue) - h.head, sync.atomic_load(&budget.held))
 	}
 	sync.mutex_lock(&h.mutex)
 	h.closed = true
 	sync.mutex_unlock(&h.mutex)
 	_ = async.chan_try_send(h.wake, struct {}{})
 	async.await(giver)
+	sync.mutex_lock(&budget.mutex)
+	for x, i in budget.all {
+		if x == &h {
+			unordered_remove(&budget.all, i)
+			break
+		}
+	}
+	sync.mutex_unlock(&budget.mutex)
 	sync.atomic_sub(&budget.held, len(h.queue) - h.head)
 	delete(h.queue)
 	async.chan_destroy(h.wake)

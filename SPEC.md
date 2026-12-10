@@ -696,15 +696,21 @@ handed past what is allowed: a roster, at most 4 MiB, is made into Parts as it i
 its sessions, and a newer roster takes the place of one not yet begun.
 
 The relay hands its connection no more than its **allowance** beyond the end of the last Mark echoed; the rest waits in the session,
-where the 256 KiB for signals, and what holds Live and calls, see it. An allowance begins at 128 KiB and doubles, to at most 8 MiB,
+where the 256 KiB for signals, and what holds Live and calls, see it. An allowance begins at 64 KiB and doubles, to at most 8 MiB,
 when a whole allowance is echoed within two round trips of the last time it was (the round trip being the least timed from a Mark
-handed to its echo), so a device far off is soon sent what the way carries; it halves, to no less than 128 KiB, when the oldest Mark
-not echoed is later than four round trips, or a second if that is more, and is 128 KiB again after two seconds with nothing echoed. A session whose
-oldest Mark handed has gone 20 seconds without its echo is ended, which lets go of what the platform buffers for it. What a session
-is allowed, or holds handed and waiting, beyond 192 KiB, and the rosters kept for sessions, are drawn from a **budget** the relay
-keeps for all its sessions, 32 MiB unless HAND_BUDGET says otherwise: an allowance grows only by what is left of it, and while the
-sessions draw more than it, the one furthest past its allowance is ended without a word. A session is ended too once, between one
-message the relay takes in and the next, more than 2 MiB beyond its allowance waits for it, one frame waiting as Parts not counted.
+handed to its echo), so a device far off is soon sent what the way carries; it halves, to no less than 64 KiB, when the oldest Mark
+not echoed is later than four round trips, or a second if that is more, and is 64 KiB again after two seconds with nothing echoed. A session whose
+oldest Mark handed has gone 20 seconds without its echo is ended, which lets go of what the platform buffers for it. A device echoes
+a Mark, and says Took to a relay that has its Roster, ahead of what it has yet to send, between two frames and after its Roster, so
+an echo never waits behind what the device uploads. What a session costs the relay is what it is handed and has waiting, and its share
+of each roster it keeps a copy of, the copy's size over the sessions keeping it. What a session is allowed or costs beyond 96 KiB is
+drawn from a **budget** the relay keeps for all its sessions, 16 MiB unless HAND_BUDGET says otherwise: an allowance grows only by what
+is left of it, and while the sessions draw more than it, one is ended without a word: one whose oldest Mark not echoed is more than two
+round trips late before one that is not, and of those alike the one whose cost, times one more than its lateness in round trips, is most.
+So a device that has stopped reading, or reads slowly, goes before one that reads all it is handed and has more waiting. A session is
+ended too once, between one message the relay takes in and the next, more than 2 MiB beyond its allowance waits for it, one frame
+waiting as Parts not counted. A session ended with an Error is handed the Error ahead of what of it waits, between two frames, so that
+one ended midway through a roster hears why.
 The relay's window for the device's cells is its allowance and 64 KiB at most, whatever the device's Took.
 
 It ends with *version* the session of a device whose Hello does not say 64. A node built before Marks, as zspd and the web node of
@@ -714,16 +720,18 @@ direct between devices and calls sessions have no Marks, and the version stays 1
 at most four sessions of one device at once, ending the oldest *denied* for a fifth. Presence is a state, not a log: to a device for
 which more than 16 KiB waits, the relay sends it once less does, as it then is.
 
-So whatever its members say, a relay holds for all a space's sessions at most its budget and 192 KiB a session (128 KiB handed,
-64 KiB waiting), with what any one message it takes in adds and one long frame a session waiting as Parts: 32 MiB + 192 KiB ×
-sessions, under 80 MiB for the 256 connections it keeps at most a space. That holds for each Durable Object, whose isolate other
+So whatever its members say, a relay holds for all a space's sessions at most its budget and 96 KiB a session (64 KiB handed,
+32 KiB waiting), with what any one message it takes in adds and one long frame a session waiting as Parts: 16 MiB + 96 KiB ×
+sessions, 40 MiB for the 256 connections it keeps at most a space. That holds for each Durable Object, whose isolate other
 spaces' Durable Objects may share, and for each relay/rivet actor. relay/rivet's front, the only part that sees a device's TCP
 connection, keeps reading from the engine for each and lets a device go once more waits there for it than the greatest allowance
-and 192 KiB (8.19 MiB), or more than 192 KiB while what it holds for all devices passes 256 MiB; it leaves the kernel to size the
-socket's buffers. So neither the engine nor the actor's envoy queues for a device that does not read, and the front holds at most
-8.19 MiB a device, and 256 MiB and 192 KiB a connection in all. Some 15 MiB synced through a relay on one busy machine, 100 ms from the device, at 4.7 to 6.5 MiB/s
-by a Durable Object and 2.8 to 3.7 by an actor, against 0.8 to 1.1 with the allowance held to 128 KiB; 300 ms away, at 2.2 to 3.8 and
-2.7 to 3.4 against 0.4; and with no delay added, at 6.6 to 13.5 and 2.0 to 4.9, what the machine allowed.
+and 192 KiB (8.19 MiB); while what it holds for all devices passes 64 MiB, it lets go of the device for which it holds most, so long
+as that is more than the least allowance and 64 KiB (128 KiB), until it holds no more. 64 MiB is one actor's 40 MiB with room, so
+devices reading what one actor hands are never let go of for the budget, and a device holding no more than 128 KiB never is. It leaves
+the kernel to size the socket's buffers. So neither the engine nor the actor's envoy queues for a device that does not read, and the
+front holds at most 8.19 MiB a device, and 64 MiB and 128 KiB a connection in all. Some 15 MiB synced through a relay on one busy machine, 100 ms from the device, at 3.3 to 10.2 MiB/s
+by a Durable Object and 4.0 to 10.8 by an actor, against 0.5 to 0.6 and 0.4 to 0.6 with the allowance held to 64 KiB; 300 ms away, at 2.8 to 3.1
+and 2.9 against 0.2; and with no delay added, at 6.1 to 6.4 and 3.9 to 5.2, what the machine allowed.
 
 While every other device present at a relay is a full replica with a settled direct session, a device may end its watches there (it goes on sending), and must
 watch afresh when that ceases to be so.
