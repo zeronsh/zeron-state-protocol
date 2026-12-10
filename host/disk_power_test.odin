@@ -465,6 +465,22 @@ power_extra :: proc(dir: string) {
 }
 
 @(private = "file")
+power_live :: proc(h: ^Host, sp: ^Space, n: u64, size: int) -> (read: int, refused: bool) {
+	st := &sp.node.store
+	scan := zsp.row_scan(st, {1 << 32, n}, 16, 16)
+	for c in zsp.row_next(st, &scan) {
+		if c.body == nil && st.failed && disk_owner_failed(h, sp.disk.id) {
+			return read, true
+		}
+		if string(c.body) != string(power_body(c.stamp.time, size)) {
+			testing.expectf(power.t, false, "seed %d: row %d's value of %d reads back otherwise, live", power.seed, n, c.stamp.time)
+		}
+		read += 1
+	}
+	return read, false
+}
+
+@(private = "file")
 power_ahead :: proc(dir: string) -> bool {
 	files, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
 	for f in files {
@@ -656,14 +672,8 @@ power_runs :: proc(t: ^testing.T, first, runs: u64, defined := true, loc := #cal
 						power_do(h, rand.int_max(len(power.given)))
 					}
 				case r < 96:
-					n := u64(rand.int_max(ROWS)) + 1
-					scan := zsp.row_scan(st, {1 << 32, n}, 16, 16)
-					for c in zsp.row_next(st, &scan) {
-						if string(c.body) != string(power_body(c.stamp.time, size)) {
-							testing.expectf(t, false, "seed %d: row %d's value of %d reads back otherwise, live", seed, n, c.stamp.time)
-						}
-						live_reads += 1
-					}
+					read, _ := power_live(h, sp, u64(rand.int_max(ROWS)) + 1, size)
+					live_reads += read
 				case:
 					power_collect(h)
 				}
@@ -2112,6 +2122,71 @@ a_write_the_thread_could_not_make_fails_the_store :: proc(t: ^testing.T) {
 	testing.expectf(t, serr == nil && size == 0, "nothing written after the write that failed: %d bytes there", size)
 	testing.expect(t, st.failed && st.synced == 0, "the store failed, and acknowledged nothing")
 	testing.expect(t, !zsp.store_flush(st), "and writes nothing more")
+	power_bury(h)
+}
+
+@(test)
+a_value_whose_write_failed_reads_back_as_the_store_failing :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	root, err := os.make_directory_temp(base, "zsp-unread-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer delete(root)
+	defer os.remove_all(root)
+	defer power_reset()
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	h := new(Host)
+	defer free(h)
+	power_hooks(h)
+	power.t = t
+	testing.expect(t, host_init(h, {dir = file_in(root, "a"), full = true, no_local = true}))
+	power_hooks(h)
+	space: zsp.Key32
+	crypto.rand_bytes(space[:])
+	sp := space_open(h, space)
+	power_wrap(sp)
+	st := &sp.node.store
+	power_drain(h)
+	size := max(zsp.SEGMENT / 128, 64)
+	first: ^Disk_Op
+	last := u64(0)
+	for first == nil && last < 10_000 {
+		last += 1
+		power_commit(st, last, size)
+		testing.expect(t, zsp.store_flush(st))
+		for op in power.given {
+			if !op.make && !op.sync && op.segment * zsp.SEGMENT + u64(op.at) + u64(len(op.bytes)) <= st.buf_base {
+				first = op
+			}
+		}
+	}
+	testing.expect(t, first != nil, "a write handed to the host and not yet made, of what the store holds no more")
+	if first == nil {
+		power_bury(h)
+		return
+	}
+	for n in 1 ..= last {
+		read, refused := power_live(h, sp, n, size)
+		testing.expectf(t, read == 1 && !refused && !st.failed, "value %d, handed to the host and written or not, reads back as it was", n)
+	}
+	for op, i in power.given {
+		if op == first {
+			ordered_remove(&power.given, i)
+			break
+		}
+	}
+	first.ok = false
+	disk_done(h, first)
+	power_collect(h)
+	testing.expect(t, !st.failed && disk_owner_failed(h, sp.disk.id), "the host failed the write, and the store is not yet told")
+	refusals := 0
+	for n in 1 ..= last {
+		read, refused := power_live(h, sp, n, size)
+		testing.expectf(t, read + int(refused) == 1, "value %d reads back once, or as the store failing", n)
+		refusals += int(refused)
+	}
+	testing.expect(t, refusals > 0 && st.failed, "a value whose write failed reads back as nothing, the store failing, never as another")
 	power_bury(h)
 }
 
