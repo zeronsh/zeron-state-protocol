@@ -42,7 +42,18 @@ received :: proc(c: ^Conn, node: ^zsp.Node, secret: zsp.Key32, bytes: []byte) ->
 		return true
 	}
 	plain := zsp.channel_open(&c.channel, bytes) or_return
-	return zsp.session_input(c.session, plain)
+	if !zsp.session_input(c.session, plain) {
+		return false
+	}
+	if zsp.session_marks(c.session) {
+		if worst := zsp.node_overdrawn(node); worst != nil {
+			if worst == c.session {
+				return false
+			}
+			zsp.session_shed(worst)
+		}
+	}
+	return true
 }
 
 take :: proc(c: ^Conn, out: ^[dynamic]byte) -> int {

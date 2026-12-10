@@ -760,17 +760,23 @@ a_relay_counts_frames_begun_against_its_budget :: proc(t: ^testing.T) {
 	defer sim_destroy(&m.s)
 	relay := &m.s.nodes[2].node
 	relay.hand_budget = 1 << 20
-	begun := make([dynamic]byte, context.temp_allocator)
-	write_varint(&begun, 3 << 20)
-	append(&begun, u8(Message.Signal))
-	append(&begun, ..make([]byte, 3 << 19, context.temp_allocator))
-	for x in ([]^Session{m.to_a, m.to_b}) {
-		testing.expect(t, session_input(x, begun[:]))
+	begin :: proc(t: ^testing.T, s: ^Session, size: int) {
+		w := make([dynamic]byte, context.temp_allocator)
+		write_varint(&w, 3 << 20)
+		append(&w, u8(Message.Signal))
+		append(&w, ..make([]byte, size, context.temp_allocator))
+		testing.expect(t, session_input(s, w[:]))
 	}
-	shed := 0
-	for x := node_overdrawn(relay); x != nil; x = node_overdrawn(relay) {
-		session_shed(x)
-		shed += 1
+	m.to_a.marks.allow = 900 << 10
+	begin(t, m.to_a, 3 << 19)
+	begin(t, m.to_b, 400 << 10)
+	shed: [dynamic]^Session
+	shed.allocator = context.temp_allocator
+	for _ in m.s.nodes[2].node.sessions {
+		if x := node_overdrawn(relay); x != nil {
+			session_shed(x)
+			append(&shed, x)
+		}
 	}
 	held := 0
 	for x in relay.sessions {
@@ -778,7 +784,8 @@ a_relay_counts_frames_begun_against_its_budget :: proc(t: ^testing.T) {
 			held += cap(x.input)
 		}
 	}
-	testing.expectf(t, shed > 0 && held <= hand_budget(relay) + 2 * (hand_least(relay) + WAITING_LEAST), "%d held of frames begun once %d were shed, against a budget of %d", held, shed, hand_budget(relay))
+	testing.expectf(t, len(shed) == 1 && shed[0] == m.to_a, "%d sessions shed for frames begun, the first the larger: %v", len(shed), len(shed) > 0 && shed[0] == m.to_a)
+	testing.expectf(t, held <= hand_budget(relay) + 2 * (hand_least(relay) + WAITING_LEAST) && cap(m.to_a.input) == 0, "%d held of frames begun once shed, against a budget of %d; %d kept of the one shed", held, hand_budget(relay), cap(m.to_a.input))
 }
 
 @(private = "file")

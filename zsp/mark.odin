@@ -708,7 +708,9 @@ device_charged :: proc(n: ^Node, device: Key32) -> (all: int) {
 
 node_charged :: proc(n: ^Node) -> (all: int) {
 	for x in n.sessions {
-		all += session_charge(x)
+		if !x.closing {
+			all += session_charge(x)
+		}
 	}
 	return
 }
@@ -759,6 +761,8 @@ node_overdrawn :: proc(n: ^Node) -> ^Session {
 }
 
 session_shed :: proc(s: ^Session) {
+	clear(&s.input)
+	shrink(&s.input)
 	resize(&s.out, s.sent)
 	for l in s.lanes {
 		resize(&l.out, l.sent)

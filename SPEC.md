@@ -708,11 +708,12 @@ holds of frames the device has sent and it has yet to act on, begun or whole, an
 copy's size over the sessions keeping it. What a session is allowed or costs beyond 96 KiB is drawn from a **budget** the relay keeps
 for all its sessions, 16 MiB unless HAND_BUDGET says otherwise: an allowance grows only by what is left of it, and by no more than
 leaves the sessions of one device drawing a quarter of it, for a device chooses how late it echoes and so how long a round trip it is
-timed at. While the sessions draw more than the budget, the one that would take longest to give back what it costs is ended without a
+timed at. The relay looks after each message it takes in and each it hands; while the sessions draw more than the budget, the one that would take longest to give back what it costs is ended without a
 word: its cost over what it has echoed per second, counted from when it last had nothing handed and not echoed, or over the last one
 to two seconds of echoes if it has been busy longer, and no less than how late its oldest Mark not echoed is. One with nothing handed
 and not echoed is counted as echoing 64 KiB in 100 ms; one that has echoed nothing since, at that and how late its oldest Mark is. So a
 device that has stopped reading, reads slowly or echoes late goes before one that echoes what it is handed, whatever it has waiting.
+What a session ended so held of frames begun is let go of at once, and it is no longer counted while it closes.
 A session is ended too once, between one message the relay takes in and the next, more than 2 MiB beyond its allowance waits for it,
 one frame waiting as Parts not counted. A session ended with an Error is handed the Error ahead of what of it waits, between two
 frames, so that one ended midway through a roster hears why.
