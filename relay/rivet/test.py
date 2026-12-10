@@ -96,6 +96,7 @@ class Rivet:
         self.files = None
 
     def start(self):
+        connected = self.log().count("rivet: connected to") if os.path.exists(self.logged) else 0
         for attempt in range(20):
             limit = self.files
             self.p = subprocess.Popen(
@@ -114,7 +115,6 @@ class Rivet:
             time.sleep(0.25)
         assert started, f"the relay did not start: it said {said!r}, and {self.logged} says why"
         self.key, self.front = started.group(1), int(started.group(2))
-        connected = self.log().count("rivet: connected to")
         e.eventually("the relay is connected to the engine", lambda: self.log().count("rivet: connected to") > connected, timeout=30)
         return self
 
@@ -149,6 +149,9 @@ class Rivet:
     def nodes(self):
         return json.loads(api("GET", f"/pools/{self.pool}/nodes?namespace={NAMESPACE}"))["nodes"]
 
+    def rosters(self, sid):
+        return self.log().count(f"zsp-relay {sid}: kept a roster")
+
     def log(self):
         with open(self.logged, errors="replace") as f:
             return f.read()
@@ -173,6 +176,7 @@ def space(relay, *names, options=(), token=None):
     for d in devices:
         e.eventually("every device hears who belongs", lambda: os.path.exists(os.path.join(d.dir, sid, "roster")), timeout=30)
         e.eventually("every device is admitted by the relay", lambda: "admitted by the relay" in d.log(), timeout=30)
+    e.eventually("the relay keeps the space's roster", lambda: relay.rosters(sid), timeout=30)
     return sid, devices
 
 
@@ -228,8 +232,9 @@ def test_sync_and_catch_up():
     d = e.Node("s", "run", "--no-udp")
     e.zspd("join", d.dir, sid, relay.key, relay.url())
     d.start()
+    kept = relay.rosters(sid)
     a.start()
-    time.sleep(2)
+    e.eventually("the relay keeps the roster that admits r", lambda: relay.rosters(sid) > kept, timeout=30)
     a.stop()
     c.start()
     cc = c.client()
@@ -313,10 +318,9 @@ def test_relay_killed_loses_nothing_it_passed_on():
         if round == 2:
             a.stop(), b.stop()
     c = newcomer(relay, a, sid, "kc")
-    admitted = a.log().count("admitted by the relay")
+    kept = relay.rosters(sid)
     a.start()
-    e.eventually("a is admitted by the relay again", lambda: a.log().count("admitted by the relay") > admitted, timeout=30)
-    time.sleep(1)
+    e.eventually("the relay keeps the roster that admits kc", lambda: relay.rosters(sid) > kept, timeout=30)
     a.stop()
     c.start()
     cc = c.client()
@@ -732,19 +736,25 @@ class Socket:
         return b0 & 0x0F, self.take(n)
 
 
-def pinged(url):
+def heard(url, say=None):
     deadline = time.monotonic() + HANG_S
     while True:
         s = Socket(url)
-        s.send(0x1, b"ping")
+        if say is not None:
+            s.send(0x1, say)
         opcode, payload = s.receive(HANG_S)
         later = re.search(rb"retry_after_ms=(\d+)", payload) if opcode == 0x8 and payload[:2] == struct.pack(">H", 1013) else None
         lost = opcode == 0x8 and payload[:2] == struct.pack(">H", 1011) and payload[2:].startswith(b"depot.unavailable#")
         if not (later or lost) or time.monotonic() >= deadline:
-            assert (opcode, payload) == (0x1, b"pong"), (opcode, payload)
-            return s
+            return s, opcode, payload
         s.s.close()
         time.sleep(int(later.group(1)) / 1000 if later else 0.25)
+
+
+def pinged(url):
+    s, opcode, payload = heard(url, b"ping")
+    assert (opcode, payload) == (0x1, b"pong"), (opcode, payload)
+    return s
 
 
 def test_ping_text_and_strangers():
@@ -757,8 +767,7 @@ def test_ping_text_and_strangers():
     s.send(0x1, b"hello")
     opcode, payload = s.receive()
     assert opcode == 0x8, (opcode, payload)
-    wrong = Socket(relay.gateway(sid, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
-    opcode, payload = wrong.receive()
+    _, opcode, payload = heard(relay.gateway(sid, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
     assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
     stranger = Socket(front)
     began = time.monotonic()
@@ -791,8 +800,7 @@ def test_keys_that_are_no_space():
         said = status(front_answer(relay, upgrade(path)))
         assert said == b"HTTP/1.1 404 Not Found", (path, said)
     assert relay.actors() == {}, "nothing reached the engine"
-    junk = Socket(relay.gateway("junk", TOKEN).replace("?", "/junk?", 1))
-    opcode, payload = junk.receive()
+    _, opcode, payload = heard(relay.gateway("junk", TOKEN).replace("?", "/junk?", 1))
     assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
     e.eventually("the actor for a key that is no space's is destroyed", lambda: relay.actors().get("junk", {}).get("destroy_ts") is not None)
     nobody = os.urandom(32).hex()
@@ -820,8 +828,7 @@ def test_actors_no_device_came_to():
     s.recv(4096)
     s.close()
     wrong = os.urandom(32).hex()
-    refused = Socket(relay.gateway(wrong, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
-    opcode, payload = refused.receive()
+    _, opcode, payload = heard(relay.gateway(wrong, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
     assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
     for key in (plain, given_up, wrong):
         e.eventually("the actor is made", lambda: key in relay.actors(), timeout=15)
@@ -878,12 +885,21 @@ def test_memory_is_shared_among_spaces():
 def cleaned(test):
     @functools.wraps(test)
     def run():
+        passed = False
         try:
             test()
+            passed = True
         finally:
             made, Rivet.made = Rivet.made, []
+            failed = []
             for relay in made:
-                relay.remove()
+                try:
+                    relay.remove()
+                except Exception as x:
+                    failed.append(x)
+                    print(f"     removing {relay.pool}: {type(x).__name__} {x}", flush=True)
+            if failed and passed:
+                raise failed[0]
 
     return run
 

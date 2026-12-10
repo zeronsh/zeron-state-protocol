@@ -260,6 +260,7 @@ save_roster :: proc(data: rawptr, _: u64, roster, _: []byte) -> zsp.Save {
 	}
 	delete(v.roster)
 	v.roster = slice.clone(roster)
+	log.infof("zsp-relay %s: kept a roster of %d bytes", hex(v.space[:]), len(roster))
 	return .Kept
 }
 
