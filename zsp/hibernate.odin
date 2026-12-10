@@ -3,7 +3,7 @@ package zsp
 @(require_results)
 session_save :: proc(s: ^Session, w: ^[dynamic]byte) -> bool {
 	n := s.node
-	if s.role != .Peer || n.staged != nil || len(s.input) > 0 || len(s.out) > 0 || len(s.live_owed) > 0 || !tasks_idle(s) || len(s.refused) > 0 || s.closing || took_owed(s) || s.marks.many > 0 || s.presence_due {
+	if s.role != .Peer || n.staged != nil || len(s.input) > 0 || len(s.out) > 0 || len(s.live_owed) > 0 || !tasks_idle(s) || len(s.refused) > 0 || s.closing || took_owed(s) || s.marks.head < len(s.marks.held) || len(s.marks.rosters) > 0 || len(s.part) > 0 || s.presence_due {
 		return false
 	}
 	if s.cursor != n.events.next || s.counts_due || s.recompare || s.seq_in > s.acked_in || (s.greeted && !s.accepted) || !s.ready {
@@ -87,7 +87,7 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	for x in n.sessions {
 		taken ||= x.id == s.id
 	}
-	in_flight_bad := flags & 64 != 0 && (flags & 32 == 0 || in_flight == 0 || in_flight > 2 * WINDOW_MAX) || flags & 128 != 0 && !n.marks_needed
+	in_flight_bad := flags & 64 != 0 && (flags & 32 == 0 || in_flight == 0 || in_flight > 2 * WINDOW_MAX) || (flags & 128 != 0) != n.marks_needed
 	if r.bad || s.id == 0 || taken || flags & 7 != 7 || in_flight_bad || m == nil || !member_active(m) {
 		free(s)
 		return nil, false
@@ -146,6 +146,9 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	}
 	s.judged = n.roster.serial
 	n.next_id = max(n.next_id, s.id + 1)
+	if s.marks.on {
+		marks_begin(s)
+	}
 	session_tag(s)
 	append(&n.sessions, s)
 	send_roster(s)

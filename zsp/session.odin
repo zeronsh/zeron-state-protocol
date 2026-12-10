@@ -90,6 +90,7 @@ Session :: struct {
 	recompare: bool,
 	typing_due: bool,
 	live_owed:  [dynamic]byte,
+	part:       [dynamic]byte,
 	bulk_more:  int,
 	counts_due: bool,
 	out:       [dynamic]byte,
@@ -373,7 +374,7 @@ session_close :: proc(s: ^Session) {
 	delete(s.input)
 	delete(s.out)
 	delete(s.calls_held)
-	delete(s.marks.took)
+	marks_closed(s)
 	delete(s.live_owed)
 	delete(s.tasks)
 	delete(s.watches)
@@ -555,7 +556,8 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 				break frames
 			}
 		}
-		if session_held(s) && Message(frame[0]) != .Error && (s.role == .Open || Message(frame[0]) != .Roster) {
+		kind := part_kind(s, frame)
+		if session_held(s) && kind != .Error && kind != .Mark && kind != .Part && (s.role == .Open || kind != .Roster) {
 			held = true
 			break frames
 		}
@@ -586,7 +588,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	if !s.closing && !s.ready && s.role == .Peer && !s.initiator && s.greeted && len(rest) > 0 && most > MAX_HELLO + 16 {
 		r := Reader{buf = rest}
 		_ = read_varint(&r)
-		if !held && !r.bad && r.pos < len(rest) && Message(rest[r.pos]) != .Roster {
+		if !held && !r.bad && r.pos < len(rest) && Message(rest[r.pos]) != .Roster && Message(rest[r.pos]) != .Mark {
 			session_fail(s, .Denied)
 		}
 		all := len(rest)
@@ -675,7 +677,7 @@ session_output :: proc(s: ^Session) -> []byte {
 		pump(s)
 	}
 	presence_give(s)
-	mark_due(s)
+	scan(s, expand = true)
 	return session_sayable(s)
 }
 
@@ -717,6 +719,7 @@ session_sent :: proc(s: ^Session, n: int) {
 	s.sent += n
 	s.taken += u64(n)
 	window_sent(s)
+	marks_sent(s)
 	if s.sent == len(s.out) {
 		s.sent = 0
 		clear(&s.out)
@@ -737,7 +740,11 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 	if !s.greeted && type != .Hello {
 		return .Malformed
 	}
-	if !s.ready && type != .Hello && type != .Roster && type != .Error {
+	if len(s.part) > 0 && type != .Part && type != .Mark && type != .Error {
+		return .Malformed
+	}
+	early := type == .Mark && (s.marks.on || s.peer_relay) || type == .Part
+	if !s.ready && type != .Hello && type != .Roster && type != .Error && !early {
 		return .Denied
 	}
 	if s.role == .Calls && type != .Hello && type != .Roster && type != .Call && type != .Flow && type != .Error {
@@ -799,6 +806,8 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 		on_took(s, &r)
 	case .Mark:
 		on_mark(s, &r)
+	case .Part:
+		return on_part(s, frame[1:])
 	case:
 		if q := &n.host.questions; frame[0] >= QUESTION && s.role == .Open && q.asked != nil {
 			return .None if q.asked(q.data, s, frame[0], frame[1:]) else .Malformed
@@ -862,9 +871,10 @@ on_hello :: proc(s: ^Session, r: ^Reader) -> Fault {
 	s.peer_took = flags.took && s.role == .Peer
 	if n.marks_needed && s.role == .Peer {
 		if !flags.marks {
-			return .Denied
+			return .Version
 		}
 		s.marks.on = true
+		marks_begin(s)
 		peer_sessions_bound(s)
 	}
 	s.peer_relay = s.relay && flags.relay
@@ -927,6 +937,9 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 	}
 	s.peer_serial = r.serial
 	cells_close(s)
+	if roster_later(s, r) {
+		return
+	}
 	if !s.narrowed {
 		at := out_begin(s, .Roster)
 		append(&s.out, ..r.bytes)
@@ -948,6 +961,7 @@ session_narrow :: proc(s: ^Session) {
 	if s.narrowed {
 		return
 	}
+	scan(s)
 	cells_close(s)
 	s.narrowed = true
 	s.narrowed_at = session_produced(s)
@@ -971,7 +985,7 @@ narrowed_release :: proc(s: ^Session) {
 			if s.role != .Open {
 				continue
 			}
-		case .Presence, .Ack, .Took, .Error:
+		case .Presence, .Ack, .Took, .Error, .Mark, .Part:
 			continue
 		case .Watch, .Unwatch, .Want:
 			continue

@@ -10,6 +10,7 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "libs:odinlibs/async"
+import "libs:odinlibs/nbio"
 import "libs:rivet"
 import "libs:zsp/zsp"
 import "../../../tests/asleep"
@@ -252,10 +253,76 @@ front_lets_go_of_a_device_that_does_not_read :: proc(t: ^testing.T) {
 			} else {
 				testing.expectf(t, cut && sent < ALL / 2, "a device that reads nothing was let go of %v, once %d was sent it", cut, sent)
 			}
+			testing.expectf(t, sync.atomic_load(&front_held_all) == 0, "%d bytes still counted as held once the front let go", sync.atomic_load(&front_held_all))
 			return true
 		}, Case{t, reads})
 		testing.expect(t, err == nil && result)
 	}
+}
+
+@(test)
+front_holds_many_small_pieces_for_a_device_that_reads_late :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		engine, _ := async.dial_tcp(at)
+		front, _ := accept_plainly(listener, engine)
+		device, _ := async.dial_tcp(at)
+		client, _ := accept_plainly(listener, device)
+		defer {
+			async.close(device)
+			async.close(engine)
+		}
+		small := i32(16 << 10)
+		posix.setsockopt(posix.FD(device), posix.SOL_SOCKET, .RCVBUF, &small, size_of(small))
+		send_buffer(client, 16 << 10)
+		nbio.set_socket_option(engine, .TCP_Nodelay, true)
+		MOST :: 2 << 20
+		PIECES :: 16_384
+		PIECE :: 50
+		holding := async.go(front_hold, front, client, MOST)
+		sending := async.go(proc(engine: net.TCP_Socket) -> int {
+			piece: [PIECE]byte
+			sent := 0
+			for _ in 0 ..< PIECES {
+				if !send_all(engine, piece[:]) {
+					break
+				}
+				sent += PIECE
+				async.yield()
+			}
+			net.shutdown(engine, .Send)
+			return sent
+		}, engine)
+		sent, _ := async.await(sending)
+		got := 0
+		buf: [64 << 10]byte
+		for {
+			n, recv_err := async.recv_tcp(device, buf[:])
+			if recv_err != nil || n == 0 {
+				break
+			}
+			got += n
+		}
+		cut, _ := async.await(holding)
+		async.close(front)
+		async.close(client)
+		testing.expectf(t, !cut && sent == PIECES * PIECE && got == sent, "a device that read late got %d of %d, cut %v", got, sent, cut)
+		testing.expectf(t, sync.atomic_load(&front_held_all) == 0, "%d bytes still counted as held", sync.atomic_load(&front_held_all))
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(private = "file")
+send_buffer :: proc(socket: net.TCP_Socket, size: int) {
+	size := i32(size)
+	posix.setsockopt(posix.FD(socket), posix.SOL_SOCKET, .SNDBUF, &size, size_of(size))
 }
 
 @(private = "file")

@@ -116,14 +116,15 @@ take_hands_a_device_no_more_than_its_marks_allow :: proc(t: ^testing.T) {
 		put(&c, body)
 		handed += device_read(t, &d, &c)
 	}
-	testing.expectf(t, handed <= zsp.HAND_MOST + 64 << 10, "%d handed a device that echoed nothing, of %d", handed, 96 * len(body))
-	testing.expectf(t, held(&c) && zsp.session_handed(c.session) <= zsp.HAND_MOST, "%d handed and not marked", zsp.session_handed(c.session))
+	testing.expectf(t, handed <= zsp.HAND_LEAST + 64 << 10, "%d handed a device that echoed nothing, of %d", handed, 96 * len(body))
+	testing.expectf(t, !zsp.session_allowed(c.session) && zsp.session_handed(c.session) <= zsp.HAND_LEAST, "%d handed and not marked", zsp.session_handed(c.session))
 	for _ in 0 ..< 64 {
 		device_echo(t, &d, &c, &node, secret)
 		handed += device_read(t, &d, &c)
 	}
-	testing.expectf(t, handed >= 96 * len(body) && !held(&c), "%d of %d handed a device that echoed what it read", handed, 96 * len(body))
-	for _ in 0 ..< 256 {
+	testing.expectf(t, handed >= 96 * len(body) && zsp.session_allowed(c.session), "%d of %d handed a device that echoed what it read", handed, 96 * len(body))
+	testing.expectf(t, zsp.session_allowance(c.session) > zsp.HAND_LEAST, "the allowance of a device that echoed at once stayed %d", zsp.session_allowance(c.session))
+	for _ in 0 ..< 2048 {
 		put(&c, body)
 		out := make([dynamic]byte, context.temp_allocator)
 		if take(&c, &out) < 0 {

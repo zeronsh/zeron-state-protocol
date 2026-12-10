@@ -245,17 +245,36 @@ def test_sync_and_catch_up():
     assert not os.path.exists(os.path.join(d.dir, sid, "roster")), "the device without the credential was told nothing"
 
 
+def rivet_peaks(relay, sid):
+    said = re.findall(rf"zsp-relay {sid}: device \d+: at most (\d+) bytes handed it and not marked as come, at most (\d+) waiting, at most (\d+) allowed", relay.log())
+    held = re.findall(rf"zsp-relay {sid}: at most (\d+) bytes held for its devices at once", relay.log())
+    assert said and held, "the relay never said what it held"
+    return {"handed": max(int(x[0]) for x in said), "waiting": max(int(x[1]) for x in said), "allowed": max(int(x[2]) for x in said), "held": max(int(x) for x in held)}
+
+
 def test_a_slow_reader_is_held_to_what_it_marked():
     relay = Rivet(LOG_DEBUG="1").start()
     sid, (a, b) = space(relay, "sa", "sb")
-
-    def peaks():
-        said = re.findall(rf"zsp-relay {sid}: device \d+: at most (\d+) bytes handed it and not marked as come, at most (\d+) waiting", relay.log())
-        assert said, "the relay never said what it held"
-        return tuple(max(int(x[i]) for x in said) for i in (0, 1))
-
-    e.stopped_reader_flooded(relay, relay.url(), a, b, peaks)
+    e.stopped_reader_flooded(relay, relay.url(), a, b, lambda: rivet_peaks(relay, sid))
     assert "let go of a device that would not read" not in relay.log(), "the front let go of a device the relay held"
+
+
+def test_an_actor_holds_its_budget():
+    budget = 1 << 20
+    relay = Rivet(LOG_DEBUG="1", HAND_BUDGET=str(budget)).start()
+    sid, (a, b, c) = space(relay, "ba", "bb", "bc")
+    e.readers_held_to_a_budget(relay, relay.url(), a, [b, c], lambda: rivet_peaks(relay, sid), budget)
+
+
+def test_an_actor_hands_long_frames_in_parts():
+    relay = Rivet(LOG_DEBUG="1").start()
+    sid, (a, b) = space(relay, "la", "lb")
+    e.long_frames_pass(relay, relay.url(), a, b)
+    assert "let go of a device that would not read" not in relay.log(), "the front let go of a device the relay held"
+
+
+def test_an_actor_grows_what_it_hands_a_far_device():
+    e.grows_far_off(lambda **env: Rivet(**env).start(), lambda r: r.url(), lambda r: r.front, "far")
 
 
 def test_offline_and_back():

@@ -24,6 +24,8 @@ Config :: struct {
 	handshake_ms: int,
 	unready_most: int,
 	sockets_most: int,
+	hand_budget:  int,
+	hand_most:    int,
 	pool:         ^sd.Pool,
 	options:      rivet.Options,
 }
@@ -104,6 +106,8 @@ Vars :: struct {
 	handshake:    rivet.Timer,
 	handshake_at: i64,
 	ref:          rivet.Ref,
+	held_most:    int,
+	held_said:    int,
 }
 
 Device :: struct {
@@ -114,6 +118,7 @@ Device :: struct {
 	ending:      bool,
 	said_handed: int,
 	said_waiting: int,
+	said_allowed: int,
 }
 
 @(private)
@@ -201,6 +206,8 @@ open_space :: proc(v: ^Vars) -> bool {
 	}
 	counted(v)
 	v.node.marks_needed = true
+	v.node.hand_budget = config.hand_budget
+	v.node.hand_most = config.hand_most
 	v.node.host.data = v
 	v.node.host.save = save_roster
 	v.node.host.authenticate = authenticate
@@ -451,11 +458,16 @@ drop :: proc(v: ^Vars, d: ^Device, code: u16, reason := "") {
 
 @(private)
 most :: proc(v: ^Vars, d: ^Device) {
-	if d.most_handed < d.said_handed + 64 << 10 && d.most_waiting < d.said_waiting + 64 << 10 {
+	v.held_most = max(v.held_most, zsp.node_held(&v.node))
+	if v.held_most >= v.held_said + 64 << 10 {
+		v.held_said = v.held_most
+		log.debugf("zsp-relay %s: at most %d bytes held for its devices at once", hex(v.space[:]), v.held_most)
+	}
+	if d.most_handed < d.said_handed + 64 << 10 && d.most_waiting < d.said_waiting + 64 << 10 && d.most_allowed <= d.said_allowed {
 		return
 	}
-	d.said_handed, d.said_waiting = d.most_handed, d.most_waiting
-	log.debugf("zsp-relay %s: device %d: at most %d bytes handed it and not marked as come, at most %d waiting", hex(v.space[:]), d.id, d.most_handed, d.most_waiting)
+	d.said_handed, d.said_waiting, d.said_allowed = d.most_handed, d.most_waiting, d.most_allowed
+	log.debugf("zsp-relay %s: device %d: at most %d bytes handed it and not marked as come, at most %d waiting, at most %d allowed", hex(v.space[:]), d.id, d.most_handed, d.most_waiting, d.most_allowed)
 }
 
 @(private)
@@ -583,6 +595,11 @@ overdue :: proc(v: ^Vars, drop_late: bool) {
 			drop(v, d, 1008)
 		case soonest == 0 || d.due < soonest:
 			soonest = d.due
+		}
+	}
+	for _, d in v.devices {
+		if at := i64(rc.due(d)); at != 0 && (soonest == 0 || at + 1 < soonest) {
+			soonest = max(at + 1, now + 1)
 		}
 	}
 	if soonest == v.handshake_at {

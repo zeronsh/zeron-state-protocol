@@ -45,9 +45,9 @@ FRONT_ALL_SPACES_PER_MINUTE :: 60_000
 FRONT_NETWORK_TIMES :: 8
 FRONT_FILES_KEPT :: 256
 FRONT_ANSWER_MOST :: 64 << 10
-FRONT_HELD :: zsp.HAND_MOST + 128 << 10
-FRONT_HELD_PIECES :: 4096
-FRONT_SEND_BUFFER :: 256 << 10
+FRONT_HELD :: zsp.HAND_MOST + zsp.HAND_MOST / 64 + 64 << 10
+FRONT_HELD_LEAST :: zsp.HAND_LEAST + 64 << 10
+FRONT_BUDGET :: 256 << 20
 
 @(private)
 Front_Counts :: struct {
@@ -985,7 +985,6 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 	told = false
 	keep_alive(client)
 	keep_alive(engine)
-	send_buffer(client, FRONT_SEND_BUFFER)
 	back := async.go(front_hold, engine, client, FRONT_HELD)
 	front_pump(client, engine)
 	async.await(back)
@@ -1081,20 +1080,25 @@ front_pump :: proc(from, to: net.TCP_Socket) {
 
 @(private)
 Front_Held :: struct {
-	pieces: async.Chan([]byte),
-	held:   int,
+	mutex:  sync.Mutex,
+	queue:  [dynamic]byte,
+	head:   int,
+	closed: bool,
+	wake:   async.Chan(struct {}),
 	engine: net.TCP_Socket,
 	client: net.TCP_Socket,
 }
 
+front_held_all: int
+
 front_hold :: proc(engine, client: net.TCP_Socket, most: int) -> (cut: bool) {
-	pieces, err := async.chan_make([]byte, FRONT_HELD_PIECES, runtime.heap_allocator())
+	wake, err := async.chan_make(struct {}, 1, runtime.heap_allocator())
 	if err != nil {
 		net.shutdown(engine, .Both)
 		net.shutdown(client, .Both)
 		return true
 	}
-	h := Front_Held{pieces = pieces, engine = engine, client = client}
+	h := Front_Held{queue = make([dynamic]byte, runtime.heap_allocator()), wake = wake, engine = engine, client = client}
 	giver := async.go(front_give, &h)
 	buf: [32 << 10]byte
 	for {
@@ -1107,58 +1111,82 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int) -> (cut: bool) {
 			net.shutdown(client, .Both)
 			break
 		}
-		if sync.atomic_add(&h.held, n) + n > most || !async.chan_try_send(pieces, clone_bytes(buf[:n])) {
-			log.debugf("zsp-relay-front: let go of a device that would not read: %d bytes held for it", sync.atomic_load(&h.held))
+		sync.mutex_lock(&h.mutex)
+		gone := h.closed
+		held := len(h.queue) - h.head + n
+		all := sync.atomic_add(&front_held_all, n) + n
+		over := held > most || all > FRONT_BUDGET && held > FRONT_HELD_LEAST
+		if !gone && !over {
+			append(&h.queue, ..buf[:n])
+		} else {
+			sync.atomic_sub(&front_held_all, n)
+		}
+		sync.mutex_unlock(&h.mutex)
+		if gone {
+			break
+		}
+		if over {
+			log.debugf("zsp-relay-front: let go of a device that would not read: %d bytes held for it, %d for all", held - n, all - n)
 			cut = true
 			net.shutdown(engine, .Both)
 			net.shutdown(client, .Both)
 			break
 		}
+		_ = async.chan_try_send(h.wake, struct {}{})
 	}
-	async.chan_close(pieces)
+	sync.mutex_lock(&h.mutex)
+	h.closed = true
+	sync.mutex_unlock(&h.mutex)
+	_ = async.chan_try_send(h.wake, struct {}{})
 	async.await(giver)
-	for {
-		piece, left := async.chan_try_recv(pieces)
-		if !left {
-			break
-		}
-		delete(piece, runtime.heap_allocator())
-	}
-	async.chan_destroy(pieces)
+	sync.atomic_sub(&front_held_all, len(h.queue) - h.head)
+	delete(h.queue)
+	async.chan_destroy(h.wake)
 	return
 }
 
 @(private)
 front_give :: proc(h: ^Front_Held) {
+	piece := make([]byte, 64 << 10, runtime.heap_allocator())
+	defer delete(piece, runtime.heap_allocator())
 	for {
-		piece, err := async.chan_recv(h.pieces)
-		if err != nil {
-			net.shutdown(h.client, .Send)
-			return
+		sync.mutex_lock(&h.mutex)
+		k := copy(piece, h.queue[h.head:])
+		h.head += k
+		if h.head == len(h.queue) {
+			clear(&h.queue)
+			h.head = 0
+			if cap(h.queue) > 256 << 10 {
+				shrink(&h.queue)
+			}
+		} else if h.head >= 256 << 10 && 2 * h.head >= len(h.queue) {
+			left := copy(h.queue[:], h.queue[h.head:])
+			resize(&h.queue, left)
+			h.head = 0
 		}
-		sent := send_all(h.client, piece)
-		sync.atomic_sub(&h.held, len(piece))
-		delete(piece, runtime.heap_allocator())
+		closed := h.closed
+		sync.mutex_unlock(&h.mutex)
+		if k == 0 {
+			if closed {
+				net.shutdown(h.client, .Send)
+				return
+			}
+			if _, err := async.chan_recv(h.wake); err != nil {
+				return
+			}
+			continue
+		}
+		sent := send_all(h.client, piece[:k])
+		sync.atomic_sub(&front_held_all, k)
 		if !sent {
+			sync.mutex_lock(&h.mutex)
+			h.closed = true
+			sync.mutex_unlock(&h.mutex)
 			net.shutdown(h.client, .Both)
 			net.shutdown(h.engine, .Both)
-			async.chan_close(h.pieces)
 			return
 		}
 	}
-}
-
-@(private)
-clone_bytes :: proc(b: []byte) -> []byte {
-	c := make([]byte, len(b), runtime.heap_allocator())
-	copy(c, b)
-	return c
-}
-
-@(private)
-send_buffer :: proc(socket: net.TCP_Socket, size: int) {
-	size := i32(size)
-	posix.setsockopt(posix.FD(socket), posix.SOL_SOCKET, .SNDBUF, &size, size_of(size))
 }
 
 @(private)

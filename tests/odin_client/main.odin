@@ -21,16 +21,26 @@ main :: proc() {
 			os.exit(write(args[1], n))
 		}
 	}
-	if len(args) == 4 && args[0] == "flood" {
+	if (len(args) == 4 || len(args) == 5) && args[0] == "flood" {
+		n, ok := strconv.parse_int(args[3])
+		seconds := 0
+		if len(args) == 5 {
+			seconds, ok = strconv.parse_int(args[4])
+		}
+		if ok {
+			os.exit(flood(args[1], args[2], n, seconds))
+		}
+	}
+	if len(args) == 4 && args[0] == "big" {
 		n, ok := strconv.parse_int(args[3])
 		if ok {
-			os.exit(flood(args[1], args[2], n))
+			os.exit(big(args[1], args[2], n))
 		}
 	}
 	if len(args) == 2 && args[0] == "read" {
 		os.exit(read(args[1]))
 	}
-	fmt.eprintln("usage: odin-client live <address> <token> <address> <token> | write <dir> <rows> | read <dir> | flood <dir> <device> <bytes>")
+	fmt.eprintln("usage: odin-client live <address> <token> <address> <token> | write <dir> <rows> | read <dir> | flood <dir> <device> <bytes> [seconds] | big <dir> <place> <bytes>")
 	os.exit(2)
 }
 
@@ -135,7 +145,7 @@ read :: proc(dir: string) -> int {
 	return 0
 }
 
-flood :: proc(dir, device: string, total: int) -> int {
+flood :: proc(dir, device: string, total: int, seconds: int) -> int {
 	h: host.Host
 	if !host.host_init(&h, {dir = dir, no_local = true}) {
 		fmt.eprintln("no host in", dir)
@@ -162,7 +172,10 @@ flood :: proc(dir, device: string, total: int) -> int {
 	posted := 0
 	began := time.tick_now()
 	for posted < total {
-		if time.tick_since(began) > 60 * time.Second {
+		if seconds > 0 && time.tick_since(began) > time.Duration(seconds) * time.Second {
+			break
+		}
+		if seconds == 0 && time.tick_since(began) > 60 * time.Second {
 			fmt.eprintln("posted only", posted, "of", total)
 			return 1
 		}
@@ -187,5 +200,60 @@ flood :: proc(dir, device: string, total: int) -> int {
 		host.host_turn(&h, 10 * time.Millisecond)
 	}
 	fmt.println("posted", posted)
+	return 0
+}
+
+big :: proc(dir, place: string, size: int) -> int {
+	h: host.Host
+	if !host.host_init(&h, {dir = dir, no_local = true}) {
+		fmt.eprintln("no host in", dir)
+		return 1
+	}
+	defer host.host_destroy(&h)
+	space, _, err := host.dir_space(dir)
+	sp := host.space_open(&h, space) if err == .None else nil
+	relay, url, have, relay_err := host.dir_relay(dir)
+	if sp == nil || !have || relay_err != .None {
+		fmt.eprintln("no space joined by way of a relay in", dir)
+		return 1
+	}
+	host.dial(&h, sp, relay, url)
+	at_place, decoded := hex.decode(transmute([]byte)place, context.temp_allocator)
+	if !decoded {
+		fmt.eprintln("not a place:", place)
+		return 2
+	}
+	began := time.tick_now()
+	for {
+		if time.tick_since(began) > 60 * time.Second {
+			fmt.eprintln("never let in by the relay")
+			return 1
+		}
+		if !host.host_turn(&h, 10 * time.Millisecond) {
+			fmt.eprintln("the host stopped")
+			return 1
+		}
+		ready := false
+		for s in sp.node.sessions {
+			ready ||= s.ready && s.peer_relay
+		}
+		if ready {
+			break
+		}
+	}
+	value := make([]byte, size)
+	defer delete(value)
+	for &b, i in value {
+		b = byte(i * 7)
+	}
+	id := zsp.node_id(&sp.node, 1)
+	if !zsp.node_write(&sp.node, {{id, zsp.PLACE, .Place, zsp.node_stamp(&sp.node), at_place}, {id, zsp.DATA, .Value, zsp.node_stamp(&sp.node), value}}) {
+		fmt.eprintln("not written")
+		return 1
+	}
+	for at := time.tick_now(); time.tick_since(at) < 10 * time.Second; {
+		host.host_turn(&h, 10 * time.Millisecond)
+	}
+	fmt.println("wrote", size)
 	return 0
 }

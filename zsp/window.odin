@@ -52,7 +52,7 @@ window_open :: proc(s: ^Session, first := false) -> bool {
 	}
 	size := s.window.size if s.window.size > 0 else WINDOW_START
 	if s.marks.on {
-		size = min(size, u64(max((s.node.hand_most if s.node.hand_most > 0 else HAND_MOST) - WINDOW_HEADROOM, WINDOW_MIN)))
+		size = min(size, u64(max(session_allowance(s), WINDOW_MIN)) + WINDOW_HEADROOM)
 	}
 	return window_in_flight(s) < size + (WINDOW_HEADROOM if first else 0) + u64(s.bulk_more)
 }
@@ -142,15 +142,11 @@ took_send :: proc(s: ^Session) {
 	}
 	counted := s.took - min(s.took_frames + s.took_held, s.took)
 	cells_close(s)
-	mark_due(s)
-	start := session_made(s)
+	scan(s)
 	before := len(s.out)
 	at := frame_begin(&s.out, .Took)
 	write_varint(&s.out, counted - s.took_said)
 	frame_end(&s.out, at)
 	s.took_said = counted
 	s.took_out += u64(len(s.out) - before)
-	if s.marks.on {
-		append(&s.marks.took, [2]u64{start, session_made(s)})
-	}
 }

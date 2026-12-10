@@ -14,9 +14,12 @@ Node :: struct {
 	becoming:    bool,
 	local:       bool,
 	marks_needed: bool,
+	hand_least:   int,
 	hand_most:    int,
+	hand_budget:  int,
 	waiting_most: int,
 	peer_sessions_most: int,
+	rosters_out:  [dynamic]Roster_Out,
 	rewant:      [dynamic]Id,
 	now:         u64,
 	sessions:    [dynamic]^Session,
@@ -169,6 +172,10 @@ node_destroy :: proc(n: ^Node) {
 		delete(it.reports)
 	}
 	delete(n.sessions)
+	for x in n.rosters_out {
+		delete(x.bytes)
+	}
+	delete(n.rosters_out)
 	delete(n.peers)
 	delete(n.interests)
 	for &x in n.typing {

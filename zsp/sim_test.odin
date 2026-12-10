@@ -470,6 +470,10 @@ sim_pass :: proc(s: ^Sim, from, to: ^Session, lanes: ^Sim_Lanes = nil, way := 0)
 	if rand.int_max(3) > 0 {
 		n = len(out)
 	}
+	n = min(n, session_handable(from))
+	if n <= 0 {
+		return busy
+	}
 	copied := make([]byte, n)
 	defer delete(copied)
 	copy(copied, out)

@@ -22,4 +22,5 @@ Message :: enum u8 {
 	Author   = 17,
 	Took     = 18,
 	Mark     = 19,
+	Part     = 20,
 }

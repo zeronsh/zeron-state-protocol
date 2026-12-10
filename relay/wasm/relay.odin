@@ -35,6 +35,9 @@ secret: zsp.Key32
 conns: map[u32]^Conn
 message: [dynamic]byte
 
+held_most: int
+allowed_most: int
+
 @(export)
 init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len: int, roster: [^]byte, roster_len: int, page_budget, block_budget: int, local_keep, local_most, quiet_tail: f64) -> bool {
 	context = runtime.default_context()
@@ -171,6 +174,40 @@ most_waiting :: proc "c" (id: u32) -> int {
 }
 
 @(export)
+most_allowed :: proc "c" (id: u32) -> int {
+	context = runtime.default_context()
+	c, ok := conns[id]
+	return 0 if !ok else c.most_allowed
+}
+
+@(export)
+limits :: proc "c" (budget, most: f64) {
+	node.hand_budget = int(budget)
+	node.hand_most = int(most)
+}
+
+@(export)
+most_held :: proc "c" () -> int {
+	return held_most
+}
+
+@(export)
+most_allowed_all :: proc "c" () -> int {
+	return allowed_most
+}
+
+@(export)
+due :: proc "c" (id: u32) -> f64 {
+	context = runtime.default_context()
+	c, ok := conns[id]
+	if !ok {
+		return 0
+	}
+	at := rc.due(c)
+	return 0 if at == 0 else f64(at + 1)
+}
+
+@(export)
 received :: proc "c" (id: u32, size: int) -> bool {
 	context = runtime.default_context()
 	c := conns[id] or_return
@@ -273,7 +310,11 @@ take :: proc "c" (id: u32) -> int {
 	if !ok {
 		return -1
 	}
-	return rc.take(c, &message)
+	node.now = u64(now())
+	n := rc.take(c, &message)
+	held_most = max(held_most, zsp.node_held(&node))
+	allowed_most = max(allowed_most, c.most_allowed)
+	return n
 }
 
 @(export)
