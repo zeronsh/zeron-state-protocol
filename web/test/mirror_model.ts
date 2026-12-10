@@ -92,9 +92,10 @@ function heardOf(client: Client, id: string): boolean {
 
 function grounded(client: Client, ws: Map<string, Said>, id: string): boolean {
   const seen = new Set([id]);
+  const tree = ws.get(id)!;
   for (let at = id; ; ) {
     const w = ws.get(at);
-    if (!w || w.kind !== 3) return true;
+    if (!w || w.kind !== 3 || w.size !== 56 || w.owner !== tree.owner || w.field !== tree.field) return true;
     const p = w.parent;
     if (p === ZERO || seen.has(p)) return true;
     seen.add(p);

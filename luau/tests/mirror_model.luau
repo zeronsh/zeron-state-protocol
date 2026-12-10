@@ -593,9 +593,10 @@ end
 local function grounded(client: any, ws: { [string]: any }, id: string): boolean
 	local seen = { [id] = true }
 	local at = id
+	local tree = ws[id]
 	while true do
 		local w = ws[at]
-		if not w or w.kind ~= 3 then
+		if not w or w.kind ~= 3 or w.size ~= 56 or w.owner ~= tree.owner or w.field ~= tree.field then
 			return true
 		end
 		local p = w.parent
