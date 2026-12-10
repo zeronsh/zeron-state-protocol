@@ -2,7 +2,7 @@ import { open, Client, columns, StoreLocked, type Device, type Editor, type Stat
 import { Node, type Connect, type Wire } from "../src/node.ts";
 import { MemoryVolume } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
-import { live } from "./live.ts";
+import { holdable, live } from "./live.ts";
 import { where } from "../src/ask.ts";
 import { binaryFromHex } from "../src/codec.ts";
 import { cells } from "../src/client.ts";
@@ -753,15 +753,18 @@ const zsp = {
   },
   async live(a: Side, b: Side): Promise<string> {
     const lines: string[] = [];
-    const client = (s: Side) =>
+    const page = pageTimers();
+    const aTimers = holdable(page?.after);
+    const client = (s: Side, after?: typeof aTimers.after) =>
       "device" in s
-        ? new Client({ connect: breakable(devices.get(s.device)!.connect), linger: 200 })
-        : new Client({ connect: breakable(bridged(s.bridge)), credential: s.token, linger: 200 });
-    const ca = client(a), cb = client(b);
+        ? new Client({ connect: breakable(devices.get(s.device)!.connect), linger: 200, after })
+        : new Client({ connect: breakable(bridged(s.bridge)), credential: s.token, linger: 200, after });
+    const ca = client(a, aTimers.after), cb = client(b);
     try {
       await live({
         a: ca,
         b: cb,
+        aTimers,
         breakPipes: () => {
           for (const e of [...pipes]) pipes.delete(e), e.wire.close(), e.closed();
         },
@@ -770,6 +773,7 @@ const zsp = {
     } finally {
       ca.close();
       cb.close();
+      page?.release();
     }
     return lines.join("\n");
   },

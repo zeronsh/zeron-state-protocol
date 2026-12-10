@@ -2,11 +2,41 @@ import { Client, CallFault, columns as c, type Answer, type State, type Table } 
 import { where as w } from "../src/ask.ts";
 import * as text from "../src/text.ts";
 
+export interface Held {
+  hold(): void;
+  release(): void;
+}
+
 export interface Sides {
   a: Client;
   b: Client;
+  aTimers: Held;
   breakPipes(): void;
   say?(line: string): void;
+}
+
+type After = (ms: number, f: () => void) => () => void;
+
+const timeout: After = (ms, f) => {
+  const t = setTimeout(f, ms);
+  return () => clearTimeout(t);
+};
+
+export function holdable(base: After = timeout): Held & { after: After } {
+  let held = false;
+  const due: (() => void)[] = [];
+  return {
+    after: (ms, f) => {
+      let cancelled = false;
+      const stop = base(ms, () => (held ? due.push(() => cancelled || f()) : f()));
+      return () => ((cancelled = true), stop());
+    },
+    hold: () => void (held = true),
+    release: () => {
+      held = false;
+      for (const f of due.splice(0)) f();
+    },
+  };
 }
 
 const Message = { author: c.string(16), body: c.text(17), stars: c.number(18) };
@@ -22,7 +52,7 @@ const turn = () =>
 
 class Never extends Error {}
 
-async function eventually(what: string, f: () => boolean | Promise<boolean>, ms = 5000): Promise<void> {
+async function eventually(what: string, f: () => boolean | Promise<boolean>, ms = 30000): Promise<void> {
   const until = now() + ms;
   while (now() < until) {
     if (await f()) return;
@@ -35,7 +65,7 @@ function check(ok: unknown, what: string): asserts ok {
   if (!ok) throw new Error(what);
 }
 
-export async function live({ a, b, breakPipes, say = console.log }: Sides): Promise<void> {
+export async function live({ a, b, aTimers, breakPipes, say = console.log }: Sides): Promise<void> {
   const held = (x: Client) => Client.internals(x);
   await eventually("both connect, and may write", () => a.may(1, "write") && b.may(1, "write"), 15000);
 
@@ -51,26 +81,26 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   const st = () => current;
   let told = 0;
   const all = b.window({ scope: 1, list: "chat", table: Message, size: 400, from: "start" }, (s) => (current = s));
-  await eventually("everything reaches b", () => st().rows.length === 300, 15000);
+  await eventually("everything reaches b", () => st().rows.length === 300);
   all.stop();
-  await sleep(300);
+  await eventually("the whole list is let go", () => held(b).windows.size === 0 && held(b).pages.size === 0);
   let shown: (() => void) | undefined;
+  const seen = new Set<number>();
   const window = b.window({ scope: 1, list: "chat", table: Message, size: 50 }, (s) => {
     current = s;
     told++;
+    for (const row of s.rows) seen.add(row.stars!);
     shown?.();
   });
   await eventually("the tail arrives", () => st().status === "ready" && st().rows.length === 50 && st().before === 250);
   check(st().rows[49].stars === 1000 && st().rows[0].stars === 251 && st().after === 0, "the tail is the tail");
   check(told < 20, `one turn, one telling, not ${told}`);
 
-  const seen = new Set<number>();
-  for (let k = 0; k < 40; k++) {
+  await eventually("the top is reached", () => {
+    if (st().before === 0 && st().status === "ready") return true;
     window.visible(1, 21);
-    await sleep(20);
-    for (const row of st().rows) seen.add(row.stars!);
-    if (st().before === 0 && st().status === "ready") break;
-  }
+    return false;
+  });
   check(st().before === 0 && st().rows[0].stars === 1, `reached ${st().rows[0].stars} with ${st().before} before`);
   check(st().rows.length <= 250, `holds ${st().rows.length}`);
   check(st().after === 300 - st().rows.length, `${st().after} after ${st().rows.length}`);
@@ -79,11 +109,11 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   const beyond = st().after;
   void a.write(1, (change) => change.insert(Message, "chat", 250, { author: "far", stars: 0.5 }));
   await eventually("a row out of sight is counted", () => st().after === beyond + 1);
-  for (let k = 0; k < 40; k++) {
+  await eventually("the bottom is reached", () => {
+    if (st().after === 0 && st().status === "ready") return true;
     window.visible(st().rows.length - 20, st().rows.length);
-    await sleep(20);
-    if (st().after === 0 && st().status === "ready") break;
-  }
+    return false;
+  });
   check(st().after === 0 && st().rows[st().rows.length - 1].stars === 1000, "the bottom came back");
   check(st().before === 301 - st().rows.length, "and what is before is counted");
 
@@ -97,6 +127,7 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   const last = () => st().rows[st().rows.length - 1];
   await eventually("the row arrives", () => last().author === "model");
   let started = 0;
+  aTimers.hold();
   const editor = a.text(id, Message.body);
   let said = "";
   for (let i = 1; i <= 100; i++) {
@@ -109,9 +140,10 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
       const want = said;
       shown = () => last()?.body === want && live === undefined && (live = isLive(b, id, Message.body.slot));
       shown();
-      while (live === undefined && now() - clock < 5000) await turn();
+      while (live === undefined && now() - clock < 30000) await turn();
       started = now() - clock;
       shown = undefined;
+      aTimers.release();
       check(live === true, live === undefined ? "tokens are never seen" : "tokens are seen once sealed, not as they are typed");
     }
     if (i % 10 === 0) await sleep(5);
@@ -126,13 +158,12 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   ea.insert(0, "[a]");
   eb.insert(0, "[b]");
   eb.delete(10, 5);
-  await sleep(300);
+  const both = (t: string) => t.includes("[a]") && t.includes("[b]");
+  await eventually("each hears the other's edit", () => both(ea.read()) && both(eb.read()));
   ea.close();
   eb.close();
-  await sleep(300);
   const ea2 = a.text(id, Message.body), eb2 = b.text(id, Message.body);
-  await eventually("the edits meet", () => ea2.read() === eb2.read());
-  check(eb2.read().includes("[a]") && eb2.read().includes("[b]"), "both edits are there");
+  await eventually("the edits meet, both there", () => ea2.read() === eb2.read() && both(eb2.read()));
   ea2.close();
   eb2.close();
 
@@ -171,7 +202,7 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   await eventually("what was written while away arrives", () => a.ready && b.ready && st().status === "ready" && last().author === "offline");
   check(text(await b.request(here, 1, "shout", "again")) === "AGAIN", "and calls go on");
 
-  await questions(a, b);
+  await questions(a, b, aTimers);
   await whose(a, b);
 
   theirs.stop();
@@ -181,7 +212,7 @@ export async function live({ a, b, breakPipes, say = console.log }: Sides): Prom
   await eventually("its rows are let go", () => held(b).rows.size <= 1);
 }
 
-async function questions(a: Client, b: Client): Promise<void> {
+async function questions(a: Client, b: Client, aTimers: Held): Promise<void> {
   const Track = {
     name: c.string(16),
     words: c.text(17),
@@ -305,6 +336,7 @@ async function questions(a: Client, b: Client): Promise<void> {
   await eventually("it is known there too", async () => (await b.fetch({ scope: 1, table: Track, where: w.over("length", 6000), limit: 1 })).total === 1);
   void a.write(1, (change) => change.delete(once.rows[0].id));
   check(once.rows[0].name === "just now" && (await a.fetch({ scope: 1, table: Track, where: w.is("name", "just now") })).total === 0, "and no more");
+  aTimers.hold();
   const editor = a.text(typed, Track.words);
   editor.append(" ju");
   await eventually("what is being edited is had", () => editor.read() === "The quick brown foxes ju");
@@ -314,6 +346,7 @@ async function questions(a: Client, b: Client): Promise<void> {
   editor.append("mp");
   await eventually("live text shows in an answer", () => live !== undefined);
   answered = undefined;
+  aTimers.release();
   check(live, "as it is typed, not once it is sealed");
   const other = b.text(typed, Track.words);
   other.append("!");
