@@ -2669,7 +2669,7 @@ do
 			table.sort(cells)
 			table.insert(held, table.concat(cells, ","))
 		end
-		local got = `{state.rows[1].title}|{state.rows[1].body}|{table.concat(held, ";")}`
+		local got = `{state.rows[1].title}|{state.rows[1].body}|{table.concat(held, ";")}|{state.rows[1].more}`
 		want = want or got
 		assert(got == want, `cells with one stamp settle the same whatever came first:\n  {want}\n  {got}`)
 	end
@@ -2677,6 +2677,7 @@ do
 	assert(string.sub(want :: string, 1, 11) == "second|two|", `a value is kept over the pieces of its stamp and before: {want}`)
 	assert(#string.split(kept[2], ",") == 1 and string.sub(kept[2], 1, 5) == "17:3:", `and nothing else of its slot: {kept[2]}`)
 	assert(#string.split(kept[3], ",") == 1 and string.sub(kept[3], 1, 5) == "18:5:", `a bundle is kept over the piece of its stamp: {kept[3]}`)
+	assert(string.split(want :: string, "|")[4] == "go", `and its text is what it bundled: {want}`)
 end
 
 for _, body in { "\0" .. string.char(2 + 128, 1) .. string.rep("\0", 16) .. "\0", "\0" .. "\2" .. string.rep("r", 16) .. "\1" .. string.rep("\0", 16) .. string.rep("\128", 160) .. "\0", "\0" .. "\2" .. string.rep("r", 16) .. "\1" .. string.rep("\0", 16) .. "\40abc" } do

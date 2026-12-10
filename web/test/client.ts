@@ -2935,13 +2935,14 @@ for (const how of ["given up on", "refused"] as const) {
         .map((x) => `${slot}:${x.kind}:${codec.hex(x.stamp)}:${codec.hex(s(x.body))}`)
         .sort(),
     );
-    const got = `${state.rows[0].title}|${state.rows[0].body}|${kept.map((x) => x.join(",")).join(";")}`;
+    const got = `${state.rows[0].title}|${state.rows[0].body}|${kept.map((x) => x.join(",")).join(";")}|${state.rows[0].more}`;
     want ??= got;
     assert.equal(got, want, "cells with one stamp settle the same whatever came first");
   }
   assert(want!.startsWith("second|two|"), "a value is kept over the pieces of its stamp and before");
   assert(kept[1].length === 1 && kept[1][0].startsWith("17:3:"), "and nothing else of its slot");
   assert(kept[2].length === 1 && kept[2][0].startsWith("18:5:"), "a bundle is kept over the piece of its stamp");
+  assert(want!.endsWith("|go"), "and its text is what it bundled");
 }
 
 {
