@@ -270,7 +270,8 @@ if what killed it, or what it clashed with, goes, and nothing else would refuse 
 longer clash: what of it is void, but twins by the rules that now hold for it, and not in the place of an acceptable cell, is taken in again, two bodies under one identity in the order the replica first had them. Two numbered bodies under one
 identity by one author whose numbers are both in its ended grants' bounds, at that stamp time, are twins whether it is bounded or not, and
 void wherever both are held, so that lifting a bound parts no replica that met them before from one that meets them after. A void cell that is no longer
-acceptable is let go. In a scope that has a `numbered`, a bounded author's Grave without a number is not acceptable: stamped before
+acceptable, under a roster that replaced the one that accepted it, is let go, and every cell it clashed with, by number or by
+identity, is looked at again as above. In a scope that has a `numbered`, a bounded author's Grave without a number is not acceptable: stamped before
 `numbered`, it would still reach its whole row, writing of every time since included.
 
 On adopting a roster, and on starting with one it has not yet held its cells against, a replica looks again at cells later than any epoch or grant
