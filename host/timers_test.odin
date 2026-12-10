@@ -163,14 +163,18 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 		fired:         bool,
 		far:           ^nbio.Operation,
 		late:          [20]time.Duration,
+		unexplained:   [20]time.Duration,
+		lk:            asleep.Looks,
 	}
 	o: Owner
+	defer asleep.looks_end(&o.lk)
 	owner := thread.create_and_start_with_poly_data(&o, proc(o: ^Owner) {
 		if nbio.acquire_thread_event_loop() != nil {
 			sync.atomic_store(&o.failed, true)
 			return
 		}
 		defer nbio.release_thread_event_loop()
+		asleep.looks_begin(&o.lk)
 		socket, err := nbio.create_udp_socket(.IP4)
 		if err != nil || net.bind(socket, {net.IP4_Loopback, 0}) != nil {
 			sync.atomic_store(&o.failed, true)
@@ -184,12 +188,13 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 		}
 		sync.atomic_store(&o.ready, true)
 		buf: [16]byte
-		for &late in o.late {
+		for &late, i in o.late {
 			if o.far == nil {
 				o.far = nbio.timeout_poly(time.Second, o, proc(_: ^nbio.Operation, o: ^Owner) {o.far = nil})
 			}
 			o.fired = false
 			nbio.recv_poly2(socket, {buf[:]}, o, &buf, proc(_: ^nbio.Operation, o: ^Owner, _: ^[16]byte) {
+				asleep.awaiting(&o.lk, after = 5 * time.Millisecond)
 				o.due = time.time_add(time.now(), 5 * time.Millisecond)
 				nbio.timeout_poly(5 * time.Millisecond, o, proc(_: ^nbio.Operation, o: ^Owner) {o.fired = true})
 				sync.atomic_add(&o.heard, 1)
@@ -201,6 +206,7 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 				}
 			}
 			late = time.diff(o.due, time.now())
+			o.unexplained[i] = asleep.unexplained(asleep.awaited(&o.lk), 5 * time.Millisecond)
 		}
 	}, init_context = context)
 	sender, serr := net.make_unbound_udp_socket(.IP4)
@@ -221,7 +227,7 @@ loop_keeps_a_deadline_made_sooner :: proc(t: ^testing.T) {
 	thread.destroy(owner)
 	testing.expect(t, !o.failed)
 	saw := control_stop(control)
-	testing.expectf(t, median(o.late[:]) < saw.median + LATE_BY_MEDIAN + time.Millisecond, "a timeout of 5 ms, made sooner than the loop's second, was fired by a tick that returned %v late at the median (%v), where a thread sleeping meanwhile woke %v late (%v at worst)", median(o.late[:]), o.late, saw.median, saw.worst)
+	testing.expectf(t, median(o.unexplained[:]) < saw.median + LATE_BY_MEDIAN + time.Millisecond, "a timeout of 5 ms, made sooner than the loop's second, was fired by a tick that returned %v late at the median (%v), %v of it at the median not spent waiting for a core (%v), where a thread sleeping meanwhile woke %v late (%v at worst)", median(o.late[:]), o.late, median(o.unexplained[:]), o.unexplained, saw.median, saw.worst)
 }
 
 @(test)
