@@ -878,13 +878,19 @@ text, in the tree's slot, of its parent's row, or of the owner's at the top, at 
 text, deleted elements keeping their places, and then of id, byte by byte; a node whose marker is empty goes after all its siblings. A node that moves says
 where it was: `from` the parent and `back` the marker, or nowhere when it had none.
 
+A parent that is neither zero nor a node of the tree is **gone** when the reader knows it is no node: its row is held and deleted, or held with a where
+that makes it none; or the client has been told of the row since the document was opened, deleted or placed but not in the document's list; or, to one
+asking about the tree, every page of its question for the tree's nodes is answered ready without it. Otherwise it is **missing**: it may be on its way.
+
 To put a node back is to give it the parent `from` and the marker `back`, or the empty marker if `back` is nowhere; but the top and the empty marker if it
-has been put back before, or if `from` is neither zero nor a node of the tree. First every node whose parent is neither zero nor a node of the tree is put
-back. Then, while the parents make a loop, one loop is undone and the search begins again: going up from each node in turn, in order of id, byte by byte,
-the first loop met is the one, and in it the node of greatest where-stamp is put back, the first of them met on the way up if several share it. Every
-node then comes to the top, and neither a loop nor a parent deleted takes away what is under it. A node whose marker is not in its parent's text, or is
-in no text held, is not shown, nor anything beneath it, but it still hangs there.
+has been put back before, or if `from` is gone. First every node whose parent is gone is put back. Then, while the parents make a loop, one loop is undone
+and the search begins again: going up from each node in turn, in order of id, byte by byte, the first loop met is the one, and in it the node of greatest
+where-stamp is put back, the first of them met on the way up if several share it. Every node then comes to the top or to a parent missing, and neither
+a loop nor a parent deleted takes away what is under it. A node that comes to a parent missing **waits**: it and all beneath it are not shown until word
+of that parent comes, and then the tree is read again. A node whose marker is not in its parent's text, or is in no text held, is not shown, nor anything
+beneath it, but it still hangs there.
 
 **Deleting.** A write deletes a node's row only when what is written leaves out a node that was shown, or a node hanging beneath that one in the places
 above, shown or not, and does not put it elsewhere. It also deletes the rows of every box, a tree's among them, whose owner's row is deleted.
-Otherwise a parent deleted, a loop undone, or a node not shown never deletes a node: others' writes only move it.
+Otherwise a parent deleted, a loop undone, or a node not shown never deletes a node: others' writes only move it. A write never moves or deletes a node
+that waits, nor one beneath it.
