@@ -559,7 +559,7 @@ local function wheres(client: any): { [string]: any }
 					elseif w.kind == 2 then
 						w.present, w.key = string.byte(rest) ~= 0, string.sub(rest, 2)
 					elseif w.kind == 3 then
-						w.parent, w.marker, w.from, w.back = string.sub(rest, 1, 16), string.sub(rest, 17, 28), string.sub(rest, 29, 44), string.sub(rest, 45, 56)
+						w.parent, w.marker, w.from, w.back, w.size = string.sub(rest, 1, 16), string.sub(rest, 17, 28), string.sub(rest, 29, 44), string.sub(rest, 45, 56), #rest
 					end
 					return w
 				end)
@@ -572,6 +572,7 @@ local function wheres(client: any): { [string]: any }
 	return out
 end
 
+local resolved_of: { [any]: { [string]: string } } = setmetatable({}, { __mode = "k" }) :: any
 local function model(client: any, schema: any): any
 	local ws = wheres(client)
 	local function row(id: string): any
@@ -672,13 +673,30 @@ local function model(client: any, schema: any): any
 		else
 			local nodes, parent, marker = {}, {}, {}
 			for id, w in ws do
-				if w.owner == owner and w.field == field and w.kind == 3 and #w.back == 12 then
+				if w.owner == owner and w.field == field and w.kind == 3 and w.size == 56 then
 					nodes[id] = w
 					parent[id] = w.parent
 					marker[id] = w.marker
 				end
 			end
 			local undone = {}
+			local function gone(id: string): boolean
+				return id ~= ZERO and nodes[id] == nil
+			end
+			local function undo(id: string)
+				local w = nodes[id]
+				if undone[id] or gone(w.from) then
+					parent[id], marker[id] = ZERO, ""
+				else
+					parent[id], marker[id] = w.from, if w.back == string.rep("\0", 12) then "" else w.back
+				end
+				undone[id] = true
+			end
+			for id in nodes do
+				if gone(parent[id]) then
+					undo(id)
+				end
+			end
 			local function loop(): { string }?
 				local ids = {}
 				for id in nodes do
@@ -710,10 +728,9 @@ local function model(client: any, schema: any): any
 						last = id
 					end
 				end
-				parent[last] = if undone[last] then ZERO else nodes[last].from
-				marker[last] = if undone[last] or nodes[last].back == string.rep("\0", 12) then "" else nodes[last].back
-				undone[last] = true
+				undo(last)
 			end
+			resolved_of[client] = table.clone(parent)
 			local function reaches(id: string): boolean
 				local n = 0
 				while id ~= ZERO do
@@ -935,6 +952,29 @@ local function mutate(d: any)
 				else
 					table.insert(d.outline, math.random(1, #d.outline + 1), node)
 				end
+			elseif #all > 0 and r == 8 and math.random(3) > 1 then
+				local node = all[math.random(#all)]
+				for _, kid in table.clone(node.children or {}) do
+					take(d.outline, kid)
+					local rest = {}
+					collect = function(level: any)
+						for _, x in level do
+							if x ~= node then
+								table.insert(rest, x)
+							end
+							collect(x.children or {})
+						end
+					end
+					collect(d.outline)
+					if #rest > 0 and math.random(2) == 1 then
+						local into = rest[math.random(#rest)]
+						into.children = into.children or {}
+						table.insert(into.children, math.random(1, #into.children + 1), kid)
+					else
+						table.insert(d.outline, math.random(1, #d.outline + 1), kid)
+					end
+				end
+				take(d.outline, node)
 			elseif #all > 0 and r == 8 then
 				take(d.outline, all[math.random(#all)])
 			elseif #all > 0 and math.random(2) == 1 then
@@ -1468,6 +1508,74 @@ do
 	db.stop()
 end
 
+do
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	da.update(function(d)
+		table.insert(d.outline, node("p"))
+		table.insert(d.outline, node("z"))
+		table.insert(d.outline[1].children, node("x"))
+		table.insert(d.outline[2].children, node("y"))
+	end)
+	run(a)
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	local sa, sb = #a.out, #b.out
+	clock += 1
+	db.update(function(d)
+		local z = table.remove(d.outline, 2)
+		table.insert(d.outline[1].children[1].children, z)
+	end)
+	run(b)
+	clock += 1
+	da.update(function(d)
+		local x = table.remove(d.outline[1].children, 1)
+		table.insert(d.outline[2].children[1].children, x)
+	end)
+	run(a)
+	clock += 1
+	da.update(function(d)
+		assert(d.outline[1].name == "p" and #d.outline[1].children == 0, `a sees {show(plain(d.outline))}`)
+		table.remove(d.outline, 1)
+	end)
+	run(a)
+	for k = sa + 1, #a.out do
+		hear(b, a.out[k])
+	end
+	for k = sb + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	local function names(level: any, into: { string }): { string }
+		for _, x in level do
+			table.insert(into, x.name)
+			names(x.children, into)
+		end
+		return into
+	end
+	for round = 1, 2 do
+		for _, p in { { a, da }, { b, db } } do
+			local shown = table.concat(names(p[2].state().outline, {}), " ")
+			assert(equal(p[2].state(), model(p[1].client, Board)), "the mirror is not the model")
+			assert(shown == "x z y", `{shown} is shown, not x z y, after a loop undone back to a node deleted: round {round}`)
+		end
+		local before = #a.out
+		da.update(function() end)
+		run(a)
+		for k = before + 1, #a.out do
+			hear(b, a.out[k])
+		end
+	end
+	da.stop()
+	db.stop()
+end
+
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
 if require("@lune/process").args[2] == "plain" then
@@ -1492,7 +1600,35 @@ local ok, why = xpcall(function()
 		for i = 1, n do
 			heard[i] = {}
 		end
+		local shown_nodes: { [string]: boolean } = {}
+		local deleted: { [string]: boolean } = {}
+		local function node_ids(level: any, into: { [string]: boolean }): { [string]: boolean }
+			for _, x in level or {} do
+				if type(x) == "table" then
+					if x.id then
+						into[x.id] = true
+					end
+					node_ids(x.children, into)
+				end
+			end
+			return into
+		end
+		local function kept(what: string)
+			for j = 1, n do
+				node_ids(docs[j].state().outline, shown_nodes)
+			end
+			for j = 1, n do
+				for id in shown_nodes do
+					local row = peers[j].client.rows[id]
+					if row and row.dead and not deleted[id] then
+						failures += 1
+						error(`seed {seed}, client {j}, {what}: a node nobody deleted is deleted`)
+					end
+				end
+			end
+		end
 		local function check(i: number, what: string)
+			kept(what)
 			local want = model(peers[i].client, Board)
 			if not equal(docs[i].state(), want) then
 				failures += 1
@@ -1687,10 +1823,24 @@ local ok, why = xpcall(function()
 						run(peers[i])
 					end
 					local draft: any = nil
+					local had = node_ids(docs[i].state().outline, {})
+					model(peers[i].client, Board)
+					local under = resolved_of[peers[i].client] or {}
 					docs[i].update(function(d)
 						mutate(d)
 						draft = plain(d)
 					end)
+					local has = node_ids(draft.outline, {})
+					for id in under do
+						local at, k = id, 0
+						while at ~= ZERO and at ~= nil and k <= 10000 do
+							if had[at] and not has[at] and (at == id or not has[id]) then
+								deleted[id] = true
+								break
+							end
+							at, k = under[at], k + 1
+						end
+					end
 					drain(peers[i])
 					if not equal(docs[i].state(), draft, false) then
 						failures += 1
