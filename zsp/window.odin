@@ -90,8 +90,7 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 	if !window_held(s) {
 		return
 	}
-	in_flight := window_in_flight(s)
-	s.acked += min(n, in_flight - min(u64(len(s.out) - s.sent), in_flight))
+	s.acked += min(n, window_in_flight(s) if !s.marks.on else took_handed(s) - min(s.acked, took_handed(s)))
 	w := &s.window
 	now := s.node.now
 	for w.held > 0 && w.samples[w.head].at <= s.acked {
@@ -143,10 +142,15 @@ took_send :: proc(s: ^Session) {
 	}
 	counted := s.took - min(s.took_frames + s.took_held, s.took)
 	cells_close(s)
+	mark_due(s)
+	start := session_made(s)
 	before := len(s.out)
-	at := out_begin(s, .Took)
+	at := frame_begin(&s.out, .Took)
 	write_varint(&s.out, counted - s.took_said)
 	frame_end(&s.out, at)
 	s.took_said = counted
 	s.took_out += u64(len(s.out) - before)
+	if s.marks.on {
+		append(&s.marks.took, [2]u64{start, session_made(s)})
+	}
 }

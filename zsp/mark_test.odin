@@ -81,6 +81,7 @@ a_relay_hands_no_more_than_marks_allow :: proc(t: ^testing.T) {
 	testing.expectf(t, len(withheld) > 2 * MARK_EVERY && session_handed(m.to_b) <= HAND_MOST, "%d handed and not marked as come, of %d", session_handed(m.to_b), len(withheld))
 	testing.expectf(t, len(withheld) <= HAND_MOST + 64 << 10, "%d handed in all to a device that read nothing", len(withheld))
 	testing.expectf(t, session_backlog(m.to_b) <= LINK_QUEUE + MARK_EVERY, "%d waits for it", session_backlog(m.to_b))
+	testing.expectf(t, window_in_flight(m.to_b) >= u64(len(m.to_b.out) - m.to_b.sent), "a Took of more than came said %d came that was never handed on", window_made(m.to_b) - window_in_flight(m.to_b))
 	testing.expect(t, session_input(m.from_b, withheld[:]))
 	echo := session_output(m.from_b)
 	testing.expect(t, session_input(m.to_b, echo))

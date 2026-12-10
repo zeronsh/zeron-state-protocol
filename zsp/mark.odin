@@ -22,6 +22,19 @@ Marks :: struct {
 	last:       u64,
 	held:       [MARKS_MOST]Mark_At,
 	head, many: int,
+	took:       [dynamic][2]u64,
+	took_given: u64,
+}
+
+@(private)
+took_handed :: proc(s: ^Session) -> u64 {
+	m := &s.marks
+	for len(m.took) > 0 && m.took[0][1] <= s.taken {
+		m.took_given += m.took[0][1] - m.took[0][0]
+		ordered_remove(&m.took, 0)
+	}
+	partly := s.taken - min(m.took[0][0], s.taken) if len(m.took) > 0 else 0
+	return s.taken - min(m.took_given + partly, s.taken)
 }
 
 @(private)

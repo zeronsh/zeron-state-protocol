@@ -373,6 +373,7 @@ session_close :: proc(s: ^Session) {
 	delete(s.input)
 	delete(s.out)
 	delete(s.calls_held)
+	delete(s.marks.took)
 	delete(s.live_owed)
 	delete(s.tasks)
 	delete(s.watches)

@@ -87,7 +87,7 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	for x in n.sessions {
 		taken ||= x.id == s.id
 	}
-	in_flight_bad := flags & 64 != 0 && (flags & 32 == 0 || in_flight == 0 || in_flight > 2 * WINDOW_MAX)
+	in_flight_bad := flags & 64 != 0 && (flags & 32 == 0 || in_flight == 0 || in_flight > 2 * WINDOW_MAX) || flags & 128 != 0 && !n.marks_needed
 	if r.bad || s.id == 0 || taken || flags & 7 != 7 || in_flight_bad || m == nil || !member_active(m) {
 		free(s)
 		return nil, false
