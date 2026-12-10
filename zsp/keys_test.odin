@@ -8,7 +8,6 @@ import "core:crypto/ed25519"
 import "core:mem"
 import "core:slice"
 import "core:testing"
-import "core:time"
 
 @(private)
 test_keyring :: proc() -> (k: Keyring) {
@@ -595,27 +594,39 @@ secrets_compared_whole :: proc(t: ^testing.T) {
 	testing.expect(t, !same_secret(nil, nil))
 }
 
+@(private = "file", thread_local)
+compared: [4][2]int
+@(private = "file", thread_local)
+compares: int
+
 @(test)
-secrets_compared_in_the_same_time_whatever_the_length_given :: proc(t: ^testing.T) {
-	secret := make([]byte, 1 << 20)
-	defer delete(secret)
-	crypto.rand_bytes(secret)
-	long := make([]byte, len(secret))
-	defer delete(long)
-	copy(long, secret)
-	long[len(long) - 1] ~= 1
-	short := secret[:1]
-	fastest :: proc(given, secret: []byte) -> time.Duration {
-		best := time.Duration(max(i64))
-		for _ in 0 ..< 16 {
-			start := time.tick_now()
-			if same_secret(given, secret) {
-				return 0
-			}
-			best = min(best, time.tick_since(start))
+secrets_compared_whole_whatever_the_length_given :: proc(t: ^testing.T) {
+	testing.expect(t, compare_secret == nil)
+	compare_secret = proc "contextless" (a, b: []byte) -> int {
+		if compares < len(compared) {
+			compared[compares] = {len(a), len(b)}
 		}
-		return best
+		compares += 1
+		return crypto.compare_constant_time(a, b)
 	}
-	l, s := fastest(long, secret), fastest(short, secret)
-	testing.expectf(t, l > 0 && s * 4 >= l, "a token one byte long refused in %v, one as long as the secret in %v", s, l)
+	defer compare_secret = nil
+	secret := transmute([]byte)string("open sesame, and be quick")
+	guesses := make([dynamic][]byte, context.temp_allocator)
+	append(&guesses, transmute([]byte)string("open sesame, and be quick"), nil, secret[:1], secret[:len(secret) - 1])
+	append(&guesses, transmute([]byte)string("open sesame, and be quick!"), make([]byte, 4 * len(secret), context.temp_allocator))
+	for at in 0 ..< len(secret) {
+		wrong := slice.clone(secret, context.temp_allocator)
+		wrong[at] ~= 1
+		append(&guesses, wrong)
+	}
+	for guess, i in guesses {
+		compares = 0
+		testing.expect_value(t, same_secret(guess, secret), i == 0)
+		testing.expectf(t, compares == 1 && compared[0] == {len(secret), len(secret)}, "%d: compared %v", i, compared[:min(compares, len(compared))])
+	}
+	for guess in ([][]byte{nil, secret}) {
+		compares = 0
+		testing.expect(t, !same_secret(guess, nil))
+		testing.expectf(t, compares == 1 && compared[0] == {0, 0}, "an empty secret: compared %v", compared[:min(compares, len(compared))])
+	}
 }

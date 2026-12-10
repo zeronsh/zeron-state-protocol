@@ -39,7 +39,11 @@ hkdf256 :: proc(salt, secret, info: []byte) -> Key32 {
 	return hmac256(prk[:], info, {1})
 }
 
+@(private, thread_local)
+compare_secret: proc "contextless" (a, b: []byte) -> int
+
 same_secret :: proc(given, secret: []byte) -> bool {
 	same := len(given) == len(secret)
-	return crypto.compare_constant_time(given if same else secret, secret) & int(same) & int(len(secret) > 0) == 1
+	compare := compare_secret if compare_secret != nil else crypto.compare_constant_time
+	return compare(given if same else secret, secret) & int(same) & int(len(secret) > 0) == 1
 }

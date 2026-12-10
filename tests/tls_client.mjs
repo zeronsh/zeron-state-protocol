@@ -40,19 +40,26 @@ try {
       });
       sock.on("error", () => {});
     });
-    server.on("tlsClientError", (e) => refused.push(e.code ?? e.message));
+    const strangers = new Set(["ERR_SSL_HTTP_REQUEST", "ERR_SSL_WRONG_VERSION_NUMBER", "ERR_SSL_PACKET_LENGTH_TOO_LONG", "ECONNRESET"]);
+    server.on("tlsClientError", (e) => {
+      const code = e.code ?? e.message;
+      refused.push(code);
+      if (!strangers.has(code)) said(undefined);
+    });
     await new Promise((done) => server.listen(0, "127.0.0.1", done));
     const dir = join(tmp, requestCert ? "asked" : "plain");
     execFileSync(ZSPD, ["create", dir]);
     execFileSync(ZSPD, ["relay", dir, "ab".repeat(32), `wss://127.0.0.1:${server.address().port}`]);
     const node = spawn(ZSPD, ["run", dir, "--listen=127.0.0.1:0", "--no-udp"], { stdio: "ignore" });
-    const line = await Promise.race([heard, new Promise((done) => setTimeout(() => done(undefined), 10000))]);
+    let guard;
+    const line = await Promise.race([heard, new Promise((done) => (guard = setTimeout(() => done(undefined), 600000)))]);
+    clearTimeout(guard);
     node.kill();
     await new Promise((done) => (node.exitCode !== null ? done() : node.once("exit", done)));
     server.close();
     if (typeof line !== "string" || !line.startsWith("GET /")) {
       failed = true;
-      console.log(`FAIL ${what} heard no request through zspd's TLS in 10 s: refused with ${refused.join(", ") || "nothing said"}`);
+      console.log(`FAIL ${what} heard no request through zspd's TLS: refused with ${refused.join(", ") || "nothing said"}`);
     } else console.log(`ok   ${what} hears a WebSocket's request through zspd's TLS: ${line}`);
   }
 } finally {

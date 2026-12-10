@@ -40,27 +40,33 @@ standIn(undefined);
 answers();
 console.log("ok   without timingSafeEqual, the relay's consumer lets in only who presents its ACCESS_TOKEN");
 
-const secret = new Uint8Array(1 << 20).fill(0x73);
-const lastWrong = secret.slice();
-lastWrong[lastWrong.length - 1] ^= 1;
-const firstWrong = secret.slice();
-firstWrong[0] ^= 1;
-const fastest = (given) => {
-  let best = Infinity;
-  for (let i = 0; i < 16; i++) {
-    const start = performance.now();
-    assert.equal(sameBytes(given, secret), false);
-    best = Math.min(best, performance.now() - start);
-  }
-  return best;
+const counted = (array) => {
+  const reads = new Array(array.length + 1).fill(0);
+  const proxy = new Proxy(array, {
+    get(target, key) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads[Math.min(Number(key), array.length)]++;
+      return Reflect.get(target, key);
+    },
+  });
+  return { proxy, reads };
 };
-fastest(lastWrong);
-const last = fastest(lastWrong);
-for (const [what, given] of [["wrong in its first byte", firstWrong], ["one byte long", secret.slice(0, 1)], ["empty", new Uint8Array()]]) {
-  const took = fastest(given);
-  assert.ok(took * 4 >= last, `a token ${what} refused in ${took} ms, one wrong in its last byte in ${last} ms`);
+const secret = bytes("open sesame, and be quick");
+const n = secret.length;
+const guesses = [["right", secret.slice()], ["empty", new Uint8Array()], ["one byte", secret.slice(0, 1)], ["one short", secret.slice(0, -1)], ["one long", bytes("open sesame, and be quick!")], ["far longer", new Uint8Array(4 * n)]];
+for (let at = 0; at < n; at++) {
+  const wrong = secret.slice();
+  wrong[at] ^= 1;
+  guesses.push([`wrong at byte ${at}`, wrong]);
 }
-console.log("ok   without timingSafeEqual, a token is refused in the same time wherever it is wrong, whatever its length");
+for (const [what, guess] of guesses) {
+  const want = counted(secret.slice());
+  const got = counted(guess);
+  assert.equal(sameBytes(got.proxy, want.proxy), what === "right", what);
+  const same = guess.length === n;
+  assert.deepEqual(want.reads, [...new Array(n).fill(same ? 1 : 2), 0], `${what}: the secret's bytes read ${want.reads}`);
+  assert.deepEqual(got.reads, [...new Array(guess.length).fill(same ? 1 : 0), 0], `${what}: the guess's bytes read ${got.reads}`);
+}
+console.log("ok   without timingSafeEqual, every byte of the secret is read, wherever a guess is wrong and whatever its length");
 
 const compared = [];
 standIn((a, b) => {
