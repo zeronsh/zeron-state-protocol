@@ -735,6 +735,162 @@ a_device_hears_why_a_relay_ended_it_midway_through_a_roster :: proc(t: ^testing.
 }
 
 @(test)
+a_device_hears_why_a_relay_ended_it_with_a_long_frame_unscanned :: proc(t: ^testing.T) {
+	state := seeded(128)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	marked_pass(&m, m.to_b, m.from_b)
+	cells_open(m.to_b)
+	append(&m.to_b.out, ..make([]byte, 64 << 10, context.temp_allocator))
+	session_fail(m.to_b, .Denied)
+	w := make([dynamic]byte, context.temp_allocator)
+	marked_hand(m.to_b, &w)
+	_ = session_input(m.from_b, w[:])
+	testing.expectf(t, m.from_b.fault == .Denied, "a device ended with a long frame not yet scanned heard %v, after %d bytes", m.from_b.fault, len(w))
+}
+
+@(test)
+a_relay_counts_frames_begun_against_its_budget :: proc(t: ^testing.T) {
+	state := seeded(129)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	relay := &m.s.nodes[2].node
+	relay.hand_budget = 1 << 20
+	begun := make([dynamic]byte, context.temp_allocator)
+	write_varint(&begun, 3 << 20)
+	append(&begun, u8(Message.Signal))
+	append(&begun, ..make([]byte, 3 << 19, context.temp_allocator))
+	for x in ([]^Session{m.to_a, m.to_b}) {
+		testing.expect(t, session_input(x, begun[:]))
+	}
+	shed := 0
+	for x := node_overdrawn(relay); x != nil; x = node_overdrawn(relay) {
+		session_shed(x)
+		shed += 1
+	}
+	held := 0
+	for x in relay.sessions {
+		if !x.closing {
+			held += cap(x.input)
+		}
+	}
+	testing.expectf(t, shed > 0 && held <= hand_budget(relay) + 2 * (hand_least(relay) + WAITING_LEAST), "%d held of frames begun once %d were shed, against a budget of %d", held, shed, hand_budget(relay))
+}
+
+@(private = "file")
+Echoing :: struct {
+	to, from: ^Session,
+	delay:    u64,
+	due:      [dynamic]u64,
+	said:     [dynamic][]byte,
+}
+
+@(private = "file")
+echoing_round :: proc(e: ^Echoing, now: u64) {
+	w := make([dynamic]byte, context.temp_allocator)
+	marked_hand(e.to, &w)
+	_ = session_input(e.from, w[:])
+	if out := session_output(e.from); len(out) > 0 {
+		append(&e.due, now + e.delay)
+		append(&e.said, slice.clone(out))
+		session_sent(e.from, len(out))
+	}
+	for len(e.due) > 0 && e.due[0] <= now {
+		_ = session_input(e.to, e.said[0])
+		delete(e.said[0])
+		ordered_remove(&e.due, 0)
+		ordered_remove(&e.said, 0)
+	}
+}
+
+@(private = "file")
+echoing_destroy :: proc(e: ^Echoing) {
+	for x in e.said {
+		delete(x)
+	}
+	delete(e.said)
+	delete(e.due)
+}
+
+@(private = "file")
+echoing_feed :: proc(m: ^Marked_Sim, to: ^Session, via: ^Session, other: Key32) {
+	other := other
+	for session_backlog(to) < 240 << 10 {
+		before := session_backlog(to)
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Signal)
+		append(&w, ..other[:])
+		write_u8(&w, u8(Post.Plain))
+		append(&w, ..make([]byte, 8 << 10, context.temp_allocator))
+		frame_end(&w, at)
+		_ = session_input(via, w[:])
+		if out := session_output(via); len(out) > 0 {
+			_ = out
+		}
+		if session_backlog(to) <= before {
+			return
+		}
+	}
+}
+
+@(test)
+a_device_that_echoes_late_neither_crowds_out_nor_outlasts_one_that_does_not :: proc(t: ^testing.T) {
+	state := seeded(130)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	a, b := m.s.nodes[0], m.s.nodes[1]
+	relay := &m.s.nodes[2].node
+	relay.hand_least, relay.hand_budget, relay.hand_most = 256 << 10, 4 << 20, 4 << 20
+	m.to_a.marks.allow, m.to_b.marks.allow = hand_least(relay), hand_least(relay)
+	honest := Echoing{to = m.to_a, from = m.from_a, delay = 20}
+	liar := Echoing{to = m.to_b, from = m.from_b, delay = 5000}
+	defer echoing_destroy(&honest)
+	defer echoing_destroy(&liar)
+	start := relay.now
+	liar_most, honest_most := 0, 0
+	for relay.now - start < 45_000 {
+		relay.now += 10
+		a.node.now, b.node.now = relay.now, relay.now
+		both := relay.now - start >= 35_000
+		echoing_feed(&m, m.to_b, m.to_a, b.keys.device)
+		if both {
+			echoing_feed(&m, m.to_a, m.to_b, a.keys.device)
+		}
+		echoing_round(&liar, relay.now)
+		echoing_round(&honest, relay.now)
+		for x in relay.sessions {
+			testing.expect(t, session_tend(x), "a session went silent")
+		}
+		if both {
+			liar_most = max(liar_most, m.to_b.marks.allow)
+			honest_most = max(honest_most, m.to_a.marks.allow)
+		}
+		free_all(context.temp_allocator)
+	}
+	testing.expectf(t, liar_most <= hand_budget(relay) / DEVICE_SHARE + hand_least(relay) + WAITING_LEAST, "a device echoing 5 s late was allowed %d of a budget of %d", liar_most, hand_budget(relay))
+	testing.expectf(t, honest_most >= 4 * hand_least(relay), "beside a device echoing 5 s late, an honest one grew only to %d", honest_most)
+	honest.delay = 150
+	for _ in 0 ..< 15 {
+		relay.now += 10
+		a.node.now, b.node.now = relay.now, relay.now
+		echoing_feed(&m, m.to_b, m.to_a, b.keys.device)
+		echoing_feed(&m, m.to_a, m.to_b, a.keys.device)
+		echoing_round(&liar, relay.now)
+		echoing_round(&honest, relay.now)
+		free_all(context.temp_allocator)
+	}
+	relay.hand_budget = node_charged(relay) / 2
+	shed := node_overdrawn(relay)
+	testing.expectf(t, shed == m.to_b, "the device echoing late was not the one shed: drains %d honest, %d late; costs %d and %d", session_drain(m.to_a), session_drain(m.to_b), session_cost(m.to_a), session_cost(m.to_b))
+}
+
+@(test)
 a_last_part_taken_again_joins_onto_what_came :: proc(t: ^testing.T) {
 	state := seeded(125)
 	context.random_generator = rand.default_random_generator(&state)

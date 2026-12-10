@@ -703,15 +703,19 @@ handed to its echo), so a device far off is soon sent what the way carries; it h
 not echoed is later than four round trips, or a second if that is more, and is 64 KiB again after two seconds with nothing echoed. A session whose
 oldest Mark handed has gone 20 seconds without its echo is ended, which lets go of what the platform buffers for it. A device echoes
 a Mark, and says Took to a relay that has its Roster, ahead of what it has yet to send, between two frames and after its Roster, so
-an echo never waits behind what the device uploads. What a session costs the relay is what it is handed and has waiting, and its share
-of each roster it keeps a copy of, the copy's size over the sessions keeping it. What a session is allowed or costs beyond 96 KiB is
-drawn from a **budget** the relay keeps for all its sessions, 16 MiB unless HAND_BUDGET says otherwise: an allowance grows only by what
-is left of it, and while the sessions draw more than it, one is ended without a word: one whose oldest Mark not echoed is more than two
-round trips late before one that is not, and of those alike the one whose cost, times one more than its lateness in round trips, is most.
-So a device that has stopped reading, or reads slowly, goes before one that reads all it is handed and has more waiting. A session is
-ended too once, between one message the relay takes in and the next, more than 2 MiB beyond its allowance waits for it, one frame
-waiting as Parts not counted. A session ended with an Error is handed the Error ahead of what of it waits, between two frames, so that
-one ended midway through a roster hears why.
+an echo never waits behind what the device uploads. What a session costs the relay is what it is handed and has waiting, what it
+holds of frames the device has sent and it has yet to act on, begun or whole, and its share of each roster it keeps a copy of, the
+copy's size over the sessions keeping it. What a session is allowed or costs beyond 96 KiB is drawn from a **budget** the relay keeps
+for all its sessions, 16 MiB unless HAND_BUDGET says otherwise: an allowance grows only by what is left of it, and by no more than
+leaves the sessions of one device drawing a quarter of it, for a device chooses how late it echoes and so how long a round trip it is
+timed at. While the sessions draw more than the budget, the one that would take longest to give back what it costs is ended without a
+word: its cost over what it has echoed per second, counted from when it last had nothing handed and not echoed, or over the last one
+to two seconds of echoes if it has been busy longer, and no less than how late its oldest Mark not echoed is. One with nothing handed
+and not echoed is counted as echoing 64 KiB in 100 ms; one that has echoed nothing since, at that and how late its oldest Mark is. So a
+device that has stopped reading, reads slowly or echoes late goes before one that echoes what it is handed, whatever it has waiting.
+A session is ended too once, between one message the relay takes in and the next, more than 2 MiB beyond its allowance waits for it,
+one frame waiting as Parts not counted. A session ended with an Error is handed the Error ahead of what of it waits, between two
+frames, so that one ended midway through a roster hears why.
 The relay's window for the device's cells is its allowance and 64 KiB at most, whatever the device's Took.
 
 It ends with *version* the session of a device whose Hello does not say 64. A node built before Marks, as zspd and the web node of
@@ -722,7 +726,8 @@ at most four sessions of one device at once, ending the oldest *denied* for a fi
 which more than 16 KiB waits, the relay sends it once less does, as it then is.
 
 So whatever its members say, a relay holds for all a space's sessions at most its budget and 96 KiB a session (64 KiB handed,
-32 KiB waiting), with what any one message it takes in adds and one long frame a session waiting as Parts: 16 MiB + 96 KiB ×
+32 KiB waiting), what it holds of frames begun counted in that, with what any one message it takes in adds and one long frame a
+session waiting as Parts: 16 MiB + 96 KiB ×
 sessions, 40 MiB for the 256 connections it keeps at most a space. Beside it is its record of changes, which grows while a session is
 behind it (§8, *Commits*), as a device that does not read is until it is let go of: at most 8192 changes of 136 bytes, about 1 MiB, but
 for those of one commit still being taken in. That holds for each Durable Object, whose isolate other

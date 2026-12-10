@@ -15,6 +15,8 @@ MARK_STALL :: 20_000
 MARK_SLOW :: 1000
 MARK_IDLE :: 2000
 MARK_RTT_UNKNOWN :: 100
+MARK_RATE_SPAN :: 1000
+DEVICE_SHARE :: 4
 PEER_SESSIONS_MOST :: 4
 LATER :: 0xff
 
@@ -44,6 +46,7 @@ Marks :: struct {
 	rtt:        u64,
 	heard:      u64,
 	slowed:     u64,
+	rate:       [2][2]u64,
 	error_at:   u64,
 	error_due:  bool,
 }
@@ -99,6 +102,7 @@ marks_begin :: proc(s: ^Session) {
 	m.confirmed, m.last, m.scanned = s.taken, at, at
 	m.allow = hand_least(s.node)
 	m.round_at, m.round_time, m.heard = s.taken, s.node.now, s.node.now
+	m.rate = {{s.taken, s.node.now}, {s.taken, s.node.now}}
 }
 
 @(private)
@@ -350,9 +354,13 @@ marks_sent :: proc(s: ^Session) {
 		return
 	}
 	now := max(s.node.now, 1)
+	idle := m.head >= m.stamped
 	for m.stamped < len(m.held) && m.held[m.stamped].at <= s.taken {
 		m.held[m.stamped].time = now
 		m.stamped += 1
+	}
+	if idle && m.head < m.stamped {
+		m.rate = {{m.confirmed, now}, {m.confirmed, now}}
 	}
 	if m.head > 256 && 2 * m.head > len(m.held) {
 		remove_range(&m.held, 0, m.head)
@@ -393,6 +401,9 @@ on_mark :: proc(s: ^Session, r: ^Reader) {
 		m.head = i + 1
 		m.stamped = max(m.stamped, m.head)
 		m.heard = now
+		if now - min(m.rate[1][1], now) >= MARK_RATE_SPAN {
+			m.rate[0], m.rate[1] = m.rate[1], {m.confirmed, now}
+		}
 		if m.confirmed - min(m.round_at, m.confirmed) >= u64(m.allow) {
 			if now - min(m.round_time, now) <= 2 * max(m.rtt, 1) + 2 {
 				marks_grow(s)
@@ -411,7 +422,7 @@ marks_grow :: proc(s: ^Session) {
 	if want <= 0 {
 		return
 	}
-	room := hand_budget(n) - node_charged(n)
+	room := min(hand_budget(n) - node_charged(n), hand_budget(n) / DEVICE_SHARE - device_charged(n, s.peer))
 	m.allow += clamp(room, 0, want)
 }
 
@@ -675,7 +686,7 @@ session_pinned :: proc(s: ^Session) -> (all: int) {
 }
 
 session_cost :: proc(s: ^Session) -> int {
-	return session_handed(s) + session_backlog(s) + session_pinned(s)
+	return session_handed(s) + session_backlog(s) + session_pinned(s) + cap(s.input)
 }
 
 session_charge :: proc(s: ^Session) -> int {
@@ -684,6 +695,15 @@ session_charge :: proc(s: ^Session) -> int {
 		return 0
 	}
 	return max(max(m.allow, session_cost(s)) - hand_least(s.node) - WAITING_LEAST, 0)
+}
+
+device_charged :: proc(n: ^Node, device: Key32) -> (all: int) {
+	for x in n.sessions {
+		if x.peer == device {
+			all += session_charge(x)
+		}
+	}
+	return
 }
 
 node_charged :: proc(n: ^Node) -> (all: int) {
@@ -704,21 +724,35 @@ session_late :: proc(s: ^Session) -> (late, rtt: u64) {
 	return
 }
 
+session_drain :: proc(s: ^Session) -> u64 {
+	m := &s.marks
+	late, _ := session_late(s)
+	cost := u64(session_cost(s))
+	least := cost * MARK_RTT_UNKNOWN / u64(hand_least(s.node))
+	if m.head >= m.stamped {
+		return least
+	}
+	echoed := m.confirmed - min(m.rate[0][0], m.confirmed)
+	span := max(s.node.now - min(m.rate[0][1], s.node.now), MARK_RTT_UNKNOWN)
+	if echoed == 0 {
+		return least + late
+	}
+	return max(cost * span / echoed, late)
+}
+
 node_overdrawn :: proc(n: ^Node) -> ^Session {
 	if !n.marks_needed || node_charged(n) <= hand_budget(n) {
 		return nil
 	}
 	worst: ^Session
-	worst_behind, most := false, 0
+	most, most_cost: u64
 	for x in n.sessions {
 		if !x.marks.on || !x.marks.begun || x.closing {
 			continue
 		}
-		late, rtt := session_late(x)
-		behind := late > 2 * rtt + 2
-		score := session_cost(x) * int((late + rtt) / rtt)
-		if worst == nil || behind && !worst_behind || behind == worst_behind && score > most {
-			worst, worst_behind, most = x, behind, score
+		drain, cost := session_drain(x), u64(session_cost(x))
+		if worst == nil || drain > most || drain == most && cost > most_cost {
+			worst, most, most_cost = x, drain, cost
 		}
 	}
 	return worst
@@ -759,7 +793,7 @@ peer_sessions_bound :: proc(s: ^Session) {
 node_held :: proc(n: ^Node) -> (all: int) {
 	for x in n.sessions {
 		if x.marks.on {
-			all += session_handed(x) + session_backlog(x)
+			all += session_handed(x) + session_backlog(x) + cap(x.input)
 		}
 	}
 	for x in n.rosters_out {

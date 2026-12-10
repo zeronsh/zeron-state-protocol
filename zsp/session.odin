@@ -431,6 +431,7 @@ session_end :: proc(s: ^Session, f: Fault, say: bool) {
 	s.ready = false
 	if say {
 		cells_close(s)
+		scan(s)
 		if s.marks.on && s.marks.begun {
 			s.marks.error_at, s.marks.error_due = session_made(s), true
 		}
