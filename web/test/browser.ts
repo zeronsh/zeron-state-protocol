@@ -600,22 +600,21 @@ const zsp = {
     }
   },
   async timerDelays(given: (number | string)[]): Promise<{ given: number | string; ours: boolean; page: boolean }[]> {
-    const out = [];
-    for (const g of given) {
+    const asked = given.map((g) => {
       const ms = typeof g === "string" ? Number(g) : g;
       const share = pageTimers()!;
-      let ours = false, page = false;
+      const seen = { given: g, ours: false, page: false };
       let both = () => {};
-      const went = new Promise<void>((done) => (both = () => ours && page && done()));
-      const cancel = share.after(ms, () => ((ours = true), both()));
-      const t = setTimeout(() => ((page = true), both()), ms);
-      await Promise.race([went, sleep(GUARD)]);
-      cancel();
-      clearTimeout(t);
-      share.release();
-      out.push({ given: g, ours, page });
-    }
-    return out;
+      const went = new Promise<void>((done) => (both = () => seen.ours && seen.page && done()));
+      const cancel = share.after(ms, () => ((seen.ours = true), both()));
+      const t = setTimeout(() => ((seen.page = true), both()), ms);
+      return { seen, went, end: () => (cancel(), clearTimeout(t), share.release()) };
+    });
+    let guard: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all(asked.map((a) => a.went)), new Promise((done) => (guard = setTimeout(done, GUARD)))]);
+    clearTimeout(guard);
+    for (const a of asked) a.end();
+    return asked.map((a) => a.seen);
   },
   async timerSlowStart(lag: number, ms: number): Promise<{ took: number; went: boolean; asked: number; left: number }> {
     const Made = slowTimerWorker(lag);
