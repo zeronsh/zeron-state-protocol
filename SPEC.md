@@ -792,7 +792,8 @@ together, as a window's worth does, are not dropped for that alone. A link sends
 Nothing else that it carries may it drop.
 
 While every other device present at a relay is a full replica with a settled direct session, a device may end its watches there (it goes on sending), and must
-watch afresh when that ceases to be so.
+watch afresh when that ceases to be so. Meanwhile it hears only what those replicas send it directly: what one of them gives the relay alone, such as
+one body of twins (§4) to each of two relays, it meets only once it watches there afresh, or compares with a replica that has it.
 
 ## 14 Links
 
