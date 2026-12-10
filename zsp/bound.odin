@@ -425,7 +425,7 @@ voids_revived :: proc(s: ^Store, rows: []Id) -> (revived: [dynamic]Cell) {
 		scan := store_voids(s, row)
 		for leaf in tree_next(&scan) {
 			base := void_base(leaf.key)
-			if _, held := tree_get(s, s.cells, base); held {
+			if v, held := tree_get(s, s.cells, base); held && !kind_outranks(place_unpack(leaf.val).kind, place_unpack(v).kind) {
 				continue
 			}
 			c, _ := cell_unkey({base, leaf.val})
@@ -532,7 +532,7 @@ voids_release :: proc(s: ^Store, scope: Scope) -> (released: [dynamic]Cell) {
 				continue
 			}
 		}
-		if v, held := tree_get(s, s.cells, base); held && leaf_lawful(s, base, v) {
+		if v, held := tree_get(s, s.cells, base); held && !kind_outranks(c.kind, place_unpack(v).kind) && leaf_lawful(s, base, v) {
 			continue
 		}
 		append(&gone, leaf)
