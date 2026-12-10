@@ -152,6 +152,10 @@ Session :: struct {
 	took_held: u64,
 	took_early: u64,
 	early:     bool,
+	early_at:  u64,
+	early_held: [dynamic]Early_Cells,
+	early_bytes: int,
+	early_done: bool,
 	acked:     u64,
 	took_out:  u64,
 	window:    Window,
@@ -397,6 +401,8 @@ session_close :: proc(s: ^Session) {
 	}
 	delete(s.refused)
 	delete(s.refused_cells)
+	early_free(s, 0)
+	delete(s.early_held)
 	session_forget(s)
 	delete(s.owed)
 	delete(s.online)
@@ -674,7 +680,10 @@ session_output :: proc(s: ^Session) -> []byte {
 		return nil
 	}
 	_ = replies_owed(s, between_steps = true)
-	if s.early && !s.busy && !s.closing {
+	if len(s.early_held) > 0 && !s.busy && !s.closing && s.node.now >= s.early_held[0].at {
+		early_take(s)
+	}
+	if s.early && !s.busy && !s.closing && s.node.now >= s.early_at {
 		session_input(s, nil)
 	}
 	if s.ready && !s.closing && !s.narrowed && s.judged == s.node.roster.serial {
@@ -2797,6 +2806,16 @@ typing_owed :: proc(s: ^Session, row: Id) {
 }
 
 @(private)
+Early_Cells :: struct {
+	seq:   u64,
+	at:    u64,
+	cells: []byte,
+}
+
+@(private)
+MAX_EARLY :: MAX_STALLED
+
+@(private)
 on_cells :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
 	seq := read_varint(r)
@@ -2804,7 +2823,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		r.bad = true
 		return
 	}
-	if s.seq_in > s.acked_in {
+	if s.seq_in > s.acked_in && s.seq_in < ack_limit(s) {
 		f := &n.flight
 		durable := n.synced >= s.ack_at
 		pending := f.log != 0 && s.ack_at <= f.log_upto
@@ -2814,15 +2833,79 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		}
 	}
 	s.early = false
-	switch cells_timely(s, r^) {
+	timely, at := cells_timely(s, r^)
+	switch timely {
 	case .Timely:
 	case .Early:
-		s.early = true
+		size := len(r.buf) - r.pos
+		if s.early_bytes + size > MAX_EARLY {
+			s.early = true
+			s.early_at = at
+			return
+		}
+		append(&s.early_held, Early_Cells{seq, at, slice.clone(r.buf[r.pos:])})
+		s.early_bytes += size
+		s.seq_in = seq
+		r.pos = len(r.buf)
 		return
 	case .Ahead:
 		session_fail(s, .Clock)
 		return
 	}
+	cells_take(s, seq, r)
+}
+
+@(private)
+ack_limit :: proc(s: ^Session) -> u64 {
+	return s.early_held[0].seq if len(s.early_held) > 0 else max(u64)
+}
+
+@(private)
+early_free :: proc(s: ^Session, keep: int) {
+	for e in s.early_held[keep:] {
+		s.early_bytes -= len(e.cells)
+		delete(e.cells)
+	}
+	resize(&s.early_held, keep)
+}
+
+@(private)
+early_take :: proc(s: ^Session) {
+	for len(s.early_held) > 0 && !s.closing && s.node.now >= s.early_held[0].at {
+		s.early_done = false
+		unit := proc(s: ^Session, _: ^Task) {
+			e := &s.early_held[0]
+			r := Reader{buf = e.cells}
+			timely, at := cells_timely(s, r)
+			switch timely {
+			case .Early:
+				e.at = at
+				return
+			case .Ahead:
+				session_fail(s, .Clock)
+				return
+			case .Timely:
+			}
+			cells_take(s, e.seq, &r)
+			if r.bad {
+				session_fail(s, .Malformed)
+			}
+			s.early_done = true
+		}
+		if !unit_step(s, unit) || !s.early_done {
+			return
+		}
+		e := s.early_held[0]
+		s.early_bytes -= len(e.cells)
+		delete(e.cells)
+		ordered_remove(&s.early_held, 0)
+		s.early_at = 0
+	}
+}
+
+@(private)
+cells_take :: proc(s: ^Session, seq: u64, r: ^Reader) {
+	n := s.node
 	cells := make([dynamic]Cell, context.temp_allocator)
 	again: [dynamic]Key
 	defer delete(again)
@@ -2868,7 +2951,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 			session_fail(s, .Failed)
 			return
 		}
-		s.seq_in = seq
+		s.seq_in = max(s.seq_in, seq)
 		s.ack_at = store_tail(&n.store)
 		return
 	}
@@ -2888,7 +2971,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 			text_tidy(n, c, as)
 		}
 	}
-	s.seq_in = seq
+	s.seq_in = max(s.seq_in, seq)
 	s.ack_at = store_tail(&n.store)
 	slice.sort_by(stale[:], proc(a, b: Id) -> bool {return a[0] < b[0] || (a[0] == b[0] && a[1] < b[1])})
 	for id in slice.unique(stale[:]) {
@@ -2918,23 +3001,51 @@ Timeliness :: enum u8 {
 }
 
 @(private)
-cells_timely :: proc(s: ^Session, r: Reader) -> (t: Timeliness) {
+cells_timely :: proc(s: ^Session, r: Reader) -> (t: Timeliness, at: u64) {
 	r := r
-	earlier := make([dynamic]Cell, context.temp_allocator)
+	n := s.node
+	when ODIN_TEST {
+		timely_work.judged += 1
+	}
+	tops := make(map[Id]Row_Top, context.temp_allocator)
 	row: Id
 	for r.pos < len(r.buf) {
 		c := read_cell(&r, row) or_break
 		row = c.row
-		ms := c.stamp.time >> 16
-		switch {
-		case ms > s.node.now + LEAP_MS:
-			return .Ahead
-		case ms > s.node.now + SKEW_MS && cell_own(s, &c) && !stamp_fits(s.node, &c, earlier[:]):
-			t = .Early
+		when ODIN_TEST {
+			timely_work.cells += 1
 		}
-		append(&earlier, c)
+		ms := c.stamp.time >> 16
+		if ms > n.now + LEAP_MS {
+			return .Ahead, 0
+		}
+		top := tops[c.row]
+		if ms > n.now + SKEW_MS && cell_own(s, &c) {
+			if !top.stored {
+				when ODIN_TEST {
+					timely_work.tops += 1
+				}
+				top.top = max(top.top, row_top(&n.store, c.row).time)
+				top.stored = true
+			}
+			if ms > (top.top >> 16) + 1 {
+				t = .Early
+				at = max(at, ms - SKEW_MS)
+			}
+		}
+		top.top = max(top.top, c.stamp.time)
+		tops[c.row] = top
+	}
+	if t != .Early {
+		at = 0
 	}
 	return
+}
+
+@(private)
+Row_Top :: struct {
+	top:    u64,
+	stored: bool,
 }
 
 @(private)
@@ -2953,6 +3064,11 @@ stamp_fits :: proc(n: ^Node, c: ^Cell, earlier: []Cell) -> bool {
 		}
 	}
 	return ms <= (top >> 16) + 1
+}
+
+@(private, thread_local)
+timely_work: struct {
+	judged, cells, tops: int,
 }
 
 @(private)
@@ -3856,7 +3972,7 @@ pump :: proc(s: ^Session) {
 	}
 	cells_close(s)
 	if n.failed {
-	} else if s.seq_in > s.acked_in && n.synced >= s.ack_at {
+	} else if s.seq_in > s.acked_in && s.seq_in < ack_limit(s) && n.synced >= s.ack_at {
 		at := frame_begin(&s.out, .Ack)
 		write_varint(&s.out, s.seq_in)
 		for row in s.refused {
@@ -3870,7 +3986,7 @@ pump :: proc(s: ^Session) {
 		clear(&s.refused)
 		clear(&s.refused_cells)
 		s.ack_prior = {}
-	} else if p := s.ack_prior; p.seq > s.acked_in && n.synced >= p.at {
+	} else if p := s.ack_prior; p.seq > s.acked_in && p.seq < ack_limit(s) && n.synced >= p.at {
 		at := frame_begin(&s.out, .Ack)
 		write_varint(&s.out, p.seq)
 		for row in s.refused[:p.refused] {

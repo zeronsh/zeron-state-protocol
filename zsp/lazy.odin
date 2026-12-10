@@ -128,7 +128,7 @@ store_end :: proc(s: ^Store, t: ^Step, keep: bool) {
 
 @(private)
 Session_Mark :: struct {
-	out, tasks, task_head, peer_tasks, refused, refused_cells, unacked, first, first_head, hurried, said, heard: int,
+	out, tasks, task_head, peer_tasks, refused, refused_cells, unacked, first, first_head, hurried, said, heard, early: int,
 	fills, fills_head:                        [2]int,
 	restart_at:                               int,
 	fill_gen:                                 u64,
@@ -162,6 +162,7 @@ session_mark :: proc(s: ^Session) -> (m: Session_Mark) {
 		refused   = len(s.refused),
 		refused_cells = len(s.refused_cells),
 		unacked   = len(s.unacked),
+		early     = len(s.early_held),
 		cells     = s.cells,
 		seq_out   = s.seq_out,
 		cursor    = s.cursor,
@@ -215,6 +216,9 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 	resize(&s.refused, m.refused)
 	resize(&s.refused_cells, m.refused_cells)
 	resize(&s.unacked, m.unacked)
+	if len(s.early_held) > m.early {
+		early_free(s, m.early)
+	}
 	s.cells = m.cells
 	s.seq_out, s.cursor, s.seq_in, s.ack_at, s.lag.rough = m.seq_out, m.cursor, m.seq_in, m.ack_at, m.rough
 	s.ack_prior, s.judged = m.ack_prior, m.judged
