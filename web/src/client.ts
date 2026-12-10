@@ -2598,6 +2598,10 @@ export class Client {
     return this.#rows.get(id);
   }
 
+  defer(f: () => void): void {
+    this.#host.defer(f);
+  }
+
   takenBack(id: string, had = false): boolean {
     return had ? this.#takenBack.delete(id) : this.#takenBack.has(id);
   }

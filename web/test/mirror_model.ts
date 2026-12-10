@@ -6,7 +6,7 @@ import * as text from "../src/text.ts";
 import { cells, slotsHeld, type Client, type Column, type Stored } from "../src/client.ts";
 import * as m from "../src/mirror.ts";
 import { board, derive, document, hostile, latest, mutate, rows, words } from "./mirror_cases.ts";
-import { admit, drain, evaluate, hear, peer, rowsOf, run, sendCells, store, type Peer } from "./peers.ts";
+import { admit, drain, evaluate, hear, peer as makePeer, rowsOf, run, sendCells, store, type Peer } from "./peers.ts";
 import { random, type Random } from "./random.ts";
 
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
@@ -74,8 +74,36 @@ function wheres(client: Client): Map<string, Said> {
 type Any = any;
 
 const resolvedOf = new WeakMap<Client, Map<string, string>>();
+const peerOf = new WeakMap<Client, Peer>();
+const peer: typeof makePeer = (...args) => {
+  const p = makePeer(...args);
+  peerOf.set(p.client, p);
+  return p;
+};
 
-function model(client: Client, schema: m.MapSchema): Any {
+function heardOf(client: Client, id: string): boolean {
+  const p = peerOf.get(client);
+  const row = p?.rows.get(id);
+  if (!p || !row) return false;
+  if (p.dead.has(id)) return true;
+  for (const k of row.keys()) if (k.charCodeAt(1) === 2) return true;
+  return false;
+}
+
+function grounded(client: Client, ws: Map<string, Said>, id: string): boolean {
+  const seen = new Set([id]);
+  for (let at = id; ; ) {
+    const w = ws.get(at);
+    if (!w || w.kind !== 3) return true;
+    const p = w.parent;
+    if (p === ZERO || seen.has(p)) return true;
+    seen.add(p);
+    if (!ws.has(p)) return rows(client).has(p) || heardOf(client, p);
+    at = p;
+  }
+}
+
+function model(client: Client, schema: m.MapSchema, complete = false): Any {
   const ws = wheres(client);
   const row = (id: string): Stored | undefined => {
     const r = rows(client).get(id);
@@ -165,7 +193,12 @@ function model(client: Client, schema: m.MapSchema): Any {
         }
       }
       const undone = new Set<string>();
-      const gone = (id: string) => id !== ZERO && !nodes.has(id);
+      const gone = (id: string): boolean => {
+        if (id === ZERO || nodes.has(id)) return false;
+        const r = rows(client).get(id);
+        if (r) return complete || r.dead === true || latest(r, 255) !== undefined;
+        return complete || heardOf(client, id);
+      };
       const undo = (id: string) => {
         const w = nodes.get(id)!;
         if (undone.has(id) || gone(w.from)) {
@@ -491,6 +524,58 @@ function cases(): void {
     dq.close();
   }
 
+  for (const kind of ["delete", "rename"]) {
+    const p = peer(bytes, () => clock * 1000), q2 = peer(bytes, () => clock * 1000);
+    const dp = m.open(p.client, doc), dq = m.open(q2.client, doc);
+    run(p);
+    run(q2);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    void dp.update((d) => {
+      d.outline.push(node("q"));
+      if (kind === "delete") d.outline[0].children.push(node("x"));
+      else d.outline.unshift(node("x"));
+    });
+    run(p);
+    pass(p, q2, 0, true);
+    const sp = p.out.length, sq = q2.out.length;
+    clock += 1;
+    void dp.update((d) => void d.outline.push(node("p")));
+    run(p);
+    const made = p.out.length;
+    clock += 1;
+    void dp.update((d) => {
+      const x = kind === "delete" ? d.outline[0].children.splice(0, 1)[0] : d.outline.splice(0, 1)[0];
+      d.outline[d.outline.length - 1].children.push(x);
+    });
+    run(p);
+    pass(p, q2, made, true);
+    clock += 1;
+    void dq.update((d) => {
+      must(d.outline.map((n) => n.name).join(" ") === "q" && d.outline[0].children.length === 0, `q2 sees ${show(plain(d.outline))} while p is on its way`);
+      const k = d.outline.findIndex((n) => n.name === "q");
+      if (kind === "delete") d.outline.splice(k, 1);
+      else d.outline[k].name = "q2";
+    });
+    run(q2);
+    for (let k = sp; k < made; k++) hear(q2, p.out[k]);
+    pass(q2, p, sq, true);
+    const names = (level: readonly Any[], into: string[]): string[] => {
+      for (const x of level) {
+        into.push(x.name);
+        names(x.children, into);
+      }
+      return into;
+    };
+    const want = kind === "delete" ? "p x" : "q2 p x";
+    for (const [who, d] of [[p, dp], [q2, dq]] as const) {
+      const shown = names(d.state.outline as readonly Any[], []).join(" ");
+      must(equal(d.state, model(who.client, Board)), "the mirror is not the model");
+      must(shown === want, `${shown} is shown, not ${want}, after a move into a node on its way, then a ${kind}`);
+    }
+    dp.close();
+    dq.close();
+  }
+
   const t = text.create();
   must(text.after(t, "", new Uint8Array(0), () => "\x01\x02\x03\x04\x05\x06\x07\x08") === "", "nothing is named");
   must(text.close(t, "\x01".repeat(16)) === null, "and nothing is written");
@@ -539,7 +624,7 @@ function quick(): void {
       }
     };
     const checkAsk = (i: number, what: string, asker?: Peer) => {
-      const want = model(peers[i].client, Board);
+      const want = model(peers[i].client, Board, true);
       const by = asker ?? peers[i];
       const root = derive("");
       const word = () => words[R(words.length) - 1];
@@ -644,6 +729,11 @@ function quick(): void {
         const had = nodeIds(docs[i].state.outline as readonly Any[], new Set());
         model(peers[i].client, Board);
         const under = resolvedOf.get(peers[i].client) ?? new Map<string, string>();
+        const ws0 = wheres(peers[i].client);
+        const blind = new Map<string, string>();
+        for (const [id, w] of ws0) {
+          if (w.kind === 3 && w.field === name("outline") && w.owner === derive("") && !grounded(peers[i].client, ws0, id)) blind.set(id, w.stamp);
+        }
         void docs[i].update((d) => {
           mutate(d, rng);
           draft = plain(d);
@@ -662,6 +752,10 @@ function quick(): void {
           throw new Failed(`seed ${seed} step ${step}, client ${i + 1}: what was set is not what is read: ${differ(draft, docs[i].state, "")}\n  set  ${show(draft)}\n  read ${show(docs[i].state)}`);
         }
         run(peers[i]);
+        const ws1 = wheres(peers[i].client);
+        for (const [id, stamp] of blind) {
+          if (ws1.get(id)?.stamp !== stamp) throw new Failed(`seed ${seed} step ${step}, client ${i + 1}: a write moved or deleted a node whose parent it did not hold`);
+        }
         check(i, `step ${step}, after writing`);
         if (R(3) === 1) checkAsk(i, `step ${step}, after writing`);
         for (let k = before; k < peers[i].out.length; k++) log.push(peers[i].out[k]);

@@ -462,6 +462,7 @@ interface Opened<S extends MapSchema<any>> {
   refresh: () => void;
   derive: (parts: string) => string;
   mark: (id: string) => void;
+  complete: (owner: string, field: string, on: boolean) => void;
   current: () => Obj;
 }
 
@@ -510,6 +511,8 @@ function opened<S extends MapSchema<any>>(
   const owned = new Map<string, Set<string>>();
   const schemaOf = new Map<string, MapSchema>();
   const treeUp = new Map<string, string>();
+  const awaited = new Map<string, Set<string>>();
+  const complete = new Set<string>();
   const standingIn = new Map<string, string>();
   const versions = new Map<string, Map<number, { t: text.Text | undefined; v: number }>>();
   const remade = new Map<string, Set<number>>();
@@ -546,7 +549,7 @@ function opened<S extends MapSchema<any>>(
   let tag: string | undefined;
 
   const ours = (row: Stored): boolean => {
-    if (wheres.has(row.id)) return true;
+    if (wheres.has(row.id) || awaited.has(row.id)) return true;
     if (tag === undefined) {
       if (!client.scopeKey(scope)) return false;
       tag = client.tag(scope, list);
@@ -675,6 +678,11 @@ function opened<S extends MapSchema<any>>(
       const row = held(id);
       const w = row && !row.dead ? whereOf(row) : undefined;
       const old = wheres.get(id);
+      const aw = awaited.get(id);
+      if (aw) {
+        awaited.delete(id);
+        for (const k of aw) markBox(k, true);
+      }
       if (old && (!w || !sameWhere(old, w))) {
         const k = keyOf(old.owner, old.field);
         const mk = members.get(k);
@@ -1201,7 +1209,13 @@ function opened<S extends MapSchema<any>>(
         }
         const ids = [...here.keys()].sort();
         const reverted = new Set<string>();
-        const gone = (id: string) => id !== ZERO && !here.has(id);
+        const gone = (id: string): boolean => {
+          if (id === ZERO || here.has(id)) return false;
+          if (complete.has(key)) return true;
+          const row = held(id);
+          if (row) return row.dead === true || latest(row, WHERE) !== undefined;
+          return deadRows.has(id);
+        };
         const undo = (id: string) => {
           const w = here.get(id)!;
           if (reverted.has(id) || gone(w.from)) {
@@ -1231,6 +1245,9 @@ function opened<S extends MapSchema<any>>(
                 break;
               } else if (!here.has(at)) {
                 final = 3;
+                let aw = awaited.get(at);
+                if (!aw) awaited.set(at, (aw = new Set()));
+                aw.add(key);
                 break;
               }
               state.set(at, 1);
@@ -1338,8 +1355,30 @@ function opened<S extends MapSchema<any>>(
   };
 
   const watching = heldOnly ? undefined : client.window({ scope, list, table: WINDOW, size: 0, from: "start", bare: true }, () => refresh());
+  let soon = false;
+  const placed = (row: Stored): boolean => {
+    const a = row.slots;
+    for (let i = 0; i < a.length && a[i] !== undefined; i += 2) if ((a[i] as number) >= 1 && (a[i] as number) <= 15) return true;
+    return false;
+  };
   const unfollow = client.followRows((row) => {
-    if (!stopped && ours(row)) dirtyRows.add(row.id);
+    if (stopped) return;
+    const id = row.id;
+    const within = ((id.charCodeAt(0) << 24) | (id.charCodeAt(1) << 16) | (id.charCodeAt(2) << 8) | id.charCodeAt(3)) >>> 0 === scope;
+    if (within && !wheres.has(id) && !deadRows.has(id) && (row.dead || (placed(row) && !ours(row)))) {
+      deadRows.add(id);
+      if (awaited.has(id)) {
+        dirtyRows.add(id);
+        if (!soon) {
+          soon = true;
+          client.defer(() => {
+            soon = false;
+            refresh();
+          });
+        }
+      }
+    }
+    if (ours(row)) dirtyRows.add(id);
   });
   for (const e of watching?.entries() ?? NONE) dirtyRows.add(e.row.id);
   refresh();
@@ -1850,7 +1889,15 @@ function opened<S extends MapSchema<any>>(
     for (const ks of owned.values()) ownedKeys += ks.size;
     return { ...Object.fromEntries(Object.entries(all).map(([name, t]) => [name, t.size])), ownedKeys };
   });
-  return { mirror, refresh, derive, mark: (id) => void dirtyRows.add(id), current: () => current };
+  const whole = (owner: string, field: string, on: boolean): void => {
+    const k = keyOf(owner, field);
+    if (complete.has(k) !== on) {
+      if (on) complete.add(k);
+      else complete.delete(k);
+      markBox(k, true);
+    }
+  };
+  return { mirror, refresh, derive, mark: (id) => void dirtyRows.add(id), complete: whole, current: () => current };
 }
 
 export type Path<S extends MapSchema<any>> = S extends MapSchema<infer F> ? PathIn<F> : never;
@@ -2065,6 +2112,12 @@ export function ask<S extends MapSchema<any>, const P extends Path<S>>(
     }
     for (const id of wasNamed) if (!named.has(id)) doc.mark(id);
     wasNamed = named;
+    p.trees.forEach((t, i) => {
+      const first = answers.get(`tree ${i} 0`);
+      let full = first !== undefined && first.status === "ready";
+      for (let k = 1; full && k * 1000 < first!.total; k++) full = answers.get(`tree ${i} ${k}`)?.status === "ready";
+      doc.complete(t.owner, t.field, full);
+    });
     doc.refresh();
     const found = answers.get("found");
     let status: Found["status"] = found ? found.status : "loading";
