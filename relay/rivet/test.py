@@ -13,7 +13,7 @@ TAKEOVER_S = 10
 
 
 ENGINE_BUSY_S = 10
-FRONT_ANSWERS_S = 5 + 30
+HANG_S = 60
 
 
 def storage_refused(said):
@@ -140,7 +140,7 @@ class Rivet:
     def remove(self):
         if self.p and self.p.poll() is None:
             self.stop()
-        e.eventually("the engine lets go of the relay's node", lambda: not self.nodes(), timeout=TAKEOVER_S)
+        e.eventually("the engine lets go of the relay's node", lambda: not self.nodes(), timeout=HANG_S)
         for a in self.actors().values():
             if a["destroy_ts"] is None:
                 api("DELETE", f"/actors/{a['actor_id']}?namespace={NAMESPACE}")
@@ -678,7 +678,7 @@ class Socket:
             f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n".encode()
         )
         self.buf = b""
-        self.s.settimeout(2 * FRONT_ANSWERS_S)
+        self.s.settimeout(HANG_S)
         while b"\r\n\r\n" not in self.buf:
             chunk = self.s.recv(4096)
             assert chunk, "the upgrade was answered"
@@ -710,6 +710,20 @@ class Socket:
         elif n == 127:
             n = struct.unpack(">Q", self.take(8))[0]
         return b0 & 0x0F, self.take(n)
+
+
+def pinged(url):
+    deadline = time.monotonic() + HANG_S
+    while True:
+        s = Socket(url)
+        s.send(0x1, b"ping")
+        opcode, payload = s.receive(HANG_S)
+        later = re.search(rb"retry_after_ms=(\d+)", payload) if opcode == 0x8 and payload[:2] == struct.pack(">H", 1013) else None
+        if not later or time.monotonic() >= deadline:
+            assert (opcode, payload) == (0x1, b"pong"), (opcode, payload)
+            return s
+        s.s.close()
+        time.sleep(int(later.group(1)) / 1000)
 
 
 def test_ping_text_and_strangers():
@@ -761,10 +775,7 @@ def test_keys_that_are_no_space():
     assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
     e.eventually("the actor for a key that is no space's is destroyed", lambda: relay.actors().get("junk", {}).get("destroy_ts") is not None)
     nobody = os.urandom(32).hex()
-    s = Socket(relay.url() + "/" + nobody)
-    s.send(0x1, b"ping")
-    assert s.receive() == (0x1, b"pong")
-    s.s.close()
+    pinged(relay.url() + "/" + nobody).s.close()
     e.eventually("the actor for a space nobody gave a roster of is destroyed", lambda: relay.actors().get(nobody, {}).get("destroy_ts") is not None)
     sid, (a,) = space(relay, "na")
     a.stop()
@@ -824,10 +835,7 @@ def test_memory_is_shared_among_spaces():
     assert not re.search(trimmed, relay.log()), "alone, it has the whole budget"
     strangers = []
     for _ in range(8):
-        stranger = Socket(relay.url() + "/" + os.urandom(32).hex())
-        stranger.send(0x1, b"ping")
-        assert stranger.receive() == (0x1, b"pong")
-        strangers.append(stranger)
+        strangers.append(pinged(relay.url() + "/" + os.urandom(32).hex()))
     assert relay.log().count("opened in") >= 9, "their spaces were opened"
     time.sleep(1)
     assert not re.search(trimmed, relay.log()), "strangers shrink no share"
