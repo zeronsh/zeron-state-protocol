@@ -2484,3 +2484,68 @@ another_writers_cell_is_no_twin :: proc(t: ^testing.T) {
 	}
 	sim_check(&s)
 }
+
+@(test)
+a_cell_voided_by_what_a_fork_makes_unlawful_comes_back :: proc(t: ^testing.T) {
+	state := seeded(326)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64)
+	defer sim_destroy(&s)
+	bound_world(&s)
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	row := bound_put(&s, c, "kept")
+	elsewhere := bound_put(&s, c, "elsewhere")
+	sim_settle(&s)
+	held := bound_value(a, row)
+	number := bound_number(a, held)
+	testing.expect(t, number != {})
+	bound_tick(&s, 1000)
+	early := node_draft(&a.node)
+	early.random = sim_random
+	draft_grant(&early, c.keys.device, c.keys.signer, 2, {.Read})
+	won, signed := roster_sign(&a.keys, s.root, &early, context.temp_allocator)
+	testing.expect(t, signed)
+	won_serial, _ := roster_claims(won, s.space)
+	bound_tick(&s, 1000)
+	lost: []byte
+	for _ in 0 ..< 64 {
+		late := node_draft(&a.node)
+		late.random = sim_random
+		draft_grant(&late, c.keys.device, c.keys.signer, 2, {.Read})
+		bytes, ok := roster_sign(&a.keys, s.root, &late, context.temp_allocator)
+		if serial, sound := roster_claims(bytes, s.space); ok && sound && serial < won_serial {
+			lost = bytes
+			break
+		}
+	}
+	testing.expect(t, lost != nil)
+	if lost == nil {
+		return
+	}
+	#reverse for _, i in s.links {
+		sim_cut(&s, i)
+	}
+	testing.expect(t, node_adopt(&b.node, lost))
+	until := bound_grant(b, c).until
+	testing.expect(t, until > held.stamp.time && numbers_have(bound_grant(b, c).held, number))
+	forged, made := bound_forge(c, elsewhere, DATA + 1, .Value, {until - 1, 7}, transmute([]byte)string("borrowed"), number)
+	testing.expect(t, made && cell_lawful(&b.node.roster, &forged))
+	_ = node_commit(&b.node, {forged}, nil)
+	testing.expect(t, !bound_holds(b, held) && !bound_holds(b, forged))
+	testing.expect(t, node_adopt(&b.node, won))
+	testing.expect(t, !cell_lawful(&b.node.roster, &forged) && cell_lawful(&b.node.roster, &held))
+	testing.expect(t, bound_holds(b, held))
+	testing.expect(t, node_adopt(&a.node, won))
+	for i in 0 ..< 3 {
+		sim_link(&s, i, 3)
+	}
+	sim_settle(&s)
+	for x in s.nodes {
+		testing.expect_value(t, x.node.roster.serial, won_serial)
+		testing.expect(t, bound_holds(x, held))
+		testing.expect(t, !bound_holds(x, forged))
+	}
+	sim_check(&s)
+	sim_bound_check(&s)
+}

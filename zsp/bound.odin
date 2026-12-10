@@ -492,12 +492,28 @@ voids_release :: proc(s: ^Store, scope: Scope) -> (released: [dynamic]Cell) {
 			append(&unlawful, leaf)
 		}
 	}
+	recheck := make([dynamic]Id, context.temp_allocator)
+	for leaf in unlawful {
+		base := void_base(leaf.key)
+		append(&recheck, Id{base[0], base[1]})
+		x := leaf_head(s, base, leaf.val) or_continue
+		x.body = body_at(s, leaf.val)
+		xg := store_signer(s, &x) or_continue
+		for k in number_kin(s, &x, xg, base, prune = false) {
+			append(&recheck, Id{k.key[0], k.key[1]})
+		}
+	}
 	for leaf in unlawful {
 		tree_delete(s, &s.voids, leaf.key)
 		at := place_unpack(leaf.val)
 		waste_add(s, at.off, at.len)
 	}
-	gone := make([dynamic]Leaf, context.temp_allocator)
+	for row in recheck {
+		if !slice.contains(s.voided[:], row) {
+			append(&s.voided, row)
+		}
+	}
+	gone :=make([dynamic]Leaf, context.temp_allocator)
 	scan = tree_scan(s, s.voids, scope_lo(scope), scope_hi(scope))
 	for leaf in tree_next(&scan) {
 		base := void_base(leaf.key)
