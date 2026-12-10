@@ -1,20 +1,20 @@
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
-import { ticker } from "./control.ts";
-import { cleanUp, cloud, node, stopAll, TMP, zspd } from "./procs.ts";
+import { delays } from "./control.ts";
+import { cleanUp, cloud, node, procs, stopAll, TMP, zspd } from "./procs.ts";
 
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
-async function closing(url: string, code?: number): Promise<{ code: number; clean: boolean; ms: number; late: number }> {
+async function closing(url: string, pid: number | undefined, code?: number): Promise<{ code: number; clean: boolean; ms: number; late: number; waited: number }> {
   const ws = new WebSocket(url);
   await new Promise<void>((done, fail) => {
     ws.onopen = () => done();
     ws.onerror = () => fail(new Error(`${url} could not be opened`));
   });
-  const control = ticker();
+  const control = delays(pid);
   const t = performance.now();
-  const closed = new Promise<{ code: number; clean: boolean; ms: number; late: number }>((done) => {
-    ws.onclose = (e) => done({ code: e.code, clean: e.wasClean, ms: performance.now() - t, late: control.stop() });
+  const closed = new Promise<{ code: number; clean: boolean; ms: number; late: number; waited: number }>((done) => {
+    ws.onclose = (e) => done({ code: e.code, clean: e.wasClean, ms: performance.now() - t, ...control.stop() });
   });
   if (code === undefined) ws.close();
   else ws.close(code, "done");
@@ -28,12 +28,12 @@ async function closing(url: string, code?: number): Promise<{ code: number; clea
   }
 }
 
-async function check(what: string, url: string): Promise<void> {
+async function check(what: string, url: string, pid: number | undefined): Promise<void> {
   for (const code of [1000, 4001, undefined]) {
-    const r = await closing(url, code);
+    const r = await closing(url, pid, code);
     const want = code ?? 1005;
-    if (!r.clean || r.code !== want || r.ms - r.late > 2000)
-      throw new Error(`${what}, closed with ${code ?? "no code"}: ${r.clean ? "cleanly" : "not cleanly"}, with ${r.code}, ${r.ms.toFixed(0)} ms on, a timer beside it ${r.late.toFixed(0)} ms late at worst`);
+    if (!r.clean || r.code !== want || r.ms - r.late - r.waited > 2000)
+      throw new Error(`${what}, closed with ${code ?? "no code"}: ${r.clean ? "cleanly" : "not cleanly"}, with ${r.code}, ${r.ms.toFixed(0)} ms on, a timer beside it ${r.late.toFixed(0)} ms late at worst and a thread answering ${r.waited.toFixed(0)} ms waiting for a core`);
     console.log(`ok   ${what}, closed with ${code ?? "no code"}, is answered with ${r.code} in ${r.ms.toFixed(1)} ms`);
   }
 }
@@ -187,30 +187,31 @@ async function checkDialled(): Promise<void> {
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as AddressInfo).port;
-  const control = ticker();
   const dir = join(TMP, "ws-dialled");
   zspd("create", dir);
   zspd("relay", dir, "ab".repeat(32), `ws://127.0.0.1:${port}`);
-  await node("run", dir);
+  const starting = node("run", dir);
+  const control = delays(procs.at(-1)?.pid);
+  await starting;
   const r = await result;
   const soon = await Promise.race([dialledAgain.then(() => performance.now() - failedAt), new Promise<number>((done) => setTimeout(() => done(-1), 10000))]);
-  const late = control.stop();
+  const { late, waited } = control.stop();
   for (const sock of held) sock.destroy();
   server.close();
   if (r.code !== 1002 || !r.ended) throw new Error(`zspd, sent a masked frame by the relay it dialled: answered with ${r.code ?? "no Close"}, not 1002, and ${r.ended ? "ended" : "not ended in 10 s"}`);
-  if (soon < 0 || soon - late > 1500) throw new Error(`zspd dialled the relay again ${soon < 0 ? "not in 10 s" : `${soon.toFixed(0)} ms`} after it failed the connection, a timer beside it ${late.toFixed(0)} ms late at worst, the relay not having hung up: not at once`);
+  if (soon < 0 || soon - late - waited > 1500) throw new Error(`zspd dialled the relay again ${soon < 0 ? "not in 10 s" : `${soon.toFixed(0)} ms`} after it failed the connection, a timer beside it ${late.toFixed(0)} ms late at worst and a thread of zspd ${waited.toFixed(0)} ms waiting for a core, the relay not having hung up: not at once`);
   console.log(`ok   zspd fails a connection it dialled whose relay masks what it says with a Close of 1002, ends it, and dials again ${soon.toFixed(0)} ms on`);
 }
 
 let failed = false;
 try {
   const relay = await cloud();
-  await check("a WebSocket to the relay", `${relay.url}/${"ab".repeat(32)}`);
+  await check("a WebSocket to the relay", `${relay.url}/${"ab".repeat(32)}`, relay.p.pid);
   const dir = join(TMP, "ws-close");
   const space = zspd("create", dir);
   const device = await node("run", dir);
-  await check("a local client's WebSocket to zspd", `${device.url}/`);
-  await check("a peer's WebSocket to zspd", `${device.url}/${space}`);
+  await check("a local client's WebSocket to zspd", `${device.url}/`, device.p.pid);
+  await check("a peer's WebSocket to zspd", `${device.url}/${space}`, device.p.pid);
   await checkCodes("a local client's WebSocket to zspd", `${device.url}/`);
   await checkCodes("a peer's WebSocket to zspd", `${device.url}/${space}`);
   await checkFailing("a local client's WebSocket to zspd", `${device.url}/`, true);
