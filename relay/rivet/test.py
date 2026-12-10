@@ -13,6 +13,7 @@ TAKEOVER_S = 10
 
 
 ENGINE_BUSY_S = 10
+FRONT_ANSWERS_S = 5 + 30
 
 
 def storage_refused(said):
@@ -677,6 +678,7 @@ class Socket:
             f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n".encode()
         )
         self.buf = b""
+        self.s.settimeout(2 * FRONT_ANSWERS_S)
         while b"\r\n\r\n" not in self.buf:
             chunk = self.s.recv(4096)
             assert chunk, "the upgrade was answered"
