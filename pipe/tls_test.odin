@@ -21,6 +21,7 @@ Fake_Server :: struct {
 	server_hs: zsp.Key32,
 	master:    zsp.Key32,
 	hellos:    [dynamic][]byte,
+	versions:  [dynamic]u16,
 }
 
 @(private = "file")
@@ -101,7 +102,11 @@ fake_plain :: proc(type: byte, m: []byte) -> []byte {
 fake_heard :: proc(f: ^Fake_Server) -> []byte {
 	m := make([dynamic]byte, context.temp_allocator)
 	w := f.w[:]
+	if f.versions == nil {
+		f.versions = make([dynamic]u16, context.temp_allocator)
+	}
 	for len(w) >= 5 && w[0] == 22 {
+		append(&f.versions, u16(w[1]) << 8 | u16(w[2]))
 		n := int(w[3]) << 8 | int(w[4])
 		append(&m, ..w[5:][:n])
 		w = w[5 + n:]
@@ -438,6 +443,7 @@ tls_retry_rebuilds_the_hello_and_its_transcript :: proc(t: ^testing.T) {
 			testing.expect(t, fake_say(&f, EE, CERT, CV) && fake_say(&f, fake_finished(&f)), "the flight after a retry refused")
 			fake_opened(t, &f, false)
 			testing.expect_value(t, len(f.hellos), 2)
+			testing.expectf(t, len(f.versions) == 2 && f.versions[0] == 0x0301 && f.versions[1] == 0x0303, "the hellos' records were versions %x", f.versions[:])
 			first, _ := fake_parse(f.hellos[0])
 			second, ok := fake_parse(f.hellos[1])
 			testing.expect(t, ok, "the second hello does not parse")
@@ -894,4 +900,202 @@ tls_nothing_after_the_finished_in_its_record :: proc(t: ^testing.T) {
 	testing.expect(t, fake_say(&f, EE, CERT, CV))
 	finished := fake_finished(&f)
 	testing.expect(t, !fake_say(&f, finished, {4, 0, 0, 0}))
+}
+
+@(private = "file")
+fake_plain_split :: proc(type: byte, m: []byte) -> []byte {
+	r := make([dynamic]byte, context.temp_allocator)
+	for rest := m; len(rest) > 0; {
+		n := min(len(rest), TLS_RECORD)
+		append(&r, ..fake_plain(type, rest[:n]))
+		rest = rest[n:]
+	}
+	return r[:]
+}
+
+@(private = "file")
+fake_begun :: proc(f: ^Fake_Server) -> Fake_Hello {
+	f.w = make([dynamic]byte, context.temp_allocator)
+	f.plain = make([dynamic]byte, context.temp_allocator)
+	f.hellos = make([dynamic][]byte, context.temp_allocator)
+	tls_start(&f.client, "", &f.w)
+	h, _ := fake_parse(fake_heard(f))
+	return h
+}
+
+@(test)
+tls_retry_cookie_as_long_as_fits_and_no_longer :: proc(t: ^testing.T) {
+	for group in GROUPS {
+		probe: Fake_Server
+		defer tls_destroy(&probe.client)
+		_ = fake_begun(&probe)
+		before := len(probe.hellos[0]) - TLS_EXTENSIONS - (10 + 32)
+		most := 0xffff - before - 6 - 10 - ecdh.PUBLIC_KEY_SIZES[tls_curve(group)]
+		for size in ([]int{most, most + 1}) {
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			h := fake_begun(&f)
+			cookie := make([]byte, size, context.temp_allocator)
+			for &b, i in cookie {
+				b = byte(i)
+			}
+			extensions := make([dynamic][]byte, context.temp_allocator)
+			append(&extensions, VERSION, fake_cookie(cookie))
+			if group != .X25519 {
+				append(&extensions, fake_asks(group))
+			}
+			hrr := fake_server_hello(h.session, .Aes_128_Gcm, true, ..extensions[:])
+			took := tls_input(&f.client, fake_plain_split(22, hrr), &f.plain, &f.w)
+			if size == most {
+				testing.expectf(t, took, "%v: a cookie of %d bytes, which fits, refused with %v", group, size, f.client.alert)
+				second, ok := fake_parse(fake_heard(&f))
+				testing.expectf(t, ok && string(second.cookie) == string(cookie), "%v: the second hello, with a cookie of %d bytes, does not parse or lost its cookie", group, size)
+				testing.expect(t, len(f.versions) > 2, "a second hello over 2^14 bytes not split into records")
+			} else {
+				testing.expectf(t, !took, "%v: a cookie of %d bytes, which cannot fit, taken", group, size)
+				alert, sealed := fake_alert(&f)
+				testing.expectf(t, alert == .Illegal_Parameter && !sealed, "%v: alert %v", group, alert)
+			}
+		}
+	}
+}
+
+@(test)
+tls_hellos_refuse_a_legacy_version_compression_or_group_zero :: proc(t: ^testing.T) {
+	key: ecdh.Private_Key
+	defer ecdh.private_key_clear(&key)
+	testing.expect(t, ecdh.private_key_generate(&key, .X25519))
+	public: [32]byte
+	ecdh.private_key_public_bytes(&key, public[:])
+	for retry in ([]bool{false, true}) {
+		for c in ([]struct {
+				name:  string,
+				at:    int,
+				value: byte,
+			}{{"a legacy version of 0x0301", 5, 1}, {"a legacy version of 0x0200", 4, 2}, {"compression", 4 + 2 + 32 + 1 + 32 + 2, 1}}) {
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			h := fake_begun(&f)
+			m: []byte
+			if retry {
+				m = fake_server_hello(h.session, .Aes_128_Gcm, true, VERSION, fake_asks(.P256))
+			} else {
+				m = fake_server_hello(h.session, .Aes_128_Gcm, false, VERSION, fake_share(.X25519, public[:]))
+			}
+			m[c.at] = c.value
+			testing.expectf(t, !tls_input(&f.client, fake_plain(22, m), &f.plain, &f.w), "retry %v, %s: taken", retry, c.name)
+			alert, _ := fake_alert(&f)
+			testing.expectf(t, alert == .Illegal_Parameter, "retry %v, %s: alert %v", retry, c.name, alert)
+		}
+	}
+	for exts, i in ([][][]byte{{VERSION, fake_asks(.None), fake_cookie({1, 2})}, {VERSION, fake_asks(.None)}}) {
+		f: Fake_Server
+		defer tls_destroy(&f.client)
+		h := fake_begun(&f)
+		hrr := fake_server_hello(h.session, .Aes_128_Gcm, true, ..exts)
+		testing.expectf(t, !tls_input(&f.client, fake_plain(22, hrr), &f.plain, &f.w), "%d: a retry asking for group 0 taken", i)
+		alert, _ := fake_alert(&f)
+		testing.expectf(t, alert == .Illegal_Parameter, "%d: alert %v", i, alert)
+	}
+}
+
+@(test)
+tls_records_refuse_an_empty_handshake_or_an_inner_plaintext_too_long :: proc(t: ^testing.T) {
+	for suite in SUITES {
+		{
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			_ = fake_begun(&f)
+			testing.expect(t, !tls_input(&f.client, fake_plain(22, {}), &f.plain, &f.w), "an empty handshake record taken in the clear")
+			alert, _ := fake_alert(&f)
+			testing.expect_value(t, alert, Tls_Alert.Unexpected_Message)
+		}
+		{
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			testing.expect(t, fake_start(&f, suite))
+			said := make([dynamic]byte, context.temp_allocator)
+			tls_seal(&f.send, 22, {}, &said)
+			testing.expect(t, !tls_input(&f.client, said[:], &f.plain, &f.w), "an empty handshake record taken sealed")
+			alert, sealed := fake_alert(&f, f.client_hs)
+			testing.expectf(t, alert == .Unexpected_Message && sealed, "%v: alert %v", suite, alert)
+		}
+		for size in ([]int{TLS_RECORD, TLS_RECORD + 1}) {
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			client_app := fake_open(t, &f, suite)
+			said := make([dynamic]byte, context.temp_allocator)
+			tls_seal(&f.send, 23, make([]byte, size, context.temp_allocator), &said)
+			took := tls_input(&f.client, said[:], &f.plain, &f.w)
+			if size == TLS_RECORD {
+				testing.expectf(t, took && len(f.plain) == size, "%v: a record of 2^14 bytes refused", suite)
+			} else {
+				testing.expectf(t, !took, "%v: an inner plaintext of 2^14 + 2 bytes taken", suite)
+				alert, sealed := fake_alert(&f, client_app)
+				testing.expectf(t, alert == .Record_Overflow && sealed, "%v: alert %v", suite, alert)
+			}
+		}
+	}
+}
+
+@(private = "file")
+fake_wiped :: proc(t: ^testing.T, c: ^Tls, what: string) {
+	zero :: proc(p: rawptr, n: int) -> bool {
+		for b in ([^]byte)(p)[:n] {
+			if b != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	testing.expectf(t, zero(&c.hs, size_of(c.hs)) && zero(&c.master, size_of(c.master)), "%s: the handshake or master secret kept", what)
+	testing.expectf(t, zero(&c.client_hs, size_of(c.client_hs)) && zero(&c.server_hs, size_of(c.server_hs)), "%s: a handshake traffic secret kept", what)
+	testing.expectf(t, zero(&c.client_app, size_of(c.client_app)) && zero(&c.server_app, size_of(c.server_app)), "%s: an application traffic secret kept", what)
+	testing.expectf(t, zero(&c.send, size_of(c.send)) && zero(&c.recv, size_of(c.recv)), "%s: a record key kept", what)
+	testing.expectf(t, zero(&c.key, size_of(c.key)), "%s: the key share's secret kept", what)
+}
+
+@(test)
+tls_secrets_wiped_once_refused_or_closed :: proc(t: ^testing.T) {
+	for suite in SUITES {
+		{
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			testing.expect(t, fake_start(&f, suite))
+			testing.expect(t, !fake_say(&f, CERT))
+			fake_wiped(t, &f.client, "refused in the flight")
+		}
+		{
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			client_app := fake_open(t, &f, suite)
+			testing.expect(t, !fake_say(&f, {24, 0, 0, 1, 2}))
+			alert, sealed := fake_alert(&f, client_app)
+			testing.expectf(t, alert == .Illegal_Parameter && sealed, "%v: the alert not sealed before the keys went: %v", suite, alert)
+			fake_wiped(t, &f.client, "refused when open")
+		}
+		{
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			fake_open(t, &f, suite)
+			said := make([dynamic]byte, context.temp_allocator)
+			tls_seal(&f.send, 21, {2, 40}, &said)
+			testing.expect(t, !tls_input(&f.client, said[:], &f.plain, &f.w))
+			fake_wiped(t, &f.client, "told of a fatal alert")
+		}
+		{
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			fake_open(t, &f, suite)
+			said := make([dynamic]byte, context.temp_allocator)
+			tls_seal(&f.send, 21, {1, 0}, &said)
+			testing.expect(t, tls_input(&f.client, said[:], &f.plain, &f.w) && f.client.state == .Closed)
+			fake_wiped(t, &f.client, "closed")
+		}
+	}
+	f: Fake_Server
+	defer tls_destroy(&f.client)
+	_ = fake_begun(&f)
+	testing.expect(t, !tls_input(&f.client, fake_plain(22, {2, 0, 0, 0}), &f.plain, &f.w))
+	fake_wiped(t, &f.client, "refused at the ServerHello")
 }

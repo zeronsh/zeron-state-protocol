@@ -328,7 +328,7 @@ stream_readable :: proc(s: ^Stream) {
 		}
 		if !stream_input(s, s.host.shared[:n]) {
 			s.shut = true
-			if s.session != nil && s.session.closing {
+			if s.closing || (s.session != nil && s.session.closing) {
 				stream_flush(s)
 			} else {
 				stream_close(s)

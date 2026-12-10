@@ -202,7 +202,7 @@ tls_input :: proc(t: ^Tls, bytes: []byte, plain, w: ^[dynamic]byte) -> bool {
 		delete(t.messages)
 		t.input, t.messages = nil, nil
 		tls_forget_hello(t)
-		ecdh.private_key_clear(&t.key)
+		tls_forget_secrets(t)
 	} else {
 		copy(t.input[:], t.input[used:])
 		resize(&t.input, len(t.input) - used)
@@ -211,6 +211,22 @@ tls_input :: proc(t: ^Tls, bytes: []byte, plain, w: ^[dynamic]byte) -> bool {
 		}
 	}
 	return t.state != .Refused
+}
+
+@(private)
+tls_forget_secrets :: proc(t: ^Tls) {
+	ecdh.private_key_clear(&t.key)
+	aes.reset_gcm(&t.send.gcm)
+	aes.reset_gcm(&t.recv.gcm)
+	crypto.zero_explicit(&t.send, size_of(t.send))
+	crypto.zero_explicit(&t.recv, size_of(t.recv))
+	crypto.zero_explicit(&t.hs, size_of(t.hs))
+	crypto.zero_explicit(&t.master, size_of(t.master))
+	crypto.zero_explicit(&t.client_hs, size_of(t.client_hs))
+	crypto.zero_explicit(&t.server_hs, size_of(t.server_hs))
+	crypto.zero_explicit(&t.client_app, size_of(t.client_app))
+	crypto.zero_explicit(&t.server_app, size_of(t.server_app))
+	crypto.zero_explicit(&t.transcript, size_of(t.transcript))
 }
 
 @(private)
@@ -402,7 +418,7 @@ tls_messages :: proc(t: ^Tls, w: ^[dynamic]byte) -> Tls_Alert {
 @(private)
 tls_server_hello :: proc(t: ^Tls, m: []byte, w: ^[dynamic]byte) -> Tls_Alert {
 	r := zsp.Reader{buf = m, pos = 4}
-	_ = zsp.read_take(&r, 2)
+	legacy := tls_u16(&r)
 	random := zsp.read_take(&r, 32)
 	session := zsp.read_take(&r, int(zsp.read_u8(&r)))
 	suite := Tls_Suite(tls_u16(&r))
@@ -453,6 +469,9 @@ tls_server_hello :: proc(t: ^Tls, m: []byte, w: ^[dynamic]byte) -> Tls_Alert {
 	if version != 0x0304 {
 		return .Protocol_Version
 	}
+	if legacy != 0x0303 {
+		return .Illegal_Parameter
+	}
 	if retry && t.retried {
 		return .Unexpected_Message
 	}
@@ -465,10 +484,14 @@ tls_server_hello :: proc(t: ^Tls, m: []byte, w: ^[dynamic]byte) -> Tls_Alert {
 	t.suite = suite
 	if retry {
 		t.retried = true
-		if group != .None && group != .X25519 && group != .P256 {
+		asked := 51 in seen
+		if asked && group != .X25519 && group != .P256 {
 			return .Illegal_Parameter
 		}
-		if group == t.group || (group == .None && cookie == nil) {
+		if group == t.group || (!asked && cookie == nil) {
+			return .Illegal_Parameter
+		}
+		if t.shares - TLS_EXTENSIONS + 6 + len(cookie) + 10 + ecdh.PUBLIC_KEY_SIZES[tls_curve(group if asked else t.group)] > 0xffff {
 			return .Illegal_Parameter
 		}
 		first := tls_hash(t)
@@ -476,7 +499,7 @@ tls_server_hello :: proc(t: ^Tls, m: []byte, w: ^[dynamic]byte) -> Tls_Alert {
 		sha2.update(&t.transcript, {254, 0, 0, 32})
 		sha2.update(&t.transcript, first[:])
 		sha2.update(&t.transcript, m)
-		if group != .None && !tls_new_key(t, group) {
+		if asked && !tls_new_key(t, group) {
 			return .Internal_Error
 		}
 		tls_hello(t, cookie, w)
