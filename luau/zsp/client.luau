@@ -420,6 +420,7 @@ local function new_client(host: Host, on_device: boolean?)
 		watchers = {} :: { [string]: { [(any) -> ()]: boolean } },
 		rows = {} :: { [string]: Stored },
 		taken_back = {} :: { [string]: boolean },
+		unburied = {} :: { [string]: boolean },
 		windows = {} :: { [string]: Window },
 		pages = {} :: { [number]: Page },
 		next_page = 0,
@@ -3211,6 +3212,9 @@ function Client._unwrite(self: Client, scope: number, body: string)
 	written(body, function(id, kind, slot, stamp)
 		ids[id] = true
 		self.taken_back[id] = true
+		if kind == GRAVE then
+			self.unburied[id] = true
+		end
 		local row = self.rows[id]
 		if not row then
 			return

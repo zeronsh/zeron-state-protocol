@@ -758,6 +758,7 @@ export class Client {
   #watchers = new Map<Event, Set<(value: any) => void>>();
   #rows = new Map<string, Stored>();
   #takenBack = new Set<string>();
+  #unburied = new Set<string>();
   #windows = new Map<string, Win>();
   #pages = new Map<number, Page>();
   #nextPage = 0;
@@ -2606,6 +2607,10 @@ export class Client {
     return had ? this.#takenBack.delete(id) : this.#takenBack.has(id);
   }
 
+  unburied(id: string): boolean {
+    return this.#unburied.delete(id);
+  }
+
   heldText(id: string, slot: number): text.Text | undefined {
     const row = this.held(id);
     return row ? this.#text(row, slot) : undefined;
@@ -2717,6 +2722,7 @@ export class Client {
     written(body, (id, kind, slot, stamp) => {
       ids.add(id);
       this.#takenBack.add(id);
+      if (kind === GRAVE) this.#unburied.add(id);
       const row = this.#rows.get(id);
       if (!row) return;
       touched.add(row);

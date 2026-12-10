@@ -723,8 +723,8 @@ local function model(client: any, schema: any, complete: boolean?): any
 					return false
 				end
 				local r = client.rows[id]
-				if r then
-					return complete == true or r.dead == true or latest(r, 255) ~= nil
+				if r and (r.dead == true or latest(r, 255) ~= nil) then
+					return true
 				end
 				return complete == true or heard_of(client, id)
 			end
@@ -1851,6 +1851,66 @@ do
 	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
 	assert(#da.state().outline == 0, "x waits for p, which was never made")
 	da.stop()
+end
+
+do
+	local a, b, c = peer(), peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db, dc = m.open(a.client, doc), m.open(b.client, doc), m.open(c.client, doc)
+	run(a)
+	run(b)
+	run(c)
+	da.update(function(d)
+		table.insert(d.outline, { name = "p", children = {}, marks = {}, look = {} })
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	for _, cells in a.out do
+		hear(b, cells)
+		hear(c, cells)
+	end
+	dc.update(function(d)
+		table.insert(d.outline[1].children, table.remove(d.outline, 2))
+	end)
+	run(c)
+	ack(c, c.client.seq, {})
+	db.update(function(d)
+		table.remove(d.outline, 1)
+	end)
+	run(b)
+	ack(b, b.client.seq, {})
+	holding = true
+	da.update(function(d)
+		d.outline[1].name = "q"
+	end)
+	run(a)
+	da.update(function(d)
+		d.outline[1].name = "r"
+	end)
+	run(a)
+	holding = false
+	local w1, w2 = held_writes[1], held_writes[2]
+	held_writes = {}
+	assert(w1 and w2, "two writes")
+	for _, cells in b.out do
+		hear(a, cells)
+	end
+	ack(a, w1.seq, { w1.seq })
+	for _, cells in c.out do
+		hear(a, cells)
+	end
+	run(a)
+	table.insert(a.out, w2.cells)
+	for id in store(a, w2.cells) do
+		a.entered[id] = true
+	end
+	ack(a, w2.seq, {})
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's renaming is refused and its deleting is not: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(#da.state().outline == 1 and da.state().outline[1].name == "x", `x is back from p, which was deleted: {show(da.state().outline)}`)
+	da.stop()
+	db.stop()
+	dc.stop()
 end
 
 local failures = 0

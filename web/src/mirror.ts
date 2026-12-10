@@ -501,6 +501,7 @@ function opened<S extends MapSchema<any>>(
   const keyOf = (owner: string, field: string): string => owner + field;
   const hex = codec.hex;
   const held = (id: string): Stored | undefined => client.heldRow(id);
+  const says = (row: Stored | undefined): boolean => row !== undefined && (row.dead === true || latest(row, WHERE) !== undefined);
   const heldText = (id: string, slot: number): text.Text | undefined => {
     const row = client.heldRow(id);
     return row ? client.textOf(row, slot) : undefined;
@@ -1213,8 +1214,7 @@ function opened<S extends MapSchema<any>>(
         const gone = (id: string): boolean => {
           if (id === ZERO || here.has(id)) return false;
           if (complete.has(key)) return true;
-          const row = held(id);
-          if (row) return row.dead === true || latest(row, WHERE) !== undefined;
+          if (says(held(id))) return true;
           return deadRows.has(id) || noNode.has(id);
         };
         const undo = (id: string) => {
@@ -1377,7 +1377,7 @@ function opened<S extends MapSchema<any>>(
         client.defer(() => {
           soon = false;
           for (const t of taken) {
-            if (held(t) || !client.takenBack(t, true)) continue;
+            if (!client.unburied(t) || says(held(t))) continue;
             deadRows.delete(t);
             noNode.delete(t);
             cleaning.delete(t);

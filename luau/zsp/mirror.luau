@@ -350,6 +350,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 
 	local rows_held: { [string]: any } = client.rows
 	local taken_back: { [string]: boolean } = client.taken_back or {}
+	local unburied: { [string]: boolean } = client.unburied or {}
 	local function placed(row: any): boolean
 		for slot in row do
 			if type(slot) == "number" and slot >= 1 and slot <= 15 then
@@ -437,6 +438,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 
 	local latest = cells.latest
 	local as_is, as_number = cells.same, cells.decode_number
+	local function says(row: any): boolean
+		return row ~= nil and (row.dead == true or latest(row, WHERE) ~= nil)
+	end
 
 	local function where_of(row: any): Where?
 		local c = latest(row, WHERE)
@@ -1260,9 +1264,8 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					elseif complete[key] then
 						return true
 					end
-					local row = client:held(id)
-					if row then
-						return row.dead == true or latest(row, WHERE) ~= nil
+					if says(client:held(id)) then
+						return true
 					end
 					return dead_rows[id] == true or no_node[id] == true
 				end
@@ -1467,8 +1470,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			client.host.defer(function()
 				soon = false
 				for t in taken do
-					if rows_held[t] == nil and taken_back[t] then
-						taken_back[t] = nil
+					local up = unburied[t]
+					unburied[t] = nil
+					if up and not says(rows_held[t]) then
 						dead_rows[t], no_node[t], cleaning[t] = nil, nil, nil
 						for k, b in boxes do
 							if b.tree then

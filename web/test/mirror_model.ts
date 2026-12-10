@@ -196,7 +196,7 @@ function model(client: Client, schema: m.MapSchema, complete = false): Any {
       const gone = (id: string): boolean => {
         if (id === ZERO || nodes.has(id)) return false;
         const r = rows(client).get(id);
-        if (r) return complete || r.dead === true || latest(r, 255) !== undefined;
+        if (r && (r.dead === true || latest(r, 255) !== undefined)) return true;
         return complete || heardOf(client, id);
       };
       const undo = (id: string) => {
@@ -686,6 +686,43 @@ function cases(): void {
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: ${show(plain(da.state.outline))}`);
     must(da.state.outline.length === 0, "x waits for p, which was never made");
     da.close();
+  }
+
+  {
+    const [a, b, c] = [0, 1, 2].map(() => peer(bytes, () => clock * 1000));
+    const [da, db, dc] = [a, b, c].map((x) => m.open(x.client, doc));
+    for (const x of [a, b, c]) run(x);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    const own = (x: Peer, d: m.Mirror<typeof Board>, f: (d: m.Draft<typeof Board>) => void) => {
+      x.holding = true;
+      void d.update(f);
+      run(x);
+      x.holding = false;
+      const w = x.held.splice(0);
+      for (const h of w) take(x, h.cells);
+      ack(x, w[w.length - 1].seq);
+    };
+    own(a, da, (d) => void d.outline.push(node("p"), node("x")));
+    for (const cells of a.out) hear(b, cells), hear(c, cells);
+    own(c, dc, (d) => void d.outline[0].children.push(d.outline.splice(1, 1)[0]));
+    own(b, db, (d) => void d.outline.splice(0, 1));
+    a.holding = true;
+    void da.update((d) => void (d.outline[0].name = "q"));
+    run(a);
+    void da.update((d) => void (d.outline[0].name = "r"));
+    run(a);
+    a.holding = false;
+    const [w1, w2] = a.held.splice(0);
+    must(w1 && w2, "two writes");
+    for (const cells of b.out) hear(a, cells);
+    ack(a, w1.seq, [w1.seq]);
+    for (const cells of c.out) hear(a, cells);
+    run(a);
+    take(a, w2.cells);
+    ack(a, w2.seq);
+    must(equal(da.state, model(a.client, Board)), `the mirror is not the model once p's renaming is refused and its deleting is not: ${show(plain(da.state.outline))}`);
+    must(da.state.outline.map((n) => n.name).join(" ") === "x", `x is back from p, which was deleted: ${show(plain(da.state.outline))}`);
+    for (const d of [da, db, dc]) d.close();
   }
 
   const t = text.create();
