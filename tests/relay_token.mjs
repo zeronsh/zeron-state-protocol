@@ -3,6 +3,8 @@ import { registerHooks } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
+
 const REPO = resolve(".");
 registerHooks({
   resolve(spec, ctx, next) {
