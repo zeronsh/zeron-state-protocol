@@ -3795,8 +3795,8 @@ overwritten_by :: proc(r: ^Ring, at, from, last: u64) -> u64 {
 }
 
 @(private)
-sent_size :: proc(s: ^Session, it: ^Slotted, later: bool) -> int {
-	if !later {
+sent_size :: proc(s: ^Session, it: ^Slotted, resealed: bool) -> int {
+	if !resealed {
 		return int(it.size)
 	}
 	v, held := tree_get(&s.node.store, s.node.cells, cell_key(it.row, it.slot, it.kind, it.stamp))
@@ -3863,13 +3863,30 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 			z = max(z, commit_end(r, overwritten_by(r, i, max(i, z) + 1, last)))
 		}
 	}
+	twice: map[u64]bool
+	twice.allocator = context.temp_allocator
+	if r.again > a + 1 {
+		will := make(map[Key]bool, context.temp_allocator)
+		for i in a ..= z {
+			it := &r.items[i % ring]
+			if whole[it.row] || seen[i - a] == 0 || it.origin == s.from {
+				continue
+			}
+			k := cell_key(it.row, it.slot, it.kind, it.stamp)
+			if it.again && will[k] {
+				twice[i] = true
+			}
+			will[k] = true
+		}
+	}
 	size := 0
-	if !alone {
+	if !alone && (z > e || s.cells.start != 0 || len(whole) > 0) {
+		resealed := r.again > e + 1
 		one, most := 0, 0
 		for i in a ..= z {
 			it := &r.items[i % ring]
-			if !it.again if whole[it.row] else seen[i - a] != 0 && it.origin != s.from {
-				one += sent_size(s, it, later)
+			if !it.again if whole[it.row] else seen[i - a] != 0 && it.origin != s.from && (len(twice) == 0 || !twice[i]) {
+				one += sent_size(s, it, resealed)
 			}
 			if it.end || i == z {
 				size += one
@@ -3960,7 +3977,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 				covered[it.row] = true
 				emit_newer(s, it.row, a, z, stands[it.row] && !ahead)
 			}
-		} else if it.origin != s.from && seen[i - a] != 0 {
+		} else if it.origin != s.from && seen[i - a] != 0 && (len(twice) == 0 || !twice[i]) {
 			if cell, ok := store_cell(&n.store, it.row, it.slot, it.kind, it.stamp); ok {
 				emit_cell(s, &cell)
 			}

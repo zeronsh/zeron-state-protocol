@@ -38,6 +38,7 @@ Viewer :: struct {
 	ui:      ^Session,
 	commits: [dynamic][dynamic]Key,
 	first:   map[Key]int,
+	sent:    map[Key]int,
 	frames:  int,
 	said:    u64,
 }
@@ -90,6 +91,9 @@ viewer_shown :: proc(z: ^Viewer) {
 				if k not_in z.first {
 					z.first[k] = z.frames
 				}
+				if z.first[k] == z.frames {
+					z.sent[k] += 1
+				}
 			}
 		}
 		session_sent(z.ui, len(out))
@@ -121,6 +125,7 @@ viewer_destroy :: proc(z: ^Viewer) {
 	}
 	delete(z.commits)
 	delete(z.first)
+	delete(z.sent)
 	sim_destroy(&z.s)
 }
 
@@ -687,4 +692,58 @@ a_commit_sealed_again_longer_is_counted_as_sent :: proc(t: ^testing.T) {
 	testing.expectf(t, place_unpack(v).len == sealed + 1, "a cell sealed %d long was sealed again %d long", sealed, place_unpack(v).len)
 	viewer_shown(&z)
 	testing.expectf(t, viewer_split(&z, from + 1, from + 2) == 0, "the commit sealed again longer was sent in part, in %d frames", z.frames)
+}
+
+@(test)
+a_cell_sealed_again_within_a_group_is_sent_once :: proc(t: ^testing.T) {
+	state := seeded(5)
+	context.random_generator = rand.default_random_generator(&state)
+	z: Viewer
+	viewer_init(t, &z)
+	defer viewer_destroy(&z)
+	Q, A := node_id(&z.x.node, 1), node_id(&z.x.node, 1)
+	viewer_write(&z, {{Q, PLACE, .Place, {}, place_at(UNSEEN, 1)}})
+	viewer_write(&z, {{A, PLACE, .Place, {}, place_at(SEEN, 2)}})
+	viewer_shown(&z)
+	since := z.x.node.clock + 1
+	viewer_hold(&z)
+	from := viewer_from(&z)
+	viewer_write(&z, {{Q, PLACE, .Place, {}, place_at(SEEN, 9)}, {A, DATA, .Value, {}, bytes_of(10, 1)}})
+	viewer_rotate(&z, since)
+	viewer_write(&z, {{Q, DATA, .Value, {}, bytes_of(10, 1)}})
+	viewer_shown(&z)
+	q, v, d := z.commits[from][0], z.commits[from][1], z.commits[from + 1][0]
+	testing.expectf(t, z.first[q] != 0 && z.first[q] == z.first[d], "the commit came in frame %d, and the last that wrote in Q in frame %d", z.first[q], z.first[d])
+	testing.expectf(t, z.sent[v] == 1, "a cell written in the group and sealed again in it came %d times in one frame", z.sent[v])
+}
+
+@(test)
+a_row_come_into_view_ahead_of_a_commit_caught_up_leaves_it_whole :: proc(t: ^testing.T) {
+	state := seeded(5)
+	context.random_generator = rand.default_random_generator(&state)
+	z: Viewer
+	viewer_init(t, &z)
+	defer viewer_destroy(&z)
+	R, B := node_id(&z.x.node, 1), node_id(&z.x.node, 1)
+	viewer_write(&z, {{B, PLACE, .Place, {}, place_at(SEEN, 1)}})
+	away := make([dynamic]Cell, context.temp_allocator)
+	append(&away, Cell{R, PLACE, .Place, {}, place_at(UNSEEN, 2)})
+	for left, slot := 10 << 10, DATA; left > 0; slot += 1 {
+		n := min(left, MAX_OPEN)
+		append(&away, Cell{R, slot, .Value, {}, bytes_of(n, 1)})
+		left -= n
+	}
+	viewer_write(&z, away[:])
+	viewer_shown(&z)
+	from := viewer_from(&z)
+	here := make([dynamic]Cell, context.temp_allocator)
+	append(&here, Cell{R, PLACE, .Place, {}, place_at(SEEN, 3)})
+	for left, slot := MAX_COMMIT - (8 << 10), DATA; left > 0; slot += 1 {
+		n := min(left, MAX_OPEN)
+		append(&here, Cell{B, slot, .Value, {}, bytes_of(n, 2)})
+		left -= n
+	}
+	viewer_write(&z, here[:])
+	viewer_shown(&z)
+	testing.expectf(t, viewer_split(&z, from) == 0, "a commit that brought a row into view behind its older cells was sent in part, in %d frames", z.frames)
 }

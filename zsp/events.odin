@@ -23,6 +23,7 @@ Ring :: struct {
 	known: u64,
 	open:  bool,
 	opened: u64,
+	again: u64,
 	base:  int,
 	most:  int,
 	dropped:      proc(data: rawptr, c: ^Change, at: u64),
@@ -136,6 +137,9 @@ ring_push :: proc(r: ^Ring, e: Event, before, after: ^Places, size: u32, again :
 	it.size = size
 	it.end = !r.open
 	it.again = again
+	if again {
+		r.again = r.next + 1
+	}
 	it.old, it.new = u8(before.count), u8(after.count)
 	same := before.count == after.count && before.keys == after.keys
 	if same {

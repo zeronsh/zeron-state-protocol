@@ -353,7 +353,7 @@ stamp, or a grave in its row, or, for a piece or a bundle (which a bundle may ta
 and for each row it brings into view, the last commit that wrote in that row. Each commit so taken in may in the same way take in
 more, and its receiver passes from one state the writer held to a later one. A cell sealed again since (§4) is still the commit's that
 wrote it, and goes with that commit; sealing it again takes in nothing more. A sender counts each commit, here and when it sends one
-alone, as what of it it will send, as it now keeps it, which may be longer than it was written. Only a commit that sealing again has
+alone, at no less than what of it it will send, as it now keeps it, which may be longer than it was written. Only a commit that sealing again has
 made longer than a commit may be (on a roster that does not extend the one held, its author's place in it may take a longer number)
 can come to more than one frame holds, and it is then cut. Before it sends them it needs room, in the window and in 64 KiB of what the host has yet to take,
 for all of them but the largest, which may go past as one commit may; a sender without that room waits for it, and sends no row owed
