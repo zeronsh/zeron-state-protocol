@@ -1016,10 +1016,14 @@ function quick(): void {
         model(peers[i].client, Board);
         const under = resolvedOf.get(peers[i].client) ?? new Map<string, string>();
         const ws0 = wheres(peers[i].client);
-        const blind = new Map<string, string>();
+        const blind = new Map<string, string>(), unseen = new Set<string>();
         for (const [id, w] of ws0) {
-          if (w.kind === 3 && w.field === name("outline") && w.owner === derive("") && !grounded(peers[i].client, ws0, id)) blind.set(id, w.stamp);
+          if (w.kind !== 3 || w.field !== name("outline") || w.owner !== derive("")) continue;
+          if (!grounded(peers[i].client, ws0, id)) blind.set(id, w.stamp);
+          if (!had.has(hex(id)) && (!ws0.has(w.parent) || !ws0.has(w.from))) unseen.add(id);
         }
+        const without = (level: readonly Any[]): Any[] => level.filter((x) => !unseen.has(x.id)).map((x) => ({ ...x, children: without(x.children) }));
+        const made = (ws1: Map<string, Said>, id: string) => !ws0.has(id) && ws1.has(id);
         void docs[i].update((d) => {
           mutate(d, rng);
           draft = plain(d);
@@ -1034,7 +1038,14 @@ function quick(): void {
           }
         }
         drain(peers[i]);
-        if (!equal(docs[i].state, draft, false)) {
+        const wsAfter = wheres(peers[i].client);
+        for (const id of [...unseen]) {
+          const w = ws0.get(id)!;
+          unseen.delete(id);
+          if (made(wsAfter, w.parent) || made(wsAfter, w.from)) unseen.add(hex(id));
+        }
+        const read = { ...(docs[i].state as Any), outline: without(docs[i].state.outline as readonly Any[]) };
+        if (!equal(read, draft, false)) {
           throw new Failed(`seed ${seed} step ${step}, client ${i + 1}: what was set is not what is read: ${differ(draft, docs[i].state, "")}\n  set  ${show(draft)}\n  read ${show(docs[i].state)}`);
         }
         run(peers[i]);

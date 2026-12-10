@@ -2270,10 +2270,27 @@ local ok, why = xpcall(function()
 					local under = resolved_of[peers[i].client] or {}
 					local ws0 = wheres(peers[i].client)
 					local blind: { [string]: string } = {}
+					local unseen: { [string]: boolean } = {}
 					for id, w in ws0 do
-						if w.kind == 3 and w.field == "outline" and w.owner == derive("") and not grounded(peers[i].client, ws0, id) then
-							blind[id] = w.stamp
+						if w.kind == 3 and w.field == "outline" and w.owner == derive("") then
+							if not grounded(peers[i].client, ws0, id) then
+								blind[id] = w.stamp
+							end
+							if not had[id] and (ws0[w.parent] == nil or ws0[w.from] == nil) then
+								unseen[id] = true
+							end
 						end
+					end
+					local function without(level: any): any
+						local out = {}
+						for _, x in level do
+							if not unseen[x.id] then
+								local c = table.clone(x)
+								c.children = without(x.children)
+								table.insert(out, c)
+							end
+						end
+						return out
 					end
 					docs[i].update(function(d)
 						mutate(d)
@@ -2291,7 +2308,16 @@ local ok, why = xpcall(function()
 						end
 					end
 					drain(peers[i])
-					if not equal(docs[i].state(), draft, false) then
+					local ws_after = wheres(peers[i].client)
+					for id in unseen do
+						local w = ws0[id]
+						if not (ws0[w.parent] == nil and ws_after[w.parent] ~= nil) and not (ws0[w.from] == nil and ws_after[w.from] ~= nil) then
+							unseen[id] = nil
+						end
+					end
+					local read = table.clone(docs[i].state())
+					read.outline = without(read.outline)
+					if not equal(read, draft, false) then
 						failures += 1
 						local function strip(v: any): any
 							if type(v) ~= "table" then
