@@ -154,8 +154,8 @@ flood :: proc(dir, device: string, total: int, seconds: int) -> int {
 		return 1
 	}
 	host.dial(&h, sp, relay, url)
-	key, decoded := hex.decode(transmute([]byte)device, context.temp_allocator)
-	if !decoded || len(key) < 32 {
+	key, decode_err := hex.decode(transmute([]byte)device, context.temp_allocator)
+	if decode_err != nil || len(key) < 32 {
 		fmt.eprintln("not a device's key:", device)
 		return 2
 	}
