@@ -15,6 +15,14 @@ TAKEOVER_S = 10
 ENGINE_BUSY_S = 10
 
 
+def storage_refused(said):
+    try:
+        said = json.loads(said)
+    except ValueError:
+        return False
+    return isinstance(said, dict) and said.get("group") == "depot" and said.get("code") == "overloaded"
+
+
 def api(method, path, body=None, token=None):
     request = urllib.request.Request(
         ENDPOINT + path, method=method, data=None if body is None else json.dumps(body).encode(),
@@ -26,8 +34,10 @@ def api(method, path, body=None, token=None):
             with urllib.request.urlopen(request, timeout=10) as r:
                 return r.read()
         except urllib.error.HTTPError as busy:
-            if busy.code != 503 or time.monotonic() >= deadline:
-                raise
+            said = busy.read().decode(errors="replace")
+            again = busy.code == 503 or busy.code == 400 and storage_refused(said)
+            if not again or time.monotonic() >= deadline:
+                raise urllib.error.HTTPError(busy.url, busy.code, f"{busy.reason}: {method} {path} answered {said}", busy.headers, None) from None
             wait = busy.headers.get("retry-after", "")
             time.sleep(min(float(wait) if wait.replace(".", "", 1).isdigit() else 0.25, max(0.0, deadline - time.monotonic())))
 
@@ -129,13 +139,14 @@ class Rivet:
     def remove(self):
         if self.p and self.p.poll() is None:
             self.stop()
-        try:
-            for a in self.actors().values():
-                if a["destroy_ts"] is None:
-                    api("DELETE", f"/actors/{a['actor_id']}?namespace={NAMESPACE}")
-            api("DELETE", f"/pools/{self.pool}?namespace={NAMESPACE}")
-        except OSError:
-            pass
+        e.eventually("the engine lets go of the relay's node", lambda: not self.nodes(), timeout=TAKEOVER_S)
+        for a in self.actors().values():
+            if a["destroy_ts"] is None:
+                api("DELETE", f"/actors/{a['actor_id']}?namespace={NAMESPACE}")
+        api("DELETE", f"/pools/{self.pool}?namespace={NAMESPACE}")
+
+    def nodes(self):
+        return json.loads(api("GET", f"/pools/{self.pool}/nodes?namespace={NAMESPACE}"))["nodes"]
 
     def log(self):
         with open(self.logged, errors="replace") as f:
@@ -839,7 +850,8 @@ def cleaned(test):
         try:
             test()
         finally:
-            for relay in Rivet.made:
+            made, Rivet.made = Rivet.made, []
+            for relay in made:
                 relay.remove()
 
     return run
