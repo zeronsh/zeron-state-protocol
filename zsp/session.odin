@@ -28,6 +28,7 @@ LIST_MAX :: 32
 FANOUT :: 16
 MAX_REFUSED :: 4096
 MAX_STALLED :: 4 * MAX_FRAME
+INPUT_SLACK :: 64 << 10
 MAX_HELLO :: 8 << 10
 MAX_UNREADY_HELD :: 12 << 20
 
@@ -159,6 +160,7 @@ Session :: struct {
 	lane_held: int,
 	calls_held: [dynamic]byte,
 	marks:     Marks,
+	charged:   int,
 	presence_due: bool,
 }
 
@@ -351,6 +353,7 @@ session_close :: proc(s: ^Session) {
 	for x, i in n.sessions {
 		if x == s {
 			unordered_remove(&n.sessions, i)
+			n.charged -= s.charged
 			break
 		}
 	}
@@ -617,8 +620,8 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	} else {
 		append(&s.input, ..rest)
 	}
-	if len(s.input) == 0 && cap(s.input) > 4096 {
-		shrink(&s.input)
+	if cap(s.input) > 2 * len(s.input) + INPUT_SLACK || len(s.input) == 0 && cap(s.input) > 4096 {
+		shrink(&s.input, len(s.input))
 	}
 	s.busy = false
 	if s.ready && len(s.lanes) > 0 {

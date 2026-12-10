@@ -153,7 +153,7 @@ export class Space extends DurableObject {
     if (!exports.init(ptr, ptr + 32, ptr + 64, old.length, ptr + 64 + old.length, roster.length, pages, blocks, keep, most, Number(this.env.QUIET_TAIL ?? 0))) {
       throw exports.failed() ? new Full(FULL) : new Error("storage is damaged");
     }
-    exports.limits(Number(this.env.HAND_BUDGET ?? 0), Number(this.env.HAND_MOST ?? 0));
+    exports.limits(Number(this.env.HAND_BUDGET ?? 0), Number(this.env.HAND_MOST ?? 0), this.env.STATS === "1");
     let lost = false;
     for (const ws of this.ctx.getWebSockets()) {
       const { id, state } = ws.deserializeAttachment() ?? {};

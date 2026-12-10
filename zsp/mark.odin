@@ -699,20 +699,26 @@ session_charge :: proc(s: ^Session) -> int {
 
 device_charged :: proc(n: ^Node, device: Key32) -> (all: int) {
 	for x in n.sessions {
-		if x.peer == device {
+		if x.peer == device && !x.closing {
 			all += session_charge(x)
 		}
 	}
 	return
 }
 
-node_charged :: proc(n: ^Node) -> (all: int) {
+session_recharge :: proc(s: ^Session) {
+	charge := 0 if s.closing else session_charge(s)
+	s.node.charged += charge - s.charged
+	s.charged = charge
+}
+
+node_charged :: proc(n: ^Node) -> int {
+	n.charged = 0
 	for x in n.sessions {
-		if !x.closing {
-			all += session_charge(x)
-		}
+		x.charged = 0 if x.closing else session_charge(x)
+		n.charged += x.charged
 	}
-	return
+	return n.charged
 }
 
 @(private)
@@ -742,8 +748,17 @@ session_drain :: proc(s: ^Session) -> u64 {
 	return max(cost * span / echoed, late)
 }
 
-node_overdrawn :: proc(n: ^Node) -> ^Session {
-	if !n.marks_needed || node_charged(n) <= hand_budget(n) {
+node_overdrawn :: proc(n: ^Node, s: ^Session = nil) -> ^Session {
+	if !n.marks_needed {
+		return nil
+	}
+	if s != nil {
+		session_recharge(s)
+		if n.charged <= hand_budget(n) {
+			return nil
+		}
+	}
+	if node_charged(n) <= hand_budget(n) {
 		return nil
 	}
 	worst: ^Session

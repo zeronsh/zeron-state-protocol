@@ -458,6 +458,9 @@ drop :: proc(v: ^Vars, d: ^Device, code: u16, reason := "") {
 
 @(private)
 most :: proc(v: ^Vars, d: ^Device) {
+	if context.logger.lowest_level > .Debug {
+		return
+	}
 	v.held_most = max(v.held_most, zsp.node_held(&v.node))
 	if v.held_most >= v.held_said + 64 << 10 {
 		v.held_said = v.held_most

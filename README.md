@@ -326,7 +326,7 @@ Settings, all optional but `RELAY_SECRET`:
 | `QUIET_MS`, `QUIET_TAIL` | after so long with nothing happening, 1000 ms, a checkpoint if there is that much log to replay, 256 KiB |
 | `HANDSHAKE_MS` | ms a connection may go without a session before it is let go of, 15000 |
 | `UNREADY_MOST`, `SOCKETS_MOST` | connections a space holds without a session, 32, and in all, 256 |
-| `STATS` | `1` to answer `/<space>?stats`, `?probe` and `?evict=warm\|cold\|empty`, for measuring |
+| `STATS` | `1` to answer `/<space>?stats`, `?probe` and `?evict=warm\|cold\|empty`, and to count the most the object holds for its devices, for measuring |
 
 ### A relay on Rivet
 
@@ -366,7 +366,7 @@ and the same `RIVET_*`, `FRONT` and `FRONT_*` settings.
 | `QUIET_MS`, `QUIET_TAIL` | as on Cloudflare |
 | `HANDSHAKE_MS`, `UNREADY_MOST`, `SOCKETS_MOST` | as on Cloudflare, per actor |
 | `PAGES_KEPT`, `LOG_KEPT` | 4 KiB pages, 65536, and bytes of log, 64 MiB, kept in memory by the whole process, shared among its spaces |
-| `LOG_DEBUG` | set, debug lines too |
+| `LOG_DEBUG` | set, debug lines too, among them the most each actor holds for its devices |
 
 ### Embedding
 

@@ -36,6 +36,7 @@ conns: map[u32]^Conn
 message: [dynamic]byte
 
 held_most: int
+counting: bool
 allowed_most: int
 handed_most: int
 
@@ -182,9 +183,10 @@ most_allowed :: proc "c" (id: u32) -> int {
 }
 
 @(export)
-limits :: proc "c" (budget, most: f64) {
+limits :: proc "c" (budget, most: f64, stats: bool) {
 	node.hand_budget = int(budget)
 	node.hand_most = int(most)
+	counting = stats
 }
 
 @(export)
@@ -318,7 +320,9 @@ take :: proc "c" (id: u32) -> int {
 	}
 	node.now = u64(now())
 	n := rc.take(c, &message)
-	held_most = max(held_most, zsp.node_held(&node))
+	if counting {
+		held_most = max(held_most, zsp.node_held(&node))
+	}
 	allowed_most = max(allowed_most, c.most_allowed)
 	handed_most = max(handed_most, c.most_handed)
 	return n

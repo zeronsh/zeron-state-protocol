@@ -17,6 +17,7 @@ Node :: struct {
 	hand_least:   int,
 	hand_most:    int,
 	hand_budget:  int,
+	charged:      int,
 	waiting_most: int,
 	peer_sessions_most: int,
 	rosters_out:  [dynamic]Roster_Out,

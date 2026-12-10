@@ -2,7 +2,9 @@
 package relay_conn
 
 import "core:crypto"
+import "core:log"
 import "core:testing"
+import "core:time"
 import "../../zsp"
 
 @(private)
@@ -73,26 +75,44 @@ Opened :: struct {
 
 @(private)
 opened_start :: proc(t: ^testing.T, o: ^Opened) {
-	root, mine: zsp.Key32
-	crypto.rand_bytes(root[:])
 	crypto.rand_bytes(o.secret[:])
+	mine: zsp.Key32
 	crypto.rand_bytes(mine[:])
-	space := zsp.ed25519_public(root)
 	zsp.keyring_init(&o.k, mine)
+	space := opened_node(t, &o.md, &o.node, &o.k, {mine})
+	opened_join(t, &o.node, o.secret, space, mine, &o.c, &o.d)
+}
+
+@(private)
+opened_node :: proc(t: ^testing.T, md: ^zsp.Memory_Disk, node: ^zsp.Node, k: ^zsp.Keyring, devices: []zsp.Key32) -> zsp.Key32 {
+	root: zsp.Key32
+	crypto.rand_bytes(root[:])
+	space := zsp.ed25519_public(root)
 	none: zsp.Roster
 	draft := zsp.draft_from(&none, 1 << 40)
-	zsp.draft_grant(&draft, o.k.device, o.k.signer, zsp.draft_scope(&draft), {.Read, .Write, .Call}).owner = true
-	roster, signed := zsp.roster_sign(&o.k, root, &draft, context.temp_allocator)
-	testing.expect(t, signed && zsp.node_init(&o.node, zsp.memory_disk(&o.md), space, nil, true))
-	zsp.node_adopt(&o.node, roster)
-	o.node.marks_needed = true
+	for mine in devices {
+		x: zsp.Keyring
+		zsp.keyring_init(&x, mine)
+		zsp.draft_grant(&draft, x.device, x.signer, zsp.draft_scope(&draft), {.Read, .Write, .Call}).owner = true
+		zsp.keyring_destroy(&x)
+	}
+	roster, signed := zsp.roster_sign(k, root, &draft, context.temp_allocator)
+	testing.expect(t, signed && zsp.node_init(node, zsp.memory_disk(md), space, nil, true))
+	zsp.node_adopt(node, roster)
+	node.marks_needed = true
+	return space
+}
+
+@(private)
+opened_join :: proc(t: ^testing.T, node: ^zsp.Node, secret: zsp.Key32, space: zsp.Key32, mine: zsp.Key32, c: ^Conn, d: ^Device) {
+	space := space
 	h: zsp.Handshake
-	first, started := zsp.handshake_start(&h, mine, zsp.x25519_public(o.secret), space)
-	testing.expect(t, started && received(&o.c, &o.node, o.secret, first[:]))
+	first, started := zsp.handshake_start(&h, mine, zsp.x25519_public(secret), space)
+	testing.expect(t, started && received(c, node, secret, first[:]))
 	greeting := make([dynamic]byte, context.temp_allocator)
-	testing.expect_value(t, take(&o.c, &greeting), zsp.HANDSHAKE_2)
+	testing.expect_value(t, take(c, &greeting), zsp.HANDSHAKE_2)
 	ok: bool
-	o.d.channel, ok = zsp.handshake_finish(&h, greeting[:], zsp.x25519_public(o.secret))
+	d.channel, ok = zsp.handshake_finish(&h, greeting[:], zsp.x25519_public(secret))
 	testing.expect(t, ok)
 	hello := make([dynamic]byte, context.temp_allocator)
 	at := zsp.frame_begin(&hello, .Hello)
@@ -102,8 +122,8 @@ opened_start :: proc(t: ^testing.T, o: ^Opened) {
 	zsp.write_varint(&hello, 0)
 	zsp.write_bytes(&hello, nil)
 	zsp.frame_end(&hello, at)
-	device_send(t, &o.d, &o.c, &o.node, o.secret, hello[:])
-	_ = device_read(t, &o.d, &o.c)
+	device_send(t, d, c, node, secret, hello[:])
+	_ = device_read(t, d, c)
 }
 
 @(private)
@@ -173,4 +193,58 @@ received_turns_away_a_device_whose_frame_begun_passes_the_budget :: proc(t: ^tes
 		most = max(most, cap(o.c.session.input))
 	}
 	testing.expectf(t, sent < 3 << 20 && most <= o.node.hand_budget + zsp.HAND_LEAST + zsp.WAITING_LEAST + 2 * len(piece), "a device was let send %d of a frame begun, the relay holding %d, against a budget of %d", sent, most, o.node.hand_budget)
+}
+
+@(private)
+take_pass :: proc(t: ^testing.T, sessions: int) -> (per_session: time.Duration) {
+	md: zsp.Memory_Disk
+	node: zsp.Node
+	k: zsp.Keyring
+	secret: zsp.Key32
+	crypto.rand_bytes(secret[:])
+	mine := make([]zsp.Key32, sessions)
+	defer delete(mine)
+	for &x in mine {
+		crypto.rand_bytes(x[:])
+	}
+	zsp.keyring_init(&k, mine[0])
+	space := opened_node(t, &md, &node, &k, mine)
+	conns := make([]Conn, sessions)
+	devices := make([]Device, sessions)
+	defer {
+		for &c in conns {
+			closed(&c)
+		}
+		for d in devices {
+			delete(d.plain)
+		}
+		delete(conns)
+		delete(devices)
+		zsp.node_destroy(&node)
+		zsp.keyring_destroy(&k)
+		zsp.memory_disk_destroy(&md)
+	}
+	for i in 0 ..< sessions {
+		opened_join(t, &node, secret, space, mine[i], &conns[i], &devices[i])
+		free_all(context.temp_allocator)
+	}
+	out := make([dynamic]byte)
+	defer delete(out)
+	best := max(time.Duration)
+	for _ in 0 ..< 40 {
+		start := time.tick_now()
+		for &c in conns {
+			_ = take(&c, &out)
+		}
+		best = min(best, time.tick_since(start))
+	}
+	return best / time.Duration(sessions)
+}
+
+@(test)
+a_pass_over_every_device_costs_each_session_alike_however_many_there_are :: proc(t: ^testing.T) {
+	few := take_pass(t, 32)
+	many := take_pass(t, 256)
+	log.infof("a take pass: %v a session of 32, %v a session of 256", few, many)
+	testing.expectf(t, many <= 3 * few + 200 * time.Nanosecond, "a take pass cost %v a session of 256, but %v a session of 32", many, few)
 }

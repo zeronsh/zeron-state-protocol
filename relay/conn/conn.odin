@@ -46,7 +46,7 @@ received :: proc(c: ^Conn, node: ^zsp.Node, secret: zsp.Key32, bytes: []byte) ->
 		return false
 	}
 	if zsp.session_marks(c.session) {
-		if worst := zsp.node_overdrawn(node); worst != nil {
+		if worst := zsp.node_overdrawn(node, c.session); worst != nil {
 			if worst == c.session {
 				return false
 			}
@@ -73,7 +73,7 @@ take :: proc(c: ^Conn, out: ^[dynamic]byte) -> int {
 		if zsp.session_waiting_beyond(s) || !zsp.session_tend(s) {
 			return -1
 		}
-		if worst := zsp.node_overdrawn(s.node); worst != nil {
+		if worst := zsp.node_overdrawn(s.node, s); worst != nil {
 			if worst == s {
 				return -1
 			}
