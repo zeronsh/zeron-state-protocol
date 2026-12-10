@@ -213,7 +213,7 @@ def waits_for_cores(pids):
     waited = {}
     for pid in pids:
         try:
-            tids = os.listdir(f"/proc/{pid}/task")
+            tids = [str(threading.get_native_id())] if pid == os.getpid() else os.listdir(f"/proc/{pid}/task")
         except OSError:
             continue
         for tid in tids:
@@ -236,7 +236,10 @@ def refused(port, pids):
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
     took = time.monotonic() - started
-    waited = sum(w - before.get(at, 0.0) for at, w in waits_for_cores(pids).items())
+    most = {}
+    for (pid, tid), w in waits_for_cores(pids).items():
+        most[pid] = max(most.get(pid, 0.0), w - before.get((pid, tid), 0.0))
+    waited = sum(most.values())
     assert took - waited < 5, f"a refusal took {took:.1f} s, of which the threads of the devices, the relay and this test waited {waited:.2f} s for a core"
 
 
