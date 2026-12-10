@@ -457,6 +457,7 @@ function observe(seen, from, tamper) {
         continue;
       }
       if (from === "client") seen.clientRecords.push({ type: r.type, length: r.body.length });
+      if (from === "server" && r.type === 23 && seen.clientRecords.filter((c) => c.type === 23).length >= 2) seen.answer?.(r.body.length);
       if (r.type === 23) sealed = true;
       if (r.type === 21 && from === "client") seen.alerts.push(r.body[1]);
       if (r.type === 22 && !sealed) {
@@ -485,6 +486,7 @@ async function proxy(port, tamper) {
   const seen = { hellos: [], retries: [], hello: null, alerts: [], clientRecords: [], clientEnded: false };
   let ended;
   seen.ended = new Promise((done) => (ended = done));
+  seen.answered = new Promise((done) => (seen.answer = done));
   let conns = 0;
   const server = createTcpServer((client) => {
     if (conns++ > 0) return client.destroy();
@@ -668,7 +670,7 @@ async function against(what, server, want) {
   }
   const p = await proxy(server.port);
   const stop = await dial(p.port);
-  const line = await within(server.heard, 10000);
+  const line = await within(server.rev ? p.seen.answered.then((n) => `a line from zspd reversed back in a ${n}-byte record`) : server.heard, 10000);
   await stop();
   await server.close();
   p.close();
@@ -679,7 +681,7 @@ async function against(what, server, want) {
   const cookie = s.retries.some((r) => r.cookie);
   const first = s.hellos[0];
   const problems = [];
-  if (typeof line !== "string" || !line.startsWith("GET /")) problems.push("no request heard through zspd's TLS in 10 s");
+  if (typeof line !== "string" || !(server.rev || line.startsWith("GET /"))) problems.push(server.rev ? "no line from zspd reversed back by s_server -rev in 10 s" : "no request heard through zspd's TLS in 10 s");
   if (want.suite && suite !== want.suite) problems.push(`suite ${SUITES[suite] ?? suite}, not ${SUITES[want.suite]}`);
   if (want.group && group !== want.group) problems.push(`group ${GROUPS[group] ?? group}, not ${GROUPS[want.group]}`);
   if (want.retry !== undefined && retried !== want.retry) problems.push(want.retry ? "no HelloRetryRequest" : "a HelloRetryRequest");
@@ -758,7 +760,7 @@ function findOpenssl() {
     if (found.some((f) => f.version === version)) continue;
     const help = spawnSync(command, ["s_server", "-help"], { encoding: "latin1" });
     const text = `${help.stdout ?? ""}\n${help.stderr ?? ""}`;
-    const can = new Set(["-tls1_3", "-ciphersuites", "-groups", "-stateless", "-ign_eof"].filter((o) => new RegExp(`^\\s*${o}(\\s|$)`, "m").test(text)));
+    const can = new Set(["-tls1_3", "-ciphersuites", "-groups", "-stateless", "-ign_eof", "-rev", "-num_tickets"].filter((o) => new RegExp(`^\\s*${o}(\\s|$)`, "m").test(text)));
     found.push({ command, version, can, score: can.size + (/^OpenSSL [3-9]/.test(version) ? 10 : 0) });
   }
   found.sort((a, b) => b.score - a.score);
@@ -799,12 +801,14 @@ try {
     let why;
     if (!best) why = "no openssl found";
     else if (!best.can.has("-tls1_3")) why = `${best.command} (${best.version}): s_server has no -tls1_3`;
+    const rev = process.platform === "win32";
+    if (!why && rev && !(best.can.has("-rev") && best.can.has("-num_tickets"))) why = `${best.command} (${best.version}): s_server on Windows reads stdin before its socket and has no -rev and -num_tickets to avoid that`;
     let ossl;
     if (!why) {
-      const base = ["s_server", "-accept", "127.0.0.1:0", "-cert", certFile, "-key", keyFile, "-tls1_3", ...(best.can.has("-ign_eof") ? ["-ign_eof"] : [])];
+      const base = ["s_server", "-accept", "127.0.0.1:0", "-cert", certFile, "-key", keyFile, "-tls1_3", ...(best.can.has("-ign_eof") ? ["-ign_eof"] : []), ...(rev ? ["-rev", "-num_tickets", "0"] : [])];
       ossl = async (args) => {
         const port = await freePort();
-        return child(best.command, ["s_server", "-accept", `127.0.0.1:${port}`, ...base.slice(3), ...args], port);
+        return Object.assign(await child(best.command, ["s_server", "-accept", `127.0.0.1:${port}`, ...base.slice(3), ...args], port), { rev });
       };
       const probe = await ossl([]);
       const reached = probe.port === undefined ? undefined : await reachable(probe.port);
