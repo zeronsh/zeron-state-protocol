@@ -820,6 +820,7 @@ try {
       const lacks = args.filter((a) => a.startsWith("-") && !best?.can.has(a));
       if (why) skipped(what, why);
       else if (lacks.length) skipped(what, `${best.command} (${best.version}): s_server has no ${lacks.join(", ")}`);
+      else if (rev && args.includes("-stateless")) skipped(what, `${best.command} (${best.version}): s_server -rev answers without -stateless, and its other modes wait on stdin on Windows`);
       else await against(what, await ossl(args), want);
     }
   }
