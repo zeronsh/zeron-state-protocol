@@ -45,12 +45,16 @@ write :: proc(c: ^Client, scope: u32, f: proc(ch: ^Change, data: rawptr), data: 
 	}
 	f(&ch, data)
 	if ch.err == "" {
-		size := 1 + 10
-		for w in ch.cells {
-			size += 1 + 16 + 1 + 16 + 5 + len(w.body)
+		sealed := SEALED
+		if s, known := c.scopes[scope]; known && s.rights & 128 != 0 {
+			sealed = SEALED_SIGNED
 		}
-		if size > MAX_FRAME {
-			ch.err = "a change may be 4 MiB at most, as it is said"
+		size := 9
+		for w in ch.cells {
+			size += 48 + sealed + len(w.body)
+		}
+		if size > MAX_COMMIT {
+			ch.err = "a change may be 4 MiB at most, as it is kept"
 		}
 	}
 	if ch.err != "" {

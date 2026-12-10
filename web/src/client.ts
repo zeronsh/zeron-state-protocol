@@ -13,6 +13,8 @@ const GRAVE = 1, PLACE = 2, VALUE = 3, PIECE = 4, BUNDLE = 5;
 const W_DATA = 1, W_LIVE = 2, W_BACK = 4, W_ADOPT = 8, W_COUNTS = 32;
 const MESSAGE_MOST = 1 << 20;
 const MAX_FRAME = 4 << 20;
+const MAX_COMMIT = MAX_FRAME - 64;
+const SEALED = 20, SEALED_SIGNED = 154;
 const F_DATA = 0, F_END = 1, F_FAULT = 2, F_CANCEL = 3, F_CREDIT = 4;
 const CALL_WINDOW = 262144;
 const MAX_SERVED = 256;
@@ -2088,11 +2090,15 @@ export class Client {
   }
 
   #placeAll(rows: Set<Stored>): void {
-    if (rows.size <= 64 || this.#bulk) {
+    if (this.#bulk) {
       for (const row of rows) this.#place(row);
       return;
     }
     for (const row of rows) this.#follow(row);
+    if (rows.size <= 64) {
+      for (const row of rows) this.#place(row, true);
+      return;
+    }
     this.#bulk = new Map();
     for (const row of rows) this.#place(row, true);
     this.#mergeBulk();
@@ -2888,9 +2894,10 @@ export class Client {
           }
         },
       });
-      let size = 1 + 10;
-      for (const c of cells) size += 1 + 16 + 1 + 16 + 5 + c.body.length;
-      if (size > MAX_FRAME) throw new RangeError("a change may be 4 MiB at most, as it is said");
+      const sealed = s.rights & 128 ? SEALED_SIGNED : SEALED;
+      let size = 9;
+      for (const c of cells) size += 48 + sealed + c.body.length;
+      if (size > MAX_COMMIT) throw new RangeError("a change may be 4 MiB at most, as it is kept");
     } catch (e) {
       undo();
       throw e;

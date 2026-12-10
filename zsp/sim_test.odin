@@ -3156,7 +3156,7 @@ review7_bounded_before_told :: proc(t: ^testing.T) {
 			sim_pass(&s, up.b, up.a)
 		}
 	}
-	for i in 10 ..< 410 {
+	for i := 10; i < 410 || !ui.missed; i += 1 {
 		sim_put(&s, owner, u64(i))
 	}
 	sim_drain(ui)
@@ -4762,13 +4762,14 @@ behind_on_what_it_never_sees :: proc(t: ^testing.T) {
 	defer session_close(ui)
 	sim_watch(ui, 1, list_lo(shown), list_hi(shown), 0, {data = true, live = true})
 	testing.expect(t, drained(ui) > 20_000, "the text is shown")
-	for i in 0 ..< 100 {
+	for i := 0; i < 100 || ui.cursor >= x.node.store.events.first; i += 1 {
 		put(&s, x, other, u64(i), 10)
 	}
 	testing.expect(t, ui.cursor < x.node.store.events.first, "the client fell behind")
 	testing.expect(t, drained(ui) < 20_000, "what it shows was said over, though nothing in it changed")
-	for i in 0 ..< 100 {
+	for i, after := 0, 0; after < 100; i += 1 {
 		put(&s, x, other if i != 50 else shown, u64(100 + i), 10)
+		after += int(ui.cursor < x.node.store.events.first)
 	}
 	testing.expect(t, ui.cursor < x.node.store.events.first, "the client fell behind")
 	testing.expect(t, drained(ui) > 20_000, "what it shows was not said over, though something in it changed")
@@ -4813,7 +4814,7 @@ dialled_outbox_survives_the_ring :: proc(t: ^testing.T) {
 		dev.node.now = sim_now(&s, dev)
 		testing.expect(t, node_write(&dev.node, {{row, DATA, .Value, node_stamp(&dev.node), transmute([]byte)string("again")}}))
 		if overflow {
-			for i in 0 ..< 30 {
+			for i := 0; i < 30 || l.b.cursor >= dev.node.store.events.first; i += 1 {
 				sim_put(&s, dev, u64(10 + i))
 			}
 		}

@@ -14,6 +14,8 @@ local GRAVE, PLACE, VALUE, PIECE, BUNDLE = 1, 2, 3, 4, 5
 local W_DATA, W_LIVE, W_BACK, W_ADOPT, W_COUNTS = 1, 2, 4, 8, 32
 local MESSAGE_MOST = 1048576
 local MAX_FRAME = 4 * 1048576
+local MAX_COMMIT = MAX_FRAME - 64
+local SEALED, SEALED_SIGNED = 20, 154
 local F_DATA, F_END, F_FAULT, F_CANCEL, F_CREDIT = 0, 1, 2, 3, 4
 local CALL_WINDOW = 262144
 local WINDOW_MOST = 16 * CALL_WINDOW
@@ -2359,7 +2361,7 @@ function Client._place_all(self: Client, rows: { [Stored]: boolean })
 			break
 		end
 	end
-	if many <= 64 or self.bulk then
+	if self.bulk then
 		for row in rows do
 			self:_place(row)
 		end
@@ -2367,6 +2369,12 @@ function Client._place_all(self: Client, rows: { [Stored]: boolean })
 	end
 	for row in rows do
 		self:_follow(row)
+	end
+	if many <= 64 then
+		for row in rows do
+			self:_place(row, true)
+		end
+		return
 	end
 	self.bulk = {}
 	for row in rows do
@@ -3470,12 +3478,13 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 	}
 	local ok, why = pcall(function()
 		f(change)
-		local size = 1 + 10
+		local sealed = if bit32.btest(s.rights, 128) then SEALED_SIGNED else SEALED
+		local size = 9
 		for _, c in cells do
-			size += 1 + 16 + 1 + 16 + 5 + #c.body
+			size += 48 + sealed + #c.body
 		end
-		if size > MAX_FRAME then
-			error("a change may be 4 MiB at most, as it is said", 0)
+		if size > MAX_COMMIT then
+			error("a change may be 4 MiB at most, as it is kept", 0)
 		end
 	end)
 	if not ok then

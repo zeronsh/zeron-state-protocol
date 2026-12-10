@@ -378,6 +378,12 @@ def test_latency():
     print(f"     a write to another device's client: median {took[30] * 1000:.1f} ms, 90th {took[54] * 1000:.1f} ms, worst {took[-1] * 1000:.1f} ms", flush=True)
 
 
+def test_commits_shown_whole():
+    relay = Rivet().start()
+    sid, (a, b) = space(relay, "wa", "wb")
+    e.shown_whole(a.client(), b.client())
+
+
 def test_web_devices():
     wasm = os.path.join(ROOT, "web", "src", "node.wasm")
     assert os.path.exists(wasm), f"no web node at {wasm}: ./x builds it (web_wasm)"

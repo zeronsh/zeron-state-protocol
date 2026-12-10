@@ -318,7 +318,7 @@ to have come. So whatever lies between, a socket's buffers, a proxy's, a network
 (a window of limited size newly asked for, and what it is owed, which may go 64 KiB beyond it) is taken within about a round trip
 or two, rather than after all that was handed over before it. Cells, whether changes or rows owed or asked for, and Synced, are held
 to it; Watch, Unwatch, Recon, Want, Ack and Took are not, nor is Live, and what is held may go past the window by as much Live as was
-just sent. Neither end does this over a link, which carries a session on streams of its own. A window of limited size
+just sent, by the rest of a commit begun within it, or of the largest of commits sent together (below, *Commits*), and by a row such a commit brings into view. Neither end does this over a link, which carries a session on streams of its own. A window of limited size
 is asked for whole, not compared: compared, it would be had only a round trip later for each step of comparing.
 
 Whose a cell is follows it, to a local client that asked: 0x40 in its tag, and after its body the number (varint) of an Author said before. Number 0 is the client itself, said ahead of all else and again
@@ -333,6 +333,49 @@ device it no longer allows gives up its keys.
                                               to a local client, sequence varint ‖ sequences (varint each): but these Cells
 13 Error   code (1): 1 malformed, 2 denied, 3 version, 4 failed, 5 clock.  The sender closes.
 ```
+
+**Commits.** What a replica takes in as one, a local client's Cells, a peer's Cells, a bundle it makes of pieces typed (§5), is a
+**commit**: it is kept as one record of its store's log, all of it or none (but for cells it already held or refused), and it is at
+most 4 MiB less 64 bytes, counted as kept: 9 bytes, and for each cell 48 bytes and its body sealed, which is 20 bytes longer than
+the body written, and in a signed scope at most 154 longer. A local client counts what it writes so before it sends it; a node refuses
+a local client's Cells that come to more, naming them in the Ack, and a peer's ends the session *malformed*.
+
+Whatever way a commit goes on from there, to a peer or a local client, directly, over a link, or through a relay of any kind, it goes
+in one Cells frame. A sender cuts its Cells frames, and stops for a pipe or a window that is full, only between commits; a frame may
+carry several, and its size counts as a record would, so that what a receiver keeps of it is never more than a commit may be. So every
+replica keeps each commit it is sent as one record, wherever it came from, and passes it on in one frame in turn; and a client is handed
+each commit whole, and applies a Cells frame whole before it tells its application anything of it, so that no window of a client is
+ever shown part of one, but where the paragraphs below say so. An Author it must say first (above) it says before the frame, not within it.
+
+A sender keeps of each cell only what is newest, so one behind by more than one commit may find that a later commit has overwritten
+a cell an earlier one wrote that it would send, or has written in a row the earlier one brings into view. It then sends the earlier
+commit in one frame together with the commits after it up to the furthest of these, taking them in order: for each cell it would send
+that it no longer holds, the first commit after those taken in so far that wrote a value or a place in that cell's slot with a later
+stamp, or a grave in its row, or, for a piece or a bundle (which a bundle may take in), if none did, the last that wrote in its row;
+and for each row it brings into view, the last commit that wrote in that row. Each commit so taken in may in the same way take in
+more, and its receiver passes from one state the writer held to a later one. A cell sealed again since (§4) is still the commit's that
+wrote it, and goes with that commit; sealing it again takes in nothing more. A sender counts each commit, here and when it sends one
+alone, at no less than what of it it will send, as it now keeps it, which may be longer than it was written. Only a commit that sealing again has
+made longer than a commit may be (on a roster that does not extend the one held, its author's place in it may take a longer number)
+can come to more than one frame holds, and it is then cut. Before it sends them it needs room, in the window and in 64 KiB of what the host has yet to take,
+for all of them but the largest, which may go past as one commit may; a sender without that room waits for it, and sends no row owed
+(below) meanwhile, so that changes still go ahead of rows owed. Should they come to more than one frame holds, or to more than that
+room with nothing unsent or in flight, it sends the earlier commit alone instead, whole: what of it it still holds, and each row it
+brings into view as it stood after that commit, less what later commits have overwritten, with what the commit wrote in it sent with
+the commit and the rest ahead of it, cut as a row owed is. If later commits have since written a place in such a row, the places they
+wrote that still stand go with the commit too; but should those places and what of the commit it still holds come to more than one
+frame holds, they go ahead of it instead, so that its receiver may hold a later commit's place before the commit. It may send so
+each commit it looked through to find this. Until it has sent the later commits, then, its receiver may hold an earlier commit without
+what they overwrote, or part of one of them.
+
+What this does not cover is said where it is not so. A row a watch is owed, to bring it level, is sent as it stands, not as committed:
+what fills a watch before its Synced, what a restart sends again, and what comparing finds one side lacks (§9, §10), so that a replica
+brought level after being away, or at first, may hold some of a commit's rows, or some of one row's cells, before the rest. So may one
+that falls further behind than its sender keeps changes for: a sender keeps the cells it has yet to send to a peer or local client
+behind it, as many as 32 times its usual record of changes (8192, as this implementation runs), or more while that peer or client
+waits for a commit still being taken in, and one further behind is brought level
+by comparing, as one away is. A row that comes into a watched range is sent its cells written before the commit that brought it ahead
+of that commit's frame (§9). And a sender far enough behind may send a commit alone, as above.
 
 **Durable** is said of what a replica's own store keeps, and a store is one writer's: two processes writing one store at once each
 overwrite what the other wrote and acknowledge what is lost. An implementation therefore holds its store against every other process,
@@ -434,9 +477,11 @@ fingerprint of the range: equal, and there is nothing to send; a count of zero, 
 local client may omit it and be sent everything. With *adopt* the watcher is already level, as when it splits one range into two.
 
 A row that comes into a watched range is sent whole. So is one that moves while any watch on it has yet to sync, for it may have
-slipped from a part not yet compared to one already passed. Whole is all of a row's cells, not all at once: a row is sent as far as there is
-room, and the rest after, so its cells may come in more than one Cells frame, and a watcher may hold a row's place before its values, as it may
-of a row written a cell at a time. What a watch was owed has all come once Synced says so. A row that was nowhere comes into every range at once. A row that leaves is sent the cell that moved it. Cells that arrived ahead of their
+slipped from a part not yet compared to one already passed. Whole is all of a row's cells, not all at once: what was written in it before
+the commit that brought it is sent first, as far as there is room and the rest after, and then the rest in that commit's frame (§8,
+*Commits*, which says too how a sender far behind may send it), so that the row is shown with all it holds; but a row sent to bring a watch level, as filling it, comes as far as there is
+room, and the rest after, so its cells may come in more than one Cells frame, and a watcher may hold a row's place before its values,
+as it may of a row written a cell at a time, in commits of its own. What a watch was owed has all come once Synced says so. A row that was nowhere comes into every range at once. A row that leaves is sent the cell that moved it. Cells that arrived ahead of their
 row's first place become visible with it, and the row is then sent whole to everyone, its sender included; a partial replica
 keeps such a row on record too, where it may offer it, as it does what it wrote, for whoever gave it those cells may no longer hold them
 (and so again after a crash, as its log is replayed). Where it may not, in a scope that is not signed and that it may not write (and so, a grant without Write being

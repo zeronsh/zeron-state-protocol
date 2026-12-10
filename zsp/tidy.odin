@@ -50,7 +50,7 @@ text_tidy :: proc(n: ^Node, c: Cell, as: []byte) {
 	slice.sort_by(pieces[:], proc(a, b: Cell) -> bool {return stamp_less(a.stamp, b.stamp)})
 	slice.sort_by(bundles[:], proc(a, b: Cell) -> bool {return len(a.body) < len(b.body)})
 	EACH :: 48
-	MOST :: min(MAX_OPEN, MAX_RECORD - 1024)
+	MOST :: min(MAX_OPEN, MAX_COMMIT - 1024)
 	size := EACH
 	some := make([dynamic]Cell, context.temp_allocator)
 	for p in pieces {

@@ -284,6 +284,60 @@ def test_sync_through_relay():
     assert cb.lives[1] == (rows[119], 17, b"pieceone", 6, b"world")
 
 
+def shown_whole(ca, cb, rounds=24, rows=4, width=5, size=4096):
+    cb.watch(9, 1, "ready")
+    cb.until(lambda: 9 in cb.windows)
+    ca.put(1, "ready", 0, [b"here"])
+    cb.until(lambda: len(cb.list(1, "ready")) == 1, 30)
+    time.sleep(0.3)
+    cb.watch(1, 1, "whole")
+    cb.until(lambda: 1 in cb.windows)
+    ids = [ca.new_id(1) for _ in range(rows)]
+    torn, frames = [], [0]
+
+    def looked():
+        listed = cb.list(1, "whole")
+        tags = {values.get(16 + j, b"none")[:4] for _, _, values in listed for j in range(width)}
+        if listed:
+            frames[0] += 1
+            if len(listed) != rows or len(tags) != 1:
+                torn.append((len(listed), sorted(tags)))
+        return listed and tags == {b"%04d" % (rounds - 1)}
+
+    for r in range(rounds):
+        cells = []
+        for i, row in enumerate(ids):
+            if r == 0:
+                cells.append((row, 1, zsp.PLACE, ca.tag(1, "whole") + struct.pack(">Q", i)))
+            cells += [(row, 16 + j, zsp.VALUE, b"%04d" % r + os.urandom(size - 4)) for j in range(width)]
+        ca.write(*cells)
+    cb.until(looked, 60)
+    ca.until(lambda: ca.acked == ca.seq, 30)
+    assert not torn, f"of {frames[0]} looks at b's window, {len(torn)} showed part of a commit: {torn[:5]}"
+
+
+def test_commits_shown_whole_through_relay():
+    _, (a, b) = space("wa", "wb")
+    shown_whole(a.client(), b.client())
+
+
+def test_commits_shown_whole_over_a_direct_link():
+    relay, (a, b) = space("wd", "we", udp=("wd", "we"))
+    eventually("wd links to we", lambda: "linked directly" in a.log() and "linked directly" in b.log())
+    ca, cb = a.client(), b.client()
+    cb.watch(8, 1, "linked")
+    cb.until(lambda: 8 in cb.windows)
+    time.sleep(0.3)
+    relay.stop()
+    shown_whole(ca, cb)
+
+
+def test_commits_shown_whole_through_durable_object():
+    cloud = Cloud().start()
+    _, (a, b) = space("wo", "wp", relay=cloud)
+    shown_whole(a.client(), b.client())
+
+
 def test_dial_by_name():
     relay = Node("x-relay", "serve", "--no-udp").start()
     for i in range(12):
