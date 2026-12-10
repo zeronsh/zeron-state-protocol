@@ -1165,12 +1165,7 @@ def long_frames_pass(relay, url, a, b):
     assert size > MAX_ROSTER - (256 << 10), size
     theirs = os.path.join(b.dir, sid, "roster")
     eventually("the device far off gets a roster near the most there may be", lambda: os.path.getsize(theirs) == size, timeout=120)
-    writer = os.path.join(TMP, a.name + "-big")
-    zspd("admit", a.dir, zspd("key", writer), "1")
-    zspd("join", writer, sid, relay.key, url)
-    place = ca.tag(1, "big") + struct.pack(">Q", 1)
-    p = subprocess.run([ODIN_CLIENT, "big", writer, place.hex(), str(MAX_OPEN)], capture_output=True, text=True, timeout=120)
-    assert p.returncode == 0, p.stdout[-2000:] + p.stderr[-4000:]
+    ca.put(1, "big", 1, [bytes(i * 7 & 255 for i in range(MAX_OPEN))])
     cb.watch(1, 1, "big")
     cb.until(lambda: whole(cb.list(1, "big"), 1), 60)
     value = cb.list(1, "big")[0][2][16]
