@@ -80,7 +80,6 @@ Space :: struct {
 	calls: [dynamic]Host_Call,
 	relayed: [dynamic]^Relayed,
 	knocked: map[zsp.Key32]u64,
-	renewed: bool,
 }
 
 @(private)
@@ -333,7 +332,7 @@ roster_keep :: proc(dir: string, space: zsp.Key32, bytes: []byte, after: []byte 
 		return string(old) == string(bytes), true
 	}
 	if read {
-		if kept, sound := zsp.roster_claims(old, space); sound && kept >= serial {
+		if kept, sound := zsp.roster_claims(old, space); sound && !zsp.serial_follows(kept, serial) {
 			return string(old) == string(bytes), true
 		}
 		save(file_in(dir, "roster.old"), old) or_return
@@ -598,11 +597,8 @@ host_settle :: proc(h: ^Host) {
 	ticks_mark(.Links)
 	for s in stores(h) {
 		s.node.now = ms
-		if !s.renewed && s.node.roster.serial != 0 && !s.node.local && !s.node.failed {
-			s.renewed = true
-			if zsp.node_renew(&s.node) {
-				s.host.more = true
-			}
+		if s.node.roster.serial & zsp.SERIAL_R2 == 0 && s.node.roster.serial != 0 && !s.node.local && !s.node.failed && zsp.node_renew(&s.node) {
+			s.host.more = true
 		}
 		if !s.retaining {
 			s.forgot_before = s.node.forgot

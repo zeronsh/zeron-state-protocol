@@ -193,7 +193,7 @@ node_destroy :: proc(n: ^Node) {
 }
 
 node_adopt :: proc(n: ^Node, bytes: []byte) -> bool {
-	if serial := roster_claims(bytes, n.space) or_return; serial <= node_serial(n) {
+	if serial := roster_claims(bytes, n.space) or_return; !serial_follows(node_serial(n), serial) {
 		return false
 	}
 	r := roster_parse(bytes, n.space, node_newest(n)) or_return
@@ -202,7 +202,7 @@ node_adopt :: proc(n: ^Node, bytes: []byte) -> bool {
 
 node_resume :: proc(n: ^Node, before, roster: []byte) -> bool {
 	serial := roster_claims(roster, n.space) or_return
-	if was, ok := roster_claims(before, n.space); ok && was < serial && n.serial < serial {
+	if was, ok := roster_claims(before, n.space); ok && serial_follows(was, serial) && n.serial < serial {
 		node_adopt(n, before)
 	}
 	return node_adopt(n, roster)
@@ -990,7 +990,18 @@ node_draft :: proc(n: ^Node, allocator := context.temp_allocator) -> (d: Draft) 
 }
 
 node_renew :: proc(n: ^Node) -> bool {
-	if n.keys == nil || n.roster.serial == 0 || n.roster.serial & SERIAL_R2 != 0 || !keyring_rules(n.keys, &n.roster) {
+	r := &n.roster
+	if n.keys == nil || r.serial == 0 || r.serial & SERIAL_R2 != 0 || n.staged != nil || !roster_signed_by(r, n.keys) {
+		return false
+	}
+	if r.by == 0 && len(r.owners) > 0 && r.owners[0].device != n.keys.device {
+		return false
+	}
+	compared := false
+	for s in n.sessions {
+		compared ||= s.role == .Peer && s.ready && !s.closing && s.judged == r.serial
+	}
+	if !compared {
 		return false
 	}
 	d := node_draft(n)
@@ -1002,7 +1013,7 @@ node_renew :: proc(n: ^Node) -> bool {
 node_complete :: proc(n: ^Node, bytes: []byte) -> (adopt: []byte, ok: bool) {
 	adopt = bytes
 	serial, claims := roster_claims(bytes, n.space)
-	if !claims || serial <= node_serial(n) {
+	if !claims || !serial_follows(node_serial(n), serial) {
 		return adopt, true
 	}
 	newest := node_newest(n)

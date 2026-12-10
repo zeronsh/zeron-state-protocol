@@ -716,9 +716,8 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 	}
 	if s.voids.root != 0 {
 		for variant in ([]u64{0, VARIANT}) {
-			vk := key
-			vk[2] |= variant
-			if old, ok := tree_get(s, s.voids, vk); ok && place_unpack(old).kind == c.kind && (!bounded || body_same(s, old, c)) {
+			vk := void_key(key, c.kind, variant)
+			if old, ok := tree_get(s, s.voids, vk); ok && (!bounded || body_same(s, old, c)) {
 				at := place_unpack(old)
 				if replaying && at.off < off && body_same(s, old, c) {
 					waste_add(s, at.off, at.len)
@@ -1604,8 +1603,7 @@ relocate :: proc(s: ^Store, base: u64, body: []byte) -> bool {
 		if !held || place_unpack(v).off != was {
 			held = false
 			for variant in ([]u64{0, VARIANT}) {
-				vk := key
-				vk[2] |= variant
+				vk := void_key(key, c.kind, variant)
 				if x, ok := tree_get(s, s.voids, vk); ok && place_unpack(x).off == was {
 					key, tree, held = vk, &s.voids, true
 					break

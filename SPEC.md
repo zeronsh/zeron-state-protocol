@@ -133,8 +133,11 @@ by varint              0 the space, else the charter's admin of that number, fro
 signature (64, Ed25519 over everything before it)
 ```
 
-A serial is term × 2⁴⁴ + 2⁴³ + count × 2²⁰ + 20 random bits, its term being the charter's and count below 2²³. Of two valid rosters the higher
-serial wins: a new charter outranks whatever was signed under an old one, however high it counts, and whichever version either is; and of two rosters drawn up at once, all agree which it is, and the other's
+A serial is term × 2⁴⁴ + 2⁴³ + base × 2³¹ + count × 2¹⁶ + 16 random bits, its term being the charter's, base below 2¹² and count below 2¹⁵.
+Base and count follow from the roster it is drafted from: under the same term, one drafted from a roster of this version keeps that one's base and
+counts one more; one drafted from a roster of the first version (below) has that one's count as its base, and counts 1; under a new term, base is 0
+and count 1. A signer whose base or count would not fit signs nothing (an owner may begin a new term). Of two valid rosters the higher
+serial wins, but as below for the first version: a new charter outranks whatever was signed under an old one, however high it counts, and whichever version either is; and of two rosters drawn up at once, all agree which it is, and the other's
 change is to be made again. An admin carries the charter over untouched, and must hold every scope's keys: one who may no longer read a scope is an admin no longer, which only an owner can say. With all but the charter an admin is
 trusted: who is who, who may do what, and when that ended.
 
@@ -154,24 +157,31 @@ taken away in place, nothing written hanging on it. `closed`
 says when each earlier epoch ended. Both are the signer's own clock as it signs, `max(clock + 1, now)` (§1), never a stamp it has seen
 ahead of that: every writer's floor (§1) follows them, so one ahead would move every writer's stamps in the scope with it. No device
 appears twice.
-`subject` is the consumer's name for whomever the device belongs to, otherwise opaque here: writers MUST produce valid UTF-8 and nodes refuse to sign a roster with anything else, while readers MUST accept legacy non-UTF-8 bytes in already-signed rosters (clients display them with U+FFFD replacement characters). A roster that begins `"zsp-r1"` is of the first version: its serial is the same but for 2⁴³, which is clear in it, as it is set in one
-beginning `"zsp-r2"`; it has neither `numbered` nor `held`, its scopes being numbered from never and its grants holding nothing. One that holds
+`subject` is the consumer's name for whomever the device belongs to, otherwise opaque here: writers MUST produce valid UTF-8 and nodes refuse to sign a roster with anything else, while readers MUST accept legacy non-UTF-8 bytes in already-signed rosters (clients display them with U+FFFD replacement characters). A roster that begins `"zsp-r1"` is of the first version: its serial is term × 2⁴⁴ + count × 2²⁰ + 20 random bits, 2⁴³ being clear in it, as
+it is set in one beginning `"zsp-r2"`; it has neither `numbered` nor `held`, its scopes being numbered from never and its grants holding nothing. One that holds
 a roster of this version takes none of the first again, whatever its serial, so a charter's signer cannot take the bounds of this version
-back by signing in the first. A roster that begins otherwise is none. A roster is at most 2²² − 64 bytes, held numbers and all. Members are never removed, only their grants
+back by signing in the first. One that holds a roster of the first version takes one of this version under the same term only if its base
+is no less than the held one's count: one drafted from an older roster than it holds would undo what was done since, a revocation
+included, and is refused quietly, ending no session; under a later term, it takes it as any. Until an admin signs one from what it holds or
+later, it keeps what it holds. A roster that begins otherwise is none. A roster is at most 2²² − 64 bytes, held numbers and all. Members are never removed, only their grants
 ended, so that a member's index is for ever.
 
 **Bounds.** `numbered` is zero in a scope that is not signed. In a signed one it is the stamp time from which cells there are numbered
 (§4): whoever first signs the scope into a roster of this version writes its own clock as it drafts, as for `until`, and it never
-changes after. An admin's node that holds a roster of the first version signs one of this version as it starts, changing nothing else,
-so that its scopes are numbered from then, by its own clock, rather than whenever someone next governs. `held` is empty but in a grant that included Write, has ended, and is of a signed scope; there it is the grant's **bound**, the
+changes after. The node of whoever signed the roster of the first version it holds, the charter's admin of its `by`, or, if the space signed
+it, the device of the charter's first owner, signs one of this version from it, changing nothing else, once a session of its with a peer is
+ready, that is once the two have compared rosters: so its scopes are numbered from then, by its own clock, rather than whenever someone next
+governs, and from the newest roster it could hear of. No other node does so unasked, so that admins upgraded together do not each number
+the scopes from a time of their own. `held` is empty but in a grant that included Write, has ended, and is of a signed scope; there it is the grant's **bound**, the
 numbers of its member's cells in the scope that the signer held when it ended it: runs, each nonzero and greater than the one before, each with
 its ranges of k, the first from 1 + skip, each later one from the end of the one before plus 2 + skip, each `count` long, none ending past
 2³² − 1. A roster with `held` anywhere else, or with a `numbered` other than zero in a scope that is not signed, is invalid. A signer that
 ends a grant there, leaving its member no Write in the scope, fills in its bound from every cell of the member's there that it holds,
 stamped from `numbered` to the grant's `until`, whatever grant it was written under; if it holds none, the bound holds nothing. The newest
 bound replaces the older: as it fills one in, it takes to nothing the bound of every earlier ended grant of that member's there that
-included Write and ended no later, and takes into the new one every number they held, each allowed at any stamp time to the later `until`,
-so that a member granted and ended again and again leaves one bound and not a pile of them. A bound is a list of what was held, never a span: no number
+included Write and ended no later, so that a member granted and ended again and again leaves one bound and not a pile of them. The new
+one holds what the signer holds then, and no more: a number an older bound held whose cell the signer no longer holds, as one killed while
+its member might write and so not kept aside (§4), is spent, and nothing numbered with it is taken again. A bound is a list of what was held, never a span: no number
 between two ranges is in it, so nothing can be fitted into a gap, and its size grows only with the runs and gaps of what its member got
 taken while it might write, never with how large its numbers are. A signer writes a new bound in 64 KiB at most: of one that needs more it
 keeps the longest ranges that fit, the least runs first among equals, and what that leaves out is refused like anything else beyond a bound,
@@ -249,7 +259,8 @@ under one identity with one author and one number, each acceptable, are proof th
 came first, and are kept and passed on as below, as any void. A void cell is no cell: it is in no print and shown to nobody, it kills nothing, nothing
 kills it, and it is not taken in again as a cell; a replica keeps it to pass on, with the cells that share its number, as it would a
 change and to whoever asks for its row (§10), so that every replica comes to the same. Two kept for a number, or for an identity, are proof
-enough: of more, a replica keeps, for each number and for each identity apart, the two whose keys, then bodies, are least, and refuses or
+enough: of more, a replica keeps, for each number and for each identity apart, the two whose keys, then bodies, are least (an identity is
+a key and a kind: a `Value` and a `Bundle`, which share a key, are two, neither kin nor twin of the other, each with its own two), and refuses or
 lets go any cell beyond those of either, so that every replica keeps the same whatever came first; and it looks again at every cell that
 one let go clashed with, which comes back if nothing else is left for it to clash with. A replica keeps aside likewise each acceptable cell of a bounded author that something killed, so that its number stays spent; it comes back
 if what killed it, or what it clashed with, goes, and nothing else would refuse it. When an author is no longer bounded, its numbers no
@@ -383,7 +394,9 @@ A session between peers with flag 8, a **calls session**, carries Hello, Roster,
 carries (§13), which carries everything else already. Both ends say 8, or the session ends *denied*.
 
 A Hello, credential and all, is at most 8 KiB. The accepting host decides from the credential and the proven key whether to serve the
-connection (§16); until it has, later frames wait. Until a session is ready, any frame but Hello, Roster and Error ends it *denied*. Then, between peers, whichever has the newer roster sends it (one no older than it said, or the session ends), and each verifies that the other is a member with a grant in
+connection (§16); until it has, later frames wait. Until a session is ready, any frame but Hello, Roster and Error ends it *denied*. Then, between peers, whichever has the higher serial sends its roster (one no older than it said, or the session ends); the other takes
+it if it may (§3), and one it may not take, as a roster of the first version from one of this version, or one of this version drafted from
+an older one than it holds, it refuses without ending anything, and goes on with its own. Each verifies that the other is a member with a grant in
 force, or is a relay it chose to dial. An end that knows no roster yet, a relay or a device that has only joined, can verify nobody, and turns nobody away for that: the session
 waits, saying nothing, until a roster comes, from its peer or from anyone, and is verified then:
 

@@ -1034,7 +1034,7 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 	took := false
 	if node_staged_is(n, bytes) {
 		s.peer_serial = max(s.peer_serial, serial)
-	} else if serial > node_serial(n) {
+	} else if serial_follows(node_serial(n), serial) {
 		roster, sound := roster_parse(bytes, n.space, node_newest(n))
 		if !sound {
 			return .Malformed

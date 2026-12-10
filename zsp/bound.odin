@@ -8,6 +8,23 @@ import "core:slice"
 VARIANT :: u64(2)
 
 @(private)
+VOID_BUNDLE :: u64(4)
+
+@(private)
+void_key :: proc "contextless" (key: Key, kind: Kind, variant: u64) -> Key {
+	k := key
+	k[2] |= variant | (VOID_BUNDLE if kind == .Bundle else 0)
+	return k
+}
+
+@(private)
+void_base :: proc "contextless" (key: Key) -> Key {
+	k := key
+	k[2] &~= VARIANT | VOID_BUNDLE
+	return k
+}
+
+@(private)
 VOIDS_MOST :: 2
 
 @(private)
@@ -103,7 +120,7 @@ void_retain :: proc(s: ^Store, leaf: Leaf) -> bool {
 	c := leaf_head(s, leaf.key, leaf.val) or_return
 	g := store_signer(s, &c) or_return
 	leaf_lawful(s, leaf.key, leaf.val) or_return
-	vk := void_slot(s, leaf.key) or_return
+	vk := void_slot(s, leaf.key, c.kind) or_return
 	tree_put(s, &s.voids, vk, leaf.val)
 	tree_put(s, &s.numbers, number_key(g, &c), {c.row[0], c.row[1]})
 	s.void_gen += 1
@@ -116,9 +133,7 @@ store_voided :: proc(s: ^Store, key: Key, kind: Kind) -> bool {
 		return false
 	}
 	for variant in ([]u64{0, VARIANT}) {
-		vk := key
-		vk[2] |= variant
-		if v, ok := tree_get(s, s.voids, vk); ok && place_unpack(v).kind == kind {
+		if _, ok := tree_get(s, s.voids, void_key(key, kind, variant)); ok {
 			return true
 		}
 	}
@@ -174,8 +189,7 @@ number_kin :: proc(s: ^Store, c: ^Cell, g: Signer, key: Key, prune := true) -> [
 			if place_unpack(v).kind != c.kind {
 				return
 			}
-			base := k
-			base[2] &~= VARIANT
+			base := void_base(k)
 			theirs, known := leaf_author(s, base, v)
 			mine, sure := cell_signed_author(c.kind, c.body)
 			if !known || !sure || theirs != mine {
@@ -197,8 +211,7 @@ number_kin :: proc(s: ^Store, c: ^Cell, g: Signer, key: Key, prune := true) -> [
 			}
 		}
 		for variant in ([]u64{0, VARIANT}) {
-			vk := k
-			vk[2] |= variant
+			vk := void_key(k, Kind(leaf.key[2] & 0xff), variant)
 			if v, ok := tree_get(s, s.voids, vk); ok {
 				if other, sure := leaf_signer(s, k, v); sure && other == g {
 					add(s, &out, vk, v, false, c, true, g)
@@ -219,8 +232,7 @@ number_kin :: proc(s: ^Store, c: ^Cell, g: Signer, key: Key, prune := true) -> [
 		add(s, &out, key, v, true, c, false, g)
 	}
 	for variant in ([]u64{0, VARIANT}) {
-		vk := key
-		vk[2] |= variant
+		vk := void_key(key, c.kind, variant)
 		if v, ok := tree_get(s, s.voids, vk); ok {
 			add(s, &out, vk, v, false, c, false, g)
 		}
@@ -234,7 +246,7 @@ void_take :: proc(s: ^Store, key: Key, val: Print, keep := true) {
 	s.void_gen += 1
 	before := row_places(s, row)
 	tree_delete(s, &s.cells, key)
-	vk, free := void_slot(s, key)
+	vk, free := void_slot(s, key, place_unpack(val).kind)
 	if keep && free {
 		tree_put(s, &s.voids, vk, val)
 	} else {
@@ -250,9 +262,7 @@ void_take :: proc(s: ^Store, key: Key, val: Print, keep := true) {
 		tree_put(s, &s.shelf, k, print)
 	}
 	if !s.replaying {
-		base := key
-		base[2] &~= VARIANT
-		c, _ := cell_unkey({base, val})
+		c, _ := cell_unkey({void_base(key), val})
 		ring_push(&s.events, {c.row, c.slot, c.kind, c.stamp, 0}, &before, &after, u32(record_cost(int(place_unpack(val).len))))
 	}
 	for r in s.voided {
@@ -264,10 +274,9 @@ void_take :: proc(s: ^Store, key: Key, val: Print, keep := true) {
 }
 
 @(private, require_results)
-void_slot :: proc(s: ^Store, key: Key) -> (Key, bool) {
+void_slot :: proc(s: ^Store, key: Key, kind: Kind) -> (Key, bool) {
 	for variant in ([]u64{0, VARIANT}) {
-		vk := key
-		vk[2] |= variant
+		vk := void_key(key, kind, variant)
 		if _, ok := tree_get(s, s.voids, vk); !ok {
 			return vk, true
 		}
@@ -299,9 +308,7 @@ number_clash :: proc(s: ^Store, c: ^Cell, key: Key, off: u64, g: Signer, kin: []
 @(private, require_results)
 number_seat :: proc(s: ^Store, g: Signer, c: ^Cell, seats: []Seat, index := true) -> (kept: bool) {
 	slice.sort_by(seats, proc(a, b: Seat) -> bool {
-		x, y := a.key, b.key
-		x[2] &~= VARIANT
-		y[2] &~= VARIANT
+		x, y := void_base(a.key), void_base(b.key)
 		if x != y {
 			return key_less(x, y)
 		}
@@ -321,8 +328,7 @@ number_seat :: proc(s: ^Store, g: Signer, c: ^Cell, seats: []Seat, index := true
 		if keep[i] || seat.fresh {
 			continue
 		}
-		base := seat.key
-		base[2] &~= VARIANT
+		base := void_base(seat.key)
 		x := leaf_head(s, base, seat.val) or_continue
 		x.body = seat.body
 		xg := store_signer(s, &x) or_continue
@@ -356,7 +362,7 @@ number_seat :: proc(s: ^Store, g: Signer, c: ^Cell, seats: []Seat, index := true
 		case seat.live:
 			void_take(s, seat.key, seat.val)
 		case seat.fresh:
-			vk := void_slot(s, seat.key) or_continue
+			vk := void_slot(s, seat.key, c.kind) or_continue
 			tree_put(s, &s.voids, vk, seat.val)
 			if index {
 				tree_put(s, &s.numbers, number_key(g, c), {c.row[0], c.row[1]})
@@ -372,8 +378,7 @@ number_seat :: proc(s: ^Store, g: Signer, c: ^Cell, seats: []Seat, index := true
 void_rival :: proc(s: ^Store, c: ^Cell, key: Key, off: u64) -> bool {
 	seats := make([dynamic]Seat, context.temp_allocator)
 	for variant in ([]u64{0, VARIANT}) {
-		vk := key
-		vk[2] |= variant
+		vk := void_key(key, c.kind, variant)
 		if v, ok := tree_get(s, s.voids, vk); ok {
 			if body_same(s, v, c) {
 				return false
@@ -391,7 +396,7 @@ void_keep :: proc(s: ^Store, c: ^Cell, key: Key, off: u64, g: Signer) -> bool {
 	if len(kin) > 0 {
 		return number_clash(s, c, key, off, g, kin[:])
 	}
-	vk := void_slot(s, key) or_return
+	vk := void_slot(s, key, c.kind) or_return
 	tree_put(s, &s.voids, vk, place_pack({off, len(c.body), c.kind}))
 	tree_put(s, &s.numbers, number_key(g, c), {c.row[0], c.row[1]})
 	s.void_gen += 1
@@ -419,8 +424,7 @@ voids_revived :: proc(s: ^Store, rows: []Id) -> (revived: [dynamic]Cell) {
 	for row in rows {
 		scan := store_voids(s, row)
 		for leaf in tree_next(&scan) {
-			base := leaf.key
-			base[2] &~= VARIANT
+			base := void_base(leaf.key)
 			if _, held := tree_get(s, s.cells, base); held {
 				continue
 			}
@@ -496,8 +500,7 @@ voids_release :: proc(s: ^Store, scope: Scope) -> (released: [dynamic]Cell) {
 	gone := make([dynamic]Leaf, context.temp_allocator)
 	scan = tree_scan(s, s.voids, scope_lo(scope), scope_hi(scope))
 	for leaf in tree_next(&scan) {
-		base := leaf.key
-		base[2] &~= VARIANT
+		base := void_base(leaf.key)
 		c, ok := leaf_head(s, base, leaf.val)
 		if !ok {
 			continue
@@ -505,10 +508,8 @@ voids_release :: proc(s: ^Store, scope: Scope) -> (released: [dynamic]Cell) {
 		if _, bounded := store_signer(s, &c); bounded {
 			continue
 		}
-		other := base
-		if leaf.key[2] & VARIANT == 0 {
-			other[2] |= VARIANT
-		}
+		other := leaf.key
+		other[2] ~= VARIANT
 		if v, twin := tree_get(s, s.voids, other); twin {
 			c.body = body_at(s, leaf.val)
 			if c.body != nil && (cell_equivocates(s, v, base, &c) || bound_twins(s, v, base, &c)) {
@@ -521,9 +522,7 @@ voids_release :: proc(s: ^Store, scope: Scope) -> (released: [dynamic]Cell) {
 		append(&gone, leaf)
 	}
 	slice.sort_by(gone[:], proc(a, b: Leaf) -> bool {
-		x, y := a.key, b.key
-		x[2] &~= VARIANT
-		y[2] &~= VARIANT
+		x, y := void_base(a.key), void_base(b.key)
 		if x != y {
 			return key_less(x, y)
 		}
@@ -531,9 +530,7 @@ voids_release :: proc(s: ^Store, scope: Scope) -> (released: [dynamic]Cell) {
 	})
 	s.void_gen += u64(len(gone) + len(unlawful))
 	for leaf in gone {
-		base := leaf.key
-		base[2] &~= VARIANT
-		c, _ := cell_unkey({base, leaf.val})
+		c, _ := cell_unkey({void_base(leaf.key), leaf.val})
 		c.body = body_at(s, leaf.val)
 		tree_delete(s, &s.voids, leaf.key)
 		if c.body == nil {
@@ -551,9 +548,7 @@ voids_release :: proc(s: ^Store, scope: Scope) -> (released: [dynamic]Cell) {
 voids_number :: proc(s: ^Store, scope: Scope) {
 	scan := tree_scan(s, s.voids, scope_lo(scope), scope_hi(scope))
 	for leaf in tree_next(&scan) {
-		base := leaf.key
-		base[2] &~= VARIANT
-		c := leaf_head(s, base, leaf.val) or_continue
+		c := leaf_head(s, void_base(leaf.key), leaf.val) or_continue
 		g := store_signer(s, &c) or_continue
 		tree_put(s, &s.numbers, number_key(g, &c), {c.row[0], c.row[1]})
 	}
@@ -593,9 +588,7 @@ store_voids :: proc(s: ^Store, row: Id) -> Cursor {
 @(require_results)
 void_next :: proc(s: ^Store, scan: ^Cursor) -> (c: Cell, ok: bool) {
 	leaf := tree_next(scan) or_return
-	base := leaf.key
-	base[2] &~= VARIANT
-	c, _ = cell_unkey({base, leaf.val})
+	c, _ = cell_unkey({void_base(leaf.key), leaf.val})
 	c.body = body_at(s, leaf.val)
 	return c, true
 }
@@ -631,8 +624,7 @@ void_kin :: proc(s: ^Store, c: ^Cell) -> [dynamic]Cell {
 			}
 		}
 		for variant in ([]u64{0, VARIANT}) {
-			vk := k
-			vk[2] |= variant
+			vk := void_key(k, Kind(leaf.key[2] & 0xff), variant)
 			if v, held := tree_get(s, s.voids, vk); held {
 				x, _ := cell_unkey({k, v})
 				x.body = body_at(s, v)
@@ -661,9 +653,7 @@ cell_twin :: proc(s: ^Store, held: Print, c: ^Cell) -> bool {
 @(private, require_results)
 void_holds :: proc(s: ^Store, key: Key, c: ^Cell) -> bool {
 	for variant in ([]u64{0, VARIANT}) {
-		vk := key
-		vk[2] |= variant
-		if v, ok := tree_get(s, s.voids, vk); ok && body_same(s, v, c) {
+		if v, ok := tree_get(s, s.voids, void_key(key, c.kind, variant)); ok && body_same(s, v, c) {
 			return true
 		}
 	}
@@ -715,9 +705,7 @@ bound_twins :: proc(s: ^Store, held: Print, key: Key, c: ^Cell) -> bool {
 
 @(private, require_results)
 leaf_lawful :: proc(s: ^Store, key: Key, val: Print) -> bool {
-	base := key
-	base[2] &~= VARIANT
-	c, _ := cell_unkey({base, val})
+	c, _ := cell_unkey({void_base(key), val})
 	c.body = body_at(s, val)
 	return c.body != nil && s.scope_roster != nil && cell_lawful(s.scope_roster, &c)
 }
@@ -740,9 +728,7 @@ store_void_cells :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stam
 	}
 	key := cell_key(row, slot, kind, stamp)
 	for variant in ([]u64{0, VARIANT}) {
-		vk := key
-		vk[2] |= variant
-		if v, ok := tree_get(s, s.voids, vk); ok && place_unpack(v).kind == kind {
+		if v, ok := tree_get(s, s.voids, void_key(key, kind, variant)); ok {
 			if body := body_at(s, v); body != nil {
 				append(&out, Cell{row, slot, kind, stamp, body})
 			}
@@ -756,7 +742,7 @@ store_void_cells :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stam
 void_twin :: proc(s: ^Store, c: ^Cell, key: Key, off: u64, held: Print) -> bool {
 	void_told(s, c.row)
 	void_take(s, key, held)
-	vk := void_slot(s, key) or_return
+	vk := void_slot(s, key, c.kind) or_return
 	tree_put(s, &s.voids, vk, place_pack({off, len(c.body), c.kind}))
 	s.void_gen += 1
 	return true
