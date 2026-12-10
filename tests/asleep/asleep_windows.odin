@@ -80,7 +80,7 @@ thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 	return
 }
 
-waited_for_a_core :: proc() -> (waited: time.Duration, said: bool) {
+waited_for_a_core :: proc(t: Thread_Of) -> (waited: time.Duration, said: bool) {
 	return
 }
 

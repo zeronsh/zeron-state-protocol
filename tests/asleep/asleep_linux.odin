@@ -34,8 +34,8 @@ thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 	return state == 'S' || state == 'D', true
 }
 
-waited_for_a_core :: proc() -> (waited: time.Duration, said: bool) {
-	fd, err := linux.open("/proc/thread-self/schedstat", {.CLOEXEC})
+waited_for_a_core :: proc(t: Thread_Of) -> (waited: time.Duration, said: bool) {
+	fd, err := linux.open(fmt.ctprintf("/proc/self/task/%d/schedstat", t), {.CLOEXEC})
 	if err != nil {
 		return
 	}
