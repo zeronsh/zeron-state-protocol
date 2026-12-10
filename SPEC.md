@@ -293,8 +293,8 @@ session to one space or the other: a node may close the connection otherwise. A 
 reads the node's Hello before it says anything else, and goes no further should it lack 32: a node that predates it would have bound the
 client to the space it is of. A node whose 32 is not its local client's ends the session *denied*, and a client whose node's 32 is not
 its own goes no further; and any session of a peer, a relay or a call
-with a node of a local space is ended *denied*. A relay that bounds what it hands a device by Marks ends its session *denied* if the device
-does not say 64 (§13). A device says 64, and 16, to every peer.
+with a node of a local space is ended *denied*. A relay that bounds what it hands a device by Marks ends with *version* the session of
+a device that does not say 64, as a node built before Marks does (§13). A device says 64, and 16, to every peer.
 
 A session between peers with flag 8, a **calls session**, carries Hello, Roster, Call, Flow and Error and nothing else: it is begun over a link a relay
 carries (§13), which carries everything else already. Both ends say 8, or the session ends *denied*.
@@ -312,6 +312,7 @@ waits, saying nothing, until a roster comes, from its peer or from anyone, and i
 17 Author  number varint ‖ device (32) ‖ subject bytes                        to a local client that asked: whom a number is for from now on
 18 Took    bytes varint                                                         how many more bytes have come, but those of Took
 19 Mark    token (8)                                                            from a relay: echo this. To it: this came
+20 Part    a piece of a frame                                                   from a relay: a piece of a frame longer than 32 KiB
 ```
 
 **Took.** A peer that says in its Hello that it says what it took (16) says, with what it next sends once it has taken in what came,
@@ -334,6 +335,11 @@ may say it took more than it did, so a relay counts as come no more than it has 
 **Mark.** A device that says 64 echoes each Mark from a relay, its token unchanged, as soon as it takes it in, ahead of whatever it
 makes after. A Mark to a relay whose token is not of one it sent and has not yet heard back is passed over; one that is not 8 bytes is
 *malformed*.
+
+**Part.** A relay that marks hands a frame longer than 32 KiB as Parts of at most 32 KiB, each followed by a Mark; their pieces, joined,
+are the frame, its length included. A device joins them and takes in the frame once it is whole, as if it had come so. Between the
+Parts of one frame only Mark and Error may come; anything else, a Part from any but a relay, or pieces that join to more than one
+frame, is *malformed*.
 
 Whose a cell is follows it, to a local client that asked: 0x40 in its tag, and after its body the number (varint) of an Author said before. Number 0 is the client itself, said ahead of all else and again
 whenever the roster changes. When the roster changes whose anything is, all that is watched is sent again, under new numbers.
@@ -683,20 +689,40 @@ Nothing else that it carries may it drop.
 
 A relay whose connection to a device says nothing of what is yet to be delivered (relay/src's WebSocket: a Worker's says nothing of
 what it buffers; relay/rivet's, which the engine carries) cannot take a device's word for what came: Took is a count anyone can
-claim. So it says where it is in the session's stream by Marks: as it begins a frame for the device, or hands on what it made, once 64 KiB or
-more have been made since its last Mark, it first makes a Mark with a token drawn at random, and holds at most 16 unanswered. A Mark echoed proves that all
-before it was taken in, for only what came holds the token. The relay hands its connection no more than 512 KiB beyond the end of the
-last Mark echoed, or, should one frame take it past that before a Mark, up to the first Mark after; the rest waits in the session,
-where the 256 KiB for signals, and what holds Live and calls, see it. Its window for the device's cells is at most 448 KiB, whatever
-the device's Took. It ends the session of a device whose Hello does not say 64 *denied*; it keeps at most four sessions of one device
-at once, ending the oldest *denied* for a fifth; and it lets a session go once, between one message it takes in and the next, more than 2 MiB waits for it. Presence is a state, not a log: to a device for which more than 16 KiB waits, the relay sends it once less does,
-as it then is. So a member, whatever it says, makes a relay hold for one of its sessions at most 512 KiB handed (or one frame more)
-and 2 MiB waiting, with what any one message the relay takes in adds, and for itself four times that; and a relay keeps
-at most 256 connections a space. relay/rivet's front, the only part that sees a device's TCP connection, keeps
-reading from the engine for each and lets a device go once more than 640 KiB waits there for it, its kernel's send buffer asked to be
-256 KiB, so neither the engine nor the actor's envoy queues for a device that does not read; a Worker's isolate, which other spaces'
-Durable Objects may share, holds no more than the bound above for any session. A device far from a relay is thereby sent at most
-512 KiB a round trip: 5 MiB/s at 100 ms.
+claim. So it says where it is in the session's stream by Marks: once 32 KiB or more have been made since its last Mark, and after
+each Part, it makes a Mark with a token drawn at random. A Mark echoed proves that all before it was taken in, for only what came
+holds the token; its echo stands for every Mark before it too. A frame longer than 32 KiB it hands as Parts (§8), so no frame is
+handed past what is allowed: a roster, at most 4 MiB, is made into Parts as it is handed, from the one copy the relay keeps for all
+its sessions, and a newer roster takes the place of one not yet begun.
+
+The relay hands its connection no more than its **allowance** beyond the end of the last Mark echoed; the rest waits in the session,
+where the 256 KiB for signals, and what holds Live and calls, see it. An allowance begins at 128 KiB and doubles, to at most 8 MiB,
+when a whole allowance is echoed within two round trips of the last time it was (the round trip being the least timed from a Mark
+handed to its echo), so a device far off is soon sent what the way carries; it halves, to no less than 128 KiB, when the oldest Mark
+not echoed is later than four round trips, or a second if that is more, and is 128 KiB again after two seconds with nothing echoed. A session whose
+oldest Mark handed has gone 20 seconds without its echo is ended, which lets go of what the platform buffers for it. What a session
+is allowed, or holds handed and waiting, beyond 192 KiB, and the rosters kept for sessions, are drawn from a **budget** the relay
+keeps for all its sessions, 32 MiB unless HAND_BUDGET says otherwise: an allowance grows only by what is left of it, and while the
+sessions draw more than it, the one furthest past its allowance is ended without a word. A session is ended too once, between one
+message the relay takes in and the next, more than 2 MiB beyond its allowance waits for it, one frame waiting as Parts not counted.
+The relay's window for the device's cells is its allowance and 64 KiB at most, whatever the device's Took.
+
+It ends with *version* the session of a device whose Hello does not say 64. A node built before Marks, as zspd and the web node of
+v0.1.0 were (their Hello says 16, not 64), is thus turned away by such a relay, and tries again later, as after *denied*, saying in
+its log that the session ended for its version; a node since warns of it once. Nothing else is changed: local clients, sessions
+direct between devices and calls sessions have no Marks, and the version stays 1, for a new one would end them too. A relay keeps
+at most four sessions of one device at once, ending the oldest *denied* for a fifth. Presence is a state, not a log: to a device for
+which more than 16 KiB waits, the relay sends it once less does, as it then is.
+
+So whatever its members say, a relay holds for all a space's sessions at most its budget and 192 KiB a session (128 KiB handed,
+64 KiB waiting), with what any one message it takes in adds and one long frame a session waiting as Parts: 32 MiB + 192 KiB ×
+sessions, under 80 MiB for the 256 connections it keeps at most a space. That holds for each Durable Object, whose isolate other
+spaces' Durable Objects may share, and for each relay/rivet actor. relay/rivet's front, the only part that sees a device's TCP
+connection, keeps reading from the engine for each and lets a device go once more waits there for it than the greatest allowance
+and 192 KiB (8.19 MiB), or more than 192 KiB while what it holds for all devices passes 256 MiB; it leaves the kernel to size the
+socket's buffers. So neither the engine nor the actor's envoy queues for a device that does not read, and the front holds at most
+256 MiB and 8.19 MiB a device. Some 15 MiB synced through a relay on one machine, 100 ms from the device, at 4.7 MiB/s by a Durable
+Object and 3.5 by an actor, against 1.0 with the allowance held to 128 KiB; 300 ms away, at 3.1 and 3.4 against 0.4.
 
 While every other device present at a relay is a full replica with a settled direct session, a device may end its watches there (it goes on sending), and must
 watch afresh when that ceases to be so.
