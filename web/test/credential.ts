@@ -21,9 +21,11 @@ const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 interface Seen {
   made: number;
   cutShort: number;
+  dials: number[];
+  ends: (number | undefined)[];
 }
 function sockets(how: "refused" | "silent", latency: number): { Socket: typeof WebSocket; seen: Seen } {
-  const seen: Seen = { made: 0, cutShort: 0 };
+  const seen: Seen = { made: 0, cutShort: 0, dials: [], ends: [] };
   class Socket extends EventTarget {
     readyState = 0;
     binaryType = "arraybuffer";
@@ -32,22 +34,45 @@ function sockets(how: "refused" | "silent", latency: number): { Socket: typeof W
     onclose: ((e: Event) => void) | null = null;
     onerror: ((e: Event) => void) | null = null;
     onmessage: ((e: MessageEvent) => void) | null = null;
+    #at: number;
     constructor(_url: string) {
       super();
       seen.made++;
+      this.#at = seen.dials.push(performance.now()) - 1;
       setTimeout(() => {
         if (this.readyState !== 0) return;
-        if (how === "refused") (this.readyState = 3), this.onclose?.(new Event("close"));
+        if (how === "refused") (this.readyState = 3), (seen.ends[this.#at] = performance.now()), this.onclose?.(new Event("close"));
         else (this.readyState = 1), this.onopen?.(new Event("open"));
       }, latency);
     }
     send(): void {}
     close(): void {
       if (this.readyState === 0) seen.cutShort++;
+      seen.ends[this.#at] ??= performance.now();
       this.readyState = 3;
     }
   }
   return { Socket: Socket as unknown as typeof WebSocket, seen };
+}
+
+function unspaced(seen: Seen, changed: number[], late: number): string[] {
+  const wrong: string[] = [];
+  for (let k = 0; k + 1 < seen.dials.length; k++) {
+    const dialled = seen.dials[k], next = seen.dials[k + 1], ended = seen.ends[k];
+    if (ended === undefined || ended > next) {
+      wrong.push(`dial ${k + 2} made while dial ${k + 1} was still open`);
+      continue;
+    }
+    const wait = 200 * 2 ** Math.min(k, 8);
+    if (next - ended >= wait) continue;
+    const given = changed.some((at) => at > dialled && at <= next);
+    if (given && next - dialled + late >= 1000) continue;
+    wrong.push(
+      `dial ${k + 2} made ${(next - ended).toFixed(0)} ms after dial ${k + 1} ended, its wait ${wait} ms` +
+        (given ? `, and ${(next - dialled).toFixed(0)} ms after dial ${k + 1} was made, for a credential given between, a timer beside it ${late.toFixed(0)} ms late at worst` : ""),
+    );
+  }
+  return wrong;
 }
 
 async function device(Socket: typeof WebSocket): Promise<Node> {
@@ -64,7 +89,8 @@ await test(async () => {
   const before = seen.made;
   for (let i = 0; i < 10; i++) node.setCredential("first"), await sleep(20);
   const dialled = seen.made - before;
-  assert(dialled <= 1, `the same credential given 10 times in 200 ms dialled ${dialled} times`);
+  const wrong = unspaced(seen, [], 0);
+  assert.deepEqual(wrong, [], `the same credential given 10 times dialled past a refusing relay's backoff`);
   await node.close();
   console.log(`ok   the same credential given 10 times in 200 ms, its relay refusing it, dials ${dialled} more times`);
 });
@@ -72,12 +98,15 @@ await test(async () => {
 await test(async () => {
   const { Socket, seen } = sockets("silent", 80);
   const node = await device(Socket);
+  const control = ticker();
   await sleep(200);
   const before = seen.made;
-  for (let i = 0; i < 25; i++) node.setCredential(`changed ${i}`), await sleep(40);
+  const changed: number[] = [];
+  for (let i = 0; i < 25; i++) changed.push(performance.now()), node.setCredential(`changed ${i}`), await sleep(40);
   const dialled = seen.made - before;
+  const wrong = unspaced(seen, changed, control.stop());
   assert.equal(seen.cutShort, 0, `${seen.cutShort} of ${seen.made} dials cut short as the credential changed`);
-  assert(dialled <= 1, `a credential changed 25 times in a second dialled ${dialled} times`);
+  assert.deepEqual(wrong, [], `a credential changed 25 times, its relay slow to answer, dialled out of turn`);
   await node.close();
   console.log(`ok   a credential changed every 40 ms, its relay slow to answer, dials ${dialled} more times and cuts short none`);
 });
@@ -85,27 +114,30 @@ await test(async () => {
 await test(async () => {
   const { Socket, seen } = sockets("refused", 0);
   const node = await device(Socket);
+  const control = ticker();
   for (let i = 0; i < 100 && seen.made < 3; i++) await sleep(20);
   const before = seen.made;
-  for (let i = 0; i < 10; i++) node.setCredential(`another ${i}`), await sleep(20);
+  const changed: number[] = [];
+  for (let i = 0; i < 10; i++) changed.push(performance.now()), node.setCredential(`another ${i}`), await sleep(20);
   const dialled = seen.made - before;
-  assert(dialled <= 1, `a credential changed 10 times in 200 ms dialled ${dialled} times`);
+  const wrong = unspaced(seen, changed, control.stop());
+  assert.deepEqual(wrong, [], `a credential changed 10 times dialled past a refusing relay's backoff and a second after the dial before`);
   await node.close();
   console.log(`ok   a credential changed 10 times in 200 ms, its relay refusing it, dials ${dialled} more times`);
 });
 await test(async () => {
   const { Socket, seen } = sockets("refused", 0);
   const node = await device(Socket);
-  for (let i = 0; i < 300 && seen.made < 5; i++) await sleep(20);
-  const last = performance.now();
-  const before = seen.made;
-  await sleep(1200);
+  for (const t = performance.now(); seen.ends[4] === undefined && performance.now() - t < 20000; ) await sleep(20);
+  const refused = seen.ends[4];
+  assert(refused !== undefined, "not refused a fifth time in 20 s");
+  while (performance.now() - refused < 1200) await sleep(20);
   for (let i = 0; i < 10; i++) node.setCredential("first"), await sleep(20);
   await sleep(500);
-  const dialled = seen.made - before;
-  assert.equal(dialled, 0, `the same credential given 10 times, ${(performance.now() - last).toFixed(0)} ms into a wait of 3 s or more, dialled ${dialled} times`);
+  const wrong = unspaced(seen, [], 0);
+  assert.deepEqual(wrong, [], `the same credential given 10 times, ${(performance.now() - refused).toFixed(0)} ms into a wait of 3 s or more, dialled past it`);
   await node.close();
-  console.log("ok   the same credential given 10 times well into a long wait after refusals dials nothing");
+  console.log(`ok   the same credential given 10 times well into a long wait after refusals dials ${seen.made - 5} times, as its wait allows`);
 });
 
 await test(async () => {
