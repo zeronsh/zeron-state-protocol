@@ -105,6 +105,13 @@ export class Chrome {
         this.#sessions.get(m.sessionId)?.(m.method, m.params);
       }
     };
+    const gone = () => {
+      const waiting = [...this.#waiting.values()];
+      this.#waiting.clear();
+      for (const w of waiting) w.reject(new Error("Chrome has gone"));
+    };
+    ws.addEventListener("close", gone);
+    p.once("exit", gone);
   }
 
   static async launch(options: { throttled?: boolean; flags?: string[] } = {}): Promise<Chrome> {

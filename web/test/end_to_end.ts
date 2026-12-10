@@ -6,7 +6,7 @@ import { Client, columns, type Answer, type Host, type State } from "../src/clie
 import { where as w } from "../src/ask.ts";
 import type { Connect, Wire } from "../src/node.ts";
 import { open } from "../src/nodejs.ts";
-import { live } from "./live.ts";
+import { holdable, live } from "./live.ts";
 import { mirrorSuite } from "./mirror.ts";
 import { cloud, eventually, exists, expectEqual, node, relayKeeps, stopAll, cleanUp, proxy, TMP, token, zspd, zspdConnect } from "./procs.ts";
 
@@ -55,6 +55,7 @@ async function space(
   expectEqual(zspd("scope", owner, "signed"), "2");
   const pipes = new Pipes();
   const clients: Client[] = [];
+  const aTimers = holdable();
   const closers: (() => Promise<void>)[] = [];
   let ownerNode: Awaited<ReturnType<typeof node>> | undefined;
   if (sides[0] !== "zspd") {
@@ -88,13 +89,13 @@ async function space(
     if (i === 1) zspd("admit", owner, key, "2", "vouch");
     else if (kind !== "zspd") zspd("admit", owner, key, "2");
     zspd("subject", owner, key, subject);
-    clients.push(new Client({ connect: pipes.wrap(connect), credential, linger: 200, ...(i === 0 && firstAfter ? { after: firstAfter } : {}) }));
+    clients.push(new Client({ connect: pipes.wrap(connect), credential, linger: 200, ...(i === 0 ? { after: firstAfter ?? aTimers.after } : {}) }));
   }
   if (noReader) {
     await eventually("both may write", () => clients[0].may(2, "write") && clients[1].may(2, "write"));
     ownerNode?.p.kill();
   }
-  return { a: clients[0], b: clients[1], breakPipes: () => pipes.break(), close: () => Promise.all(closers.map((f) => f())) };
+  return { a: clients[0], b: clients[1], aTimers, breakPipes: () => pipes.break(), close: () => Promise.all(closers.map((f) => f())) };
 }
 
 const ROWS = 2000;
@@ -235,9 +236,10 @@ const tests: Record<string, () => Promise<void>> = {
     const b = await node("run", dir);
     await eventually("it hears who belongs", () => exists(join(dir, sid, "roster")));
     const pipes = new Pipes();
-    const ca = new Client({ connect: pipes.wrap(a.connect), linger: 200 });
+    const aTimers = holdable();
+    const ca = new Client({ connect: pipes.wrap(a.connect), linger: 200, after: aTimers.after });
     const cb = new Client({ connect: pipes.wrap(zspdConnect(b.address)), credential: token(dir), linger: 200 });
-    await live({ a: ca, b: cb, breakPipes: () => pipes.break(), say: () => {} });
+    await live({ a: ca, b: cb, aTimers, breakPipes: () => pipes.break(), say: () => {} });
     const members = await a.members();
     expectEqual(members.length, 2);
     const them = members.find((m) => m.key === bob)!;

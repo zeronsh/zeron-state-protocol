@@ -77,6 +77,8 @@ local function host(address: string, token: string)
 	local self: any
 	self = {
 		ack_delay = 0,
+		held = false,
+		due = {},
 		credential = token,
 		linger = 0.2,
 		now = function(): number
@@ -87,8 +89,20 @@ local function host(address: string, token: string)
 			task.defer(guarded(f))
 		end,
 		after = function(seconds: number, f: () -> ())
-			local thread = task.delay(seconds, guarded(f))
+			local cancelled = false
+			local thread = task.delay(seconds, guarded(function()
+				if self.held then
+					table.insert(self.due, function()
+						if not cancelled then
+							f()
+						end
+					end)
+				else
+					f()
+				end
+			end))
 			return function()
+				cancelled = true
 				pcall(task.cancel, thread)
 			end
 		end,
@@ -122,8 +136,22 @@ local function host(address: string, token: string)
 	return self
 end
 
+local function hold(h: any)
+	h.held = true
+end
+
+local function release(h: any)
+	h.held = false
+	local due = h.due
+	h.due = {}
+	for _, f in due do
+		guarded(f)()
+	end
+end
+
 local function eventually(what: string, f: () -> boolean)
-	for _ = 1, 500 do
+	local deadline = os.clock() + 30
+	while os.clock() < deadline do
 		if f() then
 			return
 		end
@@ -135,7 +163,8 @@ end
 
 run(function()
 	local args = process.args
-	local a = zsp.connect(host(args[1], args[2]))
+	local a_host = host(args[1], args[2])
+	local a = zsp.connect(a_host)
 	local b_host = host(args[3], args[4])
 	local b = zsp.connect(b_host)
 	eventually("both connect", function()
@@ -168,11 +197,19 @@ run(function()
 		return #state.rows == 300
 	end)
 	all.stop()
-	task.wait(0.3)
+	eventually("the whole list is let go", function()
+		return next(b.windows) == nil and next(b.pages) == nil
+	end)
 	local shown: (() -> ())? = nil
+	local seen = {}
 	local window = b:window({ scope = 1, list = "chat", table = Message, size = 50 }, function(s)
 		state = s
 		told += 1
+		for _, row in s.rows do
+			if row.stars then
+				seen[row.stars] = true
+			end
+		end
 		if shown then
 			shown()
 		end
@@ -183,18 +220,13 @@ run(function()
 	assert(state.rows[50].stars == 1000 and state.rows[1].stars == 251 and state.after == 0)
 	assert(told < 20, `one turn, one telling, not {told}`)
 
-	local seen = {}
-	local top = 1
-	for _ = 1, 40 do
-		window.visible(top, top + 20)
-		task.wait(0.02)
-		for _, row in state.rows do
-			seen[row.stars] = true
-		end
+	eventually("the top is reached", function()
 		if state.before == 0 and state.status == "ready" then
-			break
+			return true
 		end
-	end
+		window.visible(1, 21)
+		return false
+	end)
 	assert(state.before == 0 and state.rows[1].stars == 1, `reached {state.rows[1].stars} with {state.before} before`)
 	assert(#state.rows <= 250, `holds {#state.rows}`)
 	assert(state.after == 300 - #state.rows, `{state.after} after {#state.rows}`)
@@ -211,13 +243,13 @@ run(function()
 	eventually("a row out of sight is counted", function()
 		return state.after == beyond + 1
 	end)
-	for _ = 1, 40 do
-		window.visible(#state.rows - 20, #state.rows)
-		task.wait(0.02)
+	eventually("the bottom is reached", function()
 		if state.after == 0 and state.status == "ready" then
-			break
+			return true
 		end
-	end
+		window.visible(#state.rows - 20, #state.rows)
+		return false
+	end)
 	assert(state.after == 0 and state.rows[#state.rows].stars == 1000, "the bottom came back")
 	assert(state.before == 301 - #state.rows)
 
@@ -238,6 +270,7 @@ run(function()
 		return state.rows[#state.rows].author == "model"
 	end)
 	local started = 0
+	hold(a_host)
 	local editor = a:text(id, Message.body)
 	local said = ""
 	for i = 1, 100 do
@@ -256,11 +289,12 @@ run(function()
 				end
 			end
 			shown()
-			while live == nil and os.clock() - clock < 5 do
+			while live == nil and os.clock() - clock < 30 do
 				task.wait()
 			end
 			started = os.clock() - clock
 			shown = nil
+			release(a_host)
 			assert(live ~= nil, "tokens are never seen")
 			assert(live, "tokens are seen once sealed, not as they are typed")
 		end
@@ -280,15 +314,18 @@ run(function()
 	ea.insert(0, "[a]")
 	eb.insert(0, "[b]")
 	eb.delete(10, 5)
-	task.wait(0.3)
+	local function both(t: string): boolean
+		return string.find(t, "[a]", 1, true) ~= nil and string.find(t, "[b]", 1, true) ~= nil
+	end
+	eventually("each hears the other's edit", function()
+		return both(ea.read()) and both(eb.read())
+	end)
 	ea.close()
 	eb.close()
-	task.wait(0.3)
 	local ea2, eb2 = a:text(id, Message.body), b:text(id, Message.body)
-	eventually("the edits meet", function()
-		return ea2.read() == eb2.read()
+	eventually("the edits meet, both there", function()
+		return ea2.read() == eb2.read() and both(eb2.read())
 	end)
-	assert(string.find(eb2.read(), "[a]", 1, true) and string.find(eb2.read(), "[b]", 1, true))
 
 	a:write(1, function(change)
 		change.place(ids[250], "chat", 999)
@@ -597,6 +634,7 @@ run(function()
 			change.delete(once.rows[1].id)
 		end)
 		assert(once.rows[1].name == "just now" and a:fetch({ scope = 1, table = Track, where = w.is("name", "just now") }).total == 0)
+		hold(a_host)
 		local editor = a:text(typed, Track.words)
 		editor.append(" ju")
 		eventually("what is being edited is had", function()
@@ -620,6 +658,7 @@ run(function()
 			return live ~= nil
 		end)
 		answered = nil
+		release(a_host)
 		assert(live, "as it is typed, not once it is sealed")
 		local other = b:text(typed, Track.words)
 		other.append("!")

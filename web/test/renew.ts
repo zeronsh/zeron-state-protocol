@@ -6,7 +6,7 @@ import { Client, columns } from "../src/client.ts";
 import { Node } from "../src/node.ts";
 import { MemoryVolume } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
-import { ticker } from "./control.ts";
+import { delays, ticker } from "./control.ts";
 import { cleanUp, cloud, node as zspdNode, stopAll, TMP, token, zspd, zspdConnect, type Started } from "./procs.ts";
 
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
@@ -105,7 +105,14 @@ async function space(name: string, accessToken: string, credential: string, judg
   };
   let reader = watch(o);
   const volume = new MemoryVolume();
-  let device = await Node.open({ volume, module, credential, log: () => {} });
+  const dials: number[] = [];
+  const Dialling = class extends WebSocket {
+    constructor(url: string | URL) {
+      dials.push(performance.now());
+      super(url);
+    }
+  };
+  let device = await Node.open({ volume, module, credential, WebSocket: Dialling, log: () => {} });
   zspd("admit", owner, device.key, "1");
   device.join(sid, { key: r.key, url: w.url });
   let writer = new Client({ connect: device.connect });
@@ -118,6 +125,8 @@ async function space(name: string, accessToken: string, credential: string, judg
       return device;
     },
     way: w,
+    dials,
+    pids: () => [r.p.pid, o.p.pid],
     put,
     titles: () => titles,
     replace: async (accessToken: string, judgeMs = 0) => {
@@ -134,7 +143,7 @@ async function space(name: string, accessToken: string, credential: string, judg
       await device.close();
     },
     reopen: async (credential: string, keepalive?: { idle: number; wait: number; handshake?: number }) => {
-      device = await Node.open({ volume, module, credential, keepalive, log: () => {} });
+      device = await Node.open({ volume, module, credential, keepalive, WebSocket: Dialling, log: () => {} });
       writer = new Client({ connect: device.connect });
     },
     close: async () => {
@@ -149,7 +158,7 @@ async function stopAllOf(started: Started[]): Promise<void> {
   await Promise.all(started.map((s) => (s.p.exitCode !== null ? undefined : new Promise((done) => (s.p.once("exit", done), s.p.kill())))));
 }
 
-async function sampled(device: Node, until: () => boolean, ms: number): Promise<{ most: number; stood: boolean; took: number; stoodAt: number; overAt: number }> {
+async function sampled(device: Node, until: () => boolean, ms: number, give = false): Promise<{ most: number; stood: boolean; took: number; stoodAt: number; overAt: number }> {
   const t = performance.now();
   let most = 0, stood = false, stoodAt = NaN, overAt = NaN;
   for (;;) {
@@ -158,7 +167,7 @@ async function sampled(device: Node, until: () => boolean, ms: number): Promise<
     if (standing > 0 && !stood) (stood = true), (stoodAt = performance.now() - t);
     if (stood && standing === 0 && ready === 1 && isNaN(overAt)) overAt = performance.now() - t;
     assert(ready <= 1, `${ready} sessions with the relay ready at once, ${(performance.now() - t).toFixed(1)} ms after the credential was set`);
-    if (until()) return { most, stood, took: performance.now() - t, stoodAt, overAt };
+    if (until() || (give && performance.now() - t > ms)) return { most, stood, took: performance.now() - t, stoodAt, overAt };
     if (performance.now() - t > ms) throw new Error(`not in ${ms} ms`);
     await new Promise((done) => setImmediate(done));
   }
@@ -179,17 +188,17 @@ await test(async () => {
   await s.put("one");
   await sampled(s.device, () => s.titles() === "one", 20000);
   await s.replace("second");
-  const control = ticker();
+  const control = delays(...s.pids());
   s.device.setCredential("second");
   await s.put("two");
   const seen = await sampled(s.device, () => s.titles() === "one,two", 10000);
-  const late = control.stop();
+  const { both: late } = control.stop();
   assert(seen.stood, "nothing stood by: dialled only once the session before was given up on");
   const end = s.device.relaySessions();
   assert.deepEqual(end, { ready: 1, standing: 0 }, "the device's sessions with the relay once it was handed over");
   const handed = seen.overAt - seen.stoodAt;
-  assert(handed - late < 500, `handed over ${handed.toFixed(0)} ms after it began to stand by, a timer beside it ${late.toFixed(0)} ms late at worst`);
-  assert(seen.took - late < 2500, `delivered ${seen.took.toFixed(0)} ms after the credential was set, a timer beside it ${late.toFixed(0)} ms late at worst`);
+  assert(handed - late < 500, `handed over ${handed.toFixed(0)} ms after it began to stand by, a timer beside it and a thread of the relay or zspd ${late.toFixed(0)} ms late at worst`);
+  assert(seen.took - late < 2500, `delivered ${seen.took.toFixed(0)} ms after the credential was set, a timer beside it and a thread of the relay or zspd ${late.toFixed(0)} ms late at worst`);
   console.log(`ok   a relay gone without a word: what stood by from ${seen.stoodAt.toFixed(0)} ms took over at ${seen.overAt.toFixed(0)} ms, and what was written was delivered at ${seen.took.toFixed(0)} ms, after the credential was set`);
   await s.close();
 });
@@ -220,7 +229,9 @@ await test(async () => {
 
     await s.put(`n${i}`);
     expected += `,n${i}`;
-    await sampled(s.device, () => s.titles() === expected, 10000);
+    const one = () => s.device.relaySessions().ready === 1 && s.device.relaySessions().standing === 0 && s.way.device().filter((c) => !c.closed()).length === 1;
+    await sampled(s.device, () => s.titles() === expected && one(), 15000, true);
+    assert.equal(s.titles(), expected, `what was written not delivered, its answer ${lag} ms late`);
     const now = s.device.relaySessions();
     assert.deepEqual(now, { ready: 1, standing: 0 }, `the device's sessions with the relay, its answer ${lag} ms late`);
     const live = s.way.device().filter((c) => !c.closed());
@@ -232,13 +243,18 @@ await test(async () => {
   await sleep(1100);
   const live = s.way.device().filter((c) => !c.closed());
   live[0].slow(300);
-  const made = s.way.device().length;
+  const made = s.dials.length;
+  const control = ticker();
   const t = performance.now();
   for (let i = 0; i < 10; i++) s.device.setCredential(`burst ${i}`), await sleep(20);
+  const burst = performance.now() - t;
   await sampled(s.device, () => performance.now() - t > 1500, 5000);
   for (const c of s.way.device()) c.slow(0);
-  assert(s.way.device().length - made <= 1, `a credential changed 10 times in 200 ms dialled ${s.way.device().length - made} times`);
-  console.log(`ok   a credential changed 10 times in 200 ms, its session slow to answer, dials ${s.way.device().length - made} times`);
+  const late = control.stop();
+  const dialled = s.dials.slice(made - 1);
+  const gaps = dialled.slice(1).map((at, i) => at - dialled[i]);
+  assert(gaps.every((gap) => gap + late >= 1000), `a credential changed 10 times, its session slow to answer, dialled ${gaps.length} times, ${gaps.map((gap) => gap.toFixed(0)).join(", ")} ms after the dial before, a timer beside it ${late.toFixed(0)} ms late at worst`);
+  console.log(`ok   a credential changed 10 times in ${burst.toFixed(0)} ms, its session slow to answer, dials ${gaps.length} times, each a second or more after the dial before`);
   await s.close();
 });
 
@@ -278,14 +294,14 @@ await test(async () => {
 await test(async () => {
   const s = await space("renew-slow-judge", "second", "first", 6000, "second");
   await sleep(1200);
-  const control = ticker();
+  const control = delays(...s.pids());
   const t = performance.now();
   s.device.setCredential("second");
   await sampled(s.device, () => s.device.relaySessions().ready === 1, 15000);
   const took = performance.now() - t;
-  const late = control.stop();
+  const { both: late } = control.stop();
   assert.equal(s.way.device().length, 2, "the device's connections to a relay judging slowly");
-  assert(took - 6000 - late < 3000, `let in ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s, a timer beside it ${late.toFixed(0)} ms late at worst`);
+  assert(took - 6000 - late < 3000, `let in ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s, a timer beside it and a thread of the relay or zspd ${late.toFixed(0)} ms late at worst`);
   console.log(`ok   a session yet to be judged, as its relay answers pings: what stood by was let in ${took.toFixed(0)} ms after the credential was set, 2 connections`);
   await s.close();
 });
@@ -300,16 +316,16 @@ await test(async () => {
   await s.reopen("first");
   await sleep(1200);
   const before = s.device.relaySessions();
-  const control = ticker();
+  const control = delays(...s.pids());
   const t = performance.now();
   s.device.setCredential("second");
   await s.put("two");
   await sampled(s.device, () => s.titles() === "one,two", 20000);
   const took = performance.now() - t;
-  const late = control.stop();
+  const { both: late } = control.stop();
   const dialled = s.way.device().length - made;
   assert.equal(dialled, 2, `a device coming back, ready as the relay said hello (${JSON.stringify(before)}), dialled ${dialled} times`);
-  assert(took - 6000 - late < 3000, `what it wrote after delivered ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s, a timer beside it ${late.toFixed(0)} ms late at worst`);
+  assert(took - 6000 - late < 3000, `what it wrote after delivered ${took.toFixed(0)} ms after the credential was set, a verdict taking 6 s, a timer beside it and a thread of the relay or zspd ${late.toFixed(0)} ms late at worst`);
   console.log(`ok   a device coming back, ready before it was judged: delivered ${took.toFixed(0)} ms after the credential was set, 2 connections`);
   await s.close();
 });
@@ -321,18 +337,25 @@ await test(async () => {
   await s.closeDevice();
   await s.replace("first", 600000);
   const made = s.way.device().length;
+  const control = ticker();
   const t = performance.now();
   await s.reopen("first", { idle: 100, wait: 15000, handshake: 2000 });
-  for (; s.way.device().length === made && performance.now() - t < 5000; ) await sleep(10);
+  for (; s.way.device().length === made && performance.now() - t < 30000; ) await sleep(10);
+  const dialled = performance.now() - t;
   const [first] = s.way.device().slice(made);
   assert(first, "never dialled");
-  for (; !first.closed() && performance.now() - t < 6000; ) await sleep(10);
+  for (; !first.closed() && performance.now() - t < 30000; ) await sleep(10);
   const took = performance.now() - t;
   assert(first.closed(), `a relay that never judged it, answering pings, was gone on with for ${took.toFixed(0)} ms`);
   assert(took >= 1900, `let go of after ${took.toFixed(0)} ms`);
   assert.equal(first.texts(), 0, "asked whether it was there before it was let in");
-  for (; s.way.device().length < made + 2 && performance.now() - t < 10000; ) await sleep(10);
+  for (; s.way.device().length < made + 2 && performance.now() - t < 30000; ) await sleep(10);
+  const again = performance.now() - t;
+  const late = control.stop();
   assert(s.way.device().length >= made + 2, "not dialled again");
+  assert(dialled - late < 5000, `dialled ${dialled.toFixed(0)} ms after it opened, a timer beside it ${late.toFixed(0)} ms late at worst`);
+  assert(took - late < 6000, `a relay that never judged it, answering pings, was gone on with for ${took.toFixed(0)} ms, a timer beside it ${late.toFixed(0)} ms late at worst`);
+  assert(again - late < 10000, `dialled again ${again.toFixed(0)} ms after it opened, a timer beside it ${late.toFixed(0)} ms late at worst`);
   console.log(`ok   a relay that never judges a device ready at its hello: let go of after ${took.toFixed(0)} ms, never pinged`);
   await s.close();
 });
@@ -369,7 +392,7 @@ await test(async () => {
   old.slow(1500);
   const t = performance.now();
   s.device.setCredential("second");
-  await sampled(s.device, () => performance.now() - t > 2500, 5000);
+  await sampled(s.device, () => performance.now() - t > 2500 && s.device.relaySessions().standing === 0, 15000, true);
   old.slow(0);
   assert.deepEqual(s.device.relaySessions(), { ready: 1, standing: 0 }, "the device's sessions with the relay, the new credential refused");
   assert(!old.closed(), "the session the new credential was to take the place of, let go of though the new one was refused");

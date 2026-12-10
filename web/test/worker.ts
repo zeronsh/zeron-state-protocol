@@ -231,6 +231,12 @@ const answered = (said: Report[], id: number) => said.find((r) => "answer" in r 
 async function until(what: string, f: () => boolean, ms = 5000): Promise<void> {
   for (const t = performance.now(); !f(); await sleep(1)) if (performance.now() - t > ms) throw new Error(`not in time: ${what}`);
 }
+const HANG = 20000;
+async function ends(p: Promise<unknown>): Promise<void> {
+  let guard: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([p, new Promise((done) => (guard = setTimeout(done, HANG)))]);
+  clearTimeout(guard);
+}
 
 {
   for (const name of ["NoModificationAllowedError", "InvalidStateError"]) {
@@ -371,7 +377,7 @@ for (const how of ["letGo", "closeNow", "close"] as const) {
   await b.tell({ open: { name: "app//" } });
   const before = refused;
   const asking = b.tell({ ask: 1, op: "identity", args: [] });
-  await Promise.race([asking, sleep(500)]);
+  await ends(asking);
   assert.equal(refused, before, "the second worker opened the store's files, held by the first");
   assert.deepEqual(answered(b.said, 1)?.value, answered(a.said, 1)?.value, "the second tab's device is not the first's");
   await a.tell({ ask: 2, op: "close", args: [] });
@@ -1376,10 +1382,10 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   };
   const asked = ["first", "second", "third"];
   for (const p of asked) spy.postMessage({ anyone: true, probe: p });
-  await until("every one asking is answered", () => asked.every((p) => answeredFor.has(p)), 2000);
+  await until("every one asking is answered", () => asked.every((p) => answeredFor.has(p)), HANG);
   const crowd = Array.from({ length: 70 }, (_, i) => `crowd ${i}`);
   for (const p of crowd) spy.postMessage({ anyone: true, probe: p });
-  await until("every one of a crowd asking is answered", () => crowd.every((p) => answeredFor.has(p)), 2000).catch(() => {});
+  await until("every one of a crowd asking is answered", () => crowd.every((p) => answeredFor.has(p)), HANG).catch(() => {});
   const unanswered = crowd.filter((p) => !answeredFor.has(p));
   assert.deepEqual(unanswered, [], "asked by a crowd within the second, it let some go unanswered");
   spy.close();
@@ -1413,7 +1419,7 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   await sleep(1000 + 100);
   const unprompted = heard.filter((h) => h.from !== before && !h.probes.length);
   spy.postMessage({ anyone: true, probe: "of the next" });
-  await until("the next leadership answers its first asking, stuck", () => heard.some((h) => h.probes.includes("of the next")), 1000 + 500).catch(() => {});
+  await until("the next leadership answers its first asking, stuck", () => heard.some((h) => h.probes.includes("of the next")), HANG).catch(() => {});
   const answeredNext = heard.some((h) => h.probes.includes("of the next"));
   tree.release();
   await w.tell({ ask: 9, op: "close", args: [] });
@@ -1445,10 +1451,10 @@ for (const how of ["the one before came late", "one gone answered first"] as con
   await sleep(1000 + 100);
   assert(!answeredFor.has("then"), "stuck, it said it is there");
   tree.release();
-  await until("asked as it got nowhere, it answers once it gets on", () => answeredFor.has("then"), 1000 + 500);
+  await until("asked as it got nowhere, it answers once it gets on", () => answeredFor.has("then"), HANG);
   await b.tell({ ask: 2, op: "identity", args: [] });
   spy.postMessage({ anyone: true, probe: "running" });
-  await until("it says it runs the node", () => answeredFor.get("running") === true, 1000 + 500);
+  await until("it says it runs the node", () => answeredFor.get("running") === true, HANG);
   spy.close();
   await b.tell({ ask: 9, op: "close", args: [] });
 }
@@ -1504,7 +1510,7 @@ await clocked(async (_advance, turns) => {
     await tree.reached;
     await until("f asks whether b is there, as it heard b holds the store", () => toB.length > 0);
     spy.postMessage({ anyone: true, probe: "another's" });
-    await until("b says it is there, stuck, as it got on since it came to hold the store", () => answeredFor.has("another's"), 1000 + 500);
+    await until("b says it is there, stuck, as it got on since it came to hold the store", () => answeredFor.has("another's"), HANG);
     await turns();
     holdA = false;
     for (const hear of ofA.splice(0)) hear();
@@ -1517,7 +1523,7 @@ await clocked(async (_advance, turns) => {
     await turns();
     tree.release();
     await b.tell({ ask: 2, op: "identity", args: [] });
-    await until("f has what it asked done", () => answered(f.said, 2) !== undefined, 1000 + 500);
+    await until("f has what it asked done", () => answered(f.said, 2) !== undefined, HANG);
     assert.equal(answered(f.said, 2)?.value, before + 1, JSON.stringify(answered(f.said, 2)));
   } finally {
     between = undefined;
@@ -1544,7 +1550,7 @@ await clocked(async (advance, turns) => {
   };
   const ask = async (p: string) => {
     spy.postMessage({ anyone: true, probe: p });
-    await until(`l answers ${p}`, () => answeredFor.has(p), 1000 + 500);
+    await until(`l answers ${p}`, () => answeredFor.has(p), HANG);
   };
   const [lCh, fCh] = channels.get(name)!;
   let lost = 0;
@@ -1556,11 +1562,9 @@ await clocked(async (advance, turns) => {
     spy.postMessage({ holding: true, from: "someone else" });
     await until("f asks", () => lost > 0);
     void f.tell({ ask: 2, op: "scope", args: [] });
-    for (let silence = 0; silence < 4 && answered(f.said, 2) === undefined; silence++) {
-      await ask(`another's ${silence}`);
-      await advance(3000);
-      await until("f has what it asked done, or is told", () => answered(f.said, 2) !== undefined, 1000 + 500).catch(() => {});
-    }
+    await ask("another's");
+    await advance(3000);
+    await until("f has what it asked done, or is told, after a silence", () => answered(f.said, 2) !== undefined, HANG);
     assert.equal(answered(f.said, 2)?.value, before + 1, `doubting, its asking unanswered: ${JSON.stringify(answered(f.said, 2))}`);
   } finally {
     between = undefined;

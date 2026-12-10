@@ -115,6 +115,19 @@ within :: proc(h: Had, bound: time.Duration, what: string) -> (ok: bool, why: st
 	return true, ""
 }
 
+unexplained :: proc(h: Had, due: time.Duration) -> time.Duration {
+	late := max(h.took - due, 0)
+	if h.counted {
+		return max(late - h.waited, 0)
+	}
+	when ASKS {
+		if h.looks > 0 && h.slept == 0 {
+			return 0
+		}
+	}
+	return late
+}
+
 awaited_within :: proc(lk: ^Looks, bound: time.Duration, what: string) -> (ok: bool, why: string) {
 	return within(awaited(lk), bound, what)
 }

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { Client } from "../../web/src/client.ts";
 import type { Connect, Wire } from "../../web/src/node.ts";
 import { open } from "../../web/src/nodejs.ts";
-import { live } from "../../web/test/live.ts";
+import { holdable, live } from "../../web/test/live.ts";
 import { cleanUp, eventually, exists, node, stopAll, TMP, token, zspd, zspdConnect } from "../../web/test/procs.ts";
 
 const relay = { key: process.env.RELAY_KEY ?? "", url: process.env.RELAY_URL ?? "" };
@@ -43,6 +43,7 @@ async function space(name: string, first: "web" | "zspd") {
   zspd("scope", owner, "signed");
   const pipes = new Pipes();
   const clients: Client[] = [];
+  const aTimers = holdable();
   const closers: (() => Promise<void>)[] = [];
   if (first === "web") {
     const n = await node("run", owner);
@@ -73,11 +74,12 @@ async function space(name: string, first: "web" | "zspd") {
     if (i === 1) zspd("admit", owner, key, "2", "vouch");
     else if (kind !== "zspd") zspd("admit", owner, key, "2");
     zspd("subject", owner, key, i === 0 ? "ann" : "bob");
-    clients.push(new Client({ connect: pipes.wrap(connect), credential, linger: 200 }));
+    clients.push(new Client({ connect: pipes.wrap(connect), credential, linger: 200, ...(i === 0 ? { after: aTimers.after } : {}) }));
   }
   return {
     a: clients[0],
     b: clients[1],
+    aTimers,
     breakPipes: () => pipes.break(),
     close: async () => {
       await Promise.all(clients.map((c) => c.close()));

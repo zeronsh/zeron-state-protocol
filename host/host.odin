@@ -75,6 +75,7 @@ Space :: struct {
 	warned: bool,
 	found: ^Found,
 	retaining: bool,
+	forgot_before: u64,
 	calls: [dynamic]Host_Call,
 	relayed: [dynamic]^Relayed,
 	knocked: map[zsp.Key32]u64,
@@ -586,9 +587,15 @@ host_settle :: proc(h: ^Host) {
 	ticks_mark(.Links)
 	for s in stores(h) {
 		s.node.now = ms
+		if !s.retaining {
+			s.forgot_before = s.node.forgot
+		}
 		s.retaining = false
 		if due := zsp.node_retain_due(&s.node); due != 0 && due <= ms {
 			s.retaining = zsp.node_retain(&s.node)
+			if !s.retaining && s.node.forgot != s.forgot_before && debugging() {
+				report(.Debug, "forgot ", fmt.tprint(s.node.forgot - s.forgot_before), " cells no longer watched")
+			}
 		}
 		ticks_mark(.Retain)
 		found_run(s, now)

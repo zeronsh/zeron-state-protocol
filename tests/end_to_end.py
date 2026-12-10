@@ -126,6 +126,12 @@ class Cloud:
         url = "http://" + self.address + "/" + space + "?stats"
         return json.loads(urllib.request.urlopen(url).read())["storage"]["rowsWritten"] > 0
 
+    def holds_roster(self, space, serial):
+        if self.p is None:
+            return True
+        url = "http://" + self.address + "/" + space + "?stats"
+        return json.loads(urllib.request.urlopen(url).read()).get("node", {}).get("roster", 0) >= serial
+
 
 def read_kept(path):
     for _ in range(200):
@@ -183,6 +189,37 @@ def eventually(what, f, timeout=10):
             return
         time.sleep(0.02)
     raise AssertionError("never: " + what)
+
+
+def roster_serial(node):
+    with open(os.path.join(node.dir, zspd_space(node), "roster"), "rb") as f:
+        r = zsp.Reader(f.read())
+    r.take(38)
+    r.bytes()
+    return r.varint()
+
+
+def waits_for_cores(*pids):
+    waited = {}
+    for pid in pids:
+        try:
+            tids = [str(threading.get_native_id())] if pid == os.getpid() else os.listdir(f"/proc/{pid}/task")
+        except OSError:
+            continue
+        for tid in tids:
+            try:
+                with open(f"/proc/{pid}/task/{tid}/schedstat") as f:
+                    waited[(pid, tid)] = int(f.read().split()[1]) / 1e9
+            except (OSError, IndexError, ValueError):
+                pass
+    return waited
+
+
+def waited_since(before, *pids):
+    most = {}
+    for (pid, tid), w in waits_for_cores(*pids).items():
+        most[pid] = max(most.get(pid, 0.0), w - before.get((pid, tid), 0.0))
+    return sum(most.values())
 
 
 def median(xs):
@@ -473,12 +510,13 @@ def test_permissions():
 
 
 def test_partial():
-    relay, (a, b) = space("l", "m", partial={"m": ["--partial"]})
-    ca, cb = a.client(), b.client()
+    relay, (a, b, c) = space("l", "m", "l-probe", partial={"m": ["--partial"]})
+    ca, cb, probe = a.client(), b.client(), c.client()
+    probe.watch(1, 1, "feed")
     for i in range(300):
         ca.put(1, "feed", i, [b"x" * 100])
     ca.until(lambda: ca.acked == ca.seq)
-    time.sleep(0.3)
+    probe.until(lambda: len(probe.list(1, "feed")) == 300, 60)
     cb.watch(1, 1, "feed", limit=40)
     cb.until(lambda: cb.windows.get(1, {}).get("settled"))
     got = cb.list(1, "feed")
@@ -489,18 +527,26 @@ def test_partial():
 
 
 def test_partial_keeps():
-    relay, (a, b) = space("pk", "pl", partial={"pl": ["--partial", "--keep=0.00002"]})
-    ca = a.client()
+    relay, (a, b, c) = space("pk", "pl", "pk-probe", partial={"pl": ["--partial", "--keep=0.00002"]})
+    ca, probe = a.client(), c.client()
+    probe.watch(1, 1, "old")
     for i in range(50):
         ca.put(1, "old", i, [b"x" * 100])
     ca.until(lambda: ca.acked == ca.seq)
-    time.sleep(0.3)
+    probe.until(lambda: len(probe.list(1, "old")) == 50, 60)
     cb = b.client()
     cb.watch(1, 1, "old")
     cb.until(lambda: cb.windows.get(1, {}).get("settled") and len(cb.list(1, "old")) == 50)
+    forgot = b.log().count("cells no longer watched")
+    pids = (b.p.pid, os.getpid())
+    before = waits_for_cores(*pids)
+    closed = time.monotonic()
     cb.sock.close()
     relay.stop()
-    time.sleep(3)
+    eventually("b forgets what it no longer watches", lambda: b.log().count("cells no longer watched") > forgot, timeout=60)
+    took = time.monotonic() - closed
+    waited = waited_since(before, *pids)
+    assert took - waited < 3, f"forgotten {took:.2f} s after it was last watched, of which b's threads and this one waited {waited:.2f} s for a core"
     cc = b.client()
     cc.watch(1, 1, "old")
     cc.until(lambda: 1 in cc.windows)
@@ -527,15 +573,18 @@ def test_calls():
         assert device.hex() == b.key
         first = ca.call(device, 1, "add", b"2 3")
         assert first["data"] == [b"5"], first
+        pids = (a.p.pid, relay.p.pid, b.p.pid, os.getpid())
         with Control() as control:
-            took = []
+            took, waited = [], []
             for i in range(200):
+                before = waits_for_cores(*pids)
                 began = time.monotonic()
                 assert ca.call(device, 1, "add", b"%d 1" % i)["data"] == [b"%d" % (i + 1)]
                 took.append(time.monotonic() - began)
-        each = median(took)
-        assert each - 8 * control.median() < 0.02, (each, control.median())
-        print(f"     a relayed call takes {each * 1e6:.0f} µs (control {control.median() * 1e6:.0f} µs)")
+                waited.append(waited_since(before, *pids))
+        each = median([t - w for t, w in zip(took, waited)])
+        assert each - 8 * control.median() < 0.02, (median(took), median(waited), control.median())
+        print(f"     a relayed call takes {median(took) * 1e6:.0f} µs, {each * 1e6:.0f} µs once its processes' waits for a core are taken off (control {control.median() * 1e6:.0f} µs)")
         assert ca.call(device, 1, "subtract")["fault"] == 3
         for urgency in range(8):
             assert ca.call(device, 1, "add", b"%d 1" % urgency, urgency=urgency)["data"] == [b"%d" % (urgency + 1)]
@@ -797,12 +846,14 @@ def test_strangers_are_let_go():
     idle = Node("idle-relay", "serve", "--no-udp").start()
     k = knock(idle.address, "/" + os.urandom(32).hex())
     k.settimeout(60)
-    with Control() as control:
-        start = time.monotonic()
-        assert k.recv(500) == b"", "said something"
-        took = time.monotonic() - start
+    pids = (idle.p.pid, os.getpid())
+    before = waits_for_cores(*pids)
+    start = time.monotonic()
+    assert k.recv(500) == b"", "said something"
+    took = time.monotonic() - start
+    waited = waited_since(before, *pids)
     assert 10 < took, took
-    assert took - HANDSHAKE_WAIT - control.worst() < 10, (took, control.worst())
+    assert took - HANDSHAKE_WAIT - waited < 10, f"let go of after {took:.1f} s, of which the relay's threads and this one waited {waited:.2f} s for a core"
     k.close()
 
 
@@ -832,12 +883,14 @@ def test_flood_leaves_room():
             for _ in range(200):
                 flood.append(socket.create_connection(("127.0.0.1", port)))
         time.sleep(1)
-        with Control() as control:
-            start = time.monotonic()
-            k = knock("127.0.0.1:%d" % port, "/" + os.urandom(32).hex())
-            took = time.monotonic() - start
+        pids = (p.pid, os.getpid())
+        before = waits_for_cores(*pids)
+        start = time.monotonic()
+        k = knock("127.0.0.1:%d" % port, "/" + os.urandom(32).hex())
+        took = time.monotonic() - start
+        waited = waited_since(before, *pids)
         k.close()
-        assert took - control.worst() < 2, "a legitimate upgrade answered %.1f s on (control %.2f s)" % (took, control.worst())
+        assert took - waited < 2, "a legitimate upgrade answered %.1f s on, of which the relay's threads and this one waited %.2f s for a core" % (took, waited)
         with open("/proc/%d/stat" % p.pid) if os.path.exists("/proc") else open(os.devnull) as f:
             fields = f.read().split()
         if fields:
@@ -1020,7 +1073,8 @@ def test_durable_object():
     zspd("join", d.dir, zspd_space(a), cloud.key, cloud.url)
     d.start()
     a.start()
-    time.sleep(2)
+    serial = roster_serial(a)
+    eventually("the relay holds the roster that admits r", lambda: cloud.holds_roster(zspd_space(a), serial), timeout=60)
     a.stop()
     c.start()
     cc = c.client()

@@ -107,9 +107,8 @@ async function relayWith(count, env = {}) {
     r.clients.push(c);
     r.states.push({ rows: [] });
     if (i > 0) c.window({ scope: 1, list: "items", table: schema, size: 1000, from: "start" }, (st) => (r.states[i] = st));
-    await new Promise((go) => setTimeout(go, 100));
   }
-  await new Promise((go) => setTimeout(go, 400));
+  assert(await until(() => serverSockets.length === count && r.states.every((st, i) => i === 0 || st.status === "ready") && serverSockets.every(kept)), "each device connected, read what there was and was kept while quiet");
   r.close = async () => {
     for (const c of r.clients) c.close();
     for (const n of r.nodes) await n.close();
@@ -120,7 +119,10 @@ async function relayWith(count, env = {}) {
 
 const schema = { body: columns.bytes(16) };
 const kept = (ws) => ws.attachments.at(-1)?.state !== undefined;
-const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Promise((go) => setImmediate(go)); return f(); };
+const until = async (f, ms = 10000) => {
+  for (const end = performance.now() + ms; !(await f()) && performance.now() < end; ) await new Promise((go) => setTimeout(go, 1));
+  return f();
+};
 
 {
   const r = await relayWith(2);
@@ -143,8 +145,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
     assert(afterEach.length >= 10 && !afterEach.includes(true), "after a message, what was kept is let go of: waking then reconnects");
     delete r.doSpace.webSocketMessage;
 
-    await new Promise((go) => setTimeout(go, 500));
-    assert(kept(wsA) && kept(wsB), "quiet after the burst, both are kept again");
+    assert(await until(() => kept(wsA) && kept(wsB)), "quiet after the burst, both are kept again");
     const closed = [wsA.closed, wsB.closed];
     r.doSpace = new Space(r.ctx, r.env);
     assert.deepEqual([wsA.closed, wsB.closed], closed, "woken, it resumed both");
@@ -183,7 +184,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
     const [clientA] = r.clients;
     await clientA.write(1, (ch) => ch.insert(schema, "items", 1, { body: new Uint8Array(64).fill(1) }));
     await r.doSpace.fetch(new Request(`http://relay.local/${r.spaceId}?evict`));
-    await new Promise((go) => setTimeout(go, 400));
+    await until(() => r.ctx.getWebSockets().length === 2 && r.ctx.getWebSockets().every(kept));
     const live = r.ctx.getWebSockets();
     assert(live.length === 2 && live.every(kept), `quiet after an eviction, ${live.filter(kept).length} of ${live.length} kept`);
     console.log("ok   a relay evicted while keeping was due keeps its connections once quiet");
@@ -202,7 +203,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
     await r.doSpace.fetch(new Request(`http://relay.local/${r.spaceId}?evict`));
     delete r.doSpace.webSocketMessage;
     for (const m of held) await r.doSpace.webSocketMessage(wsB, m);
-    await new Promise((go) => setTimeout(go, 400));
+    await until(() => r.ctx.getWebSockets().length === 2 && r.ctx.getWebSockets().every(kept));
     const live = r.ctx.getWebSockets();
     assert(live.includes(wsB) && kept(wsB), "evicted before B said what it took, its connection was not kept: it had to dial again");
     assert(live.length === 2 && live.every(kept), `and then ${live.filter(kept).length} of ${live.length} kept`);
@@ -222,9 +223,8 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
     for (let i = 1; i <= 40; i++) writes.push(clientA.write(1, (ch) => ch.insert(schema, "items", i, { body: new Uint8Array(4000).fill(i) })));
     await Promise.all(writes);
     assert(await until(() => r.states[1].rows.length === 40));
-    await new Promise((go) => setTimeout(go, 800));
-    assert((await checkpoints()) > before, "a checkpoint once writing stopped");
-    assert(kept(wsA) && kept(wsB), "and both kept after it");
+    assert(await until(async () => (await checkpoints()) > before), "a checkpoint once writing stopped");
+    assert(await until(() => kept(wsA) && kept(wsB)), "and both kept after it");
     const closed = [wsA.closed, wsB.closed];
     r.doSpace = new Space(r.ctx, r.env);
     assert.deepEqual([wsA.closed, wsB.closed], closed, "woken, it resumed both");
@@ -238,8 +238,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
   const r = await relayWith(2);
   try {
     const [wsA, wsB] = r.serverSockets, [clientA] = r.clients;
-    await new Promise((go) => setTimeout(go, 300));
-    assert(kept(wsA) && kept(wsB), "both kept while quiet");
+    assert(await until(() => kept(wsA) && kept(wsB)), "both kept while quiet");
     const state = wsB._att.state;
     wsB._att = { ...wsB._att, state: Uint8Array.from([0, ...state.subarray(1)]) };
     const closedA = wsA.closed;
@@ -247,7 +246,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
     assert.deepEqual(wsA.closed, closedA, "woken, it resumed the one it kept");
     assert.equal(wsB.closed?.code, 1012, "and told the other, kept by another relay, to reconnect");
     await clientA.write(1, (ch) => ch.insert(schema, "items", 1, { body: new Uint8Array(64).fill(1) }));
-    for (let i = 0; i < 200 && r.states[1].rows.length !== 1; i++) await new Promise((go) => setTimeout(go, 50));
+    await until(() => r.states[1].rows.length === 1);
     assert.equal(r.states[1].rows.length, 1, "which it does, and hears what is said");
     console.log("ok   a relay resumes only connections it kept itself");
   } finally { await r.close(); }
@@ -257,24 +256,23 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
   const r = await relayWith(3);
   try {
     const [wsA, wsB, wsC] = r.serverSockets, [clientA] = r.clients;
-    await new Promise((go) => setTimeout(go, 300));
-    assert(kept(wsA) && kept(wsB) && kept(wsC), "all kept while quiet");
+    assert(await until(() => kept(wsA) && kept(wsB) && kept(wsC)), "all kept while quiet");
     for (const ws of [wsB, wsC]) ws._att = { id: ws._att.id, space: ws._att.space };
     wsC.close = () => { throw new Error("socket already closed"); };
     const closedA = wsA.closed;
     r.doSpace = new Space(r.ctx, r.env);
     assert.deepEqual(wsA.closed, closedA, "woken, it resumed the one it kept");
     assert.equal(wsB.closed?.code, 1012, "and told the other to reconnect");
-    for (let i = 0; i < 200 && r.serverSockets.length < 4; i++) await new Promise((go) => setTimeout(go, 50));
+    await until(() => r.serverSockets.length >= 4);
     const wsB2 = r.serverSockets[3];
     assert(wsB2, "it reconnected");
-    for (let i = 0; i < 100 && !kept(wsB2); i++) await new Promise((go) => setTimeout(go, 20));
+    assert(await until(() => kept(wsB2)), "the one that reconnected was kept once quiet");
     r.doSpace.webSocketMessage(wsB, new Uint8Array(64));
     assert.equal(wsB2.closed, null, "the one that reconnected was let go of for what the other sent");
     r.doSpace.webSocketClose(wsB);
     r.doSpace.webSocketClose(wsC);
     await clientA.write(1, (ch) => ch.insert(schema, "items", 1, { body: new Uint8Array(64).fill(1) }));
-    for (let i = 0; i < 100 && r.states[1].rows.length !== 1; i++) await new Promise((go) => setTimeout(go, 20));
+    await until(() => r.states[1].rows.length === 1);
     assert.equal(r.states[1].rows.length, 1, "what is said after reaches the one that reconnected");
     assert.equal(wsB2.closed, null);
     assert.equal(r.serverSockets.length, 4, "without its reconnecting again");
@@ -286,8 +284,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
   const r = await relayWith(2);
   try {
     const [wsA, wsB] = r.serverSockets;
-    await new Promise((go) => setTimeout(go, 300));
-    assert(kept(wsA) && kept(wsB), "both kept while quiet");
+    assert(await until(() => kept(wsA) && kept(wsB)), "both kept while quiet");
     const attachments = wsA.attachments.length + wsB.attachments.length;
     r.doSpace.fetch(new Request(`http://relay.local/${r.spaceId}`));
     const newest = nextPair.server;
@@ -299,8 +296,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
     r.doSpace.webSocketMessage(newest, new Uint8Array(32));
     assert.equal(wsA.closed?.code, 1008, "the one that could not be let go of was");
     assert(wsB.sent.length > sentB, "the other heard nothing of it");
-    await new Promise((go) => setTimeout(go, 300));
-    assert(kept(wsB), "and was not kept again once quiet");
+    assert(await until(() => kept(wsB)), "and was not kept again once quiet");
     console.log("ok   a relay lets go of no attachment for a connection that opens, and of one that cannot be at the next event");
   } finally { await r.close(); }
 }
@@ -309,8 +305,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
   const r = await relayWith(2, { UNREADY_MOST: "3" });
   try {
     const [wsA, wsB] = r.serverSockets;
-    await new Promise((go) => setTimeout(go, 300));
-    assert(kept(wsA) && kept(wsB), "both kept while quiet");
+    assert(await until(() => kept(wsA) && kept(wsB)), "both kept while quiet");
     const attachments = wsA.attachments.length + wsB.attachments.length;
     const raw = [];
     for (let i = 0; i < 5; i++) {
@@ -329,7 +324,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
   const r = await relayWith(2);
   try {
     const [wsA, wsB] = r.serverSockets, [clientA] = r.clients;
-    await new Promise((go) => setTimeout(go, 300));
+    assert(await until(() => kept(wsA) && kept(wsB)), "both kept while quiet");
     r.doSpace.webSocketClose(wsB);
     wsB.close(1012, "");
     await clientA.write(1, (ch) => { for (let i = 0; i < 200; i++) ch.insert(schema, "items", 1000 + i, { body: new Uint8Array(16000).fill(i) }); });
@@ -340,7 +335,7 @@ const until = async (f) => { for (let i = 0; i < 2000 && !f(); i++) await new Pr
       handle(ws, message);
       r.serverSockets.forEach((x, i) => (most = Math.max(most, x.sent.reduce((n, b) => n + b.length, 0) - (before[i] ?? 0))));
     };
-    for (let i = 0; i < 300 && r.states[1].rows.length < 200; i++) await new Promise((go) => setTimeout(go, 20));
+    await until(() => r.states[1].rows.length >= 200);
     assert.equal(r.states[1].rows.length, 200, "not all of what was written while it was away came");
     assert(r.serverSockets.length > 2, "it never came back");
     assert(most <= (128 << 10) + (64 << 10), `${most} bytes sent to one connection in one turn`);

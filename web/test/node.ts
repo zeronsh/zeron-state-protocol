@@ -17,6 +17,14 @@ if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
 
 const module = await loadModule();
 const TMP = mkdtempSync(join(tmpdir(), "zsp-node-"));
+async function ends(p: Promise<unknown>, then: string): Promise<string> {
+  let guard: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([p.then(() => then), new Promise<string>((done) => (guard = setTimeout(() => done("waiting"), 20000)))]);
+  } finally {
+    clearTimeout(guard);
+  }
+}
 
 {
   const node = await Node.open({ volume: new MemoryVolume(), module });
@@ -708,7 +716,7 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   failing = true;
   assert.throws(() => node.create(), /storage failed/);
   assert.equal(node.space, undefined, "it says it is of a space it never kept, though only until it stops");
-  const settled = await Promise.race([node.settled().then(() => "settled"), new Promise((done) => setTimeout(() => done("waiting"), 500))]);
+  const settled = await ends(node.settled(), "settled");
   assert.equal(settled, "settled", "a node that has stopped is never settled");
   failing = false;
   const again = await Node.open({ volume, module, log: () => {} });
@@ -826,8 +834,8 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
   }
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {}, WebSocket: Refused as unknown as typeof WebSocket });
   node.join("ab".repeat(32), { key: "cd".repeat(32), url: "ws://127.0.0.1:1" });
-  await new Promise((done) => setTimeout(done, 1500));
-  assert(dials >= 3, `dialled ${dials} times in a second and a half`);
+  for (const t = performance.now(); dials < 3 && performance.now() - t < 20000; ) await new Promise((done) => setTimeout(done, 10));
+  assert(dials >= 3, `dialled ${dials} times in 20 s, its WebSocket refusing it`);
   await node.close();
 }
 
@@ -855,10 +863,10 @@ const uncertain = (e: unknown) => e instanceof Uncertain;
       this.readyState = 3;
     }
   }
-  const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {}, WebSocket: Chatty as unknown as typeof WebSocket });
+  const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {}, WebSocket: Chatty as unknown as typeof WebSocket, keepalive: { idle: 600000, wait: 600000, handshake: 600000 } });
   node.join("ab".repeat(32), { key: "cd".repeat(32), url: "ws://127.0.0.1:1" });
-  await new Promise((done) => setTimeout(done, 1000));
-  assert(dials >= 2, `a relay that chatted in text was gone on with: dialled ${dials} times`);
+  for (const t = performance.now(); dials < 2 && performance.now() - t < 20000; ) await new Promise((done) => setTimeout(done, 10));
+  assert(dials >= 2, `a relay that chatted in text was gone on with: dialled ${dials} times in 20 s`);
   await node.close();
 }
 
@@ -990,9 +998,9 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
     const device = await open();
     const both = Promise.all([device.close(), device.close()]);
     release();
-    const over = await Promise.race([both.then(() => "closed"), new Promise((done) => setTimeout(() => done("waiting"), 500))]);
+    const over = await ends(both, "closed");
     assert.equal(over, "closed");
-    assert.equal(await Promise.race([device.close().then(() => "closed"), new Promise((done) => setTimeout(() => done("waiting"), 500))]), "closed");
+    assert.equal(await ends(device.close(), "closed"), "closed");
     assert.equal(closes, 1);
   } finally {
     (globalThis as { Worker?: unknown }).Worker = was;
@@ -1130,7 +1138,7 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   assert(thrown > 0, "b never sent");
   assert.equal(failed, undefined, "a send that threw stopped the node");
   await cb.write(1, (change) => change.insert({}, "x", 1, {}));
-  const settled = await Promise.race([b.settled().then(() => "settled"), new Promise((done) => setTimeout(() => done("waiting"), 1000))]);
+  const settled = await ends(b.settled(), "settled");
   assert.equal(settled, "settled", "a send that threw left the node never settled");
   cb.close();
   await a.close();

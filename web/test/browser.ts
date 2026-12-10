@@ -2,7 +2,7 @@ import { open, Client, columns, StoreLocked, type Device, type Editor, type Stat
 import { Node, type Connect, type Wire } from "../src/node.ts";
 import { MemoryVolume } from "../src/volume.ts";
 import { loadModule } from "../src/wasm.ts";
-import { live } from "./live.ts";
+import { holdable, live } from "./live.ts";
 import { where } from "../src/ask.ts";
 import { binaryFromHex } from "../src/codec.ts";
 import { cells } from "../src/client.ts";
@@ -102,6 +102,7 @@ const localOf = (name: string) => {
   return c;
 };
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const GUARD = 30000;
 const windows =new Map<string, { state?: State<typeof Note>; stop: () => void }>();
 
 const Doc = { body: columns.text(17) };
@@ -599,32 +600,46 @@ const zsp = {
     }
   },
   async timerDelays(given: (number | string)[]): Promise<{ given: number | string; ours: boolean; page: boolean }[]> {
-    const out = [];
-    for (const g of given) {
+    const asked = given.map((g) => {
       const ms = typeof g === "string" ? Number(g) : g;
       const share = pageTimers()!;
-      let ours = false, page = false;
-      const cancel = share.after(ms, () => (ours = true));
-      const t = setTimeout(() => (page = true), ms);
-      await sleep(500);
-      cancel();
-      clearTimeout(t);
-      share.release();
-      out.push({ given: g, ours, page });
-    }
-    return out;
+      const seen = { given: g, ours: false, page: false };
+      let both = () => {};
+      const went = new Promise<void>((done) => (both = () => seen.ours && seen.page && done()));
+      const cancel = share.after(ms, () => ((seen.ours = true), both()));
+      const t = setTimeout(() => ((seen.page = true), both()), ms);
+      return { seen, went, end: () => (cancel(), clearTimeout(t), share.release()) };
+    });
+    let guard: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all(asked.map((a) => a.went)), new Promise((done) => (guard = setTimeout(done, GUARD)))]);
+    clearTimeout(guard);
+    for (const a of asked) a.end();
+    return asked.map((a) => a.seen);
   },
-  async timerSlowStart(lag: number, ms: number): Promise<{ took: number; first: boolean }> {
+  async timerSlowStart(lag: number, ms: number): Promise<{ took: number; went: boolean; asked: number; left: number }> {
     const Made = slowTimerWorker(lag);
+    const Slow = globalThis.Worker;
+    let startedAt = NaN;
+    let asked = NaN;
+    globalThis.Worker = class extends Slow {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener("message", (e: MessageEvent) => e.data === 0 && Number.isNaN(startedAt) && (startedAt = performance.now()));
+        const post = this.postMessage.bind(this) as (message: unknown) => void;
+        this.postMessage = ((m: unknown) => (Array.isArray(m) && m.length === 2 && Number.isNaN(asked) && (asked = m[1]), post(m))) as Worker["postMessage"];
+      }
+    };
     try {
       const share = pageTimers()!;
       const t = performance.now();
-      let marked = false;
-      const mark = setTimeout(() => (marked = true), ms + lag / 2);
-      const r = await new Promise<{ took: number; first: boolean }>((done) => share.after(ms, () => done({ took: performance.now() - t, first: !marked })));
-      clearTimeout(mark);
+      let fired = () => {};
+      const went = new Promise<boolean>((done) => (fired = () => done(true)));
+      share.after(ms, () => fired());
+      const given = performance.now();
+      const ok = await Promise.race([went, sleep(GUARD).then(() => false)]);
+      const took = performance.now() - t;
       share.release();
-      return r;
+      return { took, went: ok, asked, left: Math.max(0, ms - (startedAt - given)) };
     } finally {
       globalThis.Worker = Made;
     }
@@ -636,8 +651,15 @@ const zsp = {
       const went: string[] = [];
       const cancel = share.after(60000, () => went.push("made for"));
       await new Promise<void>((done) => {
-        share.after(20, () => (went.push("due in 20 ms"), went.length === 2 && done()));
-        share.after(0, () => (went.push("due at once"), went.length === 2 && done()));
+        const now = performance.now();
+        const read = performance.now;
+        performance.now = () => now;
+        try {
+          share.after(20, () => (went.push("due in 20 ms"), went.length === 2 && done()));
+          share.after(0, () => (went.push("due at once"), went.length === 2 && done()));
+        } finally {
+          performance.now = read;
+        }
       });
       cancel();
       share.release();
@@ -648,11 +670,12 @@ const zsp = {
   },
   async timerOutlivesRelease(): Promise<{ released: ReturnType<typeof timerInternals>; fired: ReturnType<typeof timerInternals>; went: boolean }> {
     const share = pageTimers()!;
-    let went = false;
-    share.after(100, () => (went = true));
+    let fired = () => {};
+    const gone = new Promise<boolean>((done) => (fired = () => done(true)));
+    share.after(100, () => fired());
     share.release();
     const released = timerInternals();
-    await sleep(600);
+    const went = await Promise.race([gone, sleep(GUARD).then(() => false)]);
     return { released, fired: timerInternals(), went };
   },
   async workersThrow(): Promise<void> {
@@ -718,7 +741,7 @@ const zsp = {
     const rows = pageNodeRows;
     const t = performance.now();
     const late = new Client({ connect: pageNodeOf!.connect });
-    while (!late.ready && performance.now() - t < 120000) await new Promise<void>((done) => { const ch = new MessageChannel(); ch.port1.onmessage = () => done(); ch.port2.postMessage(0); });
+    await Promise.race([new Promise<void>((done) => late.on("status", (ready) => ready && done())), sleep(120000)]);
     late.close();
     return { rows, ms: performance.now() - t };
   },
@@ -753,15 +776,18 @@ const zsp = {
   },
   async live(a: Side, b: Side): Promise<string> {
     const lines: string[] = [];
-    const client = (s: Side) =>
+    const page = pageTimers();
+    const aTimers = holdable(page?.after);
+    const client = (s: Side, after?: typeof aTimers.after) =>
       "device" in s
-        ? new Client({ connect: breakable(devices.get(s.device)!.connect), linger: 200 })
-        : new Client({ connect: breakable(bridged(s.bridge)), credential: s.token, linger: 200 });
-    const ca = client(a), cb = client(b);
+        ? new Client({ connect: breakable(devices.get(s.device)!.connect), linger: 200, after })
+        : new Client({ connect: breakable(bridged(s.bridge)), credential: s.token, linger: 200, after });
+    const ca = client(a, aTimers.after), cb = client(b);
     try {
       await live({
         a: ca,
         b: cb,
+        aTimers,
         breakPipes: () => {
           for (const e of [...pipes]) pipes.delete(e), e.wire.close(), e.closed();
         },
@@ -770,6 +796,7 @@ const zsp = {
     } finally {
       ca.close();
       cb.close();
+      page?.release();
     }
     return lines.join("\n");
   },
