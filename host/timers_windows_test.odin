@@ -1,12 +1,14 @@
 #+build windows
 package host
 
+import "core:log"
 import "core:net"
 import "core:slice"
 import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "../tests/asleep"
 import "pkg:github.com/zeronsh/odinlibs/nbio"
 
 @(private = "file")
@@ -204,9 +206,14 @@ loop_woken_by_apcs_loses_no_wake :: proc(t: ^testing.T) {
 	N :: 2_000
 	Said :: struct {
 		loop:                ^nbio.Event_Loop,
+		loop_thread:         asleep.Thread_Of,
 		ready, by_apc:       bool,
 		said:                bool,
+		sent:                int,
+		sent_at:             i64,
+		ticking:             bool,
 		seen, lost:          int,
+		late, unsaid:        int,
 		done, failed, ended: bool,
 	}
 	s: Said
@@ -221,11 +228,15 @@ loop_woken_by_apcs_loses_no_wake :: proc(t: ^testing.T) {
 		defer nbio.release_thread_event_loop()
 		s.by_apc = nbio.wakes_by_apc()
 		s.loop = nbio.current_thread_event_loop()
+		s.loop_thread = asleep.this_thread()
 		sync.atomic_store(&s.ready, true)
 		start := time.tick_now()
 		for i in 0 ..< N {
 			for !sync.atomic_exchange(&s.said, false) {
-				if nbio.tick() != nil || time.tick_since(start) > 60 * time.Second {
+				sync.atomic_store(&s.ticking, true)
+				err := nbio.tick()
+				sync.atomic_store(&s.ticking, false)
+				if err != nil || time.tick_since(start) > 60 * time.Second {
 					sync.atomic_store(&s.failed, true)
 					return
 				}
@@ -239,16 +250,39 @@ loop_woken_by_apcs_loses_no_wake :: proc(t: ^testing.T) {
 		time.sleep(time.Millisecond)
 	}
 	guard := thread.create_and_start_with_poly_data(&s, proc(s: ^Said) {
-		last, since := sync.atomic_load(&s.seen), time.tick_now()
+		asleep.look_first()
+		last, since, late := sync.atomic_load(&s.seen), time.tick_now(), false
 		for !sync.atomic_load(&s.done) {
 			time.sleep(10 * time.Millisecond)
-			if seen := sync.atomic_load(&s.seen); seen != last {
-				last, since = seen, time.tick_now()
-			} else if sync.atomic_load(&s.said) && time.tick_since(since) >= 100 * time.Millisecond {
-				sync.atomic_add(&s.lost, 1)
-				nbio.wake_up(s.loop)
-				since = time.tick_now()
+			seen := sync.atomic_load(&s.seen)
+			if seen != last {
+				last, since, late = seen, time.tick_now(), false
+				continue
 			}
+			if !sync.atomic_load(&s.said) || time.tick_since(since) < 100 * time.Millisecond {
+				continue
+			}
+			sent := sync.atomic_load(&s.sent) > seen
+			sent_ago := time.tick_since(time.Tick{sync.atomic_load(&s.sent_at)})
+			ticking := sync.atomic_load(&s.ticking)
+			is_asleep, said := asleep.thread_asleep(s.loop_thread)
+			if sync.atomic_load(&s.seen) != seen {
+				continue
+			}
+			switch {
+			case !said:
+				sync.atomic_add(&s.unsaid, 1)
+			case sent && sent_ago >= 100 * time.Millisecond && ticking && is_asleep:
+				sync.atomic_add(&s.lost, 1)
+			case:
+				if !late {
+					sync.atomic_add(&s.late, 1)
+					late = true
+				}
+				continue
+			}
+			nbio.wake_up(s.loop)
+			since = time.tick_now()
 		}
 	}, init_context = context)
 	if sync.atomic_load(&s.ready) {
@@ -259,6 +293,8 @@ loop_woken_by_apcs_loses_no_wake :: proc(t: ^testing.T) {
 			}
 			sync.atomic_store(&s.said, true)
 			nbio.wake_up(s.loop)
+			sync.atomic_store(&s.sent_at, time.tick_now()._nsec)
+			sync.atomic_store(&s.sent, i + 1)
 		}
 	}
 	thread.join(looker)
@@ -268,5 +304,9 @@ loop_woken_by_apcs_loses_no_wake :: proc(t: ^testing.T) {
 	thread.destroy(guard)
 	testing.expect(t, s.by_apc, "a loop made with wake_fallback is not woken by APCs")
 	testing.expectf(t, !s.failed && s.seen == N, "the loop saw %d of %d said", s.seen, N)
-	testing.expectf(t, s.lost == 0, "%d of %d wakes were lost, each until another came 100 ms on", s.lost, N)
+	testing.expectf(t, s.lost == 0, "%d of %d wakes were lost: the loop's thread asleep in its tick 100 ms after the wake was sent, until another came", s.lost, N)
+	testing.expectf(t, s.unsaid == 0, "%d times the system would not say whether the loop's thread was asleep", s.unsaid)
+	if s.late > 0 {
+		log.infof("%d of %d rounds were unseen for 100 ms, and not lost: the loop's thread woken, and waiting for a core, or the wake not yet sent", s.late, N)
+	}
 }
