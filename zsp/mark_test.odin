@@ -226,6 +226,46 @@ an_allowance_grows_with_echoes_and_falls_without :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_relays_window_times_a_round_trip_by_what_it_handed :: proc(t: ^testing.T) {
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	relay := &m.s.nodes[2].node
+	TRIP :: 50
+	relay.hand_most = 4 * HAND_LEAST
+	relay.waiting_most = 64 << 20
+	m.to_b.window.rtt = 0
+	withheld := make([dynamic]byte, context.temp_allocator)
+	late := make([dynamic]byte, context.temp_allocator)
+	for _ in 0 ..< 40 {
+		for _ in 0 ..< 64 {
+			marked_signal(&m, 8 << 10)
+		}
+		w := make([dynamic]byte, context.temp_allocator)
+		at := frame_begin(&w, .Signal)
+		append(&w, ..m.s.nodes[0].keys.device[:])
+		write_u8(&w, u8(Post.Plain))
+		append(&w, ..make([]byte, 4 << 10, context.temp_allocator))
+		frame_end(&w, at)
+		testing.expect(t, session_input(m.to_b, w[:]))
+		if out := session_output(m.to_a); len(out) > 0 {
+			session_sent(m.to_a, len(out))
+		}
+		marked_hand(m.to_b, &withheld)
+		relay.now += 1
+		testing.expect(t, session_input(m.to_b, late[:]))
+		clear(&late)
+		relay.now += TRIP
+		testing.expect(t, session_input(m.from_b, withheld[:]))
+		clear(&withheld)
+		echo := session_output(m.from_b)
+		append(&late, ..echo)
+		session_sent(m.from_b, len(echo))
+	}
+	testing.expectf(t, m.to_b.window.rtt >= TRIP, "a window timed a round trip of %d ms as %d", TRIP, m.to_b.window.rtt)
+}
+
+@(test)
 a_relay_holds_its_budget_and_a_floor_a_session :: proc(t: ^testing.T) {
 	m: Marked_Sim
 	marked_sim(t, &m)

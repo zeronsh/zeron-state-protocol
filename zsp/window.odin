@@ -60,7 +60,7 @@ window_open :: proc(s: ^Session, first := false) -> bool {
 @(private)
 window_sent :: proc(s: ^Session) {
 	w := &s.window
-	counted := s.taken - min(s.took_out, s.taken)
+	counted := took_handed(s) if s.marks.on && s.marks.begun else s.taken - min(s.took_out, s.taken)
 	if counted <= w.counted {
 		return
 	}
