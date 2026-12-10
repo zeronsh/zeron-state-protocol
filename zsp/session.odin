@@ -156,6 +156,8 @@ Session :: struct {
 	early_held: [dynamic]Early_Cells,
 	early_bytes: int,
 	early_done: bool,
+	unit:      Id,
+	grouped:   bool,
 	acked:     u64,
 	took_out:  u64,
 	window:    Window,
@@ -233,6 +235,7 @@ Cells_Frame :: struct {
 	start: int,
 	row:   Id,
 	held:  int,
+	unit:  Id,
 }
 
 @(private)
@@ -2715,8 +2718,16 @@ emit_cell :: proc(s: ^Session, c: ^Cell) {
 	if s.cells.start != 0 && !record_fits(s.cells.held + cost) {
 		cells_close(s)
 	}
+	unit := s.unit
+	if !s.grouped && s.role != .Open && cell_authored(n, c) {
+		unit = c.row
+	}
+	if s.cells.start != 0 && s.cells.unit != unit {
+		cells_close(s)
+	}
 	author, known := session_author(s, c, by)
 	cells_open(s)
+	s.cells.unit = unit
 	s.cells.held += cost
 	at := len(s.out)
 	write_cell(&s.out, c, c.row == s.cells.row)
@@ -4225,6 +4236,19 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 		}
 	}
 	s.atomic = false
+	s.grouped = true
+	s.unit = {}
+	for i in a ..= z {
+		it := &r.items[i % ring]
+		if it.local && it.origin != s.from && (whole[it.row] || seen[i - a] != 0) {
+			s.unit = LOCAL_UNIT
+			break
+		}
+	}
+	defer {
+		s.grouped = false
+		s.unit = {}
+	}
 	if len(whole) > 0 {
 		done := make(map[Id]bool, len(whole), context.temp_allocator)
 		for i in a ..= z {
@@ -4263,9 +4287,25 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 	}
 	s.cursor = z + 1
 	s.atomic = false
-	if s.cells.start != 0 && len(s.out) - s.cells.start > CELLS_FRAME {
+	if s.cells.start != 0 && (s.cells.unit == LOCAL_UNIT || len(s.out) - s.cells.start > CELLS_FRAME) {
 		cells_close(s)
 	}
+}
+
+@(private)
+LOCAL_UNIT :: Id{max(u64), max(u64)}
+
+@(private)
+cell_authored :: proc(n: ^Node, c: ^Cell) -> bool {
+	if n.keys == nil {
+		return false
+	}
+	info := roster_scope(&n.roster, row_scope(c.row))
+	if info == nil || .Signed not_in info.flags {
+		return false
+	}
+	g, ok := cell_signing(info, c)
+	return ok && g.author < u64(len(n.roster.members)) && n.roster.members[g.author].device == n.keys.device
 }
 
 @(private)

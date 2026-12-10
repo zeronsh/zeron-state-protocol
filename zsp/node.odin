@@ -1144,7 +1144,9 @@ node_commit :: proc(n: ^Node, cells: []Cell, from: ^Session, held: []Key = nil) 
 	revealed: [dynamic]Key
 	defer delete(revealed)
 	n.store.revealed = &revealed if node_tracks(n) else nil
+	n.events.local = local
 	accepted := store_commit(&n.store, cells, from.from if from != nil else 0, own = node_tracks(n) && local)
+	n.events.local = false
 	n.store.revealed = nil
 	node_voided(n)
 	node_revealed(n, revealed[:], cells, held, from)
