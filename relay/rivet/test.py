@@ -716,19 +716,25 @@ class Socket:
         return b0 & 0x0F, self.take(n)
 
 
-def pinged(url):
+def heard(url, say=None):
     deadline = time.monotonic() + HANG_S
     while True:
         s = Socket(url)
-        s.send(0x1, b"ping")
+        if say is not None:
+            s.send(0x1, say)
         opcode, payload = s.receive(HANG_S)
         later = re.search(rb"retry_after_ms=(\d+)", payload) if opcode == 0x8 and payload[:2] == struct.pack(">H", 1013) else None
         lost = opcode == 0x8 and payload[:2] == struct.pack(">H", 1011) and payload[2:].startswith(b"depot.unavailable#")
         if not (later or lost) or time.monotonic() >= deadline:
-            assert (opcode, payload) == (0x1, b"pong"), (opcode, payload)
-            return s
+            return s, opcode, payload
         s.s.close()
         time.sleep(int(later.group(1)) / 1000 if later else 0.25)
+
+
+def pinged(url):
+    s, opcode, payload = heard(url, b"ping")
+    assert (opcode, payload) == (0x1, b"pong"), (opcode, payload)
+    return s
 
 
 def test_ping_text_and_strangers():
@@ -741,8 +747,7 @@ def test_ping_text_and_strangers():
     s.send(0x1, b"hello")
     opcode, payload = s.receive()
     assert opcode == 0x8, (opcode, payload)
-    wrong = Socket(relay.gateway(sid, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
-    opcode, payload = wrong.receive()
+    _, opcode, payload = heard(relay.gateway(sid, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
     assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
     stranger = Socket(front)
     began = time.monotonic()
@@ -775,8 +780,7 @@ def test_keys_that_are_no_space():
         said = status(front_answer(relay, upgrade(path)))
         assert said == b"HTTP/1.1 404 Not Found", (path, said)
     assert relay.actors() == {}, "nothing reached the engine"
-    junk = Socket(relay.gateway("junk", TOKEN).replace("?", "/junk?", 1))
-    opcode, payload = junk.receive()
+    _, opcode, payload = heard(relay.gateway("junk", TOKEN).replace("?", "/junk?", 1))
     assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
     e.eventually("the actor for a key that is no space's is destroyed", lambda: relay.actors().get("junk", {}).get("destroy_ts") is not None)
     nobody = os.urandom(32).hex()
@@ -804,8 +808,7 @@ def test_actors_no_device_came_to():
     s.recv(4096)
     s.close()
     wrong = os.urandom(32).hex()
-    refused = Socket(relay.gateway(wrong, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
-    opcode, payload = refused.receive()
+    _, opcode, payload = heard(relay.gateway(wrong, TOKEN).replace("?", "/" + "0" * 64 + "?", 1))
     assert opcode == 0x8 and struct.unpack(">H", payload[:2])[0] == 1008, payload
     for key in (plain, given_up, wrong):
         e.eventually("the actor is made", lambda: key in relay.actors(), timeout=15)
@@ -862,12 +865,21 @@ def test_memory_is_shared_among_spaces():
 def cleaned(test):
     @functools.wraps(test)
     def run():
+        passed = False
         try:
             test()
+            passed = True
         finally:
             made, Rivet.made = Rivet.made, []
+            failed = []
             for relay in made:
-                relay.remove()
+                try:
+                    relay.remove()
+                except Exception as x:
+                    failed.append(x)
+                    print(f"     removing {relay.pool}: {type(x).__name__} {x}", flush=True)
+            if failed and passed:
+                raise failed[0]
 
     return run
 
