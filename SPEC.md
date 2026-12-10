@@ -859,19 +859,32 @@ For a peer, the verdict says whether to serve the connection; what it may then d
 ## 17 Documents
 
 A client may hold a document of maps, lists, records and trees as rows of one list, `"mirror/"` ‖ its name, each row a map or an item of a box. A row
-says where it is in a Value in slot 255, the newest one being what it says:
+says where it is in a Value in slot 255; the one of greatest stamp, compared byte by byte, is what it says, and its stamp is the row's **where-stamp**:
 
 ```
 where = owner (16) ‖ field (bytes) ‖ kind ‖ rest
-0 Map     nothing
-1 Item    marker (12)                                        in the owner's text in the list's slot
-2 Entry   present (1) ‖ key
-3 Node    parent (16) ‖ marker (12) ‖ from (16) ‖ back (12)  under parent, or at the top if it is zero
+0 Map     nothing                                            rest exactly 0 bytes
+1 Item    marker (12)                                        rest exactly 12, in the owner's text in the list's slot
+2 Entry   present (1) ‖ key                                  rest at least 1
+3 Node    parent (16) ‖ marker (12) ‖ from (16) ‖ back (12)  rest exactly 56, under parent, or at the top if it is zero
 ```
 
-A marker names an element of a text (§5) by its piece (8) and number (4); twelve zero bytes are **nowhere**, a marker of nothing. A node sits in the text,
-in the tree's slot, of its parent's row, or of the owner's at the top, at its marker; siblings go in the order of their markers there, and then of id. A
-node that moves says where it was: `from` the parent and `back` the marker, or nowhere when it had none. While the parents make a loop, found by going up
-from each node in order of id, the newest node in the loop is put back where it says it was: under `from`, at `back`, or after all its siblings there if
-`back` is nowhere; a node put back a second time goes after all at the top. So a loop never takes away what is in it. A node whose parent is not there, or
-whose marker is not in the text, is not shown, nor anything beneath it.
+A where of any other length or kind says nothing, and the row is in no box. A marker names an element of a text (§5) by its piece (8) and number (4);
+twelve zero bytes are **nowhere**, a marker of nothing.
+
+**Trees.** A tree's nodes are the rows, not deleted, whose where is a Node naming the tree's owner and field. A tree whose owner is neither the document's
+root, nor a map in a map, nor a row not deleted, is empty. Each node has a place, a parent and a marker, at first those its where says. A node sits in the
+text, in the tree's slot, of its parent's row, or of the owner's at the top, at its marker; siblings go in the order of their markers' elements in that
+text, deleted elements keeping their places, and then of id, byte by byte; a node whose marker is empty goes after all its siblings. A node that moves says
+where it was: `from` the parent and `back` the marker, or nowhere when it had none.
+
+To put a node back is to give it the parent `from` and the marker `back`, or the empty marker if `back` is nowhere; but the top and the empty marker if it
+has been put back before, or if `from` is neither zero nor a node of the tree. First every node whose parent is neither zero nor a node of the tree is put
+back. Then, while the parents make a loop, one loop is undone and the search begins again: going up from each node in turn, in order of id, byte by byte,
+the first loop met is the one, and in it the node of greatest where-stamp is put back, the first of them met on the way up if several share it. Every
+node then comes to the top, and neither a loop nor a parent deleted takes away what is under it. A node whose marker is not in its parent's text, or is
+in no text held, is not shown, nor anything beneath it, but it still hangs there.
+
+**Deleting.** A write deletes a node's row only when what is written leaves out a node that was shown, or a node hanging beneath that one in the places
+above, shown or not, and does not put it elsewhere. It also deletes the rows of every box, a tree's among them, whose owner's row is deleted.
+Otherwise a parent deleted, a loop undone, or a node not shown never deletes a node: others' writes only move it.
