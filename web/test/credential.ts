@@ -115,15 +115,18 @@ await test(async () => {
   const { Socket, seen } = sockets("refused", 0);
   const node = await device(Socket);
   const control = ticker();
-  for (let i = 0; i < 100 && seen.made < 3; i++) await sleep(20);
+  for (const t = performance.now(); seen.made < 3 && performance.now() - t < 20000; ) await sleep(20);
   const before = seen.made;
   const changed: number[] = [];
   for (let i = 0; i < 10; i++) changed.push(performance.now()), node.setCredential(`another ${i}`), await sleep(20);
   const dialled = seen.made - before;
+  const last = changed[changed.length - 1];
+  for (const t = performance.now(); !seen.dials.some((at) => at > last) && performance.now() - t < 20000; ) await sleep(20);
   const wrong = unspaced(seen, changed, control.stop());
+  assert(seen.dials.some((at) => at > last), "not dialled in 20 s after the credential last changed");
   assert.deepEqual(wrong, [], `a credential changed 10 times dialled past a refusing relay's backoff and a second after the dial before`);
   await node.close();
-  console.log(`ok   a credential changed 10 times in 200 ms, its relay refusing it, dials ${dialled} more times`);
+  console.log(`ok   a credential changed 10 times in 200 ms, its relay refusing it, dials ${dialled} more times, then once ${(seen.dials[before] - seen.dials[before - 1]).toFixed(0)} ms after the dial before`);
 });
 await test(async () => {
   const { Socket, seen } = sockets("refused", 0);
