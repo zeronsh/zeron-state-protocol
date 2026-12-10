@@ -11,6 +11,7 @@ import "core:sys/posix"
 import "core:time"
 import "libs:odinlibs/async"
 import "libs:odinlibs/nbio"
+import "libs:zsp/zsp"
 
 Front :: struct {
 	listen:     net.Endpoint,
@@ -44,6 +45,9 @@ FRONT_ALL_SPACES_PER_MINUTE :: 60_000
 FRONT_NETWORK_TIMES :: 8
 FRONT_FILES_KEPT :: 256
 FRONT_ANSWER_MOST :: 64 << 10
+FRONT_HELD :: zsp.HAND_MOST + 128 << 10
+FRONT_HELD_PIECES :: 4096
+FRONT_SEND_BUFFER :: 256 << 10
 
 @(private)
 Front_Counts :: struct {
@@ -981,7 +985,8 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 	told = false
 	keep_alive(client)
 	keep_alive(engine)
-	back := async.go(front_pump, engine, client)
+	send_buffer(client, FRONT_SEND_BUFFER)
+	back := async.go(front_hold, engine, client, FRONT_HELD)
 	front_pump(client, engine)
 	async.await(back)
 }
@@ -1072,6 +1077,88 @@ front_pump :: proc(from, to: net.TCP_Socket) {
 			return
 		}
 	}
+}
+
+@(private)
+Front_Held :: struct {
+	pieces: async.Chan([]byte),
+	held:   int,
+	engine: net.TCP_Socket,
+	client: net.TCP_Socket,
+}
+
+front_hold :: proc(engine, client: net.TCP_Socket, most: int) -> (cut: bool) {
+	pieces, err := async.chan_make([]byte, FRONT_HELD_PIECES, runtime.heap_allocator())
+	if err != nil {
+		net.shutdown(engine, .Both)
+		net.shutdown(client, .Both)
+		return true
+	}
+	h := Front_Held{pieces = pieces, engine = engine, client = client}
+	giver := async.go(front_give, &h)
+	buf: [32 << 10]byte
+	for {
+		n, recv_err := async.recv_tcp(engine, buf[:])
+		if recv_err == nil && n == 0 {
+			break
+		}
+		if recv_err != nil {
+			net.shutdown(engine, .Both)
+			net.shutdown(client, .Both)
+			break
+		}
+		if sync.atomic_add(&h.held, n) + n > most || !async.chan_try_send(pieces, clone_bytes(buf[:n])) {
+			log.debugf("zsp-relay-front: let go of a device that would not read: %d bytes held for it", sync.atomic_load(&h.held))
+			cut = true
+			net.shutdown(engine, .Both)
+			net.shutdown(client, .Both)
+			break
+		}
+	}
+	async.chan_close(pieces)
+	async.await(giver)
+	for {
+		piece, left := async.chan_try_recv(pieces)
+		if !left {
+			break
+		}
+		delete(piece, runtime.heap_allocator())
+	}
+	async.chan_destroy(pieces)
+	return
+}
+
+@(private)
+front_give :: proc(h: ^Front_Held) {
+	for {
+		piece, err := async.chan_recv(h.pieces)
+		if err != nil {
+			net.shutdown(h.client, .Send)
+			return
+		}
+		sent := send_all(h.client, piece)
+		sync.atomic_sub(&h.held, len(piece))
+		delete(piece, runtime.heap_allocator())
+		if !sent {
+			net.shutdown(h.client, .Both)
+			net.shutdown(h.engine, .Both)
+			async.chan_close(h.pieces)
+			return
+		}
+	}
+}
+
+@(private)
+clone_bytes :: proc(b: []byte) -> []byte {
+	c := make([]byte, len(b), runtime.heap_allocator())
+	copy(c, b)
+	return c
+}
+
+@(private)
+send_buffer :: proc(socket: net.TCP_Socket, size: int) {
+	size := i32(size)
+	posix.setsockopt(posix.FD(socket), posix.SOL_SOCKET, .SNDBUF, &size, size_of(size))
 }
 
 @(private)

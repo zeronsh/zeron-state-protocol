@@ -177,6 +177,87 @@ front_lingers_no_longer_than_it_may :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+front_lets_go_of_a_device_that_does_not_read :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	for reads in ([]bool{true, false}) {
+		Case :: struct {
+			t:     ^testing.T,
+			reads: bool,
+		}
+		result, err := async.run(proc(c: Case) -> bool {
+			t := c.t
+			listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+			if listen_err != nil {
+				return false
+			}
+			defer async.close(listener)
+			at, _ := net.bound_endpoint(listener)
+			engine, _ := async.dial_tcp(at)
+			front, _ := accept_plainly(listener, engine)
+			device, _ := async.dial_tcp(at)
+			client, _ := accept_plainly(listener, device)
+			defer {
+				async.close(device)
+				async.close(engine)
+			}
+			if !c.reads {
+				small := i32(16 << 10)
+				posix.setsockopt(posix.FD(device), posix.SOL_SOCKET, .RCVBUF, &small, size_of(small))
+				send_buffer(client, 16 << 10)
+			}
+			MOST :: 256 << 10
+			ALL :: 16 << 20
+			Way :: struct {
+				engine: net.TCP_Socket,
+				got:    int,
+				reads:  bool,
+			}
+			way := Way{engine, 0, c.reads}
+			holding := async.go(front_hold, front, client, MOST)
+			sending := async.go(proc(w: ^Way) -> int {
+				piece := make([]byte, 64 << 10, context.temp_allocator)
+				sent := 0
+				for sent < ALL {
+					if w.reads && sent - sync.atomic_load(&w.got) >= MOST / 2 {
+						async.yield()
+						continue
+					}
+					if !send_all(w.engine, piece) {
+						break
+					}
+					sent += len(piece)
+				}
+				net.shutdown(w.engine, .Send)
+				return sent
+			}, &way)
+			got := 0
+			if c.reads {
+				buf: [64 << 10]byte
+				for {
+					n, recv_err := async.recv_tcp(device, buf[:])
+					if recv_err != nil || n == 0 {
+						break
+					}
+					got += n
+					sync.atomic_store(&way.got, got)
+				}
+			}
+			cut, _ := async.await(holding)
+			async.close(front)
+			async.close(client)
+			sent, _ := async.await(sending)
+			if c.reads {
+				testing.expectf(t, !cut && got == ALL && sent == ALL, "a device that reads got %d of %d, cut %v", got, sent, cut)
+			} else {
+				testing.expectf(t, cut && sent < ALL / 2, "a device that reads nothing was let go of %v, once %d was sent it", cut, sent)
+			}
+			return true
+		}, Case{t, reads})
+		testing.expect(t, err == nil && result)
+	}
+}
+
 @(private = "file")
 linger_under :: proc(flood: bool) -> (took: time.Duration, ok: bool) {
 	Sender :: struct {
@@ -234,6 +315,21 @@ linger_under :: proc(flood: bool) -> (took: time.Duration, ok: bool) {
 		return
 	}, flood)
 	return r.took, err == nil && r.ok
+}
+
+@(private = "file")
+accept_plainly :: proc(listener, dialer: net.TCP_Socket) -> (net.TCP_Socket, net.Accept_Error) {
+	mine, _ := net.bound_endpoint(dialer)
+	for {
+		c, from, err := async.accept_tcp(listener)
+		if err != nil {
+			return {}, err
+		}
+		if from.port == mine.port {
+			return c, nil
+		}
+		async.close(c)
+	}
 }
 
 @(test)
