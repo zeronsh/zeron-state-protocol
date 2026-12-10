@@ -725,7 +725,7 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 		loop:              ^nbio.Event_Loop,
 		lk:                asleep.Looks,
 		stage, done:       int,
-		woken, asked:      time.Tick,
+		asked:             time.Tick,
 		fired:             time.Tick,
 		late:              asleep.Had,
 		chained, followed: bool,
@@ -749,7 +749,6 @@ loop_with_nothing_under_way_waits :: proc(t: ^testing.T) {
 		}
 		time.sleep(100 * time.Millisecond)
 		asleep.awaiting(&o.lk)
-		o.woken = time.tick_now()
 		sync.atomic_store(&o.stage, 1)
 		nbio.wake_up(o.loop)
 		until(o, 1)
