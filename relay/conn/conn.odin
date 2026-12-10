@@ -52,6 +52,9 @@ take :: proc(c: ^Conn, out: ^[dynamic]byte) -> int {
 	if c.session == nil {
 		return 0
 	}
+	if zsp.session_waiting_beyond(c.session) {
+		return -1
+	}
 	if held(c) {
 		return 0
 	}

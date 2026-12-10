@@ -21,4 +21,5 @@ Message :: enum u8 {
 	Flow     = 16,
 	Author   = 17,
 	Took     = 18,
+	Mark     = 19,
 }

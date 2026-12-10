@@ -199,7 +199,7 @@ open_space :: proc(v: ^Vars) -> bool {
 		v.roster = slice.clone(roster)
 	}
 	counted(v)
-	v.node.took_needed = true
+	v.node.marks_needed = true
 	v.node.host.data = v
 	v.node.host.save = save_roster
 	v.node.host.authenticate = authenticate

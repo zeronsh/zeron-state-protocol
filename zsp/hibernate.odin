@@ -3,7 +3,7 @@ package zsp
 @(require_results)
 session_save :: proc(s: ^Session, w: ^[dynamic]byte) -> bool {
 	n := s.node
-	if s.role != .Peer || n.staged != nil || len(s.input) > 0 || len(s.out) > 0 || len(s.live_owed) > 0 || !tasks_idle(s) || len(s.refused) > 0 || s.closing || took_owed(s) {
+	if s.role != .Peer || n.staged != nil || len(s.input) > 0 || len(s.out) > 0 || len(s.live_owed) > 0 || !tasks_idle(s) || len(s.refused) > 0 || s.closing || took_owed(s) || s.marks.many > 0 || s.presence_due {
 		return false
 	}
 	if s.cursor != n.events.next || s.counts_due || s.recompare || s.seq_in > s.acked_in || (s.greeted && !s.accepted) || !s.ready {
@@ -22,7 +22,7 @@ session_save :: proc(s: ^Session, w: ^[dynamic]byte) -> bool {
 	write_varint(w, u64(s.id))
 	write_u8(
 		w,
-		(1 if s.greeted else 0) | (2 if s.accepted else 0) | (4 if s.ready else 0) | (8 if s.peer_full else 0) | (16 if s.peer_relay else 0) | (32 if s.peer_took else 0) | (64 if in_flight > 0 else 0),
+		(1 if s.greeted else 0) | (2 if s.accepted else 0) | (4 if s.ready else 0) | (8 if s.peer_full else 0) | (16 if s.peer_relay else 0) | (32 if s.peer_took else 0) | (64 if in_flight > 0 else 0) | (128 if s.marks.on else 0),
 	)
 	append(w, ..s.peer[:])
 	write_varint(w, s.peer_serial)
@@ -70,6 +70,7 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 	s.peer_full = flags & 8 != 0
 	s.peer_relay = flags & 16 != 0
 	s.peer_took = flags & 32 != 0
+	s.marks.on = flags & 128 != 0
 	s.peer = read_key32(&r)
 	s.peer_serial = read_varint(&r)
 	s.seq_out = read_varint(&r)
@@ -87,7 +88,7 @@ session_load :: proc(n: ^Node, bytes: []byte) -> (s: ^Session, ok: bool) {
 		taken ||= x.id == s.id
 	}
 	in_flight_bad := flags & 64 != 0 && (flags & 32 == 0 || in_flight == 0 || in_flight > 2 * WINDOW_MAX)
-	if r.bad || s.id == 0 || taken || flags & ~u8(127) != 0 || flags & 7 != 7 || in_flight_bad || m == nil || !member_active(m) {
+	if r.bad || s.id == 0 || taken || flags & 7 != 7 || in_flight_bad || m == nil || !member_active(m) {
 		free(s)
 		return nil, false
 	}

@@ -96,7 +96,7 @@ init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len
 	disk := zsp.remote_disk(&remote)
 	node.now = u64(now())
 	zsp.node_init(&node, disk, space_ptr^, nil, true) or_return
-	node.took_needed = true
+	node.marks_needed = true
 	remote.store = &node.store
 	if roster_len > 0 {
 		zsp.node_resume(&node, before[:before_len], roster[:roster_len])

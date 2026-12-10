@@ -153,6 +153,8 @@ Session :: struct {
 	window:    Window,
 	lane_held: int,
 	calls_held: [dynamic]byte,
+	marks:     Marks,
+	presence_due: bool,
 }
 
 Watch :: struct {
@@ -193,7 +195,8 @@ Hello_Flags :: bit_field u8 {
 	calls: bool | 1,
 	took:  bool | 1,
 	local: bool | 1,
-	_:     u8   | 2,
+	marks: bool | 1,
+	_:     u8   | 1,
 }
 
 Task :: struct {
@@ -422,7 +425,7 @@ session_end :: proc(s: ^Session, f: Fault, say: bool) {
 	s.ready = false
 	if say {
 		cells_close(s)
-		at := frame_begin(&s.out, .Error)
+		at := out_begin(s, .Error)
 		write_u8(&s.out, u8(f))
 		frame_end(&s.out, at)
 	}
@@ -670,6 +673,8 @@ session_output :: proc(s: ^Session) -> []byte {
 	if s.ready && !s.closing && !s.narrowed && s.judged == s.node.roster.serial {
 		pump(s)
 	}
+	presence_give(s)
+	mark_due(s)
 	return session_sayable(s)
 }
 
@@ -791,6 +796,8 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 		on_flow(s, &r)
 	case .Took:
 		on_took(s, &r)
+	case .Mark:
+		on_mark(s, &r)
 	case:
 		if q := &n.host.questions; frame[0] >= QUESTION && s.role == .Open && q.asked != nil {
 			return .None if q.asked(q.data, s, frame[0], frame[1:]) else .Malformed
@@ -805,7 +812,7 @@ send_hello :: proc(s: ^Session) {
 	n := s.node
 	at := frame_begin(&s.out, .Hello)
 	write_u8(&s.out, VERSION)
-	write_u8(&s.out, u8(Hello_Flags{full = n.full && !n.becoming && s.role != .Calls, relay = n.keys == nil, calls = s.role == .Calls, took = s.role == .Peer, local = n.local}))
+	write_u8(&s.out, u8(Hello_Flags{full = n.full && !n.becoming && s.role != .Calls, relay = n.keys == nil, calls = s.role == .Calls, took = s.role == .Peer, local = n.local, marks = s.role == .Peer && n.keys != nil}))
 	append(&s.out, ..n.space[:])
 	write_varint(&s.out, n.roster.serial)
 	write_bytes(&s.out, s.credential)
@@ -852,8 +859,12 @@ on_hello :: proc(s: ^Session, r: ^Reader) -> Fault {
 	}
 	s.peer_full = flags.full && s.role == .Peer
 	s.peer_took = flags.took && s.role == .Peer
-	if n.took_needed && s.role == .Peer && !s.peer_took {
-		return .Denied
+	if n.marks_needed && s.role == .Peer {
+		if !flags.marks {
+			return .Denied
+		}
+		s.marks.on = true
+		peer_sessions_bound(s)
 	}
 	s.peer_relay = s.relay && flags.relay
 	if s.relay != s.peer_relay {
@@ -916,7 +927,7 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 	s.peer_serial = r.serial
 	cells_close(s)
 	if !s.narrowed {
-		at := frame_begin(&s.out, .Roster)
+		at := out_begin(s, .Roster)
 		append(&s.out, ..r.bytes)
 		frame_end(&s.out, at)
 		return
@@ -978,7 +989,7 @@ SAYS_WHOSE :: 0x80
 send_scopes :: proc(s: ^Session) {
 	n := s.node
 	cells_close(s)
-	at := frame_begin(&s.out, .Roster)
+	at := out_begin(s, .Roster)
 	write_u64(&s.out, n.clock)
 	for &k in n.keys.scopes {
 		rights := session_rights(s, k.scope) & device_rights(n, n.keys.device, k.scope)
@@ -1179,7 +1190,7 @@ send_watch :: proc(s: ^Session, id: u64, lo, hi: Key, flags: Watch_Flags, limit:
 		flags.known = true
 	}
 	cells_close(s)
-	at := frame_begin(&s.out, .Watch)
+	at := out_begin(s, .Watch)
 	write_varint(&s.out, id)
 	write_u8(&s.out, u8(flags))
 	write_key(&s.out, lo)
@@ -1195,7 +1206,7 @@ send_watch :: proc(s: ^Session, id: u64, lo, hi: Key, flags: Watch_Flags, limit:
 @(private)
 send_unwatch :: proc(s: ^Session, id: u64) {
 	cells_close(s)
-	at := frame_begin(&s.out, .Unwatch)
+	at := out_begin(s, .Unwatch)
 	write_varint(&s.out, id)
 	frame_end(&s.out, at)
 }
@@ -2133,7 +2144,7 @@ recon_end :: proc(w: ^Recon_Writer) {
 		return
 	}
 	cells_close(w.s)
-	at := frame_begin(&w.s.out, .Recon)
+	at := out_begin(w.s, .Recon)
 	append(&w.s.out, ..w.buf[:])
 	frame_end(&w.s.out, at)
 	if w.owner {
@@ -2465,7 +2476,7 @@ want_send :: proc(w: ^Wants) {
 	}
 	s := w.s
 	cells_close(s)
-	at := frame_begin(&s.out, .Want)
+	at := out_begin(s, .Want)
 	write_u8(&s.out, 1 if w.final else 0)
 	write_varint(&s.out, u64(w.count))
 	append(&s.out, ..w.buf[:])
@@ -2553,7 +2564,7 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 cells_open :: proc(s: ^Session) {
 	if s.cells.start == 0 {
 		s.seq_out += 1
-		s.cells = {start = frame_begin(&s.out, .Cells), held = RECORD_EMPTY}
+		s.cells = {start = out_begin(s, .Cells), held = RECORD_EMPTY}
 		write_varint(&s.out, s.seq_out)
 	}
 }
@@ -2587,7 +2598,7 @@ author_tell :: proc(s: ^Session, number: u32, device: Key32, subject: []byte) {
 		return
 	}
 	cells_close(s)
-	at := frame_begin(&s.out, .Author)
+	at := out_begin(s, .Author)
 	write_varint(&s.out, u64(number))
 	append(&s.out, ..device[:])
 	write_bytes(&s.out, subject)
@@ -2965,7 +2976,7 @@ send_live :: proc(s: ^Session, l: ^Live, whole := false) -> bool {
 	}
 	cells_close(s)
 	start := len(s.out)
-	at := frame_begin(&s.out, .Live)
+	at := out_begin(s, .Live)
 	write_pair(&s.out, l.row)
 	write_u8(&s.out, u8(l.slot))
 	write_u64(&s.out, l.piece)
@@ -3130,7 +3141,7 @@ session_shows :: proc(s: ^Session, row: Id) -> bool {
 
 session_post :: proc(s: ^Session, type: u8, payload: []byte) {
 	cells_close(s)
-	at := frame_begin(&s.out, Message(type))
+	at := out_begin(s, Message(type))
 	append(&s.out, ..payload)
 	frame_end(&s.out, at)
 }
@@ -3437,7 +3448,7 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 					continue
 				}
 				cells_close(to)
-				at := frame_begin(&to.out, .Signal)
+				at := out_begin(to, .Signal)
 				append(&to.out, ..s.peer[:])
 				append(&to.out, ..rest)
 				frame_end(&to.out, at)
@@ -3477,34 +3488,38 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 }
 
 presence_send :: proc(n: ^Node) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	members := members_active(n)
-	here := make([dynamic]Key32, 0, len(members), context.temp_allocator)
-	told := make(map[Key32]struct{}, len(members), context.temp_allocator)
-	for s in n.sessions {
-		if s.ready && s.role == .Peer && s.peer in members && s.peer not_in told {
-			told[s.peer] = {}
-			append(&here, s.peer)
-		}
-	}
 	for to in n.sessions {
 		if !to.ready || to.role != .Peer {
 			continue
 		}
-		cells_close(to)
-		at := frame_begin(&to.out, .Presence)
-		for device in here {
-			device := device
-			if device == to.peer {
-				continue
-			}
-			if len(to.out) - at + 32 > MAX_FRAME - 16 {
-				break
-			}
-			append(&to.out, ..device[:])
-		}
-		frame_end(&to.out, at)
+		to.presence_due = true
+		presence_give(to)
 	}
+}
+
+@(private)
+presence_give :: proc(to: ^Session) {
+	if !to.presence_due || !to.ready || to.closing || len(to.out) - to.sent > OUT_LIVE {
+		return
+	}
+	to.presence_due = false
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	n := to.node
+	members := members_active(n)
+	told := make(map[Key32]struct{}, len(members), context.temp_allocator)
+	cells_close(to)
+	at := out_begin(to, .Presence)
+	for s in n.sessions {
+		if !s.ready || s.role != .Peer || s.peer not_in members || s.peer in told || s.peer == to.peer {
+			continue
+		}
+		told[s.peer] = {}
+		if len(to.out) - at + 32 > MAX_FRAME - 16 {
+			break
+		}
+		append(&to.out, ..s.peer[:])
+	}
+	frame_end(&to.out, at)
 }
 
 @(private)
@@ -3675,7 +3690,7 @@ pump :: proc(s: ^Session) {
 	if go && !waits && len(s.reoffer) == 0 && s.cursor == n.events.next && (s.initiator || n.becoming) && n.full && s.peer_full && s.settled && !s.told && len(s.roots) > 0 && tasks_idle(s) {
 		s.told = true
 		cells_close(s)
-		at := frame_begin(&s.out, .Synced)
+		at := out_begin(s, .Synced)
 		append(&s.out, 0, 1, 0, 0, 0, 0)
 		frame_end(&s.out, at)
 		if roots_whole(s) && !s.refused_out {
@@ -3717,7 +3732,7 @@ pump :: proc(s: ^Session) {
 	cells_close(s)
 	if n.failed {
 	} else if s.seq_in > s.acked_in && n.synced >= s.ack_at {
-		at := frame_begin(&s.out, .Ack)
+		at := out_begin(s, .Ack)
 		write_varint(&s.out, s.seq_in)
 		for row in s.refused {
 			write_pair(&s.out, row)
@@ -3731,7 +3746,7 @@ pump :: proc(s: ^Session) {
 		clear(&s.refused_cells)
 		s.ack_prior = {}
 	} else if p := s.ack_prior; p.seq > s.acked_in && n.synced >= p.at {
-		at := frame_begin(&s.out, .Ack)
+		at := out_begin(s, .Ack)
 		write_varint(&s.out, p.seq)
 		for row in s.refused[:p.refused] {
 			write_pair(&s.out, row)
@@ -4203,7 +4218,7 @@ run_task :: proc(s: ^Session, t: ^Task) {
 @(private)
 send_synced :: proc(s: ^Session, t: ^Task) {
 	cells_close(s)
-	at := frame_begin(&s.out, .Synced)
+	at := out_begin(s, .Synced)
 	write_varint(&s.out, t.watch)
 	write_u8(&s.out, u8(Synced_Flags{settled = t.settled, restart = t.restart, denied = t.denied}))
 	write_key(&s.out, t.lo)

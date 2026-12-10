@@ -51,23 +51,10 @@ window_open :: proc(s: ^Session, first := false) -> bool {
 		return true
 	}
 	size := s.window.size if s.window.size > 0 else WINDOW_START
+	if s.marks.on {
+		size = min(size, u64(max((s.node.hand_most if s.node.hand_most > 0 else HAND_MOST) - WINDOW_HEADROOM, WINDOW_MIN)))
+	}
 	return window_in_flight(s) < size + (WINDOW_HEADROOM if first else 0) + u64(s.bulk_more)
-}
-
-session_handed :: proc(s: ^Session) -> int {
-	if !window_held(s) {
-		return 0
-	}
-	in_flight := window_in_flight(s)
-	return int(in_flight - min(u64(len(s.out) - s.sent), in_flight))
-}
-
-session_handable :: proc(s: ^Session) -> int {
-	if !window_held(s) {
-		return max(int)
-	}
-	most := int(s.window.size if s.window.size > 0 else WINDOW_START) + WINDOW_HEADROOM
-	return most - min(session_handed(s), most)
 }
 
 @(private)
@@ -103,7 +90,8 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 	if !window_held(s) {
 		return
 	}
-	s.acked += min(n, window_in_flight(s))
+	in_flight := window_in_flight(s)
+	s.acked += min(n, in_flight - min(u64(len(s.out) - s.sent), in_flight))
 	w := &s.window
 	now := s.node.now
 	for w.held > 0 && w.samples[w.head].at <= s.acked {
@@ -156,7 +144,7 @@ took_send :: proc(s: ^Session) {
 	counted := s.took - min(s.took_frames + s.took_held, s.took)
 	cells_close(s)
 	before := len(s.out)
-	at := frame_begin(&s.out, .Took)
+	at := out_begin(s, .Took)
 	write_varint(&s.out, counted - s.took_said)
 	frame_end(&s.out, at)
 	s.took_said = counted

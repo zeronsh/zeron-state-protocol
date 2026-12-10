@@ -258,6 +258,9 @@ test)
 	(tested client build/client-test$EXE $STRICT >build/client.log 2>&1 || echo client >>build/failed; cat build/client.log) &
 	pids="$pids $!:client"
 	ran client
+	(tested relay/conn build/relay-conn-test$EXE $STRICT >build/relay-conn.log 2>&1 || echo relay-conn >>build/failed; cat build/relay-conn.log) &
+	pids="$pids $!:relay-conn"
+	ran relay-conn
 	(tested tests/testlog build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
 	pids="$pids $!:testlog"
 	ran testlog
