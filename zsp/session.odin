@@ -2482,8 +2482,10 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 			push_row(s, row, first, peer = true)
 		} else if !row_queued(s, row, first) {
 			keys := make([]Key, len(held), context.temp_allocator)
+			kinds := make(map[Key]Kind, len(held), context.temp_allocator)
 			for h, i in held {
 				keys[i] = cell_key(row, h.slot, h.kind, h.stamp)
+				kinds[keys[i]] = h.kind
 			}
 			slice.sort_by(keys, proc(a, b: Key) -> bool {return key_less(a, b)})
 			scan := row_scan(&n.store, row)
@@ -2493,7 +2495,7 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 				for i < len(keys) && key_less(keys[i], leaf.key) {
 					i += 1
 				}
-				if i < len(keys) && keys[i] == leaf.key {
+				if i < len(keys) && keys[i] == leaf.key && !kind_outranks(place_unpack(leaf.val).kind, kinds[keys[i]]) {
 					if run.kind == .Cell {
 						queue(s, first, run)
 						run = {}
@@ -2737,7 +2739,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 			if !refused && (!may || .Write not_in session_rights(s, scope) || !node_may_write(n, scope) || (c.kind == .Bundle && !bundle_body_valid(c.body)) || !cell_seal(n.keys, &n.roster, &c, 0, as)) {
 				refused = true
 			}
-		} else if _, held := tree_get(&n.store, n.cells, cell_key(c.row, c.slot, c.kind, c.stamp)); held {
+		} else if v, held := tree_get(&n.store, n.cells, cell_key(c.row, c.slot, c.kind, c.stamp)); held && !kind_outranks(c.kind, place_unpack(v).kind) {
 			append(&again, cell_key(c.row, c.slot, c.kind, c.stamp))
 			continue
 		} else if !cell_welcome(s, c) {

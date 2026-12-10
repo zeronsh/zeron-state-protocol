@@ -2894,6 +2894,58 @@ for (const how of ["given up on", "refused"] as const) {
 }
 
 {
+  const stamp = (ms: number, salt: string) => "\0\0\x6b\x4a" + ch(0, ms, 0, 0) + rep(salt, 8);
+  const row = "\0\0\0\x01\0\0\0\x01" + rep("R", 8);
+  const same = stamp(9, "s");
+  const heard: [kind: number, slot: number, stamp: string, body: string][] = [
+    [4, 17, stamp(5, "a"), rep("p", 8) + "\x01\0\0\x02hi"],
+    [4, 17, same, rep("q", 8) + "\x01\0\0\x02yo"],
+    [3, 17, same, "two"],
+    [3, 16, same, "second"],
+    [4, 18, stamp(4, "b"), rep("r", 8) + "\x01\0\0\x02go"],
+    [4, 18, same, rep("t", 8) + "\x01\0\0\x02up"],
+    [5, 18, same, "\0\0\0\x01" + stamp(4, "b") + stamp(4, "b") + rep("r", 8) + "\x06\x01\0\0\x02go"],
+  ];
+  const orders: number[][] = [];
+  for (let first = 0; first < heard.length; first++) {
+    orders.push(heard.map((_, k) => (first + k) % heard.length));
+    orders.push(heard.map((_, k) => (first - k + heard.length) % heard.length));
+  }
+  const T = { title: c.string(16), body: c.text(17), more: c.text(18) };
+  let want: string | undefined;
+  let kept: string[][] = [];
+  for (const order of orders) {
+    const h = harness();
+    h.run();
+    h.greet();
+    let state!: State<typeof T>;
+    h.client.window({ scope: 1, list: "a", table: T }, (x) => (state = x));
+    h.run();
+    const tell = (kind: number, slot: number, at: string, body: string) => {
+      const w = codec.writer();
+      codec.putBinary(w, "\0" + ch(kind) + row + ch(slot) + at);
+      codec.putBytes(w, b(body));
+      h.tell(CELLS, s(codec.written(w)));
+    };
+    tell(2, 1, stamp(1, "c"), h.client.tag(1, "a") + codec.u64(1));
+    for (const k of order) tell(...heard[k]);
+    assert.equal(state.rows.length, 1, "the row is shown");
+    kept = [16, 17, 18].map((slot) =>
+      cells(h.client.held(codec.hex(row))!, slot)
+        .map((x) => `${slot}:${x.kind}:${codec.hex(x.stamp)}:${codec.hex(s(x.body))}`)
+        .sort(),
+    );
+    const got = `${state.rows[0].title}|${state.rows[0].body}|${kept.map((x) => x.join(",")).join(";")}|${state.rows[0].more}`;
+    want ??= got;
+    assert.equal(got, want, "cells with one stamp settle the same whatever came first");
+  }
+  assert(want!.startsWith("second|two|"), "a value is kept over the pieces of its stamp and before");
+  assert(kept[1].length === 1 && kept[1][0].startsWith("17:3:"), "and nothing else of its slot");
+  assert(kept[2].length === 1 && kept[2][0].startsWith("18:5:"), "a bundle is kept over the piece of its stamp");
+  assert(want!.endsWith("|go"), "and its text is what it bundled");
+}
+
+{
   const h = harness();
   h.run();
   h.greet();
@@ -3151,7 +3203,8 @@ for (const evil of ["future", "endless"]) {
   h.tell(CELLS, frame(5, 17, 3, "\0\0\0\x01" + stamp(2) + stamp(2) + rep("p", 8) + ch(ops.length) + ops));
   h.tell(CELLS, frame(3, 17, 3, evil === "future" ? "\0\0\0\x01" + stamp(9) : "\xff\xff\xff\xff"));
   h.tell(CELLS, frame(4, 17, 9, rep("q", 8) + "\x01\0\0\x05hello"));
-  assert(state.rows[0].body.includes("hello") && state.rows[0].body.includes("ab"), "what came after is not taken for bundled");
+  assert(state.rows[0].body.includes("hello"), "what came after is not taken for bundled");
+  assert(!state.rows[0].body.includes("ab"), "and the value outranks the bundle of its stamp");
   const Titled = { title: c.string(16) };
   let titled!: State<typeof Titled>;
   h.client.window({ scope: 1, list: "a", table: Titled }, (x) => (titled = x));

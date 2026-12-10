@@ -218,6 +218,113 @@ merge_is_order_free :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+a_value_reaches_the_piece_of_its_own_stamp :: proc(t: ^testing.T) {
+	row := Id{1 << 32, 1}
+	body := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}
+	older := Cell{row = row, slot = DATA, kind = .Piece, stamp = {4, 9}, body = body}
+	piece := Cell{row = row, slot = DATA, kind = .Piece, stamp = {5, 7}, body = body}
+	value := Cell{row = row, slot = DATA, kind = .Value, stamp = {5, 7}, body = body}
+	later := Cell{row = row, slot = DATA, kind = .Piece, stamp = {6, 1}, body = body}
+	orders := [][4]Cell{{older, piece, value, later}, {older, value, piece, later}, {later, value, older, piece}}
+	want: Census
+	for order, i in orders {
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		s: Store
+		testing.expect(t, store_open(&s, memory_disk(&m)))
+		defer store_close(&s)
+		order := order
+		for &c in order {
+			_ = store_commit(&s, slice.from_ptr(&c, 1))
+		}
+		got := census(&s)
+		testing.expect_value(t, got.cells.count, 2)
+		if i == 0 {
+			want = got
+		}
+		testing.expect_value(t, got, want)
+	}
+}
+
+@(test)
+a_value_outranks_a_bundle_of_its_own_stamp :: proc(t: ^testing.T) {
+	row := Id{1 << 32, 1}
+	body := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}
+	named: [36]byte
+	put_u32(named[:], 2)
+	put_u64(named[4:], 3)
+	put_u64(named[12:], 1)
+	put_u64(named[20:], 4)
+	put_u64(named[28:], 1)
+	place: [24]byte
+	put_u64(place[:], 1 << 32 | 5)
+	put_u64(place[8:], 5)
+	put_u64(place[16:], 1)
+	shelf := Cell{row = row, slot = PLACE, kind = .Place, stamp = {1, 1}, body = place[:]}
+	cells := [6]Cell {
+		{row = row, slot = DATA, kind = .Value, stamp = {2, 1}, body = body},
+		{row = row, slot = DATA, kind = .Piece, stamp = {3, 1}, body = body},
+		{row = row, slot = DATA, kind = .Piece, stamp = {4, 1}, body = body},
+		{row = row, slot = DATA, kind = .Bundle, stamp = {5, 7}, body = named[:]},
+		{row = row, slot = DATA, kind = .Value, stamp = {5, 7}, body = body},
+		{row = row, slot = DATA, kind = .Piece, stamp = {6, 1}, body = body},
+	}
+	want: Census
+	for n in 0 ..< 720 {
+		left := cells
+		order: [6]Cell
+		k := n
+		for i in 0 ..< 6 {
+			j := k % (6 - i)
+			k /= 6 - i
+			order[i] = left[j]
+			left[j] = left[5 - i]
+		}
+		m: Memory_Disk
+		defer memory_disk_destroy(&m)
+		s: Store
+		testing.expect(t, store_open(&s, memory_disk(&m)))
+		_ = store_commit(&s, slice.from_ptr(&shelf, 1))
+		for &c in order {
+			_ = store_commit(&s, slice.from_ptr(&c, 1))
+		}
+		got := census(&s)
+		testing.expect_value(t, got.cells.count, 3)
+		v, ok := store_cell(&s, row, DATA, .Value, {5, 7})
+		testing.expect(t, ok && len(v.body) == len(body))
+		_, ok = store_cell(&s, row, DATA, .Bundle, {5, 7})
+		testing.expect(t, !ok)
+		testing.expect(t, !store_news(&s, row, DATA, .Bundle, {5, 7}))
+		check_shelf(t, &s)
+		if n == 0 {
+			want = got
+		}
+		testing.expect_value(t, got, want)
+		store_flush(&s)
+		store_close(&s)
+		testing.expect(t, store_open(&s, memory_disk(&m)))
+		testing.expect_value(t, census(&s), want)
+		check_shelf(t, &s)
+		check_waste(t, &s, &m)
+		store_close(&s)
+		free_all(context.temp_allocator)
+	}
+	m: Memory_Disk
+	defer memory_disk_destroy(&m)
+	s: Store
+	testing.expect(t, store_open(&s, memory_disk(&m)))
+	defer store_close(&s)
+	_ = store_commit(&s, slice.from_ptr(&cells[3], 1))
+	testing.expect(t, store_news(&s, row, DATA, .Value, {5, 7}))
+	testing.expect(t, !store_news(&s, row, DATA, .Bundle, {5, 7}))
+	_ = store_commit(&s, slice.from_ptr(&cells[4], 1))
+	testing.expect(t, !store_news(&s, row, DATA, .Value, {5, 7}))
+	testing.expect(t, !apply(&s, &cells[3], store_tail(&s) + 1000, 0, true))
+	_, ok := store_cell(&s, row, DATA, .Value, {5, 7})
+	testing.expect(t, ok)
+}
+
 @(private)
 check_shelf :: proc(t: ^testing.T, s: ^Store) {
 	expect := 0

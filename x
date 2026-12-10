@@ -255,6 +255,9 @@ test)
 	(tested client/live build/client-live-test$EXE $STRICT >build/client-live.log 2>&1 || echo client-live >>build/failed; cat build/client-live.log) &
 	pids="$pids $!:client-live"
 	ran client-live
+	(tested client build/client-test$EXE $STRICT >build/client.log 2>&1 || echo client >>build/failed; cat build/client.log) &
+	pids="$pids $!:client"
+	ran client
 	(tested tests/testlog build/testlog-test$EXE $STRICT >build/testlog.log 2>&1 || echo testlog >>build/failed; cat build/testlog.log) &
 	pids="$pids $!:testlog"
 	ran testlog
@@ -308,6 +311,7 @@ test)
 	step vectors-js node tests/vectors.mjs vectors/vectors.json
 	step vectors-luau lune run luau/tests/vectors.luau vectors/vectors.json
 	step vectors-python $PYTHON -B tests/vectors.py vectors/vectors.json
+	step python-client $PYTHON -B tests/python_client.py
 	step luau-client lune run luau/tests/client.luau
 	step luau-arriving lune run luau/tests/arriving_test.luau
 	lune run luau/tests/mirror_model.luau 300 & quick=$!

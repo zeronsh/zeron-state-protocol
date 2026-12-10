@@ -136,6 +136,11 @@ cell_key :: proc(row: Id, slot: Slot, kind: Kind, stamp: Stamp) -> Key {
 }
 
 @(private)
+kind_outranks :: proc(kind, held: Kind) -> bool {
+	return kind == .Value && held == .Bundle
+}
+
+@(private)
 cell_unkey :: proc(l: Leaf) -> (c: Cell, at: Place) {
 	at = place_unpack(l.val)
 	c.row = {l.key[0], l.key[1]}
@@ -628,10 +633,10 @@ store_commit :: proc(s: ^Store, cells: []Cell, origin: u32 = 0, own := false) ->
 apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	key := cell_key(c.row, c.slot, c.kind, c.stamp)
-	if old, ok := tree_get(s, s.cells, key); ok {
+	if old, ok := tree_get(s, s.cells, key); ok && !kind_outranks(c.kind, place_unpack(old).kind) {
 		if replaying {
 			at := place_unpack(old)
-			if at.off < off {
+			if at.kind == c.kind && at.off < off {
 				waste_add(s, at.off, at.len)
 				tree_put(s, &s.cells, key, place_pack({off, len(c.body), c.kind}))
 				return true
@@ -714,7 +719,7 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 		scan := tree_scan(s, s.cells, {c.row[0], c.row[1], u64(c.slot) << 8, 0, 0}, hi)
 		for leaf in tree_next(&scan) {
 			old, _ := cell_unkey(leaf)
-			if c.kind == .Grave || stamp_less(old.stamp, c.stamp) {
+			if c.kind == .Grave || !stamp_less(c.stamp, old.stamp) {
 				append(&dead, leaf)
 			}
 		}
@@ -803,7 +808,7 @@ stale_add :: proc(s: ^Store, row: Id) {
 
 @(require_results)
 store_news :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp, body: []byte = nil) -> bool {
-	if _, ok := tree_get(s, s.cells, cell_key(row, slot, kind, stamp)); ok {
+	if v, ok := tree_get(s, s.cells, cell_key(row, slot, kind, stamp)); ok && !kind_outranks(kind, place_unpack(v).kind) {
 		return false
 	}
 	if grave, ok := row_grave(s, row); ok && (kind != .Grave || !stamp_less(grave, stamp)) {
@@ -929,6 +934,9 @@ row_next :: proc(s: ^Store, scan: ^Cursor) -> (c: Cell, ok: bool) {
 store_cell :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp) -> (c: Cell, ok: bool) {
 	v := tree_get(s, s.cells, cell_key(row, slot, kind, stamp)) or_return
 	at := place_unpack(v)
+	if at.kind != kind {
+		return
+	}
 	return {row, slot, kind, stamp, log_bytes(s, at.off, at.len)}, true
 }
 

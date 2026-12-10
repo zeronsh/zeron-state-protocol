@@ -1004,17 +1004,26 @@ local function hostile(client: any): string
 	end
 	hostile_clock += 1
 	local w = codec.writer()
+	local made: { [string]: string } = {}
+	local function put(kind: number, row: string, slot: number, stamp: string, body: string)
+		local identity = row .. string.char(slot, kind) .. stamp
+		if made[identity] ~= nil and made[identity] ~= body then
+			return
+		end
+		made[identity] = body
+		codec.put_u8(w, kind)
+		codec.put(w, row)
+		codec.put_u8(w, slot)
+		codec.put(w, stamp)
+		codec.put_bytes(w, body)
+	end
 	for _ = 1, math.random(1, 4) do
 		local stamp = string.pack(">I4I2I2", math.floor(clock * 1000) // 65536, math.floor(clock * 1000) % 65536, hostile_clock % 65536) .. string.rep(string.char(math.random(0, 255)), 8)
 		local r = math.random(5)
 		local row, slot, kind, body
 		if r <= 2 then
 			row = string.pack(">I4I4", 1, math.floor(clock)) .. string.rep(string.char(math.random(0, 255)), 8)
-			codec.put_u8(w, 2)
-			codec.put(w, row)
-			codec.put_u8(w, 1)
-			codec.put(w, stamp)
-			codec.put_bytes(w, client:_tag(1, "mirror/" .. document) .. string.rep("\0", 8))
+			put(2, row, 1, stamp, client:_tag(1, "mirror/" .. document) .. string.rep("\0", 8))
 			slot, kind = 255, 3
 			local where = codec.writer()
 			codec.put(where, any_id())
@@ -1052,11 +1061,7 @@ local function hostile(client: any): string
 			codec.put_bytes(p, string.rep("\0", math.random(1, 3)))
 			body = codec.string(p)
 		end
-		codec.put_u8(w, kind)
-		codec.put(w, row)
-		codec.put_u8(w, slot)
-		codec.put(w, stamp)
-		codec.put_bytes(w, body)
+		put(kind, row, slot, stamp, body)
 	end
 	return codec.string(w)
 end

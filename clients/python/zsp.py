@@ -455,16 +455,21 @@ class Client:
         cells = self.rows.setdefault(row, {})
         if any(k == GRAVE for (_, k, _) in cells) and kind != GRAVE:
             return
+        for (s, k, t), b in cells.items():
+            if kind == GRAVE or s != slot:
+                continue
+            if t == stamp:
+                if not outranks(kind, k):
+                    return
+            elif k in (PLACE, VALUE) and stamp < t:
+                return
+            elif k == BUNDLE and kind in (PIECE, BUNDLE) and stamp in stamps_of(b):
+                return
         for (s, k, t), b in list(cells.items()):
             if kind == GRAVE:
                 del cells[(s, k, t)]
-            elif s == slot:
-                if k in (PLACE, VALUE) and stamp <= t:
-                    return
-                if k == BUNDLE and kind in (PIECE, BUNDLE) and stamp in stamps_of(b):
-                    return
-                if (kind in (PLACE, VALUE) and t < stamp) or (kind == BUNDLE and k in (PIECE, BUNDLE) and t in stamps_of(body)):
-                    del cells[(s, k, t)]
+            elif s == slot and (t == stamp or (kind in (PLACE, VALUE) and t < stamp) or (kind == BUNDLE and k in (PIECE, BUNDLE) and t in stamps_of(body))):
+                del cells[(s, k, t)]
         cells[(slot, kind, stamp)] = body
 
     def tag(self, scope, name):
@@ -568,6 +573,14 @@ class Client:
                     values = {s: b for (s, k, _), b in cells.items() if k == VALUE}
                     out.append((struct.unpack(">Q", body[16:24])[0], row, values))
         return sorted(out)
+
+
+def rank(kind):
+    return 0 if kind == PIECE else 1 if kind == BUNDLE else 2
+
+
+def outranks(kind, k):
+    return kind == k == BUNDLE or rank(kind) > rank(k)
 
 
 def stamps_of(bundle):

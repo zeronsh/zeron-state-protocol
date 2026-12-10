@@ -19,11 +19,13 @@ A cell is one immutable write: `(row, slot, kind, stamp, body)`. Merging two rep
 applying one rule:
 
 > **A cell kills every other cell in its reach.** A `Grave` reaches its whole row. A `Place` or `Value` reaches
-> everything in its slot with a lesser stamp. A `Bundle` reaches exactly the stamps it names, in its slot. A `Piece`
+> everything in its slot with a lesser stamp, and every `Piece` or `Bundle` there with its own. A `Bundle` reaches exactly the stamps it names, in its slot. A `Piece`
 > reaches nothing. What has been killed is discarded, and refused if offered again.
 
 The rule is commutative, associative and idempotent, and needs no key: a replica that cannot read merges as well as one
-that can. Once a `Grave` is present, only a `Grave` with a greater stamp is accepted for that row.
+that can. Once a `Grave` is present, only a `Grave` with a greater stamp is accepted for that row. A local client holds one cell to a stamp in a slot, so of
+a `Bundle` and a `Piece` there with one stamp, which only a writer that reuses a stamp can make, it keeps the `Bundle`: clients that hear the same
+cells in any order hold the same.
 
 A row is *shelved* in a list by a `Place` cell naming the list and a 64-bit order. There are fifteen place slots, so a
 row may be in fifteen lists at once; moving it is one write. Entries of all lists form one ordered index:

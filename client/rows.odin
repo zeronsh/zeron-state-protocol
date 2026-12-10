@@ -208,6 +208,22 @@ bundle_has :: proc(body: []byte, stamp: [16]byte) -> bool {
 }
 
 @(private)
+rank :: proc(kind: u8) -> int {
+	switch kind {
+	case PIECE:
+		return 0
+	case BUNDLE:
+		return 1
+	}
+	return 2
+}
+
+@(private)
+outranks :: proc(h, x: ^Held) -> bool {
+	return rank(h.kind) > rank(x.kind)
+}
+
+@(private)
 merge :: proc(row: ^Stored, slot: u8, h: ^Held) -> bool {
 	if row.dead {
 		free(h)
@@ -226,11 +242,14 @@ merge :: proc(row: ^Stored, slot: u8, h: ^Held) -> bool {
 	cells := slot_cells(slot_find(row, slot))
 	for x in cells {
 		if x.stamp == h.stamp {
-			free(h)
-			return false
+			if !outranks(h, x) {
+				free(h)
+				return false
+			}
+			continue
 		}
 		k := x.kind
-		if (k == PLACE || k == VALUE) && !stamp_less(x.stamp, h.stamp) {
+		if (k == PLACE || k == VALUE) && stamp_less(h.stamp, x.stamp) {
 			free(h)
 			return false
 		}
@@ -241,7 +260,9 @@ merge :: proc(row: ^Stored, slot: u8, h: ^Held) -> bool {
 	}
 	drop := make([dynamic][16]byte, context.temp_allocator)
 	for x in cells {
-		if kind == PLACE || kind == VALUE {
+		if x.stamp == h.stamp {
+			append(&drop, x.stamp)
+		} else if kind == PLACE || kind == VALUE {
 			if stamp_less(x.stamp, h.stamp) {
 				append(&drop, x.stamp)
 			}
@@ -261,7 +282,8 @@ merge :: proc(row: ^Stored, slot: u8, h: ^Held) -> bool {
 @(private)
 accept :: proc(c: ^Client, row: ^Stored, slot: u8, h: ^Held) -> bool {
 	kind, stamp, author := h.kind, h.stamp, h.author
-	if held := slot_held(row, slot, stamp); held != nil && !row.dead {
+	held := slot_held(row, slot, stamp)
+	if held != nil && !row.dead && !outranks(h, held) {
 		changed := false
 		if author != nil && held.author != author {
 			held.author = author
@@ -284,9 +306,11 @@ accept :: proc(c: ^Client, row: ^Stored, slot: u8, h: ^Held) -> bool {
 		return false
 	}
 	if kind >= VALUE {
-		if t := text_slot(row, slot); t != nil && t.text != nil {
-			held := slot_held(row, slot, stamp)
-			cell := zsp.Cell{slot = zsp.Slot(slot), kind = zsp.Kind(kind), stamp = as_stamp(stamp), body = body_of(held)}
+		if held != nil {
+			rebuild(c, row, slot)
+		} else if t := text_slot(row, slot); t != nil && t.text != nil {
+			got := slot_held(row, slot, stamp)
+			cell := zsp.Cell{slot = zsp.Slot(slot), kind = zsp.Kind(kind), stamp = as_stamp(stamp), body = body_of(got)}
 			if zsp.text_apply(t.text, &cell) == .Rebuild {
 				rebuild(c, row, slot)
 			}

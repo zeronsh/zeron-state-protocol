@@ -2609,6 +2609,77 @@ do
 	assert(h.self.closes == 0, "and the pipe is as it was")
 end
 
+do
+	local function stamp(ms: number, salt: string): string
+		return string.pack(">I4I2I2", 27466, ms, 0) .. salt
+	end
+	local row = string.pack(">I4I4", 1, 1) .. string.rep("R", 8)
+	local same = stamp(9, string.rep("s", 8))
+	local heard = {
+		{ kind = 4, slot = 17, stamp = stamp(5, string.rep("a", 8)), body = string.rep("p", 8) .. "\1\0\0\2hi" },
+		{ kind = 4, slot = 17, stamp = same, body = string.rep("q", 8) .. "\1\0\0\2yo" },
+		{ kind = 3, slot = 17, stamp = same, body = "two" },
+		{ kind = 3, slot = 16, stamp = same, body = "second" },
+		{ kind = 4, slot = 18, stamp = stamp(4, string.rep("b", 8)), body = string.rep("r", 8) .. "\1\0\0\2go" },
+		{ kind = 4, slot = 18, stamp = same, body = string.rep("t", 8) .. "\1\0\0\2up" },
+		{ kind = 5, slot = 18, stamp = same, body = string.pack(">I4", 1) .. stamp(4, string.rep("b", 8)) .. stamp(4, string.rep("b", 8)) .. string.rep("r", 8) .. "\6\1\0\0\2go" },
+	}
+	local orders: { { number } } = {}
+	for first = 1, #heard do
+		local forward, backward = {}, {}
+		for k = 0, #heard - 1 do
+			table.insert(forward, (first + k - 1) % #heard + 1)
+			table.insert(backward, (first - k - 1) % #heard + 1)
+		end
+		table.insert(orders, forward)
+		table.insert(orders, backward)
+	end
+	local want: string? = nil
+	for _, order in orders do
+		local h = harness()
+		h.run()
+		h.greet()
+		local state: any = nil
+		h.client:window({ scope = 1, list = "a", table = { title = zsp.string(16), body = zsp.text(17), more = zsp.text(18) } }, function(s)
+			state = s
+		end)
+		h.run()
+		local function tell(kind: number, slot: number, at: string, body: string)
+			local w = codec.writer()
+			codec.put_varint(w, 0)
+			codec.put_u8(w, kind)
+			codec.put(w, row)
+			codec.put_u8(w, slot)
+			codec.put(w, at)
+			codec.put_bytes(w, body)
+			h.tell(CELLS, codec.string(w))
+		end
+		tell(2, 1, stamp(1, string.rep("c", 8)), h.client:_tag(1, "a") .. codec.u64(1))
+		for _, k in order do
+			local c = heard[k]
+			tell(c.kind, c.slot, c.stamp, c.body)
+		end
+		assert(state and #state.rows == 1, "the row is shown")
+		local held = {}
+		for _, slot in { 16, 17, 18 } do
+			local cells = {}
+			for _, c in zsp_client.cells(h.client:held(row), slot) do
+				table.insert(cells, `{slot}:{c.kind}:{c.stamp}:{c.body}`)
+			end
+			table.sort(cells)
+			table.insert(held, table.concat(cells, ","))
+		end
+		local got = `{state.rows[1].title}|{state.rows[1].body}|{table.concat(held, ";")}|{state.rows[1].more}`
+		want = want or got
+		assert(got == want, `cells with one stamp settle the same whatever came first:\n  {want}\n  {got}`)
+	end
+	local kept = string.split(string.split(want :: string, "|")[3], ";")
+	assert(string.sub(want :: string, 1, 11) == "second|two|", `a value is kept over the pieces of its stamp and before: {want}`)
+	assert(#string.split(kept[2], ",") == 1 and string.sub(kept[2], 1, 5) == "17:3:", `and nothing else of its slot: {kept[2]}`)
+	assert(#string.split(kept[3], ",") == 1 and string.sub(kept[3], 1, 5) == "18:5:", `a bundle is kept over the piece of its stamp: {kept[3]}`)
+	assert(string.split(want :: string, "|")[4] == "go", `and its text is what it bundled: {want}`)
+end
+
 for _, body in { "\0" .. string.char(2 + 128, 1) .. string.rep("\0", 16) .. "\0", "\0" .. "\2" .. string.rep("r", 16) .. "\1" .. string.rep("\0", 16) .. string.rep("\128", 160) .. "\0", "\0" .. "\2" .. string.rep("r", 16) .. "\1" .. string.rep("\0", 16) .. "\40abc" } do
 	local h = harness()
 	h.run()
@@ -3032,7 +3103,7 @@ do
 	h.tell(CELLS, frame(3, 17, 3, string.pack(">I4", 1) .. stamp(9)))
 	h.tell(CELLS, frame(4, 17, 9, string.rep("q", 8) .. "\1\0\0\5hello"))
 	assert(string.find(state.rows[1].body, "hello", 1, true), "what came after is not taken for bundled")
-	assert(string.find(state.rows[1].body, "ab", 1, true), "and what was is there")
+	assert(string.find(state.rows[1].body, stamp(9), 1, true) and not string.find(state.rows[1].body, "ab", 1, true), "and the value outranks the bundle of its stamp")
 	local Titled = { title = zsp.string(16) }
 	local titled: any = nil
 	h.client:window({ scope = 1, list = "a", table = Titled }, function(s)
