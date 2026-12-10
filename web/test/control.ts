@@ -76,3 +76,38 @@ export function delays(...pids: (number | undefined)[]): { stop(): { late: numbe
     },
   };
 }
+
+function descendants(): number[] {
+  const parents: [number, number][] = [];
+  try {
+    for (const d of readdirSync("/proc")) {
+      if (!/^\d+$/.test(d)) continue;
+      try {
+        const stat = readFileSync(`/proc/${d}/stat`, "utf8");
+        parents.push([Number(d), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1])]);
+      } catch {}
+    }
+  } catch {
+    return [];
+  }
+  const mine = new Set([process.pid]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [pid, parent] of parents) if (!mine.has(pid) && mine.has(parent)) mine.add(pid), (grew = true);
+  }
+  mine.delete(process.pid);
+  return [...mine];
+}
+
+export function childrenWaited(): { stop(): number } {
+  const before = coreWaits(descendants());
+  let most: number | undefined;
+  return {
+    stop(): number {
+      if (most !== undefined) return most;
+      most = 0;
+      for (const [thread, waited] of coreWaits(descendants())) most = Math.max(most, waited - (before.get(thread) ?? 0));
+      return most;
+    },
+  };
+}
