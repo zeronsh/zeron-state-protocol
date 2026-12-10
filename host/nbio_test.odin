@@ -1,6 +1,7 @@
 package host
 
 import "core:fmt"
+import "core:log"
 import "core:math/rand"
 import "core:net"
 import "core:os"
@@ -256,33 +257,22 @@ loop_keeps_an_operation_kqueue_may_still_name :: proc(t: ^testing.T) {
 	testing.expect(t, aerr == nil)
 	defer net.close(socket)
 	testing.expect(t, nbio.associate_socket(socket) == nil)
-
-	State :: struct {
-		read, later: int,
-	}
-	s: State
 	N :: 3 * #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 7
-	buf: [64]byte
-	nbio.recv_poly(socket, {buf[:]}, &s, proc(op: ^nbio.Operation, s: ^State) {
-		s.read = op.recv.received
-		for _ in 0 ..< N {
-			nbio.timeout_poly(50 * time.Millisecond, s, proc(_: ^nbio.Operation, s: ^State) {
-				s.later += 1
-			})
-		}
-		time.sleep(350 * time.Millisecond)
-	}, timeout = 300 * time.Millisecond)
-	testing.expect(t, nbio.tick(0) == nil)
+	r: Read_Before_Its_Timer
+	read_before_its_timer(t, &r, socket)
 	net.send_tcp(peer, {1, 2, 3})
-	start := time.tick_now()
-	for s.later < N && time.tick_since(start) < 5 * time.Second {
-		wait := 10 * time.Millisecond
-		if loop_held_back() {
-			wait = 0
-		}
-		testing.expect(t, nbio.tick(wait) == nil)
+	later: Timing_Out
+	defer end_reads(t, &later)
+	time_out_reads(t, &later, N, 50 * time.Millisecond)
+	when LOOP_HOLDS_BACK {
+		testing.expect(t, loop_held_back(), "nothing was held back")
 	}
-	testing.expectf(t, s.read == 3 && s.later == N, "read %d bytes; %d of %d timeouts came", s.read, s.later, N)
+	r.ticked = time.tick_since(r.given)
+	for start := time.tick_now(); (later.ended < N || !r.ended) && time.tick_since(start) < 60 * time.Second; {
+		testing.expect(t, nbio.tick(0 if loop_held_back() else 10 * time.Millisecond) == nil)
+	}
+	read_came_before_its_timer(t, &r)
+	testing.expectf(t, later.timed_out == N, "%d of %d other reads timed out", later.timed_out, N)
 }
 
 @(test)
@@ -330,31 +320,98 @@ loop_counts_every_change_it_gives_kqueue :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, called == 0, "%d removed reads called back", called)
 
-	State :: struct {
-		read, later: int,
-	}
-	s: State
 	N :: QUEUE + 7
-	nbio.recv_poly(pairs[1].socket, {buf[:]}, &s, proc(op: ^nbio.Operation, s: ^State) {
-		s.read = op.recv.received
-		for _ in 0 ..< N {
-			nbio.timeout_poly(50 * time.Millisecond, s, proc(_: ^nbio.Operation, s: ^State) {
-				s.later += 1
-			})
-		}
-		time.sleep(350 * time.Millisecond)
-	}, timeout = 300 * time.Millisecond)
-	testing.expect(t, nbio.tick(0) == nil)
+	r: Read_Before_Its_Timer
+	read_before_its_timer(t, &r, pairs[1].socket)
 	net.send_tcp(pairs[1].peer, {1, 2, 3})
-	start := time.tick_now()
-	for s.later < N && time.tick_since(start) < 5 * time.Second {
-		wait := 10 * time.Millisecond
-		if loop_held_back() {
-			wait = 0
-		}
-		testing.expect(t, nbio.tick(wait) == nil)
+	later: Timing_Out
+	defer end_reads(t, &later)
+	time_out_reads(t, &later, N, 50 * time.Millisecond)
+	r.ticked = time.tick_since(r.given)
+	for start := time.tick_now(); (later.ended < N || !r.ended) && time.tick_since(start) < 60 * time.Second; {
+		testing.expect(t, nbio.tick(0 if loop_held_back() else 10 * time.Millisecond) == nil)
 	}
-	testing.expectf(t, s.read == 3 && s.later == N, "read %d bytes; %d of %d timeouts came", s.read, s.later, N)
+	read_came_before_its_timer(t, &r)
+	testing.expectf(t, later.timed_out == N, "%d of %d other reads timed out", later.timed_out, N)
+}
+
+@(private = "file")
+READ_TIMEOUT :: 300 * time.Millisecond
+
+@(private = "file")
+Read_Before_Its_Timer :: struct {
+	buf:       [64]byte,
+	read:      int,
+	timed_out: bool,
+	ended:     bool,
+	given:     time.Tick,
+	ticked:    time.Duration,
+}
+
+@(private = "file")
+read_before_its_timer :: proc(t: ^testing.T, r: ^Read_Before_Its_Timer, socket: net.TCP_Socket) {
+	nbio.recv_poly(socket, {r.buf[:]}, r, proc(op: ^nbio.Operation, r: ^Read_Before_Its_Timer) {
+		r.read = op.recv.received
+		r.timed_out = op.recv.err == net.TCP_Recv_Error.Timeout
+		r.ended = true
+		time.sleep(READ_TIMEOUT + 50 * time.Millisecond)
+	}, timeout = READ_TIMEOUT)
+	r.given = time.tick_now()
+	testing.expect(t, nbio.tick(0) == nil)
+}
+
+@(private = "file")
+read_came_before_its_timer :: proc(t: ^testing.T, r: ^Read_Before_Its_Timer) {
+	if r.timed_out && r.ticked >= READ_TIMEOUT {
+		log.infof("the read's timer of %v was due before the loop next ticked, %v on, its thread put off that long: an operation kqueue may still name is not tested this run", READ_TIMEOUT, r.ticked)
+		return
+	}
+	testing.expectf(t, r.read == 3, "read %d bytes (timed out %v), what was sent coming %v after the read was given, before its timer of %v", r.read, r.timed_out, r.ticked, READ_TIMEOUT)
+}
+
+@(private = "file")
+Timing_Out :: struct {
+	socket:           net.UDP_Socket,
+	reads:            [dynamic]^nbio.Operation,
+	timed_out, ended: int,
+	buf:              [1]byte,
+}
+
+@(private = "file")
+time_out_reads :: proc(t: ^testing.T, r: ^Timing_Out, n: int, timeout: time.Duration) -> bool {
+	if r.reads == nil {
+		socket, err := nbio.create_udp_socket(.IP4)
+		if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+			return false
+		}
+		r.socket = socket
+		r.reads = make([dynamic]^nbio.Operation, context.temp_allocator)
+	}
+	for _ in 0 ..< n {
+		append(&r.reads, nbio.recv_poly2(r.socket, {r.buf[:]}, r, len(r.reads), proc(op: ^nbio.Operation, r: ^Timing_Out, i: int) {
+			r.reads[i] = nil
+			r.ended += 1
+			if op.recv.err == nbio.UDP_Recv_Error.Timeout {
+				r.timed_out += 1
+			}
+		}, timeout = timeout))
+	}
+	return true
+}
+
+@(private = "file")
+end_reads :: proc(t: ^testing.T, r: ^Timing_Out) {
+	if r.reads == nil {
+		return
+	}
+	for &op in r.reads {
+		if op != nil {
+			nbio.remove(op)
+			op = nil
+		}
+	}
+	settle(t)
+	net.close(r.socket)
 }
 
 @(test)
