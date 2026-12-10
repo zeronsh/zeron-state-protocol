@@ -282,7 +282,7 @@ clear prefix and then plaintext; the node seals and opens on its client's behalf
 Each side first sends
 
 ```
-1 Hello    version = 1 (1) ‖ flags (1: 1 full replica, believed only of a peer, 2 relay: which only confirms what the dialler knows, and without which a relay it dialled is denied; 4, of a local client, that it is told whose cells are; 8 calls; 16 says what it took; 32, of a local client, that it is for its device's local space, and of a node, that it is that space) ‖ space (32) ‖ roster serial varint ‖ credential bytes
+1 Hello    version = 1 (1) ‖ flags (1: 1 full replica, believed only of a peer, 2 relay: which only confirms what the dialler knows, and without which a relay it dialled is denied; 4, of a local client, that it is told whose cells are; 8 calls; 16 says what it took; 32, of a local client, that it is for its device's local space, and of a node, that it is that space; 64 echoes Marks) ‖ space (32) ‖ roster serial varint ‖ credential bytes
 ```
 
 A device's **local space** is one of its own, beside the space it is of, whose roster names this device alone and no relay: it is never in a
@@ -293,8 +293,8 @@ session to one space or the other: a node may close the connection otherwise. A 
 reads the node's Hello before it says anything else, and goes no further should it lack 32: a node that predates it would have bound the
 client to the space it is of. A node whose 32 is not its local client's ends the session *denied*, and a client whose node's 32 is not
 its own goes no further; and any session of a peer, a relay or a call
-with a node of a local space is ended *denied*. A relay that needs to hear what a device took ends its session *denied* if the device
-does not say 16 (§13).
+with a node of a local space is ended *denied*. A relay that bounds what it hands a device by Marks ends its session *denied* if the device
+does not say 64 (§13). A device says 64, and 16, to every peer.
 
 A session between peers with flag 8, a **calls session**, carries Hello, Roster, Call, Flow and Error and nothing else: it is begun over a link a relay
 carries (§13), which carries everything else already. Both ends say 8, or the session ends *denied*.
@@ -311,9 +311,11 @@ waits, saying nothing, until a roster comes, from its peer or from anyone, and i
                                                                               Write and Call only where whom its host says it is for is believed
 17 Author  number varint ‖ device (32) ‖ subject bytes                        to a local client that asked: whom a number is for from now on
 18 Took    bytes varint                                                         how many more bytes have come, but those of Took
+19 Mark    token (8)                                                            from a relay: echo this. To it: this came
 ```
 
-**Took.** A peer that says in its Hello that it says what it took (16) says, now and then, how many more bytes of the session's
+**Took.** A peer that says in its Hello that it says what it took (16) says, with what it next sends once it has taken in what came,
+how many more bytes of the session's
 stream have come to it, whole frames or not, but those of Took frames, and those of what has come and is not yet taken in that is,
 or may yet prove to be, of one. To such a peer, what is made is held to a window: what is made and not yet said to have come is
 kept to two and a half times the most delivered lately per millisecond, times the least round trip timed on the session, or 20 ms
@@ -325,7 +327,13 @@ to have come. So whatever lies between, a socket's buffers, a proxy's, a network
 or two, rather than after all that was handed over before it. Cells, whether changes or rows owed or asked for, and Synced, are held
 to it; Watch, Unwatch, Recon, Want, Ack and Took are not, nor is Live, and what is held may go past the window by as much Live as was
 just sent, by the rest of a commit begun within it, or of the largest of commits sent together (below, *Commits*), and by a row such a commit brings into view. Neither end does this over a link, which carries a session on streams of its own. A window of limited size
-is asked for whole, not compared: compared, it would be had only a round trip later for each step of comparing.
+is asked for whole, not compared: compared, it would be had only a round trip later for each step of comparing. A peer
+may say it took more than it did, so a relay counts as come no more than it has handed its connection; and only a window of its own
+(§13) holds what a relay makes, whatever a device says.
+
+**Mark.** A device that says 64 echoes each Mark from a relay, its token unchanged, as soon as it takes it in, ahead of whatever it
+makes after. A Mark to a relay whose token is not of one it sent and has not yet heard back is passed over; one that is not 8 bytes is
+*malformed*.
 
 Whose a cell is follows it, to a local client that asked: 0x40 in its tag, and after its body the number (varint) of an Author said before. Number 0 is the client itself, said ahead of all else and again
 whenever the roster changes. When the roster changes whose anything is, all that is watched is sent again, under new numbers.
@@ -671,10 +679,24 @@ or heard for 30 seconds, is closed.
 A relay keeps nothing for a signal and may drop any, as a router does a packet; it must drop them rather than hold more than 256 KiB for a
 device, beyond which they would only wait. What it holds is what its connection to the device would not yet take, so packets that came
 together, as a window's worth does, are not dropped for that alone. A link sends them again and slows, and candidates are swapped again.
-Nothing else that it carries may it drop. A relay whose connection to a device says nothing of what it has yet to deliver (relay/src's
-WebSocket, whose Worker says nothing of what it buffers, and relay/rivet's, which the engine carries) hands the device no more than its
-window and 64 KiB beyond what the device has said came (§8, Took), and holds the rest as what that connection would not yet take; it ends,
-*denied*, the session of a device whose Hello does not say 16.
+Nothing else that it carries may it drop.
+
+A relay whose connection to a device says nothing of what is yet to be delivered (relay/src's WebSocket: a Worker's says nothing of
+what it buffers; relay/rivet's, which the engine carries) cannot take a device's word for what came: Took is a count anyone can
+claim. So it says where it is in the session's stream by Marks: as it begins a frame for the device, or hands on what it made, once 64 KiB or
+more have been made since its last Mark, it first makes a Mark with a token drawn at random, and holds at most 16 unanswered. A Mark echoed proves that all
+before it was taken in, for only what came holds the token. The relay hands its connection no more than 512 KiB beyond the end of the
+last Mark echoed, or, should one frame take it past that before a Mark, up to the first Mark after; the rest waits in the session,
+where the 256 KiB for signals, and what holds Live and calls, see it. Its window for the device's cells is at most 448 KiB, whatever
+the device's Took. It ends the session of a device whose Hello does not say 64 *denied*; it keeps at most four sessions of one device
+at once, ending the oldest *denied* for a fifth; and it lets a session go once, between one message it takes in and the next, more than 2 MiB waits for it. Presence is a state, not a log: to a device for which more than 16 KiB waits, the relay sends it once less does,
+as it then is. So a member, whatever it says, makes a relay hold for one of its sessions at most 512 KiB handed (or one frame more)
+and 2 MiB waiting, with what any one message the relay takes in adds, and for itself four times that; and a relay keeps
+at most 256 connections a space. relay/rivet's front, the only part that sees a device's TCP connection, keeps
+reading from the engine for each and lets a device go once more than 640 KiB waits there for it, its kernel's send buffer asked to be
+256 KiB, so neither the engine nor the actor's envoy queues for a device that does not read; a Worker's isolate, which other spaces'
+Durable Objects may share, holds no more than the bound above for any session. A device far from a relay is thereby sent at most
+512 KiB a round trip: 5 MiB/s at 100 ms.
 
 While every other device present at a relay is a full replica with a settled direct session, a device may end its watches there (it goes on sending), and must
 watch afresh when that ceases to be so.
