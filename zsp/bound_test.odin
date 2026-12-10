@@ -149,7 +149,8 @@ test_first :: proc(bytes: []byte, seed: Key32) -> []byte {
 	space := read_key32(&rd)
 	append(&w, ..space[:])
 	write_bytes(&w, read_bytes(&rd))
-	write_varint(&w, read_varint(&rd) & ~SERIAL_R2)
+	serial := read_varint(&rd)
+	write_varint(&w, serial_term(serial) << TERM_SHIFT | (serial_base(serial) + (serial >> COUNT_SHIFT & (1 << (BASE_SHIFT - COUNT_SHIFT) - 1))) << FIRST_COUNT_SHIFT | serial & (1 << COUNT_SHIFT - 1))
 	scopes := read_varint(&rd)
 	write_varint(&w, scopes)
 	for _ in 0 ..< scopes {
@@ -264,6 +265,129 @@ writes_the_revoker_never_had_are_refused :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(bound_held(x, unseen)), 0)
 	}
 	sim_check(&s)
+}
+
+@(test)
+a_value_forged_over_a_bundle_voids_alike_everywhere :: proc(t: ^testing.T) {
+	for order in 0 ..< 3 {
+		state := seeded(9801 + u64(order))
+		context.random_generator = rand.default_random_generator(&state)
+		s: Sim
+		sim_init(t, &s, 3, 0, 1, 64)
+		defer sim_destroy(&s)
+		bound_world(&s)
+		a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+		row := bound_put(&s, c, "bundled")
+		other := bound_put(&s, c, "lent")
+		body := []byte{1, 2, 3, 4}
+		first, second := node_stamp_row(&c.node, row), node_stamp_row(&c.node, row)
+		testing.expect(t, node_write(&c.node, {{row, DATA + 1, .Piece, first, clone_bytes(body)}}))
+		testing.expect(t, node_write(&c.node, {{row, DATA + 1, .Piece, second, clone_bytes(body)}}))
+		named := make([dynamic]byte, context.temp_allocator)
+		write_u32(&named, 2)
+		write_stamp(&named, first)
+		write_stamp(&named, second)
+		for stamp in ([]Stamp{first, second}) {
+			write_stamp(&named, stamp)
+			write_u64(&named, 0)
+			write_bytes(&named, body)
+		}
+		shared := node_stamp_row(&c.node, row)
+		testing.expect(t, node_write(&c.node, {{row, DATA + 1, .Bundle, shared, named[:]}}))
+		sim_settle(&s)
+		bundle, held := store_cell(&a.node.store, row, DATA + 1, .Bundle, shared)
+		lent := bound_value(a, other)
+		testing.expect(t, held)
+		if !held {
+			return
+		}
+		bundle.body = clone_bytes(bundle.body)
+		bound_tick(&s, 1000)
+		testing.expect(t, bound_demote(&s, a, c))
+		sim_settle(&s)
+		plain, opened := forge_plain(c, &a.node.roster, &bundle)
+		testing.expect(t, opened)
+		twin_body := clone_bytes(plain)
+		twin_body[len(twin_body) - 1] ~= 1
+		twin, made_twin := bound_forge(c, row, DATA + 1, .Bundle, shared, twin_body, bound_number(a, bundle))
+		value, made_value := bound_forge(c, row, DATA + 1, .Value, shared, transmute([]byte)string("over the bundle"), bound_number(a, lent))
+		testing.expect(t, made_twin && made_value)
+		for &f in ([]Cell{twin, value}) {
+			testing.expect(t, cell_lawful(&a.node.roster, &f) && cell_authentic(&a.node.roster, &f))
+		}
+		sim_cut(&s, bound_link(&s, 0, 3))
+		sim_cut(&s, bound_link(&s, 1, 3))
+		first_at, then_at := a, b
+		if order == 1 {
+			first_at, then_at = b, a
+		}
+		_ = node_commit(&first_at.node, {value}, nil)
+		if order < 2 {
+			_ = node_commit(&first_at.node, {twin}, nil)
+			_ = node_commit(&then_at.node, {twin}, nil)
+		}
+		_ = node_commit(&then_at.node, {value}, nil)
+		sim_link(&s, 0, 3)
+		sim_link(&s, 1, 3)
+		sim_settle(&s)
+		want := bound_void_set(a)
+		for x in s.nodes[:4] {
+			testing.expect(t, bound_holds(x, bundle) == (order == 2) && !bound_holds(x, twin) && !bound_holds(x, value) && !bound_holds(x, lent))
+			testing.expect(t, slice.equal(bound_void_set(x)[:], want[:]))
+		}
+		sim_check(&s)
+	}
+}
+
+@(test)
+a_bundle_is_no_kin_of_the_value_over_it :: proc(t: ^testing.T) {
+	state := seeded(9811)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 1, 1, 64)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	for i in 0 ..< 4 {
+		sim_link(&s, i, 4)
+	}
+	a, c, phone := s.nodes[0], s.nodes[2], s.nodes[3]
+	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {
+		x := s.nodes[2]
+		draft_grant(d, x.keys.device, x.keys.signer, 2, {.Write})
+	}))
+	sim_settle(&s)
+	row := bound_put(&s, c, "bundled")
+	other := bound_put(&s, c, "lent")
+	body := []byte{1, 2, 3, 4}
+	first := node_stamp_row(&c.node, row)
+	testing.expect(t, node_write(&c.node, {{row, DATA + 1, .Piece, first, clone_bytes(body)}}))
+	named := make([dynamic]byte, context.temp_allocator)
+	write_u32(&named, 1)
+	write_stamp(&named, first)
+	write_stamp(&named, first)
+	write_u64(&named, 0)
+	write_bytes(&named, body)
+	shared := node_stamp_row(&c.node, row)
+	testing.expect(t, node_write(&c.node, {{row, DATA + 1, .Bundle, shared, named[:]}}))
+	sim_settle(&s)
+	bundle, held := store_cell(&a.node.store, row, DATA + 1, .Bundle, shared)
+	testing.expect(t, held)
+	if !held {
+		return
+	}
+	bundle.body = clone_bytes(bundle.body)
+	lent := bound_value(a, other)
+	bound_tick(&s, 1000)
+	testing.expect(t, bound_demote(&s, a, c))
+	sim_settle(&s)
+	testing.expect(t, author_bounded(&phone.node.roster, 2, 2) && !bound_holds(phone, lent) && !bound_holds(phone, bundle))
+	value, made := bound_forge(c, row, DATA + 1, .Value, shared, transmute([]byte)string("over the bundle"), bound_number(a, lent))
+	testing.expect(t, made && cell_lawful(&phone.node.roster, &value))
+	_ = node_commit(&phone.node, {value}, nil)
+	_ = node_commit(&phone.node, {bundle}, nil)
+	testing.expect(t, bound_holds(phone, value) && !bound_holds(phone, bundle))
+	testing.expect_value(t, len(store_void_cells(&phone.node.store, row, DATA + 1, .Bundle, shared)), 0)
+	testing.expect_value(t, len(store_void_cells(&phone.node.store, row, DATA + 1, .Value, shared)), 0)
 }
 
 @(test)
@@ -958,22 +1082,23 @@ a_completion_that_replaces_a_bound_still_completes_its_draft :: proc(t: ^testing
 }
 
 @(test)
-a_newer_bound_holds_every_number_an_older_held :: proc(t: ^testing.T) {
-	state := seeded(9506)
+a_number_whose_cell_died_unbounded_is_not_bound_again :: proc(t: ^testing.T) {
+	state := seeded(9701)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim
 	sim_init(t, &s, 3, 0, 1, 64)
 	defer sim_destroy(&s)
 	bound_world(&s)
-	a, c := s.nodes[0], s.nodes[2]
-	row := bound_put(&s, c, "first")
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	one := bound_put(&s, c, "one")
+	two := bound_put(&s, c, "two")
 	sim_settle(&s)
-	first := bound_value(a, row)
-	number := bound_number(a, first)
+	x, y := bound_value(a, one), bound_value(a, two)
+	dead, kept := bound_number(a, x), bound_number(a, y)
 	bound_tick(&s, 1000)
 	testing.expect(t, bound_demote(&s, a, c))
 	sim_settle(&s)
-	testing.expect(t, numbers_have(bound_grant(a, c).held, number))
+	testing.expect(t, numbers_have(bound_grant(a, c).held, dead) && numbers_have(bound_grant(a, c).held, kept))
 	bound_tick(&s, 1000)
 	d := node_draft(&a.node)
 	draft_grant(&d, c.keys.device, c.keys.signer, 2, {.Write})
@@ -981,14 +1106,22 @@ a_newer_bound_holds_every_number_an_older_held :: proc(t: ^testing.T) {
 	testing.expect(t, granted && node_adopt(&a.node, again))
 	sim_settle(&s)
 	bound_tick(&s, 10)
-	testing.expect(t, node_write(&c.node, {{row, DATA, .Value, node_stamp_row(&c.node, row), clone_bytes(transmute([]byte)string("second"))}}))
+	testing.expect(t, node_write(&a.node, {{one, x.slot, .Value, node_stamp_row(&a.node, one), clone_bytes(transmute([]byte)string("over"))}}))
 	sim_settle(&s)
-	testing.expect(t, !bound_holds(a, first))
+	testing.expect(t, !bound_holds(a, x))
 	bound_tick(&s, 1000)
 	testing.expect(t, bound_demote(&s, a, c))
 	sim_settle(&s)
-	testing.expect(t, numbers_have(bound_grant(a, c).held, number))
-	sim_check(&s)
+	g := bound_grant(a, c)
+	testing.expect(t, !numbers_have(g.held, dead) && numbers_have(g.held, kept))
+	row := Id{2 << 32 | (x.stamp.time >> 16) / 1000, 4242}
+	forged, made := bound_forge(c, row, PLACE, .Place, {x.stamp.time + 5, 77}, bound_place(2, 99), dead)
+	testing.expect(t, made && !cell_lawful(&a.node.roster, &forged))
+	_ = node_commit(&b.node, {forged}, nil)
+	sim_settle(&s)
+	for n in s.nodes {
+		testing.expect(t, bound_holds(n, y) && (n == b || !bound_holds(n, forged)))
+	}
 }
 
 @(test)
@@ -1038,18 +1171,106 @@ an_upgraded_admin_numbers_its_scopes_from_its_own_clock :: proc(t: ^testing.T) {
 	}
 	sim_settle(&s)
 	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
-	testing.expect(t, b.node.roster.serial & SERIAL_R2 == 0)
+	a.keys.root = s.root
+	testing.expect(t, a.node.roster.serial & SERIAL_R2 == 0)
 	testing.expect(t, !node_renew(&c.node))
-	b.node.clock = (s.now + LEAP_MS - 1000) << 16
-	floor := node_floor(&b.node)
-	testing.expect(t, node_renew(&b.node))
-	testing.expect(t, !node_renew(&b.node))
-	numbered := roster_scope(&b.node.roster, 2).numbered
-	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && numbered > floor && numbered <= floor + 1)
+	a.node.clock = (s.now + LEAP_MS - 1000) << 16
+	floor := node_floor(&a.node)
+	testing.expect(t, node_renew(&a.node))
+	testing.expect(t, !node_renew(&a.node))
+	numbered := roster_scope(&a.node.roster, 2).numbered
+	testing.expect(t, a.node.roster.serial & SERIAL_R2 != 0 && numbered > floor && numbered <= floor + 1)
 	sim_settle(&s)
-	for x in ([]^Sim_Node{a, c}) {
+	for x in ([]^Sim_Node{b, c}) {
+		testing.expect_value(t, x.node.roster.serial, a.node.roster.serial)
+	}
+}
+
+@(test)
+only_the_signer_of_a_first_roster_renews_it_once_it_has_compared :: proc(t: ^testing.T) {
+	state := seeded(9611)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64, first = true)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	a, b := s.nodes[0], s.nodes[1]
+	a.keys.root = s.root
+	b.keys.root = s.root
+	testing.expect(t, !node_renew(&a.node))
+	for i in 0 ..< 3 {
+		sim_link(&s, i, 3)
+	}
+	sim_settle(&s)
+	testing.expect(t, a.node.roster.serial & SERIAL_R2 == 0 && keyring_rules(&b.keys, &b.node.roster))
+	testing.expect(t, !node_renew(&b.node))
+	d := node_draft(&b.node)
+	draft_grant(&d, s.nodes[2].keys.device, s.nodes[2].keys.signer, 2, {.Write})
+	signed, ok := roster_sign(&b.keys, nil, &d, context.temp_allocator)
+	legacy := test_first(signed, b.keys.seed)
+	defer delete(legacy)
+	testing.expect(t, ok && node_adopt(&b.node, legacy))
+	sim_settle(&s)
+	held := a.node.roster.serial
+	testing.expect(t, held & SERIAL_R2 == 0 && held == b.node.roster.serial)
+	testing.expect(t, !node_renew(&a.node))
+	testing.expect(t, node_renew(&b.node))
+	sim_settle(&s)
+	for x in s.nodes {
 		testing.expect_value(t, x.node.roster.serial, b.node.roster.serial)
 	}
+	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && serial_base(b.node.roster.serial) == serial_base(held))
+}
+
+@(test)
+a_stale_admin_cannot_undo_a_revocation :: proc(t: ^testing.T) {
+	state := seeded(9601)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64, first = true)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	for i in 0 ..< 3 {
+		sim_link(&s, i, 3)
+	}
+	a, b, c, relay := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3]
+	a.keys.root = s.root
+	first :: proc(s: ^Sim, a, c: ^Sim_Node, rights: Rights) -> bool {
+		d := node_draft(&a.node)
+		draft_grant(&d, c.keys.device, c.keys.signer, 2, rights)
+		signed := roster_sign(&a.keys, s.root, &d, context.temp_allocator) or_return
+		legacy := test_first(signed, s.root)
+		defer delete(legacy)
+		return node_adopt(&a.node, legacy)
+	}
+	testing.expect(t, first(&s, a, c, {.Write}))
+	sim_settle(&s)
+	me, _ := author_index(&c.keys, &a.node.roster)
+	sim_cut(&s, bound_link(&s, 1, 3))
+	bound_tick(&s, 1000)
+	testing.expect(t, first(&s, a, c, {.Read}))
+	sim_settle(&s)
+	ended := a.node.roster.serial
+	testing.expect(t, !author_allowed(&a.node.roster, me, 2, max(u64) - 1) && author_allowed(&b.node.roster, me, 2, max(u64) - 1))
+	bound_tick(&s, 1000)
+	testing.expect(t, !node_renew(&b.node))
+	stale := node_draft(&b.node)
+	draft_grant(&stale, b.keys.device, b.keys.signer, 1, {.Write, .Call, .Vouch})
+	bytes, made := roster_sign(&b.keys, nil, &stale, context.temp_allocator)
+	testing.expect(t, made && node_adopt(&b.node, bytes))
+	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && b.node.roster.serial > ended)
+	sim_link(&s, 1, 3)
+	sim_settle(&s)
+	for x in ([]^Sim_Node{a, c, relay}) {
+		testing.expect_value(t, x.node.roster.serial, ended)
+	}
+	testing.expect(t, node_renew(&a.node))
+	sim_settle(&s)
+	for x in s.nodes {
+		testing.expect_value(t, x.node.roster.serial, a.node.roster.serial)
+		testing.expect(t, !author_allowed(&x.node.roster, me, 2, max(u64) - 1))
+	}
+	sim_check(&s)
 }
 
 @(private = "file")
@@ -1115,9 +1336,7 @@ bound_void_set :: proc(x: ^Sim_Node) -> [dynamic]string {
 	st := &x.node.store
 	scan := tree_scan(st, st.voids, KEY_MIN, KEY_MAX)
 	for leaf in tree_next(&scan) {
-		base := leaf.key
-		base[2] &~= VARIANT
-		append(&out, fmt.tprint(base, string(body_at(st, leaf.val))))
+		append(&out, fmt.tprint(void_base(leaf.key), place_unpack(leaf.val).kind, string(body_at(st, leaf.val))))
 	}
 	slice.sort(out[:])
 	return out
@@ -1811,7 +2030,41 @@ sim_forge :: proc(s: ^Sim) {
 	}
 	forged := Cell{pick.row, pick.slot, pick.kind, pick.stamp, plain}
 	as: []byte
-	switch rand.int_max(6) {
+	cross := rand.int_max(3) == 0 && (pick.kind == .Value || pick.kind == .Bundle)
+	if cross {
+		if rand.int_max(2) == 0 && other != number {
+			number = other
+		}
+		if pick.kind == .Bundle {
+			forged.kind = .Value
+			body := make([]byte, 8 + rand.int_max(32), context.temp_allocator)
+			sim_random(body)
+			forged.body = body
+		} else {
+			found := false
+			bscan := tree_scan(&z.node.store, z.node.store.cells, scope_lo(2), scope_hi(2))
+			for leaf in tree_next(&bscan) {
+				c := leaf_head(&z.node.store, leaf.key, leaf.val) or_continue
+				if c.kind != .Bundle || !stamp_less(c.stamp, pick.stamp) {
+					continue
+				}
+				bg := cell_signing(roster_scope(&z.node.roster, 2), &c) or_continue
+				if bg.author != me {
+					continue
+				}
+				c.body = clone_bytes(body_at(&z.node.store, leaf.val))
+				bp := forge_plain(y, r, &c) or_continue
+				forged.kind, forged.body = .Bundle, bp
+				found = true
+				break
+			}
+			if !found {
+				return
+			}
+		}
+	}
+	switch -1 if cross else rand.int_max(6) {
+	case -1:
 	case 3:
 		last := held[rand.int_max(len(held))]
 		number = {last.run, last.last + 1} if last.last < max(u32) else {held[len(held) - 1].run + 1, 1}
@@ -1876,6 +2129,70 @@ sim_forge :: proc(s: ^Sim) {
 }
 
 @(private)
+sim_twins :: proc(s: ^Sim) {
+	w := rand.choice(s.nodes[:])
+	v := rand.choice(s.nodes[:])
+	if w == v || !w.full || !v.full || w.slow != nil || w.remote != nil || v.slow != nil || v.remote != nil {
+		return
+	}
+	r := &w.node.roster
+	info := roster_scope(r, 2)
+	if info == nil || info.numbered == NEVER {
+		return
+	}
+	y := rand.choice(s.nodes[:])
+	me, known := author_index(&y.keys, r)
+	if y.relay || !known || author_bounded(r, me, 2) {
+		return
+	}
+	g: Grant
+	for h in r.members[me].grants {
+		if h.scope == 2 && .Write in h.rights && h.until != 0 && len(h.held) > 0 {
+			g = h
+		}
+	}
+	if len(g.held) == 0 || g.until <= info.numbered {
+		return
+	}
+	pick :: proc(held: []Numbers) -> Number {
+		h := rand.choice(held)
+		return {h.run, h.first + u32(rand.int63_max(i64(h.last - h.first) + 1))}
+	}
+	one, two := pick(g.held), pick(g.held)
+	if one == two {
+		return
+	}
+	rows := make([dynamic]Id, context.temp_allocator)
+	for row in s.rows {
+		if row_scope(row) == 2 && row_born(row) <= g.until {
+			append(&rows, row)
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	row := rand.choice(rows[:])
+	from := max(row_born(row), info.numbered)
+	stamp := Stamp{from + u64(rand.int63_max(i64(g.until - from) + 1)), rand.uint64()}
+	slot := DATA + Slot(rand.int_max(3))
+	epoch := 1
+	for epoch < int(info.epoch) && (stamp.time > info.closed[epoch - 1] || epoch_void(info, epoch)) {
+		epoch += 1
+	}
+	twins: [2]Cell
+	for &c, i in twins {
+		body := make([]byte, 8 + rand.int_max(32), context.temp_allocator)
+		sim_random(body)
+		c = {row, slot, .Value, stamp, body}
+		if !cell_seal(&y.keys, r, &c, epoch, nil, one if i == 0 else two) || !cell_authentic(r, &c) || !cell_lawful(r, &c) {
+			return
+		}
+	}
+	_ = node_commit(&w.node, twins[:1], nil)
+	_ = node_commit(&v.node, twins[1:], nil)
+}
+
+@(private)
 forge_plain :: proc(y: ^Sim_Node, r: ^Roster, c: ^Cell) -> (plain: []byte, ok: bool) {
 	info := roster_scope(r, row_scope(c.row))
 	keys := keyring_scope(&y.keys, row_scope(c.row))
@@ -1917,9 +2234,7 @@ sim_bound_check :: proc(s: ^Sim) {
 		st := &x.node.store
 		scan := tree_scan(st, st.voids, KEY_MIN, KEY_MAX)
 		for leaf in tree_next(&scan) {
-			base := leaf.key
-			base[2] &~= VARIANT
-			c := leaf_head(st, base, leaf.val) or_continue
+			c := leaf_head(st, void_base(leaf.key), leaf.val) or_continue
 			if row_places(st, c.row).count == 0 {
 				continue
 			}
@@ -2079,6 +2394,11 @@ sim_bounds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_
 		sim_look(&s)
 		sim_bound_check(&s)
 		sim_rotate(&s, restore = true)
+		sim_settle(&s)
+		for _ in 0 ..< 10 {
+			sim_twins(&s)
+			free_all(context.temp_allocator)
+		}
 		sim_settle(&s)
 		sim_look(&s)
 		sim_bound_check(&s)

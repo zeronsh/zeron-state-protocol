@@ -540,17 +540,39 @@ charter_signed :: proc(space: Key32, body: []byte) -> []byte {
 }
 
 TERM_SHIFT :: 44
-COUNT_SHIFT :: 20
+FIRST_COUNT_SHIFT :: 20
+BASE_SHIFT :: 31
+COUNT_SHIFT :: 16
+
+@(require_results)
+serial_base :: proc "contextless" (serial: u64) -> u64 {
+	if serial & SERIAL_R2 != 0 {
+		return serial >> BASE_SHIFT & (1 << (TERM_SHIFT - 1 - BASE_SHIFT) - 1)
+	}
+	return serial >> FIRST_COUNT_SHIFT & (1 << (TERM_SHIFT - FIRST_COUNT_SHIFT) - 1)
+}
+
+@(require_results)
+serial_follows :: proc "contextless" (held, serial: u64) -> bool {
+	if serial <= held || (held & SERIAL_R2 != 0 && serial & SERIAL_R2 == 0) {
+		return false
+	}
+	return held & SERIAL_R2 != 0 || serial & SERIAL_R2 == 0 || serial_term(serial) != serial_term(held) || serial_base(serial) >= serial_base(held)
+}
 
 @(private)
 serial_next :: proc(d: ^Draft, term: u64) -> (serial: u64, ok: bool) {
 	last := d.last
 	salt: [4]byte
 	draft_random(d, salt[:])
-	count := (last >> COUNT_SHIFT) & (1 << (TERM_SHIFT - COUNT_SHIFT - 1) - 1) if serial_term(last) == term && last & SERIAL_R2 != 0 else 0
+	base, count: u64
+	if serial_term(last) == term {
+		base = serial_base(last)
+		count = last >> COUNT_SHIFT & (1 << (BASE_SHIFT - COUNT_SHIFT) - 1) if last & SERIAL_R2 != 0 else 0
+	}
 	count += 1
-	serial = term << TERM_SHIFT | SERIAL_R2 | count << COUNT_SHIFT | u64(get_u32(salt[:])) >> (32 - COUNT_SHIFT)
-	return serial, term > 0 && term < 1 << (64 - TERM_SHIFT) && count < 1 << (TERM_SHIFT - COUNT_SHIFT - 1)
+	serial = term << TERM_SHIFT | SERIAL_R2 | base << BASE_SHIFT | count << COUNT_SHIFT | u64(get_u32(salt[:])) >> (32 - COUNT_SHIFT)
+	return serial, term > 0 && term < 1 << (64 - TERM_SHIFT) && base < 1 << (TERM_SHIFT - 1 - BASE_SHIFT) && count < 1 << (BASE_SHIFT - COUNT_SHIFT)
 }
 
 roster_destroy :: proc(r: ^Roster) {
@@ -856,14 +878,12 @@ draft_held :: proc(d: ^Draft) -> (held: map[[2]int][]Numbers) {
 				if g.scope != e.scope || g.until != d.now || .Write not_in g.rights || len(g.held) > 0 || ([2]int{mi, gi} in held) {
 					continue
 				}
-				fresh := d.held(d.holder, e.scope, u64(mi), g.until, context.temp_allocator)
 				for was, wi in m.grants {
 					if wi < gi && was.scope == g.scope && was.until != 0 && was.until <= g.until && .Write in was.rights && len(was.held) > 0 {
-						fresh = bound_merge(fresh, was.held)
 						held[{mi, wi}] = nil
 					}
 				}
-				held[{mi, gi}] = fresh
+				held[{mi, gi}] = d.held(d.holder, e.scope, u64(mi), g.until, context.temp_allocator)
 			}
 		}
 	}
@@ -906,23 +926,6 @@ bound_trim :: proc(held: []Numbers, budget: int) -> []Numbers {
 	copy(kept, order[:lo])
 	bound_sort(kept[:lo])
 	return kept[:lo]
-}
-
-@(private)
-bound_merge :: proc(a, b: []Numbers) -> []Numbers {
-	all := make([dynamic]Numbers, 0, len(a) + len(b), context.temp_allocator)
-	append(&all, ..a)
-	append(&all, ..b)
-	bound_sort(all[:])
-	out := make([dynamic]Numbers, 0, len(all), context.temp_allocator)
-	for h in all {
-		if n := len(out); n > 0 && out[n - 1].run == h.run && u64(h.first) <= u64(out[n - 1].last) + 1 {
-			out[n - 1].last = max(out[n - 1].last, h.last)
-			continue
-		}
-		append(&out, h)
-	}
-	return out[:]
 }
 
 @(private)
