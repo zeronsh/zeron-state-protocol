@@ -497,13 +497,29 @@ async function proxy(port, tamper) {
     client.on("close", () => (up.destroy(), ended(true)));
     up.on("close", () => client.end());
     client.on("error", () => {});
-    up.on("error", () => {});
+    up.on("error", (e) => (seen.upstream = e.code ?? e.message));
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   return { port: server.address().port, seen, close: () => server.close() };
 }
 
-async function child(command, args) {
+async function freePort() {
+  const server = createTcpServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address();
+  await new Promise((done) => server.close(done));
+  return port;
+}
+
+function reachable(port) {
+  return new Promise((done) => {
+    const sock = createConnection({ host: "127.0.0.1", port });
+    sock.once("connect", () => (sock.destroy(), done(true)));
+    sock.once("error", (e) => done(e.code ?? e.message));
+  });
+}
+
+async function child(command, args, known) {
   const p = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
   let out = "";
   let said;
@@ -512,8 +528,8 @@ async function child(command, args) {
   const port = new Promise((done) => (accepted = done));
   const look = (d) => {
     out += d.toString("latin1");
-    const a = out.match(/ACCEPT (?:\S*:)?(\d+)\r?\n/);
-    if (a) accepted(Number(a[1]));
+    const a = out.match(/^ACCEPT(?: (?:\S*:)?(\d+))?\r?$/m);
+    if (a && (known || a[1])) accepted(known ?? Number(a[1]));
     const g = out.match(/(GET \/[^\r\n]*)/);
     if (g) said(g[1]);
   };
@@ -684,6 +700,8 @@ async function against(what, server, want) {
     if (String(first.suites) !== String([CHACHA, AES])) problems.push(`suites ${first.suites} offered`);
   }
   if (s.alerts.length) problems.push(`alerts ${s.alerts}`);
+  if (s.upstream) problems.push(`the proxy could not reach the server: ${s.upstream}`);
+  if (problems.length && server.output) problems.push(`the server said: ${JSON.stringify(server.output().trim().split(/\r?\n/).slice(-4))}`);
   const retry = retried ? (cookie ? "HRR with cookie" : "HRR") : "none";
   matrix.push({ what, suite: SUITES[suite] ?? "-", group: GROUPS[group] ?? "-", retry, ok: !problems.length });
   report(!problems.length, what, problems.join("; ") || `${SUITES[suite]}, ${GROUPS[group]}, retry ${retry}: ${line}`);
@@ -784,10 +802,15 @@ try {
     let ossl;
     if (!why) {
       const base = ["s_server", "-accept", "127.0.0.1:0", "-cert", certFile, "-key", keyFile, "-tls1_3", ...(best.can.has("-ign_eof") ? ["-ign_eof"] : [])];
-      ossl = (args) => child(best.command, [...base, ...args]);
+      ossl = async (args) => {
+        const port = await freePort();
+        return child(best.command, ["s_server", "-accept", `127.0.0.1:${port}`, ...base.slice(3), ...args], port);
+      };
       const probe = await ossl([]);
+      const reached = probe.port === undefined ? undefined : await reachable(probe.port);
       await probe.close();
-      if (probe.port === undefined) why = `${best.command} (${best.version}): s_server -accept 127.0.0.1:0 printed no ACCEPT line naming its port: ${lastLine(probe.output())}`;
+      if (probe.port === undefined) why = `${best.command} (${best.version}): s_server printed no ACCEPT line: ${lastLine(probe.output())}`;
+      else if (reached !== true) why = `${best.command} (${best.version}): s_server said ACCEPT but took no connection: ${reached}`;
     }
     for (const [what, args, want] of rows) {
       const lacks = args.filter((a) => a.startsWith("-") && !best?.can.has(a));
