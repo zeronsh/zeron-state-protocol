@@ -755,6 +755,43 @@ function cases(): void {
     for (const d of [da, db, dc]) d.close();
   }
 
+  {
+    const [a, b, c] = [0, 1, 2].map(() => peer(bytes, () => clock * 1000));
+    for (const x of [a, b, c]) x.answerWatches = true;
+    const [da, db, dc] = [a, b, c].map((x) => m.open(x.client, doc));
+    for (const x of [a, b, c]) run(x);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    const own = (x: Peer, d: m.Mirror<typeof Board>, f: (d: m.Draft<typeof Board>) => void) => {
+      x.holding = true;
+      void d.update(f);
+      run(x);
+      x.holding = false;
+      const w = x.held.splice(0);
+      for (const h of w) take(x, h.cells);
+      ack(x, w[w.length - 1].seq);
+    };
+    own(a, da, (d) => void d.outline.push(node("p"), node("x")));
+    for (const cells of a.out) hear(b, cells), hear(c, cells);
+    const sb = b.out.length, sc = c.out.length;
+    clock += 1;
+    own(c, dc, (d) => void d.outline[0].children.push(d.outline.splice(1, 1)[0]));
+    a.holding = true;
+    void da.update((d) => void d.outline.splice(0, 1));
+    run(a);
+    a.holding = false;
+    const [w1] = a.held.splice(0);
+    must(w1, "one write");
+    clock += 1;
+    own(b, db, (d) => void d.outline.splice(0, 1));
+    for (let k = sb; k < b.out.length; k++) hear(a, b.out[k]);
+    ack(a, w1.seq, [w1.seq]);
+    for (let k = sc; k < c.out.length; k++) hear(a, c.out[k]);
+    run(a);
+    must(equal(da.state, model(a.client, Board)), `the mirror is not the model once a's delete of p is refused and b's is not: ${show(plain(da.state.outline))}`);
+    must(da.state.outline.map((n) => n.name).join(" ") === "x", `x is back from p, which b deleted: ${show(plain(da.state.outline))}`);
+    for (const d of [da, db, dc]) d.close();
+  }
+
   const t = text.create();
   must(text.after(t, "", new Uint8Array(0), () => "\x01\x02\x03\x04\x05\x06\x07\x08") === "", "nothing is named");
   must(text.close(t, "\x01".repeat(16)) === null, "and nothing is written");

@@ -1978,6 +1978,7 @@ export class Client {
   }
 
   #accept(row: Stored, slot: number, c: Held, author?: Device): boolean {
+    if (c.charCodeAt(0) === GRAVE) this.#unburied.delete(row.id);
     const stamp = stampOf(c);
     const v = slotOf(row, slot);
     const held = typeof v === "string" ? (cmp16(v, 1, c, 1) === 0 ? v : undefined) : v?.get(stamp);

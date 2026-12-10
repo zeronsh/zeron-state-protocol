@@ -1962,6 +1962,62 @@ do
 	dc.stop()
 end
 
+do
+	answer_watches = true
+	local a, b, c = peer(), peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db, dc = m.open(a.client, doc), m.open(b.client, doc), m.open(c.client, doc)
+	run(a)
+	run(b)
+	run(c)
+	da.update(function(d)
+		table.insert(d.outline, { name = "p", children = {}, marks = {}, look = {} })
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	for _, cells in a.out do
+		hear(b, cells)
+		hear(c, cells)
+	end
+	local sb, sc = #b.out, #c.out
+	clock += 1
+	dc.update(function(d)
+		table.insert(d.outline[1].children, table.remove(d.outline, 2))
+	end)
+	run(c)
+	ack(c, c.client.seq, {})
+	holding = true
+	da.update(function(d)
+		table.remove(d.outline, 1)
+	end)
+	run(a)
+	holding = false
+	local w1 = held_writes[1]
+	held_writes = {}
+	assert(w1 and not held_writes[1], "one write")
+	clock += 1
+	db.update(function(d)
+		table.remove(d.outline, 1)
+	end)
+	run(b)
+	ack(b, b.client.seq, {})
+	for k = sb + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	ack(a, w1.seq, { w1.seq })
+	for k = sc + 1, #c.out do
+		hear(a, c.out[k])
+	end
+	run(a)
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once a's delete of p is refused and b's is not: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(#da.state().outline == 1 and da.state().outline[1].name == "x", `x is back from p, which b deleted: {show(da.state().outline)}`)
+	da.stop()
+	db.stop()
+	dc.stop()
+	answer_watches = false
+end
+
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
 if require("@lune/process").args[2] == "plain" then

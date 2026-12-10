@@ -2160,6 +2160,9 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 end
 
 function Client._accept(self: Client, row: Stored, slot: number, c: Cell, author: Device?): boolean
+	if string.byte(c, 1) == GRAVE then
+		self.unburied[row.id] = nil
+	end
 	local stamp = string.sub(c, 2, 17)
 	local v = row[slot]
 	local held: Cell? = if type(v) == "string" then (if string.sub(v, 2, 17) == stamp then v else nil) elseif v then v[stamp] else nil
