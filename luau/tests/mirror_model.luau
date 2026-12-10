@@ -1753,6 +1753,60 @@ do
 	da.stop()
 end
 
+do
+	local a, r = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, dz = m.open(a.client, doc), m.open(a.client, { scope = 1, name = "another", schema = Board })
+	run(a)
+	da.update(function(d)
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local mine = #a.out
+	dz.update(function(d)
+		table.insert(d.outline, { name = "z", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local x, z, at
+	for id, w in wheres(a.client) do
+		if w.kind == 3 and w.owner == derive("") then
+			x, at = id, w.marker
+		elseif w.kind == 3 then
+			z = id
+		end
+	end
+	for k = 1, mine do
+		hear(r, a.out[k])
+	end
+	local dr, dy = m.open(r.client, doc), m.open(r.client, { scope = 1, name = "another", schema = Board })
+	run(r)
+	clock += 1
+	local where = codec.writer()
+	codec.put(where, derive(""))
+	codec.put_bytes(where, "outline")
+	codec.put_u8(where, 3)
+	codec.put(where, z .. at .. ZERO .. string.rep("\0", 12))
+	local w = codec.writer()
+	codec.put_u8(w, 3)
+	codec.put(w, x)
+	codec.put_u8(w, 255)
+	codec.put(w, string.pack(">I4I2I2", math.floor(clock * 1000) // 65536, math.floor(clock * 1000) % 65536, 1) .. string.rep("\1", 8))
+	codec.put_bytes(w, codec.string(where))
+	hear(r, codec.string(w))
+	run(r)
+	assert(#dr.state().outline == 0, "x waits for z")
+	for k = mine + 1, #a.out do
+		hear(r, a.out[k])
+	end
+	run(r)
+	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model: {where_differ(dr.state(), model(r.client, Board), "")} {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
+	assert(#dr.state().outline == 1 and dr.state().outline[1].name == "x", "x is back once z turns out to be in another document")
+	da.stop()
+	dz.stop()
+	dr.stop()
+	dy.stop()
+end
+
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
 if require("@lune/process").args[2] == "plain" then

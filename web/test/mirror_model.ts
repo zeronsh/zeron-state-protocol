@@ -610,6 +610,52 @@ function cases(): void {
     dw.close();
   }
 
+  {
+    const a = peer(bytes, () => clock * 1000), r = peer(bytes, () => clock * 1000);
+    const another = { scope: 1, name: "another", schema: Board };
+    const da = m.open(a.client, doc), dz = m.open(a.client, another);
+    run(a);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    void da.update((d) => void d.outline.push(node("x")));
+    run(a);
+    const mine = a.out.length;
+    void dz.update((d) => void d.outline.push(node("z")));
+    run(a);
+    let x = "", z = "", at = "";
+    for (const [id, w] of wheres(a.client)) {
+      if (w.kind === 3 && w.owner === derive("")) [x, at] = [id, w.marker];
+      else if (w.kind === 3) z = id;
+    }
+    for (let k = 0; k < mine; k++) hear(r, a.out[k]);
+    const dr = m.open(r.client, doc), dy = m.open(r.client, another);
+    run(r);
+    clock += 1;
+    const where = codec.writer();
+    codec.putBinary(where, derive(""));
+    codec.putBytes(where, utf8.encode("outline"));
+    codec.putU8(where, 3);
+    codec.putBinary(where, z + at + ZERO + "\0".repeat(12));
+    const ms = Math.floor(clock * 1000);
+    const w = codec.writer();
+    codec.putU8(w, 3);
+    codec.putBinary(w, x);
+    codec.putU8(w, 255);
+    codec.putBinary(w, codec.u32Binary(Math.floor(ms / 65536)) + String.fromCharCode((ms % 65536) >> 8, ms % 256, 0, 1) + "\x01".repeat(8));
+    codec.putBytes(w, codec.written(where).slice());
+    hear(r, codec.written(w).slice());
+    run(r);
+    const shown = () => dr.state.outline.map((n) => n.name).join(" ");
+    must(shown() === "", "x waits for z");
+    for (let k = mine; k < a.out.length; k++) hear(r, a.out[k]);
+    run(r);
+    must(equal(dr.state, model(r.client, Board)), "the mirror is not the model");
+    must(shown() === "x", "x is back once z turns out to be in another document");
+    da.close();
+    dz.close();
+    dr.close();
+    dy.close();
+  }
+
   const t = text.create();
   must(text.after(t, "", new Uint8Array(0), () => "\x01\x02\x03\x04\x05\x06\x07\x08") === "", "nothing is named");
   must(text.close(t, "\x01".repeat(16)) === null, "and nothing is written");

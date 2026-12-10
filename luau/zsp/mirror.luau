@@ -1447,16 +1447,13 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		local row = rows_held[id]
 		if (row == nil or row.dead) and not dead_rows[id] and wheres[id] == nil and string.unpack(">I4", id) == scope then
 			dead_rows[id] = true
-			if awaited[id] then
-				dirty_rows[id] = true
-				if not soon then
-					soon = true
-					client.host.defer(function()
-						soon = false
-						refresh()
-					end)
-				end
-			end
+		end
+		if awaited[id] and not soon then
+			soon = true
+			client.host.defer(function()
+				soon = false
+				refresh()
+			end)
 		end
 		if ours(id) then
 			dirty_rows[id] = true

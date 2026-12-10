@@ -1367,18 +1367,17 @@ function opened<S extends MapSchema<any>>(
     const within = ((id.charCodeAt(0) << 24) | (id.charCodeAt(1) << 16) | (id.charCodeAt(2) << 8) | id.charCodeAt(3)) >>> 0 === scope;
     if (within && !wheres.has(id) && !deadRows.has(id) && (row.dead || (placed(row) && !ours(row)))) {
       deadRows.add(id);
-      if (awaited.has(id)) {
-        dirtyRows.add(id);
-        if (!soon) {
-          soon = true;
-          client.defer(() => {
-            soon = false;
-            refresh();
-          });
-        }
-      }
     }
-    if (ours(row)) dirtyRows.add(id);
+    if (awaited.has(id)) {
+      dirtyRows.add(id);
+      if (!soon) {
+        soon = true;
+        client.defer(() => {
+          soon = false;
+          refresh();
+        });
+      }
+    } else if (ours(row)) dirtyRows.add(id);
   });
   for (const e of watching?.entries() ?? NONE) dirtyRows.add(e.row.id);
   refresh();
