@@ -985,7 +985,7 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 	told = false
 	keep_alive(client)
 	keep_alive(engine)
-	back := async.go(front_hold, engine, client, FRONT_HELD)
+	back := async.go(front_hold, engine, client, FRONT_HELD, &front_budget)
 	front_pump(client, engine)
 	async.await(back)
 }
@@ -1087,18 +1087,24 @@ Front_Held :: struct {
 	wake:   async.Chan(struct {}),
 	engine: net.TCP_Socket,
 	client: net.TCP_Socket,
+	budget: ^Front_Budget,
 }
 
-front_held_all: int
+Front_Budget :: struct {
+	held: int,
+	most: int,
+}
 
-front_hold :: proc(engine, client: net.TCP_Socket, most: int) -> (cut: bool) {
+front_budget := Front_Budget{most = FRONT_BUDGET}
+
+front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Budget) -> (cut: bool) {
 	wake, err := async.chan_make(struct {}, 1, runtime.heap_allocator())
 	if err != nil {
 		net.shutdown(engine, .Both)
 		net.shutdown(client, .Both)
 		return true
 	}
-	h := Front_Held{queue = make([dynamic]byte, runtime.heap_allocator()), wake = wake, engine = engine, client = client}
+	h := Front_Held{queue = make([dynamic]byte, runtime.heap_allocator()), wake = wake, engine = engine, client = client, budget = budget}
 	giver := async.go(front_give, &h)
 	buf: [32 << 10]byte
 	for {
@@ -1114,12 +1120,12 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int) -> (cut: bool) {
 		sync.mutex_lock(&h.mutex)
 		gone := h.closed
 		held := len(h.queue) - h.head + n
-		all := sync.atomic_add(&front_held_all, n) + n
-		over := held > most || all > FRONT_BUDGET && held > FRONT_HELD_LEAST
+		all := sync.atomic_add(&budget.held, n) + n
+		over := held > most || all > budget.most && held > FRONT_HELD_LEAST
 		if !gone && !over {
 			append(&h.queue, ..buf[:n])
 		} else {
-			sync.atomic_sub(&front_held_all, n)
+			sync.atomic_sub(&budget.held, n)
 		}
 		sync.mutex_unlock(&h.mutex)
 		if gone {
@@ -1139,7 +1145,7 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int) -> (cut: bool) {
 	sync.mutex_unlock(&h.mutex)
 	_ = async.chan_try_send(h.wake, struct {}{})
 	async.await(giver)
-	sync.atomic_sub(&front_held_all, len(h.queue) - h.head)
+	sync.atomic_sub(&budget.held, len(h.queue) - h.head)
 	delete(h.queue)
 	async.chan_destroy(h.wake)
 	return
@@ -1177,7 +1183,7 @@ front_give :: proc(h: ^Front_Held) {
 			continue
 		}
 		sent := send_all(h.client, piece[:k])
-		sync.atomic_sub(&front_held_all, k)
+		sync.atomic_sub(&h.budget.held, k)
 		if !sent {
 			sync.mutex_lock(&h.mutex)
 			h.closed = true

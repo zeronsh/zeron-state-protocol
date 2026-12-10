@@ -181,11 +181,13 @@ front_lingers_no_longer_than_it_may :: proc(t: ^testing.T) {
 @(test)
 front_lets_go_of_a_device_that_does_not_read :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, TEST_DEADLINE)
-	for reads in ([]bool{true, false}) {
-		Case :: struct {
-			t:     ^testing.T,
-			reads: bool,
-		}
+	Case :: struct {
+		t:      ^testing.T,
+		reads:  bool,
+		most:   int,
+		budget: int,
+	}
+	for c in ([]Case{{t, true, 256 << 10, FRONT_BUDGET}, {t, false, 256 << 10, FRONT_BUDGET}, {t, false, 16 << 20, 512 << 10}}) {
 		result, err := async.run(proc(c: Case) -> bool {
 			t := c.t
 			listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
@@ -207,20 +209,22 @@ front_lets_go_of_a_device_that_does_not_read :: proc(t: ^testing.T) {
 				posix.setsockopt(posix.FD(device), posix.SOL_SOCKET, .RCVBUF, &small, size_of(small))
 				send_buffer(client, 16 << 10)
 			}
-			MOST :: 256 << 10
+			MOST := c.most
 			ALL :: 16 << 20
+			budget := Front_Budget{most = c.budget}
 			Way :: struct {
 				engine: net.TCP_Socket,
 				got:    int,
 				reads:  bool,
+				most:   int,
 			}
-			way := Way{engine, 0, c.reads}
-			holding := async.go(front_hold, front, client, MOST)
+			way := Way{engine, 0, c.reads, MOST}
+			holding := async.go(front_hold, front, client, MOST, &budget)
 			sending := async.go(proc(w: ^Way) -> int {
 				piece := make([]byte, 64 << 10, context.temp_allocator)
 				sent := 0
 				for sent < ALL {
-					if w.reads && sent - sync.atomic_load(&w.got) >= MOST / 2 {
+					if w.reads && sent - sync.atomic_load(&w.got) >= w.most / 2 {
 						async.yield()
 						continue
 					}
@@ -253,9 +257,9 @@ front_lets_go_of_a_device_that_does_not_read :: proc(t: ^testing.T) {
 			} else {
 				testing.expectf(t, cut && sent < ALL / 2, "a device that reads nothing was let go of %v, once %d was sent it", cut, sent)
 			}
-			testing.expectf(t, sync.atomic_load(&front_held_all) == 0, "%d bytes still counted as held once the front let go", sync.atomic_load(&front_held_all))
+			testing.expectf(t, budget.held == 0, "%d bytes still counted as held once the front let go", budget.held)
 			return true
-		}, Case{t, reads})
+		}, c)
 		testing.expect(t, err == nil && result)
 	}
 }
@@ -285,7 +289,8 @@ front_holds_many_small_pieces_for_a_device_that_reads_late :: proc(t: ^testing.T
 		MOST :: 2 << 20
 		PIECES :: 16_384
 		PIECE :: 50
-		holding := async.go(front_hold, front, client, MOST)
+		budget := Front_Budget{most = FRONT_BUDGET}
+		holding := async.go(front_hold, front, client, MOST, &budget)
 		sending := async.go(proc(engine: net.TCP_Socket) -> int {
 			piece: [PIECE]byte
 			sent := 0
@@ -313,7 +318,7 @@ front_holds_many_small_pieces_for_a_device_that_reads_late :: proc(t: ^testing.T
 		async.close(front)
 		async.close(client)
 		testing.expectf(t, !cut && sent == PIECES * PIECE && got == sent, "a device that read late got %d of %d, cut %v", got, sent, cut)
-		testing.expectf(t, sync.atomic_load(&front_held_all) == 0, "%d bytes still counted as held", sync.atomic_load(&front_held_all))
+		testing.expectf(t, budget.held == 0, "%d bytes still counted as held", budget.held)
 		return true
 	}, t)
 	testing.expect(t, err == nil && result)
