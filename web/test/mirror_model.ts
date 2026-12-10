@@ -42,6 +42,7 @@ interface Said {
   parent: string;
   from: string;
   back: string;
+  size: number;
 }
 
 function wheres(client: Client): Map<string, Said> {
@@ -52,7 +53,7 @@ function wheres(client: Client): Map<string, Said> {
     if (!cell) continue;
     try {
       const r = codec.reader(cell.body);
-      const w: Said = { owner: codec.takeBinary(r, 16), field: codec.binary(codec.bytes(r)), kind: codec.u8(r), stamp: cell.stamp, marker: "", present: false, key: "", parent: "", from: "", back: "" };
+      const w: Said = { owner: codec.takeBinary(r, 16), field: codec.binary(codec.bytes(r)), kind: codec.u8(r), stamp: cell.stamp, marker: "", present: false, key: "", parent: "", from: "", back: "", size: 0 };
       const rest = codec.binary(codec.rest(r));
       if (w.kind === 1) {
         w.marker = rest;
@@ -60,7 +61,7 @@ function wheres(client: Client): Map<string, Said> {
         w.present = rest.length > 0 && rest.charCodeAt(0) !== 0;
         w.key = rest.slice(1);
       } else if (w.kind === 3) {
-        [w.parent, w.marker, w.from, w.back] = [rest.slice(0, 16), rest.slice(16, 28), rest.slice(28, 44), rest.slice(44, 56)];
+        [w.parent, w.marker, w.from, w.back, w.size] = [rest.slice(0, 16), rest.slice(16, 28), rest.slice(28, 44), rest.slice(44, 56), rest.length];
       }
       out.set(id, w);
     } catch (e) {
@@ -71,6 +72,8 @@ function wheres(client: Client): Map<string, Said> {
 }
 
 type Any = any;
+
+const resolvedOf = new WeakMap<Client, Map<string, string>>();
 
 function model(client: Client, schema: m.MapSchema): Any {
   const ws = wheres(client);
@@ -155,13 +158,26 @@ function model(client: Client, schema: m.MapSchema): Any {
     } else {
       const nodes = new Map<string, Said>(), parent = new Map<string, string>(), marker = new Map<string, string>();
       for (const [id, w] of ws) {
-        if (w.owner === owner && w.field === name(field) && w.kind === 3 && w.back.length === 12) {
+        if (w.owner === owner && w.field === name(field) && w.kind === 3 && w.size === 56) {
           nodes.set(id, w);
           parent.set(id, w.parent);
           marker.set(id, w.marker);
         }
       }
       const undone = new Set<string>();
+      const gone = (id: string) => id !== ZERO && !nodes.has(id);
+      const undo = (id: string) => {
+        const w = nodes.get(id)!;
+        if (undone.has(id) || gone(w.from)) {
+          parent.set(id, ZERO);
+          marker.set(id, "");
+        } else {
+          parent.set(id, w.from);
+          marker.set(id, w.back === "\0".repeat(12) ? "" : w.back);
+        }
+        undone.add(id);
+      };
+      for (const id of nodes.keys()) if (gone(parent.get(id)!)) undo(id);
       const loop = (): string[] | undefined => {
         for (const start of [...nodes.keys()].sort()) {
           const seen = new Map<string, number>(), path: string[] = [];
@@ -178,10 +194,9 @@ function model(client: Client, schema: m.MapSchema): Any {
       for (let l = loop(); l; l = loop()) {
         let last = l[0];
         for (const id of l) if (nodes.get(id)!.stamp > nodes.get(last)!.stamp) last = id;
-        parent.set(last, undone.has(last) ? ZERO : nodes.get(last)!.from);
-        marker.set(last, undone.has(last) || nodes.get(last)!.back === "\0".repeat(12) ? "" : nodes.get(last)!.back);
-        undone.add(last);
+        undo(last);
       }
+      resolvedOf.set(client, new Map([...parent].map(([k, v]) => [hex(k), hex(v)])));
       const reaches = (id: string): boolean => {
         for (let n = 0; id !== ZERO; n++) {
           if (!nodes.has(id) || n > 10000) return false;
@@ -420,6 +435,62 @@ function cases(): void {
     dq.close();
   }
 
+  {
+    const p = peer(bytes, () => clock * 1000), q2 = peer(bytes, () => clock * 1000);
+    const dp = m.open(p.client, doc), dq = m.open(q2.client, doc);
+    run(p);
+    run(q2);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    void dp.update((d) => {
+      d.outline.push(node("p"), node("z"));
+      d.outline[0].children.push(node("x"));
+      d.outline[1].children.push(node("y"));
+    });
+    run(p);
+    pass(p, q2, 0, true);
+    const sp = p.out.length, sq = q2.out.length;
+    clock += 1;
+    void dq.update((d) => {
+      const z = d.outline.splice(1, 1)[0];
+      d.outline[0].children[0].children.push(z);
+    });
+    run(q2);
+    clock += 1;
+    void dp.update((d) => {
+      const x = d.outline[0].children.splice(0, 1)[0];
+      d.outline[1].children[0].children.push(x);
+    });
+    run(p);
+    clock += 1;
+    void dp.update((d) => {
+      must(d.outline[0].name === "p" && d.outline[0].children.length === 0, `p sees ${show(plain(d.outline))}`);
+      d.outline.splice(0, 1);
+    });
+    run(p);
+    pass(p, q2, sp, true);
+    pass(q2, p, sq, true);
+    const names = (level: readonly Any[], into: string[]): string[] => {
+      for (const x of level) {
+        into.push(x.name);
+        names(x.children, into);
+      }
+      return into;
+    };
+    for (let round = 1; round <= 2; round++) {
+      for (const [who, d] of [[p, dp], [q2, dq]] as const) {
+        const shown = names(d.state.outline as readonly Any[], []).join(" ");
+        must(equal(d.state, model(who.client, Board)), "the mirror is not the model");
+        must(shown === "x z y", `${shown} is shown, not x z y, after a loop undone back to a node deleted: round ${round}`);
+      }
+      const before = p.out.length;
+      void dp.update(() => {});
+      run(p);
+      pass(p, q2, before, true);
+    }
+    dp.close();
+    dq.close();
+  }
+
   const t = text.create();
   must(text.after(t, "", new Uint8Array(0), () => "\x01\x02\x03\x04\x05\x06\x07\x08") === "", "nothing is named");
   must(text.close(t, "\x01".repeat(16)) === null, "and nothing is written");
@@ -440,7 +511,27 @@ function quick(): void {
       others[i] = m.open(peers[i].client, { scope: 1, name: "another", schema: Board });
     }
     const log: Uint8Array[] = [];
+    const shownNodes = new Set<string>(), deleted = new Set<string>();
+    const nodeIds = (level: readonly Any[] | undefined, into: Set<string>): Set<string> => {
+      for (const x of level ?? []) {
+        if (typeof x === "object" && x !== null) {
+          if (typeof x.id === "string") into.add(x.id);
+          nodeIds(x.children, into);
+        }
+      }
+      return into;
+    };
+    const kept = (what: string) => {
+      for (let j = 0; j < n; j++) nodeIds(docs[j].state.outline as readonly Any[], shownNodes);
+      for (let j = 0; j < n; j++) {
+        for (const [id, row] of rows(peers[j].client)) {
+          const h = hex(id);
+          if (row.dead && shownNodes.has(h) && !deleted.has(h)) throw new Failed(`seed ${seed}, client ${j + 1}, ${what}: a node nobody deleted is deleted`);
+        }
+      }
+    };
     const check = (i: number, what: string) => {
+      kept(what);
       const want = model(peers[i].client, Board);
       if (!equal(docs[i].state, want)) {
         const ids = (list: readonly Any[]) => list.map((t) => t.id.slice(-4) + ":" + t.title).join(" ");
@@ -550,10 +641,22 @@ function quick(): void {
           run(peers[i]);
         }
         let draft: unknown;
+        const had = nodeIds(docs[i].state.outline as readonly Any[], new Set());
+        model(peers[i].client, Board);
+        const under = resolvedOf.get(peers[i].client) ?? new Map<string, string>();
         void docs[i].update((d) => {
           mutate(d, rng);
           draft = plain(d);
         });
+        const has = nodeIds((draft as Any).outline, new Set());
+        for (const id of under.keys()) {
+          for (let at: string | undefined = id, k = 0; at !== undefined && at !== hex(ZERO) && k <= 10000; at = under.get(at), k++) {
+            if (had.has(at) && !has.has(at) && (at === id || !has.has(id))) {
+              deleted.add(id);
+              break;
+            }
+          }
+        }
         drain(peers[i]);
         if (!equal(docs[i].state, draft, false)) {
           throw new Failed(`seed ${seed} step ${step}, client ${i + 1}: what was set is not what is read: ${differ(draft, docs[i].state, "")}\n  set  ${show(draft)}\n  read ${show(docs[i].state)}`);
