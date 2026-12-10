@@ -92,3 +92,99 @@ an_early_frame_is_judged_once_per_clock_step :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.links[0].a.fault, Fault.None)
 	testing.expect_value(t, s.links[0].b.fault, Fault.None)
 }
+
+@(private = "file")
+pass_link :: proc(s: ^Sim, at: int, rounds := 6) {
+	l := s.links[at]
+	for _ in 0 ..< rounds {
+		for pair in ([][2]^Session{{l.a, l.b}, {l.b, l.a}}) {
+			out := session_output(pair[0])
+			copied := make([]byte, len(out), context.temp_allocator)
+			copy(copied, out)
+			session_sent(pair[0], len(out))
+			session_input(pair[1], copied)
+		}
+		for x in s.nodes {
+			node_sync(&x.node)
+		}
+	}
+}
+
+@(test)
+an_early_own_commit_is_sent_in_a_frame_of_its_own :: proc(t: ^testing.T) {
+	state := seeded(9803)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 0, 64)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	sim_link(&s, 1, 0)
+	sim_link(&s, 2, 1)
+	sim_settle(&s)
+	before := node_id(&c.node, 1)
+	testing.expect(t, node_write(&c.node, {{before, DATA, .Value, node_stamp_row(&c.node, before), transmute([]byte)string("before")}}))
+	pass_link(&s, 1)
+	testing.expect_value(t, len(bound_held(b, before)), 1)
+	b.node.now = s.now + SKEW_MS + 60 * 1000
+	early := node_id(&b.node, 2)
+	testing.expect(t, node_write(&b.node, {{early, PLACE, .Place, node_stamp_row(&b.node, early), bound_place(2, 1)}, {early, DATA, .Value, node_stamp_row(&b.node, early), transmute([]byte)string("early")}}))
+	b.node.now = s.now
+	after := node_id(&c.node, 1)
+	testing.expect(t, node_write(&c.node, {{after, DATA, .Value, node_stamp_row(&c.node, after), transmute([]byte)string("after")}}))
+	pass_link(&s, 1)
+	testing.expect_value(t, len(bound_held(b, after)), 1)
+	testing.expect_value(t, len(bound_held(a, before)), 0)
+	pass_link(&s, 0)
+	l := s.links[0]
+	testing.expect_value(t, l.a.fault, Fault.None)
+	testing.expect_value(t, l.b.fault, Fault.None)
+	testing.expect_value(t, len(bound_held(a, early)), 0)
+	testing.expect_value(t, len(bound_held(a, before)), 1)
+	testing.expect_value(t, len(bound_held(a, after)), 1)
+	for x in s.nodes {
+		x.node.now = s.now + 2 * 60 * 1000
+	}
+	sim_settle(&s)
+	testing.expect_value(t, len(bound_held(a, early)), 2)
+}
+
+@(test)
+an_early_own_row_is_sent_apart_when_rows_are_compared :: proc(t: ^testing.T) {
+	state := seeded(9804)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 0, 64)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	sim_link(&s, 2, 1)
+	sim_settle(&s)
+	rows := make([dynamic]Id, context.temp_allocator)
+	for i in 0 ..< 6 {
+		row := node_id(&c.node, 1)
+		append(&rows, row)
+		testing.expect(t, node_write(&c.node, {{row, PLACE, .Place, node_stamp_row(&c.node, row), bound_place(1, u64(10 + i))}, {row, DATA, .Value, node_stamp_row(&c.node, row), transmute([]byte)string("carried")}}))
+		if i == 2 {
+			b.node.now = s.now + SKEW_MS + 60 * 1000
+			early := node_id(&b.node, 2)
+			append(&rows, early)
+			testing.expect(t, node_write(&b.node, {{early, PLACE, .Place, node_stamp_row(&b.node, early), bound_place(2, 1)}, {early, DATA, .Value, node_stamp_row(&b.node, early), transmute([]byte)string("early")}}))
+			b.node.now = s.now
+		}
+	}
+	sim_settle(&s)
+	sim_link(&s, 1, 0)
+	sim_settle(&s)
+	l := s.links[1]
+	testing.expect_value(t, l.a.fault, Fault.None)
+	testing.expect_value(t, l.b.fault, Fault.None)
+	for row, i in rows {
+		testing.expect_value(t, len(bound_held(a, row)), 0 if i == 3 else 2)
+	}
+	for x in s.nodes {
+		x.node.now = s.now + 2 * 60 * 1000
+	}
+	sim_settle(&s)
+	testing.expect_value(t, len(bound_held(a, rows[3])), 2)
+}
