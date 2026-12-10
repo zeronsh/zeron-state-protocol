@@ -96,6 +96,7 @@ class Rivet:
         self.files = None
 
     def start(self):
+        connected = self.log().count("rivet: connected to") if os.path.exists(self.logged) else 0
         for attempt in range(20):
             limit = self.files
             self.p = subprocess.Popen(
@@ -114,7 +115,6 @@ class Rivet:
             time.sleep(0.25)
         assert started, f"the relay did not start: it said {said!r}, and {self.logged} says why"
         self.key, self.front = started.group(1), int(started.group(2))
-        connected = self.log().count("rivet: connected to")
         e.eventually("the relay is connected to the engine", lambda: self.log().count("rivet: connected to") > connected, timeout=30)
         return self
 
@@ -149,6 +149,9 @@ class Rivet:
     def nodes(self):
         return json.loads(api("GET", f"/pools/{self.pool}/nodes?namespace={NAMESPACE}"))["nodes"]
 
+    def rosters(self, sid):
+        return self.log().count(f"zsp-relay {sid}: kept a roster")
+
     def log(self):
         with open(self.logged, errors="replace") as f:
             return f.read()
@@ -173,6 +176,7 @@ def space(relay, *names, options=(), token=None):
     for d in devices:
         e.eventually("every device hears who belongs", lambda: os.path.exists(os.path.join(d.dir, sid, "roster")), timeout=30)
         e.eventually("every device is admitted by the relay", lambda: "admitted by the relay" in d.log(), timeout=30)
+    e.eventually("the relay keeps the space's roster", lambda: relay.rosters(sid), timeout=30)
     return sid, devices
 
 
@@ -228,8 +232,9 @@ def test_sync_and_catch_up():
     d = e.Node("s", "run", "--no-udp")
     e.zspd("join", d.dir, sid, relay.key, relay.url())
     d.start()
+    kept = relay.rosters(sid)
     a.start()
-    time.sleep(2)
+    e.eventually("the relay keeps the roster that admits r", lambda: relay.rosters(sid) > kept, timeout=30)
     a.stop()
     c.start()
     cc = c.client()
@@ -313,10 +318,9 @@ def test_relay_killed_loses_nothing_it_passed_on():
         if round == 2:
             a.stop(), b.stop()
     c = newcomer(relay, a, sid, "kc")
-    admitted = a.log().count("admitted by the relay")
+    kept = relay.rosters(sid)
     a.start()
-    e.eventually("a is admitted by the relay again", lambda: a.log().count("admitted by the relay") > admitted, timeout=30)
-    time.sleep(1)
+    e.eventually("the relay keeps the roster that admits kc", lambda: relay.rosters(sid) > kept, timeout=30)
     a.stop()
     c.start()
     cc = c.client()
