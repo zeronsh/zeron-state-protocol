@@ -579,3 +579,54 @@ roster_refuses_invalid_utf8_subjects :: proc(t: ^testing.T) {
 		memory_disk_destroy(&disk)
 	}
 }
+
+@(test)
+secrets_compared_whole :: proc(t: ^testing.T) {
+	secret := transmute([]byte)string("sesame")
+	testing.expect(t, same_secret(transmute([]byte)string("sesame"), secret))
+	for wrong in ([]string{"sesamf", "sesame!", "sesam", "", "Sesame"}) {
+		testing.expectf(t, !same_secret(transmute([]byte)wrong, secret), "%q let in", wrong)
+	}
+	for given in ([]string{"", "sesame"}) {
+		testing.expectf(t, !same_secret(transmute([]byte)given, nil), "%q let in by an empty secret", given)
+		testing.expectf(t, !same_secret(transmute([]byte)given, transmute([]byte)string("")), "%q let in by an empty secret", given)
+	}
+	testing.expect(t, !same_secret(nil, nil))
+}
+
+@(private = "file", thread_local)
+compared: [4][2]int
+@(private = "file", thread_local)
+compares: int
+
+@(test)
+secrets_compared_whole_whatever_the_length_given :: proc(t: ^testing.T) {
+	testing.expect(t, compare_secret == nil)
+	compare_secret = proc "contextless" (a, b: []byte) -> int {
+		if compares < len(compared) {
+			compared[compares] = {len(a), len(b)}
+		}
+		compares += 1
+		return crypto.compare_constant_time(a, b)
+	}
+	defer compare_secret = nil
+	secret := transmute([]byte)string("open sesame, and be quick")
+	guesses := make([dynamic][]byte, context.temp_allocator)
+	append(&guesses, transmute([]byte)string("open sesame, and be quick"), nil, secret[:1], secret[:len(secret) - 1])
+	append(&guesses, transmute([]byte)string("open sesame, and be quick!"), make([]byte, 4 * len(secret), context.temp_allocator))
+	for at in 0 ..< len(secret) {
+		wrong := slice.clone(secret, context.temp_allocator)
+		wrong[at] ~= 1
+		append(&guesses, wrong)
+	}
+	for guess, i in guesses {
+		compares = 0
+		testing.expect_value(t, same_secret(guess, secret), i == 0)
+		testing.expectf(t, compares == 1 && compared[0] == {len(secret), len(secret)}, "%d: compared %v", i, compared[:min(compares, len(compared))])
+	}
+	for guess in ([][]byte{nil, secret}) {
+		compares = 0
+		testing.expect(t, !same_secret(guess, nil))
+		testing.expectf(t, compares == 1 && compared[0] == {0, 0}, "an empty secret: compared %v", compared[:min(compares, len(compared))])
+	}
+}

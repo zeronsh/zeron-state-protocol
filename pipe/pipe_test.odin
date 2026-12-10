@@ -2,8 +2,10 @@
 package pipe
 
 import "core:crypto"
+import "core:crypto/sha2"
 import "core:math/rand"
 import "core:testing"
+import "../zsp"
 
 @(test)
 websocket_round_trip :: proc(t: ^testing.T) {
@@ -299,4 +301,270 @@ websocket_masked_as_it_must_be :: proc(t: ^testing.T) {
 	_, _, _, _, result := ws_take(top_bit[:], masked = true)
 	testing.expect_value(t, result, Ws_Result.Broken)
 	testing.expect_value(t, ws_fault(top_bit[:], masked = true), WS_PROTOCOL_ERROR)
+}
+
+@(test)
+tls_nothing_after_the_keys_change_in_their_record :: proc(t: ^testing.T) {
+	tls: Tls
+	defer tls_destroy(&tls)
+	w := make([dynamic]byte, context.temp_allocator)
+	tls_start(&tls, "", &w)
+	theirs: zsp.Key32
+	crypto.rand_bytes(theirs[:])
+	public := zsp.x25519_public(theirs)
+	hello := make([dynamic]byte, context.temp_allocator)
+	append(&hello, 2, 0, 0, 0, 3, 3)
+	random: [32]byte
+	append(&hello, ..random[:])
+	append(&hello, 32)
+	append(&hello, ..random[:])
+	append(&hello, 0x13, 0x03, 0)
+	append(&hello, 0, 46, 0, 43, 0, 2, 3, 4, 0, 51, 0, 36, 0, 29, 0, 32)
+	append(&hello, ..public[:])
+	put_u24(hello[1:], len(hello) - 4)
+	record := make([dynamic]byte, context.temp_allocator)
+	append(&record, 22, 3, 3, 0, 0)
+	append(&record, ..hello[:])
+	append(&record, 8, 0, 0, 2, 0, 0)
+	put_u16(record[3:], len(record) - 5)
+	plain := make([dynamic]byte, context.temp_allocator)
+	testing.expect(t, !tls_input(&tls, record[:], &plain, &w), "a message that came in the clear, in the ServerHello's record, was taken")
+
+	alone: Tls
+	defer tls_destroy(&alone)
+	tls_start(&alone, "", &w)
+	clear(&record)
+	append(&record, 22, 3, 3, 0, 0)
+	append(&record, ..hello[:])
+	put_u16(record[3:], len(record) - 5)
+	testing.expect(t, tls_input(&alone, record[:], &plain, &w) && alone.state == .Flight)
+}
+
+@(private = "file")
+Fake_Server :: struct {
+	client: Tls,
+	w:      [dynamic]byte,
+	plain:  [dynamic]byte,
+	send:   Tls_Key,
+	sent:   sha2.Context_256,
+}
+
+@(private = "file")
+EE := []byte{8, 0, 0, 2, 0, 0}
+@(private = "file")
+CR := []byte{13, 0, 0, 3, 0, 0, 0}
+@(private = "file")
+CERT := []byte{11, 0, 0, 4, 0, 0, 0, 0}
+@(private = "file")
+CV := []byte{15, 0, 0, 4, 8, 7, 0, 0}
+
+@(private = "file")
+fake_start :: proc(f: ^Fake_Server) -> bool {
+	f.w = make([dynamic]byte, context.temp_allocator)
+	f.plain = make([dynamic]byte, context.temp_allocator)
+	tls_start(&f.client, "", &f.w)
+	theirs: zsp.Key32
+	crypto.rand_bytes(theirs[:])
+	public := zsp.x25519_public(theirs)
+	hello := make([dynamic]byte, context.temp_allocator)
+	append(&hello, 2, 0, 0, 0, 3, 3)
+	random: [32]byte
+	append(&hello, ..random[:])
+	append(&hello, 32)
+	append(&hello, ..random[:])
+	append(&hello, 0x13, 0x03, 0)
+	append(&hello, 0, 46, 0, 43, 0, 2, 3, 4, 0, 51, 0, 36, 0, 29, 0, 32)
+	append(&hello, ..public[:])
+	put_u24(hello[1:], len(hello) - 4)
+	record := make([dynamic]byte, context.temp_allocator)
+	append(&record, 22, 3, 3, 0, 0)
+	append(&record, ..hello[:])
+	put_u16(record[3:], len(record) - 5)
+	ok := tls_input(&f.client, record[:], &f.plain, &f.w) && f.client.state == .Flight
+	tls_key(&f.send, f.client.server_hs)
+	f.sent = f.client.transcript
+	clear(&f.w)
+	return ok
+}
+
+@(private = "file")
+fake_finished :: proc(f: ^Fake_Server) -> []byte {
+	ctx := f.sent
+	hash: zsp.Key32
+	sha2.final(&ctx, hash[:])
+	key := tls_expand(f.client.server_hs, "finished", nil)
+	mac := zsp.hmac256(key[:], hash[:])
+	m := make([dynamic]byte, context.temp_allocator)
+	append(&m, 20, 0, 0, 32)
+	append(&m, ..mac[:])
+	return m[:]
+}
+
+@(private = "file")
+fake_seal :: proc(f: ^Fake_Server, messages: ..[]byte) -> []byte {
+	body := make([dynamic]byte, context.temp_allocator)
+	for m in messages {
+		append(&body, ..m)
+		sha2.update(&f.sent, m)
+	}
+	out := make([dynamic]byte, context.temp_allocator)
+	tls_seal(&f.send, 22, body[:], &out)
+	return out[:]
+}
+
+@(private = "file")
+fake_say :: proc(f: ^Fake_Server, messages: ..[]byte) -> bool {
+	return tls_input(&f.client, fake_seal(f, ..messages), &f.plain, &f.w)
+}
+
+@(private = "file")
+fake_opened :: proc(t: ^testing.T, f: ^Fake_Server, asked: bool) {
+	asked := asked
+	testing.expect_value(t, f.client.state, Tls_State.Open)
+	w := f.w[:]
+	testing.expect(t, len(w) >= 6 && w[0] == 20 && w[5] == 1)
+	w = w[6:]
+	client: Tls_Key
+	tls_key(&client, f.client.client_hs)
+	transcript := f.sent
+	for len(w) >= 5 {
+		n := int(w[3]) << 8 | int(w[4])
+		body, ok := tls_open(&client, w[5:][:n], w[:5])
+		testing.expect(t, ok && len(body) > 0 && body[len(body) - 1] == 22)
+		m := body[:len(body) - 1]
+		if asked {
+			testing.expectf(t, string(m) == string(CERT), "the client's certificate was %v", m)
+			sha2.update(&transcript, m)
+			asked = false
+		} else {
+			ctx := transcript
+			hash: zsp.Key32
+			sha2.final(&ctx, hash[:])
+			key := tls_expand(f.client.client_hs, "finished", nil)
+			mac := zsp.hmac256(key[:], hash[:])
+			testing.expect(t, len(m) == 36 && m[0] == 20 && string(m[4:]) == string(mac[:]), "the client's Finished is not over what was said")
+		}
+		w = w[5 + n:]
+	}
+	testing.expect(t, !asked && len(w) == 0, "the client's flight is not a certificate, if asked, then its Finished")
+}
+
+@(test)
+tls_flight_in_order_coalesced_or_split :: proc(t: ^testing.T) {
+	for asked in ([]bool{false, true}) {
+		{
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			testing.expect(t, fake_start(&f))
+			body := make([dynamic]byte, context.temp_allocator)
+			for m in ([][]byte{EE, CR, CERT, CV}) {
+				if asked || m[0] != 13 {
+					append(&body, ..m)
+					sha2.update(&f.sent, m)
+				}
+			}
+			finished := fake_finished(&f)
+			append(&body, ..finished)
+			sha2.update(&f.sent, finished)
+			wire := make([dynamic]byte, context.temp_allocator)
+			tls_seal(&f.send, 22, body[:], &wire)
+			testing.expect(t, tls_input(&f.client, wire[:], &f.plain, &f.w))
+			fake_opened(t, &f, asked)
+		}
+		{
+			f: Fake_Server
+			defer tls_destroy(&f.client)
+			testing.expect(t, fake_start(&f))
+			testing.expect(t, fake_say(&f, EE))
+			if asked {
+				testing.expect(t, fake_say(&f, CR))
+			}
+			testing.expect(t, fake_say(&f, CERT[:3]))
+			testing.expect(t, fake_say(&f, CERT[3:], CV[:5]))
+			testing.expect(t, fake_say(&f, CV[5:]))
+			testing.expect(t, fake_say(&f, fake_finished(&f)))
+			fake_opened(t, &f, asked)
+		}
+	}
+}
+
+@(test)
+tls_flight_out_of_order_refused :: proc(t: ^testing.T) {
+	SH :: []byte{2, 0, 0, 0}
+	NST :: []byte{4, 0, 0, 0}
+	ODD :: []byte{99, 0, 0, 0}
+	ASKED_IN_CONTEXT :: []byte{13, 0, 0, 5, 2, 1, 2, 0, 0}
+	cases := [][][]byte {
+		{CR},
+		{CERT},
+		{CV},
+		{EE, EE},
+		{EE, CR, CR},
+		{EE, CERT, CR},
+		{EE, CERT, CV, CR},
+		{EE, CERT, CERT},
+		{EE, CERT, CV, CV},
+		{EE, ASKED_IN_CONTEXT},
+		{EE, SH},
+		{SH},
+		{EE, NST},
+		{EE, CERT, ODD},
+		{EE, CV},
+	}
+	for c, i in cases {
+		f: Fake_Server
+		defer tls_destroy(&f.client)
+		testing.expect(t, fake_start(&f))
+		testing.expectf(t, !fake_say(&f, ..c), "%d: %v taken", i, c)
+	}
+	for finished_after, i in ([][][]byte{{}, {EE}, {EE, CERT}, {EE, CR, CERT}}) {
+		f: Fake_Server
+		defer tls_destroy(&f.client)
+		testing.expect(t, fake_start(&f))
+		for m in finished_after {
+			testing.expect(t, fake_say(&f, m))
+		}
+		testing.expectf(t, !fake_say(&f, fake_finished(&f)), "%d: a Finished early taken", i)
+	}
+}
+
+@(private = "file")
+fake_open :: proc(t: ^testing.T, f: ^Fake_Server) {
+	testing.expect(t, fake_start(f) && fake_say(f, EE, CERT, CV) && fake_say(f, fake_finished(f)))
+	tls_key(&f.send, f.client.server_app)
+}
+
+@(test)
+tls_after_the_handshake_only_tickets_and_sound_key_updates :: proc(t: ^testing.T) {
+	for update, i in ([][][]byte{{{24, 0, 0, 1, 0}}, {{24, 0, 0, 1, 1}}, {{4, 0, 0, 0}, {24, 0, 0, 1, 0}}, {{4, 0, 0, 0}}}) {
+		f: Fake_Server
+		defer tls_destroy(&f.client)
+		fake_open(t, &f)
+		testing.expectf(t, fake_say(&f, ..update), "%d: %v refused", i, update)
+		testing.expect_value(t, f.client.update_due, i == 1)
+	}
+	for wrong, i in ([][][]byte {
+		{{24, 0, 0, 1, 2}},
+		{{24, 0, 0, 2, 0, 0}},
+		{{24, 0, 0, 0}},
+		{{24, 0, 0, 1, 0}, {4, 0, 0, 0}},
+		{{24, 0, 0, 1, 0}, {24, 0, 0, 1, 0}},
+		{{13, 0, 0, 3, 0, 0, 0}},
+		{{99, 0, 0, 0}},
+	}) {
+		f: Fake_Server
+		defer tls_destroy(&f.client)
+		fake_open(t, &f)
+		testing.expectf(t, !fake_say(&f, ..wrong), "%d: %v taken", i, wrong)
+	}
+}
+
+@(test)
+tls_nothing_after_the_finished_in_its_record :: proc(t: ^testing.T) {
+	f: Fake_Server
+	defer tls_destroy(&f.client)
+	testing.expect(t, fake_start(&f))
+	testing.expect(t, fake_say(&f, EE, CERT, CV))
+	finished := fake_finished(&f)
+	testing.expect(t, !fake_say(&f, finished, {4, 0, 0, 0}))
 }

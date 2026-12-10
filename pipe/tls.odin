@@ -15,9 +15,19 @@ Tls :: struct {
 	client_app: zsp.Key32,
 	server_app: zsp.Key32,
 	send, recv: Tls_Key,
-	input:      [dynamic]byte,
-	messages:   [dynamic]byte,
-	update_due: bool,
+	input:        [dynamic]byte,
+	messages:     [dynamic]byte,
+	update_due:   bool,
+	flight:       Tls_Flight,
+	cert_asked:   bool,
+}
+
+Tls_Flight :: enum u8 {
+	Hello,
+	Extensions,
+	Request,
+	Certificate,
+	Verify,
 }
 
 Tls_State :: enum {
@@ -195,20 +205,49 @@ tls_messages :: proc(t: ^Tls, w: ^[dynamic]byte) -> bool {
 				return false
 			}
 			tls_server_hello(t, m) or_return
+			if used < len(t.messages) {
+				return false
+			}
 		case .Flight:
-			if m[0] == 20 {
-				tls_finished(t, m, w) or_return
-			} else {
-				if m[0] == 8 && !tls_extensions_sound(m[4:]) {
+			switch {
+			case m[0] == 8 && t.flight == .Hello:
+				tls_extensions_sound(m[4:]) or_return
+				t.flight = .Extensions
+			case m[0] == 13 && t.flight == .Extensions:
+				r := zsp.Reader{buf = m[4:]}
+				request_context := zsp.read_take(&r, int(zsp.read_u8(&r)))
+				_ = zsp.read_take(&r, tls_u16(&r))
+				if r.bad || r.pos != len(r.buf) || len(request_context) != 0 {
 					return false
 				}
-				sha2.update(&t.transcript, m)
+				t.flight = .Request
+				t.cert_asked = true
+			case m[0] == 11 && (t.flight == .Extensions || t.flight == .Request):
+				t.flight = .Certificate
+			case m[0] == 15 && t.flight == .Certificate:
+				t.flight = .Verify
+			case m[0] == 20 && t.flight == .Verify:
+				tls_finished(t, m, w) or_return
+				if used < len(t.messages) {
+					return false
+				}
+				continue
+			case:
+				return false
 			}
+			sha2.update(&t.transcript, m)
 		case .Open:
-			if m[0] == 24 && n == 1 {
+			switch m[0] {
+			case 4:
+			case 24:
+				if n != 1 || m[4] > 1 || used < len(t.messages) {
+					return false
+				}
 				t.server_app = tls_expand(t.server_app, "traffic upd", nil)
 				tls_key(&t.recv, t.server_app)
 				t.update_due ||= m[4] == 1
+			case:
+				return false
 			}
 		case .Closed:
 			return false
@@ -272,6 +311,12 @@ tls_finished :: proc(t: ^Tls, m: []byte, w: ^[dynamic]byte) -> bool {
 	t.server_app = tls_expand(t.master, "s ap traffic", hash[:])
 
 	append(w, 20, 3, 3, 0, 1, 1)
+	if t.cert_asked {
+		c := [?]byte{11, 0, 0, 4, 0, 0, 0, 0}
+		tls_seal(&t.send, 22, c[:], w)
+		sha2.update(&t.transcript, c[:])
+		hash = tls_hash(t)
+	}
 	key = tls_expand(t.client_hs, "finished", nil)
 	mac := zsp.hmac256(key[:], hash[:])
 	out: [36]byte

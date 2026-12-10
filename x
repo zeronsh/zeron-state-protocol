@@ -324,6 +324,8 @@ test)
 	step relay_settle node tests/relay_settle.mjs
 	step relay_checkpoints node tests/relay_checkpoints.mjs
 	step relay_keep node tests/relay_keep.mjs
+	step relay_token node tests/relay_token.mjs
+	step tls_client node tests/tls_client.mjs
 	step aead node bench/aead_wasm/run.mjs simd check
 	step apps $PYTHON examples/apps/test.py
 	step forward $PYTHON examples/forward/test.py
