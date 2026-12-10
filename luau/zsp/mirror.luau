@@ -328,6 +328,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local moved_in: { [string]: { [string]: any } } = {}
 	local garbage: { [string]: { [string]: boolean } } = {}
 	local dead_rows: { [string]: boolean } = {}
+	local no_node: { [string]: boolean } = {}
 	local cleaning: { [string]: boolean } = {}
 	local stuffed: { [string]: boolean } = {}
 	local function filled(id: string): boolean
@@ -1263,7 +1264,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					if row then
 						return row.dead == true or latest(row, WHERE) ~= nil
 					end
-					return dead_rows[id] == true
+					return dead_rows[id] == true or no_node[id] == true
 				end
 				local function undo(id: string)
 					local w = here[id]
@@ -1453,8 +1454,8 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			return
 		end
 		local row = rows_held[id]
-		if (row == nil or row.dead or (placed(row) and not listed(row))) and not dead_rows[id] and wheres[id] == nil and string.unpack(">I4", id) == scope then
-			dead_rows[id] = true
+		if (row == nil or row.dead or (placed(row) and not listed(row))) and wheres[id] == nil and string.unpack(">I4", id) == scope then
+			no_node[id] = true
 		end
 		if awaited[id] and not soon then
 			soon = true

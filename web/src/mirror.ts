@@ -532,6 +532,7 @@ function opened<S extends MapSchema<any>>(
   const garbage = new Map<string, Set<string>>();
   const markersGone = new Set<string>();
   const deadRows = new Set<string>();
+  const noNode = new Set<string>();
   const cleaning = new Set<string>();
   const stuffed = new Set<string>();
   const filled = (id: string): boolean => {
@@ -1214,7 +1215,7 @@ function opened<S extends MapSchema<any>>(
           if (complete.has(key)) return true;
           const row = held(id);
           if (row) return row.dead === true || latest(row, WHERE) !== undefined;
-          return deadRows.has(id);
+          return deadRows.has(id) || noNode.has(id);
         };
         const undo = (id: string) => {
           const w = here.get(id)!;
@@ -1365,9 +1366,7 @@ function opened<S extends MapSchema<any>>(
     if (stopped) return;
     const id = row.id;
     const within = ((id.charCodeAt(0) << 24) | (id.charCodeAt(1) << 16) | (id.charCodeAt(2) << 8) | id.charCodeAt(3)) >>> 0 === scope;
-    if (within && !wheres.has(id) && !deadRows.has(id) && (row.dead || (placed(row) && !ours(row)))) {
-      deadRows.add(id);
-    }
+    if (within && !wheres.has(id) && (row.dead || (placed(row) && !ours(row)))) noNode.add(id);
     if (awaited.has(id)) {
       dirtyRows.add(id);
       if (!soon) {
