@@ -901,13 +901,12 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 			since = time.tick_now()
 		}
 	}, init_context = context)
-	start := time.tick_now()
 	for i in 0 ..< N {
-		for !sync.atomic_exchange(&s.said, false) {
+		for since := time.tick_now(); !sync.atomic_exchange(&s.said, false); {
 			sync.atomic_store(&s.ticking, true)
 			err := nbio.tick()
 			sync.atomic_store(&s.ticking, false)
-			if err != nil || time.tick_since(start) > 60 * time.Second {
+			if err != nil || time.tick_since(since) > 60 * time.Second {
 				sync.atomic_store(&s.failed, true)
 				break
 			}
@@ -922,7 +921,7 @@ loop_loses_no_wake_said_as_it_goes_to_sleep :: proc(t: ^testing.T) {
 	thread.destroy(sayer)
 	thread.join(guard)
 	thread.destroy(guard)
-	testing.expectf(t, !s.failed && s.seen == N, "the loop saw %d of %d said", s.seen, N)
+	testing.expectf(t, !s.failed && s.seen == N, "the loop saw %d of %d said, a round unseen for a minute", s.seen, N)
 	testing.expectf(t, s.lost == 0, "%d of %d wakes were lost: the loop's thread asleep in its tick 100 ms after the wake was sent, until another came", s.lost, N)
 	testing.expectf(t, s.unsaid == 0, "%d times the system would not say whether the loop's thread was asleep", s.unsaid)
 	if s.late > 0 {
