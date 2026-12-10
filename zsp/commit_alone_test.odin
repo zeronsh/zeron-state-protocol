@@ -747,3 +747,107 @@ a_row_come_into_view_ahead_of_a_commit_caught_up_leaves_it_whole :: proc(t: ^tes
 	viewer_shown(&z)
 	testing.expectf(t, viewer_split(&z, from) == 0, "a commit that brought a row into view behind its older cells was sent in part, in %d frames", z.frames)
 }
+
+@(test)
+a_group_cut_short_after_a_sweep_is_sent_alone :: proc(t: ^testing.T) {
+	state := seeded(5)
+	context.random_generator = rand.default_random_generator(&state)
+	z: Viewer
+	viewer_init(t, &z)
+	defer viewer_destroy(&z)
+	R := node_id(&z.x.node, 1)
+	B: [6]Id
+	viewer_write(&z, {{R, PLACE, .Place, {}, place_at(UNSEEN, 1)}})
+	for &b, i in B {
+		b = node_id(&z.x.node, 1)
+		viewer_write(&z, {{b, PLACE, .Place, {}, place_at(SEEN, u64(2 + i))}})
+	}
+	viewer_shown(&z)
+	since := z.x.node.clock + 1
+	viewer_hold(&z)
+	from := viewer_from(&z)
+	viewer_write(&z, {{R, PLACE, .Place, {}, place_at(SEEN, 9)}, {R, DATA, .Value, {}, bytes_of(10, 1)}})
+	for b in B {
+		cells := make([dynamic]Cell, context.temp_allocator)
+		for left, slot := MAX_COMMIT / 4, DATA; left > 0; slot += 1 {
+			n := min(left, MAX_COMMIT / 16, MAX_OPEN)
+			append(&cells, Cell{b, slot, .Value, {}, bytes_of(n, 2)})
+			left -= n
+		}
+		viewer_write(&z, cells[:])
+	}
+	viewer_write(&z, {{R, DATA, .Value, {}, bytes_of(10, 3)}})
+	viewer_rotate(&z, since)
+	viewer_shown(&z)
+	testing.expectf(t, viewer_split(&z, from) == 0, "%d commits were sent in part, in %d frames", viewer_split(&z, from), z.frames)
+	c, d := z.commits[from][0], z.commits[len(z.commits) - 1][0]
+	testing.expectf(t, z.first[c] != 0 && z.first[c] < z.first[d], "the commit that brought R into view came in frame %d, and the last that wrote in R in frame %d", z.first[c], z.first[d])
+}
+
+@(test)
+a_commit_sealed_again_once_is_counted_from_what_is_kept :: proc(t: ^testing.T) {
+	state := seeded(5)
+	context.random_generator = rand.default_random_generator(&state)
+	z: Viewer
+	viewer_init(t, &z)
+	defer viewer_destroy(&z)
+	A, B, E := node_id(&z.x.node, 1), node_id(&z.x.node, 1), node_id(&z.x.node, 1)
+	viewer_write(&z, {{A, PLACE, .Place, {}, place_at(SEEN, 1)}})
+	viewer_write(&z, {{B, PLACE, .Place, {}, place_at(SEEN, 2)}})
+	viewer_write(&z, {{E, PLACE, .Place, {}, place_at(SEEN, 3)}})
+	viewer_shown(&z)
+	viewer_hold(&z)
+	from := viewer_from(&z)
+	seal :: 20
+	cells := make([dynamic]Cell, context.temp_allocator)
+	left := MAX_COMMIT - RECORD_EMPTY - 2 * record_cost((17 << 10) + seal) - (2 << 10)
+	for slot := DATA; left > record_cost(seal); slot += 1 {
+		n := min(left - record_cost(seal), MAX_OPEN, MAX_COMMIT / 8)
+		append(&cells, Cell{A, slot, .Value, {}, bytes_of(n, 1)})
+		left -= record_cost(n + seal)
+	}
+	append(&cells, Cell{B, DATA, .Value, {}, bytes_of(17 << 10, 1)})
+	viewer_write(&z, cells[:])
+	c := z.commits[from]
+	b := c[len(c) - 1]
+	viewer_rotate(&z, b[3] - 1)
+	r := &z.x.node.events
+	again := 0
+	for i in r.first ..< r.next {
+		again += 1 if r.items[i % u64(len(r.items))].again else 0
+	}
+	testing.expectf(t, again == 1 && r.items[(r.next - 1) % u64(len(r.items))].again, "the sweep sealed again %d cells", again)
+	viewer_write(&z, {{A, GRAVE, .Grave, {}, nil}, {E, DATA, .Value, {}, bytes_of(24 << 10, 1)}})
+	viewer_shown(&z)
+	d := z.commits[len(z.commits) - 1][1]
+	testing.expectf(t, z.first[b] != 0 && z.first[b] == z.first[d], "the commit came in frame %d, and the one that buried what it wrote in A in frame %d", z.first[b], z.first[d])
+}
+
+@(test)
+a_group_an_overwrite_grew_past_the_room_is_not_sent_at_once :: proc(t: ^testing.T) {
+	state := seeded(5)
+	context.random_generator = rand.default_random_generator(&state)
+	z: Viewer
+	viewer_init(t, &z)
+	defer viewer_destroy(&z)
+	A, B := node_id(&z.x.node, 1), node_id(&z.x.node, 1)
+	E: [4]Id
+	viewer_write(&z, {{A, PLACE, .Place, {}, place_at(SEEN, 1)}})
+	viewer_write(&z, {{B, PLACE, .Place, {}, place_at(SEEN, 2)}})
+	for &e, i in E {
+		e = node_id(&z.x.node, 1)
+		viewer_write(&z, {{e, PLACE, .Place, {}, place_at(SEEN, u64(3 + i))}})
+	}
+	viewer_shown(&z)
+	viewer_hold(&z)
+	from := viewer_from(&z)
+	viewer_write(&z, {{A, DATA, .Value, {}, bytes_of(10, 1)}, {B, DATA, .Value, {}, bytes_of(17 << 10, 1)}})
+	for e in E {
+		viewer_write(&z, {{e, DATA, .Value, {}, bytes_of(20 << 10, 1)}})
+	}
+	viewer_write(&z, {{A, DATA, .Value, {}, bytes_of(10, 2)}})
+	viewer_shown(&z)
+	b, d := z.commits[from][1], z.commits[len(z.commits) - 1][0]
+	testing.expectf(t, viewer_split(&z, from) == 0, "%d commits were sent in part, in %d frames", viewer_split(&z, from), z.frames)
+	testing.expectf(t, z.first[b] != 0 && z.first[b] < z.first[d], "a commit whose group came to more than the session may send at once came in frame %d, with the one that overwrote it in frame %d", z.first[b], z.first[d])
+}

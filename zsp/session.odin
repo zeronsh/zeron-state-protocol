@@ -3829,11 +3829,13 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 	whole: map[Id]bool
 	whole.allocator = context.temp_allocator
 	guess := 0
+	again := false
 	for i := a; i <= z; i += 1 {
 		it := &r.items[i % ring]
 		if i > e && !alone && !record_fits(RECORD_EMPTY + guess) {
 			alone = true
 			s.lag.rough = commit_end(r, i) + 1
+			z = e
 			break
 		}
 		append(&seen, 0)
@@ -3847,6 +3849,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 		}
 		seen[i - a] = 2 if !was || (!level && c.kind == .Place) else 1
 		guess += int(it.size)
+		again ||= it.again
 		if seen[i - a] == 2 {
 			whole[it.row] = true
 		}
@@ -3865,7 +3868,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 	}
 	twice: map[u64]bool
 	twice.allocator = context.temp_allocator
-	if r.again > a + 1 {
+	if again {
 		will := make(map[Key]bool, context.temp_allocator)
 		for i in a ..= z {
 			it := &r.items[i % ring]
@@ -3925,7 +3928,7 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 		}
 		for i in a ..= e {
 			it := &r.items[i % ring]
-			if !whole[it.row] && seen[i - a] != 0 && it.origin != s.from {
+			if !whole[it.row] && seen[i - a] != 0 && it.origin != s.from && (len(twice) == 0 || !twice[i]) {
 				if v, held := tree_get(&n.store, n.cells, cell_key(it.row, it.slot, it.kind, it.stamp)); held {
 					size += record_cost(place_unpack(v).len)
 				}
