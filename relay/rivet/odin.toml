@@ -7,7 +7,7 @@ zsp = { path = "../.." }
 rivet = { git = "https://github.com/zeronsh/rivet", version = "v0.4.1" }
 
 [overrides]
-"github.com/zeronsh/odinlibs" = { version = "v0.2.5" }
+"github.com/zeronsh/odinlibs" = { rev = "5e850195dfbaf198f2bcedd9e7e148b26aade379" }
 
 [build]
 src = "src"
