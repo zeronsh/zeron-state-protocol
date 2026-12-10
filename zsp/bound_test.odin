@@ -2132,7 +2132,7 @@ sim_forge :: proc(s: ^Sim) {
 sim_twins :: proc(s: ^Sim) {
 	w := rand.choice(s.nodes[:])
 	v := rand.choice(s.nodes[:])
-	if w == v || !w.full || !v.full || w.slow != nil || w.remote != nil || v.slow != nil || v.remote != nil {
+	if w == v || !w.full || !v.full || w.relay || v.relay || w.slow != nil || w.remote != nil || v.slow != nil || v.remote != nil {
 		return
 	}
 	r := &w.node.roster

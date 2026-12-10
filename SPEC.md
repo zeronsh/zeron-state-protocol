@@ -886,7 +886,8 @@ by a Durable Object and 4.0 to 10.8 by an actor, against 0.5 to 0.6 and 0.4 to 0
 and 2.9 against 0.2; and with no delay added, at 6.1 to 6.4 and 3.9 to 5.2, what the machine allowed.
 
 While every other device present at a relay is a full replica with a settled direct session, a device may end its watches there (it goes on sending), and must
-watch afresh when that ceases to be so.
+watch afresh when that ceases to be so. Meanwhile it hears only what those replicas send it directly: what one of them gives the relay alone, such as
+one body of twins (§4) to each of two relays, it meets only once it watches there afresh, or compares with a replica that has it.
 
 ## 14 Links
 
