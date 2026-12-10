@@ -333,11 +333,12 @@ may say it took more than it did, so a relay counts as come no more than it has 
 (§13) holds what a relay makes, whatever a device says.
 
 **Mark.** A device that says 64 echoes each Mark from a relay, its token unchanged, as soon as it takes it in, ahead of whatever it
-makes after. A Mark to a relay whose token is not of one it sent and has not yet heard back is passed over; one that is not 8 bytes is
+has yet to send, between two frames. A Mark to a relay whose token is not of one it sent and has not yet heard back is passed over; one that is not 8 bytes is
 *malformed*.
 
 **Part.** A relay that marks hands a frame longer than 32 KiB as Parts of at most 32 KiB, each followed by a Mark; their pieces, joined,
-are the frame, its length included. A device joins them and takes in the frame once it is whole, as if it had come so. Between the
+are the frame, its length included. A device joins them and takes in the frame once it is whole, as if it had come so; a Cells frame
+so handed is still the one frame its commits go in (*Commits*, below), none of it taken in before all of it. Between the
 Parts of one frame only Mark and Error may come; anything else, a Part from any but a relay, or pieces that join to more than one
 frame, is *malformed*.
 
@@ -722,7 +723,9 @@ which more than 16 KiB waits, the relay sends it once less does, as it then is.
 
 So whatever its members say, a relay holds for all a space's sessions at most its budget and 96 KiB a session (64 KiB handed,
 32 KiB waiting), with what any one message it takes in adds and one long frame a session waiting as Parts: 16 MiB + 96 KiB ×
-sessions, 40 MiB for the 256 connections it keeps at most a space. That holds for each Durable Object, whose isolate other
+sessions, 40 MiB for the 256 connections it keeps at most a space. Beside it is its record of changes, which grows while a session is
+behind it (§8, *Commits*), as a device that does not read is until it is let go of: at most 8192 changes of 136 bytes, about 1 MiB, but
+for those of one commit still being taken in. That holds for each Durable Object, whose isolate other
 spaces' Durable Objects may share, and for each relay/rivet actor. relay/rivet's front, the only part that sees a device's TCP
 connection, keeps reading from the engine for each and lets a device go once more waits there for it than the greatest allowance
 and 192 KiB (8.19 MiB); while what it holds for all devices passes 64 MiB, it lets go of the device for which it holds most, so long

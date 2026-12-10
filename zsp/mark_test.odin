@@ -3,6 +3,7 @@ package zsp
 
 import "core:crypto"
 import "core:math/rand"
+import "core:slice"
 import "core:testing"
 
 @(private)
@@ -534,6 +535,79 @@ a_long_cell_passes_a_relay_held_to_its_least :: proc(t: ^testing.T) {
 		}
 		sim_check(&m.s)
 		testing.expectf(t, !m.to_b.closing && !m.from_b.closing && len(m.from_b.part) == 0, "%v: a session ended, %v, or a frame was left half joined", lazy, m.from_b.fault)
+		sim_destroy(&m.s)
+	}
+}
+
+@(private = "file", thread_local)
+whole_commits: [3][6]Stamp
+
+@(private = "file", thread_local)
+whole_row: Id
+
+@(private = "file", thread_local)
+whole_torn: int
+
+@(test)
+commits_pass_a_marking_relay_in_parts_and_are_held_whole :: proc(t: ^testing.T) {
+	for lazy in Sim_Storage {
+		state := seeded(127)
+		context.random_generator = rand.default_random_generator(&state)
+		m: Marked_Sim
+		marked_sim(t, &m, lazy)
+		a, b, relay := m.s.nodes[0], m.s.nodes[1], m.s.nodes[2]
+		relay.node.hand_most = HAND_LEAST
+		whole_row = node_id(&a.node, 1)
+		whole_torn = 0
+		place: [24]byte
+		put_u64(place[:], 1 << 32 | 9)
+		put_u64(place[8:], 9)
+		put_u64(place[16:], 1)
+		body := make([]byte, 16 << 10, context.temp_allocator)
+		for &commit, k in whole_commits {
+			m.s.now += 3
+			a.node.now = sim_now(&m.s, a)
+			cells := make([dynamic]Cell, context.temp_allocator)
+			if k == 0 {
+				append(&cells, Cell{whole_row, PLACE, .Place, node_stamp(&a.node), place[:]})
+			}
+			for i in 0 ..< len(commit) {
+				body[0], body[1] = byte(k), byte(i)
+				commit[i] = node_stamp(&a.node)
+				append(&cells, Cell{whole_row, DATA + Slot(i), .Value, commit[i], slice.clone(body, context.temp_allocator)})
+			}
+			testing.expect(t, node_write(&a.node, cells[:]))
+		}
+		check :: proc(m: ^Marked_Sim) {
+			for commit in whole_commits {
+				held := 0
+				for stamp, i in commit {
+					if _, ok := store_cell(&m.s.nodes[1].node.store, whole_row, DATA + Slot(i), .Value, stamp); ok {
+						held += 1
+					}
+				}
+				if held > 0 && held < len(commit) {
+					whole_torn += 1
+				}
+			}
+			for x in m.s.nodes[2].node.sessions {
+				testing.expectf(m.s.t, session_handed(x) <= HAND_LEAST, "%d handed, %d allowed", session_handed(x), session_allowance(x))
+			}
+		}
+		for round := 0; marked_round(&m, check); round += 1 {
+			if round > 100_000 {
+				testing.fail_now(t, "never settles")
+			}
+		}
+		sim_check(&m.s)
+		last := 0
+		for stamp, i in whole_commits[2] {
+			if _, ok := store_cell(&b.node.store, whole_row, DATA + Slot(i), .Value, stamp); ok {
+				last += 1
+			}
+		}
+		testing.expectf(t, whole_torn == 0 && last == len(whole_commits[2]), "%v: b held part of a commit %d times, and %d of the last", lazy, whole_torn, last)
+		testing.expectf(t, !m.to_b.closing && len(m.from_b.part) == 0, "%v: a session ended, or a frame was left half joined", lazy)
 		sim_destroy(&m.s)
 	}
 }
