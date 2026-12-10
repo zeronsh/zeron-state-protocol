@@ -851,3 +851,38 @@ a_group_an_overwrite_grew_past_the_room_is_not_sent_at_once :: proc(t: ^testing.
 	testing.expectf(t, viewer_split(&z, from) == 0, "%d commits were sent in part, in %d frames", viewer_split(&z, from), z.frames)
 	testing.expectf(t, z.first[b] != 0 && z.first[b] < z.first[d], "a commit whose group came to more than the session may send at once came in frame %d, with the one that overwrote it in frame %d", z.first[b], z.first[d])
 }
+
+@(test)
+a_group_sealed_again_before_its_stop_is_sent_whole :: proc(t: ^testing.T) {
+	state := seeded(5)
+	context.random_generator = rand.default_random_generator(&state)
+	z: Viewer
+	viewer_init(t, &z)
+	defer viewer_destroy(&z)
+	R, A := node_id(&z.x.node, 1), node_id(&z.x.node, 1)
+	B: [6]Id
+	viewer_write(&z, {{R, PLACE, .Place, {}, place_at(UNSEEN, 1)}})
+	viewer_write(&z, {{A, PLACE, .Place, {}, place_at(SEEN, 1)}})
+	for &b, i in B {
+		b = node_id(&z.x.node, 1)
+		viewer_write(&z, {{b, PLACE, .Place, {}, place_at(SEEN, u64(2 + i))}})
+	}
+	viewer_shown(&z)
+	since := z.x.node.clock + 1
+	viewer_hold(&z)
+	from := viewer_from(&z)
+	viewer_write(&z, {{R, PLACE, .Place, {}, place_at(SEEN, 9)}, {A, DATA, .Value, {}, bytes_of(10, 1)}})
+	viewer_rotate(&z, since)
+	for b in B {
+		cells := make([dynamic]Cell, context.temp_allocator)
+		for left, slot := MAX_COMMIT / 4, DATA; left > 0; slot += 1 {
+			n := min(left, MAX_COMMIT / 16, MAX_OPEN)
+			append(&cells, Cell{b, slot, .Value, {}, bytes_of(n, 2)})
+			left -= n
+		}
+		viewer_write(&z, cells[:])
+	}
+	viewer_write(&z, {{R, DATA, .Value, {}, bytes_of(10, 3)}})
+	viewer_shown(&z)
+	testing.expectf(t, viewer_split(&z, from) == 0, "%d commits of a group sealed again before where it stopped were sent in part, in %d frames", viewer_split(&z, from), z.frames)
+}
