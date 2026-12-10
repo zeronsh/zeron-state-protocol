@@ -470,37 +470,61 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	heard: testlog.Quiet
 	defer testlog.destroy(&heard)
 	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
-	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
-	far := make([]^nbio.Operation, RING, context.temp_allocator)
-	for &op in far {
-		op = nbio.timeout_poly(10 * time.Second, &op, forget)
+	filling, ferr := nbio.create_udp_socket(.IP4)
+	socket, err := nbio.create_udp_socket(.IP4)
+	if !testing.expect(t, ferr == nil && err == nil && net.bind(filling, {net.IP4_Loopback, 0}) == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
 	}
-	Near :: struct {
-		due, fired: time.Time,
+	defer net.close(filling)
+	defer net.close(socket)
+	FAR :: 10 * time.Second
+	Fired :: struct {
+		far, near, timed_out, far_before_near: int,
 	}
-	near: [100]Near
-	left := len(near)
+	f: Fired
+	far: ^nbio.Operation
+	far = nbio.timeout_poly2(FAR, &f, &far, proc(_: ^nbio.Operation, f: ^Fired, far: ^^nbio.Operation) {
+		f.far += 1
+		far^ = nil
+	})
+	room := make([]^nbio.Operation, 1 << 16, context.temp_allocator)
+	made := 0
+	fbuf: [1]byte
+	for ; LOOP_HOLDS_BACK && !loop_held_back() && made < len(room); made += 1 {
+		room[made] = nbio.recv_poly(filling, {fbuf[:]}, &room[made], forget, timeout = FILLING_TIMEOUT)
+	}
+	full := room[:made]
+	testing.expectf(t, !LOOP_HOLDS_BACK || loop_held_back(), "%d reads made, and none held back", made)
+	NEAR :: 100
+	near: [NEAR]^nbio.Operation
+	buf: [1]byte
 	for &n in near {
-		n.due = time.time_add(time.now(), 10 * time.Millisecond)
-		nbio.timeout_poly2(10 * time.Millisecond, &n, &left, proc(_: ^nbio.Operation, n: ^Near, left: ^int) {
-			n.fired = time.now()
-			left^ -= 1
-		})
+		n = nbio.recv_poly2(socket, {buf[:]}, &f, &n, proc(op: ^nbio.Operation, f: ^Fired, n: ^^nbio.Operation) {
+			n^ = nil
+			f.near += 1
+			f.timed_out += int(op.recv.err == nbio.UDP_Recv_Error.Timeout)
+			f.far_before_near = max(f.far_before_near, f.far)
+		}, timeout = 10 * time.Millisecond)
 	}
-	control := control_start()
-	for start := time.tick_now(); left > 0 && time.tick_since(start) < 2 * time.Second; {
-		testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
+	for start := time.tick_now(); f.near < NEAR && time.tick_since(start) < 3 * FAR; {
+		testing.expect(t, nbio.tick(3 * FAR) == nil)
 	}
 	said := testlog.kept(&heard)
-	for op in far {
-		nbio.remove(op)
+	for op in near {
+		if op != nil {
+			nbio.remove(op)
+		}
 	}
-	late := make([]time.Duration, len(near), context.temp_allocator)
-	for n, i in near {
-		late[i] = time.diff(n.due, n.fired)
+	for op in full {
+		if op != nil {
+			nbio.remove(op)
+		}
 	}
-	saw := control_stop(control)
-	testing.expectf(t, left == 0 && median(late) < saw.median + saw.queued + LATE_BY_MEDIAN, "%d timeouts of 10 ms, made beside %d of 10 s, %d never fired, the rest %v late at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v", len(near), RING, left, median(late), saw.median, saw.worst, saw.queued)
+	if far != nil {
+		nbio.remove(far)
+	}
+	testing.expectf(t, f.near == NEAR && f.timed_out == NEAR, "of %d reads of 10 ms, made with the loop's room full (%d reads), %d ended, %d timed out", NEAR, len(full), f.near, f.timed_out)
+	testing.expectf(t, f.far_before_near == 0, "%d reads of 10 ms, made with the loop's room full, timed out only after a timeout of %v: held for want of room until something else came", NEAR, FAR)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
 
