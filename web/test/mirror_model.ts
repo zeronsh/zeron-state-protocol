@@ -662,30 +662,60 @@ function cases(): void {
   }
 
   {
-    const a = peer(bytes, () => clock * 1000);
-    const da = m.open(a.client, doc);
+    const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
+    const da = m.open(a.client, doc), db = m.open(b.client, doc);
     run(a);
+    run(b);
     const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    const names = () => da.state.outline.map((n) => n.name + "(" + n.children.map((k) => k.name).join(" ") + ")").join(" ");
     a.holding = true;
-    void da.update((d) => void d.outline.push(node("x")));
+    void da.update((d) => void d.outline.push(node("q"), node("x")));
     run(a);
     const w0 = a.held.splice(0)[0];
     take(a, w0.cells);
     ack(a, w0.seq);
+    hear(b, w0.cells);
+    run(b);
     void da.update((d) => void d.outline.push(node("p")));
     run(a);
-    void da.update((d) => void d.outline[1].children.push(d.outline.splice(0, 1)[0]));
+    void da.update((d) => void d.outline[2].children.push(d.outline.splice(1, 1)[0]));
     run(a);
-    void da.update((d) => void d.outline.splice(0, 1));
+    void da.update((d) => void d.outline.splice(1, 1));
     run(a);
     a.holding = false;
     const [w1, w2, w3] = a.held.splice(0);
-    must(w1 && w2 && w3 && da.state.outline.length === 0, "three writes");
+    must(w1 && w2 && w3 && names() === "q()", "three writes");
     take(a, w2.cells);
     ack(a, w3.seq, [w1.seq, w3.seq]);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: ${show(plain(da.state.outline))}`);
-    must(da.state.outline.length === 0, "x waits for p, which was never made");
+    must(names() === "q()", "x waits for p, which was never made");
+    a.holding = true;
+    void da.update((d) => void d.outline.push(node("y")));
+    run(a);
+    a.holding = false;
+    const w4 = a.held.splice(0)[0];
+    take(a, w4.cells);
+    ack(a, w4.seq);
+    must(equal(da.state, model(a.client, Board)), `the mirror is not the model once a write follows: ${show(plain(da.state.outline))}`);
+    must(names() === "q() y()", `x waits for p, which was never made, after a write: ${names()}`);
+    clock += 1;
+    b.holding = true;
+    void db.update((d) => {
+      const q = d.outline.find((n) => n.name === "q"), x = d.outline.findIndex((n) => n.name === "x");
+      must(q && x >= 0 && d.outline.length === 2, "b sees q and x");
+      q.children.push(d.outline.splice(x, 1)[0]);
+    });
+    run(b);
+    b.holding = false;
+    const v = b.held.splice(0)[0];
+    take(b, v.cells);
+    ack(b, v.seq);
+    hear(a, v.cells);
+    run(a);
+    must(equal(da.state, model(a.client, Board)), `the mirror is not the model once x is moved again: ${show(plain(da.state.outline))}`);
+    must(names() === "q(x) y()", `x shows once moved into q: ${names()}`);
     da.close();
+    db.close();
   }
 
   {

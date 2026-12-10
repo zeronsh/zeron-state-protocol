@@ -1818,39 +1818,88 @@ for _, watching in { true, false } do
 end
 
 do
-	local a = peer()
-	local da = m.open(a.client, { scope = 1, name = document, schema = Board })
+	local a, b = peer(), peer()
+	local da, db = m.open(a.client, { scope = 1, name = document, schema = Board }), m.open(b.client, { scope = 1, name = document, schema = Board })
 	run(a)
+	run(b)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	local function names(): string
+		local out = {}
+		for _, n in da.state().outline do
+			local kids = {}
+			for _, k in n.children do
+				table.insert(kids, k.name)
+			end
+			table.insert(out, n.name .. "(" .. table.concat(kids, " ") .. ")")
+		end
+		return table.concat(out, " ")
+	end
 	da.update(function(d)
-		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+		table.insert(d.outline, node("q"))
+		table.insert(d.outline, node("x"))
 	end)
 	run(a)
 	ack(a, a.client.seq, {})
+	for _, cells in a.out do
+		hear(b, cells)
+	end
 	holding = true
 	da.update(function(d)
-		table.insert(d.outline, { name = "p", children = {}, marks = {}, look = {} })
+		table.insert(d.outline, node("p"))
 	end)
 	run(a)
 	da.update(function(d)
-		table.insert(d.outline[2].children, table.remove(d.outline, 1))
+		table.insert(d.outline[3].children, table.remove(d.outline, 2))
 	end)
 	run(a)
 	da.update(function(d)
-		table.remove(d.outline, 1)
+		table.remove(d.outline, 2)
 	end)
 	run(a)
 	holding = false
 	local w1, w2, w3 = held_writes[1], held_writes[2], held_writes[3]
 	held_writes = {}
-	assert(w1 and w2 and w3 and #da.state().outline == 0, "three writes")
+	assert(w1 and w2 and w3 and names() == "q()", "three writes")
 	table.insert(a.out, w2.cells)
 	for id in store(a, w2.cells) do
 		a.entered[id] = true
 	end
 	ack(a, w3.seq, { w1.seq, w3.seq })
 	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
-	assert(#da.state().outline == 0, "x waits for p, which was never made")
+	assert(names() == "q()", "x waits for p, which was never made")
+	da.update(function(d)
+		table.insert(d.outline, node("y"))
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once a write follows: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(names() == "q() y()", `x waits for p, which was never made, after a write: {names()}`)
+	local since = #b.out
+	clock += 1
+	db.update(function(d)
+		local q, x
+		for k, n in d.outline do
+			if n.name == "q" then
+				q = n
+			elseif n.name == "x" then
+				x = k
+			end
+		end
+		assert(q and x and #d.outline == 2, "b sees q and x")
+		table.insert(q.children, table.remove(d.outline, x))
+	end)
+	run(b)
+	ack(b, b.client.seq, {})
+	for k = since + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	run(a)
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once x is moved again: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(names() == "q(x) y()", `x shows once moved into q: {names()}`)
 	da.stop()
+	db.stop()
 end
 
 do

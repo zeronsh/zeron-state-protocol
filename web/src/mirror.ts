@@ -1370,24 +1370,22 @@ function opened<S extends MapSchema<any>>(
     if (within && !wheres.has(id) && (row.dead || (placed(row) && !ours(row)))) noNode.add(id);
     const back = client.takenBack(id) && !wheres.has(id) && (deadRows.has(id) || noNode.has(id));
     if (back) taken.add(id);
-    if (awaited.has(id) || back) {
-      if (awaited.has(id)) dirtyRows.add(id);
-      if (!soon) {
-        soon = true;
-        client.defer(() => {
-          soon = false;
-          for (const t of taken) {
-            if (!client.unburied(t) || says(held(t))) continue;
-            deadRows.delete(t);
-            noNode.delete(t);
-            cleaning.delete(t);
-            for (const [k, b] of boxes) if (b.kind === "tree") markBox(k, true);
-          }
-          taken.clear();
-          refresh();
-        });
-      }
-    } else if (ours(row)) dirtyRows.add(id);
+    if (awaited.has(id) || ours(row)) dirtyRows.add(id);
+    if ((awaited.has(id) || back) && !soon) {
+      soon = true;
+      client.defer(() => {
+        soon = false;
+        for (const t of taken) {
+          if (!client.unburied(t) || says(held(t))) continue;
+          deadRows.delete(t);
+          noNode.delete(t);
+          cleaning.delete(t);
+          for (const [k, b] of boxes) if (b.kind === "tree") markBox(k, true);
+        }
+        taken.clear();
+        refresh();
+      });
+    }
   });
   for (const e of watching?.entries() ?? NONE) dirtyRows.add(e.row.id);
   refresh();
