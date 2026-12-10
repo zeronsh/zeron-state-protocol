@@ -1700,6 +1700,59 @@ for _, case in { "delete", "rename" } do
 	db.stop()
 end
 
+do
+	local a, r = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da = m.open(a.client, doc)
+	run(a)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	da.update(function(d)
+		table.insert(d.outline, node("q"))
+		table.insert(d.outline[1].children, node("x"))
+	end)
+	run(a)
+	local first = #a.out
+	clock += 1
+	da.update(function(d)
+		table.insert(d.outline, node("p"))
+	end)
+	run(a)
+	local made = #a.out
+	clock += 1
+	da.update(function(d)
+		table.insert(d.outline[2].children, table.remove(d.outline[1].children, 1))
+	end)
+	run(a)
+	for k = 1, first do
+		hear(r, a.out[k])
+	end
+	for k = made + 1, #a.out do
+		hear(r, a.out[k])
+	end
+	local got: any = nil
+	local asked = m.ask(r.client, doc, { "outline" }, { order = { "name" }, limit = 1000 }, function(x)
+		got = x
+	end)
+	run(r)
+	local function names(): string
+		local out = {}
+		for _, x in got.rows do
+			table.insert(out, x.name .. "(" .. #x.children .. ")")
+		end
+		return table.concat(out, " ")
+	end
+	assert(got.status == "ready" and names() == "q(1) x(0)", `one asking sees {names()} while p is on its way to what it asks: {got.status}`)
+	for k = first + 1, made do
+		hear(r, a.out[k])
+	end
+	run(r)
+	assert(names() == "p(1) q(0) x(0)", `one asking sees {names()} once p has come`)
+	asked.stop()
+	da.stop()
+end
+
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
 if require("@lune/process").args[2] == "plain" then

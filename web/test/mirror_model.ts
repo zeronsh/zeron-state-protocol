@@ -576,6 +576,40 @@ function cases(): void {
     dq.close();
   }
 
+  {
+    const w = peer(bytes, () => clock * 1000);
+    const dw = m.open(w.client, doc);
+    run(w);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    void dw.update((d) => {
+      d.outline.push(node("q"));
+      d.outline[0].children.push(node("x"));
+    });
+    run(w);
+    const first = w.out.length;
+    clock += 1;
+    void dw.update((d) => void d.outline.push(node("p")));
+    run(w);
+    const made = w.out.length;
+    clock += 1;
+    void dw.update((d) => void d.outline[1].children.push(d.outline[0].children.splice(0, 1)[0]));
+    run(w);
+    const r = peer(bytes, () => clock * 1000, false);
+    let got!: m.Found<m.At<typeof Board, readonly ["outline"]>>;
+    const asked = m.ask(r.client, doc, ["outline"], { order: ["name"], limit: 1000 }, (x) => (got = x));
+    admit(r);
+    for (let k = 0; k < first; k++) hear(r, w.out[k]);
+    for (let k = made; k < w.out.length; k++) hear(r, w.out[k]);
+    run(r);
+    const names = () => got.rows.map((x) => `${x.name}(${x.children.length})`).join(" ");
+    must(got.status === "ready" && names() === "q(1) x(0)", `one asking sees ${names()} while p is on its way to what it asks: ${got.status}`);
+    for (let k = first; k < made; k++) hear(r, w.out[k]);
+    run(r);
+    must(names() === "p(1) q(0) x(0)", `one asking sees ${names()} once p has come`);
+    asked.stop();
+    dw.close();
+  }
+
   const t = text.create();
   must(text.after(t, "", new Uint8Array(0), () => "\x01\x02\x03\x04\x05\x06\x07\x08") === "", "nothing is named");
   must(text.close(t, "\x01".repeat(16)) === null, "and nothing is written");
