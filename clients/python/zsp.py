@@ -2,7 +2,8 @@ import base64, hashlib, os, socket, struct, time
 
 HELLO, ROSTER, WATCH, UNWATCH, RECON, WANT, CELLS, ACK, LIVE, SYNCED, SIGNAL, PRESENCE, ERROR, SERVE, CALL, FLOW, AUTHOR = range(1, 18)
 GRAVE, PLACE, VALUE, PIECE, BUNDLE = range(1, 6)
-READ, WRITE, MAY_CALL, VOUCH, SAYS_WHOSE = 1, 2, 4, 8, 128
+READ, WRITE, MAY_CALL, VOUCH, FLOORED, SAYS_WHOSE = 1, 2, 4, 8, 64, 128
+SKEW_MS = 11 * 60 * 1000
 F_DATA, F_END, F_FAULT, F_CANCEL, F_CREDIT = range(5)
 FAULTS = ("cancelled", "denied", "unreachable", "unserved", "lost", "overrun", "busy")
 CALL_WINDOW = 256 << 10
@@ -279,7 +280,7 @@ class Client:
             raise ConnectionError(head.split(b"\r\n")[0].decode())
         self.clock = self.seq = self.acked = 0
         self.refused = []
-        self.scopes = {}
+        self.scopes, self.floors, self.tops = {}, {}, {}
         self.rows = {}
         self.windows = {}
         self.lives = []
@@ -353,11 +354,13 @@ class Client:
                 raise ConnectionError("the node has no local space" if self.is_local else "the node bound this client to its local space")
         elif kind == ROSTER:
             self.clock = max(self.clock, r.u64())
-            self.scopes = {}
+            self.scopes, self.floors = {}, {}
             while not r.done():
                 scope = r.varint()
                 rights = r.u8()
-                self.scopes[scope] = (rights, r.take(32))
+                self.scopes[scope] = (rights & ~FLOORED, r.take(32))
+                if rights & FLOORED:
+                    self.floors[scope] = r.u64()
         elif kind == CELLS:
             r.varint()
             row = None
@@ -475,20 +478,33 @@ class Client:
     def tag(self, scope, name):
         return struct.pack(">I", scope) + hashlib.sha256(self.scopes[scope][1] + name.encode()).digest()[:12]
 
-    def stamp(self):
-        self.clock = max(self.clock + 1, int(time.time() * 1000) << 16)
-        return struct.pack(">Q", self.clock) + os.urandom(8)
+    def floor(self, scope, now):
+        f = self.floors.get(scope, 0)
+        return f if f >> 16 <= now + SKEW_MS else 0
+
+    def stamp(self, row=None):
+        now = int(time.time() * 1000)
+        self.clock = max(self.clock + 1, now << 16)
+        at = self.clock
+        if row is not None:
+            scope, born = struct.unpack(">II", row[:8])
+            at = max(at, self.tops.get(row, 0) + 1, born * 1000 << 16, self.floor(scope, now))
+            self.tops[row] = at
+        return struct.pack(">Q", at) + os.urandom(8)
 
     def new_id(self, scope):
         now = int(time.time() * 1000)
         self.clock = max(self.clock, now << 16)
-        return struct.pack(">II", scope, (self.clock >> 16) // 1000) + os.urandom(8)
+        born = (self.clock >> 16) // 1000
+        if f := self.floor(scope, now):
+            born = max(born, ((f - 1) >> 16) // 1000 + 1)
+        return struct.pack(">II", scope, born) + os.urandom(8)
 
     def write(self, *cells):
         self.seq += 1
         out, last = varint(self.seq), None
         for row, slot, kind, body in cells:
-            stamp = self.stamp()
+            stamp = self.stamp(row)
             self.merge(row, slot, kind, stamp, body)
             out += bytes([kind | (0x80 if row == last else 0)]) + (b"" if row == last else row)
             out += bytes([slot]) + stamp + varint(len(body)) + body

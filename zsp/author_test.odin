@@ -64,8 +64,12 @@ reader_hear :: proc(t: ^testing.T, c: ^Reader_Client) {
 			_ = read_u64(&f)
 			for f.pos < len(f.buf) && !f.bad {
 				scope := Scope(read_varint(&f))
-				c.rights[scope] = transmute(Rights)(read_u8(&f) & ~u8(SAYS_WHOSE))
+				flags := read_u8(&f)
+				c.rights[scope] = transmute(Rights)(flags & ~u8(SAYS_WHOSE | FLOORED))
 				_ = read_key32(&f)
+				if flags & FLOORED != 0 {
+					_ = read_u64(&f)
+				}
 			}
 			testing.expect(t, read_done(&f))
 		case .Author:

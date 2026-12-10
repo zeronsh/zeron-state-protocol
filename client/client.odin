@@ -182,6 +182,7 @@ Client :: struct {
 Scope_Rights :: struct {
 	rights: u8,
 	key:    [32]byte,
+	floor:  u64,
 }
 
 @(private)
@@ -797,6 +798,9 @@ on_scopes :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 		rights := zsp.read_u8(r)
 		s := Scope_Rights{rights = rights}
 		copy(s.key[:], zsp.read_take(r, 32))
+		if rights & zsp.FLOORED != 0 {
+			s.floor = zsp.read_u64(r)
+		}
 		if !r.bad {
 			c.scopes[u32(scope)] = s
 		}
@@ -937,6 +941,9 @@ stamp :: proc(c: ^Client, now: u64 = 0, id: Maybe(Id) = nil) -> (s: [16]byte) {
 		if born := u64(zsp.get_u32(id[4:])) * 1000; born > floor_ms {
 			floor_ms, floor_n = born, 0
 		}
+		if f := scope_floor(c, zsp.get_u32(id[:]), ms); f >> 16 > floor_ms || (f >> 16 == floor_ms && f & 0xffff > floor_n) {
+			floor_ms, floor_n = f >> 16, f & 0xffff
+		}
 		if floor_ms > at || (floor_ms == at && floor_n > n) {
 			at, n = floor_ms, floor_n
 		}
@@ -947,6 +954,21 @@ stamp :: proc(c: ^Client, now: u64 = 0, id: Maybe(Id) = nil) -> (s: [16]byte) {
 	zsp.put_u64(s[:], at << 16 | n)
 	crypto.rand_bytes(s[8:])
 	return
+}
+
+@(private)
+scope_floor :: proc(c: ^Client, scope: u32, now: u64) -> u64 {
+	s, known := c.scopes[scope]
+	return s.floor if known && s.floor >> 16 <= now + zsp.SKEW_MS else 0
+}
+
+@(private)
+row_born :: proc(c: ^Client, scope: u32, now: u64) -> u32 {
+	born := c.clock_ms / 1000
+	if f := scope_floor(c, scope, now); f != 0 {
+		born = max(born, ((f - 1) >> 16) / 1000 + 1)
+	}
+	return u32(born)
 }
 
 @(private)

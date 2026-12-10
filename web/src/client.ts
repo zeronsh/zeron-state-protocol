@@ -32,6 +32,8 @@ const PIECE_MS = 1000;
 const LIVE_MS = 10000;
 const LEAP_MS = 15 * 60 * 1000;
 const LEAD_MS = 60 * 1000;
+const SKEW_MS = 11 * 60 * 1000;
+const FLOORED = 64;
 
 const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -759,7 +761,7 @@ export class Client {
   #heardBytes = 0;
   #clockMs = 0;
   #clockN = 0;
-  #scopes = new Map<number, { rights: number; key: Uint8Array }>();
+  #scopes = new Map<number, { rights: number; key: Uint8Array; floorMs: number; floorN: number }>();
   #authors = new Map<number, Device>();
   #devices: readonly Device[] = Object.freeze([]);
   #watchers = new Map<Event, Set<(value: any) => void>>();
@@ -1320,7 +1322,9 @@ export class Client {
     while (r.pos < r.len) {
       const scope = codec.varint(r);
       const rights = codec.u8(r);
-      this.#scopes.set(scope, { rights, key: codec.take(r, 32).slice() });
+      const key = codec.take(r, 32).slice();
+      const [floorMs, floorN] = rights & FLOORED ? codec.clock(codec.takeBinary(r, 8)) : [0, 0];
+      this.#scopes.set(scope, { rights, key, floorMs, floorN });
     }
     if (this.#ready) {
       this.#refuseUnwritable();
@@ -2657,10 +2661,23 @@ export class Client {
       if (floorN > 65535) floorMs++, (floorN = 0);
       const born = codec.u32Of(row.id, 4) * 1000;
       if (born > floorMs) (floorMs = born), (floorN = 0);
+      const [scopeMs, scopeN] = this.#floor(codec.u32Of(row.id), ms);
+      if (scopeMs > floorMs || (scopeMs === floorMs && scopeN > floorN)) (floorMs = scopeMs), (floorN = scopeN);
       if (floorMs > at || (floorMs === at && floorN > n)) (at = floorMs), (n = floorN);
       (row.topMs = at), (row.topN = n);
     }
     return stampTime(at, n) + codec.binary(this.#host.random(8));
+  }
+
+  #floor(scope: number, now: number): [ms: number, n: number] {
+    const s = this.#scopes.get(scope);
+    return s && (s.floorMs || s.floorN) && s.floorMs <= now + SKEW_MS ? [s.floorMs, s.floorN] : [0, 0];
+  }
+
+  #born(scope: number, now: number): number {
+    const [ms, n] = this.#floor(scope, now);
+    const born = Math.floor(this.#clockMs / 1000);
+    return ms || n ? Math.max(born, Math.floor((n > 0 ? ms : ms - 1) / 1000) + 1) : born;
   }
 
   #mayWrite(bin: string, scope: number, may = false): void {
@@ -2883,7 +2900,7 @@ export class Client {
       f({
         insert: (schema, list, order, values) => {
           if (now > this.#clockMs) (this.#clockMs = now), (this.#clockN = 0);
-          const bin = codec.u32Binary(scope) + codec.u32Binary(Math.floor(this.#clockMs / 1000)) + codec.binary(this.#host.random(8));
+          const bin = codec.u32Binary(scope) + codec.u32Binary(this.#born(scope, now)) + codec.binary(this.#host.random(8));
           fresh.add(bin);
           place(bin, list, order);
           set(bin, schema, values as Record<string, unknown>);

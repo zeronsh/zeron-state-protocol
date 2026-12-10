@@ -1668,9 +1668,12 @@ told_list_keys :: proc(local: ^zsp.Session, into: ^map[zsp.Scope][dynamic]zsp.Ke
 		_ = zsp.read_u64(&f)
 		for f.pos < len(f.buf) && !f.bad {
 			scope := zsp.Scope(zsp.read_varint(&f))
-			_ = zsp.read_u8(&f)
+			flags := zsp.read_u8(&f)
 			key: zsp.Key32
 			copy(key[:], zsp.read_take(&f, 32))
+			if flags & zsp.FLOORED != 0 {
+				_ = zsp.read_u64(&f)
+			}
 			if !f.bad {
 				if scope not_in into {
 					into[scope] = make([dynamic]zsp.Key32, context.temp_allocator)

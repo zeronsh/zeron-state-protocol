@@ -4,6 +4,7 @@ import "core:crypto"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:net"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
@@ -79,6 +80,7 @@ Space :: struct {
 	calls: [dynamic]Host_Call,
 	relayed: [dynamic]^Relayed,
 	knocked: map[zsp.Key32]u64,
+	renewed: bool,
 }
 
 @(private)
@@ -262,6 +264,7 @@ space_load :: proc(h: ^Host, id: zsp.Key32, dir: string, local: bool) -> ^Space 
 	s.node.host = {
 		data         = s,
 		authenticate = space_authenticate,
+		process      = proc(_: rawptr) -> u64 {return u64(os.get_pid())},
 		save         = proc(data: rawptr, _: u64, roster, keys: []byte) -> zsp.Save {
 			s := (^Space)(data)
 			ticks_roster()
@@ -595,6 +598,12 @@ host_settle :: proc(h: ^Host) {
 	ticks_mark(.Links)
 	for s in stores(h) {
 		s.node.now = ms
+		if !s.renewed && s.node.roster.serial != 0 && !s.node.local && !s.node.failed {
+			s.renewed = true
+			if zsp.node_renew(&s.node) {
+				s.host.more = true
+			}
+		}
 		if !s.retaining {
 			s.forgot_before = s.node.forgot
 		}

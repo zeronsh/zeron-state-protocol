@@ -213,6 +213,52 @@ a_stamp_ahead_moves_only_its_own_row :: proc(t: ^testing.T) {
 	testing.expect(t, !x.failed)
 }
 
+@(test)
+a_client_writes_after_what_its_scope_closed :: proc(t: ^testing.T) {
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	AHEAD :: 5 * 60 * 1000
+	w := new(World)
+	defer free(w)
+	testing.expect(t, world_init(w))
+	defer world_destroy(w)
+	x := Live{turn = world_turn, turn_data = w}
+	n := &w.hosts[1].spaces[0].node
+	d := zsp.draft_from(&n.roster, (host.now_ms() + AHEAD) << 16)
+	zsp.draft_revoke(&d, w.keys[2].device, 1)
+	bytes, signed := zsp.roster_sign(n.keys, w.seed, &d, context.temp_allocator)
+	testing.expect(t, signed && zsp.node_adopt(n, bytes))
+	closed := zsp.scope_floor(&n.roster, 1)
+	testing.expect(t, closed >> 16 > host.now_ms() + AHEAD / 2)
+	c := open(w, 1, ALL)
+	for !c.ready {
+		if !waiting(&x, "the client connects") {
+			break
+		}
+	}
+	id, wrote := insert(&x, c, 1, Message, "chat", 1, {{"author", "ann"}})
+	testing.expect(t, wrote)
+	durable: Flag
+	zc.on_flushed(c, flag, &durable)
+	for !durable.told {
+		if !waiting(&x, "the write is durable") {
+			break
+		}
+	}
+	row := node_id(id)
+	testing.expectf(t, zsp.row_born(row) >> 16 > (closed - 1) >> 16, "a row was made %d ms before its scope's last epoch closed", i64(closed >> 16) - i64(zsp.row_born(row) >> 16))
+	scan := zsp.row_scan(&n.store, row)
+	cells := 0
+	for leaf in zsp.tree_next(&scan) {
+		cells += 1
+		testing.expectf(t, leaf.key[3] >= closed, "a cell was stamped %d ms before its scope's last epoch closed", i64(closed >> 16) - i64(leaf.key[3] >> 16))
+	}
+	testing.expect(t, cells > 0)
+	shut(&x, c)
+	testing.expect(t, !x.failed)
+}
+
 @(private)
 node_id :: proc(id: zc.Id) -> zsp.Id {
 	id := id

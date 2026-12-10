@@ -40,6 +40,7 @@ Node :: struct {
 	judge:       [dynamic]Judge,
 	stepping:    ^Session,
 	run:         u64,
+	run_process: u64,
 	ahead:       u64,
 	ahead_row:   Id,
 	numbering:   map[Scope]u32,
@@ -73,6 +74,7 @@ Host :: struct {
 	link:         proc(data: rawptr, relay: u32, from: Key32, packet: []byte),
 	backlog:      proc(data: rawptr, s: ^Session) -> int,
 	flush:        proc(data: rawptr, s: ^Session),
+	process:      proc(data: rawptr) -> u64,
 }
 
 Questions :: struct {
@@ -333,20 +335,6 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 		delete(n.replayed)
 		n.replayed = {}
 	}
-	ended: u64
-	for info in n.roster.scopes {
-		for c in info.closed {
-			ended = max(ended, c)
-		}
-	}
-	for m in n.roster.members {
-		for g in m.grants {
-			ended = max(ended, g.until)
-		}
-	}
-	past := min(((ended >> 16) / 1000 + 1) * 1000, n.now + LEAP_MS) << 16
-	n.clock = max(n.clock, past)
-	n.mine = max(n.mine, past)
 	if sweeping {
 		n.sweep.serial = n.roster.serial
 	} else {
@@ -910,10 +898,7 @@ node_stamp :: proc(n: ^Node) -> (s: Stamp) {
 @(require_results)
 node_stamp_row :: proc(n: ^Node, row: Id) -> (s: Stamp) {
 	s = node_stamp(n)
-	floor := max(row_born(row), row_top(&n.store, row).time + 1)
-	if info := roster_scope(&n.roster, row_scope(row)); info != nil && .Signed in info.flags && info.numbered != NEVER && info.numbered >> 16 <= n.now + SKEW_MS {
-		floor = max(floor, info.numbered)
-	}
+	floor := max(row_born(row), row_top(&n.store, row).time + 1, node_scope_floor(n, row_scope(row)))
 	if n.ahead_row == row {
 		floor = max(floor, n.ahead + 1)
 	}
@@ -937,7 +922,42 @@ node_id :: proc(n: ^Node, scope: Scope) -> Id {
 	b: [8]byte
 	node_random(n, b[:])
 	n.mine = node_floor(n)
-	return {u64(scope) << 32 | u64(u32((n.mine >> 16) / 1000)), get_u64(b[:])}
+	born := (n.mine >> 16) / 1000
+	if floor := node_scope_floor(n, scope); floor != 0 {
+		born = max(born, ((floor - 1) >> 16) / 1000 + 1)
+	}
+	return {u64(scope) << 32 | u64(u32(born)), get_u64(b[:])}
+}
+
+@(require_results)
+node_scope_floor :: proc(n: ^Node, scope: Scope) -> u64 {
+	floor := scope_floor(&n.roster, scope)
+	return floor if floor >> 16 <= n.now + SKEW_MS else 0
+}
+
+@(require_results)
+scope_floor :: proc(r: ^Roster, scope: Scope) -> (floor: u64) {
+	info := roster_scope(r, scope)
+	if info == nil {
+		return
+	}
+	if .Signed not_in info.flags {
+		for c in info.closed {
+			floor = max(floor, c + 1)
+		}
+		return
+	}
+	if info.numbered != NEVER {
+		return info.numbered
+	}
+	for m in r.members {
+		for g in m.grants {
+			if g.scope == scope && g.until != 0 {
+				floor = max(floor, g.until + 1)
+			}
+		}
+	}
+	return
 }
 
 node_write :: proc(n: ^Node, cells: []Cell, as: []byte = nil) -> bool {
@@ -964,9 +984,18 @@ node_write :: proc(n: ^Node, cells: []Cell, as: []byte = nil) -> bool {
 
 @(require_results)
 node_draft :: proc(n: ^Node, allocator := context.temp_allocator) -> (d: Draft) {
-	d = draft_from(&n.roster, max(n.now << 16, n.clock + 1), allocator)
+	d = draft_from(&n.roster, node_floor(n) + 1, allocator)
 	d.held, d.holder = store_holder, &n.store
 	return
+}
+
+node_renew :: proc(n: ^Node) -> bool {
+	if n.keys == nil || n.roster.serial == 0 || n.roster.serial & SERIAL_R2 != 0 || !keyring_rules(n.keys, &n.roster) {
+		return false
+	}
+	d := node_draft(n)
+	bytes := roster_sign(n.keys, n.keys.root, &d, context.temp_allocator) or_return
+	return node_adopt(n, bytes)
 }
 
 @(private, require_results)
@@ -982,7 +1011,7 @@ node_complete :: proc(n: ^Node, bytes: []byte) -> (adopt: []byte, ok: bool) {
 		return adopt, true
 	}
 	defer roster_destroy(&r)
-	d := draft_from(&r, max(n.now << 16, n.clock + 1))
+	d := draft_from(&r, node_floor(n) + 1)
 	d.held, d.holder = store_holder, &n.store
 	for &m, author in d.members {
 		was := roster_member(newest, m.device)
@@ -1015,10 +1044,11 @@ node_number :: proc(n: ^Node, scope: Scope) -> (number: Number, ok: bool) {
 		return
 	}
 	k := n.numbering[scope] + 1
-	if n.run == 0 || k == 0 {
+	process := n.host.process(n.host.data) if n.host.process != nil else 0
+	if n.run == 0 || k == 0 || process != n.run_process {
 		b: [8]byte
 		node_random(n, b[:])
-		n.run = get_u64(b[:]) | 1
+		n.run, n.run_process = get_u64(b[:]) | 1, process
 		clear(&n.numbering)
 		k = 1
 	}

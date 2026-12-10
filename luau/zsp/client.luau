@@ -31,6 +31,8 @@ local PIECE_SECONDS = 1
 local LIVE_SECONDS = 10
 local LEAP_SECONDS = 15 * 60
 local LEAD_MS = 60 * 1000
+local SKEW_MS = 11 * 60 * 1000
+local FLOORED = 64
 local NOWHERE = "no such position"
 local NO_LONGER_WRITES = "this client may no longer write there"
 local CLOSED = "this client is closed: it writes nothing more"
@@ -419,7 +421,7 @@ local function new_client(host: Host, on_device: boolean?)
 		clock_ms = 0,
 		clock_n = 0,
 		heard = "",
-		scopes = {} :: { [number]: { rights: number, key: string } },
+		scopes = {} :: { [number]: { rights: number, key: string, floor_ms: number, floor_n: number } },
 		authors = {} :: { [number]: Device },
 		devices = {} :: { Device },
 		watchers = {} :: { [string]: { [(any) -> ()]: boolean } },
@@ -1089,7 +1091,13 @@ function Client._on_scopes(self: Client, r: codec.Reader)
 	while r.pos < r.len do
 		local scope = codec.varint(r)
 		local rights = codec.u8(r)
-		self.scopes[scope] = { rights = rights, key = codec.take(r, 32) }
+		local key = codec.take(r, 32)
+		local floor_ms, floor_n = 0, 0
+		if bit32.band(rights, FLOORED) ~= 0 then
+			local hi, lo, n = string.unpack(">I4I2I2", codec.take(r, 8))
+			floor_ms, floor_n = (hi :: number) * 65536 + (lo :: number), n :: number
+		end
+		self.scopes[scope] = { rights = rights, key = key, floor_ms = floor_ms, floor_n = floor_n }
 	end
 	if self.ready then
 		self:_refuse_unwritable()
@@ -3128,12 +3136,34 @@ function Client._stamp(self: Client, now: number?, row: Stored?): string
 		if (born :: number) * 1000 > floor_ms then
 			floor_ms, floor_n = (born :: number) * 1000, 0
 		end
+		local of = string.unpack(">I4", row.id)
+		local scope_ms, scope_n = self:_floor(of :: number, ms)
+		if scope_ms > floor_ms or (scope_ms == floor_ms and scope_n > floor_n) then
+			floor_ms, floor_n = scope_ms, scope_n
+		end
 		if floor_ms > at or (floor_ms == at and floor_n > n) then
 			at, n = floor_ms, floor_n
 		end
 		row.top_ms, row.top_n = at, n
 	end
 	return string.pack(">I4I2I2", at // 65536, at % 65536, n) .. self.host.random(8)
+end
+
+function Client._floor(self: Client, scope: number, now: number): (number, number)
+	local s = self.scopes[scope]
+	if s and (s.floor_ms ~= 0 or s.floor_n ~= 0) and s.floor_ms <= now + SKEW_MS then
+		return s.floor_ms, s.floor_n
+	end
+	return 0, 0
+end
+
+function Client._born(self: Client, scope: number, now: number): number
+	local ms, n = self:_floor(scope, now)
+	local born = self.clock_ms // 1000
+	if ms ~= 0 or n ~= 0 then
+		born = math.max(born, (if n > 0 then ms else ms - 1) // 1000 + 1)
+	end
+	return born
 end
 
 type Written = { row: string, slot: number, kind: number, stamp: string, body: string }
@@ -3469,7 +3499,7 @@ function Client.write(self: Client, scope: number, f: (Change) -> (), done: (() 
 			if now > self.clock_ms then
 				self.clock_ms, self.clock_n = now, 0
 			end
-			local id = string.pack(">I4I4", scope, self.clock_ms // 1000) .. self.host.random(8)
+			local id = string.pack(">I4I4", scope, self:_born(scope, now)) .. self.host.random(8)
 			fresh[id] = true
 			place(id, list, order)
 			set(id, schema, values)

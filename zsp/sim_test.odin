@@ -5024,7 +5024,8 @@ sim_put :: proc(s: ^Sim, x: ^Sim_Node, order: u64) {
 	put_u64(body[:], 1 << 32 | 5)
 	put_u64(body[8:], 5)
 	put_u64(body[16:], order)
-	_ = node_write(&x.node, {{node_id(&x.node, 1), PLACE, .Place, node_stamp(&x.node), body[:]}})
+	row := node_id(&x.node, 1)
+	_ = node_write(&x.node, {{row, PLACE, .Place, node_stamp_row(&x.node, row), body[:]}})
 	free_all(context.temp_allocator)
 }
 

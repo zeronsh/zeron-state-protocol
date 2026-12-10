@@ -305,7 +305,7 @@ node_retry :: proc(n: ^Node) -> (waiting: bool) {
 		s := n.sessions[i]
 		if s.stalled && !s.busy {
 			session_input(s, nil)
-			waiting ||= s.stalled
+			waiting ||= s.stalled && !s.early
 		}
 	}
 	return
