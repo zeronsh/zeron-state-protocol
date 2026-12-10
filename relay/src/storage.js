@@ -1,6 +1,7 @@
 const LOG_ROW = 64 << 10;
 const PAGE = 4096;
 const CACHE_ROW = 2 << 20;
+const KEPT_PIECE = 1 << 20;
 const LOG_ROWS_READ = 4;
 const GET = 0, LOG = 1, HINTS = 2, PUT_PACK = 3, PUT_EXTENT = 4, DELETE = 5;
 const MOST = 8;
@@ -139,13 +140,25 @@ export class Storage {
 
   kept(name) {
     if (!this.#made) return undefined;
-    const [row] = this.#read("SELECT data FROM kept WHERE name = ?", name);
-    return row && new Uint8Array(row.data);
+    const rows = this.#read("SELECT data FROM kept WHERE name = ? OR (name >= ? AND name < ?) ORDER BY name", name, name + "+", name + ",");
+    if (rows.length <= 1) return rows[0] && new Uint8Array(rows[0].data);
+    const pieces = rows.map((r) => new Uint8Array(r.data));
+    const whole = new Uint8Array(pieces.reduce((n, p) => n + p.length, 0));
+    pieces.reduce((at, p) => (whole.set(p, at), at + p.length), 0);
+    return whole;
   }
 
   keep(...named) {
-    const rows = Array.from({ length: named.length / 2 }, () => "(?, ?)").join(", ");
-    this.write(`INSERT INTO kept VALUES ${rows} ON CONFLICT (name) DO UPDATE SET data = excluded.data`, ...named);
+    const pieces = [];
+    for (let i = 0; i < named.length; i += 2) {
+      const [name, data] = [named[i], named[i + 1]];
+      this.write("DELETE FROM kept WHERE name >= ? AND name < ?", name + "+", name + ",");
+      for (let at = 0, k = 0; k === 0 || at < data.length; at += KEPT_PIECE, k++) {
+        pieces.push(k === 0 ? name : name + "+" + String(k).padStart(3, "0"), data.subarray(at, at + KEPT_PIECE));
+      }
+    }
+    const rows = Array.from({ length: pieces.length / 2 }, () => "(?, ?)").join(", ");
+    this.write(`INSERT INTO kept VALUES ${rows} ON CONFLICT (name) DO UPDATE SET data = excluded.data`, ...pieces);
   }
 
   #kept_if(f) {

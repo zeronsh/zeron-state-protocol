@@ -13,7 +13,8 @@ Marked_Sim :: struct {
 }
 
 @(private)
-marked_sim :: proc(t: ^testing.T, m: ^Marked_Sim) {
+marked_sim :: proc(t: ^testing.T, m: ^Marked_Sim, lazy := Sim_Storage{}) {
+	m.s.lazy = lazy
 	sim_init(t, &m.s, full = 2, partial = 0, relays = 1, ring = 64)
 	m.s.nodes[2].node.marks_needed = true
 	sim_link(&m.s, 0, 2)
@@ -378,4 +379,53 @@ presence_waits_as_one_for_a_device_held :: proc(t: ^testing.T) {
 		_ = session_input(m.from_b, withheld[:])
 	}
 	testing.expect(t, !m.to_b.presence_due, "presence was told once the device read")
+}
+
+@(test)
+rosters_one_after_another_pass_a_relay :: proc(t: ^testing.T) {
+	for lazy in Sim_Storage {
+		rosters_after_another(t, lazy)
+	}
+}
+
+@(private)
+rosters_after_another :: proc(t: ^testing.T, lazy: Sim_Storage) {
+	state := seeded(120)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m, lazy)
+	defer sim_destroy(&m.s)
+	a, b, relay := m.s.nodes[0], m.s.nodes[1], m.s.nodes[2]
+	other: Keyring
+	seed: Key32
+	crypto.rand_bytes(seed[:])
+	keyring_init(&other, seed)
+	defer keyring_destroy(&other)
+	check :: proc(m: ^Marked_Sim) {
+		for x in m.s.nodes[2].node.sessions {
+			testing.expectf(m.s.t, session_handed(x) <= session_allowance(x), "%d handed beyond its allowance of %d", session_handed(x), session_allowance(x))
+		}
+	}
+	for i in 1 ..= 20 {
+		m.s.now += 1000
+		for x in m.s.nodes {
+			x.node.now = sim_now(&m.s, x)
+		}
+		d := draft_from(node_newest(&a.node), max(a.node.clock, a.node.now << 16) + 1 << 16)
+		d.random = sim_random
+		draft_grant(&d, other.device, other.signer, draft_scope(&d), {.Read, .Write}).subject = make([]byte, i * (200 << 10), context.temp_allocator)
+		roster, signed := roster_sign(&a.keys, m.s.root, &d, context.temp_allocator)
+		testing.expect(t, signed && node_adopt(&a.node, roster))
+		for _ in 0 ..< 1 + rand.int_max(40) {
+			marked_round(&m, check)
+		}
+	}
+	for round := 0; marked_round(&m, check); round += 1 {
+		if round > 100_000 {
+			testing.fail_now(t, "never settles")
+		}
+	}
+	sim_settle(&m.s)
+	testing.expectf(t, b.node.roster.serial == a.node.roster.serial, "%v: the device has roster %d, not %d", lazy, b.node.roster.serial, a.node.roster.serial)
+	testing.expectf(t, len(relay.node.rosters_out) == 0, "%d rosters kept for handing on", len(relay.node.rosters_out))
 }

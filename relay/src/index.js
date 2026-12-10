@@ -445,7 +445,7 @@ export class Space extends DurableObject {
       const names = ["gets", "puts", "deletes", "got", "put", "checkpoints", "extents", "fetched_pages", "local_hits", "relocated", "dirty", "log_gets", "uploaded", "local_from", "tail", "checkpoint", "roster"];
       out.node = Object.fromEntries(names.map((k, i) => [k, Number(d.getBigUint64(i * 8, false))]));
       out.memory = this.#wasm.memory.buffer.byteLength;
-      out.sockets = [...this.#sockets.keys()].map((id) => ({ most_handed: this.#wasm.most_handed(id), most_waiting: this.#wasm.most_waiting(id), most_allowed: this.#wasm.most_allowed(id) }));
+      out.sockets = [...this.#sockets.keys()].map((id) => ({ most_handed: this.#wasm.most_handed(id), most_waiting: this.#wasm.most_waiting(id), most_allowed: this.#wasm.most_allowed(id), held: this.#wasm.now_held(id), allowed: this.#wasm.now_allowed(id), due: this.#wasm.due(id) }));
       out.most_held = this.#wasm.most_held();
       out.most_allowed = this.#wasm.most_allowed_all();
     }
