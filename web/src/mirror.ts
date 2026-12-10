@@ -549,7 +549,7 @@ function opened<S extends MapSchema<any>>(
   let tag: string | undefined;
 
   const ours = (row: Stored): boolean => {
-    if (wheres.has(row.id) || awaited.has(row.id)) return true;
+    if (wheres.has(row.id)) return true;
     if (tag === undefined) {
       if (!client.scopeKey(scope)) return false;
       tag = client.tag(scope, list);
