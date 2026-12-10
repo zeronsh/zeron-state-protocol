@@ -1753,7 +1753,7 @@ do
 	da.stop()
 end
 
-do
+for _, watching in { true, false } do
 	local a, r = peer(), peer()
 	local doc = { scope = 1, name = document, schema = Board }
 	local da, dz = m.open(a.client, doc), m.open(a.client, { scope = 1, name = "another", schema = Board })
@@ -1778,7 +1778,8 @@ do
 	for k = 1, mine do
 		hear(r, a.out[k])
 	end
-	local dr, dy = m.open(r.client, doc), m.open(r.client, { scope = 1, name = "another", schema = Board })
+	local dr = m.open(r.client, doc)
+	local dy = if watching then m.open(r.client, { scope = 1, name = "another", schema = Board }) else nil
 	run(r)
 	clock += 1
 	local where = codec.writer()
@@ -1800,11 +1801,20 @@ do
 	end
 	run(r)
 	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model: {where_differ(dr.state(), model(r.client, Board), "")} {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
-	assert(#dr.state().outline == 1 and dr.state().outline[1].name == "x", "x is back once z turns out to be in another document")
+	assert(#dr.state().outline == 1 and dr.state().outline[1].name == "x", `x is back once z turns out to be in another document, watching it: {watching}`)
+	if dy then
+		dy.stop()
+	end
+	run(r)
+	dr.update(function(d)
+		d.outline[1].name = "y"
+	end)
+	run(r)
+	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model once z's document is closed: {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
+	assert(#dr.state().outline == 1 and dr.state().outline[1].name == "y", "x stays once z's document is closed")
 	da.stop()
 	dz.stop()
 	dr.stop()
-	dy.stop()
 end
 
 local failures = 0

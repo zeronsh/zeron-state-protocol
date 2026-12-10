@@ -349,14 +349,15 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 
 	local rows_held: { [string]: any } = client.rows
 	local taken_back: { [string]: boolean } = client.taken_back or {}
-	local function ours(id: string): boolean
-		if wheres[id] ~= nil or awaited[id] ~= nil then
-			return true
+	local function placed(row: any): boolean
+		for slot in row do
+			if type(slot) == "number" and slot >= 1 and slot <= 15 then
+				return true
+			end
 		end
-		local row = rows_held[id]
-		if not row then
-			return false
-		end
+		return false
+	end
+	local function listed(row: any): boolean
 		if not tag then
 			if not client.scopes[scope] then
 				return false
@@ -379,6 +380,13 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			end
 		end
 		return false
+	end
+	local function ours(id: string): boolean
+		if wheres[id] ~= nil or awaited[id] ~= nil then
+			return true
+		end
+		local row = rows_held[id]
+		return row ~= nil and listed(row)
 	end
 
 	local mark_node: any
@@ -1445,7 +1453,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			return
 		end
 		local row = rows_held[id]
-		if (row == nil or row.dead) and not dead_rows[id] and wheres[id] == nil and string.unpack(">I4", id) == scope then
+		if (row == nil or row.dead or (placed(row) and not listed(row))) and not dead_rows[id] and wheres[id] == nil and string.unpack(">I4", id) == scope then
 			dead_rows[id] = true
 		end
 		if awaited[id] and not soon then

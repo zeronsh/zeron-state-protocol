@@ -610,7 +610,7 @@ function cases(): void {
     dw.close();
   }
 
-  {
+  for (const watching of [true, false]) {
     const a = peer(bytes, () => clock * 1000), r = peer(bytes, () => clock * 1000);
     const another = { scope: 1, name: "another", schema: Board };
     const da = m.open(a.client, doc), dz = m.open(a.client, another);
@@ -627,7 +627,7 @@ function cases(): void {
       else if (w.kind === 3) z = id;
     }
     for (let k = 0; k < mine; k++) hear(r, a.out[k]);
-    const dr = m.open(r.client, doc), dy = m.open(r.client, another);
+    const dr = m.open(r.client, doc), dy = watching ? m.open(r.client, another) : undefined;
     run(r);
     clock += 1;
     const where = codec.writer();
@@ -649,11 +649,16 @@ function cases(): void {
     for (let k = mine; k < a.out.length; k++) hear(r, a.out[k]);
     run(r);
     must(equal(dr.state, model(r.client, Board)), "the mirror is not the model");
-    must(shown() === "x", "x is back once z turns out to be in another document");
+    must(shown() === "x", `x is back once z turns out to be in another document, watching it: ${watching}`);
+    dy?.close();
+    run(r);
+    void dr.update((d) => void (d.outline[0].name = "y"));
+    run(r);
+    must(equal(dr.state, model(r.client, Board)), `the mirror is not the model once z's document is closed: ${show(plain(dr.state.outline))}`);
+    must(shown() === "y", "x stays once z's document is closed");
     da.close();
     dz.close();
     dr.close();
-    dy.close();
   }
 
   const t = text.create();
