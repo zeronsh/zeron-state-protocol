@@ -135,6 +135,9 @@ device_secret :: proc(dir: string, held := false) -> (secret: zsp.Key32, ok: boo
 device_secret_read :: proc(path: string) -> (secret: zsp.Key32, read: Read) {
 	data: []byte
 	data, read = read_file_said(path, context.temp_allocator)
+	defer if len(data) > 0 {
+		crypto.zero_explicit(raw_data(data), len(data))
+	}
 	switch read {
 	case .Read:
 		if len(data) != len(secret) {
@@ -410,6 +413,10 @@ host_init :: proc(h: ^Host, config: Config) -> (started: bool) {
 		return false
 	}
 	h.secret = secret
+	crypto.zero_explicit(&secret, size_of(secret))
+	defer if !started {
+		crypto.zero_explicit(&h.secret, size_of(h.secret))
+	}
 	h.device = zsp.x25519_public(h.secret)
 	h.shared = make([]byte, SHARED_BUFFER)
 	for tries := 0; !ring_free() && tries < 40; tries += 1 {
@@ -542,6 +549,7 @@ host_destroy :: proc(h: ^Host) {
 	nbio.release_thread_event_loop()
 	dir_unlock(h.lock)
 	delete(h.dir)
+	crypto.zero_explicit(&h.secret, size_of(h.secret))
 }
 
 @(private)

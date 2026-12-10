@@ -62,6 +62,7 @@ Pager :: struct {
 @(private)
 pager_open :: proc(p: ^Pager, disk: Disk, key: zsp.Key32) {
 	key := key
+	defer crypto.zero_explicit(&key, size_of(key))
 	p.disk = disk
 	p.key = key
 	aegis.init(&p.cipher, key[:aegis.KEY_SIZE_128L])
@@ -107,7 +108,7 @@ pager_close :: proc(p: ^Pager) {
 	if p.disk.close != nil {
 		p.disk.close(p.disk.data)
 	}
-	p^ = {}
+	crypto.zero_explicit(p, size_of(Pager))
 }
 
 @(private)

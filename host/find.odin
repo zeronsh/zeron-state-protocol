@@ -1,5 +1,6 @@
 package host
 
+import "core:crypto"
 import "core:time"
 import "../find"
 import "../zsp"
@@ -60,6 +61,7 @@ space_finder :: proc(s: ^Space) -> ^find.Finder {
 		s.found = new(Found)
 		key := zsp.hkdf256(s.node.space[:], s.keys.secret[:], transmute([]byte)string("zsp-find"))
 		find.finder_open(&s.found.finder, &s.node, pages_file(&s.found.file, s.dir), key)
+		crypto.zero_explicit(&key, size_of(key))
 		s.found.finder.settled = s.node.full
 		s.found.finder.pace = true
 	}

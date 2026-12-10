@@ -1,5 +1,6 @@
 package zsp
 
+import "core:crypto"
 import "core:crypto/ed25519"
 import "core:slice"
 
@@ -11,6 +12,7 @@ SIGNATURE :: 64
 @(require_results)
 derive :: proc(key: Key32, info: string) -> Key32 {
 	key := key
+	defer crypto.zero_explicit(&key, size_of(key))
 	return hkdf256(nil, key[:], transmute([]byte)info)
 }
 
@@ -22,7 +24,11 @@ history_key :: proc(key: Key32) -> Key32 {
 @(private)
 wrap_key :: proc(secret, public, eph, device: Key32) -> (out: Key32, ok: bool) {
 	eph, device := eph, device
-	shared := x25519_shared(secret, public) or_return
+	shared, agreed := x25519_shared(secret, public)
+	defer crypto.zero_explicit(&shared, size_of(shared))
+	if !agreed {
+		return
+	}
 	salt: [64]byte
 	copy(salt[:], eph[:])
 	copy(salt[32:], device[:])
@@ -33,6 +39,10 @@ wrap_key :: proc(secret, public, eph, device: Key32) -> (out: Key32, ok: bool) {
 @(private)
 append_sealed :: proc(w: ^[dynamic]byte, key: Key32, n: u64, secret: Key32) {
 	key, secret := key, secret
+	defer {
+		crypto.zero_explicit(&key, size_of(key))
+		crypto.zero_explicit(&secret, size_of(secret))
+	}
 	iv: [12]byte
 	put_u64(iv[4:], n)
 	out: [48]byte
@@ -43,6 +53,7 @@ append_sealed :: proc(w: ^[dynamic]byte, key: Key32, n: u64, secret: Key32) {
 @(private)
 open_key :: proc(key: Key32, n: u64, sealed: []byte) -> (out: Key32, ok: bool) {
 	key := key
+	defer crypto.zero_explicit(&key, size_of(key))
 	iv: [12]byte
 	put_u64(iv[4:], n)
 	ok = chacha_open(key[:], iv[:], out[:], nil, sealed[:32], sealed[32:])
@@ -89,6 +100,7 @@ open_append :: proc(w: ^[dynamic]byte, k: ^Scope_Keys, iv: ^[24]byte, bind, seal
 @(private)
 aead_append :: proc(w: ^[dynamic]byte, key: Key32, iv: ^[24]byte, bind, plain: []byte) {
 	key := key
+	defer crypto.zero_explicit(&key, size_of(key))
 	at := len(w)
 	resize(w, at + len(plain) + TAG)
 	chacha_seal(key[:], iv[:], w[at:][:len(plain)], w[at + len(plain):], bind, plain)
@@ -97,6 +109,7 @@ aead_append :: proc(w: ^[dynamic]byte, key: Key32, iv: ^[24]byte, bind, plain: [
 @(private)
 aead_open :: proc(w: ^[dynamic]byte, key: Key32, iv: ^[24]byte, bind, sealed: []byte) -> bool {
 	key := key
+	defer crypto.zero_explicit(&key, size_of(key))
 	n := len(sealed) - TAG
 	if n < 0 {
 		return false

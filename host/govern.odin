@@ -92,6 +92,7 @@ device_key :: proc(h: ^Host) -> Device_Key {
 @(require_results)
 dir_device_key :: proc(dir: string) -> (key: Device_Key, ok: bool) {
 	secret := device_secret(dir) or_return
+	defer crypto.zero_explicit(&secret, size_of(secret))
 	return key_of(secret), true
 }
 
@@ -136,6 +137,7 @@ dir_create :: proc(dir: string) -> (space: zsp.Key32, err: Govern_Error) {
 	}
 	defer dir_let_go(held)
 	secret, have := device_secret(dir, true)
+	defer crypto.zero_explicit(&secret, size_of(secret))
 	if !have {
 		return space, .Failed
 	}
@@ -364,6 +366,7 @@ dir_govern :: proc(dir: string, change: Change, running: Running_Node = {}) -> (
 		dir_unlock(store)
 	}
 	secret, have := device_secret(dir, held == .Held)
+	defer crypto.zero_explicit(&secret, size_of(secret))
 	if !have {
 		return 0, .Failed
 	}
@@ -476,6 +479,7 @@ dir_join :: proc(dir: string, space, relay_key: zsp.Key32, url: string) -> Gover
 	}
 	defer dir_let_go(held)
 	secret, have := device_secret(dir, true)
+	defer crypto.zero_explicit(&secret, size_of(secret))
 	if !have {
 		return .Failed
 	}
@@ -502,6 +506,7 @@ dir_peer :: proc(dir: string, roster: []byte) -> Govern_Error {
 	}
 	defer dir_let_go(held)
 	secret, have := device_secret(dir, true)
+	defer crypto.zero_explicit(&secret, size_of(secret))
 	if !have {
 		return .Failed
 	}

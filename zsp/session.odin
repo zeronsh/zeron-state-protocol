@@ -1,6 +1,7 @@
 package zsp
 
 import "base:runtime"
+import "core:crypto"
 import "core:container/avl"
 import "core:slice"
 import "core:strings"
@@ -3367,6 +3368,7 @@ node_signal :: proc(n: ^Node, to: Key32, plain: []byte) {
 		copy(bind[32:], to[:])
 		iv := aead_nonce(stamp, 0, LIVE_KIND + 1)
 		key, ok := signal_key(n.keys, to)
+		defer crypto.zero_explicit(&key, size_of(key))
 		if !ok {
 			return
 		}
@@ -3397,7 +3399,11 @@ signal_allowed :: proc(n: ^Node, from, to: Key32, kind: Post) -> bool {
 
 @(private)
 signal_key :: proc(k: ^Keyring, other: Key32) -> (key: Key32, ok: bool) {
-	shared := x25519_shared(k.secret, other) or_return
+	shared, agreed := x25519_shared(k.secret, other)
+	defer crypto.zero_explicit(&shared, size_of(shared))
+	if !agreed {
+		return
+	}
 	return derive(shared, "zsp-signal"), true
 }
 
@@ -3461,6 +3467,7 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 	iv := aead_nonce(stamp, 0, LIVE_KIND + 1)
 	w := make([dynamic]byte, context.temp_allocator)
 	key, ok := signal_key(n.keys, device)
+	defer crypto.zero_explicit(&key, size_of(key))
 	if ok && !sealed.bad && n.host.signal != nil && aead_open(&w, key, &iv, bind[:], rest[sealed.pos:]) {
 		n.host.signal(n.host.data, device, w[:])
 	}
