@@ -265,9 +265,10 @@ change and to whoever asks for its row (§10), so that every replica comes to th
 enough: of more, a replica keeps, for each number and for each identity apart, the two whose keys, then bodies, are least (an identity is
 a key and a kind: a `Value` and a `Bundle`, which share a key, are two, neither kin nor twin of the other, each with its own two), and refuses or
 lets go any cell beyond those of either, so that every replica keeps the same whatever came first; and it looks again at every cell that
-one let go clashed with, which comes back if nothing else is left for it to clash with. A replica keeps aside likewise each acceptable cell of a bounded author that something killed, so that its number stays spent; it comes back
+one let go clashed with, which comes back, as though it came then, if nothing else is left for it to clash with. A replica keeps aside likewise each acceptable cell of a bounded author that something killed, so that its number stays spent; it comes back
 if what killed it, or what it clashed with, goes, and nothing else would refuse it. When an author is no longer bounded, its numbers no
-longer clash: what of it is void, but twins by the rules that now hold for it, and not in the place of an acceptable cell, is taken in again, two bodies under one identity in the order the replica first had them. Two numbered bodies under one
+longer clash: what of it is void, but twins by the rules that now hold for it, and not in the place of an acceptable cell it would not kill, is taken in again as though it came then (so a `Value` takes
+the place of a `Bundle` of its stamp), two bodies under one identity in the order the replica first had them. Two numbered bodies under one
 identity by one author whose numbers are both in its ended grants' bounds, at that stamp time, are twins whether it is bounded or not, and
 void wherever both are held, so that lifting a bound parts no replica that met them before from one that meets them after. A void cell that is no longer
 acceptable, under a roster that replaced the one that accepted it, is let go, and every cell it clashed with, by number or by
