@@ -221,6 +221,16 @@ stream_fail :: proc(s: ^Stream, code: u16) {
 }
 
 @(private)
+stream_tls_ended :: proc(s: ^Stream) {
+	s.shut = true
+	s.pong_owed, s.text_owed = false, false
+	s.closing = true
+	s.linger = false
+	stream_detach(s)
+	stream_bound(s)
+}
+
+@(private)
 stream_bound :: proc(s: ^Stream) {
 	if s.failing != {} || s.dead {
 		return
@@ -317,6 +327,7 @@ stream_readable :: proc(s: ^Stream) {
 			continue
 		}
 		if !stream_input(s, s.host.shared[:n]) {
+			s.shut = true
 			if s.session != nil && s.session.closing {
 				stream_flush(s)
 			} else {
@@ -333,14 +344,15 @@ stream_readable :: proc(s: ^Stream) {
 
 @(private)
 stream_input :: proc(s: ^Stream, bytes: []byte) -> bool {
+	ended := false
+	defer if ended {
+		stream_tls_ended(s)
+	}
 	if s.tls != nil {
 		was := s.tls.state
-		pipe.tls_input(s.tls, bytes, &s.in_buf, &s.out) or_return
+		ended = !pipe.tls_input(s.tls, bytes, &s.in_buf, &s.out) || s.tls.state == .Closed
 		if was != .Open && s.tls.state == .Open {
 			stream_request(s)
-		}
-		if s.tls.state == .Closed {
-			return false
 		}
 	} else {
 		append(&s.in_buf, ..bytes)
