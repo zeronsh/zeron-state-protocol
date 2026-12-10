@@ -588,6 +588,11 @@ secrets_compared_whole :: proc(t: ^testing.T) {
 	for wrong in ([]string{"sesamf", "sesame!", "sesam", "", "Sesame"}) {
 		testing.expectf(t, !same_secret(transmute([]byte)wrong, secret), "%q let in", wrong)
 	}
+	for given in ([]string{"", "sesame"}) {
+		testing.expectf(t, !same_secret(transmute([]byte)given, nil), "%q let in by an empty secret", given)
+		testing.expectf(t, !same_secret(transmute([]byte)given, transmute([]byte)string("")), "%q let in by an empty secret", given)
+	}
+	testing.expect(t, !same_secret(nil, nil))
 }
 
 @(test)

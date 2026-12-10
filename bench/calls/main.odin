@@ -244,7 +244,7 @@ credential :: proc(_: rawptr, s: ^zsp.Session, credential: []byte) {
 		zsp.session_accept(s)
 		return
 	}
-	if string(credential) == ALL {
+	if zsp.same_secret(credential, transmute([]byte)string(ALL)) {
 		@(static) grants := [?]zsp.Grant{{scope = 0, rights = {.Read, .Write, .Call}}}
 		zsp.session_accept(s, grants[:])
 		return

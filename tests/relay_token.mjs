@@ -29,9 +29,12 @@ const answers = () => {
   assert.equal(sameSecret(bytes("sesam"), "sesame"), false, "shorter");
   assert.equal(sameSecret(bytes(""), "sesame"), false, "none");
   assert.equal(sameSecret(bytes("x".repeat(4096)), "sesame"), false, "far longer");
+  assert.equal(sameSecret(bytes(""), ""), false, "an empty secret");
+  assert.equal(sameSecret(bytes("x"), ""), false, "an empty secret");
   assert.equal(sameSecret(new Uint8Array([0xff]), "\ufffd"), false, "not UTF-8, which a decode would have made the secret");
 };
-assert.equal(typeof crypto.subtle.timingSafeEqual, "undefined");
+const standIn = (f) => Object.defineProperty(crypto.subtle, "timingSafeEqual", { value: f, configurable: true, writable: true });
+standIn(undefined);
 answers();
 console.log("ok   without timingSafeEqual, the relay's consumer lets in only who presents its ACCESS_TOKEN");
 
@@ -58,13 +61,13 @@ for (const [what, given] of [["wrong in its first byte", firstWrong], ["one byte
 console.log("ok   without timingSafeEqual, a token is refused in the same time wherever it is wrong, whatever its length");
 
 const compared = [];
-crypto.subtle.timingSafeEqual = (a, b) => {
+standIn((a, b) => {
   if (a.byteLength !== b.byteLength) throw new TypeError("Input buffers must have the same byte length");
   compared.push(a.byteLength);
   let differ = 0;
   for (let i = 0; i < a.byteLength; i++) differ |= a[i] ^ b[i];
   return differ === 0;
-};
+});
 answers();
-assert.deepEqual(compared, [6, 6, 6, 6, 6, 6, 6, 6, 3]);
+assert.deepEqual(compared, [6, 6, 6, 6, 6, 6, 6, 6, 0, 0, 3]);
 console.log("ok   with Workers' timingSafeEqual, every token is compared as the secret's length, whatever its own");

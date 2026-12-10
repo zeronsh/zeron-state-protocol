@@ -17,7 +17,7 @@ export function sameSecret(given, secret) {
 
 export function sameBytes(got, want) {
   const same = got.length === want.length;
-  return (equalBytes(want, same ? got : want) & same) === 1;
+  return (equalBytes(want, same ? got : want) & same & (want.length > 0)) === 1;
 }
 
 function equalBytes(a, b) {

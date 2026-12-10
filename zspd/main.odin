@@ -451,7 +451,7 @@ Policy :: struct {
 authenticate :: proc(data: rawptr, s: ^zsp.Session, credential: []byte) {
 	p := (^Policy)(data)
 	if s.role == .Open {
-		if len(p.token) > 0 && zsp.same_secret(credential, transmute([]byte)p.token) {
+		if zsp.same_secret(credential, transmute([]byte)p.token) {
 			zsp.session_accept(s, {{0, {.Read, .Write, .Call}, 0}})
 		} else {
 			zsp.session_refuse(s)

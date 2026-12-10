@@ -31,7 +31,7 @@ main :: proc() {
 }
 
 authenticate :: proc(_: rawptr, s: ^zsp.Session, credential: []byte) {
-	if s.role == .Open && string(credential) == CREDENTIAL {
+	if s.role == .Open && zsp.same_secret(credential, transmute([]byte)string(CREDENTIAL)) {
 		zsp.session_accept(s, {{scope = 0, rights = {.Read, .Write, .Call}}})
 	} else {
 		zsp.session_refuse(s)

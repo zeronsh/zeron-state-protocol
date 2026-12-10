@@ -41,5 +41,5 @@ hkdf256 :: proc(salt, secret, info: []byte) -> Key32 {
 
 same_secret :: proc(given, secret: []byte) -> bool {
 	same := len(given) == len(secret)
-	return crypto.compare_constant_time(given if same else secret, secret) & int(same) == 1
+	return crypto.compare_constant_time(given if same else secret, secret) & int(same) & int(len(secret) > 0) == 1
 }
