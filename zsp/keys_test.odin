@@ -649,7 +649,7 @@ test_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = ni
 
 @(private)
 test_holding :: proc(d: ^Draft, held: ^[]Numbers) {
-	d.held, d.holder = proc(data: rawptr, _: Scope, _: u64, _: runtime.Allocator) -> []Numbers {return (^[]Numbers)(data)^}, held
+	d.held, d.holder = proc(data: rawptr, _: Scope, _, _: u64, _: runtime.Allocator) -> []Numbers {return (^[]Numbers)(data)^}, held
 }
 
 @(private)

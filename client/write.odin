@@ -153,7 +153,7 @@ insert :: proc(ch: ^Change, t: Table, list: string, order: u64, values: []Field)
 		c.clock_ms, c.clock_n = ch.now, 0
 	}
 	zsp.put_u32(id[:], ch.scope)
-	zsp.put_u32(id[4:], u32(c.clock_ms / 1000))
+	zsp.put_u32(id[4:], row_born(c, ch.scope, ch.now if ch.now != 0 else now_ms()))
 	b := random_u64()
 	zsp.put_u64(id[8:], b)
 	append(&ch.fresh, id)

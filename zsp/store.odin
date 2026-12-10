@@ -688,25 +688,37 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 		g, bounded = store_signer(s, c)
 	}
 	if old, ok := tree_get(s, s.cells, key); ok && !kind_outranks(c.kind, place_unpack(old).kind) {
-		twin := cell_equivocates(s, old, key, c)
-		if replaying && !twin {
+		if body_same(s, old, c) && place_unpack(old).kind == c.kind {
 			at := place_unpack(old)
-			if at.kind == c.kind && at.off < off {
-				waste_add(s, at.off, at.len)
-				tree_put(s, &s.cells, key, place_pack({off, len(c.body), c.kind}))
-				return true
+			if !replaying || at.off >= off {
+				return false
 			}
+			waste_add(s, at.off, at.len)
+			tree_put(s, &s.cells, key, place_pack({off, len(c.body), c.kind}))
+			return true
 		}
-		if !twin {
+		if !bounded {
+			if !cell_equivocates(s, old, key, c) && !bound_twins(s, old, key, c) {
+				return false
+			}
+			before := row_places(s, c.row)
+			return void_heard(s, c, origin, replaying, before, void_twin(s, c, key, off, old))
+		}
+		if void_holds(s, key, c) {
 			return false
 		}
-		return void_heard(s, c, origin, replaying, number_clash(s, c, key, off, g, number_kin(s, c, g, key)[:]) if bounded else void_twin(s, c, key, off, old))
+		kin := number_kin(s, c, g, key)
+		if len(kin) == 0 {
+			return false
+		}
+		before := row_places(s, c.row)
+		return void_heard(s, c, origin, replaying, before, number_clash(s, c, key, off, g, kin[:]))
 	}
 	if s.voids.root != 0 {
 		for variant in ([]u64{0, VARIANT}) {
 			vk := key
 			vk[2] |= variant
-			if old, ok := tree_get(s, s.voids, vk); ok && (!bounded || body_same(s, old, c)) {
+			if old, ok := tree_get(s, s.voids, vk); ok && place_unpack(old).kind == c.kind && (!bounded || body_same(s, old, c)) {
 				at := place_unpack(old)
 				if replaying && at.off < off && body_same(s, old, c) {
 					waste_add(s, at.off, at.len)
@@ -717,7 +729,8 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 					void_told(s, c.row)
 				}
 				if !bounded {
-					return void_heard(s, c, origin, replaying, void_rival(s, c, key, off))
+					before := row_places(s, c.row)
+					return void_heard(s, c, origin, replaying, before, void_rival(s, c, key, off))
 				}
 				if !void_revives(s, c, key, g) {
 					return false
@@ -731,7 +744,8 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 	}
 	if bounded {
 		if kin := number_kin(s, c, g, key); len(kin) > 0 {
-			return void_heard(s, c, origin, replaying, number_clash(s, c, key, off, g, kin[:]))
+			before := row_places(s, c.row)
+			return void_heard(s, c, origin, replaying, before, number_clash(s, c, key, off, g, kin[:]))
 		}
 	}
 	if grave, ok := row_grave(s, c.row); ok && (c.kind != .Grave || !stamp_less(grave, c.stamp)) {
@@ -908,7 +922,7 @@ store_news :: proc(s: ^Store, row: Id, slot: Slot, kind: Kind, stamp: Stamp, bod
 	if v, ok := tree_get(s, s.cells, key); ok && !kind_outranks(kind, place_unpack(v).kind) {
 		return false
 	}
-	if store_voided(s, key) {
+	if store_voided(s, key, kind) {
 		return false
 	}
 	if grave, ok := row_grave(s, row); ok && (kind != .Grave || !stamp_less(grave, stamp)) {

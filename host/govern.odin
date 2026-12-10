@@ -197,7 +197,7 @@ space_govern :: proc(s: ^Space, change: Change) -> (made: zsp.Scope, err: Govern
 	n.now = now_ms()
 	hexed := string(hex.encode(n.space[:], context.temp_allocator))
 	roster: []byte
-	roster, made = govern_sign(&s.keys, &n.roster, n.space, hexed, n.clock, change, &n.store) or_return
+	roster, made = govern_sign(&s.keys, &n.roster, n.space, hexed, zsp.node_floor(n), change, &n.store) or_return
 	zsp.node_adopt(n, roster)
 	switch {
 	case n.failed:
@@ -431,7 +431,7 @@ dir_govern :: proc(dir: string, change: Change, running: Running_Node = {}) -> (
 				return 0, .Clock_Unknown
 			}
 			holder = &looked
-			clock = looked.clock
+			clock = looked.mine
 		}
 	}
 	defer if holder != nil {

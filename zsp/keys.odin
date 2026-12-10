@@ -401,6 +401,19 @@ author_allowed :: proc(r: ^Roster, author: u64, scope: Scope, time: u64, number:
 }
 
 @(require_results)
+ended_holds :: proc(r: ^Roster, author: u64, scope: Scope, time: u64, number: Number) -> bool {
+	if author >= u64(len(r.members)) {
+		return false
+	}
+	for g in r.members[author].grants {
+		if g.scope == scope && .Write in g.rights && g.until != 0 && time <= g.until && numbers_have(g.held, number) {
+			return true
+		}
+	}
+	return false
+}
+
+@(require_results)
 author_bounded :: proc(r: ^Roster, author: u64, scope: Scope) -> bool {
 	if author >= u64(len(r.members)) {
 		return false

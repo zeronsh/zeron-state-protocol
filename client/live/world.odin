@@ -16,6 +16,7 @@ World :: struct {
 	keys:  [3]zsp.Keyring,
 	dirs:  [3]string,
 	space: zsp.Key32,
+	seed:  zsp.Key32,
 	up:    [3]bool,
 }
 
@@ -58,8 +59,8 @@ world_init :: proc(w: ^World) -> bool {
 		secret := host.device_secret(w.dirs[i]) or_return
 		zsp.keyring_init(&w.keys[i], secret)
 	}
-	root: zsp.Key32
-	crypto.rand_bytes(root[:])
+	crypto.rand_bytes(w.seed[:])
+	root := w.seed
 	w.space = zsp.ed25519_public(root)
 	none: zsp.Roster
 	d := zsp.draft_from(&none, host.now_ms() << 16)

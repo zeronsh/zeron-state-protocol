@@ -105,8 +105,11 @@ told_scopes :: proc(said: []byte) -> (scopes: [dynamic]Scope) {
 		_ = read_u64(&f)
 		for f.pos < len(f.buf) && !f.bad {
 			scope := Scope(read_varint(&f))
-			_ = read_u8(&f)
+			flags := read_u8(&f)
 			_ = read_take(&f, 32)
+			if flags & FLOORED != 0 {
+				_ = read_u64(&f)
+			}
 			if !f.bad {
 				append(&scopes, scope)
 			}

@@ -1426,6 +1426,26 @@ for (const bad of [
 {
   const h = harness();
   h.run();
+  const floor = (ms: number, n: number) => codec.u32Binary(Math.floor(ms / 65536)) + ch((ms % 65536) >> 8, ms % 256, n >> 8, n & 255);
+  const near = 1800000000000 + 5 * 60 * 1000 + 250, far = 1800000000000 + 12 * 60 * 1000;
+  h.tell(ROSTER, rep("\0", 8) + "\x01\x47" + rep("k", 32) + floor(near, 7) + "\x02\x47" + rep("k", 32) + floor(far, 0));
+  const wrote = (scope: number) => {
+    void h.client.write(scope, (change) => change.insert(Note, "a", 1, { title: "x" }));
+    h.run();
+    const written = b(h.last(CELLS)!.body);
+    return [codec.u32Of(s(written.subarray(2, 18)), 4), codec.clock(s(written.subarray(19, 27)))] as const;
+  };
+  const [born, [ms, n]] = wrote(1);
+  assert.equal(born, Math.floor(near / 1000) + 1, "a row was made before what its scope's roster ended");
+  assert(ms > near || (ms === near && n >= 7), "a cell was stamped before what its scope's roster ended");
+  const [later, [then]] = wrote(2);
+  assert.equal(later, 1800000000, "a floor further ahead than a clock may be moved a row");
+  assert(then < far, "a floor further ahead than a clock may be moved a stamp");
+}
+
+{
+  const h = harness();
+  h.run();
   h.greet();
   h.client.window({ scope: 1, list: "a", table: Note }, () => {});
   h.run();

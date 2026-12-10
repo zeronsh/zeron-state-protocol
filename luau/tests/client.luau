@@ -2248,6 +2248,32 @@ end
 do
 	local h = harness()
 	h.run()
+	local function floor(ms: number, n: number): string
+		return string.pack(">I4I2I2", ms // 65536, ms % 65536, n)
+	end
+	local near, far = 1800000000000 + 5 * 60 * 1000 + 250, 1800000000000 + 12 * 60 * 1000
+	h.tell(ROSTER, string.rep("\0", 8) .. "\1\71" .. string.rep("k", 32) .. floor(near, 7) .. "\2\71" .. string.rep("k", 32) .. floor(far, 0))
+	local function wrote(scope: number): (number, number, number)
+		h.client:write(scope, function(change)
+			change.insert(Note, "a", 1, { title = "x" })
+		end)
+		h.run()
+		local written = (h.last(CELLS) :: Said).body
+		local born = string.unpack(">I4", written, 7)
+		local hi, lo, n = string.unpack(">I4I2I2", written, 20)
+		return born :: number, (hi :: number) * 65536 + (lo :: number), n :: number
+	end
+	local born, ms, n = wrote(1)
+	assert(born == near // 1000 + 1, "a row was made before what its scope's roster ended")
+	assert(ms > near or (ms == near and n >= 7), "a cell was stamped before what its scope's roster ended")
+	local later, at = wrote(2)
+	assert(later == 1800000000, "a floor further ahead than a clock may be moved a row")
+	assert(at < far, "a floor further ahead than a clock may be moved a stamp")
+end
+
+do
+	local h = harness()
+	h.run()
 	h.greet()
 	h.client:window({ scope = 1, list = "a", table = Note }, function() end)
 	h.run()

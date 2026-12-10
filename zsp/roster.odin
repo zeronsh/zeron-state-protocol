@@ -259,6 +259,7 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 		return
 	}
 	history, wraps := 0, 0
+	bounds := make([dynamic]Bound_At, context.temp_allocator)
 
 	r.scopes = make([]Scope_Info, read_count(&rd, 35))
 	last: Scope
@@ -335,38 +336,17 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 				return
 			}
 			if !first {
+				from := rd.pos
 				runs := read_count(&rd, 10)
 				if runs > 0 && (g.until == 0 || .Write not_in g.rights || .Signed not_in info.flags) {
 					return
 				}
-				held := make([dynamic]Numbers, 0, runs)
-				prior := u64(0)
-				for _ in 0 ..< runs {
-					run := read_u64(&rd)
-					ranges := read_count(&rd, 2)
-					if rd.bad || run <= prior || ranges == 0 {
-						delete(held)
-						return
-					}
-					prior = run
-					next := u64(1)
-					for _ in 0 ..< ranges {
-						when ODIN_TEST {
-							roster_work.steps += 1
-						}
-						skip, count := read_varint(&rd), read_varint(&rd)
-						top := u64(max(u32))
-						if rd.bad || count == 0 || skip > top || next + skip > top || count - 1 > top - next - skip {
-							delete(held)
-							return
-						}
-						first := next + skip
-						last := first + count - 1
-						append(&held, Numbers{run, u32(first), u32(last)})
-						next = last + 2
-					}
+				if !held_read(&rd, runs, nil) {
+					return
 				}
-				g.held = held[:]
+				if runs > 0 {
+					append(&bounds, Bound_At{&g, from})
+				}
 			}
 			if .Write not_in g.rights && .Signed not_in info.flags {
 				return
@@ -403,8 +383,55 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	when ODIN_TEST {
 		roster_work.verified += 1
 	}
-	ok = ed25519_verify(space if by == 0 else r.admins[by - 1], body, sig) && roster_sound(&r)
+	if !ed25519_verify(space if by == 0 else r.admins[by - 1], body, sig) {
+		return
+	}
+	for b in bounds {
+		at := Reader{buf = rd.buf, pos = b.from}
+		runs := read_count(&at, 10)
+		held := make([dynamic]Numbers, 0, runs)
+		_ = held_read(&at, runs, &held)
+		b.grant.held = held[:]
+	}
+	ok = roster_sound(&r)
 	return
+}
+
+@(private)
+Bound_At :: struct {
+	grant: ^Grant,
+	from:  int,
+}
+
+@(private, require_results)
+held_read :: proc(rd: ^Reader, runs: int, held: ^[dynamic]Numbers) -> bool {
+	prior := u64(0)
+	for _ in 0 ..< runs {
+		run := read_u64(rd)
+		ranges := read_count(rd, 2)
+		if rd.bad || run <= prior || ranges == 0 {
+			return false
+		}
+		prior = run
+		next := u64(1)
+		for _ in 0 ..< ranges {
+			when ODIN_TEST {
+				roster_work.steps += 1
+			}
+			skip, count := read_varint(rd), read_varint(rd)
+			top := u64(max(u32))
+			if rd.bad || count == 0 || skip > top || next + skip > top || count - 1 > top - next - skip {
+				return false
+			}
+			first := next + skip
+			last := first + count - 1
+			if held != nil {
+				append(held, Numbers{run, u32(first), u32(last)})
+			}
+			next = last + 2
+		}
+	}
+	return true
 }
 
 @(private)
@@ -628,12 +655,23 @@ roster_extends :: proc(old, new: ^Roster) -> bool {
 			if now.scope != g.scope || (now.until != g.until && g.until != 0) || (g.rights - now.rights) & kept != {} {
 				return false
 			}
-			if g.until != 0 && !slice.equal(now.held, g.held) {
+			if g.until != 0 && !slice.equal(now.held, g.held) && (len(now.held) > 0 || !bound_replaced(m, j)) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+@(private, require_results)
+bound_replaced :: proc(m: ^Member, at: int) -> bool {
+	g := m.grants[at]
+	for h, i in m.grants {
+		if i > at && h.scope == g.scope && h.until != 0 && h.until >= g.until && .Write in h.rights {
+			return true
+		}
+	}
+	return false
 }
 
 @(require_results)
@@ -672,7 +710,7 @@ Draft :: struct {
 	members: [dynamic]Member,
 	relays:  [dynamic]Relay,
 	ending:  [dynamic]Ending,
-	held:    proc(data: rawptr, scope: Scope, author: u64, allocator: runtime.Allocator) -> []Numbers,
+	held:    proc(data: rawptr, scope: Scope, author, until: u64, allocator: runtime.Allocator) -> []Numbers,
 	holder:  rawptr,
 }
 
@@ -744,7 +782,10 @@ roster_completes :: proc(r, signed: ^Roster) -> bool {
 		}
 		for g, j in m.grants {
 			h := o.grants[j]
-			if g.scope != h.scope || g.rights != h.rights || (g.until == 0) != (h.until == 0) || (len(g.held) > 0 && !slice.equal(g.held, h.held)) {
+			if g.scope != h.scope || g.rights != h.rights || (g.until == 0) != (h.until == 0) {
+				return false
+			}
+			if len(g.held) > 0 && !slice.equal(g.held, h.held) && (len(h.held) > 0 || !bound_replaced(&o, j)) {
 				return false
 			}
 		}
@@ -801,8 +842,8 @@ draft_grant :: proc(d: ^Draft, device, signer: Key32, scope: Scope, rights: Righ
 }
 
 @(private)
-draft_bounds :: proc(d: ^Draft, budget: int) -> (bounds: map[[2]int][]Numbers) {
-	bounds = make(map[[2]int][]Numbers, context.temp_allocator)
+draft_held :: proc(d: ^Draft) -> (held: map[[2]int][]Numbers) {
+	held = make(map[[2]int][]Numbers, context.temp_allocator)
 	if d.held == nil {
 		return
 	}
@@ -812,11 +853,28 @@ draft_bounds :: proc(d: ^Draft, budget: int) -> (bounds: map[[2]int][]Numbers) {
 				continue
 			}
 			for g, gi in m.grants {
-				if g.scope == e.scope && g.until == d.now && .Write in g.rights && len(g.held) == 0 {
-					bounds[{mi, gi}] = bound_trim(d.held(d.holder, e.scope, u64(mi), context.temp_allocator), budget)
+				if g.scope != e.scope || g.until != d.now || .Write not_in g.rights || len(g.held) > 0 || ([2]int{mi, gi} in held) {
+					continue
 				}
+				fresh := d.held(d.holder, e.scope, u64(mi), g.until, context.temp_allocator)
+				for was, wi in m.grants {
+					if wi < gi && was.scope == g.scope && was.until != 0 && was.until <= g.until && .Write in was.rights && len(was.held) > 0 {
+						fresh = bound_merge(fresh, was.held)
+						held[{mi, wi}] = nil
+					}
+				}
+				held[{mi, gi}] = fresh
 			}
 		}
+	}
+	return
+}
+
+@(private)
+draft_bounds :: proc(held: map[[2]int][]Numbers, budget: int) -> (bounds: map[[2]int][]Numbers) {
+	bounds = make(map[[2]int][]Numbers, context.temp_allocator)
+	for at, h in held {
+		bounds[at] = bound_trim(h, budget)
 	}
 	return
 }
@@ -848,6 +906,23 @@ bound_trim :: proc(held: []Numbers, budget: int) -> []Numbers {
 	copy(kept, order[:lo])
 	bound_sort(kept[:lo])
 	return kept[:lo]
+}
+
+@(private)
+bound_merge :: proc(a, b: []Numbers) -> []Numbers {
+	all := make([dynamic]Numbers, 0, len(a) + len(b), context.temp_allocator)
+	append(&all, ..a)
+	append(&all, ..b)
+	bound_sort(all[:])
+	out := make([dynamic]Numbers, 0, len(all), context.temp_allocator)
+	for h in all {
+		if n := len(out); n > 0 && out[n - 1].run == h.run && u64(h.first) <= u64(out[n - 1].last) + 1 {
+			out[n - 1].last = max(out[n - 1].last, h.last)
+			continue
+		}
+		append(&out, h)
+	}
+	return out[:]
 }
 
 @(private)
@@ -1032,8 +1107,9 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		return nil, .Serial_Exhausted
 	}
 
+	held := draft_held(d)
 	for budget := MAX_BOUND; ; budget /= 4 {
-		bounds := draft_bounds(d, budget)
+		bounds := draft_bounds(held, budget)
 		bytes, fault = roster_write(d, &sk, eph_secret, eph, space, charter, serial, by, bounds, allocator)
 		if fault != .Too_Large || len(bounds) == 0 || budget == 0 {
 			return

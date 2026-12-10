@@ -1202,6 +1202,7 @@ an_owner_outlasts_a_rogue_admin :: proc(t: ^testing.T) {
 	sim_put(&s, a, 1)
 	sim_settle(&s)
 
+	b.node.now = s.now
 	d := node_draft(&b.node)
 	draft_revoke(&d, a.keys.device)
 	d.scopes[0].rotate = true
@@ -1407,21 +1408,22 @@ rows_are_younger_than_what_ended :: proc(t: ^testing.T) {
 	state := seeded(74)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim
-	sim_init(t, &s, 2, 0, 0, 64)
+	sim_init(t, &s, 3, 0, 0, 64)
 	defer sim_destroy(&s)
 	sim_level(&s)
-	a, b := s.nodes[0], s.nodes[1]
-	b.node.now -= 5 * 60 * 1000
+	a, c := s.nodes[0], s.nodes[2]
+	c.node.now -= 5 * 60 * 1000
 	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {
-		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, 2, {.Read})
+		draft_revoke(d, s.nodes[1].keys.device)
 	}))
-	ended: u64
-	for g in roster_member(&a.node.roster, b.keys.device).grants {
-		ended = max(ended, g.until)
-	}
-	testing.expect(t, node_adopt(&b.node, a.node.roster.bytes))
-	row := node_id(&b.node, 1)
-	testing.expect(t, row_born(row) > ended && stamp_timely(node_stamp(&b.node), s.now))
+	closed := slice.last(roster_scope(&a.node.roster, 1).closed[:])
+	mine := c.node.mine
+	testing.expect(t, node_adopt(&c.node, a.node.roster.bytes))
+	testing.expect_value(t, c.node.mine, mine)
+	row := node_id(&c.node, 1)
+	testing.expect(t, row_born(row) > closed && stamp_timely(node_stamp(&c.node), c.node.now))
+	testing.expect(t, node_stamp_row(&c.node, row).time > closed)
+	testing.expect(t, row_born(node_id(&c.node, 2)) < closed)
 }
 
 @(test)

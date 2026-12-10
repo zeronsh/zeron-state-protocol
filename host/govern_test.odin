@@ -103,7 +103,7 @@ govern_in_process :: proc(t: ^testing.T) {
 		zsp.put_u64(place[16:], n)
 		id := zsp.node_id(&s.node, scope)
 		body := []byte{1, 2, 3}
-		return zsp.node_write(&s.node, {{id, zsp.PLACE, .Place, zsp.node_stamp(&s.node), place[:]}, {id, zsp.DATA, .Value, zsp.node_stamp(&s.node), body}})
+		return zsp.node_write(&s.node, {{id, zsp.PLACE, .Place, zsp.node_stamp_row(&s.node, id), place[:]}, {id, zsp.DATA, .Value, zsp.node_stamp_row(&s.node, id), body}})
 	}
 	held :: proc(s: ^Space, scope: zsp.Scope) -> int {
 		return zsp.store_range(&s.node.store, zsp.scope_lo(scope), zsp.scope_hi(scope)).count
