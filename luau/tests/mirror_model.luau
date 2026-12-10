@@ -124,9 +124,11 @@ end
 
 type Held = { rows: { [string]: { [string]: string } }, dead: { [string]: string } }
 local nodes: { [Peer]: Held } = setmetatable({}, { __mode = "k" }) :: any
+local node_of: { [any]: Held } = setmetatable({}, { __mode = "k" }) :: any
 store = function(p: Peer, cells: string): { [string]: boolean }
 	local node = nodes[p] or { rows = {}, dead = {} }
 	nodes[p] = node
+	node_of[p.client] = node
 	local touched: { [string]: boolean } = {}
 	local r = codec.reader(cells)
 	local id = ""
@@ -572,8 +574,44 @@ local function wheres(client: any): { [string]: any }
 	return out
 end
 
+local function heard_of(client: any, id: string): boolean
+	local held = node_of[client]
+	local row = if held then held.rows[id] else nil
+	if not row then
+		return false
+	elseif held.dead[id] then
+		return true
+	end
+	for k in row do
+		if string.byte(k, 2) == 2 then
+			return true
+		end
+	end
+	return false
+end
+
+local function grounded(client: any, ws: { [string]: any }, id: string): boolean
+	local seen = { [id] = true }
+	local at = id
+	while true do
+		local w = ws[at]
+		if not w or w.kind ~= 3 then
+			return true
+		end
+		local p = w.parent
+		if p == ZERO or seen[p] then
+			return true
+		end
+		seen[p] = true
+		if not ws[p] then
+			return client.rows[p] ~= nil or heard_of(client, p)
+		end
+		at = p
+	end
+end
+
 local resolved_of: { [any]: { [string]: string } } = setmetatable({}, { __mode = "k" }) :: any
-local function model(client: any, schema: any): any
+local function model(client: any, schema: any, complete: boolean?): any
 	local ws = wheres(client)
 	local function row(id: string): any
 		local r = client.rows[id]
@@ -681,7 +719,14 @@ local function model(client: any, schema: any): any
 			end
 			local undone = {}
 			local function gone(id: string): boolean
-				return id ~= ZERO and nodes[id] == nil
+				if id == ZERO or nodes[id] ~= nil then
+					return false
+				end
+				local r = client.rows[id]
+				if r then
+					return complete == true or r.dead == true or latest(r, 255) ~= nil
+				end
+				return complete == true or heard_of(client, id)
 			end
 			local function undo(id: string)
 				local w = nodes[id]
@@ -1576,6 +1621,85 @@ do
 	db.stop()
 end
 
+for _, case in { "delete", "rename" } do
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	da.update(function(d)
+		table.insert(d.outline, node("q"))
+		if case == "delete" then
+			table.insert(d.outline[1].children, node("x"))
+		else
+			table.insert(d.outline, 1, node("x"))
+		end
+	end)
+	run(a)
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	local sa, sb = #a.out, #b.out
+	clock += 1
+	da.update(function(d)
+		table.insert(d.outline, node("p"))
+	end)
+	run(a)
+	local made = #a.out
+	clock += 1
+	da.update(function(d)
+		local x = if case == "delete" then table.remove(d.outline[1].children, 1) else table.remove(d.outline, 1)
+		table.insert(d.outline[#d.outline].children, x)
+	end)
+	run(a)
+	for k = made + 1, #a.out do
+		hear(b, a.out[k])
+	end
+	clock += 1
+	db.update(function(d)
+		local names = {}
+		for _, n in d.outline do
+			table.insert(names, n.name)
+		end
+		assert(table.concat(names, " ") == "q" and #d.outline[1].children == 0, `b sees {show(plain(d.outline))} while p is on its way`)
+		for k, n in d.outline do
+			if n.name == "q" then
+				if case == "delete" then
+					table.remove(d.outline, k)
+				else
+					n.name = "q2"
+				end
+				break
+			end
+		end
+	end)
+	run(b)
+	for k = sa + 1, made do
+		hear(b, a.out[k])
+	end
+	for k = sb + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	local function names(level: any, into: { string }): { string }
+		for _, x in level do
+			table.insert(into, x.name)
+			names(x.children, into)
+		end
+		return into
+	end
+	local want = if case == "delete" then "p x" else "q2 p x"
+	for _, p in { { a, da }, { b, db } } do
+		local shown = table.concat(names(p[2].state().outline, {}), " ")
+		assert(equal(p[2].state(), model(p[1].client, Board)), "the mirror is not the model")
+		assert(shown == want, `{shown} is shown, not {want}, after a move into a node on its way, then a {case}`)
+	end
+	da.stop()
+	db.stop()
+end
+
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
 if require("@lune/process").args[2] == "plain" then
@@ -1643,7 +1767,7 @@ local ok, why = xpcall(function()
 			end
 		end
 		local function check_ask(i: number, what: string, asker: Peer?)
-			local want = model(peers[i].client, Board)
+			local want = model(peers[i].client, Board, true)
 			local by = asker or peers[i]
 			local q = zsp.where
 			local root = derive("")
@@ -1826,6 +1950,13 @@ local ok, why = xpcall(function()
 					local had = node_ids(docs[i].state().outline, {})
 					model(peers[i].client, Board)
 					local under = resolved_of[peers[i].client] or {}
+					local ws0 = wheres(peers[i].client)
+					local blind: { [string]: string } = {}
+					for id, w in ws0 do
+						if w.kind == 3 and w.field == "outline" and w.owner == derive("") and not grounded(peers[i].client, ws0, id) then
+							blind[id] = w.stamp
+						end
+					end
 					docs[i].update(function(d)
 						mutate(d)
 						draft = plain(d)
@@ -1860,6 +1991,13 @@ local ok, why = xpcall(function()
 											error(`seed {seed} step {step}, client {i}: what was set is not what is read\n  set  {show(draft)}\n  read {show(docs[i].state())}`)
 					end
 					run(peers[i])
+					local ws1 = wheres(peers[i].client)
+					for id, stamp in blind do
+						if not ws1[id] or ws1[id].stamp ~= stamp then
+							failures += 1
+							error(`seed {seed} step {step}, client {i}: a write moved or deleted a node whose parent it did not hold`)
+						end
+					end
 					check(i, `step {step}, after writing`)
 				if math.random(3) == 1 then
 					check_ask(i, `step {step}, after writing`)

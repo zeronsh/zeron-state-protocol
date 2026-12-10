@@ -298,6 +298,8 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local owned: { [string]: { [string]: boolean } } = {}
 	local schema_of: { [string]: Schema } = {}
 	local tree_up: { [string]: string } = {}
+	local awaited: { [string]: { [string]: boolean } } = {}
+	local complete: { [string]: boolean } = {}
 	local standing_in: { [string]: string } = {}
 	local versions: { [string]: { [number]: any } } = {}
 	local remade: { [string]: { [number]: boolean } } = {}
@@ -348,7 +350,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local rows_held: { [string]: any } = client.rows
 	local taken_back: { [string]: boolean } = client.taken_back or {}
 	local function ours(id: string): boolean
-		if wheres[id] ~= nil then
+		if wheres[id] ~= nil or awaited[id] ~= nil then
 			return true
 		end
 		local row = rows_held[id]
@@ -525,6 +527,13 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			local row = rows_held[id]
 			local w = if row and not row.dead then where_of(row) else nil
 			local old = wheres[id]
+			local aw = awaited[id]
+			if aw then
+				awaited[id] = nil
+				for k in aw do
+					mark_box(k, true)
+				end
+			end
 			local differs = old ~= nil and (w == nil or not same_where(old, w))
 			if differs then
 				local o = old :: Where
@@ -1237,7 +1246,16 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				table.sort(ids)
 				local reverted: { [string]: boolean } = {}
 				local function gone(id: string): boolean
-					return id ~= ZERO and here[id] == nil
+					if id == ZERO or here[id] ~= nil then
+						return false
+					elseif complete[key] then
+						return true
+					end
+					local row = client:held(id)
+					if row then
+						return row.dead == true or latest(row, WHERE) ~= nil
+					end
+					return dead_rows[id] == true
 				end
 				local function undo(id: string)
 					local w = here[id]
@@ -1277,6 +1295,12 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 								break
 							elseif not here[at] then
 								final = 3
+								local aw = awaited[at]
+								if not aw then
+									aw = {}
+									awaited[at] = aw
+								end
+								aw[key] = true
 								break
 							end
 							state[at] = 1
@@ -1415,8 +1439,26 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		else client:window({ scope = scope, list = list, table = WINDOW, size = 0, from = "start", bare = true }, function()
 			refresh()
 		end)
+	local soon = false
 	local unfollow = client:follow(function(id: string)
-		if not stopped and ours(id) then
+		if stopped then
+			return
+		end
+		local row = rows_held[id]
+		if (row == nil or row.dead) and not dead_rows[id] and wheres[id] == nil and string.unpack(">I4", id) == scope then
+			dead_rows[id] = true
+			if awaited[id] then
+				dirty_rows[id] = true
+				if not soon then
+					soon = true
+					client.host.defer(function()
+						soon = false
+						refresh()
+					end)
+				end
+			end
+		end
+		if ours(id) then
 			dirty_rows[id] = true
 		end
 	end)
@@ -2229,6 +2271,13 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			end
 		end,
 		_refresh = refresh,
+		_complete = function(owner: string, field: string, on: boolean)
+			local k = key_of(owner, field)
+			if (complete[k] == true) ~= on then
+				complete[k] = if on then true else nil
+				mark_box(k, true)
+			end
+		end,
 		_derive = derive,
 		_mark = function(id: string)
 			dirty_rows[id] = true
@@ -2422,6 +2471,15 @@ function mirror.ask(
 			end
 		end
 		was_named = named
+		for i, t in p.trees do
+			local first = answers[`tree {i} 1`]
+			local whole = first ~= nil and first.status == "ready"
+			for n = 2, if whole then math.ceil(first.total / 1000) else 1 do
+				local a = answers[`tree {i} {n}`]
+				whole = whole and a ~= nil and a.status == "ready"
+			end
+			doc._complete(t.owner, t.field, whole)
+		end
 		doc._refresh()
 		local found = answers.found
 		local status = if found then found.status else "loading"
