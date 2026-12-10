@@ -368,7 +368,7 @@ front_lets_go_of_the_device_holding_most_not_the_one_that_spoke_last :: proc(t: 
 		stopped_holding := async.go(front_hold, stopped.front, stopped.client, FRONT_HELD, &budget)
 		honest_holding := async.go(front_hold, honest.front, honest.client, FRONT_HELD, &budget)
 		stopped_sent, _ := async.await(async.go(send, stopped.engine))
-		for sync.atomic_load(&budget.held) < EACH / 2 {
+		for sync.atomic_load(&budget.held) + queued_between(stopped.client, stopped.device) < stopped_sent {
 			async.yield()
 		}
 		stopped_held := sync.atomic_load(&budget.held)
@@ -383,6 +383,8 @@ front_lets_go_of_the_device_holding_most_not_the_one_that_spoke_last :: proc(t: 
 			}
 			got += n
 		}
+		net.shutdown(stopped.engine, .Both)
+		net.shutdown(stopped.device, .Both)
 		stopped_cut, _ := async.await(stopped_holding)
 		honest_cut, _ := async.await(honest_holding)
 		for p in ([]Pair{stopped, honest}) {
