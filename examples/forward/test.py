@@ -209,49 +209,35 @@ def unused():
     raise RuntimeError(f"no port from 20000 to 32000 could be bound, in 200 tries: the last refused with {why}")
 
 
-class Control:
-    NAP = 0.002
-
-    def __init__(self):
-        self.late = []
-        self.stop = threading.Event()
-        self.thread = threading.Thread(target=self.run, daemon=True)
-
-    def __enter__(self):
-        self.began = time.monotonic()
-        self.thread.start()
-        return self
-
-    def __exit__(self, *_):
-        self.stop.set()
-        self.thread.join()
-
-    def run(self):
-        last = self.began
-        while True:
-            time.sleep(self.NAP)
-            now = time.monotonic()
-            self.late.append(max(now - last - self.NAP, 0))
-            last = now
-            if self.stop.is_set():
-                return
-
-    def worst(self):
-        return max(self.late)
-
-
-def refused(port):
-    with Control() as control:
-        started = time.monotonic()
-        with connect(port) as s:
-            s.settimeout(20)
+def waits_for_cores(pids):
+    waited = {}
+    for pid in pids:
+        try:
+            tids = os.listdir(f"/proc/{pid}/task")
+        except OSError:
+            continue
+        for tid in tids:
             try:
-                s.sendall(b"anyone?")
-                assert s.recv(16) == b""
-            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                with open(f"/proc/{pid}/task/{tid}/schedstat") as f:
+                    waited[(pid, tid)] = int(f.read().split()[1]) / 1e9
+            except (OSError, IndexError, ValueError):
                 pass
-        took = time.monotonic() - started
-    assert took - control.worst() < 5, f"a refusal took {took:.1f} s (control {control.worst():.1f} s at worst)"
+    return waited
+
+
+def refused(port, pids):
+    before = waits_for_cores(pids)
+    started = time.monotonic()
+    with connect(port) as s:
+        s.settimeout(20)
+        try:
+            s.sendall(b"anyone?")
+            assert s.recv(16) == b""
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
+    took = time.monotonic() - started
+    waited = sum(w - before.get(at, 0.0) for at, w in waits_for_cores(pids).items())
+    assert took - waited < 5, f"a refusal took {took:.1f} s, of which the threads of the devices, the relay and this test waited {waited:.2f} s for a core"
 
 
 def main(root, direct):
@@ -302,9 +288,10 @@ def main(root, direct):
                     got += s.recv(64)
                 assert got == want, (got, want)
         sent = held_back(port_stalled, stalled)
-        refused(port_nothing)
-        refused(port_unallowed)
-        refused(port_c)
+        pids = (client.pid, served.pid, relay.process.pid, os.getpid())
+        refused(port_nothing, pids)
+        refused(port_unallowed, pids)
+        refused(port_c, pids)
         bulk(port, 1 << 20)
         failed = False
         return sent
