@@ -83,6 +83,7 @@ run :: proc() -> int {
 		return 1
 	}
 	dir := strings.clone(real)
+	defer delete(dir)
 	if host.local_dir(dir) {
 		say(os.stderr, dir, " is a device's local space, or in a device's directory, as every local space is: it is never opened as a device of its own, which could then be joined to a space and sent to its relays\n")
 		return 1

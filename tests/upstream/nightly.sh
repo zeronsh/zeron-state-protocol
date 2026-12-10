@@ -21,7 +21,7 @@ for day in sorted(files, reverse=True):
 sys.exit("no nightly for " + sys.argv[2])' "$dest/nightly.json" "$want")
 echo "$url" >&2
 case "$url" in
-*.zip) curl -fsSLo "$dest/odin.zip" "$url" && (cd "$dest" && unzip -qo odin.zip) ;;
+*.zip) curl -fsSLo "$dest/odin.zip" "$url" && (cd "$dest" && $python -m zipfile -e odin.zip .) ;;
 *) curl -fsSLo "$dest/odin.tar.gz" "$url" && (cd "$dest" && tar xzf odin.tar.gz) ;;
 esac
 odin=$(find "$dest" -type f \( -name odin -o -name odin.exe \) | head -n 1)
