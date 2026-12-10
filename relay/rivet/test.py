@@ -260,10 +260,10 @@ def test_a_slow_reader_is_held_to_what_it_marked():
 
 
 def test_an_actor_holds_its_budget():
-    budget = 1 << 20
+    budget = 256 << 10
     relay = Rivet(LOG_DEBUG="1", HAND_BUDGET=str(budget)).start()
-    sid, (a, b, c) = space(relay, "ba", "bb", "bc")
-    e.readers_held_to_a_budget(relay, relay.url(), a, [b, c], lambda: rivet_peaks(relay, sid), budget)
+    sid, (a,) = space(relay, "ba")
+    e.readers_held_to_a_budget(relay, relay.url(), relay.front, a, ["bb", "bc", "bd", "be"], lambda: rivet_peaks(relay, sid), budget)
 
 
 def test_an_actor_hands_long_frames_in_parts():

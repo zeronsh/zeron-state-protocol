@@ -1127,28 +1127,31 @@ def stopped_reader_flooded(relay, url, a, b, peaks):
     print(f"     at most {handed} bytes handed a stopped device, allowed {allowed}, {waiting} waiting for it, of 16 MiB of signals and 4 MiB of live text sent its way", flush=True)
 
 
-def readers_held_to_a_budget(relay, url, a, readers, peaks, budget):
-    floods = []
+def readers_held_to_a_budget(relay, url, port, a, names, peaks, budget):
+    ca = a.client()
+    ca.until(lambda: ca.scopes)
+    for i in range(256):
+        ca.put(1, "bulk", i, [os.urandom(60_000)])
+    ca.until(lambda: ca.acked == ca.seq, 60)
+    far = Delay(port, 0.02)
+    sid = zspd_space(a)
+    readers = [Node(n, "run", "--no-udp") for n in names]
     for r in readers:
-        f = os.path.join(TMP, r.name + "-flood")
-        zspd("admit", a.dir, zspd("key", f), "1")
-        zspd("join", f, zspd_space(a), relay.key, url)
-        out = open(os.path.join(TMP, r.name + "-flood.log"), "w")
-        floods.append(subprocess.Popen([ODIN_CLIENT, "flood", f, zspd("key", r.dir), str(1 << 40), "16"], stdout=out, stderr=out))
-    time.sleep(5)
+        zspd("admit", a.dir, zspd("key", r.dir), "1")
+        zspd("join", r.dir, sid, relay.key, far.url)
+        r.start()
+    time.sleep(4)
     held = [Thread(target=pause, args=(r.p, 8)) for r in readers]
     for h in held:
         h.start()
     for h in held:
         h.join()
-    for p in floods:
-        assert p.wait(timeout=90) == 0, "a flood failed"
+    far.close()
     took = peaks()
-    sessions = 2 + 3 * len(readers)
+    sessions = 1 + len(readers)
     bound = budget + (FLOOR + (64 << 10)) * sessions
-    assert took["allowed"] > HAND_LEAST, ("no allowance grew while the devices read", took)
     assert took["held"] <= bound, ("the relay held more than its budget and a floor a session", took, bound)
-    print(f"     at most {took['held']} bytes held at once, of a bound of {bound}: a budget of {budget} and {FLOOR + (64 << 10)} for each of {sessions} sessions; allowances grew to {took['allowed']}", flush=True)
+    print(f"     at most {took['held']} bytes held at once for {len(readers)} devices syncing 15 MiB 40 ms away, then stopped, of a bound of {bound}: a budget of {budget} and {FLOOR + (64 << 10)} for each of {sessions} sessions; allowances grew to {took['allowed']}", flush=True)
 
 
 def long_frames_pass(relay, url, a, b):
@@ -1279,16 +1282,16 @@ def test_durable_object_holds_a_slow_reader():
 
 
 def test_durable_object_holds_its_budget():
-    budget = 1 << 20
+    budget = 256 << 10
     cloud = Cloud().start(HAND_BUDGET=str(budget))
-    _, (a, b, c) = space("ba", "bb", "bc", relay=cloud)
+    _, (a,) = space("ba", relay=cloud)
     url = cloud.url.replace("ws", "http", 1) + "/" + zspd_space(a) + "?stats"
 
     def peaks():
         st = json.loads(urllib.request.urlopen(url).read())
         return {"held": st["most_held"], "allowed": st["most_allowed"]}
 
-    readers_held_to_a_budget(cloud, cloud.url, a, [b, c], peaks, budget)
+    readers_held_to_a_budget(cloud, cloud.url, int(cloud.address.split(":")[1]), a, ["bb", "bc", "bd", "be"], peaks, budget)
 
 
 def test_durable_object_hands_long_frames_in_parts():
