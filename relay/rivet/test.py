@@ -539,9 +539,26 @@ def test_front_holds_new_spaces_per_address():
     assert "spaces connected to within a minute, at most: 3 from one client, 24 from an IPv6 /48 (FRONT_SPACES_PER_MINUTE), 5 in all" in log, log
 
 
+def waited_for_cores(pid):
+    waited = {}
+    try:
+        for tid in os.listdir(f"/proc/{pid}/task"):
+            with open(f"/proc/{pid}/task/{tid}/schedstat") as f:
+                waited[tid] = int(f.read().split()[1]) / 1e9
+    except (OSError, IndexError, ValueError):
+        pass
+    return waited
+
+
+def most_waited_since(before, pid):
+    return max((w - before.get(tid, 0.0) for tid, w in waited_for_cores(pid).items()), default=0.0)
+
+
 def test_front_waits_for_a_head_only_so_long():
     relay = Rivet().start()
     quiet, slow = connection(relay), connection(relay)
+    me = str(threading.get_native_id())
+    relay_waited, i_waited = waited_for_cores(relay.p.pid), waited_for_cores(os.getpid()).get(me, 0.0)
     began = time.monotonic()
     ended = {}
 
@@ -558,11 +575,13 @@ def test_front_waits_for_a_head_only_so_long():
     for name, s in (("quiet", quiet), ("slow", slow)):
         s.settimeout(15)
         got = until_closed(s)
-        ended[name] = time.monotonic() - began
+        took = time.monotonic() - began
+        waited = most_waited_since(relay_waited, relay.p.pid) + waited_for_cores(os.getpid()).get(me, 0.0) - i_waited
+        ended[name] = took, waited
         assert got == b"", (name, got)
-    for name, took in ended.items():
-        assert 4.5 <= took < 7, f"{name} let go of after {took:.2f} s"
-    print(f"     let go of after {ended['quiet']:.2f} s (saying nothing) and {ended['slow']:.2f} s (a byte at a time)", flush=True)
+    for name, (took, waited) in ended.items():
+        assert 4.5 <= took and took - waited < 7, f"{name} let go of after {took:.2f} s, of which a thread of the relay and this one waited {waited:.2f} s for a core"
+    print(f"     let go of after {ended['quiet'][0]:.2f} s (saying nothing) and {ended['slow'][0]:.2f} s (a byte at a time)", flush=True)
 
 
 def test_front_behind_a_proxy():
