@@ -25,6 +25,11 @@ test_rounds :: proc(t: ^testing.T, round, most: int, what: string, loc := #calle
 }
 
 @(private)
+test_sized :: proc(t: ^testing.T, sized: bool, defines: string, loc := #caller_location) -> bool {
+	return testing.expectf(t, sized, "sized for small stores, as ./x test builds them: build with %s", defines, loc = loc)
+}
+
+@(private)
 test_halt :: proc(t: ^testing.T, loc := #caller_location) {
 	if t.error_count > 0 {
 		testing.fail_now(t, "stopped at the first failure", loc)

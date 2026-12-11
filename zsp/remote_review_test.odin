@@ -80,12 +80,13 @@ review_evacuation_waits_for_object_storage :: proc(t: ^testing.T) {
 	test_work(t, &x.store)
 	body := make([]byte, 4096)
 	defer delete(body)
-	for i in u64(0) ..< 80 {
+	ROWS :: u64(SEGMENT / 4096) * 5 / 4
+	for i in u64(0) ..< ROWS {
 		body[0] = byte(i)
 		review_commit(&x.store, {review_cell(i + 1, 1, 100 + i, body)})
 	}
-	for i in u64(0) ..< 80 {
-		review_commit(&x.store, {review_cell(i + 1, 1, 500 + i, {1, 2, 3, 4})})
+	for i in u64(0) ..< ROWS {
+		review_commit(&x.store, {review_cell(i + 1, 1, 100 + ROWS + i, {1, 2, 3, 4})})
 	}
 	testing.expect(t, store_sync(&x.store))
 	test_work(t, &x.store)
@@ -187,7 +188,7 @@ review_crash_after_commit_lets_log_go :: proc(t: ^testing.T) {
 	test_work(t, &x.store)
 	body := make([]byte, 4096)
 	defer delete(body)
-	for i in u64(0) ..< 40 {
+	for i in u64(0) ..< u64(LOCAL_KEEP + EXTENT) / 4096 + 8 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 100 + i, body)})
 	}
 	testing.expect(t, store_sync(&x.store))
@@ -220,14 +221,15 @@ review_evacuated_stays_gone_on_waking :: proc(t: ^testing.T) {
 	test_work(t, &x.store)
 	body := make([]byte, 4096)
 	defer delete(body)
-	for i in u64(0) ..< 80 {
+	FILL :: u64(SEGMENT / 4096)
+	for i in u64(0) ..< FILL * 5 / 4 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 100 + i, body)})
 	}
 	for i in u64(0) ..< 200 {
-		review_commit(&x.store, {review_cell(1000 + i, 1, 200 + i, {2})})
+		review_commit(&x.store, {review_cell(1_000_000 + i, 1, 1_000_000 + i, {2})})
 	}
-	for i in u64(0) ..< 64 {
-		review_commit(&x.store, {review_cell(i + 1, 1, 500 + i, {1})})
+	for i in u64(0) ..< FILL {
+		review_commit(&x.store, {review_cell(i + 1, 1, 2_000_000 + i, {1})})
 	}
 	testing.expect(t, store_sync(&x.store))
 	for round := 0; !slice.contains(x.store.evacuated[:], u64(0)); round += 1 {
@@ -437,6 +439,9 @@ review_lazy_storage_is_a_relays :: proc(t: ^testing.T) {
 
 @(test)
 review_writing_waits_for_object_storage :: proc(t: ^testing.T) {
+	if !test_sized(t, SEGMENT <= 262144 && LOCAL_KEEP == 0, "-define:ZSP_SEGMENT=262144 -define:ZSP_LOCAL_KEEP=0") {
+		return
+	}
 	state := seeded(21)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim

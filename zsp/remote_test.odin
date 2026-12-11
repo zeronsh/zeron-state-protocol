@@ -525,6 +525,9 @@ what_came_back_unsynced_is_acknowledged_only_once_synced :: proc(t: ^testing.T) 
 remote_store_matches_quick :: proc(t: ^testing.T) {
 	FIRST :: #config(ZSP_REMOTE_FIRST, 0)
 	SEEDS :: #config(ZSP_REMOTE_SEEDS, 6)
+	if !test_sized(t, SEGMENT <= 262144 && GC_HOT <= 4 && GC_DEAD <= 1, "-define:ZSP_SEGMENT=262144 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1") {
+		return
+	}
 	all_relocated := 0
 	defer testing.expectf(t, SEEDS == 1 || all_relocated > 0, "nothing was ever copied on out of a pack")
 	for seed in FIRST ..< FIRST + SEEDS {
@@ -956,6 +959,9 @@ remote_cold_replay_fetches_together :: proc(t: ^testing.T) {
 
 @(test)
 remote_keeps_the_latest_log_at_hand :: proc(t: ^testing.T) {
+	if !test_sized(t, SEGMENT <= 262144, "-define:ZSP_SEGMENT=262144") {
+		return
+	}
 	state := seeded(12)
 	context.random_generator = rand.default_random_generator(&state)
 	x: Remote_Store
