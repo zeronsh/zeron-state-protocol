@@ -2019,9 +2019,11 @@ do
 	dc.stop()
 end
 
-do
-	answer_watches = true
+for _, confirmed in { false, true } do
 	local a, b, c = peer(), peer(), peer()
+	for _, x in { a, b, c } do
+		x.relayed, x.partial = confirmed, true
+	end
 	local doc = { scope = 1, name = document, schema = Board }
 	local da, db, dc = m.open(a.client, doc), m.open(b.client, doc), m.open(c.client, doc)
 	run(a)
@@ -2072,7 +2074,6 @@ do
 	da.stop()
 	db.stop()
 	dc.stop()
-	answer_watches = false
 end
 
 do

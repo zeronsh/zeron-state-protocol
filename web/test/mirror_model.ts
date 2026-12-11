@@ -767,9 +767,9 @@ function cases(): void {
     for (const d of [da, db, dc]) d.close();
   }
 
-  {
+  for (const confirmed of [false, true]) {
     const [a, b, c] = [0, 1, 2].map(() => peer(bytes, () => clock * 1000));
-    for (const x of [a, b, c]) x.answerWatches = true;
+    for (const x of [a, b, c]) [x.answerWatches, x.partial] = [confirmed, true];
     const [da, db, dc] = [a, b, c].map((x) => m.open(x.client, doc));
     for (const x of [a, b, c]) run(x);
     const node = (name: string) => ({ name, children: [], marks: [], look: {} });
