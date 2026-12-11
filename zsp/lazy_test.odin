@@ -177,6 +177,9 @@ slow_settle :: proc(t: ^testing.T, d: ^Slow_Disk, s: ^Store) {
 @(test)
 slow_store_matches_quick :: proc(t: ^testing.T) {
 	FIRST, SEEDS :: #config(ZSP_SLOW_FIRST, 0), #config(ZSP_SLOW_SEEDS, 8)
+	if !test_sized(t, SEGMENT <= 262144, "-define:ZSP_SEGMENT=262144") {
+		return
+	}
 	evacuated := 0
 	defer testing.expectf(t, SEEDS == 1 || evacuated > 0, "no segment was ever evacuated")
 	for seed in FIRST ..< FIRST + SEEDS {
