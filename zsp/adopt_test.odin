@@ -190,7 +190,8 @@ greeting_with_the_roster_taken :: proc(t: ^testing.T, piece: int) {
 	testing.expect(t, b.node.staged != nil)
 	sim_link(&s, 2, 1)
 	c_to_b, b_from_c := s.links[1].a, s.links[1].b
-	for piece > 0 && !b_from_c.closing {
+	for turn := 0; piece > 0 && !b_from_c.closing; turn += 1 {
+		test_rounds(t, turn, 100_000, "the pieces never all pass")
 		moved := false
 		for way in 0 ..< 2 {
 			from, to := c_to_b, b_from_c

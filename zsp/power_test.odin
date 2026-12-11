@@ -244,6 +244,7 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 	refused, stopped := 0, 0
 	for seed in u64(POWER_FIRST) ..< u64(POWER_FIRST + POWER_SEEDS) {
 		sweep_seed(t, "ZSP_POWER_FIRST", "ZSP_POWER_SEEDS", seed)
+		errors := t.error_count
 		state := seeded(seed + 7000)
 		context.random_generator = rand.default_random_generator(&state)
 		p: Power_Disk
@@ -268,6 +269,9 @@ power_cuts_lose_nothing_acknowledged :: proc(t: ^testing.T) {
 		flaky := seed % 2 == 1
 		failing := 0
 		for round in 0 ..< 3000 {
+			if t.error_count > errors {
+				break
+			}
 			if flaky && failing == 0 && rand.int_max(200) == 0 {
 				failing = 1 + rand.int_max(20)
 				p.seen.read_fails = 2 + rand.int_max(50)
@@ -452,8 +456,11 @@ a_failed_store_finishes_no_checkpoint :: proc(t: ^testing.T) {
 		store_commit(&s, {{row = {1 << 32, 1}, slot = 16, kind = .Value, stamp = {1, 0}, body = body[:]}})
 		testing.expect(t, store_checkpoint_start(&s) && s.flight.step == .Durable)
 		if step == 1 {
-			for s.flight.step == .Durable && len(p.asks) > 0 {
-				testing.expect(t, power_answer(&p, &s, 0))
+			for turn := 0; s.flight.step == .Durable && len(p.asks) > 0; turn += 1 {
+				test_rounds(t, turn, 100_000, "the store never stops asking")
+				if !testing.expect(t, power_answer(&p, &s, 0)) {
+					return
+				}
 			}
 			testing.expect(t, s.flight.step == .Header)
 		}
@@ -486,8 +493,11 @@ a_header_read_is_made_durable_before_its_last_pages_are_reused :: proc(t: ^testi
 	snaps[s.generation % HEADER_PAGES] = memory_disk_copy(&p.kept)
 	put(&s, 1000)
 	testing.expect(t, store_checkpoint_start(&s))
-	for s.flight.step == .Durable && len(p.asks) > 0 {
-		testing.expect(t, power_answer(&p, &s, 0))
+	for turn := 0; s.flight.step == .Durable && len(p.asks) > 0; turn += 1 {
+		test_rounds(t, turn, 100_000, "the store never stops asking")
+		if !testing.expect(t, power_answer(&p, &s, 0)) {
+			return
+		}
 	}
 	testing.expect(t, s.flight.step == .Header && len(p.asks) == 1)
 	snaps[(s.generation + 1) % HEADER_PAGES] = memory_disk_copy(&p.seen)

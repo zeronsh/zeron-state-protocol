@@ -222,6 +222,7 @@ review_relay_flush_takes_whole_frames :: proc(t: ^testing.T) {
 	watch_id := to_b.watches[0].id
 	filler := make([]byte, 8000, context.temp_allocator)
 	for len(to_b.out) - to_b.sent < LINK_QUEUE - 9000 {
+		test_halt(t)
 		sig := make([dynamic]byte, context.temp_allocator)
 		sat := frame_begin(&sig, .Signal)
 		append(&sig, ..b.keys.device[:])
@@ -343,6 +344,7 @@ review_dropped_signal_leaves_frames_whole :: proc(t: ^testing.T) {
 	to_a, to_b := s.links[0].b, s.links[1].b
 	filler := make([]byte, 8000, context.temp_allocator)
 	for len(to_b.out) - to_b.sent < LINK_QUEUE - 9000 {
+		test_halt(t)
 		sig := make([dynamic]byte, context.temp_allocator)
 		sat := frame_begin(&sig, .Signal)
 		append(&sig, ..b.keys.device[:])
@@ -362,12 +364,11 @@ review_dropped_signal_leaves_frames_whole :: proc(t: ^testing.T) {
 	a_out := session_output(s.links[0].a)
 	testing.expect(t, session_input(to_a, a_out))
 	session_sent(s.links[0].a, len(a_out))
-	for to_a.stalled {
+	for turn := 0; to_a.stalled; turn += 1 {
+		test_rounds(t, turn, 100_000, "the session stays stalled")
 		remote_work(r)
 		remote_ops(r)
-		for len(relay.remote.host.ops) > 0 {
-			review_answer(&relay.remote.host, r, 0, true)
-		}
+		review_answer_out(t, &relay.remote.host, r)
 		node_retry(&relay.node)
 	}
 	sig := make([dynamic]byte, context.temp_allocator)

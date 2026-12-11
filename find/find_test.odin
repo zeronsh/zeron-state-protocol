@@ -865,7 +865,10 @@ check_query :: proc(t: ^testing.T, w: ^World, source: []byte) -> bool {
 	testing.expect(t, ok)
 	index_follow(&w.x)
 	query_prepare(&w.x, &q)
-	for !index_step(&w.x, 1 + rand.int_max(40)) {
+	for turn := 0; !index_step(&w.x, 1 + rand.int_max(40)); turn += 1 {
+		if turn >= 1_000_000 {
+			testing.fail_now(t, "the index never finishes")
+		}
 		if rand.int_max(6) == 0 {
 			world_write(t, w)
 		}

@@ -437,7 +437,9 @@ sim_lanes :: proc(s: ^Sim, l: ^Sim_Lanes, from, to: ^Session, way: int) -> (busy
 		if c.end {
 			session_lane_heard(to, c.id, false)
 		} else {
-			testing.expectf(s.t, session_lane_input(to, c.id, c.urgency, c.bytes), "lane input failed: %v", to.fault)
+			if !testing.expectf(s.t, session_lane_input(to, c.id, c.urgency, c.bytes), "lane input failed: %v", to.fault) {
+				testing.fail_now(s.t, "a lane failed")
+			}
 			delete(c.bytes)
 		}
 		busy = true
@@ -485,7 +487,9 @@ sim_pass :: proc(s: ^Sim, from, to: ^Session, lanes: ^Sim_Lanes = nil, way := 0)
 		lanes.moved[way] += u64(n)
 	}
 	ok := session_input(to, copied)
-	testing.expectf(s.t, ok, "session failed: %v", to.fault)
+	if !testing.expectf(s.t, ok, "session failed: %v", to.fault) {
+		testing.fail_now(s.t, "a session failed")
+	}
 	return true
 }
 
@@ -790,7 +794,7 @@ sim_chaos :: proc(s: ^Sim, steps: int) {
 				session_sent(x.ui, len(session_output(x.ui)))
 				s.now += u64(rand.int_max(1000))
 				x.node.now = sim_now(s, x)
-				for node_retain(&x.node) {}
+				test_retain(s.t, &x.node)
 			}
 		case r < 50:
 			i := rand.int_max(n)
@@ -937,7 +941,7 @@ a_relays_row_shelved_nowhere_is_fetched_to_be_looked_at :: proc(t: ^testing.T) {
 	write_over :: proc(t: ^testing.T, s: ^Sim, kept: Id, big: []byte, past: u64) {
 		a, relay := s.nodes[0], s.nodes[1]
 		for i := 0; store_tail(&relay.node.store) < past; i += 1 {
-			testing.expect(t, i < 10_000, "the relay takes none of it")
+			test_rounds(t, i, 10_000, "the relay takes none of it")
 			s.now += 3
 			a.node.now = sim_now(s, a)
 			big[0] += 1
@@ -953,7 +957,7 @@ a_relays_row_shelved_nowhere_is_fetched_to_be_looked_at :: proc(t: ^testing.T) {
 	mark := store_tail(&relay.node.store)
 	write_over(t, &s, kept, big, mark + 2 * LOG_BLOCK)
 	for i := 0; r.local_from < mark + 2 * LOG_BLOCK; i += 1 {
-		testing.expect(t, i < 1000, "the host lets none of the log go")
+		test_rounds(t, i, 1000, "the host lets none of the log go")
 		write_over(t, &s, kept, big, store_tail(&relay.node.store) + LOG_BLOCK)
 	}
 	for _, b in r.blocks {
@@ -1392,6 +1396,7 @@ becoming_level :: proc(t: ^testing.T, window: bool) {
 	}
 	told := false
 	for round := 0; round < 1000; round += 1 {
+		test_halt(t)
 		a, _ := pass(t, la, lb)
 		if la.told && !told {
 			told = true
@@ -1439,6 +1444,7 @@ roots_are_level_each_once :: proc(t: ^testing.T) {
 	held := max(u64)
 	settle :: proc(t: ^testing.T, s: ^Sim, la, lb: ^Session, held: ^u64) {
 		for round := 0; round < 1000; round += 1 {
+			test_halt(t)
 			out := slice.clone(session_output(la))
 			session_sent(la, len(out))
 			testing.expect(t, len(out) == 0 || session_input(lb, out))
@@ -1689,7 +1695,7 @@ review_letting_go_is_kept :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	s.now += 5000
 	phone.node.now = sim_now(&s, phone)
-	for node_retain(&phone.node) {}
+	test_retain(t, &phone.node)
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 0)
 	for len(s.links) > 0 {
 		sim_cut(&s, 0)
@@ -1875,11 +1881,11 @@ review_keep_bounds :: proc(t: ^testing.T) {
 	defer sim_destroy(&s)
 	phone := s.nodes[1]
 	node_keep(&phone.node, {age = max(u64), bytes = max(u64)})
-	for node_retain(&phone.node) {}
+	test_retain(t, &phone.node)
 	sim_put(&s, phone, 1)
 	s.now += 10_000
 	phone.node.now = sim_now(&s, phone)
-	for node_retain(&phone.node) {}
+	test_retain(t, &phone.node)
 	due := node_retain_due(&phone.node)
 	testing.expectf(t, due == 0 || due > phone.node.now + 24 * 3600 * 1000, "due %v at %v", due, phone.node.now)
 }
@@ -1903,14 +1909,14 @@ review_over_when_let_go :: proc(t: ^testing.T) {
 	sim_watch(ui, 1, list_lo(list), list_hi(list), 0, {data = true})
 	sim_settle(&s)
 	node_keep(&phone.node, {age = 30 * 24 * 3600 * 1000, bytes = store_held(&phone.node.store) / 4})
-	for node_retain(&phone.node) {}
+	test_retain(t, &phone.node)
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 200)
 	session_close(ui)
 	sim_settle(&s)
 	s.now += 2000
 	phone.node.now = sim_now(&s, phone)
 	testing.expectf(t, node_retain_due(&phone.node) <= phone.node.now, "due %v, now %v", node_retain_due(&phone.node), phone.node.now)
-	for node_retain(&phone.node) {}
+	test_retain(t, &phone.node)
 	testing.expect(t, store_held(&phone.node.store) <= phone.node.keep.bytes)
 }
 
@@ -2151,7 +2157,7 @@ review2_unstamped_list :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	s.now += 5000
 	phone.node.now = sim_now(&s, phone)
-	for node_retain(&phone.node) {}
+	test_retain(t, &phone.node)
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(b), list_hi(b)).count, 1)
 }
 
@@ -2389,7 +2395,7 @@ review5_ages_are_kept :: proc(t: ^testing.T) {
 		for y in s.nodes {
 			y.node.now = sim_now(s, y)
 		}
-		for node_retain(&x.node) {}
+		test_retain(s.t, &x.node)
 	}
 	look :: proc(s: ^Sim, x: ^Sim_Node, list: List) {
 		ui := sim_client(s, x)
@@ -2464,7 +2470,7 @@ review5_let_go_once :: proc(t: ^testing.T) {
 	forgot := phone.node.forgot
 	s.now += 5000
 	phone.node.now = sim_now(&s, phone)
-	for node_retain(&phone.node) {}
+	test_retain(t, &phone.node)
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 0)
 	testing.expectf(t, phone.node.forgot - forgot == 6, "forgot %d cells of 6", phone.node.forgot - forgot)
 	_ = held
@@ -2511,10 +2517,10 @@ crash_tail_lets_go :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, n == 1, "%d rows in the outbox, of which one is its own", n)
 	node_keep(&phone.node, {age = 1000, bytes = 0})
-	for node_retain(&phone.node) {}
+	test_retain(t, &phone.node)
 	s.now += 100_000
 	phone.node.now = sim_now(&s, phone)
-	for node_retain(&phone.node) {}
+	test_retain(t, &phone.node)
 	testing.expect_value(t, store_range(&phone.node.store, list_lo(list), list_hi(list)).count, 1)
 	sim_link(&s, 1, 2)
 	sim_link(&s, 0, 2)
@@ -2623,7 +2629,8 @@ window_goes_before_the_rest :: proc(t: ^testing.T) {
 	defer session_close(ui)
 	sim_link(&s, 1, 2)
 	up := s.links[1]
-	for !up.a.ready || !up.b.ready {
+	for turn := 0; !up.a.ready || !up.b.ready; turn += 1 {
+		test_rounds(t, turn, 100_000, "the link is never ready")
 		sim_pass(&s, up.a, up.b)
 		sim_pass(&s, up.b, up.a)
 	}
@@ -2764,11 +2771,15 @@ hurried_level :: proc(t: ^testing.T, more: bool) {
 	delete(out)
 	testing.expect_value(t, len(at.hurried), 1)
 
-	for window_open(at) {
+	for turn := 0; window_open(at); turn += 1 {
+		test_rounds(t, turn, 100_000, "the window never shuts")
 		out = slice.clone(session_output(at))
 		session_sent(at, len(out))
-		testing.expect(t, len(out) > 0 && session_input(pt, out))
+		passed := testing.expect(t, len(out) > 0 && session_input(pt, out))
 		delete(out)
+		if !passed {
+			return
+		}
 	}
 	testing.expect(t, at.first_head < len(at.first))
 	if more {
@@ -2909,7 +2920,8 @@ review6_window_gone_on_from_is_not_cut :: proc(t: ^testing.T) {
 	testing.expect(t, find(ui, 1).lo == page.lo)
 	sim_link(&s, 0, 1)
 	up := s.links[0]
-	for !up.a.ready || !up.b.ready {
+	for turn := 0; !up.a.ready || !up.b.ready; turn += 1 {
+		test_rounds(t, turn, 100_000, "the link is never ready")
 		sim_pass(&s, up.a, up.b)
 		if !up.a.ready {
 			sim_pass(&s, up.b, up.a)
@@ -3161,7 +3173,8 @@ review7_bounded_before_told :: proc(t: ^testing.T) {
 	testing.expect(t, ui.watches[0].settled)
 	sim_link(&s, 0, 1)
 	up := s.links[0]
-	for !up.a.ready || !up.b.ready {
+	for turn := 0; !up.a.ready || !up.b.ready; turn += 1 {
+		test_rounds(t, turn, 100_000, "the link is never ready")
 		sim_pass(&s, up.a, up.b)
 		if !up.a.ready {
 			sim_pass(&s, up.b, up.a)
@@ -4367,6 +4380,7 @@ fills_covered_world :: proc(t: ^testing.T, seed: u64) {
 		testing.expectf(t, (len(s.first if first else s.tasks) == n) == covered, "seed %d: queued %v, where it was %v that one would send it", seed, len(s.first if first else s.tasks) != n, covered)
 	}
 	for _ in 0 ..< 2000 {
+		test_halt(t)
 		switch rand.int_max(13) {
 		case 0 ..< 6:
 			push(t, at, seed)

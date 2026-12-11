@@ -76,8 +76,7 @@ joins_through_a_hub_are_found_a_little_at_a_time :: proc(t: ^testing.T) {
 		append(q, u8(Op.Not), u8(Op.Exists), u8(Kind.Bytes), 18, 0)
 	}
 	client_ask(t, &c, 1, ask(1, false, hub, has))
-	for !finder_run(&f, 1 << 16) {
-	}
+	test_finder(t, &f, 1 << 16)
 	client_hear(t, &c)
 	id := u64(1)
 	for depth in 3 ..= 4 {
@@ -189,8 +188,7 @@ changing_hub_is_brought_up_to_date :: proc(t: ^testing.T) {
 	append(&q, 0)
 
 	client_ask(t, &c, 1, q[:])
-	for !finder_run(&f, 1 << 16) {
-	}
+	test_finder(t, &f, 1 << 16)
 	client_hear(t, &c)
 	testing.expectf(t, c.answers[1].total == 0, "initially answered %d, not 0", c.answers[1].total)
 
@@ -301,8 +299,7 @@ finished_job_carries_changed_rows_across_turns :: proc(t: ^testing.T) {
 	zsp.write_varint(&warm, 1)
 	append(&warm, 0)
 	client_ask(t, &c, 1, warm[:])
-	for !finder_run(&f, 1 << 16) {
-	}
+	test_finder(t, &f, 1 << 16)
 	client_hear(t, &c)
 
 	asked_before := f.asked
