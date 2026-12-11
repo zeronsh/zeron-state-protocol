@@ -437,7 +437,7 @@ front_lets_no_device_go_for_what_another_space_holds :: proc(t: ^testing.T) {
 			return sent
 		}
 		spaces := Front_Spaces{most = 1 << 20, all = FRONT_ALL_BUDGET}
-		defer delete(spaces.budgets)
+		defer front_spaces_destroy(&spaces)
 		budgets := [2]^Front_Budget{front_space_budget(&spaces, "a"), front_space_budget(&spaces, "b")}
 		pairs := [2]Pair{pair(listener, at), pair(listener, at)}
 		holding: [2]async.Task(bool)
@@ -569,7 +569,7 @@ front_way_end :: proc(w: ^Front_Way) -> (got: int, cut: bool) {
 }
 
 @(test)
-front_lets_go_of_the_device_holding_most_in_the_space_holding_most_once_all_spaces_hold_too_much :: proc(t: ^testing.T) {
+front_lets_go_of_a_stopped_device_first_once_all_spaces_hold_too_much :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, TEST_DEADLINE)
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
@@ -578,11 +578,11 @@ front_lets_go_of_the_device_holding_most_in_the_space_holding_most_once_all_spac
 		}
 		defer async.close(listener)
 		at, _ := net.bound_endpoint(listener)
-		spaces := Front_Spaces{most = 1 << 20, all = 1536 << 10}
-		defer delete(spaces.budgets)
+		spaces := Front_Spaces{most = 1 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
 		a, b, c := front_space_budget(&spaces, "a"), front_space_budget(&spaces, "b"), front_space_budget(&spaces, "c")
-		budgets := [4]^Front_Budget{b, b, c, a}
-		sizes := [4]int{512 << 10, 384 << 10, 192 << 10, 768 << 10}
+		budgets := [4]^Front_Budget{c, b, b, a}
+		sizes := [4]int{320 << 10, 512 << 10, 384 << 10, 768 << 10}
 		ways: [4]Front_Way
 		for i in 0 ..< 4 {
 			ways[i] = front_way_open(listener, at, budgets[i])
@@ -595,15 +595,29 @@ front_lets_go_of_the_device_holding_most_in_the_space_holding_most_once_all_spac
 		for w, i in ways {
 			held[i] = w.held
 		}
+		async.mutex_lock(&spaces.mutex)
+		for x in spaces.holders {
+			if x.client == ways[0].client {
+				sync.mutex_lock(&x.mutex)
+				x.since -= 60_000
+				sync.mutex_unlock(&x.mutex)
+			}
+		}
+		async.mutex_unlock(&spaces.mutex)
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - 1)
+		send_all(ways[2].engine, {1})
+		ways[2].sent += 1
+		front_ways_settle(ways[:])
 		for &w, i in ways {
 			got, cut := front_way_end(&w)
 			if i == 0 {
-				testing.expectf(t, cut, "the device holding most in the space holding most, %d, was kept; the others held %v", held[0], held)
+				testing.expectf(t, cut, "the device that had stopped, holding %d, was kept; all held %v", held[0], held)
 			} else {
-				testing.expectf(t, !cut && got == w.sent && w.sent == sizes[i], "device %d, held %d, got %d of %d, cut %v; all held %v", i, held[i], got, w.sent, cut, held)
+				testing.expectf(t, !cut && got == w.sent, "device %d, held %d, got %d of %d, cut %v; all held %v", i, held[i], got, w.sent, cut, held)
 			}
 		}
-		testing.expectf(t, sync.atomic_load(&spaces.held) == 0, "%d bytes still counted as held for all spaces", spaces.held)
+		testing.expectf(t, sync.atomic_load(&spaces.held) == 0 && sync.atomic_load(&spaces.live) == 0 && sync.atomic_load(&spaces.cuttable) == 0, "%d, %d and %d bytes still counted for all spaces", spaces.held, spaces.live, spaces.cuttable)
+		testing.expectf(t, len(spaces.holders) == 0, "%d devices still listed", len(spaces.holders))
 		front_space_done(&spaces, a)
 		front_space_done(&spaces, b)
 		front_space_done(&spaces, c)
@@ -611,6 +625,329 @@ front_lets_go_of_the_device_holding_most_in_the_space_holding_most_once_all_spac
 		return true
 	}, t)
 	testing.expect(t, err == nil && result)
+}
+
+@(private = "file")
+Front_Fake :: struct {
+	spaces:  ^Front_Spaces,
+	budgets: [dynamic]^Front_Budget,
+	held:    [dynamic]^Front_Held,
+}
+
+@(private = "file")
+front_fake :: proc(f: ^Front_Fake, space: string, queued: int, late: i64, given := 0, over: i64 = 0) -> ^Front_Held {
+	b := front_space_budget(f.spaces, space)
+	append(&f.budgets, b)
+	now := front_now()
+	h := new(Front_Held)
+	h.budget = b
+	h.engine, h.client = net.TCP_Socket(-1), net.TCP_Socket(-1)
+	h.queue = make([dynamic]byte, queued)
+	h.since = now - late
+	h.given = given
+	h.rate = {{0, now - over}, {0, now - over}}
+	append(&f.spaces.holders, h)
+	append(&f.held, h)
+	front_settle(h)
+	return h
+}
+
+@(private = "file")
+front_fake_end :: proc(f: ^Front_Fake) {
+	for h in f.held {
+		h.gone = true
+		front_settle(h)
+		delete(h.queue)
+		free(h)
+	}
+	clear(&f.spaces.holders)
+	for b in f.budgets {
+		front_space_done(f.spaces, b)
+	}
+	delete(f.held)
+	delete(f.budgets)
+}
+
+@(test)
+front_lets_go_of_a_stopped_device_before_one_that_reads_wherever_it_is :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		spread: [32]^Front_Held
+		for &x, i in spread {
+			x = front_fake(&f, fmt.tprintf("spread-%d", i), 1 << 20, 5_000)
+		}
+		reading: [4]^Front_Held
+		for &x in reading {
+			x = front_fake(&f, "honest", 8 << 20, 20, 1 << 20, 1_000)
+		}
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - len(spread) * (FRONT_FIXED + cap(spread[0].queue)))
+		front_shed_all(&spaces)
+		for x, i in spread {
+			testing.expectf(t, x.cut, "the stopped device of space %d was kept", i)
+		}
+		for x, i in reading {
+			testing.expectf(t, !x.cut, "reading device %d of the honest space, 8 MiB behind at 1 MiB/s, was let go of", i)
+		}
+		testing.expectf(t, spaces.scans == len(spread), "%d scans to let go of %d devices", spaces.scans, len(spread))
+		front_fake_end(&f)
+		testing.expectf(t, spaces.held == 0 && spaces.live == 0 && spaces.cuttable == 0 && len(spaces.budgets) == 0, "%d, %d and %d bytes and %d spaces left", spaces.held, spaces.live, spaces.cuttable, len(spaces.budgets))
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_lets_no_device_go_that_holds_little_and_does_not_look_again :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = 0}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		little: [8]^Front_Held
+		for &x, i in little {
+			x = front_fake(&f, fmt.tprintf("little-%d", i), FRONT_HELD_LEAST, 60_000)
+		}
+		big := front_fake(&f, "big", 1 << 20, 10)
+		front_shed_all(&spaces)
+		testing.expect(t, big.cut, "the device holding 1 MiB was kept")
+		for x, i in little {
+			testing.expectf(t, !x.cut, "device %d, holding only %d, was let go of", i, FRONT_HELD_LEAST)
+		}
+		testing.expectf(t, spaces.scans == 1 && spaces.cuttable == 0, "%d scans, %d bytes cuttable", spaces.scans, spaces.cuttable)
+		for _ in 0 ..< 1000 {
+			front_shed_all(&spaces)
+		}
+		testing.expectf(t, spaces.scans == 1, "%d scans once nothing more could be let go of", spaces.scans)
+		front_fake_end(&f)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_keeps_little_room_for_a_queue_that_holds_little :: proc(t: ^testing.T) {
+	h: Front_Held
+	h.queue = make([dynamic]byte, 1 << 20)
+	defer delete(h.queue)
+	for &c, i in h.queue {
+		c = byte(i)
+	}
+	h.head = len(h.queue) - (100 << 10)
+	front_fit(&h)
+	testing.expectf(t, h.head == 0 && len(h.queue) == 100 << 10 && cap(h.queue) <= FRONT_QUEUE_SMALL, "head %d, %d held in room for %d", h.head, len(h.queue), cap(h.queue))
+	whole := true
+	for c, i in h.queue {
+		whole &&= c == byte(i + (1 << 20) - (100 << 10))
+	}
+	testing.expect(t, whole, "the bytes kept are not the last ones held")
+	resize(&h.queue, 2 << 20)
+	h.head = 64 << 10
+	front_fit(&h)
+	testing.expectf(t, cap(h.queue) >= 2 << 20 && h.head == 64 << 10, "a queue holding much kept room for %d, head %d", cap(h.queue), h.head)
+	h.head = len(h.queue)
+	front_fit(&h)
+	testing.expectf(t, cap(h.queue) == 0 && len(h.queue) == 0 && h.head == 0, "an empty queue kept room for %d", cap(h.queue))
+}
+
+@(test)
+front_counts_the_memory_a_connection_keeps_and_lets_it_go_after_a_burst :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		budget := front_space_budget(&spaces, "s")
+		w := front_way_open(listener, at, budget)
+		for sync.atomic_load(&spaces.held) == 0 {
+			async.yield()
+		}
+		testing.expectf(t, spaces.held == FRONT_FIXED && spaces.live == FRONT_FIXED, "an idle connection counted as %d and %d, not %d", spaces.held, spaces.live, FRONT_FIXED)
+		front_way_send(&w, 192 << 10)
+		front_ways_settle({w})
+		room := 0
+		async.mutex_lock(&spaces.mutex)
+		for x in spaces.holders {
+			sync.mutex_lock(&x.mutex)
+			room = cap(x.queue)
+			testing.expectf(t, x.memory == FRONT_FIXED + room && room >= w.held - (64 << 10), "a connection holding %d in room for %d counted as %d", w.held, room, x.memory)
+			sync.mutex_unlock(&x.mutex)
+		}
+		async.mutex_unlock(&spaces.mutex)
+		testing.expectf(t, sync.atomic_load(&spaces.held) == FRONT_FIXED + room, "all spaces counted %d for a connection keeping %d", spaces.held, FRONT_FIXED + room)
+		buf: [64 << 10]byte
+		got := 0
+		for got < w.sent {
+			n, recv_err := async.recv_tcp(w.device, buf[:])
+			if recv_err != nil || n == 0 {
+				break
+			}
+			got += n
+		}
+		testing.expectf(t, got == w.sent, "the device got %d of %d", got, w.sent)
+		start := time.tick_now()
+		for sync.atomic_load(&spaces.held) != FRONT_FIXED && time.tick_since(start) < 10 * time.Second {
+			async.yield()
+		}
+		testing.expectf(t, spaces.held == FRONT_FIXED && spaces.live == FRONT_FIXED, "once the burst was read, the connection still counted %d and %d, not %d", spaces.held, spaces.live, FRONT_FIXED)
+		_, cut := front_way_end(&w)
+		testing.expect(t, !cut, "the device was let go of")
+		testing.expectf(t, spaces.held == 0 && spaces.live == 0, "%d and %d left counted", spaces.held, spaces.live)
+		front_space_done(&spaces, budget)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(private = "file")
+Held_Run :: struct {
+	front, client: net.TCP_Socket,
+	budget:        ^Front_Budget,
+	done:          bool,
+}
+
+@(private = "file")
+held_run :: proc(r: ^Held_Run) {
+	front_hold(r.front, r.client, FRONT_HELD, r.budget)
+	sync.atomic_store(&r.done, true)
+}
+
+@(private = "file")
+Picked :: struct {
+	listener:       net.TCP_Socket,
+	at:             net.Endpoint,
+	run:            ^Held_Run,
+	picks:          int,
+	left:           bool,
+	other, through: net.TCP_Socket,
+	reused:         bool,
+}
+
+@(test)
+front_lets_go_of_a_device_that_cannot_leave_while_it_is_let_go_of :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		d, e := front_space_budget(&spaces, "d"), front_space_budget(&spaces, "e")
+		engine, _ := async.dial_tcp(at)
+		front, _ := accept_plainly(listener, engine)
+		device, _ := async.dial_tcp(at)
+		client, _ := accept_plainly(listener, device)
+		small := i32(16 << 10)
+		posix.setsockopt(posix.FD(device), posix.SOL_SOCKET, .RCVBUF, &small, size_of(small))
+		send_buffer(client, 16 << 10)
+		run := Held_Run{front = front, client = client, budget = d}
+		running := async.go(held_run, &run)
+		piece := make([]byte, 512 << 10, context.temp_allocator)
+		send_all(engine, piece)
+		for sync.atomic_load(&d.held) + queued_between(client, device) < len(piece) {
+			async.yield()
+		}
+		picked := Picked{listener = listener, at = at, run = &run}
+		spaces.picked_data = &picked
+		spaces.picked = proc(x: ^Front_Held, data: rawptr) {
+			p := (^Picked)(data)
+			p.picks += 1
+			if x.client != p.run.client {
+				return
+			}
+			net.shutdown(p.run.front, .Both)
+			net.shutdown(p.run.client, .Both)
+			start := time.tick_now()
+			for !sync.atomic_load(&x.gone) && time.tick_since(start) < 10 * time.Second {
+				async.yield()
+			}
+			start = time.tick_now()
+			for !sync.atomic_load(&p.run.done) && time.tick_since(start) < 300 * time.Millisecond {
+				async.yield()
+			}
+			p.left = sync.atomic_load(&p.run.done)
+			if p.left {
+				front, client := p.run.front, p.run.client
+				async.close(front)
+				async.close(client)
+				p.other, _ = async.dial_tcp(p.at)
+				p.through, _ = accept_plainly(p.listener, p.other)
+				p.reused = p.other == front || p.other == client || p.through == front || p.through == client
+			}
+		}
+		way := front_way_open(listener, at, e)
+		sync.atomic_store(&spaces.all, 1)
+		front_way_send(&way, 32 << 10)
+		front_ways_settle({way})
+		_, way_cut := front_way_end(&way)
+		async.await(running)
+		testing.expect(t, picked.picks == 1 && !way_cut, "the stopped device was not the one picked")
+		testing.expectf(t, !picked.left, "the device picked to be let go of left before it was, and the front then shut down sockets it no longer owned (a new connection had their numbers: %v)", picked.reused)
+		if picked.left {
+			alive := send_all(picked.other, {1})
+			n, _ := recv_within(picked.through, time.Second)
+			testing.expectf(t, alive && n == 1, "an unrelated connection was cut")
+			async.close(picked.other)
+			async.close(picked.through)
+		} else {
+			async.close(front)
+			async.close(client)
+		}
+		async.close(engine)
+		async.close(device)
+		front_space_done(&spaces, d)
+		front_space_done(&spaces, e)
+		testing.expectf(t, len(spaces.holders) == 0 && spaces.live == 0, "%d devices and %d bytes left", len(spaces.holders), spaces.live)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_reads_the_memory_it_may_use :: proc(t: ^testing.T) {
+	base, _ := os.temp_directory(context.temp_allocator)
+	root, err := os.make_directory_temp(base, "zsp-memory-*", context.allocator)
+	if !testing.expect(t, err == nil) {
+		return
+	}
+	defer delete(root)
+	defer os.remove_all(root)
+	Case :: struct {
+		name:   string,
+		files:  []struct {
+			path, text: string,
+		},
+		limit:  int,
+		known:  bool,
+	}
+	cases := []Case{
+		{"a leaf with no limit under a parent with one", {{"/proc/self/cgroup", "0::/a/b\n"}, {"/sys/fs/cgroup/a/b/memory.max", "max\n"}, {"/sys/fs/cgroup/a/memory.max", "1073741824\n"}, {"/proc/meminfo", "MemTotal:       16384000 kB\nMemFree: 1 kB\n"}}, 1 << 30, true},
+		{"no cgroup namespace, a limit on the leaf", {{"/proc/self/cgroup", "0::/system.slice/zsp.service\n"}, {"/sys/fs/cgroup/system.slice/zsp.service/memory.max", "536870912\n"}, {"/sys/fs/cgroup/memory.max", "max\n"}, {"/proc/meminfo", "MemTotal:       16384000 kB\n"}}, 512 << 20, true},
+		{"cgroup v1, a limit on a parent", {{"/proc/self/cgroup", "12:pids:/docker/x\n4:cpu,memory:/docker/x\n1:name=systemd:/docker/x\n"}, {"/sys/fs/cgroup/memory/docker/x/memory.limit_in_bytes", "9223372036854771712\n"}, {"/sys/fs/cgroup/memory/docker/memory.limit_in_bytes", "805306368\n"}, {"/proc/meminfo", "MemTotal:       16384000 kB\n"}}, 768 << 20, true},
+		{"no limit but the machine's", {{"/proc/self/cgroup", "0::/\n"}, {"/sys/fs/cgroup/memory.max", "max\n"}, {"/proc/meminfo", "MemTotal:       524288 kB\n"}}, 512 << 20, true},
+		{"nothing to read", {}, 0, false},
+	}
+	for c, i in cases {
+		at := fmt.tprintf("%s/%d", root, i)
+		os.make_directory_all(at)
+		for file in c.files {
+			path := strings.concatenate({at, file.path}, context.temp_allocator)
+			os.make_directory_all(path[:strings.last_index_byte(path, '/')])
+			_ = os.write_entire_file(path, file.text)
+		}
+		limit, known := front_memory(at)
+		testing.expectf(t, limit == c.limit && known == c.known, "%s: %d (%v), not %d", c.name, limit, known, c.limit)
+	}
+	testing.expectf(t, front_all_budget(fmt.tprintf("%s/0", root)) == 256 << 20, "a quarter of 1 GiB is %d", front_all_budget(fmt.tprintf("%s/0", root)))
+	testing.expectf(t, front_all_budget(fmt.tprintf("%s/4", root)) == FRONT_ALL_BUDGET, "with nothing known, %d", front_all_budget(fmt.tprintf("%s/4", root)))
 }
 
 @(test)
@@ -624,9 +961,9 @@ front_sheds_across_the_devices_of_one_space_and_not_another :: proc(t: ^testing.
 		defer async.close(listener)
 		at, _ := net.bound_endpoint(listener)
 		spaces := Front_Spaces{most = 1 << 20, all = FRONT_ALL_BUDGET}
-		defer delete(spaces.budgets)
+		defer front_spaces_destroy(&spaces)
 		budgets := [3]^Front_Budget{front_space_budget(&spaces, "s"), front_space_budget(&spaces, "t"), front_space_budget(&spaces, "s")}
-		sizes := [3]int{640 << 10, 768 << 10, 512 << 10}
+		sizes := [3]int{768 << 10, 896 << 10, 640 << 10}
 		ways: [3]Front_Way
 		for i in 0 ..< 3 {
 			ways[i] = front_way_open(listener, at, budgets[i])

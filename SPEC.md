@@ -738,10 +738,17 @@ and 192 KiB (8.19 MiB); while what it holds for the devices of one space passes 
 it holds most, so long as that is more than the least allowance and 64 KiB (128 KiB), until it holds no more. Each space is held to
 its own 64 MiB, one actor's 40 MiB with room, so devices reading what their actor hands are never let go of for their space's budget,
 whatever the devices of other spaces hold, and a device holding no more than 128 KiB never is. Spaces cost nothing to make, so the
-front holds all of them together to 256 MiB too, or a quarter of its container's memory if that is less: past it, it lets go of the
-device for which it holds most in the space for which it holds most, so the space holding most bears it. It leaves the kernel to size
-the socket's buffers. So neither the engine nor the actor's envoy queues for a device that does not read, and the front holds at most
-8.19 MiB a device, 64 MiB and 128 KiB a connection a space, and 256 MiB and 128 KiB a connection in all. Some 15 MiB synced through a relay on one busy machine, 100 ms from the device, at 3.3 to 10.2 MiB/s
+front also counts the memory each connection keeps, the room of its queue and 128 KiB of fixed buffers (a 64 KiB piece being sent, two
+32 KiB reads), and holds it for all connections to a quarter of the memory it may use: the least of its cgroup's limit, v1 or v2, up
+the tree from its own, and the machine's, or 256 MiB if it cannot tell. A queue that empties keeps at most 64 KiB of room, and one
+holding no more than 128 KiB at most 192 KiB once a piece leaves it, so a connection the front may not let go of keeps at most 512 KiB;
+it takes no more connections than that many fit (512 to 256 MiB). Past the cap it lets go of a device that has taken nothing for a
+second, the one silent longest first, then the one that would take longest to read what it holds at the rate it read lately, until
+it holds no more, wherever those devices are: a device that reads is let go of only after every one that does not, however many
+spaces those are spread over. It looks only while one it may let go of holds over 128 KiB, and lets go of one each time it looks. It
+leaves the kernel to size the socket's buffers. So neither the engine nor the actor's envoy queues for a device that does not read,
+and the front holds at most 8.19 MiB a device and 64 MiB a space, and keeps at most a quarter of its memory for all connections,
+past it only by what reads under way add before it lets go and by the connections it has let go of until their tasks end. Some 15 MiB synced through a relay on one busy machine, 100 ms from the device, at 3.3 to 10.2 MiB/s
 by a Durable Object and 4.0 to 10.8 by an actor, against 0.5 to 0.6 and 0.4 to 0.6 with the allowance held to 64 KiB; 300 ms away, at 2.8 to 3.1
 and 2.9 against 0.2; and with no delay added, at 6.1 to 6.4 and 3.9 to 5.2, what the machine allowed.
 
