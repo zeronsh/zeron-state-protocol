@@ -599,7 +599,7 @@ front_lets_go_of_a_stopped_device_first_once_all_spaces_hold_too_much :: proc(t:
 		for x in spaces.holders {
 			if x.client == ways[0].client {
 				sync.mutex_lock(&x.mutex)
-				x.since -= 60_000
+				x.since -= 3_600_000
 				sync.mutex_unlock(&x.mutex)
 			}
 		}
@@ -607,6 +607,11 @@ front_lets_go_of_a_stopped_device_first_once_all_spaces_hold_too_much :: proc(t:
 		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - 1)
 		send_all(ways[2].engine, {1})
 		ways[2].sent += 1
+		start := time.tick_now()
+		for sync.atomic_load(&spaces.scans) == 0 && time.tick_since(start) < 20 * time.Second {
+			async.yield()
+		}
+		testing.expectf(t, spaces.scans == 1, "%d scans once all spaces held one byte too much", spaces.scans)
 		front_ways_settle(ways[:])
 		for &w, i in ways {
 			got, cut := front_way_end(&w)
