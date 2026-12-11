@@ -33,7 +33,7 @@ local parse_question: (string) -> any
 local clock = 1800000000
 local holding, answer_watches = false, false
 local held_writes: { { peer: Peer, seq: number, cells: string } } = {}
-local function peer(later: boolean?): (Peer, () -> ())
+local function peer(later: boolean?, prompt: boolean?): (Peer, () -> ())
 	local self: Peer = { client = nil, receive = function() end, deferred = {}, out = {}, asked = {}, said = {}, entered = {}, watches = {}, standing = {} }
 	self.client = zsp.connect({
 		credential = "x",
@@ -50,8 +50,19 @@ local function peer(later: boolean?): (Peer, () -> ())
 		defer = function(f: () -> ())
 			table.insert(self.deferred, f)
 		end,
-		after = function(_: number, _f: () -> ())
-			return function() end
+		after = function(_: number, f: () -> ())
+			if not prompt then
+				return function() end
+			end
+			local live = true
+			table.insert(self.deferred, function()
+				if live then
+					f()
+				end
+			end)
+			return function()
+				live = false
+			end
 		end,
 		connect = function(receive: any, _closed: any)
 			self.receive = receive
@@ -1850,6 +1861,91 @@ for _, watching in { true, false } do
 	run(r)
 	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model once z's document is closed: {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
 	assert(#dr.state().outline == 1 and dr.state().outline[1].name == "y", "x stays once z's document is closed")
+	da.stop()
+	dz.stop()
+	dr.stop()
+end
+
+do
+	local a, r = peer(), peer(nil, true)
+	r.partial = true
+	local doc = { scope = 1, name = document, schema = Board }
+	local another = { scope = 1, name = "another", schema = Board }
+	local da, dz = m.open(a.client, doc), m.open(a.client, another)
+	run(a)
+	da.update(function(d)
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	dz.update(function(d)
+		table.insert(d.outline, { name = "z", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local x, z, at
+	for id, w in wheres(a.client) do
+		if w.kind == 3 and w.owner == derive("") then
+			x, at = id, w.marker
+		elseif w.kind == 3 then
+			z = id
+		end
+	end
+	local dr, dy = m.open(r.client, doc), m.open(r.client, another)
+	run(r)
+	for _, cells in a.out do
+		hear(r, cells)
+	end
+	clock += 1
+	local where = codec.writer()
+	codec.put(where, derive(""))
+	codec.put_bytes(where, "outline")
+	codec.put_u8(where, 3)
+	codec.put(where, z .. at .. ZERO .. string.rep("\0", 12))
+	local w = codec.writer()
+	codec.put_u8(w, 3)
+	codec.put(w, x)
+	codec.put_u8(w, 255)
+	codec.put(w, string.pack(">I4I2I2", math.floor(clock * 1000) // 65536, math.floor(clock * 1000) % 65536, 1) .. string.rep("\1", 8))
+	codec.put_bytes(w, codec.string(where))
+	hear(r, codec.string(w))
+	run(r)
+	local function names(): string
+		local out = {}
+		for _, n in dr.state().outline do
+			table.insert(out, n.name)
+		end
+		return table.concat(out, " ")
+	end
+	assert(names() == "x", `x is back, z being in another document: {names()}`)
+	_G.DBG = true
+	holding = true
+	dy.update(function(d)
+		table.remove(d.outline, 1)
+	end)
+	run(r)
+	holding = false
+	local seqs = {}
+	for _, h in held_writes do
+		table.insert(seqs, h.seq)
+	end
+	held_writes = {}
+	assert(#seqs > 0 and #dy.state().outline == 0, "r deletes z")
+	ack(r, seqs[#seqs], seqs)
+	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model once r's delete of z is refused: {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
+	assert(names() == "x", `x stays back once r's delete of z is refused: {names()}`)
+	dy.stop()
+	run(r)
+	assert(r.client.rows[z] == nil, "z is let go of once its document is closed")
+	local since = #a.out
+	da.update(function(d)
+		table.insert(d.outline, { name = "y", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	for k = since + 1, #a.out do
+		hear(r, a.out[k])
+	end
+	run(r)
+	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model once z is let go of: {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
+	assert(names() == "y x", `x stays back once z is let go of: {names()}`)
 	da.stop()
 	dz.stop()
 	dr.stop()

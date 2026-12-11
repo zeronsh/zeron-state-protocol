@@ -23,7 +23,7 @@ export interface Peer {
   standing: Map<number, { id: number; lo: string; hi: string }>;
 }
 
-export function peer(random: (n: number) => Uint8Array, now: () => number, told = true): Peer {
+export function peer(random: (n: number) => Uint8Array, now: () => number, told = true, prompt = false): Peer {
   const self: Peer = {
     client: undefined as unknown as Client,
     receive: () => {},
@@ -43,7 +43,12 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
     now,
     random,
     defer: (f) => void self.deferred.push(f),
-    after: () => () => {},
+    after: (_ms, f) => {
+      if (!prompt) return () => {};
+      let live = true;
+      self.deferred.push(() => void (live && f()));
+      return () => void (live = false);
+    },
     connect: (receive) => {
       self.receive = receive;
       let partial = new Uint8Array(0);

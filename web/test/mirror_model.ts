@@ -663,6 +663,66 @@ function cases(): void {
     dr.close();
   }
 
+  {
+    const a = peer(bytes, () => clock * 1000), r = peer(bytes, () => clock * 1000, true, true);
+    r.partial = true;
+    const another = { scope: 1, name: "another", schema: Board };
+    const da = m.open(a.client, doc), dz = m.open(a.client, another);
+    run(a);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    void da.update((d) => void d.outline.push(node("x")));
+    run(a);
+    void dz.update((d) => void d.outline.push(node("z")));
+    run(a);
+    let x = "", z = "", at = "";
+    for (const [id, w] of wheres(a.client)) {
+      if (w.kind === 3 && w.owner === derive("")) [x, at] = [id, w.marker];
+      else if (w.kind === 3) z = id;
+    }
+    const dr = m.open(r.client, doc), dy = m.open(r.client, another);
+    run(r);
+    for (const cells of a.out) hear(r, cells);
+    clock += 1;
+    const where = codec.writer();
+    codec.putBinary(where, derive(""));
+    codec.putBytes(where, utf8.encode("outline"));
+    codec.putU8(where, 3);
+    codec.putBinary(where, z + at + ZERO + "\0".repeat(12));
+    const ms = Math.floor(clock * 1000);
+    const w = codec.writer();
+    codec.putU8(w, 3);
+    codec.putBinary(w, x);
+    codec.putU8(w, 255);
+    codec.putBinary(w, codec.u32Binary(Math.floor(ms / 65536)) + String.fromCharCode((ms % 65536) >> 8, ms % 256, 0, 1) + "\x01".repeat(8));
+    codec.putBytes(w, codec.written(where).slice());
+    hear(r, codec.written(w).slice());
+    run(r);
+    const shown = () => dr.state.outline.map((n) => n.name).join(" ");
+    must(shown() === "x", `x is back, z being in another document: ${shown()}`);
+    r.holding = true;
+    void dy.update((d) => void d.outline.splice(0, 1));
+    run(r);
+    r.holding = false;
+    const held = r.held.splice(0);
+    must(held.length > 0 && dy.state.outline.length === 0, "r deletes z");
+    ack(r, held[held.length - 1].seq, held.map((h) => h.seq));
+    must(equal(dr.state, model(r.client, Board)), `the mirror is not the model once r's delete of z is refused: ${show(plain(dr.state.outline))}`);
+    must(shown() === "x", `x stays back once r's delete of z is refused: ${shown()}`);
+    dy.close();
+    run(r);
+    must(!rows(r.client).has(z), "z is let go of once its document is closed");
+    const since = a.out.length;
+    void da.update((d) => void d.outline.push(node("y")));
+    run(a);
+    for (let k = since; k < a.out.length; k++) hear(r, a.out[k]);
+    run(r);
+    must(equal(dr.state, model(r.client, Board)), `the mirror is not the model once z is let go of: ${show(plain(dr.state.outline))}`);
+    must(shown() === "y x", `x stays back once z is let go of: ${shown()}`);
+    da.close();
+    dz.close();
+    dr.close();
+  }
+
   for (const confirmed of [false, true]) {
     const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
     a.answerWatches = b.answerWatches = confirmed;
