@@ -1037,13 +1037,30 @@ a_last_part_taken_again_joins_onto_what_came :: proc(t: ^testing.T) {
 
 @(test)
 what_a_relay_holds_of_an_uploader_falls_back_after_a_long_frame :: proc(t: ^testing.T) {
+	when MAX_COMMIT < 16 * (60 << 10) + (64 << 10) {
+		return
+	}
 	state := seeded(131)
 	context.random_generator = rand.default_random_generator(&state)
 	m: Marked_Sim
 	marked_sim(t, &m)
 	defer sim_destroy(&m.s)
 	a := m.s.nodes[0]
-	sim_put_big(&m.s, a, 7, 1, MAX_OPEN)
+	{
+		m.s.now += 3
+		a.node.now = sim_now(&m.s, a)
+		cells := make([dynamic]Cell, context.temp_allocator)
+		for k in 0 ..< 16 {
+			place := make([]byte, 24, context.temp_allocator)
+			put_u64(place[:], 1 << 32 | 7)
+			put_u64(place[8:], 7)
+			put_u64(place[16:], u64(k))
+			id := node_id(&a.node, 1)
+			append(&cells, Cell{id, PLACE, .Place, node_stamp(&a.node), place}, Cell{id, DATA, .Value, node_stamp(&a.node), make([]byte, 60 << 10, context.temp_allocator)})
+		}
+		testing.expect(t, node_write(&a.node, cells[:]))
+		free_all(context.temp_allocator)
+	}
 	step :: proc(t: ^testing.T, m: ^Marked_Sim) {
 		w := make([dynamic]byte, context.temp_allocator)
 		marked_hand(m.to_a, &w)
@@ -1071,14 +1088,14 @@ what_a_relay_holds_of_an_uploader_falls_back_after_a_long_frame :: proc(t: ^test
 		}
 		step(t, &m)
 		sent := int(m.to_a.took - from)
-		if sent < MAX_OPEN {
+		if sent < 16 * (60 << 10) {
 			most_during = max(most_during, cap(m.to_a.input))
-		} else if sent > MAX_OPEN + (64 << 10) && round < 300 {
+		} else if sent > 16 * (60 << 10) + (64 << 10) && round < 300 {
 			most_after = max(most_after, session_cost(m.to_a))
 			busy += 1 if len(m.to_a.input) > 0 else 0
 		}
 	}
-	testing.expectf(t, most_during >= MAX_OPEN && busy > 200 && !m.to_a.closing, "the long frame was held in %d at most; the uploader had a frame begun in %d rounds after it; it closed: %v", most_during, busy, m.to_a.closing)
+	testing.expectf(t, most_during >= 16 * (60 << 10) && busy > 200 && !m.to_a.closing, "the long frame was held in %d at most; the uploader had a frame begun in %d rounds after it; it closed: %v", most_during, busy, m.to_a.closing)
 	testing.expectf(t, most_after <= 2 * (64 << 10) + INPUT_SLACK, "a relay charged an uploader %d while it went on uploading after its long frame", most_after)
 }
 

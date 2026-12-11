@@ -23,7 +23,7 @@ odin-release | lint | pre-push) ;;
 	;;
 esac
 STRICT="$FLAGS -collection:pkg=.opm/pkg"
-SIZED=zsp.review_little_room_whatever_quiet,zsp.review_little_room_pack_before_extent,zsp.review_little_room_small_writes_no_checkpoint
+SIZED=zsp.review_little_room_whatever_quiet,zsp.review_little_room_pack_before_extent,zsp.review_little_room_small_writes_no_checkpoint,zsp.what_a_relay_holds_of_an_uploader_falls_back_after_a_long_frame
 TESTING="-define:ZSP_CALL_ALIVE=1000"
 SMALL="-define:ZSP_SEGMENT=262144 -define:ZSP_LOOSE=12 -define:ZSP_ALIKE=3 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1 -define:ZSP_EXTENT=131072 -define:ZSP_LOG_BLOCK=16384 -define:ZSP_LOCAL_KEEP=0"
 ROLL="-define:ZSP_SEGMENT=65536"
