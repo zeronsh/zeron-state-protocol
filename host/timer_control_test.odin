@@ -69,22 +69,3 @@ when ODIN_OS != .Linux {
 	}
 }
 
-@(private)
-Busy :: struct {
-	began: time.Tick,
-	cpu:   time.Duration,
-}
-
-@(private)
-busy_begin :: proc() -> Busy {
-	return {cpu = thread_cpu(), began = time.tick_now()}
-}
-
-@(private)
-busy_put_off :: proc(b: Busy) -> time.Duration {
-	when ODIN_OS == .Darwin {
-		return max(time.tick_since(b.began) - (thread_cpu() - b.cpu), 0)
-	} else {
-		return 0
-	}
-}
