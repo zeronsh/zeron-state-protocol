@@ -238,6 +238,7 @@ export interface Stored {
   pages: number;
   version: number;
   dead: boolean;
+  buried: boolean;
   authors: Map<string, Device> | undefined;
   texts: Map<number, text.Text> | undefined;
   held: Map<number, number> | undefined;
@@ -399,6 +400,7 @@ function newRow(id: string): Stored {
     pages: 0,
     version: ++versions,
     dead: false,
+    buried: false,
     authors: undefined,
     texts: undefined,
     held: undefined,
@@ -760,6 +762,7 @@ export class Client {
   #rows = new Map<string, Stored>();
   #takenBack = new Map<string, number>();
   #unburied = new Map<string, number>();
+  #buried = new Set<string>();
   #takes = 0;
   #windows = new Map<string, Win>();
   #pages = new Map<number, Page>();
@@ -1959,6 +1962,10 @@ export class Client {
       const n = (c.charCodeAt(7) << 8) | c.charCodeAt(8);
       if (time > this.#clockMs || (time === this.#clockMs && n > this.#clockN)) (this.#clockMs = time), (this.#clockN = n);
       if (saying) this.#said(id, c.slice(1, 17));
+      if (tag % 64 === GRAVE) {
+        row.buried = true;
+        if (this.#unacked.has(id)) this.#buried.add(id);
+      }
       if (author === undefined && !row.dead && !row.texts && tag % 64 !== GRAVE && slotOf(row, slot) === undefined) {
         setSlot(row, slot, c);
         row.version = ++versions;
@@ -2727,12 +2734,13 @@ export class Client {
     written(body, (id, kind, slot, stamp) => {
       ids.add(id);
       this.#takenBack.set(id, take);
-      if (kind === GRAVE) this.#unburied.set(id, take);
       const row = this.#rows.get(id);
+      const buried = this.#buried.has(id) || row?.buried === true;
+      if (kind === GRAVE && !buried) this.#unburied.set(id, take);
       if (!row) return;
       touched.add(row);
       if (kind === GRAVE) {
-        row.dead = false;
+        if (!buried) row.dead = false;
         return;
       }
       const v = slotOf(row, slot);
@@ -2790,7 +2798,7 @@ export class Client {
     for (const id of p.rows) {
       const n = this.#unacked.get(id)! - 1;
       if (n > 0) this.#unacked.set(id, n);
-      else this.#unacked.delete(id);
+      else this.#unacked.delete(id), this.#buried.delete(id);
       const row = this.#rows.get(id);
       if (n === 0 && row && row.pages === 0 && !row.held) this.#rows.delete(id);
     }

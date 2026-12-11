@@ -112,6 +112,7 @@ type Stored = {
 	pages: number,
 	version: number,
 	dead: true?,
+	buried: true?,
 	authors: { [string]: Device }?,
 	texts: { [number]: text.Text }?,
 	held: { [number]: number }?,
@@ -421,6 +422,7 @@ local function new_client(host: Host, on_device: boolean?)
 		rows = {} :: { [string]: Stored },
 		taken_back = {} :: { [string]: number },
 		unburied = {} :: { [string]: number },
+		buried = {} :: { [string]: boolean },
 		takes = 0,
 		windows = {} :: { [string]: Window },
 		pages = {} :: { [number]: Page },
@@ -2156,6 +2158,12 @@ function Client._read_cells(self: Client, r: codec.Reader, touched: { [Stored]: 
 			self:_said(id, string.sub(c, 2, 17))
 		end
 		local into = row :: Stored
+		if tag % 64 == GRAVE then
+			into.buried = true
+			if self.unacked[id] then
+				self.buried[id] = true
+			end
+		end
 		local slots = into
 		if slots[slot] == nil and not author and not into.dead and not into.texts and tag % 64 ~= GRAVE then
 			slots[slot] = c
@@ -3229,16 +3237,19 @@ function Client._unwrite(self: Client, scope: number, body: string)
 	written(body, function(id, kind, slot, stamp)
 		ids[id] = true
 		self.taken_back[id] = take
-		if kind == GRAVE then
+		local row = self.rows[id]
+		local buried = self.buried[id] or (row ~= nil and row.buried == true)
+		if kind == GRAVE and not buried then
 			self.unburied[id] = take
 		end
-		local row = self.rows[id]
 		if not row then
 			return
 		end
 		touched[row] = true
 		if kind == GRAVE then
-			row.dead = nil
+			if not buried then
+				row.dead = nil
+			end
 			return
 		end
 		local v = row[slot]
@@ -3366,6 +3377,9 @@ function Client._settle(self: Client, p: Pending)
 	for _, id in p.rows do
 		local n = self.unacked[id] - 1
 		self.unacked[id] = if n > 0 then n else nil
+		if n == 0 then
+			self.buried[id] = nil
+		end
 		local row = self.rows[id]
 		if n == 0 and row and row.pages == 0 and not row.held then
 			self.rows[id] = nil

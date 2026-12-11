@@ -2154,7 +2154,8 @@ do
 	dc.stop()
 end
 
-for _, confirmed in { false, true } do
+for run_of = 1, 4 do
+	local confirmed, early = run_of % 2 == 0, run_of > 2
 	local a, b, c = peer(), peer(), peer()
 	for _, x in { a, b, c } do
 		x.relayed, x.partial = confirmed, true
@@ -2181,15 +2182,42 @@ for _, confirmed in { false, true } do
 	end)
 	run(c)
 	ack(c, c.client.seq, {})
+	if early then
+		for k = sc + 1, #c.out do
+			hear(a, c.out[k])
+		end
+		sc = #c.out
+		run(a)
+		assert(#da.state().outline == 1 and #da.state().outline[1].children == 1, `a sees x in p: {show(da.state().outline)}`)
+	end
 	holding = true
-	da.update(function(d)
-		table.remove(d.outline, 1)
-	end)
-	run(a)
+	if early then
+		da.update(function(d)
+			table.insert(d.outline, { name = "p2", children = {}, marks = {}, look = {} })
+		end)
+		run(a)
+		da.update(function(d)
+			table.insert(d.outline[2].children, table.remove(d.outline, 1))
+		end)
+		run(a)
+		da.update(function(d)
+			table.remove(d.outline, 1)
+		end)
+		run(a)
+	else
+		da.update(function(d)
+			table.remove(d.outline, 1)
+		end)
+		run(a)
+	end
 	holding = false
-	local w1 = held_writes[1]
+	local held = held_writes
 	held_writes = {}
-	assert(w1 and not held_writes[1], "one write")
+	assert(#held == if early then 3 else 1, "the writes held")
+	local refused = {}
+	for _, h in held do
+		table.insert(refused, h.seq)
+	end
 	clock += 1
 	db.update(function(d)
 		table.remove(d.outline, 1)
@@ -2199,7 +2227,7 @@ for _, confirmed in { false, true } do
 	for k = sb + 1, #b.out do
 		hear(a, b.out[k])
 	end
-	ack(a, w1.seq, { w1.seq })
+	ack(a, held[#held].seq, refused)
 	for k = sc + 1, #c.out do
 		hear(a, c.out[k])
 	end

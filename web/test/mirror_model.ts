@@ -851,7 +851,7 @@ function cases(): void {
     for (const d of [da, db, dc]) d.close();
   }
 
-  for (const confirmed of [false, true]) {
+  for (const [confirmed, early] of [[false, false], [true, false], [false, true], [true, true]]) {
     const [a, b, c] = [0, 1, 2].map(() => peer(bytes, () => clock * 1000));
     for (const x of [a, b, c]) [x.answerWatches, x.partial] = [confirmed, true];
     const [da, db, dc] = [a, b, c].map((x) => m.open(x.client, doc));
@@ -868,19 +868,32 @@ function cases(): void {
     };
     own(a, da, (d) => void d.outline.push(node("p"), node("x")));
     for (const cells of a.out) hear(b, cells), hear(c, cells);
-    const sb = b.out.length, sc = c.out.length;
+    const sb = b.out.length;
+    let sc = c.out.length;
     clock += 1;
     own(c, dc, (d) => void d.outline[0].children.push(d.outline.splice(1, 1)[0]));
+    if (early) {
+      for (let k = sc; k < c.out.length; k++) hear(a, c.out[k]);
+      sc = c.out.length;
+      run(a);
+      must(da.state.outline.length === 1 && da.state.outline[0].children.length === 1, `a sees x in p: ${show(plain(da.state.outline))}`);
+    }
     a.holding = true;
+    if (early) {
+      void da.update((d) => void d.outline.push(node("p2")));
+      run(a);
+      void da.update((d) => void d.outline[1].children.push(d.outline.splice(0, 1)[0]));
+      run(a);
+    }
     void da.update((d) => void d.outline.splice(0, 1));
     run(a);
     a.holding = false;
-    const [w1] = a.held.splice(0);
-    must(w1, "one write");
+    const held = a.held.splice(0);
+    must(held.length === (early ? 3 : 1), "the writes held");
     clock += 1;
     own(b, db, (d) => void d.outline.splice(0, 1));
     for (let k = sb; k < b.out.length; k++) hear(a, b.out[k]);
-    ack(a, w1.seq, [w1.seq]);
+    ack(a, held[held.length - 1].seq, held.map((h) => h.seq));
     for (let k = sc; k < c.out.length; k++) hear(a, c.out[k]);
     run(a);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once a's delete of p is refused and b's is not: ${show(plain(da.state.outline))}`);
