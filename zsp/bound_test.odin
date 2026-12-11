@@ -150,7 +150,8 @@ test_first :: proc(bytes: []byte, seed: Key32) -> []byte {
 	append(&w, ..space[:])
 	write_bytes(&w, read_bytes(&rd))
 	serial := read_varint(&rd)
-	write_varint(&w, serial_term(serial) << TERM_SHIFT | (serial_base(serial) + (serial >> COUNT_SHIFT & (1 << (BASE_SHIFT - COUNT_SHIFT) - 1))) << FIRST_COUNT_SHIFT | serial & (1 << COUNT_SHIFT - 1))
+	base := read_varint(&rd)
+	write_varint(&w, serial_term(serial) << TERM_SHIFT | (base + serial_count(serial)) << FIRST_COUNT_SHIFT | serial & (1 << COUNT_SHIFT - 1))
 	scopes := read_varint(&rd)
 	write_varint(&w, scopes)
 	for _ in 0 ..< scopes {
@@ -1359,7 +1360,7 @@ only_the_signer_of_a_first_roster_renews_it_once_it_has_compared :: proc(t: ^tes
 	for x in s.nodes {
 		testing.expect_value(t, x.node.roster.serial, b.node.roster.serial)
 	}
-	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && serial_base(b.node.roster.serial) == serial_base(held))
+	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && b.node.roster.base == serial_count(held))
 }
 
 @(test)
@@ -1373,7 +1374,7 @@ a_stale_admin_cannot_undo_a_revocation :: proc(t: ^testing.T) {
 	for i in 0 ..< 3 {
 		sim_link(&s, i, 3)
 	}
-	a, b, c, relay := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3]
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
 	a.keys.root = s.root
 	first :: proc(s: ^Sim, a, c: ^Sim_Node, rights: Rights) -> bool {
 		d := node_draft(&a.node)
@@ -1401,16 +1402,334 @@ a_stale_admin_cannot_undo_a_revocation :: proc(t: ^testing.T) {
 	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && b.node.roster.serial > ended)
 	sim_link(&s, 1, 3)
 	sim_settle(&s)
-	for x in ([]^Sim_Node{a, c, relay}) {
-		testing.expect_value(t, x.node.roster.serial, ended)
+	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && b.node.roster.base >= serial_count(ended) && b.node.roster.serial > bytes_serial(bytes))
+	for x in s.nodes {
+		testing.expect_value(t, x.node.roster.serial, b.node.roster.serial)
+		testing.expect(t, !author_allowed(&x.node.roster, me, 2, max(u64) - 1))
+		testing.expect(t, x.node.lost.serial == 0)
 	}
+	testing.expect(t, !node_renew(&a.node))
+	sim_check(&s)
+}
+
+@(test)
+an_admin_on_a_stale_first_roster_cannot_drop_a_revocation :: proc(t: ^testing.T) {
+	state := seeded(9621)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64, first = true)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	for i in 0 ..< 3 {
+		sim_link(&s, i, 3)
+	}
+	sim_settle(&s)
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	a.keys.root = s.root
+	sim_cut(&s, bound_link(&s, 1, 3))
+	sim_cut(&s, bound_link(&s, 2, 3))
+	bound_tick(&s, 1000)
+	d := node_draft(&a.node)
+	draft_revoke(&d, c.keys.device, 2)
+	signed, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	legacy := test_first(signed, s.root)
+	defer delete(legacy)
+	testing.expect(t, ok && node_adopt(&a.node, legacy))
+	sim_settle(&s)
+	revoked := a.node.roster.serial
+	testing.expect(t, revoked & SERIAL_R2 == 0 && s.nodes[3].node.roster.serial == revoked)
+	e := node_draft(&b.node)
+	scope := draft_scope(&e, {.Signed})
+	bytes, made := roster_sign(&b.keys, nil, &e, context.temp_allocator)
+	testing.expect(t, made && node_adopt(&b.node, bytes))
+	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && b.node.roster.base < serial_count(revoked))
+	testing.expect(t, !node_adopt(&s.nodes[3].node, bytes) && !node_adopt(&a.node, bytes))
+	sim_link(&s, 1, 3)
+	sim_link(&s, 1, 2)
+	sim_settle(&s)
+	testing.expect(t, roster_scope(&b.node.roster, scope) != nil)
+	row := bound_put(&s, b, "secret after c was revoked")
+	sim_settle(&s)
+	for x in s.nodes {
+		testing.expect_value(t, x.node.roster.serial, b.node.roster.serial)
+		m := roster_member(&x.node.roster, c.keys.device)
+		testing.expect(t, m != nil && member_rights(m, 2) == {})
+	}
+	testing.expect(t, b.node.roster.base >= serial_count(revoked))
+	held := bound_value(a, row)
+	testing.expect(t, held.stamp != {} && cell_open(&a.keys, &a.node.roster, &held))
+	for h in bound_held(c, row) {
+		h := h
+		testing.expect(t, !cell_open(&c.keys, &c.node.roster, &h))
+	}
+	testing.expect_value(t, census(&b.node.store, shelved = true, reader = a), census(&a.node.store, shelved = true, reader = a))
+}
+
+@(private)
+stale_first_world :: proc(s: ^Sim, apart: []int) -> (revoked: u64) {
+	t := s.t
+	sim_level(s)
+	for i in 0 ..< 4 {
+		sim_link(s, i, 4)
+	}
+	sim_settle(s)
+	a, v := s.nodes[0], s.nodes[3]
+	a.keys.root = s.root
+	#reverse for l, i in s.links {
+		if slice.contains(apart, l.an) || slice.contains(apart, l.bn) {
+			sim_cut(s, i)
+		}
+	}
+	bound_tick(s, 1000)
+	d := node_draft(&a.node)
+	draft_grant(&d, v.keys.device, v.keys.signer, 2, {.Read})
+	signed, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	legacy := test_first(signed, s.root)
+	defer delete(legacy)
+	testing.expect(t, ok && node_adopt(&a.node, legacy))
+	sim_settle(s)
+	revoked = a.node.roster.serial
+	testing.expect(t, revoked & SERIAL_R2 == 0 && v.node.roster.serial == revoked && s.nodes[4].node.roster.serial == revoked)
+	return
+}
+
+@(private)
+stale_govern :: proc(s: ^Sim, x: ^Sim_Node, root: Maybe(Key32), times := 1) {
+	for i in 0 ..< times {
+		bound_tick(s, 10)
+		d := node_draft(&x.node)
+		draft_grant(&d, s.nodes[3].keys.device, s.nodes[3].keys.signer, 1, {.Read, .Write} if i % 2 == 0 else {.Read, .Write, .Call})
+		bytes, ok := roster_sign(&x.keys, root, &d, context.temp_allocator)
+		testing.expect(s.t, ok && node_adopt(&x.node, bytes))
+	}
+}
+
+@(private)
+stale_converged :: proc(s: ^Sim, revoked: u64, apart := -1) {
+	t := s.t
+	want: u64
+	for x, i in s.nodes {
+		if i == apart {
+			continue
+		}
+		want = x.node.roster.serial if want == 0 else want
+		testing.expect_value(t, x.node.roster.serial, want)
+		testing.expect(t, x.node.roster.serial & SERIAL_R2 != 0 && x.node.roster.base >= serial_count(revoked) && x.node.lost.serial == 0)
+		m := roster_member(&x.node.roster, s.nodes[3].keys.device)
+		testing.expect(t, m != nil && .Write not_in member_rights(m, 2))
+	}
+}
+
+@(test)
+two_admins_on_stale_first_rosters_keep_a_revocation :: proc(t: ^testing.T) {
+	state := seeded(9631)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 4, 0, 1, 64, first = true)
+	defer sim_destroy(&s)
+	b, c := s.nodes[1], s.nodes[2]
+	c.keys.root = s.root
+	revoked := stale_first_world(&s, {1, 2})
+	stale_govern(&s, b, nil)
+	stale_govern(&s, c, s.root)
+	testing.expect(t, b.node.roster.serial != c.node.roster.serial && b.node.roster.base < serial_count(revoked) && c.node.roster.base < serial_count(revoked))
+	sim_link(&s, 1, 4)
+	sim_link(&s, 2, 4)
+	sim_settle(&s)
+	stale_converged(&s, revoked)
+	sim_check(&s)
+}
+
+@(test)
+a_revocation_holds_though_its_signer_never_returns :: proc(t: ^testing.T) {
+	state := seeded(9641)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 4, 0, 1, 64, first = true)
+	defer sim_destroy(&s)
+	a, b := s.nodes[0], s.nodes[1]
+	revoked := stale_first_world(&s, {1})
+	sim_cut(&s, bound_link(&s, 0, 4))
+	for x in s.nodes {
+		testing.expect(t, !node_renew(&x.node))
+	}
+	stale_govern(&s, b, nil)
+	sim_link(&s, 1, 4)
+	sim_settle(&s)
+	testing.expect_value(t, a.node.roster.serial, revoked)
+	stale_converged(&s, revoked, apart = 0)
+}
+
+@(test)
+a_merge_that_loses_to_a_busier_roster_is_made_again :: proc(t: ^testing.T) {
+	state := seeded(9651)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 4, 0, 1, 64, first = true)
+	defer sim_destroy(&s)
+	b, c := s.nodes[1], s.nodes[2]
+	c.keys.root = s.root
+	revoked := stale_first_world(&s, {1, 2})
+	stale_govern(&s, b, nil)
+	sim_link(&s, 1, 4)
+	sim_settle(&s)
+	merged := b.node.roster.serial
+	testing.expect(t, b.node.roster.base >= serial_count(revoked) && s.nodes[4].node.roster.serial == merged)
+	stale_govern(&s, c, s.root, 6)
+	testing.expect(t, c.node.roster.serial > merged && c.node.roster.base < serial_count(revoked))
+	sim_link(&s, 2, 4)
+	sim_settle(&s)
+	stale_converged(&s, revoked)
+	sim_check(&s)
+}
+
+@(test)
+a_member_a_first_roster_revokes_loses_every_scope_in_the_merge :: proc(t: ^testing.T) {
+	state := seeded(9661)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64, first = true)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	d := node_draft(&a.node)
+	draft_revoke(&d, c.keys.device)
+	signed, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	legacy := test_first(signed, s.root)
+	defer delete(legacy)
+	first, sound := roster_parse(legacy, s.space, nil)
+	defer roster_destroy(&first)
+	testing.expect(t, ok && sound && !member_active(roster_member(&first, c.keys.device)))
+	e := node_draft(&b.node)
+	scope := draft_scope(&e, {.Signed})
+	draft_grant(&e, c.keys.device, c.keys.signer, scope, {.Read, .Write})
+	bytes, made := roster_sign(&b.keys, nil, &e, context.temp_allocator)
+	testing.expect(t, made && node_adopt(&b.node, bytes))
+	m := node_draft(&b.node)
+	testing.expect(t, draft_restrict(&m, &first))
+	for x in m.members {
+		if x.device == c.keys.device {
+			x := x
+			testing.expect(t, !member_active(&x) && member_rights(&x, scope) == {} && member_rights(&x, 1) == {})
+		}
+	}
+	for z in m.scopes {
+		testing.expect(t, z.rotate || z.id == scope && !z.known)
+	}
+}
+
+@(test)
+a_new_charter_signed_in_the_first_version_is_merged_on_top :: proc(t: ^testing.T) {
+	state := seeded(9671)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 4, 0, 1, 64, first = true)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	for i in 0 ..< 4 {
+		sim_link(&s, i, 4)
+	}
+	sim_settle(&s)
+	a, b, c, v := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3]
+	a.keys.root = s.root
+	sim_cut(&s, bound_link(&s, 1, 4))
+	bound_tick(&s, 1000)
+	d := node_draft(&a.node)
+	draft_grant(&d, v.keys.device, v.keys.signer, 2, {.Read})
+	for &m in d.members {
+		if m.device == c.keys.device {
+			m.admin = true
+		}
+	}
+	signed, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	legacy := test_first(signed, s.root)
+	defer delete(legacy)
+	testing.expect(t, ok && node_adopt(&a.node, legacy))
+	sim_settle(&s)
+	chartered := a.node.roster.term
+	testing.expect(t, chartered > b.node.roster.term && keyring_rules(&c.keys, &c.node.roster) && a.node.roster.serial & SERIAL_R2 == 0)
+	stale_govern(&s, b, nil)
+	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && b.node.roster.term < chartered)
+	sim_link(&s, 1, 4)
+	sim_settle(&s)
+	for x in s.nodes {
+		testing.expect_value(t, x.node.roster.serial, b.node.roster.serial)
+		testing.expect(t, x.node.roster.serial & SERIAL_R2 != 0 && x.node.roster.term == chartered && x.node.lost.serial == 0)
+		testing.expect(t, slice.contains(x.node.roster.admins, c.keys.signer))
+		m := roster_member(&x.node.roster, v.keys.device)
+		testing.expect(t, m != nil && .Write not_in member_rights(m, 2))
+	}
+	sim_check(&s)
+}
+
+@(test)
+an_owner_begins_a_term_when_its_count_runs_out :: proc(t: ^testing.T) {
+	state := seeded(9681)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 2, 0, 0, 64)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	a, b := s.nodes[0], s.nodes[1]
+	held := a.node.roster.serial
+	testing.expect(t, held & SERIAL_R2 != 0)
+	d := node_draft(&a.node)
+	d.last = held & ~(COUNT_MOST << COUNT_SHIFT) | COUNT_MOST << COUNT_SHIFT
+	_, fault := roster_sign_fault(&b.keys, nil, &d, context.temp_allocator)
+	testing.expect_value(t, fault, Sign_Fault.Serial_Exhausted)
+	d = node_draft(&a.node)
+	d.last = held & ~(COUNT_MOST << COUNT_SHIFT) | COUNT_MOST << COUNT_SHIFT
+	bytes, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	l, sound := roster_lineage(bytes, s.space)
+	testing.expect(t, ok && sound && serial_term(l.serial) == serial_term(held) + 1 && serial_count(l.serial) == 1)
+	d = node_draft(&a.node)
+	d.last = held & ~(COUNT_MOST << COUNT_SHIFT) | (COUNT_MOST - 1) << COUNT_SHIFT
+	most, signed := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	m, read := roster_lineage(most, s.space)
+	testing.expect(t, signed && read && serial_term(m.serial) == serial_term(held) && serial_count(m.serial) == COUNT_MOST)
+	testing.expect(t, node_adopt(&a.node, bytes) && node_adopt(&b.node, bytes))
+}
+
+@(test)
+a_first_roster_of_any_count_is_renewed :: proc(t: ^testing.T) {
+	state := seeded(9691)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 2, 0, 1, 64, first = true)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	a := s.nodes[0]
+	a.keys.root = s.root
+	d := node_draft(&a.node)
+	d.absorb = 1 << 22
+	signed, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	testing.expect(t, ok)
+	if !ok {
+		return
+	}
+	legacy := test_first(signed, s.root)
+	defer delete(legacy)
+	testing.expect(t, ok && node_adopt(&a.node, legacy))
+	for i in 0 ..< 2 {
+		sim_link(&s, i, 2)
+	}
+	sim_settle(&s)
+	count := serial_count(a.node.roster.serial)
+	testing.expect(t, count > 4096 && a.node.roster.serial & SERIAL_R2 == 0)
 	testing.expect(t, node_renew(&a.node))
 	sim_settle(&s)
 	for x in s.nodes {
 		testing.expect_value(t, x.node.roster.serial, a.node.roster.serial)
-		testing.expect(t, !author_allowed(&x.node.roster, me, 2, max(u64) - 1))
+		testing.expect(t, x.node.roster.serial & SERIAL_R2 != 0 && x.node.roster.base == count)
 	}
-	sim_check(&s)
+}
+
+@(private)
+bytes_serial :: proc(bytes: []byte) -> u64 {
+	rd := Reader{buf = bytes}
+	_ = read_take(&rd, 6 + 32)
+	_ = read_bytes(&rd)
+	return read_varint(&rd)
 }
 
 @(private = "file")
@@ -2007,19 +2326,19 @@ a_revocation_left_unbounded_is_not_taken :: proc(t: ^testing.T) {
 	sim_init(t, &s, 3, 0, 1, 64)
 	defer sim_destroy(&s)
 	bound_world(&s)
-	a, c := s.nodes[0], s.nodes[2]
+	b, c := s.nodes[1], s.nodes[2]
 	row := bound_put(&s, c, "kept")
 	sim_settle(&s)
 	bound_tick(&s, 1000)
-	ui := session_open(&a.node, .Open, false)
+	ui := session_open(&b.node, .Open, false)
 	defer session_close(ui)
-	before := a.node.roster.serial
-	d := draft_from(&a.node.roster, a.node.now << 16)
+	before := b.node.roster.serial
+	d := draft_from(&b.node.roster, b.node.now << 16)
 	draft_grant(&d, c.keys.device, c.keys.signer, 2, {.Read})
-	d.last = serial_term(before) << TERM_SHIFT | SERIAL_R2 | (1 << (TERM_SHIFT - COUNT_SHIFT - 1) - 2) << COUNT_SHIFT
-	stuck, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	d.last = serial_term(before) << TERM_SHIFT | SERIAL_R2 | (COUNT_MOST - 1) << COUNT_SHIFT
+	stuck, ok := roster_sign(&b.keys, nil, &d, context.temp_allocator)
 	testing.expect(t, ok)
-	r, sound := roster_parse(stuck, s.space, &a.node.roster)
+	r, sound := roster_parse(stuck, s.space, &b.node.roster)
 	testing.expect(t, sound)
 	if sound {
 		ended := false
@@ -2029,28 +2348,28 @@ a_revocation_left_unbounded_is_not_taken :: proc(t: ^testing.T) {
 		testing.expect(t, ended)
 		roster_destroy(&r)
 	}
-	_, completes := node_complete(&a.node, stuck)
+	_, completes := node_complete(&b.node, stuck)
 	testing.expect(t, !completes)
 	rd := Reader{buf = stuck}
 	testing.expect_value(t, on_roster(ui, &rd), Fault.None)
-	testing.expect_value(t, a.node.roster.serial, before)
+	testing.expect_value(t, b.node.roster.serial, before)
 	sim_settle(&s)
 	for x in s.nodes {
 		testing.expect_value(t, x.node.roster.serial, before)
 		testing.expect_value(t, len(bound_held(x, row)), 2)
 	}
-	plain := draft_from(&a.node.roster, a.node.now << 16)
+	plain := draft_from(&b.node.roster, b.node.now << 16)
 	draft_grant(&plain, c.keys.device, c.keys.signer, 2, {.Read})
-	unbounded, signed := roster_sign(&a.keys, s.root, &plain, context.temp_allocator)
+	unbounded, signed := roster_sign(&b.keys, nil, &plain, context.temp_allocator)
 	testing.expect(t, signed)
 	rd = Reader{buf = unbounded}
 	testing.expect_value(t, on_roster(ui, &rd), Fault.None)
-	testing.expect(t, a.node.roster.serial > before)
-	g := bound_grant(a, c)
+	testing.expect(t, b.node.roster.serial > before)
+	g := bound_grant(b, c)
 	testing.expect(t, g.until != 0 && len(g.held) > 0)
 	sim_settle(&s)
 	for x in s.nodes {
-		testing.expect_value(t, x.node.roster.serial, a.node.roster.serial)
+		testing.expect_value(t, x.node.roster.serial, b.node.roster.serial)
 		testing.expect_value(t, len(bound_held(x, row)), 2)
 	}
 	sim_check(&s)
@@ -2464,6 +2783,7 @@ sim_bounds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_
 		{
 			if upgraded {
 				sim_chaos(&s, 200)
+				sim_stale_first(&s, seed % 4 == 3)
 			}
 			x := s.nodes[0]
 			d := node_draft(&x.node)
@@ -2548,6 +2868,58 @@ sim_bounds :: proc(t: ^testing.T, lazy: Sim_Storage, first := #config(ZSP_FIRST_
 		}
 	}
 }
+
+@(private)
+sim_relink :: proc(s: ^Sim, direct: bool, apart := -1) {
+	for i in 0 ..< len(s.nodes) {
+		for j in 0 ..< len(s.nodes) {
+			if i != apart && j != apart && !s.nodes[i].relay && (s.nodes[j].relay || (direct && s.nodes[j].full && i != j)) {
+				sim_link(s, i, j)
+			}
+		}
+	}
+}
+
+@(private)
+sim_stale_first :: proc(s: ^Sim, direct: bool) {
+	t := s.t
+	a, b := s.nodes[0], s.nodes[1]
+	sim_relink(s, direct)
+	sim_settle(s)
+	if a.node.roster.serial & SERIAL_R2 != 0 {
+		return
+	}
+	#reverse for l, i in s.links {
+		if l.an == 1 || l.bn == 1 {
+			sim_cut(s, i)
+		}
+	}
+	victim := s.nodes[2]
+	a.node.now = sim_now(s, a)
+	d := node_draft(&a.node)
+	d.random = sim_random
+	draft_grant(&d, victim.keys.device, victim.keys.signer, 2, {.Read})
+	signed, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	legacy := test_first(signed, s.root)
+	defer delete(legacy)
+	testing.expect(t, ok && node_adopt(&a.node, legacy))
+	sim_relink(s, direct, apart = 1)
+	sim_settle(s)
+	revoked := a.node.roster.serial
+	b.node.now = sim_now(s, b)
+	e := node_draft(&b.node)
+	e.random = sim_random
+	draft_grant(&e, victim.keys.device, victim.keys.signer, 1, {.Read, .Write, .Call})
+	stale, made := roster_sign(&b.keys, nil, &e, context.temp_allocator)
+	testing.expect(t, made && node_adopt(&b.node, stale))
+	sim_relink(s, direct)
+	sim_settle(s)
+	for x in s.nodes {
+		testing.expect_value(t, x.node.roster.serial, b.node.roster.serial)
+		testing.expect(t, x.node.roster.serial & SERIAL_R2 != 0 && x.node.roster.base >= serial_count(revoked) && x.node.lost.serial == 0)
+		m := roster_member(&x.node.roster, victim.keys.device)
+		testing.expect(t, m != nil && .Write not_in member_rights(m, 2))
+	}}
 
 @(test)
 revocation_converges :: proc(t: ^testing.T) {

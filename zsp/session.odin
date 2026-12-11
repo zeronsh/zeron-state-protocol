@@ -63,6 +63,8 @@ Session :: struct {
 	void_told: map[Id][3]u64,
 	void_asked: map[Id]u64,
 	peer_serial: u64,
+	peer_held:   u64,
+	told_lost:   u64,
 	promised:  u64,
 	wait_serial: u64,
 	narrowed:  bool,
@@ -981,16 +983,38 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 		return
 	}
 	if s.peer_serial >= r.serial {
+		send_lineage(s)
 		return
 	}
 	s.peer_serial = r.serial
+	send_roster_bytes(s, r.bytes)
+	send_lineage(s)
+}
+
+@(private)
+send_lineage :: proc(s: ^Session) {
+	n := s.node
+	src := &n.lost if n.lost.serial != 0 else &n.roster if n.roster.serial & SERIAL_R2 == 0 else nil
+	held := max(s.peer_held, s.promised)
+	if src == nil || src.serial == 0 || s.role != .Peer || !s.ready || s.closing || s.told_lost == src.serial || held & SERIAL_R2 == 0 {
+		return
+	}
+	if src.serial & SERIAL_R2 == 0 ? serial_term(src.serial) < serial_term(held) : held <= src.serial {
+		return
+	}
+	s.told_lost = src.serial
+	send_roster_bytes(s, src.bytes)
+}
+
+@(private)
+send_roster_bytes :: proc(s: ^Session, bytes: []byte) {
 	cells_close(s)
 	if roster_later(s, r) {
 		return
 	}
 	if !s.narrowed {
 		at := out_begin(s, .Roster)
-		append(&s.out, ..r.bytes)
+		append(&s.out, ..bytes)
 		frame_end(&s.out, at)
 		s.out_floor = session_made(s)
 		return
@@ -998,7 +1022,7 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 	frame: [dynamic]byte
 	defer delete(frame)
 	at := frame_begin(&frame, .Roster)
-	append(&frame, ..r.bytes)
+	append(&frame, ..bytes)
 	frame_end(&frame, at)
 	out_insert(s, s.narrowed_at, frame[:])
 }
@@ -1090,17 +1114,22 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 		}
 		return .None
 	}
-	serial, ok := roster_claims(bytes, n.space)
+	l, ok := roster_lineage(bytes, n.space)
 	if !ok {
 		return .Malformed
 	}
-	if !s.ready && serial < s.promised {
+	if !s.ready && l.serial < s.promised {
 		return .Malformed
 	}
+	if lineage_newer(node_lineage(n), l) && !node_lose(n, bytes) {
+		return .Malformed
+	}
+	serial := l.serial
+	s.peer_held = max(s.peer_held, serial)
 	took := false
 	if node_staged_is(n, bytes) {
 		s.peer_serial = max(s.peer_serial, serial)
-	} else if serial_follows(node_serial(n), serial) {
+	} else if lineage_follows(node_lineage(n), l) {
 		roster, sound := roster_parse(bytes, n.space, node_newest(n))
 		if !sound {
 			return .Malformed
@@ -1185,9 +1214,11 @@ session_authorize :: proc(s: ^Session) {
 		if node_tracks(n) && s.peer_full {
 			outbox_send(s)
 		}
+		send_lineage(s)
 		return
 	}
 	s.ready = true
+	send_lineage(s)
 	calls_release(s)
 	s.cursor, s.missed = n.events.next, false
 	roots_send(s)
