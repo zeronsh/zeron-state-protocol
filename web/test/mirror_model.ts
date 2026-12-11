@@ -723,6 +723,30 @@ function cases(): void {
     dr.close();
   }
 
+  {
+    const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000, false);
+    const da = m.open(a.client, doc), db = m.open(b.client, doc);
+    run(a);
+    run(b);
+    admit(b);
+    run(b);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    void da.update((d) => void d.outline.push(node("q"), node("x")));
+    run(a);
+    const made = a.out.length;
+    void da.update((d) => void d.outline.push(node("p")));
+    run(a);
+    const skip = a.out.length;
+    void da.update((d) => void d.outline[2].children.push(d.outline.splice(1, 1)[0]));
+    run(a);
+    for (let k = 0; k < a.out.length; k++) if (k < made || k >= skip) hear(b, a.out[k]);
+    const shown = db.state.outline.map((n) => n.name).join(" ");
+    must(equal(db.state, model(b.client, Board)), `the mirror is not the model on a device that opened the document before it was connected: ${show(plain(db.state.outline))}`);
+    must(shown === "q", `x waits for p on a device that opened the document before it was connected: ${shown}`);
+    da.close();
+    db.close();
+  }
+
   for (const confirmed of [false, true]) {
     const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
     a.answerWatches = b.answerWatches = confirmed;

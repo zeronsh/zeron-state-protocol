@@ -1951,6 +1951,45 @@ do
 	dr.stop()
 end
 
+do
+	local a = peer()
+	local b, greet = peer(true)
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	greet()
+	run(b)
+	da.update(function(d)
+		table.insert(d.outline, { name = "q", children = {}, marks = {}, look = {} })
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local made = #a.out
+	da.update(function(d)
+		table.insert(d.outline, { name = "p", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local skip = #a.out
+	da.update(function(d)
+		table.insert(d.outline[3].children, table.remove(d.outline, 2))
+	end)
+	run(a)
+	for k = 1, #a.out do
+		if k <= made or k > skip then
+			hear(b, a.out[k])
+		end
+	end
+	local out = {}
+	for _, n in db.state().outline do
+		table.insert(out, n.name)
+	end
+	assert(equal(db.state(), model(b.client, Board)), `the mirror is not the model on a device that opened the document before it was connected: {show(db.state().outline)}`)
+	assert(table.concat(out, " ") == "q", `x waits for p on a device that opened the document before it was connected: {table.concat(out, " ")}`)
+	da.stop()
+	db.stop()
+end
+
 for _, confirmed in { false, true } do
 	answer_watches = confirmed
 	local a, b = peer(), peer()
