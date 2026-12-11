@@ -534,6 +534,12 @@ function opened<S extends MapSchema<any>>(
   const markersGone = new Set<string>();
   const deadRows = new Set<string>();
   const noNode = new Set<string>();
+  const took = new Map<string, number>();
+  const dug = new Map<string, number>();
+  const fresh = (id: string): boolean => {
+    const n = client.takenBack(id);
+    return n !== undefined && took.get(id) !== n;
+  };
   const cleaning = new Set<string>();
   const stuffed = new Set<string>();
   const filled = (id: string): boolean => {
@@ -743,8 +749,9 @@ function opened<S extends MapSchema<any>>(
         const t = boxes.get(k);
         if (t && t.kind === "tree" && moved(id, t.slot)) markBox(k, true);
       }
-      const taken = row === undefined && client.takenBack(id);
-      if (row) client.takenBack(id, true);
+      const taken = row === undefined && fresh(id);
+      const n = client.takenBack(id);
+      if (row && n !== undefined) took.set(id, n);
       const gone = heldOnly ? row !== undefined && row.dead : !taken && (!row || row.dead);
       if (old && !w && gone) {
         deadRows.add(id);
@@ -1368,7 +1375,7 @@ function opened<S extends MapSchema<any>>(
     const id = row.id;
     const within = ((id.charCodeAt(0) << 24) | (id.charCodeAt(1) << 16) | (id.charCodeAt(2) << 8) | id.charCodeAt(3)) >>> 0 === scope;
     if (within && !wheres.has(id) && (row.dead || (placed(row) && !ours(row)))) noNode.add(id);
-    const back = client.takenBack(id) && !wheres.has(id) && (deadRows.has(id) || noNode.has(id));
+    const back = fresh(id) && !wheres.has(id) && (deadRows.has(id) || noNode.has(id));
     if (back) taken.add(id);
     if (awaited.has(id) || ours(row)) dirtyRows.add(id);
     if ((awaited.has(id) || back) && !soon) {
@@ -1376,7 +1383,10 @@ function opened<S extends MapSchema<any>>(
       client.defer(() => {
         soon = false;
         for (const t of taken) {
-          if (!client.unburied(t) || says(held(t))) continue;
+          const n = client.unburied(t);
+          const up = n !== undefined && dug.get(t) !== n;
+          if (n !== undefined) dug.set(t, n);
+          if (!up || says(held(t))) continue;
           deadRows.delete(t);
           noNode.delete(t);
           cleaning.delete(t);

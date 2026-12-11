@@ -1821,6 +1821,7 @@ end
 do
 	local a, b = peer(), peer()
 	local da, db = m.open(a.client, { scope = 1, name = document, schema = Board }), m.open(b.client, { scope = 1, name = document, schema = Board })
+	local da2 = m.open(a.client, { scope = 1, name = document, schema = Board })
 	run(a)
 	run(b)
 	local function node(name: string): any
@@ -1869,6 +1870,7 @@ do
 	end
 	ack(a, w3.seq, { w1.seq, w3.seq })
 	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(equal(da2.state(), da.state()), `a second mirror of the document is not the first once p's making and deleting are refused: {show(da2.state().outline)} {show(da.state().outline)}`)
 	assert(names() == "q()", "x waits for p, which was never made")
 	da.update(function(d)
 		table.insert(d.outline, node("y"))
@@ -1876,6 +1878,7 @@ do
 	run(a)
 	ack(a, a.client.seq, {})
 	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once a write follows: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(equal(da2.state(), da.state()), `a second mirror of the document is not the first once a write follows: {show(da2.state().outline)} {show(da.state().outline)}`)
 	assert(names() == "q() y()", `x waits for p, which was never made, after a write: {names()}`)
 	local since = #b.out
 	clock += 1
@@ -1898,8 +1901,10 @@ do
 	end
 	run(a)
 	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once x is moved again: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(equal(da2.state(), da.state()), `a second mirror of the document is not the first once x is moved again: {show(da2.state().outline)} {show(da.state().outline)}`)
 	assert(names() == "q(x) y()", `x shows once moved into q: {names()}`)
 	da.stop()
+	da2.stop()
 	db.stop()
 end
 

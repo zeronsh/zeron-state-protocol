@@ -665,6 +665,7 @@ function cases(): void {
   {
     const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
     const da = m.open(a.client, doc), db = m.open(b.client, doc);
+    const da2 = m.open(a.client, doc);
     run(a);
     run(b);
     const node = (name: string) => ({ name, children: [], marks: [], look: {} });
@@ -689,6 +690,7 @@ function cases(): void {
     take(a, w2.cells);
     ack(a, w3.seq, [w1.seq, w3.seq]);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: ${show(plain(da.state.outline))}`);
+    must(equal(da2.state, da.state), `a second mirror of the document is not the first once p's making and deleting are refused: ${show(plain(da2.state.outline))}`);
     must(names() === "q()", "x waits for p, which was never made");
     a.holding = true;
     void da.update((d) => void d.outline.push(node("y")));
@@ -698,6 +700,7 @@ function cases(): void {
     take(a, w4.cells);
     ack(a, w4.seq);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once a write follows: ${show(plain(da.state.outline))}`);
+    must(equal(da2.state, da.state), `a second mirror of the document is not the first once a write follows: ${show(plain(da2.state.outline))}`);
     must(names() === "q() y()", `x waits for p, which was never made, after a write: ${names()}`);
     clock += 1;
     b.holding = true;
@@ -714,8 +717,10 @@ function cases(): void {
     hear(a, v.cells);
     run(a);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once x is moved again: ${show(plain(da.state.outline))}`);
+    must(equal(da2.state, da.state), `a second mirror of the document is not the first once x is moved again: ${show(plain(da2.state.outline))}`);
     must(names() === "q(x) y()", `x shows once moved into q: ${names()}`);
     da.close();
+    da2.close();
     db.close();
   }
 

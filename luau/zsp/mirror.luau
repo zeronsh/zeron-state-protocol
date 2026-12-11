@@ -349,8 +349,14 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local tag: string? = nil
 
 	local rows_held: { [string]: any } = client.rows
-	local taken_back: { [string]: boolean } = client.taken_back or {}
-	local unburied: { [string]: boolean } = client.unburied or {}
+	local taken_back: { [string]: number } = client.taken_back or {}
+	local unburied: { [string]: number } = client.unburied or {}
+	local took: { [string]: number } = {}
+	local dug: { [string]: number } = {}
+	local function fresh(id: string): boolean
+		local n = taken_back[id]
+		return n ~= nil and took[id] ~= n
+	end
 	local function placed(row: any): boolean
 		for slot in row do
 			if type(slot) == "number" and slot >= 1 and slot <= 15 then
@@ -629,9 +635,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					mark_box(key_of(w.owner, w.field), true)
 				end
 			end
-			local taken = row == nil and taken_back[id] == true
-			if row then
-				taken_back[id] = nil
+			local taken = row == nil and fresh(id)
+			if row and taken_back[id] then
+				took[id] = taken_back[id]
 			end
 			if old and not w and not taken and (if held then row ~= nil and row.dead else (not row or row.dead)) then
 				dead_rows[id] = true
@@ -1458,10 +1464,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			return
 		end
 		local row = rows_held[id]
-		if (if row then row.dead or (placed(row) and not listed(row)) else not taken_back[id]) and wheres[id] == nil and string.unpack(">I4", id) == scope then
+		if (if row then row.dead or (placed(row) and not listed(row)) else not fresh(id)) and wheres[id] == nil and string.unpack(">I4", id) == scope then
 			no_node[id] = true
 		end
-		local back = taken_back[id] == true and wheres[id] == nil and (dead_rows[id] or no_node[id]) == true
+		local back = fresh(id) and wheres[id] == nil and (dead_rows[id] or no_node[id]) == true
 		if back then
 			taken[id] = true
 		end
@@ -1470,8 +1476,11 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			client.host.defer(function()
 				soon = false
 				for t in taken do
-					local up = unburied[t]
-					unburied[t] = nil
+					local n = unburied[t]
+					local up = n ~= nil and dug[t] ~= n
+					if n then
+						dug[t] = n
+					end
 					if up and not says(rows_held[t]) then
 						dead_rows[t], no_node[t], cleaning[t] = nil, nil, nil
 						for k, b in boxes do

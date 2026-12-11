@@ -757,8 +757,9 @@ export class Client {
   #devices: readonly Device[] = Object.freeze([]);
   #watchers = new Map<Event, Set<(value: any) => void>>();
   #rows = new Map<string, Stored>();
-  #takenBack = new Set<string>();
-  #unburied = new Set<string>();
+  #takenBack = new Map<string, number>();
+  #unburied = new Map<string, number>();
+  #takes = 0;
   #windows = new Map<string, Win>();
   #pages = new Map<number, Page>();
   #nextPage = 0;
@@ -2604,12 +2605,12 @@ export class Client {
     this.#host.defer(f);
   }
 
-  takenBack(id: string, had = false): boolean {
-    return had ? this.#takenBack.delete(id) : this.#takenBack.has(id);
+  takenBack(id: string): number | undefined {
+    return this.#takenBack.get(id);
   }
 
-  unburied(id: string): boolean {
-    return this.#unburied.delete(id);
+  unburied(id: string): number | undefined {
+    return this.#unburied.get(id);
   }
 
   heldText(id: string, slot: number): text.Text | undefined {
@@ -2720,10 +2721,11 @@ export class Client {
 
   #unwrite(scope: number, body: Uint8Array): void {
     const touched = new Set<Stored>(), ids = new Set<string>();
+    const take = ++this.#takes;
     written(body, (id, kind, slot, stamp) => {
       ids.add(id);
-      this.#takenBack.add(id);
-      if (kind === GRAVE) this.#unburied.add(id);
+      this.#takenBack.set(id, take);
+      if (kind === GRAVE) this.#unburied.set(id, take);
       const row = this.#rows.get(id);
       if (!row) return;
       touched.add(row);
