@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:encoding/base64"
 import "core:log"
 import "core:net"
+import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -48,6 +49,7 @@ FRONT_ANSWER_MOST :: 64 << 10
 FRONT_HELD :: zsp.HAND_MOST + zsp.HAND_MOST / 64 + 64 << 10
 FRONT_HELD_LEAST :: zsp.HAND_LEAST + 64 << 10
 FRONT_BUDGET :: 64 << 20
+FRONT_ALL_BUDGET :: 256 << 20
 
 @(private)
 Front_Counts :: struct {
@@ -248,6 +250,8 @@ front_listen :: proc(f: ^Front) -> bool {
 	} else {
 		log.infof("zsp-relay front: at most %d connections at once, %d from one client, %d from an IPv6 /48 (FRONT_MOST, FRONT_PER_CLIENT); %d descriptors may be open", f.most, f.per_client, f.per_client * FRONT_NETWORK_TIMES, f.files)
 	}
+	front_spaces.all = front_all_budget()
+	log.infof("zsp-relay front: at most %d bytes held for the devices of one space (FRONT_BUDGET), %d for all (FRONT_ALL_BUDGET, or a quarter of the container's memory)", front_spaces.most, front_spaces.all)
 	log.infof("zsp-relay front: spaces connected to within a minute, at most: %s from one client, %s from an IPv6 /48 (FRONT_SPACES_PER_MINUTE), %s in all (FRONT_ALL_SPACES_PER_MINUTE)",
 		how_many(f.spaces_per_minute), how_many(f.spaces_per_minute * FRONT_NETWORK_TIMES), how_many(f.all_spaces_per_minute))
 	return true
@@ -1091,6 +1095,7 @@ Front_Held :: struct {
 	client: net.TCP_Socket,
 	budget: ^Front_Budget,
 	cut:    bool,
+	giving: int,
 }
 
 Front_Budget :: struct {
@@ -1100,15 +1105,81 @@ Front_Budget :: struct {
 	all:   [dynamic]^Front_Held,
 	space: string,
 	users: int,
+	spaces: ^Front_Spaces,
 }
 
 Front_Spaces :: struct {
 	mutex:   sync.Mutex,
 	most:    int,
+	all:     int,
+	held:    int,
 	budgets: map[string]^Front_Budget,
 }
 
-front_spaces := Front_Spaces{most = FRONT_BUDGET}
+front_spaces := Front_Spaces{most = FRONT_BUDGET, all = FRONT_ALL_BUDGET}
+
+front_all_budget :: proc() -> int {
+	data, err := os.read_entire_file("/sys/fs/cgroup/memory.max", context.temp_allocator)
+	if err != nil {
+		return FRONT_ALL_BUDGET
+	}
+	limit, ok := strconv.parse_int(strings.trim_space(string(data)), 10)
+	if !ok || limit <= 0 {
+		return FRONT_ALL_BUDGET
+	}
+	return min(FRONT_ALL_BUDGET, limit / 4)
+}
+
+@(private)
+front_count :: proc(budget: ^Front_Budget, n: int) {
+	sync.atomic_add(&budget.held, n)
+	if budget.spaces != nil {
+		sync.atomic_add(&budget.spaces.held, n)
+	}
+}
+
+@(private)
+front_live :: proc(budget: ^Front_Budget) -> (held: int, top: ^Front_Held, top_held: int) {
+	sync.mutex_lock(&budget.mutex)
+	defer sync.mutex_unlock(&budget.mutex)
+	top_held = FRONT_HELD_LEAST
+	for x in budget.all {
+		if sync.atomic_load(&x.cut) {
+			continue
+		}
+		sync.mutex_lock(&x.mutex)
+		mine := len(x.queue) - x.head + x.giving
+		sync.mutex_unlock(&x.mutex)
+		held += mine
+		if mine > top_held {
+			top, top_held = x, mine
+		}
+	}
+	return
+}
+
+@(private)
+front_shed_all :: proc(spaces: ^Front_Spaces) {
+	sync.mutex_lock(&spaces.mutex)
+	defer sync.mutex_unlock(&spaces.mutex)
+	for {
+		all, most := 0, 0
+		worst: ^Front_Held
+		for _, b in spaces.budgets {
+			held, top, _ := front_live(b)
+			all += held
+			if top != nil && held > most {
+				worst, most = top, held
+			}
+		}
+		if all <= spaces.all || worst == nil {
+			return
+		}
+		sync.atomic_store(&worst.cut, true)
+		net.shutdown(worst.engine, .Both)
+		net.shutdown(worst.client, .Both)
+	}
+}
 
 front_space_budget :: proc(spaces: ^Front_Spaces, space: string) -> ^Front_Budget {
 	sync.mutex_lock(&spaces.mutex)
@@ -1120,6 +1191,7 @@ front_space_budget :: proc(spaces: ^Front_Spaces, space: string) -> ^Front_Budge
 	if !ok {
 		b = new(Front_Budget, runtime.heap_allocator())
 		b.most = spaces.most
+		b.spaces = spaces
 		b.space = strings.clone(space, runtime.heap_allocator())
 		spaces.budgets[b.space] = b
 	}
@@ -1148,7 +1220,7 @@ front_shed :: proc(budget: ^Front_Budget) {
 	for x in budget.all {
 		if sync.atomic_load(&x.cut) {
 			sync.mutex_lock(&x.mutex)
-			letting += len(x.queue) - x.head
+			letting += len(x.queue) - x.head + x.giving
 			sync.mutex_unlock(&x.mutex)
 		}
 	}
@@ -1160,7 +1232,7 @@ front_shed :: proc(budget: ^Front_Budget) {
 				continue
 			}
 			sync.mutex_lock(&x.mutex)
-			held := len(x.queue) - x.head
+			held := len(x.queue) - x.head + x.giving
 			sync.mutex_unlock(&x.mutex)
 			if held > most {
 				worst, most = x, held
@@ -1208,7 +1280,7 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Bud
 		over := held > most
 		if !gone && !over {
 			append(&h.queue, ..buf[:n])
-			sync.atomic_add(&budget.held, n)
+			front_count(budget, n)
 		}
 		sync.mutex_unlock(&h.mutex)
 		if gone {
@@ -1222,6 +1294,9 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Bud
 		}
 		if sync.atomic_load(&budget.held) > budget.most {
 			front_shed(budget)
+		}
+		if spaces := budget.spaces; spaces != nil && sync.atomic_load(&spaces.held) > spaces.all {
+			front_shed_all(spaces)
 		}
 		_ = async.chan_try_send(h.wake, struct {}{})
 	}
@@ -1242,7 +1317,7 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Bud
 		}
 	}
 	sync.mutex_unlock(&budget.mutex)
-	sync.atomic_sub(&budget.held, len(h.queue) - h.head)
+	front_count(budget, -(len(h.queue) - h.head))
 	delete(h.queue)
 	async.chan_destroy(h.wake)
 	return
@@ -1256,6 +1331,7 @@ front_give :: proc(h: ^Front_Held) {
 		sync.mutex_lock(&h.mutex)
 		k := copy(piece, h.queue[h.head:])
 		h.head += k
+		h.giving = k
 		if h.head == len(h.queue) {
 			clear(&h.queue)
 			h.head = 0
@@ -1280,7 +1356,10 @@ front_give :: proc(h: ^Front_Held) {
 			continue
 		}
 		sent := send_all(h.client, piece[:k])
-		sync.atomic_sub(&h.budget.held, k)
+		sync.mutex_lock(&h.mutex)
+		h.giving = 0
+		sync.mutex_unlock(&h.mutex)
+		front_count(h.budget, -k)
 		if !sent {
 			sync.mutex_lock(&h.mutex)
 			h.closed = true

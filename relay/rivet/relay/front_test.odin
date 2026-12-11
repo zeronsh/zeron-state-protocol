@@ -436,7 +436,7 @@ front_lets_no_device_go_for_what_another_space_holds :: proc(t: ^testing.T) {
 			}
 			return sent
 		}
-		spaces := Front_Spaces{most = 1 << 20}
+		spaces := Front_Spaces{most = 1 << 20, all = FRONT_ALL_BUDGET}
 		defer delete(spaces.budgets)
 		budgets := [2]^Front_Budget{front_space_budget(&spaces, "a"), front_space_budget(&spaces, "b")}
 		pairs := [2]Pair{pair(listener, at), pair(listener, at)}
@@ -475,6 +475,181 @@ front_lets_no_device_go_for_what_another_space_holds :: proc(t: ^testing.T) {
 		testing.expectf(t, held[0] + held[1] > spaces.most && held[0] > FRONT_HELD_LEAST, "the two spaces held only %d and %d", held[0], held[1])
 		front_space_done(&spaces, budgets[0])
 		front_space_done(&spaces, budgets[1])
+		testing.expectf(t, len(spaces.budgets) == 0, "%d budgets kept once their spaces were done", len(spaces.budgets))
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(private = "file")
+Front_Way :: struct {
+	engine, front, device, client: net.TCP_Socket,
+	budget:                        ^Front_Budget,
+	holding:                       async.Task(bool),
+	sent, held:                    int,
+	seen, gone:                    bool,
+}
+
+@(private = "file")
+front_way_open :: proc(listener: net.TCP_Socket, at: net.Endpoint, budget: ^Front_Budget) -> (w: Front_Way) {
+	w.budget = budget
+	w.engine, _ = async.dial_tcp(at)
+	w.front, _ = accept_plainly(listener, w.engine)
+	w.device, _ = async.dial_tcp(at)
+	w.client, _ = accept_plainly(listener, w.device)
+	small := i32(16 << 10)
+	posix.setsockopt(posix.FD(w.device), posix.SOL_SOCKET, .RCVBUF, &small, size_of(small))
+	send_buffer(w.client, 16 << 10)
+	w.holding = async.go(front_hold, w.front, w.client, FRONT_HELD, budget)
+	return
+}
+
+@(private = "file")
+front_way_send :: proc(w: ^Front_Way, size: int) {
+	piece := make([]byte, 64 << 10, context.temp_allocator)
+	for w.sent < size && send_all(w.engine, piece) {
+		w.sent += len(piece)
+	}
+}
+
+@(private = "file")
+front_way_settled :: proc(w: ^Front_Way) -> bool {
+	found := false
+	sync.mutex_lock(&w.budget.mutex)
+	for x in w.budget.all {
+		if x.client == w.client {
+			found, w.seen = true, true
+			w.gone ||= sync.atomic_load(&x.cut)
+			sync.mutex_lock(&x.mutex)
+			w.held = len(x.queue) - x.head + x.giving
+			sync.mutex_unlock(&x.mutex)
+		}
+	}
+	sync.mutex_unlock(&w.budget.mutex)
+	w.gone ||= !found && w.seen
+	return w.gone || w.seen && w.held + queued_between(w.client, w.device) >= w.sent
+}
+
+@(private = "file")
+front_ways_settle :: proc(ways: []Front_Way) {
+	for {
+		all := true
+		for &w in ways {
+			all = front_way_settled(&w) && all
+		}
+		if all {
+			return
+		}
+		async.yield()
+	}
+}
+
+@(private = "file")
+front_way_end :: proc(w: ^Front_Way) -> (got: int, cut: bool) {
+	if w.gone {
+		net.shutdown(w.engine, .Both)
+		net.shutdown(w.device, .Both)
+	} else {
+		net.shutdown(w.engine, .Send)
+		buf: [64 << 10]byte
+		for {
+			n, recv_err := async.recv_tcp(w.device, buf[:])
+			if recv_err != nil || n == 0 {
+				break
+			}
+			got += n
+		}
+	}
+	cut, _ = async.await(w.holding)
+	async.close(w.front)
+	async.close(w.client)
+	async.close(w.device)
+	async.close(w.engine)
+	return
+}
+
+@(test)
+front_lets_go_of_the_device_holding_most_in_the_space_holding_most_once_all_spaces_hold_too_much :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		spaces := Front_Spaces{most = 1 << 20, all = 1536 << 10}
+		defer delete(spaces.budgets)
+		a, b, c := front_space_budget(&spaces, "a"), front_space_budget(&spaces, "b"), front_space_budget(&spaces, "c")
+		budgets := [4]^Front_Budget{b, b, c, a}
+		sizes := [4]int{512 << 10, 384 << 10, 192 << 10, 768 << 10}
+		ways: [4]Front_Way
+		for i in 0 ..< 4 {
+			ways[i] = front_way_open(listener, at, budgets[i])
+		}
+		for i in 0 ..< 4 {
+			front_way_send(&ways[i], sizes[i])
+			front_ways_settle(ways[:i + 1])
+		}
+		held: [4]int
+		for w, i in ways {
+			held[i] = w.held
+		}
+		for &w, i in ways {
+			got, cut := front_way_end(&w)
+			if i == 0 {
+				testing.expectf(t, cut, "the device holding most in the space holding most, %d, was kept; the others held %v", held[0], held)
+			} else {
+				testing.expectf(t, !cut && got == w.sent && w.sent == sizes[i], "device %d, held %d, got %d of %d, cut %v; all held %v", i, held[i], got, w.sent, cut, held)
+			}
+		}
+		testing.expectf(t, sync.atomic_load(&spaces.held) == 0, "%d bytes still counted as held for all spaces", spaces.held)
+		front_space_done(&spaces, a)
+		front_space_done(&spaces, b)
+		front_space_done(&spaces, c)
+		testing.expectf(t, len(spaces.budgets) == 0, "%d budgets kept once their spaces were done", len(spaces.budgets))
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_sheds_across_the_devices_of_one_space_and_not_another :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		spaces := Front_Spaces{most = 1 << 20, all = FRONT_ALL_BUDGET}
+		defer delete(spaces.budgets)
+		budgets := [3]^Front_Budget{front_space_budget(&spaces, "s"), front_space_budget(&spaces, "t"), front_space_budget(&spaces, "s")}
+		sizes := [3]int{640 << 10, 768 << 10, 512 << 10}
+		ways: [3]Front_Way
+		for i in 0 ..< 3 {
+			ways[i] = front_way_open(listener, at, budgets[i])
+		}
+		for i in 0 ..< 3 {
+			front_way_send(&ways[i], sizes[i])
+			front_ways_settle(ways[:i + 1])
+		}
+		held: [3]int
+		for w, i in ways {
+			held[i] = w.held
+		}
+		for &w, i in ways {
+			got, cut := front_way_end(&w)
+			if i == 0 {
+				testing.expectf(t, cut, "the device holding most of its space's budget, %d, was kept; all held %v", held[0], held)
+			} else {
+				testing.expectf(t, !cut && got == w.sent && w.sent == sizes[i], "device %d, held %d, got %d of %d, cut %v; all held %v", i, held[i], got, w.sent, cut, held)
+			}
+		}
+		for x in budgets {
+			front_space_done(&spaces, x)
+		}
 		testing.expectf(t, len(spaces.budgets) == 0, "%d budgets kept once their spaces were done", len(spaces.budgets))
 		return true
 	}, t)
