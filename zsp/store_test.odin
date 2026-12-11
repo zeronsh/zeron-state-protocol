@@ -17,6 +17,41 @@ seeded :: proc(seed: u64) -> rand.Default_Random_State {
 	return rand.create(seed)
 }
 
+@(private)
+test_rounds :: proc(t: ^testing.T, round, most: int, what: string, loc := #caller_location) {
+	if round >= most {
+		testing.fail_now(t, what, loc)
+	}
+}
+
+@(private)
+test_halt :: proc(t: ^testing.T, loc := #caller_location) {
+	if t.error_count > 0 {
+		testing.fail_now(t, "stopped at the first failure", loc)
+	}
+}
+
+@(private)
+test_work :: proc(t: ^testing.T, s: ^Store, loc := #caller_location) {
+	for round := 0; store_work(s); round += 1 {
+		test_rounds(t, round, 100_000, "the store never rests", loc)
+	}
+}
+
+@(private)
+test_retry :: proc(t: ^testing.T, n: ^Node, loc := #caller_location) {
+	for round := 0; node_retry(n); round += 1 {
+		test_rounds(t, round, 100_000, "the node never stops retrying", loc)
+	}
+}
+
+@(private)
+test_retain :: proc(t: ^testing.T, n: ^Node, loc := #caller_location) {
+	for round := 0; node_retain(n); round += 1 {
+		test_rounds(t, round, 100_000, "the node never stops letting go", loc)
+	}
+}
+
 @(test)
 tree_runs_fill_their_pages :: proc(t: ^testing.T) {
 	m: Memory_Disk
@@ -70,6 +105,7 @@ tree_matches_model :: proc(t: ^testing.T) {
 	defer delete(model)
 	tr: Tree
 	for round in 0 ..< 40_000 {
+		test_halt(t)
 		k := Key{u64(rand.int_max(40)), 0, u64(rand.int_max(200)), 0, 1}
 		if rand.float32() < (0.6 if round < 25_000 else 0.3) {
 			v := Print{rand.uint64(), rand.uint64()}
@@ -272,6 +308,7 @@ a_value_outranks_a_bundle_of_its_own_stamp :: proc(t: ^testing.T) {
 	}
 	want: Census
 	for n in 0 ..< 720 {
+		test_halt(t)
 		left := cells
 		order: [6]Cell
 		k := n
@@ -1079,6 +1116,7 @@ log_roll_flush_failure_leaves_no_dangling_rolled :: proc(t: ^testing.T) {
 	payload := make([]byte, 4096, context.temp_allocator)
 	seq := u64(1)
 	for SEGMENT - store_tail(&s) % SEGMENT > 5000 {
+		test_halt(t)
 		c := Cell{{1, seq}, 16, .Value, {seq, 1}, payload}
 		testing.expect_value(t, store_commit(&s, {c}), 1)
 		seq += 1
@@ -1158,7 +1196,7 @@ checkpoint_failure_checked_in_retain_and_node_level :: proc(t: ^testing.T) {
 
 		x.node.now = t0 + 20_000
 		x.disk.fail = true
-		for node_retain(&x.node) {}
+		test_retain(t, &x.node)
 		testing.expect(t, x.node.failed)
 		testing.expect_value(t, x.node.retain.due, u64(0))
 		_, other_still_there := tree_get(&x.node.store, x.node.used, {other[0], other[1], 0, 0, 0})

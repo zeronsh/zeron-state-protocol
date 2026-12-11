@@ -1867,7 +1867,7 @@ a_scope_that_is_there_is_never_gone :: proc(t: ^testing.T) {
 		defer node_destroy(&relay)
 		relay.now = writer.now
 		testing.expect(t, node_adopt(&relay, r1))
-		for node_retry(&relay) {}
+		test_retry(t, &relay)
 		testing.expect(t, store_checkpoint(&relay.store))
 		held, _ := roster_claims(r1, space)
 		testing.expect(t, node_adopt(&relay, r2) && node_adopt(&relay, r3) && relay.serial == held)
@@ -1895,7 +1895,7 @@ a_scope_that_is_there_is_never_gone :: proc(t: ^testing.T) {
 	defer node_destroy(&relay)
 	relay.now = writer.now
 	testing.expect(t, node_resume(&relay, r2, r3))
-	for node_retry(&relay) {}
+	test_retry(t, &relay)
 	testing.expect_value(t, in_two(&relay, two), 1)
 }
 
@@ -1959,9 +1959,9 @@ a_scope_made_again_is_not_the_one_that_went :: proc(t: ^testing.T) {
 	defer node_destroy(&relay)
 	relay.now = writer.now
 	testing.expect(t, node_adopt(&relay, r1))
-	for node_retry(&relay) {}
+	test_retry(t, &relay)
 	testing.expect(t, node_adopt(&relay, lost))
-	for node_retry(&relay) {}
+	test_retry(t, &relay)
 	accept :: proc(_: rawptr, s: ^Session, _: []byte) {session_accept(s)}
 	writer.host.authenticate, relay.host.authenticate = accept, accept
 	sync :: proc(t: ^testing.T, writer, relay: ^Node, admin: Key32) {
@@ -1994,7 +1994,7 @@ a_scope_made_again_is_not_the_one_that_went :: proc(t: ^testing.T) {
 	testing.expect(t, node_adopt(&relay, r3) && len(relay.sweep.plans) > 0)
 	sync(t, &writer, &relay, admin.device)
 	testing.expect(t, row_places(&relay.store, kept).count > 0)
-	for node_retry(&relay) {}
+	test_retry(t, &relay)
 	testing.expect(t, len(relay.sweep.plans) == 0)
 	testing.expect(t, row_places(&relay.store, kept).count > 0)
 	testing.expect_value(t, row_places(&relay.store, gone).count, 0)
@@ -2067,7 +2067,7 @@ what_was_held_against_no_roster_is_looked_at :: proc(t: ^testing.T) {
 			defer node_destroy(&relay)
 			relay.host.authenticate = accept
 			relay.now = w2.now
-			for node_retry(&relay) {}
+			test_retry(t, &relay)
 			testing.expect(t, node_adopt(&relay, lost))
 			testing.expect(t, trigger == 1 || relay.serial == 0)
 			sw := session_open(&w2, .Peer, true, {0 = 9}, nil, true)
@@ -2098,11 +2098,11 @@ what_was_held_against_no_roster_is_looked_at :: proc(t: ^testing.T) {
 		defer node_destroy(&relay)
 		relay.now = w2.now
 		if trigger == 0 {
-			for node_retry(&relay) {}
+			test_retry(t, &relay)
 		}
 		testing.expect_value(t, relay.serial, 0)
 		testing.expect(t, node_resume(&relay, won, after))
-		for node_retry(&relay) {}
+		test_retry(t, &relay)
 		serial, _ := roster_claims(after, space)
 		testing.expect_value(t, relay.serial, serial)
 		testing.expectf(t, row_places(&relay.store, row).count == 0, "round %d: what is in a scope there is not was kept", trigger)
@@ -2166,7 +2166,7 @@ the_first_moment_is_swept_too :: proc(t: ^testing.T) {
 		relay.host.authenticate = accept
 		relay.now = writer.now
 		testing.expect(t, node_adopt(&relay, lost))
-		for node_retry(&relay) {}
+		test_retry(t, &relay)
 		sw := session_open(&writer, .Peer, true, {0 = 9}, nil, true)
 		sr := session_open(&relay, .Peer, false, admin.device)
 		for _ in 0 ..< 50 {
@@ -2184,7 +2184,7 @@ the_first_moment_is_swept_too :: proc(t: ^testing.T) {
 		session_close(sr)
 		testing.expect(t, row_places(&relay.store, first).count > 0 && row_places(&relay.store, later).count > 0)
 		testing.expect(t, node_adopt(&relay, won))
-		for node_retry(&relay) {}
+		test_retry(t, &relay)
 		testing.expectf(t, row_places(&relay.store, first).count == 0, "lazy %v: made at the first moment, and kept", lazy)
 		testing.expectf(t, row_places(&relay.store, later).count == 0, "lazy %v: made later, and kept", lazy)
 	}
@@ -2556,6 +2556,7 @@ a_watch_asked_for_again_as_it_stands_is_said_once :: proc(t: ^testing.T) {
 	frame: [dynamic]byte
 	defer delete(frame)
 	for _ in 0 ..< 1000 {
+		test_halt(t)
 		watch_flood_frame(&frame, 1)
 		testing.expect(t, session_input(f.attacker, frame[:]))
 	}
@@ -2625,6 +2626,7 @@ a_window_said_again_as_it_was_is_told_once :: proc(t: ^testing.T) {
 	from := s.links[0].a
 	queued := len(ui.tasks) - ui.task_head
 	for _ in 0 ..< 1000 {
+		test_halt(t)
 		testing.expect(t, session_input(from, f[:]))
 	}
 	testing.expectf(t, len(ui.tasks) - ui.task_head == queued, "the client is to be told %d times what it was told already", len(ui.tasks) - ui.task_head - queued)
@@ -3859,9 +3861,9 @@ unwatch_unknown_id_does_not_flush_and_known_unwatch_respects_bounds :: proc(t: ^
 			row := node_id(&alice.node, 1)
 			c_place := Cell{row, PLACE, .Place, node_stamp(&alice.node), place}
 			c_val := Cell{row, DATA, .Value, node_stamp(&alice.node), big}
-			testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_place))
-			testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_val))
-			testing.expect_value(t, node_commit(&relay.node, {c_place, c_val}, from), 2)
+			if !testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_place)) || !testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_val)) || !testing.expect_value(t, node_commit(&relay.node, {c_place, c_val}, from), 2) {
+				testing.fail_now(t, "alice's cells were not staged")
+			}
 		}
 	}
 	stage_cells(t, alice, relay, s.links[0].b, place[:], big, 10)
@@ -3898,7 +3900,8 @@ unwatch_unknown_id_does_not_flush_and_known_unwatch_respects_bounds :: proc(t: ^
 	testing.expect_value(t, len(bob_at_relay.out), 0)
 
 	stage_cells(t, alice, relay, s.links[0].b, place[:], big[:64], 40)
-	for bob_at_relay.cursor >= relay.node.events.first {
+	for turn := 0; bob_at_relay.cursor >= relay.node.events.first; turn += 1 {
+		test_rounds(t, turn, 100_000, "the relay never lets go of bob's cursor")
 		stage_cells(t, alice, relay, s.links[0].b, place[:], big[:64], 1)
 	}
 	testing.expect(t, bob_at_relay.cursor < relay.node.events.first && bob_at_relay.missed)
@@ -4226,6 +4229,7 @@ a_comparison_said_over_and_over_queues_little :: proc(t: ^testing.T) {
 	frame_end(&level, at)
 	synced := bounded_tasks(b.at, .Synced)
 	for _ in 0 ..< 5000 {
+		test_halt(t)
 		testing.expect(t, session_input(b.at, level[:]))
 	}
 	testing.expectf(t, bounded_tasks(b.at, .Synced) - synced <= 1, "%d said to be level, of one comparison", bounded_tasks(b.at, .Synced) - synced)
@@ -4235,6 +4239,7 @@ a_comparison_said_over_and_over_queues_little :: proc(t: ^testing.T) {
 	tasks := tasks_pending(b.at)
 	lo, hi := scope_lo(1), key_next(place_key(b.list, 0, row))
 	for _ in 0 ..< TASKS_HELD + 1000 {
+		test_halt(t)
 		lo, hi = key_next(lo), key_next(hi)
 		f := make([dynamic]byte, context.temp_allocator)
 		at = frame_begin(&f, .Recon)
@@ -4330,6 +4335,7 @@ big_outbox_syncs_past_tasks_max :: proc(t: ^testing.T) {
 	places := make([][24]byte, 500)
 	defer delete(places)
 	for base := 0; base < N; base += 500 {
+		test_halt(t)
 		clear(&batch)
 		count := min(500, N - base)
 		for i in 0 ..< count {

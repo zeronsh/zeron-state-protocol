@@ -55,8 +55,7 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 			return q[:]
 		}
 		client_ask(t, &c, 1, ask(1, 'a'))
-		for !finder_run(&f, 1 << 16) {
-		}
+		test_finder(t, &f, 1 << 16)
 		client_hear(t, &c)
 		client_ask(t, &c, 2, ask(MAX_SCANS, '!'))
 		most, turns, slowest := 0, 0, time.Duration(0)
@@ -88,8 +87,7 @@ a_question_of_every_rows_cells_is_found_a_few_rows_a_turn :: proc(t: ^testing.T)
 			}
 		}
 		testing.expectf(t, begun == 2, "%d rows: of two questions asked at once, %d were begun on in two turns", rows, begun)
-		for !finder_run(&f, 1 << 16) {
-		}
+		test_finder(t, &f, 1 << 16)
 		client_hear(t, &c)
 		testing.expectf(t, c.answers[4].total == want && c.answers[5].total == want, "%d rows: answered %d and %d, not %d", rows, c.answers[4].total, c.answers[5].total, want)
 		client_ask(t, &c, 3, ask(MAX_SCANS + 1, '?'))
@@ -143,8 +141,7 @@ eval_holds_one_set_per_level :: proc(t: ^testing.T) {
 	zsp.write_varint(&warm, 1)
 	append(&warm, 0)
 	client_ask(t, &c, 1, warm[:])
-	for !finder_run(&f, 1 << 16) {
-	}
+	test_finder(t, &f, 1 << 16)
 	client_hear(t, &c)
 
 	run_eval :: proc(t: ^testing.T, f: ^Finder, src: []byte, name: string, max_sets: int) {
@@ -318,8 +315,7 @@ a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 	}
 
 	client_ask(t, &c, 1, make_match(.Every, {}, "needleword", false))
-	for !finder_run(&f, 1 << 16) {
-	}
+	test_finder(t, &f, 1 << 16)
 	client_hear(t, &c)
 	testing.expectf(t, c.answers[1].total == 1, "warm match answered %d, want 1", c.answers[1].total)
 
@@ -358,8 +354,7 @@ a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, begun == 2, "two concurrent Match queries: only %d made progress in 2 turns", begun)
-	for !finder_run(&f, 1 << 16) {
-	}
+	test_finder(t, &f, 1 << 16)
 	client_hear(t, &c)
 	testing.expectf(t, c.answers[6].total == 4 && c.answers[7].total == 2, "concurrent Match totals: %d and %d, want 4 and 2", c.answers[6].total, c.answers[7].total)
 
@@ -394,8 +389,7 @@ a_match_of_a_large_lexicon_is_found_a_few_words_a_turn :: proc(t: ^testing.T) {
 		{row = new_id, slot = 1, kind = .Place, stamp = zsp.node_stamp(&w.node), body = place},
 		{row = new_id, slot = 16, kind = .Value, stamp = zsp.node_stamp(&w.node), body = transmute([]byte)string("aaazedle")},
 	}))
-	for !finder_run(&f, 1 << 16) {
-	}
+	test_finder(t, &f, 1 << 16)
 	client_hear(t, &c)
 	testing.expectf(t, c.answers[9].total == 5, "mid-eval mutation Match total = %d, want 5", c.answers[9].total)
 }

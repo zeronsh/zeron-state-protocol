@@ -69,8 +69,7 @@ json_range_repro_matches_json_parse :: proc(t: ^testing.T) {
 	append(&q, 0)
 
 	client_ask(t, &c, 1, q[:])
-	for !finder_run(&f, 1 << 16) {
-	}
+	test_finder(t, &f, 1 << 16)
 	client_hear(t, &c)
 
 	a := c.answers[1]

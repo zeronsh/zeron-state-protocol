@@ -25,6 +25,15 @@ Told :: struct {
 }
 
 @(private)
+test_finder :: proc(t: ^testing.T, f: ^Finder, budget := 500, loc := #caller_location) {
+	for round := 0; !finder_run(f, budget); round += 1 {
+		if round >= 100_000 {
+			testing.fail_now(t, "the finder never finishes", loc)
+		}
+	}
+}
+
+@(private)
 client_hear :: proc(t: ^testing.T, c: ^Client) -> int {
 	out := zsp.session_output(c.session)
 	r := zsp.Reader{buf = out}
@@ -98,8 +107,7 @@ client_hear_out :: proc(t: ^testing.T, c: ^Client, f: ^Finder) {
 		if len(f.again) == 0 {
 			return
 		}
-		for !finder_run(f) {
-		}
+		test_finder(t, f)
 	}
 }
 
@@ -381,7 +389,10 @@ answers_stay_true :: proc(t: ^testing.T) {
 			if rand.int_max(8) == 0 {
 				world_rename(t, &w)
 			}
-			for !finder_run(&f, 1 + rand.int_max(200)) {
+			for turn := 0; !finder_run(&f, 1 + rand.int_max(200)); turn += 1 {
+				if turn >= 100_000 {
+					testing.fail_now(t, "the finder never finishes")
+				}
 				if rand.int_max(10) == 0 {
 					world_write(t, &w)
 				}
@@ -408,8 +419,7 @@ answers_stay_true :: proc(t: ^testing.T) {
 				for _ in 0 ..< 3 {
 					world_write(t, &w)
 				}
-				for !finder_run(&f) {
-				}
+				test_finder(t, &f)
 				finder_run(&f)
 				client_hear_out(t, &c, &f)
 			}
@@ -749,8 +759,7 @@ questions_are_passed_on_in_all_weathers :: proc(t: ^testing.T) {
 	for i in 0 ..< 20 {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		place(&w, 6000 + u64(i))
-		for !finder_run(&f) {
-		}
+		test_finder(t, &f)
 	}
 	testing.expect(t, len(zsp.session_output(link[1])) <= 2 * zsp.CALL_WINDOW)
 	testing.expect(t, link_settle(t, link, &f, &g))
@@ -838,8 +847,7 @@ words_renewed_beneath_a_question :: proc(t: ^testing.T) {
 		h := f.live[0].q.where_.held
 		renewed += 1 if h != nil && round > 40 && h.filling != nil else 0
 		if round % 4 == 3 {
-			for !finder_run(&f) {
-			}
+			test_finder(t, &f)
 			finder_run(&f)
 			client_hear_out(t, &c, &f)
 			if !answer_check(t, &w, &f, &c, 1, q[:]) {
@@ -897,8 +905,7 @@ words_renewed_at_once :: proc(t: ^testing.T) {
 		if i % 3 == 0 {
 			write(t, &w, w.rows[0], "apple" if i % 2 == 0 else "apple band")
 		}
-		for !finder_run(&f, 1 << 16) {
-		}
+		test_finder(t, &f, 1 << 16)
 		client_hear_out(t, &c, &f)
 		if !answer_check(t, &w, &f, &c, 1, q[:]) {
 			fmt.println("edit", i)
@@ -953,8 +960,7 @@ joined_words_renewed_at_once :: proc(t: ^testing.T) {
 	append(&q, "apple")
 	append(&q, 0, 0, 0, 50, 0)
 	client_ask(t, &c, 1, q[:])
-	for !finder_run(&f, 1 << 16) {
-	}
+	test_finder(t, &f, 1 << 16)
 	client_hear_out(t, &c, &f)
 	testing.expect(t, 1 in c.answers && c.answers[1].total == 0)
 	apple := false
@@ -964,8 +970,7 @@ joined_words_renewed_at_once :: proc(t: ^testing.T) {
 			apple = !apple
 			write(t, &w, target, 20, transmute([]byte)string("apple" if apple else "orange"))
 		}
-		for !finder_run(&f, 1 << 16) {
-		}
+		test_finder(t, &f, 1 << 16)
 		client_hear_out(t, &c, &f)
 		if !testing.expectf(t, 1 in c.answers && c.answers[1].total == (1 if apple else 0), "edit %d: %v, and it holds %v", i, c.answers[1] if 1 in c.answers else Told{}, apple) {
 			return
@@ -993,8 +998,7 @@ dear_answers_are_paced :: proc(t: ^testing.T) {
 	}
 	q := []byte{1, 0, 1, 2, 1, 0, 0, 50, 0}
 	client_ask(t, &c, 1, q)
-	for !finder_run(&f) {
-	}
+	test_finder(t, &f)
 	finder_run(&f)
 	client_hear_out(t, &c, &f)
 	testing.expect(t, answer_check(t, &w, &f, &c, 1, q) && f.wake == nil)
@@ -1038,8 +1042,7 @@ what_is_known_is_not_found_again :: proc(t: ^testing.T) {
 	other := []byte{1, 3, 0, 1, 2, 1, 0, 0, 5, 0}
 	client_ask(t, &c, 1, q)
 	testing.expect(t, !f.live[0].ready)
-	for !finder_run(&f) {
-	}
+	test_finder(t, &f)
 	finder_run(&f)
 	client_hear_out(t, &c, &f)
 	client_ask(t, &c, 2, other)
@@ -1141,7 +1144,10 @@ what_a_roster_takes_is_not_answered :: proc(t: ^testing.T) {
 			testing.expect(t, zsp.row_places(&w.node.store, id).count == 0)
 		}
 		for _ in 0 ..< 4 {
-			for !finder_run(&f, 1 + rand.int_max(4)) {
+			for turn := 0; !finder_run(&f, 1 + rand.int_max(4)); turn += 1 {
+				if turn >= 1_000_000 {
+					testing.fail_now(t, "the finder never finishes")
+				}
 			}
 			client_hear_out(t, &c, &f)
 		}
@@ -1884,8 +1890,7 @@ answers_are_not_too_long :: proc(t: ^testing.T) {
 		append(&q2, u8(Fn.Max), u8(Kind.Bytes), 16, 0, 0)
 	}
 	client_ask(t, &near, 2, q2[:])
-	for !finder_run(&f) {
-	}
+	test_finder(t, &f)
 	finder_run(&f)
 	client_hear_out(t, &near, &f)
 	testing.expect(t, near.answers[2].flags == 4)
@@ -1923,8 +1928,7 @@ what_is_forgotten_meanwhile_is_gone :: proc(t: ^testing.T) {
 		}
 		q := []byte{1, 0, 1, 2, 1, 0, 0, 50, 0}
 		client_ask(t, &c, 1, q)
-		for !finder_run(&f) {
-		}
+		test_finder(t, &f)
 		finder_run(&f)
 		zsp.store_sync(&w.node.store)
 		testing.expect(t, index_save(&f.x))
@@ -1952,8 +1956,7 @@ what_is_forgotten_meanwhile_is_gone :: proc(t: ^testing.T) {
 		f.settled = true
 		c = client_open(&w, &f)
 		client_ask(t, &c, 1, q)
-		for !finder_run(&f) {
-		}
+		test_finder(t, &f)
 		finder_run(&f)
 		client_hear_out(t, &c, &f)
 		testing.expectf(t, answer_check(t, &w, &f, &c, 1, q), "%d", asleep)
@@ -2113,8 +2116,7 @@ index_is_patient :: proc(t: ^testing.T) {
 		if life == 2 {
 			testing.expect(t, len(f.x.scopes) > 0 && !f.x.tailing)
 		}
-		for !finder_run(&f) {
-		}
+		test_finder(t, &f)
 		finder_run(&f)
 		client_hear_out(t, &c, &f)
 		testing.expect(t, answer_check(t, &w, &f, &c, 1, q))

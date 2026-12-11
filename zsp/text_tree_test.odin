@@ -341,6 +341,7 @@ deep_texts_are_quick :: proc(t: ^testing.T) {
 	testing.expectf(t, most > N / 4, "only %d deep", most)
 	testing.expectf(t, took[1] < 3 * took[0], "the last took %d steps, the first %d", took[1], took[0])
 	for _ in 0 ..< 2000 {
+		test_halt(t)
 		s := Spot{x.numbers[rand.choice(ids[:])], 0}
 		d := text_depth(&x, s)
 		want := u32(rand.int_max(int(d) + 1))

@@ -1134,6 +1134,7 @@ a_newer_bound_replaces_an_older :: proc(t: ^testing.T) {
 	a, c := s.nodes[0], s.nodes[2]
 	status := bound_put(&s, c, "status")
 	for i in 0 ..< 1500 {
+		test_halt(t)
 		bound_put(&s, c, "row")
 		bound_tick(&s, 1)
 		testing.expect(t, node_write(&c.node, {{status, DATA, .Value, node_stamp_row(&c.node, status), clone_bytes(transmute([]byte)string("s"))}}))
@@ -1384,22 +1385,31 @@ a_stale_admin_cannot_undo_a_revocation :: proc(t: ^testing.T) {
 		defer delete(legacy)
 		return node_adopt(&a.node, legacy)
 	}
-	testing.expect(t, first(&s, a, c, {.Write}))
+	if !testing.expect(t, first(&s, a, c, {.Write})) {
+		return
+	}
 	sim_settle(&s)
 	me, _ := author_index(&c.keys, &a.node.roster)
 	sim_cut(&s, bound_link(&s, 1, 3))
 	bound_tick(&s, 1000)
-	testing.expect(t, first(&s, a, c, {.Read}))
+	if !testing.expect(t, first(&s, a, c, {.Read})) {
+		return
+	}
 	sim_settle(&s)
 	ended := a.node.roster.serial
-	testing.expect(t, !author_allowed(&a.node.roster, me, 2, max(u64) - 1) && author_allowed(&b.node.roster, me, 2, max(u64) - 1))
+	if !testing.expect(t, !author_allowed(&a.node.roster, me, 2, max(u64) - 1) && author_allowed(&b.node.roster, me, 2, max(u64) - 1)) {
+		return
+	}
 	bound_tick(&s, 1000)
-	testing.expect(t, !node_renew(&b.node))
+	if !testing.expect(t, !node_renew(&b.node)) {
+		return
+	}
 	stale := node_draft(&b.node)
 	draft_grant(&stale, b.keys.device, b.keys.signer, 1, {.Write, .Call, .Vouch})
 	bytes, made := roster_sign(&b.keys, nil, &stale, context.temp_allocator)
-	testing.expect(t, made && node_adopt(&b.node, bytes))
-	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && b.node.roster.serial > ended)
+	if !testing.expect(t, made && node_adopt(&b.node, bytes)) || !testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && b.node.roster.serial > ended) {
+		return
+	}
 	sim_link(&s, 1, 3)
 	sim_settle(&s)
 	testing.expect(t, b.node.roster.serial & SERIAL_R2 != 0 && b.node.roster.base >= serial_count(ended) && b.node.roster.serial > bytes_serial(bytes))

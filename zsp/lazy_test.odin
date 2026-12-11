@@ -181,6 +181,7 @@ slow_store_matches_quick :: proc(t: ^testing.T) {
 	defer testing.expectf(t, SEEDS == 1 || evacuated > 0, "no segment was ever evacuated")
 	for seed in FIRST ..< FIRST + SEEDS {
 		sweep_seed(t, "ZSP_SLOW_FIRST", "ZSP_SLOW_SEEDS", u64(seed))
+		errors := t.error_count
 		state := seeded(u64(seed) + 700)
 		context.random_generator = rand.default_random_generator(&state)
 		d: Slow_Disk
@@ -195,6 +196,9 @@ slow_store_matches_quick :: proc(t: ^testing.T) {
 		held := make([dynamic]Cell)
 		defer delete(held)
 		for round in 0 ..< 1500 {
+			if t.error_count > errors {
+				break
+			}
 			cells: [6]Cell
 			for &c in cells {
 				c = random_cell(300, 1_000_000)
@@ -211,7 +215,7 @@ slow_store_matches_quick :: proc(t: ^testing.T) {
 				}
 				store_end(&s, &st, false)
 				slow_fetch(&d)
-				testing.expect(t, tries < 10_000)
+				test_rounds(t, tries, 10_000, "a commit never has what it reads")
 			}
 			store_commit(&q, cells[:])
 			switch r := rand.int_max(40); {
@@ -252,6 +256,9 @@ slow_store_matches_quick :: proc(t: ^testing.T) {
 		check_waste(t, &s, &d.m)
 		d.all = false
 		for _ in 0 ..< 1000 {
+			if t.error_count > errors {
+				break
+			}
 			slow_settle(t, &d, &s)
 			if len(s.evacuated) == 0 {
 				break

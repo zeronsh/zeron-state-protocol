@@ -118,6 +118,7 @@ poly1305_as_core :: proc(t: ^testing.T) {
 	buf := make([]byte, 4200, context.temp_allocator)
 	key: [32]byte
 	for round in 0 ..< 6000 {
+		test_halt(t)
 		n := round < 1100 ? round : rand.int_max(len(buf), r)
 		msg := buf[:n]
 		fill(key[:], &r)
@@ -152,6 +153,7 @@ chacha_as_core :: proc(t: ^testing.T) {
 	key: [32]byte
 	iv: [24]byte
 	for round in 0 ..< 3000 {
+		test_halt(t)
 		n := round < 600 ? round : rand.int_max(len(plain), r)
 		a := rand.int_max(4, r) == 0 ? 0 : rand.int_max(len(ad), r)
 		x := rand.int_max(2, r) == 0
