@@ -1,6 +1,5 @@
 package host
 
-import "core:fmt"
 import "core:log"
 import "core:math/rand"
 import "core:net"
@@ -481,7 +480,6 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 	for !sync.atomic_load(&o.ready) && !sync.atomic_load(&o.failed) {
 		time.sleep(time.Millisecond)
 	}
-	control := control_start()
 	time.sleep(5 * time.Millisecond)
 	nbio.wake_up(o.loop)
 	for !sync.atomic_load(&o.between) && !sync.atomic_load(&o.failed) {
@@ -496,11 +494,10 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 	}, l = o.loop)
 	thread.join(owner)
 	thread.destroy(owner)
-	saw := control_stop(control)
 	testing.expect(t, !o.failed)
 	took := time.diff(asked, time.Time{sync.atomic_load(&o.fired)})
 	testing.expectf(t, o.fired != 0 && took >= DUE, "a timeout of %v asked for from another thread fired %v after it was asked for", DUE, took)
-	if in_time, late := asleep.within(o.late, DUE + saw.worst + LATE_BY_MEDIAN, fmt.tprintf("a timeout of %v asked for from another thread, where a thread sleeping meanwhile woke at most %v late, fired", DUE, saw.worst)); o.fired != 0 && !in_time {
+	if in_time, late := asleep.within(o.late, DUE + 50 * time.Millisecond, "a timeout of 200 ms asked for from another thread fired"); o.fired != 0 && !in_time {
 		testing.expect(t, in_time, late)
 	}
 }
