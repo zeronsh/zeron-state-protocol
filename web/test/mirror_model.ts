@@ -932,8 +932,9 @@ function cases(): void {
     run(b);
     const node = (name: string) => ({ name, children: [], marks: [], look: {} });
     type N = { name: string; children: N[] };
-    const walk = (level: readonly N[]): string => level.map((n) => n.name + "(" + walk(n.children) + ")").join(" ");
-    const names = () => walk(da.state.outline as readonly N[]);
+    type Seen = { readonly name?: string; readonly children: readonly Seen[] };
+    const walk = (level: readonly Seen[]): string => level.map((n) => n.name + "(" + walk(n.children) + ")").join(" ");
+    const names = () => walk(da.state.outline);
     const find = (level: N[], name: string): [N, number, N[]] | undefined => {
       for (let k = 0; k < level.length; k++) {
         if (level[k].name === name) return [level[k], k, level];
