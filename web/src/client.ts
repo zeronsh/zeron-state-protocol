@@ -2762,6 +2762,7 @@ export class Client {
       });
     }
     for (const row of touched) unview(row), this.#place(row);
+    for (const id of ids) if (!this.#rows.has(id)) this.#follow(newRow(id));
     this.#resync.add(scope);
     this.#later();
   }

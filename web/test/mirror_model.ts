@@ -747,7 +747,7 @@ function cases(): void {
     db.close();
   }
 
-  for (const confirmed of [false, true]) {
+  for (const [confirmed, split] of [[false, false], [true, false], [false, true], [true, true]]) {
     const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
     a.answerWatches = b.answerWatches = confirmed;
     const da = m.open(a.client, doc), db = m.open(b.client, doc);
@@ -766,6 +766,7 @@ function cases(): void {
     run(b);
     void da.update((d) => void d.outline.push(node("p")));
     run(a);
+    const p = codec.binary(codec.unhex(da.state.outline[2].id));
     void da.update((d) => void d.outline[2].children.push(d.outline.splice(1, 1)[0]));
     run(a);
     void da.update((d) => void d.outline.splice(1, 1));
@@ -773,8 +774,17 @@ function cases(): void {
     a.holding = false;
     const [w1, w2, w3] = a.held.splice(0);
     must(w1 && w2 && w3 && names() === "q()", "three writes");
+    let first: number | undefined;
+    if (split) {
+      ack(a, w1.seq, [w1.seq]);
+      run(a);
+      first = a.client.takenBack(p);
+      must(first !== undefined, "p is taken back with its making");
+    }
     take(a, w2.cells);
-    ack(a, w3.seq, [w1.seq, w3.seq]);
+    ack(a, w3.seq, split ? [w3.seq] : [w1.seq, w3.seq]);
+    run(a);
+    must(!split || a.client.takenBack(p) !== first, "a row taken back twice is marked with each take-back's own number");
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: ${show(plain(da.state.outline))}`);
     must(equal(da2.state, da.state), `a second mirror of the document is not the first once p's making and deleting are refused: ${show(plain(da2.state.outline))}`);
     must(names() === (confirmed ? "q() x()" : "q()"), `x is back once p turns out never to have been made, or waits for p while it may yet come: ${names()}`);

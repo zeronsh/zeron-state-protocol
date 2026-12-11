@@ -3284,6 +3284,15 @@ function Client._unwrite(self: Client, scope: number, body: string)
 		unview(row)
 		self:_place(row)
 	end
+	for id in ids do
+		if not self.rows[id] then
+			for _, x in self.followers do
+				if x.on and not self.closed then
+					self:_hand(x.f, id)
+				end
+			end
+		end
+	end
 	self.resync[scope] = true
 	self:_later()
 end

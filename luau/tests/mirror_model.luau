@@ -1916,7 +1916,6 @@ do
 		return table.concat(out, " ")
 	end
 	assert(names() == "x", `x is back, z being in another document: {names()}`)
-	_G.DBG = true
 	holding = true
 	dy.update(function(d)
 		table.remove(d.outline, 1)
@@ -1990,7 +1989,8 @@ do
 	db.stop()
 end
 
-for _, confirmed in { false, true } do
+for run_of = 1, 4 do
+	local confirmed, split = run_of % 2 == 0, run_of > 2
 	answer_watches = confirmed
 	local a, b = peer(), peer()
 	local da, db = m.open(a.client, { scope = 1, name = document, schema = Board }), m.open(b.client, { scope = 1, name = document, schema = Board })
@@ -2037,12 +2037,26 @@ for _, confirmed in { false, true } do
 	local w1, w2, w3 = held_writes[1], held_writes[2], held_writes[3]
 	held_writes = {}
 	assert(w1 and w2 and w3 and names() == "q()", "three writes")
+	local first: { [string]: number } = {}
+	if split then
+		ack(a, w1.seq, { w1.seq })
+		run(a)
+		first = table.clone(a.client.taken_back)
+	end
 	table.insert(a.out, w2.cells)
 	for id in store(a, w2.cells) do
 		a.entered[id] = true
 	end
-	ack(a, w3.seq, { w1.seq, w3.seq })
-	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	ack(a, w3.seq, if split then { w3.seq } else { w1.seq, w3.seq })
+	run(a)
+	local again = 0
+	for id, n in first do
+		if a.client.taken_back[id] ~= nil and a.client.taken_back[id] ~= n then
+			again += 1
+		end
+	end
+	assert(not split or again > 0, "a row taken back twice is marked with each take-back's own number")
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused ({run_of}): {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
 	assert(equal(da2.state(), da.state()), `a second mirror of the document is not the first once p's making and deleting are refused: {show(da2.state().outline)} {show(da.state().outline)}`)
 	if confirmed then
 		assert(names() == "q() x()", `x is back once p turns out never to have been made: {names()}`)
