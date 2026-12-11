@@ -300,6 +300,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local tree_up: { [string]: string } = {}
 	local awaited: { [string]: { [string]: boolean } } = {}
 	local complete: { [string]: boolean } = {}
+	local confirmed = false
 	local standing_in: { [string]: string } = {}
 	local versions: { [string]: { [number]: any } } = {}
 	local remade: { [string]: { [number]: boolean } } = {}
@@ -1267,7 +1268,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				local function gone(id: string): boolean
 					if id == ZERO or here[id] ~= nil then
 						return false
-					elseif complete[key] then
+					elseif complete[key] or confirmed then
 						return true
 					end
 					if says(client:held(id)) then
@@ -1452,11 +1453,24 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		end
 	end
 
-	local window = if held
+	local window: any = nil
+	local function confirm()
+		if window and not confirmed and window.settled() then
+			confirmed = true
+			for k, b in boxes do
+				if b.tree then
+					mark_box(k, true)
+				end
+			end
+		end
+	end
+	window = if held
 		then nil
 		else client:window({ scope = scope, list = list, table = WINDOW, size = 0, from = "start", bare = true }, function()
+			confirm()
 			refresh()
 		end)
+	confirm()
 	local soon = false
 	local taken: { [string]: boolean } = {}
 	local unfollow = client:follow(function(id: string)

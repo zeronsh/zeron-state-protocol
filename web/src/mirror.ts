@@ -2,7 +2,7 @@ import { where, type Total, type Where as Condition } from "./ask.ts";
 import * as codec from "./codec.ts";
 import { sha256 } from "./sha256.ts";
 import * as text from "./text.ts";
-import { columns, hexOf, latest, whose, type Answer, type Asking, type AuthorsColumn, type Change, type Client, type Column, type Stored, type Table, type TextColumn } from "./client.ts";
+import { columns, hexOf, latest, whose, type Answer, type Asking, type AuthorsColumn, type Change, type Client, type Column, type Stored, type Table, type TextColumn, type Window } from "./client.ts";
 
 const WHERE = 255;
 const W = "\0where";
@@ -514,6 +514,7 @@ function opened<S extends MapSchema<any>>(
   const treeUp = new Map<string, string>();
   const awaited = new Map<string, Set<string>>();
   const complete = new Set<string>();
+  let confirmed = false;
   const standingIn = new Map<string, string>();
   const versions = new Map<string, Map<number, { t: text.Text | undefined; v: number }>>();
   const remade = new Map<string, Set<number>>();
@@ -1220,7 +1221,7 @@ function opened<S extends MapSchema<any>>(
         const reverted = new Set<string>();
         const gone = (id: string): boolean => {
           if (id === ZERO || here.has(id)) return false;
-          if (complete.has(key)) return true;
+          if (complete.has(key) || confirmed) return true;
           if (says(held(id))) return true;
           return deadRows.has(id) || noNode.has(id);
         };
@@ -1362,7 +1363,19 @@ function opened<S extends MapSchema<any>>(
     if (observer && was !== current) observer(current as Doc<S>);
   };
 
-  const watching = heldOnly ? undefined : client.window({ scope, list, table: WINDOW, size: 0, from: "start", bare: true }, () => refresh());
+  let watching: Window | undefined;
+  const confirm = (): void => {
+    if (!watching || confirmed || !watching.settled()) return;
+    confirmed = true;
+    for (const [k, b] of boxes) if (b.kind === "tree") markBox(k, true);
+  };
+  watching = heldOnly
+    ? undefined
+    : client.window({ scope, list, table: WINDOW, size: 0, from: "start", bare: true }, () => {
+        confirm();
+        refresh();
+      });
+  confirm();
   let soon = false;
   const taken = new Set<string>();
   const placed = (row: Stored): boolean => {

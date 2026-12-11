@@ -190,6 +190,7 @@ export interface Window {
   loadBefore(): void;
   loadAfter(): void;
   entries(): readonly Entry[];
+  settled(): boolean;
   stop(): void;
 }
 
@@ -1489,6 +1490,7 @@ export class Client {
       loadBefore: () => void (stopped || this.#loadBefore(win)),
       loadAfter: () => void (stopped || this.#loadAfter(win)),
       entries: () => win.keys.map((key, i) => ({ key, row: win.held[i] })),
+      settled: () => !win.denied && win.pages.length > 0 && win.pages.every((page) => !page.open && page.settled),
       stop: () => {
         if (stopped) return;
         stopped = true;

@@ -6,7 +6,7 @@ import * as text from "../src/text.ts";
 import { cells, slotsHeld, type Client, type Column, type Stored } from "../src/client.ts";
 import * as m from "../src/mirror.ts";
 import { board, derive, document, hostile, latest, mutate, rows, words } from "./mirror_cases.ts";
-import { ack, admit, drain, evaluate, hear, peer as makePeer, rowsOf, run, sendCells, store, take, type Peer } from "./peers.ts";
+import { ack, admit, drain, evaluate, hear, liveRows, peer as makePeer, resync, rowsOf, run, sendCells, store, take, type Peer } from "./peers.ts";
 import { random, type Random } from "./random.ts";
 
 if (process.env.ZSP_FAIL) throw new Error("failing, as ZSP_FAIL asks");
@@ -99,12 +99,13 @@ function grounded(client: Client, ws: Map<string, Said>, id: string): boolean {
     const p = w.parent;
     if (p === ZERO || seen.has(p)) return true;
     seen.add(p);
-    if (!ws.has(p)) return rows(client).has(p) || heardOf(client, p);
+    if (!ws.has(p)) return rows(client).has(p) || heardOf(client, p) || peerOf.get(client)?.settled === true;
     at = p;
   }
 }
 
-function model(client: Client, schema: m.MapSchema, complete = false): Any {
+function model(client: Client, schema: m.MapSchema, whole = false): Any {
+  const complete = whole || peerOf.get(client)?.settled === true;
   const ws = wheres(client);
   const row = (id: string): Stored | undefined => {
     const r = rows(client).get(id);
@@ -664,6 +665,7 @@ function cases(): void {
 
   {
     const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
+    a.answerWatches = b.answerWatches = true;
     const da = m.open(a.client, doc), db = m.open(b.client, doc);
     const da2 = m.open(a.client, doc);
     run(a);
@@ -691,7 +693,7 @@ function cases(): void {
     ack(a, w3.seq, [w1.seq, w3.seq]);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: ${show(plain(da.state.outline))}`);
     must(equal(da2.state, da.state), `a second mirror of the document is not the first once p's making and deleting are refused: ${show(plain(da2.state.outline))}`);
-    must(names() === "q()", "x waits for p, which was never made");
+    must(names() === "q() x()", `x is back once p turns out never to have been made: ${names()}`);
     a.holding = true;
     void da.update((d) => void d.outline.push(node("y")));
     run(a);
@@ -701,7 +703,7 @@ function cases(): void {
     ack(a, w4.seq);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once a write follows: ${show(plain(da.state.outline))}`);
     must(equal(da2.state, da.state), `a second mirror of the document is not the first once a write follows: ${show(plain(da2.state.outline))}`);
-    must(names() === "q() y()", `x waits for p, which was never made, after a write: ${names()}`);
+    must(names() === "q() x() y()", `x stays back after a write: ${names()}`);
     clock += 1;
     b.holding = true;
     void db.update((d) => {
@@ -798,6 +800,105 @@ function cases(): void {
     for (const d of [da, db, dc]) d.close();
   }
 
+  {
+    const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
+    const da = m.open(a.client, doc), db = m.open(b.client, doc);
+    run(a);
+    run(b);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    const own = (x: Peer, d: m.Mirror<typeof Board>, f: (d: m.Draft<typeof Board>) => void) => {
+      x.holding = true;
+      void d.update(f);
+      run(x);
+      x.holding = false;
+      const w = x.held.splice(0);
+      for (const h of w) take(x, h.cells);
+      ack(x, w[w.length - 1].seq);
+    };
+    const names = (d: m.Mirror<typeof Board>) => d.state.outline.map((n) => n.name + "(" + n.children.map((k) => k.name).join(" ") + ")").join(" ");
+    own(a, da, (d) => void d.outline.push(node("q"), node("p"), node("x")));
+    for (const cells of a.out) hear(b, cells);
+    const sa = a.out.length, sb = b.out.length;
+    clock += 1;
+    own(b, db, (d) => void d.outline[1].children.push(d.outline.splice(2, 1)[0]));
+    own(a, da, (d) => void d.outline.splice(1, 1));
+    for (let k = sb; k < b.out.length; k++) hear(a, b.out[k]);
+    for (let k = sa; k < a.out.length; k++) hear(b, a.out[k]);
+    must(names(da) === "q() x()" && names(db) === "q() x()", `both show x back at the top: ${names(da)}, ${names(db)}`);
+    const c = peer(bytes, () => clock * 1000);
+    c.answerWatches = true;
+    store(c, liveRows(a));
+    const dc = m.open(c.client, doc);
+    run(c);
+    must(equal(dc.state, model(c.client, Board)), `the mirror is not the model on a device that came late: ${show(plain(dc.state.outline))}`);
+    must(names(dc) === "q() x()", `a device that came after p was deleted shows x: ${names(dc)}`);
+    own(c, dc, (d) => void d.outline.push(node("y")));
+    must(names(dc) === "q() x() y()", `x stays after the late device writes: ${names(dc)}`);
+    for (const d of [da, db, dc]) d.close();
+  }
+
+  {
+    const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
+    const da = m.open(a.client, doc), db = m.open(b.client, doc);
+    run(a);
+    run(b);
+    const node = (name: string) => ({ name, children: [], marks: [], look: {} });
+    type N = { name: string; children: N[] };
+    const walk = (level: readonly N[]): string => level.map((n) => n.name + "(" + walk(n.children) + ")").join(" ");
+    const names = () => walk(da.state.outline as readonly N[]);
+    const find = (level: N[], name: string): [N, number, N[]] | undefined => {
+      for (let k = 0; k < level.length; k++) {
+        if (level[k].name === name) return [level[k], k, level];
+        const f = find(level[k].children, name);
+        if (f) return f;
+      }
+      return undefined;
+    };
+    const move = (d: m.Draft<typeof Board>, what: string, into: string) => {
+      const [, k, level] = find(d.outline as N[], what)!;
+      find(d.outline as N[], into)![0].children.push(level.splice(k, 1)[0]);
+    };
+    a.holding = true;
+    void da.update((d) => void d.outline.push(node("q"), node("x"), node("y")));
+    run(a);
+    const w0 = a.held.splice(0)[0];
+    take(a, w0.cells);
+    ack(a, w0.seq);
+    hear(b, w0.cells);
+    const sb = b.out.length;
+    clock += 1;
+    b.holding = true;
+    void db.update((d) => move(d, "x", "y"));
+    run(b);
+    b.holding = false;
+    const v = b.held.splice(0)[0];
+    take(b, v.cells);
+    ack(b, v.seq);
+    clock += 1;
+    void da.update((d) => void d.outline.push(node("t")));
+    run(a);
+    void da.update((d) => move(d, "y", "t"));
+    run(a);
+    void da.update((d) => move(d, "y", "x"));
+    run(a);
+    void da.update((d) => {
+      const [, k, level] = find(d.outline as N[], "t")!;
+      level.splice(k, 1);
+    });
+    run(a);
+    a.holding = false;
+    const [w1, w2, w3, w4] = a.held.splice(0);
+    must(w1 && w2 && w3 && w4 && names() === "q() x(y())", `four writes: ${names()}`);
+    for (let k = sb; k < b.out.length; k++) hear(a, b.out[k]);
+    must(names() === "q() y(x())", `the loop is undone back to t, which a deleted: ${names()}`);
+    take(a, w2.cells);
+    take(a, w3.cells);
+    ack(a, w4.seq, [w1.seq, w4.seq]);
+    must(equal(da.state, model(a.client, Board)), `the mirror is not the model once t's making and deleting are refused: ${show(plain(da.state.outline))}`);
+    must(names() === "q()", `y waits for t, which was never made, and x with it: ${names()}`);
+    for (const d of [da, db]) d.close();
+  }
+
   const t = text.create();
   must(text.after(t, "", new Uint8Array(0), () => "\x01\x02\x03\x04\x05\x06\x07\x08") === "", "nothing is named");
   must(text.close(t, "\x01".repeat(16)) === null, "and nothing is written");
@@ -809,6 +910,7 @@ function refusedWorld(seed: number): void {
   hostileClock = 0;
   const peers = [0, 1].map(() => peer(bytes, () => clock * 1000));
   const docs = peers.map((p) => m.open(p.client, { scope: 1, name: "board", schema: Board }));
+  const twins = peers.map((p) => m.open(p.client, { scope: 1, name: "board", schema: Board }));
   for (const p of peers) {
     p.answerWatches = true;
     run(p);
@@ -816,12 +918,13 @@ function refusedWorld(seed: number): void {
   const check = (i: number, what: string) => {
     const want = model(peers[i].client, Board);
     if (!equal(docs[i].state, want)) throw new Failed(`seed ${seed} (refused), client ${i + 1}, ${what}: ${differ(docs[i].state, want, "")}`);
+    if (!equal(twins[i].state, docs[i].state)) throw new Failed(`seed ${seed} (refused), client ${i + 1}, ${what}: the second mirror differs: ${differ(twins[i].state, docs[i].state, "")}`);
   };
   const delivered = [0, 0];
   for (let step = 1; step <= 30; step++) {
     clock += 1;
     const i = R(2) - 1;
-    const p = peers[i], d = docs[i];
+    const p = peers[i], d = R(2) === 1 ? docs[i] : twins[i];
     if (R(3) === 1) {
       p.holding = true;
       for (let k = RR(1, 3); k > 0; k--) {
@@ -870,7 +973,7 @@ function refusedWorld(seed: number): void {
     check(j, "at the end");
   }
   if (!equal(docs[0].state, docs[1].state)) throw new Failed(`seed ${seed} (refused): the two differ: ${differ(docs[0].state, docs[1].state, "")}`);
-  for (const d of docs) d.close();
+  for (const d of [...docs, ...twins]) d.close();
 }
 
 function quick(): void {
@@ -880,7 +983,9 @@ function quick(): void {
     rng = random(seed);
     clock = 1800000000;
     hostileClock = 0;
-    const n = 2 + (seed % 2);
+    let n = 2 + (seed % 2);
+    const linked = new Map<number, number>();
+    const join = RR(1, 40);
     const peers: Peer[] = [], docs: m.Mirror<typeof Board>[] = [], others: m.Mirror<typeof Board>[] = [];
     for (let i = 0; i < n; i++) {
       peers[i] = peer(bytes, () => clock * 1000);
@@ -1010,6 +1115,20 @@ function quick(): void {
     };
     for (let step = 1; step <= 30; step++) {
       clock += (rng.int(0, 2 ** 30) / 2 ** 30) * 3;
+      if (step === join) {
+        const relay = makePeer(bytes, () => clock * 1000, false);
+        for (const cells of log) store(relay, cells);
+        const p = peer(bytes, () => clock * 1000);
+        p.answerWatches = true;
+        store(p, liveRows(relay));
+        peers[n] = p;
+        docs[n] = m.open(p.client, { scope: 1, name: "board", schema: Board });
+        others[n] = m.open(p.client, { scope: 1, name: "another", schema: Board });
+        linked.set(n, log.length);
+        n++;
+        run(p);
+        check(n - 1, `step ${step}, joining late`);
+      }
       for (let i = 0; i < n; i++) {
         if (R(3) === 1) continue;
         const before = peers[i].out.length;
@@ -1065,6 +1184,14 @@ function quick(): void {
       }
       if (seed % 3 === 0 && R(3) === 1) log.push(hostile(peers[0].client, rng, clock, ++hostileClock));
       for (let i = 0; i < n; i++) {
+        const upto = linked.get(i);
+        if (upto !== undefined) {
+          for (let k = upto; k < log.length; k++) hear(peers[i], log[k]);
+          linked.set(i, log.length);
+          if (R(6) === 1) resync(peers[i], true);
+          check(i, `step ${step}, after hearing through the relay`);
+          continue;
+        }
         for (let times = RR(0, 4); times > 0; times--) {
           if (log.length === 0) continue;
           hear(peers[i], log[R(log.length) - 1]);
@@ -1078,6 +1205,11 @@ function quick(): void {
       for (const k of order) hear(peers[i], log[k]);
       check(i, "at the end");
       checkAsk(i, "at the end");
+      if (!linked.has(i)) {
+        peers[i].answerWatches = true;
+        resync(peers[i], false);
+        check(i, "at the end, once the relay has confirmed it");
+      }
     }
     if (seed % 3 !== 0) {
       const before = peers.map((p) => p.out.length);

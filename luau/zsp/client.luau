@@ -1354,6 +1354,17 @@ function Client.window(self: Client, query: Query, observer: (State) -> ())
 			end
 			return out
 		end,
+		settled = function(): boolean
+			if window.denied or #window.pages == 0 then
+				return false
+			end
+			for _, page in window.pages do
+				if page.open or not page.settled then
+					return false
+				end
+			end
+			return true
+		end,
 		stop = function()
 			if stopped then
 				return

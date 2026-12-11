@@ -880,15 +880,17 @@ where it was: `from` the parent and `back` the marker, or nowhere when it had no
 
 A parent that is neither zero nor a node of the tree is **gone** when the reader knows it is no node: its row is held and deleted, or held with a where
 that makes it none; or the client has been told of the row since the document was opened, deleted or placed but not in the document's list, and has
-not since had a deletion of that row taken back by its own write refused; or, to one asking about the tree, every page of its question for the tree's
-nodes is answered ready without it. Otherwise it is **missing**: it may be on its way.
+not since had a deletion of that row taken back by its own write refused; or, to one that has the document open, a full replica has confirmed the
+document's list since it was opened, all of the list being watched and every page of it settled (§9): what is not a node then is none, deleted,
+never made, or elsewhere; or, to one asking about the tree, every page of its question for the tree's nodes is answered ready without it. Otherwise
+it is **missing**: it may be on its way.
 
 To put a node back is to give it the parent `from` and the marker `back`, or the empty marker if `back` is nowhere; but the top and the empty marker if it
 has been put back before, or if `from` is gone. First every node whose parent is gone is put back. Then, while the parents make a loop, one loop is undone
 and the search begins again: going up from each node in turn, in order of id, byte by byte, the first loop met is the one, and in it the node of greatest
 where-stamp is put back, the first of them met on the way up if several share it. Every node then comes to the top or to a parent missing, and neither
 a loop nor a parent deleted takes away what is under it. A node that comes to a parent missing **waits**: it and all beneath it are not shown until word
-of that parent comes, and then the tree is read again. A node whose marker is not in its parent's text, or is in no text held, is not shown, nor anything
+of that parent comes, or the document's list is confirmed, and then the tree is read again. A node whose marker is not in its parent's text, or is in no text held, is not shown, nor anything
 beneath it, but it still hangs there.
 
 **Deleting.** A write deletes a node's row only when what is written leaves out a node that was shown, or a node hanging beneath that one in the places
