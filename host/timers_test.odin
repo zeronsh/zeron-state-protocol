@@ -47,17 +47,16 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	defer delete(s.order)
 	r := rand.create(t.seed)
 	gen := rand.default_random_generator(&r)
-	Waited :: struct {
-		at:     time.Time,
-		waited: time.Duration,
+	Tick :: struct {
+		began, ended:          time.Time,
+		waited_by, waited_end: time.Duration,
 	}
 	loop := asleep.this_thread()
-	waits := make([dynamic]Waited, context.temp_allocator)
-	waited, counted := asleep.waited_for_a_core(loop)
-	append(&waits, Waited{time.now(), waited})
+	ticks := make([dynamic]Tick, 0, 8192, context.temp_allocator)
+	counted := true
 	control := control_start()
 	start := time.tick_now()
-	making := busy_begin()
+	making := time.now()
 	for i in 0 ..< N {
 		d := time.Duration(rand.int_max(40_000, gen)) * time.Microsecond
 		s.timers[i].due = time.time_add(time.now(), d)
@@ -67,12 +66,24 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 			append(&s.order, i)
 		})
 	}
-	made := busy_put_off(making)
 	for len(s.order) < N && time.tick_since(start) < 5 * time.Second {
+		before, said := asleep.waited_for_a_core(loop)
+		began := time.now()
 		testing.expect(t, nbio.tick() == nil)
-		w, said := asleep.waited_for_a_core(loop)
-		counted &&= said
-		append(&waits, Waited{time.now(), w})
+		ended := time.now()
+		after, said_after := asleep.waited_for_a_core(loop)
+		counted &&= said && said_after
+		append(&ticks, Tick{began, ended, before if counted else 0, after if counted else 0})
+	}
+	own, longest := time.Duration(0), time.Duration(0)
+	if len(ticks) > 0 {
+		own = time.diff(making, ticks[0].began)
+		longest = own
+	}
+	for i in 1 ..< len(ticks) {
+		between := time.diff(ticks[i - 1].ended, ticks[i].began)
+		own += between
+		longest = max(longest, between)
 	}
 	late := make([]time.Duration, N, context.temp_allocator)
 	unexplained := make([]time.Duration, N, context.temp_allocator)
@@ -82,25 +93,23 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 		late[i] = time.diff(timer.due, timer.fired)
 		if late[i] < 0 {
 			early += 1
+			continue
 		}
-		unexplained[i] = max(late[i], 0)
-		if counted && timer.times == 1 {
-			before, after := waits[0].waited, waits[len(waits) - 1].waited
-			for w in waits {
-				if time.diff(w.at, timer.due) >= 0 {
-					before = w.waited
-				}
-				if time.diff(timer.fired, w.at) >= 0 {
-					after = w.waited
-					break
-				}
-			}
-			unexplained[i] = max(unexplained[i] - (after - before), 0)
+		next := 0
+		for next < len(ticks) - 1 && time.diff(timer.due, ticks[next].ended) <= 0 {
+			next += 1
 		}
+		fired_in := next
+		for fired_in < len(ticks) - 1 && time.diff(timer.fired, ticks[fired_in].ended) < 0 {
+			fired_in += 1
+		}
+		chance := time.Time{max(timer.due._nsec, ticks[next].began._nsec)}
+		waited := ticks[fired_in].waited_end - ticks[next].waited_by
+		unexplained[i] = max(time.diff(chance, timer.fired) - waited, 0)
 	}
 	testing.expectf(t, early == 0, "%d of %d timeouts fired before their time", early, N)
 	saw := control_stop(control)
-	testing.expectf(t, median(unexplained) < saw.median + made + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, %v of it not spent by the loop waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v in all, and %v as it made them", median(late), median(unexplained), saw.median, saw.worst, saw.queued, made)
+	testing.expectf(t, median(unexplained) < saw.median + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, %v of it from the loop's next tick on and not waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst); the loop was put off for others %v in all, and out of its ticks, in the test's own work, %v in all, %v at most", median(late), median(unexplained), saw.median, saw.worst, saw.queued, own, longest)
 	said := testlog.kept(&heard)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
