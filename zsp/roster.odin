@@ -826,9 +826,9 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		return nil, .Serial_Exhausted
 	}
 
-	current := make(map[Scope]Key32, max(1, len(d.scopes)), context.temp_allocator)
-	defer for _, &v in current {
-		crypto.zero_explicit(&v, size_of(v))
+	current := make([]Key32, len(d.scopes), context.temp_allocator)
+	defer if len(current) > 0 {
+		crypto.zero_explicit(raw_data(current), len(current) * size_of(Key32))
 	}
 	w := make([dynamic]byte, allocator)
 	defer if fault != .None {
@@ -839,16 +839,13 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 	write_bytes(&w, charter)
 	write_varint(&w, serial)
 	write_varint(&w, u64(len(d.scopes)))
-	for s in d.scopes {
+	for s, at in d.scopes {
 		epochs := len(s.keys)
 		if epochs == 0 || s.rotate || len(s.closed) == epochs {
-			fresh: Key32
-			draft_random(d, fresh[:])
-			current[s.id] = fresh
-			crypto.zero_explicit(&fresh, size_of(fresh))
+			draft_random(d, current[at][:])
 			epochs += 1
 		} else {
-			current[s.id] = s.keys[epochs - 1]
+			current[at] = s.keys[epochs - 1]
 		}
 		write_varint(&w, u64(s.id))
 		write_u8(&w, transmute(u8)s.flags)
@@ -862,7 +859,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 			write_varint(&w, max(d.now, last + 1))
 		}
 		for i in 0 ..< epochs {
-			commit := s.commits[i] if i < len(s.commits) else key_commit(current[s.id])
+			commit := s.commits[i] if i < len(s.commits) else key_commit(current[at])
 			append(&w, ..commit[:])
 		}
 	}
@@ -900,15 +897,17 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		}
 		for g in m.grants {
 			if g.until == 0 {
-				append_sealed(&w, wrap, u64(g.scope), current[g.scope])
+				none: Key32
+				at := draft_scope_at(d, g.scope)
+				append_sealed(&w, wrap, u64(g.scope), current[at] if at >= 0 else none)
 			}
 		}
 	}
-	for s in d.scopes {
-		key := history_key(current[s.id])
+	for s, at in d.scopes {
+		key := history_key(current[at])
 		defer crypto.zero_explicit(&key, size_of(key))
 		for &old, i in s.keys {
-			if old != current[s.id] {
+			if old != current[at] {
 				append_sealed(&w, key, u64(i), old)
 			}
 		}
@@ -921,6 +920,16 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		return nil, .Too_Large
 	}
 	return w[:], .None
+}
+
+@(private)
+draft_scope_at :: proc(d: ^Draft, scope: Scope) -> int {
+	#reverse for s, at in d.scopes {
+		if s.id == scope {
+			return at
+		}
+	}
+	return -1
 }
 
 @(private)
