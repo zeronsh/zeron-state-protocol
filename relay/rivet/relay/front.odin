@@ -35,6 +35,7 @@ Front :: struct {
 FRONT_HEAD_MOST :: 16 << 10
 FRONT_HEAD_MS :: 5_000
 FRONT_LINGER_MS :: 2_000
+FRONT_LINGER_MOST :: 64 << 10
 FRONT_ENGINE_MS :: 30_000
 FRONT_MOST :: 4096
 FRONT_PER_CLIENT :: 128
@@ -1111,12 +1112,14 @@ send_all :: proc(socket: net.TCP_Socket, data: []byte) -> bool {
 front_linger :: proc(client: net.TCP_Socket) {
 	net.shutdown(client, .Send)
 	async.timeout(FRONT_LINGER_MS * time.Millisecond)
+	began := time.tick_now()
 	buf: [4096]byte
-	for {
+	for discarded := 0; discarded < FRONT_LINGER_MOST && time.tick_since(began) < FRONT_LINGER_MS * time.Millisecond; {
 		n, err := async.recv_tcp(client, buf[:])
 		if err != nil || n == 0 {
 			return
 		}
+		discarded += n
 	}
 }
 
