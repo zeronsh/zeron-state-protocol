@@ -188,3 +188,68 @@ an_early_own_row_is_sent_apart_when_rows_are_compared :: proc(t: ^testing.T) {
 	sim_settle(&s)
 	testing.expect_value(t, len(bound_held(a, rows[3])), 2)
 }
+
+@(test)
+what_is_set_aside_and_what_waits_unread_keep_to_one_cap :: proc(t: ^testing.T) {
+	state := seeded(9805)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 2, 0, 0, 64)
+	defer sim_destroy(&s)
+	sim_level(&s)
+	b := s.nodes[1]
+	sim_link(&s, 0, 1)
+	sim_settle(&s)
+	l := s.links[0]
+	b.node.now = s.now + SKEW_MS + 60 * 1000
+	row := node_id(&b.node, 2)
+	value := make([]byte, 32 << 10, context.temp_allocator)
+	testing.expect(t, node_write(&b.node, {{row, PLACE, .Place, node_stamp_row(&b.node, row), bound_place(2, 1)}, {row, DATA, .Value, node_stamp_row(&b.node, row), value}}))
+	b.node.now = s.now
+	out := session_output(l.b)
+	cells: []byte
+	seq: u64
+	r := Reader{buf = out}
+	for r.pos < len(r.buf) {
+		n := int(read_varint(&r))
+		frame := r.buf[r.pos:][:n]
+		r.pos += n
+		if Message(frame[0]) == .Cells {
+			f := Reader{buf = frame[1:]}
+			seq = read_varint(&f)
+			cells = f.buf[f.pos:]
+		}
+	}
+	testing.expect(t, len(cells) > len(value))
+	stream: [dynamic]byte
+	defer delete(stream)
+	for len(stream) < 3 * MAX_STALLED {
+		seq += 1
+		head := make([dynamic]byte, context.temp_allocator)
+		write_varint(&head, seq)
+		write_varint(&stream, u64(1 + len(head) + len(cells)))
+		append(&stream, byte(Message.Cells))
+		append(&stream, ..head[:])
+		append(&stream, ..cells)
+	}
+	most, sent, aside, stalled := 0, 0, 0, false
+	for piece in ([]int{1, MAX_STALLED / 2 + len(cells) / 2}) {
+		session_input(l.a, stream[sent:][:piece])
+		sent += piece
+		testing.expect(t, len(l.a.input) > 0 && !l.a.early && !l.a.closing)
+		aside = max(aside, l.a.early_bytes)
+		most = max(most, l.a.early_bytes + cap(l.a.input))
+	}
+	for !l.a.closing && sent < len(stream) {
+		piece := min(64 << 10, len(stream) - sent)
+		session_input(l.a, stream[sent:][:piece])
+		sent += piece
+		aside = max(aside, l.a.early_bytes)
+		stalled ||= l.a.early && !l.a.closing
+		most = max(most, l.a.early_bytes + cap(l.a.input))
+	}
+	testing.expect(t, stalled, "a full session leaves an early Cells where it is")
+	testing.expectf(t, aside > MAX_STALLED / 2, "only %d was set aside", aside)
+	testing.expect_value(t, l.a.fault, Fault.Failed)
+	testing.expectf(t, most <= MAX_STALLED, "a session held %d set aside and unread, past %d", most, MAX_STALLED)
+}

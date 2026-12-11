@@ -537,7 +537,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	if len(s.input) > 0 {
 		need := len(s.input) + len(bytes)
 		if need > cap(s.input) {
-			most := MAX_STALLED if s.stalled || session_held(s) else session_held_most(s)
+			most := MAX_STALLED - s.early_bytes if s.stalled || session_held(s) else session_held_most(s)
 			reserve(&s.input, need if need > most else min(max(cap(s.input) * 2, need), most))
 		}
 		append(&s.input, ..bytes)
@@ -610,7 +610,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 		s.took_held = took_held(rest)
 		s.took_early = u64(len(rest)) - min(s.took_held, u64(len(rest))) if s.early else 0
 	}
-	most := MAX_STALLED if stalled || held else session_held_most(s)
+	most := MAX_STALLED - s.early_bytes if stalled || held else session_held_most(s)
 	if len(rest) > most {
 		session_fail(s, .Failed if stalled || held else .Malformed)
 	}
@@ -638,7 +638,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	} else {
 		append(&s.input, ..rest)
 	}
-	if len(s.input) == 0 && cap(s.input) > 4096 {
+	if len(s.input) == 0 && cap(s.input) > 4096 || cap(s.input) + s.early_bytes > MAX_STALLED {
 		shrink(&s.input)
 	} else if cap(s.input) > 4 * (len(s.input) + INPUT_SLACK) {
 		shrink(&s.input, len(s.input) + INPUT_SLACK)
@@ -2909,7 +2909,12 @@ Early_Cells :: struct {
 }
 
 @(private)
-MAX_EARLY :: MAX_STALLED
+MAX_EARLY :: MAX_STALLED - MAX_FRAME - 16
+
+@(private)
+early_cost :: proc(cells: []byte) -> int {
+	return len(cells) + size_of(Early_Cells)
+}
 
 @(private)
 on_cells :: proc(s: ^Session, r: ^Reader) {
@@ -2933,7 +2938,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 	switch timely {
 	case .Timely:
 	case .Early:
-		size := len(r.buf) - r.pos
+		size := early_cost(r.buf[r.pos:])
 		if s.early_bytes + size > MAX_EARLY {
 			s.early = true
 			s.early_at = at
@@ -2959,7 +2964,7 @@ ack_limit :: proc(s: ^Session) -> u64 {
 @(private)
 early_free :: proc(s: ^Session, keep: int) {
 	for e in s.early_held[keep:] {
-		s.early_bytes -= len(e.cells)
+		s.early_bytes -= early_cost(e.cells)
 		delete(e.cells)
 	}
 	resize(&s.early_held, keep)
@@ -2992,7 +2997,7 @@ early_take :: proc(s: ^Session) {
 			return
 		}
 		e := s.early_held[0]
-		s.early_bytes -= len(e.cells)
+		s.early_bytes -= early_cost(e.cells)
 		delete(e.cells)
 		ordered_remove(&s.early_held, 0)
 		s.early_at = 0
