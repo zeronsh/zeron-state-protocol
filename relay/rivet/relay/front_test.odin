@@ -213,6 +213,7 @@ linger_under :: proc(flood: bool) -> (took: time.Duration, ok: bool) {
 		passing := async.go(front_pass, client, from, false, f)
 		send_all(device, transmute([]byte)string("GET /nothing HTTP/1.1\r\nHost: x\r\n\r\n"))
 		sender := async.go(proc(s: Sender) {
+			defer net.shutdown(s.device, .Send)
 			async.timeout(6 * time.Second)
 			chunk := make([]byte, 16 << 10 if s.flood else 1)
 			defer delete(chunk)
