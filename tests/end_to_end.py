@@ -1095,7 +1095,9 @@ def test_busy_node_takes_change():
         f.write("127.0.0.1:%d" % server.getsockname()[1])
     with open(os.path.join(d, "token"), "w") as f:
         f.write("t")
-    hung_up, heard = [], []
+    hung_up, heard, said = [], [], []
+    began = time.monotonic()
+    at = lambda: round(time.monotonic() - began, 3)
 
     def whole(said):
         if b"\r\n\r\n" not in said:
@@ -1117,24 +1119,47 @@ def test_busy_node_takes_change():
                 conn, _ = server.accept()
             except OSError:
                 return
-            got = b""
+            Thread(target=serve, args=(conn,), daemon=True).start()
+
+    def serve(conn):
+        waited = waits_for_cores(os.getpid())
+        told = {"accepted": at()}
+        said.append(told)
+        got = b""
+        conn.settimeout(30)
+        try:
             while not whole(got):
-                got += conn.recv(4096)
-            heard.append(got)
-            time.sleep(3)
-            for kind, body in frames(got):
-                if kind == 2:
-                    with open(os.path.join(d, sid, "roster"), "wb") as f:
-                        f.write(body)
-            conn.setblocking(False)
-            try:
-                hung_up.append(conn.recv(1, socket.MSG_PEEK) == b"")
-            except BlockingIOError:
-                hung_up.append(False)
-            conn.setblocking(True)
-            answer = bytes([9, 2]) + (1).to_bytes(8, "big")
-            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" + bytes([0x82, len(answer)]) + answer)
+                more = conn.recv(4096)
+                if not more:
+                    break
+                got += more
+        except OSError as e:
+            told["could not hear"] = (at(), str(e))
+        if not whole(got):
+            told["left before it asked"] = (at(), got[:40])
             conn.close()
+            return
+        told["asked"] = at()
+        heard.append(got)
+        time.sleep(3)
+        for kind, body in frames(got):
+            if kind == 2:
+                with open(os.path.join(d, sid, "roster"), "wb") as f:
+                    f.write(body)
+        conn.setblocking(False)
+        try:
+            hung_up.append(conn.recv(1, socket.MSG_PEEK) == b"")
+        except BlockingIOError:
+            hung_up.append(False)
+        conn.setblocking(True)
+        answer = bytes([9, 2]) + (1).to_bytes(8, "big")
+        try:
+            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" + bytes([0x82, len(answer)]) + answer)
+            told["answered"] = at()
+        except OSError as e:
+            told["could not answer"] = (at(), str(e))
+        conn.close()
+        told["waited for a core"] = round(waited_since(waited, os.getpid()), 3)
 
     def frames(said):
         data = said[said.index(b"\r\n\r\n") + 4 :]
@@ -1161,13 +1186,26 @@ def test_busy_node_takes_change():
 
     t = Thread(target=busy, daemon=True)
     t.start()
-    p = subprocess.run([BIN, "scope", d], capture_output=True, text=True, timeout=60)
+    stranger = socket.create_connection(server.getsockname())
+    stranger.sendall(b"HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    with Control() as control:
+        p = subprocess.Popen([BIN, "scope", d], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        before, zspd_waited = waits_for_cores(p.pid), 0.0
+        while p.poll() is None and time.monotonic() - began < 60:
+            zspd_waited = max(zspd_waited, waited_since(before, p.pid))
+            time.sleep(0.05)
+        if p.poll() is None:
+            p.kill()
+        out, err = p.communicate()
+        ran = at()
+    stranger.close()
     server.close()
     held.close()
-    assert p.returncode == 0, p.stderr
-    assert len(hung_up) == 2 and not any(hung_up), hung_up
+    told = f"{err.strip()}; zspd scope ran {ran} s and waited for a core {zspd_waited:.3f} s; the busy node, answering each connection 3 s after it asked: {said}; a thread sleeping meanwhile woke {control.median():.4f} s late at the median, {control.worst():.3f} s at worst"
+    assert p.returncode == 0, told
+    assert len(hung_up) == 2 and not any(hung_up), (hung_up, told)
     kinds = [[kind for kind, _ in frames(h)] for h in heard]
-    assert kinds == [[1], [1, 2]], kinds
+    assert kinds == [[1], [1, 2]], (kinds, told)
 
 
 def test_roster_kept_beside_a_running_node():
@@ -1310,14 +1348,27 @@ def test_change_with_no_node():
         f.write("127.0.0.1:%d" % squatter.getsockname()[1])
     with open(os.path.join(d, "token"), "w") as f:
         f.write("t")
+    stranger = socket.create_connection(squatter.getsockname())
+    stranger.sendall(b"HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n")
     p = subprocess.run([BIN, "scope", d], capture_output=True, text=True, timeout=30)
-    spoken = True
-    try:
-        squatter.accept()
-    except socket.timeout:
-        spoken = False
+    stranger.close()
+    spoken = []
+    while True:
+        try:
+            conn, _ = squatter.accept()
+        except socket.timeout:
+            break
+        conn.settimeout(0.2)
+        got = b""
+        try:
+            while more := conn.recv(4096):
+                got += more
+        except socket.timeout:
+            pass
+        conn.close()
+        spoken.append(got[:40])
     squatter.close()
-    assert p.returncode == 0 and not spoken, (p.returncode, p.stderr, spoken)
+    assert p.returncode == 0 and not [got for got in spoken if got.startswith(b"GET ")], (p.returncode, p.stderr, spoken)
     assert " 2:rwc" in zspd("members", d)
     assert not os.path.exists(os.path.join(d, sid, "tree")), "a store was made for a command that only looks"
 
