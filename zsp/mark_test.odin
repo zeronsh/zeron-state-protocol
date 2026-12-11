@@ -1096,7 +1096,7 @@ what_a_relay_holds_of_an_uploader_falls_back_after_a_long_frame :: proc(t: ^test
 		}
 	}
 	testing.expectf(t, most_during >= 16 * (60 << 10) && busy > 200 && !m.to_a.closing, "the long frame was held in %d at most; the uploader had a frame begun in %d rounds after it; it closed: %v", most_during, busy, m.to_a.closing)
-	testing.expectf(t, most_after <= 2 * (64 << 10) + INPUT_SLACK, "a relay charged an uploader %d while it went on uploading after its long frame", most_after)
+	testing.expectf(t, most_after <= 2 * (64 << 10) + 2 * INPUT_SLACK, "a relay charged an uploader %d while it went on uploading after its long frame", most_after)
 }
 
 @(test)
@@ -1121,4 +1121,50 @@ a_session_shed_leaves_its_device_its_share :: proc(t: ^testing.T) {
 	testing.expectf(t, m.to_a.closing && x.marks.on && x.marks.begun && x.marks.allow == hand_least(&relay.node), "the shed session closing %v; the new one marked %v, begun %v, allowed %d", m.to_a.closing, x.marks.on, x.marks.begun, x.marks.allow)
 	marks_grow(x)
 	testing.expectf(t, x.marks.allow > hand_least(&relay.node), "a device whose other session was shed could not grow past %d", x.marks.allow)
+}
+
+@(test)
+a_relay_counts_the_session_it_acts_on_afresh :: proc(t: ^testing.T) {
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	relay := &m.s.nodes[2].node
+	relay.hand_budget = 1 << 20
+	testing.expect(t, node_overdrawn(relay) == nil && relay.charged == 0, "a relay at rest is overdrawn")
+	m.to_a.marks.allow = 2 << 20
+	testing.expect(t, node_overdrawn(relay, m.to_b) == nil, "a relay counted a session it did not act on afresh")
+	testing.expectf(t, node_overdrawn(relay, m.to_a) != nil, "a session drawing %d against a budget of %d was not counted when acted on, the total %d", session_charge(m.to_a), relay.hand_budget, relay.charged)
+	testing.expectf(t, relay.charged == node_charged(relay), "the running total %d is not the sum, %d", relay.charged, node_charged(relay))
+}
+
+@(test)
+a_relay_keeps_its_input_buffer_while_a_device_streams :: proc(t: ^testing.T) {
+	state := seeded(134)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	b := m.s.nodes[1]
+	stream := make([dynamic]byte)
+	defer delete(stream)
+	for len(stream) < 8 << 20 {
+		at := frame_begin(&stream, .Signal)
+		append(&stream, ..b.keys.device[:])
+		write_u8(&stream, u8(Post.Plain))
+		append(&stream, ..make([]byte, 1 + rand.int_max(MAX_SIGNAL - 1), context.temp_allocator))
+		frame_end(&stream, at)
+		free_all(context.temp_allocator)
+	}
+	shrank, from := 0, 0
+	was := cap(m.to_a.input)
+	for from + (64 << 10) <= len(stream) {
+		testing.expect(t, session_input(m.to_a, stream[from:][:64 << 10]))
+		from += 64 << 10
+		if cap(m.to_a.input) < was {
+			shrank += 1
+		}
+		was = cap(m.to_a.input)
+		resize(&m.to_b.out, m.to_b.sent)
+	}
+	testing.expectf(t, shrank == 0, "a relay shrank its input buffer %d times over %d messages of a device streaming", shrank, from / (64 << 10))
 }

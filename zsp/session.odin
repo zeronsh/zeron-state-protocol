@@ -620,8 +620,10 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	} else {
 		append(&s.input, ..rest)
 	}
-	if cap(s.input) > 2 * len(s.input) + INPUT_SLACK || len(s.input) == 0 && cap(s.input) > 4096 {
-		shrink(&s.input, len(s.input))
+	if len(s.input) == 0 && cap(s.input) > 4096 {
+		shrink(&s.input)
+	} else if cap(s.input) > 4 * (len(s.input) + INPUT_SLACK) {
+		shrink(&s.input, len(s.input) + INPUT_SLACK)
 	}
 	s.busy = false
 	if s.ready && len(s.lanes) > 0 {
