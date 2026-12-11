@@ -445,16 +445,21 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 		loop:                   ^nbio.Event_Loop,
 		ready, between, failed: bool,
 		fired:                  i64,
-		queued:                 time.Duration,
+		lk:                     asleep.Looks,
+		late:                   asleep.Had,
 	}
-	o: Owner
-	owner := thread.create_and_start_with_poly_data(&o, proc(o: ^Owner) {
+	DUE :: 200 * time.Millisecond
+	o := new(Owner)
+	defer free(o)
+	owner := thread.create_and_start_with_poly_data(o, proc(o: ^Owner) {
 		if nbio.acquire_thread_event_loop() != nil {
 			sync.atomic_store(&o.failed, true)
 			return
 		}
 		defer nbio.release_thread_event_loop()
 		o.loop = nbio.current_thread_event_loop()
+		asleep.looks_begin(&o.lk)
+		defer asleep.looks_end(&o.lk)
 		far := nbio.timeout(time.Minute, proc(_: ^nbio.Operation) {})
 		defer nbio.remove(far)
 		sync.atomic_store(&o.ready, true)
@@ -463,7 +468,6 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 			return
 		}
 		sync.atomic_store(&o.between, true)
-		q0 := queued_for_cores()
 		time.sleep(100 * time.Millisecond)
 		for start := time.tick_now(); sync.atomic_load(&o.fired) == 0 && time.tick_since(start) < 5 * time.Second; {
 			if nbio.tick() != nil {
@@ -471,27 +475,31 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 				return
 			}
 		}
-		o.queued = queued_for_cores() - q0
 		_ = nbio.tick(0)
 	}, init_context = context)
 	for !sync.atomic_load(&o.ready) && !sync.atomic_load(&o.failed) {
 		time.sleep(time.Millisecond)
 	}
-	control := control_start()
 	time.sleep(5 * time.Millisecond)
 	nbio.wake_up(o.loop)
 	for !sync.atomic_load(&o.between) && !sync.atomic_load(&o.failed) {
 		time.sleep(time.Millisecond)
 	}
 	time.sleep(30 * time.Millisecond)
+	asleep.awaiting(&o.lk, after = DUE + LATE_BY_MEDIAN)
 	asked := time.now()
-	nbio.timeout_poly(200 * time.Millisecond, &o, proc(_: ^nbio.Operation, o: ^Owner) {sync.atomic_store(&o.fired, time.now()._nsec)}, l = o.loop)
+	nbio.timeout_poly(DUE, o, proc(_: ^nbio.Operation, o: ^Owner) {
+		o.late = asleep.awaited(&o.lk)
+		sync.atomic_store(&o.fired, time.now()._nsec)
+	}, l = o.loop)
 	thread.join(owner)
 	thread.destroy(owner)
-	saw := control_stop(control)
 	testing.expect(t, !o.failed)
 	took := time.diff(asked, time.Time{sync.atomic_load(&o.fired)})
-	testing.expectf(t, o.fired != 0 && took >= 200 * time.Millisecond && took < 200 * time.Millisecond + saw.worst + o.queued + LATE_BY_MEDIAN, "a timeout of 200 ms asked for from another thread fired %v after it was asked for, where a thread sleeping meanwhile woke at most %v late, and the loop was put off for others %v", took, saw.worst, o.queued)
+	testing.expectf(t, o.fired != 0 && took >= DUE, "a timeout of %v asked for from another thread fired %v after it was asked for", DUE, took)
+	if in_time, late := asleep.within(o.late, DUE + 50 * time.Millisecond, "a timeout of 200 ms asked for from another thread fired"); o.fired != 0 && !in_time {
+		testing.expect(t, in_time, late)
+	}
 }
 
 @(test)
