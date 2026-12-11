@@ -663,9 +663,9 @@ function cases(): void {
     dr.close();
   }
 
-  {
+  for (const confirmed of [false, true]) {
     const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
-    a.answerWatches = b.answerWatches = true;
+    a.answerWatches = b.answerWatches = confirmed;
     const da = m.open(a.client, doc), db = m.open(b.client, doc);
     const da2 = m.open(a.client, doc);
     run(a);
@@ -693,9 +693,13 @@ function cases(): void {
     ack(a, w3.seq, [w1.seq, w3.seq]);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: ${show(plain(da.state.outline))}`);
     must(equal(da2.state, da.state), `a second mirror of the document is not the first once p's making and deleting are refused: ${show(plain(da2.state.outline))}`);
-    must(names() === "q() x()", `x is back once p turns out never to have been made: ${names()}`);
+    must(names() === (confirmed ? "q() x()" : "q()"), `x is back once p turns out never to have been made, or waits for p while it may yet come: ${names()}`);
+    const da3 = m.open(a.client, doc);
+    run(a);
+    must(equal(da3.state, da.state), `a mirror opened once p's making and deleting are refused is not the first: ${show(plain(da3.state.outline))}`);
+    da3.close();
     a.holding = true;
-    void da.update((d) => void d.outline.push(node("y")));
+    void da2.update((d) => void d.outline.push(node("y")));
     run(a);
     a.holding = false;
     const w4 = a.held.splice(0)[0];
@@ -703,7 +707,7 @@ function cases(): void {
     ack(a, w4.seq);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once a write follows: ${show(plain(da.state.outline))}`);
     must(equal(da2.state, da.state), `a second mirror of the document is not the first once a write follows: ${show(plain(da2.state.outline))}`);
-    must(names() === "q() x() y()", `x stays back after a write: ${names()}`);
+    must(names() === (confirmed ? "q() x() y()" : "q() y()"), `x stays where it was after a write through the second mirror: ${names()}`);
     clock += 1;
     b.holding = true;
     void db.update((d) => {
@@ -912,8 +916,9 @@ function refusedWorld(seed: number): void {
   const docs = peers.map((p) => m.open(p.client, { scope: 1, name: "board", schema: Board }));
   const twins = peers.map((p) => m.open(p.client, { scope: 1, name: "board", schema: Board }));
   for (const p of peers) {
-    p.answerWatches = true;
-    run(p);
+    p.answerWatches = R(2) === 1;
+    p.partial = true;
+    resync(p, false);
   }
   const check = (i: number, what: string) => {
     const want = model(peers[i].client, Board);
@@ -927,8 +932,24 @@ function refusedWorld(seed: number): void {
     const p = peers[i], d = R(2) === 1 ? docs[i] : twins[i];
     if (R(3) === 1) {
       p.holding = true;
-      for (let k = RR(1, 3); k > 0; k--) {
-        void d.update((x) => mutate(x, rng));
+      const writes: ((x: m.Draft<typeof Board>) => void)[] = [];
+      if (R(3) === 1 && d.state.outline.length > 0) {
+        const name = `p${step}`;
+        const at = (x: m.Draft<typeof Board>) => x.outline.findIndex((n) => n.name === name);
+        writes.push(
+          (x) => void x.outline.push({ name, children: [], marks: [], look: {} }),
+          (x) => {
+            const k = at(x);
+            if (k >= 0 && x.outline.length > 1) x.outline[k].children.push(x.outline.splice(k === 0 ? 1 : 0, 1)[0]);
+          },
+          (x) => {
+            const k = at(x);
+            if (k >= 0) x.outline.splice(k, 1);
+          },
+        );
+      } else for (let k = RR(1, 3); k > 0; k--) writes.push((x) => mutate(x, rng));
+      for (const write of writes) {
+        void d.update(write);
         run(p);
         if (R(2) === 1) {
           const out = peers[1 - i].out;
@@ -971,6 +992,11 @@ function refusedWorld(seed: number): void {
     const out = peers[1 - j].out;
     for (let k = delivered[j]; k < out.length; k++) hear(peers[j], out[k]);
     check(j, "at the end");
+    if (!peers[j].answerWatches) {
+      peers[j].answerWatches = true;
+      resync(peers[j], false);
+      check(j, "at the end, once the relay has confirmed it");
+    }
   }
   if (!equal(docs[0].state, docs[1].state)) throw new Failed(`seed ${seed} (refused): the two differ: ${differ(docs[0].state, docs[1].state, "")}`);
   for (const d of [...docs, ...twins]) d.close();

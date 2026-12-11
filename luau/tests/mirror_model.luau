@@ -25,6 +25,7 @@ type Peer = {
 	watches: { any },
 	standing: { [number]: any },
 	relayed: boolean?,
+	partial: boolean?,
 }
 local store: (Peer, string) -> { [string]: boolean }
 local parse_question: (string) -> any
@@ -78,7 +79,7 @@ local function peer(later: boolean?): (Peer, () -> ())
 							codec.u8(f)
 							local watch = { id = id, lo = codec.key(f), hi = codec.key(f) }
 							self.standing[id] = watch
-							if answer_watches or self.relayed then
+							if answer_watches or self.relayed or self.partial then
 								table.insert(self.watches, watch)
 							end
 						elseif kind == 4 then
@@ -249,13 +250,16 @@ synced = function(p: Peer): boolean
 	end
 	local ws = p.watches
 	p.watches = {}
-	settled_of[p.client] = true
+	local settled = answer_watches or p.relayed == true
+	if settled then
+		settled_of[p.client] = true
+	end
 	for _, watch in ws do
 		local cells = live_rows(p)
 		if #cells > 0 then
 			send_cells(p, cells)
 		end
-		say_synced(p, watch, 1)
+		say_synced(p, watch, if settled then 1 else 0)
 	end
 	return true
 end
@@ -1851,8 +1855,8 @@ for _, watching in { true, false } do
 	dr.stop()
 end
 
-do
-	answer_watches = true
+for _, confirmed in { false, true } do
+	answer_watches = confirmed
 	local a, b = peer(), peer()
 	local da, db = m.open(a.client, { scope = 1, name = document, schema = Board }), m.open(b.client, { scope = 1, name = document, schema = Board })
 	local da2 = m.open(a.client, { scope = 1, name = document, schema = Board })
@@ -1905,15 +1909,27 @@ do
 	ack(a, w3.seq, { w1.seq, w3.seq })
 	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
 	assert(equal(da2.state(), da.state()), `a second mirror of the document is not the first once p's making and deleting are refused: {show(da2.state().outline)} {show(da.state().outline)}`)
-	assert(names() == "q() x()", `x is back once p turns out never to have been made: {names()}`)
-	da.update(function(d)
+	if confirmed then
+		assert(names() == "q() x()", `x is back once p turns out never to have been made: {names()}`)
+	else
+		assert(names() == "q()", `x waits for p, which may yet come: {names()}`)
+	end
+	local da3 = m.open(a.client, { scope = 1, name = document, schema = Board })
+	run(a)
+	assert(equal(da3.state(), da.state()), `a mirror opened once p's making and deleting are refused is not the first: {show(da3.state().outline)} {show(da.state().outline)}`)
+	da3.stop()
+	da2.update(function(d)
 		table.insert(d.outline, node("y"))
 	end)
 	run(a)
 	ack(a, a.client.seq, {})
 	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once a write follows: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
 	assert(equal(da2.state(), da.state()), `a second mirror of the document is not the first once a write follows: {show(da2.state().outline)} {show(da.state().outline)}`)
-	assert(names() == "q() x() y()", `x stays back after a write: {names()}`)
+	if confirmed then
+		assert(names() == "q() x() y()", `x stays back after a write: {names()}`)
+	else
+		assert(names() == "q() y()", `x still waits after a write through the second mirror: {names()}`)
+	end
 	local since = #b.out
 	clock += 1
 	db.update(function(d)
@@ -2716,10 +2732,11 @@ local function refused_world(seed: number)
 	now = seed
 	math.randomseed(seed)
 	clock, hostile_clock = 1800000000, 0
-	answer_watches = true
 	local peers, docs, twins = {}, {}, {}
 	for i = 1, 2 do
 		peers[i] = peer()
+		peers[i].relayed = math.random(2) == 1
+		peers[i].partial = true
 		docs[i] = m.open(peers[i].client, { scope = 1, name = "board", schema = Board })
 		twins[i] = m.open(peers[i].client, { scope = 1, name = "board", schema = Board })
 		run(peers[i])
@@ -2742,8 +2759,42 @@ local function refused_world(seed: number)
 		local p, d = peers[i], if math.random(2) == 1 then docs[i] else twins[i]
 		if math.random(3) == 1 then
 			holding = true
-			for _ = 1, math.random(1, 3) do
-				d.update(mutate)
+			local made = math.random(3) == 1 and #d.state().outline > 0
+			local writes: { (any) -> () } = {}
+			if made then
+				local name = `p{step}`
+				local function at(level: any): number?
+					for k, n in level do
+						if n.name == name then
+							return k
+						end
+					end
+					return nil
+				end
+				writes = {
+					function(x: any)
+						table.insert(x.outline, { name = name, children = {}, marks = {}, look = {} })
+					end,
+					function(x: any)
+						local k = at(x.outline)
+						if k and #x.outline > 1 then
+							table.insert(x.outline[k].children, table.remove(x.outline, if k == 1 then 2 else 1))
+						end
+					end,
+					function(x: any)
+						local k = at(x.outline)
+						if k then
+							table.remove(x.outline, k)
+						end
+					end,
+				}
+			else
+				for _ = 1, math.random(1, 3) do
+					table.insert(writes, mutate)
+				end
+			end
+			for _, write in writes do
+				d.update(write)
 				run(p)
 				if math.random(2) == 1 then
 					local out = peers[3 - i].out
@@ -2797,6 +2848,11 @@ local function refused_world(seed: number)
 			hear(peers[j], out[k])
 		end
 		check(j, "at the end")
+		if not peers[j].relayed then
+			peers[j].relayed = true
+			resync(peers[j], false)
+			check(j, "at the end, once the relay has confirmed it")
+		end
 	end
 	if not equal(docs[1].state(), docs[2].state()) then
 		failures += 1
@@ -2806,7 +2862,6 @@ local function refused_world(seed: number)
 		docs[i].stop()
 		twins[i].stop()
 	end
-	answer_watches = false
 end
 local refused_ok, refused_why = xpcall(function()
 	for seed = FIRST, FIRST + SEEDS - 1 do

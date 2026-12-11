@@ -17,6 +17,7 @@ export interface Peer {
   holding?: boolean;
   held: { seq: number; cells: Uint8Array }[];
   answerWatches?: boolean;
+  partial?: boolean;
   settled?: boolean;
   watches: { id: number; lo: string; hi: string }[];
   standing: Map<number, { id: number; lo: string; hi: string }>;
@@ -76,7 +77,7 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
               codec.u8(f);
               const watch = { id, lo: codec.key(f), hi: codec.key(f) };
               self.standing.set(id, watch);
-              if (self.answerWatches) self.watches.push(watch);
+              if (self.answerWatches || self.partial) self.watches.push(watch);
             } else if (body[0] === UNWATCH) {
               self.standing.delete(codec.varint(f));
             } else if (body[0] === ASK || body[0] === FETCH) {
@@ -155,11 +156,12 @@ function synced(p: Peer): boolean {
   if (p.watches.length === 0) return false;
   const ws = p.watches;
   p.watches = [];
-  p.settled = true;
+  const settled = p.answerWatches === true;
+  if (settled) p.settled = true;
   for (const watch of ws) {
     const cells = liveRows(p);
     if (cells.length > 0) sendCells(p, cells);
-    saySynced(p, watch, 1);
+    saySynced(p, watch, settled ? 1 : 0);
   }
   return true;
 }
