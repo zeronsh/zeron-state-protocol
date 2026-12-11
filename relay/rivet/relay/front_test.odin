@@ -946,6 +946,7 @@ front_reads_the_memory_it_may_use :: proc(t: ^testing.T) {
 		limit, known := front_memory(at)
 		testing.expectf(t, limit == c.limit && known == c.known, "%s: %d (%v), not %d", c.name, limit, known, c.limit)
 	}
+	testing.expectf(t, front_connections(FRONT_MOST, 256 << 20) == 512 && front_connections(FRONT_MOST, 64 << 30) == FRONT_MOST && front_connections(FRONT_MOST, 0) == 1, "connections fit: %d in 256 MiB, %d in 64 GiB", front_connections(FRONT_MOST, 256 << 20), front_connections(FRONT_MOST, 64 << 30))
 	testing.expectf(t, front_all_budget(fmt.tprintf("%s/0", root)) == 256 << 20, "a quarter of 1 GiB is %d", front_all_budget(fmt.tprintf("%s/0", root)))
 	testing.expectf(t, front_all_budget(fmt.tprintf("%s/4", root)) == FRONT_ALL_BUDGET, "with nothing known, %d", front_all_budget(fmt.tprintf("%s/4", root)))
 }

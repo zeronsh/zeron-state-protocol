@@ -255,7 +255,7 @@ front_listen :: proc(f: ^Front) -> bool {
 		log.warnf("zsp-relay front: at most %d connections at once, not %d (FRONT_MOST): %d descriptors may be open (RLIMIT_NOFILE), %d of them kept for the engine and the rest, and two for each connection", f.most, asked, f.files, FRONT_FILES_KEPT)
 	}
 	front_spaces.all = front_all_budget()
-	if fit := max(front_spaces.all / FRONT_CONNECTION_LEAST, 1); fit < f.most {
+	if fit := front_connections(f.most, front_spaces.all); fit < f.most {
 		log.warnf("zsp-relay front: at most %d connections at once, not %d (FRONT_MOST): each may keep %d bytes the front never lets go of, and all must fit in the %d it may hold", fit, f.most, FRONT_CONNECTION_LEAST, front_spaces.all)
 		f.most = fit
 	}
@@ -1140,6 +1140,10 @@ Front_Spaces :: struct {
 }
 
 front_spaces := Front_Spaces{most = FRONT_BUDGET, all = FRONT_ALL_BUDGET}
+
+front_connections :: proc(most, all: int) -> int {
+	return min(most, max(all / FRONT_CONNECTION_LEAST, 1))
+}
 
 front_spaces_destroy :: proc(spaces: ^Front_Spaces) {
 	delete(spaces.budgets)
