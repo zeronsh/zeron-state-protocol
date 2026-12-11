@@ -1,5 +1,6 @@
 package host
 
+import "core:crypto"
 import "core:fmt"
 import "core:net"
 import "core:strings"
@@ -209,8 +210,7 @@ stream_fail :: proc(s: ^Stream, code: u16) {
 	s.fragmented = false
 	delete(s.pong)
 	s.pong = nil
-	free(s.handshake)
-	s.handshake = nil
+	stream_forget_handshake(s)
 	if s.tls != nil {
 		pipe.tls_destroy(s.tls)
 		free(s.tls)
@@ -300,7 +300,8 @@ stream_close :: proc(s: ^Stream) {
 		pipe.tls_destroy(s.tls)
 		free(s.tls)
 	}
-	free(s.handshake)
+	stream_forget_handshake(s)
+	crypto.zero_explicit(&s.channel, size_of(s.channel))
 	net.close(s.socket)
 	accept_resume(h, tick_now(), closed = true)
 	delete(s.in_buf)
@@ -518,6 +519,15 @@ stream_session :: proc(s: ^Stream, initiator: bool) {
 }
 
 @(private)
+stream_forget_handshake :: proc(s: ^Stream) {
+	if s.handshake != nil {
+		crypto.zero_explicit(s.handshake, size_of(zsp.Handshake))
+		free(s.handshake)
+		s.handshake = nil
+	}
+}
+
+@(private)
 stream_message :: proc(s: ^Stream, payload: []byte) -> bool {
 	switch s.phase {
 	case .Request:
@@ -525,8 +535,7 @@ stream_message :: proc(s: ^Stream, payload: []byte) -> bool {
 	case .Noise:
 		if s.handshake != nil {
 			s.channel = zsp.handshake_finish(s.handshake, payload, s.dialer.key) or_return
-			free(s.handshake)
-			s.handshake = nil
+			stream_forget_handshake(s)
 			stream_session(s, true)
 			return true
 		}

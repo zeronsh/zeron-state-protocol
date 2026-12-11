@@ -121,14 +121,15 @@ keyring_copy :: proc(k: ^Keyring) -> (c: Keyring) {
 		x := Scope_Keys{scope = s.scope, list_key = s.list_key}
 		append(&x.epochs, ..s.epochs[:])
 		append(&x.ids, ..s.ids[:])
-		append(&c.scopes, x)
+		keys_append(&c.scopes, x)
+		crypto.zero_explicit(&x.list_key, size_of(x.list_key))
 	}
 	return
 }
 
 scope_keys_index :: proc(k: ^Scope_Keys) {
 	resize(&k.ids, len(k.epochs))
-	for e, i in k.epochs {
+	for &e, i in k.epochs {
 		k.ids[i] = key_id(key_commit(e))
 	}
 }
@@ -144,11 +145,29 @@ keyring_forget :: proc(k: ^Keyring) {
 @(private)
 keyring_clear :: proc(k: ^Keyring) {
 	for &s in k.scopes {
-		crypto.zero_explicit(raw_data(s.epochs), len(s.epochs) * size_of(Key32))
+		if cap(s.epochs) > 0 {
+			crypto.zero_explicit(raw_data(s.epochs), cap(s.epochs) * size_of(Key32))
+		}
+		crypto.zero_explicit(&s.list_key, size_of(s.list_key))
 		delete(s.epochs)
 		delete(s.ids)
 	}
 	clear(&k.scopes)
+}
+
+@(private)
+keys_append :: proc(scopes: ^[dynamic]Scope_Keys, s: Scope_Keys) {
+	if len(scopes) == cap(scopes) {
+		allocator := scopes.allocator if scopes.allocator.procedure != nil else context.allocator
+		grown := make([dynamic]Scope_Keys, 0, max(4, 2 * cap(scopes)), allocator)
+		append(&grown, ..scopes[:])
+		if cap(scopes) > 0 {
+			crypto.zero_explicit(raw_data(scopes^), cap(scopes) * size_of(Scope_Keys))
+		}
+		delete(scopes^)
+		scopes^ = grown
+	}
+	append(scopes, s)
 }
 
 @(require_results)
@@ -164,6 +183,7 @@ keyring_scope :: proc(k: ^Keyring, scope: Scope) -> ^Scope_Keys {
 @(require_results)
 ed25519_public :: proc(seed: Key32) -> (public: Key32) {
 	seed := seed
+	defer crypto.zero_explicit(&seed, size_of(seed))
 	sk: ed25519.Private_Key
 	if ed25519.private_key_set_bytes(&sk, seed[:]) {
 		ed25519.private_key_public_bytes(&sk, public[:])
@@ -720,6 +740,13 @@ Sign_Fault :: enum u8 {
 @(require_results)
 roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator := context.allocator) -> (bytes: []byte, fault: Sign_Fault) {
 	seed, owner := root.?
+	defer crypto.zero_explicit(&seed, size_of(seed))
+	defer for &s in d.scopes {
+		if len(s.keys) > 0 {
+			crypto.zero_explicit(raw_data(s.keys), len(s.keys) * size_of(Key32))
+		}
+		s.keys = nil
+	}
 	for &s in d.scopes {
 		if !s.known {
 			continue
@@ -799,7 +826,10 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		return nil, .Serial_Exhausted
 	}
 
-	current := make(map[Scope]Key32, context.temp_allocator)
+	current := make([]Key32, len(d.scopes), context.temp_allocator)
+	defer if len(current) > 0 {
+		crypto.zero_explicit(raw_data(current), len(current) * size_of(Key32))
+	}
 	w := make([dynamic]byte, allocator)
 	defer if fault != .None {
 		delete(w)
@@ -809,15 +839,13 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 	write_bytes(&w, charter)
 	write_varint(&w, serial)
 	write_varint(&w, u64(len(d.scopes)))
-	for s in d.scopes {
+	for s, at in d.scopes {
 		epochs := len(s.keys)
 		if epochs == 0 || s.rotate || len(s.closed) == epochs {
-			fresh: Key32
-			draft_random(d, fresh[:])
-			current[s.id] = fresh
+			draft_random(d, current[at][:])
 			epochs += 1
 		} else {
-			current[s.id] = s.keys[epochs - 1]
+			current[at] = s.keys[epochs - 1]
 		}
 		write_varint(&w, u64(s.id))
 		write_u8(&w, transmute(u8)s.flags)
@@ -831,7 +859,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 			write_varint(&w, max(d.now, last + 1))
 		}
 		for i in 0 ..< epochs {
-			commit := s.commits[i] if i < len(s.commits) else key_commit(current[s.id])
+			commit := s.commits[i] if i < len(s.commits) else key_commit(current[at])
 			append(&w, ..commit[:])
 		}
 	}
@@ -863,19 +891,23 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 			continue
 		}
 		wrap, wrapped := wrap_key(eph_secret, m.device, eph, m.device)
+		defer crypto.zero_explicit(&wrap, size_of(wrap))
 		if !wrapped {
 			return nil, .Bad_Key
 		}
 		for g in m.grants {
 			if g.until == 0 {
-				append_sealed(&w, wrap, u64(g.scope), current[g.scope])
+				none: Key32
+				at := draft_scope_at(d, g.scope)
+				append_sealed(&w, wrap, u64(g.scope), current[at] if at >= 0 else none)
 			}
 		}
 	}
-	for s in d.scopes {
-		key := history_key(current[s.id])
-		for old, i in s.keys {
-			if old != current[s.id] {
+	for s, at in d.scopes {
+		key := history_key(current[at])
+		defer crypto.zero_explicit(&key, size_of(key))
+		for &old, i in s.keys {
+			if old != current[at] {
 				append_sealed(&w, key, u64(i), old)
 			}
 		}
@@ -888,6 +920,16 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		return nil, .Too_Large
 	}
 	return w[:], .None
+}
+
+@(private)
+draft_scope_at :: proc(d: ^Draft, scope: Scope) -> int {
+	#reverse for s, at in d.scopes {
+		if s.id == scope {
+			return at
+		}
+	}
+	return -1
 }
 
 @(private)
@@ -945,7 +987,9 @@ charter_sign :: proc(sk: ^ed25519.Private_Key, space, root: Key32, d: ^Draft, te
 		device, signer := m.device, m.signer
 		append(&w, ..device[:])
 		append(&w, ..signer[:])
-		append_sealed(&w, wrap_key(eph_secret, device, eph, device) or_return, 0, root)
+		wrap := wrap_key(eph_secret, device, eph, device) or_return
+		append_sealed(&w, wrap, 0, root)
+		crypto.zero_explicit(&wrap, size_of(wrap))
 	}
 	for m in d.members {
 		if m.admin {
@@ -964,16 +1008,19 @@ charter_sign :: proc(sk: ^ed25519.Private_Key, space, root: Key32, d: ^Draft, te
 
 @(require_results)
 roster_unwrap :: proc(k: ^Keyring, r: ^Roster) -> bool {
-	k.root = nil
+	crypto.zero_explicit(&k.root, size_of(k.root))
 	for o in r.owners {
 		if o.device == k.device {
 			rd := Reader{buf = r.charter}
 			_ = read_varint(&rd)
 			eph := read_key32(&rd)
 			wrap, _ := wrap_key(k.secret, eph, eph, k.device)
-			if root, opened := open_key(wrap, 0, o.wrap); opened {
+			root, opened := open_key(wrap, 0, o.wrap)
+			if opened {
 				k.root = root
 			}
+			crypto.zero_explicit(&root, size_of(root))
+			crypto.zero_explicit(&wrap, size_of(wrap))
 		}
 	}
 	me := roster_member(r, k.device)
@@ -981,6 +1028,7 @@ roster_unwrap :: proc(k: ^Keyring, r: ^Roster) -> bool {
 		return false
 	}
 	wrap, _ := wrap_key(k.secret, r.eph, r.eph, k.device)
+	defer crypto.zero_explicit(&wrap, size_of(wrap))
 	at := 0
 	for &m in r.members {
 		if &m == me {
@@ -1013,32 +1061,37 @@ roster_unwrap :: proc(k: ^Keyring, r: ^Roster) -> bool {
 					continue
 				}
 				keys.list_key = old.list_key
-				for e, i in old.epochs {
+				for &e, i in old.epochs {
 					if i < int(s.epoch) && e != {} && key_commit(e) == s.commits[i] {
 						keys.epochs[i] = e
 					}
 				}
 			}
 			last := int(s.epoch) - 1
-			if current, ok := open_key(wrap, u64(g.scope), wrapped); ok && key_commit(current) == s.commits[last] {
+			current, ok := open_key(wrap, u64(g.scope), wrapped)
+			if ok && key_commit(current) == s.commits[last] {
 				keys.epochs[last] = current
 			}
+			crypto.zero_explicit(&current, size_of(current))
 			if keys.epochs[last] != {} {
 				key := history_key(keys.epochs[last])
 				for &e, i in keys.epochs[:last] {
 					if e == {} {
-						old, ok := open_key(key, u64(i), r.history[sealed + i * 48:][:48])
-						if ok && key_commit(old) == s.commits[i] {
+						old, opened := open_key(key, u64(i), r.history[sealed + i * 48:][:48])
+						if opened && key_commit(old) == s.commits[i] {
 							e = old
 						}
+						crypto.zero_explicit(&old, size_of(old))
 					}
 				}
+				crypto.zero_explicit(&key, size_of(key))
 			}
 			if keys.epochs[0] != {} {
 				keys.list_key = derive(keys.epochs[0], "zsp-list")
 			}
 			scope_keys_index(&keys)
-			append(&k.scopes, keys)
+			keys_append(&k.scopes, keys)
+			crypto.zero_explicit(&keys.list_key, size_of(keys.list_key))
 			break
 		}
 	}
@@ -1047,7 +1100,11 @@ roster_unwrap :: proc(k: ^Keyring, r: ^Roster) -> bool {
 
 @(require_results)
 keyring_save :: proc(k: ^Keyring) -> []byte {
-	w := make([dynamic]byte, context.temp_allocator)
+	size := 0
+	for &s in k.scopes {
+		size += 20 + 32 + 32 * len(s.epochs)
+	}
+	w := make([dynamic]byte, 0, size, context.temp_allocator)
 	for &s in k.scopes {
 		write_varint(&w, u64(s.scope))
 		append(&w, ..s.list_key[:])
@@ -1060,8 +1117,12 @@ keyring_save :: proc(k: ^Keyring) -> []byte {
 	crypto.rand_bytes(iv[:])
 	out := make([dynamic]byte, context.temp_allocator)
 	append(&out, ..iv[:])
-	aead_append(&out, derive(k.secret, "zsp-keep"), &iv, nil, w[:])
-	crypto.zero_explicit(raw_data(w), len(w))
+	keep := derive(k.secret, "zsp-keep")
+	aead_append(&out, keep, &iv, nil, w[:])
+	crypto.zero_explicit(&keep, size_of(keep))
+	if cap(w) > 0 {
+		crypto.zero_explicit(raw_data(w), cap(w))
+	}
 	return out[:]
 }
 
@@ -1072,19 +1133,26 @@ keyring_load :: proc(k: ^Keyring, bytes: []byte) -> bool {
 	iv: [24]byte
 	copy(iv[:], bytes)
 	plain := make([dynamic]byte, context.temp_allocator)
-	aead_open(&plain, derive(k.secret, "zsp-keep"), &iv, nil, bytes[24:]) or_return
-	defer crypto.zero_explicit(raw_data(plain), len(plain))
+	keep := derive(k.secret, "zsp-keep")
+	opened := aead_open(&plain, keep, &iv, nil, bytes[24:])
+	crypto.zero_explicit(&keep, size_of(keep))
+	opened or_return
+	defer if cap(plain) > 0 {
+		crypto.zero_explicit(raw_data(plain), cap(plain))
+	}
 	r := Reader{buf = plain[:]}
 	for r.pos < len(r.buf) && !r.bad {
 		s: Scope_Keys
 		s.scope = Scope(read_varint(&r))
 		s.list_key = read_key32(&r)
 		epochs := read_count(&r, 32)
+		s.epochs = make([dynamic]Key32, 0, epochs)
 		for _ in 0 ..< epochs {
 			append(&s.epochs, read_key32(&r))
 		}
 		scope_keys_index(&s)
-		append(&k.scopes, s)
+		keys_append(&k.scopes, s)
+		crypto.zero_explicit(&s.list_key, size_of(s.list_key))
 	}
 	return !r.bad
 }

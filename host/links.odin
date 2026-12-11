@@ -1,5 +1,6 @@
 package host
 
+import "core:crypto"
 import "core:encoding/endian"
 import "core:fmt"
 import "core:net"
@@ -474,6 +475,7 @@ peer_answer :: proc(h: ^Host, packet: []byte, from: pipe.Address, local: [16]byt
 			pipe.link_destroy(p.answer)
 		}
 		p.answer^ = l
+		crypto.zero_explicit(&l, size_of(l))
 		peer_wire(p, p.answer)
 		if p.told_link == p.answer {
 			peer_untold(p)
@@ -765,6 +767,7 @@ peer_knock :: proc(p: ^Peer) {
 	if peer_dials(p) && p.link == nil {
 		p.link = new(pipe.Link)
 		if !pipe.link_dial(p.link, p.space.host.secret, p.device, p.space.node.space, zsp.node_stamp(&p.space.node).time) {
+			pipe.link_destroy(p.link)
 			free(p.link)
 			p.link = nil
 			return
@@ -869,6 +872,7 @@ peer_silent :: proc(p: ^Peer) {
 	if p.answer == nil {
 		l := new(pipe.Link)
 		if !pipe.link_dial(l, p.space.host.secret, p.device, p.space.node.space, zsp.node_stamp(&p.space.node).time) {
+			pipe.link_destroy(l)
 			free(l)
 			return
 		}

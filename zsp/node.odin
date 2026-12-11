@@ -303,6 +303,7 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 		} else {
 			keyring_clear(n.keys)
 		}
+		crypto.zero_explicit(&n.keys.root, size_of(n.keys.root))
 		n.keys.root = st.keys.root
 	}
 	staged_free(st)

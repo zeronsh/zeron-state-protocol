@@ -1,5 +1,6 @@
 package host
 
+import "core:crypto"
 import "core:slice"
 import "core:time"
 import "../pipe"
@@ -46,6 +47,7 @@ relayed_reach :: proc(data: rawptr, device: zsp.Key32) -> ^zsp.Session {
 	r.link = new(pipe.Link)
 	r.began = zsp.node_stamp(&sp.node).time
 	if !pipe.link_dial(r.link, h.secret, device, sp.node.space, r.began) {
+		pipe.link_destroy(r.link)
 		free(r.link)
 		free(r)
 		return nil
@@ -123,6 +125,7 @@ relayed_input :: proc(data: rawptr, relay: u32, from: zsp.Key32, packet: []byte)
 		r.space, r.device, r.via, r.began = sp, from, relay, l.channel.began
 		r.link = new(pipe.Link)
 		r.link^ = l
+		crypto.zero_explicit(&l, size_of(l))
 		relayed_wire(r)
 		r.used = tick_now()
 		append(&sp.relayed, r)

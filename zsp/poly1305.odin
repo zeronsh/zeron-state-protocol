@@ -170,6 +170,8 @@ poly_lanes :: proc(p: ^Poly1305, m: []byte) {
 		r3 := poly_mul(r2, p.r)
 		p.r_pow = {r2, r3, poly_mul(r3, p.r)}
 		p.powered = true
+		crypto.zero_explicit(&r2, size_of(r2))
+		crypto.zero_explicit(&r3, size_of(r3))
 	}
 	when ODIN_ARCH == .amd64 {
 		if !p.portable && info.cpu_features() >= (info.CPU_Features{.avx, .avx2}) {
@@ -271,4 +273,8 @@ poly_lanes_vec :: #force_inline proc "contextless" (p: ^Poly1305, m: []byte) {
 	c = d4 >> 26; d4 &= MASK26; d0 += c * 5
 	c = d0 >> 26; d0 &= MASK26; d1 += c
 	p.h = {d0, d1, d2, d3, d4}
+	crypto.zero_explicit(&r4, size_of(r4))
+	crypto.zero_explicit(&r3, size_of(r3))
+	crypto.zero_explicit(&r2, size_of(r2))
+	crypto.zero_explicit(&r1, size_of(r1))
 }
