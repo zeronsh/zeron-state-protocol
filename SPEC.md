@@ -63,8 +63,9 @@ client or, in a signed scope, the peer whose device is its author, unless it is 
 its row the receiver holds, or than one before it in the same Cells, is early: the receiver takes nothing of that Cells, sets it aside
 whole and reads on, and looks at it again only once its own clock has reached the latest such stamp in it less eleven minutes, when it
 takes it whole, those it set aside in the order sent; it says taken (§8) nothing sent at or after the first it holds aside, and ends nothing
-for it. What it sets aside has come, for Took; it sets aside at most 16 MiB a session, and an early Cells past that it leaves where
-it is, reading no further and saying it has not come, until its clock lets it take it. An
+for it. What it sets aside has come, for Took; it sets aside at most 12 MiB a session, and an early Cells past that it leaves where
+it is, reading no further and saying it has not come, until its clock lets it take it; what it has set aside of a session and what it holds of it
+unread come together to at most 16 MiB, and past that it ends the session *failed*. An
 honest writer goes further ahead than its clock only to follow a row, or its scope's floor, and one whose clock is ahead waits rather than
 lose its session. The four minutes between are for whoever carries it on: a peer whose clock is up to four minutes behind, or a node of the
 first version (§3), takes whatever its writer's peer took. A node holds what it writes itself to the same. **Nothing is older than its row**: a cell whose time is before the first
