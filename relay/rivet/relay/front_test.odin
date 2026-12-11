@@ -287,6 +287,7 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 	if then_device != "" {
 		async.sleep(50 * time.Millisecond)
 		send_all(device, transmute([]byte)then_device)
+		async.sleep(50 * time.Millisecond)
 	}
 	read_to_end(device, &got.device_got, 3 * time.Second)
 	net.shutdown(device, .Send)

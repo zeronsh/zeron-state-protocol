@@ -34,6 +34,7 @@ Front :: struct {
 
 FRONT_HEAD_MOST :: 16 << 10
 FRONT_HEAD_MS :: 5_000
+FRONT_LINGER_MS :: 2_000
 FRONT_ENGINE_MS :: 30_000
 FRONT_MOST :: 4096
 FRONT_PER_CLIENT :: 128
@@ -862,7 +863,11 @@ read_head :: proc(socket: net.TCP_Socket, buf: []byte, within: time.Duration, ha
 front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, f: Front) {
 	from := from
 	by_client := !proxied
+	told := false
 	defer {
+		if told {
+			front_linger(client)
+		}
 		async.close(client)
 		front_release(f.counts, from, by_client)
 	}
@@ -882,6 +887,7 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 	if !got {
 		return
 	}
+	told = true
 	if end < 0 {
 		front_answer(client, "431 Request Header Fields Too Large", "")
 		return
@@ -971,6 +977,7 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 	if !send_all(client, answer[:an]) {
 		return
 	}
+	told = false
 	keep_alive(client)
 	keep_alive(engine)
 	back := async.go(front_pump, engine, client)
@@ -1098,6 +1105,19 @@ send_all :: proc(socket: net.TCP_Socket, data: []byte) -> bool {
 		sent += n
 	}
 	return true
+}
+
+@(private)
+front_linger :: proc(client: net.TCP_Socket) {
+	net.shutdown(client, .Send)
+	async.timeout(FRONT_LINGER_MS * time.Millisecond)
+	buf: [4096]byte
+	for {
+		n, err := async.recv_tcp(client, buf[:])
+		if err != nil || n == 0 {
+			return
+		}
+	}
 }
 
 @(private)
