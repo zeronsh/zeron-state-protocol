@@ -317,7 +317,7 @@ space_load :: proc(h: ^Host, id: zsp.Key32, dir: string, local: bool) -> ^Space 
 }
 
 roster_keep :: proc(dir: string, space: zsp.Key32, bytes: []byte, after: []byte = nil) -> (this, ok: bool) {
-	serial := zsp.roster_claims(bytes, space) or_return
+	l := zsp.roster_lineage(bytes, space) or_return
 	sync.guard(&keeping)
 	lock := file_lock(file_in(dir, "roster.lock")) or_return
 	defer file_unlock(lock)
@@ -332,7 +332,7 @@ roster_keep :: proc(dir: string, space: zsp.Key32, bytes: []byte, after: []byte 
 		return string(old) == string(bytes), true
 	}
 	if read {
-		if kept, sound := zsp.roster_claims(old, space); sound && !zsp.serial_follows(kept, serial) {
+		if kept, sound := zsp.roster_lineage(old, space); sound && !zsp.lineage_follows(kept, l) {
 			return string(old) == string(bytes), true
 		}
 		save(file_in(dir, "roster.old"), old) or_return

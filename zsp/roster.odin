@@ -83,6 +83,7 @@ Roster :: struct {
 	bytes:   []byte,
 	space:   Key32,
 	serial:  u64,
+	base:    u64,
 	charter: []byte,
 	term:    u64,
 	owners:  []Owner,
@@ -225,6 +226,32 @@ roster_claims :: proc(bytes: []byte, space: Key32) -> (serial: u64, ok: bool) {
 	return serial, !rd.bad && (serial & SERIAL_R2 != 0) == (magic == ROSTER_MAGIC)
 }
 
+Lineage :: struct {
+	serial, base: u64,
+}
+
+@(require_results)
+roster_lineage :: proc(bytes: []byte, space: Key32) -> (l: Lineage, ok: bool) {
+	rd := Reader{buf = bytes}
+	magic := string(read_take(&rd, 6))
+	if (magic != ROSTER_MAGIC && magic != ROSTER_FIRST) || read_key32(&rd) != space {
+		return
+	}
+	_ = read_bytes(&rd)
+	l.serial = read_varint(&rd)
+	if magic == ROSTER_MAGIC {
+		l.base = read_varint(&rd)
+	} else {
+		l.base = serial_count(l.serial)
+	}
+	return l, !rd.bad && (l.serial & SERIAL_R2 != 0) == (magic == ROSTER_MAGIC)
+}
+
+@(require_results)
+roster_lineage_of :: proc(r: ^Roster) -> Lineage {
+	return {r.serial, r.base}
+}
+
 @(require_results)
 serial_term :: proc "contextless" (serial: u64) -> u64 {
 	return serial >> TERM_SHIFT
@@ -255,6 +282,7 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	charter := read_bytes(&rd)
 	charter_parse(&r, charter, held != nil && held.charter != nil && string(held.charter) == string(charter)) or_return
 	r.serial = read_varint(&rd)
+	r.base = serial_count(r.serial) if first else read_varint(&rd)
 	if rd.bad || serial_term(r.serial) != r.term || (r.serial & SERIAL_R2 == 0) != first || (first && held != nil && held.serial & SERIAL_R2 != 0) {
 		return
 	}
@@ -541,38 +569,47 @@ charter_signed :: proc(space: Key32, body: []byte) -> []byte {
 
 TERM_SHIFT :: 44
 FIRST_COUNT_SHIFT :: 20
-BASE_SHIFT :: 31
 COUNT_SHIFT :: 16
+COUNT_MOST :: u64(1) << (TERM_SHIFT - 1 - COUNT_SHIFT) - 1
 
 @(require_results)
-serial_base :: proc "contextless" (serial: u64) -> u64 {
+serial_count :: proc "contextless" (serial: u64) -> u64 {
 	if serial & SERIAL_R2 != 0 {
-		return serial >> BASE_SHIFT & (1 << (TERM_SHIFT - 1 - BASE_SHIFT) - 1)
+		return serial >> COUNT_SHIFT & COUNT_MOST
 	}
-	return serial >> FIRST_COUNT_SHIFT & (1 << (TERM_SHIFT - FIRST_COUNT_SHIFT) - 1)
+	return serial >> FIRST_COUNT_SHIFT & (1 << (TERM_SHIFT - 1 - FIRST_COUNT_SHIFT) - 1)
 }
 
 @(require_results)
-serial_follows :: proc "contextless" (held, serial: u64) -> bool {
-	if serial <= held || (held & SERIAL_R2 != 0 && serial & SERIAL_R2 == 0) {
+lineage_follows :: proc "contextless" (held, l: Lineage) -> bool {
+	if l.serial <= held.serial || (held.serial & SERIAL_R2 != 0 && l.serial & SERIAL_R2 == 0) {
 		return false
 	}
-	return held & SERIAL_R2 != 0 || serial & SERIAL_R2 == 0 || serial_term(serial) != serial_term(held) || serial_base(serial) >= serial_base(held)
+	return held.serial & SERIAL_R2 != 0 || l.serial & SERIAL_R2 == 0 || serial_term(l.serial) != serial_term(held.serial) || l.base >= held.base
+}
+
+@(require_results)
+lineage_newer :: proc "contextless" (held, l: Lineage) -> bool {
+	if serial_term(l.serial) != serial_term(held.serial) {
+		return serial_term(l.serial) > serial_term(held.serial) && l.serial & SERIAL_R2 == 0 && held.serial & SERIAL_R2 != 0
+	}
+	return l.base > held.base && !lineage_follows(held, l)
 }
 
 @(private)
-serial_next :: proc(d: ^Draft, term: u64) -> (serial: u64, ok: bool) {
+serial_next :: proc(d: ^Draft, term: u64) -> (serial, base: u64, ok: bool) {
 	last := d.last
 	salt: [4]byte
 	draft_random(d, salt[:])
-	base, count: u64
+	count: u64
 	if serial_term(last) == term {
-		base = serial_base(last)
-		count = last >> COUNT_SHIFT & (1 << (BASE_SHIFT - COUNT_SHIFT) - 1) if last & SERIAL_R2 != 0 else 0
+		base = d.base
+		count = serial_count(last) if last & SERIAL_R2 != 0 else 0
 	}
+	base = max(base, d.absorb)
 	count += 1
-	serial = term << TERM_SHIFT | SERIAL_R2 | base << BASE_SHIFT | count << COUNT_SHIFT | u64(get_u32(salt[:])) >> (32 - COUNT_SHIFT)
-	return serial, term > 0 && term < 1 << (64 - TERM_SHIFT) && base < 1 << (TERM_SHIFT - 1 - BASE_SHIFT) && count < 1 << (BASE_SHIFT - COUNT_SHIFT)
+	serial = term << TERM_SHIFT | SERIAL_R2 | count << COUNT_SHIFT | u64(get_u32(salt[:])) >> (32 - COUNT_SHIFT)
+	return serial, base, term > 0 && term < 1 << (64 - TERM_SHIFT) && count <= COUNT_MOST
 }
 
 roster_destroy :: proc(r: ^Roster) {
@@ -721,6 +758,8 @@ member_active :: proc(m: ^Member) -> bool {
 
 Draft :: struct {
 	last:    u64,
+	base:    u64,
+	absorb:  u64,
 	space:   Key32,
 	charter: []byte,
 	term:    u64,
@@ -754,7 +793,7 @@ Draft_Scope :: struct {
 
 @(require_results)
 draft_from :: proc(r: ^Roster, now: u64, allocator := context.temp_allocator) -> (d: Draft) {
-	d.space, d.last, d.charter, d.term, d.owners, d.admins = r.space, r.serial, r.charter, r.term, r.owners, r.admins
+	d.space, d.last, d.base, d.charter, d.term, d.owners, d.admins = r.space, r.serial, r.base, r.charter, r.term, r.owners, r.admins
 	d.now = max(now, 1)
 	d.scopes = make([dynamic]Draft_Scope, allocator)
 	d.members = make([dynamic]Member, allocator)
@@ -973,6 +1012,45 @@ draft_signed :: proc(d: ^Draft, scope: Scope) -> bool {
 	return false
 }
 
+@(require_results)
+draft_has :: proc(d: ^Draft, device: Key32) -> bool {
+	for m in d.members {
+		if m.device == device {
+			return true
+		}
+	}
+	return false
+}
+
+draft_restrict :: proc(d: ^Draft, r: ^Roster) -> (changed: bool) {
+	for &was, i in r.members {
+		if i >= len(d.members) || d.members[i].device != was.device || d.members[i].owner {
+			continue
+		}
+		m := &d.members[i]
+		if !member_active(&was) {
+			if member_active(m) {
+				draft_revoke(d, m.device)
+				changed = true
+			}
+			continue
+		}
+		for g, j in was.grants {
+			if g.until == 0 || j >= len(m.grants) || m.grants[j].scope != g.scope || m.grants[j].rights != g.rights || m.grants[j].until != 0 {
+				continue
+			}
+			kept := member_rights(&was, g.scope)
+			if kept == {} {
+				draft_revoke(d, m.device, g.scope)
+			} else {
+				draft_grant(d, m.device, m.signer, g.scope, member_rights(m, g.scope) & kept)
+			}
+			changed = true
+		}
+	}
+	return
+}
+
 draft_revoke :: proc(d: ^Draft, device: Key32, scope: Scope = 0) {
 	for &m in d.members {
 		if m.device != device || m.owner {
@@ -1084,7 +1162,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 
 	charter, admins := d.charter, d.admins
 	term := d.term
-	if draft_recharters(d) {
+	if draft_recharters(d) || (owner && serial_term(d.last) == term && d.last & SERIAL_R2 != 0 && serial_count(d.last) >= COUNT_MOST) {
 		if !owner {
 			return nil, .Not_Owner
 		}
@@ -1105,7 +1183,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 		by = u64(i) + 1
 		space = d.space
 	}
-	serial, numbered := serial_next(d, term)
+	serial, base, numbered := serial_next(d, term)
 	if !numbered {
 		return nil, .Serial_Exhausted
 	}
@@ -1113,7 +1191,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 	held := draft_held(d)
 	for budget := MAX_BOUND; ; budget /= 4 {
 		bounds := draft_bounds(held, budget)
-		bytes, fault = roster_write(d, &sk, eph_secret, eph, space, charter, serial, by, bounds, allocator)
+		bytes, fault = roster_write(d, &sk, eph_secret, eph, space, charter, serial, base, by, bounds, allocator)
 		if fault != .Too_Large || len(bounds) == 0 || budget == 0 {
 			return
 		}
@@ -1122,7 +1200,7 @@ roster_sign_fault :: proc(k: ^Keyring, root: Maybe(Key32), d: ^Draft, allocator 
 }
 
 @(private)
-roster_write :: proc(d: ^Draft, sk: ^ed25519.Private_Key, eph_secret, eph, space: Key32, charter: []byte, serial, by: u64, bounds: map[[2]int][]Numbers, allocator: runtime.Allocator) -> (bytes: []byte, fault: Sign_Fault) {
+roster_write :: proc(d: ^Draft, sk: ^ed25519.Private_Key, eph_secret, eph, space: Key32, charter: []byte, serial, base, by: u64, bounds: map[[2]int][]Numbers, allocator: runtime.Allocator) -> (bytes: []byte, fault: Sign_Fault) {
 	eph_secret, eph, space := eph_secret, eph, space
 	current := make([]Key32, len(d.scopes), context.temp_allocator)
 	defer if len(current) > 0 {
@@ -1136,6 +1214,7 @@ roster_write :: proc(d: ^Draft, sk: ^ed25519.Private_Key, eph_secret, eph, space
 	append(&w, ..space[:])
 	write_bytes(&w, charter)
 	write_varint(&w, serial)
+	write_varint(&w, base)
 	write_varint(&w, u64(len(d.scopes)))
 	for s, at in d.scopes {
 		epochs := len(s.keys)

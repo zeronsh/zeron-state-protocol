@@ -44,6 +44,8 @@ Node :: struct {
 	ahead:       u64,
 	ahead_row:   Id,
 	numbering:   map[Scope]u32,
+	lost:        Roster,
+	merging:     bool,
 }
 
 Staged :: struct {
@@ -188,12 +190,13 @@ node_destroy :: proc(n: ^Node) {
 	delete(n.wake)
 	delete(n.judge)
 	roster_destroy(&n.roster)
+	roster_destroy(&n.lost)
 	store_close(&n.store)
 	n^ = {}
 }
 
 node_adopt :: proc(n: ^Node, bytes: []byte) -> bool {
-	if serial := roster_claims(bytes, n.space) or_return; !serial_follows(node_serial(n), serial) {
+	if l := roster_lineage(bytes, n.space) or_return; !lineage_follows(node_lineage(n), l) {
 		return false
 	}
 	r := roster_parse(bytes, n.space, node_newest(n)) or_return
@@ -201,11 +204,16 @@ node_adopt :: proc(n: ^Node, bytes: []byte) -> bool {
 }
 
 node_resume :: proc(n: ^Node, before, roster: []byte) -> bool {
-	serial := roster_claims(roster, n.space) or_return
-	if was, ok := roster_claims(before, n.space); ok && serial_follows(was, serial) && n.serial < serial {
+	l := roster_lineage(roster, n.space) or_return
+	if was, ok := roster_lineage(before, n.space); ok && lineage_follows(was, l) && n.serial < l.serial {
 		node_adopt(n, before)
 	}
 	return node_adopt(n, roster)
+}
+
+@(require_results)
+node_lineage :: proc(n: ^Node) -> Lineage {
+	return roster_lineage_of(node_newest(n))
 }
 
 @(require_results)
@@ -329,7 +337,15 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 	if n.keys != nil {
 		keyring_forget(n.keys)
 	}
-	roster_destroy(&old)
+	if old.serial != 0 && lineage_newer(roster_lineage_of(&n.roster), roster_lineage_of(&old)) && node_keeps_lost(n, &old) {
+		roster_destroy(&n.lost)
+		n.lost = old
+	} else {
+		roster_destroy(&old)
+	}
+	if n.lost.serial != 0 && !lineage_newer(roster_lineage_of(&n.roster), roster_lineage_of(&n.lost)) {
+		roster_destroy(&n.lost)
+	}
 	if len(n.replayed) > 0 {
 		node_revealed(n, n.replayed[:])
 		delete(n.replayed)
@@ -379,7 +395,83 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 			}
 		}
 	}
+	node_lost_tell(n)
+	node_merge(n)
 	return ok
+}
+
+@(private, require_results)
+node_keeps_lost :: proc(n: ^Node, r: ^Roster) -> bool {
+	if n.lost.serial == 0 {
+		return true
+	}
+	held, l := roster_lineage_of(&n.lost), roster_lineage_of(r)
+	return serial_term(l.serial) > serial_term(held.serial) || (serial_term(l.serial) == serial_term(held.serial) && (l.base > held.base || (l.base == held.base && l.serial > held.serial)))
+}
+
+@(private)
+node_lose :: proc(n: ^Node, bytes: []byte) -> bool {
+	r, sound := roster_parse(bytes, n.space, nil)
+	if !sound {
+		return false
+	}
+	if string(r.bytes) == string(n.lost.bytes) || !node_keeps_lost(n, &r) {
+		roster_destroy(&r)
+		return true
+	}
+	roster_destroy(&n.lost)
+	n.lost = r
+	node_lost_tell(n)
+	node_merge(n)
+	return true
+}
+
+@(private)
+node_lost_tell :: proc(n: ^Node) {
+	for s in n.sessions {
+		send_lineage(s)
+	}
+}
+
+node_merge :: proc(n: ^Node) -> bool {
+	lost := &n.lost
+	if lost.serial == 0 || n.merging || n.staged != nil || n.keys == nil || n.roster.serial & SERIAL_R2 == 0 || n.failed {
+		return false
+	}
+	if !lineage_newer(roster_lineage_of(&n.roster), roster_lineage_of(lost)) {
+		roster_destroy(lost)
+		return false
+	}
+	d := node_draft(n)
+	if lost.term > d.term {
+		d.charter, d.term, d.owners, d.admins = lost.charter, lost.term, lost.owners, lost.admins
+		for &m in d.members {
+			m.owner, m.admin = false, slice.contains(lost.admins, m.signer)
+			for o in lost.owners {
+				m.owner ||= o.device == m.device
+			}
+		}
+		for o in lost.owners {
+			if !draft_has(&d, o.device) {
+				append(&d.members, Member{device = o.device, signer = o.signer, owner = true})
+			}
+		}
+	}
+	if n.keys.root == nil && !slice.contains(d.admins, n.keys.signer) {
+		return false
+	}
+	d.absorb = lost.base
+	draft_restrict(&d, lost)
+	if draft_ends_writer(&d) && !store_whole(&n.store) {
+		return false
+	}
+	bytes, signed := roster_sign(n.keys, n.keys.root, &d, context.temp_allocator)
+	if !signed {
+		return false
+	}
+	n.merging = true
+	defer n.merging = false
+	return node_adopt(n, bytes)
 }
 
 @(private)
@@ -1012,8 +1104,8 @@ node_renew :: proc(n: ^Node) -> bool {
 @(private, require_results)
 node_complete :: proc(n: ^Node, bytes: []byte) -> (adopt: []byte, ok: bool) {
 	adopt = bytes
-	serial, claims := roster_claims(bytes, n.space)
-	if !claims || !serial_follows(node_serial(n), serial) {
+	l, claims := roster_lineage(bytes, n.space)
+	if !claims || !lineage_follows(node_lineage(n), l) {
 		return adopt, true
 	}
 	newest := node_newest(n)

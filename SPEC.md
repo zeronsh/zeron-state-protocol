@@ -121,7 +121,7 @@ signature (64, Ed25519 over "zsp-charter" ‖ space ‖ everything before it)
 The **roster** says who may do what. It is a document signed by the space or by an admin the charter in it names:
 
 ```
-"zsp-r2" ‖ space (32) ‖ charter bytes ‖ serial varint
+"zsp-r2" ‖ space (32) ‖ charter bytes ‖ serial varint ‖ base varint
 n varint, n × scope   { id varint, flags (1), numbered varint, epoch varint ≥ 1,
                         (epoch − 1) × closed varint,                         ascending ids, times never descending
                         epoch × commitment (32) }                            commitment = derive(key, "zsp-commit")
@@ -136,10 +136,11 @@ by varint              0 the space, else the charter's admin of that number, fro
 signature (64, Ed25519 over everything before it)
 ```
 
-A serial is term × 2⁴⁴ + 2⁴³ + base × 2³¹ + count × 2¹⁶ + 16 random bits, its term being the charter's, base below 2¹² and count below 2¹⁵.
-Base and count follow from the roster it is drafted from: under the same term, one drafted from a roster of this version keeps that one's base and
-counts one more; one drafted from a roster of the first version (below) has that one's count as its base, and counts 1; under a new term, base is 0
-and count 1. A signer whose base or count would not fit signs nothing (an owner may begin a new term). Of two valid rosters the higher
+A serial is term × 2⁴⁴ + 2⁴³ + count × 2¹⁶ + 16 random bits, its term being the charter's and its count from 1 to 2²⁷ − 1; `base` is the count of the
+newest roster of the first version (below) whose changes it holds. Under the same term, one drafted from a roster of this version counts one
+more and keeps that one's base; one drafted from a roster of the first version counts 1 and has that one's count as its base; under a new term
+it counts 1 and its base is 0; and a merge (below) raises the base to that of what it merges. An owner whose count would run out begins a new
+term, signing the charter afresh; an admin's would fail, which, at one roster a second, takes over four years. Of two valid rosters the higher
 serial wins, but as below for the first version: a new charter outranks whatever was signed under an old one, however high it counts, and whichever version either is; and of two rosters drawn up at once, all agree which it is, and the other's
 change is to be made again. An admin carries the charter over untouched, and must hold every scope's keys: one who may no longer read a scope is an admin no longer, which only an owner can say. With all but the charter an admin is
 trusted: who is who, who may do what, and when that ended.
@@ -165,8 +166,19 @@ it is set in one beginning `"zsp-r2"`; it has neither `numbered` nor `held`, its
 a roster of this version takes none of the first again, whatever its serial, so a charter's signer cannot take the bounds of this version
 back by signing in the first. One that holds a roster of the first version takes one of this version under the same term only if its base
 is no less than the held one's count: one drafted from an older roster than it holds would undo what was done since, a revocation
-included, and is refused quietly, ending no session; under a later term, it takes it as any. Until an admin signs one from what it holds or
-later, it keeps what it holds. A roster that begins otherwise is none. A roster is at most 2²² − 64 bytes, held numbers and all. Members are never removed, only their grants
+included, and is refused quietly, ending no session; under a later term, it takes it as any.
+
+**Merging.** A roster is of a **newer lineage** than the one a node holds when the node may not take it and yet it carries changes the held
+one lacks: under the same term, its base is greater (one of the first version, or of this version but lower in serial); or it is of the first
+version, under a later term, and the held one is of this version. A node keeps the newest such roster it is given, and so too the one it held
+when it takes one of a lower base; it passes it on, once a session, to a peer that holds a roster of this version, as it does what it holds
+of the first version; and it lets it go once what it holds is of its lineage or newer. A node holding a roster of this version that is an admin
+under the charter in force after the merge, with every key it needs and, if the merge ends a writer, a full store, merges what it keeps at once:
+it drafts from what it holds, with the kept roster's base as the least base, and, if that is of a later term, its charter, owners and admins;
+ends each grant that the kept roster ended and that it still has in force, at the same place in the same member's grants, with the same scope
+and rights, leaving what the kept roster leaves in force there; ends every grant of a member that the kept roster leaves active nowhere; and
+signs. The merge outranks the rosters before it in its lineage, and every node holding the kept roster takes it. A grant one side gave after
+the other ended it is so ended again, and must be given again: nothing that one side ended is lost to the other. A roster that begins otherwise is none. A roster is at most 2²² − 64 bytes, held numbers and all. Members are never removed, only their grants
 ended, so that a member's index is for ever.
 
 **Bounds.** `numbered` is zero in a scope that is not signed. In a signed one it is the stamp time from which cells there are numbered
@@ -175,7 +187,7 @@ changes after. The node of whoever signed the roster of the first version it hol
 it, the device of the charter's first owner, signs one of this version from it, changing nothing else, once a session of its with a peer is
 ready, that is once the two have compared rosters: so its scopes are numbered from then, by its own clock, rather than whenever someone next
 governs, and from the newest roster it could hear of. No other node does so unasked, so that admins upgraded together do not each number
-the scopes from a time of their own. `held` is empty but in a grant that included Write, has ended, and is of a signed scope; there it is the grant's **bound**, the
+the scopes from a time of their own; but any admin's governing, and any merge, signs one of this version too. `held` is empty but in a grant that included Write, has ended, and is of a signed scope; there it is the grant's **bound**, the
 numbers of its member's cells in the scope that the signer held when it ended it: runs, each nonzero and greater than the one before, each with
 its ranges of k, the first from 1 + skip, each later one from the end of the one before plus 2 + skip, each `count` long, none ending past
 2³² − 1. A roster with `held` anywhere else, or with a `numbered` other than zero in a scope that is not signed, is invalid. A signer that
@@ -401,7 +413,9 @@ carries (§13), which carries everything else already. Both ends say 8, or the s
 A Hello, credential and all, is at most 8 KiB. The accepting host decides from the credential and the proven key whether to serve the
 connection (§16); until it has, later frames wait. Until a session is ready, any frame but Hello, Roster and Error ends it *denied*. Then, between peers, whichever has the higher serial sends its roster (one no older than it said, or the session ends); the other takes
 it if it may (§3), and one it may not take, as a roster of the first version from one of this version, or one of this version drafted from
-an older one than it holds, it refuses without ending anything, and goes on with its own. Each verifies that the other is a member with a grant in
+an older one than it holds, it refuses without ending anything, and goes on with its own; it keeps one of a newer lineage (§3). Once the
+session is ready, either may also send, once, a roster of a newer lineage than the other may hold: its own of the first version to a peer
+whose serial is of this version, or one it keeps (§3); the other takes, keeps or passes over each roster it is sent, as above. Each verifies that the other is a member with a grant in
 force, or is a relay it chose to dial. An end that knows no roster yet, a relay or a device that has only joined, can verify nobody, and turns nobody away for that: the session
 waits, saying nothing, until a roster comes, from its peer or from anyone, and is verified then:
 
