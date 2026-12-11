@@ -51,7 +51,7 @@ FRONT_HELD_LEAST :: zsp.HAND_LEAST + 64 << 10
 FRONT_BUDGET :: 64 << 20
 FRONT_ALL_BUDGET :: 256 << 20
 FRONT_MEMORY_SHARE :: 4
-FRONT_FIXED :: 64 << 10 + 2 * (32 << 10)
+FRONT_FIXED :: 256 << 10
 FRONT_QUEUE_KEPT :: 64 << 10
 FRONT_QUEUE_SMALL :: FRONT_HELD_LEAST + FRONT_QUEUE_KEPT
 FRONT_CONNECTION_LEAST :: FRONT_FIXED + 2 * FRONT_QUEUE_SMALL
@@ -998,6 +998,7 @@ front_pass :: proc(client: net.TCP_Socket, from: Client_Address, proxied: bool, 
 	told = false
 	keep_alive(client)
 	keep_alive(engine)
+	front_forget_temp()
 	budget := front_space_budget(&front_spaces, space)
 	defer front_space_done(&front_spaces, budget)
 	back := async.go(front_hold, engine, client, FRONT_HELD, budget)
@@ -1140,6 +1141,18 @@ Front_Spaces :: struct {
 }
 
 front_spaces := Front_Spaces{most = FRONT_BUDGET, all = FRONT_ALL_BUDGET}
+
+front_temp_forgotten: int
+
+@(private)
+front_forget_temp :: proc() {
+	if context.temp_allocator.procedure != runtime.default_temp_allocator_proc {
+		return
+	}
+	temp := (^runtime.Default_Temp_Allocator)(context.temp_allocator.data)
+	sync.atomic_add(&front_temp_forgotten, int(temp.arena.total_capacity))
+	runtime.default_temp_allocator_destroy(temp)
+}
 
 front_connections :: proc(most, all: int) -> int {
 	return min(most, max(all / FRONT_CONNECTION_LEAST, 1))

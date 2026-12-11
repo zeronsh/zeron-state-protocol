@@ -946,7 +946,7 @@ front_reads_the_memory_it_may_use :: proc(t: ^testing.T) {
 		limit, known := front_memory(at)
 		testing.expectf(t, limit == c.limit && known == c.known, "%s: %d (%v), not %d", c.name, limit, known, c.limit)
 	}
-	testing.expectf(t, front_connections(FRONT_MOST, 256 << 20) == 512 && front_connections(FRONT_MOST, 64 << 30) == FRONT_MOST && front_connections(FRONT_MOST, 0) == 1, "connections fit: %d in 256 MiB, %d in 64 GiB", front_connections(FRONT_MOST, 256 << 20), front_connections(FRONT_MOST, 64 << 30))
+	testing.expectf(t, front_connections(FRONT_MOST, 256 << 20) == 409 && front_connections(FRONT_MOST, 64 << 30) == FRONT_MOST && front_connections(FRONT_MOST, 0) == 1, "connections fit: %d in 256 MiB, %d in 64 GiB", front_connections(FRONT_MOST, 256 << 20), front_connections(FRONT_MOST, 64 << 30))
 	testing.expectf(t, front_all_budget(fmt.tprintf("%s/0", root)) == 256 << 20, "a quarter of 1 GiB is %d", front_all_budget(fmt.tprintf("%s/0", root)))
 	testing.expectf(t, front_all_budget(fmt.tprintf("%s/4", root)) == FRONT_ALL_BUDGET, "with nothing known, %d", front_all_budget(fmt.tprintf("%s/4", root)))
 }
@@ -1218,7 +1218,9 @@ front_passes_on_only_after_the_engine_switches :: proc(t: ^testing.T) {
 		testing.expect(t, strings.has_suffix(request, "\r\n\r\n") && strings.count(request, "\r\n\r\n") == 1, "the engine got the front's request and nothing more")
 
 		SWITCHED :: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+		forgotten := sync.atomic_load(&front_temp_forgotten)
 		got, ok = through_front(t, SWITCHED, "frames up", "frames down")
+		testing.expectf(t, sync.atomic_load(&front_temp_forgotten) > forgotten, "the front kept the temporary memory of a connection's handshake while it passed the connection on")
 		testing.expect(t, ok)
 		testing.expect_value(t, string(got.device_got[:]), SWITCHED + "frames down")
 		testing.expect(t, strings.has_suffix(string(got.engine_got[:]), "\r\n\r\nframes up"), string(got.engine_got[:]))

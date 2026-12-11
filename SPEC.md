@@ -738,11 +738,11 @@ and 192 KiB (8.19 MiB); while what it holds for the devices of one space passes 
 it holds most, so long as that is more than the least allowance and 64 KiB (128 KiB), until it holds no more. Each space is held to
 its own 64 MiB, one actor's 40 MiB with room, so devices reading what their actor hands are never let go of for their space's budget,
 whatever the devices of other spaces hold, and a device holding no more than 128 KiB never is. Spaces cost nothing to make, so the
-front also counts the memory each connection keeps, the room of its queue and 128 KiB of fixed buffers (a 64 KiB piece being sent, two
-32 KiB reads), and holds it for all connections to a quarter of the memory it may use: the least of its cgroup's limit, v1 or v2, up
+front also counts the memory each connection keeps, the room of its queue and 256 KiB more (its three tasks' stacks, the 64 KiB piece
+being sent and the rest, about 190 KiB measured, once its handshake's temporary memory is let go of), and holds it for all connections to a quarter of the memory it may use: the least of its cgroup's limit, v1 or v2, up
 the tree from its own, and the machine's, or 256 MiB if it cannot tell. A queue that empties keeps at most 64 KiB of room, and one
-holding no more than 128 KiB at most 192 KiB once a piece leaves it, so a connection the front may not let go of keeps at most 512 KiB;
-it takes no more connections than that many fit (512 to 256 MiB). Past the cap it lets go of a device that has taken nothing for a
+holding no more than 128 KiB at most 192 KiB once a piece leaves it, so a connection the front may not let go of keeps at most 640 KiB;
+it takes no more connections than that many fit (409 to 256 MiB). Past the cap it lets go of a device that has taken nothing for a
 second, the one silent longest first, then the one that would take longest to read what it holds at the rate it read lately, until
 it holds no more, wherever those devices are: a device that reads is let go of only after every one that does not, however many
 spaces those are spread over. It looks only while one it may let go of holds over 128 KiB, and lets go of one each time it looks. It
