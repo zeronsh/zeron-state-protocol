@@ -244,7 +244,7 @@ roster_lineage :: proc(bytes: []byte, space: Key32) -> (l: Lineage, ok: bool) {
 	} else {
 		l.base = serial_count(l.serial)
 	}
-	return l, !rd.bad && (l.serial & SERIAL_R2 != 0) == (magic == ROSTER_MAGIC)
+	return l, !rd.bad && l.base <= FIRST_COUNT_MOST && (l.serial & SERIAL_R2 != 0) == (magic == ROSTER_MAGIC)
 }
 
 @(require_results)
@@ -283,7 +283,7 @@ roster_parse :: proc(bytes: []byte, space: Key32, held: ^Roster = nil) -> (r: Ro
 	charter_parse(&r, charter, held != nil && held.charter != nil && string(held.charter) == string(charter)) or_return
 	r.serial = read_varint(&rd)
 	r.base = serial_count(r.serial) if first else read_varint(&rd)
-	if rd.bad || serial_term(r.serial) != r.term || (r.serial & SERIAL_R2 == 0) != first || (first && held != nil && held.serial & SERIAL_R2 != 0) {
+	if rd.bad || r.base > FIRST_COUNT_MOST || serial_term(r.serial) != r.term || (r.serial & SERIAL_R2 == 0) != first || (first && held != nil && held.serial & SERIAL_R2 != 0) {
 		return
 	}
 	history, wraps := 0, 0
@@ -571,13 +571,14 @@ TERM_SHIFT :: 44
 FIRST_COUNT_SHIFT :: 20
 COUNT_SHIFT :: 16
 COUNT_MOST :: u64(1) << (TERM_SHIFT - 1 - COUNT_SHIFT) - 1
+FIRST_COUNT_MOST :: u64(1) << (TERM_SHIFT - 1 - FIRST_COUNT_SHIFT) - 1
 
 @(require_results)
 serial_count :: proc "contextless" (serial: u64) -> u64 {
 	if serial & SERIAL_R2 != 0 {
 		return serial >> COUNT_SHIFT & COUNT_MOST
 	}
-	return serial >> FIRST_COUNT_SHIFT & (1 << (TERM_SHIFT - 1 - FIRST_COUNT_SHIFT) - 1)
+	return serial >> FIRST_COUNT_SHIFT & FIRST_COUNT_MOST
 }
 
 @(require_results)
@@ -596,6 +597,16 @@ lineage_newer :: proc "contextless" (held, l: Lineage) -> bool {
 	return l.base > held.base && !lineage_follows(held, l)
 }
 
+@(require_results)
+lineage_apart :: proc "contextless" (held, l: Lineage) -> bool {
+	return held.serial != 0 && held.serial & SERIAL_R2 == 0 && l.serial & SERIAL_R2 != 0 && serial_term(l.serial) == serial_term(held.serial) && l.base < held.base
+}
+
+@(require_results)
+lineage_kept :: proc "contextless" (held, l: Lineage) -> bool {
+	return lineage_newer(held, l) || lineage_apart(held, l)
+}
+
 @(private)
 serial_next :: proc(d: ^Draft, term: u64) -> (serial, base: u64, ok: bool) {
 	last := d.last
@@ -609,7 +620,7 @@ serial_next :: proc(d: ^Draft, term: u64) -> (serial, base: u64, ok: bool) {
 	base = max(base, d.absorb)
 	count += 1
 	serial = term << TERM_SHIFT | SERIAL_R2 | count << COUNT_SHIFT | u64(get_u32(salt[:])) >> (32 - COUNT_SHIFT)
-	return serial, base, term > 0 && term < 1 << (64 - TERM_SHIFT) && count <= COUNT_MOST
+	return serial, base, term > 0 && term < 1 << (64 - TERM_SHIFT) && count <= COUNT_MOST && base <= FIRST_COUNT_MOST
 }
 
 roster_destroy :: proc(r: ^Roster) {
@@ -1013,21 +1024,21 @@ draft_signed :: proc(d: ^Draft, scope: Scope) -> bool {
 }
 
 @(require_results)
-draft_has :: proc(d: ^Draft, device: Key32) -> bool {
-	for m in d.members {
+draft_member :: proc(d: ^Draft, device: Key32) -> ^Member {
+	for &m in d.members {
 		if m.device == device {
-			return true
+			return &m
 		}
 	}
-	return false
+	return nil
 }
 
 draft_restrict :: proc(d: ^Draft, r: ^Roster) -> (changed: bool) {
-	for &was, i in r.members {
-		if i >= len(d.members) || d.members[i].device != was.device || d.members[i].owner {
+	for &was in r.members {
+		m := draft_member(d, was.device)
+		if m == nil || m.owner {
 			continue
 		}
-		m := &d.members[i]
 		if !member_active(&was) {
 			if member_active(m) {
 				draft_revoke(d, m.device)
@@ -1035,17 +1046,26 @@ draft_restrict :: proc(d: ^Draft, r: ^Roster) -> (changed: bool) {
 			}
 			continue
 		}
-		for g, j in was.grants {
-			if g.until == 0 || j >= len(m.grants) || m.grants[j].scope != g.scope || m.grants[j].rights != g.rights || m.grants[j].until != 0 {
+		scopes: for g, j in was.grants {
+			for x in was.grants[:j] {
+				if x.scope == g.scope {
+					continue scopes
+				}
+			}
+			kept, had := member_rights(&was, g.scope), member_rights(m, g.scope)
+			if had <= kept {
 				continue
 			}
-			kept := member_rights(&was, g.scope)
-			if kept == {} {
-				draft_revoke(d, m.device, g.scope)
-			} else {
-				draft_grant(d, m.device, m.signer, g.scope, member_rights(m, g.scope) & kept)
-			}
 			changed = true
+			if had & kept == {} {
+				draft_revoke(d, m.device, g.scope)
+				continue
+			}
+			draft_grant(d, m.device, m.signer, g.scope, had & kept)
+			if !(member_rights(m, g.scope) <= kept) {
+				draft_revoke(d, m.device, g.scope)
+				draft_grant(d, m.device, m.signer, g.scope, had & kept)
+			}
 		}
 	}
 	return
