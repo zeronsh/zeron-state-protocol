@@ -329,6 +329,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local moved_in: { [string]: { [string]: any } } = {}
 	local garbage: { [string]: { [string]: boolean } } = {}
 	local dead_rows: { [string]: boolean } = {}
+	local sure: { [string]: boolean } = {}
 	local no_node: { [string]: boolean } = {}
 	local cleaning: { [string]: boolean } = {}
 	local stuffed: { [string]: boolean } = {}
@@ -352,6 +353,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local rows_held: { [string]: any } = client.rows
 	local taken_back: { [string]: number } = client.taken_back or {}
 	local unburied: { [string]: number } = client.unburied or {}
+	local buried: { [string]: boolean } = client.buried or {}
 	local took: { [string]: number } = {}
 	local dug: { [string]: number } = {}
 	local function fresh(id: string): boolean
@@ -1478,6 +1480,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			return
 		end
 		local row = rows_held[id]
+		if (row and row.dead and not client:_pending(id)) or buried[id] then
+			sure[id] = true
+		end
 		if (if row then row.dead or (placed(row) and not listed(row)) else not fresh(id)) and wheres[id] == nil and string.unpack(">I4", id) == scope then
 			no_node[id] = true
 		end
@@ -1495,7 +1500,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					if n then
 						dug[t] = n
 					end
-					if up and not says(rows_held[t]) then
+					if up and not sure[t] and not says(rows_held[t]) then
 						dead_rows[t], no_node[t], cleaning[t] = nil, nil, nil
 						for k, b in boxes do
 							if b.tree then

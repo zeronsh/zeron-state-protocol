@@ -534,6 +534,7 @@ function opened<S extends MapSchema<any>>(
   const garbage = new Map<string, Set<string>>();
   const markersGone = new Set<string>();
   const deadRows = new Set<string>();
+  const sure = new Set<string>();
   const noNode = new Set<string>();
   const took = new Map<string, number>();
   const dug = new Map<string, number>();
@@ -1387,6 +1388,7 @@ function opened<S extends MapSchema<any>>(
     if (stopped) return;
     const id = row.id;
     const within = ((id.charCodeAt(0) << 24) | (id.charCodeAt(1) << 16) | (id.charCodeAt(2) << 8) | id.charCodeAt(3)) >>> 0 === scope;
+    if ((row.dead && !client.pending(id)) || client.buried(id)) sure.add(id);
     if (within && !wheres.has(id) && (row.dead || (placed(row) && !ours(row)))) noNode.add(id);
     const back = fresh(id) && !wheres.has(id) && (deadRows.has(id) || noNode.has(id));
     if (back) taken.add(id);
@@ -1399,7 +1401,7 @@ function opened<S extends MapSchema<any>>(
           const n = client.unburied(t);
           const up = n !== undefined && dug.get(t) !== n;
           if (n !== undefined) dug.set(t, n);
-          if (!up || says(held(t))) continue;
+          if (!up || sure.has(t) || says(held(t))) continue;
           deadRows.delete(t);
           noNode.delete(t);
           cleaning.delete(t);

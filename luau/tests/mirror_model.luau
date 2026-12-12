@@ -2168,8 +2168,8 @@ do
 	dc.stop()
 end
 
-for run_of = 1, 4 do
-	local confirmed, early = run_of % 2 == 0, run_of > 2
+for run_of = 1, 6 do
+	local confirmed, early, hold = run_of % 2 == 0, run_of == 3 or run_of == 4, run_of > 4
 	local a, b, c = peer(), peer(), peer()
 	for _, x in { a, b, c } do
 		x.relayed, x.partial = confirmed, true
@@ -2189,6 +2189,8 @@ for run_of = 1, 4 do
 		hear(b, cells)
 		hear(c, cells)
 	end
+	local p = da.state().outline[1].id
+	local editor = if hold then a.client:text(p, zsp.text(17)) else nil
 	local sb, sc = #b.out, #c.out
 	clock += 1
 	dc.update(function(d)
@@ -2248,6 +2250,23 @@ for run_of = 1, 4 do
 	run(a)
 	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once a's delete of p is refused and b's is not: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
 	assert(#da.state().outline == 1 and da.state().outline[1].name == "x", `x is back from p, which b deleted: {show(da.state().outline)}`)
+	holding = true
+	a.client:write(1, function(change)
+		change.delete(p)
+	end)
+	run(a)
+	holding = false
+	local again = held_writes
+	held_writes = {}
+	assert(#again == 1, "a deletes p by its id once p is dead")
+	ack(a, again[1].seq, { again[1].seq })
+	run(a)
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once a's delete of p, already dead, is refused: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(#da.state().outline == 1 and da.state().outline[1].name == "x", `x stays back once a's delete of p, already dead, is refused: {show(da.state().outline)}`)
+	if editor then
+		assert(a.client.rows[p] and a.client.rows[p].dead, "p, held, stays dead once a's delete of it is refused")
+		editor.close()
+	end
 	da.stop()
 	db.stop()
 	dc.stop()

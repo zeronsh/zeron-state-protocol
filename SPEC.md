@@ -879,11 +879,11 @@ text, deleted elements keeping their places, and then of id, byte by byte; a nod
 where it was: `from` the parent and `back` the marker, or nowhere when it had none.
 
 A parent that is neither zero nor a node of the tree is **gone** when the reader knows it is no node: its row is held and deleted, or held with a where
-that makes it none; or the client has been told of the row since the document was opened, deleted or placed but not in the document's list, and has
-not since had a deletion of that row taken back by its own write refused; or, to one that has the document open, a full replica has confirmed the
-document's list since it was opened, all of the list being watched and every page of it settled (§9): what is not a node then is none, deleted,
-never made, or elsewhere; or, to one asking about the tree, every page of its question for the tree's nodes is answered ready without it. Otherwise
-it is **missing**: it may be on its way.
+that makes it none; or the client has been told of the row since the document was opened, deleted or placed but not in the document's list, and has not
+since had a deletion of that row taken back by its own write refused while knowing of no other deletion of it; or, to one that has the document open, a
+full replica has confirmed the document's list since it was opened, all of the list being watched and every page of it settled (§9): what is not a node
+then is none, deleted, never made, or elsewhere; or, to one asking about the tree, every page of its question for the tree's nodes is answered ready
+without it. Otherwise it is **missing**: it may be on its way.
 
 To put a node back is to give it the parent `from` and the marker `back`, or the empty marker if `back` is nowhere; but the top and the empty marker if it
 has been put back before, or if `from` is gone. First every node whose parent is gone is put back. Then, while the parents make a loop, one loop is undone

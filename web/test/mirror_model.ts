@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { where as q, type Where } from "../src/ask.ts";
 import * as codec from "../src/codec.ts";
 import * as text from "../src/text.ts";
-import { cells, slotsHeld, type Client, type Column, type Stored } from "../src/client.ts";
+import { cells, columns, slotsHeld, type Client, type Column, type Stored } from "../src/client.ts";
 import * as m from "../src/mirror.ts";
 import { board, derive, document, hostile, latest, mutate, rows, words } from "./mirror_cases.ts";
 import { ack, admit, drain, evaluate, hear, liveRows, peer as makePeer, resync, rowsOf, run, sendCells, store, take, type Peer } from "./peers.ts";
@@ -861,7 +861,7 @@ function cases(): void {
     for (const d of [da, db, dc]) d.close();
   }
 
-  for (const [confirmed, early] of [[false, false], [true, false], [false, true], [true, true]]) {
+  for (const [confirmed, early, hold] of [[false, false, false], [true, false, false], [false, true, false], [true, true, false], [false, false, true], [true, false, true]]) {
     const [a, b, c] = [0, 1, 2].map(() => peer(bytes, () => clock * 1000));
     for (const x of [a, b, c]) [x.answerWatches, x.partial] = [confirmed, true];
     const [da, db, dc] = [a, b, c].map((x) => m.open(x.client, doc));
@@ -877,6 +877,8 @@ function cases(): void {
       ack(x, w[w.length - 1].seq);
     };
     own(a, da, (d) => void d.outline.push(node("p"), node("x")));
+    const p = da.state.outline[0].id;
+    const editor = hold ? a.client.text(p, columns.text(17)) : undefined;
     for (const cells of a.out) hear(b, cells), hear(c, cells);
     const sb = b.out.length;
     let sc = c.out.length;
@@ -908,6 +910,20 @@ function cases(): void {
     run(a);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once a's delete of p is refused and b's is not: ${show(plain(da.state.outline))}`);
     must(da.state.outline.map((n) => n.name).join(" ") === "x", `x is back from p, which b deleted: ${show(plain(da.state.outline))}`);
+    a.holding = true;
+    void a.client.write(1, (change) => change.delete(p)).catch(() => {});
+    run(a);
+    a.holding = false;
+    const again = a.held.splice(0);
+    must(again.length === 1, "a deletes p by its id once p is dead");
+    ack(a, again[0].seq, [again[0].seq]);
+    run(a);
+    must(equal(da.state, model(a.client, Board)), `the mirror is not the model once a's delete of p, already dead, is refused: ${show(plain(da.state.outline))}`);
+    must(da.state.outline.map((n) => n.name).join(" ") === "x", `x stays back once a's delete of p, already dead, is refused: ${show(plain(da.state.outline))}`);
+    if (editor) {
+      must(a.client.held(p)?.dead === true, "p, held, stays dead once a's delete of it is refused");
+      editor.close();
+    }
     for (const d of [da, db, dc]) d.close();
   }
 

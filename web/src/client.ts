@@ -2622,6 +2622,14 @@ export class Client {
     return this.#unburied.get(id);
   }
 
+  buried(id: string): boolean {
+    return this.#buried.has(id);
+  }
+
+  pending(id: string): boolean {
+    return this.#unacked.has(id);
+  }
+
   heldText(id: string, slot: number): text.Text | undefined {
     const row = this.held(id);
     return row ? this.#text(row, slot) : undefined;
