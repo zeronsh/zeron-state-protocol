@@ -1159,11 +1159,13 @@ def long_frames_pass(relay, url, a, b):
     ca, cb = a.client(), b.client()
     ca.until(lambda: ca.scopes)
     cb.until(lambda: cb.scopes)
-    for i in range(34):
+    mine = os.path.join(a.dir, sid, "roster")
+    i = 0
+    while os.path.getsize(mine) <= MAX_ROSTER - (256 << 10):
         key = zspd("key", os.path.join(TMP, f"{a.name}-member-{i}"))
         zspd("admit", a.dir, key, "1")
-        zspd("subject", a.dir, key, "x" * 120_000)
-    mine = os.path.join(a.dir, sid, "roster")
+        zspd("subject", a.dir, key, "x" * (30_000 if os.name == "nt" else 120_000))
+        i += 1
     size = os.path.getsize(mine)
     assert size > MAX_ROSTER - (256 << 10), size
     theirs = os.path.join(b.dir, sid, "roster")
