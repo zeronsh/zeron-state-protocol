@@ -3239,7 +3239,7 @@ function Client._unwrite(self: Client, scope: number, body: string)
 		self.taken_back[id] = take
 		local row = self.rows[id]
 		local buried = self.buried[id] or (row ~= nil and row.buried == true)
-		if kind == GRAVE and not buried then
+		if kind == GRAVE then
 			self.unburied[id] = take
 		end
 		if not row then

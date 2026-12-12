@@ -2169,8 +2169,8 @@ do
 	dc.stop()
 end
 
-for run_of = 1, 6 do
-	local confirmed, early, hold = run_of % 2 == 0, run_of == 3 or run_of == 4, run_of > 4
+for run_of = 1, 8 do
+	local confirmed, early, hold, quiet = run_of % 2 == 0, run_of == 3 or run_of == 4, run_of == 5 or run_of == 6, run_of > 6
 	local a, b, c = peer(), peer(), peer()
 	for _, x in { a, b, c } do
 		x.relayed, x.partial = confirmed, true
@@ -2207,7 +2207,7 @@ for run_of = 1, 6 do
 		run(a)
 		assert(#da.state().outline == 1 and #da.state().outline[1].children == 1, `a sees x in p: {show(da.state().outline)}`)
 	end
-	holding = true
+	holding = not quiet
 	if early then
 		da.update(function(d)
 			table.insert(d.outline, { name = "p2", children = {}, marks = {}, look = {} })
@@ -2221,7 +2221,7 @@ for run_of = 1, 6 do
 			table.remove(d.outline, 1)
 		end)
 		run(a)
-	else
+	elseif not quiet then
 		da.update(function(d)
 			table.remove(d.outline, 1)
 		end)
@@ -2230,7 +2230,7 @@ for run_of = 1, 6 do
 	holding = false
 	local held = held_writes
 	held_writes = {}
-	assert(#held == if early then 3 else 1, "the writes held")
+	assert(#held == if early then 3 elseif quiet then 0 else 1, "the writes held")
 	local refused = {}
 	for _, h in held do
 		table.insert(refused, h.seq)
@@ -2244,7 +2244,9 @@ for run_of = 1, 6 do
 	for k = sb + 1, #b.out do
 		hear(a, b.out[k])
 	end
-	ack(a, held[#held].seq, refused)
+	if not quiet then
+		ack(a, held[#held].seq, refused)
+	end
 	for k = sc + 1, #c.out do
 		hear(a, c.out[k])
 	end

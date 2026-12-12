@@ -861,7 +861,16 @@ function cases(): void {
     for (const d of [da, db, dc]) d.close();
   }
 
-  for (const [confirmed, early, hold] of [[false, false, false], [true, false, false], [false, true, false], [true, true, false], [false, false, true], [true, false, true]]) {
+  for (const [confirmed, early, hold, quiet] of [
+    [false, false, false, false],
+    [true, false, false, false],
+    [false, true, false, false],
+    [true, true, false, false],
+    [false, false, true, false],
+    [true, false, true, false],
+    [false, false, false, true],
+    [true, false, false, true],
+  ]) {
     const [a, b, c] = [0, 1, 2].map(() => peer(bytes, () => clock * 1000));
     for (const x of [a, b, c]) [x.answerWatches, x.partial] = [confirmed, true];
     const [da, db, dc] = [a, b, c].map((x) => m.open(x.client, doc));
@@ -890,22 +899,24 @@ function cases(): void {
       run(a);
       must(da.state.outline.length === 1 && da.state.outline[0].children.length === 1, `a sees x in p: ${show(plain(da.state.outline))}`);
     }
-    a.holding = true;
+    a.holding = !quiet;
     if (early) {
       void da.update((d) => void d.outline.push(node("p2")));
       run(a);
       void da.update((d) => void d.outline[1].children.push(d.outline.splice(0, 1)[0]));
       run(a);
     }
-    void da.update((d) => void d.outline.splice(0, 1));
-    run(a);
+    if (!quiet) {
+      void da.update((d) => void d.outline.splice(0, 1));
+      run(a);
+    }
     a.holding = false;
     const held = a.held.splice(0);
-    must(held.length === (early ? 3 : 1), "the writes held");
+    must(held.length === (early ? 3 : quiet ? 0 : 1), "the writes held");
     clock += 1;
     own(b, db, (d) => void d.outline.splice(0, 1));
     for (let k = sb; k < b.out.length; k++) hear(a, b.out[k]);
-    ack(a, held[held.length - 1].seq, held.map((h) => h.seq));
+    if (!quiet) ack(a, held[held.length - 1].seq, held.map((h) => h.seq));
     for (let k = sc; k < c.out.length; k++) hear(a, c.out[k]);
     run(a);
     must(equal(da.state, model(a.client, Board)), `the mirror is not the model once a's delete of p is refused and b's is not: ${show(plain(da.state.outline))}`);

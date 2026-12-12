@@ -2744,7 +2744,7 @@ export class Client {
       this.#takenBack.set(id, take);
       const row = this.#rows.get(id);
       const buried = this.#buried.has(id) || row?.buried === true;
-      if (kind === GRAVE && !buried) this.#unburied.set(id, take);
+      if (kind === GRAVE) this.#unburied.set(id, take);
       if (!row) return;
       touched.add(row);
       if (kind === GRAVE) {
