@@ -700,7 +700,9 @@ front_lets_go_of_the_client_holding_most_before_a_device_that_paused :: proc(t: 
 		for &x, i in paused {
 			x = front_fake(&f, fmt.tprintf("honest-%d", i), 512 << 10, 1_500, 12.8 * 1024, 1_500, fmt.tprintf("2001:db8:%x::1", i))
 		}
-		attackers := 0
+		shared_trickling := front_fake(&f, "shared-trickle", 1 << 20, 500, 9 << 10, 0, "198.51.100.3")
+		shared_paused := front_fake(&f, "shared-honest", 512 << 10, 1_500, 12.8 * 1024, 1_500, "198.51.100.3")
+		attackers := shared_trickling.memory
 		for x in trickling {
 			attackers += x.memory
 		}
@@ -712,13 +714,14 @@ front_lets_go_of_the_client_holding_most_before_a_device_that_paused :: proc(t: 
 		for x, i in paused {
 			testing.expectf(t, !x.cut, "honest device %d, 512 KiB behind at 12.8 KiB/s and paused 1.5 s, was let go of", i)
 		}
+		testing.expect(t, shared_trickling.cut && !shared_paused.cut, "behind one address, the device that trickles was kept or the one that paused let go of")
 		for x, i in trickling {
 			testing.expectf(t, x.cut, "trickling device %d was kept", i)
 		}
 		for x, i in bursting {
 			testing.expectf(t, x.cut, "bursting device %d was kept", i)
 		}
-		testing.expectf(t, spaces.scans == len(trickling) + len(bursting), "%d scans to let go of %d devices", spaces.scans, len(trickling) + len(bursting))
+		testing.expectf(t, spaces.scans == len(trickling) + len(bursting) + 1, "%d scans to let go of %d devices", spaces.scans, len(trickling) + len(bursting) + 1)
 		front_fake_end(&f)
 		testing.expectf(t, spaces.held == 0 && spaces.live == 0 && spaces.cuttable == 0 && spaces.waiting == 0 && len(spaces.budgets) == 0, "%d, %d, %d and %d bytes and %d spaces left", spaces.held, spaces.live, spaces.cuttable, spaces.waiting, len(spaces.budgets))
 		return true
