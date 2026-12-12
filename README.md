@@ -359,7 +359,7 @@ and the same `RIVET_*`, `FRONT` and `FRONT_*` settings.
 | `RIVET_ENVOY_STATE` | a file on local disk, one per host and process, never copied or deleted, so that a process started after one was killed has its actors back at once rather than after 40 s |
 | `FRONT` | `host:port` where devices connect; unset, there is no front |
 | `FRONT_TRUSTED` | comma-separated addresses or CIDR blocks of proxies before the front that send the PROXY protocol's header (v1 or v2); their connections count as the client it names |
-| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds in all, 4096 (held to (descriptor limit - 256) / 2, and to a quarter of its memory / 80 KiB), and from one client, 128 (an IPv4 address or IPv6 /64), held to a 32nd of all, and an IPv6 /48 to a quarter |
+| `FRONT_MOST`, `FRONT_PER_CLIENT` | connections the front holds in all, 4096 (held to (descriptor limit - 256) / 2, and to a quarter of its memory / 80 KiB), and from one client, 128 (an IPv4 address or IPv6 /64), held to a 32nd of all unless set, and an IPv6 /48 to 8 times that and a quarter of all |
 | `FRONT_SPACES_PER_MINUTE` | distinct spaces one client may connect to in a minute, 256 (0 for any): one more is answered 429 |
 | `FRONT_ALL_SPACES_PER_MINUTE` | distinct spaces all devices may connect to in a minute, 60000 (0 for any): one more is answered 503 |
 | `SLEEP_MS` | how long an actor with nobody connected and nothing due waits before it sleeps (rivet's default if unset) |

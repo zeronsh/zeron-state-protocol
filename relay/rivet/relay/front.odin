@@ -245,7 +245,8 @@ front_listen :: proc(f: ^Front) -> bool {
 	if f.most <= 0 {
 		f.most = FRONT_MOST
 	}
-	if f.per_client <= 0 {
+	chosen := f.per_client > 0
+	if !chosen {
 		f.per_client = FRONT_PER_CLIENT
 	}
 	if f.spaces_per_minute == 0 {
@@ -270,8 +271,8 @@ front_listen :: proc(f: ^Front) -> bool {
 		log.warnf("zsp-relay front: at most %d connections at once, not %d (FRONT_MOST): each keeps %d bytes however little it holds, and all must fit in the %d it may hold", fit, f.most, FRONT_FIXED, front_spaces.all)
 		f.most = fit
 	}
-	front_shares(f)
-	log.infof("zsp-relay front: at most %d connections at once, %d from one client, %d from an IPv6 /48 (FRONT_MOST, FRONT_PER_CLIENT, and a %dth and a %dth of all at most); %d descriptors may be open", f.most, f.per_client, f.per_network, FRONT_CLIENT_SHARE, FRONT_NETWORK_SHARE, f.files)
+	front_shares(f, chosen)
+	log.infof("zsp-relay front: at most %d connections at once, %d from one client, %d from an IPv6 /48 (FRONT_MOST, FRONT_PER_CLIENT or a %dth of all, and a %dth of all at most); %d descriptors may be open", f.most, f.per_client, f.per_network, FRONT_CLIENT_SHARE, FRONT_NETWORK_SHARE, f.files)
 	log.infof("zsp-relay front: at most %d bytes queued for the devices of one space (FRONT_BUDGET), %d held for all, a quarter of the memory it may use (FRONT_ALL_BUDGET if that is not known)", front_spaces.most, front_spaces.all)
 	log.infof("zsp-relay front: spaces connected to within a minute, at most: %s from one client, %s from an IPv6 /48 (FRONT_SPACES_PER_MINUTE), %s in all (FRONT_ALL_SPACES_PER_MINUTE)",
 		how_many(f.spaces_per_minute), how_many(f.spaces_per_minute * FRONT_NETWORK_TIMES), how_many(f.all_spaces_per_minute))
@@ -1203,8 +1204,10 @@ front_connections :: proc(most, all: int) -> int {
 	return min(most, max(all / FRONT_FIXED, 1))
 }
 
-front_shares :: proc(f: ^Front) {
-	f.per_client = min(f.per_client, max(f.most / FRONT_CLIENT_SHARE, 1))
+front_shares :: proc(f: ^Front, chosen := false) {
+	if !chosen {
+		f.per_client = min(f.per_client, max(f.most / FRONT_CLIENT_SHARE, 1))
+	}
 	f.per_network = min(f.per_client * FRONT_NETWORK_TIMES, max(f.most / FRONT_NETWORK_SHARE, 1))
 }
 
