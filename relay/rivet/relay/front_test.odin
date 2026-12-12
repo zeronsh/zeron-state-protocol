@@ -384,8 +384,8 @@ front_lets_go_of_the_device_holding_most_not_the_one_that_spoke_last :: proc(t: 
 			}
 			got += n
 		}
-		net.shutdown(stopped.engine, .Both)
-		net.shutdown(stopped.device, .Both)
+		front_shut(stopped.engine)
+		front_shut(stopped.device)
 		stopped_cut, _ := async.await(stopped_holding)
 		honest_cut, _ := async.await(honest_holding)
 		for p in ([]Pair{stopped, honest}) {
@@ -548,8 +548,8 @@ front_ways_settle :: proc(ways: []Front_Way) {
 @(private = "file")
 front_way_end :: proc(w: ^Front_Way) -> (got: int, cut: bool) {
 	if w.gone {
-		net.shutdown(w.engine, .Both)
-		net.shutdown(w.device, .Both)
+		front_shut(w.engine)
+		front_shut(w.device)
 	} else {
 		net.shutdown(w.engine, .Send)
 		buf: [64 << 10]byte
@@ -958,7 +958,7 @@ front_counts_the_room_a_queue_keeps_not_what_it_holds :: proc(t: ^testing.T) {
 	resize(&h.queue, 1 << 10)
 	defer delete(h.queue)
 	front_settle(&h)
-	testing.expectf(t, h.memory == FRONT_FIXED + cap(h.queue) && cap(h.queue) >= 1 << 20 && budget.held == 1 << 10, "1024 held in room for %d counted as %d memory and %d held", cap(h.queue), h.memory, budget.held)
+	testing.expectf(t, h.memory == front_fixed + cap(h.queue) && cap(h.queue) >= 1 << 20 && budget.held == 1 << 10, "1024 held in room for %d counted as %d memory and %d held", cap(h.queue), h.memory, budget.held)
 }
 
 @(test)
@@ -1003,7 +1003,7 @@ front_counts_the_memory_a_connection_keeps_and_lets_it_go_after_a_burst :: proc(
 		for sync.atomic_load(&spaces.held) == 0 {
 			async.yield()
 		}
-		testing.expectf(t, spaces.held == FRONT_FIXED && spaces.live == FRONT_FIXED, "an idle connection counted as %d and %d, not %d", spaces.held, spaces.live, FRONT_FIXED)
+		testing.expectf(t, spaces.held == front_fixed && spaces.live == front_fixed, "an idle connection counted as %d and %d, not %d", spaces.held, spaces.live, front_fixed)
 		front_way_send(&w, 192 << 10)
 		front_ways_settle({w})
 		room, piece := 0, 0
@@ -1011,11 +1011,11 @@ front_counts_the_memory_a_connection_keeps_and_lets_it_go_after_a_burst :: proc(
 		for x in spaces.holders {
 			sync.mutex_lock(&x.mutex)
 			room, piece = cap(x.queue), x.piece
-			testing.expectf(t, x.memory == FRONT_FIXED + room + x.piece && room >= w.held - (64 << 10), "a connection holding %d in room for %d counted as %d", w.held, room, x.memory)
+			testing.expectf(t, x.memory == front_fixed + room + x.piece && room >= w.held - (64 << 10), "a connection holding %d in room for %d counted as %d", w.held, room, x.memory)
 			sync.mutex_unlock(&x.mutex)
 		}
 		async.mutex_unlock(&spaces.mutex)
-		testing.expectf(t, sync.atomic_load(&spaces.held) == FRONT_FIXED + room + piece, "all spaces counted %d for a connection keeping %d", spaces.held, FRONT_FIXED + room + piece)
+		testing.expectf(t, sync.atomic_load(&spaces.held) == front_fixed + room + piece, "all spaces counted %d for a connection keeping %d", spaces.held, front_fixed + room + piece)
 		buf: [64 << 10]byte
 		got := 0
 		for got < w.sent {
@@ -1028,12 +1028,16 @@ front_counts_the_memory_a_connection_keeps_and_lets_it_go_after_a_burst :: proc(
 		testing.expectf(t, got == w.sent, "the device got %d of %d", got, w.sent)
 		start := time.tick_now()
 		kept := sync.atomic_load(&spaces.held)
-		testing.expectf(t, kept == FRONT_FIXED + FRONT_QUEUE_KEPT + FRONT_PIECE, "just after the burst was read, the connection counted %d, not %d: its piece and 64 KiB of room are kept a while", kept, FRONT_FIXED + FRONT_QUEUE_KEPT + FRONT_PIECE)
-		for sync.atomic_load(&spaces.held) != FRONT_FIXED && time.tick_since(start) < 10 * time.Second {
+		for kept != front_fixed + FRONT_QUEUE_KEPT + FRONT_PIECE && kept != front_fixed && time.tick_since(start) < 10 * time.Second {
+			async.yield()
+			kept = sync.atomic_load(&spaces.held)
+		}
+		testing.expectf(t, kept == front_fixed + FRONT_QUEUE_KEPT + FRONT_PIECE, "once the burst was read, the connection counted %d, not %d: its piece and 64 KiB of room are kept a while", kept, front_fixed + FRONT_QUEUE_KEPT + FRONT_PIECE)
+		for sync.atomic_load(&spaces.held) != front_fixed && time.tick_since(start) < 10 * time.Second {
 			async.yield()
 		}
 		rested := time.tick_since(start)
-		testing.expectf(t, spaces.held == FRONT_FIXED && spaces.live == FRONT_FIXED, "once the burst was read, the connection still counted %d and %d, not %d", spaces.held, spaces.live, FRONT_FIXED)
+		testing.expectf(t, spaces.held == front_fixed && spaces.live == front_fixed, "once the burst was read, the connection still counted %d and %d, not %d", spaces.held, spaces.live, front_fixed)
 		testing.expectf(t, rested >= FRONT_KEEP_MS * time.Millisecond / 2, "the connection let go of its piece and room %v after the burst was read, not after about %d ms", rested, FRONT_KEEP_MS)
 		_, cut := front_way_end(&w)
 		testing.expect(t, !cut, "the device was let go of")
@@ -1103,8 +1107,8 @@ front_lets_go_of_a_device_that_cannot_leave_while_it_is_let_go_of :: proc(t: ^te
 			if x.client != p.run.client {
 				return
 			}
-			net.shutdown(p.run.front, .Both)
-			net.shutdown(p.run.client, .Both)
+			front_shut(p.run.front)
+			front_shut(p.run.client)
 			start := time.tick_now()
 			for !sync.atomic_load(&x.gone) && time.tick_since(start) < 10 * time.Second {
 				async.yield()
@@ -1186,7 +1190,8 @@ front_reads_the_memory_it_may_use :: proc(t: ^testing.T) {
 		limit, known := front_memory(at)
 		testing.expectf(t, limit == c.limit && known == c.known, "%s: %d (%v), not %d", c.name, limit, known, c.limit)
 	}
-	testing.expectf(t, front_connections(FRONT_MOST, 256 << 20) == 3276 && front_connections(FRONT_MOST, 512 << 20) == FRONT_MOST && front_connections(FRONT_MOST, 0) == 1, "connections fit: %d in 256 MiB, %d in 64 GiB", front_connections(FRONT_MOST, 256 << 20), front_connections(FRONT_MOST, 64 << 30))
+	fit := 3276 if front_fixed == 80 << 10 else (256 << 20) / front_fixed
+	testing.expectf(t, fit < FRONT_MOST && front_connections(FRONT_MOST, 256 << 20) == fit && front_connections(FRONT_MOST, 512 << 20) == FRONT_MOST && front_connections(FRONT_MOST, 0) == 1, "connections fit: %d in 256 MiB, %d in 64 GiB", front_connections(FRONT_MOST, 256 << 20), front_connections(FRONT_MOST, 64 << 30))
 	testing.expectf(t, front_all_budget(fmt.tprintf("%s/0", root)) == 256 << 20, "a quarter of 1 GiB is %d", front_all_budget(fmt.tprintf("%s/0", root)))
 	testing.expectf(t, front_all_budget(fmt.tprintf("%s/4", root)) == FRONT_ALL_BUDGET, "with nothing known, %d", front_all_budget(fmt.tprintf("%s/4", root)))
 }
@@ -2121,13 +2126,13 @@ front_keeps_little_memory_for_an_idle_connection :: proc(t: ^testing.T) {
 		async.sleep(time.Second)
 		after := resident()
 		each := (after - before) / MANY
-		log.infof("an idle connection through the front keeps %d bytes (%d before %d connections, %d after)", each, before, MANY, after)
-		testing.expectf(t, ok && before > 0 && each < FRONT_FIXED - FRONT_PUMP_MOST, "an idle connection through the front keeps %d bytes, not under the %d it is counted as with room for what it is sent (%d before %d connections, %d after)", each, FRONT_FIXED - FRONT_PUMP_MOST, before, MANY, after)
+		log.infof("an idle connection through the front keeps %d bytes, of the %d counted for it with %d-byte pages (%d before %d connections, %d after)", each, front_fixed, posix.sysconf(._PAGESIZE), before, MANY, after)
+		testing.expectf(t, ok && before > 0 && each < front_fixed - FRONT_PUMP_MOST, "an idle connection through the front keeps %d bytes, not under the %d it is counted as with room for what it is sent (%d before %d connections, %d after)", each, front_fixed - FRONT_PUMP_MOST, before, MANY, after)
 		for d in devices {
-			net.shutdown(d, .Both)
+			front_shut(d)
 		}
 		for c in engines.kept {
-			net.shutdown(c, .Both)
+			front_shut(c)
 		}
 		for p in passing {
 			async.await(p)

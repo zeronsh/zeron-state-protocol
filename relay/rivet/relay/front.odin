@@ -53,7 +53,8 @@ FRONT_HELD_LEAST :: zsp.HAND_LEAST + 64 << 10
 FRONT_BUDGET :: 64 << 20
 FRONT_ALL_BUDGET :: 256 << 20
 FRONT_MEMORY_SHARE :: 4
-FRONT_FIXED :: 80 << 10
+FRONT_FIXED_HEAP :: 68 << 10
+FRONT_FIXED_STACKS :: 3
 FRONT_QUEUE_KEPT :: 64 << 10
 FRONT_QUEUE_SMALL :: FRONT_HELD_LEAST + FRONT_QUEUE_KEPT
 FRONT_PIECE :: 64 << 10
@@ -269,7 +270,7 @@ front_listen :: proc(f: ^Front) -> bool {
 	}
 	front_spaces.all = front_all_budget()
 	if fit := front_connections(f.most, front_spaces.all); fit < f.most {
-		log.warnf("zsp-relay front: at most %d connections at once, not %d (FRONT_MOST): each keeps %d bytes however little it holds, and all must fit in the %d it may hold", fit, f.most, FRONT_FIXED, front_spaces.all)
+		log.warnf("zsp-relay front: at most %d connections at once, not %d (FRONT_MOST): each keeps %d bytes however little it holds, and all must fit in the %d it may hold", fit, f.most, front_fixed, front_spaces.all)
 		f.most = fit
 	}
 	front_shares(f, chosen)
@@ -1104,8 +1105,8 @@ front_pump :: proc(from, to: net.TCP_Socket) {
 			return
 		}
 		if err != nil {
-			net.shutdown(from, .Both)
-			net.shutdown(to, .Both)
+			front_shut(from)
+			front_shut(to)
 			return
 		}
 		buf := make([]byte, FRONT_PUMP_MOST, runtime.heap_allocator())
@@ -1129,13 +1130,19 @@ front_pump :: proc(from, to: net.TCP_Socket) {
 		delete(buf, runtime.heap_allocator())
 		switch {
 		case !sent, took == .Failed:
-			net.shutdown(from, .Both)
-			net.shutdown(to, .Both)
+			front_shut(from)
+			front_shut(to)
 			return
 		case took == .Ended:
 			net.shutdown(to, .Send)
 			return
 		}
+	}
+}
+
+front_shut :: proc(socket: net.TCP_Socket) {
+	if net.shutdown(socket, .Both) != nil {
+		net.shutdown(socket, .Send)
 	}
 }
 
@@ -1195,6 +1202,15 @@ front_spaces := Front_Spaces{most = FRONT_BUDGET, all = FRONT_ALL_BUDGET}
 
 front_temp_forgotten: int
 
+front_fixed := FRONT_FIXED_HEAP + FRONT_FIXED_STACKS * (4 << 10)
+
+@(init, private)
+front_fixed_init :: proc "contextless" () {
+	if page := int(posix.sysconf(._PAGESIZE)); page > 0 {
+		front_fixed = FRONT_FIXED_HEAP + FRONT_FIXED_STACKS * page
+	}
+}
+
 @(private)
 front_forget_temp :: proc() {
 	if context.temp_allocator.procedure != runtime.default_temp_allocator_proc {
@@ -1206,7 +1222,7 @@ front_forget_temp :: proc() {
 }
 
 front_connections :: proc(most, all: int) -> int {
-	return min(most, max(all / FRONT_FIXED, 1))
+	return min(most, max(all / front_fixed, 1))
 }
 
 front_shares :: proc(f: ^Front, chosen := false) {
@@ -1302,7 +1318,7 @@ front_settle :: proc(h: ^Front_Held) {
 	queued, memory := 0, 0
 	if !h.gone {
 		queued = len(h.queue) - h.head + h.giving
-		memory = FRONT_FIXED + cap(h.queue) + h.piece
+		memory = front_fixed + cap(h.queue) + h.piece
 	}
 	live := 0 if h.cut else memory
 	cuttable := memory if !h.cut && queued > FRONT_HELD_LEAST else 0
@@ -1334,8 +1350,8 @@ front_cut :: proc(x: ^Front_Held) {
 	sync.atomic_store(&x.cut, true)
 	front_settle(x)
 	sync.mutex_unlock(&x.mutex)
-	net.shutdown(x.engine, .Both)
-	net.shutdown(x.client, .Both)
+	front_shut(x.engine)
+	front_shut(x.client)
 }
 
 @(private)
@@ -1510,8 +1526,8 @@ front_shed :: proc(budget: ^Front_Budget) {
 front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Budget, from: Client_Address) -> (cut: bool) {
 	wake, err := async.chan_make(struct {}, 1, runtime.heap_allocator())
 	if err != nil {
-		net.shutdown(engine, .Both)
-		net.shutdown(client, .Both)
+		front_shut(engine)
+		front_shut(client)
 		return true
 	}
 	now := front_now()
@@ -1542,8 +1558,8 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Bud
 			break
 		}
 		if recv_err != nil {
-			net.shutdown(engine, .Both)
-			net.shutdown(client, .Both)
+			front_shut(engine)
+			front_shut(client)
 			break
 		}
 		sync.mutex_lock(&h.mutex)
@@ -1582,8 +1598,8 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Bud
 			sync.mutex_lock(&h.mutex)
 			front_settle(&h)
 			sync.mutex_unlock(&h.mutex)
-			net.shutdown(engine, .Both)
-			net.shutdown(client, .Both)
+			front_shut(engine)
+			front_shut(client)
 			break
 		}
 		if sync.atomic_load(&budget.held) > budget.most {
@@ -1594,8 +1610,8 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Bud
 		}
 		_ = async.chan_try_send(h.wake, struct {}{})
 		if failed {
-			net.shutdown(engine, .Both)
-			net.shutdown(client, .Both)
+			front_shut(engine)
+			front_shut(client)
 			break
 		}
 		if ended {
@@ -1730,8 +1746,8 @@ front_give :: proc(h: ^Front_Held) {
 			sync.mutex_lock(&h.mutex)
 			h.closed = true
 			sync.mutex_unlock(&h.mutex)
-			net.shutdown(h.client, .Both)
-			net.shutdown(h.engine, .Both)
+			front_shut(h.client)
+			front_shut(h.engine)
 			return
 		}
 	}
