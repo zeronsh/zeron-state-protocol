@@ -738,23 +738,29 @@ and 192 KiB (8.19 MiB); while what it holds for the devices of one space passes 
 it holds most, so long as that is more than the least allowance and 64 KiB (128 KiB), until it holds no more. Each space is held to
 its own 64 MiB, one actor's 40 MiB with room, so devices reading what their actor hands are never let go of for their space's budget,
 whatever the devices of other spaces hold, and a device holding no more than 128 KiB never is. Spaces cost nothing to make, so the
-front also counts the memory each connection keeps, the room of its queue, the 64 KiB piece it is sending if any, and 80 KiB more,
-and holds it for all connections to a quarter of the memory it may use: the least of its cgroup's limit, v1 or v2, up the tree from
+front also counts the memory each connection keeps, the room of its queue, the 64 KiB piece it is sending if any, and 68 KiB and three
+of the machine's pages more (80 KiB with Linux's 4 KiB pages, 116 KiB with macOS's 16 KiB), and holds it for all connections to a quarter of the memory it may use: the least of its cgroup's limit, v1 or v2, up the tree from
 its own, and the machine's, or 256 MiB if it cannot tell. A connection waits for bytes with no buffer of its own, reads them into its
 queue's room, takes a piece only to send it and a 16 KiB buffer only to pass on what the device sends, and lets go of its handshake's
-memory and its queue's room once they are done with, so an idle one keeps under 64 KiB (24 to 48 KiB measured on Linux through the
-whole front; the test that measures it holds it to that) and the 80 KiB holds it and that buffer. The front takes no more
+memory once done with and of its queue's room and its piece a second after it has nothing left to send, so a device read message
+by message does not take and free them for each. An idle one keeps under what is counted for it less 16 KiB (24 to 48 KiB measured
+on Linux and 52 KiB on macOS through the whole front; the test that measures it holds it to that), so what is counted holds it and
+that buffer. The front takes no more
 connections than that many fit: all 4096 (FRONT_MOST) in a 2 GiB container, whose cap is 512 MiB, and 3276 in the 256 MiB it caps
-itself to when it cannot tell. One address may hold a 32nd of them and one IPv6 /48 a quarter (128 and 1024 of 4096, 102 and 819
+itself to when it cannot tell (with 16 KiB pages, 4519 and 2259). One address may hold a 32nd of them and one IPv6 /48 a quarter (128 and 1024 of 4096, 102 and 819
 of 3276, unless FRONT_PER_CLIENT sets the first), so no one network can take the rest. Past the cap it lets go of a device that holds over 128 KiB, or that holds anything
-and has taken nothing for a second, from the client holding most for its devices, an IPv4 address or an IPv6 /48, and of that
-client's devices the one that would take longest to read what it holds at the rate it has read, over about ten seconds and never
-less than how late it is, until it holds no more: a device that reads in bursts is weighed by what it reads over seconds, not by its
-last burst. It looks while one it may let go of holds over 128 KiB, lets go of one each time it looks, and while only devices holding
-less are left looks again no sooner than a device among them could have been silent a second and at most ten times a second. A
+and has taken nothing for three seconds, longer than the four round trips and a second after which a device is late to zsp, so a
+device that pauses is not taken for one that has stopped. Of those it lets go of the one that would take longest to read what it
+holds, at the rate it has read over about ten seconds and never less than how late it is, until it holds no more: a device that
+reads in bursts is weighed by what it reads over seconds, not by its last burst, and keeps its rate while it has nothing to read. A
+client, an IPv4 address or an IPv6 /48, that holds more for each of its connections than the front holds for each on average has
+that time weighed up by as much, so devices that each hold much gain nothing by spreading over addresses, and many devices that read
+behind one address count against it no more than one. It looks while one it may let go of holds over 128 KiB, lets go of one each time it looks, and while only devices holding
+less are left looks again no sooner than a device among them could have been silent three seconds and at most ten times a second. A
 connection it may not let go of holds no more than 128 KiB and reads, in at most 384 KiB of room, so the cap is passed only by such
 connections, by at most 448 KiB each with the piece it is sending, and by what reads under way add before it lets go, and the
-connections it has let go of until their tasks end. It leaves the kernel to size the socket's buffers. So neither the engine nor the
+connections it has let go of until their tasks end. It leaves the kernel to size the socket's buffers, and shuts a socket's sending side alone
+where shutting both fails, as macOS's does once the other side has shut its own, so that side still learns it is done. So neither the engine nor the
 actor's envoy queues for a device that does not read, and the front holds at most 8.19 MiB a device and 64 MiB a space. Some 15 MiB synced through a relay on one busy machine, 100 ms from the device, at 3.3 to 10.2 MiB/s
 by a Durable Object and 4.0 to 10.8 by an actor, against 0.5 to 0.6 and 0.4 to 0.6 with the allowance held to 64 KiB; 300 ms away, at 2.8 to 3.1
 and 2.9 against 0.2; and with no delay added, at 6.1 to 6.4 and 3.9 to 5.2, what the machine allowed.
