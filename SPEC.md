@@ -65,8 +65,9 @@ whole and reads on, and looks at it again only once its own clock has reached th
 takes it whole, those it set aside in the order sent; it says taken (§8) nothing sent at or after the first it holds aside, and ends nothing
 for it. What it sets aside has come, for Took; it sets aside at most 12 MiB a session, and an early Cells past that it leaves where
 it is, reading no further and saying it has not come, until its clock lets it take it; what it has set aside of a session and what it holds of it
-unread come together to at most 16 MiB, and past that it ends the session *failed*. An
-honest writer goes further ahead than its clock only to follow a row, or its scope's floor, and one whose clock is ahead waits rather than
+unread come together to at most 16 MiB, and past that it ends the session *failed*: a peer whose clock is so far ahead that more than
+that would wait is cut off, again on each session, until the receiver's clock is within eleven minutes of what it sends. An
+honest writer goes further ahead than its clock only to follow a row, or its scope's floor, and one whose clock is ahead waits, up to that, rather than
 lose its session. The four minutes between are for whoever carries it on: a peer whose clock is up to four minutes behind, or a node of the
 first version (§3), takes whatever its writer's peer took. A node holds what it writes itself to the same. **Nothing is older than its row**: a cell whose time is before the first
 moment of its row's creation second is invalid, whatever its kind. So whoever may no longer write, and can only pretend to have written earlier,
@@ -138,10 +139,13 @@ signature (64, Ed25519 over everything before it)
 ```
 
 A serial is term × 2⁴⁴ + 2⁴³ + count × 2¹⁶ + 16 random bits, its term being the charter's and its count from 1 to 2²⁷ − 1; `base` is the count of the
-newest roster of the first version (below) whose changes it holds. Under the same term, one drafted from a roster of this version counts one
+newest roster of the first version (below) whose changes it holds, so at most 2²³ − 1, the most a count of the first version can be:
+one with more is invalid. Under the same term, one drafted from a roster of this version counts one
 more and keeps that one's base; one drafted from a roster of the first version counts 1 and has that one's count as its base; under a new term
 it counts 1 and its base is 0; and a merge (below) raises the base to that of what it merges. An owner whose count would run out begins a new
-term, signing the charter afresh; an admin's would fail, which, at one roster a second, takes over four years. Of two valid rosters the higher
+term, signing the charter afresh; an admin's would fail, which, at one roster a second, takes over four years. Nothing shows which roster
+of the first version a signer had seen, so an admin can claim a base it never saw: no roster of the first version of that term counted
+no higher is taken or merged after it, as an admin can already spend the count, until an owner begins a new term. Of two valid rosters the higher
 serial wins, but as below for the first version: a new charter outranks whatever was signed under an old one, however high it counts, and whichever version either is; and of two rosters drawn up at once, all agree which it is, and the other's
 change is to be made again. An admin carries the charter over untouched, and must hold every scope's keys: one who may no longer read a scope is an admin no longer, which only an owner can say. With all but the charter an admin is
 trusted: who is who, who may do what, and when that ended.
@@ -171,15 +175,19 @@ included, and is refused quietly, ending no session; under a later term, it take
 
 **Merging.** A roster is of a **newer lineage** than the one a node holds when the node may not take it and yet it carries changes the held
 one lacks: under the same term, its base is greater (one of the first version, or of this version but lower in serial); or it is of the first
-version, under a later term, and the held one is of this version. A node keeps the newest such roster it is given, and so too the one it held
-when it takes one of a lower base; it passes it on, once a session, to a peer that holds a roster of this version, as it does what it holds
-of the first version; and it lets it go once what it holds is of its lineage or newer. A node holding a roster of this version that is an admin
-under the charter in force after the merge, with every key it needs and, if the merge ends a writer, a full store, merges what it keeps at once:
-it drafts from what it holds, with the kept roster's base as the least base, and, if that is of a later term, its charter, owners and admins;
-ends each grant that the kept roster ended and that it still has in force, at the same place in the same member's grants, with the same scope
-and rights, leaving what the kept roster leaves in force there; ends every grant of a member that the kept roster leaves active nowhere; and
-signs. The merge outranks the rosters before it in its lineage, and every node holding the kept roster takes it. A grant one side gave after
-the other ended it is so ended again, and must be given again: nothing that one side ended is lost to the other. A roster that begins otherwise is none. A roster is at most 2²² − 64 bytes, held numbers and all. Members are never removed, only their grants
+version, under a later term, and the held one is of this version. The two are **apart** when the node holds one of the first version and is
+given one of this version under the same term with a lower base, which it may not take: each lacks what the other changed. A node keeps the
+newest roster it is given that is of a newer lineage or apart, and so too the one it held when it takes one of a lower base. It passes it on,
+once a session: one of a newer lineage to a peer that holds a roster of this version, as it does what it holds of the first version, and one
+apart to a peer that holds one of the first version under that term, counted above its base. It lets it go once what it holds is of its lineage
+or newer. A node that is an admin under the charter in force after the merge, with every key it needs and, if the merge ends a writer, a full
+store, merges at once. It drafts from the one of the two of this version, what it holds or, if they are apart, what it keeps, with the other's
+base as the least base and, if the other is of a later term, its charter, owners and admins. Then, for each member of the other, found by device
+in the draft and not an owner: if the other leaves it active nowhere, it ends all its grants; otherwise, in each scope where the other gives it
+any grant, in force or ended, it cuts its rights to those the other leaves it in force there, ending its grant if that leaves none. It signs
+and takes what it signed. The merge outranks the rosters before it in either lineage, and every node holding either takes it. A right one
+side gave in a scope where the other took one away is so taken away again and must be given again: nothing that one side took away is lost to
+the other. A roster that begins otherwise is none. A roster is at most 2²² − 64 bytes, held numbers and all. Members are never removed, only their grants
 ended, so that a member's index is for ever.
 
 **Bounds.** `numbered` is zero in a scope that is not signed. In a signed one it is the stamp time from which cells there are numbered
@@ -415,8 +423,10 @@ A Hello, credential and all, is at most 8 KiB. The accepting host decides from t
 connection (§16); until it has, later frames wait. Until a session is ready, any frame but Hello, Roster and Error ends it *denied*. Then, between peers, whichever has the higher serial sends its roster (one no older than it said, or the session ends); the other takes
 it if it may (§3), and one it may not take, as a roster of the first version from one of this version, or one of this version drafted from
 an older one than it holds, it refuses without ending anything, and goes on with its own; it keeps one of a newer lineage (§3). Once the
-session is ready, either may also send, once, a roster of a newer lineage than the other may hold: its own of the first version to a peer
-whose serial is of this version, or one it keeps (§3); the other takes, keeps or passes over each roster it is sent, as above. Each verifies that the other is a member with a grant in
+session is ready, either may also send, once, a roster of a newer lineage than the other may hold, or apart from it: its own of the first
+version to a peer whose serial is of this version, or one it keeps (§3); the other takes, keeps or passes over each roster it is sent, as above.
+A roster sent with a lower serial than one sent to the sender says that it holds that one, not the other: what was sent is sent again, as the
+sender may take it now. Each verifies that the other is a member with a grant in
 force, or is a relay it chose to dial. An end that knows no roster yet, a relay or a device that has only joined, can verify nobody, and turns nobody away for that: the session
 waits, saying nothing, until a roster comes, from its peer or from anyone, and is verified then:
 

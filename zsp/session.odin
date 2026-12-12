@@ -64,6 +64,7 @@ Session :: struct {
 	peer_serial: u64,
 	peer_held:   u64,
 	told_lost:   u64,
+	told_first:  u64,
 	promised:  u64,
 	wait_serial: u64,
 	narrowed:  bool,
@@ -943,16 +944,35 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 @(private)
 send_lineage :: proc(s: ^Session) {
 	n := s.node
-	src := &n.lost if n.lost.serial != 0 else &n.roster if n.roster.serial & SERIAL_R2 == 0 else nil
 	held := max(s.peer_held, s.promised)
-	if src == nil || src.serial == 0 || s.role != .Peer || !s.ready || s.closing || s.told_lost == src.serial || held & SERIAL_R2 == 0 {
+	if s.role != .Peer || !s.ready || s.closing || held == 0 {
 		return
 	}
-	if src.serial & SERIAL_R2 == 0 ? serial_term(src.serial) < serial_term(held) : held <= src.serial {
-		return
+	if r := &n.roster; r.serial != 0 && r.serial & SERIAL_R2 == 0 && held & SERIAL_R2 != 0 && serial_term(r.serial) >= serial_term(held) {
+		send_told(s, r, &s.told_first)
 	}
-	s.told_lost = src.serial
-	send_roster_bytes(s, src.bytes)
+	lost := &n.lost
+	switch {
+	case lost.serial == 0:
+	case lost.serial & SERIAL_R2 == 0:
+		if held & SERIAL_R2 != 0 && serial_term(lost.serial) >= serial_term(held) {
+			send_told(s, lost, &s.told_lost)
+		}
+	case held & SERIAL_R2 != 0:
+		if held > lost.serial {
+			send_told(s, lost, &s.told_lost)
+		}
+	case serial_term(held) == serial_term(lost.serial) && serial_count(held) > lost.base:
+		send_told(s, lost, &s.told_lost)
+	}
+}
+
+@(private)
+send_told :: proc(s: ^Session, r: ^Roster, told: ^u64) {
+	if told^ != r.serial {
+		told^ = r.serial
+		send_roster_bytes(s, r.bytes)
+	}
 }
 
 @(private)
@@ -1067,10 +1087,11 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 	if !s.ready && l.serial < s.promised {
 		return .Malformed
 	}
-	if lineage_newer(node_lineage(n), l) && !node_lose(n, bytes) {
+	if lineage_kept(node_lineage(n), l) && !node_lose(n, bytes, l) {
 		return .Malformed
 	}
 	serial := l.serial
+	s.peer_serial = min(s.peer_serial, serial)
 	s.peer_held = max(s.peer_held, serial)
 	took := false
 	if node_staged_is(n, bytes) {

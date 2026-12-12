@@ -138,6 +138,7 @@ Sim :: struct {
 	lazy:   Sim_Storage,
 	lanes:  bool,
 	forge:  bool,
+	denied: bool,
 }
 
 @(private)
@@ -487,6 +488,9 @@ sim_pass :: proc(s: ^Sim, from, to: ^Session, lanes: ^Sim_Lanes = nil, way := 0)
 		lanes.moved[way] += u64(n)
 	}
 	ok := session_input(to, copied)
+	if !ok && s.denied && (to.fault == .Denied || from.fault == .Denied) {
+		return true
+	}
 	if !testing.expectf(s.t, ok, "session failed: %v", to.fault) {
 		testing.fail_now(s.t, "a session failed")
 	}

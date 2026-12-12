@@ -337,13 +337,13 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 	if n.keys != nil {
 		keyring_forget(n.keys)
 	}
-	if old.serial != 0 && lineage_newer(roster_lineage_of(&n.roster), roster_lineage_of(&old)) && node_keeps_lost(n, &old) {
+	if old.serial != 0 && lineage_kept(roster_lineage_of(&n.roster), roster_lineage_of(&old)) && node_keeps_lost(n, roster_lineage_of(&old)) {
 		roster_destroy(&n.lost)
 		n.lost = old
 	} else {
 		roster_destroy(&old)
 	}
-	if n.lost.serial != 0 && !lineage_newer(roster_lineage_of(&n.roster), roster_lineage_of(&n.lost)) {
+	if n.lost.serial != 0 && !lineage_kept(roster_lineage_of(&n.roster), roster_lineage_of(&n.lost)) {
 		roster_destroy(&n.lost)
 	}
 	if len(n.replayed) > 0 {
@@ -401,23 +401,23 @@ node_switch :: proc(n: ^Node, later: bool) -> bool {
 }
 
 @(private, require_results)
-node_keeps_lost :: proc(n: ^Node, r: ^Roster) -> bool {
+node_keeps_lost :: proc(n: ^Node, l: Lineage) -> bool {
 	if n.lost.serial == 0 {
 		return true
 	}
-	held, l := roster_lineage_of(&n.lost), roster_lineage_of(r)
+	held := roster_lineage_of(&n.lost)
 	return serial_term(l.serial) > serial_term(held.serial) || (serial_term(l.serial) == serial_term(held.serial) && (l.base > held.base || (l.base == held.base && l.serial > held.serial)))
 }
 
 @(private)
-node_lose :: proc(n: ^Node, bytes: []byte) -> bool {
-	r, sound := roster_parse(bytes, n.space, nil)
-	if !sound {
-		return false
-	}
-	if string(r.bytes) == string(n.lost.bytes) || !node_keeps_lost(n, &r) {
-		roster_destroy(&r)
+node_lose :: proc(n: ^Node, bytes: []byte, l: Lineage) -> bool {
+	if string(bytes) == string(n.lost.bytes) || !node_keeps_lost(n, l) {
 		return true
+	}
+	r, sound := roster_parse(bytes, n.space, nil)
+	if !sound || roster_lineage_of(&r) != l {
+		roster_destroy(&r)
+		return false
 	}
 	roster_destroy(&n.lost)
 	n.lost = r
@@ -434,38 +434,53 @@ node_lost_tell :: proc(n: ^Node) {
 }
 
 node_merge :: proc(n: ^Node) -> bool {
-	lost := &n.lost
-	if lost.serial == 0 || n.merging || n.staged != nil || n.keys == nil || n.roster.serial & SERIAL_R2 == 0 || n.failed {
+	if n.lost.serial == 0 || n.merging || n.staged != nil || n.keys == nil || n.failed {
 		return false
 	}
-	if !lineage_newer(roster_lineage_of(&n.roster), roster_lineage_of(lost)) {
-		roster_destroy(lost)
+	held, lost := roster_lineage_of(&n.roster), roster_lineage_of(&n.lost)
+	onto, over := &n.roster, &n.lost
+	if lineage_apart(held, lost) {
+		onto, over = &n.lost, &n.roster
+	} else if n.roster.serial & SERIAL_R2 == 0 || !lineage_newer(held, lost) {
+		roster_destroy(&n.lost)
 		return false
 	}
-	d := node_draft(n)
-	if lost.term > d.term {
-		d.charter, d.term, d.owners, d.admins = lost.charter, lost.term, lost.owners, lost.admins
+	admins := over.admins if over.term > onto.term else onto.admins
+	if n.keys.root == nil && !slice.contains(admins, n.keys.signer) {
+		return false
+	}
+	d := draft_from(onto, node_floor(n) + 1)
+	d.held, d.holder = store_holder, &n.store
+	if over.term > d.term {
+		d.charter, d.term, d.owners, d.admins = over.charter, over.term, over.owners, over.admins
 		for &m in d.members {
-			m.owner, m.admin = false, slice.contains(lost.admins, m.signer)
-			for o in lost.owners {
+			m.owner, m.admin = false, slice.contains(over.admins, m.signer)
+			for o in over.owners {
 				m.owner ||= o.device == m.device
 			}
 		}
-		for o in lost.owners {
-			if !draft_has(&d, o.device) {
+		for o in over.owners {
+			if draft_member(&d, o.device) == nil {
 				append(&d.members, Member{device = o.device, signer = o.signer, owner = true})
 			}
 		}
 	}
-	if n.keys.root == nil && !slice.contains(d.admins, n.keys.signer) {
-		return false
-	}
-	d.absorb = lost.base
-	draft_restrict(&d, lost)
+	d.absorb = over.base
+	draft_restrict(&d, over)
 	if draft_ends_writer(&d) && !store_whole(&n.store) {
 		return false
 	}
-	bytes, signed := roster_sign(n.keys, n.keys.root, &d, context.temp_allocator)
+	keys := n.keys
+	onto_keys: Keyring
+	defer keyring_destroy(&onto_keys)
+	if onto != &n.roster {
+		onto_keys = keyring_copy(n.keys)
+		if !roster_unwrap(&onto_keys, onto) {
+			return false
+		}
+		keys = &onto_keys
+	}
+	bytes, signed := roster_sign(keys, keys.root, &d, context.temp_allocator)
 	if !signed {
 		return false
 	}
