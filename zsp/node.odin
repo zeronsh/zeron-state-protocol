@@ -647,6 +647,9 @@ roster_sweep :: proc(n: ^Node, old: ^Roster) -> (swept: bool) {
 					if g.scope == info.id && .Write in g.rights && g.until != 0 && (before == nil || i >= len(before.grants) || before.grants[i].until == 0) {
 						from = min(from, g.until)
 					}
+					if g.scope == info.id && g.until != 0 && before != nil && i < len(before.grants) && before.grants[i].until != 0 && !slice.equal(before.grants[i].held, g.held) {
+						from = min(from, info.numbered)
+					}
 				}
 				was_bounded := was != nil && author < len(old.members) && author_bounded(old, u64(author), info.id)
 				if author_bounded(&n.roster, u64(author), info.id) != was_bounded {

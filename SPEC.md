@@ -205,7 +205,8 @@ stamped from `numbered` to the grant's `until`, whatever grant it was written un
 bound replaces the older: as it fills one in, it takes to nothing the bound of every earlier ended grant of that member's there that
 included Write and ended no later, so that a member granted and ended again and again leaves one bound and not a pile of them. The new
 one holds what the signer holds then, and no more: a number an older bound held whose cell the signer no longer holds, as one killed while
-its member might write and so not kept aside (§4), is spent, and nothing numbered with it is taken again. A bound is a list of what was held, never a span: no number
+its member might write and so not kept aside (§4), is spent, and nothing numbered with it is taken again; a replica that holds its cell lets it go as it takes the roster, looking again at
+every cell of the member's in the scope from `numbered`, whatever grant it came under. A bound is a list of what was held, never a span: no number
 between two ranges is in it, so nothing can be fitted into a gap, and its size grows only with the runs and gaps of what its member got
 taken while it might write, never with how large its numbers are. A signer writes a new bound in 64 KiB at most: of one that needs more it
 keeps the longest ranges that fit, the least runs first among equals, and what that leaves out is refused like anything else beyond a bound,
