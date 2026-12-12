@@ -852,6 +852,120 @@ front_weighs_a_client_by_each_connection_not_by_how_many_it_has :: proc(t: ^test
 }
 
 @(test)
+front_spares_heavy_readers_over_attackers_padded_with_idle_connections :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		readers: [10]^Front_Held
+		for &x, i in readers {
+			x = front_fake(&f, fmt.tprintf("reader-%d", i), 1 << 20, 50, 1 << 20, 50, fmt.tprintf("198.51.100.%d", i + 1))
+		}
+		attackers: [40]^Front_Held
+		held := 0
+		for &x, i in attackers {
+			x = front_fake(&f, fmt.tprintf("attacker-%d", i), 4 << 20, 50, 1 << 20, 50, fmt.tprintf("203.0.113.%d", i / 2 + 1))
+			held += x.memory
+		}
+		for i in 0 ..< 2000 {
+			front_fake(&f, "idle", 0, 0, FRONT_RATE_SEED, 0, fmt.tprintf("203.0.113.%d", i / 100 + 1))
+		}
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - held)
+		front_shed_all(&spaces)
+		cut, kept := 0, 0
+		for x in readers {
+			cut += 1 if x.cut else 0
+		}
+		for x in attackers {
+			kept += 0 if x.cut else 1
+		}
+		testing.expectf(t, cut == 0 && kept == 0, "%d of 10 readers, each 1 MiB behind at 1 MiB/s on its own address, were let go of, and %d of 40 devices 4 MiB behind at 1 MiB/s from 20 addresses, each padded with 100 idle connections, kept", cut, kept)
+		testing.expectf(t, spaces.scans == len(attackers), "%d scans to let go of %d devices", spaces.scans, len(attackers))
+		front_fake_end(&f)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_weighs_a_client_alike_however_many_connections_hold_little_or_nothing :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		heavy: [4]^Front_Held
+		held := 0
+		for &x, i in heavy {
+			x = front_fake(&f, fmt.tprintf("heavy-%d", i), 8 << 20, 50, 512 << 10, 50, "198.51.100.7")
+			held += x.memory
+		}
+		phones: [20]^Front_Held
+		for &x, i in phones {
+			x = front_fake(&f, fmt.tprintf("phone-%d", i), 256 << 10, 200, 12.8 * 1024, 200, fmt.tprintf("2001:db8:%x::1", i))
+		}
+		little: [500]^Front_Held
+		for &x, i in little {
+			front_fake(&f, "idle", 0, 0, FRONT_RATE_SEED, 0, fmt.tprintf("2001:db9:%x::1", i))
+			x = front_fake(&f, "little", 1, 0, FRONT_RATE_SEED, 0, fmt.tprintf("2001:dba:%x::1", i))
+		}
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - held)
+		front_shed_all(&spaces)
+		for x, i in heavy {
+			testing.expectf(t, x.cut, "device %d, one of 4 behind an address holding 8 MiB each and reading 512 KiB/s, was kept", i)
+		}
+		for x, i in phones {
+			testing.expectf(t, !x.cut, "phone %d, 256 KiB behind at 12.8 KiB/s, was let go of beside 500 idle connections and 500 holding a byte", i)
+		}
+		for x, i in little {
+			testing.expectf(t, !x.cut, "connection %d, holding a byte, was let go of", i)
+		}
+		front_fake_end(&f)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_spares_readers_over_attackers_padded_with_connections_that_hold_a_little_more_than_least :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		readers: [10]^Front_Held
+		for &x, i in readers {
+			x = front_fake(&f, fmt.tprintf("reader-%d", i), 3 << 19, 50, 1 << 20, 50, fmt.tprintf("198.51.100.%d", i + 1))
+		}
+		attackers: [10]^Front_Held
+		held := 0
+		for &x, i in attackers {
+			x = front_fake(&f, fmt.tprintf("attacker-%d", i), 4 << 20, 50, 1 << 20, 50, fmt.tprintf("203.0.113.%d", i / 2 + 1))
+			held += x.memory
+		}
+		pads: [250]^Front_Held
+		for &x, i in pads {
+			x = front_fake(&f, "pad", FRONT_HELD_LEAST + 2 << 10, 50, 1 << 20, 50, fmt.tprintf("203.0.113.%d", i / 50 + 1))
+		}
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - held)
+		front_shed_all(&spaces)
+		cut, kept, pads_cut := 0, 0, 0
+		for x in readers {
+			cut += 1 if x.cut else 0
+		}
+		for x in attackers {
+			kept += 0 if x.cut else 1
+		}
+		for x in pads {
+			pads_cut += 1 if x.cut else 0
+		}
+		testing.expectf(t, cut == 0 && kept == 0 && pads_cut == 0, "%d of 10 readers, each 1.5 MiB behind at 1 MiB/s on its own address, were let go of, %d of 10 devices 4 MiB behind at 1 MiB/s from 5 addresses, each padded with 50 connections holding 130 KiB, kept, and %d of those connections let go of", cut, kept, pads_cut)
+		testing.expectf(t, spaces.scans == len(attackers), "%d scans to let go of %d devices", spaces.scans, len(attackers))
+		front_fake_end(&f)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
 front_keeps_a_devices_rate_while_it_has_nothing_to_read :: proc(t: ^testing.T) {
 	now := front_now()
 	fast := Front_Held{rate = 1 << 20, rated = now - 60_000}

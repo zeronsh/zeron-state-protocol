@@ -62,6 +62,7 @@ FRONT_READ :: 16 << 10
 FRONT_TAKE_MOST :: 64 << 10
 FRONT_PUMP_MOST :: 16 << 10
 FRONT_STOPPED_MS :: 3000
+FRONT_WEIGHT_MOST :: 2
 FRONT_KEEP_MS :: 1000
 FRONT_DONTWAIT :: 0x40 when ODIN_OS == .Linux else 0x80
 FRONT_LOOK_MS :: 100
@@ -1377,8 +1378,11 @@ front_refill :: proc(h: ^Front_Held, now: i64) {
 }
 
 @(private)
-front_weight :: proc(memory, connections, all_memory, all_connections: int) -> f64 {
-	return max(1, f64(memory) * f64(all_connections) / max(f64(connections) * f64(all_memory), 1))
+front_weight :: proc(queued, holding, all_queued, all_holding: int) -> f64 {
+	if holding == 0 || all_queued == 0 {
+		return 1
+	}
+	return clamp(f64(queued) * f64(all_holding) / (f64(holding) * f64(all_queued)), 1, FRONT_WEIGHT_MOST)
 }
 
 @(private)
@@ -1400,7 +1404,7 @@ front_shed_all :: proc(spaces: ^Front_Spaces) {
 	async.mutex_lock(&spaces.mutex)
 	defer async.mutex_unlock(&spaces.mutex)
 	Group :: struct {
-		connections, memory: int,
+		holding, queued: int,
 	}
 	Seen :: struct {
 		x:      ^Front_Held,
@@ -1417,18 +1421,20 @@ front_shed_all :: proc(spaces: ^Front_Spaces) {
 		soonest := max(i64)
 		clear(&groups)
 		clear(&seen)
-		connections, memory := 0, 0
+		holding, held := 0, 0
 		for x in spaces.holders {
 			drain, queued, late, live := front_drain(x, now)
 			if live == 0 {
 				continue
 			}
-			g := groups[x.group]
-			g.connections += 1
-			g.memory += live
-			groups[x.group] = g
-			connections += 1
-			memory += live
+			if queued > FRONT_HELD_LEAST {
+				g := groups[x.group]
+				g.holding += 1
+				g.queued += queued
+				groups[x.group] = g
+				holding += 1
+				held += queued
+			}
 			if queued == 0 {
 				continue
 			}
@@ -1442,7 +1448,7 @@ front_shed_all :: proc(spaces: ^Front_Spaces) {
 		most, most_queued := 0.0, 0
 		for c in seen {
 			g := groups[c.x.group]
-			score := f64(c.drain) * front_weight(g.memory, g.connections, memory, connections)
+			score := f64(c.drain) * front_weight(g.queued, g.holding, held, holding)
 			if worst == nil || score > most || score == most && c.queued > most_queued {
 				worst, most, most_queued = c.x, score, c.queued
 			}
