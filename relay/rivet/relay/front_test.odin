@@ -819,6 +819,39 @@ front_weighs_a_client_by_what_it_holds_for_each_connection :: proc(t: ^testing.T
 }
 
 @(test)
+front_weighs_a_client_by_each_connection_not_by_how_many_it_has :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		readers: [40]^Front_Held
+		for &x, i in readers {
+			x = front_fake(&f, fmt.tprintf("reader-%d", i), 1 << 20, 50, 1 << 20, 50, "198.51.100.9")
+		}
+		alone: [10]^Front_Held
+		held := 0
+		for &x, i in alone {
+			x = front_fake(&f, fmt.tprintf("alone-%d", i), 2 << 20, 50, 1 << 20, 50, fmt.tprintf("2001:db8:%x::1", i))
+			held += x.memory
+		}
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - held)
+		front_shed_all(&spaces)
+		cut, kept := 0, 0
+		for x in readers {
+			cut += 1 if x.cut else 0
+		}
+		for x in alone {
+			kept += 0 if x.cut else 1
+		}
+		testing.expectf(t, cut == 0 && kept == 0, "%d of 40 devices behind one address, each 1 MiB behind at 1 MiB/s, were let go of, and %d of 10 devices each alone at its network, 2 MiB behind at 1 MiB/s, kept", cut, kept)
+		testing.expectf(t, spaces.scans == len(alone), "%d scans to let go of %d devices", spaces.scans, len(alone))
+		front_fake_end(&f)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
 front_keeps_a_devices_rate_while_it_has_nothing_to_read :: proc(t: ^testing.T) {
 	now := front_now()
 	fast := Front_Held{rate = 1 << 20, rated = now - 60_000}
