@@ -746,7 +746,7 @@ memory and its queue's room once they are done with, so an idle one keeps under 
 whole front; the test that measures it holds it to that) and the 80 KiB holds it and that buffer. The front takes no more
 connections than that many fit: all 4096 (FRONT_MOST) in a 2 GiB container, whose cap is 512 MiB, and 3276 in the 256 MiB it caps
 itself to when it cannot tell. One address may hold a 32nd of them and one IPv6 /48 a quarter (128 and 1024 of 4096, 102 and 819
-of 3276), so no one network can take the rest. Past the cap it lets go of a device that holds over 128 KiB, or that holds anything
+of 3276, unless FRONT_PER_CLIENT sets the first), so no one network can take the rest. Past the cap it lets go of a device that holds over 128 KiB, or that holds anything
 and has taken nothing for a second, from the client holding most for its devices, an IPv4 address or an IPv6 /48, and of that
 client's devices the one that would take longest to read what it holds at the rate it has read, over about ten seconds and never
 less than how late it is, until it holds no more: a device that reads in bursts is weighed by what it reads over seconds, not by its
