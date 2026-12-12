@@ -1687,9 +1687,10 @@ def test_relay_full():
     ca, cb = a.client(), b.client()
     cb.watch(1, 1, "big")
     cb.until(lambda: 1 in cb.windows)
-    sent = {}
-    for i in range(80):
-        sent[i] = bytes([i]) * 65536
+    sent = {i: bytes([i]) * 65536 for i in range(80)}
+    ca.put(1, "big", 0, [sent[0]])
+    cb.until(lambda: whole(cb.list(1, "big"), 1), 30)
+    for i in range(1, 80):
         ca.put(1, "big", i, [sent[i]])
     host, port = cloud.address.split(":")
 
