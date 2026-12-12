@@ -2,6 +2,7 @@ package zsp_rivet
 
 import "core:container/queue"
 import "core:fmt"
+import "core:log"
 import "core:net"
 import "core:os"
 import "core:strings"
@@ -220,7 +221,7 @@ front_lets_go_of_a_device_that_does_not_read :: proc(t: ^testing.T) {
 				most:   int,
 			}
 			way := Way{engine, 0, c.reads, MOST}
-			holding := async.go(front_hold, front, client, MOST, &budget)
+			holding := async.go(front_hold, front, client, MOST, &budget, Client_Address{})
 			sending := async.go(proc(w: ^Way) -> int {
 				piece := make([]byte, 64 << 10, context.temp_allocator)
 				sent := 0
@@ -292,7 +293,7 @@ front_holds_many_small_pieces_for_a_device_that_reads_late :: proc(t: ^testing.T
 		PIECE :: 50
 		budget := Front_Budget{most = FRONT_BUDGET}
 		defer delete(budget.all)
-		holding := async.go(front_hold, front, client, MOST, &budget)
+		holding := async.go(front_hold, front, client, MOST, &budget, Client_Address{})
 		sending := async.go(proc(engine: net.TCP_Socket) -> int {
 			piece: [PIECE]byte
 			sent := 0
@@ -365,8 +366,8 @@ front_lets_go_of_the_device_holding_most_not_the_one_that_spoke_last :: proc(t: 
 		defer delete(budget.all)
 		stopped := pair(listener, at)
 		honest := pair(listener, at)
-		stopped_holding := async.go(front_hold, stopped.front, stopped.client, FRONT_HELD, &budget)
-		honest_holding := async.go(front_hold, honest.front, honest.client, FRONT_HELD, &budget)
+		stopped_holding := async.go(front_hold, stopped.front, stopped.client, FRONT_HELD, &budget, Client_Address{})
+		honest_holding := async.go(front_hold, honest.front, honest.client, FRONT_HELD, &budget, Client_Address{})
 		stopped_sent, _ := async.await(async.go(send, stopped.engine))
 		for sync.atomic_load(&budget.held) + queued_between(stopped.client, stopped.device) < stopped_sent {
 			async.yield()
@@ -444,7 +445,7 @@ front_lets_no_device_go_for_what_another_space_holds :: proc(t: ^testing.T) {
 		sizes := [2]int{896 << 10, 640 << 10}
 		sent, held: [2]int
 		for i in 0 ..< 2 {
-			holding[i] = async.go(front_hold, pairs[i].front, pairs[i].client, FRONT_HELD, budgets[i])
+			holding[i] = async.go(front_hold, pairs[i].front, pairs[i].client, FRONT_HELD, budgets[i], Client_Address{})
 			sent[i], _ = async.await(async.go(send, pairs[i].engine, sizes[i]))
 			for sync.atomic_load(&budgets[i].held) + queued_between(pairs[i].client, pairs[i].device) < sent[i] {
 				async.yield()
@@ -500,7 +501,7 @@ front_way_open :: proc(listener: net.TCP_Socket, at: net.Endpoint, budget: ^Fron
 	small := i32(16 << 10)
 	posix.setsockopt(posix.FD(w.device), posix.SOL_SOCKET, .RCVBUF, &small, size_of(small))
 	send_buffer(w.client, 16 << 10)
-	w.holding = async.go(front_hold, w.front, w.client, FRONT_HELD, budget)
+	w.holding = async.go(front_hold, w.front, w.client, FRONT_HELD, budget, Client_Address{})
 	return
 }
 
@@ -640,17 +641,19 @@ Front_Fake :: struct {
 }
 
 @(private = "file")
-front_fake :: proc(f: ^Front_Fake, space: string, queued: int, late: i64, given := 0, over: i64 = 0) -> ^Front_Held {
+front_fake :: proc(f: ^Front_Fake, space: string, queued: int, late: i64, rate := FRONT_RATE_SEED, rated_ago: i64 = 0, group := "") -> ^Front_Held {
 	b := front_space_budget(f.spaces, space)
 	append(&f.budgets, b)
 	now := front_now()
 	h := new(Front_Held)
 	h.budget = b
 	h.engine, h.client = net.TCP_Socket(-1), net.TCP_Socket(-1)
+	if group != "" {
+		h.group = front_group(client_address(net.parse_address(group)))
+	}
 	h.queue = make([dynamic]byte, queued)
 	h.since = now - late
-	h.given = given
-	h.rate = {{0, now - over}, {0, now - over}}
+	h.rate, h.rated = rate, now - rated_ago
 	append(&f.spaces.holders, h)
 	append(&f.held, h)
 	front_settle(h)
@@ -674,60 +677,158 @@ front_fake_end :: proc(f: ^Front_Fake) {
 }
 
 @(test)
-front_lets_go_of_a_stopped_device_before_one_that_reads_wherever_it_is :: proc(t: ^testing.T) {
+front_lets_go_of_the_client_holding_most_before_a_device_that_paused :: proc(t: ^testing.T) {
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
 		defer front_spaces_destroy(&spaces)
 		f := Front_Fake{spaces = &spaces}
-		spread: [32]^Front_Held
-		for &x, i in spread {
-			x = front_fake(&f, fmt.tprintf("spread-%d", i), 1 << 20, 5_000)
+		bursts: Front_Held
+		now := front_now()
+		bursts.rated = now - 30_000
+		for at := now - 30_000; at <= now; at += 2_000 {
+			front_rated(&bursts, 128 << 10, at)
 		}
-		reading: [4]^Front_Held
-		for &x in reading {
-			x = front_fake(&f, "honest", 8 << 20, 20, 1 << 20, 1_000)
+		trickling: [30]^Front_Held
+		for &x, i in trickling {
+			x = front_fake(&f, fmt.tprintf("trickle-%d", i), 1 << 20, 500, 9 << 10, 0, "198.51.100.1")
 		}
-		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - len(spread) * (FRONT_FIXED + cap(spread[0].queue)))
+		bursting: [20]^Front_Held
+		for &x, i in bursting {
+			x = front_fake(&f, fmt.tprintf("burst-%d", i), 1 << 20, 0, bursts.rate, 0, "198.51.100.2")
+		}
+		paused: [10]^Front_Held
+		for &x, i in paused {
+			x = front_fake(&f, fmt.tprintf("honest-%d", i), 512 << 10, 1_500, 12.8 * 1024, 1_500, fmt.tprintf("2001:db8:%x::1", i))
+		}
+		attackers := 0
+		for x in trickling {
+			attackers += x.memory
+		}
+		for x in bursting {
+			attackers += x.memory
+		}
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - attackers)
 		front_shed_all(&spaces)
-		for x, i in spread {
-			testing.expectf(t, x.cut, "the stopped device of space %d was kept", i)
+		for x, i in paused {
+			testing.expectf(t, !x.cut, "honest device %d, 512 KiB behind at 12.8 KiB/s and paused 1.5 s, was let go of", i)
 		}
-		for x, i in reading {
-			testing.expectf(t, !x.cut, "reading device %d of the honest space, 8 MiB behind at 1 MiB/s, was let go of", i)
+		for x, i in trickling {
+			testing.expectf(t, x.cut, "trickling device %d was kept", i)
 		}
-		testing.expectf(t, spaces.scans == len(spread), "%d scans to let go of %d devices", spaces.scans, len(spread))
+		for x, i in bursting {
+			testing.expectf(t, x.cut, "bursting device %d was kept", i)
+		}
+		testing.expectf(t, spaces.scans == len(trickling) + len(bursting), "%d scans to let go of %d devices", spaces.scans, len(trickling) + len(bursting))
 		front_fake_end(&f)
-		testing.expectf(t, spaces.held == 0 && spaces.live == 0 && spaces.cuttable == 0 && len(spaces.budgets) == 0, "%d, %d and %d bytes and %d spaces left", spaces.held, spaces.live, spaces.cuttable, len(spaces.budgets))
+		testing.expectf(t, spaces.held == 0 && spaces.live == 0 && spaces.cuttable == 0 && spaces.waiting == 0 && len(spaces.budgets) == 0, "%d, %d, %d and %d bytes and %d spaces left", spaces.held, spaces.live, spaces.cuttable, spaces.waiting, len(spaces.budgets))
 		return true
 	}, t)
 	testing.expect(t, err == nil && result)
 }
 
 @(test)
-front_lets_no_device_go_that_holds_little_and_does_not_look_again :: proc(t: ^testing.T) {
+front_reads_a_device_that_reads_in_bursts_at_its_rate_over_seconds :: proc(t: ^testing.T) {
+	steady, bursty: Front_Held
+	now := front_now()
+	steady.rated, bursty.rated = now - 30_000, now - 30_000
+	for at := now - 30_000; at <= now; at += 100 {
+		front_rated(&steady, 100 << 10, at)
+	}
+	for at := now - 30_000; at <= now; at += 2_000 {
+		front_rated(&bursty, 1 << 20, at)
+	}
+	s, b := front_rate_now(&steady, now), front_rate_now(&bursty, now)
+	testing.expectf(t, s > 0.9 * (1000 << 10) && s < 1.1 * (1000 << 10), "a device reading 100 KiB every 100 ms reads at %.0f bytes a second", s)
+	testing.expectf(t, b < 0.7 * s, "a device reading 1 MiB every 2 s, the last just now, reads at %.0f bytes a second against %.0f", b, s)
+	later := front_rate_now(&steady, now + FRONT_RATE_TAU_MS)
+	testing.expectf(t, later < 0.4 * s && later > 0.3 * s, "a device that stopped for %d ms still reads at %.0f bytes a second", FRONT_RATE_TAU_MS, later)
+}
+
+@(test)
+front_lets_go_of_a_device_late_however_fast_it_read :: proc(t: ^testing.T) {
 	result, err := async.run(proc(t: ^testing.T) -> bool {
-		spaces := Front_Spaces{most = 64 << 20, all = 0}
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
 		defer front_spaces_destroy(&spaces)
 		f := Front_Fake{spaces = &spaces}
-		little: [8]^Front_Held
-		for &x, i in little {
-			x = front_fake(&f, fmt.tprintf("little-%d", i), FRONT_HELD_LEAST, 60_000)
-		}
-		big := front_fake(&f, "big", 1 << 20, 10)
+		stopped := front_fake(&f, "a", 200 << 10, 30_000, 10 << 20, 30_000)
+		reading := front_fake(&f, "b", 4 << 20, 50, 1 << 20, 50)
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - 1)
 		front_shed_all(&spaces)
-		testing.expect(t, big.cut, "the device holding 1 MiB was kept")
-		for x, i in little {
-			testing.expectf(t, !x.cut, "device %d, holding only %d, was let go of", i, FRONT_HELD_LEAST)
-		}
-		testing.expectf(t, spaces.scans == 1 && spaces.cuttable == 0, "%d scans, %d bytes cuttable", spaces.scans, spaces.cuttable)
-		for _ in 0 ..< 1000 {
-			front_shed_all(&spaces)
-		}
-		testing.expectf(t, spaces.scans == 1, "%d scans once nothing more could be let go of", spaces.scans)
+		testing.expect(t, stopped.cut, "a device that read 10 MiB a second and then nothing for 30 s was kept")
+		testing.expect(t, !reading.cut, "a device reading 1 MiB a second was let go of")
 		front_fake_end(&f)
 		return true
 	}, t)
 	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_lets_go_of_a_stopped_device_however_little_it_holds_and_looks_again_seldom :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		reading, stopped: [4]^Front_Held
+		for &x, i in reading {
+			x = front_fake(&f, fmt.tprintf("reading-%d", i), FRONT_HELD_LEAST, 10)
+		}
+		for &x, i in stopped {
+			x = front_fake(&f, fmt.tprintf("stopped-%d", i), 1 << 10, 2_000)
+		}
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - len(stopped) * stopped[0].memory)
+		front_shed_all(&spaces)
+		for x, i in stopped {
+			testing.expectf(t, x.cut, "device %d, holding 1 KiB and silent for 2 s, was kept", i)
+		}
+		for x, i in reading {
+			testing.expectf(t, !x.cut, "device %d, holding %d and reading, was let go of", i, FRONT_HELD_LEAST)
+		}
+		testing.expectf(t, spaces.scans == len(stopped), "%d scans to let go of %d devices", spaces.scans, len(stopped))
+		sync.atomic_store(&spaces.all, 0)
+		for _ in 0 ..< 1000 {
+			front_shed_all(&spaces)
+		}
+		testing.expectf(t, spaces.scans == len(stopped) + 1, "%d scans once only devices that read were left", spaces.scans)
+		for x, i in reading {
+			testing.expectf(t, !x.cut, "device %d, holding %d and reading, was let go of", i, FRONT_HELD_LEAST)
+		}
+		front_fake_end(&f)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_keeps_room_no_one_client_or_network_can_take :: proc(t: ^testing.T) {
+	for most in ([]int{409, FRONT_MOST}) {
+		f := Front{most = most, per_client = FRONT_PER_CLIENT}
+		front_shares(&f)
+		f.counts = new(Front_Counts, context.temp_allocator)
+		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+		address :: proc(s: string) -> Client_Address {
+			return client_group(client_address(net.parse_address(s)))
+		}
+		one := 0
+		for front_admit(f, address("198.51.100.7")) {
+			one += 1
+		}
+		network := 0
+		for i in 0 ..< most {
+			if front_admit(f, address(fmt.tprintf("2001:db8:1:%x::1", i))) {
+				network += 1
+			}
+		}
+		testing.expectf(t, one <= most / FRONT_CLIENT_SHARE && network <= most / FRONT_NETWORK_SHARE, "of %d connections, one address took %d and one /48 %d", most, one, network)
+		testing.expectf(t, most == FRONT_MOST && one == FRONT_PER_CLIENT || most != FRONT_MOST, "at %d connections one address may hold only %d", most, one)
+		others := 0
+		for i in 0 ..< most {
+			if front_admit(f, address(fmt.tprintf("203.0.%d.%d", i / 200, i % 200 + 1))) {
+				others += 1
+			}
+		}
+		testing.expectf(t, others == most - one - network, "with one address and one /48 holding all they may, %d of the other %d connections were let in", others, most - one - network)
+	}
 }
 
 @(test)
@@ -775,16 +876,16 @@ front_counts_the_memory_a_connection_keeps_and_lets_it_go_after_a_burst :: proc(
 		testing.expectf(t, spaces.held == FRONT_FIXED && spaces.live == FRONT_FIXED, "an idle connection counted as %d and %d, not %d", spaces.held, spaces.live, FRONT_FIXED)
 		front_way_send(&w, 192 << 10)
 		front_ways_settle({w})
-		room := 0
+		room, piece := 0, 0
 		async.mutex_lock(&spaces.mutex)
 		for x in spaces.holders {
 			sync.mutex_lock(&x.mutex)
-			room = cap(x.queue)
-			testing.expectf(t, x.memory == FRONT_FIXED + room && room >= w.held - (64 << 10), "a connection holding %d in room for %d counted as %d", w.held, room, x.memory)
+			room, piece = cap(x.queue), x.piece
+			testing.expectf(t, x.memory == FRONT_FIXED + room + x.piece && room >= w.held - (64 << 10), "a connection holding %d in room for %d counted as %d", w.held, room, x.memory)
 			sync.mutex_unlock(&x.mutex)
 		}
 		async.mutex_unlock(&spaces.mutex)
-		testing.expectf(t, sync.atomic_load(&spaces.held) == FRONT_FIXED + room, "all spaces counted %d for a connection keeping %d", spaces.held, FRONT_FIXED + room)
+		testing.expectf(t, sync.atomic_load(&spaces.held) == FRONT_FIXED + room + piece, "all spaces counted %d for a connection keeping %d", spaces.held, FRONT_FIXED + room + piece)
 		buf: [64 << 10]byte
 		got := 0
 		for got < w.sent {
@@ -818,7 +919,7 @@ Held_Run :: struct {
 
 @(private = "file")
 held_run :: proc(r: ^Held_Run) {
-	front_hold(r.front, r.client, FRONT_HELD, r.budget)
+	front_hold(r.front, r.client, FRONT_HELD, r.budget, Client_Address{})
 	sync.atomic_store(&r.done, true)
 }
 
@@ -951,7 +1052,7 @@ front_reads_the_memory_it_may_use :: proc(t: ^testing.T) {
 		limit, known := front_memory(at)
 		testing.expectf(t, limit == c.limit && known == c.known, "%s: %d (%v), not %d", c.name, limit, known, c.limit)
 	}
-	testing.expectf(t, front_connections(FRONT_MOST, 256 << 20) == 409 && front_connections(FRONT_MOST, 64 << 30) == FRONT_MOST && front_connections(FRONT_MOST, 0) == 1, "connections fit: %d in 256 MiB, %d in 64 GiB", front_connections(FRONT_MOST, 256 << 20), front_connections(FRONT_MOST, 64 << 30))
+	testing.expectf(t, front_connections(FRONT_MOST, 256 << 20) == 3276 && front_connections(FRONT_MOST, 512 << 20) == FRONT_MOST && front_connections(FRONT_MOST, 0) == 1, "connections fit: %d in 256 MiB, %d in 64 GiB", front_connections(FRONT_MOST, 256 << 20), front_connections(FRONT_MOST, 64 << 30))
 	testing.expectf(t, front_all_budget(fmt.tprintf("%s/0", root)) == 256 << 20, "a quarter of 1 GiB is %d", front_all_budget(fmt.tprintf("%s/0", root)))
 	testing.expectf(t, front_all_budget(fmt.tprintf("%s/4", root)) == FRONT_ALL_BUDGET, "with nothing known, %d", front_all_budget(fmt.tprintf("%s/4", root)))
 }
@@ -1032,6 +1133,7 @@ linger_under :: proc(flood: bool) -> (took: time.Duration, ok: bool) {
 			return
 		}
 		f := Front{most = 8, per_client = 8}
+		front_shares(&f)
 		f.counts = new(Front_Counts, context.temp_allocator)
 		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
 		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
@@ -1188,6 +1290,7 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 	defer async.close(device)
 	client, _ := accept_from(front_listener, device)
 	f := Front{token = "tok", namespace = "ns", pool = "pl", most = 8, per_client = 8}
+	front_shares(&f)
 	f.upstream = {host = "engine", name = "127.0.0.1", port = engine_at.port}
 	f.counts = new(Front_Counts, context.temp_allocator)
 	f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
@@ -1278,6 +1381,7 @@ front_accept_waits_out_failures_and_ends_when_cancelled :: proc(t: ^testing.T) {
 		socket, socket_err := net.create_socket(.IP4, .TCP)
 		testing.expect(t, socket_err == nil)
 		f := Front{listener = socket.(net.TCP_Socket), most = 8, per_client = 8}
+		front_shares(&f)
 		f.counts = new(Front_Counts, context.temp_allocator)
 		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
 		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
@@ -1490,6 +1594,7 @@ through_proxy :: proc(t: ^testing.T, header: []byte, rest: int) -> Proxy_Read {
 			send_all(proxy, transmute([]byte)string("GET"))
 		}, p, proxy)
 		f := Front{most = 8, per_client = 8}
+		front_shares(&f)
 		f.counts = new(Front_Counts, context.temp_allocator)
 		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
 		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
@@ -1526,6 +1631,7 @@ front_knows_its_proxies_and_clients :: proc(t: ^testing.T) {
 		testing.expect(t, is_trusted(g, client_address(net.parse_address("2001:db8::1"))))
 	}
 	f := Front{trusted = list}
+	front_shares(&f)
 	at :: proc(s: string) -> Client_Address {
 		return client_address(net.parse_address(s))
 	}
@@ -1725,6 +1831,7 @@ front_dial_and_close :: proc(u: Upstream) {
 front_holds_a_48s_connections :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, TEST_DEADLINE)
 	f := Front{most = 1000, per_client = 2}
+	front_shares(&f)
 	f.counts = new(Front_Counts, context.temp_allocator)
 	f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
 	f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
@@ -1791,4 +1898,112 @@ front_reads_its_environment :: proc(t: ^testing.T) {
 	testing.expect(t, ok && k[0] == 7)
 	_, ok = parse_key("07")
 	testing.expect(t, !ok)
+}
+
+FRONT_MEMORY :: #config(FRONT_MEMORY, false)
+
+@(test)
+front_keeps_little_memory_for_an_idle_connection :: proc(t: ^testing.T) {
+	when !FRONT_MEMORY {
+		return
+	}
+	testing.set_fail_timeout(t, 4 * TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		WARM :: 64
+		MANY :: 1024
+		SWITCHED :: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+		engine_listener, _ := async.listen_tcp({net.IP4_Loopback, 0})
+		defer async.close(engine_listener)
+		engine_at, _ := net.bound_endpoint(engine_listener)
+		front_listener, _ := async.listen_tcp({net.IP4_Loopback, 0})
+		defer async.close(front_listener)
+		front_at, _ := net.bound_endpoint(front_listener)
+		Engines :: struct {
+			listener: net.TCP_Socket,
+			kept:     [dynamic]net.TCP_Socket,
+		}
+		engines := Engines{listener = engine_listener}
+		answering := async.go(proc(e: ^Engines) {
+			buf: [4096]byte
+			for {
+				c, _, err := async.accept_tcp(e.listener)
+				if err != nil {
+					return
+				}
+				got, end, ok := read_head(c, buf[:], 5 * time.Second)
+				if !ok || end < 0 || !strings.has_prefix(string(buf[:got]), "GET /gateway/") || !send_all(c, transmute([]byte)string(SWITCHED)) {
+					async.close(c)
+					continue
+				}
+				append(&e.kept, c)
+			}
+		}, &engines)
+		f := Front{token = "tok", namespace = "ns", pool = "pl", most = 1 << 20, per_client = 1 << 20}
+		front_shares(&f)
+		f.upstream = {host = "engine", name = "127.0.0.1", port = engine_at.port}
+		f.counts = new(Front_Counts, context.temp_allocator)
+		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+		all := sync.atomic_load(&front_spaces.all)
+		sync.atomic_store(&front_spaces.all, 1 << 40)
+		defer sync.atomic_store(&front_spaces.all, all)
+		devices := make([dynamic]net.TCP_Socket, context.temp_allocator)
+		passing := make([dynamic]async.Task(async.Nothing), context.temp_allocator)
+		open :: proc(t: ^testing.T, f: Front, at: net.Endpoint, listener: net.TCP_Socket, devices: ^[dynamic]net.TCP_Socket, passing: ^[dynamic]async.Task(async.Nothing), count: int) -> bool {
+			head := upgrade_head()
+			for _ in 0 ..< count {
+				device, dial_err := async.dial_tcp(at)
+				if !testing.expectf(t, dial_err == nil, "%v", dial_err) {
+					return false
+				}
+				client, _ := accept_from(listener, device)
+				from: Client_Address
+				front_admit(f, from)
+				append(passing, async.go(front_pass, client, from, false, f))
+				append(devices, device)
+				send_all(device, transmute([]byte)head)
+				got := 0
+				for got < len(SWITCHED) {
+					n, _ := recv_within(device, 5 * time.Second)
+					if n <= 0 {
+						break
+					}
+					got += n
+				}
+				if !testing.expectf(t, got == len(SWITCHED), "a device got %d bytes of its answer", got) {
+					return false
+				}
+			}
+			return true
+		}
+		ok := open(t, f, front_at, front_listener, &devices, &passing, WARM)
+		async.sleep(time.Second)
+		before := resident()
+		ok = ok && open(t, f, front_at, front_listener, &devices, &passing, MANY)
+		async.sleep(time.Second)
+		after := resident()
+		each := (after - before) / MANY
+		log.infof("an idle connection through the front keeps %d bytes (%d before %d connections, %d after)", each, before, MANY, after)
+		testing.expectf(t, ok && before > 0 && each < FRONT_FIXED - FRONT_PUMP_MOST, "an idle connection through the front keeps %d bytes, not under the %d it is counted as with room for what it is sent (%d before %d connections, %d after)", each, FRONT_FIXED - FRONT_PUMP_MOST, before, MANY, after)
+		for d in devices {
+			net.shutdown(d, .Both)
+		}
+		for c in engines.kept {
+			net.shutdown(c, .Both)
+		}
+		for p in passing {
+			async.await(p)
+		}
+		for d in devices {
+			async.close(d)
+		}
+		async.cancel(answering)
+		async.await(answering)
+		for c in engines.kept {
+			async.close(c)
+		}
+		delete(engines.kept)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
 }

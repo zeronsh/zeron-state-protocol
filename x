@@ -90,7 +90,9 @@ relay_rivet() {
 		return 1
 	fi
 	(cd relay/rivet && mkdir -p build && "$OPM" -q sync --locked && "$OPM" test disk -out:build/disk-test && "$OPM" test disk $ROLL -out:build/disk-test-roll &&
-		"$OPM" test relay -out:build/relay-test && "$OPM" build src -out:build/zsp-relay-rivet -debug) || return 1
+		"$OPM" test relay -out:build/relay-test &&
+		"$OPM" test relay -define:FRONT_MEMORY=true -define:ODIN_TEST_NAMES=zsp_rivet.front_keeps_little_memory_for_an_idle_connection -out:build/relay-memory-test &&
+		"$OPM" build src -out:build/zsp-relay-rivet -debug) || return 1
 	$PYTHON relay/rivet/test.py
 }
 
