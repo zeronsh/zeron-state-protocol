@@ -1,4 +1,4 @@
-import json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.request
+import json, os, queue, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "clients", "python"))
@@ -1084,6 +1084,227 @@ def test_durable_object():
     assert not os.path.exists(os.path.join(d.dir, zspd_space(a), "roster"))
 
 
+HAND_LEAST = 64 << 10
+HAND_MOST = 8 << 20
+FLOOR = HAND_LEAST + (32 << 10)
+MAX_ROSTER = (4 << 20) - 64
+MAX_OPEN = (1 << 20) - 192
+
+
+def stopped_reader_flooded(relay, url, a, b, peaks):
+    ca, cb = a.client(), b.client()
+    cb.watch(1, 1, "chat")
+    cb.until(lambda: 1 in cb.windows)
+    ca.put(1, "chat", 1, [b"slow"])
+    cb.until(lambda: len(cb.list(1, "chat")) == 1, 30)
+    row = cb.list(1, "chat")[0][1]
+    ca.live(row, 17, b"pieceone", 0, b"first")
+    cb.until(lambda: cb.lives)
+    flooder = os.path.join(TMP, b.name + "-flood")
+    zspd("admit", a.dir, zspd("key", flooder), "1")
+    zspd("join", flooder, zspd_space(a), relay.key, url)
+    to = zspd("key", b.dir)
+    held = Thread(target=pause, args=(b.p, 12))
+    held.start()
+    try:
+        time.sleep(0.2)
+        for i in range(1024):
+            ca.live(row, 17, b"pieceone", 0, b"%04d" % i * 4096)
+        p = subprocess.run([ODIN_CLIENT, "flood", flooder, to, str(16 << 20)], capture_output=True, text=True, timeout=90)
+        assert p.returncode == 0, p.stdout[-2000:] + p.stderr[-4000:]
+        time.sleep(1)
+        took = peaks()
+    finally:
+        held.join()
+    began = time.monotonic()
+    while not any(l[4] == b"after" for l in cb.lives):
+        assert time.monotonic() - began < 30, "the device stopped was never given live text again"
+        ca.live(row, 17, b"pieceone", 0, b"after")
+        cb.drain(0.5)
+    handed, waiting, allowed = took["handed"], took["waiting"], took["allowed"]
+    assert HAND_LEAST <= allowed <= HAND_MOST and handed <= allowed + (64 << 10), ("what the relay hands a stopped device is held to its allowance", took)
+    assert waiting <= 1 << 20, ("what waits for it is held too", took)
+    print(f"     at most {handed} bytes handed a stopped device, allowed {allowed}, {waiting} waiting for it, of 16 MiB of signals and 4 MiB of live text sent its way", flush=True)
+
+
+def readers_held_to_a_budget(relay, url, port, a, names, peaks, budget):
+    ca = a.client()
+    ca.until(lambda: ca.scopes)
+    for i in range(256):
+        ca.put(1, "bulk", i, [os.urandom(60_000)])
+    ca.until(lambda: ca.acked == ca.seq, 60)
+    far = Delay(port, 0.02)
+    sid = zspd_space(a)
+    readers = [Node(n, "run", "--no-udp") for n in names]
+    for r in readers:
+        zspd("admit", a.dir, zspd("key", r.dir), "1")
+        zspd("join", r.dir, sid, relay.key, far.url)
+        r.start()
+    time.sleep(4)
+    held = [Thread(target=pause, args=(r.p, 8)) for r in readers]
+    for h in held:
+        h.start()
+    for h in held:
+        h.join()
+    far.close()
+    took = peaks()
+    sessions = 1 + len(readers)
+    bound = budget + (FLOOR + (64 << 10)) * sessions
+    assert took["held"] <= bound, ("the relay held more than its budget and a floor a session", took, bound)
+    print(f"     at most {took['held']} bytes held at once for {len(readers)} devices syncing 15 MiB 40 ms away, then stopped, of a bound of {bound}: a budget of {budget} and {FLOOR + (64 << 10)} for each of {sessions} sessions; allowances grew to {took['allowed']}", flush=True)
+
+
+def long_frames_pass(relay, url, a, b):
+    sid = zspd_space(a)
+    ca, cb = a.client(), b.client()
+    ca.until(lambda: ca.scopes)
+    cb.until(lambda: cb.scopes)
+    mine = os.path.join(a.dir, sid, "roster")
+    i = 0
+    while os.path.getsize(mine) <= MAX_ROSTER - (256 << 10):
+        key = zspd("key", os.path.join(TMP, f"{a.name}-member-{i}"))
+        zspd("admit", a.dir, key, "1")
+        zspd("subject", a.dir, key, "x" * (30_000 if os.name == "nt" else 120_000))
+        i += 1
+    size = os.path.getsize(mine)
+    assert size > MAX_ROSTER - (256 << 10), size
+    theirs = os.path.join(b.dir, sid, "roster")
+    eventually("the device far off gets a roster near the most there may be", lambda: os.path.getsize(theirs) == size, timeout=120)
+    ca.put(1, "big", 1, [bytes(i * 7 & 255 for i in range(MAX_OPEN))])
+    cb.watch(1, 1, "big")
+    cb.until(lambda: whole(cb.list(1, "big"), 1), 60)
+    value = cb.list(1, "big")[0][2][16]
+    assert len(value) == MAX_OPEN and value == bytes(i * 7 & 255 for i in range(MAX_OPEN)), len(value)
+    print(f"     a roster of {size} bytes and a cell of {MAX_OPEN} passed the relay in parts", flush=True)
+
+
+class Delay:
+    def __init__(self, port, delay):
+        self.port, self.delay = port, delay
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(16)
+        self.url = "ws://127.0.0.1:%d" % self.server.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                near, _ = self.server.accept()
+            except OSError:
+                return
+            try:
+                far = socket.create_connection(("127.0.0.1", self.port))
+            except OSError:
+                near.close()
+                continue
+            for x in (near, far):
+                x.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            for a, b in ((near, far), (far, near)):
+                q = queue.Queue()
+                threading.Thread(target=self.take, args=(a, q), daemon=True).start()
+                threading.Thread(target=self.give, args=(b, q), daemon=True).start()
+
+    def take(self, a, q):
+        while True:
+            try:
+                data = a.recv(1 << 16)
+            except OSError:
+                data = b""
+            q.put((time.monotonic() + self.delay, data))
+            if not data:
+                return
+
+    def give(self, b, q):
+        while True:
+            due, data = q.get()
+            time.sleep(max(0.0, due - time.monotonic()))
+            try:
+                if not data:
+                    b.shutdown(socket.SHUT_WR)
+                    return
+                b.sendall(data)
+            except OSError:
+                return
+
+    def close(self):
+        self.server.close()
+
+
+def synced_far_off(relay, url, port, name, rows=256, size=60_000, delay=0.05):
+    a = Node(name + "-near", "run", "--no-udp")
+    sid = zspd("create", a.dir)
+    zspd("relay", a.dir, relay.key, url)
+    a.start()
+    if isinstance(relay, Cloud):
+        eventually("the relay keeps the space", lambda: relay.keeps(sid), timeout=120)
+    ca = a.client()
+    ca.until(lambda: ca.scopes)
+    for i in range(rows):
+        ca.put(1, "bulk", i, [os.urandom(size)])
+    ca.until(lambda: ca.acked == ca.seq, 60)
+    far = Delay(port, delay)
+    b = Node(name + "-far", "run", "--no-udp")
+    zspd("admit", a.dir, zspd("key", b.dir), "1")
+    zspd("join", b.dir, sid, relay.key, far.url)
+    b.start()
+    cb = b.client()
+    cb.until(lambda: cb.scopes, 60)
+    began = time.monotonic()
+    cb.watch(1, 1, "bulk")
+    cb.until(lambda: whole(cb.list(1, "bulk"), rows), 600)
+    took = time.monotonic() - began
+    b.stop()
+    a.stop()
+    far.close()
+    return rows * size / took / (1 << 20)
+
+
+def grows_far_off(start, url_of, port_of, name):
+    pinned = start(HAND_MOST=str(HAND_LEAST))
+    slow = synced_far_off(pinned, url_of(pinned), port_of(pinned), name + "-pinned")
+    grown = start()
+    fast = synced_far_off(grown, url_of(grown), port_of(grown), name + "-grown")
+    print(f"     15 MiB to a device 100 ms from the relay: {slow:.2f} MiB/s held to {HAND_LEAST >> 10} KiB a round trip, {fast:.2f} MiB/s as its allowance grows", flush=True)
+    assert fast > 3 * slow, ("an allowance that grows hands a far device more than one held to the least", slow, fast)
+
+
+def test_durable_object_holds_a_slow_reader():
+    cloud = Cloud().start()
+    _, (a, b) = space("sa", "sb", relay=cloud)
+    url = cloud.url.replace("ws", "http", 1) + "/" + zspd_space(a) + "?stats"
+
+    def peaks():
+        st = json.loads(urllib.request.urlopen(url).read())
+        sockets = st["sockets"]
+        return {"handed": max([st["most_handed"]] + [x["most_handed"] for x in sockets]), "waiting": max(x["most_waiting"] for x in sockets), "allowed": st["most_allowed"], "held": st["most_held"]}
+
+    stopped_reader_flooded(cloud, cloud.url, a, b, peaks)
+
+
+def test_durable_object_holds_its_budget():
+    budget = 256 << 10
+    cloud = Cloud().start(HAND_BUDGET=str(budget))
+    _, (a,) = space("ba", relay=cloud)
+    url = cloud.url.replace("ws", "http", 1) + "/" + zspd_space(a) + "?stats"
+
+    def peaks():
+        st = json.loads(urllib.request.urlopen(url).read())
+        return {"held": st["most_held"], "allowed": st["most_allowed"]}
+
+    readers_held_to_a_budget(cloud, cloud.url, int(cloud.address.split(":")[1]), a, ["bb", "bc", "bd", "be"], peaks, budget)
+
+
+def test_durable_object_hands_long_frames_in_parts():
+    cloud = Cloud().start()
+    _, (a, b) = space("la", "lb", relay=cloud)
+    long_frames_pass(cloud, cloud.url, a, b)
+
+
+def test_durable_object_grows_what_it_hands_a_far_device():
+    grows_far_off(lambda **env: Cloud().start(**env), lambda c: c.url, lambda c: int(c.address.split(":")[1]), "far")
+
+
 def test_busy_node_takes_change():
     d = Node("busy").dir
     sid = zspd("create", d)
@@ -1466,9 +1687,10 @@ def test_relay_full():
     ca, cb = a.client(), b.client()
     cb.watch(1, 1, "big")
     cb.until(lambda: 1 in cb.windows)
-    sent = {}
-    for i in range(80):
-        sent[i] = bytes([i]) * 65536
+    sent = {i: bytes([i]) * 65536 for i in range(80)}
+    ca.put(1, "big", 0, [sent[0]])
+    cb.until(lambda: whole(cb.list(1, "big"), 1), 30)
+    for i in range(1, 80):
         ca.put(1, "big", i, [sent[i]])
     host, port = cloud.address.split(":")
 

@@ -73,6 +73,7 @@ Space :: struct {
 	seen: u64,
 	admitted: u64,
 	warned: bool,
+	version_warned: bool,
 	found: ^Found,
 	retaining: bool,
 	forgot_before: u64,
@@ -558,6 +559,10 @@ session_end :: proc(session: ^zsp.Session) {
 	if session.fault == .Clock && !s.warned {
 		s.warned = true
 		report(.Warning, "this machine's clock and another's differ by more than a quarter of an hour: nothing passes between them")
+	}
+	if session.fault == .Version && !s.version_warned {
+		s.version_warned = true
+		report(.Warning, "a peer or relay of this space speaks a version of the protocol this build does not, and the session ended: the older of the two needs updating")
 	}
 	report(.Debug, fmt.tprint("a session ended: ", session.role, " ", session.fault))
 	zsp.session_close(session)

@@ -136,12 +136,19 @@ Session_Mark :: struct {
 	judged:                                   u64,
 	fault:                                    Fault,
 	closing, ready, settled, told, missed:    bool,
+	scanned, last, made:                      u64,
+	marks_rosters, part:                      int,
 }
 
 @(private)
 session_mark :: proc(s: ^Session) -> (m: Session_Mark) {
 	m = {
 		out       = len(s.out),
+		scanned   = s.marks.scanned,
+		last      = s.marks.last,
+		made      = session_made(s),
+		marks_rosters = len(s.marks.rosters),
+		part      = len(s.part),
 		tasks     = len(s.tasks),
 		task_head = s.task_head,
 		peer_tasks = s.peer_tasks,
@@ -216,6 +223,19 @@ session_restore :: proc(s: ^Session, m: ^Session_Mark) {
 	s.ack_prior, s.judged = m.ack_prior, m.judged
 	s.fault, s.closing, s.ready, s.settled, s.told = m.fault, m.closing, m.ready, m.settled, m.told
 	s.missed ||= m.missed
+	s.marks.scanned, s.marks.last = m.scanned, m.last
+	for len(s.marks.held) > s.marks.head && s.marks.held[len(s.marks.held) - 1].at > m.made {
+		pop(&s.marks.held)
+	}
+	s.marks.stamped = min(s.marks.stamped, len(s.marks.held))
+	for len(s.marks.took) > 0 && s.marks.took[len(s.marks.took) - 1][0] >= m.made {
+		pop(&s.marks.took)
+	}
+	for len(s.marks.rosters) > m.marks_rosters {
+		roster_out_free(s.node, pop(&s.marks.rosters))
+	}
+	s.part_whole = false
+	resize(&s.part, m.part)
 }
 
 @(private)
@@ -225,12 +245,14 @@ frame_step :: proc(s: ^Session, frame: []byte) -> bool {
 		if f := session_frame(s, frame); f != .None {
 			session_fail(s, f)
 		}
+		part_done(s)
 		return true
 	}
 	if n.store.replaying || remote_full(n.store.remote) {
 		return false
 	}
 	cells_close(s)
+	scan(s)
 	m := session_mark(s)
 	t := store_begin(&n.store)
 	outer := n.current
@@ -253,6 +275,7 @@ frame_step :: proc(s: ^Session, frame: []byte) -> bool {
 		return false
 	}
 	store_end(&n.store, &t, true)
+	part_done(s)
 	if outer == nil {
 		n.stepping = nil
 		node_after_step(n)
@@ -277,6 +300,7 @@ unit_step :: proc(s: ^Session, unit: proc(s: ^Session, t: ^Task), t: ^Task = nil
 		return false
 	}
 	cells_close(s)
+	scan(s)
 	m := session_mark(s)
 	step := store_begin(&n.store)
 	unit(s, t)

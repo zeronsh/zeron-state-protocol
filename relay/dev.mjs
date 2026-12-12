@@ -26,6 +26,8 @@ const relay = {
     ...(process.env.BLOCKS_KEPT && { BLOCKS_KEPT: process.env.BLOCKS_KEPT }),
     ...(process.env.QUIET_TAIL && { QUIET_TAIL: process.env.QUIET_TAIL }),
     ...(process.env.QUIET_MS && { QUIET_MS: process.env.QUIET_MS }),
+    ...(process.env.HAND_BUDGET && { HAND_BUDGET: process.env.HAND_BUDGET }),
+    ...(process.env.HAND_MOST && { HAND_MOST: process.env.HAND_MOST }),
     ...(process.env.JUDGE_MS && { JUDGE_MS: process.env.JUDGE_MS }),
     STATS: "1",
   },

@@ -35,6 +35,11 @@ secret: zsp.Key32
 conns: map[u32]^Conn
 message: [dynamic]byte
 
+held_most: int
+counting: bool
+allowed_most: int
+handed_most: int
+
 @(export)
 init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len: int, roster: [^]byte, roster_len: int, page_budget, block_budget: int, local_keep, local_most, quiet_tail: f64) -> bool {
 	context = runtime.default_context()
@@ -96,6 +101,7 @@ init :: proc "c" (space_ptr, secret_ptr: ^zsp.Key32, before: [^]byte, before_len
 	disk := zsp.remote_disk(&remote)
 	node.now = u64(now())
 	zsp.node_init(&node, disk, space_ptr^, nil, true) or_return
+	node.marks_needed = true
 	remote.store = &node.store
 	if roster_len > 0 {
 		zsp.node_resume(&node, before[:before_len], roster[:roster_len])
@@ -153,6 +159,60 @@ most :: proc "contextless" (id: u32) -> int {
 ready :: proc "contextless" (id: u32) -> bool {
 	c, ok := conns[id]
 	return ok && rc.ready(c)
+}
+
+@(export)
+most_handed :: proc "c" (id: u32) -> int {
+	context = runtime.default_context()
+	c, ok := conns[id]
+	return 0 if !ok else c.most_handed
+}
+
+@(export)
+most_waiting :: proc "c" (id: u32) -> int {
+	context = runtime.default_context()
+	c, ok := conns[id]
+	return 0 if !ok else c.most_waiting
+}
+
+@(export)
+most_allowed :: proc "c" (id: u32) -> int {
+	context = runtime.default_context()
+	c, ok := conns[id]
+	return 0 if !ok else c.most_allowed
+}
+
+@(export)
+limits :: proc "c" (budget, most: f64, stats: bool) {
+	node.hand_budget = int(budget)
+	node.hand_most = int(most)
+	counting = stats
+}
+
+@(export)
+most_held :: proc "c" () -> int {
+	return held_most
+}
+
+@(export)
+most_allowed_all :: proc "c" () -> int {
+	return allowed_most
+}
+
+@(export)
+most_handed_all :: proc "c" () -> int {
+	return handed_most
+}
+
+@(export)
+due :: proc "c" (id: u32) -> f64 {
+	context = runtime.default_context()
+	c, ok := conns[id]
+	if !ok {
+		return 0
+	}
+	at := rc.due(c)
+	return 0 if at == 0 else f64(at + 1)
 }
 
 @(export)
@@ -258,7 +318,14 @@ take :: proc "c" (id: u32) -> int {
 	if !ok {
 		return -1
 	}
-	return rc.take(c, &message)
+	node.now = u64(now())
+	n := rc.take(c, &message)
+	if counting {
+		held_most = max(held_most, zsp.node_held(&node))
+	}
+	allowed_most = max(allowed_most, c.most_allowed)
+	handed_most = max(handed_most, c.most_handed)
+	return n
 }
 
 @(export)

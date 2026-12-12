@@ -155,6 +155,7 @@ Remote :: struct {
 
 	pages:         map[Page_No]Cached_Page,
 	blocks:        map[u64]Log_Block,
+	touched:       [dynamic]u64,
 	ends:          map[u64]u64,
 	tick:          u64,
 	rested:        u64,
@@ -263,6 +264,7 @@ remote_close :: proc(r: ^Remote) {
 	}
 	delete(r.pages)
 	delete(r.blocks)
+	delete(r.touched)
 	delete(r.ends)
 	delete(r.flushing)
 	delete(r.ops)
@@ -328,6 +330,11 @@ remote_disk :: proc(r: ^Remote) -> Disk {
 @(private)
 remote_miss :: proc(r: ^Remote) {
 	r.missed += 1
+	for b in r.touched {
+		if c, have := &r.blocks[b]; have {
+			c.read = false
+		}
+	}
 	if r.store != nil && !r.store.pager.step {
 		r.unguarded += 1
 		r.store.failed = true
@@ -462,6 +469,7 @@ remote_block :: proc(r: ^Remote, b: u64) -> (bytes: []byte, ok: bool) {
 	r.tick += 1
 	if c, have := &r.blocks[b]; have {
 		c.used, c.read = r.tick, true
+		append(&r.touched, b)
 		for st in r.streams {
 			if st.ahead >= 2 * LOG_BLOCK && b < st.to && b + st.ahead / 2 >= st.to && st.to < r.local_from && st.to not_in r.blocks && st.to not_in r.getting_blocks {
 				r.want_blocks[st.to] = {}
@@ -917,6 +925,7 @@ remote_rest :: proc(r: ^Remote) {
 		}
 	}
 	r.rested = r.tick
+	clear(&r.touched)
 }
 
 @(private)

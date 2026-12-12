@@ -1011,6 +1011,37 @@ review_slow_reader_keeps_what_it_has_not_read :: proc(t: ^testing.T) {
 }
 
 @(test)
+review_a_step_that_misses_keeps_the_blocks_it_read :: proc(t: ^testing.T) {
+	x: Remote_Store
+	defer model_host_destroy(&x.host)
+	remote_store_open(t, &x, 64, 1)
+	defer remote_store_close(&x)
+	r := &x.remote
+	r.local_from = 8 * LOG_BLOCK
+	for b in ([]u64{0, 3 * LOG_BLOCK}) {
+		r.tick += 1
+		r.blocks[b] = {make([]byte, LOG_BLOCK), r.tick, false}
+	}
+	into := make([]byte, 2 * LOG_BLOCK)
+	defer delete(into)
+	store := r.store
+	r.store = nil
+	read := remote_log_read(r, 0, into)
+	r.store = store
+	testing.expect(t, read == .Absent, "a read of a block not there yet was not put off")
+	remote_rest(r)
+	remote_rest(r)
+	_, kept := r.blocks[0]
+	testing.expect(t, kept, "a block read by a step that must wait for the next was let go of before the step could be tried again")
+	r.store = nil
+	read_again := remote_log_read(r, 0, into[:LOG_BLOCK])
+	r.store = store
+	testing.expect(t, read_again == .Read, "the block kept could not be read")
+	remote_rest(r)
+	testing.expect(t, len(r.touched) == 0, "a rest kept the list of blocks a step read")
+}
+
+@(test)
 review_readers_read_ahead_each :: proc(t: ^testing.T) {
 	state := seeded(5)
 	context.random_generator = rand.default_random_generator(&state)
