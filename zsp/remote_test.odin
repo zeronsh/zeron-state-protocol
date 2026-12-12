@@ -307,6 +307,13 @@ remote_store_turn :: proc(x: ^Remote_Store, answers: int) -> bool {
 }
 
 @(private)
+test_turn :: proc(t: ^testing.T, x: ^Remote_Store, answers: int, loc := #caller_location) {
+	for round := 0; remote_store_turn(x, answers); round += 1 {
+		test_rounds(t, round, 100_000, "the remote store never rests", loc)
+	}
+}
+
+@(private)
 remote_store_settle :: proc(t: ^testing.T, x: ^Remote_Store) {
 	for round := 0; remote_store_turn(x, 1 << 20); round += 1 {
 		if round > 100_000 {
@@ -518,10 +525,14 @@ what_came_back_unsynced_is_acknowledged_only_once_synced :: proc(t: ^testing.T) 
 remote_store_matches_quick :: proc(t: ^testing.T) {
 	FIRST :: #config(ZSP_REMOTE_FIRST, 0)
 	SEEDS :: #config(ZSP_REMOTE_SEEDS, 6)
+	if !test_sized(t, SEGMENT <= 262144 && GC_HOT <= 4 && GC_DEAD <= 1, "-define:ZSP_SEGMENT=262144 -define:ZSP_GC_HOT=4 -define:ZSP_GC_DEAD=1") {
+		return
+	}
 	all_relocated := 0
 	defer testing.expectf(t, SEEDS == 1 || all_relocated > 0, "nothing was ever copied on out of a pack")
 	for seed in FIRST ..< FIRST + SEEDS {
 		sweep_seed(t, "ZSP_REMOTE_FIRST", "ZSP_REMOTE_SEEDS", u64(seed))
+		errors := t.error_count
 		state := seeded(u64(seed) + 900)
 		context.random_generator = rand.default_random_generator(&state)
 		x: Remote_Store
@@ -557,6 +568,9 @@ remote_store_matches_quick :: proc(t: ^testing.T) {
 		acked := 0
 		crashes, checkpoints, relocated := 0, 0, 0
 		for round in 0 ..< 600 {
+			if t.error_count > errors {
+				break
+			}
 			context.user_index = seed * 1000 + round
 			cells := make([]Cell, 1 + rand.int_max(8))
 			for &c in cells {
@@ -867,7 +881,8 @@ remote_catching_up_reads_ahead :: proc(t: ^testing.T) {
 		done: bool,
 	}
 	f := Fill{KEY_MIN, false}
-	for !f.done {
+	for turn := 0; !f.done; turn += 1 {
+		test_rounds(t, turn, 100_000, "the fill never ends")
 		remote_store_step(t, &x, &f, proc(s: ^Store, data: rawptr) {
 			f := (^Fill)(data)
 			scan := tree_scan(s, s.shelf, f.from, KEY_MAX)
@@ -929,13 +944,13 @@ remote_cold_replay_fetches_together :: proc(t: ^testing.T) {
 	remote_store_close(&x)
 	remote_store_open(t, &x, 4096, 64)
 	rounds := 0
-	for x.store.replaying {
+	for turn := 0; x.store.replaying; turn += 1 {
+		test_rounds(t, turn, 100_000, "never done replaying")
 		store_work(&x.store)
 		remote_ops(&x.remote)
 		if model_tick(&x.host, &x.remote, 1 << 20) > 0 {
 			rounds += 1
 		}
-		testing.expect(t, rounds < 1000)
 	}
 	testing.expectf(t, rounds <= 12, "replayed in %d rounds of fetching", rounds)
 	remote_store_settle(t, &x)
@@ -944,6 +959,9 @@ remote_cold_replay_fetches_together :: proc(t: ^testing.T) {
 
 @(test)
 remote_keeps_the_latest_log_at_hand :: proc(t: ^testing.T) {
+	if !test_sized(t, SEGMENT <= 262144, "-define:ZSP_SEGMENT=262144") {
+		return
+	}
 	state := seeded(12)
 	context.random_generator = rand.default_random_generator(&state)
 	x: Remote_Store
@@ -954,8 +972,9 @@ remote_keeps_the_latest_log_at_hand :: proc(t: ^testing.T) {
 	testing.expect(t, store_open(&x.store, remote_disk(&x.remote)))
 	x.remote.store = &x.store
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for _ in 0 ..< 3000 {
+		test_halt(t)
 		cells: [2]Cell
 		for &c in cells {
 			c = random_cell(500, 1_000_000)

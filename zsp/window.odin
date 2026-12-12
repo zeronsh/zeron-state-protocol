@@ -129,7 +129,7 @@ took_held :: proc(rest: []byte) -> (held: u64) {
 
 @(private)
 took_owed :: proc(s: ^Session) -> bool {
-	return window_held(s) && s.took - min(s.took_frames + s.took_held, s.took) > s.took_said
+	return window_held(s) && s.took - min(s.took_frames + s.took_held + s.took_early, s.took) > s.took_said
 }
 
 @(private)
@@ -137,7 +137,7 @@ took_send :: proc(s: ^Session) {
 	if !took_owed(s) {
 		return
 	}
-	counted := s.took - min(s.took_frames + s.took_held, s.took)
+	counted := s.took - min(s.took_frames + s.took_held + s.took_early, s.took)
 	cells_close(s)
 	before := len(s.out)
 	at := frame_begin(&s.out, .Took)

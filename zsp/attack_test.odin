@@ -1,6 +1,7 @@
 #+build !js
 package zsp
 
+import "base:intrinsics"
 import "core:crypto/ed25519"
 import "core:math/rand"
 import "core:slice"
@@ -77,7 +78,7 @@ a_stamp_cannot_brick_a_space :: proc(t: ^testing.T) {
 	put_u64(body[8:], 5)
 	row := node_id(&b.node, 1)
 	c := Cell{row, PLACE, .Place, {1 << 63 - 1, 1}, body[:]}
-	_ = cell_seal(&b.keys, &b.node.roster, &c)
+	_ = test_seal(&b.keys, &b.node.roster, &c)
 	store_commit(&b.node.store, {c})
 	pass_all(&s)
 	testing.expect(t, a.node.clock < 1 << 62)
@@ -108,7 +109,7 @@ a_list_stays_in_its_window :: proc(t: ^testing.T) {
 	testing.expect(t, node_write(&a.node, {{secret, PLACE, .Place, node_stamp(&a.node), body[:]}}))
 	at_a := s.links[0].b
 	clear(&at_a.grants)
-	append(&at_a.grants, Grant{1, {.Read, .Write}, 0})
+	append(&at_a.grants, Grant{1, {.Read, .Write}, 0, nil})
 	pass_all(&s)
 	watch := make([dynamic]byte, context.temp_allocator)
 	at := frame_begin(&watch, .Watch)
@@ -302,8 +303,10 @@ downgrades_keep_history :: proc(t: ^testing.T) {
 	defer roster_destroy(&r1)
 	testing.expect(t, roster_unwrap(&a, &r1) && roster_unwrap(&b, &r1))
 	post := test_cell(shown)
-	testing.expect(t, cell_seal(&b, &r1, &post))
+	testing.expect(t, test_seal(&b, &r1, &post))
 	d = draft_from(&r1, 100)
+	held := test_number(&r1, &post)
+	test_holding(&d, &held)
 	draft_grant(&d, b.device, b.signer, shown, {.Read})
 	r2 := test_publish(t, &a, root, space, &d)
 	defer roster_destroy(&r2)
@@ -531,7 +534,7 @@ rotation_is_not_retroactive :: proc(t: ^testing.T) {
 	put_u64(body[:], u64(home) << 32 | 5)
 	put_u64(body[8:], 6)
 	late := Cell{node_id(&c.node, home), PLACE, .Place, node_stamp(&c.node), body[:]}
-	testing.expect(t, cell_seal(&c.keys, &c.node.roster, &late))
+	testing.expect(t, test_seal(&c.keys, &c.node.roster, &late))
 	testing.expect(t, !cell_authentic(&a.node.roster, &late))
 	before := census(&b.node.store)
 	testing.expect(t, node_adopt(&b.node, second))
@@ -581,7 +584,7 @@ text_trusts_bytes :: proc(t: ^testing.T) {
 
 @(private)
 test_amend :: proc(s: ^Sim, x: ^Sim_Node, change: proc(s: ^Sim, d: ^Draft)) -> bool {
-	d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
+	d := node_draft(&x.node)
 	change(s, &d)
 	bytes, ok := roster_sign(&x.keys, s.root, &d, context.temp_allocator)
 	return ok && node_adopt(&x.node, bytes)
@@ -621,7 +624,7 @@ hushed_relays_hear_of_new_scopes :: proc(t: ^testing.T) {
 	put_u64(body[8:], 5)
 	c := Cell{node_id(&third.node, 3), PLACE, .Place, node_stamp(&third.node), body[:]}
 	testing.expect(t, node_write(&third.node, {c}))
-	testing.expect(t, cell_seal(&third.keys, &third.node.roster, &c))
+	testing.expect(t, test_seal(&third.keys, &third.node.roster, &c))
 	testing.expect(t, node_adopt(&relay.node, third.node.roster.bytes))
 	store_commit(&relay.node.store, {c})
 	for x in relay.node.sessions {
@@ -759,7 +762,7 @@ clients_see_what_is_forgotten :: proc(t: ^testing.T) {
 	ui := session_open(&a.node, .Open, false)
 	defer session_close(ui)
 	a.node.host.authenticate = proc(_: rawptr, s: ^Session, _: []byte) {
-		session_accept(s, {{2, {.Read, .Write}, 0}})
+		session_accept(s, {{2, {.Read, .Write}, 0, nil}})
 	}
 	hello := make([dynamic]byte, context.temp_allocator)
 	at := frame_begin(&hello, .Hello)
@@ -1081,12 +1084,12 @@ the_stale_are_told :: proc(t: ^testing.T) {
 	for &row, i in rows {
 		row = node_id(&b.node, 1)
 		old[i] = {row, DATA, .Value, node_stamp(&b.node), nil}
-		testing.expect(t, cell_seal(&b.keys, &b.node.roster, &old[i]))
+		testing.expect(t, test_seal(&b.keys, &b.node.roster, &old[i]))
 	}
 	for row in rows {
 		c := Cell{row, DATA, .Value, node_stamp(&a.node), nil}
 		c.stamp.time += 1 << 20
-		testing.expect(t, cell_seal(&a.keys, &a.node.roster, &c))
+		testing.expect(t, test_seal(&a.keys, &a.node.roster, &c))
 		store_commit(&a.node.store, {c})
 	}
 	at_a := s.links[0].b
@@ -1113,7 +1116,7 @@ rows_come_into_view_whole :: proc(t: ^testing.T) {
 	place := Cell{row, PLACE, .Place, node_stamp(&b.node), body[:]}
 	piece := Cell{row, DATA, .Piece, node_stamp(&b.node), nil}
 	testing.expect(t, node_write(&b.node, {place}))
-	testing.expect(t, cell_seal(&b.keys, &b.node.roster, &piece))
+	testing.expect(t, test_seal(&b.keys, &b.node.roster, &piece))
 	store_commit(&a.node.store, {piece})
 	sim_link(&s, 0, 2)
 	sim_settle(&s)
@@ -1199,7 +1202,8 @@ an_owner_outlasts_a_rogue_admin :: proc(t: ^testing.T) {
 	sim_put(&s, a, 1)
 	sim_settle(&s)
 
-	d := draft_from(&b.node.roster, max(b.node.clock, b.node.now << 16))
+	b.node.now = s.now
+	d := node_draft(&b.node)
 	draft_revoke(&d, a.keys.device)
 	d.scopes[0].rotate = true
 	bytes, ok := roster_sign(&b.keys, nil, &d, context.temp_allocator)
@@ -1404,21 +1408,22 @@ rows_are_younger_than_what_ended :: proc(t: ^testing.T) {
 	state := seeded(74)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim
-	sim_init(t, &s, 2, 0, 0, 64)
+	sim_init(t, &s, 3, 0, 0, 64)
 	defer sim_destroy(&s)
 	sim_level(&s)
-	a, b := s.nodes[0], s.nodes[1]
-	b.node.now -= 5 * 60 * 1000
+	a, c := s.nodes[0], s.nodes[2]
+	c.node.now -= 5 * 60 * 1000
 	testing.expect(t, test_amend(&s, a, proc(s: ^Sim, d: ^Draft) {
-		draft_grant(d, s.nodes[1].keys.device, s.nodes[1].keys.signer, 2, {.Read})
+		draft_revoke(d, s.nodes[1].keys.device)
 	}))
-	ended: u64
-	for g in roster_member(&a.node.roster, b.keys.device).grants {
-		ended = max(ended, g.until)
-	}
-	testing.expect(t, node_adopt(&b.node, a.node.roster.bytes))
-	row := node_id(&b.node, 1)
-	testing.expect(t, row_born(row) > ended && stamp_timely(node_stamp(&b.node), s.now))
+	closed := slice.last(roster_scope(&a.node.roster, 1).closed[:])
+	mine := c.node.mine
+	testing.expect(t, node_adopt(&c.node, a.node.roster.bytes))
+	testing.expect_value(t, c.node.mine, mine)
+	row := node_id(&c.node, 1)
+	testing.expect(t, row_born(row) > closed && stamp_timely(node_stamp(&c.node), c.node.now))
+	testing.expect(t, node_stamp_row(&c.node, row).time > closed)
+	testing.expect(t, row_born(node_id(&c.node, 2)) < closed)
 }
 
 @(test)
@@ -1548,7 +1553,7 @@ forks_heal :: proc(t: ^testing.T) {
 	s.now += 1000
 	a.node.now, b.node.now = s.now, s.now
 	testing.expect(t, test_amend(&s, a, both))
-	d := draft_from(&b.node.roster, max(b.node.clock, b.node.now << 16))
+	d := node_draft(&b.node)
 	both(&s, &d)
 	bytes, ok := roster_sign(&b.keys, nil, &d, context.temp_allocator)
 	testing.expect(t, ok && node_adopt(&b.node, bytes))
@@ -1619,7 +1624,7 @@ echoes_are_not_owed :: proc(t: ^testing.T) {
 	scan := tree_scan(&phone.node, phone.node.cells, KEY_MIN, KEY_MAX)
 	leaf, _ := tree_next(&scan)
 	c := Cell{{leaf.key[0], leaf.key[1]}, DATA, .Value, node_stamp(&a.node), nil}
-	testing.expect(t, cell_seal(&a.keys, &a.node.roster, &c))
+	testing.expect(t, test_seal(&a.keys, &a.node.roster, &c))
 	testing.expect(t, session_input(at_phone, raw_cells({c})))
 	at_a.seq_out = max(at_a.seq_out, 1)
 	testing.expect(t, session_input(at_phone, ack))
@@ -1637,7 +1642,7 @@ a_garbled_ephemeral_takes_no_keys :: proc(t: ^testing.T) {
 	sim_level(&s)
 	owner, admin := s.nodes[0], s.nodes[1]
 	held := keyring_scope(&owner.keys, 1).epochs[0]
-	d := draft_from(&admin.node.roster, max(admin.node.clock, admin.node.now << 16))
+	d := node_draft(&admin.node)
 	bytes, ok := roster_sign(&admin.keys, nil, &d, context.temp_allocator)
 	r, sound := roster_parse(bytes, s.space)
 	testing.expect(t, ok && sound)
@@ -1720,14 +1725,14 @@ a_bundle_names_nothing_later_than_its_right :: proc(t: ^testing.T) {
 	write_stamp(&names, {row_born(row), 1})
 	write_stamp(&names, since.stamp)
 	evil := Cell{row, DATA, .Bundle, node_stamp(&c.node), names[:]}
-	testing.expect(t, cell_valid(&evil) && cell_seal(&c.keys, &could, &evil, 0, transmute([]byte)string("ceo")))
+	testing.expect(t, cell_valid(&evil) && test_seal(&c.keys, &could, &evil, 0, transmute([]byte)string("ceo")))
 	testing.expect(t, !cell_lawful(&a.node.roster, &evil))
 	testing.expect(t, session_input(at_a, raw_cells({evil})))
 	_, kept := store_cell(&a.node.store, row, DATA, .Piece, since.stamp)
 	_, taken := store_cell(&a.node.store, row, DATA, .Bundle, evil.stamp)
 	testing.expect(t, kept && !taken)
 	trimmed := Cell{row, DATA, .Bundle, evil.stamp, names[:]}
-	testing.expect(t, !cell_seal(&c.keys, &c.node.roster, &trimmed))
+	testing.expect(t, !test_seal(&c.keys, &c.node.roster, &trimmed))
 	testing.expect(t, !cell_lawful(&a.node.roster, &evil))
 
 	later(&s)
@@ -1752,7 +1757,7 @@ a_bundle_names_nothing_later_than_its_right :: proc(t: ^testing.T) {
 	write_bytes(&held, ops[:])
 	forged := Cell{row, DATA, .Bundle, node_stamp(&c.node), held[:]}
 	testing.expect(t, !bundle_body_valid(forged.body))
-	testing.expect(t, cell_valid(&forged) && cell_seal(&c.keys, &c.node.roster, &forged, 0, transmute([]byte)string("ceo")))
+	testing.expect(t, cell_valid(&forged) && test_seal(&c.keys, &c.node.roster, &forged, 0, transmute([]byte)string("ceo")))
 	testing.expect(t, cell_authentic(&a.node.roster, &forged))
 	by: By
 	testing.expect(t, cell_open(&a.keys, &a.node.roster, &forged, &by))
@@ -1772,7 +1777,7 @@ a_bundle_names_nothing_later_than_its_right :: proc(t: ^testing.T) {
 	write_bytes(&honest, ops[:])
 	early_one := Cell{row, DATA, .Bundle, node_stamp(&c.node), honest[:]}
 	testing.expect(t, bundle_body_valid(early_one.body))
-	testing.expect(t, cell_valid(&early_one) && cell_seal(&c.keys, &c.node.roster, &early_one, 0, transmute([]byte)string("ceo")))
+	testing.expect(t, cell_valid(&early_one) && test_seal(&c.keys, &c.node.roster, &early_one, 0, transmute([]byte)string("ceo")))
 	testing.expect(t, cell_open(&a.keys, &a.node.roster, &early_one, &by))
 	_, subject, vouched, known := cell_author(&a.node.roster, &early_one, by)
 	testing.expect(t, known && !vouched && string(subject) == string(roster_member(&a.node.roster, c.keys.device).subject))
@@ -1862,7 +1867,7 @@ a_scope_that_is_there_is_never_gone :: proc(t: ^testing.T) {
 		defer node_destroy(&relay)
 		relay.now = writer.now
 		testing.expect(t, node_adopt(&relay, r1))
-		for node_retry(&relay) {}
+		test_retry(t, &relay)
 		testing.expect(t, store_checkpoint(&relay.store))
 		held, _ := roster_claims(r1, space)
 		testing.expect(t, node_adopt(&relay, r2) && node_adopt(&relay, r3) && relay.serial == held)
@@ -1890,7 +1895,7 @@ a_scope_that_is_there_is_never_gone :: proc(t: ^testing.T) {
 	defer node_destroy(&relay)
 	relay.now = writer.now
 	testing.expect(t, node_resume(&relay, r2, r3))
-	for node_retry(&relay) {}
+	test_retry(t, &relay)
 	testing.expect_value(t, in_two(&relay, two), 1)
 }
 
@@ -1954,9 +1959,9 @@ a_scope_made_again_is_not_the_one_that_went :: proc(t: ^testing.T) {
 	defer node_destroy(&relay)
 	relay.now = writer.now
 	testing.expect(t, node_adopt(&relay, r1))
-	for node_retry(&relay) {}
+	test_retry(t, &relay)
 	testing.expect(t, node_adopt(&relay, lost))
-	for node_retry(&relay) {}
+	test_retry(t, &relay)
 	accept :: proc(_: rawptr, s: ^Session, _: []byte) {session_accept(s)}
 	writer.host.authenticate, relay.host.authenticate = accept, accept
 	sync :: proc(t: ^testing.T, writer, relay: ^Node, admin: Key32) {
@@ -1989,7 +1994,7 @@ a_scope_made_again_is_not_the_one_that_went :: proc(t: ^testing.T) {
 	testing.expect(t, node_adopt(&relay, r3) && len(relay.sweep.plans) > 0)
 	sync(t, &writer, &relay, admin.device)
 	testing.expect(t, row_places(&relay.store, kept).count > 0)
-	for node_retry(&relay) {}
+	test_retry(t, &relay)
 	testing.expect(t, len(relay.sweep.plans) == 0)
 	testing.expect(t, row_places(&relay.store, kept).count > 0)
 	testing.expect_value(t, row_places(&relay.store, gone).count, 0)
@@ -2062,7 +2067,7 @@ what_was_held_against_no_roster_is_looked_at :: proc(t: ^testing.T) {
 			defer node_destroy(&relay)
 			relay.host.authenticate = accept
 			relay.now = w2.now
-			for node_retry(&relay) {}
+			test_retry(t, &relay)
 			testing.expect(t, node_adopt(&relay, lost))
 			testing.expect(t, trigger == 1 || relay.serial == 0)
 			sw := session_open(&w2, .Peer, true, {0 = 9}, nil, true)
@@ -2093,11 +2098,11 @@ what_was_held_against_no_roster_is_looked_at :: proc(t: ^testing.T) {
 		defer node_destroy(&relay)
 		relay.now = w2.now
 		if trigger == 0 {
-			for node_retry(&relay) {}
+			test_retry(t, &relay)
 		}
 		testing.expect_value(t, relay.serial, 0)
 		testing.expect(t, node_resume(&relay, won, after))
-		for node_retry(&relay) {}
+		test_retry(t, &relay)
 		serial, _ := roster_claims(after, space)
 		testing.expect_value(t, relay.serial, serial)
 		testing.expectf(t, row_places(&relay.store, row).count == 0, "round %d: what is in a scope there is not was kept", trigger)
@@ -2161,7 +2166,7 @@ the_first_moment_is_swept_too :: proc(t: ^testing.T) {
 		relay.host.authenticate = accept
 		relay.now = writer.now
 		testing.expect(t, node_adopt(&relay, lost))
-		for node_retry(&relay) {}
+		test_retry(t, &relay)
 		sw := session_open(&writer, .Peer, true, {0 = 9}, nil, true)
 		sr := session_open(&relay, .Peer, false, admin.device)
 		for _ in 0 ..< 50 {
@@ -2179,7 +2184,7 @@ the_first_moment_is_swept_too :: proc(t: ^testing.T) {
 		session_close(sr)
 		testing.expect(t, row_places(&relay.store, first).count > 0 && row_places(&relay.store, later).count > 0)
 		testing.expect(t, node_adopt(&relay, won))
-		for node_retry(&relay) {}
+		test_retry(t, &relay)
 		testing.expectf(t, row_places(&relay.store, first).count == 0, "lazy %v: made at the first moment, and kept", lazy)
 		testing.expectf(t, row_places(&relay.store, later).count == 0, "lazy %v: made later, and kept", lazy)
 	}
@@ -2475,7 +2480,7 @@ watch_flood_init :: proc(t: ^testing.T, f: ^Watch_Flood, seed: u64) {
 	sim_init(t, &f.s, 3, 0, 1, 64)
 	x := f.s.nodes[0]
 	x.node.now = sim_now(&f.s, x)
-	d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
+	d := node_draft(&x.node)
 	d.random = sim_random
 	draft_revoke(&d, f.s.nodes[2].keys.device, 1)
 	bytes, ok := roster_sign(&x.keys, f.s.root, &d)
@@ -2551,6 +2556,7 @@ a_watch_asked_for_again_as_it_stands_is_said_once :: proc(t: ^testing.T) {
 	frame: [dynamic]byte
 	defer delete(frame)
 	for _ in 0 ..< 1000 {
+		test_halt(t)
 		watch_flood_frame(&frame, 1)
 		testing.expect(t, session_input(f.attacker, frame[:]))
 	}
@@ -2620,6 +2626,7 @@ a_window_said_again_as_it_was_is_told_once :: proc(t: ^testing.T) {
 	from := s.links[0].a
 	queued := len(ui.tasks) - ui.task_head
 	for _ in 0 ..< 1000 {
+		test_halt(t)
 		testing.expect(t, session_input(from, f[:]))
 	}
 	testing.expectf(t, len(ui.tasks) - ui.task_head == queued, "the client is to be told %d times what it was told already", len(ui.tasks) - ui.task_head - queued)
@@ -2849,7 +2856,7 @@ cell_lawful_rejects_short_bodies :: proc(t: ^testing.T) {
 	put_u64(place2[:], u64(2) << 32 | 5)
 	put_u64(place2[8:], 5)
 	place_cell := Cell{row2, PLACE, .Place, node_stamp(&mal.node), place2[:]}
-	testing.expect(t, cell_seal(&mal.keys, &mal.node.roster, &place_cell))
+	testing.expect(t, test_seal(&mal.keys, &mal.node.roster, &place_cell))
 
 	short_signed := make([dynamic]byte, context.temp_allocator)
 	write_varint(&short_signed, author)
@@ -3698,7 +3705,7 @@ hibernated_session_load_prunes_revoked_watches_and_sends_newer_roster :: proc(t:
 	p1_extra: [24]byte
 	put_u64(p1_extra[:], list1[0]); put_u64(p1_extra[8:], list1[1]); put_u64(p1_extra[16:], 100)
 	c_extra := Cell{row1_extra, PLACE, .Place, node_stamp(&alice.node), p1_extra[:]}
-	testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_extra))
+	testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_extra))
 	session_input(alice_at_relay, raw_cells({c_extra}))
 
 	after_out := make([dynamic]byte, context.temp_allocator)
@@ -3784,7 +3791,7 @@ on_live_and_tell_counts_enforce_read_right :: proc(t: ^testing.T) {
 	p_extra: [24]byte
 	put_u64(p_extra[:], list1[0]); put_u64(p_extra[8:], list1[1]); put_u64(p_extra[16:], 100)
 	c_extra := Cell{row_extra, PLACE, .Place, node_stamp(&alice.node), p_extra[:]}
-	testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_extra))
+	testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_extra))
 	node_commit(&relay.node, {c_extra}, s.links[0].b)
 	tell_counts(bob_at_relay)
 
@@ -3854,9 +3861,9 @@ unwatch_unknown_id_does_not_flush_and_known_unwatch_respects_bounds :: proc(t: ^
 			row := node_id(&alice.node, 1)
 			c_place := Cell{row, PLACE, .Place, node_stamp(&alice.node), place}
 			c_val := Cell{row, DATA, .Value, node_stamp(&alice.node), big}
-			testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_place))
-			testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_val))
-			testing.expect_value(t, node_commit(&relay.node, {c_place, c_val}, from), 2)
+			if !testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_place)) || !testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_val)) || !testing.expect_value(t, node_commit(&relay.node, {c_place, c_val}, from), 2) {
+				testing.fail_now(t, "alice's cells were not staged")
+			}
 		}
 	}
 	stage_cells(t, alice, relay, s.links[0].b, place[:], big, 10)
@@ -3893,7 +3900,8 @@ unwatch_unknown_id_does_not_flush_and_known_unwatch_respects_bounds :: proc(t: ^
 	testing.expect_value(t, len(bob_at_relay.out), 0)
 
 	stage_cells(t, alice, relay, s.links[0].b, place[:], big[:64], 40)
-	for bob_at_relay.cursor >= relay.node.events.first {
+	for turn := 0; bob_at_relay.cursor >= relay.node.events.first; turn += 1 {
+		test_rounds(t, turn, 100_000, "the relay never lets go of bob's cursor")
 		stage_cells(t, alice, relay, s.links[0].b, place[:], big[:64], 1)
 	}
 	testing.expect(t, bob_at_relay.cursor < relay.node.events.first && bob_at_relay.missed)
@@ -3938,8 +3946,8 @@ flush_changes_callers_respect_out_high_and_window :: proc(t: ^testing.T) {
 		row := node_id(&alice.node, 1)
 		c_place := Cell{row, PLACE, .Place, node_stamp(&alice.node), place[:]}
 		c_val := Cell{row, DATA, .Value, node_stamp(&alice.node), big}
-		testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_place))
-		testing.expect(t, cell_seal(&alice.keys, &alice.node.roster, &c_val))
+		testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_place))
+		testing.expect(t, test_seal(&alice.keys, &alice.node.roster, &c_val))
 		testing.expect_value(t, node_commit(&relay.node, {c_place, c_val}, alice_at_relay), 2)
 	}
 
@@ -4221,6 +4229,7 @@ a_comparison_said_over_and_over_queues_little :: proc(t: ^testing.T) {
 	frame_end(&level, at)
 	synced := bounded_tasks(b.at, .Synced)
 	for _ in 0 ..< 5000 {
+		test_halt(t)
 		testing.expect(t, session_input(b.at, level[:]))
 	}
 	testing.expectf(t, bounded_tasks(b.at, .Synced) - synced <= 1, "%d said to be level, of one comparison", bounded_tasks(b.at, .Synced) - synced)
@@ -4230,6 +4239,7 @@ a_comparison_said_over_and_over_queues_little :: proc(t: ^testing.T) {
 	tasks := tasks_pending(b.at)
 	lo, hi := scope_lo(1), key_next(place_key(b.list, 0, row))
 	for _ in 0 ..< TASKS_HELD + 1000 {
+		test_halt(t)
 		lo, hi = key_next(lo), key_next(hi)
 		f := make([dynamic]byte, context.temp_allocator)
 		at = frame_begin(&f, .Recon)
@@ -4270,11 +4280,11 @@ the_stale_are_told_once :: proc(t: ^testing.T) {
 	olds: [1000]Cell
 	for &old in olds {
 		old = {row, DATA, .Value, node_stamp(&b.node), nil}
-		testing.expect(t, cell_seal(&b.keys, &b.node.roster, &old))
+		testing.expect(t, test_seal(&b.keys, &b.node.roster, &old))
 	}
 	c := Cell{row, DATA, .Value, node_stamp(&a.node), nil}
 	c.stamp.time += 1 << 20
-	testing.expect(t, cell_seal(&a.keys, &a.node.roster, &c))
+	testing.expect(t, test_seal(&a.keys, &a.node.roster, &c))
 	store_commit(&a.node.store, {c})
 	at_a := s.links[0].b
 	before := tasks_pending(at_a)
@@ -4325,6 +4335,7 @@ big_outbox_syncs_past_tasks_max :: proc(t: ^testing.T) {
 	places := make([][24]byte, 500)
 	defer delete(places)
 	for base := 0; base < N; base += 500 {
+		test_halt(t)
 		clear(&batch)
 		count := min(500, N - base)
 		for i in 0 ..< count {
@@ -4435,7 +4446,7 @@ sweep_2b_cross_author_bundle_erases_others_pieces :: proc(t: ^testing.T) {
 	write_stamp(&empty_clear, alice_piece.stamp)
 	evil_now := Cell{row, DATA, .Bundle, node_stamp(&bob.node), empty_clear[:]}
 	testing.expect(t, evil_now.stamp.time > bob_until)
-	testing.expect(t, cell_valid(&evil_now) && cell_seal(&bob_old_keys, &bob_old_roster, &evil_now, 1))
+	testing.expect(t, cell_valid(&evil_now) && test_seal(&bob_old_keys, &bob_old_roster, &evil_now, 1))
 	testing.expect(t, inject_cells(bob_relay, true, {evil_now}))
 	sim_settle(&s)
 
@@ -4452,7 +4463,7 @@ sweep_2b_cross_author_bundle_erases_others_pieces :: proc(t: ^testing.T) {
 	}
 
 	evil_back := Cell{row, DATA, .Bundle, {bob_until, 0xbad1}, empty_clear[:]}
-	testing.expect(t, cell_valid(&evil_back) && cell_seal(&bob_old_keys, &bob_old_roster, &evil_back, 1))
+	testing.expect(t, cell_valid(&evil_back) && test_seal(&bob_old_keys, &bob_old_roster, &evil_back, 1))
 	testing.expect(t, inject_cells(bob_relay, true, {evil_back}))
 	sim_settle(&s)
 	for x in ([]^Sim_Node{alice, carol, relay}) {
@@ -4472,7 +4483,7 @@ sweep_2b_cross_author_bundle_erases_others_pieces :: proc(t: ^testing.T) {
 	write_bytes(&cover_body, transmute([]byte)string(""))
 	evil_cover := Cell{row, DATA, .Bundle, {bob_until, 0xbad4}, cover_body[:]}
 	testing.expect(t, !bundle_body_valid(evil_cover.body))
-	testing.expect(t, cell_valid(&evil_cover) && cell_seal(&bob_old_keys, &bob_old_roster, &evil_cover, 1))
+	testing.expect(t, cell_valid(&evil_cover) && test_seal(&bob_old_keys, &bob_old_roster, &evil_cover, 1))
 	testing.expect(t, inject_cells(bob_relay, true, {evil_cover}))
 	sim_settle(&s)
 	for x in ([]^Sim_Node{alice, carol, relay}) {
@@ -4487,7 +4498,7 @@ sweep_2b_cross_author_bundle_erases_others_pieces :: proc(t: ^testing.T) {
 		b = 'x'
 	}
 	evil_padded := Cell{row, DATA, .Bundle, {bob_until, 0xbad2}, empty_clear[:]}
-	testing.expect(t, cell_valid(&evil_padded) && cell_seal(&bob_old_keys, &bob_old_roster, &evil_padded, 1, pad_as))
+	testing.expect(t, cell_valid(&evil_padded) && test_seal(&bob_old_keys, &bob_old_roster, &evil_padded, 1, pad_as))
 	sim_link(&s, 1, 0)
 	bob_alice := &s.links[len(s.links) - 1]
 	sim_settle(&s)
@@ -4638,8 +4649,8 @@ sweep_2c_revoked_vouch_impersonates_forever :: proc(t: ^testing.T) {
 	c_place := Cell{forged_row, PLACE, .Place, {vouch_until, 0x1111}, place[:]}
 	c_val := Cell{forged_row, DATA, .Value, {vouch_until, 0x2222}, transmute([]byte)string("wire $1M now")}
 	testing.expect(t, cell_valid(&c_place) && cell_valid(&c_val))
-	testing.expect(t, cell_seal(&srv.keys, &srv.node.roster, &c_place, 0, transmute([]byte)string("ceo-ann")))
-	testing.expect(t, cell_seal(&srv.keys, &srv.node.roster, &c_val, 0, transmute([]byte)string("ceo-ann")))
+	testing.expect(t, test_seal(&srv.keys, &srv.node.roster, &c_place, 0, transmute([]byte)string("ceo-ann")))
+	testing.expect(t, test_seal(&srv.keys, &srv.node.roster, &c_val, 0, transmute([]byte)string("ceo-ann")))
 
 	node_commit(&srv.node, {c_place, c_val}, nil)
 	hear(t, &s, &ui_before)
@@ -4693,8 +4704,27 @@ sweep_2b_keyless_relay_poisoning_blocked :: proc(t: ^testing.T) {
 			put_u64(body[12 + i * 16:], st.salt)
 		}
 		b := Cell{row, DATA, .Bundle, stamp, body[:]}
-		ok := cell_valid(&b) && cell_seal(&bob.keys, roster, &b, 1, nil)
-		return b, ok
+		info := roster_scope(roster, row_scope(row))
+		if !cell_valid(&b) || keyring_scope(&bob.keys, info.id) == nil {
+			return b, false
+		}
+		author, _ := author_index(&bob.keys, roster)
+		iv := aead_nonce(b.stamp, b.slot, u8(b.kind))
+		n := clear_size(.Bundle, b.body)
+		w := make([dynamic]byte, context.temp_allocator)
+		append(&w, ..b.body[:n])
+		write_varint(&w, author)
+		write_u64(&w, 1)
+		write_varint(&w, intrinsics.atomic_add(&test_numbers, 1) + 1)
+		plain := make([dynamic]byte, context.temp_allocator)
+		write_bytes(&plain, nil)
+		append(&plain, ..b.body[n:])
+		seal_append(&w, keyring_scope(&bob.keys, info.id), &iv, cell_bind(&b), plain[:], 1)
+		if !sign_append(&w, &bob.keys, cell_signed(&b, w[:])) {
+			return b, false
+		}
+		b.body = w[:]
+		return b, true
 	}
 
 	row := node_id(&alice.node, 2)
@@ -4784,7 +4814,7 @@ sweep_2b_keyless_relay_poisoning_blocked :: proc(t: ^testing.T) {
 
 	forged, ok_f := make_padded_forged_bundle(bob, row, stamps[:], {bob_until, 0xaaaa}, &relay.node.roster)
 	testing.expect(t, ok_f)
-	testing.expect(t, cell_lawful(&relay.node.roster, &forged) && cell_authentic(&relay.node.roster, &forged))
+	testing.expect(t, !cell_lawful(&relay.node.roster, &forged))
 	bob_link := s.links[0]
 	inject_cells(bob_link.a, bob_link.b, {forged})
 

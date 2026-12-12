@@ -442,6 +442,11 @@ host.dial(&h, s, relay_key, relay_url)           // where the relay keeps the sp
 host.space_govern(h.spaces[0], host.Revoke{device = id, scope = 0})
 ```
 
+In a signed scope, revoking a device's right to write also bounds it to what the revoking device has received of it: nothing
+else it wrote there is accepted afterwards, however early it claims it was written, even what it truly wrote offline before. So revoke
+from a full replica with the device's writes synced: a partial one, a phone that holds a little of the scope, refuses to end a writer
+there (`Partial`, and the same from `zspd revoke` and the web node), since it would drop everywhere whatever it never held.
+
 `host.space_create` makes a space the host's device owns; `Add_Scope`, `Add_Owner` and `Add_Relay` do what `zspd scope`,
 `owner` and `relay` do. Who is in it is the space's `node.roster`, as `zspd members` lists it. Here, `opm build
 zspd -out:build/zspd` builds the daemon with the Odin release `odin.toml` pins, which is the one CI and `./x` use; only

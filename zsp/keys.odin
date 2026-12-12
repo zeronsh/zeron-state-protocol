@@ -149,28 +149,36 @@ cell_signed :: proc(c: ^Cell, body: []byte) -> []byte {
 }
 
 @(require_results)
-cell_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = nil) -> bool {
+cell_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = nil, number: Number = {}) -> bool {
 	if len(as) > MAX_AS {
 		return false
 	}
 	scope := row_scope(c.row)
 	keys, info := keyring_scope(k, scope), roster_scope(r, scope)
-	if keys == nil || info == nil || keys.epochs[(epoch if epoch != 0 else len(keys.epochs)) - 1] == {} {
+	if keys == nil || info == nil || epoch < 0 || epoch > len(keys.epochs) || len(keys.epochs) == 0 || keys.epochs[(epoch if epoch != 0 else len(keys.epochs)) - 1] == {} {
 		return false
 	}
 	author: u64
+	numbered := cell_numbered(info, c)
+	if numbered && !number_sound(number) {
+		return false
+	}
 	if .Signed in info.flags {
 		author = author_index(k, r) or_return
-		if c.kind == .Bundle && !author_allowed(r, author, scope, c.stamp.time) {
+		if c.kind == .Bundle && !author_allowed(r, author, scope, c.stamp.time, number if numbered else {}) {
 			return false
 		}
 	}
 	n := clear_size(c.kind, c.body)
 	iv := aead_nonce(c.stamp, c.slot, u8(c.kind))
-	w := make([dynamic]byte, 0, len(c.body) + TAG + SIGNATURE + 10, context.temp_allocator)
+	w := make([dynamic]byte, 0, len(c.body) + TAG + SIGNATURE + 20, context.temp_allocator)
 	append(&w, ..c.body[:n])
 	if .Signed in info.flags {
 		write_varint(&w, author)
+		if numbered {
+			write_u64(&w, number.run)
+			write_varint(&w, u64(number.k))
+		}
 		plain := make([dynamic]byte, 0, len(c.body) - n + len(as) + 1, context.temp_allocator)
 		write_bytes(&plain, as)
 		append(&plain, ..c.body[n:])
@@ -187,7 +195,51 @@ cell_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = ni
 
 By :: struct {
 	member: u32,
+	number: Number,
 	as:     []byte,
+}
+
+Number :: struct {
+	run: u64,
+	k:   u32,
+}
+
+Signing :: struct {
+	author: u64,
+	number: Number,
+	sealed: int,
+}
+
+@(require_results)
+number_sound :: proc "contextless" (n: Number) -> bool {
+	return n.run != 0 && n.k != 0
+}
+
+@(require_results)
+cell_numbered :: proc "contextless" (info: ^Scope_Info, c: ^Cell) -> bool {
+	return .Signed in info.flags && c.stamp.time >= info.numbered
+}
+
+@(require_results)
+cell_signing :: proc(info: ^Scope_Info, c: ^Cell) -> (g: Signing, ok: bool) {
+	rd := Reader{buf = c.body, pos = clear_size(c.kind, c.body)}
+	if rd.pos > len(c.body) || .Signed not_in info.flags {
+		return
+	}
+	g.author = read_varint(&rd)
+	if cell_numbered(info, c) {
+		g.number.run = read_u64(&rd)
+		k := read_varint(&rd)
+		if k == 0 || k > u64(max(u32)) {
+			return
+		}
+		g.number.k = u32(k)
+		if !number_sound(g.number) {
+			return
+		}
+	}
+	g.sealed = rd.pos
+	return g, !rd.bad
 }
 
 @(require_results)
@@ -202,13 +254,13 @@ cell_open :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, by: ^By = nil) -> bool {
 	signed := .Signed in info.flags
 	from: By
 	if signed {
-		rd := Reader{buf = sealed}
-		author := read_varint(&rd)
-		if rd.bad || len(sealed) - rd.pos < SIGNATURE || author >= u64(len(r.members)) {
+		g := cell_signing(info, c) or_return
+		if len(c.body) - g.sealed < SIGNATURE || g.author >= u64(len(r.members)) {
 			return false
 		}
-		sealed = sealed[rd.pos:len(sealed) - SIGNATURE]
-		from.member = u32(author) + 1
+		sealed = c.body[g.sealed:len(c.body) - SIGNATURE]
+		from.member = u32(g.author) + 1
+		from.number = g.number
 	}
 	iv := aead_nonce(c.stamp, c.slot, u8(c.kind))
 	w := make([dynamic]byte, 0, len(c.body), context.temp_allocator)
@@ -278,10 +330,9 @@ cell_authentic :: proc(r: ^Roster, c: ^Cell) -> bool {
 	if .Signed not_in roster_scope(r, row_scope(c.row)).flags {
 		return true
 	}
-	rd := Reader{buf = c.body, pos = clear_size(c.kind, c.body)}
-	author := read_varint(&rd)
+	g, _ := cell_signing(roster_scope(r, row_scope(c.row)), c)
 	body := c.body[:len(c.body) - SIGNATURE]
-	return ed25519_verify(r.members[author].signer, cell_signed(c, body), c.body[len(body):])
+	return ed25519_verify(r.members[g.author].signer, cell_signed(c, body), c.body[len(body):])
 }
 
 @(private)
@@ -294,10 +345,14 @@ cell_lawful :: proc(r: ^Roster, c: ^Cell) -> bool {
 	rd := Reader{buf = c.body, pos = clear_size(c.kind, c.body)}
 	signed := .Signed in info.flags
 	if signed {
-		author := read_varint(&rd)
-		if rd.bad || !author_allowed(r, author, scope, c.stamp.time) {
+		g, ok := cell_signing(info, c)
+		if !ok || !author_allowed(r, g.author, scope, c.stamp.time, g.number) {
 			return false
 		}
+		if c.kind == .Grave && g.number == {} && info.numbered != NEVER && author_bounded(r, g.author, scope) {
+			return false
+		}
+		rd.pos = g.sealed
 	}
 	if len(c.body) - rd.pos < 4 + TAG + (SIGNATURE if signed else 0) {
 		return false
@@ -333,16 +388,60 @@ key_id :: proc(commit: Key32) -> u32 {
 }
 
 @(private)
-author_allowed :: proc(r: ^Roster, author: u64, scope: Scope, time: u64) -> bool {
+author_allowed :: proc(r: ^Roster, author: u64, scope: Scope, time: u64, number: Number = {}) -> bool {
 	if author >= u64(len(r.members)) {
 		return false
 	}
 	for g in r.members[author].grants {
-		if g.scope == scope && .Write in g.rights && (g.until == 0 || time <= g.until) {
+		if g.scope == scope && .Write in g.rights && (g.until == 0 || (time <= g.until && (number == {} || numbers_have(g.held, number)))) {
 			return true
 		}
 	}
 	return false
+}
+
+@(require_results)
+ended_holds :: proc(r: ^Roster, author: u64, scope: Scope, time: u64, number: Number) -> bool {
+	if author >= u64(len(r.members)) {
+		return false
+	}
+	for g in r.members[author].grants {
+		if g.scope == scope && .Write in g.rights && g.until != 0 && time <= g.until && numbers_have(g.held, number) {
+			return true
+		}
+	}
+	return false
+}
+
+@(require_results)
+author_bounded :: proc(r: ^Roster, author: u64, scope: Scope) -> bool {
+	if author >= u64(len(r.members)) {
+		return false
+	}
+	bounded := false
+	for g in r.members[author].grants {
+		if g.scope == scope && .Write in g.rights {
+			if g.until == 0 {
+				return false
+			}
+			bounded = true
+		}
+	}
+	return bounded
+}
+
+@(require_results)
+numbers_have :: proc "contextless" (held: []Numbers, number: Number) -> bool {
+	lo, hi := 0, len(held)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if held[mid].run < number.run || (held[mid].run == number.run && held[mid].last < number.k) {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo < len(held) && held[lo].run == number.run && held[lo].first <= number.k
 }
 
 @(private)

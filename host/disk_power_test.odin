@@ -1668,9 +1668,12 @@ told_list_keys :: proc(local: ^zsp.Session, into: ^map[zsp.Scope][dynamic]zsp.Ke
 		_ = zsp.read_u64(&f)
 		for f.pos < len(f.buf) && !f.bad {
 			scope := zsp.Scope(zsp.read_varint(&f))
-			_ = zsp.read_u8(&f)
+			flags := zsp.read_u8(&f)
 			key: zsp.Key32
 			copy(key[:], zsp.read_take(&f, 32))
+			if flags & zsp.FLOORED != 0 {
+				_ = zsp.read_u64(&f)
+			}
 			if !f.bad {
 				if scope not_in into {
 					into[scope] = make([dynamic]zsp.Key32, context.temp_allocator)
@@ -1753,7 +1756,7 @@ told_run :: proc(t: ^testing.T, seed: u64, c: ^Told_Counts) {
 	testing.expect(t, zsp.node_adopt(&peer, first))
 	ours := zsp.session_open(&sp.node, .Peer, false, peer_keys.device)
 	theirs := zsp.session_open(&peer, .Peer, true, sp.keys.device)
-	local := open_local_session(t, sp, space, {{0, {.Read, .Write}, 0}})
+	local := open_local_session(t, sp, space, {{0, {.Read, .Write}, 0, nil}})
 	list_keys := make(map[zsp.Scope][dynamic]zsp.Key32, context.temp_allocator)
 	rows := make([dynamic]zsp.Id, context.temp_allocator)
 	told_pump(ours, theirs)

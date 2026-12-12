@@ -316,7 +316,7 @@ start :: proc "c" (full: bool, age, bytes: f64, local: bool) -> bool {
 		},
 		authenticate = proc(_: rawptr, s: ^zsp.Session, _: []byte) {
 			if s.role == .Open {
-				zsp.session_accept(s, {{0, {.Read, .Write, .Call}, 0}})
+				zsp.session_accept(s, {{0, {.Read, .Write, .Call}, 0, nil}})
 			} else {
 				zsp.session_accept(s)
 			}
@@ -1225,6 +1225,7 @@ NOT_OWNER :: -4
 UNSOUND :: -5
 NOT_TAKEN :: -6
 STORAGE :: -7
+PARTIAL :: -8
 
 @(export)
 govern :: proc "c" (op: Govern, size: int) -> int {
@@ -1255,7 +1256,7 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 	if op < .Scope || op > .Relay || size < need[op] {
 		return NO_SUCH
 	}
-	d := zsp.draft_from(&node.roster, max(node.now << 16, node.clock))
+	d := zsp.node_draft(&node)
 	result := 0
 	switch op {
 	case .Scope:
@@ -1326,6 +1327,9 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 		}
 	case .Relay:
 		append(&d.relays, zsp.Relay{key(b, 0), string(b[32:])})
+	}
+	if zsp.draft_ends_writer(&d) && !zsp.store_whole(&node.store) {
+		return PARTIAL
 	}
 	bytes, signed := zsp.roster_sign(&keys, keys.root, &d, context.temp_allocator)
 	if !signed {

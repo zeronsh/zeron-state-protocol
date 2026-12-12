@@ -23,6 +23,14 @@ review_pack_cached :: proc(h: ^Model_Host, gen: u64) -> (n: int) {
 }
 
 @(private)
+review_answer_out :: proc(t: ^testing.T, h: ^Model_Host, r: ^Remote, loc := #caller_location) {
+	for round := 0; len(h.ops) > 0; round += 1 {
+		test_rounds(t, round, 100_000, "the remote never stops asking", loc)
+		review_answer(h, r, 0, true)
+	}
+}
+
+@(private)
 review_answer :: proc(h: ^Model_Host, r: ^Remote, idx: int, ok: bool) {
 	op := h.ops[idx]
 	unordered_remove(&h.ops, idx)
@@ -69,18 +77,19 @@ review_evacuation_waits_for_object_storage :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	body := make([]byte, 4096)
 	defer delete(body)
-	for i in u64(0) ..< 80 {
+	ROWS :: u64(SEGMENT / 4096) * 5 / 4
+	for i in u64(0) ..< ROWS {
 		body[0] = byte(i)
 		review_commit(&x.store, {review_cell(i + 1, 1, 100 + i, body)})
 	}
-	for i in u64(0) ..< 80 {
-		review_commit(&x.store, {review_cell(i + 1, 1, 500 + i, {1, 2, 3, 4})})
+	for i in u64(0) ..< ROWS {
+		review_commit(&x.store, {review_cell(i + 1, 1, 100 + ROWS + i, {1, 2, 3, 4})})
 	}
 	testing.expect(t, store_sync(&x.store))
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	testing.expect(t, !slice.contains(x.store.evacuated[:], u64(0)), "evacuated before object storage had it")
 	x.host.fail = 4
 	for _ in 0 ..< 20 {
@@ -98,13 +107,13 @@ review_redelete_kept_through_commit :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	review_commit(&x.store, {review_cell(1, 1, 10, {1})})
 	x.remote.want_checkpoint = true
-	for remote_store_turn(&x, 8) {}
+	test_turn(t, &x, 8)
 	review_commit(&x.store, {review_cell(1, 1, 20, {2})})
 	x.remote.want_checkpoint = true
-	for remote_store_turn(&x, 8) {}
+	test_turn(t, &x, 8)
 	testing.expect(t, len(x.remote.redelete) > 0)
 	target := x.remote.redelete[0].object
 	review_commit(&x.store, {review_cell(1, 1, 30, {3})})
@@ -128,7 +137,7 @@ review_crash_after_commit_deletes_again :: proc(t: ^testing.T) {
 	x: Remote_Store
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for i in u64(0) ..< 60 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 100 + i, {byte(i)})})
 	}
@@ -163,10 +172,10 @@ review_crash_after_commit_deletes_again :: proc(t: ^testing.T) {
 	}
 	clear(&x.host.ops)
 	remote_store_open(t, &x)
-	for remote_store_turn(&x, 8) {}
+	test_turn(t, &x, 8)
 	x.host.objects[victim] = slice.clone([]byte{0xde, 0xad})
 	x.host.clock += 2 * REDELETE_AFTER
-	for remote_store_turn(&x, 8) {}
+	test_turn(t, &x, 8)
 	testing.expectf(t, victim not_in x.host.objects, "%v never deleted again", victim)
 	remote_store_close(&x)
 }
@@ -176,10 +185,10 @@ review_crash_after_commit_lets_log_go :: proc(t: ^testing.T) {
 	x: Remote_Store
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	body := make([]byte, 4096)
 	defer delete(body)
-	for i in u64(0) ..< 40 {
+	for i in u64(0) ..< u64(LOCAL_KEEP + EXTENT) / 4096 + 8 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 100 + i, body)})
 	}
 	testing.expect(t, store_sync(&x.store))
@@ -197,7 +206,7 @@ review_crash_after_commit_lets_log_go :: proc(t: ^testing.T) {
 	}
 	clear(&x.host.ops)
 	remote_store_open(t, &x)
-	for remote_store_turn(&x, 8) {}
+	test_turn(t, &x, 8)
 	probe: [16]byte
 	leaked := memory_disk(&x.host.local).log_read(&x.host.local, 0, probe[:]) == .Read && probe[0] != 0xee
 	testing.expect(t, !leaked, "the host still holds log before where it begins")
@@ -209,24 +218,26 @@ review_evacuated_stays_gone_on_waking :: proc(t: ^testing.T) {
 	x: Remote_Store
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	body := make([]byte, 4096)
 	defer delete(body)
-	for i in u64(0) ..< 80 {
+	FILL :: u64(SEGMENT / 4096)
+	for i in u64(0) ..< FILL * 5 / 4 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 100 + i, body)})
 	}
 	for i in u64(0) ..< 200 {
-		review_commit(&x.store, {review_cell(1000 + i, 1, 200 + i, {2})})
+		review_commit(&x.store, {review_cell(1_000_000 + i, 1, 1_000_000 + i, {2})})
 	}
-	for i in u64(0) ..< 64 {
-		review_commit(&x.store, {review_cell(i + 1, 1, 500 + i, {1})})
+	for i in u64(0) ..< FILL {
+		review_commit(&x.store, {review_cell(i + 1, 1, 2_000_000 + i, {1})})
 	}
 	testing.expect(t, store_sync(&x.store))
 	for round := 0; !slice.contains(x.store.evacuated[:], u64(0)); round += 1 {
-		testing.expect(t, round < 10_000)
+		test_rounds(t, round, 10_000, "segment 0 is never evacuated")
 		remote_store_turn(&x, 1 << 20)
 	}
-	for x.remote.inflight != nil {
+	for round := 0; x.remote.inflight != nil; round += 1 {
+		test_rounds(t, round, 10_000, "the evacuation never lands")
 		remote_store_turn(&x, 1 << 20)
 	}
 	if slice.contains(x.store.evacuated[:], u64(0)) {
@@ -275,7 +286,7 @@ review_replay_waits_for_the_checkpoint :: proc(t: ^testing.T) {
 	x: Remote_Store
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for i in u64(0) ..< 10 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 10 + i, {1, 2, 3, 4})})
 	}
@@ -303,12 +314,12 @@ review_no_free_list_grows :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for i in u64(0) ..< 200 {
 		review_commit(&x.store, {review_cell(1, 1, 10 + i, {byte(i)})})
 	}
 	x.remote.want_checkpoint = true
-	for remote_store_turn(&x, 8) {}
+	test_turn(t, &x, 8)
 	testing.expectf(t, len(x.store.free) == 0, "%d free page numbers kept", len(x.store.free))
 }
 
@@ -318,12 +329,12 @@ review_fetched_run_kept_as_read :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for i in u64(0) ..< 100 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 10 + i, {byte(i)})})
 	}
 	x.remote.want_checkpoint = true
-	for remote_store_turn(&x, 8) {}
+	test_turn(t, &x, 8)
 	last := Page_No(0)
 	for no in x.remote.pages {
 		if no >> PACK_SHIFT == 1 && no > last {
@@ -376,7 +387,7 @@ review_datagram_is_a_step :: proc(t: ^testing.T) {
 	testing.expect(t, node_init(&n, slow_disk(&d), space, nil, true))
 	d.store = &n.store
 	d.all = true
-	for store_work(&n.store) {}
+	test_work(t, &n.store)
 	testing.expect(t, node_adopt(&n, rb))
 	row := Id{u64(sc) << 32, 1}
 	b := make([]byte, 24, context.temp_allocator)
@@ -428,6 +439,9 @@ review_lazy_storage_is_a_relays :: proc(t: ^testing.T) {
 
 @(test)
 review_writing_waits_for_object_storage :: proc(t: ^testing.T) {
+	if !test_sized(t, SEGMENT <= 262144 && LOCAL_KEEP == 0, "-define:ZSP_SEGMENT=262144 -define:ZSP_LOCAL_KEEP=0") {
+		return
+	}
 	state := seeded(21)
 	context.random_generator = rand.default_random_generator(&state)
 	s: Sim
@@ -520,7 +534,7 @@ review_evacuated_late_still_forgotten :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	st := store_begin(&x.store)
 	tree_put(&x.store, &x.store.waste, {0, 0, 0, 0, 7}, {SEGMENT, 0})
 	store_end(&x.store, &st, true)
@@ -586,7 +600,7 @@ remote_opening_asks_for_the_tops :: proc(t: ^testing.T) {
 	x: Remote_Store
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for i in u64(0) ..< 200 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 10 + i, {byte(i)})})
 	}
@@ -702,7 +716,7 @@ review_warm_wake_asks_nothing :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	x.remote.host.cache_put = keeps
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for i in u64(0) ..< 3000 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 10 + i, {byte(i), byte(i >> 8), 1, 2})})
 	}
@@ -721,9 +735,7 @@ review_warm_wake_asks_nothing :: proc(t: ^testing.T) {
 	x.remote.host.cache_put = keeps
 	remote_ops(&x.remote)
 	gets := x.remote.stats.gets
-	for len(x.host.ops) > 0 {
-		review_answer(&x.host, &x.remote, 0, true)
-	}
+	review_answer_out(t, &x.host, &x.remote)
 	testing.expectf(t, gets == 0, "%d gets on a warm wake", gets)
 	testing.expect(t, remote_cached(&x.remote, target, &probe_page), "the latest pack is no longer cached whole")
 }
@@ -915,7 +927,7 @@ review_warm_wake_of_a_small_pack_asks_nothing :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	x.remote.host.cache_put = keeps
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for i in u64(0) ..< 10 {
 		review_commit(&x.store, {review_cell(i + 1, 1, 10 + i, {byte(i), 1, 2, 3})})
 	}
@@ -931,9 +943,7 @@ review_warm_wake_of_a_small_pack_asks_nothing :: proc(t: ^testing.T) {
 	x.remote.host.cache_put = keeps
 	remote_ops(&x.remote)
 	gets := x.remote.stats.gets
-	for len(x.host.ops) > 0 {
-		review_answer(&x.host, &x.remote, 0, true)
-	}
+	review_answer_out(t, &x.host, &x.remote)
 	testing.expectf(t, gets == 0, "%d gets on a warm wake of a pack of %d pages", gets, cached)
 }
 
@@ -1000,7 +1010,8 @@ review_slow_reader_keeps_what_it_has_not_read :: proc(t: ^testing.T) {
 	defer remote_store_close(&x)
 	before := x.remote.stats.log_gets
 	f := Review_Reader{KEY_MIN, KEY_MAX, false}
-	for !f.done {
+	for turn := 0; !f.done; turn += 1 {
+		test_rounds(t, turn, 100_000, "the read never ends")
 		review_read_on(t, &x, &f)
 		remote_ops(&x.remote)
 		model_tick(&x.host, &x.remote, 1 << 20)
@@ -1031,7 +1042,8 @@ review_readers_read_ahead_each :: proc(t: ^testing.T) {
 		}
 	}
 	readers := [2]Review_Reader{{KEY_MIN, middle, false}, {middle, KEY_MAX, false}}
-	for !readers[0].done || !readers[1].done {
+	for turn := 0; !readers[0].done || !readers[1].done; turn += 1 {
+		test_rounds(t, turn, 100_000, "the reads never end")
 		for &f in readers {
 			if !f.done {
 				review_read_on(t, &x, &f)
@@ -1060,7 +1072,7 @@ review_cold_lookup_is_one_round :: proc(t: ^testing.T) {
 		h.cache[kind][key] = slice.clone(bytes)
 	}
 	x.remote.host.cache_put = keeps
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	ROWS :: 30000
 	for i := u64(0); i < ROWS; i += 100 {
 		cells: [100]Cell
@@ -1084,12 +1096,11 @@ review_cold_lookup_is_one_round :: proc(t: ^testing.T) {
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
 	x.remote.host.cache_put = keeps
-	for x.store.replaying {
+	for turn := 0; x.store.replaying; turn += 1 {
+		test_rounds(t, turn, 100_000, "never done replaying")
 		store_work(&x.store)
 		remote_ops(&x.remote)
-		for len(x.host.ops) > 0 {
-			review_answer(&x.host, &x.remote, 0, true)
-		}
+		review_answer_out(t, &x.host, &x.remote)
 	}
 	remote_rest(&x.remote)
 	rounds, wanted := 0, 0
@@ -1107,9 +1118,7 @@ review_cold_lookup_is_one_round :: proc(t: ^testing.T) {
 			wanted += len(x.remote.want_pages)
 		}
 		remote_ops(&x.remote)
-		for len(x.host.ops) > 0 {
-			review_answer(&x.host, &x.remote, 0, true)
-		}
+		review_answer_out(t, &x.host, &x.remote)
 		remote_rest(&x.remote)
 	}
 	testing.expectf(t, rounds <= 1, "%d rounds of fetching pages for one row", rounds)
@@ -1124,7 +1133,7 @@ review_checkpoints_wait_for_quiet :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	body := make([]byte, 1000)
 	defer delete(body)
 	write :: proc(t: ^testing.T, x: ^Remote_Store, from, n: u64, body: []byte) {
@@ -1179,13 +1188,14 @@ review_little_room_whatever_quiet :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	remote_limits(&x.remote, 750_000, 1_500_000)
 	x.remote.quiet_tail = 64 << 20
 	body := make([]byte, 8192)
 	defer delete(body)
 	stalled := false
 	for i in u64(0) ..< 500 {
+		test_halt(t)
 		body[0] = byte(i)
 		review_commit(&x.store, {review_cell(i + 1, DATA, 10 + i, body)})
 		testing.expect(t, store_sync(&x.store))
@@ -1195,9 +1205,7 @@ review_little_room_whatever_quiet :: proc(t: ^testing.T) {
 		}
 		remote_work(&x.remote)
 		remote_ops(&x.remote)
-		for len(x.host.ops) > 0 {
-			review_answer(&x.host, &x.remote, 0, true)
-		}
+		review_answer_out(t, &x.host, &x.remote)
 		free_all(context.temp_allocator)
 	}
 	testing.expectf(t, !stalled, "writing waited, with R2 answering at once: tail %d, local_from %d, checkpoint %d, most %d", store_tail(&x.store), x.remote.local_from, x.store.checkpoint, x.remote.local_most)
@@ -1209,7 +1217,7 @@ review_little_room_pack_before_extent :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	remote_limits(&x.remote, 0, 2 * EXTENT)
 	body := make([]byte, 8192)
 	defer delete(body)
@@ -1227,6 +1235,7 @@ review_little_room_pack_before_extent :: proc(t: ^testing.T) {
 	review_answer_all(&x, .Put_Extent, true)
 	stalled := false
 	for store_tail(&x.store) <= 2 * EXTENT + 16384 {
+		test_halt(t)
 		n += 1
 		body[0] = byte(n)
 		review_commit(&x.store, {review_cell(n, DATA, 10 + n, body)})
@@ -1237,9 +1246,7 @@ review_little_room_pack_before_extent :: proc(t: ^testing.T) {
 		}
 		remote_work(&x.remote)
 		remote_ops(&x.remote)
-		for len(x.host.ops) > 0 {
-			review_answer(&x.host, &x.remote, 0, true)
-		}
+		review_answer_out(t, &x.host, &x.remote)
 		free_all(context.temp_allocator)
 	}
 	testing.expectf(t, !stalled, "writing waited: tail %d, local_from %d, uploaded %d, checkpoint %d, most %d", store_tail(&x.store), x.remote.local_from, x.remote.uploaded, x.store.checkpoint, x.remote.local_most)
@@ -1258,7 +1265,7 @@ review_cold_wake_asks_nothing :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	x.remote.host.cache_put = keeps
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for i in u64(0) ..< 1500 {
 		review_commit(&x.store, {review_cell(i + 1, DATA, 100 + i, {byte(i)})})
 	}
@@ -1291,7 +1298,7 @@ review_dead_tops_go_on_waking :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	x.remote.host.cache_put = keeps
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	for i in u64(0) ..< 200 {
 		review_commit(&x.store, {review_cell(i + 1, DATA, 100 + i, {byte(i)})})
 	}
@@ -1339,7 +1346,7 @@ review_little_room_small_writes_no_checkpoint :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	remote_limits(&x.remote, 2 << 20, 4 << 20)
 	big := make([]byte, 8192)
 	defer delete(big)
@@ -1347,9 +1354,7 @@ review_little_room_small_writes_no_checkpoint :: proc(t: ^testing.T) {
 		testing.expect(t, store_sync(&x.store))
 		remote_work(&x.remote)
 		remote_ops(&x.remote)
-		for len(x.host.ops) > 0 {
-			review_answer(&x.host, &x.remote, 0, true)
-		}
+		review_answer_out(t, &x.host, &x.remote)
 		free_all(context.temp_allocator)
 	}
 	n := u64(0)
@@ -1376,7 +1381,7 @@ review_broken_pack_fails :: proc(t: ^testing.T) {
 		x: Remote_Store
 		defer model_host_destroy(&x.host)
 		remote_store_open(t, &x)
-		for store_work(&x.store) {}
+		test_work(t, &x.store)
 		for i in u64(0) ..< 200 {
 			review_commit(&x.store, {review_cell(i + 1, 1, 10 + i, {byte(i)})})
 		}
@@ -1678,7 +1683,7 @@ review_broken_log_extent_fails :: proc(t: ^testing.T) {
 		defer model_host_destroy(&x.host)
 		remote_store_open(t, &x)
 		remote_limits(&x.remote, 0, LOCAL_MOST)
-		for store_work(&x.store) {}
+		test_work(t, &x.store)
 
 		body := make([]byte, SEGMENT / 64)
 		defer delete(body)
@@ -1698,7 +1703,8 @@ review_broken_log_extent_fails :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, canary_first > 0 && canary_second > 0)
 		testing.expect(t, store_sync(&x.store))
-		for x.remote.uploaded < SEGMENT || x.remote.local_from < SEGMENT {
+		for turn := 0; x.remote.uploaded < SEGMENT || x.remote.local_from < SEGMENT; turn += 1 {
+			test_rounds(t, turn, 100_000, "the segment is never uploaded")
 			x.remote.want_checkpoint = true
 			remote_store_settle(t, &x)
 		}
@@ -1784,7 +1790,8 @@ review_broken_log_extent_fails :: proc(t: ^testing.T) {
 		_, ok2 := tree_get(&x.store, x.store.cells, cell_key({u64(1) << 48, canary_second}, DATA, .Value, {100 + canary_second, canary_second + 1}))
 		missed := store_missed(&x.store, &st)
 		store_end(&x.store, &st, !missed)
-		for missed {
+		for turn := 0; missed; turn += 1 {
+			test_rounds(t, turn, 100_000, "the canaries are never read")
 			remote_ops(&x.remote)
 			model_tick(&x.host, &x.remote, 1 << 20)
 			st = store_begin(&x.store)
@@ -1803,7 +1810,7 @@ review_deleted_log_extent_does_not_fail :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	defer remote_store_close(&x)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 	x.remote.uploaded = SEGMENT
 	append(&x.remote.deletes, Remote_Object{number = 0, pack = false})
 	op := remote_op(&x.remote, .Get_Log)
@@ -1826,7 +1833,7 @@ review_straddling_rolled_mark_evacuates :: proc(t: ^testing.T) {
 	defer model_host_destroy(&x.host)
 	remote_store_open(t, &x)
 	remote_limits(&x.remote, 0, LOCAL_MOST)
-	for store_work(&x.store) {}
+	test_work(t, &x.store)
 
 	big_row := u64(1)
 	big_body := make([]byte, EXTENT / 2 + 1024)
@@ -1882,7 +1889,8 @@ review_straddling_rolled_mark_evacuates :: proc(t: ^testing.T) {
 	seg1_last := rows
 
 	testing.expect(t, store_sync(&x.store))
-	for x.remote.uploaded < 2 * SEGMENT || x.remote.local_from < 2 * SEGMENT || store_tail(&x.store) < 2 * SEGMENT {
+	for turn := 0; x.remote.uploaded < 2 * SEGMENT || x.remote.local_from < 2 * SEGMENT || store_tail(&x.store) < 2 * SEGMENT; turn += 1 {
+		test_rounds(t, turn, 100_000, "the segments are never uploaded")
 		x.remote.want_checkpoint = true
 		remote_store_settle(t, &x)
 	}
@@ -1938,7 +1946,8 @@ review_straddling_rolled_mark_evacuates :: proc(t: ^testing.T) {
 	_, ok := tree_get(&x.store, x.store.cells, cell_key({u64(1) << 48, seg1_first}, DATA, .Value, {100 + seg1_first, seg1_first + 1}))
 	missed := store_missed(&x.store, &st)
 	store_end(&x.store, &st, !missed)
-	for missed {
+	for turn := 0; missed; turn += 1 {
+		test_rounds(t, turn, 100_000, "the canary is never read")
 		remote_ops(&x.remote)
 		model_tick(&x.host, &x.remote, 1 << 20)
 		st = store_begin(&x.store)

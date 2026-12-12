@@ -22,6 +22,7 @@ Ring :: struct {
 	gone:  [dynamic]Gone,
 	known: u64,
 	open:  bool,
+	local: bool,
 	opened: u64,
 	again: u64,
 	base:  int,
@@ -47,6 +48,7 @@ Slotted :: struct {
 	old, new:    u8,
 	end:         bool,
 	again:       bool,
+	local:       bool,
 }
 
 RING_GROWS :: 32
@@ -137,6 +139,7 @@ ring_push :: proc(r: ^Ring, e: Event, before, after: ^Places, size: u32, again :
 	it.size = size
 	it.end = !r.open
 	it.again = again
+	it.local = r.local
 	if again {
 		r.again = r.next + 1
 	}

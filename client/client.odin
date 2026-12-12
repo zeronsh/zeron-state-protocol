@@ -52,6 +52,8 @@ Stored :: struct {
 	editors: int,
 	asking:  ^Asked,
 	awaited: [dynamic]^Editor,
+	top_ms:  u64,
+	top_n:   u64,
 }
 
 @(private)
@@ -180,6 +182,7 @@ Client :: struct {
 Scope_Rights :: struct {
 	rights: u8,
 	key:    [32]byte,
+	floor:  u64,
 }
 
 @(private)
@@ -795,6 +798,9 @@ on_scopes :: proc(c: ^Client, r: ^zsp.Reader) -> bool {
 		rights := zsp.read_u8(r)
 		s := Scope_Rights{rights = rights}
 		copy(s.key[:], zsp.read_take(r, 32))
+		if rights & zsp.FLOORED != 0 {
+			s.floor = zsp.read_u64(r)
+		}
 		if !r.bad {
 			c.scopes[u32(scope)] = s
 		}
@@ -897,6 +903,9 @@ heard :: proc(c: ^Client, stamp: [16]byte) {
 	c.heard = stamp
 	ms := zsp.get_u64(stamp[:]) >> 16
 	n := zsp.get_u64(stamp[:]) & 0xffff
+	if most := now_ms() + LEAD_MS; ms > most {
+		ms, n = most, 0
+	}
 	if ms > c.clock_ms || (ms == c.clock_ms && n > c.clock_n) {
 		c.clock_ms, c.clock_n = ms, n
 	}
@@ -908,7 +917,7 @@ now_ms :: proc() -> u64 {
 }
 
 @(private)
-stamp :: proc(c: ^Client, now: u64 = 0) -> (s: [16]byte) {
+stamp :: proc(c: ^Client, now: u64 = 0, id: Maybe(Id) = nil) -> (s: [16]byte) {
 	ms := now if now != 0 else now_ms()
 	if ms > c.clock_ms {
 		c.clock_ms, c.clock_n = ms, 0
@@ -918,9 +927,48 @@ stamp :: proc(c: ^Client, now: u64 = 0) -> (s: [16]byte) {
 		c.clock_ms += 1
 		c.clock_n = 0
 	}
-	zsp.put_u64(s[:], c.clock_ms << 16 | c.clock_n)
+	at, n := c.clock_ms, c.clock_n
+	if id, rowed := id.?; rowed {
+		id := id
+		row := c.rows[id] or_else nil
+		floor_ms, floor_n := u64(0), u64(0)
+		if row != nil {
+			floor_ms, floor_n = row.top_ms, row.top_n + 1
+			if floor_n > 65535 {
+				floor_ms, floor_n = floor_ms + 1, 0
+			}
+		}
+		if born := u64(zsp.get_u32(id[4:])) * 1000; born > floor_ms {
+			floor_ms, floor_n = born, 0
+		}
+		if f := scope_floor(c, zsp.get_u32(id[:]), ms); f >> 16 > floor_ms || (f >> 16 == floor_ms && f & 0xffff > floor_n) {
+			floor_ms, floor_n = f >> 16, f & 0xffff
+		}
+		if floor_ms > at || (floor_ms == at && floor_n > n) {
+			at, n = floor_ms, floor_n
+		}
+		if row != nil {
+			row.top_ms, row.top_n = at, n
+		}
+	}
+	zsp.put_u64(s[:], at << 16 | n)
 	crypto.rand_bytes(s[8:])
 	return
+}
+
+@(private)
+scope_floor :: proc(c: ^Client, scope: u32, now: u64) -> u64 {
+	s, known := c.scopes[scope]
+	return s.floor if known && s.floor >> 16 <= now + zsp.SKEW_MS else 0
+}
+
+@(private)
+row_born :: proc(c: ^Client, scope: u32, now: u64) -> u32 {
+	born := c.clock_ms / 1000
+	if f := scope_floor(c, scope, now); f != 0 {
+		born = max(born, ((f - 1) >> 16) / 1000 + 1)
+	}
+	return u32(born)
 }
 
 @(private)

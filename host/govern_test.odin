@@ -103,7 +103,7 @@ govern_in_process :: proc(t: ^testing.T) {
 		zsp.put_u64(place[16:], n)
 		id := zsp.node_id(&s.node, scope)
 		body := []byte{1, 2, 3}
-		return zsp.node_write(&s.node, {{id, zsp.PLACE, .Place, zsp.node_stamp(&s.node), place[:]}, {id, zsp.DATA, .Value, zsp.node_stamp(&s.node), body}})
+		return zsp.node_write(&s.node, {{id, zsp.PLACE, .Place, zsp.node_stamp_row(&s.node, id), place[:]}, {id, zsp.DATA, .Value, zsp.node_stamp_row(&s.node, id), body}})
 	}
 	held :: proc(s: ^Space, scope: zsp.Scope) -> int {
 		return zsp.store_range(&s.node.store, zsp.scope_lo(scope), zsp.scope_hi(scope)).count
@@ -217,6 +217,16 @@ govern_a_directory :: proc(t: ^testing.T) {
 	testing.expect_value(t, gerr, Govern_Error.None)
 	_, gerr = dir_govern(dir, Revoke{zsp.Key32{}, 9})
 	testing.expect_value(t, gerr, Govern_Error.No_Scope)
+	writer, wok := dir_device_key(file_in(root, "c"))
+	testing.expect(t, wok)
+	_, gerr = dir_govern(dir, Admit{writer, 2, {.Read, .Write}})
+	testing.expect_value(t, gerr, Govern_Error.None)
+	writing: zsp.Key32
+	copy(writing[:], writer[:32])
+	_, gerr = dir_govern(dir, Revoke{writing, 2})
+	testing.expect_value(t, gerr, Govern_Error.Partial)
+	_, gerr = dir_govern(dir, Admit{writer, 2, {.Read}})
+	testing.expect_value(t, gerr, Govern_Error.Partial)
 	r, rerr := dir_roster(dir)
 	testing.expect_value(t, rerr, Govern_Error.None)
 	defer zsp.roster_destroy(&r)

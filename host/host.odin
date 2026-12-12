@@ -4,6 +4,7 @@ import "core:crypto"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:net"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
@@ -262,6 +263,7 @@ space_load :: proc(h: ^Host, id: zsp.Key32, dir: string, local: bool) -> ^Space 
 	s.node.host = {
 		data         = s,
 		authenticate = space_authenticate,
+		process      = proc(_: rawptr) -> u64 {return u64(os.get_pid())},
 		save         = proc(data: rawptr, _: u64, roster, keys: []byte) -> zsp.Save {
 			s := (^Space)(data)
 			ticks_roster()
@@ -315,7 +317,7 @@ space_load :: proc(h: ^Host, id: zsp.Key32, dir: string, local: bool) -> ^Space 
 }
 
 roster_keep :: proc(dir: string, space: zsp.Key32, bytes: []byte, after: []byte = nil) -> (this, ok: bool) {
-	serial := zsp.roster_claims(bytes, space) or_return
+	l := zsp.roster_lineage(bytes, space) or_return
 	sync.guard(&keeping)
 	lock := file_lock(file_in(dir, "roster.lock")) or_return
 	defer file_unlock(lock)
@@ -330,7 +332,7 @@ roster_keep :: proc(dir: string, space: zsp.Key32, bytes: []byte, after: []byte 
 		return string(old) == string(bytes), true
 	}
 	if read {
-		if kept, sound := zsp.roster_claims(old, space); sound && kept >= serial {
+		if kept, sound := zsp.roster_lineage(old, space); sound && !zsp.lineage_follows(kept, l) {
 			return string(old) == string(bytes), true
 		}
 		save(file_in(dir, "roster.old"), old) or_return
@@ -595,6 +597,9 @@ host_settle :: proc(h: ^Host) {
 	ticks_mark(.Links)
 	for s in stores(h) {
 		s.node.now = ms
+		if s.node.roster.serial & zsp.SERIAL_R2 == 0 && s.node.roster.serial != 0 && !s.node.local && !s.node.failed && zsp.node_renew(&s.node) {
+			s.host.more = true
+		}
 		if !s.retaining {
 			s.forgot_before = s.node.forgot
 		}

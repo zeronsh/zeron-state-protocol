@@ -15,7 +15,8 @@ LOCAL_MOST :: 64 << 20
 PAGE_RUN :: 16
 HINT_SIZE :: 48
 PACK_MAGIC :: 0x7a73_7070_6163_6b31
-MANIFEST_MAGIC :: [8]byte{'z', 's', 'p', '-', 'm', 'a', 'n', '1'}
+MANIFEST_MAGIC :: [8]byte{'z', 's', 'p', '-', 'm', 'a', 'n', '2'}
+MANIFEST_FIRST :: [8]byte{'z', 's', 'p', '-', 'm', 'a', 'n', '1'}
 CHECKPOINT_HARD :: 4 * CHECKPOINT_DIRTY
 REDELETE_AFTER :: #config(ZSP_REDELETE_AFTER, 60 * 60 * 1000)
 
@@ -116,6 +117,7 @@ Inflight :: struct {
 	op:        u32,
 	gen:       u64,
 	header:    Header,
+	tail:      Header_Tail,
 	packs:     Page_No,
 	pages:     u64,
 	accounted: int,
@@ -142,6 +144,7 @@ Remote :: struct {
 	stats:         Remote_Stats,
 
 	header:        Header,
+	tail:          Header_Tail,
 	header_page:   Page,
 	next_gen:      u64,
 	uploaded:      u64,
@@ -978,7 +981,7 @@ remote_begin :: proc(r: ^Remote) {
 	s := r.store
 	gen := r.next_gen
 	r.next_gen = gen + 1
-	if !remote_manifest_write(r, r.header, r.packs_kept, r.kept_gen, r.kept_pages, r.deletes[:]) {
+	if !remote_manifest_write(r, r.header, r.packs_kept, r.kept_gen, r.kept_pages, r.deletes[:], r.tail) {
 		s.failed = true
 		return
 	}
@@ -990,7 +993,7 @@ remote_begin :: proc(r: ^Remote) {
 		low:   Key,
 	}
 	nodes := make([dynamic]Node, context.temp_allocator)
-	roots := [?]^Tree{&s.shelf, &s.cells, &s.waste, &s.outbox, &s.repair, &r.packs}
+	roots := [?]^Tree{&s.shelf, &s.cells, &s.waste, &s.outbox, &s.repair, &r.packs, &s.numbers, &s.voids}
 	for t, ti in roots {
 		if t.root == 0 || t.root not_in s.dirty {
 			continue
@@ -1082,9 +1085,12 @@ remote_begin :: proc(r: ^Remote) {
 		repair     = s.repair.root,
 	}
 	h.sum = header_sum(&h)
+	tail := Header_Tail{numbers = s.numbers.root, voids = s.voids.root, mine = s.mine}
+	tail.sum = tail_sum(&h, &tail)
 	f := Inflight {
 		gen       = gen,
 		header    = h,
+		tail      = tail,
 		packs     = r.packs.root,
 		pages     = u64(n),
 		accounted = r.accounted,
@@ -1138,12 +1144,12 @@ remote_commit :: proc(r: ^Remote) {
 	for o in f.deletes {
 		remote_redelete(r, o)
 	}
-	if !remote_manifest_write(r, f.header, f.packs, f.gen, f.pages, f.deletes[:]) {
+	if !remote_manifest_write(r, f.header, f.packs, f.gen, f.pages, f.deletes[:], f.tail) {
 		r.local_from = local_from
 		s.failed = true
 		return
 	}
-	r.header = f.header
+	r.header, r.tail = f.header, f.tail
 	r.packs_kept, r.kept_gen, r.kept_pages = f.packs, f.gen, f.pages
 	remote_header_page(r)
 	s.checkpoint = f.header.log
@@ -1351,7 +1357,7 @@ remote_gc_steps :: proc(r: ^Remote) -> (waiting: bool) {
 			for &k, j in key {
 				k = get_u64(h[8 + j * 8:])
 			}
-			roots := [?]^Tree{&s.shelf, &s.cells, &s.waste, &s.outbox, &s.repair, &r.packs}
+			roots := [?]^Tree{&s.shelf, &s.cells, &s.waste, &s.outbox, &s.repair, &r.packs, &s.numbers, &s.voids}
 			if int(h[0]) < len(roots) {
 				moved += int(remote_touch(s, roots[h[0]], key, u16(h[1]), g.gen << PACK_SHIFT | Page_No(i)))
 			}
@@ -1425,7 +1431,7 @@ touch :: proc(p: ^Pager, no: Page_No, key: ^Key, level: u16, target: Page_No) ->
 }
 
 @(private)
-remote_manifest_write :: proc(r: ^Remote, h: Header, packs: Page_No, kept_gen, kept_pages: u64, deletes: []Remote_Object) -> bool {
+remote_manifest_write :: proc(r: ^Remote, h: Header, packs: Page_No, kept_gen, kept_pages: u64, deletes: []Remote_Object, tail: Header_Tail) -> bool {
 	w := make([dynamic]byte, context.temp_allocator)
 	magic := MANIFEST_MAGIC
 	append(&w, ..magic[:])
@@ -1448,6 +1454,9 @@ remote_manifest_write :: proc(r: ^Remote, h: Header, packs: Page_No, kept_gen, k
 		write_u64(&w, d.at)
 	}
 	write_u64(&w, kept_pages)
+	write_u64(&w, tail.numbers)
+	write_u64(&w, tail.voids)
+	write_u64(&w, tail.mine)
 	write_u64(&w, xxhash.XXH64(w[:]))
 	return r.host.manifest_write(r.host.data, w[:])
 }
@@ -1458,8 +1467,9 @@ remote_manifest_read :: proc(r: ^Remote, bytes: []byte) -> bool {
 		return false
 	}
 	rd := Reader{buf = bytes[:len(bytes) - 8]}
-	magic := MANIFEST_MAGIC
-	if string(read_take(&rd, 8)) != string(magic[:]) {
+	magic, first := MANIFEST_MAGIC, MANIFEST_FIRST
+	took := string(read_take(&rd, 8))
+	if took != string(magic[:]) && took != string(first[:]) {
 		return false
 	}
 	copy(([^]byte)(&r.header)[:size_of(Header)], read_take(&rd, size_of(Header)))
@@ -1487,6 +1497,11 @@ remote_manifest_read :: proc(r: ^Remote, bytes: []byte) -> bool {
 		}
 	}
 	r.kept_pages = read_u64(&rd)
+	r.tail = {}
+	if took == string(magic[:]) {
+		r.tail.numbers, r.tail.voids, r.tail.mine = read_u64(&rd), read_u64(&rd), read_u64(&rd)
+	}
+	r.tail.sum = tail_sum(&r.header, &r.tail)
 	remote_header_page(r)
 	return !rd.bad
 }
@@ -1495,4 +1510,7 @@ remote_manifest_read :: proc(r: ^Remote, bytes: []byte) -> bool {
 remote_header_page :: proc(r: ^Remote) {
 	r.header_page = {}
 	copy(([^]byte)(&r.header_page)[:size_of(Page)], ([^]byte)(&r.header)[:size_of(Header)])
+	if r.header.magic == MAGIC {
+		copy(([^]byte)(&r.header_page)[size_of(Header):size_of(Page)], ([^]byte)(&r.tail)[:size_of(Header_Tail)])
+	}
 }

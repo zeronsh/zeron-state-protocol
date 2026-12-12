@@ -150,21 +150,23 @@ const tests: Record<string, () => Promise<void>> = {
     expectEqual(await owner.scope(true), 2);
     const [alice, bob] = [await open({ dir: join(TMP, "q-alice"), udp: false, log: () => {} }), await open({ dir: join(TMP, "q-bob"), udp: false, log: () => {} })];
     for (const d of [alice, bob]) await owner.admit(d.key, 1), await owner.admit(d.key, 2);
+    await owner.relay(relay.key, relay.url);
     const roster = () => owner.node.store.kept("roster").latest!;
     for (const d of [alice, bob]) await d.join(sid, relay), await d.adopt(roster());
-    const ca = new Client({ connect: alice.connect }), cb = new Client({ connect: bob.connect });
+    const ca = new Client({ connect: alice.connect }), cb = new Client({ connect: bob.connect }), co = new Client({ connect: owner.connect });
     await eventually("both may write in the signed scope", () => ca.may(2, "write") && cb.may(2, "write"));
-    await new Promise((done) => setTimeout(done, 1500));
     const Note = { title: columns.string(16) };
     let rows = 0;
+    let held = 0;
     ca.window({ scope: 2, list: "notes", table: Note }, (st) => (rows = st.rows.length));
+    co.window({ scope: 2, list: "notes", table: Note }, (st) => (held = st.rows.length));
     await cb.write(2, (change) => change.insert(Note, "notes", 1, { title: "before" }));
-    await eventually("alice has bob's row", () => rows === 1);
+    await eventually("alice and the owner have bob's row", () => rows === 1 && held === 1);
     await owner.revoke(bob.key, 2);
     await alice.adopt(roster());
     await new Promise((done) => setTimeout(done, 500));
     expectEqual(rows, 1);
-    for (const c of [ca, cb]) c.close();
+    for (const c of [ca, cb, co]) c.close();
     for (const d of [owner, alice, bob]) await d.close();
   },
   async web_links() {

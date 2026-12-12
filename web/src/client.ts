@@ -31,6 +31,9 @@ const INSERT_MOST = 1 + 2 * (1 + 8 + 5) + 5;
 const PIECE_MS = 1000;
 const LIVE_MS = 10000;
 const LEAP_MS = 15 * 60 * 1000;
+const LEAD_MS = 60 * 1000;
+const SKEW_MS = 11 * 60 * 1000;
+const FLOORED = 64;
 
 const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -247,6 +250,8 @@ export interface Stored {
   lives: Map<number, number> | undefined;
   views: Map<Table, Row<any>> | undefined;
   dirty: Set<number> | undefined;
+  topMs: number;
+  topN: number;
 }
 
 export interface Entry {
@@ -408,6 +413,8 @@ function newRow(id: string): Stored {
     lives: undefined,
     views: undefined,
     dirty: undefined,
+    topMs: 0,
+    topN: 0,
   };
 }
 
@@ -754,7 +761,7 @@ export class Client {
   #heardBytes = 0;
   #clockMs = 0;
   #clockN = 0;
-  #scopes = new Map<number, { rights: number; key: Uint8Array }>();
+  #scopes = new Map<number, { rights: number; key: Uint8Array; floorMs: number; floorN: number }>();
   #authors = new Map<number, Device>();
   #devices: readonly Device[] = Object.freeze([]);
   #watchers = new Map<Event, Set<(value: any) => void>>();
@@ -1315,7 +1322,9 @@ export class Client {
     while (r.pos < r.len) {
       const scope = codec.varint(r);
       const rights = codec.u8(r);
-      this.#scopes.set(scope, { rights, key: codec.take(r, 32).slice() });
+      const key = codec.take(r, 32).slice();
+      const [floorMs, floorN] = rights & FLOORED ? codec.clock(codec.takeBinary(r, 8)) : [0, 0];
+      this.#scopes.set(scope, { rights, key, floorMs, floorN });
     }
     if (this.#ready) {
       this.#refuseUnwritable();
@@ -1955,7 +1964,7 @@ export class Client {
       }
       const time = u32At(c, 1) * 65536 + ((c.charCodeAt(5) << 8) | c.charCodeAt(6));
       const n = (c.charCodeAt(7) << 8) | c.charCodeAt(8);
-      if (time > this.#clockMs || (time === this.#clockMs && n > this.#clockN)) (this.#clockMs = time), (this.#clockN = n);
+      if (time > row.topMs || (time === row.topMs && n > row.topN)) (row.topMs = time), (row.topN = n);
       if (saying) this.#said(id, c.slice(1, 17));
       if (author === undefined && !row.dead && !row.texts && tag % 64 !== GRAVE && slotOf(row, slot) === undefined) {
         setSlot(row, slot, c);
@@ -2431,7 +2440,7 @@ export class Client {
   #seal(row: Stored, slot: number): boolean {
     const t = row.texts?.get(slot);
     if (!t || t.open === "") return false;
-    const stamp = this.#stamp();
+    const stamp = this.#stamp(undefined, row);
     const body = text.close(t, stamp);
     if (body) {
       merge(row, slot, cellOf(PIECE, stamp, body), this.#mine(codec.u32Of(row.id)));
@@ -2633,25 +2642,49 @@ export class Client {
 
   #heard(stamp: string): void {
     const [ms, n] = codec.clock(stamp);
+    this.#tick(ms, n, Math.floor(this.#host.now()) + LEAD_MS);
+  }
+
+  #tick(ms: number, n: number, most: number): void {
+    if (ms > most) (ms = most), (n = 0);
     if (ms > this.#clockMs || (ms === this.#clockMs && n > this.#clockN)) (this.#clockMs = ms), (this.#clockN = n);
   }
 
-  #stamp(now?: number): string {
+  #stamp(now?: number, row?: Stored): string {
     const ms = now ?? Math.floor(this.#host.now());
     if (ms > this.#clockMs) (this.#clockMs = ms), (this.#clockN = 0);
     else if (this.#clockN < 65535) this.#clockN++;
     else (this.#clockMs++, (this.#clockN = 0));
-    return stampTime(this.#clockMs, this.#clockN) + codec.binary(this.#host.random(8));
+    let at = this.#clockMs, n = this.#clockN;
+    if (row) {
+      let floorMs = row.topMs, floorN = row.topN + 1;
+      if (floorN > 65535) floorMs++, (floorN = 0);
+      const born = codec.u32Of(row.id, 4) * 1000;
+      if (born > floorMs) (floorMs = born), (floorN = 0);
+      const [scopeMs, scopeN] = this.#floor(codec.u32Of(row.id), ms);
+      if (scopeMs > floorMs || (scopeMs === floorMs && scopeN > floorN)) (floorMs = scopeMs), (floorN = scopeN);
+      if (floorMs > at || (floorMs === at && floorN > n)) (at = floorMs), (n = floorN);
+      (row.topMs = at), (row.topN = n);
+    }
+    return stampTime(at, n) + codec.binary(this.#host.random(8));
+  }
+
+  #floor(scope: number, now: number): [ms: number, n: number] {
+    const s = this.#scopes.get(scope);
+    return s && (s.floorMs || s.floorN) && s.floorMs <= now + SKEW_MS ? [s.floorMs, s.floorN] : [0, 0];
+  }
+
+  #born(scope: number, now: number): number {
+    const [ms, n] = this.#floor(scope, now);
+    const born = Math.floor(this.#clockMs / 1000);
+    return ms || n ? Math.max(born, Math.floor((n > 0 ? ms : ms - 1) / 1000) + 1) : born;
   }
 
   #mayWrite(bin: string, scope: number, may = false): void {
     if (codec.u32Of(bin) !== scope) throw new RangeError("that row is of another scope");
     if (!may && this.#ready && !this.may(scope, "write")) throw new Error("this client may not write there");
     const born = codec.u32Of(bin, 4) * 1000;
-    if (born > this.#clockMs) {
-      if (born > Math.floor(this.#host.now()) + LEAP_MS) throw new RangeError("that row was made later than any clock may yet say");
-      (this.#clockMs = born), (this.#clockN = 0);
-    }
+    if (born > Math.floor(this.#host.now()) + LEAP_MS) throw new RangeError("that row was made later than any clock may yet say");
   }
 
   #sendCells(cells: Written[], done?: () => void, fail?: (e: Error) => void): void {
@@ -2838,7 +2871,7 @@ export class Client {
     const put = (row: string, slot: number, kind: number, body: Uint8Array) => {
       if (body.length > MAX_OPEN) throw new RangeError("a value may be 1 MiB at most, less 192 bytes");
       const stored = touch(row, slot);
-      const stamp = this.#stamp(now);
+      const stamp = this.#stamp(now, stored);
       rows.add(row);
       cells.push({ row, slot, kind, stamp, body });
       this.#accept(stored, slot, cellOf(kind, stamp, body), mine);
@@ -2867,7 +2900,7 @@ export class Client {
       f({
         insert: (schema, list, order, values) => {
           if (now > this.#clockMs) (this.#clockMs = now), (this.#clockN = 0);
-          const bin = codec.u32Binary(scope) + codec.u32Binary(Math.floor(this.#clockMs / 1000)) + codec.binary(this.#host.random(8));
+          const bin = codec.u32Binary(scope) + codec.u32Binary(this.#born(scope, now)) + codec.binary(this.#host.random(8));
           fresh.add(bin);
           place(bin, list, order);
           set(bin, schema, values as Record<string, unknown>);
@@ -2883,7 +2916,7 @@ export class Client {
           rows.add(bin);
           const t = this.#text(row, slot);
           f(t, () => codec.binary(this.#host.random(8)));
-          const stamp = this.#stamp(now);
+          const stamp = this.#stamp(now, row);
           const body = text.close(t, stamp);
           if (body) {
             if (body.length > MAX_OPEN) throw new RangeError("an edit may be 1 MiB at most, less 192 bytes");

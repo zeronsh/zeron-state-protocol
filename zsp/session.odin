@@ -59,7 +59,12 @@ Session :: struct {
 	held:      bool,
 	peer_full: bool,
 	peer_relay: bool,
+	void_told: map[Id][3]u64,
+	void_asked: map[Id]u64,
 	peer_serial: u64,
+	peer_held:   u64,
+	told_lost:   u64,
+	told_first:  u64,
 	promised:  u64,
 	wait_serial: u64,
 	narrowed:  bool,
@@ -148,6 +153,14 @@ Session :: struct {
 	took_frames: u64,
 	took_said: u64,
 	took_held: u64,
+	took_early: u64,
+	early:     bool,
+	early_at:  u64,
+	early_held: [dynamic]Early_Cells,
+	early_bytes: int,
+	early_done: bool,
+	unit:      Id,
+	grouped:   bool,
 	acked:     u64,
 	took_out:  u64,
 	window:    Window,
@@ -225,6 +238,7 @@ Cells_Frame :: struct {
 	start: int,
 	row:   Id,
 	held:  int,
+	unit:  Id,
 }
 
 @(private)
@@ -367,6 +381,8 @@ session_close :: proc(s: ^Session) {
 	delete(s.grants)
 	delete(s.roots)
 	delete(s.roots_level)
+	delete(s.void_told)
+	delete(s.void_asked)
 	delete(s.input)
 	delete(s.out)
 	delete(s.calls_held)
@@ -391,6 +407,8 @@ session_close :: proc(s: ^Session) {
 	}
 	delete(s.refused)
 	delete(s.refused_cells)
+	early_free(s, 0)
+	delete(s.early_held)
 	session_forget(s)
 	delete(s.owed)
 	delete(s.online)
@@ -504,7 +522,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	if len(s.input) > 0 {
 		need := len(s.input) + len(bytes)
 		if need > cap(s.input) {
-			most := MAX_STALLED if s.stalled || session_held(s) else session_held_most(s)
+			most := MAX_STALLED - s.early_bytes if s.stalled || session_held(s) else session_held_most(s)
 			reserve(&s.input, need if need > most else min(max(cap(s.input) * 2, need), most))
 		}
 		append(&s.input, ..bytes)
@@ -556,7 +574,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 			break frames
 		}
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		if !frame_step(s, frame) {
+		if !frame_step(s, frame) || s.early {
 			stalled = true
 			break
 		}
@@ -574,8 +592,9 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	rest := bytes[used:]
 	if !s.closing {
 		s.took_held = took_held(rest)
+		s.took_early = u64(len(rest)) - min(s.took_held, u64(len(rest))) if s.early else 0
 	}
-	most := MAX_STALLED if stalled || held else session_held_most(s)
+	most := MAX_STALLED - s.early_bytes if stalled || held else session_held_most(s)
 	if len(rest) > most {
 		session_fail(s, .Failed if stalled || held else .Malformed)
 	}
@@ -603,7 +622,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	} else {
 		append(&s.input, ..rest)
 	}
-	if len(s.input) == 0 && cap(s.input) > 4096 {
+	if len(s.input) == 0 && cap(s.input) > 4096 || cap(s.input) + s.early_bytes > MAX_STALLED {
 		shrink(&s.input)
 	}
 	s.busy = false
@@ -667,6 +686,12 @@ session_output :: proc(s: ^Session) -> []byte {
 		return nil
 	}
 	_ = replies_owed(s, between_steps = true)
+	if len(s.early_held) > 0 && !s.busy && !s.closing && s.node.now >= s.early_held[0].at {
+		early_take(s)
+	}
+	if s.early && !s.busy && !s.closing && s.node.now >= s.early_at {
+		session_input(s, nil)
+	}
 	if s.ready && !s.closing && !s.narrowed && s.judged == s.node.roster.serial {
 		pump(s)
 	}
@@ -908,20 +933,61 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 		return
 	}
 	if s.peer_serial >= r.serial {
+		send_lineage(s)
 		return
 	}
 	s.peer_serial = r.serial
+	send_roster_bytes(s, r.bytes)
+	send_lineage(s)
+}
+
+@(private)
+send_lineage :: proc(s: ^Session) {
+	n := s.node
+	held := max(s.peer_held, s.promised)
+	if s.role != .Peer || !s.ready || s.closing || held == 0 {
+		return
+	}
+	if r := &n.roster; r.serial != 0 && r.serial & SERIAL_R2 == 0 && held & SERIAL_R2 != 0 && serial_term(r.serial) >= serial_term(held) {
+		send_told(s, r, &s.told_first)
+	}
+	lost := &n.lost
+	switch {
+	case lost.serial == 0:
+	case lost.serial & SERIAL_R2 == 0:
+		if held & SERIAL_R2 != 0 && serial_term(lost.serial) >= serial_term(held) {
+			send_told(s, lost, &s.told_lost)
+		}
+	case held & SERIAL_R2 != 0:
+		if held > lost.serial {
+			send_told(s, lost, &s.told_lost)
+		}
+	case serial_term(held) == serial_term(lost.serial) && serial_count(held) > lost.base:
+		send_told(s, lost, &s.told_lost)
+	}
+}
+
+@(private)
+send_told :: proc(s: ^Session, r: ^Roster, told: ^u64) {
+	if told^ != r.serial {
+		told^ = r.serial
+		send_roster_bytes(s, r.bytes)
+	}
+}
+
+@(private)
+send_roster_bytes :: proc(s: ^Session, bytes: []byte) {
 	cells_close(s)
 	if !s.narrowed {
 		at := frame_begin(&s.out, .Roster)
-		append(&s.out, ..r.bytes)
+		append(&s.out, ..bytes)
 		frame_end(&s.out, at)
 		return
 	}
 	frame: [dynamic]byte
 	defer delete(frame)
 	at := frame_begin(&frame, .Roster)
-	append(&frame, ..r.bytes)
+	append(&frame, ..bytes)
 	frame_end(&frame, at)
 	mark := s.sent + int(s.narrowed_at - s.taken)
 	inject_at_elems(&s.out, mark, ..frame[:])
@@ -970,13 +1036,14 @@ narrowed_release :: proc(s: ^Session) {
 }
 
 SAYS_WHOSE :: 0x80
+FLOORED :: 0x40
 
 @(private)
 send_scopes :: proc(s: ^Session) {
 	n := s.node
 	cells_close(s)
 	at := frame_begin(&s.out, .Roster)
-	write_u64(&s.out, n.clock)
+	write_u64(&s.out, node_floor(n))
 	for &k in n.keys.scopes {
 		rights := session_rights(s, k.scope) & device_rights(n, n.keys.device, k.scope)
 		if _, may := session_as(s, k.scope); !may {
@@ -990,8 +1057,12 @@ send_scopes :: proc(s: ^Session) {
 		}
 		write_varint(&s.out, u64(k.scope))
 		signed := .Signed in roster_scope(&n.roster, k.scope).flags
-		write_u8(&s.out, transmute(u8)rights | (SAYS_WHOSE if signed else 0))
+		floor := scope_floor(&n.roster, k.scope)
+		write_u8(&s.out, transmute(u8)rights | (SAYS_WHOSE if signed else 0) | (FLOORED if floor != 0 else 0))
 		append(&s.out, ..k.list_key[:])
+		if floor != 0 {
+			write_u64(&s.out, floor)
+		}
 	}
 	frame_end(&s.out, at)
 }
@@ -1001,23 +1072,31 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 	n := s.node
 	bytes := r.buf[r.pos:]
 	if s.role == .Open {
-		node_adopt(n, bytes)
-		if node_staged_is(n, bytes) {
-			s.wait_serial = n.staged.roster.serial
+		if adopt, ok := node_complete(n, bytes); ok {
+			node_adopt(n, adopt)
+			if node_staged_is(n, adopt) {
+				s.wait_serial = n.staged.roster.serial
+			}
 		}
 		return .None
 	}
-	serial, ok := roster_claims(bytes, n.space)
+	l, ok := roster_lineage(bytes, n.space)
 	if !ok {
 		return .Malformed
 	}
-	if !s.ready && serial < s.promised {
+	if !s.ready && l.serial < s.promised {
 		return .Malformed
 	}
+	if lineage_kept(node_lineage(n), l) && !node_lose(n, bytes, l) {
+		return .Malformed
+	}
+	serial := l.serial
+	s.peer_serial = min(s.peer_serial, serial)
+	s.peer_held = max(s.peer_held, serial)
 	took := false
 	if node_staged_is(n, bytes) {
 		s.peer_serial = max(s.peer_serial, serial)
-	} else if serial > node_serial(n) {
+	} else if lineage_follows(node_lineage(n), l) {
 		roster, sound := roster_parse(bytes, n.space, node_newest(n))
 		if !sound {
 			return .Malformed
@@ -1060,7 +1139,7 @@ session_authorize :: proc(s: ^Session) {
 		case m != nil && member_active(m):
 			append(&s.grants, ..m.grants)
 		case m == nil && s.peer_relay:
-			append(&s.grants, Grant{0, {.Read, .Write}, 0})
+			append(&s.grants, Grant{0, {.Read, .Write}, 0, nil})
 		case:
 			session_fail(s, .Denied)
 			return
@@ -1102,9 +1181,11 @@ session_authorize :: proc(s: ^Session) {
 		if node_tracks(n) && s.peer_full {
 			outbox_send(s)
 		}
+		send_lineage(s)
 		return
 	}
 	s.ready = true
+	send_lineage(s)
 	calls_release(s)
 	s.cursor, s.missed = n.events.next, false
 	roots_send(s)
@@ -2511,14 +2592,23 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 				kinds[keys[i]] = h.kind
 			}
 			slice.sort_by(keys, proc(a, b: Key) -> bool {return key_less(a, b)})
+			bounds := scope_bounds(&n.store, row_scope(row))
 			scan := row_scan(&n.store, row)
-			i := 0
+			i, alike, leaves := 0, 0, 0
 			run: Task
 			for leaf in tree_next(&scan) {
+				leaves += 1
 				for i < len(keys) && key_less(keys[i], leaf.key) {
 					i += 1
 				}
-				if i < len(keys) && keys[i] == leaf.key && !kind_outranks(place_unpack(leaf.val).kind, kinds[keys[i]]) {
+				common := i < len(keys) && keys[i] == leaf.key && !kind_outranks(place_unpack(leaf.val).kind, kinds[keys[i]])
+				if common && bounds {
+					if _, bounded := leaf_signer(&n.store, leaf.key, leaf.val); bounded {
+						common = false
+					}
+				}
+				if common {
+					alike += 1
 					if run.kind == .Cell {
 						queue(s, first, run)
 						run = {}
@@ -2531,6 +2621,17 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 			}
 			if run.kind == .Cell {
 				queue(s, first, run)
+			}
+			if alike == leaves && alike == len(slice.unique(keys)) && scope_signed(&n.store, row_scope(row)) && void_owed(s, row, held_seen(row, held)) {
+				push_row(s, row, first, peer = true)
+			}
+		}
+		for h in held {
+			if store_voided(&n.store, cell_key(row, h.slot, h.kind, h.stamp), h.kind) {
+				if void_owed(s, row, held_seen(row, held)) {
+					push_row(s, row, first, peer = true)
+				}
+				break
 			}
 		}
 		if final {
@@ -2669,8 +2770,16 @@ emit_cell :: proc(s: ^Session, c: ^Cell) {
 	if s.cells.start != 0 && !record_fits(s.cells.held + cost) {
 		cells_close(s)
 	}
+	unit := s.unit
+	if !s.grouped && s.role != .Open && cell_authored(n, c) {
+		unit = c.row
+	}
+	if s.cells.start != 0 && s.cells.unit != unit {
+		cells_close(s)
+	}
 	author, known := session_author(s, c, by)
 	cells_open(s)
+	s.cells.unit = unit
 	s.cells.held += cost
 	at := len(s.out)
 	write_cell(&s.out, c, c.row == s.cells.row)
@@ -2705,6 +2814,9 @@ emit_row :: proc(s: ^Session, row: Id) {
 		c := row_next(&s.node.store, &scan) or_break
 		emit_cell(s, &c)
 	}
+	if s.role != .Open && s.node.voids.root != 0 {
+		emit_voids(s, row)
+	}
 	typing_owed(s, row)
 }
 
@@ -2723,7 +2835,27 @@ emit_run :: proc(s: ^Session, row: Id, from, last: Key) -> (next: Key, more: boo
 		emit_cell(s, &c)
 		sent = true
 	}
+	if s.role != .Open && s.node.voids.root != 0 && (Id{last[0], last[1]}) == row && last[2] >= 256 << 8 {
+		emit_voids(s, row)
+	}
 	return
+}
+
+@(private)
+emit_voids :: proc(s: ^Session, row: Id) {
+	n := s.node
+	scan := store_voids(&n.store, row)
+	for {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		c := void_next(&n.store, &scan) or_break
+		if c.body == nil || void_moot(&n.store, &c) {
+			continue
+		}
+		emit_cell(s, &c)
+		for &x in void_kin(&n.store, &c) {
+			emit_cell(s, &x)
+		}
+	}
 }
 
 @(private)
@@ -2737,6 +2869,21 @@ typing_owed :: proc(s: ^Session, row: Id) {
 }
 
 @(private)
+Early_Cells :: struct {
+	seq:   u64,
+	at:    u64,
+	cells: []byte,
+}
+
+@(private)
+MAX_EARLY :: MAX_STALLED - MAX_FRAME - 16
+
+@(private)
+early_cost :: proc(cells: []byte) -> int {
+	return len(cells) + size_of(Early_Cells)
+}
+
+@(private)
 on_cells :: proc(s: ^Session, r: ^Reader) {
 	n := s.node
 	seq := read_varint(r)
@@ -2744,7 +2891,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		r.bad = true
 		return
 	}
-	if s.seq_in > s.acked_in {
+	if s.seq_in > s.acked_in && s.seq_in < ack_limit(s) {
 		f := &n.flight
 		durable := n.synced >= s.ack_at
 		pending := f.log != 0 && s.ack_at <= f.log_upto
@@ -2753,6 +2900,80 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 			s.ack_prior = {s.seq_in, s.ack_at, len(s.refused), len(s.refused_cells)}
 		}
 	}
+	s.early = false
+	timely, at := cells_timely(s, r^)
+	switch timely {
+	case .Timely:
+	case .Early:
+		size := early_cost(r.buf[r.pos:])
+		if s.early_bytes + size > MAX_EARLY {
+			s.early = true
+			s.early_at = at
+			return
+		}
+		append(&s.early_held, Early_Cells{seq, at, slice.clone(r.buf[r.pos:])})
+		s.early_bytes += size
+		s.seq_in = seq
+		r.pos = len(r.buf)
+		return
+	case .Ahead:
+		session_fail(s, .Clock)
+		return
+	}
+	cells_take(s, seq, r)
+}
+
+@(private)
+ack_limit :: proc(s: ^Session) -> u64 {
+	return s.early_held[0].seq if len(s.early_held) > 0 else max(u64)
+}
+
+@(private)
+early_free :: proc(s: ^Session, keep: int) {
+	for e in s.early_held[keep:] {
+		s.early_bytes -= early_cost(e.cells)
+		delete(e.cells)
+	}
+	resize(&s.early_held, keep)
+}
+
+@(private)
+early_take :: proc(s: ^Session) {
+	for len(s.early_held) > 0 && !s.closing && s.node.now >= s.early_held[0].at {
+		s.early_done = false
+		unit := proc(s: ^Session, _: ^Task) {
+			e := &s.early_held[0]
+			r := Reader{buf = e.cells}
+			timely, at := cells_timely(s, r)
+			switch timely {
+			case .Early:
+				e.at = at
+				return
+			case .Ahead:
+				session_fail(s, .Clock)
+				return
+			case .Timely:
+			}
+			cells_take(s, e.seq, &r)
+			if r.bad {
+				session_fail(s, .Malformed)
+			}
+			s.early_done = true
+		}
+		if !unit_step(s, unit) || !s.early_done {
+			return
+		}
+		e := s.early_held[0]
+		s.early_bytes -= early_cost(e.cells)
+		delete(e.cells)
+		ordered_remove(&s.early_held, 0)
+		s.early_at = 0
+	}
+}
+
+@(private)
+cells_take :: proc(s: ^Session, seq: u64, r: ^Reader) {
+	n := s.node
 	cells := make([dynamic]Cell, context.temp_allocator)
 	again: [dynamic]Key
 	defer delete(again)
@@ -2767,18 +2988,14 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 			r.bad = true
 			return
 		}
-		if !stamp_timely(c.stamp, n.now) {
-			session_fail(s, .Clock)
-			return
-		}
 		row = c.row
 		if s.role == .Open {
 			scope := row_scope(c.row)
 			as, may := session_as(s, scope)
-			if !refused && (!may || .Write not_in session_rights(s, scope) || !node_may_write(n, scope) || (c.kind == .Bundle && !bundle_body_valid(c.body)) || !cell_seal(n.keys, &n.roster, &c, 0, as)) {
+			if !refused && (!may || .Write not_in session_rights(s, scope) || !node_may_write(n, scope) || (c.kind == .Bundle && !bundle_body_valid(c.body)) || !node_seal(n, &c, 0, as)) {
 				refused = true
 			}
-		} else if v, held := tree_get(&n.store, n.cells, cell_key(c.row, c.slot, c.kind, c.stamp)); held && !kind_outranks(c.kind, place_unpack(v).kind) {
+		} else if v, held := tree_get(&n.store, n.cells, cell_key(c.row, c.slot, c.kind, c.stamp)); held && !kind_outranks(c.kind, place_unpack(v).kind) && !cell_twin(&n.store, v, &c) {
 			append(&again, cell_key(c.row, c.slot, c.kind, c.stamp))
 			continue
 		} else if !cell_welcome(s, c) {
@@ -2802,7 +3019,7 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 			session_fail(s, .Failed)
 			return
 		}
-		s.seq_in = seq
+		s.seq_in = max(s.seq_in, seq)
 		s.ack_at = store_tail(&n.store)
 		return
 	}
@@ -2810,23 +3027,133 @@ on_cells :: proc(s: ^Session, r: ^Reader) {
 		r.bad = true
 		return
 	}
-	stale: [dynamic]Id
+	stale, voided: [dynamic]Id
 	defer delete(stale)
-	n.stale = &stale
+	defer delete(voided)
+	n.stale, n.void_stale = &stale, &voided
 	node_commit(n, cells[:], s, again[:])
-	n.stale = nil
+	n.stale, n.void_stale = nil, nil
 	if s.role == .Open {
 		for c in cells {
 			as, _ := session_as(s, row_scope(c.row))
 			text_tidy(n, c, as)
 		}
 	}
-	s.seq_in = seq
+	s.seq_in = max(s.seq_in, seq)
 	s.ack_at = store_tail(&n.store)
 	slice.sort_by(stale[:], proc(a, b: Id) -> bool {return a[0] < b[0] || (a[0] == b[0] && a[1] < b[1])})
 	for id in slice.unique(stale[:]) {
 		push_row(s, id, false, peer = true)
 	}
+	for id in voided {
+		if void_owed(s, id) {
+			push_row(s, id, false, peer = true)
+		}
+	}
+}
+
+@(private, require_results)
+void_owed :: proc(s: ^Session, row: Id, held: Maybe(u64) = nil) -> bool {
+	n := s.node
+	if seen, ok := held.?; ok {
+		s.void_asked[row] = seen
+	}
+	return s.void_told[row] != {n.void_gen + 1, n.roster.serial, s.void_asked[row]}
+}
+
+@(private)
+Timeliness :: enum u8 {
+	Timely,
+	Early,
+	Ahead,
+}
+
+@(private)
+cells_timely :: proc(s: ^Session, r: Reader) -> (t: Timeliness, at: u64) {
+	r := r
+	n := s.node
+	when ODIN_TEST {
+		timely_work.judged += 1
+	}
+	tops := make(map[Id]Row_Top, context.temp_allocator)
+	row: Id
+	for r.pos < len(r.buf) {
+		c := read_cell(&r, row) or_break
+		row = c.row
+		when ODIN_TEST {
+			timely_work.cells += 1
+		}
+		ms := c.stamp.time >> 16
+		if ms > n.now + LEAP_MS {
+			return .Ahead, 0
+		}
+		top := tops[c.row]
+		if ms > n.now + SKEW_MS && cell_own(s, &c) {
+			if !top.stored {
+				when ODIN_TEST {
+					timely_work.tops += 1
+				}
+				top.top = max(top.top, row_top(&n.store, c.row).time)
+				top.stored = true
+			}
+			if ms > (top.top >> 16) + 1 {
+				t = .Early
+				at = max(at, ms - SKEW_MS)
+			}
+		}
+		top.top = max(top.top, c.stamp.time)
+		tops[c.row] = top
+	}
+	if t != .Early {
+		at = 0
+	}
+	return
+}
+
+@(private)
+Row_Top :: struct {
+	top:    u64,
+	stored: bool,
+}
+
+@(private)
+stamp_fits :: proc(n: ^Node, c: ^Cell, earlier: []Cell) -> bool {
+	ms := c.stamp.time >> 16
+	if ms <= n.now + SKEW_MS {
+		return true
+	}
+	if ms > n.now + LEAP_MS {
+		return false
+	}
+	top := row_top(&n.store, c.row).time
+	for &e in earlier {
+		if e.row == c.row {
+			top = max(top, e.stamp.time)
+		}
+	}
+	return ms <= (top >> 16) + 1
+}
+
+@(private, thread_local)
+timely_work: struct {
+	judged, cells, tops: int,
+}
+
+@(private)
+cell_own :: proc(s: ^Session, c: ^Cell) -> bool {
+	if s.role == .Open {
+		return true
+	}
+	n := s.node
+	info := roster_scope(&n.roster, row_scope(c.row))
+	if info == nil || .Signed not_in info.flags {
+		return false
+	}
+	g, ok := cell_signing(info, c)
+	if !ok || g.author >= u64(len(n.roster.members)) {
+		return false
+	}
+	return n.roster.members[g.author].device == s.peer
 }
 
 @(private)
@@ -3713,7 +4040,7 @@ pump :: proc(s: ^Session) {
 	}
 	cells_close(s)
 	if n.failed {
-	} else if s.seq_in > s.acked_in && n.synced >= s.ack_at {
+	} else if s.seq_in > s.acked_in && s.seq_in < ack_limit(s) && n.synced >= s.ack_at {
 		at := frame_begin(&s.out, .Ack)
 		write_varint(&s.out, s.seq_in)
 		for row in s.refused {
@@ -3727,7 +4054,7 @@ pump :: proc(s: ^Session) {
 		clear(&s.refused)
 		clear(&s.refused_cells)
 		s.ack_prior = {}
-	} else if p := s.ack_prior; p.seq > s.acked_in && n.synced >= p.at {
+	} else if p := s.ack_prior; p.seq > s.acked_in && p.seq < ack_limit(s) && n.synced >= p.at {
 		at := frame_begin(&s.out, .Ack)
 		write_varint(&s.out, p.seq)
 		for row in s.refused[:p.refused] {
@@ -3966,6 +4293,19 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 		}
 	}
 	s.atomic = false
+	s.grouped = true
+	s.unit = {}
+	for i in a ..= z {
+		it := &r.items[i % ring]
+		if it.local && it.origin != s.from && (whole[it.row] || seen[i - a] != 0) {
+			s.unit = LOCAL_UNIT
+			break
+		}
+	}
+	defer {
+		s.grouped = false
+		s.unit = {}
+	}
 	if len(whole) > 0 {
 		done := make(map[Id]bool, len(whole), context.temp_allocator)
 		for i in a ..= z {
@@ -3992,14 +4332,37 @@ flush_one :: proc(s: ^Session, _: ^Task) {
 		} else if it.origin != s.from && seen[i - a] != 0 && (len(twice) == 0 || !twice[i]) {
 			if cell, ok := store_cell(&n.store, it.row, it.slot, it.kind, it.stamp); ok {
 				emit_cell(s, &cell)
+			} else if s.role != .Open {
+				for &x in store_void_cells(&n.store, it.row, it.slot, it.kind, it.stamp) {
+					emit_cell(s, &x)
+					for &y in void_kin(&n.store, &x) {
+						emit_cell(s, &y)
+					}
+				}
 			}
 		}
 	}
 	s.cursor = z + 1
 	s.atomic = false
-	if s.cells.start != 0 && len(s.out) - s.cells.start > CELLS_FRAME {
+	if s.cells.start != 0 && (s.cells.unit == LOCAL_UNIT || len(s.out) - s.cells.start > CELLS_FRAME) {
 		cells_close(s)
 	}
+}
+
+@(private)
+LOCAL_UNIT :: Id{max(u64), max(u64)}
+
+@(private)
+cell_authored :: proc(n: ^Node, c: ^Cell) -> bool {
+	if n.keys == nil {
+		return false
+	}
+	info := roster_scope(&n.roster, row_scope(c.row))
+	if info == nil || .Signed not_in info.flags {
+		return false
+	}
+	g, ok := cell_signing(info, c)
+	return ok && g.author < u64(len(n.roster.members)) && n.roster.members[g.author].device == n.keys.device
 }
 
 @(private)
@@ -4125,6 +4488,9 @@ run_task :: proc(s: ^Session, t: ^Task) {
 		task_done(s)
 		if task.kind == .Row {
 			typing_owed(s, task.row)
+			if s.role != .Open && n.voids.root != 0 {
+				s.void_told[task.row] = {n.void_gen + 1, n.roster.serial, s.void_asked[task.row]}
+			}
 		}
 	case .Fill:
 		if task.at != {} {
