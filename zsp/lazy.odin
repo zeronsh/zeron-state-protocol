@@ -45,6 +45,7 @@ store_begin :: proc(s: ^Store) -> (t: Step) {
 	t.roots = {s.shelf.root, s.cells.root, s.waste.root, s.outbox.root, s.repair.root, 0}
 	if s.remote != nil {
 		t.roots[5] = s.remote.packs.root
+		remote_untouch(s.remote)
 	}
 	t.next = s.next
 	t.pending = len(s.pending)

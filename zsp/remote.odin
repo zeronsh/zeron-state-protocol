@@ -99,6 +99,7 @@ Log_Block :: struct {
 	bytes: []byte,
 	used:  u64,
 	read:  bool,
+	era:   u64,
 }
 
 @(private)
@@ -156,6 +157,7 @@ Remote :: struct {
 	pages:         map[Page_No]Cached_Page,
 	blocks:        map[u64]Log_Block,
 	touched:       [dynamic]u64,
+	era:           u64,
 	ends:          map[u64]u64,
 	tick:          u64,
 	rested:        u64,
@@ -195,6 +197,7 @@ remote_open :: proc(r: ^Remote, host: Remote_Host, page_budget := 4096, block_bu
 	r.quiet_tail = QUIET_TAIL
 	remote_limits(r, local_keep, local_most)
 	r.next_gen = 1
+	r.era = 1
 	if bytes := host.manifest_read(host.data); bytes != nil {
 		remote_manifest_read(r, bytes) or_return
 	}
@@ -469,7 +472,7 @@ remote_block :: proc(r: ^Remote, b: u64) -> (bytes: []byte, ok: bool) {
 	r.tick += 1
 	if c, have := &r.blocks[b]; have {
 		c.used, c.read = r.tick, true
-		append(&r.touched, b)
+		remote_noted(r, b, c)
 		for st in r.streams {
 			if st.ahead >= 2 * LOG_BLOCK && b < st.to && b + st.ahead / 2 >= st.to && st.to < r.local_from && st.to not_in r.blocks && st.to not_in r.getting_blocks {
 				r.want_blocks[st.to] = {}
@@ -479,7 +482,10 @@ remote_block :: proc(r: ^Remote, b: u64) -> (bytes: []byte, ok: bool) {
 	}
 	buf := make([]byte, LOG_BLOCK)
 	if r.host.cache_get(r.host.data, .Log, b, buf) {
-		r.blocks[b] = {buf, r.tick, true}
+		r.blocks[b] = {buf, r.tick, false, 0}
+		c := &r.blocks[b]
+		c.read = true
+		remote_noted(r, b, c)
 		r.stats.local_hits += 1
 		return buf, true
 	}
@@ -707,7 +713,7 @@ remote_done :: proc(r: ^Remote, id: u32, ok: bool, absent := false, bytes: []byt
 				continue
 			}
 			r.tick += 1
-			r.blocks[b] = {slice.clone(bytes[lo:hi]), r.tick, false}
+			r.blocks[b] = {slice.clone(bytes[lo:hi]), r.tick, false, 0}
 			if op.len <= 2 * LOG_BLOCK && hi - lo == LOG_BLOCK {
 				r.host.cache_put(r.host.data, .Log, b, bytes[lo:hi])
 			}
@@ -925,7 +931,21 @@ remote_rest :: proc(r: ^Remote) {
 		}
 	}
 	r.rested = r.tick
+	remote_untouch(r)
+}
+
+@(private)
+remote_noted :: proc(r: ^Remote, b: u64, c: ^Log_Block) {
+	if c.era != r.era {
+		c.era = r.era
+		append(&r.touched, b)
+	}
+}
+
+@(private)
+remote_untouch :: proc(r: ^Remote) {
 	clear(&r.touched)
+	r.era += 1
 }
 
 @(private)
