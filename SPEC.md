@@ -753,9 +753,10 @@ and has taken nothing for three seconds, longer than the four round trips and a 
 device that pauses is not taken for one that has stopped. Of those it lets go of the one that would take longest to read what it
 holds, at the rate it has read over about ten seconds and never less than how late it is, until it holds no more: a device that
 reads in bursts is weighed by what it reads over seconds, not by its last burst, and keeps its rate while it has nothing to read. A
-client, an IPv4 address or an IPv6 /48, that holds more for each of its connections than the front holds for each on average has
-that time weighed up by as much, so devices that each hold much gain nothing by spreading over addresses, and many devices that read
-behind one address count against it no more than one. It looks while one it may let go of holds over 128 KiB, lets go of one each time it looks, and while only devices holding
+client, an IPv4 address or an IPv6 /48, whose connections holding over 128 KiB hold more each, on average, than all such connections
+do has that time weighed up by as much, to at most twice, so devices that each hold much gain nothing by spreading over addresses,
+many devices that read behind one address count against it no more than one, connections idle or holding little weigh nothing either
+way, and no weight can more than double a device's time. It looks while one it may let go of holds over 128 KiB, lets go of one each time it looks, and while only devices holding
 less are left looks again no sooner than a device among them could have been silent three seconds and at most ten times a second. A
 connection it may not let go of holds no more than 128 KiB and reads, in at most 384 KiB of room, so the cap is passed only by such
 connections, by at most 448 KiB each with the piece it is sending, and by what reads under way add before it lets go, and the
