@@ -803,9 +803,15 @@ front_lets_go_of_a_stopped_device_however_little_it_holds_and_looks_again_seldom
 
 @(test)
 front_keeps_room_no_one_client_or_network_can_take :: proc(t: ^testing.T) {
-	for most in ([]int{409, FRONT_MOST}) {
-		f := Front{most = most, per_client = FRONT_PER_CLIENT}
-		front_shares(&f)
+	Case :: struct {
+		most, per_client: int,
+		chosen:           bool,
+	}
+	for c in ([]Case{{409, FRONT_PER_CLIENT, false}, {FRONT_MOST, FRONT_PER_CLIENT, false}, {409, 200, true}}) {
+		most := c.most
+		f := Front{most = most, per_client = c.per_client}
+		front_shares(&f, c.chosen)
+		least := c.per_client if c.chosen else most / FRONT_CLIENT_SHARE
 		f.counts = new(Front_Counts, context.temp_allocator)
 		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
 		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
@@ -822,7 +828,8 @@ front_keeps_room_no_one_client_or_network_can_take :: proc(t: ^testing.T) {
 				network += 1
 			}
 		}
-		testing.expectf(t, one <= most / FRONT_CLIENT_SHARE && network <= most / FRONT_NETWORK_SHARE, "of %d connections, one address took %d and one /48 %d", most, one, network)
+		testing.expectf(t, one <= least && network <= most / FRONT_NETWORK_SHARE, "of %d connections, %d each chosen %v, one address took %d and one /48 %d", most, c.per_client, c.chosen, one, network)
+		testing.expectf(t, !c.chosen || one == c.per_client, "one address took %d of the %d chosen", one, c.per_client)
 		testing.expectf(t, most == FRONT_MOST && one == FRONT_PER_CLIENT || most != FRONT_MOST, "at %d connections one address may hold only %d", most, one)
 		others := 0
 		for i in 0 ..< most {
@@ -832,6 +839,17 @@ front_keeps_room_no_one_client_or_network_can_take :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, others == most - one - network, "with one address and one /48 holding all they may, %d of the other %d connections were let in", others, most - one - network)
 	}
+}
+
+@(test)
+front_counts_the_room_a_queue_keeps_not_what_it_holds :: proc(t: ^testing.T) {
+	budget: Front_Budget
+	h := Front_Held{budget = &budget}
+	reserve(&h.queue, 1 << 20)
+	resize(&h.queue, 1 << 10)
+	defer delete(h.queue)
+	front_settle(&h)
+	testing.expectf(t, h.memory == FRONT_FIXED + cap(h.queue) && cap(h.queue) >= 1 << 20 && budget.held == 1 << 10, "1024 held in room for %d counted as %d memory and %d held", cap(h.queue), h.memory, budget.held)
 }
 
 @(test)
