@@ -2045,6 +2045,10 @@ front_keeps_little_memory_for_an_idle_connection :: proc(t: ^testing.T) {
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		WARM :: 64
 		MANY :: 1024
+		_, files := raise_file_limit()
+		if !testing.expectf(t, files >= 4 * (WARM + MANY) + FRONT_FILES_KEPT, "only %d descriptors may be open, not the %d that %d connections through the front take", files, 4 * (WARM + MANY) + FRONT_FILES_KEPT, WARM + MANY) {
+			return false
+		}
 		SWITCHED :: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
 		engine_listener, _ := async.listen_tcp({net.IP4_Loopback, 0})
 		defer async.close(engine_listener)
