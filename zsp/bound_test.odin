@@ -2007,6 +2007,43 @@ a_lost_roster_sent_again_is_not_verified_again :: proc(t: ^testing.T) {
 	testing.expect_value(t, w.node.lost.serial, revoked)
 }
 
+@(test)
+a_cell_an_older_bound_held_goes_once_a_newer_bound_leaves_it_out :: proc(t: ^testing.T) {
+	state := seeded(9751)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64)
+	defer sim_destroy(&s)
+	bound_world(&s)
+	a, b, c, relay := s.nodes[0], s.nodes[1], s.nodes[2], s.nodes[3]
+	kept := bound_put(&s, c, "held by all")
+	sim_settle(&s)
+	sim_cut(&s, bound_link(&s, 0, 3))
+	gone := bound_put(&s, c, "held by all but the owner")
+	sim_settle(&s)
+	bound_tick(&s, 1000)
+	testing.expect(t, bound_demote(&s, b, c))
+	sim_settle(&s)
+	first := bound_grant(relay, c)
+	testing.expect(t, first.until != 0 && len(first.held) == 1 && len(bound_held(relay, gone)) > 0 && len(bound_held(a, gone)) == 0)
+	testing.expect(t, node_adopt(&a.node, b.node.roster.bytes))
+	bound_tick(&s, 1000)
+	d := node_draft(&a.node)
+	draft_grant(&d, c.keys.device, c.keys.signer, 2, {.Write})
+	bytes, ok := roster_sign(&a.keys, s.root, &d, context.temp_allocator)
+	testing.expect(t, ok && node_adopt(&a.node, bytes))
+	bound_tick(&s, 1000)
+	testing.expect(t, bound_demote(&s, a, c))
+	sim_link(&s, 0, 3)
+	sim_settle(&s)
+	for x in s.nodes {
+		testing.expect_value(t, x.node.roster.serial, a.node.roster.serial)
+		testing.expect(t, len(bound_held(x, kept)) > 0 && len(bound_held(x, gone)) == 0)
+	}
+	sim_bound_check(&s)
+	sim_check(&s)
+}
+
 @(private)
 bytes_serial :: proc(bytes: []byte) -> u64 {
 	rd := Reader{buf = bytes}
