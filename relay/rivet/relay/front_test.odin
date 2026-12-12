@@ -826,7 +826,7 @@ front_weighs_a_client_by_each_connection_not_by_how_many_it_has :: proc(t: ^test
 		f := Front_Fake{spaces = &spaces}
 		readers: [40]^Front_Held
 		for &x, i in readers {
-			x = front_fake(&f, fmt.tprintf("reader-%d", i), 1 << 20, 50, 1 << 20, 50, "198.51.100.9")
+			x = front_fake(&f, fmt.tprintf("reader-%d", i), 3 << 19, 50, 1 << 20, 50, "198.51.100.9")
 		}
 		alone: [10]^Front_Held
 		held := 0
@@ -843,7 +843,7 @@ front_weighs_a_client_by_each_connection_not_by_how_many_it_has :: proc(t: ^test
 		for x in alone {
 			kept += 0 if x.cut else 1
 		}
-		testing.expectf(t, cut == 0 && kept == 0, "%d of 40 devices behind one address, each 1 MiB behind at 1 MiB/s, were let go of, and %d of 10 devices each alone at its network, 2 MiB behind at 1 MiB/s, kept", cut, kept)
+		testing.expectf(t, cut == 0 && kept == 0, "%d of 40 devices behind one address, each 1.5 MiB behind at 1 MiB/s, were let go of, and %d of 10 devices each alone at its network, 2 MiB behind at 1 MiB/s, kept", cut, kept)
 		testing.expectf(t, spaces.scans == len(alone), "%d scans to let go of %d devices", spaces.scans, len(alone))
 		front_fake_end(&f)
 		return true
