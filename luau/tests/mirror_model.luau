@@ -10,6 +10,7 @@ local m = zsp.mirror
 if require("@lune/process").env.ZSP_FAIL then
 	error("failing, as ZSP_FAIL asks")
 end
+math.randomseed(1)
 
 local CELLS, ROSTER, ASK, UNASK, ANSWER, FETCH, WATCH, ACK, SYNCED = 7, 2, 32, 33, 34, 35, 3, 8, 10
 local KEY = string.rep("k", 32)
@@ -2343,7 +2344,8 @@ do
 	dc.stop()
 end
 
-do
+for attempt = 1, 8 do
+	math.randomseed(attempt)
 	local a, b = peer(), peer()
 	local doc = { scope = 1, name = document, schema = Board }
 	local da, db = m.open(a.client, doc), m.open(b.client, doc)

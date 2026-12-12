@@ -964,7 +964,8 @@ function cases(): void {
     for (const d of [da, db, dc]) d.close();
   }
 
-  {
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    rng = random(attempt);
     const a = peer(bytes, () => clock * 1000), b = peer(bytes, () => clock * 1000);
     const da = m.open(a.client, doc), db = m.open(b.client, doc);
     run(a);
