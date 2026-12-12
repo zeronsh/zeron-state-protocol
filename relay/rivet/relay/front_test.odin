@@ -677,7 +677,7 @@ front_fake_end :: proc(f: ^Front_Fake) {
 }
 
 @(test)
-front_lets_go_of_the_client_holding_most_before_a_device_that_paused :: proc(t: ^testing.T) {
+front_lets_go_of_who_trickles_or_reads_in_bursts_before_a_device_that_paused :: proc(t: ^testing.T) {
 	result, err := async.run(proc(t: ^testing.T) -> bool {
 		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
 		defer front_spaces_destroy(&spaces)
@@ -686,7 +686,7 @@ front_lets_go_of_the_client_holding_most_before_a_device_that_paused :: proc(t: 
 		now := front_now()
 		bursts.rated = now - 30_000
 		for at := now - 30_000; at <= now; at += 2_000 {
-			front_rated(&bursts, 128 << 10, at)
+			front_rated(&bursts, 16 << 10, at)
 		}
 		trickling: [30]^Front_Held
 		for &x, i in trickling {
@@ -694,7 +694,7 @@ front_lets_go_of_the_client_holding_most_before_a_device_that_paused :: proc(t: 
 		}
 		bursting: [20]^Front_Held
 		for &x, i in bursting {
-			x = front_fake(&f, fmt.tprintf("burst-%d", i), 1 << 20, 0, bursts.rate, 0, "198.51.100.2")
+			x = front_fake(&f, fmt.tprintf("burst-%d", i), 512 << 10, 0, bursts.rate, 0, "198.51.100.2")
 		}
 		paused: [10]^Front_Held
 		for &x, i in paused {
@@ -719,7 +719,7 @@ front_lets_go_of_the_client_holding_most_before_a_device_that_paused :: proc(t: 
 			testing.expectf(t, x.cut, "trickling device %d was kept", i)
 		}
 		for x, i in bursting {
-			testing.expectf(t, x.cut, "bursting device %d was kept", i)
+			testing.expectf(t, x.cut, "device %d, reading 16 KiB in a burst every 2 s, the last just now, was kept", i)
 		}
 		testing.expectf(t, spaces.scans == len(trickling) + len(bursting) + 1, "%d scans to let go of %d devices", spaces.scans, len(trickling) + len(bursting) + 1)
 		front_fake_end(&f)
@@ -727,6 +727,109 @@ front_lets_go_of_the_client_holding_most_before_a_device_that_paused :: proc(t: 
 		return true
 	}, t)
 	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_spares_a_shared_address_of_readers_over_attackers_spread_thin :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		readers: [40]^Front_Held
+		for &x, i in readers {
+			x = front_fake(&f, fmt.tprintf("reader-%d", i), 300 << 10, 50, 1 << 20, 50, "198.51.100.9")
+		}
+		attackers: [40]^Front_Held
+		held := 0
+		for &x, i in attackers {
+			x = front_fake(&f, fmt.tprintf("attacker-%d", i), 4 << 20, 500, 9 << 10, 0, fmt.tprintf("203.0.113.%d", i / 2 + 1))
+			held += x.memory
+		}
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - held)
+		front_shed_all(&spaces)
+		cut, kept := 0, 0
+		for x in readers {
+			cut += 1 if x.cut else 0
+		}
+		for x in attackers {
+			kept += 0 if x.cut else 1
+		}
+		testing.expectf(t, cut == 0 && kept == 0, "%d of 40 devices behind one address, each 300 KiB behind at 1 MiB/s, were let go of, and %d of 40 attackers trickling 4 MiB at 9 KiB/s from 20 addresses kept", cut, kept)
+		testing.expectf(t, spaces.scans == len(attackers), "%d scans to let go of %d devices", spaces.scans, len(attackers))
+		front_fake_end(&f)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_spares_a_device_that_paused_behind_a_busy_address_over_a_trickler_alone :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		busy: [40]^Front_Held
+		for &x, i in busy {
+			x = front_fake(&f, fmt.tprintf("busy-%d", i), 2 << 20, 50, 1 << 20, 50, "198.51.100.9")
+		}
+		paused := front_fake(&f, "paused", 2 << 20, 4_000, 1 << 20, 4_000, "198.51.100.9")
+		trickler := front_fake(&f, "trickler", 1 << 20, 500, 9 << 10, 0, "203.0.113.1")
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - trickler.memory)
+		front_shed_all(&spaces)
+		testing.expect(t, trickler.cut, "a device alone at its address, trickling 1 MiB at 9 KiB/s, was kept")
+		testing.expect(t, !paused.cut, "a device silent 4 s behind an address holding 82 MiB for its devices was let go of")
+		for x, i in busy {
+			testing.expectf(t, !x.cut, "busy device %d was let go of", i)
+		}
+		testing.expectf(t, spaces.scans == 1, "%d scans to let go of 1 device", spaces.scans)
+		front_fake_end(&f)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_weighs_a_client_by_what_it_holds_for_each_connection :: proc(t: ^testing.T) {
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		f := Front_Fake{spaces = &spaces}
+		heavy: [4]^Front_Held
+		held := 0
+		for &x, i in heavy {
+			x = front_fake(&f, fmt.tprintf("heavy-%d", i), 8 << 20, 50, 512 << 10, 50, "198.51.100.7")
+			held += x.memory
+		}
+		phones: [20]^Front_Held
+		for &x, i in phones {
+			x = front_fake(&f, fmt.tprintf("phone-%d", i), 256 << 10, 200, 12.8 * 1024, 200, fmt.tprintf("2001:db8:%x::1", i))
+		}
+		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - held)
+		front_shed_all(&spaces)
+		for x, i in heavy {
+			testing.expectf(t, x.cut, "device %d, one of 4 behind an address holding 8 MiB each and reading 512 KiB/s, was kept", i)
+		}
+		for x, i in phones {
+			testing.expectf(t, !x.cut, "phone %d, 256 KiB behind at 12.8 KiB/s, was let go of", i)
+		}
+		front_fake_end(&f)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
+@(test)
+front_keeps_a_devices_rate_while_it_has_nothing_to_read :: proc(t: ^testing.T) {
+	now := front_now()
+	fast := Front_Held{rate = 1 << 20, rated = now - 60_000}
+	front_refill(&fast, now)
+	got := front_rate_now(&fast, now)
+	testing.expectf(t, got > 0.99 * (1 << 20), "a device that read 1 MiB/s, then had nothing to read for 60 s, reads at %.0f bytes a second once more comes", got)
+	slow := Front_Held{rate = 1 << 10, rated = now - 60_000}
+	front_refill(&slow, now)
+	got = front_rate_now(&slow, now)
+	testing.expectf(t, got >= FRONT_RATE_SEED, "a device that last read 1 KiB/s reads at %.0f bytes a second once more comes, not at least %.0f", got, FRONT_RATE_SEED)
+	testing.expect(t, slow.since == now && fast.since == now, "a device that had nothing to read is late from when more came")
 }
 
 @(test)
@@ -771,17 +874,23 @@ front_lets_go_of_a_stopped_device_however_little_it_holds_and_looks_again_seldom
 		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
 		defer front_spaces_destroy(&spaces)
 		f := Front_Fake{spaces = &spaces}
-		reading, stopped: [4]^Front_Held
+		reading, stopped, paused: [4]^Front_Held
 		for &x, i in reading {
 			x = front_fake(&f, fmt.tprintf("reading-%d", i), FRONT_HELD_LEAST, 10)
 		}
 		for &x, i in stopped {
-			x = front_fake(&f, fmt.tprintf("stopped-%d", i), 1 << 10, 2_000)
+			x = front_fake(&f, fmt.tprintf("stopped-%d", i), 1 << 10, FRONT_STOPPED_MS + 1_000)
+		}
+		for &x, i in paused {
+			x = front_fake(&f, fmt.tprintf("paused-%d", i), 1 << 10, 2_000)
 		}
 		sync.atomic_store(&spaces.all, sync.atomic_load(&spaces.live) - len(stopped) * stopped[0].memory)
 		front_shed_all(&spaces)
 		for x, i in stopped {
-			testing.expectf(t, x.cut, "device %d, holding 1 KiB and silent for 2 s, was kept", i)
+			testing.expectf(t, x.cut, "device %d, holding 1 KiB and silent for 4 s, was kept", i)
+		}
+		for x, i in paused {
+			testing.expectf(t, !x.cut, "device %d, holding 1 KiB and silent for 2 s, was let go of", i)
 		}
 		for x, i in reading {
 			testing.expectf(t, !x.cut, "device %d, holding %d and reading, was let go of", i, FRONT_HELD_LEAST)
@@ -874,7 +983,7 @@ front_keeps_little_room_for_a_queue_that_holds_little :: proc(t: ^testing.T) {
 	testing.expectf(t, cap(h.queue) >= 2 << 20 && h.head == 64 << 10, "a queue holding much kept room for %d, head %d", cap(h.queue), h.head)
 	h.head = len(h.queue)
 	front_fit(&h)
-	testing.expectf(t, cap(h.queue) == 0 && len(h.queue) == 0 && h.head == 0, "an empty queue kept room for %d", cap(h.queue))
+	testing.expectf(t, cap(h.queue) == FRONT_QUEUE_KEPT && len(h.queue) == 0 && h.head == 0, "an emptied queue kept room for %d, not %d", cap(h.queue), FRONT_QUEUE_KEPT)
 }
 
 @(test)
@@ -918,10 +1027,14 @@ front_counts_the_memory_a_connection_keeps_and_lets_it_go_after_a_burst :: proc(
 		}
 		testing.expectf(t, got == w.sent, "the device got %d of %d", got, w.sent)
 		start := time.tick_now()
+		kept := sync.atomic_load(&spaces.held)
+		testing.expectf(t, kept == FRONT_FIXED + FRONT_QUEUE_KEPT + FRONT_PIECE, "just after the burst was read, the connection counted %d, not %d: its piece and 64 KiB of room are kept a while", kept, FRONT_FIXED + FRONT_QUEUE_KEPT + FRONT_PIECE)
 		for sync.atomic_load(&spaces.held) != FRONT_FIXED && time.tick_since(start) < 10 * time.Second {
 			async.yield()
 		}
+		rested := time.tick_since(start)
 		testing.expectf(t, spaces.held == FRONT_FIXED && spaces.live == FRONT_FIXED, "once the burst was read, the connection still counted %d and %d, not %d", spaces.held, spaces.live, FRONT_FIXED)
+		testing.expectf(t, rested >= FRONT_KEEP_MS * time.Millisecond / 2, "the connection let go of its piece and room %v after the burst was read, not after about %d ms", rested, FRONT_KEEP_MS)
 		_, cut := front_way_end(&w)
 		testing.expect(t, !cut, "the device was let go of")
 		testing.expectf(t, spaces.held == 0 && spaces.live == 0, "%d and %d left counted", spaces.held, spaces.live)

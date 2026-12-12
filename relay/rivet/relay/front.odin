@@ -60,7 +60,8 @@ FRONT_PIECE :: 64 << 10
 FRONT_READ :: 16 << 10
 FRONT_TAKE_MOST :: 64 << 10
 FRONT_PUMP_MOST :: 16 << 10
-FRONT_STOPPED_MS :: 1000
+FRONT_STOPPED_MS :: 3000
+FRONT_KEEP_MS :: 1000
 FRONT_DONTWAIT :: 0x40 when ODIN_OS == .Linux else 0x80
 FRONT_LOOK_MS :: 100
 FRONT_RATE_TAU_MS :: 10_000
@@ -1113,12 +1114,16 @@ front_pump :: proc(from, to: net.TCP_Socket) {
 		took := Front_Took.Got
 		sent := true
 		for sent && took == .Got {
+			asked := len(buf) - have
 			m: int
 			m, took = front_take(from, buf[have:])
 			have += m
 			if have > 0 {
 				sent = send_all(to, buf[:have])
 				have = 0
+			}
+			if m < asked {
+				break
 			}
 		}
 		delete(buf, runtime.heap_allocator())
@@ -1334,7 +1339,7 @@ front_cut :: proc(x: ^Front_Held) {
 }
 
 @(private)
-front_drain :: proc(x: ^Front_Held, now: i64) -> (drain: i64, queued: int, late: i64) {
+front_drain :: proc(x: ^Front_Held, now: i64) -> (drain: i64, queued: int, late: i64, live: int) {
 	sync.mutex_lock(&x.mutex)
 	defer sync.mutex_unlock(&x.mutex)
 	if x.gone || x.cut {
@@ -1342,11 +1347,22 @@ front_drain :: proc(x: ^Front_Held, now: i64) -> (drain: i64, queued: int, late:
 	}
 	queued = len(x.queue) - x.head + x.giving
 	late = max(now - x.since, 0)
+	live = x.live
 	if queued == 0 {
-		return 0, 0, late
+		return 0, 0, late, live
 	}
 	need := i64(f64(queued) * 1000 / max(front_rate_now(x, now), 1))
-	return max(need, late), queued, late
+	return max(need, late), queued, late, live
+}
+
+@(private)
+front_refill :: proc(h: ^Front_Held, now: i64) {
+	h.since, h.rated, h.rate = now, now, max(h.rate, FRONT_RATE_SEED)
+}
+
+@(private)
+front_weight :: proc(memory, connections, all_memory, all_connections: int) -> f64 {
+	return max(1, f64(memory) * f64(all_connections) / max(f64(connections) * f64(all_memory), 1))
 }
 
 @(private)
@@ -1368,39 +1384,51 @@ front_shed_all :: proc(spaces: ^Front_Spaces) {
 	async.mutex_lock(&spaces.mutex)
 	defer async.mutex_unlock(&spaces.mutex)
 	Group :: struct {
-		held:   int,
-		worst:  ^Front_Held,
+		connections, memory: int,
+	}
+	Seen :: struct {
+		x:      ^Front_Held,
 		drain:  i64,
 		queued: int,
 	}
 	groups := make(map[Client_Address]Group, runtime.heap_allocator())
 	defer delete(groups)
+	seen := make([dynamic]Seen, runtime.heap_allocator())
+	defer delete(seen)
 	for front_over(spaces) {
 		sync.atomic_add(&spaces.scans, 1)
 		now := front_now()
 		soonest := max(i64)
 		clear(&groups)
+		clear(&seen)
+		connections, memory := 0, 0
 		for x in spaces.holders {
-			drain, queued, late := front_drain(x, now)
-			if queued == 0 {
+			drain, queued, late, live := front_drain(x, now)
+			if live == 0 {
 				continue
 			}
 			g := groups[x.group]
-			g.held += queued
+			g.connections += 1
+			g.memory += live
+			groups[x.group] = g
+			connections += 1
+			memory += live
+			if queued == 0 {
+				continue
+			}
 			if queued > FRONT_HELD_LEAST || late >= FRONT_STOPPED_MS {
-				if g.worst == nil || drain > g.drain || drain == g.drain && queued > g.queued {
-					g.worst, g.drain, g.queued = x, drain, queued
-				}
+				append(&seen, Seen{x, drain, queued})
 			} else {
 				soonest = min(soonest, now + FRONT_STOPPED_MS - late)
 			}
-			groups[x.group] = g
 		}
 		worst: ^Front_Held
-		most := 0
-		for _, g in groups {
-			if g.worst != nil && (worst == nil || g.held > most) {
-				worst, most = g.worst, g.held
+		most, most_queued := 0.0, 0
+		for c in seen {
+			g := groups[c.x.group]
+			score := f64(c.drain) * front_weight(g.memory, g.connections, memory, connections)
+			if worst == nil || score > most || score == most && c.queued > most_queued {
+				worst, most, most_queued = c.x, score, c.queued
 			}
 		}
 		if worst == nil {
@@ -1523,20 +1551,20 @@ front_hold :: proc(engine, client: net.TCP_Socket, most: int, budget: ^Front_Bud
 		over, ended, failed := false, false, false
 		if !gone {
 			if len(h.queue) - h.head + h.giving == 0 {
-				t := front_now()
-				h.since, h.rated, h.rate = t, t, max(h.rate, FRONT_RATE_SEED)
+				front_refill(&h, front_now())
 			}
 			front_room(&h, 1, most)
 			append(&h.queue, one[0])
 			for taken := 1; taken < FRONT_TAKE_MOST; {
 				front_room(&h, FRONT_READ, most)
 				spare := ([^]byte)(raw_data(h.queue))[len(h.queue):cap(h.queue)]
-				m, took := front_take(engine, spare[:min(len(spare), FRONT_TAKE_MOST - taken)])
+				asked := min(len(spare), FRONT_TAKE_MOST - taken)
+				m, took := front_take(engine, spare[:asked])
 				non_zero_resize(&h.queue, len(h.queue) + m)
 				taken += m
 				ended ||= took == .Ended
 				failed ||= took == .Failed
-				if took != .Got {
+				if took != .Got || m < asked {
 					break
 				}
 			}
@@ -1657,20 +1685,33 @@ front_give :: proc(h: ^Front_Held) {
 		h.head += k
 		h.giving = k
 		front_fit(h)
-		if k == 0 && piece != nil {
-			delete(piece, runtime.heap_allocator())
-			piece = nil
-			h.piece = 0
-		}
 		front_settle(h)
 		closed := h.closed
+		kept := piece != nil || cap(h.queue) > 0
 		sync.mutex_unlock(&h.mutex)
 		if k == 0 {
 			if closed {
 				net.shutdown(h.client, .Send)
 				return
 			}
-			if _, err := async.chan_recv(h.wake); err != nil {
+			if !kept {
+				if _, err := async.chan_recv(h.wake); err != nil {
+					return
+				}
+				continue
+			}
+			rested := front_rest(h.wake)
+			if rested == .Timeout {
+				sync.mutex_lock(&h.mutex)
+				if h.head == len(h.queue) {
+					shrink(&h.queue, 0)
+					delete(piece, runtime.heap_allocator())
+					piece = nil
+					h.piece = 0
+					front_settle(h)
+				}
+				sync.mutex_unlock(&h.mutex)
+			} else if rested != .None {
 				return
 			}
 			continue
@@ -1697,12 +1738,19 @@ front_give :: proc(h: ^Front_Held) {
 }
 
 @(private)
+front_rest :: proc(wake: async.Chan(struct {})) -> async.Error {
+	async.timeout(FRONT_KEEP_MS * time.Millisecond)
+	_, err := async.chan_recv(wake)
+	return err
+}
+
+@(private)
 front_fit :: proc(h: ^Front_Held) {
 	if h.head == len(h.queue) {
 		clear(&h.queue)
 		h.head = 0
-		if cap(h.queue) > 0 && h.giving == 0 {
-			shrink(&h.queue, 0)
+		if cap(h.queue) > FRONT_QUEUE_KEPT && h.giving == 0 {
+			shrink(&h.queue, FRONT_QUEUE_KEPT)
 		}
 		return
 	}
