@@ -1,7 +1,7 @@
 import * as codec from "../src/codec.ts";
 import { Client } from "../src/client.ts";
 
-const ROSTER = 2, CELLS = 7, ACK = 8, ASK = 32, UNASK = 33, ANSWER = 34, FETCH = 35;
+const ROSTER = 2, WATCH = 3, UNWATCH = 4, CELLS = 7, ACK = 8, SYNCED = 10, ASK = 32, UNASK = 33, ANSWER = 34, FETCH = 35;
 export const KEY = "k".repeat(32);
 
 export interface Peer {
@@ -16,9 +16,14 @@ export interface Peer {
   entered: Set<string>;
   holding?: boolean;
   held: { seq: number; cells: Uint8Array }[];
+  answerWatches?: boolean;
+  partial?: boolean;
+  settled?: boolean;
+  watches: { id: number; lo: string; hi: string }[];
+  standing: Map<number, { id: number; lo: string; hi: string }>;
 }
 
-export function peer(random: (n: number) => Uint8Array, now: () => number, told = true): Peer {
+export function peer(random: (n: number) => Uint8Array, now: () => number, told = true, prompt = false): Peer {
   const self: Peer = {
     client: undefined as unknown as Client,
     receive: () => {},
@@ -30,13 +35,20 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
     said: new Map(),
     entered: new Set(),
     held: [],
+    watches: [],
+    standing: new Map(),
   };
   self.client = new Client({
     credential: "x",
     now,
     random,
     defer: (f) => void self.deferred.push(f),
-    after: () => () => {},
+    after: (_ms, f) => {
+      if (!prompt) return () => {};
+      let live = true;
+      self.deferred.push(() => void (live && f()));
+      return () => void (live = false);
+    },
     connect: (receive) => {
       self.receive = receive;
       let partial = new Uint8Array(0);
@@ -65,6 +77,14 @@ export function peer(random: (n: number) => Uint8Array, now: () => number, told 
               const cells = codec.rest(f).slice();
               if (self.holding) self.held.push({ seq, cells });
               else take(self, cells);
+            } else if (body[0] === WATCH) {
+              const id = codec.varint(f);
+              codec.u8(f);
+              const watch = { id, lo: codec.key(f), hi: codec.key(f) };
+              self.standing.set(id, watch);
+              if (self.answerWatches || self.partial) self.watches.push(watch);
+            } else if (body[0] === UNWATCH) {
+              self.standing.delete(codec.varint(f));
             } else if (body[0] === ASK || body[0] === FETCH) {
               const id = codec.varint(f);
               self.asked.set(id, parseQuestion(codec.rest(f)));
@@ -118,7 +138,43 @@ export function drain(p: Peer): void {
 
 export function run(p: Peer): void {
   do drain(p);
-  while (enter(p) || answer(p));
+  while (enter(p) || answer(p) || synced(p));
+}
+
+function saySynced(p: Peer, watch: { id: number; lo: string; hi: string }, flags: number): void {
+  const w = codec.writer();
+  codec.putU8(w, SYNCED);
+  codec.putVarint(w, watch.id);
+  codec.putU8(w, flags);
+  codec.putKey(w, watch.lo);
+  codec.putKey(w, watch.hi);
+  codec.putVarint(w, 0);
+  codec.putVarint(w, 0);
+  tell(p, codec.written(w));
+}
+
+export function liveRows(p: Peer): Uint8Array {
+  return rowsOf(p, [...p.rows.keys()].filter((id) => !p.dead.has(id)));
+}
+
+function synced(p: Peer): boolean {
+  if (p.watches.length === 0) return false;
+  const ws = p.watches;
+  p.watches = [];
+  const settled = p.answerWatches === true;
+  if (settled) p.settled = true;
+  for (const watch of ws) {
+    const cells = liveRows(p);
+    if (cells.length > 0) sendCells(p, cells);
+    saySynced(p, watch, settled ? 1 : 0);
+  }
+  return true;
+}
+
+export function resync(p: Peer, again: boolean): void {
+  if (again) for (const watch of p.standing.values()) saySynced(p, watch, 2);
+  p.watches.push(...p.standing.values());
+  run(p);
 }
 
 export function store(p: Peer, cells: Uint8Array): Set<string> {

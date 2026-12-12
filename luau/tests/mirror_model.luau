@@ -10,6 +10,7 @@ local m = zsp.mirror
 if require("@lune/process").env.ZSP_FAIL then
 	error("failing, as ZSP_FAIL asks")
 end
+math.randomseed(1)
 
 local CELLS, ROSTER, ASK, UNASK, ANSWER, FETCH, WATCH, ACK, SYNCED = 7, 2, 32, 33, 34, 35, 3, 8, 10
 local KEY = string.rep("k", 32)
@@ -23,6 +24,9 @@ type Peer = {
 	said: { [number]: string },
 	entered: { [string]: boolean },
 	watches: { any },
+	standing: { [number]: any },
+	relayed: boolean?,
+	partial: boolean?,
 }
 local store: (Peer, string) -> { [string]: boolean }
 local parse_question: (string) -> any
@@ -30,8 +34,8 @@ local parse_question: (string) -> any
 local clock = 1800000000
 local holding, answer_watches = false, false
 local held_writes: { { peer: Peer, seq: number, cells: string } } = {}
-local function peer(later: boolean?): (Peer, () -> ())
-	local self: Peer = { client = nil, receive = function() end, deferred = {}, out = {}, asked = {}, said = {}, entered = {}, watches = {} }
+local function peer(later: boolean?, prompt: boolean?): (Peer, () -> ())
+	local self: Peer = { client = nil, receive = function() end, deferred = {}, out = {}, asked = {}, said = {}, entered = {}, watches = {}, standing = {} }
 	self.client = zsp.connect({
 		credential = "x",
 		now = function(): number
@@ -47,8 +51,19 @@ local function peer(later: boolean?): (Peer, () -> ())
 		defer = function(f: () -> ())
 			table.insert(self.deferred, f)
 		end,
-		after = function(_: number, _f: () -> ())
-			return function() end
+		after = function(_: number, f: () -> ())
+			if not prompt then
+				return function() end
+			end
+			local live = true
+			table.insert(self.deferred, function()
+				if live then
+					f()
+				end
+			end)
+			return function()
+				live = false
+			end
 		end,
 		connect = function(receive: any, _closed: any)
 			self.receive = receive
@@ -70,11 +85,17 @@ local function peer(later: boolean?): (Peer, () -> ())
 									self.entered[id] = true
 								end
 							end
-						elseif kind == WATCH and answer_watches then
+						elseif kind == WATCH then
 							local f = codec.reader(string.sub(body, 2))
 							local id = codec.varint(f)
 							codec.u8(f)
-							table.insert(self.watches, { id = id, lo = codec.key(f), hi = codec.key(f) })
+							local watch = { id = id, lo = codec.key(f), hi = codec.key(f) }
+							self.standing[id] = watch
+							if answer_watches or self.relayed or self.partial then
+								table.insert(self.watches, watch)
+							end
+						elseif kind == 4 then
+							self.standing[codec.varint(codec.reader(string.sub(body, 2)))] = nil
 						elseif kind == ASK or kind == FETCH then
 							local f = codec.reader(string.sub(body, 2))
 							local id = codec.varint(f)
@@ -123,10 +144,13 @@ local function run(p: Peer)
 end
 
 type Held = { rows: { [string]: { [string]: string } }, dead: { [string]: string } }
+local settled_of: { [any]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 local nodes: { [Peer]: Held } = setmetatable({}, { __mode = "k" }) :: any
+local node_of: { [any]: Held } = setmetatable({}, { __mode = "k" }) :: any
 store = function(p: Peer, cells: string): { [string]: boolean }
 	local node = nodes[p] or { rows = {}, dead = {} }
 	nodes[p] = node
+	node_of[p.client] = node
 	local touched: { [string]: boolean } = {}
 	local r = codec.reader(cells)
 	local id = ""
@@ -206,36 +230,62 @@ local function hear(p: Peer, cells: string)
 	run(p)
 end
 
+local function say_synced(p: Peer, watch: any, flags: number)
+	local w = codec.writer()
+	codec.put_u8(w, SYNCED)
+	codec.put_varint(w, watch.id)
+	codec.put_u8(w, flags)
+	codec.put_key(w, watch.lo)
+	codec.put_key(w, watch.hi)
+	codec.put_varint(w, 0)
+	codec.put_varint(w, 0)
+	local framed = codec.writer()
+	codec.put_bytes(framed, codec.string(w))
+	p.receive(codec.string(framed))
+end
+
+local function live_rows(p: Peer): string
+	local node = nodes[p] or { rows = {}, dead = {} }
+	nodes[p] = node
+	local ids = {}
+	for id in node.rows do
+		if not node.dead[id] then
+			ids[id] = true
+		end
+	end
+	return rows_of(node, ids)
+end
+
 synced = function(p: Peer): boolean
 	if #p.watches == 0 then
 		return false
 	end
 	local ws = p.watches
 	p.watches = {}
-	local node = nodes[p] or { rows = {}, dead = {} }
-	nodes[p] = node
+	local settled = answer_watches or p.relayed == true
+	if settled then
+		settled_of[p.client] = true
+	end
 	for _, watch in ws do
-		local ids = {}
-		for id in node.rows do
-			ids[id] = true
-		end
-		local cells = rows_of(node, ids)
+		local cells = live_rows(p)
 		if #cells > 0 then
 			send_cells(p, cells)
 		end
-		local w = codec.writer()
-		codec.put_u8(w, SYNCED)
-		codec.put_varint(w, watch.id)
-		codec.put_u8(w, 1)
-		codec.put_key(w, watch.lo)
-		codec.put_key(w, watch.hi)
-		codec.put_varint(w, 0)
-		codec.put_varint(w, 0)
-		local framed = codec.writer()
-		codec.put_bytes(framed, codec.string(w))
-		p.receive(codec.string(framed))
+		say_synced(p, watch, if settled then 1 else 0)
 	end
 	return true
+end
+
+local function resync(p: Peer, again: boolean)
+	if again then
+		for _, watch in p.standing do
+			say_synced(p, watch, 2)
+		end
+	end
+	for _, watch in p.standing do
+		table.insert(p.watches, watch)
+	end
+	run(p)
 end
 
 local function ack(p: Peer, seq: number, refused: { number })
@@ -559,7 +609,7 @@ local function wheres(client: any): { [string]: any }
 					elseif w.kind == 2 then
 						w.present, w.key = string.byte(rest) ~= 0, string.sub(rest, 2)
 					elseif w.kind == 3 then
-						w.parent, w.marker, w.from, w.back = string.sub(rest, 1, 16), string.sub(rest, 17, 28), string.sub(rest, 29, 44), string.sub(rest, 45, 56)
+						w.parent, w.marker, w.from, w.back, w.size = string.sub(rest, 1, 16), string.sub(rest, 17, 28), string.sub(rest, 29, 44), string.sub(rest, 45, 56), #rest
 					end
 					return w
 				end)
@@ -572,7 +622,46 @@ local function wheres(client: any): { [string]: any }
 	return out
 end
 
-local function model(client: any, schema: any): any
+local function heard_of(client: any, id: string): boolean
+	local held = node_of[client]
+	local row = if held then held.rows[id] else nil
+	if not row then
+		return false
+	elseif held.dead[id] then
+		return true
+	end
+	for k in row do
+		if string.byte(k, 2) == 2 then
+			return true
+		end
+	end
+	return false
+end
+
+local function grounded(client: any, ws: { [string]: any }, id: string): boolean
+	local seen = { [id] = true }
+	local at = id
+	local tree = ws[id]
+	while true do
+		local w = ws[at]
+		if not w or w.kind ~= 3 or w.size ~= 56 or w.owner ~= tree.owner or w.field ~= tree.field then
+			return true
+		end
+		local p = w.parent
+		if p == ZERO or seen[p] then
+			return true
+		end
+		seen[p] = true
+		if not ws[p] then
+			return client.rows[p] ~= nil or heard_of(client, p) or settled_of[client] == true
+		end
+		at = p
+	end
+end
+
+local resolved_of: { [any]: { [string]: string } } = setmetatable({}, { __mode = "k" }) :: any
+local function model(client: any, schema: any, complete: boolean?): any
+	complete = complete or settled_of[client]
 	local ws = wheres(client)
 	local function row(id: string): any
 		local r = client.rows[id]
@@ -672,13 +761,37 @@ local function model(client: any, schema: any): any
 		else
 			local nodes, parent, marker = {}, {}, {}
 			for id, w in ws do
-				if w.owner == owner and w.field == field and w.kind == 3 and #w.back == 12 then
+				if w.owner == owner and w.field == field and w.kind == 3 and w.size == 56 then
 					nodes[id] = w
 					parent[id] = w.parent
 					marker[id] = w.marker
 				end
 			end
 			local undone = {}
+			local function gone(id: string): boolean
+				if id == ZERO or nodes[id] ~= nil then
+					return false
+				end
+				local r = client.rows[id]
+				if r and (r.dead == true or latest(r, 255) ~= nil) then
+					return true
+				end
+				return complete == true or heard_of(client, id)
+			end
+			local function undo(id: string)
+				local w = nodes[id]
+				if undone[id] or gone(w.from) then
+					parent[id], marker[id] = ZERO, ""
+				else
+					parent[id], marker[id] = w.from, if w.back == string.rep("\0", 12) then "" else w.back
+				end
+				undone[id] = true
+			end
+			for id in nodes do
+				if gone(parent[id]) then
+					undo(id)
+				end
+			end
 			local function loop(): { string }?
 				local ids = {}
 				for id in nodes do
@@ -710,10 +823,9 @@ local function model(client: any, schema: any): any
 						last = id
 					end
 				end
-				parent[last] = if undone[last] then ZERO else nodes[last].from
-				marker[last] = if undone[last] then "" else nodes[last].back
-				undone[last] = true
+				undo(last)
 			end
+			resolved_of[client] = table.clone(parent)
 			local function reaches(id: string): boolean
 				local n = 0
 				while id ~= ZERO do
@@ -935,6 +1047,29 @@ local function mutate(d: any)
 				else
 					table.insert(d.outline, math.random(1, #d.outline + 1), node)
 				end
+			elseif #all > 0 and r == 8 and math.random(3) > 1 then
+				local node = all[math.random(#all)]
+				for _, kid in table.clone(node.children or {}) do
+					take(d.outline, kid)
+					local rest = {}
+					collect = function(level: any)
+						for _, x in level do
+							if x ~= node then
+								table.insert(rest, x)
+							end
+							collect(x.children or {})
+						end
+					end
+					collect(d.outline)
+					if #rest > 0 and math.random(2) == 1 then
+						local into = rest[math.random(#rest)]
+						into.children = into.children or {}
+						table.insert(into.children, math.random(1, #into.children + 1), kid)
+					else
+						table.insert(d.outline, math.random(1, #d.outline + 1), kid)
+					end
+				end
+				take(d.outline, node)
 			elseif #all > 0 and r == 8 then
 				take(d.outline, all[math.random(#all)])
 			elseif #all > 0 and math.random(2) == 1 then
@@ -1395,6 +1530,919 @@ do
 	da.stop()
 end
 
+do
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	da.update(function(d)
+		table.insert(d.outline, node("n"))
+		table.insert(d.outline, node("m"))
+		table.insert(d.outline[1].children, node("x"))
+	end)
+	run(a)
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	local sa, sb = #a.out, #b.out
+	clock += 1
+	da.update(function(d)
+		local mm = table.remove(d.outline, 2)
+		table.insert(d.outline[1].children[1].children, mm)
+	end)
+	run(a)
+	clock += 1
+	db.update(function(d)
+		local x = table.remove(d.outline[1].children, 1)
+		table.insert(d.outline[2].children, x)
+	end)
+	run(b)
+	local moved = #b.out
+	clock += 1
+	db.update(function(d)
+		local n = table.remove(d.outline, 1)
+		table.insert(d.outline[1].children, n)
+	end)
+	run(b)
+	for k = sb + 1, moved do
+		hear(a, b.out[k])
+	end
+	clock += 1
+	local before = #a.out
+	da.update(function(d)
+		local n = d.outline[1]
+		assert(n.name == "n" and n.children[1].name == "x" and n.children[1].children[1].name == "m", `a sees {show(plain(d.outline))}`)
+		n.children[1].children[1].name = "m2"
+	end)
+	run(a)
+	assert(#a.out > before, "nothing was written")
+	for k = sa + 1, #a.out do
+		hear(b, a.out[k])
+	end
+	for k = moved + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	for _, p in { { a, da }, { b, db } } do
+		local count = 0
+		local function walk(level: any)
+			for _, n in level do
+				count += 1
+				walk(n.children)
+			end
+		end
+		walk(p[2].state().outline)
+		assert(equal(p[2].state(), model(p[1].client, Board)), "the mirror is not the model")
+		assert(count == 3, `{count} of 3 nodes are shown after a move made in a loop is undone: {show(p[2].state().outline)}`)
+	end
+	assert(equal(da.state(), db.state()), "the two differ")
+	da.stop()
+	db.stop()
+end
+
+do
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	da.update(function(d)
+		table.insert(d.outline, node("p"))
+		table.insert(d.outline, node("z"))
+		table.insert(d.outline[1].children, node("x"))
+		table.insert(d.outline[2].children, node("y"))
+	end)
+	run(a)
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	local sa, sb = #a.out, #b.out
+	clock += 1
+	db.update(function(d)
+		local z = table.remove(d.outline, 2)
+		table.insert(d.outline[1].children[1].children, z)
+	end)
+	run(b)
+	clock += 1
+	da.update(function(d)
+		local x = table.remove(d.outline[1].children, 1)
+		table.insert(d.outline[2].children[1].children, x)
+	end)
+	run(a)
+	clock += 1
+	da.update(function(d)
+		assert(d.outline[1].name == "p" and #d.outline[1].children == 0, `a sees {show(plain(d.outline))}`)
+		table.remove(d.outline, 1)
+	end)
+	run(a)
+	for k = sa + 1, #a.out do
+		hear(b, a.out[k])
+	end
+	for k = sb + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	local function names(level: any, into: { string }): { string }
+		for _, x in level do
+			table.insert(into, x.name)
+			names(x.children, into)
+		end
+		return into
+	end
+	for round = 1, 2 do
+		for _, p in { { a, da }, { b, db } } do
+			local shown = table.concat(names(p[2].state().outline, {}), " ")
+			assert(equal(p[2].state(), model(p[1].client, Board)), "the mirror is not the model")
+			assert(shown == "x z y", `{shown} is shown, not x z y, after a loop undone back to a node deleted: round {round}`)
+		end
+		local before = #a.out
+		da.update(function() end)
+		run(a)
+		for k = before + 1, #a.out do
+			hear(b, a.out[k])
+		end
+	end
+	da.stop()
+	db.stop()
+end
+
+for _, case in { "delete", "rename" } do
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	da.update(function(d)
+		table.insert(d.outline, node("q"))
+		if case == "delete" then
+			table.insert(d.outline[1].children, node("x"))
+		else
+			table.insert(d.outline, 1, node("x"))
+		end
+	end)
+	run(a)
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	local sa, sb = #a.out, #b.out
+	clock += 1
+	da.update(function(d)
+		table.insert(d.outline, node("p"))
+	end)
+	run(a)
+	local made = #a.out
+	clock += 1
+	da.update(function(d)
+		local x = if case == "delete" then table.remove(d.outline[1].children, 1) else table.remove(d.outline, 1)
+		table.insert(d.outline[#d.outline].children, x)
+	end)
+	run(a)
+	for k = made + 1, #a.out do
+		hear(b, a.out[k])
+	end
+	clock += 1
+	db.update(function(d)
+		local names = {}
+		for _, n in d.outline do
+			table.insert(names, n.name)
+		end
+		assert(table.concat(names, " ") == "q" and #d.outline[1].children == 0, `b sees {show(plain(d.outline))} while p is on its way`)
+		for k, n in d.outline do
+			if n.name == "q" then
+				if case == "delete" then
+					table.remove(d.outline, k)
+				else
+					n.name = "q2"
+				end
+				break
+			end
+		end
+	end)
+	run(b)
+	for k = sa + 1, made do
+		hear(b, a.out[k])
+	end
+	for k = sb + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	local function names(level: any, into: { string }): { string }
+		for _, x in level do
+			table.insert(into, x.name)
+			names(x.children, into)
+		end
+		return into
+	end
+	local want = if case == "delete" then "p x" else "q2 p x"
+	for _, p in { { a, da }, { b, db } } do
+		local shown = table.concat(names(p[2].state().outline, {}), " ")
+		assert(equal(p[2].state(), model(p[1].client, Board)), "the mirror is not the model")
+		assert(shown == want, `{shown} is shown, not {want}, after a move into a node on its way, then a {case}`)
+	end
+	da.stop()
+	db.stop()
+end
+
+do
+	local a, r = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da = m.open(a.client, doc)
+	run(a)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	da.update(function(d)
+		table.insert(d.outline, node("q"))
+		table.insert(d.outline[1].children, node("x"))
+	end)
+	run(a)
+	local first = #a.out
+	clock += 1
+	da.update(function(d)
+		table.insert(d.outline, node("p"))
+	end)
+	run(a)
+	local made = #a.out
+	clock += 1
+	da.update(function(d)
+		table.insert(d.outline[2].children, table.remove(d.outline[1].children, 1))
+	end)
+	run(a)
+	for k = 1, first do
+		hear(r, a.out[k])
+	end
+	for k = made + 1, #a.out do
+		hear(r, a.out[k])
+	end
+	local got: any = nil
+	local asked = m.ask(r.client, doc, { "outline" }, { order = { "name" }, limit = 1000 }, function(x)
+		got = x
+	end)
+	run(r)
+	local function names(): string
+		local out = {}
+		for _, x in got.rows do
+			table.insert(out, x.name .. "(" .. #x.children .. ")")
+		end
+		return table.concat(out, " ")
+	end
+	assert(got.status == "ready" and names() == "q(1) x(0)", `one asking sees {names()} while p is on its way to what it asks: {got.status}`)
+	for k = first + 1, made do
+		hear(r, a.out[k])
+	end
+	run(r)
+	assert(names() == "p(1) q(0) x(0)", `one asking sees {names()} once p has come`)
+	asked.stop()
+	da.stop()
+end
+
+for _, watching in { true, false } do
+	local a, r = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, dz = m.open(a.client, doc), m.open(a.client, { scope = 1, name = "another", schema = Board })
+	run(a)
+	da.update(function(d)
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local mine = #a.out
+	dz.update(function(d)
+		table.insert(d.outline, { name = "z", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local x, z, at
+	for id, w in wheres(a.client) do
+		if w.kind == 3 and w.owner == derive("") then
+			x, at = id, w.marker
+		elseif w.kind == 3 then
+			z = id
+		end
+	end
+	for k = 1, mine do
+		hear(r, a.out[k])
+	end
+	local dr = m.open(r.client, doc)
+	local dy = if watching then m.open(r.client, { scope = 1, name = "another", schema = Board }) else nil
+	run(r)
+	clock += 1
+	local where = codec.writer()
+	codec.put(where, derive(""))
+	codec.put_bytes(where, "outline")
+	codec.put_u8(where, 3)
+	codec.put(where, z .. at .. ZERO .. string.rep("\0", 12))
+	local w = codec.writer()
+	codec.put_u8(w, 3)
+	codec.put(w, x)
+	codec.put_u8(w, 255)
+	codec.put(w, string.pack(">I4I2I2", math.floor(clock * 1000) // 65536, math.floor(clock * 1000) % 65536, 1) .. string.rep("\1", 8))
+	codec.put_bytes(w, codec.string(where))
+	hear(r, codec.string(w))
+	run(r)
+	assert(#dr.state().outline == 0, "x waits for z")
+	for k = mine + 1, #a.out do
+		hear(r, a.out[k])
+	end
+	run(r)
+	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model: {where_differ(dr.state(), model(r.client, Board), "")} {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
+	assert(#dr.state().outline == 1 and dr.state().outline[1].name == "x", `x is back once z turns out to be in another document, watching it: {watching}`)
+	if dy then
+		dy.stop()
+	end
+	run(r)
+	dr.update(function(d)
+		d.outline[1].name = "y"
+	end)
+	run(r)
+	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model once z's document is closed: {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
+	assert(#dr.state().outline == 1 and dr.state().outline[1].name == "y", "x stays once z's document is closed")
+	da.stop()
+	dz.stop()
+	dr.stop()
+end
+
+do
+	local a, r = peer(), peer(nil, true)
+	r.partial = true
+	local doc = { scope = 1, name = document, schema = Board }
+	local another = { scope = 1, name = "another", schema = Board }
+	local da, dz = m.open(a.client, doc), m.open(a.client, another)
+	run(a)
+	da.update(function(d)
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	dz.update(function(d)
+		table.insert(d.outline, { name = "z", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local x, z, at
+	for id, w in wheres(a.client) do
+		if w.kind == 3 and w.owner == derive("") then
+			x, at = id, w.marker
+		elseif w.kind == 3 then
+			z = id
+		end
+	end
+	local dr, dy = m.open(r.client, doc), m.open(r.client, another)
+	run(r)
+	for _, cells in a.out do
+		hear(r, cells)
+	end
+	clock += 1
+	local where = codec.writer()
+	codec.put(where, derive(""))
+	codec.put_bytes(where, "outline")
+	codec.put_u8(where, 3)
+	codec.put(where, z .. at .. ZERO .. string.rep("\0", 12))
+	local w = codec.writer()
+	codec.put_u8(w, 3)
+	codec.put(w, x)
+	codec.put_u8(w, 255)
+	codec.put(w, string.pack(">I4I2I2", math.floor(clock * 1000) // 65536, math.floor(clock * 1000) % 65536, 1) .. string.rep("\1", 8))
+	codec.put_bytes(w, codec.string(where))
+	hear(r, codec.string(w))
+	run(r)
+	local function names(): string
+		local out = {}
+		for _, n in dr.state().outline do
+			table.insert(out, n.name)
+		end
+		return table.concat(out, " ")
+	end
+	assert(names() == "x", `x is back, z being in another document: {names()}`)
+	holding = true
+	dy.update(function(d)
+		table.remove(d.outline, 1)
+	end)
+	run(r)
+	holding = false
+	local seqs = {}
+	for _, h in held_writes do
+		table.insert(seqs, h.seq)
+	end
+	held_writes = {}
+	assert(#seqs > 0 and #dy.state().outline == 0, "r deletes z")
+	ack(r, seqs[#seqs], seqs)
+	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model once r's delete of z is refused: {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
+	assert(names() == "x", `x stays back once r's delete of z is refused: {names()}`)
+	dy.stop()
+	run(r)
+	assert(r.client.rows[z] == nil, "z is let go of once its document is closed")
+	local since = #a.out
+	da.update(function(d)
+		table.insert(d.outline, { name = "y", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	for k = since + 1, #a.out do
+		hear(r, a.out[k])
+	end
+	run(r)
+	assert(equal(dr.state(), model(r.client, Board)), `the mirror is not the model once z is let go of: {show(dr.state().outline)} {show(model(r.client, Board).outline)}`)
+	assert(names() == "y x", `x stays back once z is let go of: {names()}`)
+	da.stop()
+	dz.stop()
+	dr.stop()
+end
+
+do
+	local a = peer()
+	local b, greet = peer(true)
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	greet()
+	run(b)
+	da.update(function(d)
+		table.insert(d.outline, { name = "q", children = {}, marks = {}, look = {} })
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local made = #a.out
+	da.update(function(d)
+		table.insert(d.outline, { name = "p", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	local skip = #a.out
+	da.update(function(d)
+		table.insert(d.outline[3].children, table.remove(d.outline, 2))
+	end)
+	run(a)
+	for k = 1, #a.out do
+		if k <= made or k > skip then
+			hear(b, a.out[k])
+		end
+	end
+	local out = {}
+	for _, n in db.state().outline do
+		table.insert(out, n.name)
+	end
+	assert(equal(db.state(), model(b.client, Board)), `the mirror is not the model on a device that opened the document before it was connected: {show(db.state().outline)}`)
+	assert(table.concat(out, " ") == "q", `x waits for p on a device that opened the document before it was connected: {table.concat(out, " ")}`)
+	da.stop()
+	db.stop()
+end
+
+for run_of = 1, 4 do
+	local confirmed, split = run_of % 2 == 0, run_of > 2
+	answer_watches = confirmed
+	local a, b = peer(), peer()
+	local da, db = m.open(a.client, { scope = 1, name = document, schema = Board }), m.open(b.client, { scope = 1, name = document, schema = Board })
+	local da2 = m.open(a.client, { scope = 1, name = document, schema = Board })
+	run(a)
+	run(b)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	local function names(): string
+		local out = {}
+		for _, n in da.state().outline do
+			local kids = {}
+			for _, k in n.children do
+				table.insert(kids, k.name)
+			end
+			table.insert(out, n.name .. "(" .. table.concat(kids, " ") .. ")")
+		end
+		return table.concat(out, " ")
+	end
+	da.update(function(d)
+		table.insert(d.outline, node("q"))
+		table.insert(d.outline, node("x"))
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	holding = true
+	da.update(function(d)
+		table.insert(d.outline, node("p"))
+	end)
+	run(a)
+	da.update(function(d)
+		table.insert(d.outline[3].children, table.remove(d.outline, 2))
+	end)
+	run(a)
+	da.update(function(d)
+		table.remove(d.outline, 2)
+	end)
+	run(a)
+	holding = false
+	local w1, w2, w3 = held_writes[1], held_writes[2], held_writes[3]
+	held_writes = {}
+	assert(w1 and w2 and w3 and names() == "q()", "three writes")
+	local first: { [string]: number } = {}
+	if split then
+		ack(a, w1.seq, { w1.seq })
+		run(a)
+		first = table.clone(a.client.taken_back)
+	end
+	table.insert(a.out, w2.cells)
+	for id in store(a, w2.cells) do
+		a.entered[id] = true
+	end
+	ack(a, w3.seq, if split then { w3.seq } else { w1.seq, w3.seq })
+	run(a)
+	local again = 0
+	for id, n in first do
+		if a.client.taken_back[id] ~= nil and a.client.taken_back[id] ~= n then
+			again += 1
+		end
+	end
+	assert(not split or again > 0, "a row taken back twice is marked with each take-back's own number")
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's making and deleting are refused ({run_of}): {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(equal(da2.state(), da.state()), `a second mirror of the document is not the first once p's making and deleting are refused: {show(da2.state().outline)} {show(da.state().outline)}`)
+	if confirmed then
+		assert(names() == "q() x()", `x is back once p turns out never to have been made: {names()}`)
+	else
+		assert(names() == "q()", `x waits for p, which may yet come: {names()}`)
+	end
+	local da3 = m.open(a.client, { scope = 1, name = document, schema = Board })
+	run(a)
+	assert(equal(da3.state(), da.state()), `a mirror opened once p's making and deleting are refused is not the first: {show(da3.state().outline)} {show(da.state().outline)}`)
+	da3.stop()
+	da2.update(function(d)
+		table.insert(d.outline, node("y"))
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once a write follows: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(equal(da2.state(), da.state()), `a second mirror of the document is not the first once a write follows: {show(da2.state().outline)} {show(da.state().outline)}`)
+	if confirmed then
+		assert(names() == "q() x() y()", `x stays back after a write: {names()}`)
+	else
+		assert(names() == "q() y()", `x still waits after a write through the second mirror: {names()}`)
+	end
+	local since = #b.out
+	clock += 1
+	db.update(function(d)
+		local q, x
+		for k, n in d.outline do
+			if n.name == "q" then
+				q = n
+			elseif n.name == "x" then
+				x = k
+			end
+		end
+		assert(q and x and #d.outline == 2, `b sees q and x: {#d.outline}`)
+		table.insert(q.children, table.remove(d.outline, x))
+	end)
+	run(b)
+	ack(b, b.client.seq, {})
+	for k = since + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	run(a)
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once x is moved again: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(equal(da2.state(), da.state()), `a second mirror of the document is not the first once x is moved again: {show(da2.state().outline)} {show(da.state().outline)}`)
+	assert(names() == "q(x) y()", `x shows once moved into q: {names()}`)
+	da.stop()
+	da2.stop()
+	db.stop()
+	answer_watches = false
+end
+
+do
+	local a, b, c = peer(), peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db, dc = m.open(a.client, doc), m.open(b.client, doc), m.open(c.client, doc)
+	run(a)
+	run(b)
+	run(c)
+	da.update(function(d)
+		table.insert(d.outline, { name = "p", children = {}, marks = {}, look = {} })
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	for _, cells in a.out do
+		hear(b, cells)
+		hear(c, cells)
+	end
+	dc.update(function(d)
+		table.insert(d.outline[1].children, table.remove(d.outline, 2))
+	end)
+	run(c)
+	ack(c, c.client.seq, {})
+	db.update(function(d)
+		table.remove(d.outline, 1)
+	end)
+	run(b)
+	ack(b, b.client.seq, {})
+	holding = true
+	da.update(function(d)
+		d.outline[1].name = "q"
+	end)
+	run(a)
+	da.update(function(d)
+		d.outline[1].name = "r"
+	end)
+	run(a)
+	holding = false
+	local w1, w2 = held_writes[1], held_writes[2]
+	held_writes = {}
+	assert(w1 and w2, "two writes")
+	for _, cells in b.out do
+		hear(a, cells)
+	end
+	ack(a, w1.seq, { w1.seq })
+	for _, cells in c.out do
+		hear(a, cells)
+	end
+	run(a)
+	table.insert(a.out, w2.cells)
+	for id in store(a, w2.cells) do
+		a.entered[id] = true
+	end
+	ack(a, w2.seq, {})
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once p's renaming is refused and its deleting is not: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(#da.state().outline == 1 and da.state().outline[1].name == "x", `x is back from p, which was deleted: {show(da.state().outline)}`)
+	da.stop()
+	db.stop()
+	dc.stop()
+end
+
+for run_of = 1, 8 do
+	local confirmed, early, hold, quiet = run_of % 2 == 0, run_of == 3 or run_of == 4, run_of == 5 or run_of == 6, run_of > 6
+	local a, b, c = peer(), peer(), peer()
+	for _, x in { a, b, c } do
+		x.relayed, x.partial = confirmed, true
+	end
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db, dc = m.open(a.client, doc), m.open(b.client, doc), m.open(c.client, doc)
+	run(a)
+	run(b)
+	run(c)
+	da.update(function(d)
+		table.insert(d.outline, { name = "p", children = {}, marks = {}, look = {} })
+		table.insert(d.outline, { name = "x", children = {}, marks = {}, look = {} })
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	for _, cells in a.out do
+		hear(b, cells)
+		hear(c, cells)
+	end
+	local p = da.state().outline[1].id
+	local editor = if hold then a.client:text(p, zsp.text(17)) else nil
+	local sb, sc = #b.out, #c.out
+	clock += 1
+	dc.update(function(d)
+		table.insert(d.outline[1].children, table.remove(d.outline, 2))
+	end)
+	run(c)
+	ack(c, c.client.seq, {})
+	if early then
+		for k = sc + 1, #c.out do
+			hear(a, c.out[k])
+		end
+		sc = #c.out
+		run(a)
+		assert(#da.state().outline == 1 and #da.state().outline[1].children == 1, `a sees x in p: {show(da.state().outline)}`)
+	end
+	holding = not quiet
+	if early then
+		da.update(function(d)
+			table.insert(d.outline, { name = "p2", children = {}, marks = {}, look = {} })
+		end)
+		run(a)
+		da.update(function(d)
+			table.insert(d.outline[2].children, table.remove(d.outline, 1))
+		end)
+		run(a)
+		da.update(function(d)
+			table.remove(d.outline, 1)
+		end)
+		run(a)
+	elseif not quiet then
+		da.update(function(d)
+			table.remove(d.outline, 1)
+		end)
+		run(a)
+	end
+	holding = false
+	local held = held_writes
+	held_writes = {}
+	assert(#held == if early then 3 elseif quiet then 0 else 1, "the writes held")
+	local refused = {}
+	for _, h in held do
+		table.insert(refused, h.seq)
+	end
+	clock += 1
+	db.update(function(d)
+		table.remove(d.outline, 1)
+	end)
+	run(b)
+	ack(b, b.client.seq, {})
+	for k = sb + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	if not quiet then
+		ack(a, held[#held].seq, refused)
+	end
+	for k = sc + 1, #c.out do
+		hear(a, c.out[k])
+	end
+	run(a)
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once a's delete of p is refused and b's is not: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(#da.state().outline == 1 and da.state().outline[1].name == "x", `x is back from p, which b deleted: {show(da.state().outline)}`)
+	holding = true
+	a.client:write(1, function(change)
+		change.delete(p)
+	end)
+	run(a)
+	holding = false
+	local again = held_writes
+	held_writes = {}
+	assert(#again == 1, "a deletes p by its id once p is dead")
+	ack(a, again[1].seq, { again[1].seq })
+	run(a)
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once a's delete of p, already dead, is refused: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(#da.state().outline == 1 and da.state().outline[1].name == "x", `x stays back once a's delete of p, already dead, is refused: {show(da.state().outline)}`)
+	if editor then
+		assert(a.client.rows[p] and a.client.rows[p].dead, "p, held, stays dead once a's delete of it is refused")
+		editor.close()
+	end
+	da.stop()
+	db.stop()
+	dc.stop()
+end
+
+do
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local function names(d: any): string
+		local out = {}
+		for _, n in d.state().outline do
+			local kids = {}
+			for _, k in n.children do
+				table.insert(kids, k.name)
+			end
+			table.insert(out, n.name .. "(" .. table.concat(kids, " ") .. ")")
+		end
+		return table.concat(out, " ")
+	end
+	da.update(function(d)
+		for _, name in { "q", "p", "x" } do
+			table.insert(d.outline, { name = name, children = {}, marks = {}, look = {} })
+		end
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	local sa, sb = #a.out, #b.out
+	clock += 1
+	db.update(function(d)
+		table.insert(d.outline[2].children, table.remove(d.outline, 3))
+	end)
+	run(b)
+	ack(b, b.client.seq, {})
+	da.update(function(d)
+		table.remove(d.outline, 2)
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	for k = sb + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	for k = sa + 1, #a.out do
+		hear(b, a.out[k])
+	end
+	assert(names(da) == "q() x()" and names(db) == "q() x()", `both show x back at the top: {names(da)}, {names(db)}`)
+	local c = peer()
+	c.relayed = true
+	local node = nodes[a]
+	local live = {}
+	for id in node.rows do
+		if not node.dead[id] then
+			live[id] = true
+		end
+	end
+	store(c, rows_of(node, live))
+	local dc = m.open(c.client, doc)
+	run(c)
+	assert(equal(dc.state(), model(c.client, Board)), `the mirror is not the model on a device that came late: {show(dc.state().outline)} {show(model(c.client, Board).outline)}`)
+	assert(names(dc) == "q() x()", `a device that came after p was deleted shows x: {names(dc)}`)
+	dc.update(function(d)
+		table.insert(d.outline, { name = "y", children = {}, marks = {}, look = {} })
+	end)
+	run(c)
+	ack(c, c.client.seq, {})
+	assert(names(dc) == "q() x() y()", `x stays after the late device writes: {names(dc)}`)
+	da.stop()
+	db.stop()
+	dc.stop()
+end
+
+for attempt = 1, 8 do
+	math.randomseed(attempt)
+	local a, b = peer(), peer()
+	local doc = { scope = 1, name = document, schema = Board }
+	local da, db = m.open(a.client, doc), m.open(b.client, doc)
+	run(a)
+	run(b)
+	local function node(name: string): any
+		return { name = name, children = {}, marks = {}, look = {} }
+	end
+	local function names(): string
+		local out = {}
+		local function walk(level: any): string
+			local parts = {}
+			for _, n in level do
+				table.insert(parts, n.name .. "(" .. walk(n.children) .. ")")
+			end
+			return table.concat(parts, " ")
+		end
+		table.insert(out, walk(da.state().outline))
+		return table.concat(out, "")
+	end
+	local function find(level: any, name: string): any
+		for k, n in level do
+			if n.name == name then
+				return n, k, level
+			end
+			local f, fk, fl = find(n.children, name)
+			if f then
+				return f, fk, fl
+			end
+		end
+		return nil
+	end
+	da.update(function(d)
+		for _, name in { "q", "x", "y" } do
+			table.insert(d.outline, node(name))
+		end
+	end)
+	run(a)
+	ack(a, a.client.seq, {})
+	for _, cells in a.out do
+		hear(b, cells)
+	end
+	local sb = #b.out
+	clock += 1
+	db.update(function(d)
+		local y = find(d.outline, "y")
+		local _, k, level = find(d.outline, "x")
+		table.insert(y.children, table.remove(level, k))
+	end)
+	run(b)
+	ack(b, b.client.seq, {})
+	clock += 1
+	holding = true
+	da.update(function(d)
+		table.insert(d.outline, node("t"))
+	end)
+	run(a)
+	da.update(function(d)
+		local t = find(d.outline, "t")
+		local _, k, level = find(d.outline, "y")
+		table.insert(t.children, table.remove(level, k))
+	end)
+	run(a)
+	da.update(function(d)
+		local x = find(d.outline, "x")
+		local _, k, level = find(d.outline, "y")
+		table.insert(x.children, table.remove(level, k))
+	end)
+	run(a)
+	da.update(function(d)
+		local _, k, level = find(d.outline, "t")
+		table.remove(level, k)
+	end)
+	run(a)
+	holding = false
+	local w1, w2, w3, w4 = held_writes[1], held_writes[2], held_writes[3], held_writes[4]
+	held_writes = {}
+	assert(w1 and w2 and w3 and w4 and names() == "q() x(y())", `four writes: {names()}`)
+	for k = sb + 1, #b.out do
+		hear(a, b.out[k])
+	end
+	assert(names() == "q() y(x())", `the loop is undone back to t, which a deleted: {names()}`)
+	for _, w in { w2, w3 } do
+		table.insert(a.out, w.cells)
+		for id in store(a, w.cells) do
+			a.entered[id] = true
+		end
+	end
+	ack(a, w4.seq, { w1.seq, w4.seq })
+	assert(equal(da.state(), model(a.client, Board)), `the mirror is not the model once t's making and deleting are refused: {show(da.state().outline)} {show(model(a.client, Board).outline)}`)
+	assert(names() == "q()", `y waits for t, which was never made, and x with it: {names()}`)
+	da.stop()
+	db.stop()
+end
+
 local failures = 0
 local SEEDS = tonumber(require("@lune/process").args[1] or "") or 60
 if require("@lune/process").args[2] == "plain" then
@@ -1408,6 +2456,8 @@ local ok, why = xpcall(function()
 		math.randomseed(seed)
 		clock, hostile_clock = 1800000000, 0
 		local n = 2 + seed % 2
+		local linked: { [number]: number } = {}
+		local join = math.random(1, 40)
 		local peers, docs, others = {}, {}, {}
 		for i = 1, n do
 			peers[i] = peer()
@@ -1419,7 +2469,35 @@ local ok, why = xpcall(function()
 		for i = 1, n do
 			heard[i] = {}
 		end
+		local shown_nodes: { [string]: boolean } = {}
+		local deleted: { [string]: boolean } = {}
+		local function node_ids(level: any, into: { [string]: boolean }): { [string]: boolean }
+			for _, x in level or {} do
+				if type(x) == "table" then
+					if x.id then
+						into[x.id] = true
+					end
+					node_ids(x.children, into)
+				end
+			end
+			return into
+		end
+		local function kept(what: string)
+			for j = 1, n do
+				node_ids(docs[j].state().outline, shown_nodes)
+			end
+			for j = 1, n do
+				for id in shown_nodes do
+					local row = peers[j].client.rows[id]
+					if row and row.dead and not deleted[id] then
+						failures += 1
+						error(`seed {seed}, client {j}, {what}: a node nobody deleted is deleted`)
+					end
+				end
+			end
+		end
 		local function check(i: number, what: string)
+			kept(what)
 			local want = model(peers[i].client, Board)
 			if not equal(docs[i].state(), want) then
 				failures += 1
@@ -1434,7 +2512,7 @@ local ok, why = xpcall(function()
 			end
 		end
 		local function check_ask(i: number, what: string, asker: Peer?)
-			local want = model(peers[i].client, Board)
+			local want = model(peers[i].client, Board, true)
 			local by = asker or peers[i]
 			local q = zsp.where
 			local root = derive("")
@@ -1606,6 +2684,22 @@ local ok, why = xpcall(function()
 		end
 		for step = 1, 30 do
 			clock += math.random() * 3
+			if step == join then
+				local relay: any = { client = {} }
+				for _, cells in log do
+					store(relay, cells)
+				end
+				n += 1
+				peers[n] = peer()
+				peers[n].relayed = true
+				store(peers[n], live_rows(relay))
+				docs[n] = m.open(peers[n].client, { scope = 1, name = "board", schema = Board })
+				others[n] = m.open(peers[n].client, { scope = 1, name = "another", schema = Board })
+				heard[n] = {}
+				linked[n] = #log
+				run(peers[n])
+				check(n, `step {step}, joining late`)
+			end
 			for i = 1, n do
 				if math.random(3) > 1 then
 					local before = #peers[i].out
@@ -1614,12 +2708,59 @@ local ok, why = xpcall(function()
 						run(peers[i])
 					end
 					local draft: any = nil
+					local had = node_ids(docs[i].state().outline, {})
+					model(peers[i].client, Board)
+					local under = resolved_of[peers[i].client] or {}
+					local ws0 = wheres(peers[i].client)
+					local blind: { [string]: string } = {}
+					local unseen: { [string]: boolean } = {}
+					for id, w in ws0 do
+						if w.kind == 3 and w.field == "outline" and w.owner == derive("") then
+							if not grounded(peers[i].client, ws0, id) then
+								blind[id] = w.stamp
+							end
+							if not had[id] and (ws0[w.parent] == nil or ws0[w.from] == nil) then
+								unseen[id] = true
+							end
+						end
+					end
+					local function without(level: any): any
+						local out = {}
+						for _, x in level do
+							if not unseen[x.id] then
+								local c = table.clone(x)
+								c.children = without(x.children)
+								table.insert(out, c)
+							end
+						end
+						return out
+					end
 					docs[i].update(function(d)
 						mutate(d)
 						draft = plain(d)
 					end)
+					local has = node_ids(draft.outline, {})
+					for id in under do
+						local at, k = id, 0
+						while at ~= ZERO and at ~= nil and k <= 10000 do
+							if had[at] and not has[at] and (at == id or not has[id]) then
+								deleted[id] = true
+								break
+							end
+							at, k = under[at], k + 1
+						end
+					end
 					drain(peers[i])
-					if not equal(docs[i].state(), draft, false) then
+					local ws_after = wheres(peers[i].client)
+					for id in unseen do
+						local w = ws0[id]
+						if not (ws0[w.parent] == nil and ws_after[w.parent] ~= nil) and not (ws0[w.from] == nil and ws_after[w.from] ~= nil) then
+							unseen[id] = nil
+						end
+					end
+					local read = table.clone(docs[i].state())
+					read.outline = without(read.outline)
+					if not equal(read, draft, false) then
 						failures += 1
 						local function strip(v: any): any
 							if type(v) ~= "table" then
@@ -1637,6 +2778,13 @@ local ok, why = xpcall(function()
 											error(`seed {seed} step {step}, client {i}: what was set is not what is read\n  set  {show(draft)}\n  read {show(docs[i].state())}`)
 					end
 					run(peers[i])
+					local ws1 = wheres(peers[i].client)
+					for id, stamp in blind do
+						if not ws1[id] or ws1[id].stamp ~= stamp then
+							failures += 1
+							error(`seed {seed} step {step}, client {i}: a write moved or deleted a node whose parent it did not hold`)
+						end
+					end
 					check(i, `step {step}, after writing`)
 				if math.random(3) == 1 then
 					check_ask(i, `step {step}, after writing`)
@@ -1650,12 +2798,24 @@ local ok, why = xpcall(function()
 				table.insert(log, hostile(peers[1].client))
 			end
 			for i = 1, n do
-				for _ = 1, math.random(0, 4) do
-					if #log > 0 then
-						local k = math.random(#log)
+				if linked[i] then
+					for k = linked[i] + 1, #log do
 						hear(peers[i], log[k])
 						heard[i][k] = true
-						check(i, `step {step}, after hearing`)
+					end
+					linked[i] = #log
+					if math.random(6) == 1 then
+						resync(peers[i], true)
+					end
+					check(i, `step {step}, after hearing through the relay`)
+				else
+					for _ = 1, math.random(0, 4) do
+						if #log > 0 then
+							local k = math.random(#log)
+							hear(peers[i], log[k])
+							heard[i][k] = true
+							check(i, `step {step}, after hearing`)
+						end
 					end
 				end
 			end
@@ -1674,6 +2834,11 @@ local ok, why = xpcall(function()
 			end
 			check(i, "at the end")
 			check_ask(i, "at the end")
+			if not linked[i] then
+				peers[i].relayed = true
+				resync(peers[i], false)
+				check(i, "at the end, once the relay has confirmed it")
+			end
 		end
 		if seed % 3 ~= 0 then
 			local before = {}
@@ -1768,11 +2933,13 @@ local function refused_world(seed: number)
 	now = seed
 	math.randomseed(seed)
 	clock, hostile_clock = 1800000000, 0
-	answer_watches = true
-	local peers, docs = {}, {}
+	local peers, docs, twins = {}, {}, {}
 	for i = 1, 2 do
 		peers[i] = peer()
+		peers[i].relayed = math.random(2) == 1
+		peers[i].partial = true
 		docs[i] = m.open(peers[i].client, { scope = 1, name = "board", schema = Board })
+		twins[i] = m.open(peers[i].client, { scope = 1, name = "board", schema = Board })
 		run(peers[i])
 	end
 	local function check(i: number, what: string)
@@ -1781,16 +2948,54 @@ local function refused_world(seed: number)
 			failures += 1
 			error(`seed {seed} (refused), client {i}, {what}: {where_differ(docs[i].state(), want, "")}`)
 		end
+		if not equal(twins[i].state(), docs[i].state()) then
+			failures += 1
+			error(`seed {seed} (refused), client {i}, {what}: the second mirror differs: {where_differ(twins[i].state(), docs[i].state(), "")}`)
+		end
 	end
 	local delivered = { 0, 0 }
 	for step = 1, 30 do
 		clock += 1
 		local i = math.random(2)
-		local p, d = peers[i], docs[i]
+		local p, d = peers[i], if math.random(2) == 1 then docs[i] else twins[i]
 		if math.random(3) == 1 then
 			holding = true
-			for _ = 1, math.random(1, 3) do
-				d.update(mutate)
+			local made = math.random(3) == 1 and #d.state().outline > 0
+			local writes: { (any) -> () } = {}
+			if made then
+				local name = `p{step}`
+				local function at(level: any): number?
+					for k, n in level do
+						if n.name == name then
+							return k
+						end
+					end
+					return nil
+				end
+				writes = {
+					function(x: any)
+						table.insert(x.outline, { name = name, children = {}, marks = {}, look = {} })
+					end,
+					function(x: any)
+						local k = at(x.outline)
+						if k and #x.outline > 1 then
+							table.insert(x.outline[k].children, table.remove(x.outline, if k == 1 then 2 else 1))
+						end
+					end,
+					function(x: any)
+						local k = at(x.outline)
+						if k then
+							table.remove(x.outline, k)
+						end
+					end,
+				}
+			else
+				for _ = 1, math.random(1, 3) do
+					table.insert(writes, mutate)
+				end
+			end
+			for _, write in writes do
+				d.update(write)
 				run(p)
 				if math.random(2) == 1 then
 					local out = peers[3 - i].out
@@ -1844,15 +3049,20 @@ local function refused_world(seed: number)
 			hear(peers[j], out[k])
 		end
 		check(j, "at the end")
+		if not peers[j].relayed then
+			peers[j].relayed = true
+			resync(peers[j], false)
+			check(j, "at the end, once the relay has confirmed it")
+		end
 	end
 	if not equal(docs[1].state(), docs[2].state()) then
 		failures += 1
 		error(`seed {seed} (refused): the two differ: {where_differ(docs[1].state(), docs[2].state(), "")}`)
 	end
-	for _, d in docs do
-		d.stop()
+	for i = 1, 2 do
+		docs[i].stop()
+		twins[i].stop()
 	end
-	answer_watches = false
 end
 local refused_ok, refused_why = xpcall(function()
 	for seed = FIRST, FIRST + SEEDS - 1 do
