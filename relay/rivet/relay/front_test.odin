@@ -1081,6 +1081,52 @@ front_counts_the_memory_a_connection_keeps_and_lets_it_go_after_a_burst :: proc(
 	testing.expect(t, err == nil && result)
 }
 
+@(test)
+front_lifts_a_devices_rate_when_more_comes_after_nothing :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	result, err := async.run(proc(t: ^testing.T) -> bool {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return false
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		spaces := Front_Spaces{most = 64 << 20, all = FRONT_ALL_BUDGET}
+		defer front_spaces_destroy(&spaces)
+		budget := front_space_budget(&spaces, "s")
+		w := front_way_open(listener, at, budget)
+		for sync.atomic_load(&spaces.held) == 0 {
+			async.yield()
+		}
+		async.mutex_lock(&spaces.mutex)
+		x := spaces.holders[0]
+		async.mutex_unlock(&spaces.mutex)
+		sync.mutex_lock(&x.mutex)
+		x.rate, x.rated = 1 << 10, front_now() - 60_000
+		sync.mutex_unlock(&x.mutex)
+		front_way_send(&w, 64 << 10)
+		start := time.tick_now()
+		for time.tick_since(start) < 10 * time.Second {
+			sync.mutex_lock(&x.mutex)
+			came := x.given + len(x.queue) - x.head + x.giving
+			sync.mutex_unlock(&x.mutex)
+			if came > 0 {
+				break
+			}
+			async.yield()
+		}
+		sync.mutex_lock(&x.mutex)
+		rate := front_rate_now(x, front_now())
+		sync.mutex_unlock(&x.mutex)
+		testing.expectf(t, rate >= 0.99 * FRONT_RATE_SEED, "a device that read 1 KiB/s a minute ago and then had nothing to read reads at %.0f bytes a second once more comes, not about %.0f", rate, f64(FRONT_RATE_SEED))
+		_, cut := front_way_end(&w)
+		testing.expect(t, !cut, "the device was let go of")
+		front_space_done(&spaces, budget)
+		return true
+	}, t)
+	testing.expect(t, err == nil && result)
+}
+
 @(private = "file")
 Held_Run :: struct {
 	front, client: net.TCP_Socket,
