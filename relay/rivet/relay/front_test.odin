@@ -168,6 +168,75 @@ front_passes_a_half_close_on :: proc(t: ^testing.T) {
 }
 
 @(test)
+front_lingers_no_longer_than_it_may :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, TEST_DEADLINE)
+	for flood in ([]bool{true, false}) {
+		took, ok := linger_under(flood)
+		testing.expect(t, ok)
+		testing.expectf(t, took < FRONT_LINGER_MS * time.Millisecond + time.Second, "a client that %s after a 404 held the front %v", "sent 16 KiB at a time" if flood else "sent a byte every 100 ms", took)
+	}
+}
+
+@(private = "file")
+linger_under :: proc(flood: bool) -> (took: time.Duration, ok: bool) {
+	Sender :: struct {
+		device: net.TCP_Socket,
+		flood:  bool,
+	}
+	Took :: struct {
+		took: time.Duration,
+		ok:   bool,
+	}
+	r, err := async.run(proc(flood: bool) -> (got: Took) {
+		listener, listen_err := async.listen_tcp({net.IP4_Loopback, 0})
+		if listen_err != nil {
+			return
+		}
+		defer async.close(listener)
+		at, _ := net.bound_endpoint(listener)
+		device, dial_err := async.dial_tcp(at)
+		if dial_err != nil {
+			return
+		}
+		defer async.close(device)
+		client, accept_err := accept_from(listener, device)
+		if accept_err != nil {
+			return
+		}
+		f := Front{most = 8, per_client = 8}
+		f.counts = new(Front_Counts, context.temp_allocator)
+		f.counts.by_client = make(map[Client_Address]int, context.temp_allocator)
+		f.counts.by_network = make(map[Client_Address]int, context.temp_allocator)
+		from: Client_Address
+		front_admit(f, from)
+		began := time.tick_now()
+		passing := async.go(front_pass, client, from, false, f)
+		send_all(device, transmute([]byte)string("GET /nothing HTTP/1.1\r\nHost: x\r\n\r\n"))
+		sender := async.go(proc(s: Sender) {
+			defer net.shutdown(s.device, .Send)
+			async.timeout(6 * time.Second)
+			chunk := make([]byte, 16 << 10 if s.flood else 1)
+			defer delete(chunk)
+			for {
+				if !s.flood && async.sleep(100 * time.Millisecond) != nil {
+					return
+				}
+				if _, err := async.send_tcp(s.device, chunk); err != nil {
+					return
+				}
+			}
+		}, Sender{device, flood})
+		async.await(passing)
+		got.took = time.tick_since(began)
+		async.cancel(sender)
+		async.await(sender)
+		got.ok = f.counts.total == 0
+		return
+	}, flood)
+	return r.took, err == nil && r.ok
+}
+
+@(test)
 front_keeps_connections_alive :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, TEST_DEADLINE)
 	socket, err := net.create_socket(.IP4, .TCP)
@@ -287,9 +356,10 @@ through_front :: proc(t: ^testing.T, answer: string, then_device: string, then_e
 	if then_device != "" {
 		async.sleep(50 * time.Millisecond)
 		send_all(device, transmute([]byte)then_device)
+		async.sleep(50 * time.Millisecond)
 	}
 	read_to_end(device, &got.device_got, 3 * time.Second)
-	net.shutdown(device, .Both)
+	net.shutdown(device, .Send)
 	async.await(passing)
 	async.await(engine)
 	testing.expect_value(t, f.counts.total, 0)
@@ -729,16 +799,18 @@ looked_up: [2]int
 front_dials_ipv4_then_ipv6 :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, TEST_DEADLINE)
 	result, err := async.run(proc(t: ^testing.T) -> bool {
+		held, hold_err := net.listen_tcp({net.IP4_Loopback, 0})
+		if !testing.expectf(t, hold_err == nil, "%v", hold_err) {
+			return false
+		}
+		defer net.close(held)
+		held_at, _ := net.bound_endpoint(held)
 		listener: net.TCP_Socket
-		taken: net.Any_Socket
+		holding: net.TCP_Socket
 		port := 0
 		for attempt := 0; attempt < 20 && port == 0; attempt += 1 {
-			s, socket_err := net.create_socket(.IP4, .TCP)
-			if socket_err != nil {
-				continue
-			}
-			if net.bind(s, {net.IP4_Loopback, 0}) != nil {
-				net.close(s)
+			s, dial_err := net.dial_tcp(held_at)
+			if dial_err != nil {
 				continue
 			}
 			at, _ := net.bound_endpoint(s)
@@ -747,14 +819,14 @@ front_dials_ipv4_then_ipv6 :: proc(t: ^testing.T) {
 				net.close(s)
 				continue
 			}
-			listener, taken, port = l, s, at.port
+			listener, holding, port = l, s, at.port
 		}
 		if port == 0 {
 			testing.expect(t, false, "no port free on both IPv4's loopback and IPv6's")
 			return false
 		}
 		defer async.close(listener)
-		defer net.close(taken)
+		defer net.close(holding)
 
 		names := new(Names, context.temp_allocator)
 		names.lookup = proc(name: string, six: bool) -> (net.Address, net.Network_Error) {

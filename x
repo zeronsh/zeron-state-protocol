@@ -336,9 +336,9 @@ test)
 	else
 		echo "skip opm: no opm on PATH, nor \$OPM (github.com/zeronsh/opm)"
 	fi
-	if [ "$(uname)" = Linux ]; then
-		step relay-rivet relay_rivet
-	fi
+	case "$(uname)" in
+	Linux | Darwin) step relay-rivet relay_rivet ;;
+	esac
 	step organization $PYTHON examples/organization.py
 	step kill_loop $PYTHON tests/kill_loop.py
 	step end_to_end end_to_end
