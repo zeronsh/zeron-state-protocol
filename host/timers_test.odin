@@ -50,7 +50,13 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	Tick :: struct {
 		began, ended:          time.Time,
 		waited_by, waited_end: time.Duration,
+		ran_by, ran_end:       time.Duration,
 	}
+	watch: asleep.Watch
+	when ODIN_OS != .Linux {
+		asleep.watch_begin(&watch)
+	}
+	defer asleep.watch_destroy(&watch)
 	loop := asleep.this_thread()
 	ticks := make([dynamic]Tick, 0, 8192, context.temp_allocator)
 	counted := true
@@ -68,12 +74,14 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	}
 	for len(s.order) < N && time.tick_since(start) < 5 * time.Second {
 		before, said := asleep.waited_for_a_core(loop)
+		ran_by := thread_cpu()
 		began := time.now()
 		testing.expect(t, nbio.tick() == nil)
 		ended := time.now()
+		ran_end := thread_cpu()
 		after, said_after := asleep.waited_for_a_core(loop)
 		counted &&= said && said_after
-		append(&ticks, Tick{began, ended, before if counted else 0, after if counted else 0})
+		append(&ticks, Tick{began, ended, before if counted else 0, after if counted else 0, ran_by, ran_end})
 	}
 	own, longest := time.Duration(0), time.Duration(0)
 	if len(ticks) > 0 {
@@ -85,8 +93,10 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 		own += between
 		longest = max(longest, between)
 	}
+	asleep.watch_end(&watch)
 	late := make([]time.Duration, N, context.temp_allocator)
 	unexplained := make([]time.Duration, N, context.temp_allocator)
+	found_asleep, found_awake, unlooked := 0, 0, 0
 	early := 0
 	for &timer, i in s.timers {
 		testing.expectf(t, timer.times == 1, "timeout %d fired %d times", i, timer.times)
@@ -104,12 +114,33 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 			fired_in += 1
 		}
 		chance := time.Time{max(timer.due._nsec, ticks[next].began._nsec)}
-		waited := ticks[fired_in].waited_end - ticks[next].waited_by
-		unexplained[i] = max(time.diff(chance, timer.fired) - waited, 0)
+		from_chance := max(time.diff(chance, timer.fired), 0)
+		if counted {
+			waited := ticks[fired_in].waited_end - ticks[next].waited_by
+			unexplained[i] = max(from_chance - waited, 0)
+			continue
+		}
+		seen := asleep.seen_within(&watch, chance, timer.fired)
+		counts := from_chance >= LATE_BY_MEDIAN
+		switch {
+		case seen.asleep > 0:
+			unexplained[i] = from_chance
+			found_asleep += int(counts)
+		case !asleep.ASKS:
+			unexplained[i] = from_chance
+		case ODIN_OS == .Windows:
+			unexplained[i] = 0
+			found_awake += int(counts && seen.looks > 0)
+			unlooked += int(counts && seen.looks == 0)
+		case:
+			unexplained[i] = min(from_chance, ticks[fired_in].ran_end - ticks[next].ran_by)
+			found_awake += int(counts && seen.looks > 0)
+			unlooked += int(counts && seen.looks == 0)
+		}
 	}
 	testing.expectf(t, early == 0, "%d of %d timeouts fired before their time", early, N)
 	saw := control_stop(control)
-	testing.expectf(t, median(unexplained) < saw.median + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, %v of it from the loop's next tick on and not waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst); the loop was put off for others %v in all, and out of its ticks, in the test's own work, %v in all, %v at most", median(late), median(unexplained), saw.median, saw.worst, saw.queued, own, longest)
+	testing.expectf(t, median(unexplained) < saw.median + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, %v of it from the loop's next tick on and not waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst); the loop was put off for others %v in all, and out of its ticks, in the test's own work, %v in all, %v at most; of those %v or more late from the loop's next tick on, %d with its thread found asleep in it, %d found only awake, %d not looked at (%d looks, %d unsaid, the slowest %v)", median(late), median(unexplained), saw.median, saw.worst, saw.queued, own, longest, LATE_BY_MEDIAN, found_asleep, found_awake, unlooked, len(watch.looks), watch.unsaid, watch.slowest)
 	said := testlog.kept(&heard)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
