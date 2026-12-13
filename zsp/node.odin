@@ -462,7 +462,7 @@ node_merge :: proc(n: ^Node) -> bool {
 		return false
 	}
 	d := draft_from(onto, node_floor(n) + 1)
-	d.held, d.holder = store_holder, &n.store
+	d.held, d.spent, d.holder = store_holder, store_spender, &n.store
 	if over.term > d.term {
 		d.charter, d.term, d.owners, d.admins = over.charter, over.term, over.owners, over.admins
 		for &m in d.members {
@@ -478,7 +478,9 @@ node_merge :: proc(n: ^Node) -> bool {
 		}
 	}
 	d.absorb = over.base
-	draft_restrict(&d, over)
+	base := d.basis
+	d.basis = roster_basis(over)
+	draft_merge(&d, over, base)
 	if draft_ends_writer(&d) && !store_whole(&n.store) {
 		return false
 	}
@@ -1107,7 +1109,7 @@ node_write :: proc(n: ^Node, cells: []Cell, as: []byte = nil) -> bool {
 @(require_results)
 node_draft :: proc(n: ^Node, allocator := context.temp_allocator) -> (d: Draft) {
 	d = draft_from(&n.roster, node_floor(n) + 1, allocator)
-	d.held, d.holder = store_holder, &n.store
+	d.held, d.spent, d.holder = store_holder, store_spender, &n.store
 	return
 }
 
@@ -1145,7 +1147,7 @@ node_complete :: proc(n: ^Node, bytes: []byte) -> (adopt: []byte, ok: bool) {
 	}
 	defer roster_destroy(&r)
 	d := draft_from(&r, node_floor(n) + 1)
-	d.held, d.holder = store_holder, &n.store
+	d.held, d.spent, d.holder = store_holder, store_spender, &n.store
 	for &m, author in d.members {
 		was := roster_member(newest, m.device)
 		for &g, i in m.grants {
@@ -1194,7 +1196,7 @@ node_seal :: proc(n: ^Node, c: ^Cell, epoch := 0, as: []byte = nil, number: Numb
 	number := number
 	info := roster_scope(&n.roster, row_scope(c.row))
 	if !again && info != nil && cell_numbered(info, c) {
-		if body, held := node_held(n, info, c); held {
+		if body, held := node_lawful_body(n, info, c); held {
 			c.body = body
 			return true
 		}
@@ -1206,7 +1208,7 @@ node_seal :: proc(n: ^Node, c: ^Cell, epoch := 0, as: []byte = nil, number: Numb
 }
 
 @(private, require_results)
-node_held :: proc(n: ^Node, info: ^Scope_Info, c: ^Cell) -> (body: []byte, ok: bool) {
+node_lawful_body :: proc(n: ^Node, info: ^Scope_Info, c: ^Cell) -> (body: []byte, ok: bool) {
 	v := tree_get(&n.store, n.cells, cell_key(c.row, c.slot, c.kind, c.stamp)) or_return
 	held := Cell{c.row, c.slot, c.kind, c.stamp, body_at(&n.store, v)}
 	if held.body == nil || !cell_lawful(&n.roster, &held) {

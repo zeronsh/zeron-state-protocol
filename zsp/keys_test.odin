@@ -391,6 +391,8 @@ made_up_rosters_cost_little :: proc(t: ^testing.T) {
 		append(&w, ..r.space[:])
 		write_bytes(&w, r.charter)
 		write_varint(&w, r.serial + 1)
+		write_varint(&w, r.base)
+		write_varint(&w, 0)
 		write_varint(&w, u64(f.scopes))
 		for i in 1 ..= f.scopes {
 			write_varint(&w, u64(i))
@@ -649,7 +651,7 @@ test_seal :: proc(k: ^Keyring, r: ^Roster, c: ^Cell, epoch := 0, as: []byte = ni
 
 @(private)
 test_holding :: proc(d: ^Draft, held: ^[]Numbers) {
-	d.held, d.holder = proc(data: rawptr, _: Scope, _, _: u64, _: runtime.Allocator) -> []Numbers {return (^[]Numbers)(data)^}, held
+	d.held, d.spent, d.holder = proc(data: rawptr, _: Scope, _, _: u64, _: runtime.Allocator) -> []Numbers {return (^[]Numbers)(data)^}, nil, held
 }
 
 @(private)

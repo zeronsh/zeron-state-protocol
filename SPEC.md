@@ -124,6 +124,7 @@ The **roster** says who may do what. It is a document signed by the space or by 
 
 ```
 "zsp-r2" ‖ space (32) ‖ charter bytes ‖ serial varint ‖ base varint
+n varint, n × basis   { member varint, scope varint, rights (1) }        ascending by member, then scope
 n varint, n × scope   { id varint, flags (1), numbered varint, epoch varint ≥ 1,
                         (epoch − 1) × closed varint,                         ascending ids, times never descending
                         epoch × commitment (32) }                            commitment = derive(key, "zsp-commit")
@@ -142,7 +143,12 @@ A serial is term × 2⁴⁴ + 2⁴³ + count × 2¹⁶ + 16 random bits, its ter
 newest roster of the first version (below) whose changes it holds, so at most 2²³ − 1, the most a count of the first version can be:
 one with more is invalid. Under the same term, one drafted from a roster of this version counts one
 more and keeps that one's base; one drafted from a roster of the first version counts 1 and has that one's count as its base; under a new term
-it counts 1 and its base is 0; and a merge (below) raises the base to that of what it merges. An owner whose count would run out begins a new
+it counts 1 and its base is 0; and a merge (below) raises the base to that of what it merges. `basis` is what was in force at that
+base: for each member of the roster of the first version whose changes it holds, and each scope where that member had a grant in force
+there, the rights of that grant; a member with none there has no entry. Each names a member of the roster, a scope other than 0 and
+rights that include Read and no bit beyond Vouch, in ascending order of member and then scope, with no two alike; one with a basis
+otherwise is invalid. One drafted from a roster of this version keeps that one's basis, under a new term too; one drafted from a roster
+of the first version takes that one's grants in force; and a merge takes the basis of what it merges. An owner whose count would run out begins a new
 term, signing the charter afresh; an admin's would fail, which, at one roster a second, takes over four years. Nothing shows which roster
 of the first version a signer had seen, so an admin can claim a base it never saw: no roster of the first version of that term counted
 no higher is taken or merged after it, as an admin can already spend the count, until an owner begins a new term. Of two valid rosters the higher
@@ -182,12 +188,22 @@ once a session: one of a newer lineage to a peer that holds a roster of this ver
 apart to a peer that holds one of the first version under that term, counted above its base. It lets it go once what it holds is of its lineage
 or newer. A node that is an admin under the charter in force after the merge, with every key it needs and, if the merge ends a writer, a full
 store, merges at once. It drafts from the one of the two of this version, what it holds or, if they are apart, what it keeps, with the other's
-base as the least base and, if the other is of a later term, its charter, owners and admins. Then, for each member of the other, found by device
-in the draft and not an owner: if the other leaves it active nowhere, it ends all its grants; otherwise, in each scope where the other gives it
-any grant, in force or ended, it cuts its rights to those the other leaves it in force there, ending its grant if that leaves none. It signs
-and takes what it signed. The merge outranks the rosters before it in either lineage, and every node holding either takes it. A right one
-side gave in a scope where the other took one away is so taken away again and must be given again: nothing that one side took away is lost to
-the other. A roster that begins otherwise is none. A roster is at most 2²² − 64 bytes, held numbers and all. Members are never removed, only their grants
+base as the least base and, if the other is of a later term, its charter, owners and admins. It weighs each side against the draft's basis,
+what was in force when the two parted, member by member, a member of the basis being the one at its index in both. For each member of the
+other, found by device in the draft and not an owner: if the basis has it active and the other leaves it active nowhere, it ends all its
+grants; if the basis has it active and the draft leaves it active nowhere, it stays so; otherwise, in each scope of the draft where the basis or
+the other gives it rights, its rights become the draft's, less those the other took away since the basis, with those the other gave since:
+(draft − (basis − other)) ∪ (other − basis), ending its grant there if that leaves it without Read, or without Write in a scope that is not
+signed. A member of the other the draft lacks, active there, joins with the other's grants in force in the draft's scopes. The draft then
+takes the other's basis, its grants in force if it is of the first version. It signs and takes what it signed. The merge outranks the rosters
+before it in either lineage, and every node holding either takes it. So what either side gave since the two parted stays given, members
+included, and what either took away stays taken away, a right with the Read it rests on; a first version that goes on being signed is merged
+again each time, against what the last merge took from it, and takes nothing from this version but what it changed. What the merge cannot
+carry: a scope only the other has is not added; and a member that joins takes the next index of the draft, so when this version added one
+too it has not the index it had in the other, and cells it signed there under its old index are its no longer and are refused. Nor is
+anything weighed between two rosters of this version: one drafted from a roster of the first version by a node that has heard of none apart
+from it begins a line of its own, and where it outranks one apart by serial, a node holding that one takes it, and what that one changed
+since the two parted is lost, as between two rosters of one count of the first version. A roster that begins otherwise is none. A roster is at most 2²² − 64 bytes, held numbers and all. Members are never removed, only their grants
 ended, so that a member's index is for ever.
 
 **Bounds.** `numbered` is zero in a scope that is not signed. In a signed one it is the stamp time from which cells there are numbered
@@ -204,9 +220,11 @@ ends a grant there, leaving its member no Write in the scope, fills in its bound
 stamped from `numbered` to the grant's `until`, whatever grant it was written under; if it holds none, the bound holds nothing. The newest
 bound replaces the older: as it fills one in, it takes to nothing the bound of every earlier ended grant of that member's there that
 included Write and ended no later, so that a member granted and ended again and again leaves one bound and not a pile of them. The new
-one holds what the signer holds then, and no more: a number an older bound held whose cell the signer no longer holds, as one killed while
-its member might write and so not kept aside (§4), is spent, and nothing numbered with it is taken again; a replica that holds its cell lets it go as it takes the roster, looking again at
-every cell of the member's in the scope from `numbered`, whatever grant it came under. A bound is a list of what was held, never a span: no number
+one holds what the signer holds then, and no more: a number an older bound held whose cell the signer keeps aside as killed (§4) is spent,
+and nothing numbered with it is taken again; a replica that holds its cell lets it go as it takes the roster, looking again at
+every cell of the member's in the scope from `numbered`, whatever grant it came under. So a signer takes an older bound to nothing only when
+it can say of every number in it that it holds its cell or keeps it aside as killed: otherwise it lacks a cell that others hold lawfully, which
+the new bound would take from every replica, and refuses to sign (*behind*) until it has caught up. A bound is a list of what was held, never a span: no number
 between two ranges is in it, so nothing can be fitted into a gap, and its size grows only with the runs and gaps of what its member got
 taken while it might write, never with how large its numbers are. A signer writes a new bound in 64 KiB at most: of one that needs more it
 keeps the longest ranges that fit, the least runs first among equals, and what that leaves out is refused like anything else beyond a bound,
@@ -287,8 +305,9 @@ change and to whoever asks for its row (§10), so that every replica comes to th
 enough: of more, a replica keeps, for each number and for each identity apart, the two whose keys, then bodies, are least (an identity is
 a key and a kind: a `Value` and a `Bundle`, which share a key, are two, neither kin nor twin of the other, each with its own two), and refuses or
 lets go any cell beyond those of either, so that every replica keeps the same whatever came first; and it looks again at every cell that
-one let go clashed with, which comes back, as though it came then, if nothing else is left for it to clash with. A replica keeps aside likewise each acceptable cell of a bounded author that something killed, so that its number stays spent; it comes back
-if what killed it, or what it clashed with, goes, and nothing else would refuse it. When an author is no longer bounded, its numbers no
+one let go clashed with, which comes back, as though it came then, if nothing else is left for it to clash with. A replica keeps aside likewise each acceptable cell of a bounded author that something killed, so that its number stays spent, and so too
+each that an ended grant's bound holds, though its author may write again, so that a signer that ends that author once more knows what of the
+bound died; it comes back if what killed it, or what it clashed with, goes, and nothing else would refuse it. When an author is no longer bounded, its numbers no
 longer clash: what of it is void, but twins by the rules that now hold for it, and not in the place of an acceptable cell it would not kill, is taken in again as though it came then (so a `Value` takes
 the place of a `Bundle` of its stamp), two bodies under one identity in the order the replica first had them. Two numbered bodies under one
 identity by one author whose numbers are both in its ended grants' bounds, at that stamp time, are twins whether it is bounded or not, and
@@ -428,7 +447,9 @@ an older one than it holds, it refuses without ending anything, and goes on with
 session is ready, either may also send, once, a roster of a newer lineage than the other may hold, or apart from it: its own of the first
 version to a peer whose serial is of this version, or one it keeps (§3); the other takes, keeps or passes over each roster it is sent, as above.
 A roster sent with a lower serial than one sent to the sender says that it holds that one, not the other: what was sent is sent again, as the
-sender may take it now. Each verifies that the other is a member with a grant in
+sender may take it now. Only a roster that verifies says so, and only one of a higher serial than any the sender sent before: a node takes a
+roster's header as no word of what its peer holds, and one sent again, or an older one, moves nothing, so that a peer gets back no more than
+one roster for each of its own it sends; one that does not verify is the sender's session's fault. Each verifies that the other is a member with a grant in
 force, or is a relay it chose to dial. An end that knows no roster yet, a relay or a device that has only joined, can verify nobody, and turns nobody away for that: the session
 waits, saying nothing, until a roster comes, from its peer or from anyone, and is verified then:
 

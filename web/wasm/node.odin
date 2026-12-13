@@ -1226,6 +1226,7 @@ UNSOUND :: -5
 NOT_TAKEN :: -6
 STORAGE :: -7
 PARTIAL :: -8
+BEHIND :: -9
 
 @(export)
 govern :: proc "c" (op: Govern, size: int) -> int {
@@ -1331,8 +1332,11 @@ govern :: proc "c" (op: Govern, size: int) -> int {
 	if zsp.draft_ends_writer(&d) && !zsp.store_whole(&node.store) {
 		return PARTIAL
 	}
-	bytes, signed := zsp.roster_sign(&keys, keys.root, &d, context.temp_allocator)
-	if !signed {
+	bytes, fault := zsp.roster_sign_fault(&keys, keys.root, &d, context.temp_allocator)
+	if fault == .Behind {
+		return BEHIND
+	}
+	if fault != .None {
 		return NOT_OWNER
 	}
 	parsed, sound := zsp.roster_parse(bytes, node.space)

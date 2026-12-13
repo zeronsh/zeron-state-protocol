@@ -245,6 +245,8 @@ said :: proc(err: host.Govern_Error, scope := "") -> bool {
 		why = "that would make a roster larger than one may be: nothing was changed"
 	case .Partial:
 		why = "a writer in a signed scope can be ended only by a full replica, which keeps every cell of theirs it has had, and the store here is not one: run this where a full replica of the space is kept; nothing was changed"
+	case .Behind:
+		why = "ending that writer again lets go of every cell an earlier ending held, and the store here lacks some of them: run this once it has caught up, or where they are held; nothing was changed"
 	case .Unsound:
 		why = "that would make an unsound roster: only signed scopes may have readers who do not write"
 	case .Bad_Url:

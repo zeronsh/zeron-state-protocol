@@ -43,7 +43,7 @@ Kin :: struct {
 }
 
 @(private, require_results)
-store_signer :: proc(s: ^Store, c: ^Cell) -> (g: Signer, ok: bool) {
+store_signer :: proc(s: ^Store, c: ^Cell, held := false) -> (g: Signer, ok: bool) {
 	if s.scope_roster == nil {
 		return
 	}
@@ -52,7 +52,7 @@ store_signer :: proc(s: ^Store, c: ^Cell) -> (g: Signer, ok: bool) {
 		return
 	}
 	sg := cell_signing(info, c) or_return
-	if sg.author >= 1 << 32 || !author_bounded(s.scope_roster, sg.author, info.id) {
+	if sg.author >= 1 << 32 || (!author_bounded(s.scope_roster, sg.author, info.id) && !(held && ended_holds(s.scope_roster, sg.author, info.id, c.stamp.time, sg.number))) {
 		return
 	}
 	return {sg.author, sg.number}, true
@@ -118,11 +118,13 @@ body_same :: proc(s: ^Store, val: Print, c: ^Cell) -> bool {
 @(private, require_results)
 void_retain :: proc(s: ^Store, leaf: Leaf) -> bool {
 	c := leaf_head(s, leaf.key, leaf.val) or_return
-	g := store_signer(s, &c) or_return
+	g := store_signer(s, &c, held = true) or_return
 	leaf_lawful(s, leaf.key, leaf.val) or_return
 	vk := void_slot(s, leaf.key, c.kind) or_return
 	tree_put(s, &s.voids, vk, leaf.val)
-	tree_put(s, &s.numbers, number_key(g, &c), {c.row[0], c.row[1]})
+	if _, bounded := store_signer(s, &c); bounded {
+		tree_put(s, &s.numbers, number_key(g, &c), {c.row[0], c.row[1]})
+	}
 	s.void_gen += 1
 	return true
 }
@@ -145,6 +147,11 @@ void_moot :: proc(s: ^Store, c: ^Cell) -> bool {
 	if _, bounded := store_signer(s, c); bounded {
 		return false
 	}
+	return void_outranked(s, c)
+}
+
+@(private, require_results)
+void_outranked :: proc(s: ^Store, c: ^Cell) -> bool {
 	if grave, ok := row_grave(s, c.row); ok && (c.kind != .Grave || !stamp_less(grave, c.stamp)) {
 		return true
 	}
@@ -433,7 +440,7 @@ voids_revived :: proc(s: ^Store, rows: []Id) -> (revived: [dynamic]Cell) {
 			if c.body == nil {
 				continue
 			}
-			g := store_signer(s, &c) or_continue
+			g := store_signer(s, &c, held = true) or_continue
 			if void_revives(s, &c, base, g) {
 				append(&gone, leaf)
 				c.body = clone_bytes(c.body)
@@ -523,6 +530,12 @@ voids_release :: proc(s: ^Store, scope: Scope) -> (released: [dynamic]Cell) {
 		}
 		if _, bounded := store_signer(s, &c); bounded {
 			continue
+		}
+		if _, held := store_signer(s, &c, held = true); held {
+			c.body = body_at(s, leaf.val)
+			if c.body != nil && void_outranked(s, &c) {
+				continue
+			}
 		}
 		other := leaf.key
 		other[2] ~= VARIANT
@@ -779,7 +792,7 @@ row_top :: proc(s: ^Store, row: Id) -> (top: Stamp) {
 	return
 }
 
-store_numbers :: proc(s: ^Store, scope: Scope, author: u64, until := max(u64), allocator := context.allocator) -> []Numbers {
+store_numbers :: proc(s: ^Store, scope: Scope, author: u64, until := max(u64), allocator := context.allocator, spent := false) -> []Numbers {
 	if s.scope_roster == nil {
 		return nil
 	}
@@ -788,12 +801,13 @@ store_numbers :: proc(s: ^Store, scope: Scope, author: u64, until := max(u64), a
 		return nil
 	}
 	numbers := make([dynamic]Number, context.temp_allocator)
-	scan := tree_scan(s, s.cells, scope_lo(scope), scope_hi(scope))
+	scan := tree_scan(s, s.voids if spent else s.cells, scope_lo(scope), scope_hi(scope))
 	for leaf in tree_next(&scan) {
-		if leaf.key[3] < info.numbered || leaf.key[3] > until {
+		key := void_base(leaf.key) if spent else leaf.key
+		if key[3] < info.numbered || key[3] > until {
 			continue
 		}
-		c := leaf_head(s, leaf.key, leaf.val) or_continue
+		c := leaf_head(s, key, leaf.val) or_continue
 		g, ok := cell_signing(info, &c)
 		if ok && g.author == author && number_sound(g.number) {
 			append(&numbers, g.number)
@@ -813,4 +827,8 @@ store_numbers :: proc(s: ^Store, scope: Scope, author: u64, until := max(u64), a
 
 store_holder :: proc(data: rawptr, scope: Scope, author, until: u64, allocator: runtime.Allocator) -> []Numbers {
 	return store_numbers((^Store)(data), scope, author, until, allocator)
+}
+
+store_spender :: proc(data: rawptr, scope: Scope, author, until: u64, allocator: runtime.Allocator) -> []Numbers {
+	return store_numbers((^Store)(data), scope, author, until, allocator, spent = true)
 }

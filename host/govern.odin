@@ -37,6 +37,7 @@ Govern_Error :: enum {
 	No_Answer,
 	Running,
 	Partial,
+	Behind,
 	Storage,
 	Relay,
 	No_Change,
@@ -216,7 +217,7 @@ govern_sign :: proc(keys: ^zsp.Keyring, roster: ^zsp.Roster, space: zsp.Key32, n
 	}
 	d := zsp.draft_from(roster, max(now_ms() << 16, clock + 1))
 	if holder != nil {
-		d.held, d.holder = zsp.store_holder, holder
+		d.held, d.spent, d.holder = zsp.store_holder, zsp.store_spender, holder
 	}
 	has :: proc(d: ^zsp.Draft, scope: zsp.Scope) -> bool {
 		for s in d.scopes {
@@ -294,6 +295,8 @@ govern_sign :: proc(keys: ^zsp.Keyring, roster: ^zsp.Roster, space: zsp.Key32, n
 		return nil, 0, .Too_Large
 	case .Bad_Bound:
 		return nil, 0, .Unsound
+	case .Behind:
+		return nil, 0, .Behind
 	}
 	parsed, sound := zsp.roster_parse(bytes, space)
 	if !sound {

@@ -988,7 +988,7 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 		return
 	}
 	s.peer_serial = r.serial
-	send_roster_bytes(s, r.bytes)
+	send_roster_of_bytes(s, r)
 	send_lineage(s)
 }
 
@@ -1022,19 +1022,19 @@ send_lineage :: proc(s: ^Session) {
 send_told :: proc(s: ^Session, r: ^Roster, told: ^u64) {
 	if told^ != r.serial {
 		told^ = r.serial
-		send_roster_bytes(s, r.bytes)
+		send_roster_of_bytes(s, r)
 	}
 }
 
 @(private)
-send_roster_bytes :: proc(s: ^Session, bytes: []byte) {
+send_roster_of_bytes :: proc(s: ^Session, r: ^Roster) {
 	cells_close(s)
 	if roster_later(s, r) {
 		return
 	}
 	if !s.narrowed {
 		at := out_begin(s, .Roster)
-		append(&s.out, ..bytes)
+		append(&s.out, ..r.bytes)
 		frame_end(&s.out, at)
 		s.out_floor = session_made(s)
 		return
@@ -1042,7 +1042,7 @@ send_roster_bytes :: proc(s: ^Session, bytes: []byte) {
 	frame: [dynamic]byte
 	defer delete(frame)
 	at := frame_begin(&frame, .Roster)
-	append(&frame, ..bytes)
+	append(&frame, ..r.bytes)
 	frame_end(&frame, at)
 	out_insert(s, s.narrowed_at, frame[:])
 }
@@ -1145,20 +1145,28 @@ on_roster :: proc(s: ^Session, r: ^Reader) -> Fault {
 		return .Malformed
 	}
 	serial := l.serial
-	s.peer_serial = min(s.peer_serial, serial)
-	s.peer_held = max(s.peer_held, serial)
 	took := false
 	if node_staged_is(n, bytes) {
-		s.peer_serial = max(s.peer_serial, serial)
+		s.peer_serial = serial
 	} else if lineage_follows(node_lineage(n), l) {
 		roster, sound := roster_parse(bytes, n.space, node_newest(n))
 		if !sound {
 			return .Malformed
 		}
-		s.peer_serial = max(s.peer_serial, serial)
+		s.peer_serial = serial
 		node_take(n, roster, passed = true)
 		took = true
+	} else if serial > s.peer_held {
+		if string(bytes) != string(n.roster.bytes) && string(bytes) != string(n.lost.bytes) {
+			roster, sound := roster_parse(bytes, n.space, nil)
+			roster_destroy(&roster)
+			if !sound {
+				return .Malformed
+			}
+		}
+		s.peer_serial = min(s.peer_serial, serial)
 	}
+	s.peer_held = max(s.peer_held, serial)
 	if n.staged != nil || took {
 		return .None
 	}
