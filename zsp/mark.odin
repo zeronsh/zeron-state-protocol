@@ -686,7 +686,7 @@ session_pinned :: proc(s: ^Session) -> (all: int) {
 }
 
 session_cost :: proc(s: ^Session) -> int {
-	return session_handed(s) + session_backlog(s) + session_pinned(s) + cap(s.input)
+	return session_handed(s) + session_backlog(s) + session_pinned(s) + cap(s.input) + s.early_bytes
 }
 
 session_charge :: proc(s: ^Session) -> int {

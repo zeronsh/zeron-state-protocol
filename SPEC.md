@@ -871,8 +871,8 @@ not echoed is later than four round trips, or a second if that is more, and is 6
 oldest Mark handed has gone 20 seconds without its echo is ended, which lets go of what the platform buffers for it. A device echoes
 a Mark, and says Took to a relay that has its Roster, ahead of what it has yet to send, between two frames and after its Roster, so
 an echo never waits behind what the device uploads. What a session costs the relay is what it is handed and has waiting, what it
-holds of frames the device has sent and it has yet to act on, begun or whole, and its share of each roster it keeps a copy of, the
-copy's size over the sessions keeping it. What a session is allowed or costs beyond 96 KiB is drawn from a **budget** the relay keeps
+holds of frames the device has sent and it has yet to act on, begun or whole, the Cells it has set aside as early (§1), and its share
+of each roster it keeps a copy of, the copy's size over the sessions keeping it. What a session is allowed or costs beyond 96 KiB is drawn from a **budget** the relay keeps
 for all its sessions, 16 MiB unless HAND_BUDGET says otherwise: an allowance grows only by what is left of it, and by no more than
 leaves the sessions of one device drawing a quarter of it, for a device chooses how late it echoes and so how long a round trip it is
 timed at. The relay looks after each message it takes in and each it hands; while the sessions draw more than the budget, the one that would take longest to give back what it costs is ended without a
