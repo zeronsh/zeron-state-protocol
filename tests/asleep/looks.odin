@@ -20,6 +20,8 @@ Looks :: struct {
 	first_at: time.Duration,
 	napping:  i64,
 	held:     time.Duration,
+	looking:  i64,
+	slowest:  time.Duration,
 	looker:   ^thread.Thread,
 }
 
@@ -47,10 +49,14 @@ looks_begin :: proc(lk: ^Looks) {
 			if time.tick_since(time.Tick{sync.atomic_load(&lk.since._nsec)}) < sync.atomic_load(&lk.after) {
 				continue
 			}
+			asked := time.tick_now()
+			sync.atomic_store(&lk.looking, asked._nsec)
 			is_asleep, said := thread_asleep(lk.loop)
+			sync.atomic_store(&lk.looking, 0)
 			if !sync.atomic_load(&lk.awaited) || sync.atomic_load(&lk.round) != round {
 				continue
 			}
+			sync.atomic_store(&lk.slowest, max(sync.atomic_load(&lk.slowest), time.tick_since(asked)))
 			if !said {
 				sync.atomic_add(&lk.unsaid, 1)
 				continue
@@ -89,6 +95,7 @@ awaiting :: proc(lk: ^Looks, after: time.Duration = 0) {
 	sync.atomic_store(&lk.asleep, 0)
 	sync.atomic_store(&lk.unsaid, 0)
 	sync.atomic_store(&lk.held, 0)
+	sync.atomic_store(&lk.slowest, 0)
 	sync.atomic_store(&lk.after, after)
 	waited, _ := waited_for_a_core(lk.loop)
 	sync.atomic_store(&lk.waited, waited)
@@ -103,6 +110,8 @@ Had :: struct {
 	unsaid:       int,
 	first_at:     time.Duration,
 	held:         time.Duration,
+	looking:      time.Duration,
+	slowest:      time.Duration,
 }
 
 awaited :: proc(lk: ^Looks) -> (h: Had) {
@@ -113,6 +122,10 @@ awaited :: proc(lk: ^Looks) -> (h: Had) {
 	if napping := sync.atomic_load(&lk.napping); napping != 0 {
 		h.held = max(h.held, overran(lk, time.Tick{napping}, time.tick_now()))
 	}
+	if looking := sync.atomic_load(&lk.looking); looking != 0 {
+		h.looking = time.tick_since(time.Tick{looking})
+	}
+	h.slowest = sync.atomic_load(&lk.slowest)
 	waited, counted := waited_for_a_core(lk.loop)
 	h.waited, h.counted = waited - sync.atomic_load(&lk.waited), counted
 	h.looks, h.slept, h.unsaid = sync.atomic_load(&lk.looks), sync.atomic_load(&lk.asleep), sync.atomic_load(&lk.unsaid)
@@ -142,7 +155,7 @@ within :: proc(h: Had, bound: time.Duration, what: string) -> (ok: bool, why: st
 			log.infof("%s in %v, past %v: the thread looking at it every %v, above it, was itself kept from running %v of it, as the machine kept the process", what, h.took, bound, LOOK_EVERY, h.held)
 			return true, ""
 		}
-		return false, fmt.tprintf("%s in %v, past %v: and the system said nothing of the thread meanwhile (asked %d times, the thread asking kept from running %v at most), to say whether it slept", what, h.took, bound, h.unsaid, h.held)
+		return false, fmt.tprintf("%s in %v, past %v: and the system said nothing of the thread meanwhile (asked %d times, the thread asking kept from running %v at most, an ask under way for %v, the slowest answered in %v), to say whether it slept", what, h.took, bound, h.unsaid, h.held, h.looking, h.slowest)
 	}
 	log.infof("%s in %v, past %v: the thread was found awake by each of %d looks, woken and kept from a core", what, h.took, bound, h.looks)
 	return true, ""
