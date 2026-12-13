@@ -94,6 +94,24 @@ number_key :: proc(g: Signer, c: ^Cell) -> Key {
 	return {u64(row_scope(c.row)) << 32 | g.author, g.number.run, u64(g.number.k) << 16 | u64(c.slot) << 8 | u64(c.kind), c.stamp.time, c.stamp.salt}
 }
 
+@(private)
+SPENT :: u64(0xff)
+
+@(private)
+number_spend :: proc(s: ^Store, key: Key, val: Print) {
+	c, ok := leaf_head(s, key, val)
+	if !ok {
+		return
+	}
+	g, held := store_signer(s, &c, held = true)
+	if !held {
+		return
+	}
+	k := number_key(g, &c)
+	k[2] |= SPENT
+	tree_put(s, &s.numbers, k, {c.row[0], c.row[1]})
+}
+
 @(private, require_results)
 number_cell_key :: proc(index: Key, val: Print) -> Key {
 	return cell_key({val[0], val[1]}, Slot(index[2] >> 8 & 0xff), Kind(index[2] & 0xff), {index[3], index[4]})
@@ -209,6 +227,9 @@ number_kin :: proc(s: ^Store, c: ^Cell, g: Signer, key: Key, prune := true) -> [
 	}
 	scan := tree_scan(s, s.numbers, lo, hi)
 	for leaf in tree_next(&scan) {
+		if leaf.key[2] & SPENT == SPENT {
+			continue
+		}
 		k := number_cell_key(leaf.key, leaf.val)
 		found := false
 		if v, ok := tree_get(s, s.cells, k); ok {
@@ -345,6 +366,9 @@ number_seat :: proc(s: ^Store, g: Signer, c: ^Cell, seats: []Seat, index := true
 	}
 	for seat, i in seats {
 		void_told(s, {seat.key[0], seat.key[1]})
+		if !keep[i] {
+			number_spend(s, void_base(seat.key), seat.val)
+		}
 		switch {
 		case keep[i]:
 		case seat.live:
@@ -641,7 +665,7 @@ void_kin :: proc(s: ^Store, c: ^Cell) -> [dynamic]Cell {
 	scan := tree_scan(s, s.numbers, lo, hi)
 	for leaf in tree_next(&scan) {
 		row := Id{leaf.val[0], leaf.val[1]}
-		if row == c.row {
+		if row == c.row || leaf.key[2] & SPENT == SPENT {
 			continue
 		}
 		k := number_cell_key(leaf.key, leaf.val)
@@ -801,6 +825,14 @@ store_numbers :: proc(s: ^Store, scope: Scope, author: u64, until := max(u64), a
 		return nil
 	}
 	numbers := make([dynamic]Number, context.temp_allocator)
+	if spent {
+		marks := tree_scan(s, s.numbers, {u64(scope) << 32 | author, 0, 0, 0, 0}, {u64(scope) << 32 | author, max(u64), max(u64), max(u64), max(u64)})
+		for leaf in tree_next(&marks) {
+			if leaf.key[2] & SPENT == SPENT && leaf.key[3] >= info.numbered && leaf.key[3] <= until && leaf.key[2] >> 16 < 1 << 32 {
+				append(&numbers, Number{leaf.key[1], u32(leaf.key[2] >> 16)})
+			}
+		}
+	}
 	scan := tree_scan(s, s.voids if spent else s.cells, scope_lo(scope), scope_hi(scope))
 	for leaf in tree_next(&scan) {
 		key := void_base(leaf.key) if spent else leaf.key

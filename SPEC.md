@@ -223,7 +223,7 @@ included Write and ended no later, so that a member granted and ended again and 
 one holds what the signer holds then, and no more: a number an older bound held whose cell the signer keeps aside as killed (§4) is spent,
 and nothing numbered with it is taken again; a replica that holds its cell lets it go as it takes the roster, looking again at
 every cell of the member's in the scope from `numbered`, whatever grant it came under. So a signer takes an older bound to nothing only when
-it can say of every number in it that it holds its cell or keeps it aside as killed: otherwise it lacks a cell that others hold lawfully, which
+it can say of every number in it that it holds its cell, keeps it aside as killed, or noted it spent as let go: otherwise it lacks a cell that others hold lawfully, which
 the new bound would take from every replica, and refuses to sign (*behind*) until it has caught up. A bound is a list of what was held, never a span: no number
 between two ranges is in it, so nothing can be fitted into a gap, and its size grows only with the runs and gaps of what its member got
 taken while it might write, never with how large its numbers are. A signer writes a new bound in 64 KiB at most: of one that needs more it
@@ -304,7 +304,8 @@ kills it, and it is not taken in again as a cell; a replica keeps it to pass on,
 change and to whoever asks for its row (§10), so that every replica comes to the same. Two kept for a number, or for an identity, are proof
 enough: of more, a replica keeps, for each number and for each identity apart, the two whose keys, then bodies, are least (an identity is
 a key and a kind: a `Value` and a `Bundle`, which share a key, are two, neither kin nor twin of the other, each with its own two), and refuses or
-lets go any cell beyond those of either, so that every replica keeps the same whatever came first; and it looks again at every cell that
+lets go any cell beyond those of either, so that every replica keeps the same whatever came first, noting the number of each it lets go
+or kills without keeping it that an ended grant's bound holds, so that the number stays spent; and it looks again at every cell that
 one let go clashed with, which comes back, as though it came then, if nothing else is left for it to clash with. A replica keeps aside likewise each acceptable cell of a bounded author that something killed, so that its number stays spent, and so too
 each that an ended grant's bound holds, though its author may write again, so that a signer that ends that author once more knows what of the
 bound died; it comes back if what killed it, or what it clashed with, goes, and nothing else would refuse it. When an author is no longer bounded, its numbers no

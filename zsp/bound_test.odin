@@ -2315,6 +2315,50 @@ a_cell_an_ended_grant_holds_comes_back_once_what_killed_it_is_void :: proc(t: ^t
 	sim_check(&s)
 }
 
+@(test)
+a_writer_whose_cell_forgeries_crowded_out_may_be_ended_again :: proc(t: ^testing.T) {
+	state := seeded(9754)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64)
+	defer sim_destroy(&s)
+	bound_world(&s)
+	a, c := s.nodes[0], s.nodes[2]
+	lent := [2]Id{bound_put(&s, c, "two"), bound_put(&s, c, "six")}
+	row := bound_put(&s, c, "one")
+	sim_settle(&s)
+	bound_tick(&s, 1000)
+	testing.expect(t, bound_demote(&s, a, c))
+	sim_settle(&s)
+	x := bound_value(a, row)
+	forged := make([dynamic]Cell, context.temp_allocator)
+	for i := 0; len(forged) < VOIDS_MOST && i < 1000; i += 1 {
+		f, made := bound_forge(c, x.row, x.slot, x.kind, x.stamp, transmute([]byte)fmt.tprintf("%3d", i), bound_number(a, bound_value(a, lent[len(forged)])))
+		if made && string(f.body) < string(x.body) {
+			append(&forged, f)
+		}
+	}
+	testing.expect_value(t, len(forged), VOIDS_MOST)
+	_ = node_commit(&a.node, forged[:], nil)
+	sim_settle(&s)
+	for y in s.nodes {
+		testing.expect(t, !bound_holds(y, x))
+		for v in store_void_cells(&y.node.store, x.row, x.slot, x.kind, x.stamp) {
+			testing.expect(t, string(v.body) != string(x.body))
+		}
+	}
+	testing.expect_value(t, sim_govern(&s, a, {c}, {.Write}), Sign_Fault.None)
+	sim_settle(&s)
+	testing.expect_value(t, sim_govern(&s, a, {c}, {.Read}), Sign_Fault.None)
+	sim_settle(&s)
+	for y in s.nodes {
+		testing.expect_value(t, y.node.roster.serial, a.node.roster.serial)
+		testing.expect(t, !bound_holds(y, x))
+	}
+	sim_bound_check(&s)
+	sim_check(&s)
+}
+
 @(private)
 bytes_serial :: proc(bytes: []byte) -> u64 {
 	rd := Reader{buf = bytes}

@@ -844,6 +844,9 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 		if bounds && void_retain(s, leaf) {
 			continue
 		}
+		if bounds {
+			number_spend(s, leaf.key, leaf.val)
+		}
 		waste_add(s, at.off, at.len)
 	}
 	s.clock = max(s.clock, c.stamp.time)
