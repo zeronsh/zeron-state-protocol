@@ -41,8 +41,15 @@ says_whether_a_thread_waits :: proc(t: ^testing.T) {
 			break
 		}
 	}
+	running := false
+	when RUNNING_SAYS {
+		for start := time.tick_now(); !running && time.tick_since(start) < time.Second; {
+			_, running, _ = thread_state(o.thread)
+		}
+	}
 	sync.atomic_store(&o.done, true)
 	thread.join(other)
 	thread.destroy(other)
 	testing.expectf(t, said && !asleep, "a thread spinning: said %v, asleep %v", said, asleep)
+	testing.expectf(t, running || !RUNNING_SAYS, "a thread spinning was never found on a core, in a second of looks")
 }

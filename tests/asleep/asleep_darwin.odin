@@ -50,3 +50,10 @@ nap :: proc(n: ^Nap, d: time.Duration) {
 }
 
 nap_end :: proc(n: ^Nap) {}
+
+RUNNING_SAYS :: false
+
+thread_state :: proc(t: Thread_Of) -> (asleep, running, said: bool) {
+	asleep, said = thread_asleep(t)
+	return
+}
