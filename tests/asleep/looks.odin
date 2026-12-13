@@ -66,7 +66,7 @@ looks_begin :: proc(lk: ^Looks) {
 				sync.atomic_store(&lk.first_at, time.tick_since(time.Tick{sync.atomic_load(&lk.since._nsec)}))
 			}
 		}
-	}, init_context = context)
+	}, init_context = context, priority = BEGUN_RAISED)
 }
 
 @(private = "file")

@@ -20,8 +20,16 @@ this_thread :: proc() -> Thread_Of {
 }
 
 thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
+	asleep, _, said = thread_state(t)
+	return
+}
+
+RUNNING_SAYS :: true
+
+thread_state :: proc(t: Thread_Of) -> (asleep, running, said: bool) {
 	ThreadSystemThreadInformation :: 40
 	THREAD_STATE :: 68
+	RUNNING :: 2
 	WAITING :: 5
 	#assert(size_of(rawptr) == 8)
 	h := win.OpenThread(win.THREAD_QUERY_LIMITED_INFORMATION, false, win.DWORD(t))
@@ -34,7 +42,8 @@ thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 	if NtQueryInformationThread(h, ThreadSystemThreadInformation, &info, size_of(info), &got) < 0 || got < THREAD_STATE + 4 {
 		return
 	}
-	return (^u32)(&([^]u8)(&info)[THREAD_STATE])^ == WAITING, true
+	state := (^u32)(&([^]u8)(&info)[THREAD_STATE])^
+	return state == WAITING, state == RUNNING, true
 }
 
 waited_for_a_core :: proc(t: Thread_Of) -> (waited: time.Duration, said: bool) {

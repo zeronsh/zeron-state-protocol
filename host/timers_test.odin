@@ -57,10 +57,12 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 		asleep.watch_begin(&watch)
 	}
 	defer asleep.watch_destroy(&watch)
+	raised := raise_for_timing()
+	defer raised_restore(raised)
 	loop := asleep.this_thread()
 	ticks := make([dynamic]Tick, 0, 8192, context.temp_allocator)
 	counted := true
-	control := control_start()
+	control := control_start(raised = true)
 	start := time.tick_now()
 	making := time.now()
 	for i in 0 ..< N {
@@ -96,7 +98,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	asleep.watch_end(&watch)
 	late := make([]time.Duration, N, context.temp_allocator)
 	unexplained := make([]time.Duration, N, context.temp_allocator)
-	found_asleep, found_awake, unlooked := 0, 0, 0
+	found_asleep, found_awake, found_running, unlooked := 0, 0, 0, 0
 	early := 0
 	for &timer, i in s.timers {
 		testing.expectf(t, timer.times == 1, "timeout %d fired %d times", i, timer.times)
@@ -128,10 +130,13 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 			found_asleep += int(counts)
 		case !asleep.ASKS:
 			unexplained[i] = from_chance
-		case ODIN_OS == .Windows:
-			unexplained[i] = 0
-			found_awake += int(counts && seen.looks > 0)
-			unlooked += int(counts && seen.looks == 0)
+		case asleep.RUNNING_SAYS && seen.looks == 0:
+			unexplained[i] = max(from_chance - asleep.held_within(&watch, chance, timer.fired), 0)
+			unlooked += int(counts)
+		case asleep.RUNNING_SAYS:
+			unexplained[i] = from_chance * time.Duration(seen.running) / time.Duration(seen.looks)
+			found_awake += int(counts)
+			found_running += int(counts && seen.running > 0)
 		case:
 			unexplained[i] = min(from_chance, ticks[fired_in].ran_end - ticks[next].ran_by)
 			found_awake += int(counts && seen.looks > 0)
@@ -140,7 +145,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, early == 0, "%d of %d timeouts fired before their time", early, N)
 	saw := control_stop(control)
-	testing.expectf(t, median(unexplained) < saw.median + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, %v of it from the loop's next tick on and not waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst); the loop was put off for others %v in all, and out of its ticks, in the test's own work, %v in all, %v at most; of those %v or more late from the loop's next tick on, %d with its thread found asleep in it, %d found only awake, %d not looked at (%d looks, %d unsaid, the slowest %v)", median(late), median(unexplained), saw.median, saw.worst, saw.queued, own, longest, LATE_BY_MEDIAN, found_asleep, found_awake, unlooked, len(watch.looks), watch.unsaid, watch.slowest)
+	testing.expectf(t, median(unexplained) < saw.median + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, %v of it from the loop's next tick on and not waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst); the loop was put off for others %v in all, and out of its ticks, in the test's own work, %v in all, %v at most; of those %v or more late from the loop's next tick on, %d with its thread found asleep in it, %d found only awake (%d of them on a core), %d not looked at (%d looks, %d unsaid, the slowest %v)", median(late), median(unexplained), saw.median, saw.worst, saw.queued, own, longest, LATE_BY_MEDIAN, found_asleep, found_awake, found_running, unlooked, len(watch.looks), watch.unsaid, watch.slowest)
 	said := testlog.kept(&heard)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }

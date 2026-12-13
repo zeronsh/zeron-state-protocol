@@ -4,6 +4,7 @@ import "core:slice"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "../tests/asleep"
 
 @(private)
 Control :: struct {
@@ -13,7 +14,7 @@ Control :: struct {
 	sleep:  Control_Sleep,
 	th:     ^thread.Thread,
 	queued: time.Duration,
-	begun:  time.Tick,
+	begun:  sync.Sema,
 	raised: bool,
 }
 
@@ -29,21 +30,22 @@ control_start :: proc(step := 2 * time.Millisecond, like_loop := false, raised :
 	c.sleep.like_loop = like_loop
 	c.raised = raised
 	c.queued = queued_for_cores()
-	c.begun = time.tick_now()
 	c.th = thread.create_and_start_with_poly_data(c, proc(c: ^Control) {
 		control_sleep_init(&c.sleep)
 		defer control_sleep_destroy(&c.sleep)
 		if c.raised {
 			raise_for_timing()
 		}
-		for start := c.begun; ; start = time.tick_now() {
+		sync.sema_post(&c.begun)
+		for start := time.tick_now(); ; start = time.tick_now() {
 			control_sleep(&c.sleep, c.step)
 			append(&c.late, time.tick_since(start) - c.step)
 			if sync.atomic_load(&c.stop) {
 				break
 			}
 		}
-	})
+	}, priority = asleep.BEGUN_RAISED if raised else .Normal)
+	sync.sema_wait_with_timeout(&c.begun, 5 * time.Second)
 	return c
 }
 
