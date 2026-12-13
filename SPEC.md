@@ -304,11 +304,13 @@ kills it, and it is not taken in again as a cell; a replica keeps it to pass on,
 change and to whoever asks for its row (§10), so that every replica comes to the same. Two kept for a number, or for an identity, are proof
 enough: of more, a replica keeps, for each number and for each identity apart, the two whose keys, then bodies, are least (an identity is
 a key and a kind: a `Value` and a `Bundle`, which share a key, are two, neither kin nor twin of the other, each with its own two), and refuses or
-lets go any cell beyond those of either, so that every replica keeps the same whatever came first, noting the number of each it lets go
-or kills without keeping it that an ended grant's bound holds, so that the number stays spent; and it looks again at every cell that
+lets go any cell beyond those of either, so that every replica keeps the same whatever came first, noting as spent the number of each it lets go; and it looks again at every cell that
 one let go clashed with, which comes back, as though it came then, if nothing else is left for it to clash with. A replica keeps aside likewise each acceptable cell of a bounded author that something killed, so that its number stays spent, and so too
 each that an ended grant's bound holds, though its author may write again, so that a signer that ends that author once more knows what of the
-bound died; it comes back if what killed it, or what it clashed with, goes, and nothing else would refuse it. When an author is no longer bounded, its numbers no
+bound died; it comes back if what killed it, or what it clashed with, goes, and nothing else would refuse it. A replica notes as spent, too, the
+number of every numbered cell it kills, or refuses as already overwritten or buried, without keeping it aside, whether or not a bound holds it yet,
+since a roster it has not yet heard of may bound that number; it keeps what is spent as ranges of each author's run, merging a number into the
+ranges either side, so what it notes grows with the gaps between live cells and not with how often they were overwritten. When an author is no longer bounded, its numbers no
 longer clash: what of it is void, but twins by the rules that now hold for it, and not in the place of an acceptable cell it would not kill, is taken in again as though it came then (so a `Value` takes
 the place of a `Bundle` of its stamp), two bodies under one identity in the order the replica first had them. Two numbered bodies under one
 identity by one author whose numbers are both in its ended grants' bounds, at that stamp time, are twins whether it is bounded or not, and

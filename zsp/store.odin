@@ -747,14 +747,15 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 			return void_heard(s, c, origin, replaying, before, number_clash(s, c, key, off, g, kin[:]))
 		}
 	}
-	if grave, ok := row_grave(s, c.row); ok && (c.kind != .Grave || !stamp_less(grave, c.stamp)) {
+	if grave, ok := row_grave(s, c.row); (ok && (c.kind != .Grave || !stamp_less(grave, c.stamp))) || slot_refuses(s, c.row, c.slot, c.kind, c.stamp, c.body) {
 		stale_add(s, c.row)
-		return bounded && void_keep(s, c, key, off, g)
-	}
-
-	if slot_refuses(s, c.row, c.slot, c.kind, c.stamp, c.body) {
-		stale_add(s, c.row)
-		return bounded && void_keep(s, c, key, off, g)
+		if bounded && void_keep(s, c, key, off, g) {
+			return true
+		}
+		if info := roster_scope(s.scope_roster, row_scope(c.row)) if s.scope_roster != nil else nil; info != nil {
+			cell_spend(s, info, c)
+		}
+		return false
 	}
 	dead := make([dynamic]Leaf, context.temp_allocator)
 	switch c.kind {
@@ -844,9 +845,7 @@ apply :: proc(s: ^Store, c: ^Cell, off: u64, origin: u32, replaying: bool) -> bo
 		if bounds && void_retain(s, leaf) {
 			continue
 		}
-		if bounds {
-			number_spend(s, leaf.key, leaf.val)
-		}
+		number_spend(s, leaf.key, leaf.val)
 		waste_add(s, at.off, at.len)
 	}
 	s.clock = max(s.clock, c.stamp.time)

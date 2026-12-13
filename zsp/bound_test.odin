@@ -2359,6 +2359,135 @@ a_writer_whose_cell_forgeries_crowded_out_may_be_ended_again :: proc(t: ^testing
 	sim_check(&s)
 }
 
+@(test)
+a_cell_lost_before_its_bound_was_heard_of_stays_spent :: proc(t: ^testing.T) {
+	state := seeded(9755)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64)
+	defer sim_destroy(&s)
+	bound_world(&s)
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	testing.expect_value(t, sim_govern(&s, a, {b}, {.Write}), Sign_Fault.None)
+	sim_settle(&s)
+	row := bound_put(&s, c, "first")
+	sim_settle(&s)
+	first := bound_value(a, row)
+	sim_cut(&s, bound_link(&s, 0, 3))
+	bound_tick(&s, 1000)
+	over := []Cell{{row, DATA, .Value, node_stamp_row(&b.node, row), clone_bytes(transmute([]byte)string("over"))}}
+	testing.expect(t, node_write(&b.node, over))
+	sim_settle(&s)
+	testing.expect(t, !bound_holds(b, first) && bound_holds(a, first))
+	testing.expect(t, bound_demote(&s, a, c))
+	testing.expect(t, numbers_have(bound_grant(a, c).held, bound_number(a, first)))
+	sim_link(&s, 0, 3)
+	sim_settle(&s)
+	testing.expect_value(t, b.node.roster.serial, a.node.roster.serial)
+	testing.expect_value(t, sim_govern(&s, a, {c}, {.Write}), Sign_Fault.None)
+	sim_settle(&s)
+	testing.expect(t, !bound_holds(b, first) && !store_voided(&b.node.store, cell_key(first.row, first.slot, first.kind, first.stamp), first.kind))
+	testing.expect_value(t, sim_govern(&s, b, {c}, {.Read}), Sign_Fault.None)
+	sim_settle(&s)
+	for y in s.nodes {
+		testing.expect_value(t, y.node.roster.serial, b.node.roster.serial)
+		testing.expect(t, !bound_holds(y, first))
+	}
+	sim_bound_check(&s)
+	sim_check(&s)
+}
+
+@(test)
+a_cell_that_arrives_already_overwritten_stays_spent :: proc(t: ^testing.T) {
+	state := seeded(9756)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64)
+	defer sim_destroy(&s)
+	bound_world(&s)
+	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
+	testing.expect_value(t, sim_govern(&s, a, {b}, {.Write}), Sign_Fault.None)
+	sim_settle(&s)
+	sim_cut(&s, bound_link(&s, 1, 3))
+	row := bound_put(&s, c, "first")
+	sim_settle(&s)
+	first := bound_value(a, row)
+	sim_cut(&s, bound_link(&s, 0, 3))
+	bound_tick(&s, 1000)
+	over := []Cell{{row, DATA, .Value, node_stamp_row(&b.node, row), clone_bytes(transmute([]byte)string("over"))}}
+	testing.expect(t, node_write(&b.node, over))
+	testing.expect(t, bound_demote(&s, a, c))
+	testing.expect(t, numbers_have(bound_grant(a, c).held, bound_number(a, first)))
+	sim_link(&s, 1, 3)
+	sim_settle(&s)
+	testing.expect(t, !bound_holds(b, first) && bound_value(b, row).stamp == over[0].stamp)
+	sim_link(&s, 0, 3)
+	sim_settle(&s)
+	testing.expect_value(t, b.node.roster.serial, a.node.roster.serial)
+	testing.expect_value(t, sim_govern(&s, a, {c}, {.Write}), Sign_Fault.None)
+	sim_settle(&s)
+	testing.expect(t, !bound_holds(b, first) && !store_voided(&b.node.store, cell_key(first.row, first.slot, first.kind, first.stamp), first.kind))
+	testing.expect_value(t, sim_govern(&s, b, {c}, {.Read}), Sign_Fault.None)
+	sim_settle(&s)
+	for y in s.nodes {
+		testing.expect_value(t, y.node.roster.serial, b.node.roster.serial)
+		testing.expect(t, !bound_holds(y, first))
+	}
+	sim_bound_check(&s)
+	sim_check(&s)
+}
+
+@(test)
+spent_numbers_take_one_entry_for_each_gap_between_live_ones :: proc(t: ^testing.T) {
+	state := seeded(9757)
+	context.random_generator = rand.default_random_generator(&state)
+	s: Sim
+	sim_init(t, &s, 3, 0, 1, 64)
+	defer sim_destroy(&s)
+	bound_world(&s)
+	a, c := s.nodes[0], s.nodes[2]
+	rows := make([dynamic]Id, context.temp_allocator)
+	for i in 0 ..< 20 {
+		append(&rows, bound_put(&s, c, fmt.tprintf("row %d", i)))
+	}
+	sim_settle(&s)
+	for i in 0 ..< 100 {
+		row := rand.choice(rows[:])
+		bound_tick(&s, 10)
+		testing.expect(t, node_write(&c.node, {{row, DATA, .Value, node_stamp_row(&c.node, row), clone_bytes(transmute([]byte)fmt.tprintf("again %d", i))}}))
+		sim_settle(&s)
+	}
+	sim_settle(&s)
+	bound_tick(&s, 1000)
+	testing.expect(t, bound_demote(&s, a, c))
+	sim_settle(&s)
+	author := u64(len(a.node.roster.members))
+	for m, i in a.node.roster.members {
+		if m.device == c.keys.device {
+			author = u64(i)
+		}
+	}
+	live := store_numbers(&a.node.store, 2, author, allocator = context.temp_allocator)
+	spent := store_numbers(&a.node.store, 2, author, allocator = context.temp_allocator, spent = true)
+	testing.expect(t, len(live) > 0 && len(spent) > 0)
+	most := u32(0)
+	for x in live {
+		most = max(most, x.last)
+	}
+	for k in 1 ..= most {
+		n := Number{live[0].run, k}
+		testing.expectf(t, numbers_have(live, n) != numbers_have(spent, n), "number %v is live %v and spent %v", k, numbers_have(live, n), numbers_have(spent, n))
+	}
+	entries := 0
+	scan := tree_scan(&a.node.store, a.node.numbers, {2 << 32 | author, 0, 0, 0, 0}, {2 << 32 | author, max(u64), max(u64), max(u64), max(u64)})
+	for leaf in tree_next(&scan) {
+		if leaf.key[2] & SPENT_RANGE != 0 {
+			entries += 1
+		}
+	}
+	testing.expectf(t, entries > 0 && entries <= len(live) + 1, "%v spent entries for %v live ranges", entries, len(live))
+}
+
 @(private)
 bytes_serial :: proc(bytes: []byte) -> u64 {
 	rd := Reader{buf = bytes}

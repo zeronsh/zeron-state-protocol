@@ -98,18 +98,59 @@ number_key :: proc(g: Signer, c: ^Cell) -> Key {
 SPENT :: u64(0xff)
 
 @(private)
+SPENT_RANGE :: u64(1) << 63
+
+@(private)
 number_spend :: proc(s: ^Store, key: Key, val: Print) {
-	c, ok := leaf_head(s, key, val)
-	if !ok {
+	if s.scope_roster == nil {
 		return
 	}
-	g, held := store_signer(s, &c, held = true)
-	if !held {
+	info := roster_scope(s.scope_roster, row_scope({key[0], key[1]}))
+	if info == nil || .Signed not_in info.flags || key[3] < info.numbered {
 		return
 	}
-	k := number_key(g, &c)
-	k[2] |= SPENT
-	tree_put(s, &s.numbers, k, {c.row[0], c.row[1]})
+	if c, ok := leaf_head(s, key, val); ok {
+		cell_spend(s, info, &c)
+	}
+}
+
+@(private)
+cell_spend :: proc(s: ^Store, info: ^Scope_Info, c: ^Cell) {
+	if !cell_numbered(info, c) {
+		return
+	}
+	g, ok := cell_signing(info, c)
+	if !ok || g.author >= 1 << 32 {
+		return
+	}
+	at := u64(info.id) << 32 | g.author
+	k := u64(g.number.k)
+	first, last := k, k
+	gone: [2]Key
+	n := 0
+	scan := tree_scan(s, s.numbers, {at, g.number.run, SPENT_RANGE | (k - 1) << 16, 0, 0}, {at, g.number.run, max(u64), max(u64), max(u64)})
+	for leaf in tree_next(&scan) {
+		f, l := leaf.key[3], (leaf.key[2] &~ SPENT_RANGE) >> 16
+		if f <= k && k <= l {
+			return
+		}
+		if l + 1 == k {
+			first = f
+			gone[n] = leaf.key
+			n += 1
+			continue
+		}
+		if f == k + 1 {
+			last = l
+			gone[n] = leaf.key
+			n += 1
+		}
+		break
+	}
+	for key in gone[:n] {
+		tree_delete(s, &s.numbers, key)
+	}
+	tree_put(s, &s.numbers, {at, g.number.run, SPENT_RANGE | last << 16 | SPENT, first, 0}, {})
 }
 
 @(private, require_results)
@@ -824,12 +865,12 @@ store_numbers :: proc(s: ^Store, scope: Scope, author: u64, until := max(u64), a
 	if info == nil || .Signed not_in info.flags {
 		return nil
 	}
-	numbers := make([dynamic]Number, context.temp_allocator)
+	numbers := make([dynamic]Numbers, context.temp_allocator)
 	if spent {
 		marks := tree_scan(s, s.numbers, {u64(scope) << 32 | author, 0, 0, 0, 0}, {u64(scope) << 32 | author, max(u64), max(u64), max(u64), max(u64)})
 		for leaf in tree_next(&marks) {
-			if leaf.key[2] & SPENT == SPENT && leaf.key[3] >= info.numbered && leaf.key[3] <= until && leaf.key[2] >> 16 < 1 << 32 {
-				append(&numbers, Number{leaf.key[1], u32(leaf.key[2] >> 16)})
+			if leaf.key[2] & SPENT_RANGE != 0 {
+				append(&numbers, Numbers{leaf.key[1], u32(leaf.key[3]), u32((leaf.key[2] &~ SPENT_RANGE) >> 16)})
 			}
 		}
 	}
@@ -842,17 +883,17 @@ store_numbers :: proc(s: ^Store, scope: Scope, author: u64, until := max(u64), a
 		c := leaf_head(s, key, leaf.val) or_continue
 		g, ok := cell_signing(info, &c)
 		if ok && g.author == author && number_sound(g.number) {
-			append(&numbers, g.number)
+			append(&numbers, Numbers{g.number.run, g.number.k, g.number.k})
 		}
 	}
-	slice.sort_by(numbers[:], proc(a, b: Number) -> bool {return a.run < b.run || (a.run == b.run && a.k < b.k)})
+	slice.sort_by(numbers[:], proc(a, b: Numbers) -> bool {return a.run < b.run || (a.run == b.run && a.first < b.first)})
 	ranges := make([dynamic]Numbers, allocator)
 	for x in numbers {
-		if n := len(ranges); n > 0 && ranges[n - 1].run == x.run && u64(x.k) <= u64(ranges[n - 1].last) + 1 {
-			ranges[n - 1].last = max(ranges[n - 1].last, x.k)
+		if n := len(ranges); n > 0 && ranges[n - 1].run == x.run && u64(x.first) <= u64(ranges[n - 1].last) + 1 {
+			ranges[n - 1].last = max(ranges[n - 1].last, x.last)
 			continue
 		}
-		append(&ranges, Numbers{x.run, x.k, x.k})
+		append(&ranges, x)
 	}
 	return ranges[:]
 }
