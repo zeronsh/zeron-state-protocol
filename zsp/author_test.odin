@@ -1,6 +1,7 @@
 #+build !js
 package zsp
 
+import "base:intrinsics"
 import "core:math/rand"
 import "core:strings"
 import "core:testing"
@@ -63,8 +64,12 @@ reader_hear :: proc(t: ^testing.T, c: ^Reader_Client) {
 			_ = read_u64(&f)
 			for f.pos < len(f.buf) && !f.bad {
 				scope := Scope(read_varint(&f))
-				c.rights[scope] = transmute(Rights)(read_u8(&f) & ~u8(SAYS_WHOSE))
+				flags := read_u8(&f)
+				c.rights[scope] = transmute(Rights)(flags & ~u8(SAYS_WHOSE | FLOORED))
 				_ = read_key32(&f)
+				if flags & FLOORED != 0 {
+					_ = read_u64(&f)
+				}
 			}
 			testing.expect(t, read_done(&f))
 		case .Author:
@@ -154,7 +159,7 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 	change :: proc(t: ^testing.T, s: ^Sim, f: proc(s: ^Sim, d: ^Draft)) {
 		x := s.nodes[0]
 		x.node.now = sim_now(s, x)
-		d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
+		d := node_draft(&x.node)
 		d.random = sim_random
 		f(s, &d)
 		bytes, ok := roster_sign(&x.keys, s.root, &d)
@@ -219,7 +224,7 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 		put_u64(body[8:], list[1])
 		testing.expect(t, node_write(&b.node, {{forged, 1, .Place, node_stamp(&b.node), body[:]}, {forged, 16, .Value, node_stamp(&b.node), transmute([]byte)string("as if")}}, transmute([]byte)string("ann")))
 		longest := Cell{forged, 18, .Value, node_stamp(&b.node), make([]byte, MAX_OPEN, context.temp_allocator)}
-		testing.expect(t, cell_seal(&b.keys, &b.node.roster, &longest, 0, make([]byte, MAX_AS, context.temp_allocator)) && len(longest.body) <= MAX_CELL)
+		testing.expect(t, test_seal(&b.keys, &b.node.roster, &longest, 0, make([]byte, MAX_AS, context.temp_allocator)) && len(longest.body) <= MAX_CELL)
 		testing.expect(t, !node_write(&b.node, {{forged, 17, .Value, node_stamp(&b.node), nil}}, make([]byte, MAX_AS + 1, context.temp_allocator)))
 	}
 	fine := reader_write(b, &gate, HOME, "anyone's too")
@@ -279,7 +284,7 @@ authors_are_who_they_are :: proc(t: ^testing.T) {
 		for before in 0 ..< 2 {
 			put_u64(c.body[4:], until + 1 - u64(before))
 			no, _ := author_index(&b.keys, &e.node.roster)
-			_, subject, vouched, _ := cell_author(&e.node.roster, &c, {u32(no) + 1, transmute([]byte)string("zoe")})
+			_, subject, vouched, _ := cell_author(&e.node.roster, &c, {member = u32(no) + 1, as = transmute([]byte)string("zoe")})
 			testing.expect(t, !vouched && string(subject) == "server")
 		}
 	}
@@ -320,7 +325,7 @@ callers_are_who_they_are :: proc(t: ^testing.T) {
 		grant :: proc(t: ^testing.T, s: ^Sim, rights: Rights) {
 			x := s.nodes[0]
 			x.node.now = sim_now(s, x) + 1
-			d := draft_from(&x.node.roster, max(x.node.clock, x.node.now << 16))
+			d := node_draft(&x.node)
 			d.random = sim_random
 			draft_grant(&d, x.keys.device, x.keys.signer, 1, rights)
 			for &m in d.members {
@@ -411,7 +416,7 @@ a_scope_written_in_no_longer_refuses_only_that :: proc(t: ^testing.T) {
 	}
 	{
 		a.node.now = sim_now(&s, a)
-		d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+		d := node_draft(&a.node)
 		d.random = sim_random
 		draft_grant(&d, b.keys.device, b.keys.signer, SHOWN, {.Read})
 		bytes, ok := roster_sign(&a.keys, s.root, &d)
@@ -461,7 +466,7 @@ a_row_written_across_the_end_of_a_right_refuses_only_what_came_after :: proc(t: 
 	testing.expectf(t, mine.body[row] == "in time", "what was written was not taken: %q", mine.body[row])
 	{
 		a.node.now = sim_now(&s, a)
-		d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+		d := node_draft(&a.node)
 		d.random = sim_random
 		draft_grant(&d, b.keys.device, b.keys.signer, SHOWN, {.Read})
 		bytes, ok := roster_sign(&a.keys, s.root, &d)
@@ -491,7 +496,7 @@ vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
 	a, b := s.nodes[0], s.nodes[1]
 	{
 		a.node.now = sim_now(&s, a)
-		d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+		d := node_draft(&a.node)
 		d.random = sim_random
 		draft_grant(&d, b.keys.device, b.keys.signer, SHOWN, {.Write, .Vouch})
 		bytes, ok := roster_sign(&a.keys, s.root, &d)
@@ -508,7 +513,7 @@ vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
 
 	bad_s := session_open(&b.node, .Open, false)
 	defer session_close(bad_s)
-	session_accept(bad_s, {{SHOWN, {.Read, .Write, .Call}, 0}}, bad_str)
+	session_accept(bad_s, {{SHOWN, {.Read, .Write, .Call}, 0, nil}}, bad_str)
 	testing.expect_value(t, bad_s.fault, Fault.Denied)
 
 	row := node_id(&b.node, SHOWN)
@@ -526,6 +531,8 @@ vouch_refuses_invalid_utf8_as :: proc(t: ^testing.T) {
 		iv := aead_nonce(c.stamp, c.slot, u8(c.kind))
 		w := make([dynamic]byte, context.temp_allocator)
 		write_varint(&w, author)
+		write_u64(&w, 1)
+		write_varint(&w, intrinsics.atomic_add(&test_numbers, 1) + 1)
 		plain := make([dynamic]byte, context.temp_allocator)
 		write_bytes(&plain, as_bytes)
 		append(&plain, ..c.body)
@@ -565,7 +572,7 @@ legacy_non_utf8_as_survives_reseal_and_tidy :: proc(t: ^testing.T) {
 	a, b, c := s.nodes[0], s.nodes[1], s.nodes[2]
 	{
 		a.node.now = sim_now(&s, a)
-		d := draft_from(&a.node.roster, max(a.node.clock, a.node.now << 16))
+		d := node_draft(&a.node)
 		d.random = sim_random
 		draft_grant(&d, b.keys.device, b.keys.signer, SHOWN, {.Write, .Vouch})
 		draft_grant(&d, c.keys.device, c.keys.signer, SHOWN, {.Write})
@@ -582,6 +589,8 @@ legacy_non_utf8_as_survives_reseal_and_tidy :: proc(t: ^testing.T) {
 		iv := aead_nonce(cell.stamp, cell.slot, u8(cell.kind))
 		w := make([dynamic]byte, context.temp_allocator)
 		write_varint(&w, author)
+		write_u64(&w, 1)
+		write_varint(&w, intrinsics.atomic_add(&test_numbers, 1) + 1)
 		plain := make([dynamic]byte, context.temp_allocator)
 		write_bytes(&plain, as_bytes)
 		append(&plain, ..cell.body)

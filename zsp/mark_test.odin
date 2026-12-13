@@ -84,6 +84,18 @@ marked_round :: proc(m: ^Marked_Sim, check: proc(m: ^Marked_Sim)) -> (busy: bool
 		check(m)
 	}
 	for x in m.s.nodes {
+		if x.remote != nil {
+			answered := model_tick(&x.remote.host, &x.remote.remote, 1 << 20)
+			waiting := node_retry(&x.node)
+			waiting = remote_work(&x.remote.remote) || waiting
+			remote_ops(&x.remote.remote)
+			remote_rest(&x.remote.remote)
+			busy |= waiting || answered > 0 || len(x.remote.host.ops) > 0
+		}
+		if x.slow != nil {
+			fetched := slow_fetch(x.slow, all = true)
+			busy |= node_retry(&x.node) || fetched > 0 || len(x.slow.want_pages) + len(x.slow.want_blocks) > 0
+		}
 		if store_unsynced(&x.node.store) {
 			node_sync(&x.node)
 			busy = true
@@ -1167,4 +1179,56 @@ a_relay_keeps_its_input_buffer_while_a_device_streams :: proc(t: ^testing.T) {
 		resize(&m.to_b.out, m.to_b.sent)
 	}
 	testing.expectf(t, shrank == 0, "a relay shrank its input buffer %d times over %d messages of a device streaming", shrank, from / (64 << 10))
+}
+
+@(test)
+a_relay_charges_a_session_for_the_early_frames_it_sets_aside :: proc(t: ^testing.T) {
+	state := seeded(131)
+	context.random_generator = rand.default_random_generator(&state)
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	relay := &m.s.nodes[2].node
+	b := m.s.nodes[1]
+	was := b.node.now
+	b.node.now = relay.now + SKEW_MS + 60 * 1000
+	row := node_id(&b.node, 2)
+	value := make([]byte, 32 << 10, context.temp_allocator)
+	testing.expect(t, node_write(&b.node, {{row, PLACE, .Place, node_stamp_row(&b.node, row), bound_place(2, 1)}, {row, DATA, .Value, node_stamp_row(&b.node, row), value}}))
+	b.node.now = was
+	out := session_output(m.from_b)
+	cells: []byte
+	seq: u64
+	r := Reader{buf = out}
+	for r.pos < len(r.buf) {
+		n := int(read_varint(&r))
+		frame := r.buf[r.pos:][:n]
+		r.pos += n
+		if Message(frame[0]) == .Cells {
+			f := Reader{buf = frame[1:]}
+			seq = read_varint(&f)
+			cells = f.buf[f.pos:]
+		}
+	}
+	testing.expect(t, len(cells) > len(value))
+	stream := make([dynamic]byte, context.temp_allocator)
+	for len(stream) < 4 << 20 {
+		seq += 1
+		head := make([dynamic]byte, context.temp_allocator)
+		write_varint(&head, seq)
+		write_varint(&stream, u64(1 + len(head) + len(cells)))
+		append(&stream, byte(Message.Cells))
+		append(&stream, ..head[:])
+		append(&stream, ..cells)
+	}
+	for sent := 0; sent < len(stream); {
+		piece := min(64 << 10, len(stream) - sent)
+		_ = session_input(m.to_b, stream[sent:][:piece])
+		sent += piece
+	}
+	aside := m.to_b.early_bytes
+	testing.expectf(t, aside >= 3 << 20 && !m.to_b.closing && !m.to_b.early, "the relay set aside %d", aside)
+	testing.expectf(t, session_cost(m.to_b) >= aside && session_charge(m.to_b) >= aside - hand_least(relay) - WAITING_LEAST, "a session holding %d set aside costs %d, is charged %d", aside, session_cost(m.to_b), session_charge(m.to_b))
+	relay.hand_budget = 1 << 20
+	testing.expect(t, node_overdrawn(relay) == m.to_b)
 }

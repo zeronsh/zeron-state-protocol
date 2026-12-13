@@ -451,6 +451,31 @@ for (const when of ["in the background", "as it is asked"] as const) {
 }
 
 {
+  const partial = await Node.open({ volume: new MemoryVolume(), module, full: false, log: () => {} });
+  const full = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
+  const other = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
+  for (const node of [partial, full]) {
+    node.create();
+    const signed = node.scope(true);
+    node.admit(other.key, 1);
+    node.admit(other.key, signed);
+    const grants = () => JSON.stringify([...node.members().find((m) => m.id === other.id)!.grants]);
+    const before = grants();
+    if (node === partial) {
+      assert.throws(() => node.revoke(other.key, signed), /only by a full replica/, "a partial node ended a writer in a signed scope");
+      assert.throws(() => node.admit(other.key, signed, {}), /only by a full replica/, "a partial node took a writer's Write in a signed scope");
+      assert.equal(grants(), before, "a partial node changed a writer's grants");
+      node.revoke(other.key, 1);
+      assert.notEqual(grants(), before, "and in a scope that is not signed it revokes as ever");
+    } else {
+      node.revoke(other.key, signed);
+      assert.notEqual(grants(), before, "a full node ended a writer in a signed scope");
+    }
+  }
+  for (const node of [partial, full, other]) await node.close();
+}
+
+{
   const node = await Node.open({ volume: new MemoryVolume(), module });
   const other = await Node.open({ volume: new MemoryVolume(), module });
   node.create();
@@ -1668,10 +1693,29 @@ for (const keep of [{ days: -1 }, { bytes: -5 }, { days: NaN }, { bytes: Infinit
   await Promise.all([node.close(), owner.close()]);
 }
 
+async function relayed(owner: Node, name: string): Promise<() => void> {
+  const relay = spawn(BIN, ["serve", join(TMP, name), "--listen=127.0.0.1:0", "--no-udp"], { stdio: ["ignore", "pipe", "ignore"] });
+  const said: string = await new Promise((done) => relay.stdout!.once("data", (d) => done(String(d))));
+  const [, key, address] = said.match(/(\w{64}) listening on ws:\/\/(\S+)/)!;
+  owner.relay(key, `ws://${address}`);
+  return () => relay.kill();
+}
+
+async function holding(owner: Node, scope: number, rows: number): Promise<void> {
+  const watcher = new Client({ connect: owner.connect });
+  let held = 0;
+  watcher.window({ scope, list: "x", table: { title: columns.string(16) } }, (st) => (held = st.rows.length));
+  for (const end = Date.now() + 10_000; held < rows; await new Promise((done) => setTimeout(done, 10))) {
+    assert(Date.now() < end, `the owner never held the ${rows} rows it is to keep as it ends a grant`);
+  }
+  await watcher.close();
+}
+
 for (const when of ["refused in the Ack", "heard before they are said"] as const) {
   const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.create();
   const one = owner.scope(true), two = owner.scope();
+  const unrelay = await relayed(owner, `downgrade-${when.length}`);
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.admit(node.key, one);
   owner.admit(node.key, two);
@@ -1692,6 +1736,7 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
     while (JSON.stringify(shown) !== JSON.stringify(want)) await new Promise<void>((done) => (changed = done));
   };
   await showing(["real-1", "alive-2"]);
+  await holding(owner, one, 2);
   const downgrade = () => (owner.admit(node.key, one, { write: false, call: true }), assert(node.adopt(roster())));
   if (when === "heard before they are said") downgrade();
   void client.write(one, (change) => {
@@ -1708,12 +1753,14 @@ for (const when of ["refused in the Ack", "heard before they are said"] as const
   assert(client.ready && !client.may(one, "write"));
   await assert.rejects(client.close(), /no longer write/);
   await Promise.all([node.close(), owner.close()]);
+  unrelay();
 }
 
 for (const questions of [1, 2]) {
   const owner = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.create();
   const one = owner.scope(true);
+  const unrelay = await relayed(owner, `questions-${questions}`);
   const node = await Node.open({ volume: new MemoryVolume(), module, log: () => {} });
   owner.admit(node.key, one);
   const roster = () => owner.store.kept("roster").latest!;
@@ -1757,6 +1804,7 @@ for (const questions of [1, 2]) {
   }
   const all = (want: string) => shown.length === questions && shown.every((x) => x === want);
   while (!all("alive-2,real-1")) await new Promise<void>((done) => (changed = done));
+  await holding(owner, one, 2);
   void client.write(one, (change) => {
     change.set(r1, Item, { title: "GHOST-MUTATION" });
     change.delete(r2);
@@ -1769,6 +1817,7 @@ for (const questions of [1, 2]) {
   clearTimeout(deadline);
   await assert.rejects(client.close(), /no longer write/);
   await Promise.all([node.close(), owner.close()]);
+  unrelay();
 }
 
 assert.equal(spaceUrl("wss://relay.example/", "ab"), "wss://relay.example/ab");

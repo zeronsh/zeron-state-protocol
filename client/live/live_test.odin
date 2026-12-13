@@ -134,6 +134,138 @@ in_process_rights :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_stamp_ahead_moves_only_its_own_row :: proc(t: ^testing.T) {
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	w := new(World)
+	defer free(w)
+	testing.expect(t, world_init(w))
+	defer world_destroy(w)
+	x := Live{turn = world_turn, turn_data = w}
+	c := open(w, 1, ALL)
+	for !c.ready {
+		if !waiting(&x, "the client connects") {
+			break
+		}
+	}
+	raw := new(Raw)
+	defer free(raw)
+	pipe := host.inproc_open(&w.hosts[1], hello(false, ALL), raw, proc(data: rawptr, bytes: []byte) {
+		append(&(^Raw)(data).heard, ..bytes)
+	}, proc(data: rawptr, _: bool) {(^Raw)(data).ended = true})
+	testing.expect(t, pipe != nil)
+	for !heard_kind(raw.heard[:], 2) {
+		if !waiting(&x, "the raw pipe is let in") {
+			break
+		}
+	}
+	AHEAD :: 10 * 60 * 1000
+	shown: Seen
+	o := zc.window(c, {scope = 1, list = "forged", table = Message}, seen, &shown)
+	forging := host.now_ms()
+	frame, ahead := forged(1, 1, "ahead", c.scopes[1].key, AHEAD)
+	host.inproc_input(pipe, frame)
+	for !heard_kind(raw.heard[:], 8) && !raw.ended {
+		if !waiting(&x, "the cells ahead are answered") {
+			break
+		}
+	}
+	testing.expect(t, acked_refused(raw.heard[:]) == 0)
+	if !raw.ended {
+		host.inproc_close(pipe)
+	}
+	delete(raw.heard)
+	for shown.state == nil || len(shown.state.rows) != 1 {
+		if !waiting(&x, "the client holds the row ahead") {
+			break
+		}
+	}
+	began := host.now_ms()
+	other, wrote := insert(&x, c, 1, Message, "chat", 1, {{"author", "ann"}})
+	testing.expect(t, wrote)
+	testing.expect(t, set(&x, c, 1, ahead, Message, {{"author", "after"}}))
+	durable: Flag
+	zc.on_flushed(c, flag, &durable)
+	for !durable.told {
+		if !waiting(&x, "both writes are durable") {
+			break
+		}
+	}
+	ended := host.now_ms()
+	n := &w.hosts[1].spaces[0].node
+	top := zsp.row_top(&n.store, node_id(ahead)).time
+	scan := zsp.row_scan(&n.store, node_id(other))
+	cells := 0
+	for leaf in zsp.tree_next(&scan) {
+		cells += 1
+		testing.expectf(t, leaf.key[3] >> 16 >= began && leaf.key[3] >> 16 <= ended, "a cell of another row is stamped %d ms after it was written", i64(leaf.key[3] >> 16) - i64(ended))
+	}
+	testing.expect(t, cells > 0)
+	testing.expect(t, top >> 16 >= forging + AHEAD)
+	after, e := zc.fetch(c, {scope = 1, table = Message, filter = zc.ids(ahead)}, WAIT_MOST)
+	testing.expect(t, after != nil && after.total == 1 && len(after.rows) == 1, e)
+	if after != nil && len(after.rows) == 1 {
+		testing.expect_value(t, after.rows[0].values[0].(string), "after")
+	}
+	zc.window_stop(o)
+	shut(&x, c)
+	testing.expect(t, !x.failed)
+}
+
+@(test)
+a_client_writes_after_what_its_scope_closed :: proc(t: ^testing.T) {
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	AHEAD :: 5 * 60 * 1000
+	w := new(World)
+	defer free(w)
+	testing.expect(t, world_init(w))
+	defer world_destroy(w)
+	x := Live{turn = world_turn, turn_data = w}
+	n := &w.hosts[1].spaces[0].node
+	d := zsp.draft_from(&n.roster, (host.now_ms() + AHEAD) << 16)
+	zsp.draft_revoke(&d, w.keys[2].device, 1)
+	bytes, signed := zsp.roster_sign(n.keys, w.seed, &d, context.temp_allocator)
+	testing.expect(t, signed && zsp.node_adopt(n, bytes))
+	closed := zsp.scope_floor(&n.roster, 1)
+	testing.expect(t, closed >> 16 > host.now_ms() + AHEAD / 2)
+	c := open(w, 1, ALL)
+	for !c.ready {
+		if !waiting(&x, "the client connects") {
+			break
+		}
+	}
+	id, wrote := insert(&x, c, 1, Message, "chat", 1, {{"author", "ann"}})
+	testing.expect(t, wrote)
+	durable: Flag
+	zc.on_flushed(c, flag, &durable)
+	for !durable.told {
+		if !waiting(&x, "the write is durable") {
+			break
+		}
+	}
+	row := node_id(id)
+	testing.expectf(t, zsp.row_born(row) >> 16 > (closed - 1) >> 16, "a row was made %d ms before its scope's last epoch closed", i64(closed >> 16) - i64(zsp.row_born(row) >> 16))
+	scan := zsp.row_scan(&n.store, row)
+	cells := 0
+	for leaf in zsp.tree_next(&scan) {
+		cells += 1
+		testing.expectf(t, leaf.key[3] >= closed, "a cell was stamped %d ms before its scope's last epoch closed", i64(closed >> 16) - i64(leaf.key[3] >> 16))
+	}
+	testing.expect(t, cells > 0)
+	shut(&x, c)
+	testing.expect(t, !x.failed)
+}
+
+@(private)
+node_id :: proc(id: zc.Id) -> zsp.Id {
+	id := id
+	return {zsp.get_u64(id[:8]), zsp.get_u64(id[8:])}
+}
+
+@(test)
 local_space_never_leaves :: proc(t: ^testing.T) {
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
@@ -280,7 +412,7 @@ heard_kind :: proc(b: []byte, kind: u8, times := 1) -> bool {
 }
 
 @(private)
-forged :: proc(seq: u64, scope: u32, author: string, key: [32]byte) -> ([]byte, zc.Id) {
+forged :: proc(seq: u64, scope: u32, author: string, key: [32]byte, ahead := u64(0)) -> ([]byte, zc.Id) {
 	key := key
 	body := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&body, seq)
@@ -289,7 +421,7 @@ forged :: proc(seq: u64, scope: u32, author: string, key: [32]byte) -> ([]byte, 
 	zsp.put_u32(id[4:], u32(host.now_ms() / 1000))
 	crypto.rand_bytes(id[8:])
 	stamp: [16]byte
-	zsp.put_u64(stamp[:], host.now_ms() << 16)
+	zsp.put_u64(stamp[:], (host.now_ms() + ahead) << 16)
 	crypto.rand_bytes(stamp[8:])
 	append(&body, 3)
 	append(&body, ..id[:])
@@ -301,7 +433,7 @@ forged :: proc(seq: u64, scope: u32, author: string, key: [32]byte) -> ([]byte, 
 	zsp.put_u32(place[:], scope)
 	copy(place[4:], h[:12])
 	zsp.put_u64(place[16:], 1)
-	zsp.put_u64(stamp[:], host.now_ms() << 16 | 1)
+	zsp.put_u64(stamp[:], (host.now_ms() + ahead) << 16 | 1)
 	append(&body, 2 | 0x80, 1)
 	append(&body, ..stamp[:])
 	zsp.write_bytes(&body, place[:])

@@ -85,7 +85,7 @@ text_tidy :: proc(n: ^Node, c: Cell, as: []byte) {
 	salt: [8]byte
 	node_random(n, salt[:])
 	all.stamp = {latest + 1, get_u64(salt[:])}
-	if cell_valid(&all) && bundle_body_valid(all.body) && cell_seal(n.keys, &n.roster, &all, 0, as) {
+	if cell_valid(&all) && bundle_body_valid(all.body) && node_seal(n, &all, 0, as) {
 		node_commit(n, {all}, nil)
 	}
 }

@@ -457,6 +457,7 @@ live_overtakes_a_full_pipe :: proc(t: ^testing.T) {
 		from_w := s.links[0]
 		if c == .Relayed {
 			for _ in 0 ..< 500 {
+				test_halt(t)
 				out := session_output(from_w.a)
 				if len(out) == 0 {
 					break
@@ -478,6 +479,7 @@ live_overtakes_a_full_pipe :: proc(t: ^testing.T) {
 		backlog := List{LIST[0], LIST[1] + 1}
 		held_then := -1
 		for _ in 0 ..< 2000 {
+			test_halt(t)
 			out := session_output(full)
 			if len(out) == 0 {
 				break

@@ -238,7 +238,7 @@ serving_is_for_those_who_may :: proc(t: ^testing.T) {
 	sim_link(&s, 0, 1)
 	sim_settle(&s)
 	b.node.host.authenticate = proc(_: rawptr, s: ^Session, credential: []byte) {
-		session_accept(s, {{0, {.Read} if string(credential) == "reader" else {.Read, .Write, .Call}, 0}})
+		session_accept(s, {{0, {.Read} if string(credential) == "reader" else {.Read, .Write, .Call}, 0, nil}})
 	}
 	ca, cb := Caller{s = sim_client(&s, a)}, Caller{s = sim_client(&s, b)}
 	reader := Caller{s = session_open(&b.node, .Open, false)}
@@ -456,7 +456,8 @@ calls_come_after_what_they_are_about :: proc(t: ^testing.T) {
 			testing.expect(t, node_write(&a.node, {{row, 1, .Place, node_stamp(&a.node), body[:]}}))
 			calls := len(cb.calls)
 			caller_call(&ca, u64(2 + i), b.keys.device, 1, "echo", "look")
-			for len(cb.calls) == calls {
+			for turn := 0; len(cb.calls) == calls; turn += 1 {
+				test_rounds(t, turn, 100_000, "the call never comes")
 				for l in s.links {
 					sim_pass(&s, l.a, l.b, l.lanes, 0)
 					sim_pass(&s, l.b, l.a, l.lanes, 1)
@@ -464,8 +465,8 @@ calls_come_after_what_they_are_about :: proc(t: ^testing.T) {
 				sim_relayed_pump(&s)
 				caller_read(&cb)
 				caller_read(&ca)
-				if len(b.node.calls) > calls {
-					testing.expect(t, row_places(&b.node.store, row).count == 1)
+				if len(b.node.calls) > calls && !testing.expect(t, row_places(&b.node.store, row).count == 1) {
+					testing.fail_now(t, "the call came before its row")
 				}
 			}
 			testing.expect(t, row_places(&b.node.store, row).count == 1)

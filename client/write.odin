@@ -144,7 +144,7 @@ change_put :: proc(ch: ^Change, id: Id, slot: u8, kind: u8, body: []byte) {
 	if !change_touch(ch, id) {
 		return
 	}
-	append(&ch.cells, Written{id, slot, kind, stamp(ch.client, ch.now), slice.clone(body, context.temp_allocator)})
+	append(&ch.cells, Written{id, slot, kind, stamp(ch.client, ch.now, id), slice.clone(body, context.temp_allocator)})
 }
 
 insert :: proc(ch: ^Change, t: Table, list: string, order: u64, values: []Field) -> (id: Id) {
@@ -153,7 +153,7 @@ insert :: proc(ch: ^Change, t: Table, list: string, order: u64, values: []Field)
 		c.clock_ms, c.clock_n = ch.now, 0
 	}
 	zsp.put_u32(id[:], ch.scope)
-	zsp.put_u32(id[4:], u32(c.clock_ms / 1000))
+	zsp.put_u32(id[4:], row_born(c, ch.scope, ch.now if ch.now != 0 else now_ms()))
 	b := random_u64()
 	zsp.put_u64(id[8:], b)
 	append(&ch.fresh, id)
@@ -272,7 +272,7 @@ edit_text :: proc(ch: ^Change, id: Id, col: Column, f: proc(t: ^zsp.Text, fresh:
 		append(&ch.edited, key)
 	}
 	f(t, random_u64(), data)
-	st := stamp(c, ch.now)
+	st := stamp(c, ch.now, id)
 	body, closed := zsp.text_close(t, as_stamp(st))
 	if !closed {
 		return
@@ -293,12 +293,8 @@ may_write :: proc(c: ^Client, id: Id, scope: u32, asked := false) -> string {
 		return "this client may not write there"
 	}
 	id := id
-	born := u64(zsp.get_u32(id[4:]))
-	if born * 1000 > c.clock_ms {
-		if born > now_ms() / 1000 + LEAP_SECONDS {
-			return "that row was made later than any clock may yet say"
-		}
-		c.clock_ms, c.clock_n = born * 1000, 0
+	if u64(zsp.get_u32(id[4:])) > now_ms() / 1000 + LEAP_SECONDS {
+		return "that row was made later than any clock may yet say"
 	}
 	return ""
 }
