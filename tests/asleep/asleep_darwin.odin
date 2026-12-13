@@ -38,3 +38,15 @@ look_first :: proc() {
 	QOS_CLASS_USER_INTERACTIVE :: 0x21
 	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
 }
+
+Nap :: struct {}
+
+nap_begin :: proc() -> Nap {
+	return {}
+}
+
+nap :: proc(n: ^Nap, d: time.Duration) {
+	time.sleep(d)
+}
+
+nap_end :: proc(n: ^Nap) {}
