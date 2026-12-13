@@ -1072,6 +1072,26 @@ review_a_step_lists_each_block_it_reads_once_and_leaves_the_steps_before_read ::
 }
 
 @(test)
+review_a_step_that_misses_keeps_a_block_it_took_from_the_local_cache :: proc(t: ^testing.T) {
+	x: Remote_Store
+	defer model_host_destroy(&x.host)
+	remote_store_open(t, &x, 64, 1)
+	defer remote_store_close(&x)
+	r := &x.remote
+	r.local_from = 8 * LOG_BLOCK
+	x.host.cache[.Log][0] = make([]byte, LOG_BLOCK)
+	into := make([]byte, 2 * LOG_BLOCK)
+	defer delete(into)
+	step := store_begin(&x.store)
+	read := remote_log_read(r, 0, into)
+	testing.expect(t, read == .Absent, "a read of a block not there yet was not put off")
+	store_end(&x.store, &step, false)
+	c, have := r.blocks[0]
+	testing.expect(t, have, "a block taken from the local cache was not kept")
+	testing.expect(t, !c.read, "a block a step took from the local cache before it missed was counted read, to be let go of before the step is tried again")
+}
+
+@(test)
 review_readers_read_ahead_each :: proc(t: ^testing.T) {
 	state := seeded(5)
 	context.random_generator = rand.default_random_generator(&state)
