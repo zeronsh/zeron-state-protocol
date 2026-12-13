@@ -22,3 +22,15 @@ waited_for_a_core :: proc(t: Thread_Of) -> (waited: time.Duration, said: bool) {
 }
 
 look_first :: proc() {}
+
+Nap :: struct {}
+
+nap_begin :: proc() -> Nap {
+	return {}
+}
+
+nap :: proc(n: ^Nap, d: time.Duration) {
+	time.sleep(d)
+}
+
+nap_end :: proc(n: ^Nap) {}

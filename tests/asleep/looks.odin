@@ -18,18 +18,31 @@ Looks :: struct {
 	asleep:   int,
 	unsaid:   int,
 	first_at: time.Duration,
+	napping:  i64,
+	held:     time.Duration,
 	looker:   ^thread.Thread,
 }
+
+LOOK_EVERY :: time.Millisecond
 
 looks_begin :: proc(lk: ^Looks) {
 	lk.loop = this_thread()
 	lk.looker = thread.create_and_start_with_poly_data(lk, proc(lk: ^Looks) {
 		look_first()
+		n := nap_begin()
+		defer nap_end(&n)
 		for !sync.atomic_load(&lk.over) {
-			time.sleep(time.Millisecond)
+			napped := time.tick_now()
+			round_napped := sync.atomic_load(&lk.round)
+			sync.atomic_store(&lk.napping, napped._nsec)
+			nap(&n, LOOK_EVERY)
+			sync.atomic_store(&lk.napping, 0)
 			round := sync.atomic_load(&lk.round)
 			if !sync.atomic_load(&lk.awaited) {
 				continue
+			}
+			if round == round_napped {
+				sync.atomic_store(&lk.held, max(sync.atomic_load(&lk.held), overran(lk, napped, time.tick_now())))
 			}
 			if time.tick_since(time.Tick{sync.atomic_load(&lk.since._nsec)}) < sync.atomic_load(&lk.after) {
 				continue
@@ -50,6 +63,15 @@ looks_begin :: proc(lk: ^Looks) {
 	}, init_context = context)
 }
 
+@(private = "file")
+overran :: proc(lk: ^Looks, napped, now: time.Tick) -> time.Duration {
+	from := time.tick_add(napped, LOOK_EVERY)
+	if due := time.tick_add(time.Tick{sync.atomic_load(&lk.since._nsec)}, sync.atomic_load(&lk.after)); time.tick_diff(from, due) > 0 {
+		from = due
+	}
+	return max(time.tick_diff(from, now), 0)
+}
+
 looks_end :: proc(lk: ^Looks) {
 	if lk.looker == nil {
 		return
@@ -66,6 +88,7 @@ awaiting :: proc(lk: ^Looks, after: time.Duration = 0) {
 	sync.atomic_store(&lk.looks, 0)
 	sync.atomic_store(&lk.asleep, 0)
 	sync.atomic_store(&lk.unsaid, 0)
+	sync.atomic_store(&lk.held, 0)
 	sync.atomic_store(&lk.after, after)
 	waited, _ := waited_for_a_core(lk.loop)
 	sync.atomic_store(&lk.waited, waited)
@@ -79,11 +102,17 @@ Had :: struct {
 	looks, slept: int,
 	unsaid:       int,
 	first_at:     time.Duration,
+	held:         time.Duration,
 }
 
 awaited :: proc(lk: ^Looks) -> (h: Had) {
-	h.took = time.tick_since(time.Tick{sync.atomic_load(&lk.since._nsec)})
+	since := time.Tick{sync.atomic_load(&lk.since._nsec)}
+	h.took = time.tick_since(since)
 	sync.atomic_store(&lk.awaited, false)
+	h.held = sync.atomic_load(&lk.held)
+	if napping := sync.atomic_load(&lk.napping); napping != 0 {
+		h.held = max(h.held, overran(lk, time.Tick{napping}, time.tick_now()))
+	}
 	waited, counted := waited_for_a_core(lk.loop)
 	h.waited, h.counted = waited - sync.atomic_load(&lk.waited), counted
 	h.looks, h.slept, h.unsaid = sync.atomic_load(&lk.looks), sync.atomic_load(&lk.asleep), sync.atomic_load(&lk.unsaid)
@@ -109,7 +138,11 @@ within :: proc(h: Had, bound: time.Duration, what: string) -> (ok: bool, why: st
 		return false, fmt.tprintf("%s in %v, past %v: the thread was found asleep %v on, by %d of %d looks: waiting for what it should not, a wake that never came or something it was blocked on", what, h.took, bound, h.first_at, h.slept, h.looks)
 	}
 	if h.looks == 0 {
-		return false, fmt.tprintf("%s in %v, past %v: and the system said nothing of the thread meanwhile (asked %d times), to say whether it slept", what, h.took, bound, h.unsaid)
+		if h.unsaid == 0 && h.took - h.held < bound {
+			log.infof("%s in %v, past %v: the thread looking at it every %v, above it, was itself kept from running %v of it, as the machine kept the process", what, h.took, bound, LOOK_EVERY, h.held)
+			return true, ""
+		}
+		return false, fmt.tprintf("%s in %v, past %v: and the system said nothing of the thread meanwhile (asked %d times, the thread asking kept from running %v at most), to say whether it slept", what, h.took, bound, h.unsaid, h.held)
 	}
 	log.infof("%s in %v, past %v: the thread was found awake by each of %d looks, woken and kept from a core", what, h.took, bound, h.looks)
 	return true, ""
@@ -123,6 +156,9 @@ unexplained :: proc(h: Had, due: time.Duration) -> time.Duration {
 	when ASKS {
 		if h.looks > 0 && h.slept == 0 {
 			return 0
+		}
+		if h.looks == 0 && h.unsaid == 0 {
+			return max(late - h.held, 0)
 		}
 	}
 	return late

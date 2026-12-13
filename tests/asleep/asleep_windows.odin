@@ -87,3 +87,29 @@ waited_for_a_core :: proc(t: Thread_Of) -> (waited: time.Duration, said: bool) {
 look_first :: proc() {
 	win.SetThreadPriority(win.GetCurrentThread(), win.THREAD_PRIORITY_HIGHEST)
 }
+
+Nap :: struct {
+	timer: win.HANDLE,
+}
+
+nap_begin :: proc() -> (n: Nap) {
+	n.timer = win.CreateWaitableTimerExW(nil, nil, win.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, win.TIMER_ALL_ACCESS)
+	return
+}
+
+nap :: proc(n: ^Nap, d: time.Duration) {
+	if n.timer == nil {
+		time.sleep(d)
+		return
+	}
+	at := win.LARGE_INTEGER(-(i64(d) / 100))
+	win.SetWaitableTimerEx(n.timer, &at, 0, nil, nil, nil, 0)
+	win.WaitForSingleObject(n.timer, win.INFINITE)
+}
+
+nap_end :: proc(n: ^Nap) {
+	if n.timer != nil {
+		win.CloseHandle(n.timer)
+		n.timer = nil
+	}
+}
