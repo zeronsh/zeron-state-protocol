@@ -16,6 +16,7 @@ class Sql {
   constructor() { this.db = new DatabaseSync(":memory:"); }
   get databaseSize() { return this.db.prepare("PRAGMA page_count").get().page_count * this.db.prepare("PRAGMA page_size").get().page_size; }
   exec(query, ...args) {
+    if (args.some((a) => a instanceof Uint8Array && a.length > 2e6)) throw new Error("SQLITE_TOOBIG");
     const st = this.db.prepare(query);
     let rows = [], changes = 0;
     if (/^\s*(SELECT|PRAGMA)/i.test(query))
@@ -60,6 +61,7 @@ globalThis.WebSocketPair = class {
 };
 
 const { Space, publicKey } = await import(pathToFileURL(join(REPO, "relay/src/index.js")).href);
+const { Storage } = await import(pathToFileURL(join(REPO, "relay/src/storage.js")).href);
 const { Node } = await import(pathToFileURL(join(REPO, "web/src/node.ts")).href);
 const { Store } = await import(pathToFileURL(join(REPO, "web/src/store.ts")).href);
 const { Client, columns } = await import(pathToFileURL(join(REPO, "web/src/client.ts")).href);
@@ -341,4 +343,18 @@ const until = async (f, ms = 10000) => {
     assert(most <= (128 << 10) + (64 << 10), `${most} bytes sent to one connection in one turn`);
     console.log(`ok   a relay sends a connection at most a turn's worth at once: ${most} bytes, of some 3 MB`);
   } finally { await r.close(); }
+}
+
+{
+  const storage = new Storage({ storage: { sql: new Sql() } }, {});
+  storage.make(new Uint8Array(32).fill(7));
+  const big = Uint8Array.from({ length: (4 << 20) - 64 }, (_, i) => (i * 7) & 255);
+  const small = new Uint8Array(1000).fill(3);
+  storage.keep("roster.old", small, "roster", big);
+  assert.deepEqual(storage.kept("roster"), big, "a roster bigger than a row came back whole");
+  assert.deepEqual(storage.kept("roster.old"), small, "what was kept beside it came back as it was");
+  storage.keep("roster.old", big, "roster", small);
+  assert.deepEqual(storage.kept("roster"), small, "a smaller roster kept after it left none of the bigger one behind");
+  assert.deepEqual(storage.kept("roster.old"), big);
+  console.log("ok   a relay keeps a roster bigger than a Durable Object lets a row be");
 }

@@ -51,13 +51,16 @@ window_open :: proc(s: ^Session, first := false) -> bool {
 		return true
 	}
 	size := s.window.size if s.window.size > 0 else WINDOW_START
+	if s.marks.on {
+		size = min(size, u64(max(session_allowance(s), WINDOW_MIN)) + WINDOW_HEADROOM)
+	}
 	return window_in_flight(s) < size + (WINDOW_HEADROOM if first else 0) + u64(s.bulk_more)
 }
 
 @(private)
 window_sent :: proc(s: ^Session) {
 	w := &s.window
-	counted := s.taken - min(s.took_out, s.taken)
+	counted := took_handed(s)
 	if counted <= w.counted {
 		return
 	}
@@ -87,7 +90,7 @@ on_took :: proc(s: ^Session, r: ^Reader) {
 	if !window_held(s) {
 		return
 	}
-	s.acked += min(n, window_in_flight(s))
+	s.acked += min(n, window_in_flight(s) if !s.marks.on else took_handed(s) - min(s.acked, took_handed(s)))
 	w := &s.window
 	now := s.node.now
 	for w.held > 0 && w.samples[w.head].at <= s.acked {
@@ -139,10 +142,31 @@ took_send :: proc(s: ^Session) {
 	}
 	counted := s.took - min(s.took_frames + s.took_held, s.took)
 	cells_close(s)
-	before := len(s.out)
-	at := frame_begin(&s.out, .Took)
-	write_varint(&s.out, counted - s.took_said)
-	frame_end(&s.out, at)
+	scan(s)
+	if !s.peer_relay || !s.ready {
+		before := len(s.out)
+		at := frame_begin(&s.out, .Took)
+		write_varint(&s.out, counted - s.took_said)
+		frame_end(&s.out, at)
+		s.took_said = counted
+		s.took_out += u64(len(s.out) - before)
+		if !s.marks.on || !s.marks.begun {
+			start := s.taken + u64(before - s.sent)
+			append(&s.marks.took, [2]u64{start, start + u64(len(s.out) - before)})
+		}
+		return
+	}
+	w := make([dynamic]byte, 0, 16, context.temp_allocator)
+	at := frame_begin(&w, .Took)
+	write_varint(&w, counted - s.took_said)
+	frame_end(&w, at)
 	s.took_said = counted
-	s.took_out += u64(len(s.out) - before)
+	s.took_out += u64(len(w))
+	pos := max(out_boundary(s), s.out_floor)
+	out_insert(s, pos, w[:])
+	i := 0
+	for i < len(s.marks.took) && s.marks.took[i][0] < pos {
+		i += 1
+	}
+	inject_at(&s.marks.took, i, [2]u64{pos, pos + u64(len(w))})
 }

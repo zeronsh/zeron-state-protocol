@@ -1537,3 +1537,25 @@ adopt_bringer_let_in_after_its_step :: proc(t: ^testing.T) {
 	said := string(relay_from_b.out[relay_from_b.sent:])
 	testing.expectf(t, relay_from_b.ready && strings.contains(said, "SENTL"), "what was to be said on b's being let in was lost with the step undone (ready %v)", relay_from_b.ready)
 }
+
+@(test)
+adopt_narrowed_device_echoes_its_relay :: proc(t: ^testing.T) {
+	m: Marked_Sim
+	marked_sim(t, &m)
+	defer sim_destroy(&m.s)
+	defer asks_reset()
+	b := m.s.nodes[1]
+	saves_later(b)
+	r2 := next_roster(&m.s, proc(s: ^Sim, d: ^Draft) {
+		draft_revoke(d, s.nodes[1].keys.device)
+	})
+	testing.expect(t, node_adopt(&b.node, r2))
+	testing.expect(t, b.node.staged != nil && m.from_b.narrowed)
+	w := make([dynamic]byte, context.temp_allocator)
+	at := frame_begin(&w, .Mark)
+	write_u64(&w, 7)
+	frame_end(&w, at)
+	testing.expect(t, session_input(m.from_b, w[:]))
+	answer(b)
+	testing.expectf(t, m.from_b.fault != .Failed, "a Mark echoed while the device kept a roster failed its session with its relay")
+}

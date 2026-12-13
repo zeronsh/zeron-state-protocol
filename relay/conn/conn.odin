@@ -14,6 +14,9 @@ Conn :: struct {
 	session:  ^zsp.Session,
 	greeting: [zsp.HANDSHAKE_2]byte,
 	greet:    bool,
+	most_handed:  int,
+	most_waiting: int,
+	most_allowed: int,
 }
 
 most :: proc "contextless" (c: ^Conn) -> int {
@@ -39,7 +42,18 @@ received :: proc(c: ^Conn, node: ^zsp.Node, secret: zsp.Key32, bytes: []byte) ->
 		return true
 	}
 	plain := zsp.channel_open(&c.channel, bytes) or_return
-	return zsp.session_input(c.session, plain)
+	if !zsp.session_input(c.session, plain) {
+		return false
+	}
+	if zsp.session_marks(c.session) {
+		if worst := zsp.node_overdrawn(node, c.session); worst != nil {
+			if worst == c.session {
+				return false
+			}
+			zsp.session_shed(worst)
+		}
+	}
+	return true
 }
 
 take :: proc(c: ^Conn, out: ^[dynamic]byte) -> int {
@@ -52,14 +66,55 @@ take :: proc(c: ^Conn, out: ^[dynamic]byte) -> int {
 	if c.session == nil {
 		return 0
 	}
-	plain := zsp.session_output(c.session)
-	if len(plain) == 0 {
-		return -1 if c.session.closing else 0
+	defer counted(c)
+	counted(c)
+	s := c.session
+	if zsp.session_marks(s) {
+		if zsp.session_waiting_beyond(s) || !zsp.session_tend(s) {
+			return -1
+		}
+		if worst := zsp.node_overdrawn(s.node, s); worst != nil {
+			if worst == s {
+				return -1
+			}
+			zsp.session_shed(worst)
+		}
 	}
-	n := min(len(plain), MAX_PLAIN)
+	if !zsp.session_allowed(s) {
+		return -1 if s.closing else 0
+	}
+	plain := zsp.session_output(s)
+	n := min(len(plain), MAX_PLAIN, zsp.session_handable(s))
+	if n <= 0 {
+		return -1 if s.closing else 0
+	}
 	zsp.channel_seal(&c.channel, out, plain[:n])
 	zsp.session_sent(c.session, n)
 	return len(out)
+}
+
+counted :: proc(c: ^Conn) {
+	if c.session != nil {
+		c.most_handed = max(c.most_handed, handed(c))
+		c.most_waiting = max(c.most_waiting, waiting(c))
+		c.most_allowed = max(c.most_allowed, allowance(c))
+	}
+}
+
+due :: proc(c: ^Conn) -> u64 {
+	return 0 if c.session == nil else zsp.session_due(c.session)
+}
+
+allowance :: proc(c: ^Conn) -> int {
+	return 0 if c.session == nil else zsp.session_allowance(c.session)
+}
+
+handed :: proc(c: ^Conn) -> int {
+	return 0 if c.session == nil else zsp.session_handed(c.session)
+}
+
+waiting :: proc(c: ^Conn) -> int {
+	return 0 if c.session == nil else zsp.session_backlog(c.session)
 }
 
 closed :: proc(c: ^Conn) {

@@ -37,6 +37,8 @@ main :: proc() {
 		handshake_ms = relay.env_number("HANDSHAKE_MS"),
 		unready_most = relay.env_number("UNREADY_MOST"),
 		sockets_most = relay.env_number("SOCKETS_MOST"),
+		hand_budget  = relay.env_number("HAND_BUDGET"),
+		hand_most    = relay.env_number("HAND_MOST"),
 		pool         = &pool,
 		options      = {sleep_timeout_ms = relay.env_number("SLEEP_MS")},
 	}

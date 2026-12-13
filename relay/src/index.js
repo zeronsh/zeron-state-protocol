@@ -153,6 +153,7 @@ export class Space extends DurableObject {
     if (!exports.init(ptr, ptr + 32, ptr + 64, old.length, ptr + 64 + old.length, roster.length, pages, blocks, keep, most, Number(this.env.QUIET_TAIL ?? 0))) {
       throw exports.failed() ? new Full(FULL) : new Error("storage is damaged");
     }
+    exports.limits(Number(this.env.HAND_BUDGET ?? 0), Number(this.env.HAND_MOST ?? 0), this.env.STATS === "1");
     let lost = false;
     for (const ws of this.ctx.getWebSockets()) {
       const { id, state } = ws.deserializeAttachment() ?? {};
@@ -363,6 +364,10 @@ export class Space extends DurableObject {
       else if (drop && due <= now) this.#drop(id, this.#sockets.get(id));
       else if (!soonest || due < soonest) soonest = due;
     }
+    for (const id of this.#sockets.keys()) {
+      const due = this.#wasm.due(id);
+      if (due && (!soonest || due < soonest)) soonest = Math.max(due, now + 1);
+    }
     if (soonest === this.#handshakeAt) return;
     this.#unhandshake();
     this.#handshakeAt = soonest;
@@ -440,6 +445,10 @@ export class Space extends DurableObject {
       const names = ["gets", "puts", "deletes", "got", "put", "checkpoints", "extents", "fetched_pages", "local_hits", "relocated", "dirty", "log_gets", "uploaded", "local_from", "tail", "checkpoint", "roster"];
       out.node = Object.fromEntries(names.map((k, i) => [k, Number(d.getBigUint64(i * 8, false))]));
       out.memory = this.#wasm.memory.buffer.byteLength;
+      out.sockets = [...this.#sockets.keys()].map((id) => ({ most_handed: this.#wasm.most_handed(id), most_waiting: this.#wasm.most_waiting(id), most_allowed: this.#wasm.most_allowed(id), due: this.#wasm.due(id) }));
+      out.most_held = this.#wasm.most_held();
+      out.most_allowed = this.#wasm.most_allowed_all();
+      out.most_handed = this.#wasm.most_handed_all();
     }
     return new Response(JSON.stringify(out) + "\n", { headers: { "content-type": "application/json" } });
   }

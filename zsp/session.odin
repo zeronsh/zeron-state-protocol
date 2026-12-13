@@ -28,6 +28,7 @@ LIST_MAX :: 32
 FANOUT :: 16
 MAX_REFUSED :: 4096
 MAX_STALLED :: 4 * MAX_FRAME
+INPUT_SLACK :: 64 << 10
 MAX_HELLO :: 8 << 10
 MAX_UNREADY_HELD :: 12 << 20
 
@@ -90,6 +91,11 @@ Session :: struct {
 	recompare: bool,
 	typing_due: bool,
 	live_owed:  [dynamic]byte,
+	part:       [dynamic]byte,
+	part_whole: bool,
+	echoes:     [dynamic]u64,
+	out_next:   u64,
+	out_floor:  u64,
 	bulk_more:  int,
 	counts_due: bool,
 	out:       [dynamic]byte,
@@ -153,6 +159,9 @@ Session :: struct {
 	window:    Window,
 	lane_held: int,
 	calls_held: [dynamic]byte,
+	marks:     Marks,
+	charged:   int,
+	presence_due: bool,
 }
 
 Watch :: struct {
@@ -193,7 +202,8 @@ Hello_Flags :: bit_field u8 {
 	calls: bool | 1,
 	took:  bool | 1,
 	local: bool | 1,
-	_:     u8   | 2,
+	marks: bool | 1,
+	_:     u8   | 1,
 }
 
 Task :: struct {
@@ -343,6 +353,7 @@ session_close :: proc(s: ^Session) {
 	for x, i in n.sessions {
 		if x == s {
 			unordered_remove(&n.sessions, i)
+			n.charged -= s.charged
 			break
 		}
 	}
@@ -370,6 +381,7 @@ session_close :: proc(s: ^Session) {
 	delete(s.input)
 	delete(s.out)
 	delete(s.calls_held)
+	marks_closed(s)
 	delete(s.live_owed)
 	delete(s.tasks)
 	delete(s.watches)
@@ -422,7 +434,11 @@ session_end :: proc(s: ^Session, f: Fault, say: bool) {
 	s.ready = false
 	if say {
 		cells_close(s)
-		at := frame_begin(&s.out, .Error)
+		scan(s)
+		if s.marks.on && s.marks.begun {
+			s.marks.error_at, s.marks.error_due = session_made(s), true
+		}
+		at := out_begin(s, .Error)
 		write_u8(&s.out, u8(f))
 		frame_end(&s.out, at)
 	}
@@ -551,7 +567,8 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 				break frames
 			}
 		}
-		if session_held(s) && Message(frame[0]) != .Error && (s.role == .Open || Message(frame[0]) != .Roster) {
+		kind := part_kind(s, frame)
+		if session_held(s) && kind != .Error && kind != .Mark && kind != .Part && (s.role == .Open || kind != .Roster) {
 			held = true
 			break frames
 		}
@@ -582,7 +599,7 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	if !s.closing && !s.ready && s.role == .Peer && !s.initiator && s.greeted && len(rest) > 0 && most > MAX_HELLO + 16 {
 		r := Reader{buf = rest}
 		_ = read_varint(&r)
-		if !held && !r.bad && r.pos < len(rest) && Message(rest[r.pos]) != .Roster {
+		if !held && !r.bad && r.pos < len(rest) && Message(rest[r.pos]) != .Roster && Message(rest[r.pos]) != .Mark {
 			session_fail(s, .Denied)
 		}
 		all := len(rest)
@@ -605,6 +622,8 @@ session_input :: proc(s: ^Session, bytes: []byte) -> bool {
 	}
 	if len(s.input) == 0 && cap(s.input) > 4096 {
 		shrink(&s.input)
+	} else if cap(s.input) > 4 * (len(s.input) + INPUT_SLACK) {
+		shrink(&s.input, len(s.input) + INPUT_SLACK)
 	}
 	s.busy = false
 	if s.ready && len(s.lanes) > 0 {
@@ -670,6 +689,10 @@ session_output :: proc(s: ^Session) -> []byte {
 	if s.ready && !s.closing && !s.narrowed && s.judged == s.node.roster.serial {
 		pump(s)
 	}
+	presence_give(s)
+	error_first(s)
+	scan(s, expand = true)
+	echoes_put(s)
 	return session_sayable(s)
 }
 
@@ -708,9 +731,20 @@ session_queued :: proc(s: ^Session) -> []byte {
 }
 
 session_sent :: proc(s: ^Session, n: int) {
+	out_boundary(s)
+	for s.out_next < s.taken + u64(n) {
+		r := Reader{buf = s.out[s.sent + int(s.out_next - s.taken):]}
+		size := read_varint(&r)
+		if r.bad || size == 0 {
+			s.out_next = s.taken + u64(n)
+			break
+		}
+		s.out_next += u64(r.pos) + size
+	}
 	s.sent += n
 	s.taken += u64(n)
 	window_sent(s)
+	marks_sent(s)
 	if s.sent == len(s.out) {
 		s.sent = 0
 		clear(&s.out)
@@ -731,7 +765,11 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 	if !s.greeted && type != .Hello {
 		return .Malformed
 	}
-	if !s.ready && type != .Hello && type != .Roster && type != .Error {
+	if len(s.part) > 0 && !s.part_whole && type != .Part && type != .Mark && type != .Error {
+		return .Malformed
+	}
+	early := type == .Mark && (s.marks.on || s.peer_relay) || type == .Part
+	if !s.ready && type != .Hello && type != .Roster && type != .Error && !early {
 		return .Denied
 	}
 	if s.role == .Calls && type != .Hello && type != .Roster && type != .Call && type != .Flow && type != .Error {
@@ -791,6 +829,10 @@ session_frame :: proc(s: ^Session, frame: []byte) -> Fault {
 		on_flow(s, &r)
 	case .Took:
 		on_took(s, &r)
+	case .Mark:
+		on_mark(s, &r)
+	case .Part:
+		return on_part(s, frame[1:])
 	case:
 		if q := &n.host.questions; frame[0] >= QUESTION && s.role == .Open && q.asked != nil {
 			return .None if q.asked(q.data, s, frame[0], frame[1:]) else .Malformed
@@ -805,11 +847,12 @@ send_hello :: proc(s: ^Session) {
 	n := s.node
 	at := frame_begin(&s.out, .Hello)
 	write_u8(&s.out, VERSION)
-	write_u8(&s.out, u8(Hello_Flags{full = n.full && !n.becoming && s.role != .Calls, relay = n.keys == nil, calls = s.role == .Calls, took = s.role == .Peer, local = n.local}))
+	write_u8(&s.out, u8(Hello_Flags{full = n.full && !n.becoming && s.role != .Calls, relay = n.keys == nil, calls = s.role == .Calls, took = s.role == .Peer, local = n.local, marks = s.role == .Peer && n.keys != nil}))
 	append(&s.out, ..n.space[:])
 	write_varint(&s.out, n.roster.serial)
 	write_bytes(&s.out, s.credential)
 	frame_end(&s.out, at)
+	s.out_next = max(s.out_next, session_made(s))
 }
 
 @(require_results)
@@ -852,6 +895,14 @@ on_hello :: proc(s: ^Session, r: ^Reader) -> Fault {
 	}
 	s.peer_full = flags.full && s.role == .Peer
 	s.peer_took = flags.took && s.role == .Peer
+	if n.marks_needed && s.role == .Peer {
+		if !flags.marks {
+			return .Version
+		}
+		s.marks.on = true
+		marks_begin(s)
+		peer_sessions_bound(s)
+	}
 	s.peer_relay = s.relay && flags.relay
 	if s.relay != s.peer_relay {
 		return .Denied
@@ -912,10 +963,14 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 	}
 	s.peer_serial = r.serial
 	cells_close(s)
+	if roster_later(s, r) {
+		return
+	}
 	if !s.narrowed {
-		at := frame_begin(&s.out, .Roster)
+		at := out_begin(s, .Roster)
 		append(&s.out, ..r.bytes)
 		frame_end(&s.out, at)
+		s.out_floor = session_made(s)
 		return
 	}
 	frame: [dynamic]byte
@@ -923,9 +978,7 @@ send_roster_of :: proc(s: ^Session, r: ^Roster) {
 	at := frame_begin(&frame, .Roster)
 	append(&frame, ..r.bytes)
 	frame_end(&frame, at)
-	mark := s.sent + int(s.narrowed_at - s.taken)
-	inject_at_elems(&s.out, mark, ..frame[:])
-	s.narrowed_at += u64(len(frame))
+	out_insert(s, s.narrowed_at, frame[:])
 }
 
 @(private)
@@ -933,6 +986,7 @@ session_narrow :: proc(s: ^Session) {
 	if s.narrowed {
 		return
 	}
+	scan(s)
 	cells_close(s)
 	s.narrowed = true
 	s.narrowed_at = session_produced(s)
@@ -956,7 +1010,7 @@ narrowed_release :: proc(s: ^Session) {
 			if s.role != .Open {
 				continue
 			}
-		case .Presence, .Ack, .Took, .Error:
+		case .Presence, .Ack, .Took, .Error, .Mark, .Part:
 			continue
 		case .Watch, .Unwatch, .Want:
 			continue
@@ -975,7 +1029,7 @@ SAYS_WHOSE :: 0x80
 send_scopes :: proc(s: ^Session) {
 	n := s.node
 	cells_close(s)
-	at := frame_begin(&s.out, .Roster)
+	at := out_begin(s, .Roster)
 	write_u64(&s.out, n.clock)
 	for &k in n.keys.scopes {
 		rights := session_rights(s, k.scope) & device_rights(n, n.keys.device, k.scope)
@@ -1176,7 +1230,7 @@ send_watch :: proc(s: ^Session, id: u64, lo, hi: Key, flags: Watch_Flags, limit:
 		flags.known = true
 	}
 	cells_close(s)
-	at := frame_begin(&s.out, .Watch)
+	at := out_begin(s, .Watch)
 	write_varint(&s.out, id)
 	write_u8(&s.out, u8(flags))
 	write_key(&s.out, lo)
@@ -1192,7 +1246,7 @@ send_watch :: proc(s: ^Session, id: u64, lo, hi: Key, flags: Watch_Flags, limit:
 @(private)
 send_unwatch :: proc(s: ^Session, id: u64) {
 	cells_close(s)
-	at := frame_begin(&s.out, .Unwatch)
+	at := out_begin(s, .Unwatch)
 	write_varint(&s.out, id)
 	frame_end(&s.out, at)
 }
@@ -2130,7 +2184,7 @@ recon_end :: proc(w: ^Recon_Writer) {
 		return
 	}
 	cells_close(w.s)
-	at := frame_begin(&w.s.out, .Recon)
+	at := out_begin(w.s, .Recon)
 	append(&w.s.out, ..w.buf[:])
 	frame_end(&w.s.out, at)
 	if w.owner {
@@ -2462,7 +2516,7 @@ want_send :: proc(w: ^Wants) {
 	}
 	s := w.s
 	cells_close(s)
-	at := frame_begin(&s.out, .Want)
+	at := out_begin(s, .Want)
 	write_u8(&s.out, 1 if w.final else 0)
 	write_varint(&s.out, u64(w.count))
 	append(&s.out, ..w.buf[:])
@@ -2550,7 +2604,7 @@ on_want :: proc(s: ^Session, r: ^Reader) {
 cells_open :: proc(s: ^Session) {
 	if s.cells.start == 0 {
 		s.seq_out += 1
-		s.cells = {start = frame_begin(&s.out, .Cells), held = RECORD_EMPTY}
+		s.cells = {start = out_begin(s, .Cells), held = RECORD_EMPTY}
 		write_varint(&s.out, s.seq_out)
 	}
 }
@@ -2584,7 +2638,7 @@ author_tell :: proc(s: ^Session, number: u32, device: Key32, subject: []byte) {
 		return
 	}
 	cells_close(s)
-	at := frame_begin(&s.out, .Author)
+	at := out_begin(s, .Author)
 	write_varint(&s.out, u64(number))
 	append(&s.out, ..device[:])
 	write_bytes(&s.out, subject)
@@ -2962,7 +3016,7 @@ send_live :: proc(s: ^Session, l: ^Live, whole := false) -> bool {
 	}
 	cells_close(s)
 	start := len(s.out)
-	at := frame_begin(&s.out, .Live)
+	at := out_begin(s, .Live)
 	write_pair(&s.out, l.row)
 	write_u8(&s.out, u8(l.slot))
 	write_u64(&s.out, l.piece)
@@ -3127,7 +3181,7 @@ session_shows :: proc(s: ^Session, row: Id) -> bool {
 
 session_post :: proc(s: ^Session, type: u8, payload: []byte) {
 	cells_close(s)
-	at := frame_begin(&s.out, Message(type))
+	at := out_begin(s, Message(type))
 	append(&s.out, ..payload)
 	frame_end(&s.out, at)
 }
@@ -3434,7 +3488,7 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 					continue
 				}
 				cells_close(to)
-				at := frame_begin(&to.out, .Signal)
+				at := out_begin(to, .Signal)
 				append(&to.out, ..s.peer[:])
 				append(&to.out, ..rest)
 				frame_end(&to.out, at)
@@ -3474,34 +3528,38 @@ on_signal :: proc(s: ^Session, r: ^Reader) {
 }
 
 presence_send :: proc(n: ^Node) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	members := members_active(n)
-	here := make([dynamic]Key32, 0, len(members), context.temp_allocator)
-	told := make(map[Key32]struct{}, len(members), context.temp_allocator)
-	for s in n.sessions {
-		if s.ready && s.role == .Peer && s.peer in members && s.peer not_in told {
-			told[s.peer] = {}
-			append(&here, s.peer)
-		}
-	}
 	for to in n.sessions {
 		if !to.ready || to.role != .Peer {
 			continue
 		}
-		cells_close(to)
-		at := frame_begin(&to.out, .Presence)
-		for device in here {
-			device := device
-			if device == to.peer {
-				continue
-			}
-			if len(to.out) - at + 32 > MAX_FRAME - 16 {
-				break
-			}
-			append(&to.out, ..device[:])
-		}
-		frame_end(&to.out, at)
+		to.presence_due = true
+		presence_give(to)
 	}
+}
+
+@(private)
+presence_give :: proc(to: ^Session) {
+	if !to.presence_due || !to.ready || to.closing || len(to.out) - to.sent > OUT_LIVE {
+		return
+	}
+	to.presence_due = false
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	n := to.node
+	members := members_active(n)
+	told := make(map[Key32]struct{}, len(members), context.temp_allocator)
+	cells_close(to)
+	at := out_begin(to, .Presence)
+	for s in n.sessions {
+		if !s.ready || s.role != .Peer || s.peer not_in members || s.peer in told || s.peer == to.peer {
+			continue
+		}
+		told[s.peer] = {}
+		if len(to.out) - at + 32 > MAX_FRAME - 16 {
+			break
+		}
+		append(&to.out, ..s.peer[:])
+	}
+	frame_end(&to.out, at)
 }
 
 @(private)
@@ -3672,7 +3730,7 @@ pump :: proc(s: ^Session) {
 	if go && !waits && len(s.reoffer) == 0 && s.cursor == n.events.next && (s.initiator || n.becoming) && n.full && s.peer_full && s.settled && !s.told && len(s.roots) > 0 && tasks_idle(s) {
 		s.told = true
 		cells_close(s)
-		at := frame_begin(&s.out, .Synced)
+		at := out_begin(s, .Synced)
 		append(&s.out, 0, 1, 0, 0, 0, 0)
 		frame_end(&s.out, at)
 		if roots_whole(s) && !s.refused_out {
@@ -3714,7 +3772,7 @@ pump :: proc(s: ^Session) {
 	cells_close(s)
 	if n.failed {
 	} else if s.seq_in > s.acked_in && n.synced >= s.ack_at {
-		at := frame_begin(&s.out, .Ack)
+		at := out_begin(s, .Ack)
 		write_varint(&s.out, s.seq_in)
 		for row in s.refused {
 			write_pair(&s.out, row)
@@ -3728,7 +3786,7 @@ pump :: proc(s: ^Session) {
 		clear(&s.refused_cells)
 		s.ack_prior = {}
 	} else if p := s.ack_prior; p.seq > s.acked_in && n.synced >= p.at {
-		at := frame_begin(&s.out, .Ack)
+		at := out_begin(s, .Ack)
 		write_varint(&s.out, p.seq)
 		for row in s.refused[:p.refused] {
 			write_pair(&s.out, row)
@@ -4200,7 +4258,7 @@ run_task :: proc(s: ^Session, t: ^Task) {
 @(private)
 send_synced :: proc(s: ^Session, t: ^Task) {
 	cells_close(s)
-	at := frame_begin(&s.out, .Synced)
+	at := out_begin(s, .Synced)
 	write_varint(&s.out, t.watch)
 	write_u8(&s.out, u8(Synced_Flags{settled = t.settled, restart = t.restart, denied = t.denied}))
 	write_key(&s.out, t.lo)

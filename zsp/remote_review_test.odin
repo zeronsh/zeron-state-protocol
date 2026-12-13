@@ -1011,6 +1011,87 @@ review_slow_reader_keeps_what_it_has_not_read :: proc(t: ^testing.T) {
 }
 
 @(test)
+review_a_step_that_misses_keeps_the_blocks_it_read :: proc(t: ^testing.T) {
+	x: Remote_Store
+	defer model_host_destroy(&x.host)
+	remote_store_open(t, &x, 64, 1)
+	defer remote_store_close(&x)
+	r := &x.remote
+	r.local_from = 8 * LOG_BLOCK
+	for b in ([]u64{0, 3 * LOG_BLOCK}) {
+		r.tick += 1
+		r.blocks[b] = {make([]byte, LOG_BLOCK), r.tick, false, 0}
+	}
+	into := make([]byte, 2 * LOG_BLOCK)
+	defer delete(into)
+	store := r.store
+	r.store = nil
+	read := remote_log_read(r, 0, into)
+	r.store = store
+	testing.expect(t, read == .Absent, "a read of a block not there yet was not put off")
+	remote_rest(r)
+	remote_rest(r)
+	_, kept := r.blocks[0]
+	testing.expect(t, kept, "a block read by a step that must wait for the next was let go of before the step could be tried again")
+	r.store = nil
+	read_again := remote_log_read(r, 0, into[:LOG_BLOCK])
+	r.store = store
+	testing.expect(t, read_again == .Read, "the block kept could not be read")
+	remote_rest(r)
+	testing.expect(t, len(r.touched) == 0, "a rest kept the list of blocks a step read")
+}
+
+@(test)
+review_a_step_lists_each_block_it_reads_once_and_leaves_the_steps_before_read :: proc(t: ^testing.T) {
+	x: Remote_Store
+	defer model_host_destroy(&x.host)
+	remote_store_open(t, &x, 64, 1)
+	defer remote_store_close(&x)
+	r := &x.remote
+	r.local_from = 8 * LOG_BLOCK
+	for b in ([]u64{0, 2 * LOG_BLOCK, 5 * LOG_BLOCK}) {
+		r.tick += 1
+		r.blocks[b] = {make([]byte, LOG_BLOCK), r.tick, false, 0}
+	}
+	into := make([]byte, 2 * LOG_BLOCK)
+	defer delete(into)
+	first := store_begin(&x.store)
+	for _ in 0 ..< 1000 {
+		read := remote_log_read(r, 0, into[:LOG_BLOCK])
+		testing.expect(t, read == .Read, "a block there could not be read")
+	}
+	testing.expectf(t, len(r.touched) == 1, "a step that read one block 1000 times listed %d", len(r.touched))
+	store_end(&x.store, &first, true)
+	second := store_begin(&x.store)
+	read := remote_log_read(r, 2 * LOG_BLOCK, into)
+	testing.expect(t, read == .Absent, "a read of a block not there yet was not put off")
+	store_end(&x.store, &second, false)
+	testing.expectf(t, len(r.touched) <= len(r.blocks), "%d blocks listed of %d", len(r.touched), len(r.blocks))
+	testing.expect(t, r.blocks[0].read, "a block read by a step that was kept was counted unread when a later step missed")
+	testing.expect(t, !r.blocks[2 * LOG_BLOCK].read, "a block read by a step that missed was counted read")
+}
+
+@(test)
+review_a_step_that_misses_keeps_a_block_it_took_from_the_local_cache :: proc(t: ^testing.T) {
+	x: Remote_Store
+	defer model_host_destroy(&x.host)
+	remote_store_open(t, &x, 64, 1)
+	defer remote_store_close(&x)
+	r := &x.remote
+	r.local_from = 8 * LOG_BLOCK
+	x.host.cache[.Log][0] = make([]byte, LOG_BLOCK)
+	into := make([]byte, 2 * LOG_BLOCK)
+	defer delete(into)
+	step := store_begin(&x.store)
+	read := remote_log_read(r, 0, into)
+	testing.expect(t, read == .Absent, "a read of a block not there yet was not put off")
+	store_end(&x.store, &step, false)
+	c, have := r.blocks[0]
+	testing.expect(t, have, "a block taken from the local cache was not kept")
+	testing.expect(t, !c.read, "a block a step took from the local cache before it missed was counted read, to be let go of before the step is tried again")
+}
+
+@(test)
 review_readers_read_ahead_each :: proc(t: ^testing.T) {
 	state := seeded(5)
 	context.random_generator = rand.default_random_generator(&state)

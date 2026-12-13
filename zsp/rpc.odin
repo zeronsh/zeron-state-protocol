@@ -852,7 +852,6 @@ session_backlog_beyond :: proc(s: ^Session, more, most: int) -> bool {
 	return session_backlog(s) + more > most
 }
 
-@(private)
 session_backlog :: proc(s: ^Session) -> int {
 	queued := len(s.out) - s.sent
 	for l in s.lanes {
@@ -872,7 +871,7 @@ post :: proc(s: ^Session, to: Key32, kind: Post, blob: []byte) {
 	to := to
 	flush_changes(s)
 	cells_close(s)
-	at := frame_begin(&s.out, .Signal)
+	at := out_begin(s, .Signal)
 	append(&s.out, ..to[:])
 	write_u8(&s.out, u8(kind))
 	append(&s.out, ..blob)
@@ -917,7 +916,7 @@ reach_tell :: proc(n: ^Node, only: ^Session = nil) {
 			continue
 		}
 		cells_close(to)
-		at := frame_begin(&to.out, .Presence)
+		at := out_begin(to, .Presence)
 		for device in devices {
 			device := device
 			subject := members[device]
