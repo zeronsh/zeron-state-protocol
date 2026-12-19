@@ -23,11 +23,32 @@ Wire :: struct {
 	cancelled: int,
 	clock:     int,
 	heard:     int,
+	released:  int,
+	late:      int,
+	left_set:  int,
+	inside:    bool,
+	at_inside: int,
+}
+
+@(private = "file")
+wire_touched :: proc(w: ^Wire) {
+	if w.released > 0 {
+		w.late += 1
+	}
+}
+
+@(private = "file")
+wire_released :: proc(data: rawptr) {
+	w := (^Wire)(data)
+	wire_touched(w)
+	w.released += 1
+	w.left_set = w.pending
 }
 
 @(private = "file")
 wire_open :: proc(data: rawptr, c: ^zc.Client) {
 	w := (^Wire)(data)
+	wire_touched(w)
 	w.c = c
 	w.opens += 1
 	w.opening = nbio.timeout_poly(0, w, proc(_: ^nbio.Operation, w: ^Wire) {
@@ -39,6 +60,7 @@ wire_open :: proc(data: rawptr, c: ^zc.Client) {
 @(private = "file")
 wire_send :: proc(data: rawptr, bytes: []byte) {
 	w := (^Wire)(data)
+	wire_touched(w)
 	w.sends += 1
 	if w.inproc != nil {
 		host.inproc_input(w.inproc, bytes)
@@ -58,6 +80,7 @@ wire_send :: proc(data: rawptr, bytes: []byte) {
 @(private = "file")
 wire_close :: proc(data: rawptr) {
 	w := (^Wire)(data)
+	wire_touched(w)
 	w.closes += 1
 	if w.opening != nil {
 		nbio.remove(w.opening)
@@ -81,6 +104,7 @@ wire_cut :: proc(w: ^Wire) {
 @(private = "file")
 wire_after :: proc(data: rawptr, wait: time.Duration, fire: proc(timer: rawptr), timer: rawptr) -> rawptr {
 	w := (^Wire)(data)
+	wire_touched(w)
 	w.timers += 1
 	w.pending += 1
 	return nbio.timeout_poly3(wait, w, fire, timer, proc(_: ^nbio.Operation, w: ^Wire, fire: proc(timer: rawptr), timer: rawptr) {
@@ -92,6 +116,7 @@ wire_after :: proc(data: rawptr, wait: time.Duration, fire: proc(timer: rawptr),
 @(private = "file")
 wire_cancel :: proc(data: rawptr, handle: rawptr) {
 	w := (^Wire)(data)
+	wire_touched(w)
 	w.cancelled += 1
 	w.pending -= 1
 	nbio.remove((^nbio.Operation)(handle))
@@ -99,17 +124,20 @@ wire_cancel :: proc(data: rawptr, handle: rawptr) {
 
 @(private = "file")
 wire_now :: proc(data: rawptr) -> time.Time {
-	(^Wire)(data).clock += 1
+	w := (^Wire)(data)
+	wire_touched(w)
+	w.clock += 1
 	return time.now()
 }
 
 @(private = "file")
 transport :: proc(w: ^Wire, timers: bool) -> zc.Transport {
 	t := zc.Transport {
-		data  = w,
-		open  = wire_open,
-		send  = wire_send,
-		close = wire_close,
+		data     = w,
+		open     = wire_open,
+		send     = wire_send,
+		close    = wire_close,
+		released = wire_released,
 	}
 	if timers {
 		t.after, t.cancel, t.now = wire_after, wire_cancel, wire_now
@@ -195,7 +223,7 @@ pipe_with_the_embedders_timers_and_no_loop_of_its_own :: proc(t: ^testing.T) {
 	asked, why := zc.fetch(a, {scope = 1, table = Message}, WAIT_MOST)
 	testing.expect(t, asked == nil && why == zc.CANNOT_WAIT, why)
 	_, fault, called := zc.request(a, zc.me(b).id, 1, "shout", nil, WAIT_MOST)
-	testing.expect(t, !called && fault == .Cancelled)
+	testing.expect(t, !called && fault == .Cannot_Wait, fmt.tprint(fault))
 	flushed, never := zc.flushed(a, WAIT_MOST)
 	testing.expect(t, !flushed && never == zc.CANNOT_WAIT, never)
 	testing.expect(t, zc.wait_ready(a, WAIT_MOST) == a.ready)
@@ -297,9 +325,12 @@ a_pipe_is_refused_what_it_cannot_do :: proc(t: ^testing.T) {
 	q: testlog.Quiet
 	defer testlog.destroy(&q)
 	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
-	none := zc.open_pipe({}, ALL)
+	unsaid := new(Wire)
+	defer free(unsaid)
+	none := zc.open_pipe({data = unsaid, released = wire_released}, ALL)
 	testing.expect(t, none.done && strings.contains(none.abandoned, "transport"), none.abandoned)
 	zc.destroy(none)
+	testing.expect(t, unsaid.released == 1 && unsaid.late == 0, "a client refused its pipe is let go of, and says so, once")
 	wire := new(Wire)
 	defer free(wire)
 	half := transport(wire, true)
@@ -307,4 +338,89 @@ a_pipe_is_refused_what_it_cannot_do :: proc(t: ^testing.T) {
 	odd := zc.open_pipe(half, ALL)
 	testing.expect(t, odd.done && wire.opens == 0, odd.abandoned)
 	zc.destroy(odd)
+	testing.expect(t, wire.released == 1 && wire.late == 0 && wire.timers == 0, "and its timers, set and cancelled not both, are never set")
+}
+
+@(private = "file")
+pipe_gone :: proc(x: ^Live, w: ^Wire, what: string) {
+	for w.released == 0 {
+		if !waiting(x, what) {
+			break
+		}
+	}
+	pause(x, 200 * time.Millisecond)
+	check(x, w.released == 1, fmt.tprintf("%s: released %d times, not once", what, w.released))
+	check(x, w.late == 0, fmt.tprintf("%s: the transport was called %d times after it was released", what, w.late))
+	check(x, w.left_set == 0, fmt.tprintf("%s: %d of its timers were left set", what, w.left_set))
+	check(x, !w.inside || w.at_inside == 0, fmt.tprintf("%s: released at once, within a callback, not after it", what))
+}
+
+@(test)
+a_pipe_is_released_once_after_its_last_call :: proc(t: ^testing.T) {
+	q: testlog.Quiet
+	defer testlog.destroy(&q)
+	context.logger = testlog.quiet(t, &q, .Code_Under_Test)
+	w := new(World)
+	defer free(w)
+	testing.expect(t, world_init(w))
+	defer world_destroy(w)
+	x := Live{turn = world_turn, turn_data = w}
+
+	outside := new(Wire)
+	defer free(outside)
+	outside.h = &w.hosts[1]
+	a := zc.open_pipe(transport(outside, true), ALL)
+	for !a.ready {
+		if !waiting(&x, "the pipe connects") {
+			break
+		}
+	}
+	insert(&x, a, 1, Message, "chat", 1, {{"author", "released"}})
+	done: Flag
+	zc.on_flushed(a, flag, &done)
+	for !done.told {
+		if !waiting(&x, "what it wrote is durable") {
+			break
+		}
+	}
+	zc.destroy(a)
+	testing.expect(t, outside.released == 1, "let go of outside its callbacks, it is released at once")
+	pipe_gone(&x, outside, "let go of outside its callbacks")
+
+	told := new(Wire)
+	defer free(told)
+	told.h = &w.hosts[1]
+	b := zc.open_pipe(transport(told, true), ALL)
+	zc.on(b, .Status, proc(data: rawptr, c: ^zc.Client) {
+		w := (^Wire)(data)
+		if c.ready && !w.inside {
+			w.inside = true
+			insert_quietly(c)
+			zc.destroy(c)
+			w.at_inside = w.released
+		}
+	}, told)
+	pipe_gone(&x, told, "let go of within a listener, its own timers the embedder's")
+
+	seen := new(Wire)
+	defer free(seen)
+	seen.h = &w.hosts[2]
+	o := zc.open_pipe(transport(seen, false), ALL)
+	zc.window(o, {scope = 1, list = "chat", table = Message}, proc(data: rawptr, s: ^zc.State) {
+		w := (^Wire)(data)
+		if s.status == .Ready && len(s.rows) > 0 && !w.inside {
+			w.inside = true
+			zc.destroy(w.c)
+			w.at_inside = w.released
+		}
+	}, seen)
+	pipe_gone(&x, seen, "let go of within a window's observer, on nbio's timers")
+	testing.expect(t, !x.failed)
+}
+
+@(private = "file")
+insert_quietly :: proc(c: ^zc.Client) {
+	zc.write(c, 1, proc(ch: ^zc.Change, _: rawptr) {
+		zc.insert(ch, Message, "chat", 2, {{"author", "let go of"}})
+	})
 }

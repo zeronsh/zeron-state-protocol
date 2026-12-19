@@ -190,13 +190,14 @@ Tags :: struct {
 }
 
 Transport :: struct {
-	data:   rawptr,
-	open:   proc(data: rawptr, c: ^Client),
-	send:   proc(data: rawptr, bytes: []byte),
-	close:  proc(data: rawptr),
-	after:  proc(data: rawptr, wait: time.Duration, fire: proc(timer: rawptr), timer: rawptr) -> rawptr,
-	cancel: proc(data: rawptr, handle: rawptr),
-	now:    proc(data: rawptr) -> time.Time,
+	data:     rawptr,
+	open:     proc(data: rawptr, c: ^Client),
+	send:     proc(data: rawptr, bytes: []byte),
+	close:    proc(data: rawptr),
+	after:    proc(data: rawptr, wait: time.Duration, fire: proc(timer: rawptr), timer: rawptr) -> rawptr,
+	cancel:   proc(data: rawptr, handle: rawptr),
+	now:      proc(data: rawptr) -> time.Time,
+	released: proc(data: rawptr),
 }
 
 @(private)
@@ -214,25 +215,20 @@ open_pipe :: proc(transport: Transport, credential: string, local := false) -> ^
 	c.piped = true
 	c.credential = transmute([]byte)strings.clone(credential)
 	c.on_device = local
+	why: string
 	if transport.open == nil || transport.send == nil || transport.close == nil {
+		why = "a pipe is opened, sent to and closed by its embedder: its transport says not how"
+	} else if (transport.after == nil) != (transport.cancel == nil) {
+		why = "a transport's timers are set and cancelled both, or neither"
+	} else if transport.after == nil {
+		why = link_hold_loop(c)
+	}
+	if why != "" {
+		c.transport = {data = transport.data, released = transport.released}
 		c.gone = true
-		abandon(c, "a pipe is opened, sent to and closed by its embedder: its transport says not how", false)
+		abandon(c, why, false)
 		close(c)
 		return c
-	}
-	if (transport.after == nil) != (transport.cancel == nil) {
-		c.gone = true
-		abandon(c, "a transport's timers are set and cancelled both, or neither", false)
-		close(c)
-		return c
-	}
-	if transport.after == nil {
-		if why := link_hold_loop(c); why != "" {
-			c.gone = true
-			abandon(c, why, false)
-			close(c)
-			return c
-		}
 	}
 	dial(c)
 	return c
@@ -613,7 +609,7 @@ later :: proc(c: ^Client) {
 		return
 	}
 	c.flushing = true
-	if c.gone {
+	if c.gone && c.transport.after == nil {
 		return
 	}
 	c.flush_op = after_fire(c, 0, proc(x: rawptr) {
@@ -1263,10 +1259,14 @@ free_client :: proc(c: ^Client) {
 	delete(c.timers)
 	delete(c.pipe_hello)
 	loop_held := c.loop_held
+	released, data := c.transport.released, c.transport.data
 	delete(c.credential)
 	delete(c.address)
 	free(c)
 	if loop_held {
 		link_release_loop()
+	}
+	if released != nil {
+		released(data)
 	}
 }

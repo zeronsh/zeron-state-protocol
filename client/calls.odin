@@ -273,7 +273,7 @@ request :: proc(
 		fault:   Maybe(Fault),
 	}
 	if !can_wait(c) {
-		return nil, .Cancelled, false
+		return nil, .Cannot_Wait, false
 	}
 	w := new(W)
 	defer free(w)

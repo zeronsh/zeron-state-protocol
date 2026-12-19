@@ -291,8 +291,10 @@ the session's bytes, as a WebSocket's binary messages would, with `zc.open_pipe(
 sends and closes; it may set and cancel timers and say the time, and must in wasm, where the client is built without the
 host and nbio. The embedder says what happened with `zc.pipe_opened(c)`, `zc.pipe_received(c, bytes)` and `zc.pipe_lost(c)`,
 and opens again when asked. A timer the client sets fires once or is cancelled, never both, and none is left set once
-it is let go of. Nothing turns such a client's loop but the embedder's, so what would wait (`fetch`, `request`, `flushed`,
-`editor_sealed`) gives up at once, saying `zc.CANNOT_WAIT`, unless `turn_with` gives it a loop; `zc.can_wait(c)` says which.
+it is let go of; then the transport's `released`, if given, is told once, after anything else asked of it, whether `destroy`
+was called within a callback, and so later, or not. Nothing turns such a client's loop but the embedder's, so what would
+wait (`fetch`, `flushed`, `editor_sealed`) gives up at once, saying `zc.CANNOT_WAIT`, and `request` faults `.Cannot_Wait`,
+unless `turn_with` gives it a loop; `zc.can_wait(c)` says which.
 
 A relay asks whether a device may use it for a space: for accounts, quotas and billing, and no more, as a device let in by
 mistake is in no roster and has no key. A device presents its credential with `zspd run --credential=<token>`,
