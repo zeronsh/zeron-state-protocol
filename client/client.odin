@@ -4,8 +4,6 @@ import "core:crypto"
 import "core:fmt"
 import "core:strings"
 import "core:time"
-import hp "../host"
-import "pkg:github.com/zeronsh/odinlibs/nbio"
 import "../zsp"
 
 @(private)
@@ -80,7 +78,7 @@ Barrier :: struct {
 @(private)
 Timer :: struct {
 	c:     ^Client,
-	op:    ^nbio.Operation,
+	op:    rawptr,
 	fire:  proc(c: ^Client, data: rawptr),
 	data:  rawptr,
 	owner: ^^Timer,
@@ -103,12 +101,15 @@ Deferred :: struct {
 }
 
 Client :: struct {
-	host:          ^hp.Host,
+	using link:    Link,
 	address:       string,
 	credential:    []byte,
 	on_device:     bool,
-	ws:            ^Ws,
-	pipe:          ^hp.Inproc,
+	transport:     Transport,
+	piped:         bool,
+	pipe:          Pipe_State,
+	pipe_hello:    []byte,
+	loop_held:     bool,
 	epoch:         u64,
 	ready:         bool,
 	closed:        bool,
@@ -149,7 +150,7 @@ Client :: struct {
 	close_result:  Maybe(Outcome),
 	out:           [dynamic]byte,
 	flushing:      bool,
-	flush_op:      ^nbio.Operation,
+	flush_op:      rawptr,
 	deferred:      [dynamic]Deferred,
 	listeners:     [dynamic]^Listener,
 	tells:         [Event]u64,
@@ -188,44 +189,160 @@ Tags :: struct {
 	lists: map[string][16]byte,
 }
 
-open_in_process :: proc(h: ^hp.Host, credential: string, local := false) -> ^Client {
-	c := new(Client)
-	c.host = h
-	c.credential = transmute([]byte)strings.clone(credential)
-	c.on_device = local
-	dial(c)
-	return c
+Transport :: struct {
+	data:   rawptr,
+	open:   proc(data: rawptr, c: ^Client),
+	send:   proc(data: rawptr, bytes: []byte),
+	close:  proc(data: rawptr),
+	after:  proc(data: rawptr, wait: time.Duration, fire: proc(timer: rawptr), timer: rawptr) -> rawptr,
+	cancel: proc(data: rawptr, handle: rawptr),
+	now:    proc(data: rawptr) -> time.Time,
 }
 
-open_websocket :: proc(address: string, token: string, local := false) -> ^Client {
+@(private)
+Pipe_State :: enum u8 {
+	Idle,
+	Opening,
+	Open,
+}
+
+CANNOT_WAIT :: "not waited for: nothing turns this client's loop but its embedder, so it waits for nothing; ask with an observer, or give it turn_with"
+
+open_pipe :: proc(transport: Transport, credential: string, local := false) -> ^Client {
 	c := new(Client)
-	c.address = strings.clone(address)
-	c.credential = transmute([]byte)strings.clone(token)
+	c.transport = transport
+	c.piped = true
+	c.credential = transmute([]byte)strings.clone(credential)
 	c.on_device = local
-	if err := nbio.acquire_thread_event_loop(); err != nil {
+	if transport.open == nil || transport.send == nil || transport.close == nil {
 		c.gone = true
-		abandon(c, "the event loop could not be made", false)
+		abandon(c, "a pipe is opened, sent to and closed by its embedder: its transport says not how", false)
 		close(c)
 		return c
 	}
+	if (transport.after == nil) != (transport.cancel == nil) {
+		c.gone = true
+		abandon(c, "a transport's timers are set and cancelled both, or neither", false)
+		close(c)
+		return c
+	}
+	if transport.after == nil {
+		if why := link_hold_loop(c); why != "" {
+			c.gone = true
+			abandon(c, why, false)
+			close(c)
+			return c
+		}
+	}
 	dial(c)
 	return c
 }
 
-local_space :: proc {
-	local_space_beside,
-	local_space_of,
+pipe_opened :: proc(c: ^Client) {
+	if c.pipe != .Opening {
+		return
+	}
+	c.pipe = .Open
+	hello := c.pipe_hello
+	c.pipe_hello = nil
+	c.transport.send(c.transport.data, hello)
+	delete(hello)
+	later(c)
+}
+
+pipe_received :: proc(c: ^Client, bytes: []byte) {
+	if c.pipe != .Open {
+		return
+	}
+	receive(c, bytes)
+}
+
+pipe_lost :: proc(c: ^Client) {
+	if c.pipe == .Idle {
+		return
+	}
+	pipe_idle(c)
+	lost(c)
+}
+
+@(private)
+pipe_idle :: proc(c: ^Client) {
+	c.pipe = .Idle
+	delete(c.pipe_hello)
+	c.pipe_hello = nil
+}
+
+@(private)
+pipe_hang_up :: proc(c: ^Client) -> bool {
+	if c.pipe == .Idle {
+		return false
+	}
+	pipe_idle(c)
+	c.transport.close(c.transport.data)
+	return true
+}
+
+@(private)
+pipe_dial :: proc(c: ^Client, hello: []byte) {
+	c.pipe = .Opening
+	c.pipe_hello = make([]byte, len(hello))
+	copy(c.pipe_hello, hello)
+	c.transport.open(c.transport.data, c)
+}
+
+can_wait :: proc(c: ^Client) -> bool {
+	return c.turner != nil || !c.piped || c.loop_held
 }
 
 local_space_beside :: proc(c: ^Client) -> ^Client {
-	if c.host != nil {
-		return open_in_process(c.host, string(c.credential), local = true)
+	if c.piped {
+		l := new(Client)
+		l.gone = true
+		l.on_device = true
+		abandon(l, "a pipe carries one session: open the local space beside it with open_pipe, local = true", false)
+		close(l)
+		return l
 	}
-	return open_websocket(c.address, string(c.credential), local = true)
+	return link_local_space(c)
 }
 
-local_space_of :: proc(h: ^hp.Host, credential: string) -> ^Client {
-	return open_in_process(h, credential, local = true)
+@(private)
+after_fire :: proc(c: ^Client, wait: time.Duration, fire: proc(x: rawptr), x: rawptr) -> rawptr {
+	if c.transport.after != nil {
+		return c.transport.after(c.transport.data, wait, fire, x)
+	}
+	return link_after(wait, fire, x)
+}
+
+@(private)
+after_cancel :: proc(c: ^Client, handle: rawptr) {
+	if handle == nil {
+		return
+	}
+	if c.transport.cancel != nil {
+		c.transport.cancel(c.transport.data, handle)
+		return
+	}
+	link_cancel(handle)
+}
+
+@(private)
+tick_now :: proc(c: ^Client) -> time.Tick {
+	if c.transport.now != nil {
+		return {_nsec = time.to_unix_nanoseconds(c.transport.now(c.transport.data))}
+	}
+	return link_tick()
+}
+
+@(private)
+tick_since :: proc(c: ^Client, start: time.Tick) -> time.Duration {
+	return time.tick_diff(start, tick_now(c))
+}
+
+@(private)
+now_ms :: proc(c: ^Client) -> u64 {
+	wall := c.transport.now(c.transport.data) if c.transport.now != nil else link_wall()
+	return u64(time.time_to_unix_nano(wall) / 1_000_000)
 }
 
 may :: proc(c: ^Client, scope: u32, what: enum {
@@ -268,7 +385,7 @@ turning: bool
 
 turn :: proc(c: ^Client, most: time.Duration = 0) -> bool {
 	if c.gone {
-		if c.flushing && !turning && !hp.host_turning() {
+		if c.flushing && !turning && !link_turning() {
 			turning = true
 			defer turning = false
 			flush(c)
@@ -278,7 +395,7 @@ turn :: proc(c: ^Client, most: time.Duration = 0) -> bool {
 		}
 		return false
 	}
-	if turning || hp.host_turning() {
+	if turning || link_turning() {
 		return false
 	}
 	turning = true
@@ -286,19 +403,12 @@ turn :: proc(c: ^Client, most: time.Duration = 0) -> bool {
 	if c.turner != nil {
 		return c.turner(c.turner_data, most)
 	}
-	if c.host != nil {
-		return hp.host_turn(c.host, most)
-	}
-	if nbio.tick(most) != nil {
-		return false
-	}
-	free_all(context.temp_allocator)
-	return true
+	return link_turn(c, most)
 }
 
 @(private)
 may_wait :: proc(c: ^Client) -> bool {
-	return c.handing == 0 && !turning && !hp.host_turning() && (c.host == nil || !c.host.turning)
+	return c.handing == 0 && !turning && !link_turning() && !link_busy_turning(c) && can_wait(c)
 }
 
 turn_with :: proc(c: ^Client, f: proc(data: rawptr, most: time.Duration) -> bool, data: rawptr) {
@@ -313,9 +423,9 @@ wait_until :: proc(c: ^Client, done: proc(data: rawptr) -> bool, data: rawptr, t
 	if !may_wait(c) {
 		return done(data)
 	}
-	start := hp.tick_now()
+	start := tick_now(c)
 	for !done(data) {
-		left := timeout - hp.tick_since(start)
+		left := timeout - tick_since(c, start)
 		if left <= 0 {
 			return false
 		}
@@ -369,7 +479,8 @@ after :: proc(c: ^Client, d: time.Duration, fire: proc(c: ^Client, data: rawptr)
 	if owner != nil {
 		owner^ = t
 	}
-	t.op = nbio.timeout_poly(d, t, proc(op: ^nbio.Operation, t: ^Timer) {
+	t.op = after_fire(c, d, proc(x: rawptr) {
+		t := (^Timer)(x)
 		c := t.c
 		timer_forget(c, t)
 		if t.owner != nil && t.owner^ == t {
@@ -378,7 +489,7 @@ after :: proc(c: ^Client, d: time.Duration, fire: proc(c: ^Client, data: rawptr)
 		fire, data := t.fire, t.data
 		free(t)
 		fire(c, data)
-	})
+	}, t)
 	return t
 }
 
@@ -398,7 +509,7 @@ cancel :: proc(c: ^Client, t: ^Timer) {
 		return
 	}
 	timer_forget(c, t)
-	nbio.remove(t.op)
+	after_cancel(c, t.op)
 	if t.owner != nil && t.owner^ == t {
 		t.owner^ = nil
 	}
@@ -410,7 +521,7 @@ cancel :: proc(c: ^Client, t: ^Timer) {
 
 @(private)
 dial :: proc(c: ^Client) {
-	if c.done || c.gone || c.pipe != nil || c.ws != nil || c.abandoned != "" || (c.closed && len(c.pending) == 0) {
+	if c.done || c.gone || c.pipe != .Idle || link_dialed(c) || c.abandoned != "" || (c.closed && len(c.pending) == 0) {
 		return
 	}
 	c.epoch += 1
@@ -427,40 +538,11 @@ dial :: proc(c: ^Client) {
 	framed := make([dynamic]byte, context.temp_allocator)
 	zsp.write_varint(&framed, u64(len(hello)))
 	append(&framed, ..hello[:])
-	if c.host != nil {
-		c.pipe = hp.inproc_open(c.host, framed[:], c, proc(data: rawptr, bytes: []byte) {
-			c := (^Client)(data)
-			receive(c, bytes)
-		}, proc(data: rawptr, gone: bool) {
-			c := (^Client)(data)
-			c.pipe = nil
-			if gone {
-				c.host, c.gone = nil, true
-				for len(c.timers) > 0 {
-					cancel(c, c.timers[0])
-				}
-				c.dial_timer = nil
-				if c.flush_op != nil {
-					nbio.remove(c.flush_op)
-					c.flush_op = nil
-				}
-				abandon(c, "the host went", false)
-				if c.closed {
-					settle_close(c, false, c.never if c.never != "" else "the host went")
-				} else {
-					close(c)
-				}
-			}
-			lost(c)
-		})
-		if c.pipe == nil {
-			c.faulted = true
-			abandon(c, "the node has no local space" if c.on_device else "the host has no space for a local client", false)
-			close(c)
-		}
+	if c.piped {
+		pipe_dial(c, framed[:])
 		return
 	}
-	ws_dial(c, framed[:])
+	link_dial(c, framed[:])
 }
 
 @(private)
@@ -491,7 +573,7 @@ lost :: proc(c: ^Client) {
 		}
 	}
 	sweep(c)
-	if (!c.closed || len(c.pending) > 0) && (c.host != nil || c.address != "") {
+	if (!c.closed || len(c.pending) > 0) && (c.piped || link_redials(c)) {
 		if well {
 			c.failures = 0
 		}
@@ -507,19 +589,14 @@ lost :: proc(c: ^Client) {
 
 @(private)
 hang_up :: proc(c: ^Client) {
-	if c.pipe != nil {
-		hp.inproc_close(c.pipe)
-		c.pipe = nil
-		lost(c)
-	} else if c.ws != nil {
-		ws_close(c)
+	if pipe_hang_up(c) || link_hang_up(c) {
 		lost(c)
 	}
 }
 
 @(private)
 connected :: proc(c: ^Client) -> bool {
-	return c.pipe != nil || (c.ws != nil && c.ws.open)
+	return c.pipe == .Open || link_connected(c)
 }
 
 @(private)
@@ -539,13 +616,14 @@ later :: proc(c: ^Client) {
 	if c.gone {
 		return
 	}
-	c.flush_op = nbio.timeout_poly(0, c, proc(op: ^nbio.Operation, c: ^Client) {
+	c.flush_op = after_fire(c, 0, proc(x: rawptr) {
+		c := (^Client)(x)
 		c.flush_op = nil
 		flush(c)
 		if c.destroy_asked {
 			destroy(c)
 		}
-	})
+	}, c)
 }
 
 @(private)
@@ -575,10 +653,10 @@ flush :: proc(c: ^Client) {
 				break
 			}
 			piece := out[at:][:min(MESSAGE_MOST, len(out) - at)]
-			if c.pipe != nil {
-				hp.inproc_input(c.pipe, piece)
+			if c.pipe == .Open {
+				c.transport.send(c.transport.data, piece)
 			} else {
-				ws_send(c, piece)
+				link_send(c, piece)
 			}
 		}
 		delete(out)
@@ -903,13 +981,8 @@ heard :: proc(c: ^Client, stamp: [16]byte) {
 }
 
 @(private)
-now_ms :: proc() -> u64 {
-	return u64(time.time_to_unix_nano(hp.wall_now()) / 1_000_000)
-}
-
-@(private)
 stamp :: proc(c: ^Client, now: u64 = 0) -> (s: [16]byte) {
-	ms := now if now != 0 else now_ms()
+	ms := now if now != 0 else now_ms(c)
 	if ms > c.clock_ms {
 		c.clock_ms, c.clock_n = ms, 0
 	} else if c.clock_n < 65535 {
@@ -1020,6 +1093,9 @@ flushed :: proc(c: ^Client, timeout: time.Duration) -> (ok: bool, why: string) {
 		if out, over := c.close_result.?; over {
 			return out.ok, out.why
 		}
+		if !can_wait(c) {
+			return false, CANNOT_WAIT
+		}
 		return false, "not waited for, within what is told: nothing is given up"
 	}
 	W :: struct {
@@ -1087,20 +1163,13 @@ destroy :: proc(c: ^Client) {
 		give_up(c, "the client was let go of")
 		c.done = true
 	}
-	if c.pipe != nil {
-		hp.inproc_close(c.pipe)
-		c.pipe = nil
-	}
-	if c.ws != nil {
-		ws_close(c)
-	}
+	pipe_hang_up(c)
+	link_let_go(c)
 	for len(c.timers) > 0 {
 		cancel(c, c.timers[0])
 	}
-	if c.flush_op != nil {
-		nbio.remove(c.flush_op)
-		c.flush_op = nil
-	}
+	after_cancel(c, c.flush_op)
+	c.flush_op = nil
 	c.destroyed = true
 	free_client(c)
 }
@@ -1192,11 +1261,12 @@ free_client :: proc(c: ^Client) {
 	delete(c.refused_texts)
 	delete(c.typing)
 	delete(c.timers)
-	own_loop := c.host == nil && c.address != ""
+	delete(c.pipe_hello)
+	loop_held := c.loop_held
 	delete(c.credential)
 	delete(c.address)
 	free(c)
-	if own_loop {
-		nbio.release_thread_event_loop()
+	if loop_held {
+		link_release_loop()
 	}
 }

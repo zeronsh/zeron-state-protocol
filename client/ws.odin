@@ -1,3 +1,6 @@
+#+build !wasi
+#+build !js
+#+build !freestanding
 package client
 
 import "core:net"

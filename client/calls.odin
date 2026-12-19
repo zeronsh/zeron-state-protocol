@@ -3,7 +3,6 @@ package client
 import "core:slice"
 import "core:strings"
 import "core:time"
-import hp "../host"
 import "../zsp"
 
 Call :: struct {
@@ -61,7 +60,7 @@ call_make :: proc(c: ^Client, id: u64, side: u8, device: Device_Id, method: stri
 		method = strings.clone(method),
 		credit = CALL_WINDOW,
 		window = CALL_WINDOW,
-		since  = hp.tick_now(),
+		since  = tick_now(c),
 	}
 	if side == 0 {
 		c.calls[id] = call
@@ -241,12 +240,12 @@ consume :: proc(c: ^Client, call: ^Call, n: int) {
 	credit := n
 	call.used += n
 	if call.used >= call.window {
-		if hp.tick_since(call.since) < WINDOW_QUICK && call.window < WINDOW_MOST {
+		if tick_since(c, call.since) < WINDOW_QUICK && call.window < WINDOW_MOST {
 			credit += call.window
 			call.window *= 2
 		}
 		call.used = 0
-		call.since = hp.tick_now()
+		call.since = tick_now(c)
 	}
 	w: [dynamic]byte
 	w.allocator = context.temp_allocator
@@ -272,6 +271,9 @@ request :: proc(
 		got:     [dynamic]byte,
 		settled: bool,
 		fault:   Maybe(Fault),
+	}
+	if !can_wait(c) {
+		return nil, .Cancelled, false
 	}
 	w := new(W)
 	defer free(w)

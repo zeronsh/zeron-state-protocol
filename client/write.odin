@@ -35,7 +35,7 @@ write :: proc(c: ^Client, scope: u32, f: proc(ch: ^Change, data: rawptr), data: 
 	if c.ready && !may(c, scope, .Write) {
 		return false, "this client may not write there"
 	}
-	ch := Change{client = c, scope = scope, now = now_ms()}
+	ch := Change{client = c, scope = scope, now = now_ms(c)}
 	ch.cells = make([dynamic]Written, context.temp_allocator)
 	ch.fresh = make([dynamic]Id, context.temp_allocator)
 	ch.rows = make([dynamic]Id, context.temp_allocator)
@@ -295,7 +295,7 @@ may_write :: proc(c: ^Client, id: Id, scope: u32, asked := false) -> string {
 	id := id
 	born := u64(zsp.get_u32(id[4:]))
 	if born * 1000 > c.clock_ms {
-		if born > now_ms() / 1000 + LEAP_SECONDS {
+		if born > now_ms(c) / 1000 + LEAP_SECONDS {
 			return "that row was made later than any clock may yet say"
 		}
 		c.clock_ms, c.clock_n = born * 1000, 0

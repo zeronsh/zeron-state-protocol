@@ -286,6 +286,14 @@ zc.serve(c, 1, "run", handler); answer, fault, ok := zc.request(c, device, 1, "r
 zc.close(c); ok, why := zc.flushed(c, 10 * time.Second); zc.destroy(c)
 ```
 
+Where neither is at hand, as in wasm (`wasi_wasm64p32`, `js_wasm32`), which has no sockets, threads or host, the embedder carries
+the session's bytes, as a WebSocket's binary messages would, with `zc.open_pipe(transport, credential)`. The transport opens,
+sends and closes; it may set and cancel timers and say the time, and must in wasm, where the client is built without the
+host and nbio. The embedder says what happened with `zc.pipe_opened(c)`, `zc.pipe_received(c, bytes)` and `zc.pipe_lost(c)`,
+and opens again when asked. A timer the client sets fires once or is cancelled, never both, and none is left set once
+it is let go of. Nothing turns such a client's loop but the embedder's, so what would wait (`fetch`, `request`, `flushed`,
+`editor_sealed`) gives up at once, saying `zc.CANNOT_WAIT`, unless `turn_with` gives it a loop; `zc.can_wait(c)` says which.
+
 A relay asks whether a device may use it for a space: for accounts, quotas and billing, and no more, as a device let in by
 mistake is in no roster and has no key. A device presents its credential with `zspd run --credential=<token>`,
 `host.Config.credential` or `open({ credential })`; `zspd serve --allow=<space>,...` serves those spaces and no others.

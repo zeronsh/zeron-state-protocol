@@ -2,7 +2,6 @@ package client
 
 import "core:slice"
 import "core:time"
-import hp "../host"
 import "../zsp"
 
 Editor :: struct {
@@ -89,6 +88,9 @@ editor_commit :: proc(e: ^Editor) {
 
 editor_sealed :: proc(e: ^Editor, timeout: time.Duration) -> (ok: bool, why: string) {
 	c := e.client
+	if !can_wait(c) {
+		return false, CANNOT_WAIT
+	}
 	W :: struct {
 		e: ^Editor,
 		told: bool,
@@ -98,7 +100,7 @@ editor_sealed :: proc(e: ^Editor, timeout: time.Duration) -> (ok: bool, why: str
 	w := new(W)
 	defer free(w)
 	w.e = e
-	start := hp.tick_now()
+	start := tick_now(c)
 	wait_until(c, proc(data: rawptr) -> bool {return !(^W)(data).e.waiting}, w, timeout)
 	if e.waiting {
 		return false, undelivered_said(c, false, c.seq)
@@ -115,7 +117,7 @@ editor_sealed :: proc(e: ^Editor, timeout: time.Duration) -> (ok: bool, why: str
 		w := (^W)(data)
 		w.told, w.out = true, out
 	}, w)
-	if wait_until(c, proc(data: rawptr) -> bool {return (^W)(data).told}, w, timeout - hp.tick_since(start)) {
+	if wait_until(c, proc(data: rawptr) -> bool {return (^W)(data).told}, w, timeout - tick_since(c, start)) {
 		return w.out.ok, w.out.why
 	}
 	for &b in c.barriers {
@@ -414,7 +416,7 @@ on_live :: proc(c: ^Client, r: ^zsp.Reader) {
 			return
 		}
 		ts := text_slot(row, slot)
-		ts.live_at = hp.tick_now()
+		ts.live_at = tick_now(c)
 		if !ts.expiring {
 			ts.expiring = true
 			expire(c, id, slot)
@@ -447,7 +449,7 @@ expire :: proc(c: ^Client, id: Id, slot: u8) {
 		if ts.text == nil || !provisional(ts.text) {
 			ts.expiring = false
 			ts.live_at = {}
-		} else if hp.tick_since(ts.live_at) >= LIVE_WAIT {
+		} else if tick_since(c, ts.live_at) >= LIVE_WAIT {
 			ts.expiring = false
 			rebuild(c, row, slot)
 			row_place(c, row)
