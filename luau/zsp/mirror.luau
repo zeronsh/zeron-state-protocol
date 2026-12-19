@@ -296,10 +296,11 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local wheres: { [string]: Where } = {}
 	local members: { [string]: { [string]: boolean } } = {}
 	local owned: { [string]: { [string]: boolean } } = {}
-	local hangs: { [string]: { [string]: boolean } } = {}
 	local schema_of: { [string]: Schema } = {}
 	local tree_up: { [string]: string } = {}
-	local losing: { [string]: boolean } = {}
+	local awaited: { [string]: { [string]: boolean } } = {}
+	local complete: { [string]: boolean } = {}
+	local confirmed = false
 	local standing_in: { [string]: string } = {}
 	local versions: { [string]: { [number]: any } } = {}
 	local remade: { [string]: { [number]: boolean } } = {}
@@ -328,6 +329,8 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local moved_in: { [string]: { [string]: any } } = {}
 	local garbage: { [string]: { [string]: boolean } } = {}
 	local dead_rows: { [string]: boolean } = {}
+	local sure: { [string]: boolean } = {}
+	local no_node: { [string]: boolean } = {}
 	local cleaning: { [string]: boolean } = {}
 	local stuffed: { [string]: boolean } = {}
 	local function filled(id: string): boolean
@@ -348,15 +351,24 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local tag: string? = nil
 
 	local rows_held: { [string]: any } = client.rows
-	local taken_back: { [string]: boolean } = client.taken_back or {}
-	local function ours(id: string): boolean
-		if wheres[id] ~= nil then
-			return true
+	local taken_back: { [string]: number } = client.taken_back or {}
+	local unburied: { [string]: number } = client.unburied or {}
+	local buried: { [string]: boolean } = client.buried or {}
+	local took: { [string]: number } = {}
+	local dug: { [string]: number } = {}
+	local function fresh(id: string): boolean
+		local n = taken_back[id]
+		return n ~= nil and took[id] ~= n
+	end
+	local function placed(row: any): boolean
+		for slot in row do
+			if type(slot) == "number" and slot >= 1 and slot <= 15 then
+				return true
+			end
 		end
-		local row = rows_held[id]
-		if not row then
-			return false
-		end
+		return false
+	end
+	local function listed(row: any): boolean
 		if not tag then
 			if not client.scopes[scope] then
 				return false
@@ -379,6 +391,13 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			end
 		end
 		return false
+	end
+	local function ours(id: string): boolean
+		if wheres[id] ~= nil or awaited[id] ~= nil then
+			return true
+		end
+		local row = rows_held[id]
+		return row ~= nil and listed(row)
 	end
 
 	local mark_node: any
@@ -428,6 +447,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 
 	local latest = cells.latest
 	local as_is, as_number = cells.same, cells.decode_number
+	local function says(row: any): boolean
+		return row ~= nil and (row.dead == true or latest(row, WHERE) ~= nil)
+	end
 
 	local function where_of(row: any): Where?
 		local c = latest(row, WHERE)
@@ -476,7 +498,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 	local function forget_boxes(id: string, s: Schema)
 		for name, b in s.boxes do
 			local k = key_of(id, name)
-			for _, t in { boxes, dirty_box, changed_in, moved_in, losing, garbage } :: { { [string]: any } } do
+			for _, t in { boxes, dirty_box, changed_in, moved_in, garbage } :: { { [string]: any } } do
 				clear(t, k)
 			end
 			if b.kind == "map" then
@@ -504,13 +526,13 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			forget_boxes(id, s)
 		end
 		for k in owned[id] or {} :: any do
-			for _, t in { boxes, dirty_box, changed_in, moved_in, losing, garbage } :: { { [string]: any } } do
+			for _, t in { boxes, dirty_box, changed_in, moved_in, garbage } :: { { [string]: any } } do
 				clear(t, k)
 			end
 		end
 	end
 	local function cleaned(id: string)
-		local any = hangs[id] ~= nil
+		local any = false
 		for k in owned[id] or {} :: any do
 			any = any or members[k] ~= nil
 		end
@@ -527,18 +549,11 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			local row = rows_held[id]
 			local w = if row and not row.dead then where_of(row) else nil
 			local old = wheres[id]
-			if old and old.kind == NODE and hangs[old.parent] and (not w or w.parent ~= old.parent) then
-				local h = hangs[old.parent]
-				h[id] = nil
-				if next(h) == nil then
-					hangs[old.parent] = nil
-				end
-			end
-			if w and w.kind == NODE and w.parent ~= ZERO then
-				hangs[w.parent] = hangs[w.parent] or {}
-				hangs[w.parent][id] = true
-				if dead_rows[w.parent] then
-					cleaning[w.parent] = true
+			local aw = awaited[id]
+			if aw then
+				awaited[id] = nil
+				for k in aw do
+					mark_box(k, true)
 				end
 			end
 			local differs = old ~= nil and (w == nil or not same_where(old, w))
@@ -623,9 +638,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					mark_box(key_of(w.owner, w.field), true)
 				end
 			end
-			local taken = row == nil and taken_back[id] == true
-			if row then
-				taken_back[id] = nil
+			local taken = row == nil and fresh(id)
+			if row and taken_back[id] then
+				took[id] = taken_back[id]
 			end
 			if old and not w and not taken and (if held then row ~= nil and row.dead else (not row or row.dead)) then
 				dead_rows[id] = true
@@ -1227,9 +1242,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			return result
 		else
 			local kids = if st then st.kids else {}
+			local hid = if st then st.hid else {}
 			local up = if st then st.up else {}
 			local sits = if st then st.sits else {}
-			local lost: { [string]: string } = if st then st.lost else {}
 			if structural then
 				local here: { [string]: Where } = {}
 				if holds(owner) then
@@ -1252,20 +1267,42 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				end
 				table.sort(ids)
 				local reverted: { [string]: boolean } = {}
+				local function gone(id: string): boolean
+					if id == ZERO or here[id] ~= nil then
+						return false
+					elseif complete[key] or confirmed then
+						return true
+					end
+					if says(client:held(id)) then
+						return true
+					end
+					return dead_rows[id] == true or no_node[id] == true
+				end
+				local function undo(id: string)
+					local w = here[id]
+					if reverted[id] or gone(w.from) then
+						parent[id], marker[id] = ZERO, ""
+					else
+						parent[id], marker[id] = w.from, if w.back == NOWHERE then "" else w.back
+					end
+					reverted[id] = true
+				end
+				for _, id in ids do
+					if gone(parent[id]) then
+						undo(id)
+					end
+				end
 				while true do
 					local state: { [string]: number } = {}
 					local loop: { string }? = nil
-					lost = {}
 					for _, start in ids do
 						local path = {}
 						local at = start
 						local final = 2
-						local missing: string? = nil
 						while at ~= ZERO do
 							local st2 = state[at]
 							if st2 == 2 or st2 == 3 then
 								final = st2
-								missing = lost[at]
 								break
 							elseif st2 == 1 then
 								local cycle, inside = {}, false
@@ -1279,7 +1316,12 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 								break
 							elseif not here[at] then
 								final = 3
-								missing = at
+								local aw = awaited[at]
+								if not aw then
+									aw = {}
+									awaited[at] = aw
+								end
+								aw[key] = true
 								break
 							end
 							state[at] = 1
@@ -1291,7 +1333,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 						end
 						for _, p in path do
 							state[p] = final
-							lost[p] = missing
 						end
 					end
 					if not loop then
@@ -1308,11 +1349,10 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 							last = id
 						end
 					end
-					parent[last] = if reverted[last] then ZERO else here[last].from
-					marker[last] = if reverted[last] then "" else here[last].back
-					reverted[last] = true
+					undo(last)
 				end
 				local by: { [string]: { any } } = {}
+				hid = {}
 				local texts: { [string]: any } = {}
 				for id in here do
 					local p = parent[id]
@@ -1331,6 +1371,9 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					if l then
 						by[p] = by[p] or {}
 						table.insert(by[p], { id = id, at = l, off = off })
+					else
+						hid[p] = hid[p] or {}
+						table.insert(hid[p], id)
 					end
 				end
 				for id in up do
@@ -1390,8 +1433,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				end
 			end
 			local out = level(ZERO)
-			boxes[key] = { out = out, kids = kids, up = up, sits = sits, lost = lost, levels = fresh_levels, slot = b.slot, tree = true }
-			losing[key] = if next(lost) ~= nil then true else nil
+			boxes[key] = { out = out, kids = kids, hid = hid, up = up, sits = sits, levels = fresh_levels, slot = b.slot, tree = true }
 			return out
 		end
 	end
@@ -1413,13 +1455,65 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 		end
 	end
 
-	local window = if held
+	local window: any = nil
+	local function confirm()
+		if window and not confirmed and window.settled() then
+			confirmed = true
+			for k, b in boxes do
+				if b.tree then
+					mark_box(k, true)
+				end
+			end
+		end
+	end
+	window = if held
 		then nil
 		else client:window({ scope = scope, list = list, table = WINDOW, size = 0, from = "start", bare = true }, function()
+			confirm()
 			refresh()
 		end)
+	confirm()
+	local soon = false
+	local taken: { [string]: boolean } = {}
 	local unfollow = client:follow(function(id: string)
-		if not stopped and ours(id) then
+		if stopped then
+			return
+		end
+		local row = rows_held[id]
+		if (row and row.dead and not client:_pending(id)) or buried[id] then
+			sure[id] = true
+		end
+		if (if row then row.dead or (placed(row) and not listed(row)) else not fresh(id)) and wheres[id] == nil and string.unpack(">I4", id) == scope then
+			no_node[id] = true
+		end
+		local back = fresh(id) and wheres[id] == nil and (dead_rows[id] or no_node[id]) == true
+		if back then
+			taken[id] = true
+		end
+		if (awaited[id] or back) and not soon then
+			soon = true
+			client.host.defer(function()
+				soon = false
+				for t in taken do
+					local n = unburied[t]
+					local up = n ~= nil and dug[t] ~= n
+					if n then
+						dug[t] = n
+					end
+					if up and not sure[t] and not says(rows_held[t]) then
+						dead_rows[t], no_node[t], cleaning[t] = nil, nil, nil
+						for k, b in boxes do
+							if b.tree then
+								mark_box(k, true)
+							end
+						end
+					end
+				end
+				table.clear(taken)
+				refresh()
+			end)
+		end
+		if ours(id) then
 			dirty_rows[id] = true
 		end
 	end)
@@ -1475,9 +1569,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 					for m in members[k] or {} :: any do
 						delete_row(m)
 					end
-				end
-				for m in hangs[id] or {} :: any do
-					delete_row(m)
 				end
 			end
 			local function delete_derived(id: string, s: Schema)
@@ -1818,6 +1909,7 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				else
 					new = new or {}
 					local kids: { [string]: { string } } = st.kids or {}
+					local hid: { [string]: { string } } = st.hid or {}
 					local up: { [string]: string } = st.up or {}
 					local sits: { [string]: string } = st.sits or {}
 					local was: { [string]: any } = {}
@@ -1849,13 +1941,24 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 						gone[row] = gone[row] or {}
 						table.insert(gone[row], marker)
 					end
+					local function bury(id: string)
+						for _, list in { kids[id] or {}, hid[id] or {} } do
+							for _, h in list do
+								if not was[h] and not kept[h] then
+									delete_row(h)
+									bury(h)
+								end
+							end
+						end
+					end
 					for id in members[key] or {} :: any do
 						local w = wheres[id]
-						if not kept[id] and w and (was[id] or dead_rows[w.parent]) then
+						if not kept[id] and w and was[id] then
 							if up[id] and sits[id] ~= "" and alive(if up[id] == ZERO then owner else up[id]) then
 								let_go(up[id], sits[id])
 							end
 							delete_row(id)
+							bury(id)
 						end
 					end
 					local target: { [string]: string } = {}
@@ -2001,17 +2104,6 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 				for k in owned[id] or {} :: any do
 					for m in members[k] or {} :: any do
 						delete_row(m)
-					end
-				end
-				for m in hangs[id] or {} :: any do
-					delete_row(m)
-				end
-			end
-			for key in losing do
-				local st = boxes[key]
-				for id, missing in if st and st.lost then st.lost else {} do
-					if dead_rows[missing] then
-						delete_row(id)
 					end
 				end
 			end
@@ -2234,13 +2326,20 @@ function mirror.open(client: any, options: { scope: number, name: string, schema
 			end
 		end,
 		_refresh = refresh,
+		_complete = function(owner: string, field: string, on: boolean)
+			local k = key_of(owner, field)
+			if (complete[k] == true) ~= on then
+				complete[k] = if on then true else nil
+				mark_box(k, true)
+			end
+		end,
 		_derive = derive,
 		_mark = function(id: string)
 			dirty_rows[id] = true
 		end,
 		_sizes = function(): { [string]: number }
 			local out = {}
-			for name, t in { nodes = nodes, schema_of = schema_of, seen = seen, tnodes = tnodes, boxes = boxes, changed_in = changed_in, moved_in = moved_in, dirty_box = dirty_box, versions = versions, dirty_node = dirty_node, owned = owned, members = members, hangs = hangs, cleaning = cleaning, stuffed = stuffed, standing = standing, standing_in = standing_in, tree_up = tree_up, garbage = garbage, remade = remade } :: { [string]: { [string]: any } } do
+			for name, t in { nodes = nodes, schema_of = schema_of, seen = seen, tnodes = tnodes, boxes = boxes, changed_in = changed_in, moved_in = moved_in, dirty_box = dirty_box, versions = versions, dirty_node = dirty_node, owned = owned, members = members, cleaning = cleaning, stuffed = stuffed, standing = standing, standing_in = standing_in, tree_up = tree_up, garbage = garbage, remade = remade } :: { [string]: { [string]: any } } do
 				local n = 0
 				for _ in t do
 					n += 1
@@ -2427,6 +2526,15 @@ function mirror.ask(
 			end
 		end
 		was_named = named
+		for i, t in p.trees do
+			local first = answers[`tree {i} 1`]
+			local whole = first ~= nil and first.status == "ready"
+			for n = 2, if whole then math.ceil(first.total / 1000) else 1 do
+				local a = answers[`tree {i} {n}`]
+				whole = whole and a ~= nil and a.status == "ready"
+			end
+			doc._complete(t.owner, t.field, whole)
+		end
 		doc._refresh()
 		local found = answers.found
 		local status = if found then found.status else "loading"

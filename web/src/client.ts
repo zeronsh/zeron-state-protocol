@@ -192,6 +192,7 @@ export interface Window {
   loadBefore(): void;
   loadAfter(): void;
   entries(): readonly Entry[];
+  settled(): boolean;
   stop(): void;
 }
 
@@ -239,6 +240,7 @@ export interface Stored {
   pages: number;
   version: number;
   dead: boolean;
+  buried: boolean;
   authors: Map<string, Device> | undefined;
   texts: Map<number, text.Text> | undefined;
   held: Map<number, number> | undefined;
@@ -400,6 +402,7 @@ function newRow(id: string): Stored {
     pages: 0,
     version: ++versions,
     dead: false,
+    buried: false,
     authors: undefined,
     texts: undefined,
     held: undefined,
@@ -759,7 +762,10 @@ export class Client {
   #devices: readonly Device[] = Object.freeze([]);
   #watchers = new Map<Event, Set<(value: any) => void>>();
   #rows = new Map<string, Stored>();
-  #takenBack = new Set<string>();
+  #takenBack = new Map<string, number>();
+  #unburied = new Map<string, number>();
+  #buried = new Set<string>();
+  #takes = 0;
   #windows = new Map<string, Win>();
   #pages = new Map<number, Page>();
   #nextPage = 0;
@@ -1489,6 +1495,7 @@ export class Client {
       loadBefore: () => void (stopped || this.#loadBefore(win)),
       loadAfter: () => void (stopped || this.#loadAfter(win)),
       entries: () => win.keys.map((key, i) => ({ key, row: win.held[i] })),
+      settled: () => !win.denied && win.pages.length > 0 && win.pages.every((page) => !page.open && page.settled),
       stop: () => {
         if (stopped) return;
         stopped = true;
@@ -1957,6 +1964,10 @@ export class Client {
       const n = (c.charCodeAt(7) << 8) | c.charCodeAt(8);
       if (time > this.#clockMs || (time === this.#clockMs && n > this.#clockN)) (this.#clockMs = time), (this.#clockN = n);
       if (saying) this.#said(id, c.slice(1, 17));
+      if (tag % 64 === GRAVE) {
+        row.buried = true;
+        if (this.#unacked.has(id)) this.#buried.add(id);
+      }
       if (author === undefined && !row.dead && !row.texts && tag % 64 !== GRAVE && slotOf(row, slot) === undefined) {
         setSlot(row, slot, c);
         row.version = ++versions;
@@ -1979,6 +1990,7 @@ export class Client {
   }
 
   #accept(row: Stored, slot: number, c: Held, author?: Device): boolean {
+    if (c.charCodeAt(0) === GRAVE) this.#unburied.delete(row.id);
     const stamp = stampOf(c);
     const v = slotOf(row, slot);
     const held = typeof v === "string" ? (cmp16(v, 1, c, 1) === 0 ? v : undefined) : v?.get(stamp);
@@ -2604,8 +2616,24 @@ export class Client {
     return this.#rows.get(id);
   }
 
-  takenBack(id: string, had = false): boolean {
-    return had ? this.#takenBack.delete(id) : this.#takenBack.has(id);
+  defer(f: () => void): void {
+    this.#host.defer(f);
+  }
+
+  takenBack(id: string): number | undefined {
+    return this.#takenBack.get(id);
+  }
+
+  unburied(id: string): number | undefined {
+    return this.#unburied.get(id);
+  }
+
+  buried(id: string): boolean {
+    return this.#buried.has(id);
+  }
+
+  pending(id: string): boolean {
+    return this.#unacked.has(id);
   }
 
   heldText(id: string, slot: number): text.Text | undefined {
@@ -2716,14 +2744,17 @@ export class Client {
 
   #unwrite(scope: number, body: Uint8Array): void {
     const touched = new Set<Stored>(), ids = new Set<string>();
+    const take = ++this.#takes;
     written(body, (id, kind, slot, stamp) => {
       ids.add(id);
-      this.#takenBack.add(id);
+      this.#takenBack.set(id, take);
       const row = this.#rows.get(id);
+      const buried = this.#buried.has(id) || row?.buried === true;
+      if (kind === GRAVE) this.#unburied.set(id, take);
       if (!row) return;
       touched.add(row);
       if (kind === GRAVE) {
-        row.dead = false;
+        if (!buried) row.dead = false;
         return;
       }
       const v = slotOf(row, slot);
@@ -2745,6 +2776,7 @@ export class Client {
       });
     }
     for (const row of touched) unview(row), this.#place(row);
+    for (const id of ids) if (!this.#rows.has(id)) this.#follow(newRow(id));
     this.#resync.add(scope);
     this.#later();
   }
@@ -2781,7 +2813,7 @@ export class Client {
     for (const id of p.rows) {
       const n = this.#unacked.get(id)! - 1;
       if (n > 0) this.#unacked.set(id, n);
-      else this.#unacked.delete(id);
+      else this.#unacked.delete(id), this.#buried.delete(id);
       const row = this.#rows.get(id);
       if (n === 0 && row && row.pages === 0 && !row.held) this.#rows.delete(id);
     }

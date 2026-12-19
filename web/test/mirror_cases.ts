@@ -119,6 +119,20 @@ export function mutate(d: m.Draft<Board>, rng: Random, steps = true): void {
         } else {
           d.outline.splice(RR(1, d.outline.length + 1) - 1, 0, node);
         }
+      } else if (all.length > 0 && r === 8 && R(3) > 1) {
+        const node = all[R(all.length) - 1];
+        for (const kid of [...(node.children ?? [])]) {
+          take(d.outline, kid);
+          const rest = collect(d.outline, []).filter((x) => x !== node);
+          if (rest.length > 0 && R(2) === 1) {
+            const into = rest[R(rest.length) - 1];
+            into.children ??= [];
+            into.children.splice(RR(1, into.children.length + 1) - 1, 0, kid);
+          } else {
+            d.outline.splice(RR(1, d.outline.length + 1) - 1, 0, kid);
+          }
+        }
+        take(d.outline, node);
       } else if (all.length > 0 && r === 8) {
         take(d.outline, all[R(all.length) - 1]);
       } else if (all.length > 0 && R(2) === 1) {
