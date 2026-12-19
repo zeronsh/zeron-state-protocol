@@ -96,6 +96,7 @@ Fault :: enum u8 {
 	Lost,
 	Overrun,
 	Busy,
+	Cannot_Wait,
 }
 
 Outcome :: struct {

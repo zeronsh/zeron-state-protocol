@@ -215,6 +215,9 @@ check)
 	r=0; $PYTHON tools/lint.py || r=1; said $r "no comments and no prose but README.md, SPEC.md and LICENSE (./x lint)"
 	r=0; odin check relay/wasm -target:js_wasm32 -no-entry-point $STRICT || r=1; said $r js_wasm32
 	r=0; odin check web/wasm -target:js_wasm32 -no-entry-point $STRICT || r=1; said $r "js_wasm32 web"
+	for t in wasi_wasm64p32 js_wasm32; do
+		r=0; odin check client -target:$t -no-entry-point $STRICT || r=1; said $r "client, over an embedder's pipe, $t"
+	done
 	r=0; (cd relay/rivet && "$OPM" -q sync --locked) || r=1
 	for t in linux_amd64 linux_arm64 darwin_arm64; do
 		[ $r = 1 ] || (cd relay/rivet && "$OPM" check src -target:$t) || r=1

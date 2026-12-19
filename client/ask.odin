@@ -534,6 +534,9 @@ ask_stop :: proc(x: ^Asking) {
 }
 
 fetch :: proc(c: ^Client, q: Question, timeout: time.Duration) -> (answer: ^Answer, err: string) {
+	if !can_wait(c) {
+		return nil, CANNOT_WAIT
+	}
 	a: ^Asked
 	a, err = question_write(c, q)
 	if a == nil {
